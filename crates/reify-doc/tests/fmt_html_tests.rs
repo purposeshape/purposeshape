@@ -687,6 +687,7 @@ fn parameters_table_renders() {
                 name: "length".into(),
                 doc: Some("Bolt length.".into()),
                 type_repr: "Length".into(),
+                dimension: Some("length".into()),
                 default_repr: Some(ExprText::Source("100 mm".into())),
                 annotations: vec![],
             },
@@ -694,6 +695,7 @@ fn parameters_table_renders() {
                 name: "diameter".into(),
                 doc: None,
                 type_repr: "Length".into(),
+                dimension: None,
                 default_repr: None,
                 annotations: vec![AnnotationDoc {
                     name: "solver_hint".into(),
@@ -717,14 +719,14 @@ fn parameters_table_renders() {
     assert!(out.contains("<th>Dimension</th>"));
     assert!(out.contains("<th>Default</th>"));
     assert!(out.contains("<th>Description</th>"));
-    // Rows: name and type wrapped in <code>, dim placeholder, default Some/None handling.
+    // Rows: name and type wrapped in <code>, then the Dimension cell.
     assert!(
-        out.contains("<td><code>length</code></td>"),
-        "expected length name in <code>; got:\n{out}"
+        out.contains("<td><code>length</code></td><td><code>Length</code></td><td>length</td>"),
+        "expected length's name, type and dimension cells; got:\n{out}"
     );
     assert!(
-        out.contains("<td><code>Length</code></td>"),
-        "expected Length type in <code>; got:\n{out}"
+        out.contains("<td><code>diameter</code></td><td><code>Length</code></td><td>—</td>"),
+        "expected an em-dash Dimension cell for diameter; got:\n{out}"
     );
     assert!(
         out.contains("<td><code>100 mm</code></td>"),
@@ -754,8 +756,8 @@ fn parameters_table_renders() {
 /// eaten); the escape-aware `crate::util::unquote` returns the arg unchanged so
 /// `escape_into` encodes all four `"` chars as `&quot;`.
 ///
-/// This test covers the third `unquote` call site in `render_params_table`
-/// (`fmt_html.rs:490`), complementing the `@deprecated` and `@optimized` tests.
+/// This test covers the Parameters table's hint note, complementing the
+/// `@deprecated` and `@optimized` tests.
 #[test]
 fn solver_hint_annotation_pathological_concat_arg_renders_unchanged() {
     let item = structure_with_params(
@@ -764,6 +766,7 @@ fn solver_hint_annotation_pathological_concat_arg_renders_unchanged() {
             name: "strategy".into(),
             doc: Some("Solver strategy.".into()),
             type_repr: "String".into(),
+            dimension: None,
             default_repr: None,
             annotations: vec![AnnotationDoc {
                 name: "solver_hint".into(),
@@ -796,9 +799,9 @@ fn parameters_table_omitted_when_empty() {
 }
 
 /// Ports table: `<h3>Ports</h3>` plus a 5-column `<table>` with
-/// Name | Kind | Role | Type | Description.  Kind is em-dash placeholder
-/// (PortDoc has no kind field), Description joins members with ", " and
-/// uses em-dash when empty.
+/// Name | Kind | Role | Type | Description.  Kind is an em-dash when the port
+/// has none, Description joins members with ", " and uses an em-dash when
+/// empty.
 #[test]
 fn ports_table_renders() {
     let item = structure_with_ports(
@@ -806,12 +809,14 @@ fn ports_table_renders() {
         vec![
             PortDoc {
                 name: "pwr_in".into(),
+                kind: Some("electrical".into()),
                 direction: "in".into(),
                 type_name: "Power".into(),
                 members: vec!["voltage".into(), "current".into()],
             },
             PortDoc {
                 name: "ant".into(),
+                kind: None,
                 direction: "out".into(),
                 type_name: "RF".into(),
                 members: vec![],
@@ -830,10 +835,14 @@ fn ports_table_renders() {
     assert!(out.contains("<th>Role</th>"));
     assert!(out.contains("<th>Type</th>"));
     assert!(out.contains("<th>Description</th>"));
-    // Name/Type wrapped in <code>.
+    // Name/Type wrapped in <code>; Kind follows Name.
     assert!(
-        out.contains("<td><code>pwr_in</code></td>"),
-        "expected pwr_in in <code>; got:\n{out}"
+        out.contains("<td><code>pwr_in</code></td><td>electrical</td><td>in</td>"),
+        "expected pwr_in's name, kind and role cells; got:\n{out}"
+    );
+    assert!(
+        out.contains("<td><code>ant</code></td><td>—</td><td>out</td>"),
+        "expected an em-dash Kind cell for ant; got:\n{out}"
     );
     assert!(out.contains("<td><code>Power</code></td>"));
     assert!(out.contains("<td><code>ant</code></td>"));
@@ -2140,6 +2149,7 @@ fn build_integration_full_v01_fixture() -> DocModel {
                                 name: "length".into(),
                                 doc: Some("Bolt length.".into()),
                                 type_repr: "Length".into(),
+                                dimension: Some("length".into()),
                                 default_repr: Some(ExprText::Source("100 mm".into())),
                                 annotations: vec![AnnotationDoc {
                                     name: "solver_hint".into(),
@@ -2150,6 +2160,7 @@ fn build_integration_full_v01_fixture() -> DocModel {
                                 name: "diameter".into(),
                                 doc: None,
                                 type_repr: "Length".into(),
+                                dimension: Some("length".into()),
                                 default_repr: Some(ExprText::Source("M8".into())),
                                 annotations: vec![],
                             },
@@ -2178,6 +2189,7 @@ fn build_integration_full_v01_fixture() -> DocModel {
                         params: vec![],
                         ports: vec![PortDoc {
                             name: "pwr_in".into(),
+                            kind: Some("electrical".into()),
                             direction: "in".into(),
                             type_name: "Power".into(),
                             members: vec!["voltage".into(), "current".into()],

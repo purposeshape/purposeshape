@@ -102,8 +102,8 @@ A standard fastening bolt.
 
 | Name | Type | Dimension | Default | Description |
 | --- | --- | --- | --- | --- |
-| `length` | `Length` | — | `100 mm` | Bolt length. *hint: discrete_set(standard_bolt_lengths)* |
-| `diameter` | `Length` | — | `M8` |  |
+| `length` | `Length` | length | `100 mm` | Bolt length. *hint: discrete_set(standard_bolt_lengths)* |
+| `diameter` | `Length` | length | `M8` |  |
 
 ### Constraints
 
@@ -125,7 +125,7 @@ Main PCB board.
 
 | Name | Kind | Role | Type | Description |
 | --- | --- | --- | --- | --- |
-| `pwr_in` | — | in | `Power` | voltage, current |
+| `pwr_in` | electrical | in | `Power` | voltage, current |
 
 ## `pub occurrence MCU` <a id="MCU"></a>
 

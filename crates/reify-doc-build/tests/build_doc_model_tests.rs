@@ -9,9 +9,10 @@ use reify_compiler::{CompiledModule, CompiledTypeAlias};
 use reify_core::{ContentHash, ModulePath, SourceSpan, Type};
 use reify_doc::expr_text::{ExprText, UnavailableReason};
 use reify_doc::fmt_html::render_html;
+use reify_doc::fmt_json::render_json;
 use reify_doc::fmt_markdown::{render_markdown, MarkdownOptions, MarkdownOutput};
 use reify_doc::model::{
-    ConstraintDoc, DocModel, ItemKind, ParamDoc, RealizationDoc, SubComponentArgDoc,
+    ConstraintDoc, DocModel, ItemKind, ParamDoc, PortDoc, RealizationDoc, SubComponentArgDoc,
     SubComponentDoc,
 };
 use reify_doc_build::{build_doc_model, build_stdlib_doc_model};
@@ -1317,5 +1318,152 @@ fn stdlib_param_defaults_carry_their_source_text() {
             && matches!(&c.expr_repr, ExprText::Source(text) if text.contains("metalness"))),
         "Appearance must document its metalness constraint with source and line: {:#?}",
         appearance.constraints
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Dimension and port kind: from the resolved type and the trait refinements
+// ---------------------------------------------------------------------------
+
+const DIMENSION_KIND_SOURCE: &str = r#"import std.ports.mechanical
+import std.ports.fluid
+
+structure def Shaft {
+    param length : Length = 10mm
+    param load : Force = 1N
+    param ratio : Real = 0.5
+    param on : Bool = true
+    port head : out MechanicalPort
+    port supply : in HydraulicPort
+}
+
+structure def Drive<D: RotaryPort> {
+    port p : D
+}
+"#;
+
+fn ports_of(item: &reify_doc::model::ItemDoc) -> &[PortDoc] {
+    match &item.kind {
+        ItemKind::Structure { ports, .. } | ItemKind::Occurrence { ports, .. } => ports,
+        other => panic!("expected a structure or occurrence, got {other:?}"),
+    }
+}
+
+#[test]
+fn param_dimensions_come_from_the_resolved_type() {
+    let compiled = compile_clean(DIMENSION_KIND_SOURCE);
+    let model = build_doc_model(&compiled, DIMENSION_KIND_SOURCE);
+    let shaft = template_body(find_item(&model.modules[0], "Shaft"));
+
+    let dimensions: Vec<(&str, Option<&str>)> = shaft
+        .params
+        .iter()
+        .map(|p| (p.name.as_str(), p.dimension.as_deref()))
+        .collect();
+    assert_eq!(
+        dimensions,
+        vec![
+            ("length", Some("length")),
+            ("load", Some("length · mass / time^2")),
+            ("ratio", Some("dimensionless")),
+            ("on", None),
+        ]
+    );
+}
+
+const WRAPPED_QUANTITY_SOURCE: &str = r#"structure def Inertial {
+    param inertia : Matrix<3, 3, MomentOfInertia>
+    param ex : Option<Pressure> = none
+    param centerline : List<Point3<Length>> = []
+}
+"#;
+
+#[test]
+fn wrapped_quantity_param_dimensions_come_from_the_quantity() {
+    let compiled = compile_clean(WRAPPED_QUANTITY_SOURCE);
+    let model = build_doc_model(&compiled, WRAPPED_QUANTITY_SOURCE);
+    let inertial = template_body(find_item(&model.modules[0], "Inertial"));
+
+    let dimensions: Vec<(&str, Option<&str>)> = inertial
+        .params
+        .iter()
+        .map(|p| (p.name.as_str(), p.dimension.as_deref()))
+        .collect();
+    assert_eq!(
+        dimensions,
+        vec![
+            ("inertia", Some("length^2 · mass / angle^2")),
+            ("ex", Some("mass / (length · time^2)")),
+            ("centerline", Some("length")),
+        ]
+    );
+}
+
+#[test]
+fn port_kinds_come_from_the_std_ports_domain_traits() {
+    let compiled = compile_clean(DIMENSION_KIND_SOURCE);
+    let model = build_doc_model(&compiled, DIMENSION_KIND_SOURCE);
+    let module = &model.modules[0];
+
+    let kinds: Vec<(&str, Option<&str>)> = ports_of(find_item(module, "Shaft"))
+        .iter()
+        .map(|p| (p.name.as_str(), p.kind.as_deref()))
+        .collect();
+    assert_eq!(
+        kinds,
+        vec![("head", Some("mechanical")), ("supply", Some("fluid, mechanical"))]
+    );
+
+    let drive = ports_of(find_item(module, "Drive"));
+    assert_eq!(drive.len(), 1);
+    assert_eq!(
+        drive[0].kind.as_deref(),
+        Some("mechanical"),
+        "a type-parameter port takes its kind from the parameter's RotaryPort bound"
+    );
+}
+
+#[test]
+fn dimension_and_kind_cells_render_in_every_format() {
+    let compiled = compile_clean(DIMENSION_KIND_SOURCE);
+    let model = build_doc_model(&compiled, DIMENSION_KIND_SOURCE);
+    // The Type cell is the resolved type's rendering, which this test does
+    // not pin; it pins the Dimension cell that follows it.
+    let length_type = &template_body(find_item(&model.modules[0], "Shaft")).params[0].type_repr;
+
+    let md = match render_markdown(&model, None, &MarkdownOptions::default()) {
+        MarkdownOutput::Single(s) => s,
+        MarkdownOutput::Split(_) => panic!("MarkdownOptions::default() must yield single mode"),
+    };
+    assert!(
+        md.lines()
+            .any(|l| l == format!("| `length` | `{length_type}` | length | `10mm` |  |")),
+        "the length row must carry its Dimension cell; got markdown:\n{md}"
+    );
+    assert!(
+        md.lines().any(|l| l.starts_with("| `head` | mechanical |")),
+        "the head row must carry its Kind cell; got markdown:\n{md}"
+    );
+
+    let html = render_html(&model, None);
+    assert!(
+        html.contains(&format!(
+            "<td><code>length</code></td><td><code>{length_type}</code></td><td>length</td>"
+        )),
+        "the length row must carry its Dimension cell; got html:\n{html}"
+    );
+    assert!(
+        html.contains("<td><code>head</code></td><td>mechanical</td>"),
+        "the head row must carry its Kind cell; got html:\n{html}"
+    );
+
+    let json = render_json(&model, false);
+    assert!(
+        json.contains(r#""dimension": "length""#),
+        "the JSON model must carry the dimension; got json:\n{json}"
+    );
+    assert!(
+        json.contains(r#""kind": "mechanical""#),
+        "the JSON model must carry the port kind; got json:\n{json}"
     );
 }

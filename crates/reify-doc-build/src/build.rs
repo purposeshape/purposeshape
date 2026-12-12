@@ -15,6 +15,8 @@
 //!   holds rendered strings, so an expression argument's `ExprText` is
 //!   flattened through its `Display`, placeholder included.
 //! - Constraint `line` numbers come from `reify_core::byte_offset_to_line_col`.
+//! - A parameter's dimension and a port's kind come from the resolved
+//!   `cell_type` and the trait-refinement walk, never from `type_repr` text.
 
 use reify_compiler::{
     CompiledConstraint, CompiledConstraintDef, CompiledField, CompiledFunction, CompiledModule,
@@ -29,6 +31,9 @@ use reify_doc::model::{
 use reify_core::{ModulePath, SourceSpan, Type, byte_offset_to_line_col};
 use reify_ir::{AnnotationArg, AnnotationArgValue, ObjectiveSense};
 use reify_ast::{Pragma, PragmaArg, PragmaValue};
+
+use crate::dimension_text::dimension_of;
+use crate::port_kind::PortKinds;
 
 // ---------------------------------------------------------------------------
 // Public entry point
@@ -55,10 +60,11 @@ use reify_ast::{Pragma, PragmaArg, PragmaValue};
 /// 9. Constraint definitions
 pub fn build_doc_model(compiled: &CompiledModule, source: &str) -> DocModel {
     let mut items: Vec<ItemDoc> = Vec::new();
+    let port_kinds = PortKinds::new(&compiled.trait_defs);
 
     // 1. Structures and Occurrences from compiled.templates.
     for t in &compiled.templates {
-        items.push(lower_template(t, source));
+        items.push(lower_template(t, source, &port_kinds));
     }
 
     // 2. Traits.
@@ -124,7 +130,7 @@ pub fn build_doc_model(compiled: &CompiledModule, source: &str) -> DocModel {
 // Template → Structure / Occurrence
 // ---------------------------------------------------------------------------
 
-fn lower_template(t: &TopologyTemplate, source: &str) -> ItemDoc {
+fn lower_template(t: &TopologyTemplate, source: &str, port_kinds: &PortKinds<'_>) -> ItemDoc {
     let params: Vec<ParamDoc> = t
         .value_cells
         .iter()
@@ -132,7 +138,11 @@ fn lower_template(t: &TopologyTemplate, source: &str) -> ItemDoc {
         .map(|vc| lower_param(vc, source))
         .collect();
 
-    let ports: Vec<PortDoc> = t.ports.iter().map(lower_port).collect();
+    let ports: Vec<PortDoc> = t
+        .ports
+        .iter()
+        .map(|p| lower_port(p, port_kinds, &t.type_params))
+        .collect();
 
     let constraints: Vec<ConstraintDoc> = t
         .constraints
@@ -211,6 +221,7 @@ fn lower_param(vc: &ValueCellDecl, source: &str) -> ParamDoc {
         name,
         doc: None,
         type_repr,
+        dimension: dimension_of(&vc.cell_type),
         default_repr,
         annotations: vec![],
     }
@@ -220,7 +231,11 @@ fn lower_param(vc: &ValueCellDecl, source: &str) -> ParamDoc {
 // CompiledPort → PortDoc
 // ---------------------------------------------------------------------------
 
-fn lower_port(p: &reify_compiler::CompiledPort) -> PortDoc {
+fn lower_port(
+    p: &reify_compiler::CompiledPort,
+    port_kinds: &PortKinds<'_>,
+    type_params: &[reify_ir::TypeParam],
+) -> PortDoc {
     use reify_core::PortDirection;
     let direction = match p.direction {
         PortDirection::In => "in",
@@ -230,6 +245,7 @@ fn lower_port(p: &reify_compiler::CompiledPort) -> PortDoc {
     let members: Vec<String> = p.members.iter().map(|m| cell_local_name(&m.id.to_string())).collect();
     PortDoc {
         name: p.name.clone(),
+        kind: port_kinds.kind_of(&p.type_name, type_params),
         direction: direction.to_string(),
         type_name: p.type_name.clone(),
         members,

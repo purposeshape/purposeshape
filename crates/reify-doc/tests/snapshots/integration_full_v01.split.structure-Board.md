@@ -10,5 +10,5 @@ Main PCB board.
 
 | Name | Kind | Role | Type | Description |
 | --- | --- | --- | --- | --- |
-| `pwr_in` | — | in | `Power` | voltage, current |
+| `pwr_in` | electrical | in | `Power` | voltage, current |
 
