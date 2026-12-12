@@ -2201,6 +2201,7 @@ mod kind_display_tests {
             (ModifyKind::Shell, "shell"),
             (ModifyKind::Draft, "draft"),
             (ModifyKind::Thicken, "thicken"),
+            (ModifyKind::ThickenAsymmetric, "thicken_asymmetric"),
             (ModifyKind::ZoneSlab, "zone_slab"),
             (ModifyKind::OffsetSolid, "offset_solid"),
             (ModifyKind::OffsetSurface, "offset_surface"),

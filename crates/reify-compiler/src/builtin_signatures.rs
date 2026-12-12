@@ -2189,6 +2189,19 @@ mod tests {
         );
     }
 
+    /// thicken_asymmetric(surface, above, below) → [above@1, below@2].
+    ///
+    /// Single-form (exact 3 args), so arity-agnostic. Both offsets are
+    /// slotted for the same reason as `chamfer_asymmetric`'s pair: the eval
+    /// layer diagnoses them as one group.
+    #[test]
+    fn thicken_asymmetric_has_both_offset_slots() {
+        assert_slots_at_every_arity(
+            "thicken_asymmetric",
+            &[length_slot(1, "above"), length_slot(2, "below")],
+        );
+    }
+
     /// The single-magnitude modify family → the magnitude at index 1.
     ///
     /// Every one of these holds its magnitude at index 1 REGARDLESS of arity,
