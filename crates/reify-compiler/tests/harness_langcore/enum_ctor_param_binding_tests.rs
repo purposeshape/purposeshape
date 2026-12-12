@@ -70,8 +70,8 @@ use reify_compiler::CompiledModule;
 use reify_core::{DiagnosticCode, Severity, Type};
 use reify_ir::{TypeParam, Value, VariantPayload};
 use reify_test_support::{
-    cell_value, check_source_with_stdlib, compile_source_with_stdlib, errors_only, make_engine,
-    parse_and_compile_with_stdlib,
+    cell_value, check_source_with_stdlib, compile_source_with_stdlib, errors_only, get_function_in,
+    make_engine, parse_and_compile_with_stdlib,
 };
 
 /// The committed PRD fixture: `enum Fit` + `structure def Hole { param fit: Fit }`
@@ -714,12 +714,13 @@ enum DeclKind {
 
 /// The lowered `type_params` of the `kind` declaration called `name`, or a panic
 /// naming the declarations of that kind that WERE available (mirrors
-/// [`param_cell_type`]'s idiom).
+/// [`param_cell_type`]'s idiom). A function goes through [`get_function_in`],
+/// which also rejects an overloaded name.
 fn type_params_of(module: &CompiledModule, kind: DeclKind, name: &str) -> Vec<TypeParam> {
     fn find<T>(
         items: &[T],
         name_of: impl Fn(&T) -> &str,
-        type_params_of: impl Fn(&T) -> &[TypeParam],
+        params_of: impl Fn(&T) -> &[TypeParam],
         kind: DeclKind,
         name: &str,
     ) -> Vec<TypeParam> {
@@ -732,7 +733,7 @@ fn type_params_of(module: &CompiledModule, kind: DeclKind, name: &str) -> Vec<Ty
                     items.iter().map(&name_of).collect::<Vec<_>>()
                 )
             });
-        type_params_of(item).to_vec()
+        params_of(item).to_vec()
     }
     match kind {
         DeclKind::Structure => find(
@@ -749,13 +750,7 @@ fn type_params_of(module: &CompiledModule, kind: DeclKind, name: &str) -> Vec<Ty
             kind,
             name,
         ),
-        DeclKind::Function => find(
-            &module.functions,
-            |f| &f.name,
-            |f| &f.type_params,
-            kind,
-            name,
-        ),
+        DeclKind::Function => get_function_in(module, name).type_params.clone(),
         DeclKind::ConstraintDef => find(
             &module.constraint_defs,
             |c| &c.name,
