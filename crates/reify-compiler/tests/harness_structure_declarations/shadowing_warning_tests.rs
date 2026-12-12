@@ -1983,3 +1983,46 @@ structure S {
     let port_body = source.find("port p").expect("source must contain `port p`");
     assert_shadow_label_sites(source, warning, ("param q", 0), ("param q", port_body));
 }
+
+/// A sketch body is a child scope of the enclosing structure: its `let`s are
+/// sketch-local (PRD docs/prds/v0_6/constrained-2d-sketch.md §7 C1), so a
+/// sketch `let` that reuses an enclosing param name shadows that param rather
+/// than joining the enclosing scope as a sibling. The lint runs before entity
+/// compile rejects the sketch block, so the warning fires regardless.
+#[test]
+fn sketch_local_let_shadows_enclosing_param() {
+    let source = r#"
+structure S {
+    param x : Real = 1
+    sketch s {
+        let x = point(0mm, 0mm)
+    }
+}
+"#;
+    let module = compile_source(source);
+    let warning = single_shadow_warning(&module, "x");
+    assert_shadow_label_sites(source, warning, ("param x", 0), ("let x", 0));
+}
+
+/// A derived sub's body (`SubDerivation::members`) is a child scope of the
+/// enclosing structure: a `let` there that reuses an enclosing param name
+/// shadows that param. The compile-time meaning of a derived-body `let` belongs
+/// to the assembly-derivation PRD's compiler-lowering leaf
+/// (docs/prds/v0_6/assembly-derivation-toolbox.md); this pins only that the
+/// shadow lint already walks the body as a child frame.
+#[test]
+fn derived_body_let_shadows_enclosing_param() {
+    let source = r#"
+structure Motor { param k : Real = 1 }
+structure S {
+    param x : Real = 1
+    sub a : Motor
+    sub b = mirror of a across P {
+        let x = 2
+    }
+}
+"#;
+    let module = compile_source(source);
+    let warning = single_shadow_warning(&module, "x");
+    assert_shadow_label_sites(source, warning, ("param x", 0), ("let x", 0));
+}
