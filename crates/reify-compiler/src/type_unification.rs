@@ -138,6 +138,14 @@ pub(crate) struct TypeArgConflict {
 /// Pure and side-effect-free apart from mutating `subst`: it takes no
 /// diagnostics sink, leaving emission to the call site.
 ///
+/// **R1 placeholders** ([`Type::unbound_placeholder`], PRD
+/// docs/prds/v0_6/generic-enum-type-arg-retention.md §6 R1(c)) unify with
+/// anything, another placeholder included, and never conflict. A declared-side
+/// placeholder binds nothing; a placeholder binding yields to any other incoming
+/// type; an incoming placeholder never displaces a binding. User type params keep
+/// the conflict rule. Pinned by the `unify_*placeholder*` tests in
+/// `type_unification/tests.rs`.
+///
 /// **β note — `Applied` vs `StructureRef` (task 4602):** `Applied{"C", [T]}`
 /// unified against a bare `StructureRef("C")` hits the
 /// `(Type::Applied { .. }, _) => Ok(())` fallthrough arm and binds **nothing**
@@ -151,6 +159,10 @@ pub(crate) fn unify(
     subst: &mut HashMap<String, Type>,
 ) -> Result<(), TypeArgConflict> {
     match (declared, arg) {
+        // An R1 placeholder is no type parameter of the generic being
+        // instantiated, so it binds nothing.
+        (placeholder, _) if placeholder.is_unbound_placeholder() => Ok(()),
+
         // Type-parameter leaf: bind if absent; re-bind to the same type is Ok;
         // re-bind to a different type conflicts — EXCEPT when exactly one side
         // is itself a bare `TypeParam` (an ERASED/unknown type). An erased
@@ -182,6 +194,13 @@ pub(crate) fn unify(
                 Ok(())
             }
             Some(existing) if existing == arg => Ok(()),
+            // R1: an incoming placeholder never displaces a binding.
+            Some(_) if arg.is_unbound_placeholder() => Ok(()),
+            // R1: a placeholder binding yields to any other incoming type.
+            Some(existing) if existing.is_unbound_placeholder() => {
+                subst.insert(p.clone(), arg.clone());
+                Ok(())
+            }
             // Erased existing yields to concrete incoming: upgrade the binding.
             Some(existing)
                 if matches!(existing, Type::TypeParam(_))
