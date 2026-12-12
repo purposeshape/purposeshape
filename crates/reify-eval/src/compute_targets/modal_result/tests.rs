@@ -6,8 +6,8 @@ use reify_test_support::result_parity::disposition_partition;
 use super::test_support::assert_modal_result_parity;
 use super::{
     FREE_VIBRATION_MODAL_RESULT_DISPOSITIONS, FREE_VIBRATION_MODE_DISPOSITIONS,
-    MECHANISM_MODAL_MODAL_RESULT_DISPOSITIONS, MECHANISM_MODAL_MODE_DISPOSITIONS,
-    ModalResultParts, ModeParts, build_modal_result, build_mode, decode_modal_result_modes,
+    MECHANISM_MODAL_MODAL_RESULT_DISPOSITIONS, MECHANISM_MODAL_MODE_DISPOSITIONS, ModalResultParts,
+    ModeParts, build_modal_result, build_mode, decode_modal_result_modes,
 };
 use crate::compute_targets::stdlib_inputs::{DecodeFailure, DecodeStdlibInput, InputDecodeError};
 

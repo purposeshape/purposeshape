@@ -1,9 +1,12 @@
 //! The modal family's `ModalResult` and `Mode` values: their one builder pair
 //! and its inverse decode (`docs/prds/v0_6/trampoline-decode-and-result-build.md`
 //! §4 C3, ζ #8693). Every modal producer builds through it, and every reader of a
-//! `ModalResult`'s modes decodes through it.
+//! `ModalResult`'s modes decodes through it. Each producer's field dispositions
+//! for both structures are declared beside the builders (INV-PD-2 C1′,
+//! `docs/prds/v0_6/result-field-vacuity-closure.md` §4).
 
 use reify_core::DimensionVector;
+use reify_ir::field_disposition::{AllowlistedField, DegradedField, FieldDispositionDeclaration};
 use reify_ir::{StructureInstanceData, Value};
 
 use crate::arg_acceptance::{dimensionless_spec, frequency_spec};
@@ -115,6 +118,89 @@ pub(crate) fn build_modal_result(parts: ModalResultParts) -> Value {
 pub(crate) fn placeholder_part() -> Value {
     registry_free_instance("Part", [])
 }
+
+/// INV-PD-2's C1′ declaration for the `ModalResult` `modal::free_vibration`
+/// builds: `boundary_conditions` and `damping` echo the decoded `ModalOptions`
+/// (S15 K5-4).
+#[rustfmt::skip]
+#[cfg_attr(not(test), expect(dead_code, reason = "gate-only (D2): read by its partition test and the PVAC gate, never by production code"))]
+// G-allow: gate-only declaration (D2), consumed by modal_result's disposition partition test via reify_test_support::result_parity::disposition_partition and by the PVAC gate (#7102)
+pub(crate) const FREE_VIBRATION_MODAL_RESULT_DISPOSITIONS: FieldDispositionDeclaration = FieldDispositionDeclaration {
+    producer: "modal::free_vibration",
+    structure: MODAL_RESULT,
+    populated: &[
+        "modes",
+        "boundary_conditions",
+        "damping",
+        "mass_matrix_norm",
+        "stiffness_matrix_norm",
+    ],
+    degraded: &[],
+    allowlisted: &[
+        AllowlistedField { field: "part", owner: 7097 },
+    ],
+};
+
+/// INV-PD-2's C1′ declaration for the `Mode`s `modal::free_vibration` builds.
+/// A mode index the eigensolve leaves without a shape or participation entry
+/// builds the honest `Undef`: an input-conditional absence `populated` admits.
+#[rustfmt::skip]
+#[cfg_attr(not(test), expect(dead_code, reason = "gate-only (D2): read by its partition test and the PVAC gate, never by production code"))]
+// G-allow: gate-only declaration (D2), consumed by modal_result's disposition partition test via reify_test_support::result_parity::disposition_partition and by the PVAC gate (#7102)
+pub(crate) const FREE_VIBRATION_MODE_DISPOSITIONS: FieldDispositionDeclaration = FieldDispositionDeclaration {
+    producer: "modal::free_vibration",
+    structure: MODE,
+    populated: &[
+        "frequency",
+        "shape",
+        "participation_mass",
+        "damping_ratio",
+    ],
+    degraded: &[],
+    allowlisted: &[],
+};
+
+/// INV-PD-2's C1′ declaration for the `ModalResult` `modal::mechanism_modal`
+/// builds: `damping` echoes the caller's descriptor, `Undef` when none was
+/// supplied; the norms are the Frobenius norms of the physical lumped M and K,
+/// excluding the anchor DOF.
+#[rustfmt::skip]
+#[cfg_attr(not(test), expect(dead_code, reason = "gate-only (D2): read by its partition test and the PVAC gate, never by production code"))]
+// G-allow: gate-only declaration (D2), consumed by modal_result's disposition partition test via reify_test_support::result_parity::disposition_partition and by the PVAC gate (#7102)
+pub(crate) const MECHANISM_MODAL_MODAL_RESULT_DISPOSITIONS: FieldDispositionDeclaration = FieldDispositionDeclaration {
+    producer: "modal::mechanism_modal",
+    structure: MODAL_RESULT,
+    populated: &[
+        "modes",
+        "damping",
+        "mass_matrix_norm",
+        "stiffness_matrix_norm",
+    ],
+    degraded: &[
+        DegradedField { field: "boundary_conditions", reason: "the joint tree, not a Support, constrains the lumped solve, so an empty list or an echo of the caller's supports would misreport it", upgrade: None },
+    ],
+    allowlisted: &[
+        AllowlistedField { field: "part", owner: 7097 },
+    ],
+};
+
+/// INV-PD-2's C1′ declaration for the `Mode`s `modal::mechanism_modal` builds.
+#[rustfmt::skip]
+#[cfg_attr(not(test), expect(dead_code, reason = "gate-only (D2): read by its partition test and the PVAC gate, never by production code"))]
+// G-allow: gate-only declaration (D2), consumed by modal_result's disposition partition test via reify_test_support::result_parity::disposition_partition and by the PVAC gate (#7102)
+pub(crate) const MECHANISM_MODAL_MODE_DISPOSITIONS: FieldDispositionDeclaration = FieldDispositionDeclaration {
+    producer: "modal::mechanism_modal",
+    structure: MODE,
+    populated: &[
+        "frequency",
+        "damping_ratio",
+    ],
+    degraded: &[
+        DegradedField { field: "shape", reason: "the lumped eigenvector is one scalar generalized coordinate per spanning-tree body, with no per-node Vector3 displacement field", upgrade: None },
+        DegradedField { field: "participation_mass", reason: "it projects onto ModalOptions.reference_direction, but the lumped DOFs carry no spatial direction to project onto", upgrade: None },
+    ],
+    allowlisted: &[],
+};
 
 /// The inverse of [`build_mode`]: every declared field is read, and an `Undef`
 /// `shape` or `participation_mass` decodes to `None`.
