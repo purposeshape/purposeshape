@@ -4882,8 +4882,9 @@
     ///
     /// Arg names are the compiler's, read from the lowering arms in
     /// `reify-compiler/src/geometry_modify.rs` — `zone_slab` takes `width` (not
-    /// `thickness`), `thicken` takes `offset` (not `distance`), and
-    /// `chamfer_asymmetric` takes `d1`/`d2` (not `distance1`/`distance2`).
+    /// `thickness`), `thicken` takes `offset` (not `distance`),
+    /// `chamfer_asymmetric` takes `d1`/`d2` (not `distance1`/`distance2`), and
+    /// `thicken_asymmetric` takes `above`/`below`.
     const GAMMA_MODIFY_SLOTS: &[(reify_compiler::ModifyKind, &[(&str, bool)])] = &[
         (
             // Gated by step-2, tabled here for the full three-state sweep.
@@ -4908,6 +4909,10 @@
         (
             reify_compiler::ModifyKind::Thicken,
             &[("offset", true)],
+        ),
+        (
+            reify_compiler::ModifyKind::ThickenAsymmetric,
+            &[("above", true), ("below", true)],
         ),
         (
             reify_compiler::ModifyKind::ZoneSlab,
@@ -4979,6 +4984,8 @@
             (G::ChamferAsymmetric { d2, .. }, "d2") => Some(d2),
             (G::Shell { thickness, .. }, "thickness") => Some(thickness),
             (G::Thicken { offset, .. }, "offset") => Some(offset),
+            (G::ThickenAsymmetric { above, .. }, "above") => Some(above),
+            (G::ThickenAsymmetric { below, .. }, "below") => Some(below),
             (G::ZoneSlab { width, .. }, "width") => Some(width),
             (G::OffsetSolid { distance, .. }, "distance") => Some(distance),
             (G::OffsetCurve { distance, .. }, "distance") => Some(distance),
@@ -4990,10 +4997,11 @@
             .clone()
     }
 
-    /// Contract C1's THREE-STATE mapping at the EIGHT modify LENGTH slots —
-    /// `fillet` radius, `chamfer` distance, `chamfer_asymmetric` d1/d2,
-    /// `shell` thickness, `thicken` offset, `zone_slab` width, `offset_solid`
-    /// distance and `offset_curve` distance — asserted through
+    /// Contract C1's THREE-STATE mapping at the modify LENGTH slots of NINE
+    /// builtins — `fillet` radius, `chamfer` distance, `chamfer_asymmetric`
+    /// d1/d2, `shell` thickness, `thicken` offset, `thicken_asymmetric`
+    /// above/below, `zone_slab` width, `offset_solid` distance and
+    /// `offset_curve` distance — asserted through
     /// `compile_geometry_op`, the sole IR-build funnel (contract C2).
     ///
     /// This is β's primitive/profile table driven over γ's slot table rather
@@ -5202,6 +5210,67 @@
              single-slot calls; got: {diagnostics:?}"
         );
         for slot in ["d1", "d2"] {
+            assert!(
+                rejections
+                    .iter()
+                    .any(|d| d.message.contains(&format!("{slot} argument expects"))),
+                "the all-at-once report must name `{slot}`; got: {rejections:?}"
+            );
+        }
+        for rej in &rejections {
+            assert_eq!(rej.severity, reify_core::Severity::Error, "{rej:?}");
+            assert_eq!(
+                rej.code,
+                Some(reify_core::DiagnosticCode::DimensionedArgRejected),
+                "{rej:?}"
+            );
+        }
+    }
+
+    /// ALL-FAILURES-AT-ONCE for `thicken_asymmetric`: a bare `above` + `below`
+    /// must report BOTH slots in ONE build, so `modify_thicken_asymmetric`'s
+    /// single `required_length_values(["above","below"], …)` group read cannot
+    /// be split back into `?`-chained single-slot reads (which would report
+    /// only the first). The count is the load-bearing half, as in the
+    /// `chamfer_asymmetric` test above.
+    #[test]
+    fn compile_geometry_op_thicken_asymmetric_reports_both_bare_offsets_in_one_build() {
+        let values = ValueMap::new();
+        let step_handles = gamma_modify_step_handles();
+        let mut diagnostics: Vec<Diagnostic> = Vec::new();
+
+        let op = CompiledGeometryOp::Modify {
+            kind: reify_compiler::ModifyKind::ThickenAsymmetric,
+            target: reify_compiler::GeomRef::Step(0),
+            args: vec![
+                ("above".to_string(), literal_f64(0.004)),
+                ("below".to_string(), literal_f64(0.006)),
+            ],
+        };
+        let result = compile_geometry_op(
+            &op,
+            &values,
+            &step_handles,
+            &[],
+            &HashMap::new(),
+            &HashMap::new(),
+            &mut diagnostics,
+        );
+        assert!(
+            result.is_err(),
+            "a bare thicken_asymmetric offset pair must drop the op; got: {result:?}"
+        );
+
+        let rejections: Vec<&Diagnostic> = diagnostics
+            .iter()
+            .filter(|d| d.message.contains("argument expects Length"))
+            .collect();
+        assert_eq!(
+            rejections.len(),
+            2,
+            "BOTH `above` and `below` must be reported in ONE build; got: {diagnostics:?}"
+        );
+        for slot in ["above", "below"] {
             assert!(
                 rejections
                     .iter()
