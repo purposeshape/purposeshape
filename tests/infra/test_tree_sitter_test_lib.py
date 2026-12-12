@@ -13,8 +13,9 @@ lib's runner, ends with test_summary, and reads the exit status and output:
 - ts_case / ts_run_cases: a failing step names itself in run_all.sh's
   `  FAIL: <desc>` shape and later steps still report; a case that reaches no
   verdict (TS_INFRA_RC) ends the member with the infrastructure verdict unless
-  a FAIL was already recorded; each case's cleanup runs; and the #10144 guard
-  FAILs a case that leaves a tree-sitter-reify build input's mtime moved.
+  a FAIL was already recorded; each case's cleanup runs; and the guard FAILs a
+  case that leaves a tree-sitter-reify build input moved, rewritten or
+  replaced, even when its mtime is restored (#10144, #11181).
 - run_guarded_cargo_check and its assert adapter ts_assert_cargo: the 0 / 1 /
   TS_INFRA_RC contract, the column-0 cargo_timeout marker, and the killed
   command's output tail behind "  | ".
@@ -178,19 +179,14 @@ class InfraVerdictTest(LibTestCase):
 
 
 class BuildInputGuardTest(LibTestCase):
-    """#10144: a case that leaves a build input's mtime moved FAILs by name."""
+    """A case that leaves a build input moved, rewritten or replaced FAILs by
+    name, even with its mtime restored (#10144, #11181)."""
 
     def test_only_the_case_that_moved_a_build_input_fails(self):
         rc, out, _ = self.run_snippet(
             'case_moves_a_build_input() { touch "$TS_DIR/grammar.js"; }\n'
-            "case_restores_a_moved_build_input() {\n"
-            '    mv "$TS_DIR/grammar.js" "$TSL_TMP/grammar.js.moved"\n'
-            '    CLEANUP_ACTIONS+=("mv -f \'$TSL_TMP/grammar.js.moved\' '
-            "'$TS_DIR/grammar.js'\")\n"
-            "}\n"
             "case_passes() { return 0; }\n"
-            "ts_run_cases case_moves_a_build_input "
-            "case_restores_a_moved_build_input case_passes\n"
+            "ts_run_cases case_moves_a_build_input case_passes\n"
             "test_summary\n"
         )
         self.assertEqual(rc, 1, out)
@@ -199,6 +195,49 @@ class BuildInputGuardTest(LibTestCase):
         self.assertIn("case_moves_a_build_input", fails[0])
         self.assertIn(f"{self.ts}/grammar.js", out)
         self.assertTrue((self.ts / "grammar.js").is_file(), out)
+
+    def test_a_case_that_moves_a_build_input_aside_and_restores_it_fails_by_name(self):
+        rc, out, _ = self.run_snippet(
+            "case_moves_aside_and_restores() {\n"
+            '    mkdir "$TSL_TMP/aside" || return 1\n'
+            '    CLEANUP_ACTIONS+=("mv -f \'$TSL_TMP/aside/grammar.js\' '
+            "'$TS_DIR/grammar.js'\")\n"
+            '    mv "$TS_DIR/grammar.js" "$TSL_TMP/aside/" || return 1\n'
+            "}\n"
+            "ts_run_cases case_moves_aside_and_restores\n"
+            "test_summary\n"
+        )
+        self.assertEqual(rc, 1, out)
+        self.assertFailNames(out, "case_moves_aside_and_restores")
+        self.assertTrue((self.ts / "grammar.js").is_file(), out)
+
+    def test_a_rewrite_that_restores_the_mtime_fails_by_name(self):
+        rc, out, _ = self.run_snippet(
+            "case_rewrites_and_restores_the_mtime() {\n"
+            '    cp "$TS_DIR/build.rs" "$TSL_TMP/build.rs.copy" || return 1\n'
+            '    cat "$TSL_TMP/build.rs.copy" > "$TS_DIR/build.rs" || return 1\n'
+            f'    touch -d @{EPOCH_2020} "$TS_DIR/build.rs" || return 1\n'
+            "}\n"
+            "ts_run_cases case_rewrites_and_restores_the_mtime\n"
+            "test_summary\n"
+        )
+        self.assertEqual(rc, 1, out)
+        self.assertFailNames(out, "case_rewrites_and_restores_the_mtime")
+
+    def test_a_case_that_only_reads_the_build_inputs_passes(self):
+        rc, out, _ = self.run_snippet(
+            "case_reads_the_build_inputs() {\n"
+            "    local rel\n"
+            "    for rel in " + " ".join(BUILD_INPUTS) + "; do\n"
+            '        cat "$TS_DIR/$rel" > /dev/null || return 1\n'
+            "    done\n"
+            '    cp "$TS_DIR/grammar.js" "$TSL_TMP/grammar.js.copy" || return 1\n'
+            "}\n"
+            "ts_run_cases case_reads_the_build_inputs\n"
+            "test_summary\n"
+        )
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(FAIL_LINE.findall(out), [], out)
 
 
 class GuardedCargoCheckTest(LibTestCase):
