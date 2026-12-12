@@ -54,3 +54,69 @@ pub(crate) fn write_offenders(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Renders [`write_offenders`]'s output for `labelled`.
+    struct Offenders<'a>([(&'a str, &'a [String]); 3]);
+
+    impl fmt::Display for Offenders<'_> {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            write_offenders(f, self.0)
+        }
+    }
+
+    fn names(listed: &[&str]) -> Vec<String> {
+        listed.iter().map(|name| name.to_string()).collect()
+    }
+
+    // ── Partition::of() ──────────────────────────────────────────────────
+
+    #[test]
+    fn chained_sets_covering_exactly_the_declared_names_are_exact() {
+        let partition = Partition::of(["b", "a"].into_iter().chain(["c"]), &["c", "a", "b"]);
+        assert!(partition.is_exact());
+    }
+
+    #[test]
+    fn a_name_repeated_within_one_set_is_overlapping() {
+        let partition = Partition::of(["a", "a"].into_iter().chain(["b"]), &["a", "b"]);
+        assert_eq!(partition.overlapping, names(&["a"]));
+        assert!(partition.missing.is_empty() && partition.stale.is_empty());
+        assert!(!partition.is_exact());
+    }
+
+    #[test]
+    fn a_name_listed_three_times_is_reported_once() {
+        let partition = Partition::of(["gone", "gone", "gone"], &[]);
+        assert_eq!(partition.overlapping, names(&["gone"]));
+        assert_eq!(partition.stale, names(&["gone"]));
+    }
+
+    #[test]
+    fn each_offender_list_is_sorted() {
+        let partition = Partition::of(["y", "b", "x", "b", "a", "a"], &["b", "d", "c", "a"]);
+        assert_eq!(partition.overlapping, names(&["a", "b"]));
+        assert_eq!(partition.missing, names(&["c", "d"]));
+        assert_eq!(partition.stale, names(&["x", "y"]));
+    }
+
+    // ── write_offenders() ────────────────────────────────────────────────
+
+    #[test]
+    fn only_non_empty_offender_lists_are_written_in_order() {
+        let (first, third) = (names(&["a", "b"]), names(&["c"]));
+        let shown = Offenders([("first", &first), ("second", &[]), ("third", &third)]);
+        assert_eq!(shown.to_string(), " first: [a, b]; third: [c];");
+    }
+
+    #[test]
+    fn no_offenders_write_nothing() {
+        assert_eq!(
+            Offenders([("first", &[]), ("second", &[]), ("third", &[])]).to_string(),
+            ""
+        );
+    }
+}
