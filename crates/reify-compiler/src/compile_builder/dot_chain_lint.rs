@@ -169,162 +169,37 @@ fn walk_members(members: &[MemberDecl], diagnostics: &mut Vec<Diagnostic>) {
     });
 }
 
-/// Walk the expressions `member` carries itself. Nested member lists are NOT
-/// walked here; [`walk_members`] reaches them.
-///
-/// Visits:
-///   * `Param`: `annotations[*].args` + `default` + `where_clause.condition`.
-///   * `Let`: `annotations[*].args` + `value` + `where_clause.condition`.
-///   * `Constraint` (bare-expression form): `expr` + `where_clause.condition`.
-///   * `ConstraintInst`: `args[*].1` + `where_clause.condition`.
-///   * `Sub`: `args[*].1` + `where_clause.condition`.
-///   * `Minimize`/`Maximize`: `expr` + `where_clause.condition`.
-///   * `GuardedGroup`: `condition`.
-///   * `Port`: `frame_expr`.
-///   * `MatchArmDeclGroup`: `discriminant`.
-///   * `Connect`: `left.expr`, `right.expr`, `params[*].1`.
-///   * `Chain`: each `elements[*]`.
-///   * `ForallConnect`: `collection` + every body expr (delegated to
-///     [`super::forall_walk::walk_forall_connect_body`]).
-///   * `ForallConstraint`: `collection` + every body expr (delegated to
-///     [`super::forall_walk::walk_forall_constraint_body`]).
-///   * `Sketch`: no own expressions; its body is reached via [`walk_members`].
-///   * `AssociatedType`/`MetaBlock`: no expressions, no-op.
-///
-/// The match has no `_` wildcard: reify-ast's walker forces the recursion
-/// decision for a new `MemberDecl` variant, and this match forces its
-/// expression decision.
+/// Walk the expressions `member` carries itself: those
+/// [`MemberDecl::for_each_direct_expr`] enumerates, plus a param's or let's
+/// annotation args and everything inside a trait fn, which it excludes. Nested
+/// member lists are NOT walked here; [`walk_members`] reaches them.
 fn walk_member_own_exprs(member: &MemberDecl, diagnostics: &mut Vec<Diagnostic>) {
     match member {
-        // Relate-block relations are ordinary expressions — walk them so
-        // dot-chain lints apply inside `relate { … }` too (task δ 4384).
-        MemberDecl::Relate(r) => {
-            for rel in &r.relations {
-                walk_expr(rel, diagnostics);
-            }
+        MemberDecl::Param(p) => walk_annotations(&p.annotations, diagnostics),
+        MemberDecl::Let(l) => walk_annotations(&l.annotations, diagnostics),
+        MemberDecl::Fn(f) => walk_fn_member(f, diagnostics),
+        _ => {}
+    }
+    member.for_each_direct_expr(&mut |expr| walk_expr(expr, diagnostics));
+}
+
+/// Walk a trait associated fn (task ζ 3941): each param default, each body
+/// let's value and `where` condition, and the result expression. A bodyless
+/// required trait fn contributes only its param defaults.
+fn walk_fn_member(f: &reify_ast::FnDef, diagnostics: &mut Vec<Diagnostic>) {
+    for param in &f.params {
+        if let Some(default) = &param.default {
+            walk_expr(default, diagnostics);
         }
-        MemberDecl::Param(p) => {
-            walk_annotations(&p.annotations, diagnostics);
-            if let Some(default) = &p.default {
-                walk_expr(default, diagnostics);
-            }
-            if let Some(wc) = &p.where_clause {
+    }
+    if let Some(body) = &f.body {
+        for let_decl in &body.let_bindings {
+            walk_expr(&let_decl.value, diagnostics);
+            if let Some(wc) = &let_decl.where_clause {
                 walk_expr(&wc.condition, diagnostics);
             }
         }
-        MemberDecl::Let(l) => {
-            walk_annotations(&l.annotations, diagnostics);
-            walk_expr(&l.value, diagnostics);
-            if let Some(wc) = &l.where_clause {
-                walk_expr(&wc.condition, diagnostics);
-            }
-        }
-        MemberDecl::Constraint(c) => {
-            walk_expr(&c.expr, diagnostics);
-            if let Some(wc) = &c.where_clause {
-                walk_expr(&wc.condition, diagnostics);
-            }
-        }
-        MemberDecl::ConstraintInst(c) => {
-            for (_, expr) in &c.args {
-                walk_expr(expr, diagnostics);
-            }
-            if let Some(wc) = &c.where_clause {
-                walk_expr(&wc.condition, diagnostics);
-            }
-        }
-        MemberDecl::PurposeApplication(p) => {
-            for expr in &p.args {
-                walk_expr(expr, diagnostics);
-            }
-            if let Some(wc) = &p.where_clause {
-                walk_expr(&wc.condition, diagnostics);
-            }
-        }
-        MemberDecl::Sub(s) => {
-            for (_, expr) in &s.args {
-                walk_expr(expr, diagnostics);
-            }
-            if let Some(wc) = &s.where_clause {
-                walk_expr(&wc.condition, diagnostics);
-            }
-        }
-        MemberDecl::Minimize(m) => {
-            walk_expr(&m.expr, diagnostics);
-            if let Some(wc) = &m.where_clause {
-                walk_expr(&wc.condition, diagnostics);
-            }
-        }
-        MemberDecl::Maximize(m) => {
-            walk_expr(&m.expr, diagnostics);
-            if let Some(wc) = &m.where_clause {
-                walk_expr(&wc.condition, diagnostics);
-            }
-        }
-        MemberDecl::GuardedGroup(g) => walk_expr(&g.condition, diagnostics),
-        MemberDecl::Port(p) => {
-            if let Some(frame) = &p.frame_expr {
-                walk_expr(frame, diagnostics);
-            }
-        }
-        MemberDecl::MatchArmDeclGroup(g) => walk_expr(&g.discriminant, diagnostics),
-        MemberDecl::Connect(c) => {
-            walk_expr(&c.left.expr, diagnostics);
-            walk_expr(&c.right.expr, diagnostics);
-            for (_, expr) in &c.params {
-                walk_expr(expr, diagnostics);
-            }
-        }
-        MemberDecl::Chain(c) => {
-            for elem in &c.elements {
-                walk_expr(elem, diagnostics);
-            }
-        }
-        MemberDecl::ForallConnect(f) => {
-            walk_expr(&f.collection, diagnostics);
-            super::forall_walk::walk_forall_connect_body(&f.body, |expr| {
-                walk_expr(expr, diagnostics);
-            });
-        }
-        MemberDecl::ForallConstraint(f) => {
-            walk_expr(&f.collection, diagnostics);
-            super::forall_walk::walk_forall_constraint_body(&f.body, |expr| {
-                walk_expr(expr, diagnostics);
-            });
-        }
-        // Trait associated-fn bodies (task ζ 3941). ζ makes trait-fn bodies
-        // live, so the deep-dot-chain lint now recurses into every
-        // expression-bearing position of the fn: each param default, each
-        // let-binding value (and its where-clause condition), and the result
-        // expression. A bodyless required trait fn (`fn req(self) -> Real`
-        // with no `{ … }`) has `body: None` and contributes no expressions.
-        //
-        // NOTE: `shadow_lint.rs::walk_members_depth` makes the same
-        // per-member expression decisions; a newly added expression-bearing
-        // member kind must be handled in both. Only those decisions are
-        // duplicated: this lint takes its recursion from reify-ast, but
-        // shadow_lint still hand-rolls its own, because it pushes a scope
-        // frame per nested body.
-        MemberDecl::Fn(f) => {
-            for param in &f.params {
-                if let Some(default) = &param.default {
-                    walk_expr(default, diagnostics);
-                }
-            }
-            if let Some(body) = &f.body {
-                for let_decl in &body.let_bindings {
-                    walk_expr(&let_decl.value, diagnostics);
-                    if let Some(wc) = &let_decl.where_clause {
-                        walk_expr(&wc.condition, diagnostics);
-                    }
-                }
-                walk_expr(&body.result_expr, diagnostics);
-            }
-        }
-        // No expression of its own; `walk_members` reaches its body.
-        MemberDecl::Sketch(_) => {}
-        // Members with no embedded expressions.
-        MemberDecl::AssociatedType(_) | MemberDecl::MetaBlock(_) => {}
+        walk_expr(&body.result_expr, diagnostics);
     }
 }
 
