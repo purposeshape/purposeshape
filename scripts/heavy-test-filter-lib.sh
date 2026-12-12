@@ -4,18 +4,17 @@
 # docs/prds/offline-deep-test-lane.md §3/DA4).
 #
 # This library is the SINGLE definition of the `heavy` binary-level nextest
-# filter expression. It is sourced by:
-#   - scripts/reify_verify      reads the export (build.py, HEAVY_FILTER) and
-#                               renders it as -E "(<heavy>)" or -E "not (<heavy>)"
-#                               (render.py). Which view, if either, a role's
-#                               nextest passes receive is policy.heavy_partition
-#                               over ROLE_TABLE's `heavy` field; resolved per role
-#                               by `scripts/verify.sh --print-role-policy`.
-#   - tests/infra/test_heavy_filter_atoms.sh (A1)      resolve-to-disk drift-guard
-#   - tests/infra/test_verify_offline_partition.sh (A6) partition drift-guard
-# so the heavy-only view and the negated view can never drift apart from one
+# filter expression. Its production reader is scripts/reify_verify, which reads
+# the export (build.py, HEAVY_FILTER) and renders it as -E "(<heavy>)" or
+# -E "not (<heavy>)" (render.py). Which view, if either, a role's nextest passes
+# receive is policy.heavy_partition over ROLE_TABLE's `heavy` field; resolved
+# per role by `scripts/verify.sh --print-role-policy`.
+# The heavy-only view and the negated view can never drift apart from one
 # another — both read this one positive expression; render.py derives the
 # negation at the consumer rather than storing a second expression.
+#
+# The infra guards that read this file are deliberately not listed here; list
+# them with: git grep -l heavy-test-filter-lib.sh -- tests/infra
 #
 # Designed to be sourced, not executed directly:
 #   source "$(dirname "${BASH_SOURCE[0]}")/heavy-test-filter-lib.sh"
@@ -26,13 +25,12 @@
 #                                expression (`package(X) & binary(Y)` atoms).
 #                                Each atom MUST resolve to a real
 #                                crates/<pkg>/tests/<bin>.rs file on disk (see
-#                                the A1 drift-guard). The drift-guard's
-#                                resolve-to-disk check assumes the Cargo
+#                                tests/infra/test_heavy_filter_atoms.sh). That
+#                                guard's resolve-to-disk check assumes the Cargo
 #                                package name equals its crates/ directory
 #                                name -- if a future atom's package lives in a
-#                                differently-named directory, see the caveat
-#                                note in tests/infra/test_heavy_filter_atoms.sh
-#                                (Assertion E) before adding it here.
+#                                differently-named directory, see its caveat
+#                                note (Assertion E) before adding it here.
 #
 # Safe to source multiple times: this file only defines/exports one constant
 # and has no other side effects.
