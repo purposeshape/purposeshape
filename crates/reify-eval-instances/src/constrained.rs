@@ -27,13 +27,12 @@
 //! refusal from a failure, so it blocks the holder whatever a candidate
 //! after it answers, and which of the two the holder answers can turn on
 //! the order its subs are declared in; neither is a wrong value. A
-//! member at or below an alternative is θ₂'s (#10648), which builds no
-//! unit for it, so what a constraint there can read, and what an instance
-//! written there or made by a unit there is given, is unknown; and a unit
-//! of the holder's text that may make instances and can read the member
-//! is not built (#11501). Either is refused, unless a present constraint
-//! answers first. Otherwise a constraint whose presence is undetermined leaves the
-//! node undefined, of that guard's class, and with none it is false.
+//! constraint written in an else branch or a match arm is present under
+//! its guard tests as any guarded one is. A unit of the holder's text that
+//! may make instances and can read the member is not built (#11501), and
+//! is refused unless a present constraint answers first. Otherwise a
+//! constraint whose presence is undetermined leaves the node undefined, of
+//! that guard's class, and with none it is false.
 //!
 //! The constraints a holder's declarer writes in its braces, and a
 //! purpose's, are never visited: they are not in the text of the holder's
@@ -42,7 +41,7 @@
 
 use reify_core::{DefinitionName, PathElement, PathName};
 use reify_eval_core::{Cx, Hash128, Kind, KindId, Produced, Ref};
-use reify_eval_source::{MemberKind, MemberTable, Readable, WrittenReads, written_with_braces};
+use reify_eval_source::{MemberTable, Readable, WrittenReads, written_with_braces};
 use reify_ir::Value;
 
 use crate::cause::{Class, Undefined};
@@ -91,12 +90,10 @@ async fn constrained(cx: &Cx) -> Result<Produced<CellResult>, Produced<CellResul
     Ok(found.answer())
 }
 
-/// A constraint that can read the subject, or may.
-enum Constraint {
-    /// Present while each of these guard cells, outermost first, holds.
-    Under(Vec<GuardCell>),
-    /// At or below an alternative, θ₂'s (#10648), of this kind.
-    InAlternative(MemberKind),
+/// A constraint that can read the subject, present while each of its guard
+/// cells, outermost first, holds under its test.
+struct Constraint {
+    guards: Vec<GuardCell>,
 }
 
 /// What may make the subject constrained, in the order it is visited.
@@ -151,10 +148,7 @@ fn counted(table: &MemberTable, definition: &DefinitionName, subject: &PathName)
 
 /// The constraints of `table`, written at `site` and declared by the
 /// instance at `base`, whose reads, in the table's numbering, `reads` gives,
-/// that can read `subject`, and every member at or below an alternative,
-/// for which the second output builds no unit: what a constraint there can
-/// read is unknown, and so is what an instance written there, or one a
-/// unit there may make, is given.
+/// that can read `subject`, each under its guard tests.
 ///
 /// # Panics
 ///
@@ -180,11 +174,9 @@ fn reading(
                     .get(k - 1)
                     .expect("each constraint's reads are recorded")
             });
-            if placement.in_alternative {
-                found.push(Constraint::InAlternative(member.kind));
-            } else if read.is_some_and(|read| read.cells.contains(subject.as_str())) {
+            if read.is_some_and(|read| read.cells.contains(subject.as_str())) {
                 let guards = guards::below(base, &placement.under(site, member.guard));
-                found.push(Constraint::Under(guards));
+                found.push(Constraint { guards });
             }
         },
     );
@@ -253,20 +245,11 @@ impl Found {
         cx: &Cx,
         constraint: Constraint,
     ) -> Result<bool, Produced<CellResult>> {
-        match constraint {
-            Constraint::InAlternative(member) => {
-                self.refuse(InstanceFailure::NoKindSupplied {
-                    member,
-                    under_guard: true,
-                });
-                Ok(false)
-            }
-            Constraint::Under(guards) => match guards::read_list(cx, guards).await {
-                Guarded::Holds => Ok(true),
-                Guarded::DoesNotHold => Ok(false),
-                Guarded::Undetermined { at, class } => Ok(self.undetermined(at, class)),
-                Guarded::Failed(at) => Err(core_seam::blocked_by(at)),
-            },
+        match guards::read_list(cx, constraint.guards).await {
+            Guarded::Holds => Ok(true),
+            Guarded::DoesNotHold => Ok(false),
+            Guarded::Undetermined { at, class } => Ok(self.undetermined(at, class)),
+            Guarded::Failed(at) => Err(core_seam::blocked_by(at)),
         }
     }
 

@@ -3,12 +3,13 @@
 //!
 //! An instance declares one child per named member, the names inside a
 //! group's branches included, at the place of the name's first declaration.
-//! Every member is declared under the guards it is written under, outermost
-//! first and its own last, and reads them before anything else
-//! ([`crate::guards`]); a sub's instance reads its guards before its table.
-//! A name declared at or below an else branch or a match arm, or declared
-//! more than once where any declaration is guarded, answers no-kind-supplied
-//! under a guard: those are θ₂'s (#10648). Otherwise the name's last
+//! Every member is declared under the guard tests it is written under,
+//! outermost first and its own last: an else branch's member under its
+//! block's guard false, a match arm's under the discriminant being one of
+//! the arm's variants. It reads them before anything else
+//! ([`crate::declaration_choice`]); a sub's instance reads them before its
+//! table. A name declared more than once where any declaration is guarded
+//! answers no-kind-supplied under a guard (θ₂, #10648). Otherwise the name's last
 //! declaration decides, and its row of the table of member kinds gives the
 //! kind that evaluates it; an empty row answers no-kind-supplied. The member
 //! table lists a name once where the definition re-declares an inherited
@@ -34,9 +35,8 @@
 //! verdict (PRD 5.3), numbered by its position among them in table order,
 //! the members inside branches included, so the members inherited from
 //! traits come first, as the member table lists them. A constraint is
-//! evaluated under its guards; one at or below an alternative answers
-//! no-kind-supplied under a guard, and one whose row is empty, or that has
-//! no unit, no-kind-supplied; each keeps its `k`, so a later kind numbers
+//! evaluated under its guard tests; one whose row is empty, or that has no
+//! unit, answers no-kind-supplied; each keeps its `k`, so a later kind numbers
 //! nothing anew. A forall block is numbered among them. It is evaluated by
 //! the forall-block kind where it ranges over a collection (below the
 //! instance, or, written in braces, below the writer), by the forall-values
@@ -54,8 +54,9 @@
 //!
 //! An instance declares `/guard[k]` for each guard its table numbers (PRD
 //! 5.4): a cell of the guard's unit, read at the instance, declared under
-//! the guards enclosing it. A guard at or below an alternative has no unit
-//! and answers no-kind-supplied under a guard.
+//! the tests enclosing it. A guard with no unit answers, written in braces,
+//! the failure naming what was written with no unit, and in a definition's
+//! text no-kind-supplied.
 //!
 //! A sub's instance, or a keyed collection's element, also declares what
 //! its declarer wrote in its braces, by the same code as its definition's
@@ -819,7 +820,7 @@ fn declared_constraints(
         &mut |member, placement| {
             if member.kind.gives_verdict() {
                 constraints.push(DeclaredConstraint {
-                    evaluated_by: constraint_evaluation(member, placement, member_kinds, site),
+                    evaluated_by: constraint_evaluation(member, member_kinds, site),
                     guards: placement.under(site, member.guard),
                 });
             }
@@ -828,21 +829,17 @@ fn declared_constraints(
     constraints
 }
 
-/// How the constraint `member`, written at `site` and `placement`, is
-/// evaluated: by the constraint kind where its row gives that kind and it
+/// How the constraint `member`, written at `site`, is evaluated: by the
+/// constraint kind where its row gives that kind and it
 /// has a unit; where its row gives the forall-block kind and it has a unit,
 /// by what it is written as ([`ConstraintForm`]): by that kind when it
 /// ranges over a collection path, and by the forall-values kind when it
 /// ranges over the values of a unit.
 fn constraint_evaluation(
     member: &Member,
-    placement: &Placement,
     member_kinds: &MemberKinds,
     site: TableSite<'_>,
 ) -> ConstraintEvaluation {
-    if placement.in_alternative {
-        return ConstraintEvaluation::Failure(no_kind_supplied(member, true));
-    }
     match (member_kinds.recipe(member.kind), member.unit) {
         (Some(kind), Some(unit)) if kind == kind_ids::CONSTRAINT => {
             ConstraintEvaluation::Constraint(site.constraint(unit))
@@ -913,7 +910,7 @@ fn declared_counts(
             }
             counts.push(DeclaredCount {
                 collection: collection.clone(),
-                evaluated_by: count_evaluation(member, placement, member_kinds, site),
+                evaluated_by: count_evaluation(member, member_kinds, site),
                 guards: placement.under(site, member.guard),
             });
         },
@@ -921,18 +918,14 @@ fn declared_counts(
     counts
 }
 
-/// How the count cell the count constraint `member`, written at `site` and
-/// `placement`, gives is evaluated: a cell of its unit where its row gives
-/// the cell kind.
+/// How the count cell the count constraint `member`, written at `site`,
+/// gives is evaluated: a cell of its unit where its row gives the cell
+/// kind.
 fn count_evaluation(
     member: &Member,
-    placement: &Placement,
     member_kinds: &MemberKinds,
     site: TableSite<'_>,
 ) -> Evaluation {
-    if placement.in_alternative {
-        return Evaluation::Failure(no_kind_supplied(member, true));
-    }
     match (member_kinds.recipe(member.kind), member.unit) {
         (Some(kind), Some(unit)) if kind == kind_ids::CELL => {
             Evaluation::Cell(site.cell(unit, AutosAt::of_own_unit(member)))
@@ -941,9 +934,10 @@ fn count_evaluation(
     }
 }
 
-/// The guard cell of each guard `table`, written at `site`, numbers: a
-/// cell of its unit, read at the instance, or, at or below an alternative,
-/// a guard of θ₂'s with no unit.
+/// The guard cell of each guard `table`, written at `site`, numbers, under
+/// the tests enclosing it: a cell of its unit, read at the instance. With
+/// no unit, a guard written in braces answers that its writer wrote it with
+/// none, and one of a definition's text that no kind evaluates it.
 fn declared_guards(table: &MemberTable, site: TableSite<'_>) -> Vec<DeclaredGuard> {
     let mut guards = Vec::new();
     each_member(
@@ -955,19 +949,17 @@ fn declared_guards(table: &MemberTable, site: TableSite<'_>) -> Vec<DeclaredGuar
                 return;
             };
             let evaluated_by = match guard.unit {
-                Some(unit) if !placement.in_alternative => Evaluation::Cell(site.cell(unit, None)),
-                None if !placement.in_alternative && site.in_braces() => {
-                    Evaluation::Failure(written_with_no_unit())
-                }
-                _ => Evaluation::Failure(InstanceFailure::NoKindSupplied {
+                Some(unit) => Evaluation::Cell(site.cell(unit, None)),
+                None if site.in_braces() => Evaluation::Failure(written_with_no_unit()),
+                None => Evaluation::Failure(InstanceFailure::NoKindSupplied {
                     member: MemberKind::Cell,
-                    under_guard: true,
+                    under_guard: false,
                 }),
             };
             guards.push(DeclaredGuard {
                 k: guard.index,
                 evaluated_by,
-                guards: placement.guards.clone(),
+                guards: placement.tests.clone(),
             });
         },
     );
@@ -1010,12 +1002,12 @@ impl Role {
 }
 
 /// How `name`, with `declarations`, is evaluated in `scope`, the guard
-/// cells it is declared under, and its role. One declaration outside an
-/// alternative is evaluated by its row under its guards. A name of θ₂'s
-/// answers no-kind-supplied under a guard, taking every role any of its
-/// declarations declares: one declared in an alternative, under the guards
-/// enclosing it, or one declared more than once where any declaration is
-/// guarded, under none (rule E). Otherwise the last declaration decides.
+/// tests it is declared under, and its role. One declaration is evaluated
+/// by its row under its tests, an else branch's or a match arm's included.
+/// A name declared more than once where any declaration is guarded answers
+/// no-kind-supplied under a guard, under no test, taking every role any of
+/// its declarations declares (rule E, θ₂). Otherwise the last declaration
+/// decides.
 fn evaluation(
     name: &PathName,
     declarations: &[(&Member, Placement)],
@@ -1023,10 +1015,6 @@ fn evaluation(
     scope: &Scope<'_>,
 ) -> (Evaluation, Vec<GuardTest>, Role) {
     if let [(member, placement)] = declarations {
-        if placement.in_alternative {
-            let failure = Evaluation::Failure(no_kind_supplied(member, true));
-            return (failure, placement.guards.clone(), Role::of(member));
-        }
         let guards = placement.under(scope.site, member.guard);
         return (
             by_row(name, member, member_kinds, scope),
@@ -1256,7 +1244,7 @@ fn written_with_no_unit() -> InstanceFailure {
 mod tests {
     use reify_core::PathName;
     use reify_eval_core::{Binding, Declaration, Kind, KindId, Ref, Step};
-    use reify_eval_source::{DefinitionList, InstanceQuery, MemberKind};
+    use reify_eval_source::{BranchCondition, DefinitionList, InstanceQuery, MemberKind};
 
     use super::{InstanceKind, PresentInstance, Written};
     use crate::declarations::{self, AsValueReads, CellSource, UnitPlace};
@@ -1822,23 +1810,32 @@ mod tests {
         );
     }
 
+    /// An application in an else branch is declared as the unguarded one
+    /// is, under its block's guard false.
     #[test]
-    fn a_purpose_applied_in_an_else_branch_answers_no_kind_supplied_under_a_guard() {
+    fn a_purpose_applied_in_an_else_branch_is_declared_under_its_guard_false() {
         const ELSE: &str = "purpose thin(subject : Structure) { constraint subject.t < 4mm }\n\
                             structure def P { param t : Length = 3mm }\nstructure def A { param \
-                            on : Bool = true  sub p : P  where on { purpose thin(self.p) } else \
-                            { purpose thin(self.p) } }\n";
+                            on : Bool = true  sub p : P  purpose thin(self.p)  where on { purpose \
+                            thin(self.p) } else { purpose thin(self.p) } }\n";
         let a = instance_of(&compiled(ELSE), "A", true);
         assert_eq!(
             purpose_steps(&a),
-            [step_map::purpose(0), step_map::purpose(1)]
+            [
+                step_map::purpose(0),
+                step_map::purpose(1),
+                step_map::purpose(2)
+            ]
         );
+        let unguarded = InstanceKind::declares(&a, &step_map::purpose(0))
+            .expect("the first application is declared");
+        let on_false = GuardTest {
+            guard: step_map::guard(0),
+            condition: BranchCondition::GuardFalse,
+        };
         assert_eq!(
-            InstanceKind::declares(&a, &step_map::purpose(1)),
-            Some(declarations::unsupplied(&InstanceFailure::NoKindSupplied {
-                member: MemberKind::AppliedPurpose,
-                under_guard: true,
-            }))
+            InstanceKind::declares(&a, &step_map::purpose(2)),
+            Some(declarations::under_choice(unguarded, &[vec![on_false]]))
         );
     }
 

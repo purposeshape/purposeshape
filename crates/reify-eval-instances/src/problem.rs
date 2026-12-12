@@ -11,9 +11,10 @@ use std::hash::{Hash, Hasher};
 
 use reify_core::{AutoSite, DefinitionName, PathKey, PathName};
 use reify_eval_core::{Hash128, InputKey, Step};
-use reify_eval_source::{Argument, MemberTable, Sense};
+use reify_eval_source::{Argument, BranchCondition, MemberTable, Sense};
 
 use crate::content::{content_of, hash_arguments, hash_table};
+use crate::guards::GuardTest;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
 pub(crate) struct Problem {
@@ -30,17 +31,53 @@ impl Problem {
     }
 }
 
-/// A guard cell, by the core steps from the problem's instance down to it:
-/// one step for the instance's own, more for one its child holds.
+/// A guard cell, by the core steps from the problem's instance down to it,
+/// one step for the instance's own, more for one its child holds; and the
+/// condition under which it holds.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct GuardAt {
     pub(crate) steps: Vec<Step>,
+    pub(crate) condition: BranchCondition,
 }
 
 impl GuardAt {
-    /// The instance's own guard cell at `step`.
+    /// The instance's own guard cell at `step`, holding where it is true.
     pub(crate) fn own(step: Step) -> Self {
-        Self { steps: vec![step] }
+        Self::holding(vec![step])
+    }
+
+    /// The guard cell at `steps`, holding where it is true.
+    pub(crate) fn holding(steps: Vec<Step>) -> Self {
+        Self {
+            steps,
+            condition: BranchCondition::GuardTrue,
+        }
+    }
+
+    /// The instance's own guard cell `test` reads, holding as it says.
+    pub(crate) fn tested(test: GuardTest) -> Self {
+        Self {
+            steps: vec![test.guard],
+            condition: test.condition,
+        }
+    }
+
+    /// The test this guard is: its cell's step, the last of `steps`, read
+    /// under its condition.
+    ///
+    /// # Panics
+    ///
+    /// If it has no step: a guard cell is a step or more below its
+    /// instance.
+    pub(crate) fn test(&self) -> GuardTest {
+        GuardTest {
+            guard: self
+                .steps
+                .last()
+                .expect("a guard cell is a step or more below its instance")
+                .clone(),
+            condition: self.condition.clone(),
+        }
     }
 }
 

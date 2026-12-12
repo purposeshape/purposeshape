@@ -5,15 +5,14 @@
 //! value, or in a sub's call-form argument (reify-eval-source's
 //! `auto_anchors`). Each is an unknown of the instance whose text wrote it,
 //! a cell at `/auto[site]` below that instance ([`crate::auto_sites`]),
-//! present under the guards of the member it is written in or for, and an
-//! argument written in braces under its own braces guard too, a cell of the
-//! instance it is written for.
+//! present under the guard tests of the member it is written in or for, an
+//! else branch's or a match arm's included, and an argument written in
+//! braces under its own braces guard too, a cell of the instance it is
+//! written for.
 //!
 //! This is the one enumeration of them: the instance declares a cell for
 //! each, and its problem lists each, so the two agree by construction, as
-//! [`crate::placement`] makes them agree on guards. A member at or below an
-//! alternative writes none here: the instance answers it no-kind-supplied
-//! and its problem is refused.
+//! [`crate::placement`] makes them agree on guards.
 
 use reify_core::{AutoSite, PathElement, PathKey};
 use reify_eval_core::Step;
@@ -47,11 +46,7 @@ pub(crate) fn of_table(table: &MemberTable, site: TableSite<'_>) -> Vec<Argument
         table,
         site,
         &Placement::default(),
-        &mut |member, placement| {
-            if !placement.in_alternative {
-                unknowns.extend(of_member(member, placement, site));
-            }
-        },
+        &mut |member, placement| unknowns.extend(of_member(member, placement, site)),
     );
     unknowns
 }
@@ -129,6 +124,7 @@ pub(crate) fn of_member(
 #[cfg(test)]
 mod tests {
     use reify_core::{AutoAnchor, AutoSite, AutoSiteSegment, CallChain, PathKey, PathName};
+    use reify_eval_source::BranchCondition;
 
     use super::of_table;
     use crate::guards::GuardTest;
@@ -155,6 +151,14 @@ mod tests {
 
     fn name(text: &str) -> PathName {
         PathName::new(text).expect("an identifier")
+    }
+
+    /// The test that the guard `k` of the definition is false.
+    fn else_of(k: u64) -> GuardTest {
+        GuardTest {
+            guard: step_map::guard(k),
+            condition: BranchCondition::GuardFalse,
+        }
     }
 
     #[test]
@@ -190,13 +194,14 @@ mod tests {
                     vec![GuardTest::holding(step_map::guard(0))],
                     None
                 ),
+                (site_of(&name("d"), None, &len), vec![else_of(0)], None),
                 (
                     site_of(&name("vents"), Some(&PathKey::new("k")), &len),
                     vec![],
                     None
                 ),
             ],
-            "`d`, in an else branch, writes none"
+            "`d`, in an else branch, writes one under its guard false"
         );
     }
 
@@ -251,8 +256,9 @@ mod tests {
                     vec![GuardTest::holding(step_map::guard(1))],
                     None
                 ),
+                (constructor_site("y", None), vec![else_of(1)], None),
             ],
-            "`y`, in an else branch, writes none"
+            "`y`, in an else branch, writes one under its guard false"
         );
     }
 }

@@ -6,9 +6,9 @@
 //! numbers come from [`crate::placement`], as the instance's do.
 //!
 //! A problem it cannot list whole is refused, never listed in part: an
-//! unknown the member table marks unlisted answers `Unbuilt::Unknown`, and
-//! an unknown, constraint, objective or child at or below an alternative,
-//! which θ₂ (#10648) builds, answers `no-kind-supplied` under a guard.
+//! unknown the member table marks unlisted answers `Unbuilt::Unknown`. An
+//! unknown, constraint, objective or child written in an else branch or a
+//! match arm is listed under its guard tests as any guarded one is.
 //!
 //! An instance made by an expression lists its problem as any instance
 //! does: each parameter it was made with is given, under no guard, so it is
@@ -163,21 +163,10 @@ impl Listing<'_> {
     ) -> Result<(), InstanceFailure> {
         let child = matches!(member.kind, MemberKind::Sub | MemberKind::Collection);
         let written = argument_unknowns::of_member(member, placement, site);
-        let listed = member.unknown
-            || member.kind.gives_verdict()
-            || member.objective.is_some()
-            || child
-            || !written.is_empty();
-        if listed && placement.in_alternative {
-            return Err(InstanceFailure::NoKindSupplied {
-                member: member.kind,
-                under_guard: true,
-            });
-        }
         let guards: Vec<GuardAt> = placement
             .under(site, member.guard)
             .into_iter()
-            .map(|test| GuardAt::own(test.guard))
+            .map(GuardAt::tested)
             .collect();
         if member.kind.gives_verdict() {
             let at = if site.in_braces() {
@@ -312,13 +301,14 @@ impl Listing<'_> {
 /// The unknown `written` is, present under the guards of the member it is
 /// written in or for and its own braces guard.
 fn argument_unknown(written: &ArgumentUnknown) -> ProblemUnknown {
-    let own_guard = written.written_under.clone().map(|steps| GuardAt { steps });
+    let own_guard = written.written_under.clone().map(GuardAt::holding);
     ProblemUnknown {
         at: UnknownAt::Argument(written.site.clone()),
         guards: written
             .guards
             .iter()
-            .map(|test| GuardAt::own(test.guard.clone()))
+            .cloned()
+            .map(GuardAt::tested)
             .chain(own_guard)
             .collect(),
         given_under: None,
@@ -353,7 +343,7 @@ fn outside(
 #[cfg(test)]
 mod tests {
     use reify_core::{AutoAnchor, AutoSite, AutoSiteSegment, CallChain, PathKey, PathName};
-    use reify_eval_source::{Argument, DefinitionList, MemberKind, Sense};
+    use reify_eval_source::{Argument, BranchCondition, DefinitionList, MemberKind, Sense};
 
     use super::problem_of;
     use crate::failure::{InstanceFailure, Unbuilt};
@@ -550,9 +540,10 @@ mod tests {
             .expect("while the guard holds, `gap` is the writer's unknown");
         assert_eq!(
             written.guards,
-            [GuardAt {
-                steps: vec![member_step("asm"), step_map::braces_guard(0)]
-            }]
+            [GuardAt::holding(vec![
+                member_step("asm"),
+                step_map::braces_guard(0)
+            ])]
         );
     }
 
@@ -753,27 +744,53 @@ mod tests {
         );
     }
 
+    /// An unknown or a constraint written in an else branch is listed under
+    /// its block's guard false, and a child written in a match arm under the
+    /// match's discriminant being one of the arm's variants.
     #[test]
-    fn what_an_alternative_holds_refuses_the_problem() {
+    fn what_an_alternative_holds_is_listed_under_its_branch_test() {
         let definitions = compiled(
-            "structure def Alt {\n    param c : Bool = true\n    where c { let a : Length = 1mm \
+            "enum Shape { Round, Square }\n\
+             structure def Alt {\n    param c : Bool = true\n    where c { let a : Length = 1mm \
              } else { let u : Length = auto }\n}\n\
              structure def Checked {\n    param c : Bool = true\n    where c { let a : Length = \
-             1mm } else { constraint 2mm >= 1mm }\n}\n",
+             1mm } else { constraint 2mm >= 1mm }\n}\n\
+             structure def Disc { param d : Length = 1mm }\n\
+             structure def Matched {\n    param s : Shape = Shape.Round\n    match s {\n        \
+             Round => sub r : Disc,\n        Square => sub q : Disc\n    }\n}\n",
         );
-        for (definition, member) in [
-            ("Alt", MemberKind::Cell),
-            ("Checked", MemberKind::Constraint),
-        ] {
-            assert_eq!(
-                problem(&definitions, definition, None).err(),
-                Some(InstanceFailure::NoKindSupplied {
-                    member,
-                    under_guard: true
-                }),
-                "{definition}"
-            );
-        }
+        let listed = |definition: &str| {
+            problem(&definitions, definition, None)
+                .unwrap_or_else(|failure| panic!("{definition}'s problem is listed: {failure:?}"))
+        };
+        let c_false = GuardAt {
+            steps: vec![step_map::guard(0)],
+            condition: BranchCondition::GuardFalse,
+        };
+        let alt = listed("Alt");
+        let u = unknown_at(&alt, &UnknownAt::Member(member_step("u")))
+            .expect("the else branch's unknown `u` is listed");
+        assert_eq!(u.guards, std::slice::from_ref(&c_false));
+        let checked = listed("Checked");
+        let constraints: Vec<_> = checked
+            .constraints
+            .iter()
+            .map(|constraint| (constraint.at.clone(), constraint.guards.clone()))
+            .collect();
+        assert_eq!(constraints, [(step_map::constraint(0), vec![c_false])]);
+        let matched = listed("Matched");
+        let r = matched
+            .children
+            .iter()
+            .find(|child| child.member == name("r"))
+            .expect("the arm's sub `r` is listed");
+        assert_eq!(
+            r.guards,
+            [GuardAt {
+                steps: vec![step_map::guard(0)],
+                condition: BranchCondition::GuardIsOneOf(vec![name("Round")]),
+            }]
+        );
     }
 
     /// An instance made by an expression lists its problem: a parameter it

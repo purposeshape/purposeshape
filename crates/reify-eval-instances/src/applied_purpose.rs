@@ -5,13 +5,13 @@
 //! whatever its guards hold.
 //!
 //! A purpose instance is the instance kind over its purpose's table,
-//! declared under the guards its line is written under. Its applier writes
-//! its value arguments, as a sub's declarer writes a sub's, and binds each
-//! subject to the place below the applier its line names
+//! declared under the guard tests its line is written under, an else
+//! branch's or a match arm's included. Its applier writes its value
+//! arguments, as a sub's declarer writes a sub's, and binds each subject to
+//! the place below the applier its line names
 //! ([`declarations::purpose_instance`]). It answers no-kind-supplied
-//! instead: under a guard, at or below an alternative (θ₂, #10648); where
-//! the row of its kind is empty, its purpose did not resolve, or a
-//! subject's place has a step no kind declares; and, naming an unlisted
+//! instead where the row of its kind is empty, its purpose did not
+//! resolve, or a subject's place has a step no kind declares; and, naming an unlisted
 //! unknown, where a value argument is written `auto`, which the applier's
 //! `problem` refuses too (`UnlistedUnknown::PurposeArgument`).
 
@@ -65,7 +65,7 @@ pub(crate) fn declared(
                 return;
             }
             purposes.push(DeclaredPurpose {
-                evaluated_by: evaluation(member, placement, member_kinds, site),
+                evaluated_by: evaluation(member, member_kinds, site),
                 guards: placement.under(site, member.guard),
             });
         },
@@ -73,27 +73,22 @@ pub(crate) fn declared(
     purposes
 }
 
-/// How the application `member`, written at `site` and `placement`, is
-/// evaluated.
+/// How the application `member`, written at `site`, is evaluated.
 fn evaluation(
     member: &Member,
-    placement: &Placement,
     member_kinds: &MemberKinds,
     site: TableSite<'_>,
 ) -> PurposeEvaluation {
-    let no_kind_supplied = |under_guard| {
+    let no_kind_supplied = || {
         PurposeEvaluation::Failure(InstanceFailure::NoKindSupplied {
             member: member.kind,
-            under_guard,
+            under_guard: false,
         })
     };
-    if placement.in_alternative {
-        return no_kind_supplied(true);
-    }
     let (Some(kind_ids::INSTANCE), Some(applied)) =
         (member_kinds.recipe(member.kind), &member.applied)
     else {
-        return no_kind_supplied(false);
+        return no_kind_supplied();
     };
     if member.arguments.iter().any(|argument| argument.unknown) {
         return PurposeEvaluation::Failure(InstanceFailure::NotBuilt(Unbuilt::Unknown));
@@ -104,7 +99,7 @@ fn evaluation(
         .map(|(name, steps)| Some((name.clone(), step_map::core_steps(steps).ok()?)))
         .collect::<Option<Vec<_>>>();
     let Some(subjects) = subjects else {
-        return no_kind_supplied(false);
+        return no_kind_supplied();
     };
     PurposeEvaluation::Instance(PurposeInstantiation {
         definition: applied.purpose.clone(),
