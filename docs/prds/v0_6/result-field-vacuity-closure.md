@@ -423,7 +423,9 @@ umbrella + invariant entries are **not** leaves — they land with this PRD's co
    textual reader reads each value as written, and needs the structure name to load that `.ri`
    structure_def's field set for C4′(a)/(b). A `degraded` entry's `upgrade`
    (`Option<u32>`) and an `allowlisted` entry's `owner` (`u32`) are structured fields, and a `reason`
-   holds no `{` or `}`, so the literal's delimiters stay unambiguous.
+   is one line holding no `{` or `}`, so the literal's delimiters stay unambiguous. `check_partition`
+   enforces that reason form alongside the partition (its `malformed_reasons` list), so each
+   declaration's own test reds on a malformed reason before γ's reader could misparse it.
    (2) The C1′-2 arm is the separate `reify_ir::UndeclaredWrite { structure, field, owner }` registry
    entry, keyed by structure and checked by `check_undeclared`. #7099 moved the type out of
    `reify-test-support`; the interim `UNDECLARED_WRITES` list stays in

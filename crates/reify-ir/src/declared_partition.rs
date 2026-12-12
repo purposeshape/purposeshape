@@ -43,9 +43,9 @@ impl Partition {
 }
 
 /// Writes each non-empty offender list as ` {label}: [a, b];`, in order.
-pub(crate) fn write_offenders(
+pub(crate) fn write_offenders<const N: usize>(
     f: &mut fmt::Formatter<'_>,
-    labelled: [(&str, &[String]); 3],
+    labelled: [(&str, &[String]); N],
 ) -> fmt::Result {
     for (label, names) in labelled {
         if !names.is_empty() {

@@ -4,6 +4,7 @@
 //! to a live owner, so no declared result field is vacuous and unowned. PRD:
 //! `docs/prds/v0_6/result-field-vacuity-closure.md` §4 (C1′–C4′).
 
+use std::collections::BTreeSet;
 use std::fmt;
 
 use crate::declared_partition::{Partition, write_offenders};
@@ -36,6 +37,14 @@ pub struct DegradedField {
     pub upgrade: Option<u32>,
 }
 
+impl DegradedField {
+    /// The reason is one line free of `{` and `}`, so the declaration
+    /// literal's delimiters stay unambiguous to a textual reader (PRD §12 OQ1).
+    fn has_well_formed_reason(&self) -> bool {
+        !self.reason.contains(['{', '}', '\n', '\r'])
+    }
+}
+
 /// A declared field not yet real on this producer; `owner` is the task
 /// number that will make it so.
 #[derive(Debug, Clone, Copy)]
@@ -45,22 +54,26 @@ pub struct AllowlistedField {
 }
 
 /// C1′ invariant 1 broken: the declaration's three sets are not a partition
-/// of the structure's declared fields.
+/// of the structure's declared fields, or a degraded reason breaks the form
+/// that lets a textual reader see those sets (PRD §12 OQ1).
 #[derive(Debug, Clone, PartialEq)]
 pub struct FieldDispositionPartitionError {
     pub producer: &'static str,
     pub structure: &'static str,
-    /// Fields listed in more than one of populated / degraded / allowlisted.
+    /// Fields listed more than once across populated / degraded / allowlisted.
     pub overlapping: Vec<String>,
     /// Structure fields the declaration does not disposition.
     pub missing: Vec<String>,
     /// Dispositioned fields the structure does not declare.
     pub stale: Vec<String>,
+    /// Degraded fields whose reason is not one line free of `{` and `}`.
+    pub malformed_reasons: Vec<String>,
 }
 
 impl FieldDispositionDeclaration {
     /// C1′ invariant 1: populated, degraded and allowlisted are disjoint and
-    /// their union equals `declared_fields`.
+    /// their union equals `declared_fields`; and every degraded reason keeps
+    /// the form in which a textual reader sees those same sets.
     // G-allow: consumed by each declaration's partition test via reify-test-support's result_parity::disposition_partition, and by the PVAC gate's redundant check (#7102)
     pub fn check_partition(
         &self,
@@ -73,7 +86,13 @@ impl FieldDispositionDeclaration {
             .chain(self.degraded.iter().map(|d| d.field))
             .chain(self.allowlisted.iter().map(|a| a.field));
         let partition = Partition::of(listed, declared_fields);
-        if partition.is_exact() {
+        let malformed_reasons: BTreeSet<&str> = self
+            .degraded
+            .iter()
+            .filter(|d| !d.has_well_formed_reason())
+            .map(|d| d.field)
+            .collect();
+        if partition.is_exact() && malformed_reasons.is_empty() {
             return Ok(());
         }
         let Partition {
@@ -87,6 +106,7 @@ impl FieldDispositionDeclaration {
             overlapping,
             missing,
             stale,
+            malformed_reasons: malformed_reasons.into_iter().map(str::to_string).collect(),
         })
     }
 }
@@ -104,6 +124,7 @@ impl fmt::Display for FieldDispositionPartitionError {
                 ("listed in more than one set", &self.overlapping),
                 ("not dispositioned", &self.missing),
                 ("not fields of the structure", &self.stale),
+                ("reason not one brace-free line", &self.malformed_reasons),
             ],
         )
     }
@@ -257,6 +278,37 @@ mod tests {
         let shown = err.to_string();
         for needle in ["test::producer", "Res", "twice_f", "missing_f", "stale_f"] {
             assert!(shown.contains(needle), "{needle:?} missing from {shown:?}");
+        }
+    }
+
+    #[test]
+    fn a_degraded_reason_holding_a_brace_or_a_line_break_is_malformed() {
+        #[rustfmt::skip]
+        const BRACED: FieldDispositionDeclaration = FieldDispositionDeclaration {
+            degraded: &[
+                DegradedField { field: "b", reason: "no {b} on this path", upgrade: None },
+            ],
+            ..DECL
+        };
+        #[rustfmt::skip]
+        const TWO_LINES: FieldDispositionDeclaration = FieldDispositionDeclaration {
+            degraded: &[
+                DegradedField { field: "b", reason: "no b\non this path", upgrade: None },
+            ],
+            ..DECL
+        };
+        for decl in [BRACED, TWO_LINES] {
+            let err = decl.check_partition(&["a", "b", "c"]).unwrap_err();
+            assert_eq!(err.malformed_reasons, vec!["b".to_string()]);
+            assert!(
+                err.overlapping.is_empty() && err.missing.is_empty() && err.stale.is_empty(),
+                "{err:?}"
+            );
+            let shown = err.to_string();
+            assert!(
+                shown.contains("reason not one brace-free line: [b]"),
+                "{shown:?}"
+            );
         }
     }
 
