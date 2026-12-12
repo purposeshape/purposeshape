@@ -12,15 +12,18 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread::{self, JoinHandle};
 
 use crate::cancel::Cancel;
+use crate::core_id::CoreId;
 use crate::failure::{ResourceDeath, panic_message};
 use crate::held::ReleaseHome;
 use crate::job::{Job, Report, SectionFault, SectionRun};
 use crate::mailbox::SectionJob;
+use crate::reach::{ResourceMark, ResourceReach};
 use crate::section::SectionParts;
 
 struct ResourceThread {
     jobs: Sender<Job>,
     thread: JoinHandle<()>,
+    mark: ResourceMark,
 }
 
 impl ResourceThread {
@@ -37,6 +40,7 @@ pub(crate) enum Unstarted {
 }
 
 pub(crate) struct Resources {
+    core: CoreId,
     threads: BTreeMap<TypeId, ResourceThread>,
     dead: BTreeMap<TypeId, ResourceDeath>,
     reports_in: Sender<Report>,
@@ -46,9 +50,10 @@ pub(crate) struct Resources {
 }
 
 impl Resources {
-    pub fn new() -> Self {
+    pub fn new(core: CoreId) -> Self {
         let (reports_in, reports) = channel();
         Self {
+            core,
             threads: BTreeMap::new(),
             dead: BTreeMap::new(),
             reports_in,
@@ -60,12 +65,19 @@ impl Resources {
 
     /// Starts resource `R`'s thread, which makes it, so `R` need not be
     /// `Send`. One thread serves `R` for the core's whole life, so whatever
-    /// a section made in `R` goes back to the thread that made it.
+    /// a section made in `R` goes back to the thread that made it. The
+    /// thread is marked with this core and `reach`, and so is each thing a
+    /// section holds in `R`, so that a thing used on a resource of type `R`
+    /// outside `reach` is refused there.
     ///
     /// # Panics
     ///
     /// If the core already has a resource of type `R`.
-    pub fn add<R: 'static>(&mut self, make: impl FnOnce() -> R + Send + 'static) {
+    pub fn add<R: 'static>(
+        &mut self,
+        reach: &ResourceReach,
+        make: impl FnOnce() -> R + Send + 'static,
+    ) {
         let Entry::Vacant(slot) = self.threads.entry(TypeId::of::<R>()) else {
             panic!(
                 "the core already has a resource of type {}",
@@ -74,8 +86,9 @@ impl Resources {
         };
         let (jobs, queued) = channel();
         let reports = self.reports_in.clone();
-        let thread = thread::spawn(move || serve(make, queued, reports));
-        slot.insert(ResourceThread { jobs, thread });
+        let mark = ResourceMark::new(self.core, reach);
+        let thread = thread::spawn(move || serve(mark, make, queued, reports));
+        slot.insert(ResourceThread { jobs, thread, mark });
     }
 
     /// Queues a section on its resource's thread.
@@ -96,6 +109,7 @@ impl Resources {
             cancel,
             reports: self.reports_in.clone(),
             home: ReleaseHome::new(thread.jobs.clone(), Arc::clone(&self.pending_releases)),
+            made_in: thread.mark,
         };
         let run: SectionRun = Box::new(move |resource| job(resource, parts));
         thread
@@ -181,7 +195,13 @@ impl<R> State<R> {
 /// later section `Dead` with what killed it and each release `Released`,
 /// running neither, and drops what is left on `Stop`. Every job is
 /// answered, so the core never waits on a report that will not come.
-fn serve<R: 'static>(make: impl FnOnce() -> R, jobs: Receiver<Job>, reports: Sender<Report>) {
+fn serve<R: 'static>(
+    mark: ResourceMark,
+    make: impl FnOnce() -> R,
+    jobs: Receiver<Job>,
+    reports: Sender<Report>,
+) {
+    mark.serve_here::<R>();
     let mut state = State::made(make);
     for job in jobs {
         match job {

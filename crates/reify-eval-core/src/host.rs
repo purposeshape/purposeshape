@@ -7,6 +7,7 @@ use crate::demand::Demand;
 use crate::event::Event;
 use crate::executor::{Executor, Turn};
 use crate::input::{Input, InputKey};
+use crate::reach::ResourceReach;
 use crate::requests::Request;
 use crate::snapshot::Snapshot;
 use crate::store::{Store, StoredResult};
@@ -125,7 +126,22 @@ impl Core {
     ///
     /// If the core already has a resource of type `R`.
     pub fn add_resource<R: 'static>(&mut self, make: impl FnOnce() -> R + Send + 'static) {
-        self.executor.add_resource(make);
+        self.executor.add_resource(&ResourceReach::new(), make);
+    }
+
+    /// Adds resource `R` as `add_resource` does, in `reach`: it reaches
+    /// every thing held in a resource of type `R` added in `reach`, on any
+    /// core, so a section on it may use such a thing.
+    ///
+    /// # Panics
+    ///
+    /// If the core already has a resource of type `R`.
+    pub fn add_resource_in<R: 'static>(
+        &mut self,
+        reach: &ResourceReach,
+        make: impl FnOnce() -> R + Send + 'static,
+    ) {
+        self.executor.add_resource(reach, make);
     }
 
     pub fn counters(&self) -> &Counters {

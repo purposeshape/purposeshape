@@ -11,6 +11,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::Sender;
 
 use crate::job::{Job, ReleaseRun};
+use crate::reach::ResourceMark;
 
 /// How a thing that lives inside resource `R` is given back to it.
 pub trait Release<R>: Send + 'static {
@@ -39,18 +40,22 @@ impl ReleaseHome {
     }
 }
 
-/// A thing that lives inside resource `R`.
+/// A thing that lives inside resource `R`. It names the core and the reach
+/// of the resource that made it (`ResourceReach`): a section that reads it
+/// on a resource of type `R` outside that reach panics, naming both cores.
 pub struct Held<R: 'static, P: Release<R>> {
     thing: Option<P>,
     home: ReleaseHome,
+    made_in: ResourceMark,
     resource: PhantomData<fn(&mut R)>,
 }
 
 impl<R: 'static, P: Release<R>> Held<R, P> {
-    pub(crate) fn new(thing: P, home: ReleaseHome) -> Self {
+    pub(crate) fn new(thing: P, home: ReleaseHome, made_in: ResourceMark) -> Self {
         Self {
             thing: Some(thing),
             home,
+            made_in,
             resource: PhantomData,
         }
     }
@@ -60,6 +65,7 @@ impl<R: 'static, P: Release<R>> Deref for Held<R, P> {
     type Target = P;
 
     fn deref(&self) -> &P {
+        self.made_in.refuse_unreached::<R>();
         self.thing
             .as_ref()
             .expect("a held thing is taken only when it is dropped")
