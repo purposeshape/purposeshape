@@ -38,7 +38,7 @@ struct Cell {
     #[serde(default)]
     control: bool,
     expect: Expectation,
-    observed: Option<Observed>,
+    observed: Observed,
 }
 
 /// The catalogue's dated observation of a cell, and whether it met the cell's Required.
@@ -133,7 +133,7 @@ type Baseline = BTreeMap<String, BaselineRow>;
 const BASELINE_PATH: &str = "crates/reify-cli/tests/fixtures/lexical_scoping/known_failures.toml";
 
 fn load_baseline() -> Baseline {
-    load_toml(&fixture_root().join("known_failures.toml"))
+    load_toml(&common::workspace_root().join(BASELINE_PATH))
 }
 
 /// One cell run: its unmet checks, and the command, cwd, exit and output.
@@ -164,7 +164,7 @@ impl fmt::Display for Finding {
             ),
             Finding::Regression { id, misses, report } => write!(
                 f,
-                "cell {id} misses its expectation and has no row in known_failures.toml \
+                "cell {id} misses its expectation and has no row in {BASELINE_PATH} \
                  (a cell outside the baseline must keep meeting it): {}\n{report}",
                 misses.join("; ")
             ),
@@ -304,6 +304,19 @@ fn expectation_matches_whole_lines_and_substrings() {
 }
 
 #[test]
+fn combined_output_never_joins_stdout_and_stderr_into_one_line() {
+    let value = expectation("exit = 1\nlines = [\"Entry.x = 1\"]");
+    let output = combined_output("Entry.x = 1", "error: e\n");
+    assert_eq!(output, "Entry.x = 1\nerror: e\n");
+    assert!(value.misses(Some(1), &output).is_empty(), "{output:?}");
+    assert_eq!(
+        combined_output("Entry.x = 1\n", "error: e\n"),
+        "Entry.x = 1\nerror: e\n"
+    );
+    assert_eq!(combined_output("", "error: e\n"), "error: e\n");
+}
+
+#[test]
 fn cells_manifest_is_well_formed() {
     let root = fixture_root();
     let mut problems = Vec::new();
@@ -323,12 +336,8 @@ fn cells_manifest_is_well_formed() {
                 cell.expect.exit
             ));
         }
-        match &cell.observed {
-            None => problems.push(format!("{id}: no `observed` record")),
-            Some(observed) if cell.control && !observed.passed => {
-                problems.push(format!("{id}: a control's observation must have passed"))
-            }
-            Some(_) => {}
+        if cell.control && !cell.observed.passed {
+            problems.push(format!("{id}: a control's observation must have passed"));
         }
     }
     assert!(problems.is_empty(), "cells.toml:\n{}", problems.join("\n"));
@@ -340,9 +349,7 @@ fn cells_manifest_is_well_formed() {
 fn catalogue_observations_discriminate_expectations() {
     let mut problems = Vec::new();
     for (id, cell) in &load_cells() {
-        let Some(observed) = &cell.observed else {
-            continue;
-        };
+        let observed = &cell.observed;
         let met = cell
             .expect
             .misses(Some(observed.exit), &observed.output)
@@ -397,12 +404,13 @@ fn reconcile_names_the_row_to_delete_and_each_regression() {
         stale.contains(r##""X-01" = { owner = "#1234" }"##),
         "{stale}"
     );
-    assert!(stale.contains("known_failures.toml"), "{stale}");
+    assert!(stale.contains(BASELINE_PATH), "{stale}");
     let regression = &findings[1];
     assert!(
         regression.contains("X-03") && regression.contains("`S.v = 10`"),
         "{regression}"
     );
+    assert!(regression.contains(BASELINE_PATH), "{regression}");
     assert!(regression.contains("`reify eval main.ri`"), "{regression}");
 }
 
@@ -413,7 +421,11 @@ fn baseline_problems_reject_unknown_control_and_malformed_rows() {
         args: Vec::new(),
         control,
         expect: expectation("exit = 0"),
-        observed: None,
+        observed: Observed {
+            exit: 0,
+            passed: true,
+            output: String::new(),
+        },
     };
     let cells = BTreeMap::from([
         ("X-01".to_owned(), cell(false)),
@@ -437,7 +449,7 @@ fn baseline_problems_reject_unknown_control_and_malformed_rows() {
 }
 
 #[test]
-fn every_cell_meets_its_expectation_or_has_a_baseline_row() {
+fn every_cell_misses_its_expectation_exactly_when_baselined() {
     let cells = load_cells();
     let baseline = load_baseline();
     let problems = baseline_problems(&cells, &baseline);
