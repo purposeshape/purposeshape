@@ -78,7 +78,7 @@ impl FieldDispositionDeclaration {
     pub fn check_partition(
         &self,
         declared_fields: &[&str],
-    ) -> Result<(), FieldDispositionPartitionError> {
+    ) -> Result<(), Box<FieldDispositionPartitionError>> {
         let listed = self
             .populated
             .iter()
@@ -100,14 +100,14 @@ impl FieldDispositionDeclaration {
             missing,
             stale,
         } = partition;
-        Err(FieldDispositionPartitionError {
+        Err(Box::new(FieldDispositionPartitionError {
             producer: self.producer,
             structure: self.structure,
             overlapping,
             missing,
             stale,
             malformed_reasons: malformed_reasons.into_iter().map(str::to_string).collect(),
-        })
+        }))
     }
 }
 

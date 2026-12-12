@@ -133,7 +133,7 @@ pub fn key_set_parity(registry: &StructureRegistry, value: &Value) -> Result<(),
 pub fn disposition_partition(
     registry: &StructureRegistry,
     decl: &FieldDispositionDeclaration,
-) -> Result<(), FieldDispositionPartitionError> {
+) -> Result<(), Box<FieldDispositionPartitionError>> {
     let meta = registered_meta(registry, decl.structure);
     decl.check_partition(&declared_field_names(meta))
 }
