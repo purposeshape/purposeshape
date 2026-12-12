@@ -1,14 +1,38 @@
 #!/usr/bin/env bash
-# scripts/lib_lane_lock.sh — The SINGLE tri-state warm-lane lock probe.
+# scripts/lib_lane_lock.sh — The per-lane warm-lane mutex, owned in one place.
 #
-# `<worktree_base>/<lane>.lock` is ONE inode per lane, per host, and until
-# task 5738 it was probed by TWO independent implementations that disagreed
-# about what a degraded measurement means. Both now call in here:
+# `<worktree_base>/<lane>.lock` is ONE inode per lane, per host: the mutex
+# that serialises every consumer of a warm lane (inv.2, one consumer per lane
+# at a time). This lib owns all of it: the path derivation, the exclusive
+# acquire/release on one fixed FD, the shared read-only probe, and the
+# held-assertion built on that probe. No reify script derives the path or
+# opens the lock FD itself (adoption-ratchet rows lane-lock-path-construction
+# and lane-lock-exec-open hold that at zero).
+#
+# The probe had TWO independent implementations until task 5738, and they
+# disagreed about what a degraded measurement means. Its callers:
 #
 #   scripts/warm-lane-audit.sh       (`_probe_live`, feeding the `live=` field)
 #   scripts/warm-lane-lock-guard.sh  (`_probe`, feeding the BUSY sentinel)
 #
+# CONSTANTS:
+#   LANE_LOCK_FD=8
+#       The ONE descriptor every acquirer holds the lane lock on. Bash cannot
+#       open a numbered FD from a variable without `eval`, so the statements
+#       below spell 8 literally (which also keeps them visible to
+#       tests/infra/test_flock_detached_fork_guard.sh); this constant is the
+#       published name, and test_lane_lock_probe.py pins it against the FD the
+#       acquire really holds.
+#
 # FUNCTIONS (defined when sourced):
+#   lane_lock_path <lane_dir>
+#       Prints `<lane_dir>.lock`, the lane's SIBLING (one trailing slash is
+#       stripped first, so it is never a path inside the lane). The ONLY
+#       reify-side derivation of the path. It must name the same inode as
+#       dark-factory's verify_cancel.py::lane_lock_path
+#       (`lane_dir.with_name(lane_dir.name + '.lock')`), or the mutex is two
+#       mutexes.
+#
 #   lane_lock_probe <lock_path> [<flock_bin>]
 #       Takes a non-blocking SHARED flock on an EXISTING lock file and reports
 #       whether an exclusive holder occupies it. flock_bin defaults to `flock`.
@@ -23,9 +47,11 @@
 # is a pure function of (lock_path, flock_bin) with no ambient input and two
 # independent CLIs stay uncoupled.
 #
-# INVARIANTS CARRIED HERE, because they are properties of the MEASUREMENT and
-# are identical for both callers (normative statements: seam doc §3 —
-# docs/design/merge-verify-lane-dispatch-seam.md):
+# INVARIANTS OF THE READ-ONLY SIDE (lane_lock_probe, and lane_lock_assert_held
+# built on it), carried here because they are properties of the MEASUREMENT and
+# are identical for every caller (normative statements: seam doc §3 —
+# docs/design/merge-verify-lane-dispatch-seam.md). They do not bind the acquire
+# side, which must create and exclusively lock the file:
 #   A1 — NON-MUTATING. Read-only open on an EXISTING path. Never creates,
 #        truncates, or changes the lock file or its parent: no `>`-open, no
 #        `>>`-open, no `touch`, no `mkdir`, and deliberately NOT the
@@ -35,11 +61,12 @@
 #        still detects it, but two readers never contend with each other. A
 #        point-in-time sample by nature.
 #
-# A3 — THE FAIL DIRECTION — IS DELIBERATELY *NOT* HERE. It belongs to the
-# CONSUMER, and the two consumers are genuinely opposite (guard OPEN, audit
-# CLOSED), which is why UNMEASURABLE exists at all: ONE measurement, mapped by
-# each caller in a single `case` arm. WHY each direction is right for its own
-# consumer is seam doc §3's to say, and is stated only there.
+# A3 — THE FAIL DIRECTION OF THE READ-ONLY SIDE — IS DELIBERATELY *NOT* HERE.
+# It belongs to the CONSUMER, and the two probe consumers are genuinely
+# opposite (guard OPEN, audit CLOSED), which is why UNMEASURABLE exists at all:
+# ONE measurement, mapped by each caller in a single `case` arm. WHY each
+# direction is right for its own consumer is seam doc §3's to say, and is
+# stated only there.
 #
 # THE -E 124 RATIONALE: `flock -n` returns a bare 1 on contention, which is
 # indistinguishable from "flock itself failed" — and reading a tool fault as
@@ -67,6 +94,9 @@ _REIFY_LIB_LANE_LOCK_SH_SOURCED=1
 # The would-block exit status asked of flock via -E (see the header).
 LANE_LOCK_PROBE_CONFLICT_RC=124
 
+# The one FD the lane lock is held on (see CONSTANTS in the header).
+LANE_LOCK_FD=8
+
 # The source-time defaults are the LOUD value, never the permissive one. A
 # caller that sources this lib but never reaches lane_lock_probe must not read
 # a valid-looking IDLE: that would be silently harmless for the guard (IDLE is
@@ -75,6 +105,10 @@ LANE_LOCK_PROBE_CONFLICT_RC=124
 # instead. lane_lock_probe resets both on entry, so no real call observes these.
 LANE_LOCK_PROBE_STATE='UNMEASURABLE'
 LANE_LOCK_PROBE_DETAIL='lane_lock_probe has not been called'
+
+lane_lock_path() {
+    printf '%s\n' "${1%/}.lock"
+}
 
 lane_lock_probe() {
     local lock="$1"
