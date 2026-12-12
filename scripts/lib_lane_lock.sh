@@ -33,6 +33,23 @@
 #       (`lane_dir.with_name(lane_dir.name + '.lock')`), or the mutex is two
 #       mutexes.
 #
+#   lane_lock_acquire <lane_dir> <wait>
+#       Opens lane_lock_path's file for writing on LANE_LOCK_FD (creating it)
+#       and takes an EXCLUSIVE flock on it. <wait> is `0` (non-blocking),
+#       a non-negative integer N (bounded: flock -w N), or exactly `unlimited`
+#       (block until acquired). Returns:
+#         0  — held on FD 8 until lane_lock_release (or process exit).
+#         75 — contended: a live consumer holds it (immediately for 0, still
+#              after N seconds otherwise). Prints ONE `LANE_LOCK_CONTENDED:`
+#              line naming the lock to stderr; FD 8 is closed again.
+#         64 — <wait> is malformed. Nothing is opened or created.
+#         1  — anything else: a lock already acquired by this shell (one lock
+#              per shell — re-opening FD 8 would close, and so release, the
+#              first lock), flock missing, the lock file unopenable, or flock
+#              failing with a status other than the -E conflict status.
+#       Never aborts a `set -e` caller. Each caller maps the rc onto its OWN
+#       exit contract (seed's 75/77 refusal, thin's 75, gc's preserve).
+#
 #   lane_lock_probe <lock_path> [<flock_bin>]
 #       Takes a non-blocking SHARED flock on an EXISTING lock file and reports
 #       whether an exclusive holder occupies it. flock_bin defaults to `flock`.
@@ -68,12 +85,14 @@
 # direction is right for its own consumer is seam doc §3's to say, and is
 # stated only there.
 #
-# THE -E 124 RATIONALE: `flock -n` returns a bare 1 on contention, which is
-# indistinguishable from "flock itself failed" — and reading a tool fault as
-# contention is a false BUSY. A distinct status separates the two;
-# LANE_LOCK_PROBE_CONFLICT_RC is chosen ONLY to be DISTINGUISHABLE FROM THAT
-# BARE 1, and is consumed EXCLUSIVELY within this lib — passed to `flock -E`
-# below and compared against a few lines later. It matches dark-factory's
+# THE -E 124 RATIONALE: `flock -n` (and `flock -w`) returns a bare 1 on
+# contention, which is indistinguishable from "flock itself failed" — and
+# reading a tool fault as contention is a false BUSY for the probe, and a
+# wiring fault disguised as a benign "another consumer" refusal for the
+# acquire. A distinct status separates the two; LANE_LOCK_PROBE_CONFLICT_RC is
+# chosen ONLY to be DISTINGUISHABLE FROM THAT BARE 1, and is consumed
+# EXCLUSIVELY within this lib — passed to `flock -E` by both lane_lock_probe
+# and lane_lock_acquire and compared against a few lines later in each. It matches dark-factory's
 # current _SEED_WARM_LANE_LOCK_TIMEOUT_RC by CONVENTION (both echo timeout(1)'s
 # 124), NOT by coupling: DF never observes this value and this lib never
 # observes DF's flock rc, so a DF retune leaves this entirely correct and must
@@ -97,6 +116,16 @@ LANE_LOCK_PROBE_CONFLICT_RC=124
 # The one FD the lane lock is held on (see CONSTANTS in the header).
 LANE_LOCK_FD=8
 
+# The lock lane_lock_acquire took: the acquiring shell's $BASHPID and the lock
+# path. Lib-private and deliberately NOT exported. Bound to $BASHPID, not a
+# boolean, because a `( )` subshell or pipeline stage inherits every variable:
+# a boolean would let a subshell believe it acquired the lock, and its
+# `flock -u` would drop the parent's lock for the whole open file description.
+# Not exported, so a child seed under --assume-lane-lock-held can never
+# inherit it and release the lock its caller holds.
+_REIFY_LANE_LOCK_OWNER_PID=''
+_REIFY_LANE_LOCK_HELD_PATH=''
+
 # The source-time defaults are the LOUD value, never the permissive one. A
 # caller that sources this lib but never reaches lane_lock_probe must not read
 # a valid-looking IDLE: that would be silently harmless for the guard (IDLE is
@@ -108,6 +137,64 @@ LANE_LOCK_PROBE_DETAIL='lane_lock_probe has not been called'
 
 lane_lock_path() {
     printf '%s\n' "${1%/}.lock"
+}
+
+lane_lock_acquire() {
+    local lane_dir="$1" wait="$2" lock rc=0
+
+    case "$wait" in
+        unlimited) ;;
+        ''|*[!0-9]*)
+            echo "lane_lock_acquire: wait must be 0, a non-negative integer or 'unlimited' (got '$wait')" >&2
+            return 64
+            ;;
+    esac
+
+    if [ -n "$_REIFY_LANE_LOCK_OWNER_PID" ]; then
+        echo "lane_lock_acquire: lane lock already held by this shell: $_REIFY_LANE_LOCK_HELD_PATH" >&2
+        return 1
+    fi
+
+    if ! command -v flock >/dev/null 2>&1; then
+        echo "lane_lock_acquire: flock is missing or not executable" >&2
+        return 1
+    fi
+
+    lock="$(lane_lock_path "$lane_dir")"
+    # The FD is the literal 8 (= LANE_LOCK_FD) in every statement below; see
+    # CONSTANTS in the header. Never `exec 8>"$lock" 2>/dev/null`: a redirect
+    # on a command-less exec is PERMANENT and would silence the caller.
+    exec 8>"$lock" || {
+        echo "lane_lock_acquire: cannot open the lane lock for writing: $lock" >&2
+        return 1
+    }
+
+    if [ "$wait" = unlimited ]; then
+        flock -x 8 || rc=$?
+    elif [ "$wait" = 0 ]; then
+        flock -x -n -E "$LANE_LOCK_PROBE_CONFLICT_RC" 8 || rc=$?
+    else
+        flock -x -w "$wait" -E "$LANE_LOCK_PROBE_CONFLICT_RC" 8 || rc=$?
+    fi
+
+    if [ "$rc" -eq "$LANE_LOCK_PROBE_CONFLICT_RC" ]; then
+        exec 8>&-
+        if [ "$wait" = 0 ]; then
+            echo "LANE_LOCK_CONTENDED: Lane lock held by a live consumer (flock -n failed): $lock" >&2
+        else
+            echo "LANE_LOCK_CONTENDED: Lane lock still held by a live consumer after waiting ${wait}s (flock -w timed out): $lock" >&2
+        fi
+        return 75
+    fi
+    if [ "$rc" -ne 0 ]; then
+        exec 8>&-
+        echo "lane_lock_acquire: flock exited $rc on $lock, which is neither acquired (0) nor would-block ($LANE_LOCK_PROBE_CONFLICT_RC)" >&2
+        return 1
+    fi
+
+    _REIFY_LANE_LOCK_OWNER_PID="$BASHPID"
+    _REIFY_LANE_LOCK_HELD_PATH="$lock"
+    return 0
 }
 
 lane_lock_probe() {
