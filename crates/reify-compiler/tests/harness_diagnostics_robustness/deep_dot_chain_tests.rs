@@ -433,11 +433,7 @@ structure S { sub vents : Keyed<Vent> { "intake" => { area = a.b.c.d.e } } }
         "fixture must lower to exactly one Sub whose single keyed entry's only param \
          override is `area = a.b.c.d.e`"
     );
-    assert_deep_chain_warning_count(
-        source,
-        1,
-        "Sub.keyed_members[].param_overrides[*].1",
-    );
+    assert_deep_chain_warning_count(source, 1, "Sub.keyed_members[].param_overrides[*].1");
 }
 
 /// Position 5: `MemberDecl::Minimize.expr`.
