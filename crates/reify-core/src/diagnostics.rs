@@ -5792,6 +5792,21 @@ pub enum DiagnosticCode {
     /// Severity: Error.
     OneNameDifferentMemberKinds,
     /// Origin: the second output, `reify-eval-source`
+    /// (docs/prds/instances-on-the-core.md, section 5.7; rule E; Leo's ruling
+    /// esc-10648-3).
+    ///
+    /// Emitted when one name is declared twice in the same context: in one
+    /// guarded block, under guards whose conditions are the same expression
+    /// once compiled (for nested guards, the whole chain), or with no guard.
+    /// Declarations under different conditions compile, and rule E answers
+    /// which is present at run time.
+    ///
+    /// Canonical message: ``"`<name>` is declared twice under the same guards;
+    /// declare it once, or under guards whose conditions differ"``.
+    ///
+    /// Severity: Error.
+    OneNameDeclaredTwiceInOneContext,
+    /// Origin: the second output, `reify-eval-source`
     /// (docs/prds/instances-on-the-core.md, section 5.7; design decision 10).
     ///
     /// Emitted when a collection's count reads the collection's own elements,

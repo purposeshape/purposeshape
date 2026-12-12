@@ -11,6 +11,7 @@ built = [
     "instance",
     "made",
     "nested-solve",
+    "one-name",
     "open",
     "paths",
     "purpose",
