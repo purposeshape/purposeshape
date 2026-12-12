@@ -1400,7 +1400,7 @@ fn migrated_hydro_conformer_port_body_stays_clean() {
 // the gate, but by giving each family a rule that is valid against the
 // placeholder/erased types the expression compiler actually produces: dedicated
 // shape-based arms for Point / Field / Matrix / Tensor, and an
-// `enum_payload_compatible` short-circuit for Enum / Applied.
+// `enum_types_compatible` short-circuit for Enum / Applied.
 //
 // The groups below are the fence around that promotion:
 //
@@ -2119,9 +2119,9 @@ fn list_of_field_param_given_string_element_errors() {
 //
 // Under enum erasure a constructed variant's result_type is always the bare
 // `Type::Enum(name)`, never the applied form — which is precisely why
-// `enum_payload_compatible` exists in type_compat.rs (its own doc notes that a
-// naive `type_compatible` "would spuriously fail") and why variant_construct.rs
-// already guards with it. Shape from examples/m6_generic_enum.ri and the
+// `enum_types_compatible` in type_compat.rs matches a bare `Type::Enum(n)`
+// against an applied `n` (a naive `type_compatible` has no Applied-vs-Enum rule)
+// and why variant_construct.rs already guards with it. Shape from examples/m6_generic_enum.ri and the
 // reify-cli result_match_bore_{ok,err}.ri / result_prelude_pinned_mismatch.ri
 // fixtures.
 const SRC_FAMILY_GENERIC_ENUM: &str = r#"module test.family_generic_enum
@@ -2139,7 +2139,7 @@ structure def Root {
 /// The declared param type is the applied form `Type::Applied { name: "Result",
 /// args: [Length, String] }`, but the supplied arg's `result_type` under D1 /
 /// F-Mono erasure is the BARE `Type::Enum("Result")` — the applied form is never
-/// persisted on a value (`type_compat.rs::enum_payload_compatible` doc, §7.1:
+/// persisted on a value (D1/F-Mono erasure, §7.1:
 /// "resolved args live only in the per-site substitution map"). Raw
 /// `type_compatible` therefore has nothing to match on and would spuriously
 /// fail.
@@ -2148,7 +2148,7 @@ structure def Root {
 /// absent from `general_leaf_param_family_is_validated`, so every enum-typed
 /// param fell through silently, including genuine mismatches. It now passes
 /// because the general concrete-leaf arm short-circuits on
-/// `enum_payload_compatible`, exactly as `variant_construct.rs:325` already
+/// `enum_types_compatible`, exactly as `variant_construct.rs:325` already
 /// does — a targeted erasure tolerance, not a blanket family bypass (probe
 /// `enum_param_given_wrong_enum_errors_arg_type_mismatch` below is the fence).
 #[test]
@@ -2209,13 +2209,13 @@ structure def Root {
 }
 "#;
 
-/// Fence on the `enum_payload_compatible` short-circuit: it tolerates ONLY the
+/// Fence on the `enum_types_compatible` short-circuit: it tolerates ONLY the
 /// erasure gap (same base name), and still rejects a genuine cross-enum
 /// mismatch.
 ///
 /// A `Hue` param defaulted to a constructed `Outline::Round { .. }` variant
 /// gives declared `Type::Enum("Hue")` vs supplied `Type::Enum("Outline")` —
-/// different base names, so `enum_payload_compatible` returns false and the
+/// different base names, so `enum_types_compatible` returns false and the
 /// general concrete-leaf arm's `type_compatible` gate rejects. Without this
 /// probe the short-circuit could be widened into a blanket enum bypass without
 /// any test noticing.
