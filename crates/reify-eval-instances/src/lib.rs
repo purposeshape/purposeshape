@@ -17,6 +17,7 @@ mod constraint_form;
 mod content;
 mod core_seam;
 mod decision;
+mod declaration_choice;
 mod declarations;
 mod definition_table;
 mod elements;
