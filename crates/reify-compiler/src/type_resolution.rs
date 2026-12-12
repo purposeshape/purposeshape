@@ -98,6 +98,16 @@ thread_local! {
     /// previously-valid modules (esc-5429-1).
     static RESOLUTION_SHADOWING_ENUM_NAMES: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
 
+    /// Ambient set of the module's own GENERIC enum names, installed by the same
+    /// [`LocalEnumShadowScope`] as [`RESOLUTION_SHADOWING_ENUM_NAMES`] and read
+    /// only by [`convert_type_params`]. A type-parameter default naming one keeps
+    /// the `StructureRef` fallback: a bare `Type::Enum` would fill none of the
+    /// enum's defaults and check no arity, so a declaration whose direct spelling
+    /// is rejected would pass silently (#6399). Lowering such a default through
+    /// the full resolver is #5994's.
+    static RESOLUTION_GENERIC_LOCAL_ENUM_NAMES: RefCell<HashSet<String>> =
+        RefCell::new(HashSet::new());
+
     /// The enums the module being compiled knows the type of but may not
     /// spell: a direct import's non-pub enums (resolution-unification D-5).
     /// Name-directed lookups ([`nameable_enums`]) skip them; type-directed ones
@@ -198,16 +208,34 @@ fn resolve_ambient_bare_enum(
 /// `compile_builder::enums_phase::build_local_enum_shadow_set` (the single source
 /// of truth for its two membership rules) rather than inlining the filter.
 ///
+/// It also installs [`RESOLUTION_GENERIC_LOCAL_ENUM_NAMES`]: [`Self::new`] installs
+/// it empty, for a region that lowers no type-parameter head;
+/// [`Self::with_generic_enums`] installs the module's generic enums, for a module's
+/// phase sequence.
+///
 /// Contract pinned by `tests::shadow_scope_restores_prior_set_on_drop`.
 pub(crate) struct LocalEnumShadowScope {
     prev: HashSet<String>,
+    prev_generic: HashSet<String>,
 }
 
 impl LocalEnumShadowScope {
     pub(crate) fn new(enum_names: HashSet<String>) -> Self {
+        Self::with_generic_enums(enum_names, HashSet::new())
+    }
+
+    /// Installs `enum_names` as the shadow set and `generic_enum_names` (built by
+    /// `compile_builder::enums_phase::build_generic_local_enum_set`) as the
+    /// module's generic enums.
+    pub(crate) fn with_generic_enums(
+        enum_names: HashSet<String>,
+        generic_enum_names: HashSet<String>,
+    ) -> Self {
         let prev = RESOLUTION_SHADOWING_ENUM_NAMES
             .with(|s| std::mem::replace(&mut *s.borrow_mut(), enum_names));
-        LocalEnumShadowScope { prev }
+        let prev_generic = RESOLUTION_GENERIC_LOCAL_ENUM_NAMES
+            .with(|s| std::mem::replace(&mut *s.borrow_mut(), generic_enum_names));
+        LocalEnumShadowScope { prev, prev_generic }
     }
 }
 
@@ -215,6 +243,8 @@ impl Drop for LocalEnumShadowScope {
     fn drop(&mut self) {
         let prev = std::mem::take(&mut self.prev);
         RESOLUTION_SHADOWING_ENUM_NAMES.with(|s| *s.borrow_mut() = prev);
+        let prev_generic = std::mem::take(&mut self.prev_generic);
+        RESOLUTION_GENERIC_LOCAL_ENUM_NAMES.with(|s| *s.borrow_mut() = prev_generic);
     }
 }
 
@@ -2112,6 +2142,13 @@ pub(crate) fn resolve_type_expr_with_aliases(
     )
 }
 
+/// Whether `name<type_args>` is a bare name in the module's local-enum shadow
+/// set: the membership half of step 4 of [`resolve_entity_name_with_shadowing`],
+/// whose doc says why each conjunct exists.
+fn names_shadowing_local_enum(name: &str, type_args: &[reify_ast::TypeExpr]) -> bool {
+    type_args.is_empty() && RESOLUTION_SHADOWING_ENUM_NAMES.with(|s| s.borrow().contains(name))
+}
+
 /// Resolve a type NAME against all four entity namespaces, applying the
 /// local-enum shadowing precedence.
 ///
@@ -2331,10 +2368,7 @@ fn resolve_entity_name_with_shadowing(
         structure_names,
         trait_names,
     ) {
-        if type_args.is_empty()
-            && matches!(ty, Type::StructureRef(_))
-            && RESOLUTION_SHADOWING_ENUM_NAMES.with(|s| s.borrow().contains(name))
-        {
+        if matches!(ty, Type::StructureRef(_)) && names_shadowing_local_enum(name, type_args) {
             return Some(
                 resolve_ambient_bare_enum(name, diagnostics, span)
                     .unwrap_or_else(|| Type::Enum(name.to_string())),
@@ -4739,6 +4773,26 @@ pub(crate) fn resolve_alias_dfs(
     resolving.remove(name);
 }
 
+/// The lowering of a type-parameter default naming no builtin: the module-local
+/// enum when the shadow set holds the bare name, the enum is not generic (see
+/// [`RESOLUTION_GENERIC_LOCAL_ENUM_NAMES`]) and no sibling parameter in `params`
+/// takes the name (a type parameter outranks the shadow, as in the resolver),
+/// else a `StructureRef`.
+fn non_builtin_default(
+    name: &str,
+    type_args: &[reify_ast::TypeExpr],
+    params: &[reify_ast::TypeParamDecl],
+) -> Type {
+    let is_sibling = params.iter().any(|p| p.name == name);
+    let is_generic_local_enum =
+        RESOLUTION_GENERIC_LOCAL_ENUM_NAMES.with(|s| s.borrow().contains(name));
+    if !is_sibling && !is_generic_local_enum && names_shadowing_local_enum(name, type_args) {
+        Type::Enum(name.to_string())
+    } else {
+        Type::StructureRef(name.to_string())
+    }
+}
+
 /// Convert parsed TypeParamDecl to compiled TypeParam structs.
 pub(crate) fn convert_type_params(decls: &[reify_ast::TypeParamDecl]) -> Vec<reify_ir::TypeParam> {
     decls
@@ -4754,15 +4808,18 @@ pub(crate) fn convert_type_params(decls: &[reify_ast::TypeParamDecl]) -> Vec<rei
                     },
                 })
                 .collect();
-            // Resolve defaults: try builtin types first, then preserve
-            // structure names as StructureRef (concrete names, not type variables).
+            // Resolve a named default: a builtin type first; then a bare
+            // non-generic module-local enum from the shadow set, unless a sibling
+            // type parameter has that name; else a StructureRef (a concrete name,
+            // not a type variable). Lowering through the full resolver is #5994's.
             // DimensionalOp/IntegerLiteral/Auto cannot appear as type-parameter defaults —
             // the grammar restricts those to type_arg_list slots, so those arms are unreachable.
             // QualifiedAssoc defaults (e.g. `T = Beam::Material`) are valid grammar but
             // resolution to a concrete Type is deferred to task ιₑ; they produce None here.
             let default = d.default.as_ref().and_then(|te| match &te.kind {
-                reify_ast::TypeExprKind::Named { name, .. } => Some(
-                    resolve_type_name(name).unwrap_or_else(|| Type::StructureRef(name.clone())),
+                reify_ast::TypeExprKind::Named { name, type_args } => Some(
+                    resolve_type_name(name)
+                        .unwrap_or_else(|| non_builtin_default(name, type_args, decls)),
                 ),
                 reify_ast::TypeExprKind::DimensionalOp { .. } => {
                     unreachable!(
