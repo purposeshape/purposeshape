@@ -163,8 +163,9 @@ and **auditable** — the drift-guard lists exactly what is deferred.
 - **DA5 — `scripts/land.sh` sets `REIFY_GATE_EXCLUDE_HEAVY=1`; `hooks/pre-merge-commit` does NOT.**
   Resolved by Leo, 2026-08-31 (esc-6485-3, option B), settling what §10 previously carried as an open
   tactical question. `scripts/land.sh` exports the knob alongside its existing `DF_VERIFY_ROLE=merge`,
-  so the sanctioned manual-land path scopes its gate exactly as `dark-factory-orchestrator.yaml` already
-  does for every orchestrator-spawned role. The hook is deliberately left alone: it is the shared gate
+  so the manual-land gate, which runs as `merge`, excludes heavy members as the orchestrator's merge
+  gate does. (The orchestrator sets the knob in `verify_env` for every role it spawns, but it takes
+  effect only on the roles DA6 names.) The hook is deliberately left alone: it is the shared gate
   entry point, and a bare local `git merge --no-ff` on `main` is already unsanctioned by CLAUDE.md, so
   the hook keeps the wider coverage.
   **The trade that decided it** was local-land DIAGNOSABILITY over pre-merge-blocking local-land
@@ -194,7 +195,7 @@ and **auditable** — the drift-guard lists exactly what is deferred.
   scripts/land.sh <branch>` still buys full local heavy coverage at the cost of the attribution above.
   Adjacent `DF_VERIFY_ROLE=merge` is genuinely non-negotiable on this path and stays unconditional.
 - **DA6 — Three ceiling tiers, and what makes each one safe.** THIS IS THE NORMATIVE COPY of the
-  argument; `.config/nextest.toml`, `scripts/verify.sh`, `scripts/land.sh` and the guard tests carry a
+  argument; `.config/nextest.toml`, `dark-factory-orchestrator.yaml`, `scripts/land.sh` and the guard tests carry a
   rule and a pointer here, not a restatement. Six copies of one argument is how the claim "no gate path
   runs heavy members" came to be carried, in this file's own words, after it had become false.
 
@@ -442,7 +443,9 @@ and **auditable** — the drift-guard lists exactly what is deferred.
   **Why a 2160s ceiling is safe on the BLOCKING gate.** Not because "no gate path runs heavy members" —
   that is false as stated. `REIFY_GATE_EXCLUDE_HEAVY=1` is set for every orchestrator-spawned role
   (`dark-factory-orchestrator.yaml`) and by `scripts/land.sh`, but setting the env var decides nothing:
-  `scripts/verify.sh` scopes its EFFECT to the `task` and `merge` roles alone (`_GATE_HEAVY_EXCLUDE`).
+  verify scopes its EFFECT to the `task` and `merge` roles alone, through each role's `heavy` field in
+  `ROLE_TABLE` (`scripts/reify_verify/policy.py`), and `scripts/verify.sh --print-role-policy` prints
+  the resolved partition per role.
   Those two, plus the sanctioned manual-land path, genuinely do not run heavy members — and that, not
   the env var, is what makes the tier safe where a red blocks a merge. Since task 7552 the tier is also
   safe in the stronger sense that it is reachable everywhere it applies.

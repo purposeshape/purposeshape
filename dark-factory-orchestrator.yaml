@@ -379,10 +379,11 @@ sequential_lint_first: true
 # because incremental and sccache are mutually exclusive.
 verify_env:
   REIFY_RUN_ALL_EXCLUDE_HOST_INFRA: "1"
-  # Setting this decides nothing by itself: scripts/verify.sh role-scopes its EFFECT (the
-  # _GATE_HEAVY_EXCLUDE guard), so not every role this env reaches skips heavy members.
-  # Resolved effect per role: the `# heavy partition — HEAVY=` line of `DF_VERIFY_ROLE=<role>
-  # scripts/verify.sh test --scope all --print-plan`; why: docs/prds/offline-deep-test-lane.md DA6.
+  # Setting this decides nothing by itself: verify role-scopes its EFFECT through each role's
+  # `heavy` field in ROLE_TABLE (scripts/reify_verify/policy.py), so not every role this env
+  # reaches skips heavy members. Resolved effect per role: `REIFY_GATE_EXCLUDE_HEAVY=1
+  # scripts/verify.sh --print-role-policy` (each role's `resolved.heavy_partition`), or the
+  # `# heavy partition — HEAVY=` line of `--print-plan`; why: docs/prds/offline-deep-test-lane.md DA6.
   REIFY_GATE_EXCLUDE_HEAVY: "1"
   # run_all.sh keeps its FLAKY ledger (merge-gate-health W5a) and content-skip state
   # (merge-gate-riders δ / task 5276) in THIS HOST's main checkout's data/verify-logs/,
