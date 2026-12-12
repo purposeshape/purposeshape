@@ -34,9 +34,9 @@ impl<'a> PortKinds<'a> {
     }
 
     /// The domains a port typed `type_name` reaches, joined by `", "` in
-    /// [`PORT_DOMAINS`] order; `None` when it reaches none.  When `type_name`
-    /// names one of `type_params`, that parameter's bounds are what it reaches
-    /// through.
+    /// [`PORT_DOMAINS`] order; `None` when it reaches none, including when
+    /// `type_name` is not in the registry.  When `type_name` names one of
+    /// `type_params`, that parameter's bounds are what it reaches through.
     pub(crate) fn kind_of(&self, type_name: &str, type_params: &[TypeParam]) -> Option<String> {
         let traits: Vec<String> = match type_params.iter().find(|p| p.name == type_name) {
             Some(param) => param

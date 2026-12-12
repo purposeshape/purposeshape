@@ -77,12 +77,9 @@ pub struct ParamDoc {
     pub doc: Option<String>,
     /// Rendered type of the parameter (e.g. `"Length"`, `"Voltage"`).
     pub type_repr: String,
-    /// The parameter's physical dimension as base dimensions in words (e.g.
-    /// `"length"`, `"length · mass / time^2"`, `"dimensionless"`), taken from
-    /// a scalar type, from the quantity a Point/Vector/Tensor/Matrix/Complex
-    /// is parameterised by, or from the element of an Option/List/Set/Range;
-    /// `None` when its type carries no single quantity (e.g. `Bool`, a
-    /// structure, a `Map`, a `Frame`).
+    /// The base dimensions of the single quantity the parameter's type
+    /// carries, in words (e.g. `"length · mass / time^2"`); `None` when it
+    /// carries none.  reify-doc-build's `dimension_of` decides per type.
     pub dimension: Option<String>,
     /// The default value expression, if the parameter declares one.
     pub default_repr: Option<ExprText>,
@@ -97,7 +94,9 @@ pub struct PortDoc {
     /// Port name.
     pub name: String,
     /// The port's domain (e.g. `"mechanical"`): the std.ports domain trait(s)
-    /// its type refines; `None` when it refines none.
+    /// its type refines; `None` when it refines no domain trait, or when its
+    /// trait is not visible to the doc build (a trait from an imported non-std
+    /// module).
     pub kind: Option<String>,
     /// Direction of the port (e.g. `"in"`, `"out"`, `"inout"`).
     pub direction: String,

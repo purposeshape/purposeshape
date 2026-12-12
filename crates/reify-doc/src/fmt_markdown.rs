@@ -902,8 +902,8 @@ mod tests {
     /// cell reads `*hint: "first" + "second"*`.
     ///
     /// Guards the Parameters table's hint note against a future revert to a
-    /// naïve local unquote; parallels the html test at
-    /// `tests/fmt_html_tests.rs:543`.
+    /// naïve local unquote; parallels
+    /// `fmt_html_tests::solver_hint_annotation_pathological_concat_arg_renders_unchanged`.
     #[test]
     fn solver_hint_annotation_pathological_concat_arg_renders_unchanged() {
         let item = make_structure(
