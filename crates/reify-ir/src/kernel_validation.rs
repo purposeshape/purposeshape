@@ -93,7 +93,7 @@
 //!
 //! `occt_non_length_fields_stay_ungated` is the anti-over-reach control that
 //! keeps a blanket conversion of all 49 sites from passing, and
-//! `occt_every_length_field_is_gated` is the completeness check over all 43
+//! `occt_every_length_field_is_gated` is the completeness check over all 44
 //! gated pairs.
 //!
 //! ## Contract

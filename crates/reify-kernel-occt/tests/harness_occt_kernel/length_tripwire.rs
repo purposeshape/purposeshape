@@ -163,7 +163,7 @@ fn ungated_fixture_guard_reds_on_an_op_with_no_ungated_field() {
 /// surface, not this one. All five must stay on the plain, context-free
 /// `extract_f64`.
 ///
-/// Without this control a blanket conversion of all 48 sites would pass
+/// Without this control a blanket conversion of all 49 sites would pass
 /// every other test in this module.
 ///
 /// Bareness of the five fixtures below is now ENFORCED by
@@ -218,7 +218,7 @@ fn occt_non_length_fields_stay_ungated() {
         count: 2,
         // Stays bare deliberately — task 5777. ε (5781) migrates
         // `circular_pattern` angles, but NOT this one: it is a control
-        // for the 46 = 41 + 3 + 2 ungated-field split, not a corpus
+        // for the 49 = 44 + 3 + 2 ungated-field split, not a corpus
         // fixture, and bareness is enforced below by
         // `assert_ungated_fields_are_bare`. See
         // docs/notes/angle-literal-migration-ledger.md §1.2.1.
@@ -243,11 +243,11 @@ fn occt_non_length_fields_stay_ungated() {
     assert_no_warn_for_field(&capture, "angle");
 }
 
-/// **Full 43-field enumeration (step-9B).**
+/// **Full 44-field enumeration (step-9B).**
 ///
 /// The completeness check for the PRD's 49 = 44 + 3 + 2 split, proved by
 /// OBSERVATION rather than by asserting a table against itself: every one of
-/// the 43 LENGTH-semantic `(op, field)` pairs is driven through
+/// the 44 LENGTH-semantic `(op, field)` pairs is driven through
 /// `OcctKernel::execute` with a bare `Value::Real` in the field under test
 /// and a properly dimensioned value in every other length field of the same
 /// op, so exactly ONE diagnostic is expected and it must name that exact op
@@ -264,10 +264,10 @@ fn occt_every_length_field_is_gated() {
     reify_test_support::prime_tracing_callsite_cache();
 
     let mut kernel = OcctKernel::new();
-    // Ops taking a target/profile/path handle get one real Box. Six arms
+    // Ops taking a target/profile/path handle get one real Box. Seven arms
     // (LinearPattern, Thicken, ThickenAsymmetric, ZoneSlab, OffsetSolid,
-    // LinearPattern2D) resolve the handle BEFORE extraction, so it must be
-    // valid.
+    // OffsetSurface, LinearPattern2D) resolve the handle BEFORE extraction, so
+    // it must be valid.
     let target = make_box_20_10_5(&mut kernel);
 
     let cases: Vec<(GeometryOp, &str, &str)> = vec![
@@ -568,6 +568,14 @@ fn occt_every_length_field_is_gated() {
             "distance",
         ),
         (
+            GeometryOp::OffsetSurface {
+                    target,
+                    distance: Value::Real(0.1),
+            },
+            "OffsetSurface",
+            "distance",
+        ),
+        (
             GeometryOp::Shell {
                     target,
                     faces_to_remove: vec![],
@@ -669,8 +677,8 @@ fn occt_every_length_field_is_gated() {
     ];
     assert_eq!(
         cases.len(),
-        43,
-        "the PRD's 49 = 44 + 3 + 2 split: 43 LENGTH-semantic (op, field) pairs"
+        44,
+        "the PRD's 49 = 44 + 3 + 2 split: 44 LENGTH-semantic (op, field) pairs"
     );
 
     for (op, op_kind, field) in cases {
