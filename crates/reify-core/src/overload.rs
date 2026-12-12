@@ -1050,6 +1050,166 @@ mod tests {
         }
     }
 
+    // ── `eq_modulo_placeholders`: tier 1 under the R1 placeholder rule ───────
+
+    /// `(a, b, expected, label)`. Each MATCH row is paired with a NEAR-MISS, as
+    /// in [`heads_unifiable_corpus`], so a widened arm is caught as readily as a
+    /// dropped one.
+    fn eq_modulo_placeholders_corpus() -> Vec<(Type, Type, bool, &'static str)> {
+        let list = |t: Type| Type::List(Box::new(t));
+        let opt = |t: Type| Type::Option(Box::new(t));
+        let map = |k: Type, v: Type| Type::Map(Box::new(k), Box::new(v));
+        let func = |params: Vec<Type>, ret: Type| Type::Function {
+            params,
+            return_type: Box::new(ret),
+        };
+        let field = |domain: Type, codomain: Type| Type::Field {
+            domain: Box::new(domain),
+            codomain: Box::new(codomain),
+        };
+        let vector = |n: usize, quantity: Type| Type::Vector {
+            n,
+            quantity: Box::new(quantity),
+        };
+        let force = || Type::Scalar {
+            dimension: crate::DimensionVector::FORCE,
+        };
+        vec![
+            (Type::length(), Type::length(), true, "identical concrete"),
+            (Type::length(), force(), false, "different concrete"),
+            (ph("E"), Type::String, true, "placeholder vs concrete"),
+            (Type::String, ph("E"), true, "concrete vs placeholder"),
+            (ph("T"), ph("E"), true, "two distinct placeholders"),
+            (
+                res(Type::length(), ph("E")),
+                res(Type::length(), Type::String),
+                true,
+                "Applied with a placeholder slot",
+            ),
+            (
+                res(force(), ph("E")),
+                res(Type::length(), Type::String),
+                false,
+                "Applied with a placeholder slot, other slot disagrees",
+            ),
+            (
+                res(Type::length(), Type::String),
+                Type::applied("Outcome", vec![Type::length(), Type::String]),
+                false,
+                "Applied of a different name",
+            ),
+            (
+                res(Type::length(), ph("E")),
+                Type::applied("Result", vec![Type::length()]),
+                false,
+                "Applied of a different arity",
+            ),
+            (list(ph("T")), list(Type::Int), true, "List slot"),
+            (
+                list(Type::Bool),
+                list(Type::Int),
+                false,
+                "List slot disagrees",
+            ),
+            (opt(ph("T")), opt(Type::Int), true, "Option slot"),
+            (
+                opt(Type::Bool),
+                opt(Type::Int),
+                false,
+                "Option slot disagrees",
+            ),
+            (
+                map(ph("K"), Type::Int),
+                map(Type::String, Type::Int),
+                true,
+                "Map key slot",
+            ),
+            (
+                map(Type::String, ph("V")),
+                map(Type::String, Type::Int),
+                true,
+                "Map value slot",
+            ),
+            (
+                map(Type::String, ph("V")),
+                map(Type::Bool, Type::Int),
+                false,
+                "Map value slot, key disagrees",
+            ),
+            (
+                func(vec![ph("A")], Type::Int),
+                func(vec![Type::length()], Type::Int),
+                true,
+                "Function param slot",
+            ),
+            (
+                func(vec![Type::length()], ph("R")),
+                func(vec![Type::length()], Type::Int),
+                true,
+                "Function return slot",
+            ),
+            (
+                func(vec![ph("A")], Type::Int),
+                func(vec![Type::length()], Type::Bool),
+                false,
+                "Function return disagrees",
+            ),
+            (
+                func(vec![ph("A")], Type::Int),
+                func(vec![Type::length(), Type::length()], Type::Int),
+                false,
+                "Function of a different arity",
+            ),
+            (
+                field(Type::length(), ph("C")),
+                field(Type::length(), Type::Int),
+                true,
+                "Field codomain slot",
+            ),
+            (
+                field(Type::length(), ph("C")),
+                field(force(), Type::Int),
+                false,
+                "Field domain disagrees",
+            ),
+            (
+                vector(3, ph("Q")),
+                vector(3, Type::length()),
+                true,
+                "Vector quantity slot",
+            ),
+            (
+                vector(3, ph("Q")),
+                vector(2, Type::length()),
+                false,
+                "Vector of a different n",
+            ),
+            (
+                tp("T"),
+                Type::length(),
+                false,
+                "a USER type param is not a placeholder",
+            ),
+            (
+                res(Type::length(), Type::String),
+                Type::Enum("Result".to_string()),
+                false,
+                "Applied vs bare Enum is not equality",
+            ),
+        ]
+    }
+
+    #[test]
+    fn eq_modulo_placeholders_matches_pinned_corpus_verdicts() {
+        for (a, b, expected, label) in &eq_modulo_placeholders_corpus() {
+            assert_eq!(
+                super::eq_modulo_placeholders(a, b),
+                *expected,
+                "eq_modulo_placeholders on `{label}`: a={a:?}, b={b:?}"
+            );
+        }
+    }
+
     // ── `type_carries_*` predicate coverage ──────────────────────────────────
     //
     // Cases derived from the compile-side tests these predicates arrived with

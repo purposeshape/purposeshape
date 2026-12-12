@@ -107,10 +107,11 @@ use reify_core::units::{
 
 // ── overload ─────────────────────────────────────────────────────────────────
 use reify_core::{
-    slot_matches_head_tier, slot_matches_wildcard_tier, type_carries_dim_param,
-    type_carries_trait_object, type_carries_type_param,
+    eq_modulo_placeholders, slot_matches_head_tier, slot_matches_wildcard_tier,
+    type_carries_dim_param, type_carries_trait_object, type_carries_type_param,
 };
 use reify_core::overload::{
+    eq_modulo_placeholders as eq_modulo_placeholders_mod,
     slot_matches_head_tier as slot_matches_head_tier_mod,
     slot_matches_wildcard_tier as slot_matches_wildcard_tier_mod,
     type_carries_dim_param as type_carries_dim_param_mod,
@@ -459,6 +460,7 @@ fn overload_flat_and_module_path() {
     let carries_to: fn(&Type) -> bool = type_carries_trait_object;
     let carries_tp: fn(&Type) -> bool = type_carries_type_param;
     let carries_dp: fn(&Type) -> bool = type_carries_dim_param;
+    let exact: fn(&Type, &Type) -> bool = eq_modulo_placeholders;
 
     // Module-path aliases must resolve to the same functions.
     assert!(std::ptr::fn_addr_eq(wildcard, slot_matches_wildcard_tier_mod as fn(&Type, &Type, bool) -> bool));
@@ -466,6 +468,7 @@ fn overload_flat_and_module_path() {
     assert!(std::ptr::fn_addr_eq(carries_to, type_carries_trait_object_mod as fn(&Type) -> bool));
     assert!(std::ptr::fn_addr_eq(carries_tp, type_carries_type_param_mod as fn(&Type) -> bool));
     assert!(std::ptr::fn_addr_eq(carries_dp, type_carries_dim_param_mod as fn(&Type) -> bool));
+    assert!(std::ptr::fn_addr_eq(exact, eq_modulo_placeholders_mod as fn(&Type, &Type) -> bool));
 
     // One smoke call per surface, exercising both spellings. The tier-3
     // WILDCARD gate accepts a type-param-carrying ARG against a concrete param
@@ -479,6 +482,8 @@ fn overload_flat_and_module_path() {
     assert!(!carries_to(&param) && !type_carries_trait_object_mod(&param));
     assert!(carries_tp(&param) && type_carries_type_param_mod(&param));
     assert!(!carries_dp(&param) && !type_carries_dim_param_mod(&param));
+    let placeholder = TypeMod::unbound_placeholder("E");
+    assert!(exact(&concrete, &placeholder) && eq_modulo_placeholders_mod(&concrete, &placeholder));
 }
 
 #[test]

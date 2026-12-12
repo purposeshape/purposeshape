@@ -583,3 +583,62 @@ fn enum_types_compatible_compares_spelled_args_and_tolerates_unknowns() {
         );
     }
 }
+
+// ── R1 placeholder rule at the identity sites (PRD §4 step 5) ───────────────
+
+#[test]
+fn identity_sites_treat_an_r1_placeholder_slot_as_unknown() {
+    let with_placeholder = result_of(Type::length(), Type::unbound_placeholder("E"));
+    let concrete = result_of(Type::length(), Type::String);
+    let other_value = result_of(force_ty(), Type::String);
+    for (label, a, b, expected) in [
+        (
+            "placeholder -> concrete",
+            &with_placeholder,
+            &concrete,
+            true,
+        ),
+        (
+            "concrete -> placeholder",
+            &concrete,
+            &with_placeholder,
+            true,
+        ),
+        (
+            "placeholder -> concrete, value slot disagrees",
+            &with_placeholder,
+            &other_value,
+            false,
+        ),
+    ] {
+        assert_eq!(
+            implicitly_converts_to(a, b),
+            expected,
+            "implicitly_converts_to, {label}: '{a}' -> '{b}'"
+        );
+        assert_eq!(
+            type_compatible(a, b),
+            expected,
+            "type_compatible, {label}: '{a}' <- '{b}'"
+        );
+    }
+}
+
+#[test]
+fn fn_param_default_compatible_treats_an_r1_placeholder_slot_as_unknown() {
+    let concrete = result_of(Type::length(), Type::String);
+    assert!(
+        fn_param_default_compatible(
+            &concrete,
+            &result_of(Type::length(), Type::unbound_placeholder("E"))
+        ),
+        "a Result<Length, ?E> default must be accepted at a Result<Length, String> param"
+    );
+    assert!(
+        !fn_param_default_compatible(
+            &concrete,
+            &result_of(force_ty(), Type::unbound_placeholder("E"))
+        ),
+        "a Result<Force, ?E> default must be rejected at a Result<Length, String> param"
+    );
+}

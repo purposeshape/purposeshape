@@ -1152,6 +1152,37 @@ fn overload_bare_placeholder_arg_rejects_a_concrete_candidate() {
     );
 }
 
+// ── γ #8015 (PRD generic-enum-type-arg-retention §4 step 5): tier 1 ─────
+// Eval twin in crates/reify-expr/tests/find_matching_compiled_function_tests.rs.
+
+/// Tier 1 (EXACT) treats an R1 placeholder slot as unknown: a concrete
+/// `f(r: Result<Length, String>)` is an exact match for a `Result<Length, ?E>`
+/// arg, so it beats the generic `f<T>(x: T)` that the head tier would pick. A
+/// concrete mismatch beside the placeholder never selects the concrete candidate.
+#[test]
+fn exact_tier_placeholder_arg_prefers_concrete_overload_over_generic() {
+    let force = Type::Scalar {
+        dimension: DimensionVector::FORCE,
+    };
+    let fns = vec![
+        make_fn("f", vec![("r", res(Type::length(), Type::String))]),
+        make_generic_fn("f", vec![("x", tp("T"))], &["T"], tp("T")),
+    ];
+    match resolve_function_overload("f", &[res(Type::length(), ph("E"))], &fns) {
+        OverloadResolution::Resolved(matched) => assert!(
+            matched.type_params.is_empty(),
+            "Result<Length, ?E> must resolve to the concrete overload by exact match, \
+             got the generic one"
+        ),
+        _ => panic!("Result<Length, ?E> must resolve to the concrete overload"),
+    }
+    let near_miss = resolve_function_overload("f", &[res(force, ph("E"))], &fns);
+    assert!(
+        !matches!(&near_miss, OverloadResolution::Resolved(m) if m.type_params.is_empty()),
+        "Result<Force, ?E> must not resolve to the concrete Result<Length, String> overload"
+    );
+}
+
 // ── task 5494: `provided_prefix_admits_padding` ─────────────────────────
 
 fn real_real_string() -> CompiledFunction {
