@@ -2221,6 +2221,13 @@ pub(crate) fn resolve_type_expr_with_aliases(
 /// alias-body caller does NOT have; see the parity note above for which of the
 /// two absences is deliberate and which is a known gap. Both callers emit their
 /// own `unresolved type` diagnostic.
+/// Whether `name<type_args>` is a bare name in the module's local-enum shadow
+/// set: the membership half of step 4 of [`resolve_entity_name_with_shadowing`],
+/// whose doc says why each conjunct exists.
+fn names_shadowing_local_enum(name: &str, type_args: &[reify_ast::TypeExpr]) -> bool {
+    type_args.is_empty() && RESOLUTION_SHADOWING_ENUM_NAMES.with(|s| s.borrow().contains(name))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn resolve_entity_name_with_shadowing(
     name: &str,
@@ -2331,10 +2338,7 @@ fn resolve_entity_name_with_shadowing(
         structure_names,
         trait_names,
     ) {
-        if type_args.is_empty()
-            && matches!(ty, Type::StructureRef(_))
-            && RESOLUTION_SHADOWING_ENUM_NAMES.with(|s| s.borrow().contains(name))
-        {
+        if matches!(ty, Type::StructureRef(_)) && names_shadowing_local_enum(name, type_args) {
             return Some(
                 resolve_ambient_bare_enum(name, diagnostics, span)
                     .unwrap_or_else(|| Type::Enum(name.to_string())),
@@ -4739,6 +4743,23 @@ pub(crate) fn resolve_alias_dfs(
     resolving.remove(name);
 }
 
+/// The lowering of a type-parameter default naming no builtin: the module-local
+/// enum when the shadow set holds the bare name and no sibling parameter in
+/// `params` takes it (a type parameter outranks the shadow, as in the
+/// resolver), else a `StructureRef`.
+fn non_builtin_default(
+    name: &str,
+    type_args: &[reify_ast::TypeExpr],
+    params: &[reify_ast::TypeParamDecl],
+) -> Type {
+    let is_sibling = params.iter().any(|p| p.name == name);
+    if !is_sibling && names_shadowing_local_enum(name, type_args) {
+        Type::Enum(name.to_string())
+    } else {
+        Type::StructureRef(name.to_string())
+    }
+}
+
 /// Convert parsed TypeParamDecl to compiled TypeParam structs.
 pub(crate) fn convert_type_params(decls: &[reify_ast::TypeParamDecl]) -> Vec<reify_ir::TypeParam> {
     decls
@@ -4754,15 +4775,18 @@ pub(crate) fn convert_type_params(decls: &[reify_ast::TypeParamDecl]) -> Vec<rei
                     },
                 })
                 .collect();
-            // Resolve defaults: try builtin types first, then preserve
-            // structure names as StructureRef (concrete names, not type variables).
+            // Resolve a named default: a builtin type first; then a bare
+            // module-local enum from the shadow set, unless a sibling type
+            // parameter has that name; else a StructureRef (a concrete name,
+            // not a type variable). Lowering through the full resolver is #5994's.
             // DimensionalOp/IntegerLiteral/Auto cannot appear as type-parameter defaults —
             // the grammar restricts those to type_arg_list slots, so those arms are unreachable.
             // QualifiedAssoc defaults (e.g. `T = Beam::Material`) are valid grammar but
             // resolution to a concrete Type is deferred to task ιₑ; they produce None here.
             let default = d.default.as_ref().and_then(|te| match &te.kind {
-                reify_ast::TypeExprKind::Named { name, .. } => Some(
-                    resolve_type_name(name).unwrap_or_else(|| Type::StructureRef(name.clone())),
+                reify_ast::TypeExprKind::Named { name, type_args } => Some(
+                    resolve_type_name(name)
+                        .unwrap_or_else(|| non_builtin_default(name, type_args, decls)),
                 ),
                 reify_ast::TypeExprKind::DimensionalOp { .. } => {
                     unreachable!(
