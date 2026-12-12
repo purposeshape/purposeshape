@@ -12,11 +12,13 @@
 //!
 //! # The ladder
 //!
-//! Three tiers, applied in order from narrowest to broadest:
+//! Three tiers, tried in priority order exact → head → wildcard. Tier 1 is a
+//! subset of tier 3 by construction (see below); tier 2 is NOT (see its
+//! caller contract).
 //!
 //! | Tier | Name     | Predicate                                       |
 //! |------|----------|-------------------------------------------------|
-//! | 1    | EXACT    | [`eq_modulo_placeholders`]                      |
+//! | 1    | EXACT    | [`slot_matches_exact_tier`]                     |
 //! | 2    | HEAD     | [`slot_matches_head_tier`]                      |
 //! | 3    | WILDCARD | [`slot_matches_wildcard_tier`]                  |
 //!
@@ -26,12 +28,22 @@
 //! constructor-headed generic param over-selects a mismatched-head arg so the
 //! call site can emit `E_FN_TYPE_ARG_CONFLICT` rather than an opaque no-match.
 //!
-//! Tier 1 is equality in which an R1 unbound placeholder matches any type in
-//! its slot (PRD `generic-enum-type-arg-retention.md` §4 step 5). That is a
-//! walk, not one operator, so it lives here like the other two tiers: both
-//! resolvers and the `TraitMethodCall` exact tie-break must call this one
-//! definition, or compile and eval could pick different overloads for the
-//! same placeholder-typed call.
+//! # Tier 1 is screened through tier 3 by construction
+//!
+//! Tier 1 is [`eq_modulo_placeholders`] (equality in which an R1 unbound
+//! placeholder matches any type in its slot, PRD
+//! `generic-enum-type-arg-retention.md` §4 step 5) AND tier 3. The screen is
+//! needed because that equality is not a subset of tier 3: a BARE placeholder
+//! arg equals a concrete param `Bool`, but tier 3 gives a bare placeholder no
+//! arg-side admission (PRD C-4 case 3) and rejects the pair. While tier 1 was
+//! plain `==` the subset relation came free, since tier 3 has a `param_ty ==
+//! arg_ty` disjunct. The counterexample is pinned by
+//! `eq_modulo_placeholders_is_not_a_subset_of_the_wildcard_tier` in this
+//! module's tests.
+//!
+//! Ladder consumers therefore take tier 1 from [`slot_matches_exact_tier`]
+//! and never call [`eq_modulo_placeholders`] standalone, or compile and eval
+//! could pick different overloads for the same placeholder-typed call.
 //!
 //! # Caller contract: tier 2 is a FILTER, not a pass
 //!
@@ -109,11 +121,13 @@
 //! Plus one tier-3-only consumer: reify-compiler's compile-time
 //! trait-assoc-fn dispatch (`obj.(Trait::fn)(args)`, the `TraitMethodCall` arm
 //! in `crates/reify-compiler/src/expr.rs`). It applies tier 3 plus a tier-1
-//! exact tie-break with no tier 2, so the tier-2 filter contract is trivially
-//! honoured. Each candidate's `is_generic` is recorded on its dispatch
-//! candidate: whether its sig was resolved against a non-empty type-param scope.
+//! exact tie-break ([`slot_matches_exact_tier`]) with no tier 2, so the
+//! tier-2 filter contract is trivially honoured. Each candidate's
+//! `is_generic` is recorded on its dispatch candidate: whether its sig was
+//! resolved against a non-empty type-param scope.
 //!
-//! Any new consumer must honour the tier-2-is-a-filter contract above.
+//! Any new consumer takes tier 1 from [`slot_matches_exact_tier`] and honours
+//! the tier-2-is-a-filter contract above.
 
 use crate::ty::Type;
 
@@ -504,11 +518,14 @@ pub(crate) fn heads_unifiable(param: &Type, arg: &Type) -> bool {
     }
 }
 
-/// Tier 1 of the ladder (EXACT): structural equality in which an R1 placeholder
+/// Structural equality in which an R1 placeholder
 /// ([`Type::unbound_placeholder`]) on either side matches any type in its slot
 /// (PRD docs/prds/v0_6/generic-enum-type-arg-retention.md §4 step 5). A
 /// placeholder records an unknown type argument, so it never makes two
 /// otherwise-equal types unequal.
+///
+/// This is the identity relation tier 1 is built from, not itself a ladder
+/// tier, so a ladder consumer calls [`slot_matches_exact_tier`].
 ///
 /// Contrast `heads_unifiable`, the head tier's walk: it also treats a user
 /// type-param PARAM and a `ScalarParam` as wildcards and matches an `Applied`
@@ -686,6 +703,21 @@ pub fn slot_matches_wildcard_tier(param_ty: &Type, arg_ty: &Type, is_generic: bo
         || (is_generic && (type_carries_type_param(param_ty) || type_carries_dim_param(param_ty)))
         || param_ty == arg_ty
         || arg_side_admits(param_ty, arg_ty)
+}
+
+/// Tier 1 of the ladder (EXACT). `is_generic` is the candidate's genericity,
+/// as in [`slot_matches_wildcard_tier`].
+///
+/// The tier-3 screen is part of tier 1's definition because
+/// [`eq_modulo_placeholders`] is not a subset of tier 3: a bare placeholder
+/// arg at a concrete param passes the equality but tier 3 rejects it (PRD C-4
+/// case 3). With no placeholder present the screen is a no-op, since equality
+/// implies tier 3's own `param_ty == arg_ty` disjunct. See
+/// `eq_modulo_placeholders_is_not_a_subset_of_the_wildcard_tier`.
+#[inline]
+pub fn slot_matches_exact_tier(param_ty: &Type, arg_ty: &Type, is_generic: bool) -> bool {
+    eq_modulo_placeholders(param_ty, arg_ty)
+        && slot_matches_wildcard_tier(param_ty, arg_ty, is_generic)
 }
 
 /// Tier 2 of the ladder — the middle tie-break gate (HEAD).

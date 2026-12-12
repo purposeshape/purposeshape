@@ -70,7 +70,7 @@ use crate::type_unification::unify;
 use crate::units::{unit_resolve_error_to_diagnostic, unit_to_scalar};
 use crate::source_unit_paths::{self, NotAPath};
 use reify_core::overload::{
-    eq_modulo_placeholders, slot_matches_wildcard_tier, type_carries_type_param,
+    slot_matches_exact_tier, slot_matches_wildcard_tier, type_carries_type_param,
 };
 use reify_ir::ReflectiveQueryKind;
 use reify_ir::datum_projection::DatumMember;
@@ -6655,7 +6655,7 @@ fn compile_expr_guarded_with_expected_inner(
                         })
                         .collect();
                     // Tiebreak: prefer candidates with ALL exact matches (tier 1,
-                    // `eq_modulo_placeholders`), mirroring
+                    // `slot_matches_exact_tier`), mirroring
                     // `resolve_function_overload`'s exact-match tiebreak.
                     let exact: Vec<&AssocFnDispatchCandidate> = matches
                         .iter()
@@ -6665,7 +6665,9 @@ fn compile_expr_guarded_with_expected_inner(
                                 .params
                                 .iter()
                                 .zip(arg_types.iter())
-                                .all(|(param, arg)| eq_modulo_placeholders(param, arg))
+                                .all(|(param, arg)| {
+                                    slot_matches_exact_tier(param, arg, c.is_generic())
+                                })
                         })
                         .collect();
                     let resolved = if exact.is_empty() { matches } else { exact };
