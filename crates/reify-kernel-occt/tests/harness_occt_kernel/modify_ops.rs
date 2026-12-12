@@ -2,7 +2,7 @@
 //! offset curve, zone slab (planar and curved faces), and draft (whole-shape and curated
 //! faces).
 
-use crate::support::{assert_ungated_fields_are_bare, parse_centroid_json};
+use crate::support::{assert_ungated_fields_are_bare, parse_bbox_field, parse_centroid_json};
 use reify_ir::{GeometryError, GeometryHandle, GeometryHandleId, GeometryOp, GeometryQuery, Value};
 use reify_kernel_occt::OcctKernel;
 
@@ -834,8 +834,8 @@ fn thicken_asymmetric_execute_produces_asymmetric_slab() {
         Value::String(s) => s,
         other => panic!("expected Value::String (bbox JSON), got {:?}", other),
     };
-    let zmin = crate::transforms_patterns::parse_bbox_field(&bbox, "zmin");
-    let zmax = crate::transforms_patterns::parse_bbox_field(&bbox, "zmax");
+    let zmin = parse_bbox_field(&bbox, "zmin");
+    let zmax = parse_bbox_field(&bbox, "zmax");
     assert!(
         (zmin - (-0.002)).abs() < 1e-6,
         "ThickenAsymmetric bbox zmin should be ≈ -0.002, got {zmin} (bbox={bbox})"
