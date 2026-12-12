@@ -33,8 +33,8 @@ class ProcessGone(unittest.TestCase):
             child = subprocess.Popen(["/bin/true"])
             reaper = threading.Thread(target=child.wait)
             reaper.start()
-            while not cfx.process_gone(child.pid):
-                pass
+            while reaper.is_alive():
+                cfx.process_gone(child.pid)
             reaper.join()
             self.assertTrue(cfx.process_gone(child.pid))
 
