@@ -17,6 +17,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -196,6 +197,46 @@ fn baseline_problems(cells: &BTreeMap<String, Cell>, baseline: &Baseline) -> Vec
     problems
 }
 
+/// Bounds this one test's process fan-out; nextest already runs other tests beside it.
+const MAX_WORKERS: usize = 8;
+
+fn run_cell(root: &Path, cell: &Cell) -> Outcome {
+    let dir = cell_dir(root, cell);
+    let args: Vec<&str> = cell.args.iter().map(String::as_str).collect();
+    let (status, stdout, stderr) = common::run_with_args_in(&dir, &args);
+    let misses = cell.expect.misses(status.code(), &combined_output(&stdout, &stderr));
+    let report = format!(
+        "`reify {}` in {}: exit {:?}\n--- stdout\n{stdout}--- stderr\n{stderr}",
+        args.join(" "),
+        dir.display(),
+        status.code()
+    );
+    Outcome { misses, report }
+}
+
+fn run_cells(root: &Path, cells: &BTreeMap<String, Cell>) -> BTreeMap<String, Outcome> {
+    let queue = Mutex::new(cells.iter().collect::<Vec<_>>());
+    let next = || queue.lock().expect("cell queue poisoned").pop();
+    let workers = std::thread::available_parallelism().map_or(1, |n| n.get()).min(MAX_WORKERS);
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..workers)
+            .map(|_| {
+                scope.spawn(|| {
+                    let mut done = Vec::new();
+                    while let Some((id, cell)) = next() {
+                        done.push((id.clone(), run_cell(root, cell)));
+                    }
+                    done
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .flat_map(|h| h.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)))
+            .collect()
+    })
+}
+
 fn expectation(text: &str) -> Expectation {
     toml::from_str(text).unwrap_or_else(|e| panic!("bad expectation {text:?}: {e}"))
 }
@@ -324,4 +365,15 @@ fn baseline_problems_reject_unknown_control_and_malformed_rows() {
         assert_eq!(problems.len(), 1, "row {id:?} owner {owner:?}: {problems:?}");
         assert!(problems[0].contains(id), "{problems:?}");
     }
+}
+
+#[test]
+fn every_cell_meets_its_expectation_or_has_a_baseline_row() {
+    let cells = load_cells();
+    let baseline = load_baseline();
+    let problems = baseline_problems(&cells, &baseline);
+    assert!(problems.is_empty(), "{BASELINE_PATH}:\n{}", problems.join("\n"));
+    let findings = reconcile(&baseline, &run_cells(&fixture_root(), &cells));
+    let rendered: Vec<String> = findings.iter().map(ToString::to_string).collect();
+    assert!(findings.is_empty(), "{} finding(s):\n\n{}", findings.len(), rendered.join("\n\n"));
 }

@@ -1,0 +1,8 @@
+# The known-failures baseline of the cross-module lexical-scoping cells
+# (docs/prds/v0_6/cross-module-lexical-scoping.md §7, §8).
+#
+# One row per cell that does not meet its expectation in cells.toml yet,
+# `"<ID>" = { owner = "#NNNN" }`, naming the live task that owns the cell.
+# Delete a cell's row in the diff that makes the cell meet its expectation.
+# cli_lexical_scoping_cells fails while a listed cell meets its expectation or
+# an unlisted cell misses it.
