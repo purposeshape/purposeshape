@@ -66,8 +66,8 @@ pub struct PragmaDoc {
 /// Documentation for a parameter declaration on a structure or occurrence.
 ///
 /// `type_repr` holds a textual rendering of the parameter's type (e.g.
-/// `"Length"`), `dimension` its physical dimension in base dimensions, and
-/// `default_repr` the default expression's text if present.
+/// `"Length"`), `dimension` the base dimensions of the single quantity that
+/// type carries, and `default_repr` the default expression's text if present.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ParamDoc {
@@ -78,8 +78,11 @@ pub struct ParamDoc {
     /// Rendered type of the parameter (e.g. `"Length"`, `"Voltage"`).
     pub type_repr: String,
     /// The parameter's physical dimension as base dimensions in words (e.g.
-    /// `"length"`, `"length · mass / time^2"`, `"dimensionless"`); `None` when
-    /// its type carries no quantity.
+    /// `"length"`, `"length · mass / time^2"`, `"dimensionless"`), taken from
+    /// a scalar type, from the quantity a Point/Vector/Tensor/Matrix/Complex
+    /// is parameterised by, or from the element of an Option/List/Set/Range;
+    /// `None` when its type carries no single quantity (e.g. `Bool`, a
+    /// structure, a `Map`, a `Frame`).
     pub dimension: Option<String>,
     /// The default value expression, if the parameter declares one.
     pub default_repr: Option<ExprText>,

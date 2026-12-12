@@ -18,16 +18,51 @@ const BASE_DIMENSION_WORDS: [(DimensionVector, &str); 10] = [
     (DimensionVector::MONEY, "money"),
 ];
 
-/// `ty`'s dimension in words (e.g. `"length · mass / time^2"`), or `None` when
-/// `ty` carries no quantity.
+/// `ty`'s dimension in words (e.g. `"length · mass / time^2"`), taken from a
+/// scalar, from the quantity a Point/Vector/Tensor/Matrix/Complex is
+/// parameterised by, or from the element of an Option/List/Set/Range. `None`
+/// for any other type.
 pub(crate) fn dimension_of(ty: &Type) -> Option<String> {
     match ty {
         Type::Scalar { dimension } => Some(in_words(dimension)),
         Type::Point { quantity, .. }
         | Type::Vector { quantity, .. }
         | Type::Tensor { quantity, .. }
+        | Type::Matrix { quantity, .. }
         | Type::Complex(quantity) => dimension_of(quantity),
-        _ => None,
+        Type::Option(element) | Type::List(element) | Type::Set(element) | Type::Range(element) => {
+            dimension_of(element)
+        }
+        // Two type slots, so no single dimension.
+        Type::Map(..) | Type::Field { .. } => None,
+        // Fixed-structure geometry: its parts carry different dimensions.
+        Type::Frame(_)
+        | Type::Transform(_)
+        | Type::AffineMap(_)
+        | Type::Plane
+        | Type::Axis
+        | Type::Direction
+        | Type::Orientation(_)
+        | Type::BoundingBox => None,
+        Type::Bool
+        | Type::Int
+        | Type::String
+        | Type::Enum(_)
+        | Type::Keyed(_)
+        | Type::Function { .. }
+        | Type::TypeParam(_)
+        | Type::StructureRef(_)
+        | Type::TraitObject(_)
+        | Type::Geometry
+        | Type::Feature
+        | Type::ScalarParam(_)
+        | Type::Error
+        | Type::Selector(_)
+        | Type::AnySelector
+        | Type::Union(_)
+        | Type::Relation
+        | Type::Applied { .. }
+        | Type::Projection { .. } => None,
     }
 }
 
