@@ -31,8 +31,28 @@ struct Expectation {
 impl Expectation {
     /// One message per unmet check; empty when the run meets the expectation.
     fn misses(&self, exit: Option<i32>, output: &str) -> Vec<String> {
-        let _ = (exit, output);
-        Vec::new()
+        let mut misses = Vec::new();
+        if exit != Some(self.exit) {
+            let got = exit.map_or("none (killed by a signal)".to_owned(), |code| code.to_string());
+            misses.push(format!("exit {got}, expected {}", self.exit));
+        }
+        let output_lines: Vec<&str> = output.lines().map(str::trim).collect();
+        for line in &self.lines {
+            if !output_lines.contains(&line.trim()) {
+                misses.push(format!("no output line equal to `{line}`"));
+            }
+        }
+        for needle in &self.contains {
+            if !output.contains(needle.as_str()) {
+                misses.push(format!("output does not contain `{needle}`"));
+            }
+        }
+        for needle in &self.forbid {
+            if output.contains(needle.as_str()) {
+                misses.push(format!("output contains forbidden `{needle}`"));
+            }
+        }
+        misses
     }
 }
 
