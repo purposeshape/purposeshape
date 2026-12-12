@@ -410,6 +410,28 @@ umbrella + invariant entries are **not** leaves — they land with this PRD's co
 
 1. **Declaration syntax.** Follows #7079's resolution (const table vs macro). Adopt whichever PDROP
    lands; decide the PVAC-side reader in α.
+   **Resolved in α (#7099):** PDROP's form, introduced by #7099.
+   (1) A plain `const` `reify_ir::FieldDispositionDeclaration` struct literal per (producer, structure),
+   no macro, held to one entry per line by `#[rustfmt::skip]`, beside the result builder: α's four
+   declarations sit in reify-eval's `compute_targets/modal_result.rs`. `producer` is the `@optimized` compute target
+   id, so C1′-4's two producers of one structure carry two consts. A `degraded` entry's `upgrade`
+   (`Option<u32>`) and an `allowlisted` entry's `owner` (`u32`) are structured fields, and a `reason`
+   holds no `{` or `}`, so the literal's delimiters stay unambiguous.
+   (2) The C1′-2 arm is the separate `reify_ir::UndeclaredWrite { structure, field, owner }` registry
+   entry, keyed by structure and checked by `check_undeclared`. #7099 moved the type out of
+   `reify-test-support`; the interim `UNDECLARED_WRITES` list stays in
+   `reify_test_support::result_parity` until β #7100 replaces it.
+   (3) The reader is the pure pair `FieldDispositionDeclaration::check_partition` and
+   `UndeclaredWrite::check_undeclared`. The partition rule is one crate-private `reify-ir` module,
+   shared with PDROP's `HonoredSetDeclaration::check_partition`. Each declaration's test applies it
+   through `reify_test_support::result_parity::disposition_partition`, against the Engine registry's
+   `field_layout` (the field set `key_set_parity` reads), and γ #7102 enforces it redundantly. γ
+   discovers declarations textually, by `: FieldDispositionDeclaration = FieldDispositionDeclaration {`
+   in `crates/*/src/**/*.rs`, skipping `#[cfg(test)]` items as PDROP's gate does, and reads `degraded`
+   upgrades and `allowlisted` owners from those `u32` fields, never from reason prose.
+   (4) α declared `ModalResult` and `Mode` for `modal::free_vibration` and `modal::mechanism_modal`.
+   β #7100 declares `ForcingTimeHistory` / `DisplacementTimeHistory`, moves the `topology` entry into
+   the registry, and adds V7/V8.
 2. ~~Allowlist-as-baseline~~ — **pinned as D8 at decompose** (the allowlist is the baseline; no
    second ratchet file). Removed from the open set because it determines γ's same-diff
    registration obligations (ADV-γ-9).
