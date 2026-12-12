@@ -815,9 +815,11 @@ std::unique_ptr<OcctShape> zone_slab_shape(const OcctShape& face, double width);
 /// and cap into an asymmetric slab solid (the asymmetric generalisation of
 /// `zone_slab_shape`'s centered ±width/2 slab).
 ///
-/// Algorithm: translate the face by `-below` along its normal, then extrude by
-/// `(above + below)` via `BRepPrimAPI_MakePrism`. For a planar face the result
-/// is a right prism: bbox spans exactly `[-below, +above]` along the normal
+/// Algorithm: translate the face by `-below` along its outward normal (the
+/// orientation-aware normal `query_face_normal` reports), then extrude by
+/// `(above + below)` via `BRepPrimAPI_MakePrism`. The bare face is prismed, so
+/// a one-face Shell or Compound still yields one Solid. The result is a right
+/// prism: bbox spans exactly `[-below, +above]` along the outward normal
 /// and volume = face_area·(above+below) (GProp-analytic), mirroring
 /// `zone_slab_shape`'s planar-exactness guarantee. Both `above` and `below`
 /// must be finite and positive.

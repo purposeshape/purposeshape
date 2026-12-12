@@ -845,6 +845,60 @@ fn thicken_asymmetric_execute_produces_asymmetric_slab() {
     );
 }
 
+/// A planar face that is not a `Geom_Plane` — a B-spline patch, or an offset
+/// surface of a rectangle (a one-face Shell) — thickens to a registered Solid.
+#[test]
+fn thicken_asymmetric_execute_of_planar_non_plane_faces_is_a_solid() {
+    let mut kernel = OcctKernel::new();
+    let patch_h = kernel
+        .execute(&GeometryOp::NurbsSurface {
+            control_points: vec![
+                vec![[0.0, 0.0, 0.0], [0.0, 0.010, 0.0]],
+                vec![[0.020, 0.0, 0.0], [0.020, 0.010, 0.0]],
+            ],
+            weights: vec![vec![1.0, 1.0], vec![1.0, 1.0]],
+            u_knots: vec![0.0, 0.0, 1.0, 1.0],
+            v_knots: vec![0.0, 0.0, 1.0, 1.0],
+            u_degree: 1,
+            v_degree: 1,
+        })
+        .expect("NurbsSurface execute should succeed");
+    let profile_h = kernel
+        .execute(&GeometryOp::RectangleProfile {
+            width: Value::Real(0.020),
+            height: Value::Real(0.010),
+        })
+        .expect("RectangleProfile execute should succeed");
+    let lifted_h = kernel
+        .execute(&GeometryOp::OffsetSurface {
+            target: profile_h.id,
+            distance: Value::Real(0.005),
+        })
+        .expect("OffsetSurface execute should succeed");
+
+    for (label, target) in [("nurbs patch", patch_h.id), ("offset surface", lifted_h.id)] {
+        let solid_h = kernel
+            .execute(&GeometryOp::ThickenAsymmetric {
+                target,
+                above: Value::Real(0.001),
+                below: Value::Real(0.002),
+            })
+            .unwrap_or_else(|e| panic!("{label}: ThickenAsymmetric should succeed: {e:?}"));
+        assert_eq!(
+            kernel.repr_of(solid_h.id),
+            Some(reify_ir::BRepKind::Solid),
+            "{label}: ThickenAsymmetric result must be registered as a Solid"
+        );
+        assert_volume_near(
+            &mut kernel,
+            solid_h.id,
+            0.020_f64 * 0.010 * 0.003,
+            1e-6,
+            label,
+        );
+    }
+}
+
 /// Degenerate input: `above`/`below` must be finite and positive — zero,
 /// negative, or non-finite offsets return `GeometryError::OperationFailed`
 /// rather than panicking. Mirrors `ChamferAsymmetric`'s finite-positive guard.
