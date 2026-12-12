@@ -14,7 +14,39 @@
 //! expectation yet, naming the task that owns it. The diff that makes a cell
 //! meet its expectation deletes that cell's row.
 
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
 use serde::Deserialize;
+use serde::de::DeserializeOwned;
+
+use crate::common;
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CellsFile {
+    cells: BTreeMap<String, Cell>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Cell {
+    dir: String,
+    args: Vec<String>,
+    #[serde(default)]
+    control: bool,
+    expect: Expectation,
+    observed: Option<Observed>,
+}
+
+/// The catalogue's dated observation of a cell, and whether it met the cell's Required.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Observed {
+    exit: i32,
+    passed: bool,
+    output: String,
+}
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -66,6 +98,25 @@ fn combined_output(stdout: &str, stderr: &str) -> String {
     }
 }
 
+fn fixture_root() -> PathBuf {
+    PathBuf::from(common::fixture_path("lexical_scoping"))
+}
+
+fn load_toml<T: DeserializeOwned>(path: &Path) -> T {
+    let text = std::fs::read_to_string(path)
+        .unwrap_or_else(|e| panic!("cannot read {}: {e}", path.display()));
+    toml::from_str(&text).unwrap_or_else(|e| panic!("cannot parse {}: {e}", path.display()))
+}
+
+fn load_cells() -> BTreeMap<String, Cell> {
+    load_toml::<CellsFile>(&fixture_root().join("cells.toml")).cells
+}
+
+/// A cell's `dir` is relative to the directory holding cells.toml.
+fn cell_dir(root: &Path, cell: &Cell) -> PathBuf {
+    root.join(&cell.dir)
+}
+
 fn expectation(text: &str) -> Expectation {
     toml::from_str(text).unwrap_or_else(|e| panic!("bad expectation {text:?}: {e}"))
 }
@@ -99,4 +150,49 @@ fn expectation_matches_whole_lines_and_substrings() {
     let misses = clean.misses(None, "");
     assert_eq!(misses.len(), 1, "a run with no exit code is a miss: {misses:?}");
     assert!(misses[0].contains("killed by a signal"), "{misses:?}");
+}
+
+#[test]
+fn cells_manifest_is_well_formed() {
+    let root = fixture_root();
+    let mut problems = Vec::new();
+    for (id, cell) in &load_cells() {
+        match cell.args.last() {
+            None => problems.push(format!("{id}: `args` is empty")),
+            Some(entry) => {
+                let entry_path = cell_dir(&root, cell).join(entry);
+                if !entry_path.is_file() {
+                    problems.push(format!("{id}: no entry file {}", entry_path.display()));
+                }
+            }
+        }
+        if cell.expect.exit != 0 && cell.expect.contains.is_empty() {
+            problems.push(format!("{id}: exit {} needs a `contains` naming its Error", cell.expect.exit));
+        }
+        match &cell.observed {
+            None => problems.push(format!("{id}: no `observed` record")),
+            Some(observed) if cell.control && !observed.passed => {
+                problems.push(format!("{id}: a control's observation must have passed"))
+            }
+            Some(_) => {}
+        }
+    }
+    assert!(problems.is_empty(), "cells.toml:\n{}", problems.join("\n"));
+}
+
+/// The non-vacuity self-test: each expectation must separate the catalogue's
+/// failing observation from its passing one.
+#[test]
+fn catalogue_observations_discriminate_expectations() {
+    let mut problems = Vec::new();
+    for (id, cell) in &load_cells() {
+        let Some(observed) = &cell.observed else { continue };
+        let met = cell.expect.misses(Some(observed.exit), &observed.output).is_empty();
+        if met && !observed.passed {
+            problems.push(format!("{id}: vacuous, the catalogue's failing observation meets it"));
+        } else if !met && observed.passed {
+            problems.push(format!("{id}: contradicts the catalogue's recorded pass"));
+        }
+    }
+    assert!(problems.is_empty(), "expectations in cells.toml:\n{}", problems.join("\n"));
 }
