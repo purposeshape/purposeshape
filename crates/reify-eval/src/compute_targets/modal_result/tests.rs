@@ -240,7 +240,9 @@ fn every_modal_disposition_declaration_names_a_registered_producer() {
         Box::new(reify_constraints::SimpleConstraintChecker),
         None,
     );
-    crate::compute_targets::register_compute_fns(&mut engine);
+    engine.register_production_compute_fns(crate::compute_targets::MorphRegistration::Unavailable {
+        reason: "reify-mesh-morph is a dev-only dep of reify-eval (task 4744) — a normal dep back would cycle",
+    });
     for decl in &MODAL_DISPOSITIONS {
         assert!(
             engine.compute_dispatch(decl.producer).is_some(),
