@@ -2,14 +2,17 @@
 //! hand a core's results to one (PRD section 13 point 26, 5.2): nothing is
 //! seeded into a running core.
 
+use std::any::type_name;
 use std::collections::BTreeSet;
 
 use reify_eval_core::{
-    Answer, Budget, Builder, Core, Cx, Declaration, Erased, Input, InputKey, Kind, KindId, Path,
-    Produced, Snapshot, Store,
+    Answer, Budget, Builder, Core, Cx, Declaration, Erased, Input, InputKey, Kind, KindId,
+    OutsideFailure, Path, Produced, Snapshot, Store,
 };
 
-use crate::toy::{self, Cell, Measure, NegatedCell, Part, Scope, Solution, Solve, Solved, Watch};
+use crate::toy::{
+    self, Cell, Measure, NegatedCell, Part, Scope, Solution, Solve, Solved, ToyKernel, Watch,
+};
 
 /// A root scope `R` of two cells, the second reading the first.
 fn scope_of_cells() -> Vec<(InputKey, Input)> {
@@ -308,4 +311,54 @@ fn a_seeded_shape_is_measured_on_a_kernel_in_the_world_that_made_it() {
         1,
         "s is found in the store handed over, and only t is made"
     );
+}
+
+/// The model of task 10571's note of 2026-11-30, item 2: a core handed a
+/// shape another core made, whose own kernel is in a world of its own and
+/// so does not reach the shape's box. It makes t before it measures s, so
+/// its kernel hands t the handle s holds, and measuring s answered 27, t's
+/// volume through s's handle number. The section that uses s's box on a
+/// kernel outside the reach of the kernel that made it panics instead,
+/// naming both cores.
+#[test]
+fn a_seeded_shape_measured_on_a_kernel_in_a_world_of_its_own_panics_naming_both_cores() {
+    let mut first = toy::ungated(toy::with_every_kind(), &Watch::default());
+    let on_first = first.snapshot(two_shapes_and_a_measure());
+    run_alone(&mut first, &on_first, &toy::member("s"));
+
+    let seeded = toy::with_every_kind().on_store(first.selected_store(|_| true));
+    let mut second = toy::ungated(seeded, &Watch::default());
+    let on_second = second.snapshot(two_shapes_and_a_measure());
+    run_alone(&mut second, &on_second, &toy::member("t"));
+    let f = run_alone(&mut second, &on_second, &toy::member("f"));
+
+    match toy::pending(f) {
+        OutsideFailure::SectionPanicked { resource, message } => {
+            assert_eq!(resource, type_name::<ToyKernel>());
+            let cores = cores_named(&message);
+            assert_eq!(cores.len(), 2, "two cores named: {message}");
+            assert_ne!(cores[0], cores[1], "two different cores named: {message}");
+        }
+        other => panic!("expected a section panic, got {other:?}"),
+    }
+    assert_eq!(
+        second.counters().body_runs(toy::NondetShape::ID),
+        1,
+        "s is found in the store handed over, and only t is made"
+    );
+}
+
+/// The number of each `core <n>` a message names, in order.
+fn cores_named(message: &str) -> Vec<u64> {
+    let words: Vec<&str> = message.split_whitespace().collect();
+    words
+        .windows(2)
+        .filter(|pair| pair[0] == "core")
+        .filter_map(|pair| {
+            pair[1]
+                .trim_end_matches(|c: char| !c.is_ascii_digit())
+                .parse()
+                .ok()
+        })
+        .collect()
 }
