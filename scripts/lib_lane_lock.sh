@@ -68,6 +68,22 @@
 #       ALWAYS returns 0: every failure it can encounter is a degradation to
 #       be reported, not an abort, and both callers run under `set -e`.
 #
+#   lane_lock_assert_held <lane_dir>
+#       lane_lock_probe on lane_lock_path's output (so A1 holds: it never
+#       creates the lock or its parent), mapped to a verdict for a caller that
+#       was TOLD it runs under a lock someone else took
+#       (seed --assume-lane-lock-held):
+#         0 — BUSY: some process holds the lock exclusively.
+#             Sets LANE_LOCK_ASSERT_DETAIL to ''.
+#         1 — anything else. LANE_LOCK_ASSERT_DETAIL says which: the lock file
+#             does not exist, nobody holds it exclusively, or the probe's own
+#             UNMEASURABLE reason.
+#       Also overwrites LANE_LOCK_PROBE_STATE / _DETAIL. The probe opens a
+#       FRESH open file description, so a lock the caller holds on its own
+#       inherited FD 8 contends with it and reads as held. ACCEPTED GAP: that
+#       proves SOME process holds the lock exclusively, not that the caller
+#       does; flock exposes no holder identity to check against.
+#
 # The flock binary is a PARAMETER, not a knob read here. Each caller keeps its
 # own documented test seam (REIFY_WARM_LANE_LOCK_GUARD_FLOCK,
 # REIFY_WARM_LANE_AUDIT_FLOCK) and passes the resolved value in, so this lib
@@ -223,6 +239,8 @@ _REIFY_LANE_LOCK_HELD_PATH=''
 # instead. lane_lock_probe resets both on entry, so no real call observes these.
 LANE_LOCK_PROBE_STATE='UNMEASURABLE'
 LANE_LOCK_PROBE_DETAIL='lane_lock_probe has not been called'
+# Same reasoning: never the empty, held-looking value before a real call.
+LANE_LOCK_ASSERT_DETAIL='lane_lock_assert_held has not been called'
 
 lane_lock_path() {
     printf '%s\n' "${1%/}.lock"
@@ -377,4 +395,27 @@ lane_lock_probe() {
             ;;
     esac
     return 0
+}
+
+lane_lock_assert_held() {
+    local lock
+    lock="$(lane_lock_path "$1")"
+    lane_lock_probe "$lock"
+    case "$LANE_LOCK_PROBE_STATE" in
+        BUSY)
+            LANE_LOCK_ASSERT_DETAIL=''
+            return 0
+            ;;
+        IDLE)
+            if [ -e "$lock" ]; then
+                LANE_LOCK_ASSERT_DETAIL="no process holds an exclusive flock on $lock"
+            else
+                LANE_LOCK_ASSERT_DETAIL="lock file $lock does not exist"
+            fi
+            ;;
+        *)
+            LANE_LOCK_ASSERT_DETAIL="$LANE_LOCK_PROBE_DETAIL"
+            ;;
+    esac
+    return 1
 }
