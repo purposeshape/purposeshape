@@ -15,6 +15,7 @@
 //! meet its expectation deletes that cell's row.
 
 use std::collections::BTreeMap;
+use std::fmt;
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
@@ -117,6 +118,46 @@ fn cell_dir(root: &Path, cell: &Cell) -> PathBuf {
     root.join(&cell.dir)
 }
 
+/// A known_failures.toml row: the task that owns a cell not meeting its expectation yet.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BaselineRow {
+    owner: String,
+}
+
+type Baseline = BTreeMap<String, BaselineRow>;
+
+fn load_baseline() -> Baseline {
+    load_toml(&fixture_root().join("known_failures.toml"))
+}
+
+/// One cell run: its unmet checks, and the command, cwd, exit and output.
+struct Outcome {
+    misses: Vec<String>,
+    report: String,
+}
+
+enum Finding {
+    StaleRow { id: String, owner: String },
+    Regression { id: String, misses: Vec<String>, report: String },
+}
+
+impl fmt::Display for Finding {
+    fn fmt(&self, _f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        Ok(())
+    }
+}
+
+fn reconcile(baseline: &Baseline, outcomes: &BTreeMap<String, Outcome>) -> Vec<Finding> {
+    let _ = (baseline, outcomes);
+    Vec::new()
+}
+
+fn baseline_problems(cells: &BTreeMap<String, Cell>, baseline: &Baseline) -> Vec<String> {
+    let _ = (cells, baseline);
+    Vec::new()
+}
+
 fn expectation(text: &str) -> Expectation {
     toml::from_str(text).unwrap_or_else(|e| panic!("bad expectation {text:?}: {e}"))
 }
@@ -195,4 +236,54 @@ fn catalogue_observations_discriminate_expectations() {
         }
     }
     assert!(problems.is_empty(), "expectations in cells.toml:\n{}", problems.join("\n"));
+}
+
+fn baseline_of(rows: &[(&str, &str)]) -> Baseline {
+    let row = |owner: &str| BaselineRow { owner: owner.to_owned() };
+    rows.iter().map(|(id, owner)| (id.to_string(), row(owner))).collect()
+}
+
+#[test]
+fn reconcile_names_the_row_to_delete_and_each_regression() {
+    let outcome = |misses: &[&str]| Outcome {
+        misses: misses.iter().map(|m| m.to_string()).collect(),
+        report: "`reify eval main.ri` in X: exit Some(1)".to_owned(),
+    };
+    let baseline = baseline_of(&[("X-01", "#1234"), ("X-02", "#1234")]);
+    let outcomes = BTreeMap::from([
+        ("X-01".to_owned(), outcome(&[])),
+        ("X-02".to_owned(), outcome(&["exit 1, expected 0"])),
+        ("X-03".to_owned(), outcome(&["no output line equal to `S.v = 10`"])),
+        ("X-04".to_owned(), outcome(&[])),
+    ]);
+    let findings: Vec<String> = reconcile(&baseline, &outcomes).iter().map(ToString::to_string).collect();
+    assert_eq!(findings.len(), 2, "{findings:#?}");
+    let stale = &findings[0];
+    assert!(stale.contains(r##""X-01" = { owner = "#1234" }"##), "{stale}");
+    assert!(stale.contains("known_failures.toml"), "{stale}");
+    let regression = &findings[1];
+    assert!(regression.contains("X-03") && regression.contains("`S.v = 10`"), "{regression}");
+    assert!(regression.contains("`reify eval main.ri`"), "{regression}");
+}
+
+#[test]
+fn baseline_problems_reject_unknown_control_and_malformed_rows() {
+    let cell = |control: bool| Cell {
+        dir: String::new(),
+        args: Vec::new(),
+        control,
+        expect: expectation("exit = 0"),
+        observed: None,
+    };
+    let cells = BTreeMap::from([("X-01".to_owned(), cell(false)), ("X-02".to_owned(), cell(true))]);
+    let problems_with = |id: &str, owner: &str| baseline_problems(&cells, &baseline_of(&[(id, owner)]));
+    assert!(problems_with("X-01", "#11484").is_empty());
+    for (id, owner) in [("X-09", "#11484"), ("X-02", "#11484")]
+        .into_iter()
+        .chain(["11484", "#", "#12a", "-", "#11484 "].map(|owner| ("X-01", owner)))
+    {
+        let problems = problems_with(id, owner);
+        assert_eq!(problems.len(), 1, "row {id:?} owner {owner:?}: {problems:?}");
+        assert!(problems[0].contains(id), "{problems:?}");
+    }
 }
