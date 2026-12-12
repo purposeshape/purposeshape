@@ -41,6 +41,8 @@ test_task_branch_contamination_sweep.sh 121
 test_trampoline_decode_ratchet.sh 120
 test_verify_policy.sh 120
 test_verify_selector_copies.sh 119
+# Not in that window (task 7383 added it after): one local run's wall at load ~111, until re-measured.
+test_prj_design_check_no_crash.sh 110
 # Re-measured after task 8694 deleted Sections D-G: one local run's wall at load ~190, until re-measured.
 test_slot_timeout_marker.sh 109
 test_cpu_admit.sh 98
