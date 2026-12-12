@@ -5,14 +5,17 @@
 #
 # This library is the SINGLE definition of the `heavy` binary-level nextest
 # filter expression. It is sourced by:
-#   - scripts/verify.sh (A2)   offline role: -E "$REIFY_HEAVY_NEXTEST_FILTER" --run-ignored all
-#   - scripts/verify.sh (A4)   gate role, iff REIFY_GATE_EXCLUDE_HEAVY=1:
-#                              -E "not ($REIFY_HEAVY_NEXTEST_FILTER)"
+#   - scripts/reify_verify      reads the export (build.py, HEAVY_FILTER) and
+#                               renders it as -E "(<heavy>)" or -E "not (<heavy>)"
+#                               (render.py). Which view, if either, a role's
+#                               nextest passes receive is policy.heavy_partition
+#                               over ROLE_TABLE's `heavy` field; resolved per role
+#                               by `scripts/verify.sh --print-role-policy`.
 #   - tests/infra/test_heavy_filter_atoms.sh (A1)      resolve-to-disk drift-guard
 #   - tests/infra/test_verify_offline_partition.sh (A6) partition drift-guard
-# so the offline view and the negated-gate view can never drift apart from one
-# another — both read this one positive expression; A4 derives the negation at
-# the consumer rather than storing a second expression.
+# so the heavy-only view and the negated view can never drift apart from one
+# another — both read this one positive expression; render.py derives the
+# negation at the consumer rather than storing a second expression.
 #
 # Designed to be sourced, not executed directly:
 #   source "$(dirname "${BASH_SOURCE[0]}")/heavy-test-filter-lib.sh"
@@ -50,9 +53,9 @@ _REIFY_HEAVY_TEST_FILTER_LIB_SOURCED=1
 # {eval_core::snapshot_function_wider, test-scoped -- the wider
 # snapshot-function walk} + reify-eval-core {eval_core::trial_truth_wider,
 # test-scoped -- the wider trial-truth walks}.
-# Positive expression only — the gate view derives
-# `not ($REIFY_HEAVY_NEXTEST_FILTER)` at the A4 consumer, so this is the one
-# place membership can ever change.
+# Positive expression only — scripts/reify_verify/render.py derives the
+# negated view `not ($REIFY_HEAVY_NEXTEST_FILTER)`, so this is the one place
+# membership can ever change.
 #
 # The 7th atom (task 6368, RESCOPED per esc-6368-2) is deliberately
 # TEST-scoped rather than whole-binary: it moves ONLY the
