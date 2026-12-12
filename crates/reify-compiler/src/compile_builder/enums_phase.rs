@@ -11,7 +11,7 @@
 
 use std::collections::HashSet;
 
-use reify_ast::{Declaration, ParsedModule};
+use reify_ast::{Declaration, EnumDecl, ParsedModule};
 use reify_core::ty::Type;
 use reify_core::{Diagnostic, DiagnosticCode, DiagnosticLabel};
 use reify_ir::{EnumDef, EnumVariantDef, VariantPayload};
@@ -20,9 +20,36 @@ use crate::CompiledModule;
 use crate::compile_builder::ctx::CompilationCtx;
 use crate::name_env;
 use crate::type_resolution::{
-    HiddenEnumNameScope, resolve_enum_type_with_args, resolve_type_expr_with_aliases,
-    unresolved_alias_body_name,
+    HiddenEnumNameScope, LocalEnumShadowScope, convert_type_params, resolve_enum_type_with_args,
+    resolve_type_expr_with_aliases, unresolved_alias_body_name,
 };
+
+/// The module's enum declarations, in the order `pre_pass::collect_decl_refs`
+/// pushed them, so they align 1:1 with `ctx.enum_defs`.
+fn local_enum_decls(parsed: &ParsedModule) -> impl Iterator<Item = &EnumDecl> {
+    parsed.declarations.iter().filter_map(|d| match d {
+        Declaration::Enum(e) => Some(e),
+        _ => None,
+    })
+}
+
+/// Re-lower each local enum's type-parameter head while `_shadow_scope` is live.
+/// `collect_decl_refs` seeds the heads before the shadow set exists (the set is
+/// built from that scan), so a default naming a local enum is lowered here
+/// (#6399).
+pub(crate) fn relower_enum_type_params(
+    ctx: &mut CompilationCtx,
+    parsed: &ParsedModule,
+    _shadow_scope: &LocalEnumShadowScope,
+) {
+    for (enum_decl, enum_def) in local_enum_decls(parsed).zip(ctx.enum_defs.iter_mut()) {
+        debug_assert_eq!(
+            enum_decl.name, enum_def.name,
+            "ctx.enum_defs must align 1:1 with parsed enum declarations"
+        );
+        enum_def.type_params = convert_type_params(&enum_decl.type_params);
+    }
+}
 
 /// Resolve each enum variant's named-field payload `TypeExpr`s into the IR's
 /// `VariantPayload::Named(Vec<(String, Type)>)` (task δ #3942).
@@ -74,10 +101,7 @@ pub(crate) fn resolve_enum_variant_payloads(
     let enums_in_scope = name_env::bind_visible(&enum_defs, prelude);
     let enum_names: HashSet<String> = enums_in_scope.winners().map(|e| e.name.clone()).collect();
 
-    let enum_decls = parsed.declarations.iter().filter_map(|d| match d {
-        Declaration::Enum(e) => Some(e),
-        _ => None,
-    });
+    let enum_decls = local_enum_decls(parsed);
 
     // The in-scope `EnumDef`s as one slice, used to resolve a
     // generic-enum-with-type-args payload reference (e.g. `inner: Result<T,

@@ -55,7 +55,9 @@ pub(crate) fn resolution_context<'a>(
     // both set inputs are final, so the scope also covers `resolve_enum_variant_payloads`:
     // outside it a payload field typed by a shadowed name lowers to
     // `Type::StructureRef(N)` (#6394; PRD docs/prds/v0_6/enum-shadow-coherence.md §2 R4,
-    // §3 D1). Interim policy: stdlib-namespace α #5493 folds this install into its
+    // §3 D1). It also covers the enum type-parameter heads, which `collect_decl_refs`
+    // seeded without it and `relower_enum_type_params` lowers again under it (#6399).
+    // Interim policy: stdlib-namespace α #5493 folds this install into its
     // shared policy point (same PRD §3 D8, §5 C4).
     //
     // Bound to a NAME, never `let _ = …` (which would drop the guard immediately
@@ -68,6 +70,11 @@ pub(crate) fn resolution_context<'a>(
     // are separate thread-locals and compose without interfering.
     let local_enum_shadow_scope = crate::type_resolution::LocalEnumShadowScope::new(
         crate::compile_builder::enums_phase::build_local_enum_shadow_set(&compile_ctx),
+    );
+    crate::compile_builder::enums_phase::relower_enum_type_params(
+        &mut compile_ctx,
+        parsed,
+        &local_enum_shadow_scope,
     );
 
     crate::compile_builder::units_phase::phase_units(
