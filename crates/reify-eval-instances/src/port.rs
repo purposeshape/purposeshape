@@ -19,7 +19,7 @@
 
 use reify_core::{DefinitionName, PathName};
 use reify_eval_core::{Cx, Declaration, Hash128, InputKey, Kind, KindId, Produced, Ref, Step};
-use reify_eval_source::{Member, MemberTable};
+use reify_eval_source::Member;
 
 use crate::content::content_of;
 use crate::core_seam;
@@ -27,6 +27,7 @@ use crate::declarations::{self, CellSource, PORT, SummaryReads, UnitPlace};
 use crate::failure::InstanceFailure;
 use crate::guards;
 use crate::kind_ids;
+use crate::port_members::{each_written, no_kind_supplied};
 use crate::step_map;
 use crate::subject_bindings::{SUBJECT_NAMES, SubjectNames};
 use crate::unit_key;
@@ -158,36 +159,6 @@ impl PortGroup {
     }
 }
 
-/// What the first member giving a verdict in the port body `cells`
-/// answers, which no kind evaluates yet (#11763); `None` where the body
-/// writes none. Its declarer's problem is refused with it rather than
-/// listed without the verdict.
-pub(crate) fn unlisted_verdict(cells: &MemberTable) -> Option<InstanceFailure> {
-    let mut found = None;
-    each_written(cells, false, &mut |member, under_guard| {
-        if found.is_none() && member.kind.gives_verdict() {
-            found = Some(no_kind_supplied(member, under_guard));
-        }
-    });
-    found
-}
-
-/// Visits each member of `table`, in table order, with whether it is
-/// written under a guard: its own, or that of a group whose branch holds
-/// it, or `under_guard` for the whole table.
-fn each_written<'t>(
-    table: &'t MemberTable,
-    under_guard: bool,
-    visit: &mut impl FnMut(&'t Member, bool),
-) {
-    for member in table {
-        visit(member, under_guard || member.guard.is_some());
-        for branch in &member.branches {
-            each_written(branch, true, visit);
-        }
-    }
-}
-
 /// How a name of a body written by `declarer`, with `declarations`, each
 /// with whether it is under a guard, is evaluated.
 fn evaluation(declarer: &DefinitionName, declarations: &[(&Member, bool)]) -> PortEvaluation {
@@ -200,12 +171,5 @@ fn evaluation(declarer: &DefinitionName, declarations: &[(&Member, bool)]) -> Po
     match deciding.unit {
         Some(unit) => PortEvaluation::Cell(unit_key::of(declarer, unit)),
         None => PortEvaluation::Failure(no_kind_supplied(deciding, false)),
-    }
-}
-
-fn no_kind_supplied(member: &Member, under_guard: bool) -> InstanceFailure {
-    InstanceFailure::NoKindSupplied {
-        member: member.kind,
-        under_guard,
     }
 }

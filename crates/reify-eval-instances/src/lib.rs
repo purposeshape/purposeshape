@@ -38,6 +38,7 @@ mod member_table;
 mod member_values;
 mod placement;
 mod port;
+mod port_members;
 mod presence;
 mod problem;
 mod problem_node;

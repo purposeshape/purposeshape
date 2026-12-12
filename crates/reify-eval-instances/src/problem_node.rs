@@ -51,7 +51,7 @@ use crate::given_arguments::GivenArguments;
 use crate::kind_ids;
 use crate::made_arguments::MadeArguments;
 use crate::placement::{Placement, each_member};
-use crate::port;
+use crate::port_members;
 use crate::problem::{
     ChildInstances, GuardAt, KeyedChild, OutsideReads, Problem, ProblemChild, ProblemConstraint,
     ProblemObjective, ProblemUnknown, UnknownAt,
@@ -182,7 +182,7 @@ impl Listing<'_> {
         if let Some(failure) = member
             .port
             .as_ref()
-            .and_then(|body| port::unlisted_verdict(&body.cells))
+            .and_then(|body| port_members::unlisted_verdict(&body.cells))
         {
             return Err(failure);
         }
