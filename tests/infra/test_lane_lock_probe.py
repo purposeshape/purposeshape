@@ -370,15 +370,30 @@ class LaneLockPathTestCase(LaneLockFixtures):
         self.assertEqual("8", result.stdout)
 
 
-class LaneLockAcquireTestCase(LaneLockFixtures):
-    """lane_lock_acquire <lane_dir> <0|N|unlimited>: 0 held, 75 contended,
-    64 bad wait, 1 any other failure. Every case runs under errexit, so a
-    non-zero return that aborted the shell would show up as a missing `rc=`."""
+class LaneFixtures(LaneLockFixtures):
+    """A lane `_lane-3` (never created: only its lock matters) and a driver
+    that runs a script against it with `$2` = lane, `$3` = lock, `$4`.. =
+    extra args. Every driver runs under errexit, so a function whose non-zero
+    return aborted the shell shows up as a driver failure, not a wrong rc."""
 
     def setUp(self):
         super().setUp()
         self.lane = self.tmpdir / "_lane-3"
         self.lock = self.tmpdir / "_lane-3.lock"
+
+    def drive(self, body, *extra, env=None, bash="bash"):
+        """Returns (key=value dict, completed process)."""
+        done = run_lib(
+            f"{_SHELL_HELPERS} {body}", self.lane, self.lock, *extra,
+            bash=bash, env=env,
+        )
+        self.assertEqual(0, done.returncode, f"driver aborted: {done.stderr!r}")
+        return parse_kv(done.stdout), done
+
+
+class LaneLockAcquireTestCase(LaneFixtures):
+    """lane_lock_acquire <lane_dir> <0|N|unlimited>: 0 held, 75 contended,
+    64 bad wait, 1 any other failure."""
 
     def acquire(self, wait, *, env=None, bash="bash", observe=True):
         """Run one acquire; returns (key=value dict, completed process).
@@ -386,17 +401,14 @@ class LaneLockAcquireTestCase(LaneLockFixtures):
         observe=False uses builtins only, for PATHs that hold no flock.
         """
         if observe:
-            tail = ('echo "fd=$(fd_target)"; echo "probe=$(ofd_probe "$4")"')
+            tail = 'echo "fd=$(fd_target)"; echo "probe=$(ofd_probe "$3")"'
         else:
             tail = ('if [ -e "/proc/$$/fd/8" ]; then echo fd=open; '
                     'else echo fd=closed; fi')
-        script = (
-            f'{_SHELL_HELPERS} rc=0; lane_lock_acquire "$2" "$3" || rc=$?; '
-            f'echo "rc=$rc"; {tail}'
+        return self.drive(
+            f'rc=0; lane_lock_acquire "$2" "$4" || rc=$?; echo "rc=$rc"; {tail}',
+            wait, env=env, bash=bash,
         )
-        done = run_lib(script, self.lane, wait, self.lock, bash=bash, env=env)
-        self.assertEqual(0, done.returncode, f"driver aborted: {done.stderr!r}")
-        return parse_kv(done.stdout), done
 
     def stub_path(self, exit_code):
         """PATH with a `flock` that exits `exit_code` ahead of the real one."""
@@ -490,19 +502,96 @@ class LaneLockAcquireTestCase(LaneLockFixtures):
         # the first lane's lock.
         other_lane = self.tmpdir / "_lane-4"
         other_lock = self.tmpdir / "_lane-4.lock"
-        script = (
-            f'{_SHELL_HELPERS} lane_lock_acquire "$2" 0; '
-            'rc=0; lane_lock_acquire "$3" 0 || rc=$?; '
-            'echo "rc=$rc"; echo "fd=$(fd_target)"; echo "probe=$(ofd_probe "$4")"'
+        kv, done = self.drive(
+            'lane_lock_acquire "$2" 0; '
+            'rc=0; lane_lock_acquire "$4" 0 || rc=$?; '
+            'echo "rc=$rc"; echo "fd=$(fd_target)"; echo "probe=$(ofd_probe "$3")"',
+            other_lane,
         )
-        done = run_lib(script, self.lane, other_lane, self.lock)
-        self.assertEqual(0, done.returncode, done.stderr)
-        kv = parse_kv(done.stdout)
         self.assertEqual("1", kv["rc"])
         self.assertIn(str(self.lock), done.stderr)
         self.assertEqual(str(self.lock), kv["fd"])
         self.assertEqual("held", kv["probe"])
         self.assertFalse(other_lock.exists())
+
+
+class LaneLockReleaseTestCase(LaneFixtures):
+    """lane_lock_release: drops ONLY a lock lane_lock_acquire took in this
+    very shell, and drops it for the whole open file description.
+
+    Mutation notes: making release unconditional reds R3 (a lock this shell
+    inherited from its caller would be released); dropping the $BASHPID
+    comparison reds R4 (a subshell would release its parent's lock)."""
+
+    def test_r1_release_frees_the_lock_and_closes_fd_8(self):
+        kv, _ = self.drive(
+            'lane_lock_acquire "$2" 0; rc=0; lane_lock_release || rc=$?; '
+            'echo "rc=$rc"; echo "fd=$(fd_target)"; echo "probe=$(ofd_probe "$3")"'
+        )
+        self.assertEqual("0", kv["rc"])
+        self.assertEqual("closed", kv["fd"])
+        self.assertEqual("free", kv["probe"])
+
+    def test_r2_release_drops_the_lock_for_every_dup_of_the_ofd(self):
+        # Task #5705 at lib level: a detached child that inherited FD 8 and
+        # never closes it still holds a dup of the OFD. Only an explicit
+        # LOCK_UN frees the lock while it lives; closing FD 8 would not.
+        kv, _ = self.drive(
+            'lane_lock_acquire "$2" 0; '
+            'sleep 300 </dev/null >/dev/null 2>&1 & sq=$!; '
+            "trap 'kill \"$sq\" 2>/dev/null || true' EXIT; "
+            'echo "squatter_fd=$(readlink "/proc/$sq/fd/8" || echo closed)"; '
+            'rc=0; lane_lock_release || rc=$?; echo "rc=$rc"; '
+            'if kill -0 "$sq"; then echo squatter=alive; else echo squatter=gone; fi; '
+            'echo "probe=$(ofd_probe "$3")"'
+        )
+        self.assertEqual(str(self.lock), kv["squatter_fd"], "fixture is vacuous")
+        self.assertEqual("0", kv["rc"])
+        self.assertEqual("alive", kv["squatter"])
+        self.assertEqual("free", kv["probe"])
+
+    def test_r3_a_lock_the_lib_did_not_acquire_survives_release(self):
+        # The --assume-lane-lock-held shape: FD 8 is the CALLER's lock,
+        # inherited, never acquired through the lib in this shell.
+        kv, _ = self.drive(
+            'exec 8>"$3"; flock -x 8; '
+            'rc=0; lane_lock_release || rc=$?; '
+            'echo "rc=$rc"; echo "fd=$(fd_target)"; echo "probe=$(ofd_probe "$3")"'
+        )
+        self.assertEqual("0", kv["rc"])
+        self.assertEqual(str(self.lock), kv["fd"])
+        self.assertEqual("held", kv["probe"])
+
+    def test_r4_a_subshell_is_not_the_acquiring_shell(self):
+        kv, _ = self.drive(
+            'lane_lock_acquire "$2" 0; '
+            'rc=0; ( lane_lock_release ) || rc=$?; echo "sub_rc=$rc"; '
+            'echo "after_sub=$(ofd_probe "$3")"; '
+            'lane_lock_release; echo "after_parent=$(ofd_probe "$3")"'
+        )
+        self.assertEqual("0", kv["sub_rc"])
+        self.assertEqual("held", kv["after_sub"])
+        self.assertEqual("free", kv["after_parent"])
+
+    def test_r5_release_without_a_held_lock_is_a_silent_no_op(self):
+        kv, done = self.drive(
+            'never=0; lane_lock_release || never=$?; '
+            'lane_lock_acquire "$2" 0; '
+            'first=0; lane_lock_release || first=$?; '
+            'twice=0; lane_lock_release || twice=$?; '
+            'echo "never=$never"; echo "first=$first"; echo "twice=$twice"'
+        )
+        self.assertEqual(("0", "0", "0"), (kv["never"], kv["first"], kv["twice"]))
+        self.assertEqual("", done.stderr)
+
+    def test_r6_release_clears_ownership_so_the_shell_can_acquire_again(self):
+        kv, _ = self.drive(
+            'lane_lock_acquire "$2" 0; lane_lock_release; '
+            'rc=0; lane_lock_acquire "$2" 0 || rc=$?; '
+            'echo "rc=$rc"; echo "probe=$(ofd_probe "$3")"'
+        )
+        self.assertEqual("0", kv["rc"])
+        self.assertEqual("held", kv["probe"])
 
 
 if __name__ == "__main__":
