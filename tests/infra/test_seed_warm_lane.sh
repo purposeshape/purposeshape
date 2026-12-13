@@ -2465,15 +2465,15 @@ _q_sentinel_lane() {
 # ${lane}.lock and wait for its ready marker, which the holder touches only
 # after acquiring, so the lock is provably held by a separate process when this
 # returns (a fixed sleep would race the holder under load). Every Block Q holder
-# starts here, so none can drop that wait. Sets Q_HELD_LOCK_PID; release with
-# _q_release_lane_lock.
+# starts here, so none can drop that wait. Sets Q_HELD_LOCK (the held lock
+# file) and Q_HELD_LOCK_PID; release with _q_release_lane_lock.
 _q_hold_lane_lock() {
     local lane="$1"
-    local lock="${lane}.lock"
-    local ready="${lock}.ready-marker"
-    _TMPDIRS+=("$lock" "$ready")
-    touch "$lock"
-    ( flock -x 9 && touch "$ready" && sleep 300 ) 9>"$lock" &
+    Q_HELD_LOCK="${lane}.lock"
+    local ready="${Q_HELD_LOCK}.ready-marker"
+    _TMPDIRS+=("$Q_HELD_LOCK" "$ready")
+    touch "$Q_HELD_LOCK"
+    ( flock -x 9 && touch "$ready" && sleep 300 ) 9>"$Q_HELD_LOCK" &
     Q_HELD_LOCK_PID=$!
     _BGPIDS+=("$Q_HELD_LOCK_PID")
     holder_wait_for_marker "$ready" 150
@@ -2782,9 +2782,8 @@ assert "Q5c: cp NEVER invoked (rejected before any mutation)" \
 # (seed-warm-lane.sh's _llw_unlimited=1 path); same binding scope as Q5
 # above. Mixed-case "UnLiMiTeD" also covers the case-insensitive glob match. ──
 Q_LANE8="$(_q_sentinel_lane 8)"
-
-Q_LOCK8="${Q_LANE8}.lock"
 _q_hold_lane_lock "$Q_LANE8"
+Q_LOCK8="$Q_HELD_LOCK"
 
 # Run seed itself in the BACKGROUND -- with WAIT=unlimited it must block for
 # as long as the holder above lives. Completion signal is a done-marker file
@@ -3015,9 +3014,8 @@ assert "Q8: cp NEVER invoked (rejected before any mutation)" \
 # (the esc-5214 regression). Mirrors Q5d's backgrounded-seed + done-marker
 # pattern, but WITHOUT --lane-lock (the lock is now default-on). ──────────────
 Q_LANE11="$(_q_sentinel_lane 11)"
-
-Q_LOCK11="${Q_LANE11}.lock"
 _q_hold_lane_lock "$Q_LANE11"
+Q_LOCK11="$Q_HELD_LOCK"
 
 # Run seed in the BACKGROUND -- with WAIT=unlimited and the lock held it must
 # block until the holder below is killed. Completion signal is a done-marker
