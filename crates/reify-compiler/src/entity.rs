@@ -4287,19 +4287,10 @@ fn port_direction_map_from_template(
 /// types are deliberately excluded: they are not value-bearing members a connect
 /// endpoint can denote.
 fn declared_member_names_from_template(tmpl: &TopologyTemplate) -> BTreeSet<String> {
-    let guarded_cells = tmpl
-        .guarded_groups
-        .iter()
-        .flat_map(|g| g.members.iter().chain(&g.else_members));
     tmpl.ports
         .iter()
         .map(|p| p.name.as_str())
-        .chain(
-            tmpl.value_cells
-                .iter()
-                .chain(guarded_cells)
-                .map(|vc| vc.id.member.as_str()),
-        )
+        .chain(tmpl.all_value_cells().map(|vc| vc.id.member.as_str()))
         .chain(tmpl.realizations.iter().filter_map(|r| r.name.as_deref()))
         .chain(tmpl.sub_components.iter().map(|s| s.name.as_str()))
         .chain(tmpl.match_arm_groups.iter().map(|g| g.name.as_str()))
@@ -5289,17 +5280,6 @@ struct GeometryRealizationSink<'a> {
     /// only `scope` / `enum_defs` / `functions` / `known_geometry_lets` /
     /// `geometry_lets`, so the two borrows are disjoint.
     guarded_groups: &'a mut Vec<CompiledGuardedGroup>,
-}
-
-/// Which arm of a `where`/`else` group a member was declared in.
-///
-/// Only the POLARITY travels with the recursion — the guard CELL is looked up
-/// per-member via `CompilationScope::resolve_guard`, which already yields the
-/// innermost group a member belongs to.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum GuardArm {
-    Where,
-    Else,
 }
 
 /// Recursively emit `RealizationDecl`s for Solid-typed geometry params inside

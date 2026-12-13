@@ -441,13 +441,7 @@ pub fn relation_contract_for_call(
         {
             continue;
         }
-        // Top-level value cells plus guarded-group members (where/else), mirroring
-        // the cell traversal in reify-lsp's `AnalysisContext::find_member_decl`.
-        let guarded = template
-            .guarded_groups
-            .iter()
-            .flat_map(|g| g.members.iter().chain(g.else_members.iter()));
-        for vc in template.value_cells.iter().chain(guarded) {
+        for vc in template.all_value_cells() {
             let Some(expr) = &vc.default_expr else {
                 continue;
             };
