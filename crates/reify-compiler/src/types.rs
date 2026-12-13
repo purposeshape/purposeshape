@@ -827,7 +827,8 @@ impl TopologyTemplate {
     /// Every constraint of the template, each with the guard it is conditional
     /// on: the top-level `constraints` (unguarded), then for each guarded group
     /// its `constraints` ([`GuardArm::Where`]) and `else_constraints`
-    /// ([`GuardArm::Else`]).
+    /// ([`GuardArm::Else`]). Port constraints (`ports[].constraints`) are not
+    /// included.
     // G-allow: consumed by S27 ζ #8771 (guard-aware fea-not-evaluated hint); exercised by guard_compilation.rs
     pub fn all_constraints(&self) -> impl Iterator<Item = TemplateConstraint<'_>> {
         let top_level = self
@@ -1275,7 +1276,6 @@ pub struct TemplateConstraint<'a> {
 
 impl CompiledGuardedGroup {
     /// The declared members of both branches: `members`, then `else_members`.
-    // G-allow: SPOT for the hand-written members+else_members chains in reify-compiler/reify-eval/reify-lsp; their migration is debt: ticket tkt_0RX6HCDSPKGE6ZSK86ZYBXY3GW
     pub fn member_decls(&self) -> impl Iterator<Item = &ValueCellDecl> {
         self.members.iter().chain(&self.else_members)
     }

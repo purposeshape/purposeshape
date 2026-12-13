@@ -541,12 +541,18 @@ fn all_constraints_yields_top_level_then_each_groups_where_then_else_constraints
     let source = r#"
 structure S {
     param cond : Bool = true
+    param flag : Bool = false
     param x : Length = 3mm
     constraint x > 1mm
     where cond {
         constraint x > 2mm
     } else {
         constraint x < 10mm
+    }
+    where flag {
+        constraint x > 0mm
+    } else {
+        constraint x < 20mm
     }
 }
 "#;
@@ -559,42 +565,36 @@ structure S {
         .collect();
     assert!(errors.is_empty(), "unexpected errors: {:?}", errors);
     assert_eq!(template.constraints.len(), 1);
-    assert_eq!(template.guarded_groups.len(), 1);
-    let group = &template.guarded_groups[0];
-    assert_eq!(group.constraints.len(), 1);
-    assert_eq!(group.else_constraints.len(), 1);
+    assert_eq!(template.guarded_groups.len(), 2);
+    let (first, second) = (&template.guarded_groups[0], &template.guarded_groups[1]);
+    for group in [first, second] {
+        assert_eq!(group.constraints.len(), 1);
+        assert_eq!(group.else_constraints.len(), 1);
+    }
 
     let yielded: Vec<_> = template
         .all_constraints()
         .map(|item| {
             (
-                item.constraint.id.clone(),
-                item.guard
-                    .map(|g| (g.arm, g.group.guard_value_cell.clone())),
+                &item.constraint.id,
+                item.guard.map(|g| (g.arm, std::ptr::from_ref(g.group))),
             )
         })
         .collect();
+    let guard = |arm, group: &CompiledGuardedGroup| Some((arm, std::ptr::from_ref(group)));
     assert_eq!(
         yielded,
         [
-            (template.constraints[0].id.clone(), None),
+            (&template.constraints[0].id, None),
+            (&first.constraints[0].id, guard(GuardArm::Where, first)),
+            (&first.else_constraints[0].id, guard(GuardArm::Else, first)),
+            (&second.constraints[0].id, guard(GuardArm::Where, second)),
             (
-                group.constraints[0].id.clone(),
-                Some((GuardArm::Where, group.guard_value_cell.clone())),
-            ),
-            (
-                group.else_constraints[0].id.clone(),
-                Some((GuardArm::Else, group.guard_value_cell.clone())),
+                &second.else_constraints[0].id,
+                guard(GuardArm::Else, second)
             ),
         ]
     );
-
-    let guard_groups: Vec<&CompiledGuardedGroup> = template
-        .all_constraints()
-        .filter_map(|item| item.guard.map(|g| g.group))
-        .collect();
-    assert_eq!(guard_groups.len(), 2);
-    assert!(guard_groups.iter().all(|g| std::ptr::eq(*g, group)));
 }
 
 /// Reference safety: unguarded `let y = x` referencing guarded `param x` should
