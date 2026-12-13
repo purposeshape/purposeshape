@@ -690,6 +690,20 @@ def junit_xml(timestamp, secs, tests=12, failures=1):
     )
 
 
+def write_fresh_junit(path, exec_started_at, secs, tz=timezone.utc):
+    """A JUnit report at `path` whose nextest run began executing at epoch `exec_started_at`, stamped in `tz`."""
+    stamp = datetime.fromtimestamp(exec_started_at, tz).isoformat(timespec="milliseconds")
+    Path(path).write_text(junit_xml(stamp, secs))
+
+
+def snapshot_env(proc, **overrides):
+    """The env a boundary snapshot runs under: `proc` as /proc, and no RUSTC_WRAPPER unless `overrides` sets one."""
+    env = hermetic_env(REIFY_VERIFY_LEDGER_PROC_ROOT=str(proc.root))
+    env.pop("RUSTC_WRAPPER", None)
+    env.update(overrides)
+    return env
+
+
 CLIPPY_INDEX = 1
 DEBUG_NEXTEST_INDEX = 4
 
@@ -702,10 +716,7 @@ class SnapshotTests(unittest.TestCase):
         self.journal = JournalFixture(self, BASE_PLAN)
 
     def env(self, **overrides):
-        base = hermetic_env(REIFY_VERIFY_LEDGER_PROC_ROOT=str(self.proc.root))
-        base.pop("RUSTC_WRAPPER", None)
-        base.update(overrides)
-        return base
+        return snapshot_env(self.proc, **overrides)
 
     def finalized_step(self, index):
         self.journal.finalize(self.ledger, 0)
@@ -795,8 +806,7 @@ class SnapshotTests(unittest.TestCase):
 
     def test_nextest_split_from_fresh_junit(self):
         def write(path, begin):
-            exec_start = datetime.fromtimestamp(begin + 20, timezone(timedelta(hours=1)))
-            path.write_text(junit_xml(exec_start.isoformat(timespec="milliseconds"), "34.791"))
+            write_fresh_junit(path, begin + 20, "34.791", tz=timezone(timedelta(hours=1)))
 
         begin, nextest = self._nextest_step(write)
         self.assertAlmostEqual(nextest["exec_started_at"], begin + 20, places=2)
@@ -905,13 +915,10 @@ class TaggedPlanTests(unittest.TestCase):
             self, [JournalStep(CLIPPY_LINE, Phase.CLIPPY), JournalStep(CLIPPY_LINE, Phase.DEBUG_NEXTEST)]
         )
         self.assertEqual(self.cargo_indices(journal), [0, 1])
-        proc = populated_proc(self)
-        env = hermetic_env(REIFY_VERIFY_LEDGER_PROC_ROOT=str(proc.root))
-        env.pop("RUSTC_WRAPPER", None)
+        env = snapshot_env(populated_proc(self))
         begin = time.time() - 50
         junit = journal.dir / "reify-confirm.xml"
-        exec_start = datetime.fromtimestamp(begin + 20, timezone.utc)
-        junit.write_text(junit_xml(exec_start.isoformat(timespec="milliseconds"), "5.0"))
+        write_fresh_junit(junit, begin + 20, "5.0")
         for index in (0, 1):
             journal.event(ev="step_begin", index=index, at=begin)
             journal.event(ev="step_end", index=index, at=begin + 60, rc=0)
