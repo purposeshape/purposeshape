@@ -1255,6 +1255,15 @@ mod tests {
                 "at_root {at_root}"
             );
         }
+        let plate = declarations::as_value(&AsValueReads {
+            definition: in_entry("Plate"),
+            parameters: vec![name("t"), name("thin")],
+        });
+        assert_eq!(
+            InstanceKind::declares(&instance_of_p(), &step_map::as_value()),
+            Some(plate),
+            "nothing the braces write"
+        );
     }
 
     /// The name `x`, a parameter where `on` holds and a `let` where it does
