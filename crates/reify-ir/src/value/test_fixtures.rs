@@ -134,3 +134,12 @@ pub(super) fn make_point3_max() -> Value {
         Value::length(9.0),
     ])
 }
+
+pub(super) fn make_range(
+    lower: Option<Value>,
+    upper: Option<Value>,
+    lower_inclusive: bool,
+    upper_inclusive: bool,
+) -> Value {
+    Value::range(lower, upper, lower_inclusive, upper_inclusive)
+}

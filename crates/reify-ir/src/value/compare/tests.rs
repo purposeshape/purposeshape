@@ -1,0 +1,4020 @@
+use super::*;
+use crate::expr::CompiledExpr;
+use crate::value::{FieldSourceKind, Satisfaction, StructureInstanceData};
+use reify_core::dimension::DimensionVector;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+use crate::value::test_fixtures::{
+    make_affine_identity, make_axis, make_bbox, make_direction, make_direction_z, make_frame,
+    make_normal_z, make_orientation_identity, make_plane, make_point3_length, make_point3_max,
+    make_point3_min, make_point3_origin, make_range, make_transform, make_vector3_length, orient,
+    sample_field_1d_fixture,
+};
+
+// Boundary float values used by IEEE 754 totalOrder ordering tests.
+// All 7 values are bit-distinct; insertion order is intentionally scrambled
+// so that tests exercise the sort rather than relying on insertion sequence.
+const BOUNDARY_REALS: &[f64] = &[
+    0.0,  // +0.0
+    -0.0, // -0.0 (different bit pattern from +0.0)
+    f64::INFINITY,
+    f64::NEG_INFINITY,
+    f64::NAN,
+    -1.0,
+    1.0,
+];
+
+#[test]
+fn value_content_hash_determinism() {
+    let v1 = Value::Scalar {
+        si_value: 0.08,
+        dimension: DimensionVector::LENGTH,
+    };
+    let v2 = Value::Scalar {
+        si_value: 0.08,
+        dimension: DimensionVector::LENGTH,
+    };
+    assert_eq!(v1.content_hash(), v2.content_hash());
+}
+
+#[test]
+fn real_neg_zero_not_normalized_in_hash() {
+    // -0.0 and 0.0 are different via PartialEq (to_bits), so content_hash must differ
+    let pos = Value::Real(0.0);
+    let neg = Value::Real(-0.0);
+    assert_ne!(pos.content_hash(), neg.content_hash());
+}
+
+#[test]
+fn real_neg_zero_hash_differs_from_pos_zero() {
+    let pos = Value::Real(0.0);
+    let neg = Value::Real(-0.0);
+    // PartialEq uses to_bits(), so -0.0 != 0.0
+    assert_ne!(pos, neg);
+    // Therefore content_hash must also differ (cache invariant)
+    assert_ne!(pos.content_hash(), neg.content_hash());
+}
+
+#[test]
+fn scalar_neg_zero_hash_differs_from_pos_zero() {
+    let pos = Value::Scalar {
+        si_value: 0.0,
+        dimension: DimensionVector::LENGTH,
+    };
+    let neg = Value::Scalar {
+        si_value: -0.0,
+        dimension: DimensionVector::LENGTH,
+    };
+    // PartialEq uses to_bits(), so -0.0 != 0.0
+    assert_ne!(pos, neg);
+    // Therefore content_hash must also differ (cache invariant)
+    assert_ne!(pos.content_hash(), neg.content_hash());
+}
+
+#[test]
+fn hash_equality_invariant_real() {
+    // Spot-check: for -0.0 and 0.0, if a != b then a.content_hash() != b.content_hash()
+    let a = Value::Real(-0.0);
+    let b = Value::Real(0.0);
+    if a != b {
+        assert_ne!(
+            a.content_hash(),
+            b.content_hash(),
+            "hash-equality invariant violated: unequal values must have different hashes"
+        );
+    }
+}
+
+/// Documents the **deliberate exception** to the hash-equality invariant for
+/// NaN payloads.
+///
+/// The standard invariant is: `a == b  ⟹  content_hash(a) == content_hash(b)`
+/// (equivalently: `content_hash(a) != content_hash(b)  ⟹  a != b`).
+///
+/// For NaN-bearing variants, `content_hash()` intentionally **collapses** all
+/// NaN bit patterns to the canonical `f64::NAN` bit pattern (see the method
+/// doc on `content_hash()` for the rationale).  `PartialEq`, by contrast, uses
+/// `to_bits()` and therefore distinguishes NaN values that differ only in
+/// payload.  This creates the exception:
+///
+///   `a != b`  yet  `content_hash(a) == content_hash(b)`
+///
+/// **Contrast with -0.0/+0.0**: those variants *do* maintain the invariant —
+/// `-0.0 != +0.0` (via `to_bits()`) AND their hashes differ.  See
+/// `real_neg_zero_hash_differs_from_pos_zero`, `scalar_neg_zero_hash_differs_from_pos_zero`,
+/// and `hash_equality_invariant_real` for those tests.
+///
+/// **Caller guidance**: content-addressed lookups for NaN-bearing values should
+/// treat a hash-hit as "possibly equal" and re-check `PartialEq` when exact
+/// bit-pattern identity matters.
+#[test]
+fn nan_payload_hash_equality_invariant_exception() {
+    // Build a non-canonical NaN: same NaN class, distinct low-mantissa bit.
+    let non_canon_nan = f64::from_bits(f64::NAN.to_bits() ^ 1);
+    assert!(non_canon_nan.is_nan(), "non_canon_nan must still be NaN");
+
+    // (1) Value::Real
+    {
+        let a = Value::Real(f64::NAN);
+        let b = Value::Real(non_canon_nan);
+        // PartialEq uses to_bits() → they are NOT equal
+        assert_ne!(
+            a, b,
+            "Real: NaN values with different payloads must be unequal via PartialEq"
+        );
+        // content_hash collapses both to canonical NaN → they DO hash equally
+        assert_eq!(
+            a.content_hash(),
+            b.content_hash(),
+            "Real: NaN values with different payloads must hash equally (invariant exception)"
+        );
+    }
+
+    // (2) Value::Scalar
+    {
+        let a = Value::Scalar {
+            si_value: f64::NAN,
+            dimension: DimensionVector::DIMENSIONLESS,
+        };
+        let b = Value::Scalar {
+            si_value: non_canon_nan,
+            dimension: DimensionVector::DIMENSIONLESS,
+        };
+        assert_ne!(
+            a, b,
+            "Scalar: NaN values with different payloads must be unequal via PartialEq"
+        );
+        assert_eq!(
+            a.content_hash(),
+            b.content_hash(),
+            "Scalar: NaN values with different payloads must hash equally (invariant exception)"
+        );
+    }
+
+    // (3) Value::Complex (re field)
+    {
+        let a = Value::Complex {
+            re: f64::NAN,
+            im: 0.0,
+            dimension: DimensionVector::DIMENSIONLESS,
+        };
+        let b = Value::Complex {
+            re: non_canon_nan,
+            im: 0.0,
+            dimension: DimensionVector::DIMENSIONLESS,
+        };
+        assert_ne!(
+            a, b,
+            "Complex re: NaN values with different payloads must be unequal via PartialEq"
+        );
+        assert_eq!(
+            a.content_hash(),
+            b.content_hash(),
+            "Complex re: NaN values with different payloads must hash equally (invariant exception)"
+        );
+    }
+
+    // (4) Value::Orientation (w field)
+    {
+        let a = orient(f64::NAN, 0.0, 0.0, 0.0);
+        let b = orient(non_canon_nan, 0.0, 0.0, 0.0);
+        assert_ne!(
+            a, b,
+            "Orientation: NaN values with different payloads must be unequal via PartialEq"
+        );
+        assert_eq!(
+            a.content_hash(),
+            b.content_hash(),
+            "Orientation: NaN values with different payloads must hash equally (invariant exception)"
+        );
+    }
+}
+
+#[test]
+fn nan_normalized() {
+    let nan1 = Value::Real(f64::NAN);
+    let nan2 = Value::Real(f64::NAN);
+    assert_eq!(nan1.content_hash(), nan2.content_hash());
+}
+
+#[test]
+fn nan_partialeq_bit_identity() {
+    let nan1 = Value::Real(f64::NAN);
+    let nan2 = Value::Real(f64::NAN);
+    assert_eq!(
+        nan1, nan2,
+        "two separately constructed NaN values with identical bit patterns must compare equal"
+    );
+}
+
+#[test]
+fn nan_partialeq_bit_identity_scalar() {
+    let s1 = Value::Scalar {
+        si_value: f64::NAN,
+        dimension: DimensionVector::DIMENSIONLESS,
+    };
+    let s2 = Value::Scalar {
+        si_value: f64::NAN,
+        dimension: DimensionVector::DIMENSIONLESS,
+    };
+    assert_eq!(
+        s1, s2,
+        "two separately constructed Scalar NaN values with identical bit patterns must compare equal"
+    );
+    assert_eq!(
+        s1,
+        s1.clone(),
+        "a Scalar NaN value must compare equal to its own clone"
+    );
+}
+
+#[test]
+fn nan_partialeq_bit_identity_complex() {
+    // (a) both re and im are NaN
+    let c1 = Value::Complex {
+        re: f64::NAN,
+        im: f64::NAN,
+        dimension: DimensionVector::DIMENSIONLESS,
+    };
+    let c2 = Value::Complex {
+        re: f64::NAN,
+        im: f64::NAN,
+        dimension: DimensionVector::DIMENSIONLESS,
+    };
+    assert_eq!(
+        c1, c2,
+        "two separately constructed Complex values with NaN re and NaN im must compare equal"
+    );
+    assert_eq!(
+        c1,
+        c1.clone(),
+        "a Complex value with NaN re and NaN im must compare equal to its own clone"
+    );
+
+    // (b) only re is NaN, im is finite
+    let c3 = Value::Complex {
+        re: f64::NAN,
+        im: 1.0,
+        dimension: DimensionVector::DIMENSIONLESS,
+    };
+    let c4 = Value::Complex {
+        re: f64::NAN,
+        im: 1.0,
+        dimension: DimensionVector::DIMENSIONLESS,
+    };
+    assert_eq!(
+        c3, c4,
+        "two separately constructed Complex values with NaN re and finite im must compare equal"
+    );
+    assert_eq!(
+        c3,
+        c3.clone(),
+        "a Complex value with NaN re and finite im must compare equal to its own clone"
+    );
+
+    // (c) only im is NaN, re is finite
+    let c5 = Value::Complex {
+        re: 1.0,
+        im: f64::NAN,
+        dimension: DimensionVector::DIMENSIONLESS,
+    };
+    let c6 = Value::Complex {
+        re: 1.0,
+        im: f64::NAN,
+        dimension: DimensionVector::DIMENSIONLESS,
+    };
+    assert_eq!(
+        c5, c6,
+        "two separately constructed Complex values with finite re and NaN im must compare equal"
+    );
+    assert_eq!(
+        c5,
+        c5.clone(),
+        "a Complex value with finite re and NaN im must compare equal to its own clone"
+    );
+}
+
+#[test]
+fn nan_partialeq_bit_identity_orientation() {
+    // (a) all four components are NaN
+    let o1 = orient(f64::NAN, f64::NAN, f64::NAN, f64::NAN);
+    let o2 = orient(f64::NAN, f64::NAN, f64::NAN, f64::NAN);
+    assert_eq!(
+        o1, o2,
+        "two separately constructed Orientation values with all-NaN components must compare equal"
+    );
+    assert_eq!(
+        o1,
+        o1.clone(),
+        "an Orientation value with all-NaN components must compare equal to its own clone"
+    );
+
+    // (b) only w is NaN
+    let o3 = orient(f64::NAN, 0.0, 0.0, 0.0);
+    let o4 = orient(f64::NAN, 0.0, 0.0, 0.0);
+    assert_eq!(
+        o3, o4,
+        "two separately constructed Orientation values with NaN w must compare equal"
+    );
+    assert_eq!(
+        o3,
+        o3.clone(),
+        "an Orientation value with NaN w must compare equal to its own clone"
+    );
+
+    // (c) only x is NaN
+    let o5 = orient(0.0, f64::NAN, 0.0, 0.0);
+    let o6 = orient(0.0, f64::NAN, 0.0, 0.0);
+    assert_eq!(
+        o5, o6,
+        "two separately constructed Orientation values with NaN x must compare equal"
+    );
+    assert_eq!(
+        o5,
+        o5.clone(),
+        "an Orientation value with NaN x must compare equal to its own clone"
+    );
+
+    // (d) only y is NaN
+    let o7 = orient(0.0, 0.0, f64::NAN, 0.0);
+    let o8 = orient(0.0, 0.0, f64::NAN, 0.0);
+    assert_eq!(
+        o7, o8,
+        "two separately constructed Orientation values with NaN y must compare equal"
+    );
+    assert_eq!(
+        o7,
+        o7.clone(),
+        "an Orientation value with NaN y must compare equal to its own clone"
+    );
+
+    // (e) only z is NaN
+    let o9 = orient(0.0, 0.0, 0.0, f64::NAN);
+    let o10 = orient(0.0, 0.0, 0.0, f64::NAN);
+    assert_eq!(
+        o9, o10,
+        "two separately constructed Orientation values with NaN z must compare equal"
+    );
+    assert_eq!(
+        o9,
+        o9.clone(),
+        "an Orientation value with NaN z must compare equal to its own clone"
+    );
+}
+
+#[test]
+fn different_values_different_hashes() {
+    let a = Value::length(0.08);
+    let b = Value::length(0.10);
+    assert_ne!(a.content_hash(), b.content_hash());
+}
+
+#[test]
+fn different_dimensions_different_hashes() {
+    let len = Value::Scalar {
+        si_value: 1.0,
+        dimension: DimensionVector::LENGTH,
+    };
+    let mass = Value::Scalar {
+        si_value: 1.0,
+        dimension: DimensionVector::MASS,
+    };
+    assert_ne!(len.content_hash(), mass.content_hash());
+}
+
+// --- Ord tests (step-1) ---
+
+// NOTE: Several negative-float ordering tests below validate that our
+// `total_cmp()`-based Ord impl handles negative values correctly. The old
+// `to_bits().cmp()` approach gave wrong ordering for negatives because the
+// sign bit is the MSB of the u64 representation — see the module-level
+// "Float ordering strategy" doc at the top of this file for details.
+
+#[test]
+fn value_ord_cross_type_ordering() {
+    // Undef < Bool < Int < Real < Scalar < String
+    let undef = Value::Undef;
+    let bool_f = Value::Bool(false);
+    let bool_t = Value::Bool(true);
+    let int0 = Value::Int(0);
+    let real0 = Value::Real(0.0);
+    let scalar = Value::Scalar {
+        si_value: 1.0,
+        dimension: DimensionVector::LENGTH,
+    };
+    let string = Value::String("z".into());
+
+    assert!(undef < bool_f);
+    assert!(bool_f < bool_t);
+    assert!(bool_t < int0);
+    assert!(int0 < real0);
+    assert!(real0 < scalar);
+    assert!(scalar < string);
+}
+
+#[test]
+fn value_ord_int_ordering() {
+    assert!(Value::Int(1) < Value::Int(2));
+    assert!(Value::Int(-10) < Value::Int(0));
+    assert_eq!(Value::Int(5).cmp(&Value::Int(5)), std::cmp::Ordering::Equal);
+}
+
+#[test]
+fn value_ord_string_ordering() {
+    assert!(Value::String("a".into()) < Value::String("b".into()));
+    assert!(Value::String("abc".into()) < Value::String("abd".into()));
+}
+
+#[test]
+fn value_ord_real_nan_total_order() {
+    // Normal ordering still holds
+    assert!(Value::Real(1.0) < Value::Real(2.0));
+    // Under total_cmp() (IEEE 754 totalOrder), NaN's canonical bits
+    // (0x7FF8_0000_0000_0000) are numerically greater than +Infinity's bits
+    // (0x7FF0_0000_0000_0000), so NaN sorts after +Infinity.
+    let nan1 = Value::Real(f64::NAN);
+    let nan2 = Value::Real(f64::NAN);
+    let inf = Value::Real(f64::INFINITY);
+    // Two independently constructed NaN values compare Equal under Ord
+    // (same canonical bit pattern → total_cmp returns Equal).
+    assert_eq!(nan1.cmp(&nan2), std::cmp::Ordering::Equal);
+    // NaN sorts strictly after +Infinity
+    assert_eq!(nan1.cmp(&inf), std::cmp::Ordering::Greater);
+    assert_eq!(inf.cmp(&nan1), std::cmp::Ordering::Less);
+}
+
+#[test]
+fn value_ord_real_negative_zero() {
+    // -0.0 and +0.0 have different bits and different Ord positions.
+    // With total_cmp() (IEEE 754 totalOrder): -0.0 < +0.0.
+    // PartialEq still distinguishes them (different bit patterns — content hash invariant).
+    let pos = Value::Real(0.0);
+    let neg = Value::Real(-0.0);
+    // neg passes first: under IEEE 754 totalOrder, -0.0 < +0.0.
+    assert_ord_consistent(&neg, &pos, false);
+}
+
+#[test]
+fn value_ord_real_nan_and_neg_zero_still_consistent() {
+    // Ord-only consistency checks for NaN and negative zero.
+    // PartialEq NaN coverage lives in nan_partialeq_bit_identity.
+
+    // NaN: total_cmp() places NaN after +Infinity, giving it a defined position.
+    let nan = Value::Real(f64::NAN);
+    let inf = Value::Real(f64::INFINITY);
+    let neg_inf = Value::Real(f64::NEG_INFINITY);
+    // NaN > +Infinity (total_cmp: NaN is the maximum)
+    assert!(nan > inf);
+    // -Infinity < NaN
+    assert!(neg_inf < nan);
+
+    // -0.0 vs +0.0: with total_cmp(), -0.0 < +0.0 (IEEE 754 totalOrder).
+    // This is a BEHAVIORAL CHANGE from to_bits() where +0.0 (0x0) < -0.0 (0x8000...).
+    // The new ordering matches mathematical intuition: -0 < +0.
+    let pos_zero = Value::Real(0.0_f64);
+    let neg_zero = Value::Real(-0.0_f64);
+    assert!(neg_zero < pos_zero);
+}
+
+#[test]
+fn value_btreeset_negative_real_iteration_order() {
+    // End-to-end validation: inserting negative reals into a BTreeSet and
+    // iterating must yield mathematical order [-2.0, -1.0, -0.5, 0.5, 1.0, 2.0].
+    let mut set = BTreeSet::new();
+    for v in &[-2.0_f64, 1.0, -0.5, 0.5, -1.0, 2.0] {
+        set.insert(Value::Real(*v));
+    }
+    let sorted: Vec<f64> = set
+        .iter()
+        .map(|v| match v {
+            Value::Real(f) => *f,
+            _ => panic!("unexpected value"),
+        })
+        .collect();
+    assert_eq!(sorted, vec![-2.0, -1.0, -0.5, 0.5, 1.0, 2.0]);
+}
+
+#[test]
+fn value_btreeset_boundary_real_iteration_order() {
+    // End-to-end boundary coverage: BTreeSet iteration must yield the
+    // IEEE 754 totalOrder sequence for all boundary cases.
+    // Expected order: [NEG_INFINITY, -1.0, -0.0, +0.0, 1.0, INFINITY, NaN]
+    //
+    // This subsumes value_ord_real_negative_vs_positive and
+    // value_ord_real_negative_magnitude which test a subset of these pairings.
+    let mut set = BTreeSet::new();
+    for &v in BOUNDARY_REALS {
+        set.insert(Value::Real(v));
+    }
+    let sorted: Vec<f64> = set
+        .iter()
+        .map(|v| match v {
+            Value::Real(f) => *f,
+            _ => panic!("unexpected value"),
+        })
+        .collect();
+
+    assert_ieee754_total_order_real(&sorted);
+}
+
+#[test]
+fn value_ord_scalar_negative_ordering() {
+    // Negative scalar values must order correctly.
+    let neg1 = Value::Scalar {
+        si_value: -1.0,
+        dimension: DimensionVector::LENGTH,
+    };
+    let neg_half = Value::Scalar {
+        si_value: -0.5,
+        dimension: DimensionVector::LENGTH,
+    };
+    let pos_half = Value::Scalar {
+        si_value: 0.5,
+        dimension: DimensionVector::LENGTH,
+    };
+    // -1.0 < -0.5 < 0.5 within same dimension
+    assert!(neg1 < neg_half);
+    assert!(neg_half < pos_half);
+}
+
+#[test]
+fn value_ord_scalar_dimension_dominance_negative() {
+    // Dimension ordering dominates even when si_value is negative.
+    // LENGTH=[1,0,...] > MASS=[0,1,...] lexicographically, so
+    // Scalar{-1.0, MASS} < Scalar{-1.0, LENGTH} regardless of the
+    // total_cmp() result on si_value.
+    let mass_neg = Value::Scalar {
+        si_value: -1.0,
+        dimension: DimensionVector::MASS,
+    };
+    let length_neg = Value::Scalar {
+        si_value: -1.0,
+        dimension: DimensionVector::LENGTH,
+    };
+    assert!(mass_neg < length_neg);
+}
+
+/// Asserts the PartialEq↔Ord two-sided contract for a pair of `Value`s.
+///
+/// When `expect_equal` is `true`, asserts `a == b` and `a.cmp(b) == Equal`.
+/// When `expect_equal` is `false`, asserts `a != b`, `a.cmp(b) != Equal`,
+/// antisymmetry (`a.cmp(b) == b.cmp(a).reverse()`), and ordering direction
+/// (`a < b` — caller must pass the smaller value as `a`).
+fn assert_ord_consistent(a: &Value, b: &Value, expect_equal: bool) {
+    if expect_equal {
+        assert_eq!(a, b, "PartialEq↔Ord contract: expected a == b");
+        assert_eq!(
+            a.cmp(b),
+            std::cmp::Ordering::Equal,
+            "PartialEq↔Ord contract: expected a.cmp(b) == Equal when a == b"
+        );
+        assert_eq!(
+            b.cmp(a),
+            std::cmp::Ordering::Equal,
+            "PartialEq↔Ord contract: expected b.cmp(a) == Equal when a == b"
+        );
+    } else {
+        assert_ne!(a, b, "PartialEq↔Ord contract: expected a != b");
+        assert_ne!(
+            a.cmp(b),
+            std::cmp::Ordering::Equal,
+            "PartialEq↔Ord contract: expected a.cmp(b) != Equal when a != b"
+        );
+        assert_eq!(
+            a.cmp(b),
+            b.cmp(a).reverse(),
+            "PartialEq↔Ord contract: antisymmetry violated"
+        );
+        assert!(
+            a < b,
+            "PartialEq↔Ord contract: expected a < b (caller must pass smaller value first)"
+        );
+    }
+}
+
+/// Asserts that `floats` contains exactly `BOUNDARY_REALS.len()` bit-distinct
+/// f64 values in the IEEE 754 totalOrder sequence:
+///   NEG_INFINITY < -1.0 < -0.0 < +0.0 < 1.0 < INFINITY < NaN
+///
+/// Positions are identified by property (sign, magnitude, is_nan, is_infinite)
+/// rather than by index so the helper is robust to future reorderings of the
+/// input array.
+fn assert_ieee754_total_order_real(floats: &[f64]) {
+    assert_eq!(
+        floats.len(),
+        BOUNDARY_REALS.len(),
+        "expected exactly {} bit-distinct boundary values, got {}",
+        BOUNDARY_REALS.len(),
+        floats.len()
+    );
+
+    let neg_inf_idx = floats
+        .iter()
+        .position(|f| f.is_infinite() && f.is_sign_negative())
+        .expect("NEG_INFINITY must be present");
+    let neg_one_idx = floats
+        .iter()
+        .position(|&f| f == -1.0_f64)
+        .expect("-1.0 must be present");
+    let neg_zero_idx = floats
+        .iter()
+        .position(|f| *f == 0.0 && f.is_sign_negative())
+        .expect("-0.0 must be present");
+    let pos_zero_idx = floats
+        .iter()
+        .position(|f| *f == 0.0 && f.is_sign_positive())
+        .expect("+0.0 must be present");
+    let pos_one_idx = floats
+        .iter()
+        .position(|&f| f == 1.0_f64)
+        .expect("1.0 must be present");
+    let pos_inf_idx = floats
+        .iter()
+        .position(|f| f.is_infinite() && f.is_sign_positive())
+        .expect("INFINITY must be present");
+    let nan_idx = floats
+        .iter()
+        .position(|f| f.is_nan())
+        .expect("NaN must be present");
+
+    // Full ordering: NEG_INFINITY < -1.0 < -0.0 < +0.0 < 1.0 < INFINITY < NaN
+    assert!(
+        neg_inf_idx < neg_one_idx,
+        "NEG_INFINITY must come before -1.0"
+    );
+    assert!(neg_one_idx < neg_zero_idx, "-1.0 must come before -0.0");
+    assert!(neg_zero_idx < pos_zero_idx, "-0.0 must come before +0.0");
+    assert!(pos_zero_idx < pos_one_idx, "+0.0 must come before 1.0");
+    assert!(pos_one_idx < pos_inf_idx, "1.0 must come before INFINITY");
+    assert!(pos_inf_idx < nan_idx, "INFINITY must come before NaN");
+}
+
+/// Parameterized sibling of [`assert_ieee754_total_order_real`] for boundary-Set
+/// iteration-order checks.  Builds a `BTreeSet<Value>` by inserting `build(v)` for
+/// each value in `BOUNDARY_REALS`, wraps it in `Value::Set`, iterates it, extracts
+/// the discriminating `f64` field via `extract`, and delegates to
+/// `assert_ieee754_total_order_real` to assert the IEEE 754 totalOrder sequence.
+fn assert_boundary_set_iteration_order(build: fn(f64) -> Value, extract: fn(&Value) -> f64) {
+    let mut inner = BTreeSet::new();
+    for &v in BOUNDARY_REALS {
+        inner.insert(build(v));
+    }
+    let set_val = Value::Set(inner);
+    let sorted: Vec<f64> = if let Value::Set(ref s) = set_val {
+        s.iter().map(extract).collect()
+    } else {
+        panic!("expected Set");
+    };
+    assert_ieee754_total_order_real(&sorted);
+}
+
+#[test]
+fn test_assert_ord_consistent_equal() {
+    // Meta-test: verify assert_ord_consistent works for an equal pair.
+    assert_ord_consistent(&Value::Int(5), &Value::Int(5), true);
+}
+
+#[test]
+fn test_assert_ord_consistent_not_equal() {
+    // Meta-test: verify assert_ord_consistent works for a non-equal pair.
+    // Value::Int(1) < Value::Int(2), so pass the smaller value first.
+    assert_ord_consistent(&Value::Int(1), &Value::Int(2), false);
+}
+
+#[test]
+fn test_assert_ord_consistent_equal_real() {
+    // Meta-test: exercises the to_bits()-based PartialEq and total_cmp()-based
+    // Ord paths through the strengthened helper (including the b.cmp(a) check)
+    // for an equal float pair.
+    assert_ord_consistent(&Value::Real(3.125), &Value::Real(3.125), true);
+}
+
+#[test]
+fn test_assert_ord_consistent_not_equal_real() {
+    // Meta-test: exercises the total_cmp() ordering and antisymmetry check
+    // for a non-equal float pair. Value::Real(1.0) < Value::Real(2.0) under
+    // total_cmp(), so pass the smaller value first.
+    assert_ord_consistent(&Value::Real(1.0), &Value::Real(2.0), false);
+}
+
+#[test]
+fn test_assert_ord_consistent_real_neg_zero() {
+    // Meta-test: exercises the to_bits()-based PartialEq path for bare
+    // Value::Real with the -0.0 vs +0.0 edge case.
+    // PartialEq uses to_bits(): -0.0 and +0.0 have different bit patterns → not equal.
+    // Under f64::total_cmp(), -0.0 < +0.0, so pass -0.0 as the smaller value first.
+    assert_ord_consistent(&Value::Real(-0.0), &Value::Real(0.0), false);
+}
+
+#[test]
+fn test_assert_ord_consistent_real_nan() {
+    // Meta-test: exercises the to_bits()-based PartialEq path for bare
+    // Value::Real with the NaN self-equality edge case.
+    // PartialEq uses to_bits(): identical NaN bit patterns → equal.
+    assert_ord_consistent(&Value::Real(f64::NAN), &Value::Real(f64::NAN), true);
+}
+
+#[test]
+fn test_assert_ord_consistent_real_nan_distinct_payloads() {
+    // Meta-test: exercises the to_bits()-based PartialEq path for bare
+    // Value::Real with two distinct NaN bit patterns.
+    // Canonical NaN (0x7ff8_0000_0000_0000) vs payload NaN (0x7ff8_0000_0000_0001).
+    // PartialEq uses to_bits(): distinct bit patterns → not equal.
+    // Under f64::total_cmp(), canonical NaN < payload NaN (compared by bit representation),
+    // so pass the canonical NaN as the smaller value first.
+    let canonical_nan = Value::Real(f64::from_bits(0x7ff8_0000_0000_0000));
+    let payload_nan = Value::Real(f64::from_bits(0x7ff8_0000_0000_0001));
+    assert_ord_consistent(&canonical_nan, &payload_nan, false);
+}
+
+#[test]
+fn test_assert_ieee754_total_order_real_correct_order() {
+    // Meta-test: assert_ieee754_total_order_real must not panic when given the
+    // correct IEEE 754 totalOrder sequence.
+    assert_ieee754_total_order_real(&[
+        f64::NEG_INFINITY,
+        -1.0_f64,
+        -0.0_f64,
+        0.0_f64,
+        1.0_f64,
+        f64::INFINITY,
+        f64::NAN,
+    ]);
+}
+
+#[test]
+#[should_panic(expected = "-0.0 must come before +0.0")]
+fn test_assert_ieee754_total_order_real_wrong_order() {
+    // Meta-test: assert_ieee754_total_order_real must panic when -0.0 and +0.0
+    // are swapped (violating the IEEE 754 totalOrder requirement that -0.0
+    // precedes +0.0).
+    assert_ieee754_total_order_real(&[
+        f64::NEG_INFINITY,
+        -1.0_f64,
+        0.0_f64,  // +0.0 in the -0.0 position → wrong order
+        -0.0_f64, // -0.0 in the +0.0 position → wrong order
+        1.0_f64,
+        f64::INFINITY,
+        f64::NAN,
+    ]);
+}
+
+#[test]
+#[should_panic(expected = "expected exactly")]
+fn test_assert_ieee754_total_order_real_wrong_count() {
+    // Meta-test: assert_ieee754_total_order_real must panic when passed a slice
+    // that does not contain exactly BOUNDARY_REALS.len() values.  Here we drop
+    // NaN so the slice has only 6 elements; the length guard should fire with a
+    // message containing "expected exactly".
+    assert_ieee754_total_order_real(&[
+        f64::NEG_INFINITY,
+        -1.0_f64,
+        -0.0_f64,
+        0.0_f64,
+        1.0_f64,
+        f64::INFINITY,
+        // NaN intentionally omitted → 6 elements instead of 7
+    ]);
+}
+
+#[test]
+fn test_assert_boundary_set_iteration_order_using_real() {
+    // Meta-test: assert_boundary_set_iteration_order must not panic when given
+    // Value::Real as the build function and the corresponding Real extractor.
+    // This documents the helper's contract using the simplest Value variant.
+    assert_boundary_set_iteration_order(Value::Real, |v| match v {
+        Value::Real(f) => *f,
+        _ => panic!("unexpected value"),
+    });
+}
+
+#[test]
+#[should_panic(expected = "unexpected value")]
+fn test_assert_boundary_set_iteration_order_variant_mismatch() {
+    // Meta-test: mirrors test_assert_ieee754_total_order_real_wrong_order and
+    // _wrong_count for assert_boundary_set_iteration_order, proving that the
+    // helper propagates panics from the extract closure.
+    //
+    // build produces Value::Real entries, but extract only matches Value::Complex;
+    // every element falls through to the `_` arm and panics with "unexpected value".
+    assert_boundary_set_iteration_order(Value::Real, |v| match v {
+        Value::Complex { im, .. } => *im,
+        _ => panic!("unexpected value"),
+    });
+}
+
+#[test]
+fn value_ord_real_negative_nan() {
+    // Under f64::total_cmp() (IEEE 754 totalOrder), negative NaN bit patterns
+    // sort before -Infinity: neg_qNaN < neg_sNaN < -Inf < ... < +Inf < pos_sNaN < pos_qNaN.
+    //
+    // Negative quiet NaN: sign bit set, exponent all-1s, quiet bit set (0xfff8_0000_0000_0000).
+    let neg_qnan = Value::Real(f64::from_bits(0xfff8_0000_0000_0000));
+    let neg_inf = Value::Real(f64::NEG_INFINITY);
+    let pos_qnan = Value::Real(f64::from_bits(0x7ff8_0000_0000_0000));
+
+    // neg_qnan < neg_inf under f64::total_cmp().
+    assert_ord_consistent(&neg_qnan, &neg_inf, false);
+    // neg_qnan < pos_qnan (cross-sign NaN pair).
+    assert_ord_consistent(&neg_qnan, &pos_qnan, false);
+}
+
+#[test]
+fn value_ord_real_signaling_nan() {
+    // Under f64::total_cmp() (IEEE 754 totalOrder), signaling NaN (quiet bit CLEAR)
+    // sits between infinity and quiet NaN on each side:
+    //   neg_qnan < neg_snan < -Inf < ... < +Inf < pos_snan < pos_qnan
+    //
+    // Positive sNaN: sign=0, exp=all-1s, quiet=0, non-zero mantissa.
+    // Negative sNaN: sign=1, exp=all-1s, quiet=0, non-zero mantissa.
+    let pos_snan = Value::Real(f64::from_bits(0x7ff0_0000_0000_0001));
+    let neg_snan = Value::Real(f64::from_bits(0xfff0_0000_0000_0001));
+    let pos_inf = Value::Real(f64::INFINITY);
+    let neg_inf = Value::Real(f64::NEG_INFINITY);
+    let pos_qnan = Value::Real(f64::from_bits(0x7ff8_0000_0000_0000));
+    let neg_qnan = Value::Real(f64::from_bits(0xfff8_0000_0000_0000));
+
+    // assert_ord_consistent for the pos_inf < pos_snan pair.
+    assert_ord_consistent(&pos_inf, &pos_snan, false);
+    // assert_ord_consistent for the neg_qnan < neg_snan pair.
+    assert_ord_consistent(&neg_qnan, &neg_snan, false);
+    // assert_ord_consistent for the neg_snan < neg_inf boundary (neg_snan is smaller).
+    assert_ord_consistent(&neg_snan, &neg_inf, false);
+    // assert_ord_consistent for the pos_snan < pos_qnan boundary (pos_snan is smaller).
+    assert_ord_consistent(&pos_snan, &pos_qnan, false);
+}
+
+#[test]
+fn value_scalar_bit_identity_neg_zero_and_nan_consistent() {
+    // Verifies the two-sided contract: a == b IFF a.cmp(&b) == Ordering::Equal,
+    // for the Scalar variant's bit-identity edge cases.
+
+    // --- neg-zero vs pos-zero ---
+    let pos_zero = Value::Scalar {
+        si_value: 0.0_f64,
+        dimension: DimensionVector::LENGTH,
+    };
+    let neg_zero = Value::Scalar {
+        si_value: -0.0_f64,
+        dimension: DimensionVector::LENGTH,
+    };
+    // PartialEq uses to_bits(): -0.0 and +0.0 have different bit patterns → not equal.
+    // IEEE 754 totalOrder: -0.0 < +0.0, so pass neg_zero as the smaller value.
+    assert_ord_consistent(&neg_zero, &pos_zero, false);
+
+    // --- NaN self-equality ---
+    let nan_a = Value::Scalar {
+        si_value: f64::NAN,
+        dimension: DimensionVector::LENGTH,
+    };
+    let nan_b = Value::Scalar {
+        si_value: f64::NAN,
+        dimension: DimensionVector::LENGTH,
+    };
+    // PartialEq uses to_bits(): identical NaN bit patterns → equal.
+    assert_ord_consistent(&nan_a, &nan_b, true);
+    // IEEE 754 totalOrder: NaN sorts strictly after +Infinity.
+    let inf = Value::Scalar {
+        si_value: f64::INFINITY,
+        dimension: DimensionVector::LENGTH,
+    };
+    assert!(nan_a > inf);
+
+    // --- distinct NaN payloads: canonical NaN vs payload NaN ---
+    // Strengthens the to_bits() contract: not all NaN values are equivalent.
+    // 0x7ff8_0000_0000_0000 is canonical quiet NaN; 0x7ff8_0000_0000_0001 differs by 1 bit.
+    let nan_canonical = Value::Scalar {
+        si_value: f64::NAN, // 0x7ff8_0000_0000_0000
+        dimension: DimensionVector::LENGTH,
+    };
+    let nan_payload = Value::Scalar {
+        si_value: f64::from_bits(0x7ff8_0000_0000_0001),
+        dimension: DimensionVector::LENGTH,
+    };
+    // PartialEq uses to_bits(): different bit patterns → not equal.
+    assert_ne!(nan_canonical, nan_payload);
+    // Ord must also distinguish them (different total_cmp ordering).
+    assert_ne!(nan_canonical.cmp(&nan_payload), std::cmp::Ordering::Equal);
+    // Antisymmetry.
+    assert_eq!(
+        nan_canonical.cmp(&nan_payload),
+        nan_payload.cmp(&nan_canonical).reverse()
+    );
+}
+
+// --- Option tests (step-11) ---
+
+#[test]
+fn value_option_some_and_none() {
+    let some = Value::Option(Some(Box::new(Value::Int(42))));
+    let none = Value::Option(None);
+    assert_ne!(some, none);
+}
+
+#[test]
+fn value_option_equality() {
+    let a = Value::Option(Some(Box::new(Value::Int(42))));
+    let b = Value::Option(Some(Box::new(Value::Int(42))));
+    let c = Value::Option(Some(Box::new(Value::Int(99))));
+    assert_eq!(a, b);
+    assert_ne!(a, c);
+    assert_eq!(Value::Option(None), Value::Option(None));
+}
+
+#[test]
+fn value_option_ordering() {
+    // None < Some(anything)
+    assert!(Value::Option(None) < Value::Option(Some(Box::new(Value::Int(0)))));
+    // Some orders by inner value
+    assert!(
+        Value::Option(Some(Box::new(Value::Int(1))))
+            < Value::Option(Some(Box::new(Value::Int(2))))
+    );
+    // Option sorts after Map
+    let m = Value::Map(std::collections::BTreeMap::new());
+    assert!(m < Value::Option(None));
+}
+
+#[test]
+fn value_option_content_hash() {
+    let some1 = Value::Option(Some(Box::new(Value::Int(1))));
+    let some2 = Value::Option(Some(Box::new(Value::Int(1))));
+    let some3 = Value::Option(Some(Box::new(Value::Int(2))));
+    let none = Value::Option(None);
+    assert_eq!(some1.content_hash(), some2.content_hash());
+    assert_ne!(some1.content_hash(), some3.content_hash());
+    assert_ne!(some1.content_hash(), none.content_hash());
+}
+
+// --- Map tests (step-9) ---
+
+#[test]
+fn value_map_basic() {
+    let mut m = BTreeMap::new();
+    m.insert(Value::String("a".into()), Value::Int(1));
+    m.insert(Value::String("b".into()), Value::Int(2));
+    let v = Value::Map(m);
+    if let Value::Map(ref inner) = v {
+        assert_eq!(inner.len(), 2);
+        assert_eq!(inner.get(&Value::String("a".into())), Some(&Value::Int(1)));
+    } else {
+        panic!("expected Map");
+    }
+}
+
+#[test]
+fn value_map_equality() {
+    let mut m1 = BTreeMap::new();
+    m1.insert(Value::String("a".into()), Value::Int(1));
+    let mut m2 = BTreeMap::new();
+    m2.insert(Value::String("a".into()), Value::Int(1));
+    let mut m3 = BTreeMap::new();
+    m3.insert(Value::String("a".into()), Value::Int(2));
+    assert_eq!(Value::Map(m1), Value::Map(m2.clone()));
+    assert_ne!(Value::Map(m2), Value::Map(m3));
+}
+
+#[test]
+fn value_map_ordering() {
+    // Map sorts after Set
+    let s = Value::Set(std::collections::BTreeSet::new());
+    let m = Value::Map(BTreeMap::new());
+    assert!(s < m);
+}
+
+#[test]
+fn value_map_content_hash() {
+    let mut m1 = BTreeMap::new();
+    m1.insert(Value::String("a".into()), Value::Int(1));
+    let mut m2 = BTreeMap::new();
+    m2.insert(Value::String("a".into()), Value::Int(1));
+    let mut m3 = BTreeMap::new();
+    m3.insert(Value::String("a".into()), Value::Int(2));
+    assert_eq!(
+        Value::Map(m1).content_hash(),
+        Value::Map(m2.clone()).content_hash()
+    );
+    assert_ne!(Value::Map(m2).content_hash(), Value::Map(m3).content_hash());
+}
+
+// --- Set tests (step-7) ---
+
+#[test]
+fn value_set_basic() {
+    let mut s = BTreeSet::new();
+    s.insert(Value::Int(3));
+    s.insert(Value::Int(1));
+    s.insert(Value::Int(2));
+    let v = Value::Set(s);
+    // Verify it contains all elements
+    if let Value::Set(ref inner) = v {
+        assert_eq!(inner.len(), 3);
+        assert!(inner.contains(&Value::Int(1)));
+        assert!(inner.contains(&Value::Int(2)));
+        assert!(inner.contains(&Value::Int(3)));
+    } else {
+        panic!("expected Set");
+    }
+}
+
+#[test]
+fn value_set_equality() {
+    let mut s1 = BTreeSet::new();
+    s1.insert(Value::Int(1));
+    s1.insert(Value::Int(2));
+    let mut s2 = BTreeSet::new();
+    s2.insert(Value::Int(2));
+    s2.insert(Value::Int(1)); // same elements, different insertion order
+    assert_eq!(Value::Set(s1), Value::Set(s2));
+}
+
+#[test]
+fn value_set_ordering() {
+    let mut s1 = BTreeSet::new();
+    s1.insert(Value::Int(1));
+    let mut s2 = BTreeSet::new();
+    s2.insert(Value::Int(2));
+    // Set sorts after List
+    assert!(Value::List(vec![]) < Value::Set(s1.clone()));
+    // Between sets: lexicographic on sorted elements
+    assert!(Value::Set(s1) < Value::Set(s2));
+}
+
+#[test]
+fn value_set_content_hash() {
+    let mut s1 = BTreeSet::new();
+    s1.insert(Value::Int(1));
+    s1.insert(Value::Int(2));
+    let mut s2 = BTreeSet::new();
+    s2.insert(Value::Int(2));
+    s2.insert(Value::Int(1));
+    assert_eq!(Value::Set(s1).content_hash(), Value::Set(s2).content_hash());
+}
+
+// --- Set/Map float-boundary iteration-order regression guards (task-974) ---
+
+#[test]
+fn value_set_real_boundary_iteration_order_through_variant() {
+    // Mirrors value_btreeset_boundary_real_iteration_order but exercises the
+    // Value::Set wrapper rather than a bare BTreeSet<Value>.
+    // Expected IEEE 754 totalOrder: [NEG_INFINITY, -1.0, -0.0, +0.0, 1.0, INFINITY, NaN]
+    let mut inner = BTreeSet::new();
+    for &v in BOUNDARY_REALS {
+        inner.insert(Value::Real(v));
+    }
+    let set_val = Value::Set(inner);
+
+    let sorted: Vec<f64> = if let Value::Set(ref s) = set_val {
+        s.iter()
+            .map(|v| match v {
+                Value::Real(f) => *f,
+                _ => panic!("unexpected value"),
+            })
+            .collect()
+    } else {
+        panic!("expected Set");
+    };
+
+    assert_ieee754_total_order_real(&sorted);
+}
+
+#[test]
+fn value_map_real_boundary_key_iteration_order_through_variant() {
+    // Mirrors value_set_real_boundary_iteration_order_through_variant but for
+    // Value::Map: boundary floats are used as keys, each mapped to a distinct
+    // sentinel Value::Int so we can verify key-iteration order.
+    // Expected IEEE 754 totalOrder: [NEG_INFINITY, -1.0, -0.0, +0.0, 1.0, INFINITY, NaN]
+    let mut inner = BTreeMap::new();
+    for (i, &v) in BOUNDARY_REALS.iter().enumerate() {
+        inner.insert(Value::Real(v), Value::Int(i as i64));
+    }
+    let map_val = Value::Map(inner);
+
+    let sorted_keys: Vec<f64> = if let Value::Map(ref m) = map_val {
+        m.keys()
+            .map(|v| match v {
+                Value::Real(f) => *f,
+                _ => panic!("unexpected key"),
+            })
+            .collect()
+    } else {
+        panic!("expected Map");
+    };
+
+    assert_ieee754_total_order_real(&sorted_keys);
+}
+
+#[test]
+fn value_set_round_trip_preserves_iteration_order() {
+    // Round-trip guard: collect iteration order from a Value::Set, rebuild a
+    // fresh BTreeSet from the collected sequence, and verify the golden ordering.
+    //
+    // Parts a-c (structural equality, content_hash identity, iteration-sequence
+    // preservation) are tautological given BTreeSet stdlib guarantees: Ord alone
+    // determines iteration order, not insertion order, so rebuilding from any
+    // sequence produces the same BTreeSet. The real regression value is the golden
+    // ordering assertion below.
+    let mut original_inner = BTreeSet::new();
+    for &v in BOUNDARY_REALS {
+        original_inner.insert(Value::Real(v));
+    }
+    let original = Value::Set(original_inner);
+
+    // Collect iteration order, rebuild, then assert the golden IEEE 754 totalOrder
+    let collected: Vec<Value> = if let Value::Set(ref s) = original {
+        s.iter().cloned().collect()
+    } else {
+        panic!("expected Set");
+    };
+    let floats: Vec<f64> = collected
+        .iter()
+        .map(|v| match v {
+            Value::Real(f) => *f,
+            _ => panic!("unexpected value"),
+        })
+        .collect();
+    assert_ieee754_total_order_real(&floats);
+}
+
+#[test]
+fn value_map_round_trip_preserves_key_iteration_order() {
+    // Round-trip guard for Value::Map: collect (key, value) pairs via iter(),
+    // rebuild a fresh BTreeMap, and verify the golden key-ordering.
+    //
+    // Parts a-c (structural equality, content_hash identity, key-sequence
+    // preservation) are tautological given BTreeMap stdlib guarantees: Ord alone
+    // determines key iteration order, not insertion order, so rebuilding from any
+    // sequence produces the same BTreeMap. The real regression value is the golden
+    // ordering assertion below.
+    let mut original_inner = BTreeMap::new();
+    for (i, &v) in BOUNDARY_REALS.iter().enumerate() {
+        original_inner.insert(Value::Real(v), Value::Int(i as i64));
+    }
+    let original = Value::Map(original_inner);
+
+    // Collect iteration order, then assert the golden IEEE 754 totalOrder on keys
+    let collected: Vec<(Value, Value)> = if let Value::Map(ref m) = original {
+        m.iter().map(|(k, v)| (k.clone(), v.clone())).collect()
+    } else {
+        panic!("expected Map");
+    };
+    let keys: Vec<f64> = collected
+        .iter()
+        .map(|(k, _)| match k {
+            Value::Real(f) => *f,
+            _ => panic!("unexpected key"),
+        })
+        .collect();
+    assert_ieee754_total_order_real(&keys);
+}
+
+// --- Cross-variant float-boundary iteration-order tests (task-1434) ---
+
+#[test]
+fn value_set_scalar_boundary_iteration_order() {
+    // Exercises the Scalar arm of the Value Ord impl: with identical dimensions,
+    // ordering falls through to si_value.total_cmp. Inserts 7 boundary f64
+    // values as Value::Scalar entries (all with dimension=LENGTH), then asserts
+    // the IEEE 754 totalOrder sequence matches BTreeSet iteration order.
+    // Expected order: [NEG_INFINITY, -1.0, -0.0, +0.0, 1.0, INFINITY, NaN]
+    assert_boundary_set_iteration_order(
+        |v| Value::Scalar {
+            si_value: v,
+            dimension: DimensionVector::LENGTH,
+        },
+        |v| match v {
+            Value::Scalar { si_value, .. } => *si_value,
+            _ => panic!("unexpected value"),
+        },
+    );
+}
+
+#[test]
+fn value_set_complex_boundary_im_iteration_order() {
+    // Exercises the im-component fallthrough in the Complex arm of Value::Ord.
+    // All 7 entries share dimension=DIMENSIONLESS and re=0.0, so the ordering
+    // falls through to im.total_cmp. Asserts the IEEE 754 totalOrder sequence
+    // from BTreeSet iteration over the im components.
+    // Expected order: [NEG_INFINITY, -1.0, -0.0, +0.0, 1.0, INFINITY, NaN]
+    assert_boundary_set_iteration_order(
+        |v| Value::Complex {
+            re: 0.0,
+            im: v,
+            dimension: DimensionVector::DIMENSIONLESS,
+        },
+        |v| match v {
+            Value::Complex { im, .. } => *im,
+            _ => panic!("unexpected value"),
+        },
+    );
+}
+
+#[test]
+fn value_set_orientation_boundary_z_iteration_order() {
+    // Exercises the z-component fallthrough in the Orientation arm of Value::Ord.
+    // The Ord impl chains w → x → y → z via total_cmp. With w=0.0, x=0.0, y=0.0
+    // for all entries, ordering falls through to z.total_cmp. Asserts the IEEE
+    // 754 totalOrder sequence from BTreeSet iteration over the z components.
+    // Expected order: [NEG_INFINITY, -1.0, -0.0, +0.0, 1.0, INFINITY, NaN]
+    assert_boundary_set_iteration_order(
+        |v| orient(0.0, 0.0, 0.0, v),
+        |v| match v {
+            Value::Orientation { z, .. } => *z,
+            _ => panic!("unexpected value"),
+        },
+    );
+}
+
+#[test]
+fn value_set_complex_boundary_re_iteration_order() {
+    // Exercises the re-component fallthrough in the Complex arm of Value::Ord.
+    // The Ord impl chains dimension → re → im via total_cmp. With
+    // dimension=DIMENSIONLESS and im=0.0 for all entries, ordering falls
+    // through to re.total_cmp. Asserts the IEEE 754 totalOrder sequence from
+    // BTreeSet iteration over the re components.
+    // Expected order: [NEG_INFINITY, -1.0, -0.0, +0.0, 1.0, INFINITY, NaN]
+    assert_boundary_set_iteration_order(
+        |v| Value::Complex {
+            re: v,
+            im: 0.0,
+            dimension: DimensionVector::DIMENSIONLESS,
+        },
+        |v| match v {
+            Value::Complex { re, .. } => *re,
+            _ => panic!("unexpected value"),
+        },
+    );
+}
+
+#[test]
+fn value_set_orientation_boundary_w_iteration_order() {
+    // Exercises the w-component (first) in the Orientation arm of Value::Ord.
+    // The Ord impl chains w → x → y → z via total_cmp. With x=0.0, y=0.0,
+    // z=0.0 for all entries, ordering is determined entirely by w.total_cmp.
+    // Asserts the IEEE 754 totalOrder sequence from BTreeSet iteration over
+    // the w components.
+    // Expected order: [NEG_INFINITY, -1.0, -0.0, +0.0, 1.0, INFINITY, NaN]
+    assert_boundary_set_iteration_order(
+        |v| orient(v, 0.0, 0.0, 0.0),
+        |v| match v {
+            Value::Orientation { w, .. } => *w,
+            _ => panic!("unexpected value"),
+        },
+    );
+}
+
+#[test]
+fn value_set_orientation_boundary_x_iteration_order() {
+    // Exercises the x-component fallthrough in the Orientation arm of Value::Ord.
+    // The Ord impl chains w → x → y → z via total_cmp. With w=0.0, y=0.0,
+    // z=0.0 for all entries, ordering falls through to x.total_cmp. Asserts
+    // the IEEE 754 totalOrder sequence from BTreeSet iteration over the x
+    // components.
+    // Expected order: [NEG_INFINITY, -1.0, -0.0, +0.0, 1.0, INFINITY, NaN]
+    assert_boundary_set_iteration_order(
+        |v| orient(0.0, v, 0.0, 0.0),
+        |v| match v {
+            Value::Orientation { x, .. } => *x,
+            _ => panic!("unexpected value"),
+        },
+    );
+}
+
+#[test]
+fn value_set_orientation_boundary_y_iteration_order() {
+    // Exercises the y-component fallthrough in the Orientation arm of Value::Ord.
+    // The Ord impl chains w → x → y → z via total_cmp. With w=0.0, x=0.0,
+    // z=0.0 for all entries, ordering falls through to y.total_cmp. Asserts
+    // the IEEE 754 totalOrder sequence from BTreeSet iteration over the y
+    // components.
+    // Expected order: [NEG_INFINITY, -1.0, -0.0, +0.0, 1.0, INFINITY, NaN]
+    assert_boundary_set_iteration_order(
+        |v| orient(0.0, 0.0, v, 0.0),
+        |v| match v {
+            Value::Orientation { y, .. } => *y,
+            _ => panic!("unexpected value"),
+        },
+    );
+}
+
+// --- List tests (step-5) ---
+
+#[test]
+fn value_list_equality() {
+    let a = Value::List(vec![Value::Int(1), Value::Int(2)]);
+    let b = Value::List(vec![Value::Int(1), Value::Int(2)]);
+    let c = Value::List(vec![Value::Int(1), Value::Int(3)]);
+    assert_eq!(a, b);
+    assert_ne!(a, c);
+}
+
+#[test]
+fn value_list_empty() {
+    let empty = Value::List(vec![]);
+    let non_empty = Value::List(vec![Value::Int(1)]);
+    assert_ne!(empty, non_empty);
+    assert_eq!(empty, Value::List(vec![]));
+}
+
+#[test]
+fn value_list_nested() {
+    let nested = Value::List(vec![
+        Value::List(vec![Value::Int(1)]),
+        Value::List(vec![Value::Int(2)]),
+    ]);
+    let nested2 = Value::List(vec![
+        Value::List(vec![Value::Int(1)]),
+        Value::List(vec![Value::Int(2)]),
+    ]);
+    assert_eq!(nested, nested2);
+}
+
+#[test]
+fn value_list_ordering() {
+    // Lexicographic ordering
+    let a = Value::List(vec![Value::Int(1), Value::Int(2)]);
+    let b = Value::List(vec![Value::Int(1), Value::Int(3)]);
+    assert!(a < b);
+
+    // Shorter list < longer list with same prefix
+    let short = Value::List(vec![Value::Int(1)]);
+    let long = Value::List(vec![Value::Int(1), Value::Int(2)]);
+    assert!(short < long);
+
+    // List sorts after Enum
+    let enum_val = Value::Enum {
+        type_name: "Z".into(),
+        variant: "Z".into(),
+        payload: vec![],
+    };
+    assert!(enum_val < Value::List(vec![]));
+}
+
+#[test]
+fn value_list_content_hash() {
+    let a = Value::List(vec![Value::Int(1), Value::Int(2)]);
+    let b = Value::List(vec![Value::Int(1), Value::Int(2)]);
+    let c = Value::List(vec![Value::Int(2), Value::Int(1)]);
+    assert_eq!(a.content_hash(), b.content_hash());
+    assert_ne!(a.content_hash(), c.content_hash());
+}
+
+// --- Enum tests (step-3) ---
+
+#[test]
+fn value_enum_equality() {
+    let a = Value::Enum {
+        type_name: "Color".into(),
+        variant: "Red".into(),
+        payload: vec![],
+    };
+    let b = Value::Enum {
+        type_name: "Color".into(),
+        variant: "Red".into(),
+        payload: vec![],
+    };
+    let c = Value::Enum {
+        type_name: "Color".into(),
+        variant: "Blue".into(),
+        payload: vec![],
+    };
+    let d = Value::Enum {
+        type_name: "Shape".into(),
+        variant: "Red".into(),
+        payload: vec![],
+    };
+    assert_eq!(a, b);
+    assert_ne!(a, c);
+    assert_ne!(a, d);
+}
+
+#[test]
+fn value_enum_ordering() {
+    let enum_val = Value::Enum {
+        type_name: "Color".into(),
+        variant: "Red".into(),
+        payload: vec![],
+    };
+    let string_val = Value::String("zzz".into());
+    // Enum sorts after String
+    assert!(enum_val > string_val);
+
+    // Within Enum: sort by type_name then variant
+    let a = Value::Enum {
+        type_name: "Color".into(),
+        variant: "Blue".into(),
+        payload: vec![],
+    };
+    let b = Value::Enum {
+        type_name: "Color".into(),
+        variant: "Red".into(),
+        payload: vec![],
+    };
+    let c = Value::Enum {
+        type_name: "Shape".into(),
+        variant: "A".into(),
+        payload: vec![],
+    };
+    assert!(a < b); // same type_name, Blue < Red
+    assert!(b < c); // Color < Shape
+}
+
+#[test]
+fn value_enum_content_hash() {
+    let a = Value::Enum {
+        type_name: "Color".into(),
+        variant: "Red".into(),
+        payload: vec![],
+    };
+    let b = Value::Enum {
+        type_name: "Color".into(),
+        variant: "Red".into(),
+        payload: vec![],
+    };
+    let c = Value::Enum {
+        type_name: "Color".into(),
+        variant: "Blue".into(),
+        payload: vec![],
+    };
+    assert_eq!(a.content_hash(), b.content_hash()); // deterministic
+    assert_ne!(a.content_hash(), c.content_hash()); // distinct
+}
+
+// --- S3 RED: payload content-addressing (S4 GREEN) ---
+// These tests assert that payload IS included in content_hash / PartialEq / Ord.
+// They FAIL after S2 (payload ignored) and PASS after S4 (payload folded).
+
+/// VALUE-SENSITIVITY: two same-tag enums with different payload field values
+/// must differ by content_hash, PartialEq, and Ord.
+#[test]
+fn value_enum_payload_value_sensitivity() {
+    // Circle{radius: 0.005} vs Circle{radius: 0.006} (5mm vs 6mm in SI)
+    let circle_5mm = Value::Enum {
+        type_name: "Shape".into(),
+        variant: "Circle".into(),
+        payload: vec![("radius".into(), Value::length(0.005))],
+    };
+    let circle_6mm = Value::Enum {
+        type_name: "Shape".into(),
+        variant: "Circle".into(),
+        payload: vec![("radius".into(), Value::length(0.006))],
+    };
+    // hash must differ
+    assert_ne!(
+        circle_5mm.content_hash(),
+        circle_6mm.content_hash(),
+        "content_hash must differ when payload value differs"
+    );
+    // PartialEq must be false
+    assert_ne!(circle_5mm, circle_6mm, "must be unequal when payload differs");
+    // Ord must be non-Equal
+    assert_ne!(
+        circle_5mm.cmp(&circle_6mm),
+        std::cmp::Ordering::Equal,
+        "Ord must not be Equal when payload differs"
+    );
+}
+
+/// FIELD-ORDER INDEPENDENCE: same tag + same fields in different construction
+/// order must be content_hash-equal, PartialEq-equal, and Ord-Equal.
+#[test]
+fn value_enum_payload_field_order_independence() {
+    // Rect{width: 20mm, height: 10mm} vs Rect{height: 10mm, width: 20mm}
+    let rect_wh = Value::Enum {
+        type_name: "Shape".into(),
+        variant: "Rect".into(),
+        payload: vec![
+            ("width".into(), Value::length(0.020)),
+            ("height".into(), Value::length(0.010)),
+        ],
+    };
+    let rect_hw = Value::Enum {
+        type_name: "Shape".into(),
+        variant: "Rect".into(),
+        payload: vec![
+            ("height".into(), Value::length(0.010)),
+            ("width".into(), Value::length(0.020)),
+        ],
+    };
+    // hash must be equal (sorted by field name)
+    assert_eq!(
+        rect_wh.content_hash(),
+        rect_hw.content_hash(),
+        "content_hash must be field-order-independent"
+    );
+    // PartialEq must be true
+    assert_eq!(rect_wh, rect_hw, "must be equal regardless of field order");
+    // Ord must be Equal
+    assert_eq!(
+        rect_wh.cmp(&rect_hw),
+        std::cmp::Ordering::Equal,
+        "Ord must be Equal for field-order-permuted payloads"
+    );
+}
+
+/// SANITY: same type_name / variant / payload → all three methods agree equal.
+#[test]
+fn value_enum_payload_same_is_equal() {
+    let a = Value::Enum {
+        type_name: "Shape".into(),
+        variant: "Circle".into(),
+        payload: vec![("radius".into(), Value::length(0.005))],
+    };
+    let b = Value::Enum {
+        type_name: "Shape".into(),
+        variant: "Circle".into(),
+        payload: vec![("radius".into(), Value::length(0.005))],
+    };
+    assert_eq!(a.content_hash(), b.content_hash());
+    assert_eq!(a, b);
+    assert_eq!(a.cmp(&b), std::cmp::Ordering::Equal);
+}
+
+/// SANITY: different type_name with same payload → still different.
+#[test]
+fn value_enum_payload_type_name_differs_despite_same_payload() {
+    let a = Value::Enum {
+        type_name: "Shape".into(),
+        variant: "Circle".into(),
+        payload: vec![("radius".into(), Value::length(0.005))],
+    };
+    let b = Value::Enum {
+        type_name: "Figure".into(),
+        variant: "Circle".into(),
+        payload: vec![("radius".into(), Value::length(0.005))],
+    };
+    assert_ne!(a.content_hash(), b.content_hash());
+    assert_ne!(a, b);
+}
+
+/// SANITY: different variant with same payload → still different.
+#[test]
+fn value_enum_payload_variant_differs_despite_same_payload() {
+    let a = Value::Enum {
+        type_name: "Shape".into(),
+        variant: "Circle".into(),
+        payload: vec![("radius".into(), Value::length(0.005))],
+    };
+    let b = Value::Enum {
+        type_name: "Shape".into(),
+        variant: "Ellipse".into(),
+        payload: vec![("radius".into(), Value::length(0.005))],
+    };
+    assert_ne!(a.content_hash(), b.content_hash());
+    assert_ne!(a, b);
+}
+
+// --- S5 RED: INV-5 byte-stability guards (GREEN immediately — S2/S4 already correct) ---
+
+/// INV-5 byte-stability: a bare (empty-payload) `Value::Enum` content_hash
+/// must equal the explicit legacy formula `of(&[6]) + of_str(type_name) +
+/// of_str(variant)` — NO length byte, NO payload bytes.  If a future
+/// refactor accidentally folds an empty-payload length (like StructureInstance
+/// does unconditionally) this test will fail before the persisted-hash
+/// breakage reaches production.
+#[test]
+fn value_enum_bare_hash_matches_legacy_formula() {
+    let bare = Value::Enum {
+        type_name: "Color".into(),
+        variant: "Red".into(),
+        payload: vec![],
+    };
+    // Reconstruct the exact byte sequence the pre-γ hash produced:
+    // of(&[6]) + of_str(type_name) + of_str(variant) — NO length, NO payload.
+    let legacy = ContentHash::of(&[6u8])
+        .combine(ContentHash::of_str("Color"))
+        .combine(ContentHash::of_str("Red"));
+    assert_eq!(
+        bare.content_hash(),
+        legacy,
+        "bare enum hash must be byte-for-bit identical to legacy formula (INV-5)"
+    );
+}
+
+/// INV-5 behavioral: two bare enum_unit values with the same tag must be
+/// eq and Ord-Equal, identical to pre-γ behavior (empty payload adds nothing).
+#[test]
+fn value_enum_bare_eq_and_ord_match_pre_gamma() {
+    let a = Value::enum_unit("Status", "Active");
+    let b = Value::enum_unit("Status", "Active");
+    assert_eq!(a, b, "bare enum must equal itself (INV-5 behavioral)");
+    assert_eq!(
+        a.cmp(&b),
+        std::cmp::Ordering::Equal,
+        "bare enum cmp must be Equal (INV-5 behavioral)"
+    );
+}
+
+// --- Cross-domain hash collision regression tests (step-12) ---
+
+#[test]
+fn value_option_none_hash_not_equal_satisfaction_satisfied() {
+    // Value::Option(None) and Satisfaction::Satisfied must not collide.
+    // Both use tag [10] currently, which produces identical hashes.
+    let value_hash = Value::Option(None).content_hash();
+    let satisfaction_hash = Satisfaction::Satisfied.content_hash();
+    assert_ne!(
+        value_hash, satisfaction_hash,
+        "Value::Option(None) hash collides with Satisfaction::Satisfied hash"
+    );
+}
+
+#[test]
+fn value_option_some_hash_not_equal_satisfaction_violated() {
+    // Value::Option(Some(Bool(true))) and Satisfaction::Violated must not collide.
+    let value_hash = Value::Option(Some(Box::new(Value::Bool(true)))).content_hash();
+    let satisfaction_hash = Satisfaction::Violated.content_hash();
+    assert_ne!(
+        value_hash, satisfaction_hash,
+        "Value::Option(Some(Bool(true))) hash collides with Satisfaction::Violated hash"
+    );
+}
+
+// --- Comprehensive tag uniqueness regression test (step-16) ---
+
+#[test]
+fn value_and_satisfaction_content_hash_tags_no_cross_domain_collisions() {
+    // Build representative Value for each variant
+    let values: Vec<(&str, Value)> = vec![
+        ("Bool(false)", Value::Bool(false)),
+        ("Bool(true)", Value::Bool(true)),
+        ("Int(0)", Value::Int(0)),
+        ("Int(1)", Value::Int(1)),
+        ("Real(0.0)", Value::Real(0.0)),
+        ("Real(1.0)", Value::Real(1.0)),
+        ("String(empty)", Value::String(String::new())),
+        ("String(a)", Value::String("a".into())),
+        (
+            "Scalar(0,LENGTH)",
+            Value::Scalar {
+                si_value: 0.0,
+                dimension: DimensionVector::LENGTH,
+            },
+        ),
+        ("Undef", Value::Undef),
+        (
+            "Enum",
+            Value::Enum {
+                type_name: "T".into(),
+                variant: "V".into(),
+        payload: vec![],
+            },
+        ),
+        ("List(empty)", Value::List(vec![])),
+        ("List([0])", Value::List(vec![Value::Int(0)])),
+        ("Set(empty)", Value::Set(BTreeSet::new())),
+        ("Map(empty)", Value::Map(BTreeMap::new())),
+        ("Option(None)", Value::Option(None)),
+        (
+            "Option(Some(Bool(false)))",
+            Value::Option(Some(Box::new(Value::Bool(false)))),
+        ),
+        (
+            "Option(Some(Bool(true)))",
+            Value::Option(Some(Box::new(Value::Bool(true)))),
+        ),
+    ];
+
+    let satisfactions: Vec<(&str, ContentHash)> = vec![
+        ("Satisfied", Satisfaction::Satisfied.content_hash()),
+        ("Violated", Satisfaction::Violated.content_hash()),
+        ("Indeterminate", Satisfaction::Indeterminate.content_hash()),
+    ];
+
+    // Every Value hash must differ from every Satisfaction hash
+    for (vname, val) in &values {
+        let vh = val.content_hash();
+        for (sname, sh) in &satisfactions {
+            assert_ne!(
+                vh, *sh,
+                "Value::{} content_hash collides with Satisfaction::{}",
+                vname, sname
+            );
+        }
+    }
+}
+
+#[test]
+fn scalar_neg_zero_hash_consistency() {
+    // si_value -0.0 and 0.0 are different via PartialEq (to_bits), so content_hash must differ
+    let pos = Value::Scalar {
+        si_value: 0.0,
+        dimension: DimensionVector::LENGTH,
+    };
+    let neg = Value::Scalar {
+        si_value: -0.0,
+        dimension: DimensionVector::LENGTH,
+    };
+    assert_ne!(pos, neg);
+    assert_ne!(pos.content_hash(), neg.content_hash());
+}
+
+// --- Field tests (step-11) ---
+
+#[test]
+fn value_field_variant() {
+    use reify_core::ty::Type;
+    let field_val = Value::Field {
+        domain_type: Type::dimensionless_scalar(),
+        codomain_type: Type::dimensionless_scalar(),
+        source: FieldSourceKind::Analytical,
+        lambda: Arc::new(Value::Undef),
+    };
+    // Display
+    let display = format!("{}", field_val);
+    assert!(
+        display.contains("Field"),
+        "expected display to contain 'Field', got: {}",
+        display
+    );
+    // Content hash determinism
+    let field_val2 = Value::Field {
+        domain_type: Type::dimensionless_scalar(),
+        codomain_type: Type::dimensionless_scalar(),
+        source: FieldSourceKind::Analytical,
+        lambda: Arc::new(Value::Undef),
+    };
+    assert_eq!(field_val.content_hash(), field_val2.content_hash());
+    // Not equal to Undef
+    assert_ne!(field_val, Value::Undef);
+}
+
+// --- AsPrintedZones field-source cache-key distinctness (task δ, step-3) ---
+
+#[test]
+fn as_printed_zones_source_distinguishes_content_hash() {
+    use reify_core::ty::Type;
+    // Two fields identical in domain/codomain/lambda but differing ONLY in
+    // `source`: the new FDM material-field kind vs Analytical. The δ field
+    // stores its per-zone data in the lambda slot (a Value::List), so a
+    // representative List payload is shared by both to isolate `source` as
+    // the only varying input. content_hash folds `format!("{:?}", source)`,
+    // so the derived Debug string "AsPrintedZones" must yield a DIFFERENT
+    // cache key than "Analytical" — otherwise an as-printed field could
+    // alias a same-shaped analytical field in the compute cache.
+    let shared_lambda = Arc::new(Value::List(vec![Value::Undef, Value::Undef]));
+    let as_printed = Value::Field {
+        domain_type: Type::point3(Type::length()),
+        codomain_type: Type::dimensionless_scalar(),
+        source: FieldSourceKind::AsPrintedZones,
+        lambda: shared_lambda.clone(),
+    };
+    let analytical = Value::Field {
+        domain_type: Type::point3(Type::length()),
+        codomain_type: Type::dimensionless_scalar(),
+        source: FieldSourceKind::Analytical,
+        lambda: shared_lambda,
+    };
+    assert_ne!(
+        as_printed.content_hash(),
+        analytical.content_hash(),
+        "AsPrintedZones and Analytical fields with identical lambda payloads \
+         must NOT share a content hash"
+    );
+}
+
+// --- Value::Tensor tests ---
+
+#[test]
+fn value_tensor_construction_and_partial_eq() {
+    // (a) rank-1 tensor with 3 length scalars equals itself rebuilt
+    let t1 = Value::Tensor(vec![
+        Value::length(0.08),
+        Value::length(0.10),
+        Value::length(0.12),
+    ]);
+    let t1b = Value::Tensor(vec![
+        Value::length(0.08),
+        Value::length(0.10),
+        Value::length(0.12),
+    ]);
+    assert_eq!(t1, t1b);
+
+    // (b) tensors with different elements are unequal
+    let t1c = Value::Tensor(vec![
+        Value::length(0.08),
+        Value::length(0.10),
+        Value::length(0.99),
+    ]);
+    assert_ne!(t1, t1c);
+
+    // (c) rank-2 nested tensor (Tensor of Tensors) equals itself
+    let inner_a = Value::Tensor(vec![Value::Int(1), Value::Int(2)]);
+    let inner_b = Value::Tensor(vec![Value::Int(3), Value::Int(4)]);
+    let t2 = Value::Tensor(vec![inner_a.clone(), inner_b.clone()]);
+    let t2_copy = Value::Tensor(vec![
+        Value::Tensor(vec![Value::Int(1), Value::Int(2)]),
+        Value::Tensor(vec![Value::Int(3), Value::Int(4)]),
+    ]);
+    assert_eq!(t2, t2_copy);
+
+    // (d) Tensor([Int(1), Int(2)]) != List([Int(1), Int(2)]) — distinct variants
+    let tensor_ints = Value::Tensor(vec![Value::Int(1), Value::Int(2)]);
+    let list_ints = Value::List(vec![Value::Int(1), Value::Int(2)]);
+    assert_ne!(tensor_ints, list_ints);
+}
+
+#[test]
+fn value_tensor_content_hash_determinism() {
+    // (a) identical rank-1 tensors produce identical hashes
+    let t1 = Value::Tensor(vec![Value::Int(1), Value::Int(2), Value::Int(3)]);
+    let t1b = Value::Tensor(vec![Value::Int(1), Value::Int(2), Value::Int(3)]);
+    assert_eq!(t1.content_hash(), t1b.content_hash());
+
+    // (b) different elements produce different hashes
+    let t1c = Value::Tensor(vec![Value::Int(1), Value::Int(2), Value::Int(99)]);
+    assert_ne!(t1.content_hash(), t1c.content_hash());
+
+    // (c) Tensor hash differs from List hash with identical elements (tag [14] vs [7])
+    let list = Value::List(vec![Value::Int(1), Value::Int(2), Value::Int(3)]);
+    assert_ne!(t1.content_hash(), list.content_hash());
+
+    // (d) nested rank-2 tensor hash is deterministic
+    let t2 = Value::Tensor(vec![
+        Value::Tensor(vec![Value::Int(1), Value::Int(2)]),
+        Value::Tensor(vec![Value::Int(3), Value::Int(4)]),
+    ]);
+    let t2b = Value::Tensor(vec![
+        Value::Tensor(vec![Value::Int(1), Value::Int(2)]),
+        Value::Tensor(vec![Value::Int(3), Value::Int(4)]),
+    ]);
+    assert_eq!(t2.content_hash(), t2b.content_hash());
+}
+
+#[test]
+fn value_tensor_ord() {
+    // (a) Tensor type_tag (13) > Lambda type_tag (12) — cross-type ordering
+    // We can't easily construct a Lambda here, but we can compare with Field (tag 11)
+    // and verify Tensor sorts after Lambda by inspecting the Ord contract.
+    // Instead, use List (tag=7) as a reference: Tensor (13) > List (7).
+    let tensor = Value::Tensor(vec![Value::Int(1)]);
+    let list = Value::List(vec![Value::Int(99)]);
+    assert!(
+        tensor > list,
+        "Tensor (tag 13) should order after List (tag 7)"
+    );
+
+    // (b) within-type lexicographic comparison of elements
+    let ta = Value::Tensor(vec![Value::Int(1), Value::Int(2)]);
+    let tb = Value::Tensor(vec![Value::Int(1), Value::Int(3)]);
+    assert!(ta < tb);
+
+    // (c) shorter tensor < longer tensor with same prefix elements
+    let short = Value::Tensor(vec![Value::Int(1)]);
+    let long = Value::Tensor(vec![Value::Int(1), Value::Int(2)]);
+    assert!(short < long);
+}
+
+// ── Value::Complex PartialEq tests (step-4) ───────────────────────────────
+
+#[test]
+fn value_complex_eq_same() {
+    let a = Value::Complex {
+        re: 3.0,
+        im: 4.0,
+        dimension: DimensionVector::DIMENSIONLESS,
+    };
+    let b = Value::Complex {
+        re: 3.0,
+        im: 4.0,
+        dimension: DimensionVector::DIMENSIONLESS,
+    };
+    assert_eq!(a, b);
+}
+
+#[test]
+fn value_complex_neq_different_re() {
+    let a = Value::Complex {
+        re: 3.0,
+        im: 4.0,
+        dimension: DimensionVector::DIMENSIONLESS,
+    };
+    let b = Value::Complex {
+        re: 5.0,
+        im: 4.0,
+        dimension: DimensionVector::DIMENSIONLESS,
+    };
+    assert_ne!(a, b);
+}
+
+#[test]
+fn value_complex_neq_different_im() {
+    let a = Value::Complex {
+        re: 3.0,
+        im: 4.0,
+        dimension: DimensionVector::DIMENSIONLESS,
+    };
+    let b = Value::Complex {
+        re: 3.0,
+        im: 5.0,
+        dimension: DimensionVector::DIMENSIONLESS,
+    };
+    assert_ne!(a, b);
+}
+
+#[test]
+fn value_complex_neq_different_dimension() {
+    let a = Value::Complex {
+        re: 3.0,
+        im: 4.0,
+        dimension: DimensionVector::DIMENSIONLESS,
+    };
+    let b = Value::Complex {
+        re: 3.0,
+        im: 4.0,
+        dimension: DimensionVector::LENGTH,
+    };
+    assert_ne!(a, b);
+}
+
+#[test]
+fn value_complex_neg_zero_distinguished() {
+    // -0.0 vs 0.0 distinguished via to_bits()
+    let pos = Value::Complex {
+        re: 0.0,
+        im: 0.0,
+        dimension: DimensionVector::DIMENSIONLESS,
+    };
+    let neg_re = Value::Complex {
+        re: -0.0,
+        im: 0.0,
+        dimension: DimensionVector::DIMENSIONLESS,
+    };
+    let neg_im = Value::Complex {
+        re: 0.0,
+        im: -0.0,
+        dimension: DimensionVector::DIMENSIONLESS,
+    };
+    assert_ne!(pos, neg_re);
+    assert_ne!(pos, neg_im);
+}
+
+#[test]
+fn value_complex_bit_identity_nan_and_neg_zero_consistent() {
+    // Verifies the two-sided contract: a == b IFF a.cmp(&b) == Ordering::Equal,
+    // for the Complex variant's bit-identity edge cases.
+
+    // --- NaN in `re` ---
+    let nan_re_a = Value::Complex {
+        re: f64::NAN,
+        im: 0.0,
+        dimension: DimensionVector::DIMENSIONLESS,
+    };
+    let nan_re_b = Value::Complex {
+        re: f64::NAN,
+        im: 0.0,
+        dimension: DimensionVector::DIMENSIONLESS,
+    };
+    // PartialEq uses to_bits(): identical NaN bit patterns → equal.
+    assert_ord_consistent(&nan_re_a, &nan_re_b, true);
+
+    // --- NaN in `im` ---
+    let nan_im_a = Value::Complex {
+        re: 0.0,
+        im: f64::NAN,
+        dimension: DimensionVector::DIMENSIONLESS,
+    };
+    let nan_im_b = Value::Complex {
+        re: 0.0,
+        im: f64::NAN,
+        dimension: DimensionVector::DIMENSIONLESS,
+    };
+    assert_ord_consistent(&nan_im_a, &nan_im_b, true);
+
+    // --- neg-zero in `re`: Ord consistency (PartialEq already covered by value_complex_neg_zero_distinguished) ---
+    let pos_re = Value::Complex {
+        re: 0.0,
+        im: 0.0,
+        dimension: DimensionVector::DIMENSIONLESS,
+    };
+    let neg_re = Value::Complex {
+        re: -0.0,
+        im: 0.0,
+        dimension: DimensionVector::DIMENSIONLESS,
+    };
+    // IEEE 754 totalOrder: -0.0 < +0.0, so pass neg_re as the smaller value.
+    assert_ord_consistent(&neg_re, &pos_re, false);
+
+    // --- neg-zero in `im` ---
+    let pos_im = Value::Complex {
+        re: 0.0,
+        im: 0.0,
+        dimension: DimensionVector::DIMENSIONLESS,
+    };
+    let neg_im = Value::Complex {
+        re: 0.0,
+        im: -0.0,
+        dimension: DimensionVector::DIMENSIONLESS,
+    };
+    // IEEE 754 totalOrder: -0.0 < +0.0, so pass neg_im as the smaller value.
+    // Note: the ordering direction assertion (neg_im < pos_im) was previously missing here.
+    assert_ord_consistent(&neg_im, &pos_im, false);
+
+    // --- both-component: NaN in `re`, neg-zero in `im` ---
+    // When re components are identical NaN bits (Equal via total_cmp), the Ord
+    // comparison chains to im, where -0.0 < +0.0 (lexicographic fallthrough).
+    let nan_re_neg_im = Value::Complex {
+        re: f64::NAN,
+        im: -0.0,
+        dimension: DimensionVector::DIMENSIONLESS,
+    };
+    let nan_re_pos_im = Value::Complex {
+        re: f64::NAN,
+        im: 0.0,
+        dimension: DimensionVector::DIMENSIONLESS,
+    };
+    // Lexicographic fallthrough: -0.0 in im sorts before +0.0 (re compares Equal via NaN total_cmp).
+    assert_ord_consistent(&nan_re_neg_im, &nan_re_pos_im, false);
+}
+
+#[test]
+fn value_complex_neq_real() {
+    let c = Value::Complex {
+        re: 3.0,
+        im: 0.0,
+        dimension: DimensionVector::DIMENSIONLESS,
+    };
+    assert_ne!(c, Value::Real(3.0));
+}
+
+#[test]
+fn value_complex_neq_scalar() {
+    let c = Value::Complex {
+        re: 3.0,
+        im: 0.0,
+        dimension: DimensionVector::LENGTH,
+    };
+    let s = Value::Scalar {
+        si_value: 3.0,
+        dimension: DimensionVector::LENGTH,
+    };
+    assert_ne!(c, s);
+}
+
+// ── Value::Complex Ord tests (step-5) ─────────────────────────────────────
+
+/// Construct a dimensionless `Value::Complex` for use in Ord tests.
+fn complex_with(re: f64, im: f64) -> Value {
+    Value::Complex {
+        re,
+        im,
+        dimension: DimensionVector::DIMENSIONLESS,
+    }
+}
+
+#[test]
+fn value_complex_sorts_after_tensor() {
+    // Complex type_tag=14 > Tensor type_tag=13
+    let complex = complex_with(0.0, 0.0);
+    let tensor = Value::Tensor(vec![Value::Int(99)]);
+    assert!(
+        complex > tensor,
+        "Complex (tag 14) should order after Tensor (tag 13)"
+    );
+}
+
+#[test]
+fn value_complex_sorts_before_undef() {
+    // Undef tag=0, Complex tag=14 — Complex > Undef
+    // (lower tag sorts first, so Undef=0 < Complex=14)
+    // But also test vs something with tag > 14 doesn't exist yet,
+    // so just verify cross-type ordering is consistent
+    let complex = complex_with(0.0, 0.0);
+    let undef = Value::Undef;
+    assert!(
+        complex > undef,
+        "Complex (tag 14) should order after Undef (tag 0)"
+    );
+}
+
+#[test]
+fn value_complex_ord_dimension_first() {
+    // Same re/im, different dimension — dimension compared first
+    // LENGTH > DIMENSIONLESS in DimensionVector ordering
+    let a = Value::Complex {
+        re: 1.0,
+        im: 1.0,
+        dimension: DimensionVector::DIMENSIONLESS,
+    };
+    let b = Value::Complex {
+        re: 1.0,
+        im: 1.0,
+        dimension: DimensionVector::LENGTH,
+    };
+    // They should not be equal; whichever dimension ordering, they differ
+    assert_ne!(a.cmp(&b), std::cmp::Ordering::Equal);
+}
+
+#[test]
+fn value_complex_ord_re_second() {
+    // Same dimension, different re — re bits compared second
+    let a = complex_with(1.0, 0.0);
+    let b = complex_with(2.0, 0.0);
+    assert!(a < b);
+}
+
+#[test]
+fn value_complex_ord_im_third() {
+    // Same dimension+re, different im — im bits compared third
+    let a = complex_with(1.0, 1.0);
+    let b = complex_with(1.0, 2.0);
+    assert!(a < b);
+}
+
+#[test]
+fn value_complex_partial_ord_consistent() {
+    let a = complex_with(1.0, 2.0);
+    let b = complex_with(1.0, 3.0);
+    assert_eq!(a.partial_cmp(&b), Some(std::cmp::Ordering::Less));
+    assert_eq!(b.partial_cmp(&a), Some(std::cmp::Ordering::Greater));
+}
+
+#[test]
+fn value_ord_complex_negative_re() {
+    // Negative re components must order correctly.
+    let a = complex_with(-1.0, 0.0);
+    let b = complex_with(-0.5, 0.0);
+    assert!(a < b);
+}
+
+#[test]
+fn value_ord_complex_negative_im() {
+    // Negative im components must order correctly (re is tied).
+    let a = complex_with(1.0, -1.0);
+    let b = complex_with(1.0, -0.5);
+    assert!(a < b);
+}
+
+// ── Value::Complex content_hash tests (step-6) ────────────────────────────
+
+#[test]
+fn value_complex_hash_determinism() {
+    let a = complex_with(3.0, 4.0);
+    let b = complex_with(3.0, 4.0);
+    assert_eq!(a.content_hash(), b.content_hash());
+}
+
+#[test]
+fn value_complex_nan_re_canonicalized() {
+    let a = Value::Complex {
+        re: f64::NAN,
+        im: 0.0,
+        dimension: DimensionVector::DIMENSIONLESS,
+    };
+    let b = Value::Complex {
+        re: f64::NAN,
+        im: 0.0,
+        dimension: DimensionVector::DIMENSIONLESS,
+    };
+    assert_eq!(a.content_hash(), b.content_hash());
+}
+
+#[test]
+fn value_complex_hash_eq_implies_same_hash() {
+    // Equal values produce equal hashes
+    let a = Value::Complex {
+        re: 1.0,
+        im: 2.0,
+        dimension: DimensionVector::LENGTH,
+    };
+    let b = Value::Complex {
+        re: 1.0,
+        im: 2.0,
+        dimension: DimensionVector::LENGTH,
+    };
+    assert_eq!(a, b);
+    assert_eq!(a.content_hash(), b.content_hash());
+}
+
+#[test]
+fn value_complex_different_re_different_hash() {
+    let a = Value::Complex {
+        re: 1.0,
+        im: 0.0,
+        dimension: DimensionVector::DIMENSIONLESS,
+    };
+    let b = Value::Complex {
+        re: 2.0,
+        im: 0.0,
+        dimension: DimensionVector::DIMENSIONLESS,
+    };
+    assert_ne!(a.content_hash(), b.content_hash());
+}
+
+#[test]
+fn value_complex_different_dimension_different_hash() {
+    let a = Value::Complex {
+        re: 3.0,
+        im: 0.0,
+        dimension: DimensionVector::DIMENSIONLESS,
+    };
+    let b = Value::Complex {
+        re: 3.0,
+        im: 0.0,
+        dimension: DimensionVector::LENGTH,
+    };
+    assert_ne!(a.content_hash(), b.content_hash());
+}
+
+#[test]
+fn value_complex_hash_differs_from_scalar() {
+    // Complex tag=15 vs Scalar tag=4 — hashes must differ even with same numeric value
+    let c = Value::Complex {
+        re: 3.0,
+        im: 0.0,
+        dimension: DimensionVector::DIMENSIONLESS,
+    };
+    let s = Value::Scalar {
+        si_value: 3.0,
+        dimension: DimensionVector::DIMENSIONLESS,
+    };
+    assert_ne!(c.content_hash(), s.content_hash());
+}
+
+// ── Value::Orientation tests (step-3) ────────────────────────────────────
+
+#[test]
+fn value_orientation_eq_same() {
+    let a = orient(1.0, 0.0, 0.0, 0.0);
+    let b = orient(1.0, 0.0, 0.0, 0.0);
+    assert_eq!(a, b);
+}
+
+#[test]
+fn value_orientation_eq_different() {
+    let a = orient(1.0, 0.0, 0.0, 0.0);
+    let b = orient(0.0, 1.0, 0.0, 0.0);
+    assert_ne!(a, b);
+}
+
+#[test]
+fn value_orientation_eq_nan_bitwise() {
+    // NaN == NaN via to_bits (bitwise equality)
+    let a = orient(f64::NAN, 0.0, 0.0, 0.0);
+    let b = orient(f64::NAN, 0.0, 0.0, 0.0);
+    assert_eq!(a, b);
+}
+
+#[test]
+fn value_orientation_eq_neg_zero() {
+    // -0.0 != 0.0 via to_bits
+    let a = orient(-0.0, 0.0, 0.0, 0.0);
+    let b = orient(0.0, 0.0, 0.0, 0.0);
+    assert_ne!(a, b);
+}
+
+#[test]
+fn value_orientation_bit_identity_nan_and_neg_zero_consistent() {
+    // Verifies the two-sided contract: a == b IFF a.cmp(&b) == Ordering::Equal,
+    // for the Orientation variant's bit-identity edge cases.
+
+    // --- NaN in `w` ---
+    let nan_w_a = orient(f64::NAN, 0.0, 0.0, 0.0);
+    let nan_w_b = orient(f64::NAN, 0.0, 0.0, 0.0);
+    // PartialEq uses to_bits(): identical NaN bit patterns → equal.
+    assert_ord_consistent(&nan_w_a, &nan_w_b, true);
+
+    // --- neg-zero in `w`: Ord consistency (PartialEq covered by value_orientation_eq_neg_zero) ---
+    let pos_w = orient(0.0, 0.0, 0.0, 0.0);
+    let neg_w = orient(-0.0, 0.0, 0.0, 0.0);
+    // IEEE 754 totalOrder: -0.0 < +0.0, so pass neg_w as the smaller value.
+    assert_ord_consistent(&neg_w, &pos_w, false);
+
+    // --- Spot-check NaN in a non-w component (`z`) to exercise all component call sites ---
+    let nan_z_a = orient(0.0, 0.0, 0.0, f64::NAN);
+    let nan_z_b = orient(0.0, 0.0, 0.0, f64::NAN);
+    assert_ord_consistent(&nan_z_a, &nan_z_b, true);
+
+    // --- neg-zero in `z`: lexicographic fallthrough through w → x → y → z ---
+    // w, x, y are all 0.0 (Equal), so comparison chains to z (-0.0 vs +0.0).
+    let pos_z = orient(0.0, 0.0, 0.0, 0.0);
+    let neg_z = orient(0.0, 0.0, 0.0, -0.0);
+    // IEEE 754 totalOrder: -0.0 < +0.0, so pass neg_z as the smaller value.
+    assert_ord_consistent(&neg_z, &pos_z, false);
+}
+
+#[test]
+fn value_orientation_ord_cross_type() {
+    // Orientation should sort after Complex (tag 14), so Orientation tag = 15
+    let complex = Value::Complex {
+        re: 0.0,
+        im: 0.0,
+        dimension: DimensionVector::DIMENSIONLESS,
+    };
+    assert!(complex < orient(1.0, 0.0, 0.0, 0.0));
+}
+
+#[test]
+fn value_orientation_ord_within_type() {
+    // Lexicographic on w, x, y, z via total_cmp() — component priority: w→x→y→z
+    assert!(orient(0.0, 0.0, 0.0, 0.0) < orient(1.0, 0.0, 0.0, 0.0));
+
+    // Same w, different x
+    assert!(orient(1.0, 0.0, 0.0, 0.0) < orient(1.0, 1.0, 0.0, 0.0));
+}
+
+#[test]
+fn value_orientation_ord_equal_w_different_x() {
+    // Equal w, different x with non-zero y — catches field-order swap regressions.
+    // Correct Ord (w→x→y→z): w=0.5,x=1.0,y=0.5 > w=0.5,x=0.5,y=1.0 because x=1.0 > x=0.5 when w is tied.
+    // A wrong impl comparing y before x would say the opposite (y=0.5 < y=1.0).
+    let higher_x = orient(0.5, 1.0, 0.5, 0.0);
+    let lower_x = orient(0.5, 0.5, 1.0, 0.0);
+    assert!(higher_x > lower_x);
+}
+
+#[test]
+fn value_orientation_ord_equal_wx_different_y() {
+    // Equal w and x, different y with non-zero z — catches y/z field-order swap regressions.
+    // Correct Ord (w→x→y→z): w=0.5,x=0.5,y=1.0,z=0.5 > w=0.5,x=0.5,y=0.5,z=1.0
+    // because y=1.0 > y=0.5 when w and x are tied.
+    // A wrong impl comparing z before y would say the opposite (z=0.5 < z=1.0).
+    let higher_y = orient(0.5, 0.5, 1.0, 0.5);
+    let lower_y = orient(0.5, 0.5, 0.5, 1.0);
+    assert!(higher_y > lower_y);
+}
+
+#[test]
+fn value_orientation_ord_equal_wxy_different_z() {
+    // Equal w, x, and y, different z — catches implementations that drop the z comparison.
+    // Correct Ord (w→x→y→z): w=0.5,x=0.5,y=0.5,z=1.0 > w=0.5,x=0.5,y=0.5,z=0.5
+    // because z=1.0 > z=0.5 when w, x, and y are all tied.
+    // A wrong impl that drops z comparison entirely would say greater_z == lesser_z, not greater_z > lesser_z.
+    let greater_z = orient(0.5, 0.5, 0.5, 1.0);
+    let lesser_z = orient(0.5, 0.5, 0.5, 0.5);
+    assert!(greater_z > lesser_z);
+}
+
+#[test]
+fn value_orientation_ord_w_dominates_xyz() {
+    // Pins w's precedence over x, y, AND z in the Orientation Ord chain.
+    // Lower-priority components carry contradictory extreme totalOrder values:
+    // NaN (totalOrder-largest) on the "smaller" side and NEG_INFINITY
+    // (totalOrder-smallest) on the "larger" side. If any of x/y/z were
+    // compared before w (e.g. a bogus `x.total_cmp().then(w)...` chain),
+    // the NaN vs NEG_INFINITY signal would flip the ordering and this test
+    // would fail. Under the correct w-first chain, w=1.0 < w=2.0 determines
+    // the order regardless of the contradicting lower-priority values.
+    let smaller = orient(1.0, f64::NAN, f64::NAN, f64::NAN);
+    let larger = orient(2.0, f64::NEG_INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
+    assert_ord_consistent(&smaller, &larger, false);
+}
+
+#[test]
+fn value_orientation_ord_x_dominates_yz() {
+    // With w held equal, pins x's precedence over y AND z in the Orientation
+    // Ord chain. Lower-priority components (y, z) carry contradicting extreme
+    // totalOrder values: NaN on the "smaller" side, NEG_INFINITY on the
+    // "larger" side. If y or z were compared before x after w ties (e.g. a
+    // bogus `w.then(y).then(x)...` chain), the NaN vs NEG_INFINITY signal
+    // would flip the ordering and this test would fail. Under the correct
+    // w → x chain, w ties at 0.0 and x=1.0 < x=2.0 determines the order.
+    let smaller = orient(0.0, 1.0, f64::NAN, f64::NAN);
+    let larger = orient(0.0, 2.0, f64::NEG_INFINITY, f64::NEG_INFINITY);
+    assert_ord_consistent(&smaller, &larger, false);
+}
+
+#[test]
+fn value_orientation_ord_y_dominates_z() {
+    // With w and x held equal, pins y's precedence over z in the Orientation
+    // Ord chain. The lower-priority component (z) carries a contradicting
+    // extreme totalOrder value: NaN on the "smaller" side, NEG_INFINITY on the
+    // "larger" side. If z were compared before y after w/x tie (e.g. a bogus
+    // `w.then(x).then(z).then(y)` chain), the NaN vs NEG_INFINITY signal
+    // would flip the ordering and this test would fail. Under the correct
+    // w → x → y chain, w and x tie at 0.0 and y=1.0 < y=2.0 determines the order.
+    let smaller = orient(0.0, 0.0, 1.0, f64::NAN);
+    let larger = orient(0.0, 0.0, 2.0, f64::NEG_INFINITY);
+    assert_ord_consistent(&smaller, &larger, false);
+}
+
+#[test]
+fn value_ord_orientation_negative_components() {
+    // Negative component values must order correctly via total_cmp().
+
+    // Negative w: −1.0 < −0.5
+    assert!(orient(-1.0, 0.0, 0.0, 0.0) < orient(-0.5, 0.0, 0.0, 0.0));
+
+    // Negative x tiebreaker (w tied at 0.5): −1.0 < −0.5
+    assert!(orient(0.5, -1.0, 0.0, 0.0) < orient(0.5, -0.5, 0.0, 0.0));
+
+    // Negative y tiebreaker (w/x tied): −1.0 < −0.5
+    assert!(orient(0.5, 0.0, -1.0, 0.0) < orient(0.5, 0.0, -0.5, 0.0));
+
+    // Cross-sign in z (w/x/y all tied at 0.5/0.0/0.0): −0.5 < +0.5
+    assert!(orient(0.5, 0.0, 0.0, -0.5) < orient(0.5, 0.0, 0.0, 0.5));
+}
+
+#[test]
+fn value_orientation_content_hash_deterministic() {
+    let a = orient(1.0, 0.0, 0.0, 0.0);
+    let b = orient(1.0, 0.0, 0.0, 0.0);
+    assert_eq!(a.content_hash(), b.content_hash());
+}
+
+#[test]
+fn value_orientation_content_hash_nan_canonical() {
+    let a = orient(f64::NAN, 0.0, 0.0, 0.0);
+    let b = orient(f64::NAN, 0.0, 0.0, 0.0);
+    assert_eq!(a.content_hash(), b.content_hash());
+}
+
+#[test]
+fn value_orientation_content_hash_distinct_from_complex() {
+    // Tag 16 for Orientation vs tag 15 for Complex
+    let o = orient(0.0, 0.0, 0.0, 0.0);
+    let c = Value::Complex {
+        re: 0.0,
+        im: 0.0,
+        dimension: DimensionVector::DIMENSIONLESS,
+    };
+    assert_ne!(o.content_hash(), c.content_hash());
+}
+
+#[test]
+fn value_orientation_content_hash_neg_zero() {
+    let a = orient(-0.0, 0.0, 0.0, 0.0);
+    let b = orient(0.0, 0.0, 0.0, 0.0);
+    assert_ne!(a.content_hash(), b.content_hash());
+}
+
+// ── Range content_hash tests (step-7) ───────────────────────────────────
+
+#[test]
+fn value_range_content_hash_deterministic() {
+    let r1 = make_range(Some(Value::Int(0)), Some(Value::Int(10)), true, false);
+    let r2 = make_range(Some(Value::Int(0)), Some(Value::Int(10)), true, false);
+    assert_eq!(r1.content_hash(), r2.content_hash());
+}
+
+#[test]
+fn value_range_content_hash_different_bounds_differ() {
+    let r1 = make_range(Some(Value::Int(0)), Some(Value::Int(10)), true, false);
+    let r2 = make_range(Some(Value::Int(1)), Some(Value::Int(10)), true, false);
+    assert_ne!(r1.content_hash(), r2.content_hash());
+}
+
+#[test]
+fn value_range_content_hash_none_vs_some_differ() {
+    let r_none = make_range(None, Some(Value::Int(10)), false, true);
+    let r_some = make_range(Some(Value::Int(0)), Some(Value::Int(10)), false, true);
+    assert_ne!(r_none.content_hash(), r_some.content_hash());
+}
+
+#[test]
+fn value_range_content_hash_inclusivity_differs() {
+    let r_open = make_range(Some(Value::Int(0)), Some(Value::Int(10)), false, false);
+    let r_half = make_range(Some(Value::Int(0)), Some(Value::Int(10)), true, false);
+    let r_closed = make_range(Some(Value::Int(0)), Some(Value::Int(10)), true, true);
+    assert_ne!(r_open.content_hash(), r_half.content_hash());
+    assert_ne!(r_half.content_hash(), r_closed.content_hash());
+    assert_ne!(r_open.content_hash(), r_closed.content_hash());
+}
+
+#[test]
+fn value_range_content_hash_no_collision_with_orientation() {
+    // Range tag=17 should not collide with Orientation tag=16
+    let range = make_range(None, None, false, false);
+    let orient_v = orient(1.0, 0.0, 0.0, 0.0);
+    assert_ne!(range.content_hash(), orient_v.content_hash());
+}
+
+#[test]
+fn value_range_content_hash_both_none_deterministic() {
+    let r1 = make_range(None, None, false, false);
+    let r2 = make_range(None, None, false, false);
+    assert_eq!(r1.content_hash(), r2.content_hash());
+}
+
+// ── Range Ord tests (step-5) ─────────────────────────────────────────────
+
+#[test]
+fn value_range_ord_cross_type_after_orientation() {
+    // Range has type_tag=16, Orientation=15 → Range > Orientation
+    let range = make_range(None, None, false, false);
+    let orient_v = orient(1.0, 0.0, 0.0, 0.0);
+    assert!(range > orient_v);
+    assert!(orient_v < range);
+}
+
+#[test]
+fn value_range_ord_cross_type_before_undef() {
+    // Range has type_tag=16, Undef=0 → Range > Undef
+    let range = make_range(None, None, false, false);
+    assert!(range > Value::Undef);
+}
+
+#[test]
+fn value_range_ord_within_type_lower_inclusive_first() {
+    // lower_inclusive=false < lower_inclusive=true (false=0 < true=1)
+    let r_open = make_range(Some(Value::Int(0)), Some(Value::Int(10)), false, true);
+    let r_closed = make_range(Some(Value::Int(0)), Some(Value::Int(10)), true, true);
+    assert!(r_open < r_closed);
+}
+
+#[test]
+fn value_range_ord_within_type_lower_bound_none_before_some() {
+    // None lower < Some lower (Option ordering: None < Some)
+    let r_unbounded = make_range(None, Some(Value::Int(10)), false, true);
+    let r_bounded = make_range(Some(Value::Int(0)), Some(Value::Int(10)), false, true);
+    assert!(r_unbounded < r_bounded);
+}
+
+#[test]
+fn value_range_ord_within_type_upper_inclusive_after_lower() {
+    // When lower_inclusive and lower are equal, compare upper_inclusive
+    let r_open_upper = make_range(Some(Value::Int(0)), Some(Value::Int(10)), true, false);
+    let r_closed_upper = make_range(Some(Value::Int(0)), Some(Value::Int(10)), true, true);
+    assert!(r_open_upper < r_closed_upper);
+}
+
+#[test]
+fn value_range_ord_within_type_upper_bound_none_before_some() {
+    // None upper < Some upper
+    let r_unbounded = make_range(Some(Value::Int(0)), None, true, false);
+    let r_bounded = make_range(Some(Value::Int(0)), Some(Value::Int(10)), true, false);
+    assert!(r_unbounded < r_bounded);
+}
+
+#[test]
+fn value_range_ord_equal_ranges() {
+    use std::cmp::Ordering;
+    let r1 = make_range(Some(Value::Int(0)), Some(Value::Int(10)), true, false);
+    let r2 = make_range(Some(Value::Int(0)), Some(Value::Int(10)), true, false);
+    assert_eq!(r1.cmp(&r2), Ordering::Equal);
+}
+
+#[test]
+fn value_ord_range_negative_bounds() {
+    // Range delegates bound ordering to Value::cmp, which uses total_cmp() for
+    // Real bounds. Negative-bound ranges must therefore sort correctly.
+
+    // Real lower=-5.0, upper=5.0 (half-open [−5, 5))
+    let r_neg_real = make_range(Some(Value::Real(-5.0)), Some(Value::Real(5.0)), true, false);
+    // Real lower=0.0, upper=10.0 (half-open [0, 10))
+    let r_pos_real = make_range(Some(Value::Real(0.0)), Some(Value::Real(10.0)), true, false);
+    // [-5, 5) < [0, 10) because lower bounds: −5.0 < 0.0
+    assert!(r_neg_real < r_pos_real);
+    // Antisymmetry
+    assert_eq!(
+        r_neg_real.cmp(&r_pos_real),
+        r_pos_real.cmp(&r_neg_real).reverse()
+    );
+
+    // Int lower=-10, upper=-1 (closed [−10, −1])
+    let r_neg_int = make_range(Some(Value::Int(-10)), Some(Value::Int(-1)), true, true);
+    // Int lower=-5, upper=-1 (closed [−5, −1])
+    let r_less_neg_int = make_range(Some(Value::Int(-5)), Some(Value::Int(-1)), true, true);
+    // [−10, −1] < [−5, −1] because lower bounds: −10 < −5
+    assert!(r_neg_int < r_less_neg_int);
+    assert_eq!(
+        r_neg_int.cmp(&r_less_neg_int),
+        r_less_neg_int.cmp(&r_neg_int).reverse()
+    );
+}
+
+// ── Range PartialEq tests (step-3) ───────────────────────────────────────
+
+#[test]
+fn value_range_equal_ranges_are_equal() {
+    let r1 = make_range(Some(Value::Int(0)), Some(Value::Int(10)), true, false);
+    let r2 = make_range(Some(Value::Int(0)), Some(Value::Int(10)), true, false);
+    assert_eq!(r1, r2);
+}
+
+#[test]
+fn value_range_different_lower_not_equal() {
+    let r1 = make_range(Some(Value::Int(0)), Some(Value::Int(10)), true, true);
+    let r2 = make_range(Some(Value::Int(1)), Some(Value::Int(10)), true, true);
+    assert_ne!(r1, r2);
+}
+
+#[test]
+fn value_range_different_upper_not_equal() {
+    let r1 = make_range(Some(Value::Int(0)), Some(Value::Int(10)), true, true);
+    let r2 = make_range(Some(Value::Int(0)), Some(Value::Int(20)), true, true);
+    assert_ne!(r1, r2);
+}
+
+#[test]
+fn value_range_different_lower_inclusive_not_equal() {
+    let r1 = make_range(Some(Value::Int(0)), Some(Value::Int(10)), true, true);
+    let r2 = make_range(Some(Value::Int(0)), Some(Value::Int(10)), false, true);
+    assert_ne!(r1, r2);
+}
+
+#[test]
+fn value_range_different_upper_inclusive_not_equal() {
+    let r1 = make_range(Some(Value::Int(0)), Some(Value::Int(10)), true, true);
+    let r2 = make_range(Some(Value::Int(0)), Some(Value::Int(10)), true, false);
+    assert_ne!(r1, r2);
+}
+
+#[test]
+fn value_range_none_vs_some_lower_not_equal() {
+    let r1 = make_range(None, Some(Value::Int(10)), false, true);
+    let r2 = make_range(Some(Value::Int(0)), Some(Value::Int(10)), false, true);
+    assert_ne!(r1, r2);
+}
+
+#[test]
+fn value_range_none_vs_some_upper_not_equal() {
+    let r1 = make_range(Some(Value::Int(0)), None, true, false);
+    let r2 = make_range(Some(Value::Int(0)), Some(Value::Int(10)), true, false);
+    assert_ne!(r1, r2);
+}
+
+#[test]
+fn value_range_both_none_equal() {
+    let r1 = make_range(None, None, false, false);
+    let r2 = make_range(None, None, false, false);
+    assert_eq!(r1, r2);
+}
+
+#[test]
+fn value_range_not_equal_to_other_variants() {
+    let r = make_range(Some(Value::Int(0)), Some(Value::Int(10)), true, false);
+    assert_ne!(r, Value::Int(0));
+    assert_ne!(r, Value::Undef);
+    assert_ne!(r, Value::Bool(true));
+}
+
+// ── Range equality/hash equivalence with differing flags (task-364 step-3) ─
+
+#[test]
+fn value_range_eq_none_lower_ignores_inclusive() {
+    let r1 = Value::range(None, Some(Value::Int(10)), true, true);
+    let r2 = Value::range(None, Some(Value::Int(10)), false, true);
+    assert_eq!(r1, r2);
+}
+
+#[test]
+fn value_range_eq_none_upper_ignores_inclusive() {
+    let r1 = Value::range(Some(Value::Int(0)), None, true, true);
+    let r2 = Value::range(Some(Value::Int(0)), None, true, false);
+    assert_eq!(r1, r2);
+}
+
+#[test]
+fn value_range_eq_both_none_ignores_inclusive() {
+    let r1 = Value::range(None, None, true, true);
+    let r2 = Value::range(None, None, false, false);
+    assert_eq!(r1, r2);
+}
+
+#[test]
+fn value_range_hash_none_lower_ignores_inclusive() {
+    let r1 = Value::range(None, Some(Value::Int(10)), true, true);
+    let r2 = Value::range(None, Some(Value::Int(10)), false, true);
+    assert_eq!(r1.content_hash(), r2.content_hash());
+}
+
+#[test]
+fn value_range_hash_none_upper_ignores_inclusive() {
+    let r1 = Value::range(Some(Value::Int(0)), None, true, true);
+    let r2 = Value::range(Some(Value::Int(0)), None, true, false);
+    assert_eq!(r1.content_hash(), r2.content_hash());
+}
+
+// ── Range gap tests: both-None hash, both-bounds-present eq/hash (task-364 pre) ─
+
+#[test]
+fn value_range_hash_both_none_ignores_inclusive() {
+    let r1 = Value::range(None, None, true, true);
+    let r2 = Value::range(None, None, false, false);
+    assert_eq!(r1.content_hash(), r2.content_hash());
+}
+
+#[test]
+fn value_range_eq_both_bounds_present() {
+    let r1 = Value::range(Some(Value::Int(0)), Some(Value::Int(10)), true, false);
+    let r2 = Value::range(Some(Value::Int(0)), Some(Value::Int(10)), true, false);
+    assert_eq!(r1, r2);
+    // Different upper bound → not equal
+    let r3 = Value::range(Some(Value::Int(0)), Some(Value::Int(20)), true, false);
+    assert_ne!(r1, r3);
+}
+
+#[test]
+fn value_range_hash_both_bounds_present() {
+    let r1 = Value::range(Some(Value::Int(0)), Some(Value::Int(10)), true, false);
+    let r2 = Value::range(Some(Value::Int(0)), Some(Value::Int(10)), true, false);
+    assert_eq!(r1.content_hash(), r2.content_hash());
+    // Different bounds → different hash
+    let r3 = Value::range(Some(Value::Int(0)), Some(Value::Int(20)), true, false);
+    assert_ne!(r1.content_hash(), r3.content_hash());
+}
+
+// ── Range invariant re-normalization tests (step-9) ───────────────────────
+// These tests bypass Value::range() factory and directly construct Value::Range
+// with an invariant violation (lower/upper_inclusive=true when bound is None).
+// Each impl (content_hash, PartialEq, Ord, Display) silently re-normalizes
+// via normalize_range_flags.
+
+#[test]
+fn value_range_bypass_hash_renormalizes() {
+    // Bypassed Range with lower=None+lower_inclusive=true should hash
+    // identically to the correctly-constructed version.
+    let bypassed = Value::Range {
+        lower: None,
+        lower_inclusive: true,
+        upper: Some(Box::new(Value::Int(10))),
+        upper_inclusive: false,
+    };
+    let correct = Value::range(None, Some(Value::Int(10)), false, false);
+    assert_eq!(bypassed.content_hash(), correct.content_hash());
+}
+
+#[test]
+fn value_range_bypass_eq_renormalizes() {
+    // Two Range values: one with lower=None+lower_inclusive=true (bypassed),
+    // one with lower=None+lower_inclusive=false. They are logically identical.
+    let bypassed = Value::Range {
+        lower: None,
+        lower_inclusive: true,
+        upper: Some(Box::new(Value::Int(10))),
+        upper_inclusive: false,
+    };
+    let correct = Value::range(None, Some(Value::Int(10)), false, false);
+    assert_eq!(bypassed, correct);
+}
+
+#[test]
+fn value_range_bypass_cmp_renormalizes() {
+    // Two Range values with lower=None and different lower_inclusive flags:
+    // after normalization both should have lower_inclusive=false → Equal.
+    let bypassed = Value::Range {
+        lower: None,
+        lower_inclusive: true,
+        upper: Some(Box::new(Value::Int(10))),
+        upper_inclusive: false,
+    };
+    let correct = Value::range(None, Some(Value::Int(10)), false, false);
+    assert_eq!(bypassed.cmp(&correct), std::cmp::Ordering::Equal);
+}
+
+// ── Value::Matrix Ord tests (step-7) ─────────────────────────────────────
+
+#[test]
+fn value_matrix_ord_cross_type_after_range() {
+    // (a) Matrix (tag 17) > Range (tag 16)
+    let matrix = Value::Matrix(vec![vec![Value::Int(1)]]);
+    let range = Value::range(Some(Value::Int(0)), Some(Value::Int(10)), true, true);
+    assert!(matrix > range);
+}
+
+#[test]
+fn value_matrix_ord_within_type_lexicographic() {
+    // (b) lexicographic ordering on rows: [[1,2],[3,4]] < [[1,2],[3,5]]
+    let m1 = Value::Matrix(vec![
+        vec![Value::Int(1), Value::Int(2)],
+        vec![Value::Int(3), Value::Int(4)],
+    ]);
+    let m2 = Value::Matrix(vec![
+        vec![Value::Int(1), Value::Int(2)],
+        vec![Value::Int(3), Value::Int(5)],
+    ]);
+    assert!(m1 < m2);
+    assert!(m2 > m1);
+    // Equal matrices compare equal
+    let m3 = Value::Matrix(vec![
+        vec![Value::Int(1), Value::Int(2)],
+        vec![Value::Int(3), Value::Int(4)],
+    ]);
+    assert_eq!(m1.cmp(&m3), std::cmp::Ordering::Equal);
+}
+
+// ── Value::Matrix content_hash tests (step-5) ────────────────────────────
+
+#[test]
+fn value_matrix_content_hash_determinism() {
+    // (a) same matrix produces same hash
+    let m1 = Value::Matrix(vec![
+        vec![Value::Int(1), Value::Int(2)],
+        vec![Value::Int(3), Value::Int(4)],
+    ]);
+    let m2 = Value::Matrix(vec![
+        vec![Value::Int(1), Value::Int(2)],
+        vec![Value::Int(3), Value::Int(4)],
+    ]);
+    assert_eq!(m1.content_hash(), m2.content_hash());
+}
+
+#[test]
+fn value_matrix_content_hash_transposed_differs() {
+    // (b) transposed matrix has different hash
+    let m_normal = Value::Matrix(vec![
+        vec![Value::Int(1), Value::Int(2)],
+        vec![Value::Int(3), Value::Int(4)],
+    ]);
+    let m_transposed = Value::Matrix(vec![
+        vec![Value::Int(1), Value::Int(3)],
+        vec![Value::Int(2), Value::Int(4)],
+    ]);
+    assert_ne!(m_normal.content_hash(), m_transposed.content_hash());
+}
+
+#[test]
+fn value_matrix_content_hash_distinct_from_tensor() {
+    // (c) same elements as Tensor produce different hash (different tag)
+    let matrix = Value::Matrix(vec![vec![Value::Int(1), Value::Int(2)]]);
+    let tensor = Value::Tensor(vec![Value::Int(1), Value::Int(2)]);
+    assert_ne!(matrix.content_hash(), tensor.content_hash());
+}
+
+// ── Value::Matrix tests (step-3) ─────────────────────────────────────────
+
+#[test]
+fn value_matrix_construction_and_partial_eq() {
+    // (a) same rows equal
+    let m1 = Value::Matrix(vec![
+        vec![Value::Int(1), Value::Int(2), Value::Int(3)],
+        vec![Value::Int(4), Value::Int(5), Value::Int(6)],
+    ]);
+    let m2 = Value::Matrix(vec![
+        vec![Value::Int(1), Value::Int(2), Value::Int(3)],
+        vec![Value::Int(4), Value::Int(5), Value::Int(6)],
+    ]);
+    assert_eq!(m1, m2);
+
+    // different element — not equal
+    let m3 = Value::Matrix(vec![
+        vec![Value::Int(1), Value::Int(2), Value::Int(3)],
+        vec![Value::Int(4), Value::Int(5), Value::Int(7)],
+    ]);
+    assert_ne!(m1, m3);
+
+    // different shape — not equal
+    let m4 = Value::Matrix(vec![
+        vec![Value::Int(1), Value::Int(2)],
+        vec![Value::Int(3), Value::Int(4)],
+    ]);
+    assert_ne!(m1, m4);
+
+    // cross-variant: Matrix != List
+    let list = Value::List(vec![Value::Int(1), Value::Int(2)]);
+    assert_ne!(
+        Value::Matrix(vec![vec![Value::Int(1), Value::Int(2)]]),
+        list
+    );
+
+    // cross-variant: Matrix != Tensor
+    let tensor = Value::Tensor(vec![Value::Int(1), Value::Int(2)]);
+    assert_ne!(
+        Value::Matrix(vec![vec![Value::Int(1), Value::Int(2)]]),
+        tensor
+    );
+}
+
+// ── Value::Frame tests (step-3) ──────────────────────────────────────────
+
+#[test]
+fn value_frame_partial_eq_equal() {
+    let f1 = make_frame(make_point3_length(), make_orientation_identity());
+    let f2 = make_frame(make_point3_length(), make_orientation_identity());
+    assert_eq!(f1, f2);
+}
+
+#[test]
+fn value_frame_partial_eq_different_origin() {
+    let origin_a = Value::Point(vec![
+        Value::length(1.0),
+        Value::length(2.0),
+        Value::length(3.0),
+    ]);
+    let origin_b = Value::Point(vec![
+        Value::length(9.0),
+        Value::length(2.0),
+        Value::length(3.0),
+    ]);
+    let basis = make_orientation_identity();
+    let f1 = make_frame(origin_a, basis.clone());
+    let f2 = make_frame(origin_b, basis);
+    assert_ne!(f1, f2);
+}
+
+#[test]
+fn value_frame_partial_eq_different_basis() {
+    let origin = make_point3_length();
+    let basis_a = orient(1.0, 0.0, 0.0, 0.0);
+    let basis_b = orient(0.0, 1.0, 0.0, 0.0);
+    let f1 = make_frame(origin.clone(), basis_a);
+    let f2 = make_frame(origin, basis_b);
+    assert_ne!(f1, f2);
+}
+
+#[test]
+fn value_frame_content_hash_determinism() {
+    let f1 = make_frame(make_point3_length(), make_orientation_identity());
+    let f2 = make_frame(make_point3_length(), make_orientation_identity());
+    assert_eq!(f1.content_hash(), f2.content_hash());
+}
+
+#[test]
+fn value_frame_content_hash_distinct_from_orientation() {
+    let frame = make_frame(make_point3_length(), make_orientation_identity());
+    let orientation = make_orientation_identity();
+    assert_ne!(frame.content_hash(), orientation.content_hash());
+}
+
+#[test]
+fn value_frame_content_hash_distinct_from_point() {
+    let frame = make_frame(make_point3_length(), make_orientation_identity());
+    let point = make_point3_length();
+    assert_ne!(frame.content_hash(), point.content_hash());
+}
+
+#[test]
+fn value_frame_ord_type_tag_gt_matrix() {
+    // Frame type_tag=20 > Matrix type_tag=19
+    let frame = make_frame(make_point3_length(), make_orientation_identity());
+    let matrix = Value::Matrix(vec![vec![Value::Int(1)]]);
+    assert!(frame > matrix);
+}
+
+#[test]
+fn value_frame_ord_same_type_compare_origin_first() {
+    // Two frames with same basis but different origin should order by origin
+    let origin_a = Value::Point(vec![
+        Value::length(1.0),
+        Value::length(0.0),
+        Value::length(0.0),
+    ]);
+    let origin_b = Value::Point(vec![
+        Value::length(2.0),
+        Value::length(0.0),
+        Value::length(0.0),
+    ]);
+    let basis = make_orientation_identity();
+    let f1 = make_frame(origin_a, basis.clone());
+    let f2 = make_frame(origin_b, basis);
+    assert!(f1 < f2);
+}
+
+#[test]
+fn value_frame_ord_same_origin_compare_basis() {
+    // Same origin, different basis: order by basis quaternion
+    let origin = make_point3_length();
+    // Valid 180° rotation around X-axis (unit quaternion: |q|=1).
+    // w=0.0 < w=1.0 by to_bits ordering, so basis_a < basis_b.
+    let basis_a = orient(0.0, 1.0, 0.0, 0.0);
+    let basis_b = orient(1.0, 0.0, 0.0, 0.0);
+    let f1 = make_frame(origin.clone(), basis_a);
+    let f2 = make_frame(origin, basis_b);
+    assert!(f1 < f2);
+}
+
+#[test]
+fn value_frame_content_hash_neg_zero_origin_differs() {
+    // neg-zero and pos-zero in origin produce different hashes
+    let origin_pos = Value::Point(vec![
+        Value::Scalar {
+            si_value: 0.0,
+            dimension: DimensionVector::LENGTH,
+        },
+        Value::length(0.0),
+        Value::length(0.0),
+    ]);
+    let origin_neg = Value::Point(vec![
+        Value::Scalar {
+            si_value: -0.0,
+            dimension: DimensionVector::LENGTH,
+        },
+        Value::length(0.0),
+        Value::length(0.0),
+    ]);
+    let basis = make_orientation_identity();
+    let f1 = make_frame(origin_pos, basis.clone());
+    let f2 = make_frame(origin_neg, basis);
+    assert_ne!(f1.content_hash(), f2.content_hash());
+}
+
+#[test]
+fn value_frame_ne_orientation() {
+    let frame = make_frame(make_point3_length(), make_orientation_identity());
+    let orientation = make_orientation_identity();
+    assert_ne!(frame, orientation);
+}
+
+#[test]
+fn value_frame_ne_point() {
+    let frame = make_frame(make_point3_length(), make_orientation_identity());
+    let point = make_point3_length();
+    assert_ne!(frame, point);
+}
+
+// ── Value::Transform tests (step-3) ──────────────────────────────────────
+
+#[test]
+fn value_transform_partial_eq_equal() {
+    let t1 = make_transform(make_orientation_identity(), make_vector3_length());
+    let t2 = make_transform(make_orientation_identity(), make_vector3_length());
+    assert_eq!(t1, t2);
+}
+
+#[test]
+fn value_transform_partial_eq_different_rotation() {
+    let rot_a = orient(1.0, 0.0, 0.0, 0.0);
+    let rot_b = orient(0.0, 1.0, 0.0, 0.0);
+    let translation = make_vector3_length();
+    let t1 = make_transform(rot_a, translation.clone());
+    let t2 = make_transform(rot_b, translation);
+    assert_ne!(t1, t2);
+}
+
+#[test]
+fn value_transform_partial_eq_different_translation() {
+    let rotation = make_orientation_identity();
+    let trans_a = Value::Vector(vec![
+        Value::length(1.0),
+        Value::length(2.0),
+        Value::length(3.0),
+    ]);
+    let trans_b = Value::Vector(vec![
+        Value::length(9.0),
+        Value::length(2.0),
+        Value::length(3.0),
+    ]);
+    let t1 = make_transform(rotation.clone(), trans_a);
+    let t2 = make_transform(rotation, trans_b);
+    assert_ne!(t1, t2);
+}
+
+#[test]
+fn value_transform_content_hash_determinism() {
+    let t1 = make_transform(make_orientation_identity(), make_vector3_length());
+    let t2 = make_transform(make_orientation_identity(), make_vector3_length());
+    assert_eq!(t1.content_hash(), t2.content_hash());
+}
+
+#[test]
+fn value_transform_content_hash_distinct_from_frame() {
+    let transform = make_transform(make_orientation_identity(), make_vector3_length());
+    let frame = make_frame(make_point3_length(), make_orientation_identity());
+    assert_ne!(transform.content_hash(), frame.content_hash());
+}
+
+#[test]
+fn value_transform_content_hash_distinct_from_orientation() {
+    let transform = make_transform(make_orientation_identity(), make_vector3_length());
+    let orientation = make_orientation_identity();
+    assert_ne!(transform.content_hash(), orientation.content_hash());
+}
+
+#[test]
+fn value_transform_content_hash_distinct_from_vector() {
+    let transform = make_transform(make_orientation_identity(), make_vector3_length());
+    let vector = make_vector3_length();
+    assert_ne!(transform.content_hash(), vector.content_hash());
+}
+
+#[test]
+fn value_transform_ord_type_tag_gt_frame() {
+    // Transform type_tag=21 > Frame type_tag=20
+    let transform = make_transform(make_orientation_identity(), make_vector3_length());
+    let frame = make_frame(make_point3_length(), make_orientation_identity());
+    assert!(transform > frame);
+}
+
+#[test]
+fn value_transform_ord_same_type_compare_rotation_first() {
+    // Two transforms with same translation but different rotation: order by rotation
+    let rot_a = orient(0.0, 0.0, 0.0, 0.0);
+    let rot_b = orient(1.0, 0.0, 0.0, 0.0);
+    let translation = make_vector3_length();
+    let t1 = make_transform(rot_a, translation.clone());
+    let t2 = make_transform(rot_b, translation);
+    assert!(t1 < t2);
+}
+
+#[test]
+fn value_transform_ord_same_rotation_compare_translation() {
+    // Same rotation, different translation: order by translation
+    let rotation = make_orientation_identity();
+    let trans_a = Value::Vector(vec![
+        Value::length(1.0),
+        Value::length(0.0),
+        Value::length(0.0),
+    ]);
+    let trans_b = Value::Vector(vec![
+        Value::length(2.0),
+        Value::length(0.0),
+        Value::length(0.0),
+    ]);
+    let t1 = make_transform(rotation.clone(), trans_a);
+    let t2 = make_transform(rotation, trans_b);
+    assert!(t1 < t2);
+}
+
+#[test]
+fn value_transform_content_hash_neg_zero_translation_differs() {
+    // neg-zero and pos-zero in translation produce different hashes
+    let trans_pos = Value::Vector(vec![
+        Value::Scalar {
+            si_value: 0.0,
+            dimension: DimensionVector::LENGTH,
+        },
+        Value::length(0.0),
+        Value::length(0.0),
+    ]);
+    let trans_neg = Value::Vector(vec![
+        Value::Scalar {
+            si_value: -0.0,
+            dimension: DimensionVector::LENGTH,
+        },
+        Value::length(0.0),
+        Value::length(0.0),
+    ]);
+    let rotation = make_orientation_identity();
+    let t1 = make_transform(rotation.clone(), trans_pos);
+    let t2 = make_transform(rotation, trans_neg);
+    assert_ne!(t1.content_hash(), t2.content_hash());
+}
+
+// ── Value::AffineMap tests (step-3 RED / task 3958 α) ───────────────────
+
+#[test]
+fn value_affine_map_partial_eq_equal() {
+    let a1 = make_affine_identity();
+    let a2 = make_affine_identity();
+    assert_eq!(a1, a2);
+}
+
+#[test]
+fn value_affine_map_partial_eq_different_linear() {
+    let a1 = make_affine_identity();
+    let a2 = Value::AffineMap {
+        linear: [[2.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+        translation: [0.0, 0.0, 0.0],
+    };
+    assert_ne!(a1, a2);
+}
+
+#[test]
+fn value_affine_map_partial_eq_different_translation() {
+    let a1 = make_affine_identity();
+    let a2 = Value::AffineMap {
+        linear: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+        translation: [1.0, 0.0, 0.0],
+    };
+    assert_ne!(a1, a2);
+}
+
+#[test]
+fn value_affine_map_partial_eq_neg_zero_vs_pos_zero() {
+    // bit-identity convention: +0.0 != -0.0
+    let a_pos = Value::AffineMap {
+        linear: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+        translation: [0.0, 0.0, 0.0],
+    };
+    let a_neg = Value::AffineMap {
+        linear: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+        translation: [-0.0, 0.0, 0.0],
+    };
+    assert_ne!(a_pos, a_neg);
+}
+
+#[test]
+fn value_affine_map_content_hash_determinism() {
+    let a1 = make_affine_identity();
+    let a2 = make_affine_identity();
+    assert_eq!(a1.content_hash(), a2.content_hash());
+}
+
+#[test]
+fn value_affine_map_content_hash_distinct_from_transform() {
+    let affine = make_affine_identity();
+    let transform = make_transform(make_orientation_identity(), make_vector3_length());
+    assert_ne!(affine.content_hash(), transform.content_hash());
+}
+
+#[test]
+fn value_affine_map_content_hash_distinct_from_orientation() {
+    let affine = make_affine_identity();
+    let orientation = make_orientation_identity();
+    assert_ne!(affine.content_hash(), orientation.content_hash());
+}
+
+#[test]
+fn value_affine_map_content_hash_neg_zero_translation_differs() {
+    // neg-zero and pos-zero in translation produce different hashes (to_bits preserves sign)
+    let a_pos = Value::AffineMap {
+        linear: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+        translation: [0.0, 0.0, 0.0],
+    };
+    let a_neg = Value::AffineMap {
+        linear: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+        translation: [-0.0, 0.0, 0.0],
+    };
+    assert_ne!(a_pos.content_hash(), a_neg.content_hash());
+}
+
+#[test]
+fn value_affine_map_content_hash_nan_canonicalized() {
+    // NaN payload is canonicalized: all NaN bit patterns hash the same
+    let canonical_nan = f64::NAN;
+    let noncanonical_nan = f64::from_bits(f64::NAN.to_bits() | 1);
+    let a1 = Value::AffineMap {
+        linear: [[canonical_nan, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+        translation: [0.0, 0.0, 0.0],
+    };
+    let a2 = Value::AffineMap {
+        linear: [[noncanonical_nan, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+        translation: [0.0, 0.0, 0.0],
+    };
+    assert_eq!(a1.content_hash(), a2.content_hash());
+}
+
+#[test]
+fn value_affine_map_ord_type_tag_gt_geometry_handle() {
+    // AffineMap type_tag=28 > GeometryHandle type_tag=27
+    let affine = make_affine_identity();
+    let ghandle = Value::GeometryHandle {
+        realization_ref: reify_core::identity::RealizationNodeId::new("T", 0),
+        upstream_values_hash: [0u8; 32],
+        kernel_handle: Some(crate::geometry_id::GeometryHandleId(0)),
+    };
+    assert!(affine > ghandle);
+}
+
+#[test]
+fn value_affine_map_ord_same_type_compare_linear_first() {
+    // Same translation, differing linear[0][0]: lower linear comes first
+    let a1 = Value::AffineMap {
+        linear: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+        translation: [0.0, 0.0, 0.0],
+    };
+    let a2 = Value::AffineMap {
+        linear: [[2.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+        translation: [0.0, 0.0, 0.0],
+    };
+    assert!(a1 < a2);
+}
+
+#[test]
+fn value_affine_map_ord_same_linear_compare_translation() {
+    // Same linear, differing translation[0]: lower translation comes first
+    let a1 = Value::AffineMap {
+        linear: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+        translation: [0.0, 0.0, 0.0],
+    };
+    let a2 = Value::AffineMap {
+        linear: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+        translation: [1.0, 0.0, 0.0],
+    };
+    assert!(a1 < a2);
+}
+
+// ── Value::Plane tests (pre-2) ────────────────────────────────────────────
+
+#[test]
+fn value_plane_partial_eq_same() {
+    let p1 = make_plane(make_point3_origin(), make_normal_z());
+    let p2 = make_plane(make_point3_origin(), make_normal_z());
+    assert_eq!(p1, p2);
+}
+
+#[test]
+fn value_plane_partial_eq_different() {
+    let p1 = make_plane(make_point3_origin(), make_normal_z());
+    let normal_x = Value::Vector(vec![Value::Real(1.0), Value::Real(0.0), Value::Real(0.0)]);
+    let p2 = make_plane(make_point3_origin(), normal_x);
+    assert_ne!(p1, p2);
+}
+
+#[test]
+fn value_plane_partial_eq_different_origin() {
+    let p1 = make_plane(make_point3_origin(), make_normal_z());
+    let alt_origin = Value::Point(vec![
+        Value::length(9.0),
+        Value::length(2.0),
+        Value::length(3.0),
+    ]);
+    let p2 = make_plane(alt_origin, make_normal_z());
+    assert_ne!(p1, p2);
+}
+
+#[test]
+fn value_plane_content_hash_deterministic() {
+    let p1 = make_plane(make_point3_origin(), make_normal_z());
+    let p2 = make_plane(make_point3_origin(), make_normal_z());
+    assert_eq!(p1.content_hash(), p2.content_hash());
+}
+
+#[test]
+fn value_plane_content_hash_no_collision_with_transform() {
+    let plane = make_plane(make_point3_origin(), make_normal_z());
+    let transform = make_transform(make_orientation_identity(), make_vector3_length());
+    assert_ne!(plane.content_hash(), transform.content_hash());
+}
+
+#[test]
+fn value_plane_ord_cross_type() {
+    // Plane type_tag=22 > Transform type_tag=21
+    let plane = make_plane(make_point3_origin(), make_normal_z());
+    let transform = make_transform(make_orientation_identity(), make_vector3_length());
+    assert!(plane > transform);
+}
+
+// ── Value::Axis tests (pre-3) ─────────────────────────────────────────────
+
+#[test]
+fn value_axis_partial_eq_same() {
+    let a1 = make_axis(make_point3_origin(), make_direction_z());
+    let a2 = make_axis(make_point3_origin(), make_direction_z());
+    assert_eq!(a1, a2);
+}
+
+#[test]
+fn value_axis_partial_eq_different() {
+    let a1 = make_axis(make_point3_origin(), make_direction_z());
+    let dir_x = Value::Vector(vec![Value::Real(1.0), Value::Real(0.0), Value::Real(0.0)]);
+    let a2 = make_axis(make_point3_origin(), dir_x);
+    assert_ne!(a1, a2);
+}
+
+#[test]
+fn value_axis_partial_eq_different_origin() {
+    let a1 = make_axis(make_point3_origin(), make_direction_z());
+    let alt_origin = Value::Point(vec![
+        Value::length(9.0),
+        Value::length(2.0),
+        Value::length(3.0),
+    ]);
+    let a2 = make_axis(alt_origin, make_direction_z());
+    assert_ne!(a1, a2);
+}
+
+#[test]
+fn value_axis_content_hash_deterministic() {
+    let a1 = make_axis(make_point3_origin(), make_direction_z());
+    let a2 = make_axis(make_point3_origin(), make_direction_z());
+    assert_eq!(a1.content_hash(), a2.content_hash());
+}
+
+#[test]
+fn value_axis_content_hash_no_collision_with_plane() {
+    let axis = make_axis(make_point3_origin(), make_direction_z());
+    let plane = make_plane(make_point3_origin(), make_normal_z());
+    // Plane tag=22, Axis tag=23 — distinct even if fields match
+    assert_ne!(axis.content_hash(), plane.content_hash());
+}
+
+#[test]
+fn value_axis_ord_cross_type() {
+    // Axis type_tag=23 > Plane type_tag=22
+    let axis = make_axis(make_point3_origin(), make_direction_z());
+    let plane = make_plane(make_point3_origin(), make_normal_z());
+    assert!(axis > plane);
+}
+
+// ── Value::Direction tests ─────────────────────────────────────────────────
+//
+// Value::Direction(UnitVec3) is a dimensionless unit vector whose unit
+// length is enforced by UnitVec3's only constructor (direction-typing C2).
+// These tests pin Value's own arms for it: construction, type inference,
+// dimensionlessness, the `dir(x, y, z)` round-trip Display, and the
+// same-type `eq` / `cmp` / `content_hash` arms. The `eq` impl ends in
+// `_ => false` and the same-type `cmp` match ends in
+// `_ => unreachable!("same type tag but different variants")`, so a missing
+// Direction arm would silently break equality / PANIC on ordering.
+
+#[test]
+fn value_direction_negation_matches_literal() {
+    // Negating +z yields exactly the `dir(0, 0, -1)` literal: no `-0` slot in
+    // the rendering, `==`, and an equal content hash.
+    let negated = Value::Direction(
+        crate::direction::UnitVec3::from_vector([0.0, 0.0, 1.0])
+            .unwrap()
+            .negated(),
+    );
+    assert_eq!(format!("{negated}"), "dir(0, 0, -1)");
+    let literal = make_direction(0.0, 0.0, -1.0);
+    assert_eq!(negated, literal);
+    assert_eq!(negated.content_hash(), literal.content_hash());
+}
+
+#[test]
+fn value_direction_partial_eq_same() {
+    // (e) equal-for-equal — pins the `eq` arm (the impl ends in `_ => false`,
+    // so a missing Direction arm makes equal Directions compare UNEQUAL).
+    assert_eq!(make_direction(1.0, 0.0, 0.0), make_direction(1.0, 0.0, 0.0));
+}
+
+#[test]
+fn value_direction_partial_eq_different() {
+    // (e) two distinct Directions compare unequal
+    assert_ne!(make_direction(1.0, 0.0, 0.0), make_direction(0.0, 1.0, 0.0));
+}
+
+#[test]
+fn value_direction_partial_eq_not_axis() {
+    // (e) Direction is a distinct variant from Axis (cross-variant => not equal)
+    let dir = make_direction(0.0, 0.0, 1.0);
+    let axis = make_axis(make_point3_origin(), make_direction_z());
+    assert_ne!(dir, axis);
+}
+
+#[test]
+fn value_direction_ord_within_type() {
+    // (f) comparing/sorting two DISTINCT Directions is consistent and does NOT
+    // panic. PINS the same-type `cmp` arm: the same-type match ends in
+    // `_ => unreachable!("same type tag but different variants")`, so a missing
+    // Direction arm would PANIC on any two distinct Directions. Lexicographic
+    // x→y→z: (-1,0,0) < (1,0,0) because x differs first.
+    let a = make_direction(-1.0, 0.0, 0.0);
+    let b = make_direction(1.0, 0.0, 0.0);
+    assert!(a < b);
+    // Sorting must not panic and must be deterministic.
+    let mut v = vec![b.clone(), a.clone()];
+    v.sort();
+    assert_eq!(v, vec![a, b]);
+}
+
+#[test]
+fn value_direction_ord_cross_type() {
+    // (g) cross-type discriminant — a Direction orders distinctly (tag-based,
+    // no overlap) from Plane/Axis/Orientation. Direction's tag is the current
+    // max, so it sorts after all three.
+    let dir = make_direction(1.0, 0.0, 0.0);
+    let plane = make_plane(make_point3_origin(), make_normal_z());
+    let axis = make_axis(make_point3_origin(), make_direction_z());
+    let orientation = orient(1.0, 0.0, 0.0, 0.0);
+    assert!(dir > plane);
+    assert!(dir > axis);
+    assert!(dir > orientation);
+}
+
+#[test]
+fn value_direction_content_hash_separates_distinct_directions() {
+    assert_eq!(
+        make_direction(1.0, 0.0, 0.0).content_hash(),
+        make_direction(1.0, 0.0, 0.0).content_hash()
+    );
+    assert_ne!(
+        make_direction(1.0, 0.0, 0.0).content_hash(),
+        make_direction(0.0, 1.0, 0.0).content_hash()
+    );
+}
+
+// ── Value::BoundingBox tests (pre-4) ──────────────────────────────────────
+
+#[test]
+fn value_bbox_partial_eq_same() {
+    let b1 = make_bbox(make_point3_min(), make_point3_max());
+    let b2 = make_bbox(make_point3_min(), make_point3_max());
+    assert_eq!(b1, b2);
+}
+
+#[test]
+fn value_bbox_partial_eq_different() {
+    let b1 = make_bbox(make_point3_min(), make_point3_max());
+    let max2 = Value::Point(vec![
+        Value::length(5.0),
+        Value::length(6.0),
+        Value::length(9.0),
+    ]);
+    let b2 = make_bbox(make_point3_min(), max2);
+    assert_ne!(b1, b2);
+}
+
+#[test]
+fn value_bbox_partial_eq_different_min() {
+    let b1 = make_bbox(make_point3_min(), make_point3_max());
+    let min2 = Value::Point(vec![
+        Value::length(9.0),
+        Value::length(2.0),
+        Value::length(3.0),
+    ]);
+    let b2 = make_bbox(min2, make_point3_max());
+    assert_ne!(b1, b2);
+}
+
+#[test]
+fn value_bbox_content_hash_deterministic() {
+    let b1 = make_bbox(make_point3_min(), make_point3_max());
+    let b2 = make_bbox(make_point3_min(), make_point3_max());
+    assert_eq!(b1.content_hash(), b2.content_hash());
+}
+
+#[test]
+fn value_bbox_content_hash_no_collision_with_axis() {
+    let bbox = make_bbox(make_point3_min(), make_point3_max());
+    let axis = make_axis(make_point3_origin(), make_direction_z());
+    // BoundingBox tag=24, Axis tag=23 — distinct
+    assert_ne!(bbox.content_hash(), axis.content_hash());
+}
+
+#[test]
+fn value_bbox_ord_cross_type() {
+    // BoundingBox type_tag=24 > Axis type_tag=23
+    let bbox = make_bbox(make_point3_min(), make_point3_max());
+    let axis = make_axis(make_point3_origin(), make_direction_z());
+    assert!(bbox > axis);
+}
+
+#[test]
+fn value_point_partial_eq() {
+    // (a) two identically-constructed Points are equal
+    let p1 = Value::Point(vec![Value::length(1.0), Value::length(2.0)]);
+    let p2 = Value::Point(vec![Value::length(1.0), Value::length(2.0)]);
+    assert_eq!(p1, p2);
+
+    // (b) Points with a differing element are unequal
+    let p3 = Value::Point(vec![Value::length(9.0), Value::length(2.0)]);
+    assert_ne!(p1, p3);
+}
+
+#[test]
+fn value_vector_partial_eq() {
+    // (a) two identically-constructed Vectors are equal
+    let v1 = Value::Vector(vec![Value::length(1.0), Value::length(2.0)]);
+    let v2 = Value::Vector(vec![Value::length(1.0), Value::length(2.0)]);
+    assert_eq!(v1, v2);
+
+    // (b) Vectors with a differing element are unequal
+    let v3 = Value::Vector(vec![Value::length(1.0), Value::length(9.0)]);
+    assert_ne!(v1, v3);
+}
+
+/// Regression sentinel: verifies that `content_hash()` normalizes every
+/// non-canonical NaN bit pattern to the canonical `f64::NAN` bit pattern.
+/// Uses `f64::from_bits(f64::NAN.to_bits() ^ 1)` — XOR toggles the low
+/// mantissa bit while keeping the exponent fully set, so the value remains
+/// NaN by IEEE 754 but has a distinct bit pattern.  Without the
+/// canonicalization branches in `content_hash()`, the hashes would differ.
+#[test]
+fn nan_payload_canonicalized_in_content_hash() {
+    let non_canon_nan = f64::from_bits(f64::NAN.to_bits() ^ 1);
+    assert!(non_canon_nan.is_nan(), "non_canon_nan must still be NaN");
+
+    // (1) Value::Real
+    assert_eq!(
+        Value::Real(f64::NAN).content_hash(),
+        Value::Real(non_canon_nan).content_hash(),
+        "Real: non-canonical NaN must hash equal to canonical NaN"
+    );
+
+    // (2) Value::Scalar — si_value field
+    assert_eq!(
+        Value::Scalar {
+            si_value: f64::NAN,
+            dimension: DimensionVector::DIMENSIONLESS,
+        }
+        .content_hash(),
+        Value::Scalar {
+            si_value: non_canon_nan,
+            dimension: DimensionVector::DIMENSIONLESS,
+        }
+        .content_hash(),
+        "Scalar: non-canonical NaN in si_value must hash equal to canonical NaN"
+    );
+
+    // (3) Value::Complex — re field
+    assert_eq!(
+        Value::Complex {
+            re: f64::NAN,
+            im: 0.0,
+            dimension: DimensionVector::DIMENSIONLESS,
+        }
+        .content_hash(),
+        Value::Complex {
+            re: non_canon_nan,
+            im: 0.0,
+            dimension: DimensionVector::DIMENSIONLESS,
+        }
+        .content_hash(),
+        "Complex re: non-canonical NaN must hash equal to canonical NaN"
+    );
+
+    // (4) Value::Complex — im field
+    assert_eq!(
+        Value::Complex {
+            re: 0.0,
+            im: f64::NAN,
+            dimension: DimensionVector::DIMENSIONLESS,
+        }
+        .content_hash(),
+        Value::Complex {
+            re: 0.0,
+            im: non_canon_nan,
+            dimension: DimensionVector::DIMENSIONLESS,
+        }
+        .content_hash(),
+        "Complex im: non-canonical NaN must hash equal to canonical NaN"
+    );
+
+    // (5) Value::Orientation — w field
+    assert_eq!(
+        orient(f64::NAN, 0.0, 0.0, 0.0).content_hash(),
+        orient(non_canon_nan, 0.0, 0.0, 0.0).content_hash(),
+        "Orientation w: non-canonical NaN must hash equal to canonical NaN"
+    );
+
+    // (6) Value::Orientation — x field
+    assert_eq!(
+        orient(1.0, f64::NAN, 0.0, 0.0).content_hash(),
+        orient(1.0, non_canon_nan, 0.0, 0.0).content_hash(),
+        "Orientation x: non-canonical NaN must hash equal to canonical NaN"
+    );
+
+    // (7) Value::Orientation — y field
+    assert_eq!(
+        orient(1.0, 0.0, f64::NAN, 0.0).content_hash(),
+        orient(1.0, 0.0, non_canon_nan, 0.0).content_hash(),
+        "Orientation y: non-canonical NaN must hash equal to canonical NaN"
+    );
+
+    // (8) Value::Orientation — z field
+    assert_eq!(
+        orient(1.0, 0.0, 0.0, f64::NAN).content_hash(),
+        orient(1.0, 0.0, 0.0, non_canon_nan).content_hash(),
+        "Orientation z: non-canonical NaN must hash equal to canonical NaN"
+    );
+}
+
+/// Regression test: every `Value` variant must have a unique tag byte in
+/// `content_hash()`.  In particular, `Value::Point` and `Value::Matrix`
+/// previously both used tag `[18]`, which caused silent cache collisions.
+#[test]
+fn content_hash_tags_are_unique_across_variants() {
+    use std::collections::HashMap;
+
+    // Build one representative of every Value variant.
+    let dim = DimensionVector::LENGTH;
+    let variants: Vec<(&str, Value)> = vec![
+        ("Bool", Value::Bool(true)),
+        ("Int", Value::Int(42)),
+        ("Real", Value::Real(1.0)),
+        ("String", Value::String("x".into())),
+        (
+            "Scalar",
+            Value::Scalar {
+                si_value: 1.0,
+                dimension: dim,
+            },
+        ),
+        (
+            "Enum",
+            Value::Enum {
+                type_name: "T".into(),
+                variant: "V".into(),
+        payload: vec![],
+            },
+        ),
+        ("List", Value::List(vec![])),
+        ("Set", Value::Set(std::collections::BTreeSet::new())),
+        ("Map", Value::Map(std::collections::BTreeMap::new())),
+        ("Option_None", Value::Option(None)),
+        ("Option_Some", Value::Option(Some(Box::new(Value::Int(0))))),
+        (
+            "Field",
+            Value::Field {
+                domain_type: reify_core::ty::Type::dimensionless_scalar(),
+                codomain_type: reify_core::ty::Type::dimensionless_scalar(),
+                source: FieldSourceKind::Analytical,
+                lambda: Arc::new(Value::Undef),
+            },
+        ),
+        (
+            "Lambda",
+            Value::Lambda {
+                params: vec![],
+                body: Box::new(CompiledExpr {
+                    kind: crate::expr::CompiledExprKind::Literal(Value::Int(0)),
+                    result_type: reify_core::ty::Type::dimensionless_scalar(),
+                    content_hash: ContentHash::of(&[0]),
+                }),
+                captures: ValueMap::new(),
+            },
+        ),
+        ("Tensor", Value::Tensor(vec![])),
+        ("Point", Value::Point(vec![])),
+        ("Vector", Value::Vector(vec![])),
+        (
+            "Complex",
+            Value::Complex {
+                re: 0.0,
+                im: 0.0,
+                dimension: dim,
+            },
+        ),
+        ("Orientation", orient(1.0, 0.0, 0.0, 0.0)),
+        (
+            "Frame",
+            Value::Frame {
+                origin: Box::new(Value::Point(vec![])),
+                basis: Box::new(orient(1.0, 0.0, 0.0, 0.0)),
+            },
+        ),
+        (
+            "Transform",
+            Value::Transform {
+                rotation: Box::new(orient(1.0, 0.0, 0.0, 0.0)),
+                translation: Box::new(Value::Vector(vec![])),
+            },
+        ),
+        (
+            "Plane",
+            Value::Plane {
+                origin: Box::new(Value::Point(vec![])),
+                normal: Box::new(Value::Vector(vec![])),
+            },
+        ),
+        (
+            "Axis",
+            Value::Axis {
+                origin: Box::new(Value::Point(vec![])),
+                direction: Box::new(Value::Vector(vec![])),
+            },
+        ),
+        (
+            "BoundingBox",
+            Value::BoundingBox {
+                min: Box::new(Value::Point(vec![])),
+                max: Box::new(Value::Point(vec![])),
+            },
+        ),
+        ("Range", Value::range(None, None, false, false)),
+        ("Matrix", Value::Matrix(vec![])),
+        (
+            "StructureInstance",
+            Value::StructureInstance(Box::new(StructureInstanceData {
+                type_id: crate::StructureTypeId(0),
+                type_name: "S".into(),
+                version: 1,
+                fields: crate::PersistentMap::new(),
+            })),
+        ),
+        (
+            "GeometryHandle",
+            Value::GeometryHandle {
+                realization_ref: reify_core::identity::RealizationNodeId::new("T", 0),
+                upstream_values_hash: [0u8; 32],
+                kernel_handle: Some(crate::geometry_id::GeometryHandleId(0)),
+            },
+        ),
+        // task 3958 / α: AffineMap tag=29
+        ("AffineMap", make_affine_identity()),
+        ("Undef", Value::Undef),
+    ];
+
+    let mut seen: HashMap<ContentHash, &str> = HashMap::new();
+    // Pre-seed with Satisfaction variants (tag 10) so any Value that
+    // accidentally reuses tag 10 is caught in this single-universe check.
+    seen.insert(
+        Satisfaction::Satisfied.content_hash(),
+        "Satisfaction::Satisfied",
+    );
+    seen.insert(
+        Satisfaction::Violated.content_hash(),
+        "Satisfaction::Violated",
+    );
+    seen.insert(
+        Satisfaction::Indeterminate.content_hash(),
+        "Satisfaction::Indeterminate",
+    );
+    for (name, val) in &variants {
+        let hash = val.content_hash();
+        if let Some(previous_name) = seen.insert(hash, name) {
+            panic!("content_hash collision: Value::{name} collides with {previous_name}");
+        }
+    }
+}
+
+// --- SampledField / Value::SampledField tests (task 2341 step-3) ---
+
+/// `Value::SampledField`'s Ord type-tag (25) places it after `BoundingBox` (24).
+/// This pins the type-tag registry so a future reorganisation that drops
+/// `SampledField` from the tuple-match in `impl Ord for Value` is caught here.
+#[test]
+fn sampled_field_value_ord_type_tag_is_unique() {
+    use std::cmp::Ordering;
+    let sf = Value::SampledField(sample_field_1d_fixture());
+    let bbox = Value::BoundingBox {
+        min: Box::new(Value::Point(vec![Value::Real(0.0)])),
+        max: Box::new(Value::Point(vec![Value::Real(1.0)])),
+    };
+    // SampledField (tag=25) sorts strictly AFTER BoundingBox (tag=24).
+    assert_eq!(sf.cmp(&bbox), Ordering::Greater);
+    assert_eq!(bbox.cmp(&sf), Ordering::Less);
+    // SampledField sorts strictly AFTER Matrix (tag=19) and Field (tag=11).
+    let matrix = Value::Matrix(vec![vec![Value::Real(0.0)]]);
+    assert_eq!(sf.cmp(&matrix), Ordering::Greater);
+}
+
+/// `Value::SampledField` produces a non-zero content hash that is distinct
+/// from `Value::Undef`. Pins the new content-hash tag (26) so a regression
+/// that collapses the hash for SampledField to the Undef fallback is caught.
+#[test]
+fn sampled_field_value_content_hash_is_nonzero_and_distinct_from_undef() {
+    let sf = Value::SampledField(sample_field_1d_fixture());
+    let h = sf.content_hash();
+    let undef_h = Value::Undef.content_hash();
+    assert_ne!(h, undef_h);
+    // Determinism: same inputs → same hash.
+    let sf2 = Value::SampledField(sample_field_1d_fixture());
+    assert_eq!(sf.content_hash(), sf2.content_hash());
+}
+
+// ── Complex as an aggregate member (task 5339) ───────────────────────────
+//
+// Complex is a numeric leaf, so it must participate on BOTH sides: it
+// contributes to aggregate_magnitude's reference, and its own parts snap
+// against that reference. Missing either half silently folds a
+// Tensor/Matrix of Complex to reference == 0.0, losing the snap wholesale.
+
+// ── Value::Selector substrate tests (step-3 RED / task 4116 α) ───────────
+//
+// These tests reference GeometryHandleRef, SelectorValue, LeafQuery, SelectorNode,
+// and Value::Selector which don't exist until step-4. They fail to compile
+// until the step-4 implementation lands.
+mod selector {
+    use super::*;
+    use reify_core::ty::SelectorKind;
+    use crate::value::{RegionRef, SelectorValue, LeafQuery};
+    use crate::value::test_fixtures::ghr;
+
+    #[test]
+    fn geometry_handle_ref_kernel_handle_excluded_from_selector_value_equality() {
+        // Two selectors whose target refs differ only in kernel_handle must
+        // compare equal at both the SelectorValue and Value::Selector levels
+        // (kernel_handle is ephemeral — GHR-β §DD).  Type annotations use
+        // `RegionRef` (the canonical alias) to document that the invariant
+        // holds through the alias name (PRD §4 inv-1).
+        let target_a = ghr("Bracket", 0, [7u8; 32], 42);
+        let target_b = ghr("Bracket", 0, [7u8; 32], 99); // different kernel_handle
+        let q = LeafQuery::ByNormal { dir: [0., 0., 1.], tol_rad: 0.01 };
+        let sv_a: RegionRef = SelectorValue::leaf(SelectorKind::Face, target_a, q.clone()).unwrap();
+        let sv_b: RegionRef = SelectorValue::leaf(SelectorKind::Face, target_b, q).unwrap();
+        // SelectorValue-level equality (impl PartialEq via content_hash):
+        assert_eq!(sv_a, sv_b,
+            "SelectorValue equality must exclude kernel_handle (GHR-β §DD)");
+        // GeometryHandleRef-level equality also excludes kernel_handle:
+        let ghr_a = ghr("Bracket", 0, [7u8; 32], 42);
+        let ghr_b = ghr("Bracket", 0, [7u8; 32], 99);
+        assert_eq!(ghr_a, ghr_b,
+            "GeometryHandleRef equality must exclude kernel_handle (GHR-β §DD)");
+        // Value-level equality:
+        let va = Value::Selector(sv_a);
+        let vb = Value::Selector(sv_b);
+        assert_eq!(va, vb,
+            "Value::Selector equality must exclude kernel_handle (GHR-β §DD)");
+        assert_eq!(
+            va.content_hash(),
+            vb.content_hash(),
+            "content_hash must exclude kernel_handle"
+        );
+    }
+
+    // (d) Value-level equality/round-trip.
+    #[test]
+    fn value_selector_clone_eq() {
+        let target = ghr("B", 0, [0u8; 32], 1);
+        let q = LeafQuery::ByNormal { dir: [0., 0., 1.], tol_rad: 0.01 };
+        let sv = SelectorValue::leaf(SelectorKind::Face, target, q).unwrap();
+        let v = Value::Selector(sv);
+        assert_eq!(v.clone(), v, "clone of Value::Selector must equal original");
+    }
+
+    #[test]
+    fn value_selector_equal_same_structure() {
+        let q = LeafQuery::ByNormal { dir: [0., 0., 1.], tol_rad: 0.01 };
+        let va = Value::Selector(
+            SelectorValue::leaf(SelectorKind::Face, ghr("B", 0, [0u8; 32], 1), q.clone()).unwrap()
+        );
+        let vb = Value::Selector(
+            SelectorValue::leaf(SelectorKind::Face, ghr("B", 0, [0u8; 32], 1), q).unwrap()
+        );
+        assert_eq!(va, vb, "identical selectors must compare equal");
+    }
+
+    #[test]
+    fn value_selector_union_ne_intersect() {
+        let target = ghr("B", 0, [0u8; 32], 1);
+        let q = LeafQuery::ByNormal { dir: [0., 0., 1.], tol_rad: 0.01 };
+        let leaf_a = SelectorValue::leaf(SelectorKind::Face, target.clone(), q.clone()).unwrap();
+        let leaf_b = SelectorValue::leaf(SelectorKind::Face, target, q).unwrap();
+        let vu = Value::Selector(SelectorValue::union(vec![leaf_a.clone(), leaf_b.clone()]).unwrap());
+        let vi = Value::Selector(SelectorValue::intersect(vec![leaf_a, leaf_b]).unwrap());
+        assert_ne!(vu, vi, "Union and Intersect of same children must be not equal");
+    }
+
+    // (c) Value::Selector(Vertex) eq round-trips
+    #[test]
+    fn value_selector_vertex_eq_ne() {
+        let t1 = ghr("B", 0, [0u8; 32], 1);
+        let t2 = ghr("B", 0, [0u8; 32], 1);
+        let sv1 = SelectorValue::leaf(SelectorKind::Vertex, t1, LeafQuery::All).unwrap();
+        let sv2 = SelectorValue::leaf(SelectorKind::Vertex, t2, LeafQuery::All).unwrap();
+        let sf  = SelectorValue::leaf(SelectorKind::Face,   ghr("B", 0, [0u8; 32], 1), LeafQuery::All).unwrap();
+        assert_eq!(Value::Selector(sv1.clone()), Value::Selector(sv2),
+            "identical Vertex leaves must compare equal");
+        assert_ne!(Value::Selector(sv1), Value::Selector(sf),
+            "Vertex leaf must not equal Face leaf");
+    }
+}
+
+// ── Value::Feature golden tests (step-3 RED / task 4808 γ) ───────────────────
+//
+// References Value::Feature which does not exist until step-4.
+// Fails to compile until the step-4 implementation lands — legitimate RED state.
+mod feature {
+    use super::*;
+    use std::cmp::Ordering;
+    use reify_core::ty::Type;
+    use crate::geometry_id::FeatureId;
+
+    #[test]
+    fn value_feature_golden_eq_ord_content_hash() {
+        let a = Value::Feature(FeatureId::realization("Foo", 3));
+        let b = Value::Feature(FeatureId::realization("Foo", 3)); // equal to a
+        let c = Value::Feature(FeatureId::derived_mid_surface(&FeatureId::realization("Foo", 3)));
+
+        // (a) EQUALITY — pins the PartialEq arm; without it `_ => false` makes equal Features UNEQUAL
+        assert_eq!(a, b, "equal Features must compare equal");
+        assert_ne!(a, c, "distinct Features must compare unequal");
+
+        // (b) ORDERING — pins the Ord same-type arm; without it `_ => unreachable!` panics
+        assert_eq!(a.cmp(&b), Ordering::Equal, "equal Features must order Equal");
+        let ac = a.cmp(&c);
+        let ca = c.cmp(&a);
+        assert_ne!(ac, Ordering::Equal, "distinct Features must have non-Equal ordering");
+        // Antisymmetry: cmp(a,c) and cmp(c,a) must be opposite
+        assert_eq!(ac, ca.reverse(), "Feature ordering must be antisymmetric");
+        // Eq/Ord consistency: Equal iff ==
+        assert_eq!(a == b, a.cmp(&b) == Ordering::Equal);
+        assert_eq!(a == c, a.cmp(&c) == Ordering::Equal);
+
+        // (c) CONTENT_HASH (tag 31) — deterministic, distinct, frozen
+        assert_eq!(a.content_hash(), b.content_hash(), "equal Features must hash equal");
+        assert_ne!(a.content_hash(), c.content_hash(), "distinct Features must hash distinct");
+        // Frozen contract: tag=31 prepended to the injective FeatureId encoding
+        let expected = ContentHash::of(&[31])
+            .combine(ContentHash::of(&FeatureId::realization("Foo", 3).content_hash_bytes()));
+        assert_eq!(a.content_hash(), expected, "Feature content_hash must use tag 31");
+        // Feature tag must differ from Selector (tag=30)
+        assert_ne!(a.content_hash(), ContentHash::of(&[30]), "Feature must not alias Selector tag");
+
+        // (d) TYPE INFERENCE
+        assert_eq!(a.try_infer_type(), Some(Type::Feature));
+
+        // (e) DISPLAY / format — non-empty and contain the FeatureId representation
+        let fid_display = format!("{}", FeatureId::realization("Foo", 3));
+        let display = format!("{a}");
+        let hover = a.format_hover();
+        let disp_str = a.format_display();
+        assert!(!display.is_empty(), "Display must be non-empty");
+        assert!(!hover.is_empty(), "format_hover must be non-empty");
+        assert!(!disp_str.is_empty(), "format_display must be non-empty");
+        assert!(display.contains(&fid_display), "Display must contain FeatureId substring");
+        assert!(hover.contains(&fid_display), "format_hover must contain FeatureId substring");
+        assert!(disp_str.contains(&fid_display), "format_display must contain FeatureId substring");
+    }
+
+    /// Verify that the Ord/Eq consistency contract holds across a broad set of FeatureId shapes.
+    ///
+    /// The Ord arm orders Value::Feature by `content_hash_bytes()` while PartialEq uses
+    /// FeatureId's structural `==`. These are consistent iff `content_hash_bytes` is injective
+    /// (equal bytes ↔ equal FeatureIds). This test exercises realization + derived shapes so that
+    /// a future non-injective encoding change is caught before it silently corrupts BTreeMap/sort.
+    #[test]
+    fn value_feature_ord_eq_bytes_consistency() {
+        let ids = [
+            FeatureId::realization("Foo", 0),
+            FeatureId::realization("Foo", 1),
+            FeatureId::realization("Foo", 3),
+            FeatureId::realization("Bar", 0),
+            FeatureId::realization("Bar", 3),
+            // "FooBar" shares the prefix "Foo" with the "Foo" entity — the length-prefixed
+            // encoding must prevent any collision between them.
+            FeatureId::realization("FooBar", 3),
+            FeatureId::derived_mid_surface(&FeatureId::realization("Foo", 3)),
+            FeatureId::derived_mid_surface(&FeatureId::realization("Bar", 0)),
+            // Nested derived: exercises recursive encoding of Derived{base:Derived{...}}
+            FeatureId::derived_mid_surface(
+                &FeatureId::derived_mid_surface(&FeatureId::realization("Foo", 3)),
+            ),
+        ];
+        for (i, id_a) in ids.iter().enumerate() {
+            for (j, id_b) in ids.iter().enumerate() {
+                let a = Value::Feature(id_a.clone());
+                let b = Value::Feature(id_b.clone());
+                let eq = a == b;
+                let cmp = a.cmp(&b);
+                let bytes_eq = id_a.content_hash_bytes() == id_b.content_hash_bytes();
+                // Structural Eq must agree with byte equality (injectivity).
+                assert_eq!(
+                    eq, bytes_eq,
+                    "ids[{i}] == ids[{j}]: PartialEq disagrees with content_hash_bytes equality"
+                );
+                // Ord/Eq consistency: a == b ↔ a.cmp(&b) == Equal.
+                assert_eq!(
+                    eq,
+                    cmp == Ordering::Equal,
+                    "ids[{i}] vs ids[{j}]: Ord/Eq contract violation (Equal iff ==)"
+                );
+            }
+        }
+    }
+}
