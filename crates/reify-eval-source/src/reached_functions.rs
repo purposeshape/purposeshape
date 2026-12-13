@@ -5,7 +5,8 @@
 //! constructor in a function body names the right definition wherever the
 //! function is called from. Which functions a unit reaches is the walk that
 //! folds them into the unit's content (`crate::unit_content`), and whether
-//! the evaluator can tell them apart is [`indistinguishable`].
+//! two of them share one name and the same parameter types is
+//! [`indistinguishable`].
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -81,7 +82,10 @@ fn named_in(function: &CompiledFunction, module: &ModuleContext<'_>) -> Compiled
 /// The name two functions of `reached` share, with the same parameter
 /// types, for the first such pair in the order given. reify-expr's evaluator
 /// looks a called function up by name and the types of its arguments, so it
-/// would call one of the two for both.
+/// would call one of the two for both. Its lookup
+/// (`reify_expr::find_matching_compiled_function`) also matches a generic
+/// parameter, after an exact match anywhere in the table, so this finds
+/// only some of the pairs it would confuse.
 pub(crate) fn indistinguishable(reached: &[Reached<'_, '_>]) -> Option<String> {
     reached.iter().enumerate().find_map(|(k, (first, _))| {
         reached[k + 1..]
