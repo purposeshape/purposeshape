@@ -566,8 +566,8 @@ struct WrittenIn<'l, 'm> {
     /// definition's own.
     trait_declaration: Option<&'m CompiledTrait>,
     /// The groups the members are written in, outermost first: each one's
-    /// guard's unit (`None` where it has none) and what the branch holding
-    /// the members is written under. Empty for members written in no group.
+    /// guard and what the branch holding the members is written under. Empty
+    /// for members written in no group.
     guards: Context,
     /// The text whose names the members declare: the table's own, or the
     /// braces'.
@@ -600,8 +600,8 @@ impl<'l, 'm> WrittenIn<'l, 'm> {
     }
 
     /// Where the members of a group's branch written here are written: under
-    /// the group's guard, whose unit is `guard`, read as `condition`.
-    fn in_branch(&self, guard: Option<UnitId>, condition: BranchCondition) -> Self {
+    /// the group's guard `guard`, read as `condition`.
+    fn in_branch(&self, guard: Guard, condition: BranchCondition) -> Self {
         let mut guards = self.guards.clone();
         guards.push((guard, condition));
         Self {
@@ -626,7 +626,7 @@ impl<'l, 'm> WrittenIn<'l, 'm> {
     /// those of the groups it is written in, then its own, read true.
     fn context(&self, guard: Option<Guard>) -> Context {
         let mut context = self.guards.clone();
-        context.extend(guard.map(|guard| (guard.unit, BranchCondition::GuardTrue)));
+        context.extend(guard.map(|guard| (guard, BranchCondition::GuardTrue)));
         context
     }
 
@@ -873,11 +873,10 @@ impl<'l> Lowering<'l> {
         .filter(|_| !rejected)
         .filter(|_| written.port.is_none() || port_body::has_units(decl, written.under_guard()));
         let guard = self.guard(decl, own, written.braces);
-        let guard_unit = guard.and_then(|guard| guard.unit);
         let form = if rejected {
-            self.rejected_member(decl, guard_unit, written)
+            self.rejected_member(decl, guard, written)
         } else {
-            self.written_member(decl, applied_constraint.as_ref(), guard_unit, written)
+            self.written_member(decl, applied_constraint.as_ref(), guard, written)
         };
         let table_type = match &form.declared_type {
             DeclaredType::Value(ty) => Some(ty),
@@ -1438,15 +1437,16 @@ impl<'l> Lowering<'l> {
         }
     }
 
-    /// The group `decl` written here, whose guard's unit is `guard`: each
-    /// branch it holds lowered under that guard, read as the branch's
-    /// condition.
+    /// The group `decl` written here, whose guard is `guard`: each branch it
+    /// holds lowered under that guard, read as the branch's condition.
     fn group(
         &mut self,
         decl: &MemberDecl,
-        guard: Option<UnitId>,
+        guard: Option<Guard>,
         written: &WrittenIn<'_, '_>,
     ) -> WrittenMember {
+        let guard =
+            guard.expect("a group writes its own guard: guard::condition gives every group one");
         let (branches, conditions) = conditioned_branches(decl)
             .into_iter()
             .map(|(condition, members)| {
@@ -1462,7 +1462,7 @@ impl<'l> Lowering<'l> {
     fn rejected_member(
         &mut self,
         decl: &MemberDecl,
-        guard: Option<UnitId>,
+        guard: Option<Guard>,
         written: &WrittenIn<'_, '_>,
     ) -> WrittenMember {
         let held = written.in_rejected_member();
@@ -1475,14 +1475,14 @@ impl<'l> Lowering<'l> {
     }
 
     /// What the form `decl` writes, lowered; `applied` is the constraint
-    /// definition it applies, and `guard` the unit of its own guard, which a
-    /// group's branches are written under. A `let` written in a sub's braces
-    /// is typed as the braces type it.
+    /// definition it applies, and `guard` its own guard, which a group's
+    /// branches are written under. A `let` written in a sub's braces is typed
+    /// as the braces type it.
     fn written_member(
         &mut self,
         decl: &MemberDecl,
         applied: Option<&AppliedConstraint<'_>>,
-        guard: Option<UnitId>,
+        guard: Option<Guard>,
         written: &WrittenIn<'_, '_>,
     ) -> WrittenMember {
         match decl {

@@ -10,13 +10,17 @@
 //! outermost first: each enclosing group's guard with what the branch holding
 //! it is written under, then its own trailing guard, read true. Two contexts
 //! are the same when they are equally long and, element by element, the
-//! guards' units have equal content and the conditions are equal; so one
-//! block, one condition (the whole chain, for nested guards) and no guard at
-//! all are each one context. A guard with no unit is the same as no other,
-//! which leaves that name to rule E.
+//! conditions are equal and the guards are one: one written guard, its `k`,
+//! or two whose units have equal content. So one block, one condition (the
+//! whole chain, for nested guards) and no guard at all are each one context.
+//! Guards with no unit, in braces this output builds no unit for or in a
+//! port's body, are one only where they are one written guard; two written
+//! alike are not compared.
 //!
 //! A namespace is a definition's or a purpose's own text, every branch
-//! included, or one sub's braces, whose members are the instance's children.
+//! included, one sub's braces, whose members are the instance's children, or
+//! one port's body. Each numbers its guards in a sequence of its own (see
+//! [`crate::guard`]), so within one a guard's `k` names one written guard.
 //! Only a table's own members of a kind that names one node are recorded: an
 //! own member stands for an inherited one (spec 8.8 governs two traits'
 //! declarations), a `fn` or an associated `type` may be overloaded, and a
@@ -29,13 +33,13 @@ use reify_ast::MemberDecl;
 use reify_core::{Diagnostic, DiagnosticCode, DiagnosticLabel, SourceSpan};
 
 use crate::group::BranchCondition;
+use crate::guard::Guard;
 use crate::member_kind::MemberKind;
 use crate::unit::Units;
-use crate::unit_id::UnitId;
 
-/// The guards a declaration is written under, outermost first: each one's
-/// unit (`None` where it has none) and what the declaration is under it.
-pub(crate) type Context = Vec<(Option<UnitId>, BranchCondition)>;
+/// The guards a declaration is written under, outermost first: each one, and
+/// what the declaration is under it.
+pub(crate) type Context = Vec<(Guard, BranchCondition)>;
 
 /// Which text of a table a declaration is written in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -65,7 +69,7 @@ pub(crate) struct RepeatedNames {
 }
 
 impl RepeatedNames {
-    /// A namespace of its own, for one sub's braces.
+    /// A namespace of its own, for one sub's braces or one port's body.
     pub(crate) fn open(&mut self) -> Namespace {
         self.opened += 1;
         Namespace(self.opened)
@@ -108,12 +112,11 @@ impl RepeatedNames {
                 diagnostics.push(different_kinds(first, other));
             }
             for (at, declaration) in declarations.iter().enumerate().skip(1) {
-                let earlier = &declarations[..at];
-                if earlier
+                let earlier = declarations[..at]
                     .iter()
-                    .any(|e| same_context(&e.context, &declaration.context, units))
-                {
-                    diagnostics.push(twice_in_one_context(declaration));
+                    .find(|e| same_context(&e.context, &declaration.context, units));
+                if let Some(earlier) = earlier {
+                    diagnostics.push(twice_in_one_context(earlier, declaration));
                 }
             }
         }
@@ -136,19 +139,25 @@ impl RepeatedNames {
     }
 }
 
-/// Whether the contexts `a` and `b`, whose guards' units are `units`, are
-/// the same.
+/// Whether the contexts `a` and `b`, of one namespace, whose guards' units
+/// are `units`, are the same.
 fn same_context(a: &Context, b: &Context, units: &Units) -> bool {
     a.len() == b.len()
         && a.iter()
             .zip(b)
             .all(|((guard_a, under_a), (guard_b, under_b))| {
-                under_a == under_b
-                    && match (guard_a, guard_b) {
-                        (Some(a), Some(b)) => units.get(*a).content == units.get(*b).content,
-                        _ => false,
-                    }
+                under_a == under_b && same_guard(guard_a, guard_b, units)
             })
+}
+
+/// Whether `a` and `b`, guards at one depth of one namespace's contexts, are
+/// one: one written guard, or two whose units have equal content.
+fn same_guard(a: &Guard, b: &Guard, units: &Units) -> bool {
+    a.index == b.index
+        || match (a.unit, b.unit) {
+            (Some(a), Some(b)) => units.get(a).content == units.get(b).content,
+            _ => false,
+        }
 }
 
 /// The word and the site of `decl`, a member of a kind that names one node.
@@ -176,13 +185,18 @@ fn different_kinds(first: &NameDeclaration, later: &NameDeclaration) -> Diagnost
     ))
     .with_code(DiagnosticCode::OneNameDifferentMemberKinds)
     .with_label(DiagnosticLabel::new(later.span, "declared again here"))
+    .with_label(DiagnosticLabel::new(first.span, "first declared here"))
 }
 
-fn twice_in_one_context(later: &NameDeclaration) -> Diagnostic {
+fn twice_in_one_context(earlier: &NameDeclaration, later: &NameDeclaration) -> Diagnostic {
     let name = &later.name;
     Diagnostic::error(format!(
         "`{name}` is declared twice under the same guards; declare it once, or under guards whose conditions differ"
     ))
     .with_code(DiagnosticCode::OneNameDeclaredTwiceInOneContext)
     .with_label(DiagnosticLabel::new(later.span, "declared again here"))
+    .with_label(DiagnosticLabel::new(
+        earlier.span,
+        "declared earlier here, under the same guards",
+    ))
 }

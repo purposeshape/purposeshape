@@ -620,6 +620,54 @@ fn each_braces_let_is_declared_with_its_own_type() {
     );
 }
 
+/// Braces this output builds no unit for, here a sub's whose definition
+/// does not resolve, compile no guard's unit; one block of them is still one
+/// written guard, so two declarations of one name in it are in one context,
+/// a compile error (rule E, esc-10648-3), and two in its branches are not.
+#[test]
+fn one_name_twice_in_one_block_of_braces_with_no_units_is_rejected() {
+    let braces = |written: &str| {
+        format!(
+            "structure def Asm {{\n    param g : Bool = true\n    sub p : Missing {{ {written} }}\n}}\n"
+        )
+    };
+    compiled_with(
+        &braces("where g { let k : Length = 1mm  let k : Length = 2mm }"),
+        &[
+            DiagnosticCode::UnknownSubStructure,
+            DiagnosticCode::OneNameDeclaredTwiceInOneContext,
+        ],
+    );
+    compiled_with(
+        &braces("where g { let k : Length = 1mm } else { let k : Length = 2mm }"),
+        &[DiagnosticCode::UnknownSubStructure],
+    );
+}
+
+/// A port's body is a namespace of rule E's check of its own. It writes no
+/// block, and none of its guards has a unit, so two declarations of one
+/// name in it with no guard are one context, a compile error (esc-10648-3),
+/// while two under guards are not compared: the port answers that name
+/// no-kind-supplied under a guard. A name of its body is not the
+/// definition's.
+#[test]
+fn a_ports_body_rejects_one_name_declared_twice_with_no_guard() {
+    let vent = |body: &str| {
+        format!(
+            "trait Flow {{}}\nstructure def Vent {{\n    param g : Bool = true\n    \
+             let k : Length = 3mm\n    port inlet : in Flow {{ {body} }}\n}}\n"
+        )
+    };
+    compiled_with(
+        &vent("let k : Length = 1mm  let k : Length = 2mm"),
+        &[DiagnosticCode::OneNameDeclaredTwiceInOneContext],
+    );
+    compiled(&vent("let k : Length = 1mm"));
+    compiled(&vent(
+        "let k : Length = 1mm where g  let k : Length = 2mm where g",
+    ));
+}
+
 /// What a member the braces reject holds is rejected with it: reported
 /// once, by the member, and given no unit.
 #[test]
