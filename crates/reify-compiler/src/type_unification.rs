@@ -3,6 +3,7 @@
 use std::collections::{HashMap, HashSet};
 
 use reify_core::Type;
+use reify_core::overload::eq_modulo_placeholders;
 
 /// Returns `true` when `t` (or any type nested within it) is a
 /// `Type::TypeParam` whose name is a member of `conflicted`.
@@ -120,6 +121,30 @@ pub(crate) struct TypeArgConflict {
     pub(crate) incoming: Type,
 }
 
+/// The more informative of two types that are [`eq_modulo_placeholders`]:
+/// an R1 placeholder slot on either side takes the other side's slot.
+/// `Applied` arguments (where R1 placeholders arise) merge slot by slot; any
+/// other shape keeps `existing`.
+fn merge_placeholder_slots(existing: &Type, arg: &Type) -> Type {
+    if existing.is_unbound_placeholder() {
+        return arg.clone();
+    }
+    if arg.is_unbound_placeholder() {
+        return existing.clone();
+    }
+    match (existing, arg) {
+        (Type::Applied { name, args: xs }, Type::Applied { args: ys, .. }) => Type::Applied {
+            name: name.clone(),
+            args: xs
+                .iter()
+                .zip(ys)
+                .map(|(x, y)| merge_placeholder_slots(x, y))
+                .collect(),
+        },
+        _ => existing.clone(),
+    }
+}
+
 /// Conservative, single-pass structural unification of a generic function's
 /// declared parameter type against a concrete argument type.
 ///
@@ -142,9 +167,10 @@ pub(crate) struct TypeArgConflict {
 /// docs/prds/v0_6/generic-enum-type-arg-retention.md §6 R1(c)) unify with
 /// anything, another placeholder included, and never conflict. A declared-side
 /// placeholder binds nothing; a placeholder binding yields to any other incoming
-/// type; an incoming placeholder never displaces a binding. User type params keep
-/// the conflict rule. Pinned by the `unify_*placeholder*` tests in
-/// `type_unification/tests.rs`.
+/// type; an incoming placeholder never displaces a binding; a binding that agrees
+/// with the incoming type once nested placeholder slots are read as unknown
+/// merges with it slot by slot. User type params keep the conflict rule. Pinned
+/// by the `unify_*placeholder*` tests in `type_unification/tests.rs`.
 ///
 /// **β note — `Applied` vs `StructureRef` (task 4602):** `Applied{"C", [T]}`
 /// unified against a bare `StructureRef("C")` hits the
@@ -199,6 +225,13 @@ pub(crate) fn unify(
             // R1: a placeholder binding yields to any other incoming type.
             Some(existing) if existing.is_unbound_placeholder() => {
                 subst.insert(p.clone(), arg.clone());
+                Ok(())
+            }
+            // R1, nested: the two sides agree once placeholder slots are read
+            // as unknown, so merge them, each slot keeping its known side.
+            Some(existing) if eq_modulo_placeholders(existing, arg) => {
+                let merged = merge_placeholder_slots(existing, arg);
+                subst.insert(p.clone(), merged);
                 Ok(())
             }
             // Erased existing yields to concrete incoming: upgrade the binding.

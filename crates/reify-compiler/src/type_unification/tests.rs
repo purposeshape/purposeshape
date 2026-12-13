@@ -524,3 +524,87 @@ fn unify_or_else_shape_with_placeholder_args() {
     assert_eq!(subst.get("E"), Some(&Type::String));
     assert_eq!(subst.len(), 2);
 }
+
+// A placeholder NESTED inside a binding or an incoming type is still R1: the
+// two sides agree modulo placeholders, so they merge slot by slot rather than
+// conflict (PRD §4 step 3, §7 C-2).
+
+fn result_of(value: Type, error: Type) -> Type {
+    Type::Applied {
+        name: "Result".to_string(),
+        args: vec![value, error],
+    }
+}
+
+#[test]
+fn unify_nested_placeholders_on_both_sides_merge_slot_by_slot() {
+    let mut subst = HashMap::new();
+    assert!(
+        unify(
+            &tp("T"),
+            &result_of(Type::length(), placeholder("E")),
+            &mut subst
+        )
+        .is_ok()
+    );
+    assert!(
+        unify(
+            &tp("T"),
+            &result_of(placeholder("T"), Type::String),
+            &mut subst
+        )
+        .is_ok(),
+        "bindings agreeing modulo nested placeholders must not conflict"
+    );
+    assert_eq!(
+        subst.get("T"),
+        Some(&result_of(Type::length(), Type::String))
+    );
+}
+
+#[test]
+fn unify_concrete_binding_absorbs_incoming_nested_placeholder() {
+    let mut subst = HashMap::new();
+    assert!(
+        unify(
+            &tp("T"),
+            &result_of(Type::length(), Type::String),
+            &mut subst
+        )
+        .is_ok()
+    );
+    assert!(
+        unify(
+            &tp("T"),
+            &result_of(Type::length(), placeholder("E")),
+            &mut subst
+        )
+        .is_ok()
+    );
+    assert_eq!(
+        subst.get("T"),
+        Some(&result_of(Type::length(), Type::String))
+    );
+}
+
+#[test]
+fn unify_nested_placeholder_does_not_mask_a_concrete_mismatch() {
+    let mut subst = HashMap::new();
+    assert!(
+        unify(
+            &tp("T"),
+            &result_of(Type::length(), placeholder("E")),
+            &mut subst
+        )
+        .is_ok()
+    );
+    assert!(
+        unify(
+            &tp("T"),
+            &result_of(Type::dimensionless_scalar(), Type::String),
+            &mut subst
+        )
+        .is_err(),
+        "Length vs Real in the value slot is a genuine conflict"
+    );
+}
