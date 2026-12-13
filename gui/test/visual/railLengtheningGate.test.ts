@@ -5,8 +5,9 @@
  * The live half of that gate (`./smoke_rail_lengthening_e2e.mjs`) needs a real
  * webview, a real OCCT and a real `reify_set_parameter` round trip, so it can
  * never run in CI. This suite pins the part that can actually regress — the
- * decision function that turns four debug-MCP payloads into a pass/fail
- * verdict — as pure data, with no RPC and no GUI.
+ * decision function that turns three debug-MCP payloads and the subject's
+ * on-disk source into a pass/fail verdict — as pure data, with no RPC and no
+ * GUI.
  *
  * THE SCENARIO, as measured on printer.ri (the truth table `RAIL_GATE_PHASES`
  * encodes; the reading was taken with `reify check`, and the same three states

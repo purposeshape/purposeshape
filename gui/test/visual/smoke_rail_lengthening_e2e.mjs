@@ -16,15 +16,19 @@
  * and no baseline diffed (that is gui/test/visual/run.ts).
  *
  * EVERY PASS/FAIL DECISION LIVES IN `./railLengtheningGate.mjs`, never here.
- * This file is transport and sequencing: it opens the subject, reads payloads,
- * hands them to `extractGateInputs`/`checkRailLengtheningGate`, and prints
- * `formatFailures`. That split is what gives the gate a CI signal at all —
+ * This file is transport, I/O and sequencing: it opens the subject, reads
+ * payloads and the subject's source, hands them to
+ * `extractGateInputs`/`checkRailLengtheningGate`, and prints `formatFailures`. That split is what gives the gate a CI signal at all —
  * `./railLengtheningGate.test.ts` exercises the whole decision function as pure
  * data, on every verify run, while this file can only ever run live.
  *
  * IT DRIVES A COPY, NOT THE TRACKED FILE. `reify_set_parameter` rewrites the
  * `.ri` SOURCE ON DISK, which is the point of the B2 assertion — so the subject
- * genuinely changes. Mutating the tracked design would leave a dirty tree on any
+ * genuinely changes, and this file reads that copy's source straight off disk
+ * (`readSubjectSource`). Owning the path is what makes that possible, and it
+ * means NO PHASE RELOADS THE FILE to read it: the one disk WRITE inside a phase
+ * is B2's `reify_save_file`, sequenced by `observeThenExtras`
+ * (./railLengtheningGate.mjs), whose docblock says why the order matters. Mutating the tracked design would leave a dirty tree on any
  * crash, make the gate non-idempotent, and put a half-restored engineering
  * design one interrupted run away. Instead the whole `prj/printer_v01/` directory
  * is copied to a `mkdtemp` dir and removed in a `finally`. Copying the DIRECTORY
@@ -169,6 +173,18 @@ function copySubject() {
 }
 
 /**
+ * The subject's `.ri` text as it is ON DISK right now.
+ *
+ * A plain file read of the copy this driver owns, and deliberately not an engine
+ * tool: B2 and B7 are claims about what is on disk, and a tool that re-opens the
+ * file (`reify_open_file`) is a full engine reload — which would turn every
+ * phase that reads the source into a reload test (see observePhase).
+ */
+function readSubjectSource(subject) {
+  return fs.readFileSync(subject, 'utf8');
+}
+
+/**
  * Abort on a failed READ, naming it as the outage it is.
  *
  * A tool that failed means the phase was never TESTED; reporting it as a gate
@@ -186,13 +202,14 @@ function requireLiveRead(phase, diagnosis) {
 /**
  * Read one observation of the live state and grade it against `phase`.
  *
- * READ ORDER IS LOAD-BEARING. `reify_open_file` RE-OPENS the file from disk, so
- * it must come LAST: the three reads before it observe state the engine already
- * held, which is what makes "the geometry followed the edit WITHOUT a reload" an
- * assertion rather than a tautology. Moving the open earlier would silently turn
- * every phase into a reload test.
+ * NOTHING HERE RELOADS THE FILE. The three tool reads observe state the engine
+ * already held, and the source comes straight off disk, which is what makes
+ * "the geometry followed the edit WITHOUT a reload" an assertion rather than a
+ * tautology. Reading the source through a tool that re-opens the file would
+ * silently turn every phase into a reload test.
  *
- * That holds ACROSS the phase, not just inside this function, which is why
+ * That holds ACROSS the phase, not just inside this function: B2's
+ * `reify_save_file` writes disk and the FS watcher reloads on it. So
  * `gradePhase` routes through `observeThenExtras` (./railLengtheningGate.mjs) —
  * whose docblock derives why — rather than taking an object: a phase's extras
  * are gathered only once this returns. Its source-level twin is
@@ -204,7 +221,7 @@ async function observePhase(phase, subject) {
   const engineState = await rpc('engine_state');
   const storeAfterOpen = await rpc('store_state');
   const demandDispatch = await rpc('demand_dispatch');
-  const openFile = await rpc('reify_open_file', { file_path: subject });
+  const source = readSubjectSource(subject);
 
   // Diagnose each read BEFORE anything optional-chains into it: an in-band
   // `{error: '<msg>'}` envelope is TRUTHY, so `storeAfterOpen?.editor?.activeFile`
@@ -219,14 +236,13 @@ async function observePhase(phase, subject) {
   requireLiveRead(phase, describeRpcFailure(engineState, 'engine_state'));
   requireLiveRead(phase, describeRpcFailure(storeAfterOpen, 'store_state (post-open)'));
   requireLiveRead(phase, describeRpcFailure(demandDispatch, 'demand_dispatch'));
-  requireLiveRead(phase, describeRpcFailure(openFile, 'reify_open_file'));
   console.log(`  active file: ${JSON.stringify(storeAfterOpen?.editor?.activeFile)}`);
 
   const { inputs, failures: extractionFailures } = extractGateInputs({
     phase,
     engineState,
     storeState: storeAfterOpen,
-    openFile,
+    source,
     demandDispatch,
   });
 
@@ -253,9 +269,9 @@ async function observePhase(phase, subject) {
  * `gatherExtras` is a THUNK, not an object, and the sequencing lives in
  * `observeThenExtras` (./railLengtheningGate.mjs) rather than here — its
  * docblock is where the read-order rule and its consequence for PRD §7 B1 are
- * derived. See also observePhase's READ ORDER IS LOAD-BEARING paragraph above,
- * and ./smokeDriverConventions.ts's `awaited-extras-literal`, which is what
- * stops the literal spelling coming back.
+ * derived. See also observePhase's NOTHING HERE RELOADS THE FILE paragraph
+ * above, and ./smokeDriverConventions.ts's `awaited-extras-literal`, which is
+ * what stops the literal spelling coming back.
  *
  * The extras are merged into the inputs rather than checked separately so the
  * verdict stays ONE `{ok, failures}` — the driver has a single decision seam and
@@ -284,13 +300,6 @@ async function setParameter(cellId, value) {
   return envelope;
 }
 
-/** The `.ri` text currently ON DISK, re-read through `reify_open_file`. */
-async function readSource(phase, subject) {
-  const opened = await rpc('reify_open_file', { file_path: subject });
-  requireLiveRead(phase, describeRpcFailure(opened, 'reify_open_file (source re-read)'));
-  return opened?.source;
-}
-
 /**
  * The B2 reading: the on-disk literals, plus the save that must not change them.
  *
@@ -298,25 +307,25 @@ async function readSource(phase, subject) {
  * half is that the save is a NO-OP — the engine's buffer already matches disk,
  * so writing it must leave the bytes alone.
  */
-async function readSourceCanonical(phase, subject, expected) {
-  const source = await readSource(phase, subject);
+async function readSourceCanonical(subject, expected) {
+  const source = readSubjectSource(subject);
   const saveFile = await rpc('reify_save_file', { file_path: subject });
   console.log(`  reify_save_file -> ${JSON.stringify(saveFile)}`);
-  const sourceAfterSave = await readSource(phase, subject);
+  const sourceAfterSave = readSubjectSource(subject);
   return { source, expected, saveFile, sourceAfterSave };
 }
 
 /**
  * The B7 reading: a write that must be REFUSED, with the source either side.
  *
- * The source is read before and after through the same `reify_open_file` path,
- * so "no partial mutation" is asserted against what is actually on disk rather
- * than against what the engine says it holds.
+ * The source is read straight off disk before and after, so "no partial
+ * mutation" is asserted against what is actually on disk rather than against
+ * what the engine says it holds.
  */
-async function attemptRefusedWrite(phase, subject, cellId, value) {
-  const sourceBefore = await readSource(phase, subject);
+async function attemptRefusedWrite(subject, cellId, value) {
+  const sourceBefore = readSubjectSource(subject);
   const envelope = await setParameter(cellId, value);
-  const sourceAfter = await readSource(phase, subject);
+  const sourceAfter = readSubjectSource(subject);
   return { tool: `reify_set_parameter(${cellId}, ${value})`, error: envelope, sourceBefore, sourceAfter };
 }
 
@@ -373,10 +382,10 @@ async function main() {
     await setParameter(Y_RAIL_LEN_CELL, '1100mm');
     await waitForIdle('the y_rail_len edit');
 
-    // B1 lives in observePhase's READ ORDER, not in a predicate: engine_state,
-    // store_state and demand_dispatch are all read BEFORE reify_open_file, so
-    // the lengthened geometry and the moved cell are observed on state the
-    // engine already held. Nothing reloaded the file to produce them.
+    // B1 lives in what observePhase does NOT do, not in a predicate: it reads
+    // the source off disk, so the lengthened geometry and the moved cell are
+    // observed on state the engine already held. Nothing reloaded the file to
+    // produce them; observeThenExtras keeps B2's save out of the way.
     // READ-ONLY EXTRAS FIRST, and B2 LAST — the ordering this phase is built
     // around. readSourceCanonical WRITES DISK (reify_save_file), and watcher.rs
     // is a pure path/time trailing-edge debouncer (DEBOUNCE_DURATION = 100ms,
@@ -407,7 +416,7 @@ async function main() {
     log('Grading after-y-rail B2 (the literal is on disk, and the save is a no-op)…');
     const onDisk = await gradePhase('after-y-rail', subject, async () => ({
       requires: ['sourceCanonical'],
-      sourceCanonical: await readSourceCanonical('after-y-rail', subject, {
+      sourceCanonical: await readSourceCanonical(subject, {
         [Y_RAIL_LEN_CELL]: '1100mm',
       }),
     }));
@@ -427,7 +436,7 @@ async function main() {
     log('Grading after-rail-span (the pin recovers, travel_avail 810, ToolDock cascades)…');
     const afterRailSpan = await gradePhase('after-rail-span', subject, async () => ({
       requires: ['sourceCanonical', 'fieldCoverage'],
-      sourceCanonical: await readSourceCanonical('after-rail-span', subject, {
+      sourceCanonical: await readSourceCanonical(subject, {
         [Y_RAIL_LEN_CELL]: '1100mm',
         [RAIL_SPAN_CELL]: '1100mm',
       }),
@@ -449,8 +458,8 @@ async function main() {
     // cells and pins graded below, which it could not if the observation were
     // taken first. The thunk then carries pure data, so nothing is hoisted.
     const rejections = [
-      await attemptRefusedWrite('after-rail-span', subject, X_RAIL_LEN_CELL, '900mm'),
-      await attemptRefusedWrite('after-rail-span', subject, RAIL_SPAN_CELL, '45deg'),
+      await attemptRefusedWrite(subject, X_RAIL_LEN_CELL, '900mm'),
+      await attemptRefusedWrite(subject, RAIL_SPAN_CELL, '45deg'),
     ];
     const refused = await gradePhase('after-rail-span', subject, async () => ({
       requires: ['rejectionAtomicity'],

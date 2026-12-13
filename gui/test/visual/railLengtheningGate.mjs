@@ -58,6 +58,16 @@ export const SUBJECT_BASENAME = "printer.ri";
 /** Where the tracked original lives, relative to the repo root. */
 export const PRINTER_RELPATH = "prj/printer_v01/printer.ri";
 
+/**
+ * The `tool` a failure names when the offending reading is the subject's source
+ * as read from DISK. The live driver reads the copy it owns with a plain file
+ * read, not through an engine tool: PRD §7 B2 and B7 are claims about what is ON
+ * DISK, and that read is the observation itself. This module does no I/O (see
+ * the PLAIN ESM paragraph above), so it is handed the text and names its
+ * producer here, once.
+ */
+export const SUBJECT_SOURCE_ON_DISK = "disk";
+
 /** The cell edit 1 rewrites — a `param` of `CoreXY` with a default literal. */
 export const Y_RAIL_LEN_CELL = "CoreXY.y_rail_len";
 /** The cell edit 2 rewrites. */
@@ -644,7 +654,7 @@ export function checkSourceCanonical(observed) {
   const failures = [];
 
   if (typeof src.source !== "string" || src.source.length === 0) {
-    failures.push(shapeFailure("reify_open_file", "source", src.source, NON_EMPTY_STRING));
+    failures.push(shapeFailure(SUBJECT_SOURCE_ON_DISK, "source", src.source, NON_EMPTY_STRING));
   }
 
   // A B2 reading with nothing to compare is a VACUITY, not a pass: without this
@@ -673,7 +683,7 @@ export function checkSourceCanonical(observed) {
     if (reading !== want) {
       failures.push({
         gate: "canonical",
-        tool: "reify_open_file",
+        tool: SUBJECT_SOURCE_ON_DISK,
         field: `source[${cell}]`,
         observed: reading,
         expected: want,
@@ -879,9 +889,9 @@ export function checkIdempotentReload(observed) {
  * message — an empty one is a refusal the caller cannot act on or diagnose.
  *
  * The atomicity half needs BOTH sources to be real readings before comparing
- * them: `undefined !== undefined` is false, so a `reify_open_file` answer that
- * is well-shaped but carries no `source` string graded a full B7 pass having
- * observed the file on neither side.
+ * them: `undefined !== undefined` is false, so a disk read that came back with
+ * no `source` string graded a full B7 pass having observed the file on neither
+ * side.
  *
  * @param {{tool?: unknown, error?: unknown, sourceBefore?: unknown,
  *          sourceAfter?: unknown}} observed
@@ -961,14 +971,15 @@ function readOrderMarker(field, observed) {
  *     gradePhase(phase, subject, {sourceCanonical: await readSourceCanonical(…)})
  *
  * issues every read inside the literal FIRST, and `readSourceCanonical`'s chain
- * is `reify_open_file` -> `reify_save_file` -> `reify_open_file`. The first of
- * those reaches `open_path_into_engine` (debug_server.rs:1525), which re-reads
- * the file from disk and refreshes the baseline — a full reload. Every reading
- * the phase then takes describes a freshly reloaded engine, so PRD §7 B1 ("the
- * viewport and property panel follow WITHOUT a file reload") passes no matter
- * what the AI write did. The failure is silent and in the direction that PASSES.
+ * is disk read -> `reify_save_file` -> disk read. The save WRITES the file, and
+ * the FS watcher (watcher.rs, a pure path/time debouncer with no content
+ * hashing) reloads the engine on any write, byte-identical or not. Every reading
+ * the phase then takes describes an engine that save just reloaded, so PRD §7 B1
+ * ("the viewport and property panel follow WITHOUT a file reload") passes no
+ * matter what the AI write did. The failure is silent and in the direction that
+ * PASSES.
  *
- THIS DOCBLOCK IS THE ONE HOME of that reasoning. Five other sites depend on it
+ * THIS DOCBLOCK IS THE ONE HOME of that reasoning. Five other sites depend on it
  * — `formatFailures`' `read-order` message, this module's suite, the driver's
  * `observePhase`/`gradePhase`, `./smokeDriverConventions.ts`'s
  * `awaited-extras-literal` and `docs/debug-mcp-recipe.md` §2 — and each states
@@ -1092,7 +1103,8 @@ const KNOWN_EXTRA = `one-of-${REQUIRABLE_ROWS.join("|")}`;
  * @property {unknown} constraintCount   `engine_state.constraints.length`.
  * @property {unknown} dispatchCount     `demand_dispatch.dispatch_by_realization` entry count.
  * @property {unknown} activeFile        `store_state.editor.activeFile`.
- * @property {unknown} source            `reify_open_file.source`.
+ * @property {unknown} source            The subject's `.ri` text as read from disk
+ *                                       ({@link SUBJECT_SOURCE_ON_DISK}).
  * @property {unknown} cells             Cell id → {@link RailGateCellReading}.
  * @property {unknown} railSpanPinStatus Folded status of {@link RAIL_SPAN_PIN}.
  * @property {unknown} toolDockPinStatus Folded status of {@link TOOL_DOCK_PIN}.
@@ -1183,9 +1195,9 @@ export function checkRailLengtheningGate(inputs) {
     });
   }
 
-  // ── Gate 4: the source the engine handed back ───────────────────────────
+  // ── Gate 4: the subject's source, as read from disk ─────────────────────
   if (typeof src.source !== "string" || src.source.length === 0) {
-    failures.push(shapeFailure("reify_open_file", "source", src.source, NON_EMPTY_STRING));
+    failures.push(shapeFailure(SUBJECT_SOURCE_ON_DISK, "source", src.source, NON_EMPTY_STRING));
   }
 
   // ── Gates 5-7: the three tracked cells ──────────────────────────────────
@@ -1368,15 +1380,17 @@ function cellReading(values, cell) {
  */
 
 /**
- * Flatten the four live debug-MCP payloads into the checker's input shape.
+ * Flatten the three live debug-MCP payloads, and the subject's source as read
+ * from disk, into the checker's input shape.
  *
  * Shapes read (note the casing seam — the frontend speaks camelCase, Rust speaks
  * snake_case):
  *   `engine_state`    → `{meshes: [...], values: [{cell_id, si_value, freshness, …}],
  *                         constraints: [{node_id, status, parameter_ids, …}], …}`
  *   `store_state`     → `{editor: {activeFile, dirtyFiles, openFiles}, …}`
- *   `reify_open_file` → `{success, source}`  (debug_protocol.rs reify_open_file_envelope)
  *   `demand_dispatch` → `{dispatch_by_realization, eval_set, full_scope}`
+ *   `source`          → the `.ri` text itself, a plain string — no envelope,
+ *                       because no tool produced it ({@link SUBJECT_SOURCE_ON_DISK})
  *
  * An extraction failure means the invariant was NEVER TESTED — an outage, not a
  * pass. The undefined inputs it leaves behind are what make the verdict fail
@@ -1385,7 +1399,7 @@ function cellReading(values, cell) {
  * Never throws, for ANY argument, including `null`.
  *
  * @param {{phase?: unknown, engineState?: unknown, storeState?: unknown,
- *          openFile?: unknown, demandDispatch?: unknown}} payloads
+ *          source?: unknown, demandDispatch?: unknown}} payloads
  * @returns {RailGateExtraction}
  */
 export function extractGateInputs(payloads) {
@@ -1402,15 +1416,11 @@ export function extractGateInputs(payloads) {
   const store = usablePayload(src.storeState, "store_state", failures);
   const editor = store === null ? null : asObject(store["editor"]);
 
-  const opened = usablePayload(src.openFile, "reify_open_file", failures);
   let source;
-  if (opened !== null) {
-    const raw = opened["source"];
-    if (typeof raw !== "string" || raw.length === 0) {
-      failures.push(shapeFailure("reify_open_file", "source", raw, NON_EMPTY_STRING));
-    } else {
-      source = raw;
-    }
+  if (typeof src.source !== "string" || src.source.length === 0) {
+    failures.push(shapeFailure(SUBJECT_SOURCE_ON_DISK, "source", src.source, NON_EMPTY_STRING));
+  } else {
+    source = src.source;
   }
 
   const dispatch = usablePayload(src.demandDispatch, "demand_dispatch", failures);
