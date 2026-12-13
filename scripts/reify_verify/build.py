@@ -60,6 +60,7 @@ from reify_verify.gatepaths import COMPILE_GATE, GUI_CRATE_GUARD, RUN_ALL
 from reify_verify.invocation import Action, Invocation
 from reify_verify.narrowing import Narrowing
 from reify_verify.nextest import NextestConfig
+from reify_verify.phase import Phase
 from reify_verify.plan import (
     ArtifactAssertion,
     Cargo,
@@ -71,7 +72,6 @@ from reify_verify.plan import (
     NodeLaneStart,
     NodeProject,
     Packages,
-    Phase,
     Plan,
     PlanHeader,
     Refused,

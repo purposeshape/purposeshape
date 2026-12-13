@@ -76,6 +76,7 @@ from reify_verify.nextest import (  # noqa: E402
     PassSpec,
     TestRunner,
 )
+from reify_verify.phase import Phase  # noqa: E402
 from reify_verify.plan import (  # noqa: E402
     CONFIRM_RECORDER,
     ArtifactAssertion,
@@ -90,7 +91,6 @@ from reify_verify.plan import (  # noqa: E402
     NextestRun,
     NodeProject,
     Packages,
-    Phase,
     Plan,
     PlanHeader,
     Refused,

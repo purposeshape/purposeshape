@@ -1263,6 +1263,8 @@ tests/infra/tree_under_test.py    tests/infra/test_verify_plan_model.sh
 tests/infra/verify_ledger_env.py    tests/infra/test_verify_plan_model.sh
 scripts/reify_verify/plan.py    tests/infra/test_verify_*.sh
 scripts/reify_verify/plan.py    tests/infra/test_verify_policy.sh
+scripts/reify_verify/phase.py    tests/infra/test_verify_*.sh
+scripts/reify_verify/phase.py    tests/infra/test_verify_policy.sh
 scripts/reify_verify/render.py    tests/infra/test_verify_*.sh
 scripts/reify_verify/render.py    tests/infra/test_verify_policy.sh
 scripts/reify_verify/build.py    tests/infra/test_verify_*.sh
