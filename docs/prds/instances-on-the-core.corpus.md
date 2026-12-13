@@ -5184,6 +5184,30 @@ structure def Asm {
 | Asm.e/open.c | same-as Asm.p.c |
 | Asm.x | same-as Asm.p.c |
 
+### constrained-counts-read-in-constraint-guard
+
+Added after the freeze, by Leo's ruling of 2026-12-13 (esc-11507-2); the maintained copy is in the corpus tree, `crates/reify-eval-instances/tests/corpus/determinacy-tests/`.
+
+- Tests: a parameter read only in a constraint's guard is constrained where that guard holds: the guard is part of what the constraint can read.
+- Rule: PRD D3, with Leo's ruling of 2026-12-13 (esc-11507-2): a constraint's guard is part of what it can read, its own guard's reads and those of the groups enclosing it included; readings B7.
+- Provenance: esc-11507-2, the model the ruling was given on. The question was raised by the architect of #10661 ρ (esc-10661-1), whose built relation already counted a guard's reads.
+- Needs: instance, guard, state-tests
+- Answer basis: stated: PRD D3 with the ruling of 2026-12-13 (readings B7). `p` is 5 mm, so the guard `p > 0mm` holds and the constraint is present. Its expression reads only `w`, but its guard reads `p`, so it can read `p`, and `constrained(p)` is true. A reading in which a guard's read did not count would give false, since no other constraint reads `p`. A guarded constraint is an implication that truly restricts `p`: with `w` = 1 mm it holds only for `p <= 0mm`.
+- Today: read in code, not run: the old engine's `constrained(x)` is true only for a cell that is `auto` or provisional (`DeterminacyPredicateKind::Constrained` in `crates/reify-expr/src/lib.rs`), so `Bracket.c` is false today.
+
+```ri
+structure def Bracket {
+    param p : Length = 5mm
+    param w : Length = 3mm
+    constraint w >= 2mm where p > 0mm
+    let c = constrained(p)
+}
+```
+
+| Path | Expect |
+|---|---|
+| Bracket.c | value true |
+
 
 ---
 
@@ -5721,7 +5745,7 @@ Rule F is settled by building, so this text may change. Use it uniformly.
    The summary reads its instance's verdicts and cells, the cells that are not members included (a guard's condition, a count, a placement, an unknown with no name), and whatever those cells made. Its result has four groups (constraints; everything at or below a purpose instance; verdicts on arguments; cells, members and instances that failed or whose presence is undetermined). The three counts of an expectation are the sums over the groups, and an expectation may name a group.
 5. **The built-in verdict on arguments** (`/arguments`): every instance has one; with no arguments it is satisfied. It is undetermined when the value of some argument is undefined and that argument is not the literal `undef`. An explicit `undef` does not make it undetermined. An argument that is an unknown left undefined by a failed solve makes it undetermined, and so does an argument whose own guard is undefined. When an argument's cell is a failure, the verdict is `failure blocked`. It never takes part in a solve.
 6. **An argument given to a parameter that is absent** (the parameter is under a false guard): ruled by Leo as recommended (PRD D10(a)). The `/arguments` verdict is violated, and its message says to put the assignment under the same guard; it is undetermined with the guard's class when the parameter's presence is undetermined.
-7. **`constrained(p)`**: ruled by Leo as recommended (PRD D3). True when some present constraint written in the text of the definition of the instance that holds `p`, or of a definition below it, can read `p` according to the source. A constraint a definition writes in the braces of its own sub counts; one that the declarer of the instance writes in its braces does not, and neither does a purpose's. Entries pin the value, and pin with `same-as` what the design requires: the sub, the made instance and the opened value answer the same.
+7. **`constrained(p)`**: ruled by Leo as recommended (PRD D3). True when some present constraint written in the text of the definition of the instance that holds `p`, or of a definition below it, can read `p` according to the source. A constraint a definition writes in the braces of its own sub counts; one that the declarer of the instance writes in its braces does not, and neither does a purpose's. A constraint's guard is part of what it can read: what its own guard reads and what the guards of the groups enclosing it read, so a parameter read only in a guard is constrained where that guard holds (Leo, 2026-12-13, esc-11507-2). Entries pin the value, and pin with `same-as` what the design requires: the sub, the made instance and the opened value answer the same.
 8. **More forms.** `same-as <path>`: the two paths answer the same. `undetermined-because partial` or `undetermined-because other`, on the path of an undetermined verdict or of a member whose presence is undetermined: partial when every root cause is a root's parameter with no value or a literal `undef`; other for a read of something not there, an operation with no value, a failed solve.
 9. **More bullets an entry may carry.** `- Settings: depth of a path = <n>` (a limit that changes answers). `- Candidates: <unknown's path>: <v1>, <v2>, ...` for each unknown the test solver decides; the lists of one owner are tried in step, the k-th value of each together; the list must hold at least one value that a wrong reading would take first, so that the entry shows what bears. `- Edits:` a numbered sequence; each edit applies to the text the one before it left.
 10. **The default roots** are written on one row: `(file) | roots A, B`, compared as a set.
