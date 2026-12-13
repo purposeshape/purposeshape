@@ -28,6 +28,7 @@ UNPIPED_CAPTURE_ROW = "unpiped-print-plan-capture"
 KERNEL_DOUBLE_EVAL_ROW = "bespoke-kernel-double-eval"
 KERNEL_DOUBLE_GEOMETRY_ROW = "bespoke-kernel-double-geometry"
 KERNEL_DOUBLE_MESH_MORPH_ROW = "bespoke-kernel-double-mesh-morph"
+EOF_TRASH_GUARD_ROW = "eof-trash-guard-call"
 # The crate each bespoke-kernel-double row scans.
 KERNEL_DOUBLE_ROW_CRATES = {
     KERNEL_DOUBLE_EVAL_ROW: "reify-eval",
@@ -347,6 +348,28 @@ class RealManifest(TempRoot):
 
     def kernel_double_rows(self):
         return {pattern_id: self.real_row(pattern_id) for pattern_id in KERNEL_DOUBLE_ROW_CRATES}
+
+    def test_eof_trash_guard_row_holds_every_infra_shell_file_at_zero(self):
+        row = self.real_row(EOF_TRASH_GUARD_ROW)
+        self.assertEqual(row.path_glob, "tests/infra/*.sh")
+        self.assertEqual(row.ceiling, 0)
+
+    def test_eof_trash_guard_row_matches_every_hand_placed_shape(self):
+        pattern = self.real_row(EOF_TRASH_GUARD_ROW).pattern
+        for shape in ("    assert_no_shared_trash_litter",
+                      "    assert_shared_trash_litter_detector_live",
+                      'assert "TRASH2: x" assert_no_shared_trash_litter'):
+            with self.subTest(shape):
+                self.assertIsNotNone(pattern.search(shape))
+
+    def test_eof_trash_guard_row_ignores_definitions_registrations_and_captures(self):
+        pattern = self.real_row(EOF_TRASH_GUARD_ROW).pattern
+        for shape in ("assert_no_shared_trash_litter() {",
+                      "    test_register_finalizer assert_no_shared_trash_litter",
+                      '    _assert_no_shared_trash_litter "$_SHARED_TRASH_DIR" "$R8_SNAP" "$R8_STEM"',
+                      '_out_clean="$(assert_no_shared_trash_litter 2>&1)"; _rc_clean=$?'):
+            with self.subTest(shape):
+                self.assertIsNone(pattern.search(shape))
 
     def test_kernel_double_rows_scan_one_crate_each_with_one_ere(self):
         rows = self.kernel_double_rows()
