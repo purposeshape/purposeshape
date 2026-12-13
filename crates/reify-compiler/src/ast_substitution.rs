@@ -27,7 +27,9 @@ pub(crate) fn substitute_expr(
 }
 
 /// Clone `expr`, replacing every FREE use of an identifier for which
-/// `replace(name, use_span)` returns `Some`.
+/// `replace(name, use_span)` returns `Some`. A rename walks a binder's scope
+/// again, so `replace` may be called more than once for the same use and must
+/// be pure.
 ///
 /// The one statement of which uses a binder captures, so every AST-level
 /// substitution shares the same scoping rules:
