@@ -235,10 +235,12 @@ mod tests {
     use super::super::{DecodeFailure, DecodeStdlibInput, InputDecodeError};
     use super::{
         ELASTIC_STATIC_HONORED_SET, ElasticOptions, ShellExtractOptions, ShellRouteParams,
+        declared_cg_solver_options,
     };
     use crate::arg_acceptance::FieldRejection;
     use crate::compute_targets::scalar;
     use crate::compute_targets::shell_solve::ShellForce;
+    use reify_solver_elastic::CgSolverOptions;
 
     const INPUT: &str = "ElasticOptions";
 
@@ -302,9 +304,18 @@ mod tests {
                 ("target_accuracy", Value::Real(0.01)),
                 ("max_refinement_iterations", Value::Int(3)),
                 ("max_dofs", Value::Int(1234)),
+                ("max_iter", Value::Int(50)),
+                ("cg_tolerance", Value::Real(0.01)),
             ],
         );
         let decoded = ElasticOptions::decode(&options).expect("the spelled options decode");
+        assert_eq!(
+            decoded.cg,
+            CgSolverOptions {
+                tolerance: 0.01,
+                max_iter: 50,
+            }
+        );
         assert_eq!(decoded.adaptive.target_accuracy, 0.01);
         assert_eq!(decoded.adaptive.max_refinement_iterations, 3);
         assert_eq!(decoded.shell_route.shell_force, ShellForce::On);
@@ -341,6 +352,8 @@ mod tests {
             "target_accuracy",
             "max_refinement_iterations",
             "max_dofs",
+            "max_iter",
+            "cg_tolerance",
         ] {
             assert_eq!(
                 ElasticOptions::decode(&without_field(defaults(), key)).map(|_| ()),
@@ -479,6 +492,63 @@ mod tests {
             ElasticOptions::decode(&defaults_with("max_dofs", Value::Int(budget)))
                 .map(|decoded| decoded.adaptive.max_dofs),
             Ok(usize::try_from(budget).expect("a 64-bit usize holds it"))
+        );
+    }
+
+    // ── (f2) the CG limits: a positive u32 cap and a positive finite ratio ───
+
+    #[test]
+    fn a_zero_cg_cap_is_a_wrong_shape() {
+        assert_wrong_shape_at(
+            ElasticOptions::decode(&defaults_with("max_iter", Value::Int(0))),
+            "max_iter",
+        );
+    }
+
+    #[test]
+    fn a_cg_cap_past_u32_is_a_wrong_shape() {
+        let cap = i64::from(u32::MAX) + 1;
+        assert_wrong_shape_at(
+            ElasticOptions::decode(&defaults_with("max_iter", Value::Int(cap))),
+            "max_iter",
+        );
+    }
+
+    #[test]
+    fn a_non_positive_or_nan_cg_tolerance_is_a_wrong_shape() {
+        for tolerance in [0.0, -1.0, f64::NAN] {
+            assert_wrong_shape_at(
+                ElasticOptions::decode(&defaults_with("cg_tolerance", Value::Real(tolerance))),
+                "cg_tolerance",
+            );
+        }
+    }
+
+    #[test]
+    fn a_dimensioned_cg_tolerance_is_rejected() {
+        assert_rejected_at(
+            ElasticOptions::decode(&defaults_with(
+                "cg_tolerance",
+                scalar(0.01, DimensionVector::PRESSURE),
+            )),
+            "cg_tolerance",
+        );
+    }
+
+    #[test]
+    fn an_int_spelled_cg_tolerance_reads_as_its_value() {
+        assert_eq!(
+            ElasticOptions::decode(&defaults_with("cg_tolerance", Value::Int(1)))
+                .map(|decoded| decoded.cg.tolerance),
+            Ok(1.0)
+        );
+    }
+
+    #[test]
+    fn the_declared_cg_limits_are_those_of_the_ctor_built_default_instance() {
+        assert_eq!(
+            Ok(declared_cg_solver_options()),
+            ElasticOptions::decode(&defaults()).map(|decoded| decoded.cg)
         );
     }
 

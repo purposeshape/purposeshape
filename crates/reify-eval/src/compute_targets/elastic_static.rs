@@ -13825,6 +13825,92 @@ mod tests {
         assert_error_indicator_describes_solve(&refined, &final_solve, &seed_grid);
     }
 
+    // ── task 8244: ElasticOptions.max_iter caps every route's CG ─────────────
+
+    /// `outcome` is `Failed` with exactly one Error, coded FeaCgCapExhausted
+    /// and naming `{cap}/{cap}` iterations; returns all its diagnostics.
+    fn assert_cg_cap_exhausted(outcome: &ComputeOutcome, cap: usize) -> &[reify_core::Diagnostic] {
+        let ComputeOutcome::Failed { diagnostics, .. } = outcome else {
+            panic!("an exhausted cap of {cap} must fail the solve, got {outcome:?}");
+        };
+        let errors: Vec<_> = diagnostics
+            .iter()
+            .filter(|d| d.severity == reify_core::Severity::Error)
+            .collect();
+        let [error] = errors.as_slice() else {
+            panic!("expected exactly one Error, got {diagnostics:?}");
+        };
+        assert_eq!(
+            error.code,
+            Some(reify_core::DiagnosticCode::FeaCgCapExhausted),
+            "{error:?}"
+        );
+        let counts = format!("{cap}/{cap}");
+        assert!(
+            error.message.contains(&counts),
+            "the cap Error must name {counts}: {:?}",
+            error.message
+        );
+        diagnostics
+    }
+
+    /// The `iterations` an ElasticResult's fields report.
+    fn result_iterations(fields: &PersistentMap<String, Value>) -> usize {
+        match fields.get("iterations") {
+            Some(Value::Int(n)) => usize::try_from(*n).expect("a CG count is non-negative"),
+            other => panic!("iterations must be an Int, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_realized_mesh_seed_solve_fails_on_an_exhausted_cg_cap() {
+        const DIMS: [f64; 3] = [1.0, 0.1, 0.1];
+        let outcome = run_adaptive_trampoline_outcome_on(
+            DIMS,
+            &[vm_read_handle(make_box_tet_volume_mesh(DIMS, [6, 1, 1]))],
+            elastic_options_with(&[
+                ("shell_force", Value::enum_unit("ShellForce", "Off")),
+                ("max_iter", Value::Int(1)),
+            ]),
+        );
+        assert_cg_cap_exhausted(&outcome, 1);
+    }
+
+    /// The uniform adaptive lane's refined grid needs more CG iterations than
+    /// its seed (measured 718 vs 1,506 on this cantilever), so a cap between
+    /// the two passes the seed solve and fails the refined one.
+    #[test]
+    fn the_uniform_adaptive_lane_fails_on_a_cg_cap_its_refined_solve_exhausts() {
+        const DIMS: [f64; 3] = [1.0, 0.1, 0.1];
+        let options_with = |refinements: i64, cap: Option<usize>| {
+            let options = adaptive_options_with_iterations(refinements);
+            match cap {
+                Some(cap) => reify_test_support::stdlib_defaults::with_fields(
+                    options,
+                    &[("max_iter", Value::Int(i64::try_from(cap).expect("a small cap")))],
+                ),
+                None => options,
+            }
+        };
+        let (seed, _) = run_adaptive_trampoline_on(DIMS, &[], options_with(0, None));
+        let (refined, _) = run_adaptive_trampoline_on(DIMS, &[], options_with(1, None));
+        let (seed_iterations, refined_iterations) =
+            (result_iterations(&seed), result_iterations(&refined));
+        assert!(
+            refined_iterations > seed_iterations,
+            "fixture: the refined grid must need more CG iterations than the seed, got \
+             {refined_iterations} vs {seed_iterations}"
+        );
+        let cap = (seed_iterations + refined_iterations) / 2;
+
+        assert_cg_cap_exhausted(
+            &run_adaptive_trampoline_outcome_on(DIMS, &[], options_with(1, Some(cap))),
+            cap,
+        );
+        let (seed_under_cap, _) = run_adaptive_trampoline_on(DIMS, &[], options_with(0, Some(cap)));
+        assert_eq!(seed_under_cap.get("converged"), Some(&Value::Bool(true)));
+    }
+
     /// A stand-in solve whose only meaningful fields are its CG outcome;
     /// [`reported_solve`] reads nothing else.
     fn solve_with_cg_outcome(converged: bool, iterations: usize) -> CantileverFeaSolve {

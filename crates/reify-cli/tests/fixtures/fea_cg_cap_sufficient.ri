@@ -1,0 +1,30 @@
+// The examples/fea_cantilever_smoke.ri cantilever (its CG solve needs about
+// 718 iterations at the default cg_tolerance) under ElasticOptions(max_iter:
+// 5000), for crates/reify-cli/tests/harness_cli/cli_eval_fea_cg_cap.rs.
+// `reify eval` exits 0 and prints the converged result.
+module fea_cg_cap_sufficient
+
+import std.fea.multi_case
+import std.materials.fea
+import std.si_units
+import std.solver.elastic
+
+structure FeaCgCapSufficient {
+    param length : Length = 1000mm
+    param width  : Length = 100mm
+    param height : Length = 100mm
+
+    let material = Steel_AISI_1045()
+
+    let tip_load = PointLoad(point: vertex(body, "tip"), force: 1000.0N)
+    let mount    = FixedSupport(target: face(body, "root"))
+
+    let result = solve_elastic_static(
+        material, length, width, height, [tip_load], [mount],
+        ElasticOptions(max_iter: 5000)
+    )
+
+    constraint result.max_von_mises < 250MPa
+
+    let body = box(length, width, height)
+}

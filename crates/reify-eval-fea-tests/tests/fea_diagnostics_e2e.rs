@@ -302,3 +302,91 @@ fn cantilever_smoke_does_not_emit_fea_thin_body() {
         thin_body
     );
 }
+
+// ── task 8244: the user's CG cap is honored, and exhausting it fails ────────
+
+/// `engine.check` of a CG-cap fixture under the registered trampoline.
+fn check_cg_cap_fixture(source: &str) -> reify_eval::CheckResult {
+    let compiled = parse_and_compile_with_stdlib(source);
+    let mut engine = make_simple_engine();
+    reify_eval::compute_targets::register_compute_fns(&mut engine);
+    engine.check(&compiled)
+}
+
+/// The cantilever needs about 718 CG iterations; `ElasticOptions(max_iter:
+/// 50)` must fail the solve with one E_FEA_CG_CAP_EXHAUSTED Error, leave the
+/// result cell without an ElasticResult and the stress constraint undecided.
+#[test]
+fn an_exhausted_cg_cap_fails_the_solve_and_leaves_its_constraint_undecided() {
+    let check = check_cg_cap_fixture(include_str!("fixtures/fea_cg_cap_exhausted.ri"));
+
+    let errors: Vec<_> = check
+        .diagnostics
+        .iter()
+        .filter(|d| d.severity == Severity::Error)
+        .collect();
+    let [error] = errors.as_slice() else {
+        panic!("expected exactly one Error, got: {:#?}", check.diagnostics);
+    };
+    assert_eq!(error.code, Some(DiagnosticCode::FeaCgCapExhausted), "{error:#?}");
+    for needle in ["E_FEA_CG_CAP_EXHAUSTED", "50/50"] {
+        assert!(
+            error.message.contains(needle),
+            "the cap Error must contain {needle:?}, got: {}",
+            error.message
+        );
+    }
+
+    let result = check
+        .values
+        .get(&reify_core::ValueCellId::new("FeaCgCapExhausted", "result"));
+    assert!(
+        !matches!(result, Some(reify_ir::Value::StructureInstance(_))),
+        "a refused solve must not leave an ElasticResult, got: {result:?}"
+    );
+
+    assert!(
+        !check.constraint_results.is_empty(),
+        "the stress constraint must be checked"
+    );
+    for entry in &check.constraint_results {
+        assert_eq!(
+            entry.satisfaction,
+            reify_ir::Satisfaction::Indeterminate,
+            "constraint {:?} reads the refused result and must stay undecided",
+            entry.id
+        );
+    }
+}
+
+/// The same cantilever under `ElasticOptions(max_iter: 5000)` converges
+/// within the cap, spending more iterations than the exhausted fixture's 50.
+#[test]
+fn a_sufficient_cg_cap_converges_within_it() {
+    let check = check_cg_cap_fixture(include_str!("fixtures/fea_cg_cap_sufficient.ri"));
+
+    let errors: Vec<_> = check
+        .diagnostics
+        .iter()
+        .filter(|d| d.severity == Severity::Error)
+        .collect();
+    assert!(errors.is_empty(), "expected no Error, got: {errors:#?}");
+
+    let Some(reify_ir::Value::StructureInstance(result)) = check
+        .values
+        .get(&reify_core::ValueCellId::new("FeaCgCapSufficient", "result"))
+    else {
+        panic!("expected an ElasticResult in FeaCgCapSufficient.result");
+    };
+    assert_eq!(
+        result.fields.get(&"converged".to_string()),
+        Some(&reify_ir::Value::Bool(true))
+    );
+    match result.fields.get(&"iterations".to_string()) {
+        Some(reify_ir::Value::Int(n)) => assert!(
+            50 < *n && *n <= 5000,
+            "iterations {n} must exceed the exhausted cap 50 and fit under 5000"
+        ),
+        other => panic!("iterations must be an Int, got {other:?}"),
+    }
+}
