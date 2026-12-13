@@ -22,9 +22,12 @@ pub enum Category {
     ExistingRefusesSecondRefuses,
     ExistingRefusesSecondAccepts,
     BothAccept,
-    /// The existing compile accepts it and the second output refuses it, for
-    /// rulings every refusal names.
+    /// The existing compile accepts it, and the second output refuses it
+    /// only with refusals a ruling names.
     PartOne,
+    /// The existing compile panicked; or it accepts the file and the second
+    /// output panicked, refused the program, or raised a refusal no ruling
+    /// names. Its refusals a ruling names are still in part 1.
     Unexplained,
 }
 
@@ -81,12 +84,14 @@ pub enum UnexplainedKind {
 pub struct Sweep {
     pub census: Census,
     pub part_one: Vec<PartOneRow>,
+    pub unexplained: Vec<Unexplained>,
 }
 
 impl Sweep {
     fn add(&mut self, record: Record) {
         self.census.add(record.category);
         self.part_one.extend(record.part_one);
+        self.unexplained.extend(record.unexplained);
     }
 }
 
@@ -169,35 +174,77 @@ fn outcome(
 }
 
 /// One file's outcome, turned into its census category and list entries.
+/// A panic of either compile is listed whatever the other compile said.
 pub fn record(path: &str, outcome: Outcome) -> Record {
-    let category = |category| Record {
-        category,
-        part_one: Vec::new(),
-        unexplained: Vec::new(),
-    };
     let (existing, second) = match outcome {
-        Outcome::Corpus => return category(Category::Corpus),
-        Outcome::StandardLibrary => return category(Category::StandardLibrary),
-        Outcome::DoesNotParse => return category(Category::DoesNotParse),
+        Outcome::Corpus => return Record::of(Category::Corpus),
+        Outcome::StandardLibrary => return Record::of(Category::StandardLibrary),
+        Outcome::DoesNotParse => return Record::of(Category::DoesNotParse),
         Outcome::Compiled { existing, second } => (existing, second),
     };
-    let refusals = match (existing, second) {
-        (Guarded::Panicked(_), _) => return category(Category::Unexplained),
-        (Guarded::Returned(Verdict::Refused), Guarded::Returned(Ok(refusals)))
-            if refusals.is_empty() =>
-        {
-            return category(Category::ExistingRefusesSecondAccepts);
+    let mut panics = Vec::new();
+    let existing = returned(existing, Compile::Existing, path, &mut panics);
+    let second = returned(second, Compile::Second, path, &mut panics);
+    let mut record = match (existing, second) {
+        (None, _) | (Some(Verdict::Accepted), None) => Record::of(Category::Unexplained),
+        (Some(Verdict::Refused), Some(Ok(refusals))) if refusals.is_empty() => {
+            Record::of(Category::ExistingRefusesSecondAccepts)
         }
-        (Guarded::Returned(Verdict::Refused), _) => {
-            return category(Category::ExistingRefusesSecondRefuses);
-        }
-        (Guarded::Returned(Verdict::Accepted), Guarded::Returned(Ok(refusals))) => refusals,
-        (Guarded::Returned(Verdict::Accepted), _) => return category(Category::Unexplained),
+        (Some(Verdict::Refused), _) => Record::of(Category::ExistingRefusesSecondRefuses),
+        (Some(Verdict::Accepted), Some(Err(refusal))) => Record {
+            unexplained: vec![Unexplained {
+                path: path.to_owned(),
+                kind: UnexplainedKind::ProgramRefused(refusal),
+            }],
+            ..Record::of(Category::Unexplained)
+        },
+        (Some(Verdict::Accepted), Some(Ok(refusals))) => accepted_by_existing(path, refusals),
     };
+    record.unexplained.extend(panics);
+    record
+}
+
+impl Record {
+    fn of(category: Category) -> Self {
+        Self {
+            category,
+            part_one: Vec::new(),
+            unexplained: Vec::new(),
+        }
+    }
+}
+
+/// What `guarded` returned, or `None` with its panic pushed onto `panics`.
+fn returned<T>(
+    guarded: Guarded<T>,
+    compile: Compile,
+    path: &str,
+    panics: &mut Vec<Unexplained>,
+) -> Option<T> {
+    match guarded {
+        Guarded::Returned(returned) => Some(returned),
+        Guarded::Panicked(message) => {
+            panics.push(Unexplained {
+                path: path.to_owned(),
+                kind: UnexplainedKind::Panicked { compile, message },
+            });
+            None
+        }
+    }
+}
+
+/// A file the existing compile accepts, with the second output's own
+/// refusals of it: each under its ruling in part 1, or unexplained.
+fn accepted_by_existing(path: &str, refusals: Vec<Refusal>) -> Record {
     let mut by_ruling: BTreeMap<Ruling, Vec<Refusal>> = BTreeMap::new();
+    let mut unexplained = Vec::new();
     for refusal in refusals {
-        if let Some(ruling) = refusal.code.and_then(ruling) {
-            by_ruling.entry(ruling).or_default().push(refusal);
+        match refusal.code.and_then(ruling) {
+            Some(ruling) => by_ruling.entry(ruling).or_default().push(refusal),
+            None => unexplained.push(Unexplained {
+                path: path.to_owned(),
+                kind: UnexplainedKind::Unmapped(refusal),
+            }),
         }
     }
     let part_one: Vec<PartOneRow> = by_ruling
@@ -211,13 +258,16 @@ pub fn record(path: &str, outcome: Outcome) -> Record {
             }
         })
         .collect();
+    let category = if !unexplained.is_empty() {
+        Category::Unexplained
+    } else if !part_one.is_empty() {
+        Category::PartOne
+    } else {
+        Category::BothAccept
+    };
     Record {
-        category: if part_one.is_empty() {
-            Category::BothAccept
-        } else {
-            Category::PartOne
-        },
+        category,
         part_one,
-        unexplained: Vec::new(),
+        unexplained,
     }
 }
