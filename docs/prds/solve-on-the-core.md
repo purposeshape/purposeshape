@@ -1,6 +1,6 @@
 # Solving on the core
 
-**Status:** APPROVED by Leo on 2026-12-13. Authored that day by the plan session for milestone task #10610 (escalation esc-10610-1). He ruled eleven points for it in three dialogs; section 7 marks each decision that is his ruling, and the specification's Part 6 has his words. Two rounds of critics read drafts 1 and 2; section 17 says what they found and what changed.
+**Status:** APPROVED by Leo on 2026-12-13. Authored that day by the plan session for milestone task #10610 (escalation esc-10610-1). It was decomposed the same day into 30 tasks, #11834 to #11863, with two more outside the plan (#11864, #11865): section 12.2 gives each leaf's task id, and section 12.5 lists what the decomposition changed. He ruled eight points for it in three dialogs; section 7 marks each decision that is his ruling, and the specification's Part 6 has his words. Two rounds of critics read drafts 1 and 2; section 17 says what they found and what changed.
 
 **Specification:** `docs/solve-specification.md` ("the specification"), which lands in the same commit as this PRD. It is provisional by Leo's ruling of 2026-12-12; its Part 6 records every ruling of his that this PRD builds, in his words. "Specification 2.1" below means section 2.1 of it. This PRD builds what the specification says and does not restate it.
 
@@ -524,8 +524,8 @@ What the neighbours rely on, written from their side. Each is a test named `scen
   - core task #10894 onto leaf σ, and it is made pending, so that it reaches Leo with the measurement;
   - leaf π₂ onto core task #10574.
 - **Tasks filed outside the leaves, each waiting by an edge and pending:**
-  - a decision task, "the next steps of solving power": loop solving; an unknown inside structure that another unknown of the same solve controls; pose and real unknowns in one part; and what becomes of the existing solvers' loops, of the two old solver programs and of the open tasks on `solver.rs` and `cpsat.rs` (38 and 22 on 2026-12-13, about fifty in all). It waits on leaves ρ and τ. Every failure "not built yet" for the two kinds names this task;
-  - a task for "a way for a solve kind to say that it meets the tighter rule of determinism" (note L of task #10610, item b), waiting on leaves υ and φ.
+  - a decision task, #11864, "the next steps of solving power": loop solving; an unknown inside structure that another unknown of the same solve controls; pose and real unknowns in one part; and what becomes of the existing solvers' loops, of the two old solver programs and of the open tasks on `solver.rs` and `cpsat.rs` (38 and 22 on 2026-12-13, about fifty in all). It waits on leaves ρ and τ. Every failure "not built yet" for the two kinds names this task;
+  - a decision task, #11865, for "a way for a solve kind to say that it meets the tighter rule of determinism" (note L of task #10610, item b), waiting on leaves υ and φ.
 - **Notes onto other tasks, at decomposition and with Leo's approval:** onto task #10551, what section 9 gives it and the obligation of decision D7; onto task #10611, that its decomposition adds edges from leaves υ and φ onto the leaves that build what each needs, and that declared tolerances are a requirement on them; onto task #11678, section 5.7's table and the list at the end of the specification's Part 5.
 - **Older solver tasks.** Leo's note of 2026-12-02 asks that #6679 be re-pointed or cancelled when this design is decomposed, with #6677 and #6680 considered. Under his ruling of 2026-12-13 the new engine does not call the loop those tasks change, so nothing here needs cancelling. He approved this table on 2026-12-13 ("As proposed"):
 
@@ -543,7 +543,7 @@ What the neighbours rely on, written from their side. Each is a test named `scen
 
 ## 12. Decomposition plan
 
-Thirty leaves. Each leaf's task id follows its label once the PRD is decomposed.
+Thirty leaves. Each leaf's task id follows its label.
 
 ### 12.1 Rules that hold for every leaf
 
@@ -563,136 +563,136 @@ Thirty leaves. Each leaf's task id follows its label once the PRD is decomposed.
 
 **Phase 0. The models and the seam.**
 
-- **α. The catalogue becomes files, and the runner learns this PRD's forms.** Section 5.11.
+- **α (#11834). The catalogue becomes files, and the runner learns this PRD's forms.** Section 5.11.
   *Signal:* the validity test prints every new entry as waiting, with the leaf that owns its word; no entry waits on #10610; an expectation with a decision the loader does not know is refused by name.
   *Prereqs:* none.
 
-- **β. The seam is public, and the crate exists.** Section 5.1, the items marked β: the walk under a trial as a public module that reads every verdict it is asked for, with the test solver built on it; a trial that can suppose an undefined cell; what a body reads before its first trial; `Decision`, the reasons of 5.8 and the data a planning node, a solve and a report node answer, with the host's answers for them; a setter for the kind of `solves`; registration of kinds and of a resource on the host. Registers `reify-eval-solve`, with one kind at `solves` that answers the failure "not built yet", and the runner's dev-dependency.
+- **β (#11835). The seam is public, and the crate exists.** Section 5.1, the items marked β: the walk under a trial as a public module that reads every verdict it is asked for, with the test solver built on it; a trial that can suppose an undefined cell; what a body reads before its first trial; `Decision`, the reasons of 5.8 and the data a planning node, a solve and a report node answer, with the host's answers for them; a setter for the kind of `solves`; registration of kinds and of a resource on the host. Registers `reify-eval-solve`, with one kind at `solves` that answers the failure "not built yet", and the runner's dev-dependency.
   *Edits:* root `Cargo.toml`, `Cargo.lock`, `scripts/crate-strata.json`.
   *Signal:* scenarios I1 and I6; a scenario test on a host with the solve crate's kind reads the failure "not built yet" at an unknown.
   *Prereqs:* α.
 
 **Phase 1. What the source says, and the reference.**
 
-- **γ₁. What an unknown can affect.** Section 5.3: counts; the terms of an objective and what ties unknowns; groups; how each `auto` is written; what a written argument reads of another instance's unknown. `problem` carries each. Word: `counts`.
+- **γ₁ (#11836). What an unknown can affect.** Section 5.3: counts; the terms of an objective and what ties unknowns; groups; how each `auto` is written; what a written argument reads of another instance's unknown. `problem` carries each. Word: `counts`.
   *Signal:* the `problem` rows of the entries that need `counts` pass: for each unknown, the constraints that count, the terms that tie, its group, and whether it is free; both forms of each pair of the catalogue's first part list the same.
   *Prereqs:* β.
 
-- **γ₂. Where a gap can start, and following a cause.** Section 5.3. The walk is driven by the relation and follows a cause through the trial. Word: `gap-origins`.
+- **γ₂ (#11837). Where a gap can start, and following a cause.** Section 5.3. The walk is driven by the relation and follows a cause through the trial. Word: `gap-origins`.
   *Signal:* the rows that say which unknowns can affect a place pass; scenario test: on the `Bracket` with `let stress`, the walk under a trial gives the stress constraint's gap at `load`, and the same for the inline form.
   *Prereqs:* γ₁.
 
-- **ε₁. What a search reads under a trial.** Section 5.6: a unit and a cell for each term of an objective; a second unit and a measure node for each constraint. Word: `measure`.
+- **ε₁ (#11838). What a search reads under a trial.** Section 5.6: a unit and a cell for each term of an objective; a second unit and a measure node for each constraint. Word: `measure`.
   *Signal:* the measure rows and the term rows of the entries that need `measure` pass; scenarios I7 and I8.
   *Prereqs:* γ₁.
 
-- **δ. The planning node.** Section 5.4. `solves` reads `problem`, answers the groups, and declares the solves, the decision nodes and the report nodes. A group of a kind 5.12 says is not built answers the failure "not built yet" with the kind and the decision task's number. Every other solve still answers "not built yet", owned by leaf ε₂. The summary reads the planning node of an instance that writes an unknown or an objective. Word: `groups`.
+- **δ (#11839). The planning node.** Section 5.4. `solves` reads `problem`, answers the groups, and declares the solves, the decision nodes and the report nodes. A group of a kind 5.12 says is not built answers the failure "not built yet" with the kind and the decision task's number. Every other solve still answers "not built yet", owned by leaf ε₂. The summary reads the planning node of an instance that writes an unknown or an objective. Word: `groups`.
   *Signal:* the entries that need `groups` and no later word pass their group rows; scenarios I2 and H2.
   *Prereqs:* γ₁.
 
-- **ε₂. The reference: trials, fitting, and an answer for each unknown.** Sections 5.5 and 5.6 step 1: the body of a solve, laid out as rule 7 says; what is read before the first trial; parts; trials; the acceptance module, with its five outcomes; the search over listed candidates in every combination; the answers of specification 2.3 with no objective and no default, so that among fitting candidates only the closeness of an `==` chooses; the last trial. The runner loads an entry that needs a word of this PRD with the reference. Word: `reference`.
+- **ε₂ (#11840). The reference: trials, fitting, and an answer for each unknown.** Sections 5.5 and 5.6 step 1: the body of a solve, laid out as rule 7 says; what is read before the first trial; parts; trials; the acceptance module, with its five outcomes; the search over listed candidates in every combination; the answers of specification 2.3 with no objective and no default, so that among fitting candidates only the closeness of an `==` chooses; the last trial. The runner loads an entry that needs a word of this PRD with the reference. Word: `reference`.
   *Signal:* the entries that need `reference` and no later word pass; scenarios I3, I5, I9, K1, K4, K7, K8 and V1. If K8 fails, the leaf builds the other layout of section 16 and records it in 5.4.
   *Prereqs:* γ₂, ε₁, δ.
 
-- **ε₃. The runner uses the reference everywhere, and the test solver goes.** Every entry that needed `solve-forced`, `solve-infeasible` or `nested-solve` is run with the reference: every combination of its candidates in place of the test solver's tuples. `src/test_solver/` and the feature `test-solver` are deleted.
+- **ε₃ (#11841). The runner uses the reference everywhere, and the test solver goes.** Every entry that needed `solve-forced`, `solve-infeasible` or `nested-solve` is run with the reference: every combination of its candidates in place of the test solver's tuples. `src/test_solver/` and the feature `test-solver` are deleted.
   *Signal:* each of those entries passes with its answers unchanged, or is on the disputed list with its escalation; `git grep test_solver` finds nothing in the crate.
   *Prereqs:* ε₂.
 
-- **ζ. Which terms a part is compared by, and which candidate is better.** Section 5.7 and specification 2.2, 2.3: the three cases; the refusals, and the solve of a refused objective that no group takes; objectives of one sense added; a part compared by its own terms; the default behind one function; `auto(free)`; the note for a container's objective. The reference compares from the terms' cells and the measures under each trial. Word: `objective`.
+- **ζ (#11842). Which terms a part is compared by, and which candidate is better.** Section 5.7 and specification 2.2, 2.3: the three cases; the refusals, and the solve of a refused objective that no group takes; objectives of one sense added; a part compared by its own terms; the default behind one function; `auto(free)`; the note for a container's objective. The reference compares from the terms' cells and the measures under each trial. Word: `objective`.
   *Signal:* the entries that need `objective` and no later word pass, the refusals among them by their failure and the objectives it names; scenario H2 for the refusals.
   *Prereqs:* ε₂.
 
-- **η. Every reason reaches the unknown, the summary and the report.** Section 5.8, the report for a loop included. Word: `solve-report`.
+- **η (#11843). Every reason reaches the unknown, the summary and the report.** Section 5.8, the report for a loop included. Word: `solve-report`.
   *Signal:* scenarios I4, K3, K7 and H1; the entries that need `solve-report` and no later word pass their decision rows with what each carries.
   *Prereqs:* ε₃, ζ.
 
-- **θ₁. Leo rules Parts 1 and 2 of the specification.** DO NOT IMPLEMENT. A gate that escalates to Leo when it dispatches, with: Parts 1 and 2; every entry that was disputed and how it was settled, and any still disputed; the entries marked as resting on a proposal, each with what the reference gives; the points of Part 5 that the reference tests; the open rows the catalogue lists for him. The session that takes the escalation writes his rulings into the specification, changes its status line for those parts, and files what the rulings change as tasks.
+- **θ₁ (#11844). Leo rules Parts 1 and 2 of the specification.** DO NOT IMPLEMENT. A gate that escalates to Leo when it dispatches, with: Parts 1 and 2; every entry that was disputed and how it was settled, and any still disputed; the entries marked as resting on a proposal, each with what the reference gives; the points of Part 5 that the reference tests; the open rows the catalogue lists for him. The session that takes the escalation writes his rulings into the specification, changes its status line for those parts, and files what the rulings change as tasks.
   *Signal:* the specification's status line names his ruling of Parts 1 and 2 and its date.
   *Prereqs:* ε₃, ζ, η.
 
 **Phase 2. Searches through trials.**
 
-- **ι. Settings.** Section 5.10: the one table; a snapshot input per setting; the decision "none found" naming a setting. Word: `settings`.
+- **ι (#11845). Settings.** Section 5.10: the one table; a snapshot input per setting; the decision "none found" naming a setting. Word: `settings`.
   *Signal:* scenario V5 on the reference's own limit, the number of combinations it tries.
   *Prereqs:* ε₂.
 
-- **κ₁. A part's plain formulas as one problem.** Section 5.6: the second public module of the instance crate; the pieces of `reify-constraints` made public.
+- **κ₁ (#11846). A part's plain formulas as one problem.** Section 5.6: the second public module of the instance crate; the pieces of `reify-constraints` made public.
   *Signal:* scenario V6, on every part of the corpus the module calls plain; a part with a count, an inner solve or a made instance between an unknown and a constraint is marked not plain.
   *Prereqs:* γ₁, ε₁.
 
-- **κ₂. The discrete search.** Section 5.6. From this leaf on the runner compares the searches with the reference on every entry whose unknowns are all discrete and whose lists hold every candidate, and a property test does the same over generated models in every order. Word: `discrete-search`.
+- **κ₂ (#11847). The discrete search.** Section 5.6. From this leaf on the runner compares the searches with the reference on every entry whose unknowns are all discrete and whose lists hold every candidate, and a property test does the same over generated models in every order. Word: `discrete-search`.
   *Signal:* the entries that need `discrete-search` and no later word pass with no candidates listed, a count that is an unknown among them.
   *Prereqs:* κ₁, ζ, ι.
 
-- **λ. The real search: a candidate that fits, and the best by a written objective.** Section 5.6. Word: `real-search`.
+- **λ (#11848). The real search: a candidate that fits, and the best by a written objective.** Section 5.6. Word: `real-search`.
   *Signal:* the entries that need `real-search` and no later word pass with no candidates listed, each real value within the tolerance the search states, nested ones among them; the entries for a strict bound and for a side with no bound pass; scenarios V2 and V3; the entry `nested-only-fitting-point` answers "none found" and names `len + k == 50mm`.
   *Prereqs:* κ₁, ζ, ι.
 
-- **μ. The default, and whether a real unknown has one best value.** The default over the inequalities that count, largest smallest slack first; the verdict, unknown by unknown, from a second search started from other points derived from the problem; two candidates shown, each tried. Word: `default-search`.
+- **μ (#11849). The default, and whether a real unknown has one best value.** The default over the inequalities that count, largest smallest slack first; the verdict, unknown by unknown, from a second search started from other points derived from the problem; two candidates shown, each tried. Word: `default-search`.
   *Signal:* the entries that need `default-search` and no later word pass; one problem solved from two derived sets of starting points gives one class of answer.
   *Prereqs:* λ.
 
-- **ν. The cost forms of the language specification's 10.8.** A `Money` objective's margin and `cost_robustness_tradeoff`, as specification 2.2 keeps them, in the stepped search. Where it cannot be shown that no candidate meets the margin, the answer is "none found", with the best point. Word: `cost-forms`.
+- **ν (#11850). The cost forms of the language specification's 10.8.** A `Money` objective's margin and `cost_robustness_tradeoff`, as specification 2.2 keeps them, in the stepped search. Where it cannot be shown that no candidate meets the margin, the answer is "none found", with the best point. Word: `cost-forms`.
   *Signal:* the entries that need `cost-forms` and no later word pass.
   *Prereqs:* λ.
 
-- **ξ. Discrete and real unknowns in one part.** Word: `mixed-search`.
+- **ξ (#11851). Discrete and real unknowns in one part.** Word: `mixed-search`.
   *Signal:* the entries that need `mixed-search` pass, the two tracked fixtures' models among them.
   *Prereqs:* κ₂, μ, ν.
 
-- **π₁. Cancelling.** Section 5.9.
+- **π₁ (#11852). Cancelling.** Section 5.9.
   *Signal:* scenario K5.
   *Prereqs:* λ.
 
 **Phase 3. The scope by the switch.**
 
-- **ρ. The sweep: every tracked solve gets an answer.** INTEGRATION GATE. A test that compiles every tracked `.ri` source outside the corpus that writes an `auto` through the second output, loads it on a host with the solve kinds, and asks for every unknown's decision. It commits a table and `docs/notes/solve-sweep-report.md`. Each unknown is in exactly one class: decided; no value fits; not unique; none found, with what stopped the search; "not built yet", with the kind or the objectives and the owner; or blocked, with what blocks it and the task that owns that (a geometry member, #10611; a member at or below an else branch, #10648; a port body's constraint, #11763). A gate test fails when an unknown's class differs from the table. The report lists the sources whose answer changes at the switch by a ruling, and the counter totals of the run.
+- **ρ (#11853). The sweep: every tracked solve gets an answer.** INTEGRATION GATE. A test that compiles every tracked `.ri` source outside the corpus that writes an `auto` through the second output, loads it on a host with the solve kinds, and asks for every unknown's decision. It commits a table and `docs/notes/solve-sweep-report.md`. Each unknown is in exactly one class: decided; no value fits; not unique; none found, with what stopped the search; "not built yet", with the kind or the objectives and the owner; or blocked, with what blocks it and the task that owns that (a geometry member, #10611; a member at or below an else branch, #10648; a port body's constraint, #11763). A gate test fails when an unknown's class differs from the table. The report lists the sources whose answer changes at the switch by a ruling, and the counter totals of the run.
   *Signal:* the committed table. The leaf escalates with the list of unknowns that answer "none found" by a setting's limit, and of any it cannot put in a class.
   *Prereqs:* ε₃, η, ξ.
 
-- **σ. What solves cost.** The core's counters on the nested models of the catalogue and on the sweep: body runs of solves, trials, store lookups, fresh and after an unrelated edit, and the share of discrete parts. Written to `docs/notes/solve-cost-report.md`. Times are reported and never asserted.
+- **σ (#11854). What solves cost.** The core's counters on the nested models of the catalogue and on the sweep: body runs of solves, trials, store lookups, fresh and after an unrelated edit, and the share of discrete parts. Written to `docs/notes/solve-cost-report.md`. Times are reported and never asserted.
   *Signal:* the committed report; it says whether core task #10894's trigger is met.
   *Prereqs:* ρ.
 
 **Phase 4. Speed, and one step of power.**
 
-- **ο. The real search's own arithmetic.** Section 5.6 step 3: the stepped search's second evaluator, in a section on a registered resource; one trial accepts; a proposal turned down falls back to the search through trials and is counted.
+- **ο (#11855). The real search's own arithmetic.** Section 5.6 step 3: the stepped search's second evaluator, in a section on a registered resource; one trial accepts; a proposal turned down falls back to the search through trials and is counted.
   *Signal:* scenario V4; leaf ρ's table is unchanged; `docs/notes/solve-cost-report.md` gains the trials per solve before and after on the parts the flat problem covers whole.
   *Prereqs:* σ.
 
-- **π₂. Progress.** Section 5.9.
+- **π₂ (#11856). Progress.** Section 5.9.
   *Signal:* scenario H3.
   *Prereqs:* ο; core task #10574.
 
-- **τ. The one point that fits.** Section 5.6 step 4. Word: `nested-point`.
+- **τ (#11857). The one point that fits.** Section 5.6 step 4. Word: `nested-point`.
   *Signal:* the rows of the entry `nested-only-fitting-point` that need `nested-point` pass: 48 mm and 2 mm with the searches, as with the reference.
   *Prereqs:* ο.
 
-- **θ₂. Leo rules Parts 3 and 4 of the specification.** DO NOT IMPLEMENT. A gate that escalates to Leo when it dispatches, with: Parts 3 and 4; the rest of Part 5; what leaves κ₁ to τ disputed; the sweep's table and the cost report.
+- **θ₂ (#11858). Leo rules Parts 3 and 4 of the specification.** DO NOT IMPLEMENT. A gate that escalates to Leo when it dispatches, with: Parts 3 and 4; the rest of Part 5; what leaves κ₁ to τ disputed; the sweep's table and the cost report.
   *Signal:* the specification's status line names his ruling of Parts 3 and 4 and its date.
   *Prereqs:* ρ, σ, ο, τ.
 
 **Phase 5. What waits for the geometry and compute kinds.**
 
-- **υ. A constraint or objective over a measured shape or an FEA result.** Named now and built when the kinds of task #10611 exist. The real search reads such a result through trials. Requirements: the result's kind declares its tolerance, and the solve declares a tolerance for each unknown it decides from such a result; the duty Leo ruled, tested by perturbing the result within its tolerance on problems whose binding constraints are known; which node a search reads for an FEA call written inside a constraint's own expression. The body does not claim determinism.
+- **υ (#11859). A constraint or objective over a measured shape or an FEA result.** Named now and built when the kinds of task #10611 exist. The real search reads such a result through trials. Requirements: the result's kind declares its tolerance, and the solve declares a tolerance for each unknown it decides from such a result; the duty Leo ruled, tested by perturbing the result within its tolerance on problems whose binding constraints are known; which node a search reads for an FEA call written inside a constraint's own expression. The body does not claim determinism.
   *Signal:* the sweep's seven definitions move from blocked to an answer; the entry `nondeterministic-result-duty-away-from-the-edge` passes.
   *Prereqs:* ρ; task #10611 and the leaves its decomposition names.
 
-- **φ. Pose unknowns.** `at auto`, solved from realized shapes by the existing pose solver (`relate_solve`, which is public and takes realized data), proposed and then accepted by a trial (decision D4). The same requirements on tolerance and on the duty. A seed written inside an `auto` is used or reported.
+- **φ (#11860). Pose unknowns.** `at auto`, solved from realized shapes by the existing pose solver (`relate_solve`, which is public and takes realized data), proposed and then accepted by a trial (decision D4). The same requirements on tolerance and on the duty. A seed written inside an `auto` is used or reported.
   *Signal:* the sweep's 23 placements move from blocked to an answer.
   *Prereqs:* ρ; task #10611 and the leaves its decomposition names.
 
 **Phase 6. The documents, and the close.**
 
-- **χ₁. The contract and the language specification say what was ruled.** The rows of 5.13 that restate a ruling, through the merge queue.
+- **χ₁ (#11861). The contract and the language specification say what was ruled.** The rows of 5.13 that restate a ruling, through the merge queue.
   *Signal:* the amended sentences on main; the anchor lint and the keyword test pass.
   *Prereqs:* none.
 
-- **χ₂. The contract, the language specification and the instance plan say what Leo ruled of the specification.** The rows of 5.13 marked "after θ₁", in the words of his ruling at that gate, and the instance plan's section 5.6 and 5.4.
+- **χ₂ (#11862). The contract, the language specification and the instance plan say what Leo ruled of the specification.** The rows of 5.13 marked "after θ₁", in the words of his ruling at that gate, and the instance plan's section 5.6 and 5.4.
   *Signal:* the amended sentences on main.
   *Prereqs:* θ₁.
 
-- **ω. Close.** The terminal stamp of this PRD and its manifest, as the project's rule for a PRD's close requires.
+- **ω (#11863). Close.** The terminal stamp of this PRD and its manifest, as the project's rule for a PRD's close requires.
   *Signal:* the committed header.
   *Prereqs:* every other leaf.
 
@@ -704,7 +704,32 @@ The longest chain before the sweep: α, β, γ₁, γ₂, ε₂, ζ, λ, μ, ξ,
 
 ### 12.4 The manifest
 
-`docs/prds/solve-on-the-core.capability-manifest.md` and its YAML twin are written when this PRD is decomposed.
+`docs/prds/solve-on-the-core.capability-manifest.md` and its YAML twin were written when this PRD was decomposed. Each leaf's bindings are of five sorts: a capability the leaf builds, bound to a check that its word is in the runner's list, that a scenario's test exists, or that a file exists; a capability an earlier leaf builds; a capability of another plan's task; substrate on main, bound by a pointer; and a failure or a refusal the leaf makes fire, bound to the catalogue entry that pins it.
+
+### 12.5 What the decomposition changed
+
+The plan above was filed on 2026-12-13 by a team: three seats drafted the task records, one the capability manifest, and a critic read the batch against this text. Where a task differs from the text that Leo approved, this section says so, and the task is right. Nothing here changes a ruling or an expected answer.
+
+- **Two runs of one entry.** An entry that lists candidates is run with the reference as soon as every word it needs that is not a search's word is built; its run with the searches waits for every word but `nested-point`. A row is compared in each run that is ready: a real value exactly with the reference and, with the searches, within the tolerance a search states. The word `nested-point` gates rows and not a run: the row marked "before `nested-point` is built" is compared until leaf τ builds the word, and the rows that need it from then on. The runner's rule until now was that an entry runs only when every word it needs is built, under which most entries would not have met the reference before gate θ₁. Leaf α builds the change (section 5.11).
+- **Which entries are a leaf's signal** is computed from each entry's `Needs` line and the order of 12.3, and is in each task's text. Leaves γ₁, γ₂ and ε₁ release no entry on their own landing, because every entry that needs their word also needs `reference`, `objective` or a search's word: their signals are their scenarios (I7, I8) and a test of their own over the corpus's models, named in each task. Four entries have neither candidates nor a search's word and run when their words land: `structure-controlled-by-same-solve-unknown` at δ, `objectives-from-two-places-on-one-solve-refused` and `objective-undetermined-under-fitting-trial` at ζ, and `braces-constructor-auto-stays-compile-error`, which runs from α.
+- **An entry that needs the words of two leaves neither of which waits for the other** runs when the later of the two lands, and that leaf makes it pass or disputes it. Twenty entries that pin what a decision carries (`solve-report`, leaf η) and need a search are of this kind.
+- **Scenario names.** The ids H1, H2 and H3 of section 10 already name tests of the instance plan. This PRD's are `scenario_h1_solve` (η), `scenario_h2_solve` (δ) with `scenario_h2_solve_refusals` (ζ), and `scenario_h3_solve` (π₂).
+- **A word for leaf υ.** The entry `nondeterministic-result-duty-away-from-the-edge` needs the instance plan's word `geometry`, which task #10611's leaves build before υ can start. Leaf α adds a word `result-in-solve`, owned by υ, so that the entry waits for υ.
+- **A second mixed fixture.** Leaf ξ's signal names both tracked fixtures; the catalogue carries one. Leaf α adds the second (`tests/prd-gate/fixtures/discrete_mixed_money.ri`) as an entry with the answers its test asserts today, basis PROPOSED, needing `mixed-search`, `cost-forms` and `solve-report` beside the words its real and discrete unknowns need.
+- **Until a later leaf lands,** a part that needs it answers the failure "not built yet" naming that leaf's task: a written objective or the default before ζ; the default over real numbers before μ; a part mixing discrete and real unknowns before ξ.
+- **Settings.** One snapshot input per setting, read only by the bodies whose search uses it, so that a setting is in the key of the solves it bounds and no other. An entry's `[settings]` table names a setting by the name the table of leaf ι holds.
+- **What κ₁ makes public** in `reify-constraints` is listed in its task as a starting list, through re-exports at the crate's root, with the modules kept private; the leaf records the final list in 5.6.
+- **Counting trials.** The core's counters hold no count of views opened, and this PRD changes nothing in the core, so leaves ρ and σ count trials in the solve crate.
+- **Which rows of 5.13 each of χ₁ and χ₂ makes** is listed in their tasks. Only a change to Part A of the contract gets a row in its amendment log.
+- **Pose unknowns before leaf φ.** Leaf δ's planning node gives a group with a pose unknown the failure "not built yet" naming leaf φ's task, so in leaf ρ's table the 23 placements are in that class until φ lands, where 12.2 says "blocked"; a group that mixes pose and real unknowns names the decision task.
+- **Who makes the runner load an entry on the solve kinds.** Leaf δ, for every entry that needs a word of this PRD, because its one entry must answer from the planning node; leaf ε₂ then gives such an entry's candidates to the reference. Leaf β's seam includes a public way to load a program with snapshot inputs another crate defines, which the candidates and the settings use.
+- **The runner's side of an answer.** Leaf α's loader reads every expectation form; the comparison of a form with the host's answer is written by the leaf that builds that answer.
+- **Scenario I6** tests the public walk through the test solver, and is deleted with the test solver by leaf ε₃, which also moves the instance plan's solve scenarios (`scenario_s2` to `scenario_s10`) onto the reference.
+- **Scenario V5 for the cost margin** (leaf ν) shows that the margin is read from the setting: the value moves with it and back. The margin is not a count that ends a search, so no "none found" follows from it.
+- **Leaf σ adds a scenario** of an assembly with 1, 2, 4 and 8 nested solves after an unrelated edit, which is what core task #10894's trigger asks to see.
+- **Leaf ρ's escalation** carries four lists: unknowns that answer "none found" by a setting's limit; unknowns it cannot put in a class; unknowns the old engine decides and the sweep does not (section 16); and sources whose answer changes by a ruling.
+- **Gate θ₁ also brings** the three statements 5.13 marks "after θ₁", and the decisions of section 7 that rest on a PROPOSED statement of the specification (D6; D13 points 4 and 5).
+- **Citations of #10610 in source,** the design milestone that closes with this decomposition, are re-pointed by the leaf that edits each file: β in the instance crate, γ₁ in `sub_placement.rs`, λ in `reify-constraints`, α in the corpus's prose.
 
 ## 13. Every item of the specification, and the leaf that builds it
 
