@@ -501,6 +501,35 @@ class TestRegistration(EngineCase):
         self.assert_cannot_derive(self.registration(repo, "--base", "deadbeef"))
 
 
+PLAIN_FILES = ("plain/tests/suite/main.rs", "plain/tests/harness_p/main.rs", "plain/tests/flat.rs")
+
+
+class TestUnitCount(EngineCase):
+    """Both subcommands' SUMMARY units= counts the workspace's tests/harness_*/main.rs targets and nothing else"""
+
+    def fixture(self) -> FixtureRepo:
+        return FixtureRepo.create(
+            self.scratch,
+            {
+                "consol": package_manifest("consol", autotests=False, tests=CONSOL_ENTRIES),
+                "plain": package_manifest("plain"),
+            },
+            (*CONSOL_FILES, *PLAIN_FILES),
+        )
+
+    def assert_units(self, result, units: int) -> None:
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.fail_lines(result), [])
+        self.assert_grammar(result)
+        self.assertEqual(summary_counts(result.stdout)["units"], units, result.stdout)
+
+    def test_check_counts_harness_units_only(self):
+        self.assert_units(self.fixture().engine("check"), 2)
+
+    def test_check_registration_counts_the_same_units(self):
+        self.assert_units(self.fixture().engine("check-registration"), 2)
+
+
 # Floors, not pins: each is re-derived by `python3 scripts/harness_layout.py check`'s
 # SUMMARY line on the real checkout. `explicit` counts the crates that declare their
 # test targets (`autotests = false`): every consolidatable crate does.
