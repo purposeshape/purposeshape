@@ -184,13 +184,13 @@ Each such `auto` is one unknown per instance of the declaration, and it belongs 
 Two more placements are compile errors:
 
 - An `auto` at any binding site in a purpose's body, because a purpose decides nothing (§4.4).
-- In a sub's braces, `let x : T = auto`, and an `auto` as a constructor argument inside a member written there. The `auto` would be in the parent's text while the member is the sub's, so it would have no single owner. Write the `let` in the parent and pass it in. An assignment `bore = auto` in the braces stays valid: it is an argument written by the parent (§8.7).
+- In a sub's braces, `let x : T = auto`, and an `auto` as a constructor argument inside a member written there. For the `let`, the `auto` would be in the parent's text while the member is the sub's, so it would have no single owner: write the `let` in the parent and pass it in. The constructor argument is not accepted yet. An assignment `bore = auto` in the braces stays valid: it is an argument written by the parent (§8.7).
 
 `auto` is **not** a general expression operand. It may not appear as a function-call argument, inside an arithmetic or logical expression, in a `constraint`/`minimize`/`maximize` body, in a field `source`, or in a collection literal. These are parse errors, except a named function-call argument (`clamp(x: auto)`), which parses and is a compile error (`E_AUTO_NOT_AT_BINDING_SITE`). To bound a solver-delegated value, attach a constraint to the binding rather than embedding `auto` in an expression: write `length = auto, length > 2mm`, not `length = auto + 2mm`. (Reconciled 2026-05-26 with the grammar, which admits `auto` only at binding sites; see `docs/prds/auto-binding-site-positions.md`. The prior "anywhere a value expression is expected" wording over-promised relative to the parser.)
 
 **`auto` modes:**
 
-- **Strict `auto` (default):** Resolution requires the resolved value is well-determined -- either uniquely determined by constraints or uniquely optimal under the applicable objective. If the system cannot determine a unique best resolution, strict `auto` is an error.
+- **Strict `auto` (default):** Resolution requires the resolved value is well-determined -- either uniquely determined by constraints or uniquely optimal under the applicable objective. If several values are equally good, a strict `auto` has no value, and two of them are reported.
 - **Free `auto`:** Explicit opt-in for exploration. Returns a feasible solution and triggers a warning that the result is not uniquely determined.
 
 ```
@@ -2206,13 +2206,13 @@ structure def TreeBracket {
 
 **`undef` is NOT a valid termination mechanism.** `undef` means "not yet decided," not "structurally absent."
 
-**Resolution order:** Resolution does not cross recursive instance boundaries. Each instance resolves its own `auto` parameters independently. The evaluation graph resolves in dependency order (typically leaves first).
+**Resolution order:** Each instance resolves its own `auto` parameters independently. The evaluation graph resolves in dependency order (typically leaves first).
 
 **Candidate evaluation errors for `auto` resolution (three-category taxonomy):**
 
-1. **Candidate violates a constraint:** Normal solver operation. The candidate is pruned silently.
-2. **All candidates exhausted / no feasible region:** Resolution failure. Propagates as indeterminate with a diagnostic explaining which constraints could not be jointly satisfied.
-3. **Candidate triggers structural or type error:** Propagates as an error. This is a definition error, not a bad candidate -- it indicates a problem in the design itself rather than an infeasible parameter value.
+1. **Candidate violates a constraint:** Normal solver operation. A candidate that violates a constraint that counts is turned down, and a constraint the unknown cannot affect is checked against the result and reported.
+2. **All candidates exhausted / no feasible region:** The unknown has no value, with the constraints that stopped it named.
+3. **Candidate triggers structural or type error:** Propagates as an error. This is a definition error, not a bad candidate -- it indicates a problem in the design itself rather than an infeasible parameter value. A candidate whose trial runs into the limit on the depth of a path is turned down.
 
 ### 8.10 Guarded Declaration Reference Safety
 
