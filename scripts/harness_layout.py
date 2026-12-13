@@ -11,6 +11,9 @@ base revision with the working tree, reading only Cargo.toml files and git,
 and reports every standalone the tree adds to a package that has
 `autotests = false` on either side.
 
+SUMMARY units= counts harness units (tests/harness_<topic>/main.rs targets) of
+every package, in both subcommands.
+
 The layout it enforces is specified in docs/contributor/harness-layout-contract.md.
 
 Every verdict is one HARNESS_LAYOUT line at column 0 on stdout, ending with a
@@ -110,6 +113,36 @@ class Package:
     test_targets: tuple[TestTarget, ...]
 
 
+class TestPathKind(enum.Enum):
+    FLAT = "flat"
+    HARNESS_UNIT = "harness-unit"
+    DIR_UNIT = "dir-unit"
+
+
+@dataclass(frozen=True)
+class TestPath:
+    """A test target's path shape and the target name cargo infers from it."""
+
+    kind: TestPathKind
+    name: str
+
+
+def parse_test_path(rel: str) -> TestPath | None:
+    """A package-relative path's shape: tests/<stem>.rs, tests/<d>/main.rs, or None for neither."""
+    parts = PurePosixPath(rel).parts
+    if len(parts) == 2 and parts[0] == "tests" and parts[1].endswith(".rs"):
+        return TestPath(TestPathKind.FLAT, PurePosixPath(parts[1]).stem)
+    if len(parts) == 3 and parts[0] == "tests" and parts[2] == "main.rs":
+        harness = parts[1].startswith("harness_")
+        return TestPath(TestPathKind.HARNESS_UNIT if harness else TestPathKind.DIR_UNIT, parts[1])
+    return None
+
+
+def _is_harness_unit_rel(rel: str) -> bool:
+    parsed = parse_test_path(rel)
+    return parsed is not None and parsed.kind is TestPathKind.HARNESS_UNIT
+
+
 class InputError(Exception):
     """An input the engine reads is unreadable; `name` names it."""
 
@@ -196,25 +229,26 @@ def _in_package(package_dir: str, rel: str) -> str:
     return rel if package_dir == "." else f"{package_dir}/{rel}"
 
 
-def _package_tests_rel(package_dir: str, path: str) -> str | None:
-    """`path` relative to the package's tests/ dir, or None when it lies outside it."""
-    prefix = _in_package(package_dir, "tests/")
-    return path[len(prefix):] if path.startswith(prefix) else None
+def _package_relative(package_dir: str, path: str) -> str | None:
+    """A workspace-relative `path` relative to the package dir, or None when it lies outside the package."""
+    if package_dir == ".":
+        return path
+    try:
+        return PurePosixPath(path).relative_to(package_dir).as_posix()
+    except ValueError:
+        return None
 
 
 def is_test_file(package_dir: str, path: str) -> bool:
     """A file cargo would take as a test target: tests/<f>.rs or tests/<d>/main.rs."""
-    rel = _package_tests_rel(package_dir, path)
-    if rel is None:
-        return False
-    parts = rel.split("/")
-    return (len(parts) == 1 and parts[0].endswith(".rs")) or (len(parts) == 2 and parts[1] == "main.rs")
+    rel = _package_relative(package_dir, path)
+    return rel is not None and parse_test_path(rel) is not None
 
 
 def is_harness_unit(package_dir: str, path: str) -> bool:
-    """A test target rooted at tests/<d>/main.rs."""
-    rel = _package_tests_rel(package_dir, path)
-    return rel is not None and len(rel.split("/")) == 2 and rel.endswith("/main.rs")
+    """A test target at tests/harness_<topic>/main.rs."""
+    rel = _package_relative(package_dir, path)
+    return rel is not None and _is_harness_unit_rel(rel)
 
 
 def registered_violations(
@@ -235,40 +269,21 @@ def registered_violations(
     return tuple(violations)
 
 
-def _entry_parts(entry: dict) -> tuple[str, ...]:
-    path = entry.get("path")
-    return PurePosixPath(path).parts if isinstance(path, str) else ()
-
-
 def _has_path(entry: dict) -> bool:
     return "path" in entry
 
 
-def _has_test_path_shape(parts: tuple[str, ...]) -> bool:
-    flat = len(parts) == 2 and parts[1].endswith(".rs")
-    unit = len(parts) == 3 and parts[2] == "main.rs"
-    return bool(parts) and parts[0] == "tests" and (flat or unit)
-
-
-def _name_is_stem(entry: dict, parts: tuple[str, ...]) -> bool:
-    stem = parts[1] if len(parts) == 3 else PurePosixPath(parts[1]).stem
-    return entry.get("name") == stem
-
-
-def _unit_is_harness(parts: tuple[str, ...]) -> bool:
-    return len(parts) == 2 or parts[1].startswith("harness_")
-
-
 def entry_defect(entry: dict) -> Shape | None:
     """The first shape rule an explicit [[test]] entry breaks, checked in order."""
-    parts = _entry_parts(entry)
     if not _has_path(entry):
         return Shape.MISSING_PATH
-    if not _has_test_path_shape(parts):
+    path = entry["path"]
+    parsed = parse_test_path(path) if isinstance(path, str) else None
+    if parsed is None:
         return Shape.PATH_SHAPE
-    if not _name_is_stem(entry, parts):
+    if entry.get("name") != parsed.name:
         return Shape.NAME_MISMATCH
-    if not _unit_is_harness(parts):
+    if parsed.kind is TestPathKind.DIR_UNIT:
         return Shape.UNIT_NOT_HARNESS
     return None
 
@@ -432,23 +447,10 @@ ABSENT_SIDE = RegistrationSide(ABSENT, True, frozenset(), 0)
 GLOB_CHARACTERS = frozenset("*?[")
 
 
-def _is_unit_path(parts: tuple[str, ...]) -> bool:
-    return (
-        len(parts) == 3
-        and parts[0] == "tests"
-        and parts[1].startswith("harness_")
-        and parts[2] == "main.rs"
-    )
-
-
 def _entry_path(entry: dict) -> str:
     """An entry's path, or cargo's first inference for a pathless entry: tests/<name>.rs."""
     path = entry.get("path")
     return path if isinstance(path, str) else f"tests/{entry.get('name')}.rs"
-
-
-def _discovered_name(parts: tuple[str, ...]) -> str:
-    return parts[1] if len(parts) == 3 else PurePosixPath(parts[1]).stem
 
 
 def registration_side(package_dir: str, manifest: dict, discovered: Iterable[str]) -> RegistrationSide:
@@ -462,18 +464,21 @@ def registration_side(package_dir: str, manifest: dict, discovered: Iterable[str
         raise InputError(f"{package_dir}/Cargo.toml", "no package.name") from error
     autotests = not is_explicit(manifest)
     targets = {
-        PurePosixPath(_entry_path(entry)).parts: entry.get("name", ABSENT)
+        PurePosixPath(_entry_path(entry)).as_posix(): entry.get("name", ABSENT)
         for entry in manifest.get("test", [])
     }
     if autotests:
         for rel in discovered:
-            targets.setdefault(PurePosixPath(rel).parts, _discovered_name(PurePosixPath(rel).parts))
+            parsed = parse_test_path(rel)
+            if parsed is not None:
+                targets.setdefault(PurePosixPath(rel).as_posix(), parsed.name)
     standalones = frozenset(
-        Standalone(str(name), _in_package(package_dir, "/".join(parts)))
-        for parts, name in targets.items()
-        if not _is_unit_path(parts)
+        Standalone(str(name), _in_package(package_dir, rel))
+        for rel, name in targets.items()
+        if not _is_harness_unit_rel(rel)
     )
-    return RegistrationSide(crate, autotests, standalones, len(targets) - len(standalones))
+    units = sum(_is_harness_unit_rel(rel) for rel in targets)
+    return RegistrationSide(crate, autotests, standalones, units)
 
 
 def registration_violations(
@@ -515,7 +520,7 @@ def _member_dirs(root_manifest: dict, name: str) -> frozenset[str]:
 
 def _discovery(paths: Iterable[str]) -> tuple[str, ...]:
     """The test-file paths among `paths` (relative to a package): tests/<f>.rs and tests/<d>/main.rs."""
-    return tuple(path for path in paths if is_test_file(".", path))
+    return tuple(path for path in paths if parse_test_path(path) is not None)
 
 
 class BaseRevision:
@@ -579,7 +584,7 @@ def check_registration(root: Path, base: str) -> Report:
     scoped = [side for side in tree_view.values() if not side.autotests]
     return Report(
         registration_violations(base_view, tree_view, base),
-        units=sum(side.units for side in scoped),
+        units=sum(side.units for side in tree_view.values()),
         counts=(
             ("packages", len(tree_view)),
             ("explicit", len(scoped)),
