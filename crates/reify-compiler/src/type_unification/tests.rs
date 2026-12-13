@@ -609,9 +609,9 @@ fn unify_nested_placeholder_does_not_mask_a_concrete_mismatch() {
     );
 }
 
-// The merge walks every constructor the `eq_modulo_placeholders` guard walks, so
-// a placeholder nested under a non-`Applied` head (here `Option`) also takes the
-// known side, and the conflict that follows is order-independent.
+// `merge_modulo_placeholders` walks every constructor, so a placeholder nested
+// under a non-`Applied` head (here `Option`) also takes the known side, and the
+// conflict that follows is order-independent.
 
 fn option_of(inner: Type) -> Type {
     Type::Option(Box::new(inner))

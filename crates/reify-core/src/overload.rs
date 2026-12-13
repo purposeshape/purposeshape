@@ -525,7 +525,9 @@ pub(crate) fn heads_unifiable(param: &Type, arg: &Type) -> bool {
 /// otherwise-equal types unequal.
 ///
 /// This is the identity relation tier 1 is built from, not itself a ladder
-/// tier, so a ladder consumer calls [`slot_matches_exact_tier`].
+/// tier, so a ladder consumer calls [`slot_matches_exact_tier`]. Its
+/// merging reading, which keeps each slot's known side, is
+/// [`merge_modulo_placeholders`].
 ///
 /// Contrast `heads_unifiable`, the head tier's walk: it also treats a user
 /// type-param PARAM and a `ScalarParam` as wildcards and matches an `Applied`
@@ -636,6 +638,164 @@ pub fn eq_modulo_placeholders(a: &Type, b: &Type) -> bool {
 /// [`eq_modulo_placeholders`] pairwise over two equal-length type lists.
 fn all_eq_modulo_placeholders(xs: &[Type], ys: &[Type]) -> bool {
     xs.iter().zip(ys).all(|(x, y)| eq_modulo_placeholders(x, y))
+}
+
+/// The type that `existing` and `incoming` agree on once R1 placeholder slots
+/// are read as unknown: each slot keeps its known side, and where both sides
+/// hold a placeholder `existing`'s is kept. `None` exactly when the two are
+/// not [`eq_modulo_placeholders`].
+///
+/// One walk both decides the relation and builds the merge, so a constructor
+/// pair it does not know is `None` (a conflict the caller reports), never a
+/// merge that silently drops a known slot. Unification's rebinding of a type
+/// parameter is its consumer.
+///
+/// It decides the same relation as [`eq_modulo_placeholders`], which stays a
+/// separate, allocation-free walk for the ladder's hot path. The two are
+/// pinned to agree on every row of that function's test corpus in both
+/// argument orders, and cross-checked here in debug builds.
+pub fn merge_modulo_placeholders(existing: &Type, incoming: &Type) -> Option<Type> {
+    let merged = merge_slots(existing, incoming);
+    debug_assert_eq!(
+        merged.is_some(),
+        eq_modulo_placeholders(existing, incoming),
+        "merge_modulo_placeholders and eq_modulo_placeholders disagree on \
+         existing={existing:?}, incoming={incoming:?}"
+    );
+    merged
+}
+
+/// [`merge_modulo_placeholders`]'s walk, over the constructor pairs
+/// [`eq_modulo_placeholders`] walks.
+fn merge_slots(a: &Type, b: &Type) -> Option<Type> {
+    if a == b || b.is_unbound_placeholder() {
+        return Some(a.clone());
+    }
+    if a.is_unbound_placeholder() {
+        return Some(b.clone());
+    }
+    let one = |x: &Type, y: &Type| merge_slots(x, y).map(Box::new);
+    let all = |xs: &[Type], ys: &[Type]| -> Option<Vec<Type>> {
+        if xs.len() != ys.len() {
+            return None;
+        }
+        xs.iter().zip(ys).map(|(x, y)| merge_slots(x, y)).collect()
+    };
+    let merged = match (a, b) {
+        (Type::List(x), Type::List(y)) => Type::List(one(x, y)?),
+        (Type::Set(x), Type::Set(y)) => Type::Set(one(x, y)?),
+        (Type::Keyed(x), Type::Keyed(y)) => Type::Keyed(one(x, y)?),
+        (Type::Option(x), Type::Option(y)) => Type::Option(one(x, y)?),
+        (Type::Complex(x), Type::Complex(y)) => Type::Complex(one(x, y)?),
+        (Type::Range(x), Type::Range(y)) => Type::Range(one(x, y)?),
+        (Type::Map(xk, xv), Type::Map(yk, yv)) => Type::Map(one(xk, yk)?, one(xv, yv)?),
+        (
+            Type::Field {
+                domain: xd,
+                codomain: xc,
+            },
+            Type::Field {
+                domain: yd,
+                codomain: yc,
+            },
+        ) => Type::Field {
+            domain: one(xd, yd)?,
+            codomain: one(xc, yc)?,
+        },
+        (
+            Type::Function {
+                params: xp,
+                return_type: xr,
+            },
+            Type::Function {
+                params: yp,
+                return_type: yr,
+            },
+        ) => Type::Function {
+            params: all(xp, yp)?,
+            return_type: one(xr, yr)?,
+        },
+        (
+            Type::Point {
+                n: xn,
+                quantity: xq,
+            },
+            Type::Point {
+                n: yn,
+                quantity: yq,
+            },
+        ) if xn == yn => Type::Point {
+            n: *xn,
+            quantity: one(xq, yq)?,
+        },
+        (
+            Type::Vector {
+                n: xn,
+                quantity: xq,
+            },
+            Type::Vector {
+                n: yn,
+                quantity: yq,
+            },
+        ) if xn == yn => Type::Vector {
+            n: *xn,
+            quantity: one(xq, yq)?,
+        },
+        (
+            Type::Tensor {
+                rank: xr,
+                n: xn,
+                quantity: xq,
+            },
+            Type::Tensor {
+                rank: yr,
+                n: yn,
+                quantity: yq,
+            },
+        ) if xr == yr && xn == yn => Type::Tensor {
+            rank: *xr,
+            n: *xn,
+            quantity: one(xq, yq)?,
+        },
+        (
+            Type::Matrix {
+                m: xm,
+                n: xn,
+                quantity: xq,
+            },
+            Type::Matrix {
+                m: ym,
+                n: yn,
+                quantity: yq,
+            },
+        ) if xm == ym && xn == yn => Type::Matrix {
+            m: *xm,
+            n: *xn,
+            quantity: one(xq, yq)?,
+        },
+        (Type::Union(x), Type::Union(y)) => Type::Union(all(x, y)?),
+        (Type::Applied { name: xn, args: x }, Type::Applied { name: yn, args: y }) if xn == yn => {
+            Type::Applied {
+                name: xn.clone(),
+                args: all(x, y)?,
+            }
+        }
+        (
+            Type::Projection {
+                base: xb,
+                member: xm,
+            },
+            Type::Projection {
+                base: yb,
+                member: ym,
+            },
+        ) if xm == ym => Type::Projection {
+            base: one(xb, yb)?,
+            member: xm.clone(),
+        },
+        _ => return None,
+    };
+    Some(merged)
 }
 
 /// D4's subject: a BARE user-declared type parameter — never an R1 placeholder.
@@ -1227,6 +1387,28 @@ mod tests {
         let force = || Type::Scalar {
             dimension: crate::DimensionVector::FORCE,
         };
+        let set = |t: Type| Type::Set(Box::new(t));
+        let keyed = |t: Type| Type::Keyed(Box::new(t));
+        let complex = |t: Type| Type::Complex(Box::new(t));
+        let range = |t: Type| Type::Range(Box::new(t));
+        let point = |n: usize, quantity: Type| Type::Point {
+            n,
+            quantity: Box::new(quantity),
+        };
+        let tensor = |rank: usize, quantity: Type| Type::Tensor {
+            rank,
+            n: 3,
+            quantity: Box::new(quantity),
+        };
+        let matrix = |m: usize, quantity: Type| Type::Matrix {
+            m,
+            n: 3,
+            quantity: Box::new(quantity),
+        };
+        let projection = |base: Type, member: &str| Type::Projection {
+            base: Box::new(base),
+            member: member.to_string(),
+        };
         vec![
             (Type::length(), Type::length(), true, "identical concrete"),
             (Type::length(), force(), false, "different concrete"),
@@ -1349,6 +1531,118 @@ mod tests {
                 false,
                 "Applied vs bare Enum is not equality",
             ),
+            (
+                res(Type::length(), ph("E")),
+                res(ph("T"), Type::String),
+                true,
+                "placeholders on both sides, in different slots",
+            ),
+            (
+                res(force(), ph("E")),
+                res(ph("T"), Type::Int),
+                true,
+                "placeholders on both sides, every slot filled from one side",
+            ),
+            (
+                opt(res(Type::length(), ph("E"))),
+                opt(res(Type::length(), Type::String)),
+                true,
+                "placeholder nested two constructors deep",
+            ),
+            (
+                opt(res(Type::length(), ph("E"))),
+                opt(res(force(), Type::String)),
+                false,
+                "placeholder nested two constructors deep, sibling disagrees",
+            ),
+            (set(ph("T")), set(Type::Int), true, "Set slot"),
+            (set(Type::Bool), set(Type::Int), false, "Set slot disagrees"),
+            (keyed(ph("T")), keyed(Type::Int), true, "Keyed slot"),
+            (
+                keyed(Type::Bool),
+                keyed(Type::Int),
+                false,
+                "Keyed slot disagrees",
+            ),
+            (
+                complex(ph("Q")),
+                complex(Type::length()),
+                true,
+                "Complex slot",
+            ),
+            (
+                complex(force()),
+                complex(Type::length()),
+                false,
+                "Complex slot disagrees",
+            ),
+            (range(ph("Q")), range(Type::length()), true, "Range slot"),
+            (
+                range(force()),
+                range(Type::length()),
+                false,
+                "Range slot disagrees",
+            ),
+            (
+                point(3, ph("Q")),
+                point(3, Type::length()),
+                true,
+                "Point quantity slot",
+            ),
+            (
+                point(3, ph("Q")),
+                point(2, Type::length()),
+                false,
+                "Point of a different n",
+            ),
+            (
+                tensor(2, ph("Q")),
+                tensor(2, Type::length()),
+                true,
+                "Tensor quantity slot",
+            ),
+            (
+                tensor(2, ph("Q")),
+                tensor(1, Type::length()),
+                false,
+                "Tensor of a different rank",
+            ),
+            (
+                matrix(3, ph("Q")),
+                matrix(3, Type::length()),
+                true,
+                "Matrix quantity slot",
+            ),
+            (
+                matrix(3, ph("Q")),
+                matrix(2, Type::length()),
+                false,
+                "Matrix of a different m",
+            ),
+            (
+                Type::Union(vec![ph("A"), Type::Int]),
+                Type::Union(vec![Type::String, Type::Int]),
+                true,
+                "Union arm slot",
+            ),
+            (
+                Type::Union(vec![ph("A"), Type::Int]),
+                Type::Union(vec![Type::String, Type::Int, Type::Bool]),
+                false,
+                "Union of a different length",
+            ),
+            (
+                projection(ph("S"), "Output"),
+                projection(Type::StructureRef("Box".to_string()), "Output"),
+                true,
+                "Projection base slot",
+            ),
+            (
+                projection(ph("S"), "Output"),
+                projection(Type::StructureRef("Box".to_string()), "Input"),
+                false,
+                "Projection of a different member",
+            ),
         ]
     }
 
@@ -1361,6 +1655,76 @@ mod tests {
                 "eq_modulo_placeholders on `{label}`: a={a:?}, b={b:?}"
             );
         }
+    }
+
+    // ── `merge_modulo_placeholders`: the merging reading of the same relation ─
+
+    /// Every corpus row, in both argument orders: the merge exists exactly when
+    /// `eq_modulo_placeholders` holds, the merged type still equals both inputs
+    /// modulo placeholders, and no known slot of either input is lost. Where
+    /// one input carries no type parameter at all, every placeholder of the
+    /// other is filled from it, so the merge IS that input.
+    #[test]
+    fn merge_modulo_placeholders_agrees_with_eq_on_corpus_in_both_orders() {
+        for (a, b, expected, label) in &eq_modulo_placeholders_corpus() {
+            for (existing, incoming) in [(a, b), (b, a)] {
+                let merged = super::merge_modulo_placeholders(existing, incoming);
+                assert_eq!(
+                    merged.is_some(),
+                    *expected,
+                    "merge_modulo_placeholders on `{label}`: existing={existing:?}, \
+                     incoming={incoming:?}"
+                );
+                let Some(merged) = merged else { continue };
+                for input in [existing, incoming] {
+                    assert!(
+                        super::eq_modulo_placeholders(&merged, input),
+                        "`{label}`: merged {merged:?} is not equal to input {input:?}"
+                    );
+                    assert_eq!(
+                        super::merge_modulo_placeholders(&merged, input).as_ref(),
+                        Some(&merged),
+                        "`{label}`: merged {merged:?} lost a known slot of {input:?}"
+                    );
+                    if !super::type_carries_type_param(input) {
+                        assert_eq!(
+                            &merged, input,
+                            "`{label}`: a placeholder-free input must fill every slot"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn merge_modulo_placeholders_takes_each_slots_known_side() {
+        assert_eq!(
+            super::merge_modulo_placeholders(
+                &res(Type::length(), ph("E")),
+                &res(ph("T"), Type::String)
+            ),
+            Some(res(Type::length(), Type::String))
+        );
+        assert_eq!(
+            super::merge_modulo_placeholders(
+                &res(ph("T"), Type::String),
+                &res(Type::length(), ph("E"))
+            ),
+            Some(res(Type::length(), Type::String))
+        );
+    }
+
+    #[test]
+    fn merge_modulo_placeholders_keeps_existing_placeholder_against_a_placeholder() {
+        assert_eq!(
+            super::merge_modulo_placeholders(&ph("T"), &ph("E")),
+            Some(ph("T"))
+        );
+        assert_eq!(
+            super::merge_modulo_placeholders(&res(ph("T"), Type::Int), &res(ph("E"), Type::Int)),
+            Some(res(ph("T"), Type::Int))
+        );
     }
 
     // ── `type_carries_*` predicate coverage ──────────────────────────────────

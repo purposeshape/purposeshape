@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 
 use reify_core::Type;
-use reify_core::overload::eq_modulo_placeholders;
+use reify_core::overload::merge_modulo_placeholders;
 
 /// Returns `true` when `t` (or any type nested within it) is a
 /// `Type::TypeParam` whose name is a member of `conflicted`.
@@ -121,103 +121,6 @@ pub(crate) struct TypeArgConflict {
     pub(crate) incoming: Type,
 }
 
-/// The more informative of two types that are [`eq_modulo_placeholders`]:
-/// an R1 placeholder slot on either side takes the other side's slot.
-///
-/// Walks exactly the constructor pairs `eq_modulo_placeholders` walks, so the
-/// guard and the merge describe one relation. Called only when that guard
-/// holds, so the shapes agree at every level; a leaf pair is equal, and keeps
-/// `existing`.
-fn merge_placeholder_slots(existing: &Type, arg: &Type) -> Type {
-    if existing.is_unbound_placeholder() {
-        return arg.clone();
-    }
-    if arg.is_unbound_placeholder() {
-        return existing.clone();
-    }
-    let merge = |x: &Type, y: &Type| Box::new(merge_placeholder_slots(x, y));
-    let merge_all = |xs: &[Type], ys: &[Type]| -> Vec<Type> {
-        xs.iter()
-            .zip(ys)
-            .map(|(x, y)| merge_placeholder_slots(x, y))
-            .collect()
-    };
-    match (existing, arg) {
-        (Type::List(x), Type::List(y)) => Type::List(merge(x, y)),
-        (Type::Set(x), Type::Set(y)) => Type::Set(merge(x, y)),
-        (Type::Keyed(x), Type::Keyed(y)) => Type::Keyed(merge(x, y)),
-        (Type::Option(x), Type::Option(y)) => Type::Option(merge(x, y)),
-        (Type::Complex(x), Type::Complex(y)) => Type::Complex(merge(x, y)),
-        (Type::Range(x), Type::Range(y)) => Type::Range(merge(x, y)),
-        (Type::Map(xk, xv), Type::Map(yk, yv)) => Type::Map(merge(xk, yk), merge(xv, yv)),
-        (
-            Type::Field {
-                domain: xd,
-                codomain: xc,
-            },
-            Type::Field {
-                domain: yd,
-                codomain: yc,
-            },
-        ) => Type::Field {
-            domain: merge(xd, yd),
-            codomain: merge(xc, yc),
-        },
-        (
-            Type::Function {
-                params: xp,
-                return_type: xr,
-            },
-            Type::Function {
-                params: yp,
-                return_type: yr,
-            },
-        ) => Type::Function {
-            params: merge_all(xp, yp),
-            return_type: merge(xr, yr),
-        },
-        (Type::Point { n, quantity: xq }, Type::Point { quantity: yq, .. }) => Type::Point {
-            n: *n,
-            quantity: merge(xq, yq),
-        },
-        (Type::Vector { n, quantity: xq }, Type::Vector { quantity: yq, .. }) => Type::Vector {
-            n: *n,
-            quantity: merge(xq, yq),
-        },
-        (
-            Type::Tensor {
-                rank,
-                n,
-                quantity: xq,
-            },
-            Type::Tensor { quantity: yq, .. },
-        ) => Type::Tensor {
-            rank: *rank,
-            n: *n,
-            quantity: merge(xq, yq),
-        },
-        (Type::Matrix { m, n, quantity: xq }, Type::Matrix { quantity: yq, .. }) => {
-            Type::Matrix {
-                m: *m,
-                n: *n,
-                quantity: merge(xq, yq),
-            }
-        }
-        (Type::Union(xs), Type::Union(ys)) => Type::Union(merge_all(xs, ys)),
-        (Type::Applied { name, args: xs }, Type::Applied { args: ys, .. }) => Type::Applied {
-            name: name.clone(),
-            args: merge_all(xs, ys),
-        },
-        (Type::Projection { base: xb, member }, Type::Projection { base: yb, .. }) => {
-            Type::Projection {
-                base: merge(xb, yb),
-                member: member.clone(),
-            }
-        }
-        _ => existing.clone(),
-    }
-}
-
 /// Conservative, single-pass structural unification of a generic function's
 /// declared parameter type against a concrete argument type.
 ///
@@ -239,11 +142,12 @@ fn merge_placeholder_slots(existing: &Type, arg: &Type) -> Type {
 /// **R1 placeholders** ([`Type::unbound_placeholder`], PRD
 /// docs/prds/v0_6/generic-enum-type-arg-retention.md §6 R1(c)) unify with
 /// anything, another placeholder included, and never conflict. A declared-side
-/// placeholder binds nothing; a placeholder binding yields to any other incoming
-/// type; an incoming placeholder never displaces a binding; a binding that agrees
-/// with the incoming type once nested placeholder slots are read as unknown
-/// merges with it slot by slot. User type params keep the conflict rule. Pinned
-/// by the `unify_*placeholder*` tests in `type_unification/tests.rs`.
+/// placeholder binds nothing. A binding and an incoming type that agree once
+/// placeholder slots are read as unknown, at any depth, become their
+/// [`merge_modulo_placeholders`]: each slot keeps its known side, so a
+/// placeholder binding yields to any other incoming type and an incoming
+/// placeholder never displaces a binding. User type params keep the conflict
+/// rule. Pinned by the `unify_*placeholder*` tests in `type_unification/tests.rs`.
 ///
 /// **β note — `Applied` vs `StructureRef` (task 4602):** `Applied{"C", [T]}`
 /// unified against a bare `StructureRef("C")` hits the
@@ -287,47 +191,32 @@ pub(crate) fn unify(
         // still hard-conflict even when one of them is such a headed type.
         // `type_unification/tests.rs::unify_concrete_vs_headed_concrete_still_conflicts`
         // pins that boundary with a negative-path proof.
-        (Type::TypeParam(p), _) => match subst.get(p) {
-            None => {
+        (Type::TypeParam(p), _) => {
+            let Some(existing) = subst.get(p) else {
                 subst.insert(p.clone(), arg.clone());
-                Ok(())
-            }
-            Some(existing) if existing == arg => Ok(()),
-            // R1: an incoming placeholder never displaces a binding.
-            Some(_) if arg.is_unbound_placeholder() => Ok(()),
-            // R1: a placeholder binding yields to any other incoming type.
-            Some(existing) if existing.is_unbound_placeholder() => {
-                subst.insert(p.clone(), arg.clone());
-                Ok(())
-            }
-            // R1, nested: the two sides agree once placeholder slots are read
-            // as unknown, so merge them, each slot keeping its known side.
-            Some(existing) if eq_modulo_placeholders(existing, arg) => {
-                let merged = merge_placeholder_slots(existing, arg);
+                return Ok(());
+            };
+            // Identity and R1 at any depth: one walk decides that the two
+            // sides agree and builds the binding they agree on.
+            if let Some(merged) = merge_modulo_placeholders(existing, arg) {
                 subst.insert(p.clone(), merged);
-                Ok(())
+                return Ok(());
             }
-            // Erased existing yields to concrete incoming: upgrade the binding.
-            Some(existing)
-                if matches!(existing, Type::TypeParam(_))
-                    && !matches!(arg, Type::TypeParam(_)) =>
-            {
-                subst.insert(p.clone(), arg.clone());
-                Ok(())
+            match (existing, arg) {
+                // Erased existing yields to concrete incoming: upgrade the binding.
+                (Type::TypeParam(_), incoming) if !matches!(incoming, Type::TypeParam(_)) => {
+                    subst.insert(p.clone(), arg.clone());
+                    Ok(())
+                }
+                // Concrete existing absorbs an erased incoming: keep the concrete.
+                (known, Type::TypeParam(_)) if !matches!(known, Type::TypeParam(_)) => Ok(()),
+                _ => Err(TypeArgConflict {
+                    param: p.clone(),
+                    existing: existing.clone(),
+                    incoming: arg.clone(),
+                }),
             }
-            // Concrete existing absorbs an erased incoming: keep the concrete.
-            Some(existing)
-                if !matches!(existing, Type::TypeParam(_))
-                    && matches!(arg, Type::TypeParam(_)) =>
-            {
-                Ok(())
-            }
-            Some(existing) => Err(TypeArgConflict {
-                param: p.clone(),
-                existing: existing.clone(),
-                incoming: arg.clone(),
-            }),
-        },
+        }
 
         // Single-inner-Type constructors: recurse on the child.
         (Type::List(d), Type::List(a))
