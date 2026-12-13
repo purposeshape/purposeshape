@@ -1723,16 +1723,39 @@ describe("observeThenExtras — (p) the READ ORDER contract the driver cannot st
     });
   });
 
-  it("surfaces a REJECTING thunk as a record, not as an exception", async () => {
-    const out = await observeThenExtras(
-      async () => AFTER_RAIL_SPAN,
-      async () => {
-        throw new Error("store_state went away");
-      },
-    );
-    const verdict = checkRailLengtheningGate(out) as Verdict;
-    expect(forGate(verdict.failures, "read-order")).toHaveLength(1);
-    expect(forGate(verdict.failures, "read-order")[0]!.field).toBe("extras");
+  // A thunk that ran and failed is a failed READ, not a read-order problem: the
+  // seam hands its own error back to the caller, who decides what it means.
+  class ReadFailed extends Error {}
+
+  it("rejects with a REJECTING `observe`'s own error, and never gathers the extras", async () => {
+    trace.length = 0;
+    const err = new ReadFailed("engine_state went away");
+    await expect(
+      observeThenExtras(async () => {
+        throw err;
+      }, recorded("extras", {})),
+    ).rejects.toBe(err);
+    // The extras include B2's disk-writing save: a failed observation must
+    // never be followed by them.
+    expect(trace).not.toContain("extras:start");
+  });
+
+  it("rejects with a REJECTING extras thunk's own error", async () => {
+    const err = new ReadFailed("store_state went away");
+    await expect(
+      observeThenExtras(async () => BASELINE, async () => {
+        throw err;
+      }),
+    ).rejects.toBe(err);
+  });
+
+  it("rejects with a SYNCHRONOUSLY throwing `observe`'s own error", async () => {
+    const err = new ReadFailed("transport dropped");
+    await expect(
+      observeThenExtras(() => {
+        throw err;
+      }),
+    ).rejects.toBe(err);
   });
 
   it("surfaces a non-thunk `observe` as a record naming THAT argument", async () => {
@@ -1741,7 +1764,7 @@ describe("observeThenExtras — (p) the READ ORDER contract the driver cannot st
     expect(forGate(verdict.failures, "read-order")[0]!.field).toBe("observe");
   });
 
-  it("never rejects, for ANY pair of arguments", async () => {
+  it("never rejects for any NON-THUNK argument", async () => {
     const hostile = [null, undefined, 0, "", [], {}, { error: "boom" }, Symbol("x")];
     for (const observe of hostile) {
       for (const extras of hostile) {
