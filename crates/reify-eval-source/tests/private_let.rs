@@ -5,7 +5,7 @@
 
 use std::path::Path;
 
-use reify_core::{DiagnosticCode, Severity};
+use reify_core::{Diagnostic, DiagnosticCode, Severity};
 use reify_eval_source::SourceOutput;
 
 mod common;
@@ -15,12 +15,19 @@ fn lowered(source: &str) -> SourceOutput {
     accepted(Path::new("private_let.ri"), source)
 }
 
-/// The message of every error in `output`, each a private-let read.
-fn error_messages(output: &SourceOutput) -> Vec<String> {
+/// Every error in `output`.
+fn errors(output: &SourceOutput) -> Vec<&Diagnostic> {
     output
         .diagnostics
         .iter()
         .filter(|d| d.severity == Severity::Error)
+        .collect()
+}
+
+/// The message of every error in `output`, each a private-let read.
+fn error_messages(output: &SourceOutput) -> Vec<String> {
+    errors(output)
+        .into_iter()
         .map(|d| {
             assert_eq!(
                 d.code,
@@ -30,6 +37,16 @@ fn error_messages(output: &SourceOutput) -> Vec<String> {
             d.message.clone()
         })
         .collect()
+}
+
+/// The text of `source` that `diagnostic`'s first label marks.
+fn marked<'s>(source: &'s str, diagnostic: &Diagnostic) -> &'s str {
+    let span = diagnostic
+        .labels
+        .first()
+        .unwrap_or_else(|| panic!("the diagnostic marks a site: {diagnostic:#?}"))
+        .span;
+    &source[span.start as usize..span.end as usize]
 }
 
 /// The names of `Asm`'s members that have a unit.
@@ -140,9 +157,81 @@ fn a_function_body_that_reads_a_private_let_is_one_error_naming_the_function() {
          `pub let`"
     );
     assert_eq!(
+        errors(&output)
+            .iter()
+            .map(|d| marked(&source, d))
+            .collect::<Vec<_>>(),
+        ["f(Plate(t: 1mm))"],
+        "the read is reported at `x`'s expression, the first unit that reaches `f`"
+    );
+    assert_eq!(
         asm_members_with_units(&output),
         ["x", "y", "w"],
         "a member whose unit reaches a function reading a private `let` keeps its unit"
+    );
+}
+
+#[test]
+fn a_read_in_a_function_bodys_let_is_one_error_naming_the_function() {
+    let source = format!(
+        "{PLATE}\
+         fn f(p : Plate) -> Area {{ let a = p.area; a }}\n\
+         structure def Asm {{\n    \
+             let x = f(Plate(t: 1mm))\n\
+         }}\n"
+    );
+    assert_eq!(
+        error_messages(&lowered(&source)),
+        vec![function_read("f")],
+        "`f`'s `let` is its text"
+    );
+}
+
+#[test]
+fn a_read_in_a_function_parameters_default_is_one_error_naming_the_function() {
+    let source = format!(
+        "{PLATE}\
+         fn f(a : Area = Plate(t: 1mm).area) -> Area {{ a }}\n\
+         structure def Asm {{\n    \
+             let x = f(1mm * 1mm)\n\
+         }}\n"
+    );
+    assert_eq!(
+        error_messages(&lowered(&source)),
+        vec![function_read("f")],
+        "`f`'s parameter's default is its text, walked though the call passes the argument"
+    );
+}
+
+#[test]
+fn a_specialisations_read_and_a_read_in_a_function_it_reaches_at_one_site_are_two_errors() {
+    let source = format!(
+        "{PLATE}\
+         fn f(p : Plate) -> Area {{ p.area }}\n\
+         trait Seal {{}}\n\
+         structure def GasketSeal : Seal {{ param thickness : Real = 2.0 }}\n\
+         structure def Gen<S: Seal> {{\n    \
+             param s : S\n    \
+             let x = f(Plate(t: 1mm)) + Plate(t: 2mm).area\n\
+         }}\n\
+         structure def Asm {{\n    \
+             sub g : Gen<GasketSeal>\n\
+         }}\n"
+    );
+    let output = lowered(&source);
+    assert_eq!(
+        error_messages(&output),
+        vec![private_read("x"), function_read("f")],
+        "`x` reads it through a value and `f` in its text; a specialisation's reports \
+         are kept once per site, and `f`'s is not `x`'s"
+    );
+    assert_eq!(
+        errors(&output)
+            .iter()
+            .map(|d| marked(&source, d))
+            .collect::<Vec<_>>(),
+        ["f(Plate(t: 1mm)) + Plate(t: 2mm).area"; 2],
+        "both are reported at `x`'s expression"
     );
 }
 
