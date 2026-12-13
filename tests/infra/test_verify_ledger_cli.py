@@ -4,7 +4,8 @@ test_verify_ledger_cli.py — stdlib unittest for scripts/verify-ledger.py.
 
 Drives the tool only as a subprocess CLI (never imports its internals), the
 same way scripts/verify.sh, tests/infra/run_all.sh and seed-warm-lane.sh
-reach it. run_all.sh discovers `test_*.sh` only, so the gate runs this file
+reach it. Its journals' plans are written by the executor's own writer,
+reify_verify.journal.write_plan. run_all.sh discovers `test_*.sh` only, so the gate runs this file
 through its thin wrapper tests/infra/test_verify_ledger_cli.sh.
 
 Schema and rationale: docs/notes/verify-instrumentation-ledger.md.
@@ -27,17 +28,22 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from verify_ledger_env import hermetic_env  # noqa: E402  (imported after sys.path manipulation)
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO_ROOT / "scripts"))
+from reify_verify.journal import PLAN_FILE, JournalStep, write_plan  # noqa: E402
+from reify_verify.phase import Phase  # noqa: E402
+
 TOOL = REPO_ROOT / "scripts" / "verify-ledger.py"
 
 SEMAPHORE_ACQUIRE = "@@SEMAPHORE_ACQUIRE@@"
 SEMAPHORE_RELEASE = "@@SEMAPHORE_RELEASE@@"
 RELEASE_SKIP_MARKER = "echo 'RELEASE-PASS: skipped (delta-clean)'"
 
-def print_plan(args, role, cwd=REPO_ROOT):
-    """Non-comment lines of the REAL verify.sh --print-plan for `args`."""
+
+def json_plan_steps(args, role):
+    """The step records of the REAL `verify.sh <args> --print-plan=json`."""
     proc = subprocess.run(
-        ["bash", "scripts/verify.sh", *args, "--print-plan"],
-        cwd=str(cwd),
+        ["bash", "scripts/verify.sh", *args, "--print-plan=json"],
+        cwd=str(REPO_ROOT),
         env=hermetic_env(DF_VERIFY_ROLE=role, REIFY_RELEASE_DELTA_SKIP="0"),
         capture_output=True,
         text=True,
@@ -45,191 +51,21 @@ def print_plan(args, role, cwd=REPO_ROOT):
     )
     if proc.returncode != 0:
         raise AssertionError(
-            f"verify.sh {args} --print-plan exited {proc.returncode}: {proc.stderr}"
+            f"verify.sh {args} --print-plan=json exited {proc.returncode}: {proc.stderr}"
         )
-    return [line for line in proc.stdout.splitlines() if line and not line.startswith("#")]
+    records = [json.loads(line) for line in proc.stdout.splitlines() if line]
+    return [record for record in records if record["record"] == "step"]
 
 
-def run_tool(*args, stdin=None, env=None, cwd=None):
+def run_tool(*args, env=None, cwd=None):
     return subprocess.run(
         [sys.executable, str(TOOL), *args],
-        input=stdin,
         env=env if env is not None else hermetic_env(),
         cwd=str(cwd) if cwd else None,
         capture_output=True,
         text=True,
         timeout=120,
     )
-
-
-def classify(lines):
-    proc = run_tool("classify", stdin="".join(line + "\0" for line in lines))
-    if proc.returncode != 0:
-        raise AssertionError(f"classify exited {proc.returncode}: {proc.stderr}")
-    return json.loads(proc.stdout)
-
-
-def git(cwd, *args):
-    subprocess.run(
-        ["git", "-c", "user.email=t@example.invalid", "-c", "user.name=t", *args],
-        cwd=str(cwd),
-        env=hermetic_env(),
-        check=True,
-        capture_output=True,
-        timeout=120,
-    )
-
-
-class ClassifyTests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        cls.merge_lines = print_plan(
-            ["all", "--profile", "both", "--scope", "all"], role="merge"
-        ) + [SEMAPHORE_ACQUIRE, SEMAPHORE_RELEASE, RELEASE_SKIP_MARKER]
-        cls.merge_entries = classify(cls.merge_lines)
-
-    def _flags_by_phase(self, entries):
-        by_phase = {}
-        for entry in entries:
-            by_phase.setdefault(entry["phase"], set()).add(
-                (entry["cargo"], entry["nextest"])
-            )
-        return by_phase
-
-    def test_one_entry_per_line_in_order(self):
-        self.assertEqual(
-            [entry["index"] for entry in self.merge_entries],
-            list(range(len(self.merge_lines))),
-        )
-
-    def test_merge_plan_required_phases_and_flags(self):
-        expected = {
-            "preflight": (False, False),
-            "gui_node_launch": (False, False),
-            "gui_node_join": (False, False),
-            "clippy": (True, False),
-            "gui_feature_check": (True, False),
-            "release_prebuild": (True, False),
-            "infra_pool": (False, False),
-            "psi_gate": (False, False),
-            "compile_gate": (False, False),
-            "debug_nextest": (True, True),
-            "release_nextest": (True, True),
-            "gui_feature_nextest": (True, True),
-            "test_slot_acquire": (False, False),
-            "test_slot_release": (False, False),
-            "release_skip_marker": (False, False),
-        }
-        by_phase = self._flags_by_phase(self.merge_entries)
-        for phase, flags in expected.items():
-            with self.subTest(phase=phase):
-                self.assertIn(phase, by_phase)
-                self.assertEqual(by_phase[phase], {flags})
-
-    def test_real_plans_never_fall_back(self):
-        # PHASE_RULES re-parses verify.sh's plan text, so a reshaped line must
-        # red here rather than degrade silently to a fallback phase.
-        plans = {("merge", "all --profile both --scope all"): (self.merge_lines, self.merge_entries)}
-        for role, args in (
-            ("background", "all --profile both --scope all"),
-            ("task", "all --profile both --scope all"),
-            ("task", "test --scope all --include-infra"),
-            ("task", "lint"),
-            ("task", "typecheck"),
-        ):
-            lines = print_plan(args.split(), role=role)
-            plans[(role, args)] = (lines, classify(lines))
-        for (role, args), (lines, entries) in plans.items():
-            for entry in entries:
-                with self.subTest(role=role, args=args, line=lines[entry["index"]][:120]):
-                    self.assertNotIn(entry["phase"], ("other", "cargo_other"))
-
-    def test_marker_tokens_classified_exactly(self):
-        phases = {
-            self.merge_lines[e["index"]]: e["phase"] for e in self.merge_entries
-        }
-        self.assertEqual(phases[SEMAPHORE_ACQUIRE], "test_slot_acquire")
-        self.assertEqual(phases[SEMAPHORE_RELEASE], "test_slot_release")
-        self.assertEqual(phases[RELEASE_SKIP_MARKER], "release_skip_marker")
-
-    def test_typecheck_plan_cargo_check(self):
-        lines = print_plan(["typecheck"], role="background")
-        by_phase = self._flags_by_phase(classify(lines))
-        self.assertEqual(by_phase.get("cargo_check"), {(True, False)})
-
-    def test_task_branch_selective_infra_lines(self):
-        fixture = Path(tempfile.mkdtemp(prefix="vl-classify-"))
-        self.addCleanup(shutil.rmtree, fixture, True)
-        shutil.copytree(REPO_ROOT / "scripts", fixture / "scripts", symlinks=True)
-        shutil.copytree(REPO_ROOT / ".config", fixture / ".config", symlinks=True)
-        git(fixture, "init", "-q", "-b", "main")
-        git(fixture, "add", "-A")
-        git(fixture, "commit", "-qm", "base")
-        git(fixture, "checkout", "-qb", "task")
-        with open(fixture / "scripts" / "verify.sh", "a", encoding="utf-8") as fh:
-            fh.write("# fixture edit\n")
-        git(fixture, "commit", "-qam", "edit verify.sh")
-
-        lines = print_plan(
-            ["test", "--scope", "branch", "--include-infra"], role="task", cwd=fixture
-        )
-        selective = [i for i, line in enumerate(lines) if "for _vt in tests/infra/" in line]
-        self.assertTrue(selective, "fixture plan carries no selective infra lines")
-        entries = classify(lines)
-        for i in selective:
-            with self.subTest(line=lines[i][:120]):
-                self.assertEqual(entries[i]["phase"], "infra_selective")
-                self.assertFalse(entries[i]["cargo"])
-                self.assertFalse(entries[i]["nextest"])
-
-    def test_cargo_test_fallback_is_cargo_without_nextest(self):
-        lines = [
-            "timeout --kill-after=60 60m nice -n 5 cargo test --workspace -- --test-threads=1 9<&-",
-            "timeout --kill-after=60 90m nice -n 5 cargo test -p reify-eval --release -- --test-threads=1 9<&-",
-            "if test -f gui/src-tauri/Cargo.toml; then ./scripts/ensure-gui-sidecar-placeholder.sh"
-            " && timeout --kill-after=60 45m nice -n 5 cargo test -p reify-gui --features gui"
-            " -- --test-threads=1; fi 9<&-",
-        ]
-        entries = classify(lines)
-        self.assertEqual(
-            [e["phase"] for e in entries],
-            ["debug_cargo_test", "release_cargo_test", "gui_feature_cargo_test"],
-        )
-        for entry in entries:
-            self.assertTrue(entry["cargo"])
-            self.assertFalse(entry["nextest"])
-
-    def test_gui_feature_lint_lines_are_the_gui_feature_check(self):
-        # The pass is clippy now, and an archived ledger still holds the
-        # legacy cargo check line; a narrowed workspace clippy pass also names
-        # -p reify-gui, so only --features gui tells the two passes apart.
-        guard = "if test -f gui/src-tauri/Cargo.toml; then ./scripts/ensure-gui-sidecar-placeholder.sh && "
-        lines = [
-            guard + "timeout --kill-after=60 45m nice -n 5 cargo clippy -p reify-gui --features gui"
-            " --all-targets -- -D warnings; fi",
-            guard + "timeout --kill-after=60 45m nice -n 5 cargo check -p reify-gui --features gui --tests; fi",
-            "timeout --kill-after=60 45m nice -n 5 cargo clippy -p reify-gui --all-targets -- -D warnings",
-        ]
-        self.assertEqual(
-            [(e["phase"], e["cargo"], e["nextest"]) for e in classify(lines)],
-            [
-                ("gui_feature_check", True, False),
-                ("gui_feature_check", True, False),
-                ("clippy", True, False),
-            ],
-        )
-
-    def test_a_python_launched_repo_script_is_preflight(self):
-        line = (
-            'export LD_LIBRARY_PATH="${REIFY_AMBIENT_LD_LIBRARY_PATH-}"; '
-            "python3 -I -B scripts/harness_layout.py check-registration"
-        )
-        (entry,) = classify([line])
-        self.assertEqual(entry, {"index": 0, "phase": "preflight", "cargo": False, "nextest": False})
-
-    def test_unrecognised_line_is_other(self):
-        (entry,) = classify(["echo something-new"])
-        self.assertEqual(entry, {"index": 0, "phase": "other", "cargo": False, "nextest": False})
 
 
 PREFLIGHT_LINE = 'export LD_LIBRARY_PATH="${REIFY_AMBIENT_LD_LIBRARY_PATH-}"; ./scripts/check-manifold-deps.sh'
@@ -246,14 +82,14 @@ RELEASE_NEXTEST_LINE = (
 POSTFLIGHT_LINE = 'export LD_LIBRARY_PATH="${REIFY_AMBIENT_LD_LIBRARY_PATH-}"; ./scripts/tree-sitter-freshness.sh check'
 
 BASE_PLAN = [
-    PREFLIGHT_LINE,
-    CLIPPY_LINE,
-    PSI_LINE,
-    SEMAPHORE_ACQUIRE,
-    DEBUG_NEXTEST_LINE,
-    RELEASE_NEXTEST_LINE,
-    SEMAPHORE_RELEASE,
-    POSTFLIGHT_LINE,
+    JournalStep(PREFLIGHT_LINE, Phase.PREFLIGHT),
+    JournalStep(CLIPPY_LINE, Phase.CLIPPY),
+    JournalStep(PSI_LINE, Phase.PSI_GATE),
+    JournalStep(SEMAPHORE_ACQUIRE, Phase.TEST_SLOT_ACQUIRE),
+    JournalStep(DEBUG_NEXTEST_LINE, Phase.DEBUG_NEXTEST),
+    JournalStep(RELEASE_NEXTEST_LINE, Phase.RELEASE_NEXTEST),
+    JournalStep(SEMAPHORE_RELEASE, Phase.TEST_SLOT_RELEASE),
+    JournalStep(POSTFLIGHT_LINE, Phase.POSTFLIGHT),
 ]
 BASE_PLAN_CARGO_INDICES = [1, 4, 5]
 
@@ -270,17 +106,22 @@ def git_out(*args):
     ).stdout.strip()
 
 
-class JournalFixture:
-    """A verify run's journal dir, written the way verify.sh writes it."""
+def write_untyped_plan(directory, entries):
+    """plan.json holding `entries` as given: tags write_plan, which takes only Phase values, cannot write."""
+    (Path(directory) / PLAN_FILE).write_text(json.dumps(entries), encoding="utf-8")
 
-    def __init__(self, test, plan, release_delta_skip="0", lane_dir=None):
+
+class JournalFixture:
+    """A verify run's journal dir, its plan written by the executor's own writer unless `write` says otherwise."""
+
+    def __init__(self, test, plan, release_delta_skip="0", lane_dir=None, write=write_plan):
         self.dir = Path(tempfile.mkdtemp(prefix="vl-journal-"))
         test.addCleanup(shutil.rmtree, self.dir, True)
         self.lane_dir = lane_dir or Path(tempfile.mkdtemp(prefix="vl-lane-"))
         test.addCleanup(shutil.rmtree, self.lane_dir, True)
         self.plan = plan
         self.run_id = f"run-{os.getpid()}-{id(self)}"
-        (self.dir / "plan.nul").write_text("".join(line + "\0" for line in plan))
+        write(self.dir, plan)
         self.begin = run_tool(
             "run-begin",
             "--journal", str(self.dir),
@@ -396,7 +237,7 @@ class RecordTests(unittest.TestCase):
 
         steps = record["steps"]
         self.assertEqual([s["index"] for s in steps], list(range(len(BASE_PLAN))))
-        self.assertEqual([s["cmd"] for s in steps], BASE_PLAN)
+        self.assertEqual([s["cmd"] for s in steps], [step.cmd for step in BASE_PLAN])
         self.assertEqual(steps[1]["phase"], "clippy")
         for step in steps[:5]:
             self.assertLessEqual(step["began_at"], step["ended_at"])
@@ -409,8 +250,23 @@ class RecordTests(unittest.TestCase):
     def test_release_pass_decision(self):
         cases = (
             (BASE_PLAN, "0", "planned"),
-            ([PREFLIGHT_LINE, DEBUG_NEXTEST_LINE, RELEASE_SKIP_MARKER], "1", "skipped-delta-clean"),
-            ([PREFLIGHT_LINE, DEBUG_NEXTEST_LINE], "0", "absent"),
+            (
+                [
+                    JournalStep(PREFLIGHT_LINE, Phase.PREFLIGHT),
+                    JournalStep(DEBUG_NEXTEST_LINE, Phase.DEBUG_NEXTEST),
+                    JournalStep(RELEASE_SKIP_MARKER, Phase.RELEASE_SKIP_MARKER),
+                ],
+                "1",
+                "skipped-delta-clean",
+            ),
+            (
+                [
+                    JournalStep(PREFLIGHT_LINE, Phase.PREFLIGHT),
+                    JournalStep(DEBUG_NEXTEST_LINE, Phase.DEBUG_NEXTEST),
+                ],
+                "0",
+                "absent",
+            ),
         )
         for plan, raw, decision in cases:
             with self.subTest(decision=decision):
@@ -615,7 +471,7 @@ class RecordTests(unittest.TestCase):
         self.assertEqual(ledger_records(self.ledger), [])
 
     def test_concurrent_finalizes_append_intact_lines(self):
-        long_plan = BASE_PLAN + [f"echo {'x' * 400} {i}" for i in range(60)]
+        long_plan = BASE_PLAN + [JournalStep(f"echo {'x' * 400} {i}", Phase.BOOKKEEPING) for i in range(60)]
         journals = [JournalFixture(self, long_plan) for _ in range(6)]
         for journal in journals:
             journal.run_steps(len(long_plan))
@@ -956,6 +812,109 @@ class SnapshotTests(unittest.TestCase):
     def test_nextest_missing_junit(self):
         _, nextest = self._nextest_step(lambda path, begin: None)
         self.assertEqual(nextest, {"available": False, "reason": "no-junit"})
+
+
+# Each real plan whose cargo steps the ledger must snapshot: (role, verify.sh args).
+REAL_PLANS = (
+    ("merge", "all --profile both --scope all"),
+    ("background", "all --profile both --scope all"),
+    ("task", "all --profile both --scope all"),
+    ("task", "test --scope all --include-infra"),
+    ("task", "lint"),
+    ("task", "typecheck"),
+)
+UNKNOWN_TAGS = ("bogus", "other", "cargo_other", "debug_cargo_test")
+
+
+class TaggedPlanTests(unittest.TestCase):
+    """run-begin takes each step's phase from the planner's tag in plan.json, never from its command text."""
+
+    def setUp(self):
+        self.ledger = Path(tempfile.mkdtemp(prefix="vl-ledger-"))
+        self.addCleanup(shutil.rmtree, self.ledger, True)
+
+    def cargo_indices(self, journal):
+        self.assertEqual(journal.begin.returncode, 0, journal.begin.stderr)
+        return [int(tok) for tok in journal.begin.stdout.split()]
+
+    def test_the_tag_decides_the_phase_and_the_snapshots_not_the_text(self):
+        journal = JournalFixture(
+            self,
+            [JournalStep("echo something-new", Phase.CLIPPY), JournalStep(CLIPPY_LINE, Phase.PREFLIGHT)],
+        )
+        self.assertEqual(self.cargo_indices(journal), [0])
+        journal.finalize(self.ledger, 0)
+        (record,) = ledger_records(self.ledger)
+        self.assertEqual([s["phase"] for s in record["steps"]], ["clippy", "preflight"])
+
+    def test_an_unknown_phase_tag_is_an_instrument_error(self):
+        for tag in UNKNOWN_TAGS:
+            with self.subTest(tag=tag):
+                ledger = Path(tempfile.mkdtemp(prefix="vl-ledger-"))
+                self.addCleanup(shutil.rmtree, ledger, True)
+                entries = [{"cmd": PREFLIGHT_LINE, "phase": "preflight"}, {"cmd": "echo x", "phase": tag}]
+                journal = JournalFixture(self, entries, write=write_untyped_plan)
+                self.assertEqual(journal.begin.returncode, 0, journal.begin.stderr)
+                self.assertEqual(journal.begin.stdout, "")
+                self.assertFalse((journal.dir / "meta.json").exists())
+                errors = (journal.dir / "errors.log").read_text().splitlines()
+                self.assertTrue(
+                    any("run-begin" in line and "1" in line.split() and repr(tag) in line for line in errors),
+                    errors,
+                )
+
+                finalize = journal.finalize(ledger, 0)
+                self.assertEqual(finalize.returncode, 0)
+                self.assertEqual(ledger_records(ledger), [])
+                lines = finalize.stderr.splitlines()
+                self.assertTrue(
+                    any(line.startswith("verify-ledger.py: finalize: ") for line in lines), finalize.stderr
+                )
+                self.assertTrue(
+                    any("unrecorded instrument error:" in line and repr(tag) in line for line in lines),
+                    finalize.stderr,
+                )
+
+    def test_a_cargo_step_that_runs_no_nextest_gets_no_junit_split(self):
+        # journal.py passes --junit at every snapshotted step's after-edge, so only the tag's
+        # nextest flag keeps a clippy step out of the split; the same text tagged nextest is split.
+        journal = JournalFixture(
+            self, [JournalStep(CLIPPY_LINE, Phase.CLIPPY), JournalStep(CLIPPY_LINE, Phase.DEBUG_NEXTEST)]
+        )
+        self.assertEqual(self.cargo_indices(journal), [0, 1])
+        proc = populated_proc(self)
+        env = hermetic_env(REIFY_VERIFY_LEDGER_PROC_ROOT=str(proc.root))
+        env.pop("RUSTC_WRAPPER", None)
+        begin = time.time() - 50
+        junit = journal.dir / "reify-confirm.xml"
+        exec_start = datetime.fromtimestamp(begin + 20, timezone.utc)
+        junit.write_text(junit_xml(exec_start.isoformat(timespec="milliseconds"), "5.0"))
+        for index in (0, 1):
+            journal.event(ev="step_begin", index=index, at=begin)
+            journal.event(ev="step_end", index=index, at=begin + 60, rc=0)
+            boundary(journal, index, "after", env, junit=junit, at=begin + 60)
+
+        events = load_events(journal)
+        self.assertEqual([e["index"] for e in events if e["ev"] == "junit"], [1])
+        journal.finalize(self.ledger, 0)
+        (record,) = ledger_records(self.ledger)
+        self.assertNotIn("nextest", record["steps"][0])
+        self.assertIn("nextest", record["steps"][1])
+
+    def test_real_plans_feed_run_begin_their_cargo_steps(self):
+        for role, args in REAL_PLANS:
+            with self.subTest(role=role, args=args):
+                steps = json_plan_steps(args.split(), role)
+                cargo = [step["index"] for step in steps if step["kind"] == "cargo"]
+                self.assertTrue(cargo, "every real plan here runs cargo")
+                journal = JournalFixture(
+                    self, [JournalStep(step["render"], Phase(step["phase"])) for step in steps]
+                )
+                self.assertEqual(self.cargo_indices(journal), cargo)
+                meta = json.loads((journal.dir / "meta.json").read_text())
+                self.assertEqual(
+                    [entry["phase"] for entry in meta["plan"]], [step["phase"] for step in steps]
+                )
 
 
 def stats_with(hits, misses, not_cacheable):
