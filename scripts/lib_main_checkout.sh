@@ -13,6 +13,11 @@
 #       returns 0; on failure prints NOTHING and returns non-zero.
 #       ANCHOR_DIR defaults to this lib's own directory.
 #
+# REQUIRES:
+#   scripts/lib_git_env_scrub.sh next to this file.  Without it, or if
+#   sourcing it defines no reify_git_env_scrub, sourcing this lib prints a
+#   stderr line, returns non-zero and defines nothing.
+#
 # KNOBS (environment variables):
 #   REIFY_MAIN_CHECKOUT   if set and non-empty, used verbatim as the answer,
 #                         short-circuiting the git derivation. Same override
@@ -62,19 +67,29 @@
 if [ "${_REIFY_LIB_MAIN_CHECKOUT_SH_SOURCED:-}" = "1" ]; then
     return 0 2>/dev/null || true
 fi
+
+# The scrub dependency loads BEFORE the guard is set, so a failed load leaves
+# this lib re-sourceable.  The declare -F check catches an inherited
+# _REIFY_LIB_GIT_ENV_SCRUB_SH_SOURCED, which returns that lib at its guard
+# having defined nothing; the resolver's git calls run with 2>/dev/null, so
+# without this refusal it would fail silently on every call.
+[ -f "$(dirname "${BASH_SOURCE[0]}")/lib_git_env_scrub.sh" ] || {
+    echo "lib_main_checkout.sh: ERROR — scripts/lib_git_env_scrub.sh not found next to lib_main_checkout.sh" >&2
+    return 1
+}
+# shellcheck source=scripts/lib_git_env_scrub.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib_git_env_scrub.sh" || return 1
+declare -F reify_git_env_scrub >/dev/null || {
+    echo "lib_main_checkout.sh: ERROR — sourcing lib_git_env_scrub.sh did not define reify_git_env_scrub" >&2
+    return 1
+}
 _REIFY_LIB_MAIN_CHECKOUT_SH_SOURCED=1
 
-# _reify_main_checkout_git <git args...> — `git` with the ambient repository
-# environment stripped (trap (d) below). Internal; not part of the lib's API.
-#
-# `env -u`, NOT the shorter `GIT_DIR= GIT_WORK_TREE= git ...` prefix form: an
-# EMPTY GIT_DIR is not the same as an unset one, and git 2.43 hard-fails it with
-# `fatal: not a git repository: ''` (measured). The prefix form would therefore
-# convert a working resolution into a total failure — fail-closed, so the
-# ExecStart stays safe, but the pin would be lost on every hook-driven run.
+# _reify_main_checkout_git <git args...> — `git` with every
+# REIFY_GIT_ENV_SCRUB_VARS entry (scripts/lib_git_env_scrub.sh) removed from
+# its environment (trap (d) below). Internal; not part of the lib's API.
 _reify_main_checkout_git() {
-    env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_INDEX_FILE \
-        git "$@"
+    reify_git_env_scrub git "$@"
 }
 
 # reify_main_checkout [ANCHOR_DIR]
@@ -115,7 +130,10 @@ _reify_main_checkout_git() {
 #       runs its whole verify gate from hooks/pre-merge-commit, so an
 #       un-neutralized resolver silently answers for a different repository in
 #       precisely the context that matters most. Every git invocation below
-#       therefore goes through _reify_main_checkout_git.
+#       therefore goes through _reify_main_checkout_git, which removes the
+#       whole REIFY_GIT_ENV_SCRUB_VARS set of scripts/lib_git_env_scrub.sh —
+#       not just these three, since e.g. a stale GIT_OBJECT_DIRECTORY fails
+#       the query outright.
 #
 # Callers are expected to treat a non-zero return as "could not resolve" and
 # fall back deliberately (see setup-dev.sh's install_build_services(), which
