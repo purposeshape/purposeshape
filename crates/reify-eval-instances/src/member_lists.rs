@@ -107,3 +107,93 @@ fn descendants_at(at: &Step) -> Vec<Step> {
         step_map::structural_query(InstanceQuery::Descendants),
     ]
 }
+
+#[cfg(test)]
+mod tests {
+    use reify_core::{PathElement, PathName};
+    use reify_eval_core::Step;
+    use reify_eval_source::InstanceQuery::{self, Children, Descendants, Members};
+
+    use super::Contained::{Collection, Sub};
+    use super::{Listed, MemberValues, collection_descendants, collection_value, of_members};
+    use crate::step_map;
+
+    fn name(text: &str) -> PathName {
+        PathName::new(text).expect("a test name is an identifier")
+    }
+
+    fn position(index: u64) -> Step {
+        step_map::element(&PathElement::Index(index))
+    }
+
+    /// The value at `at`, as one element.
+    fn value(at: Step) -> Listed {
+        Listed::Value(vec![at, step_map::as_value()])
+    }
+
+    /// The value at `at`, a collection's, its elements spliced in.
+    fn spliced(at: Step) -> Listed {
+        Listed::Splice(vec![at, step_map::as_value()])
+    }
+
+    /// The descendants of the node at `at`, spliced in.
+    fn below(at: Step) -> Listed {
+        Listed::Splice(vec![at, step_map::structural_query(Descendants)])
+    }
+
+    #[test]
+    fn each_query_lists_a_sub_and_a_collection_by_its_own_rule() {
+        let (bolt, holes) = (name("bolt"), name("holes"));
+        let sub = || step_map::member(&bolt);
+        let collection = || step_map::member(&holes);
+        let rows: [(InstanceQuery, Vec<Listed>, Vec<Listed>); 3] = [
+            (Children, vec![value(sub())], vec![value(collection())]),
+            (Members, vec![value(sub())], vec![spliced(collection())]),
+            (
+                Descendants,
+                vec![value(sub()), below(sub())],
+                vec![below(collection())],
+            ),
+        ];
+        for (query, of_sub, of_collection) in rows {
+            assert_eq!(
+                of_members(query, [(&bolt, Sub)]),
+                MemberValues(of_sub.clone()),
+                "{query:?} of a sub"
+            );
+            assert_eq!(
+                of_members(query, [(&holes, Collection)]),
+                MemberValues(of_collection.clone()),
+                "{query:?} of a collection"
+            );
+            assert_eq!(
+                of_members(query, [(&bolt, Sub), (&holes, Collection)]),
+                MemberValues([of_sub, of_collection].concat()),
+                "{query:?} of both, in declaration order"
+            );
+        }
+    }
+
+    #[test]
+    fn a_collections_value_is_each_elements_value_as_one_element() {
+        assert_eq!(
+            collection_value([position(0), position(1)]),
+            MemberValues(vec![value(position(0)), value(position(1))])
+        );
+        assert_eq!(collection_value([]), MemberValues(vec![]));
+    }
+
+    #[test]
+    fn a_collections_descendants_list_each_element_as_a_sub() {
+        assert_eq!(
+            collection_descendants([position(0), position(1)]),
+            MemberValues(vec![
+                value(position(0)),
+                below(position(0)),
+                value(position(1)),
+                below(position(1)),
+            ])
+        );
+        assert_eq!(collection_descendants([]), MemberValues(vec![]));
+    }
+}
