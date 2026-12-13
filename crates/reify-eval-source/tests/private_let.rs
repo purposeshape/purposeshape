@@ -162,3 +162,31 @@ fn a_read_in_a_function_reached_through_another_names_the_function_that_reads() 
         "`inner` reads it; `outer` only calls `inner`"
     );
 }
+
+#[test]
+fn a_structures_own_associated_function_reads_its_private_let_and_another_structures_does_not() {
+    let source = "trait Sized {\n    \
+                      fn size(self, other : Plate) -> Area\n\
+                  }\n\
+                  structure def Plate : Sized {\n    \
+                      param t : Length = 3mm\n    \
+                      let area = t * 40mm\n    \
+                      fn size(self, other : Plate) -> Area { self.area }\n\
+                  }\n\
+                  structure def Sheet : Sized {\n    \
+                      param t : Length = 1mm\n    \
+                      fn size(self, other : Plate) -> Area { other.area }\n\
+                  }\n\
+                  structure def Asm {\n    \
+                      sub p : Plate\n    \
+                      sub q : Sheet\n    \
+                      let s = p.(Sized::size)(Plate(t: 1mm))\n    \
+                      let r = q.(Sized::size)(Plate(t: 2mm))\n\
+                  }\n";
+    assert_eq!(
+        error_messages(&lowered(source)),
+        vec![function_read("Sheet::Sized::size")],
+        "`Plate`'s own `size` is `Plate`'s text and may read its `let`; `Sheet`'s `size` \
+         is another definition's text"
+    );
+}
