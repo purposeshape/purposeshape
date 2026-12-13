@@ -30,6 +30,7 @@ KERNEL_DOUBLE_GEOMETRY_ROW = "bespoke-kernel-double-geometry"
 KERNEL_DOUBLE_MESH_MORPH_ROW = "bespoke-kernel-double-mesh-morph"
 EOF_TRASH_GUARD_ROW = "eof-trash-guard-call"
 SEED_BASE_MKTEMP_ROW = "seed-base-mktemp"
+Q_HOLDER_COPY_ROW = "q-holder-copy"
 # The crate each bespoke-kernel-double row scans.
 KERNEL_DOUBLE_ROW_CRATES = {
     KERNEL_DOUBLE_EVAL_ROW: "reify-eval",
@@ -391,6 +392,21 @@ class RealManifest(TempRoot):
                       'STUB_DIR="$(mktemp -d /tmp/test-seed-warm-lane-stub-XXXXXX)"'):
             with self.subTest(shape):
                 self.assertIsNone(pattern.search(shape))
+
+    def test_q_holder_copy_row_holds_every_infra_shell_file_at_zero(self):
+        row = self.real_row(Q_HOLDER_COPY_ROW)
+        self.assertEqual(row.path_glob, "tests/infra/*.sh")
+        self.assertEqual(row.ceiling, 0)
+
+    def test_q_holder_copy_row_matches_the_historical_hand_copy(self):
+        pattern = self.real_row(Q_HOLDER_COPY_ROW).pattern
+        self.assertIsNotNone(pattern.search(
+            '( flock -x 9 && touch "$Q_READY1" && sleep 300 ) 9>"$Q_LOCK1" &'))
+
+    def test_q_holder_copy_row_ignores_the_helpers_own_holder(self):
+        pattern = self.real_row(Q_HOLDER_COPY_ROW).pattern
+        self.assertIsNone(pattern.search(
+            '    ( flock -x 9 && touch "$ready" && sleep 300 ) 9>"$lock" &'))
 
     def test_kernel_double_rows_scan_one_crate_each_with_one_ere(self):
         rows = self.kernel_double_rows()

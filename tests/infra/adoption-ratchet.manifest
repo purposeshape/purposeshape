@@ -65,6 +65,8 @@ gc-inline-seed-stub | > *"?[$][{]?[A-Z0-9_]*SEED_STUB[}]?"? *<<|<<.*> *"?[$][{]?
 eof-trash-guard-call | ^( +| *assert .*)assert_(no_shared_trash_litter|shared_trash_litter_detector_live) *$ | tests/infra/*.sh | 0 | μ #8716
 # seed-base-mktemp: every seed base fixture is minted by test_helpers.sh's _make_base under the per-run lane root, so no suite mktemps a bare-/tmp base parent.
 seed-base-mktemp | _PARENT="[$][(]mktemp -d /tmp/test-seed- | tests/infra/*.sh | 0 | μ #8716
+# q-holder-copy: every Block Q lane-lock holder is started by _q_hold_lane_lock, whose readiness wait is slot_holder_handshake_lib.sh's holder_wait_for_marker.
+q-holder-copy | ^[(] flock -x 9 && touch "[$]Q_READY | tests/infra/*.sh | 0 | μ #8716
 # ordered-scope-grep: scope-decision fields are read with plan_capture_lib.sh's
 # plan_header_field, order-independently; ξ #9113 lowers this to 0.
 ordered-scope-grep | RUN_RUST=[01] RUN_GUI=[01] | tests/infra/test_*.sh | 82 | θ #9105
