@@ -138,4 +138,15 @@ mod tests {
         assert!(tried("[1, 2]").is_err());
         assert!(tried("3 zorks").is_err());
     }
+
+    #[test]
+    fn a_text_candidate_cannot_be_tried_and_says_why() {
+        match tried("\"acme\"") {
+            Ok(value) => panic!("a text candidate must not be tried, yet it read as {value:?}"),
+            Err(why) => assert!(
+                why.contains("`\"acme\"`") && why.contains("text"),
+                "the refusal must name the text and say it is one: {why}"
+            ),
+        }
+    }
 }

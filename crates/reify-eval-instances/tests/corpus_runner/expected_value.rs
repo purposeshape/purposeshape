@@ -211,6 +211,9 @@ fn a_malformed_value_is_refused_naming_its_text() {
         ("-", "expected digits"),
         ("1.", "expected digits after `.`"),
         ("", "expected a value"),
+        ("3/ mm", "expected digits after `/`"),
+        ("3/0 mm", "a zero denominator"),
+        ("\"acme", "an unterminated text"),
     ];
     for (text, what) in refusals {
         match parse(text) {
@@ -221,4 +224,26 @@ fn a_malformed_value_is_refused_naming_its_text() {
             ),
         }
     }
+}
+
+#[test]
+fn a_rational_magnitude_is_the_quotient_exactly_as_written() {
+    for (text, numerator, denominator) in [("220/3 mm", 220.0, 3.0), ("200/3 mm", 200.0, 3.0)] {
+        assert_eq!(
+            parse(text),
+            Ok(ExpectedValue::Number {
+                magnitude: numerator / denominator,
+                unit: Some("mm".to_string()),
+            }),
+            "`{text}`"
+        );
+    }
+}
+
+#[test]
+fn a_quoted_text_is_a_text_value() {
+    assert_eq!(
+        parse("\"acme\""),
+        Ok(ExpectedValue::Text("acme".to_string()))
+    );
 }
