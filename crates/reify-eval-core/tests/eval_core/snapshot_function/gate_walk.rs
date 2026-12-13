@@ -171,14 +171,14 @@ impl GateWalk {
             alphabet,
             setup,
             longest,
-            merging: Merging::States,
+            merging,
         } = &self.walk;
         let walk = Walk {
             family: family.clone(),
             alphabet: alphabet.clone(),
             setup: [setup.as_slice(), &[first]].concat(),
             longest: longest - 1,
-            merging: Merging::States,
+            merging: *merging,
         };
         GateWalk {
             walk,
@@ -222,7 +222,7 @@ impl GateWalk {
             alphabet,
             setup,
             longest,
-            merging: Merging::States,
+            merging: _,
         } = &self.walk;
         let mut label = format!("{}, {}", family.name, alphabet.name);
         if !setup.is_empty() {

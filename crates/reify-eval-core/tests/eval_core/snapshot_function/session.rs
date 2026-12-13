@@ -1,8 +1,9 @@
 //! One session of a walk: its core, driven by a host's moves, with the
 //! checks that judge each step, and the closing probe.
 
-use reify_eval_core::Builder;
+use reify_eval_core::{Builder, Fingerprint};
 
+use super::account::Account;
 use super::driver::{Driver, Played};
 use super::family::Family;
 use super::judge::{Fault, Mismatch, judged};
@@ -11,6 +12,10 @@ use super::moves::{Move, Step};
 use super::reached::{Census, Reached};
 use super::runs::{Oracle, RunsCheck};
 use super::work::WorkCheck;
+
+/// The state a session is in: its core's fingerprint and its account's
+/// digest.
+pub type State = (Fingerprint, u128);
 
 /// The kinds each session's core registers beside the probe.
 #[derive(Clone, Copy)]
@@ -68,6 +73,14 @@ impl<'f> Session<'f> {
             .step(&played, &self.driver, meaning, reached, &self.steps);
         ran.map_err(|fault| self.mismatch(fault))?;
         Ok(played)
+    }
+
+    /// The state the session is in, as a walk merges it: the fingerprint
+    /// of the core's state and the digest of the account; none where
+    /// either is missing.
+    pub fn state(&self) -> Option<State> {
+        let account = Account::of(&self.driver, &self.work, &self.runs)?;
+        Some((self.driver.state_fingerprint()?, account.digest()))
     }
 
     pub fn mismatch(&self, fault: Fault) -> Box<Mismatch> {

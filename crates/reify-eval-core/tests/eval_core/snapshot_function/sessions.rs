@@ -3,7 +3,10 @@
 //! closed by the probe, every step judged (P1 to P6, the work checks and
 //! the run checks) and counted, and each session's moves held against what
 //! they showed when its prefix was walked (P0). The first mismatch ends the
-//! walk, so it is one of the shortest.
+//! walk, so it is one of the shortest. A session whose state, its core's
+//! fingerprint with its account, the walk met before with at least as many
+//! moves left is played and judged but neither closed nor walked on: by
+//! `merging`'s soundness test, it would show what that one showed.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -17,17 +20,56 @@ use super::meaning::Meaning;
 use super::moves::{Alphabet, Move, Step, in_words};
 use super::reached::{Count, Reached};
 use super::runs::Oracle;
-use super::session::{Kinds, Session};
+use super::session::{Kinds, Session, State};
 use crate::toy;
 
 /// A family, the alphabet a host's moves are drawn from, the moves every
-/// session starts with, which the alphabet must offer, and the most moves
-/// a session makes after them.
+/// session starts with, which the alphabet must offer, the most moves a
+/// session makes after them, and whether sessions of one state merge.
 pub struct Walk {
     pub family: Family,
     pub alphabet: Alphabet,
     pub setup: Vec<Move>,
     pub longest: usize,
+    pub merging: Merging,
+}
+
+/// Whether a walk merges the sessions that reach a state it met before.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Merging {
+    /// A session whose state (`Session::state`) was met with at least as
+    /// many moves left is played and judged, but neither closed nor walked
+    /// on: every gate and wider walk.
+    States,
+    /// Every session is closed and walked on.
+    Never,
+}
+
+/// The most moves left each state was met with.
+pub struct StatesSeen<K> {
+    most_left: BTreeMap<K, usize>,
+}
+
+impl<K> Default for StatesSeen<K> {
+    fn default() -> Self {
+        Self {
+            most_left: BTreeMap::new(),
+        }
+    }
+}
+
+impl<K: Ord> StatesSeen<K> {
+    /// Whether a session in state `state` with `left` moves left is walked
+    /// on: unless the state was met with as many moves left or more. A
+    /// state walked on is recorded with `left`.
+    pub fn walks_on(&mut self, state: K, left: usize) -> bool {
+        let seen = self.most_left.get(&state);
+        if seen.is_some_and(|most| *most >= left) {
+            return false;
+        }
+        self.most_left.insert(state, left);
+        true
+    }
 }
 
 impl Walk {
@@ -93,6 +135,7 @@ fn walked(walk: &Walk, kinds: Kinds, runs_judged: usize) -> Result<Reached, Box<
         oracle: Oracle::of(&walk.family),
         reached: Reached::default(),
         replays: Replays::default(),
+        seen: StatesSeen::default(),
     };
     sessions(&walk.setup, walk.longest, |moves| walker.session(moves))?;
     Ok(walker.reached)
@@ -213,17 +256,20 @@ struct Walker<'w> {
     oracle: Oracle,
     reached: Reached,
     replays: Replays,
+    seen: StatesSeen<State>,
 }
 
 impl Walker<'_> {
-    /// Plays the session of `moves` and closes it: the moves offered after
-    /// it, or the first mismatch.
+    /// Plays the session of `moves` and, unless it merges, closes it: the
+    /// moves offered after it, none for a session merged, or the first
+    /// mismatch.
     fn session(&mut self, moves: &[Move]) -> Result<Vec<Move>, Box<Mismatch>> {
         let Walk {
             family,
             alphabet,
             setup,
-            ..
+            longest,
+            merging,
         } = self.walk;
         let _printed = PrintedIfPanicking { family, moves };
         let kinds = if moves.len() - setup.len() > self.runs_judged {
@@ -244,13 +290,27 @@ impl Walker<'_> {
             }
             shown.push(played.shown());
         }
-        let offered = session.driver.offered(alphabet);
-        session.close(&mut self.meaning, &mut self.oracle, &mut self.reached)?;
         self.reached.add(Count::Sessions, 1);
         let moved = u64::try_from(moves.len()).expect("a count fits u64");
         self.reached.add(Count::Moves, moved);
+        let left = setup.len() + longest - moves.len();
+        if *merging == Merging::States && !self.walks_on(&session, left) {
+            self.reached.add(Count::StatesMerged, 1);
+            return Ok(Vec::new());
+        }
+        let offered = session.driver.offered(alphabet);
+        session.close(&mut self.meaning, &mut self.oracle, &mut self.reached)?;
         self.replays.keep(moves, shown);
         Ok(offered)
+    }
+
+    /// Whether `session`, with `left` moves left, is closed and walked on:
+    /// unless its state was met with as many moves left or more. A session
+    /// with no state always is.
+    fn walks_on(&mut self, session: &Session, left: usize) -> bool {
+        session
+            .state()
+            .is_none_or(|state| self.seen.walks_on(state, left))
     }
 }
 
@@ -509,6 +569,20 @@ mod tests {
         }
     }
 
+    /// The requests walk of two cells, one reading the other, of sessions
+    /// of up to `longest` moves: two of its sessions of two moves merge,
+    /// where no two of the chain walk's do until its last.
+    fn two_cells_as_requests(longest: usize) -> Walk {
+        let family = two_cells_one_reading_the_other();
+        Walk {
+            alphabet: Alphabet::requests(&family),
+            family,
+            setup: Vec::new(),
+            longest,
+            merging: Merging::States,
+        }
+    }
+
     #[test]
     fn a_state_seen_with_as_many_moves_left_is_not_walked_on_and_one_seen_with_more_is() {
         let mut seen = StatesSeen::default();
@@ -522,10 +596,10 @@ mod tests {
 
     #[test]
     fn a_merged_walk_plays_fewer_sessions_and_reaches_every_count_the_unmerged_walk_does() {
-        let merged = walk(&two_cells_as_a_chain(3)).expect("the walk passes");
+        let merged = walk(&two_cells_as_requests(3)).expect("the walk passes");
         let never = Walk {
             merging: Merging::Never,
-            ..two_cells_as_a_chain(3)
+            ..two_cells_as_requests(3)
         };
         let never = walk(&never).expect("the walk passes");
         assert!(merged.of(Count::Sessions) < never.of(Count::Sessions));
@@ -541,9 +615,9 @@ mod tests {
     #[test]
     fn a_walk_whose_runs_are_judged_one_move_shorter_judges_them_in_the_shorter_walk_s_sessions() {
         let longest = 3;
-        let walked = |longest| walk(&two_cells_as_a_chain(longest)).expect("the walk passes");
+        let walked = |longest| walk(&two_cells_as_requests(longest)).expect("the walk passes");
         let (whole, shorter) = (walked(longest), walked(longest - 1));
-        let judged_shorter = walk_judging_runs(&two_cells_as_a_chain(longest), longest - 1);
+        let judged_shorter = walk_judging_runs(&two_cells_as_requests(longest), longest - 1);
         let judged_shorter = judged_shorter.expect("the walk passes");
         let sessions = Count::Sessions;
         assert!(shorter.of(sessions) < whole.of(sessions));

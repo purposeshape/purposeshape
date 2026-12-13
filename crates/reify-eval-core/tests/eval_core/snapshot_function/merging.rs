@@ -38,12 +38,16 @@ impl Key {
     /// The key of `session`; none where it has no account, or, for a key
     /// of the core's state, where that has no fingerprint.
     fn of(self, session: &Session) -> Option<Keyed> {
-        let account = Account::of(&session.driver, &session.work, &session.runs)?;
-        let state = match self {
-            Key::StateAndAccount => Some(session.driver.state_fingerprint()?),
-            Key::AccountAlone => None,
-        };
-        Some((state, account.digest()))
+        match self {
+            Key::StateAndAccount => {
+                let (state, account) = session.state()?;
+                Some((Some(state), account))
+            }
+            Key::AccountAlone => {
+                let account = Account::of(&session.driver, &session.work, &session.runs)?;
+                Some((None, account.digest()))
+            }
+        }
     }
 }
 
@@ -481,7 +485,7 @@ mod tests {
 
     fn every_gate_walk() -> Vec<(GateWalk, usize)> {
         vec![
-            (gate::two_cells_one_reading_the_other_as_a_chain(), 3),
+            (gate::two_cells_one_reading_the_other_as_a_chain(), 2),
             (gate::two_cells_one_reading_the_other_four_snapshots_deep(), 2),
             (gate::two_cells_one_reading_the_other_as_requests(), 2),
             (gate::two_cells_apart_with_budgets(), 1),
