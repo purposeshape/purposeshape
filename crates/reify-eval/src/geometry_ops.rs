@@ -3107,7 +3107,6 @@ fn modify_thicken(
     })
 }
 
-#[allow(clippy::too_many_arguments)]
 fn modify_thicken_asymmetric(
     kind: &reify_compiler::ModifyKind,
     target_id: GeometryHandleId,

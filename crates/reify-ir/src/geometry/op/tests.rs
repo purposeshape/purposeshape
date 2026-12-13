@@ -1380,9 +1380,7 @@ fn chamfer_asymmetric_records_fields() {
 }
 
 /// `GeometryOp::ThickenAsymmetric` records all three fields: `target` and
-/// the two distinct setbacks `above`/`below`. Unlike `ChamferAsymmetric`
-/// it carries no `edges` selector — thicken applies to the whole target
-/// face, not a curated sub-selection. κ (task 4194).
+/// the two distinct setbacks `above`/`below`. κ (task 4194).
 #[test]
 fn thicken_asymmetric_records_fields() {
     let op = GeometryOp::ThickenAsymmetric {

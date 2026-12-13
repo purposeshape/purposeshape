@@ -2582,14 +2582,7 @@ fn compiled_geometry_op_to_operation(op: &CompiledGeometryOp) -> Operation {
             ModifyKind::Shell => Operation::ModifyShell,
             ModifyKind::Draft => Operation::ModifyDraft,
             ModifyKind::Thicken => Operation::ModifyThicken,
-            // Asymmetric thicken collapses onto the SAME capability row as
-            // symmetric thicken (κ, task 4194): both need only the BRep
-            // kernel capability `Operation::ModifyThicken` advertises. The two
-            // are built by different OCCT primitives — `thicken_shape` uses
-            // `BRepOffsetAPI_MakeOffsetShape::PerformBySimple`, while
-            // `make_thicken_asymmetric` extrudes a translated face with
-            // `BRepPrimAPI_MakePrism` — but capability selection does not
-            // distinguish them. Mirrors ChamferAsymmetric -> ModifyChamfer.
+            // Same BRep capability row as Thicken; see GEOMETRY_OP_DESCRIPTORS.
             ModifyKind::ThickenAsymmetric => Operation::ModifyThicken,
             ModifyKind::ZoneSlab => Operation::ModifyZoneSlab,
             ModifyKind::OffsetSolid => Operation::ModifyOffsetSolid,

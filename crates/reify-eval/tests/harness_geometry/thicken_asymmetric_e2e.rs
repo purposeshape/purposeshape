@@ -4,9 +4,10 @@
 //!
 //!   `parse → compile → Engine (real OCCT) → build`
 //!
-//! * **COMPILE-LEVEL** (always runs) — the call compiles with no error
-//!   diagnostics and lowers to a
-//!   `CompiledGeometryOp::Modify { kind: ModifyKind::ThickenAsymmetric, .. }` op.
+//! * **COMPILE-LEVEL** — every fixture compiles with no error diagnostics and
+//!   lowers to a
+//!   `CompiledGeometryOp::Modify { kind: ModifyKind::ThickenAsymmetric, .. }` op
+//!   before it is built.
 //!
 //! * **OCCT-BACKED RUNTIME** — `thicken_asymmetric(rectangle(20mm, 10mm), 1mm,
 //!   2mm)` realizes to a right prism of the planar face, so its bounding box
@@ -56,8 +57,7 @@ fn lowers_to_thicken_asymmetric(compiled: &reify_compiler::CompiledModule) -> bo
 
 /// Compile `source` (asserting no error-severity diagnostics and the
 /// ThickenAsymmetric lowering), then build it through a real-OCCT `Engine`.
-/// Returns `None` when OCCT is unavailable.
-fn compile_and_build_occt(source: &str) -> Option<reify_eval::BuildResult> {
+fn compile_and_build_occt(source: &str) -> reify_eval::BuildResult {
     let compiled = parse_and_compile_with_stdlib(source);
     assert!(
         errors_only(&compiled).is_empty(),
@@ -69,11 +69,6 @@ fn compile_and_build_occt(source: &str) -> Option<reify_eval::BuildResult> {
         "thicken_asymmetric fixture should lower to a Modify(ThickenAsymmetric) op"
     );
 
-    if !reify_kernel_occt::OCCT_AVAILABLE {
-        eprintln!("skipping real-OCCT assertions: OCCT not available");
-        return None;
-    }
-
     let mut planner = reify_geometry::SingleKernelHolder::new();
     planner.register_kernel(Box::new(reify_kernel_occt::OcctKernelHandle::spawn()));
     let mut engine = reify_eval::Engine::new(
@@ -81,7 +76,7 @@ fn compile_and_build_occt(source: &str) -> Option<reify_eval::BuildResult> {
         Box::new(SimpleConstraintChecker),
         Some(Box::new(planner)),
     );
-    Some(engine.build(&compiled, ExportFormat::Step))
+    engine.build(&compiled, ExportFormat::Step)
 }
 
 fn build_errors(result: &reify_eval::BuildResult) -> Vec<&reify_core::Diagnostic> {
@@ -119,24 +114,8 @@ fn assert_bbox_min_max(value: Option<&Value>, what: &str) -> ([f64; 3], [f64; 3]
 }
 
 #[test]
-fn thicken_asymmetric_compiles_clean_and_lowers_to_modify_thicken_asymmetric() {
-    let compiled = parse_and_compile_with_stdlib(THICKEN_ASYMMETRIC_SOURCE);
-    assert!(
-        errors_only(&compiled).is_empty(),
-        "thicken_asymmetric should compile with no error-severity diagnostics, got:\n{:#?}",
-        errors_only(&compiled)
-    );
-    assert!(
-        lowers_to_thicken_asymmetric(&compiled),
-        "thicken_asymmetric should lower to a Modify(ThickenAsymmetric) op"
-    );
-}
-
-#[test]
 fn thicken_asymmetric_rectangle_slab_spans_minus_2mm_to_plus_1mm_e2e() {
-    let Some(result) = compile_and_build_occt(THICKEN_ASYMMETRIC_SOURCE) else {
-        return;
-    };
+    let result = compile_and_build_occt(THICKEN_ASYMMETRIC_SOURCE);
 
     let errors = build_errors(&result);
     assert!(errors.is_empty(), "build errors: {errors:?}");
@@ -197,9 +176,7 @@ fn thicken_asymmetric_rectangle_slab_spans_minus_2mm_to_plus_1mm_e2e() {
 
 #[test]
 fn thicken_asymmetric_of_a_solid_is_rejected_e2e() {
-    let Some(result) = compile_and_build_occt(THICKEN_ASYMMETRIC_OF_SOLID_SOURCE) else {
-        return;
-    };
+    let result = compile_and_build_occt(THICKEN_ASYMMETRIC_OF_SOLID_SOURCE);
 
     let errors = build_errors(&result);
     assert!(

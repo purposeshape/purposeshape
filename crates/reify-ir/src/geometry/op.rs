@@ -542,12 +542,14 @@ pub enum GeometryOp {
         target: GeometryHandleId,
         offset: Value,
     },
-    /// Thicken a planar surface asymmetrically: `above` on the +normal side,
-    /// `below` on the -normal side (κ, task 4194). Distinct from `Thicken`
-    /// because it carries two independent setbacks rather than a single
-    /// symmetric offset — mirrors `ChamferAsymmetric`'s relationship to
-    /// `Chamfer`. Unlike `ChamferAsymmetric` it has no `edges` selector: the
-    /// whole target surface is thickened.
+    /// Thicken a single planar face asymmetrically: `above` on the side of its
+    /// outward normal, `below` on the other (κ, task 4194). Distinct from
+    /// `Thicken` because it carries two independent setbacks rather than one
+    /// symmetric offset, as `ChamferAsymmetric` is to `Chamfer`; unlike
+    /// `ChamferAsymmetric` it has no `edges` selector, since the whole face is
+    /// thickened. It shares `Thicken`'s capability row
+    /// (`Operation::ModifyThicken`) although the OCCT kernel builds it by a
+    /// different primitive: a prism of the face, not an offset shape.
     ThickenAsymmetric {
         target: GeometryHandleId,
         above: Value,

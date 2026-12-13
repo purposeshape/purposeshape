@@ -98,10 +98,7 @@ pub(crate) fn compile_modify_op(
             diagnostics,
             sub_ops,
         ),
-        // thicken_asymmetric(surface, above, below) — 3-arg asymmetric thicken
-        // (κ, task 4194). Unlike chamfer_asymmetric there is no edges selector:
-        // the whole target surface is thickened, so this is an exact-3-arg
-        // form rather than a variant on an existing 2-arg back-compat arm.
+        // thicken_asymmetric(surface, above, below): see GeometryOp::ThickenAsymmetric.
         "thicken_asymmetric" => {
             if !check_arg_count_exact(
                 "thicken_asymmetric",
@@ -884,12 +881,7 @@ mod tests {
 
     /// 3-arg `thicken_asymmetric(surface, above, below)` is recognised by
     /// `compile_modify_op` and lowered to named args `[target, above, below]`
-    /// with `ModifyKind::ThickenAsymmetric` (κ, task 4194). Unlike
-    /// `chamfer_asymmetric` there is no `edges` selector — the whole target
-    /// surface is thickened.
-    ///
-    /// RED until step-6 adds `ModifyKind::ThickenAsymmetric` and the
-    /// `thicken_asymmetric` dispatch arm.
+    /// with `ModifyKind::ThickenAsymmetric` (κ, task 4194).
     #[test]
     fn compile_modify_op_thicken_asymmetric_3arg_builds_args() {
         let args: Vec<CompiledExpr> =
@@ -931,9 +923,6 @@ mod tests {
 
     /// `thicken_asymmetric` accepts ONLY the exact 3-arg form: a 2-arg and a
     /// 4-arg call each return None and emit ≥1 arity diagnostic.
-    ///
-    /// RED until step-6 adds the `thicken_asymmetric` arm (today the name hits
-    /// the `_ => unreachable!()` fallthrough in `compile_modify_op`).
     #[test]
     fn compile_modify_op_thicken_asymmetric_rejects_2arg_and_4arg() {
         let span = SourceSpan::new(10, 20);

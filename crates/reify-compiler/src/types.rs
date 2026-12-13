@@ -1666,13 +1666,8 @@ pub enum ModifyKind {
     Shell,
     Draft,
     Thicken,
-    /// Asymmetric thicken `thicken_asymmetric(surface, above, below)` (κ,
-    /// task 4194). Distinct from `Thicken` because it carries two independent
-    /// setbacks (`above`/`below`) rather than a single symmetric offset —
-    /// mirrors `ChamferAsymmetric`'s relationship to `Chamfer`. Unlike
-    /// `ChamferAsymmetric` it has no `edges` selector: the whole target
-    /// surface is thickened. Collapses to `Operation::ModifyThicken` (same
-    /// BRep kernel capability as `Thicken`).
+    /// `thicken_asymmetric(surface, above, below)`; lowers to
+    /// `reify_ir::GeometryOp::ThickenAsymmetric`, whose doc holds the rationale.
     ThickenAsymmetric,
     ZoneSlab,
     OffsetSolid,

@@ -2059,8 +2059,6 @@ mod tests {
     /// `thicken_asymmetric` is the 3-arg asymmetric-offset modify form (κ,
     /// task 4194). It must be recognised as a geometry-handle producer so the
     /// compiler dispatches it through `compile_geometry_call` / `compile_modify_op`.
-    ///
-    /// RED until step-6 adds "thicken_asymmetric" to GEOMETRY_FUNCTION_NAMES.
     #[test]
     fn compile_geometry_thicken_asymmetric_recognized() {
         assert!(is_geometry_function("thicken_asymmetric"));
