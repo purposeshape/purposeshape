@@ -52,6 +52,9 @@ pub mod poldcore;
 pub mod pattern_flag;
 /// The run's status-source handle and the scaffolding the status lanes share.
 pub mod task_rows;
+/// The source-shape recognisers (cfg gates, test regions, G-allow markers,
+/// test paths) every structural detector reads through.
+pub mod source_shape;
 /// Crate-internal: shared text-scanning primitives for the structural
 /// detectors. Not part of the detector API surface — the detectors are.
 pub(crate) mod scan_util;
