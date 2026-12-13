@@ -587,7 +587,11 @@ pub fn test_line_mask(view: &CodeView<'_>, policy: TestRegionPolicy, mode: Brace
 /// [`test_line_mask`] as half-open, 0-based line ranges: every non-blank
 /// line is fed to one [`BlockTracker`], which an attribute `policy` admits
 /// arms.
-fn test_regions(view: &CodeView<'_>, policy: TestRegionPolicy, mode: BraceMode) -> Vec<Range<usize>> {
+fn test_regions(
+    view: &CodeView<'_>,
+    policy: TestRegionPolicy,
+    mode: BraceMode,
+) -> Vec<Range<usize>> {
     let mut regions = Vec::new();
     let mut tracker = BlockTracker::new();
     for (i, line) in view.lines().iter().enumerate() {
@@ -1240,7 +1244,10 @@ mod tests {
         let mask = test_line_mask(&view, policy, BraceMode::LineGranular);
         let marked: Vec<usize> = (0..lines.len()).filter(|&i| mask[i]).collect();
         let spanned: Vec<usize> = granular.iter().cloned().flatten().collect();
-        assert_eq!(marked, spanned, "the mask disagrees with the ranges on {lines:?}");
+        assert_eq!(
+            marked, spanned,
+            "the mask disagrees with the ranges on {lines:?}"
+        );
         granular
     }
 
@@ -1699,18 +1706,31 @@ impl<
     fn impl_header_reads_the_self_type_past_references_and_dyn() {
         for (code, self_type) in [
             ("impl Widget {", ImplSelf::Named("Widget")),
-            ("unsafe impl<T: Send> Send for Holder<T> {}", ImplSelf::Named("Holder")),
+            (
+                "unsafe impl<T: Send> Send for Holder<T> {}",
+                ImplSelf::Named("Holder"),
+            ),
             ("impl Display for &Bar {", ImplSelf::Named("Bar")),
-            ("impl<'a> Trait for &'a mut crate::m::Bar<'a> {", ImplSelf::Named("Bar")),
+            (
+                "impl<'a> Trait for &'a mut crate::m::Bar<'a> {",
+                ImplSelf::Named("Bar"),
+            ),
             ("impl dyn Kernel {", ImplSelf::Named("Kernel")),
-            ("impl<F> T for F where F: for<'a> Fn(&'a u8) {", ImplSelf::Named("F")),
+            (
+                "impl<F> T for F where F: for<'a> Fn(&'a u8) {",
+                ImplSelf::Named("F"),
+            ),
             ("impl Trait for (A, B) {", ImplSelf::Unnamed),
             ("impl Trait for [u8] {", ImplSelf::Unnamed),
             ("impl<", ImplSelf::Unnamed),
         ] {
             assert_eq!(impl_header(code), Some(self_type), "{code:?}");
         }
-        for code in ["fn f() -> impl Iterator {", "impl_trait_for!(X);", "let x = 1;"] {
+        for code in [
+            "fn f() -> impl Iterator {",
+            "impl_trait_for!(X);",
+            "let x = 1;",
+        ] {
             assert_eq!(impl_header(code), None, "{code:?}");
         }
     }
