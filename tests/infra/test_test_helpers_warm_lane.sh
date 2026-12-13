@@ -1117,7 +1117,8 @@ mkdir -p "$_SHARED_TRASH_DIR/teststem-lane-abcdef.4242"
 _skip
 PROBE
 _wl_run "$_WL_DIR/finalizer-skip.sh"
-if [ "$_WL_RC" -eq 1 ]; then ok=true; else ok=false; fi
+if [ "$_WL_RC" -eq 1 ] && [[ "$_WL_OUT$_WL_ERR" == *teststem-lane-abcdef.4242* ]] \
+    && grep -q '^  FAIL: .*assert_no_shared_trash_litter' <<<"$_WL_OUT"; then ok=true; else ok=false; fi
 check "WL-k3: a suite that ends through a _skip early exit still runs the litter guard and fails on its litter (rc=$_WL_RC got: $(_wl_flat "$_WL_OUT$_WL_ERR"))" "$ok"
 
 test_summary
