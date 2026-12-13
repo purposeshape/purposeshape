@@ -46,6 +46,7 @@ use crate::ptodo_promise::is_owner_position;
 use deprecated_dir::{DeprecatedDir, deprecated_dir_of};
 use ignore_attribute::{IgnoreForm, extract_ignore_reason, ignore_attr};
 use crate::scan_util::{contains_word, is_word_byte};
+use crate::source_shape;
 use crate::kind::{Kind, PtodoKind, enum_with_all};
 use crate::{AuditContext, EvidenceRef, Finding, Severity, TaskMetadata, TrackedFiles};
 use std::collections::{HashMap, HashSet};
@@ -101,24 +102,17 @@ fn find_macro_stub(line: &str) -> bool {
     line.contains("todo!(") || line.contains("unimplemented!(")
 }
 
-/// §8.1 δ-A anchor (`.rs` only — gating in [`scan_file`]): an
-/// `#[allow(…dead_code…)]` attribute carrying a trailing `//` rationale.
-/// Returns the trimmed rationale text, or `None` when the line is not such an
-/// attribute or carries no rationale.
+/// §8.1 δ-A anchor (`.rs` only — gating in [`scan_file`]): the trailing `//`
+/// rationale of an attribute [`source_shape::allow_dead_code_attr`] accepts
+/// (`#[allow(…dead_code…)]`, or its `#[cfg_attr(_, allow(…))]` form), trimmed;
+/// `None` when the line is no such attribute or carries no rationale.
 ///
-/// A direct structural sibling of [`ignore_attr`]: `trim_start`, early-return
-/// on a doc-comment prefix, then prefix-strip and inspect.
-///
-/// **Ordering hazard.** The `///`/`//!` guard MUST fire before the `#[allow(`
-/// search. `crates/reify-core/src/diagnostics.rs:4046` is a doc comment reading
-/// ``/// This function is `#[allow(dead_code)]` pending the live wiring of`` —
-/// prose that merely mentions the attribute, with the real attribute 12 lines
-/// below. Without the guard, that doc paragraph would be reported as an
-/// allow-rationale.
-///
-/// The lint list is SCANNED for a whole `dead_code` token rather than
-/// string-equality-matched, so `#[allow(dead_code, unused_variables)]` is
-/// recognised while `#[allow(dead_codex)]` is not.
+/// The attribute grammar is `source_shape`'s: its doc-comment guard keeps
+/// prose that merely mentions the attribute (`crates/reify-core/src/
+/// diagnostics.rs`'s ``/// This function is `#[allow(dead_code)]` pending …``)
+/// from being reported as an allow-rationale, and its whole-token lint scan
+/// recognises `#[allow(dead_code, unused_variables)]` but not
+/// `#[allow(dead_codex)]`.
 ///
 /// Only the `//` rationale form is recognised; a `/* … */` trailing comment is
 /// out of scope (unmeasured in the live corpus, so unpinned by evidence).
@@ -134,24 +128,10 @@ fn find_macro_stub(line: &str) -> bool {
 /// not an attribute rationale). The plain-`//` preceding-line form has **zero**
 /// occurrences. Adding the lookback would therefore buy no signal while widening
 /// the anchor to doc-comment prose; revisit only if that count moves.
-fn allow_dead_code_attr(line: &str) -> Option<&str> {
-    let t = line.trim_start();
-    // Doc-comment prose mentioning the attribute is not the attribute.
-    if t.starts_with("///") || t.starts_with("//!") {
-        return None;
-    }
-    let rest = t.strip_prefix("#[allow(")?;
-    let (lints, after) = rest.split_once(")]")?;
-    // Whole-token scan of the lint list: split on the separators a lint list
-    // can use, so `dead_codex` and a `dead_code` mention in the comment cannot
-    // both be read as the lint.
-    if !lints
-        .split(|c: char| c == ',' || c.is_whitespace())
-        .any(|tok| tok == "dead_code")
-    {
-        return None;
-    }
-    let comment = after.trim_start().strip_prefix("//")?;
+fn allow_dead_code_rationale(line: &str) -> Option<&str> {
+    let comment = source_shape::allow_dead_code_attr(line)?
+        .trim_start()
+        .strip_prefix("//")?;
     let rationale = comment.trim();
     (!rationale.is_empty()).then_some(rationale)
 }
@@ -159,29 +139,6 @@ fn allow_dead_code_attr(line: &str) -> Option<&str> {
 // -----------------------------------------------------------------------
 // G-allow owner-cite grammar
 // -----------------------------------------------------------------------
-
-/// Strip the `// G-allow:` prefix from a source line and return the trailing
-/// body when non-blank (mirrors `audit-orphan-producers.sh` `G_ALLOW_RE`
-/// `//\s*G-allow:\s*(.+)`, non-blank body). Leading whitespace on the line
-/// is tolerated; the returned body has both leading and trailing whitespace
-/// trimmed.
-///
-/// Returns `None` when:
-/// - the line (after stripping leading whitespace) is not a `// G-allow:`
-///   comment,
-/// - or the body after the prefix is blank (whitespace-only or absent).
-///
-/// The caller passes ONE source line at a time; the returned slice borrows
-/// from `line`.
-// G-allow: test-facing pub fn (sole external caller: tests/engine_seam_g_allow_cites_live.rs, a separate crate; must stay pub). Pure grammar — no IO.
-pub fn g_allow_marker_body(line: &str) -> Option<&str> {
-    let s = line.trim_start();
-    let s = s.strip_prefix("//")?;
-    let s = s.trim_start();
-    let s = s.strip_prefix("G-allow:")?;
-    let s = s.trim();
-    if s.is_empty() { None } else { Some(s) }
-}
 
 /// Extract the OWNER `#NNNN` task cites from a G-allow marker body (one
 /// `// G-allow:` line's body text, or a joined `const PINS` per-entry
@@ -856,7 +813,7 @@ fn scan_file(content: &str, lang: SweptLang) -> Vec<(usize, LineClass, String)> 
                 out.push((line_no, LineClass::Structural(StructuralKind::Untracked), line.trim().to_string()));
             }
         } else if lang.is_rust()
-            && let Some(rationale) = allow_dead_code_attr(line)
+            && let Some(rationale) = allow_dead_code_rationale(line)
             && has_deferral_prose(rationale)
         {
             // (5) lane δ-A (.rs only): an #[allow(…dead_code…)] attribute whose
@@ -905,7 +862,7 @@ fn scan_file(content: &str, lang: SweptLang) -> Vec<(usize, LineClass, String)> 
         } else if !has_canon && phantom_phrase(line) {
             // (6) phantom tracking — claim of tracking with no canonical cite.
             out.push((line_no, LineClass::Structural(StructuralKind::PhantomTracking), line.trim().to_string()));
-        } else if has_canon && phantom_phrase(line) && g_allow_marker_body(line).is_none() {
+        } else if has_canon && phantom_phrase(line) && source_shape::g_allow_body(line).is_none() {
             // (6′) discharged phantom tracking: the cite backs the claim, so β
             // re-checks it as arm (3) does (PRD §19(d)). A `// G-allow:` line
             // stays with its own lane, as in arm (7) choice (iii).
@@ -914,7 +871,7 @@ fn scan_file(content: &str, lang: SweptLang) -> Vec<(usize, LineClass, String)> 
             && line.trim_start().starts_with("//")
             && has_canon
             && has_deferral_prose(line)
-            && g_allow_marker_body(line).is_none()
+            && source_shape::g_allow_body(line).is_none()
         {
             // (7) lane δ-B (.rs only): an ordinary FULL-LINE comment — no
             // TODO-family marker, no attribute — that both DEFERS work and
@@ -936,7 +893,7 @@ fn scan_file(content: &str, lang: SweptLang) -> Vec<(usize, LineClass, String)> 
             // unchanged β liveness lane, leaving §8.3's taxonomy,
             // `STRUCTURAL_KINDS` and the §8.4 severity map untouched.
             //
-            // (iii) The `g_allow_marker_body` guard delegates the ENTIRE
+            // (iii) The `source_shape::g_allow_body` guard delegates the ENTIRE
             // `// G-allow:` register to its owner lane, which has its own
             // `g-allow-orphaned` kind; without it such a line emits TWO
             // findings under two kinds once its owner cite goes terminal. The
@@ -965,7 +922,7 @@ fn scan_file(content: &str, lang: SweptLang) -> Vec<(usize, LineClass, String)> 
             out.push((line_no, LineClass::Cited(on_line_cites(line)), line.trim().to_string()));
         } else if lang.has_slash_line_comments()
             && line.trim_start().starts_with("//")
-            && g_allow_marker_body(line).is_none()
+            && source_shape::g_allow_body(line).is_none()
         {
             // (8) lane δ-C — PRD §8.1; appended last, cite-anchored.
             let ids = promise_owner_cites(line);
@@ -1356,7 +1313,7 @@ fn scan_g_allow_markers(content: &str) -> Vec<(usize, Vec<u32>, String)> {
     let mut out = Vec::new();
     for (i, line) in content.lines().enumerate() {
         let line_no = i + 1;
-        if let Some(body) = g_allow_marker_body(line) {
+        if let Some(body) = source_shape::g_allow_body(line) {
             let owners = extract_g_allow_owner_cites(body);
             if !owners.is_empty() {
                 out.push((line_no, owners, line.to_string()));
@@ -1814,69 +1771,6 @@ mod tests {
     // -------------------------------------------------------------------
     // §8.1 marker recognition — allow(dead_code) attributes (.rs, lane δ-A)
     // -------------------------------------------------------------------
-
-    /// Real in-tree shapes the δ-A anchor must recognise. The returned value is
-    /// the trailing `//` RATIONALE, never the whole line — matching prose
-    /// against the whole line would let the `dead_code` token inside the
-    /// attribute itself be read as comment text.
-    #[test]
-    fn allow_dead_code_attr_positives() {
-        // crates/reify-eval/src/engine_build.rs:12891 (shape).
-        assert_eq!(
-            allow_dead_code_attr(
-                "#[allow(dead_code)] // production wiring pending task #4744 (volume-mesh)"
-            ),
-            Some("production wiring pending task #4744 (volume-mesh)")
-        );
-        // Indented — the recogniser trims like `ignore_attr` does.
-        assert_eq!(
-            allow_dead_code_attr("    #[allow(dead_code)] // consumed by #4744 step-20"),
-            Some("consumed by #4744 step-20")
-        );
-        // Multi-lint list: the bracketed lints must be SCANNED, not
-        // string-equality-matched against `#[allow(dead_code)]`.
-        assert_eq!(
-            allow_dead_code_attr("#[allow(dead_code, unused_variables)] // pending #1234"),
-            Some("pending #1234")
-        );
-        // Whitespace inside the lint list, and extra spacing before the comment.
-        assert_eq!(
-            allow_dead_code_attr("#[allow( unused_variables , dead_code )]   // pending #1234"),
-            Some("pending #1234")
-        );
-    }
-
-    /// Negative pins. The `///`/`//!` case is the load-bearing one: it is
-    /// verbatim-shaped after `crates/reify-core/src/diagnostics.rs:4046`, a doc
-    /// comment that merely MENTIONS the attribute in backticks (the real
-    /// attribute is 12 lines below). Attributing that line to δ-A would report
-    /// a doc paragraph as an allow-rationale.
-    #[test]
-    fn allow_dead_code_attr_negatives() {
-        assert_eq!(
-            allow_dead_code_attr("/// This function is `#[allow(dead_code)]` pending the wiring"),
-            None
-        );
-        assert_eq!(
-            allow_dead_code_attr("//! module prose about `#[allow(dead_code)]` pending work"),
-            None
-        );
-        // Bare attribute, no trailing rationale → nothing to classify.
-        assert_eq!(allow_dead_code_attr("#[allow(dead_code)]"), None);
-        // Trailing whitespace only — still no rationale.
-        assert_eq!(allow_dead_code_attr("#[allow(dead_code)]   "), None);
-        // `dead_code` absent from the lint list.
-        assert_eq!(allow_dead_code_attr("#[allow(unused)]  // pending #1234"), None);
-        // `dead_code` appears only in the COMMENT, not the lint list.
-        assert_eq!(
-            allow_dead_code_attr("#[allow(deprecated)] // dead_code appears only in prose here"),
-            None
-        );
-        // Whole-token match: `dead_codex` is a different lint name.
-        assert_eq!(allow_dead_code_attr("#[allow(dead_codex)] // pending #1234"), None);
-        // Not an attribute line at all.
-        assert_eq!(allow_dead_code_attr("let x = 1; // pending #1234"), None);
-    }
 
     // -------------------------------------------------------------------
     // §8.2 cites as `scan_file` classifies them (the grammar's own tests
@@ -2474,6 +2368,30 @@ mod tests {
         );
     }
 
+    /// #7066 A(1): a `///` G-allow marker is a G-allow marker for PTODO's
+    /// register exactly as it is for the orphan script, so its owner cite
+    /// enters the G-allow lane…
+    #[test]
+    fn scan_g_allow_markers_reads_a_triple_slash_marker() {
+        let content = "/// G-allow: consumer pending #4743\npub fn f() {}\n";
+        let markers = scan_g_allow_markers(content);
+        assert_eq!(markers.len(), 1, "got {markers:?}");
+        assert_eq!(markers[0].0, 1);
+        assert_eq!(markers[0].1, vec![4743_u32]);
+    }
+
+    /// …and, the G-allow register owning the line, δ-B / δ-C claim nothing
+    /// on it.
+    #[test]
+    fn scan_file_delegates_a_triple_slash_g_allow_line() {
+        let content = "/// G-allow: consumer pending #4743\npub fn f() {}\n";
+        assert_eq!(
+            scan_file(content, SweptLang::Rust),
+            vec![],
+            "a `///` G-allow line belongs to the G-allow lane, not δ-B/δ-C"
+        );
+    }
+
     /// Class (d), the seam: a `// G-allow:` line whose cites are ALL
     /// provenance-EXEMPT (rules (a)/(b)/(c)) yields no owner, so the G-allow
     /// lane skips it for having nothing to resolve and δ-B skips it for being a
@@ -2488,13 +2406,13 @@ mod tests {
         let line =
             "// G-allow: envelope assembly is deferred to #4092 (done); re-homed from cancelled #3429";
         // The owner lane is silent: every cite is provenance-exempt.
-        let body = g_allow_marker_body(line).expect("a G-allow body");
+        let body = source_shape::g_allow_body(line).expect("a G-allow body");
         assert_eq!(
             extract_g_allow_owner_cites(body),
             Vec::<u32>::new(),
             "both cites must be provenance-exempt for this to be the seam case"
         );
-        // …and so is δ-B, by the `g_allow_marker_body` guard.
+        // …and so is δ-B, by the `source_shape::g_allow_body` guard.
         assert_eq!(
             scan_file(line, SweptLang::Rust),
             vec![],
@@ -2911,7 +2829,7 @@ mod tests {
     #[test]
     fn scan_file_discharged_phantom_g_allow_line_is_delegated() {
         let line = "// G-allow: wiring tracked separately as #5235 — no non-test caller until then";
-        assert!(g_allow_marker_body(line).is_some());
+        assert!(source_shape::g_allow_body(line).is_some());
         for lang in [SweptLang::Rust, SweptLang::SlashComment] {
             assert_eq!(scan_file(line, lang), vec![], "lang={lang:?}");
         }
@@ -3015,28 +2933,8 @@ mod tests {
     }
 
     // -------------------------------------------------------------------
-    // G-allow owner-cite grammar — g_allow_marker_body / extract_g_allow_owner_cites
+    // G-allow owner-cite grammar — extract_g_allow_owner_cites (the line grammar is source_shape::g_allow_body)
     // -------------------------------------------------------------------
-
-    #[test]
-    fn g_allow_marker_body_positives() {
-        assert_eq!(g_allow_marker_body("// G-allow: foo #1"), Some("foo #1"));
-        assert_eq!(g_allow_marker_body("    // G-allow: bar"), Some("bar"));
-        assert_eq!(
-            g_allow_marker_body("// G-allow: consumer pending task #4743 (volume-mesh §8)"),
-            Some("consumer pending task #4743 (volume-mesh §8)"),
-        );
-    }
-
-    #[test]
-    fn g_allow_marker_body_negatives() {
-        // blank body (whitespace-only or absent)
-        assert_eq!(g_allow_marker_body("// G-allow: "), None);
-        assert_eq!(g_allow_marker_body("// G-allow:"), None);
-        // non-marker lines
-        assert_eq!(g_allow_marker_body("// TODO: foo"), None);
-        assert_eq!(g_allow_marker_body("fn dispatch_volume_mesh()"), None);
-    }
 
     /// Real engine_build.rs marker body: consumer #4743 is OWNER; provenance
     /// #3429/#2947 exempt by rule (b) ("re-homed from cancelled", case-insensitive).
