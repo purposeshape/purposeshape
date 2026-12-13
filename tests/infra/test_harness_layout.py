@@ -40,11 +40,11 @@ def child_env() -> dict[str, str]:
     return env
 
 
-def run(argv, cwd=None) -> subprocess.CompletedProcess:
+def run(argv, cwd=None, env_overrides=None) -> subprocess.CompletedProcess:
     return subprocess.run(
         [str(arg) for arg in argv],
         cwd=cwd,
-        env=child_env(),
+        env={**child_env(), **(env_overrides or {})},
         capture_output=True,
         text=True,
         check=False,
@@ -104,8 +104,9 @@ class FixtureRepo:
     def rev(self, ref: str) -> str:
         return self.git("rev-parse", "--verify", ref).strip()
 
-    def engine(self, subcommand: str, *args) -> subprocess.CompletedProcess:
-        return run([sys.executable, "-I", "-B", ENGINE, subcommand, *args, "--root", self.root])
+    def engine(self, subcommand: str, *args, env_overrides=None) -> subprocess.CompletedProcess:
+        argv = [sys.executable, "-I", "-B", ENGINE, subcommand, *args, "--root", self.root]
+        return run(argv, env_overrides=env_overrides)
 
 
 class EngineCase(unittest.TestCase):
@@ -496,6 +497,66 @@ class TestRegistration(EngineCase):
     def test_an_unresolvable_base_cannot_derive_a_diff(self):
         repo = self.explicit_repo()
         self.assert_cannot_derive(self.registration(repo, "--base", "deadbeef"))
+
+    PATHLESS_BASE = (HARNESS_A, entry("s1", None))
+    PATHLESS_FILES = ("consol/tests/harness_a/main.rs", flat_file("s1"))
+
+    def test_a_pathless_entry_on_both_sides_is_not_an_addition(self):
+        repo = self.explicit_repo(self.PATHLESS_BASE, self.PATHLESS_FILES)
+        entries = (*self.PATHLESS_BASE, entry("harness_b", "tests/harness_b/main.rs"))
+        self.on_task_branch(
+            repo,
+            package_manifest("consol", autotests=False, tests=entries),
+            add=("consol/tests/harness_b/main.rs",),
+        )
+        self.assert_clean(self.registration(repo))
+
+    def test_spelling_out_a_pathless_entrys_inferred_path_is_not_an_addition(self):
+        repo = self.explicit_repo(self.PATHLESS_BASE, self.PATHLESS_FILES)
+        self.on_task_branch(repo, package_manifest("consol", autotests=False, tests=(HARNESS_A, flat("s1"))))
+        self.assert_clean(self.registration(repo))
+
+
+def unavailable_prefix(file: str) -> str:
+    return f"HARNESS_LAYOUT FAIL crate=- unit=- file={file} reason=metadata-unavailable "
+
+
+class TestUnreadableInputs(EngineCase):
+    """An input the engine cannot read exits 2 with one metadata-unavailable FAIL; nothing passes silently."""
+
+    def fixture(self) -> FixtureRepo:
+        return FixtureRepo.create(
+            self.scratch,
+            {"consol": package_manifest("consol", autotests=False, tests=CONSOL_ENTRIES)},
+            CONSOL_FILES,
+        )
+
+    def assert_unavailable(self, result, file: str | None = None) -> None:
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assert_grammar(result)
+        fails = self.fail_lines(result)
+        self.assertEqual(len(fails), 1, result.stdout)
+        self.assertIn(" reason=metadata-unavailable ", fails[0])
+        if file is not None:
+            self.assertTrue(fails[0].startswith(unavailable_prefix(file)), fails[0])
+
+    def test_a_glob_workspace_member_is_unreadable(self):
+        repo = self.fixture()
+        repo.write("Cargo.toml", '[workspace]\nresolver = "2"\nmembers = ["con*"]\n')
+        self.assert_unavailable(repo.engine("check-registration"), "Cargo.toml")
+
+    def test_a_malformed_tree_manifest_is_unreadable_to_both_subcommands(self):
+        repo = self.fixture()
+        repo.write("consol/Cargo.toml", "[package\n")
+        self.assert_unavailable(repo.engine("check"))
+        self.assert_unavailable(repo.engine("check-registration"), "consol/Cargo.toml")
+
+    def test_a_git_that_cannot_run_is_unreadable(self):
+        repo = self.fixture()
+        empty_path = self.scratch / "empty-path"
+        empty_path.mkdir()
+        result = repo.engine("check-registration", env_overrides={"PATH": str(empty_path)})
+        self.assert_unavailable(result, "git")
 
 
 PLAIN_FILES = ("plain/tests/suite/main.rs", "plain/tests/harness_p/main.rs", "plain/tests/flat.rs")
