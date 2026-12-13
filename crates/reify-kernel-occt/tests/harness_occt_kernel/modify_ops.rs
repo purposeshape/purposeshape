@@ -2,7 +2,9 @@
 //! offset curve, zone slab (planar and curved faces), and draft (whole-shape and curated
 //! faces).
 
-use crate::support::{assert_ungated_fields_are_bare, parse_centroid_json};
+use crate::support::{
+    assert_operation_fails_with, assert_ungated_fields_are_bare, parse_centroid_json,
+};
 use reify_ir::{GeometryError, GeometryHandle, GeometryHandleId, GeometryOp, GeometryQuery, Value};
 use reify_kernel_occt::OcctKernel;
 
@@ -725,4 +727,49 @@ fn draft_faces_empty_selection_returns_error() {
         Err(other) => panic!("expected OperationFailed for empty selection, got {:?}", other),
         Ok(_) => panic!("draft_faces with empty selection must be rejected"),
     }
+}
+
+/// (e) DEGENERATE NEUTRAL-PLANE NORMAL: a zero-length or non-finite
+/// `plane_normal` is rejected on the Rust side with `OperationFailed`, on
+/// both the all-faces and curated arms of `execute`, and on the
+/// `OcctKernel::draft_faces` entry that bypasses `execute`'s Draft arm.
+#[test]
+fn execute_draft_rejects_a_degenerate_plane_normal() {
+    let mut kernel = OcctKernel::new();
+    let (target_h, plane) = build_draft_fixture(&mut kernel);
+    let faces = kernel
+        .extract_faces(target_h.id)
+        .expect("extract_faces must succeed");
+
+    let degenerate_normals = [
+        (
+            [0.0, 0.0, 0.0],
+            "draft plane normal must not be zero-length",
+        ),
+        (
+            [f64::NAN, 0.0, 1.0],
+            "draft plane normal must be a finite non-zero vector",
+        ),
+    ];
+    for (normal, expected) in degenerate_normals {
+        for selection in [vec![], vec![faces[0]]] {
+            let result = kernel.execute(&GeometryOp::Draft {
+                target: target_h.id,
+                faces: selection,
+                angle: Value::angle(std::f64::consts::PI / 60.0),
+                plane_origin: plane.origin,
+                plane_normal: normal,
+            });
+            assert_operation_fails_with(result, expected);
+        }
+    }
+
+    let direct = kernel.draft_faces(
+        target_h.id,
+        std::f64::consts::PI / 60.0,
+        plane.origin,
+        [0.0, 0.0, 0.0],
+        &[faces[0]],
+    );
+    assert_operation_fails_with(direct, "draft plane normal must not be zero-length");
 }
