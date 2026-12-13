@@ -8,12 +8,12 @@
 //! (local, then imports in slice order, then std modules in slice order) is
 //! observable rather than an accident of slice order.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 
 use reify_compiler::name_env::{
     Bindings, Definition, FunctionSignature, Origin, Shadowing, Surface, Tier, bind, bind_scopes,
-    bind_scopes_where, collision_warning, resolve, resolve_in_scopes, resolve_in_scopes_by,
-    surface_of,
+    bind_scopes_where, collision_warning, enums_shadowing_templates, resolve, resolve_in_scopes,
+    resolve_in_scopes_by, surface_of,
 };
 use reify_compiler::{
     CompiledConstraintDef, CompiledModule, CompiledPurpose, CompiledTrait, CompiledTypeAlias,
@@ -664,6 +664,128 @@ fn a_compiled_enum_records_whether_it_was_declared_pub() {
     };
     assert!(visibility("Shown"), "`pub enum Shown` is pub");
     assert!(!visibility("Kept"), "`enum Kept` is not pub");
+}
+
+// ─── (e) user enums shadowing templates, by tier ───────────────────────────
+//
+// A bare type name that names both an enum and a template means the enum
+// only when the enum is a USER enum (local, or an import's pub enum) from a
+// tier strictly above every tier that declares a template of that name.
+
+/// Template names the local module declares beside its enums.
+const SHADOW_LOCAL_TEMPLATES: &[&str] = &["LocalPeer", "UnderLocal"];
+
+/// The names `enums_shadowing_templates` must return, whatever the slice order.
+const SHADOWING_ENUMS: &[&str] = &[
+    "OverStd",
+    "LocalOverStd",
+    "LocalOverImport",
+    "ImportNoTemplate",
+    "LocalNoTemplate",
+];
+
+/// Every enum that must NOT shadow, with the reason.
+const NON_SHADOWING_ENUMS: &[(&str, &str)] = &[
+    ("PeerImport", "a same-tier imported template wins"),
+    ("UnderLocal", "a local template wins over an imported enum"),
+    ("LocalPeer", "a same-module template wins"),
+    ("StdEnum", "a std enum shadows nothing"),
+    (
+        "HiddenOverStd",
+        "an import's non-pub enum is invisible (D-5)",
+    ),
+];
+
+/// `std.s` (std tier) and `a`, `b` (import tier), plus the local enums.
+struct ShadowFixture {
+    std_s: CompiledModule,
+    a: CompiledModule,
+    b: CompiledModule,
+    local_enums: Vec<EnumDef>,
+}
+
+impl ShadowFixture {
+    fn new() -> Self {
+        let std_s = CompiledModuleBuilder::new(module_path("std.s"))
+            .template(template("OverStd"))
+            .template(template("LocalOverStd"))
+            .template(template("HiddenOverStd"))
+            .enum_def(enum_def("StdEnum"))
+            .build();
+        let a = CompiledModuleBuilder::new(module_path("a"))
+            .enum_def(enum_def("OverStd"))
+            .enum_def(enum_def("PeerImport"))
+            .enum_def(enum_def("UnderLocal"))
+            .enum_def(enum_def("ImportNoTemplate"))
+            .enum_def(EnumDef {
+                is_pub: false,
+                ..enum_def("HiddenOverStd")
+            })
+            .build();
+        let b = CompiledModuleBuilder::new(module_path("b"))
+            .template(template("PeerImport"))
+            .template(template("LocalOverImport"))
+            .template(template("StdEnum"))
+            .build();
+        let local_enums = [
+            "LocalOverStd",
+            "LocalOverImport",
+            "LocalPeer",
+            "LocalNoTemplate",
+        ]
+        .into_iter()
+        .map(enum_def)
+        .collect();
+        ShadowFixture {
+            std_s,
+            a,
+            b,
+            local_enums,
+        }
+    }
+
+    /// The std-first order `compile_program` builds, and its reverse.
+    fn slice_orders(&self) -> [[&CompiledModule; 3]; 2] {
+        [
+            [&self.std_s, &self.a, &self.b],
+            [&self.b, &self.a, &self.std_s],
+        ]
+    }
+}
+
+#[test]
+fn a_user_enum_shadows_a_template_only_from_a_strictly_higher_tier() {
+    let fx = ShadowFixture::new();
+    let local_templates: HashSet<&str> = SHADOW_LOCAL_TEMPLATES.iter().copied().collect();
+    for prelude in fx.slice_orders() {
+        let order: Vec<_> = prelude.iter().map(|m| m.path.to_string()).collect();
+        let shadowing = enums_shadowing_templates(&fx.local_enums, &local_templates, &prelude);
+        let names: BTreeSet<&str> = shadowing.iter().map(|e| e.name.as_str()).collect();
+        for (name, reason) in NON_SHADOWING_ENUMS {
+            assert!(
+                !names.contains(name),
+                "{name} must not shadow: {reason} (prelude {order:?})"
+            );
+        }
+        assert_eq!(
+            names,
+            SHADOWING_ENUMS.iter().copied().collect::<BTreeSet<_>>(),
+            "the shadowing enums (prelude {order:?})"
+        );
+        let over_std = shadowing
+            .iter()
+            .find(|e| e.name == "OverStd")
+            .expect("OverStd shadows");
+        let a_over_std =
+            fx.a.enum_defs
+                .iter()
+                .find(|e| e.name == "OverStd")
+                .expect("a declares OverStd");
+        assert!(
+            std::ptr::eq(*over_std, a_over_std),
+            "the shadowing OverStd is import a's enum (prelude {order:?})"
+        );
+    }
 }
 
 // ─── scope-level core: surface_of / bind_scopes / resolve_in_scopes ───────
