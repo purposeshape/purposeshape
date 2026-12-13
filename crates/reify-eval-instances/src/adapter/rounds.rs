@@ -390,7 +390,8 @@ fn needed(missing: Vec<(ValueCellId, Ref)>) -> Vec<Needed> {
 #[cfg(test)]
 mod tests {
     use reify_core::{
-        AutoAnchor, AutoSite, AutoSiteSegment, CallChain, DimensionVector, PathElement, PathName,
+        AutoAnchor, AutoSite, AutoSiteSegment, CallChain, ChainLink, DimensionVector, ElementKey,
+        PathElement, PathName,
     };
     use reify_eval_core::Ref;
     use reify_eval_source::{InstanceQuery, Unit};
@@ -471,23 +472,50 @@ mod tests {
     const P: &str = "structure def P { param use : Bool = true  param other : Bool = false  \
                      pub let v = use or other }\n";
 
-    /// Q-I11 (esc-11203-2): no walk path exposes an index into a set, so an
-    /// instance made in an iteration over a set is refused, before anything
-    /// is made or declared.
+    /// The links of `chain` that are elements of an iteration over a set.
+    fn element_links(chain: &CallChain) -> usize {
+        chain
+            .links()
+            .iter()
+            .filter(|link| matches!(link, ChainLink::Element(_)))
+            .count()
+    }
+
+    /// An instance made in an iteration over a set is named by its element
+    /// (contract 7.1): two calls in the predicate, over two elements, are
+    /// four makes in one need, each at a chain through its element, so the
+    /// two calls `Plate(t: 1mm)` made with equal arguments are two makes;
+    /// the rounds finish once they are answered.
     #[test]
-    fn a_make_in_an_iteration_over_a_set_ends_the_rounds_refused() {
+    fn a_make_in_an_iteration_over_a_set_is_named_by_its_element() {
         let definitions = compiled(
             "structure def Plate { param t : Length }\n\
              structure def S { let m = exists e in set{1, 2}: Plate(t: e * 1mm) == Plate(t: 1mm) }\n",
         );
-        let (end, needs) = driven(member_unit(&definitions, "S", "m"), |at| {
-            panic!("nothing is asked of the core, not {at:?}")
-        });
-        assert!(needs.is_empty(), "no make is answered: {needs:?}");
+        let mut rounds = Rounds::new(member_unit(&definitions, "S", "m"), None);
+        let Next::Need(need) = rounds.next() else {
+            panic!("the rounds ask for the makes");
+        };
+        assert!(need.reads.is_empty() && need.opens.is_empty());
+        let chains: Vec<&CallChain> = need.makes.iter().map(|make| &make.chain).collect();
+        assert_eq!(chains.len(), 4, "{chains:?}");
         assert!(
-            matches!(end, Next::Failed(InstanceFailure::MadeInSetIteration)),
-            "the rounds end made-in-set-iteration, not {end:?}"
+            chains.iter().all(|chain| element_links(chain) == 1),
+            "{chains:?}"
         );
+        assert_eq!(
+            chains.iter().collect::<std::collections::BTreeSet<_>>().len(),
+            4,
+            "{chains:?}"
+        );
+        let plate = StructureValue::new(in_entry("Plate")).into_value();
+        let made = need
+            .makes
+            .iter()
+            .map(|_| Answered::Value(plate.clone(), None))
+            .collect();
+        rounds.answer(Vec::new(), made);
+        assert_eq!(finished(rounds.next()), Value::Bool(true));
     }
 
     /// A constructor reached through an evaluation no call site numbers (a
@@ -513,24 +541,90 @@ mod tests {
         assert_eq!(unsupplied(end), Unbuilt::UnnumberedMake);
     }
 
-    /// A member read that opens a value in an iteration over a set ends the
-    /// rounds unsupplied, naming it, before the open is asked: whether such
-    /// an open is refused as a make is awaits a ruling (#11459).
+    /// The link the walk gives `element` of an iteration over a set: its
+    /// content hash with NaN payloads kept.
+    fn element_link(element: &Value) -> ChainLink {
+        ChainLink::Element(ElementKey::new(element.exact_content_hash().0))
+    }
+
+    /// A member read that opens a value in an iteration over a set opens it
+    /// at a chain through its element: one open per element, each read
+    /// below its own instance.
     #[test]
-    fn an_open_in_an_iteration_over_a_set_ends_the_rounds_unsupplied() {
+    fn an_open_in_an_iteration_over_a_set_is_named_by_its_element() {
         let definitions = compiled(
             "structure def Plate { param t : Length  pub let w = t * 2 }\n\
              structure def S { let m = exists p in set{Plate(t: 1mm), Plate(t: 2mm)}: \
              p.w > 1mm }\n",
         );
         let t = PathName::new("t").expect("an identifier");
-        let plate = StructureValue::new(in_entry("Plate"))
-            .with_field(t, length(1.0))
-            .into_value();
-        let unit = member_unit(&definitions, "S", "m");
-        let (end, opens) = opened_with(unit, &plate, &Answered::Failed);
-        assert!(opens.is_empty(), "no open is asked of the core: {opens:?}");
-        assert_eq!(unsupplied(end), Unbuilt::OpenInSetIteration);
+        let plate = |millimetres| {
+            StructureValue::new(in_entry("Plate"))
+                .with_field(t.clone(), length(millimetres))
+                .into_value()
+        };
+        // The quantifier is site 0, the set's two calls sites 1 and 2, and
+        // `p.w` the tree's member read 0.
+        let made_at = [(chain(&[1]), plate(1.0)), (chain(&[2]), plate(2.0))];
+        let opened_at = [(plate(1.0), length(2.0)), (plate(2.0), length(4.0))].map(|(p, w)| {
+            let at = CallChain::of_links(vec![
+                ChainLink::Number(0),
+                element_link(&p),
+                ChainLink::Number(0),
+            ])
+            .expect("three links");
+            (at, w)
+        });
+        let mut rounds = Rounds::new(member_unit(&definitions, "S", "m"), None);
+        let mut opens = Vec::new();
+        let end = loop {
+            match rounds.next() {
+                Next::Need(need) => {
+                    assert!(need.reads.is_empty(), "the unit reads no cell");
+                    let made = need.makes.iter().map(|make| {
+                        let (_, value) = made_at
+                            .iter()
+                            .find(|(at, _)| *at == make.chain)
+                            .unwrap_or_else(|| panic!("a make at {:?}", make.chain));
+                        Answered::Value(value.clone(), None)
+                    });
+                    let opened = need.opens.iter().map(|open| {
+                        let (_, w) = opened_at
+                            .iter()
+                            .find(|(at, _)| *at == open.chain)
+                            .unwrap_or_else(|| panic!("an open at {:?}", open.chain));
+                        Answered::Value(w.clone(), None)
+                    });
+                    let answered = made.chain(opened).collect();
+                    opens.extend(need.opens.iter().map(|open| open.chain.clone()));
+                    rounds.answer(Vec::new(), answered);
+                }
+                end => break end,
+            }
+            assert!(opens.len() <= 2, "{opens:?}");
+        };
+        assert_eq!(opens.len(), 2, "one open per element: {opens:?}");
+        assert_ne!(opens[0], opens[1]);
+        assert!(opens.iter().all(|at| element_links(at) == 1), "{opens:?}");
+        assert_eq!(finished(end), Value::Bool(true));
+    }
+
+    /// A constructor's `auto` argument in a quantifier's predicate has no
+    /// anchor, over a set as over a list (no call there has a static
+    /// chain), so it answers no kind supplied in both.
+    #[test]
+    fn an_auto_in_a_quantifier_over_a_set_answers_as_over_a_list() {
+        let end_over = |collection: &str| {
+            let definitions = compiled(&format!(
+                "structure def Plate {{ param t : Length }}\n\
+                 structure def S {{ let m = exists e in {collection}: \
+                 Plate(t: auto).t > e * 1mm }}\n"
+            ));
+            let (end, _) = driven(member_unit(&definitions, "S", "m"), |_| Answered::Absent);
+            unsupplied(end)
+        };
+        assert_eq!(end_over("[1, 2]"), Unbuilt::Unknown);
+        assert_eq!(end_over("set{1, 2}"), Unbuilt::Unknown);
     }
 
     /// A member read that opens a value through an evaluation no call site

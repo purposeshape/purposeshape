@@ -5,9 +5,13 @@
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
 
-use reify_core::{CallChain, DimensionVector, Severity, ValueCellId};
-use reify_ir::{CompiledExpr, CompiledExprKind, CompiledFunction, UndefCause, Value, ValueMap};
+use reify_core::{CallChain, ChainLink, DimensionVector, Severity, ValueCellId};
+use reify_ir::{
+    CompiledExpr, CompiledExprKind, CompiledFunction, PersistentMap, StructureInstanceData,
+    UndefCause, Value, ValueMap,
+};
 
+use crate::call_sites::element_link;
 use crate::{
     ArgumentOrigin, CellRead, EvalContext, Evaluated, MadeArgument, MadeAt, MakeRequest,
     OpenRequest, PendingReader, UncalledFunction, call_chains, eval_expr, eval_expr_or_pending,
@@ -20,6 +24,7 @@ const SOURCE: &str = r#"
 structure def Plate { param t : Length }
 structure def Holder { param ts : List<Length>  param o : Option<Length> }
 structure def Wrap { param p : Plate }
+structure def Sheet { param t : Length  pub let thick = t * 2 }
 fn mk(t : Length) -> Plate { Plate(t: t) }
 fn mk_let(t : Length) -> Plate { let a = t * 2; Plate(t: a) }
 fn dbl(t : Length) -> Length { t * 2 }
@@ -31,6 +36,8 @@ structure def Probe {
     param z : Real
     param ts : List<Length>
     param i : Int
+    param s : Set<Length>
+    param qs : Set<Sheet>
     let one = Plate(t: 1mm)
     let two = [Plate(t: 1mm), Plate(t: 2mm)]
     let direct = Plate(t: p)
@@ -52,6 +59,8 @@ structure def Probe {
     let applied_two_sites = generate(2, |k| [Plate(t: 1mm), Plate(t: k * 1mm)])
     let over_set = exists e in set{1, 2}: Plate(t: e * 1mm).t >= 0mm
     let set_literal = set{Plate(t: 1mm), Plate(t: 2mm)}
+    let each_of_s = forall e in s: Plate(t: e).t > 0mm
+    let opens_each_of_qs = forall q in qs: q.thick > 0mm
     let beside_map_or = [Plate(t: 1mm), map_or(some(2mm), Plate(t: 3mm), |v : Length| Plate(t: v))]
     let two_map_ors = [map_or(some(1mm), Plate(t: 3mm), |v : Length| Plate(t: v)), map_or(some(2mm), Plate(t: 4mm), |v : Length| Plate(t: v))]
     let mapped_err = map_err(Err { error: 2mm }, |e : Length| Plate(t: e))
@@ -130,6 +139,16 @@ fn chain(numbers: &[u64]) -> CallChain {
     CallChain::new(numbers.to_vec()).expect("a non-empty chain")
 }
 
+/// A sheet value carrying only its parameter `t`, as a made instance's
+/// value carries only its parameters.
+fn sheet(t: Value) -> Value {
+    let mut fields = PersistentMap::new();
+    fields.insert("t".to_string(), t);
+    Value::StructureInstance(Box::new(StructureInstanceData::registry_free(
+        "Sheet", fields,
+    )))
+}
+
 /// One make request as the store saw it.
 #[derive(Debug, Clone, PartialEq)]
 struct Asked {
@@ -138,14 +157,23 @@ struct Asked {
     arguments: Vec<MadeArgument>,
 }
 
-/// A store for one round: cells here, cells not here yet, and every make it
-/// is asked, answered `Here(made)` unless told to answer not here yet.
+/// One open request as the store saw it: the value opened and where.
+#[derive(Debug, Clone, PartialEq)]
+struct AskedOpen {
+    value: Value,
+    at: MadeAt,
+}
+
+/// A store for one round: cells here, cells not here yet, every make it is
+/// asked, answered `Here(made)` unless told to answer not here yet, and
+/// every open, answered undefined.
 struct StubReader {
     here: HashMap<ValueCellId, Value>,
     not_here_yet: BTreeSet<ValueCellId>,
     makes_not_here_yet: bool,
     made: Value,
     asked: RefCell<Vec<Asked>>,
+    opened: RefCell<Vec<AskedOpen>>,
 }
 
 impl StubReader {
@@ -156,6 +184,7 @@ impl StubReader {
             makes_not_here_yet: false,
             made: Value::String("made".to_string()),
             asked: RefCell::new(Vec::new()),
+            opened: RefCell::new(Vec::new()),
         }
     }
 
@@ -192,6 +221,10 @@ impl StubReader {
     fn places(&self) -> Vec<MadeAt> {
         self.asked().into_iter().map(|a| a.at).collect()
     }
+
+    fn opened(&self) -> Vec<AskedOpen> {
+        self.opened.borrow().clone()
+    }
 }
 
 impl PendingReader for StubReader {
@@ -216,7 +249,11 @@ impl PendingReader for StubReader {
     }
 
     fn open(&self, request: &OpenRequest) -> CellRead {
-        panic!("a made value here is no structure value, so nothing opens: {request:?}")
+        self.opened.borrow_mut().push(AskedOpen {
+            value: request.value.clone(),
+            at: request.at.clone(),
+        });
+        CellRead::Here(Value::Undef)
     }
 
     fn function_not_called(&self, function: &str, why: UncalledFunction) -> CellRead {
@@ -503,16 +540,102 @@ fn a_lambda_body_with_two_sites_keeps_their_numbers_at_every_application() {
     );
 }
 
-// ── (7) Q-I11: no index into a set ──────────────────────────────────────────
+// ── (7) an iteration over a set: the element stands where the index would ──
+
+/// The chain of `links`.
+fn linked(links: Vec<ChainLink>) -> MadeAt {
+    MadeAt::Chain(CallChain::of_links(links).expect("a non-empty chain"))
+}
 
 #[test]
-fn a_make_in_a_quantifier_over_a_set_is_asked_in_a_set_iteration() {
+fn a_make_in_a_quantifier_over_a_set_is_asked_at_each_elements_link() {
     let compiled = compiled();
     let reader = StubReader::new();
     pending_eval(&compiled, "over_set", &reader);
+    // The quantifier is site 0 of the tree and the constructor in its body
+    // site 1; each element's link stands between them.
+    let at = |element: i64| {
+        CallChain::of_links(vec![
+            ChainLink::Number(0),
+            element_link(&Value::Int(element)),
+            ChainLink::Number(1),
+        ])
+        .expect("three links")
+    };
+    assert_eq!(reader.places().len(), 2, "{:?}", reader.places());
     assert_eq!(
-        reader.places(),
-        vec![MadeAt::InASetIteration, MadeAt::InASetIteration]
+        reader.chains().into_iter().collect::<BTreeSet<_>>(),
+        BTreeSet::from([at(1), at(2)])
+    );
+}
+
+/// The position of `member` in the order `members` is kept in.
+fn kept_position(members: &BTreeSet<Value>, member: &Value) -> usize {
+    members
+        .iter()
+        .position(|kept| kept == member)
+        .expect("the member is in the set")
+}
+
+/// What an element's chain must not depend on: the set's other members,
+/// and so the position the evaluator keeps it at. 1 mm is kept first in
+/// one set and second in the other.
+fn two_sets_holding(member: f64, value: fn(Value) -> Value) -> [BTreeSet<Value>; 2] {
+    let set = |members: &[f64]| -> BTreeSet<Value> {
+        members.iter().map(|&t| value(mm(t))).collect()
+    };
+    let sets = [set(&[member, 2.0]), set(&[0.5, member, 3.0])];
+    let positions = sets
+        .each_ref()
+        .map(|kept| kept_position(kept, &value(mm(member))));
+    assert_ne!(positions[0], positions[1], "{sets:?}");
+    sets
+}
+
+/// The chain of the make given t = 1 mm by `each_of_s`, and of the open of
+/// the sheet with t = 1 mm by `opens_each_of_qs`, is a function of that
+/// element alone: the same whatever else the set holds.
+#[test]
+fn an_elements_chain_is_the_same_whatever_else_its_set_holds() {
+    let compiled = compiled();
+    let one = mm(1.0);
+    let made_at = two_sets_holding(1.0, |t| t).map(|s| {
+        let reader = StubReader::new().with("s", Value::Set(s));
+        pending_eval(&compiled, "each_of_s", &reader);
+        let asked = reader.asked();
+        let given_one = asked
+            .iter()
+            .find(|asked| asked.arguments[0].value == one)
+            .expect("a make given t = 1 mm");
+        given_one.at.clone()
+    });
+    assert_eq!(made_at[0], made_at[1]);
+    assert_eq!(
+        made_at[0],
+        linked(vec![
+            ChainLink::Number(0),
+            element_link(&one),
+            ChainLink::Number(1),
+        ])
+    );
+    let opened_at = two_sets_holding(1.0, sheet).map(|qs| {
+        let reader = StubReader::new().with("qs", Value::Set(qs));
+        pending_eval(&compiled, "opens_each_of_qs", &reader);
+        let opened = reader.opened();
+        let of_one = opened
+            .iter()
+            .find(|open| open.value == sheet(one.clone()))
+            .expect("an open of the sheet with t = 1 mm");
+        of_one.at.clone()
+    });
+    assert_eq!(opened_at[0], opened_at[1]);
+    assert_eq!(
+        opened_at[0],
+        linked(vec![
+            ChainLink::Number(0),
+            element_link(&sheet(one)),
+            ChainLink::Number(0),
+        ])
     );
 }
 
