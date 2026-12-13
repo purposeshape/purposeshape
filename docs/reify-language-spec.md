@@ -849,6 +849,8 @@ constraint def Coaxial {
 
 Bare expressions in a constraint body are assertions (predicate lines). Default connective between predicate lines is `and` (conjunction). Constraints are first-class entities: named, parameterized, composed, inherited, collected into libraries.
 
+Applying a definition (`constraint Name(param: value, ...)`) substitutes each argument for its parameter in the definition's predicates. The substitution is capture-avoiding: a name in an argument keeps referring to the applying scope even when the definition's body binds the same name with a `forall`/`exists` variable, a lambda parameter or a match-arm binder. The body's binder is renamed; the application is not rejected. For example, a definition `AllAbove` whose body is `forall x in xs: x > limit`, applied with `limit: x`, compares each element with the applying structure's own `x`.
+
 #### 4.1.4 Field Declarations
 
 ```
