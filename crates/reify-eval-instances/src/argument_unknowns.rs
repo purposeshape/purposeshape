@@ -16,10 +16,10 @@
 //! each, and its problem lists each, so the two agree by construction, as
 //! [`crate::placement`] makes them agree on guards. The autos of a name
 //! whose several declarations are not built
-//! ([`crate::name_declarations::is_built`]) are left out: the instance
+//! ([`crate::name_declarations::unbuilt_names`]) are left out: the instance
 //! answers the name not built, and its problem is refused.
 
-use reify_core::{AutoSite, PathElement, PathName};
+use reify_core::{AutoSite, PathElement};
 use reify_eval_core::Step;
 use reify_eval_source::{Argument, At, CollectionMember, Member, MemberKind, MemberTable};
 
@@ -45,15 +45,11 @@ pub(crate) struct ArgumentUnknown {
 }
 
 /// Each `auto` the members of `table`, written at `site`, write as
-/// arguments, in table order, but those of a name whose declarations
-/// [`name_declarations::is_built`] does not build, which the instance
-/// answers are not built, and whose problem it refuses.
+/// arguments, in table order, but those of a name of
+/// [`name_declarations::unbuilt_names`], which the instance answers are not
+/// built, and whose problem it refuses.
 pub(crate) fn of_table(table: &MemberTable, site: TableSite<'_>) -> Vec<ArgumentUnknown> {
-    let unbuilt: Vec<PathName> = name_declarations::of_table(table, site)
-        .into_iter()
-        .filter(|written| !name_declarations::is_built(&written.declarations))
-        .map(|written| written.name)
-        .collect();
+    let unbuilt = name_declarations::unbuilt_names(table, site);
     let mut unknowns = Vec::new();
     each_member(
         table,

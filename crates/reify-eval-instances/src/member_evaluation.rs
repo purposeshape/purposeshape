@@ -284,7 +284,11 @@ fn several(
             kind,
             subs: declared
                 .iter()
-                .filter_map(|member| instantiation(name, member, scope.site.owner()))
+                .map(|member| {
+                    instantiation(name, member, scope.site.owner()).expect(
+                        "is_built: every declaration of a built sub name resolved its definition",
+                    )
+                })
                 .collect(),
         },
         Some(_) => Evaluation::Failure(InstanceFailure::NotBuilt(Unbuilt::SeveralDeclarations)),

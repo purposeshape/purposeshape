@@ -5,9 +5,12 @@
 //! group's branches included; a member with no name is no declaration.
 //!
 //! It also holds the one answer to whether the evaluation of a name with its
-//! declarations is built ([`is_built`]), and the guard tests its node
-//! chooses a declaration by ([`guard_tests`]), so the instance, its problem,
-//! its unknowns and its placement cells agree on both.
+//! declarations is built ([`is_built`]), the names of a table it does not
+//! build ([`unbuilt_names`]), and the guard tests its node chooses a
+//! declaration by ([`guard_tests`]), so the instance, its problem, its
+//! unknowns and its placement cells agree on them.
+
+use std::collections::HashMap;
 
 use reify_core::PathName;
 use reify_eval_source::{DeclaredType, Member, MemberKind, MemberTable};
@@ -27,6 +30,7 @@ pub(crate) struct Declarations<'t> {
 /// the order of each name's first declaration.
 pub(crate) fn of_table<'t>(table: &'t MemberTable, site: TableSite<'_>) -> Vec<Declarations<'t>> {
     let mut written: Vec<Declarations<'t>> = Vec::new();
+    let mut index: HashMap<PathName, usize> = HashMap::new();
     each_member(
         table,
         site,
@@ -35,17 +39,29 @@ pub(crate) fn of_table<'t>(table: &'t MemberTable, site: TableSite<'_>) -> Vec<D
             let Some(name) = &member.name else {
                 return;
             };
-            let declaration = (member, placement.clone());
-            match written.iter_mut().find(|written| written.name == *name) {
-                Some(written) => written.declarations.push(declaration),
-                None => written.push(Declarations {
+            let at = *index.entry(name.clone()).or_insert_with(|| {
+                written.push(Declarations {
                     name: name.clone(),
-                    declarations: vec![declaration],
-                }),
-            }
+                    declarations: Vec::new(),
+                });
+                written.len() - 1
+            });
+            written[at].declarations.push((member, placement.clone()));
         },
     );
     written
+}
+
+/// The names `table`, written at `site`, declares whose declarations
+/// [`is_built`] does not build, in the order of each name's first
+/// declaration: those whose instance answers they are not built, which its
+/// unknowns leave out and its problem refuses.
+pub(crate) fn unbuilt_names(table: &MemberTable, site: TableSite<'_>) -> Vec<PathName> {
+    of_table(table, site)
+        .into_iter()
+        .filter(|written| !is_built(&written.declarations))
+        .map(|written| written.name)
+        .collect()
 }
 
 /// The guard tests of each of `declarations`, written at `site`, in table

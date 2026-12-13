@@ -13,7 +13,7 @@
 //! no kind evaluates yet (#11763), answers what it answers itself,
 //! `no-kind-supplied`; and an unknown, an `auto` or a child written for a
 //! name whose several declarations the instance does not build
-//! ([`crate::name_declarations::is_built`]) answers
+//! ([`crate::name_declarations::unbuilt_names`]) answers
 //! `Unbuilt::SeveralDeclarations`, as the instance answers that name. An
 //! unknown, constraint, objective or child written in an else branch or a
 //! match arm is listed under its guard tests as any guarded one is, and a
@@ -151,11 +151,7 @@ impl Listing<'_> {
     /// Lists what `table`, written at `site`, holds; its constraints are
     /// numbered among the table's own.
     fn table(&mut self, table: &MemberTable, site: TableSite<'_>) -> Result<(), InstanceFailure> {
-        let unbuilt: Vec<PathName> = name_declarations::of_table(table, site)
-            .into_iter()
-            .filter(|written| !name_declarations::is_built(&written.declarations))
-            .map(|written| written.name)
-            .collect();
+        let unbuilt = name_declarations::unbuilt_names(table, site);
         let mut constraints = 0;
         let mut failure = None;
         each_member(

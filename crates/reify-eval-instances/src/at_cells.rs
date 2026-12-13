@@ -57,14 +57,12 @@ pub(crate) fn declared(table: &MemberTable, site: TableSite<'_>) -> Vec<Declared
 }
 
 /// The placement of the name `written` declares, written at `site`, where
-/// any of its declarations is written with `at`.
+/// any of its declarations is written with `at`: one declaration placed as
+/// it writes, several not built.
 fn placed(written: &Declarations<'_>, site: TableSite<'_>) -> Option<DeclaredAt> {
     let declarations = &written.declarations;
-    if declarations.iter().all(|(member, _)| member.at.is_none()) {
-        return None;
-    }
     let evaluated_by = match declarations.as_slice() {
-        [(member, _)] if name_declarations::is_built(declarations) => match member.at? {
+        [(member, _)] => match member.at? {
             At::Pose(Some(unit)) => AtEvaluation::Cell(Box::new(site.cell(unit, None))),
             At::Pose(None) => {
                 AtEvaluation::Failure(InstanceFailure::NotBuilt(Unbuilt::WrittenWithNoUnit))
@@ -73,7 +71,14 @@ fn placed(written: &Declarations<'_>, site: TableSite<'_>) -> Option<DeclaredAt>
                 site: AutosAt::placement_of(&written.name),
             })),
         },
-        _ => AtEvaluation::Failure(InstanceFailure::NotBuilt(Unbuilt::SeveralDeclarations)),
+        several if several.iter().any(|(member, _)| member.at.is_some()) => {
+            assert!(
+                !name_declarations::is_built(several),
+                "is_built: several declarations of a sub, one written with `at`, are not built"
+            );
+            AtEvaluation::Failure(InstanceFailure::NotBuilt(Unbuilt::SeveralDeclarations))
+        }
+        _ => return None,
     };
     Some(DeclaredAt {
         sub: written.name.clone(),
