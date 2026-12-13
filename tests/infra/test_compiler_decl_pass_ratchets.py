@@ -45,6 +45,16 @@ ROWS = (
             view=rcr.View.CODE,
             paths=("crates/reify-compiler/src/relation_signatures.rs",),
             baseline=10, target=0, lowered_by="λ #8741"),
+    # D11/D12 R4: inline guarded-group value-cell unions outside the types.rs homes.
+    rcr.Row(row_id="R4",
+            construct=re.compile(
+                r"\bmembers\.iter\(\)\s*\.chain\(\s*&?\s*[A-Za-z_]\w*\.else_members\b"
+                r"|\bflat_map\(\s*(?:CompiledGuardedGroup::member_decls"
+                r"|\|\s*(\w+)\s*\|\s*\1\.member_decls\(\))\s*\)"),
+            view=rcr.View.CODE,
+            paths=("crates/*/src/**/*.rs",),
+            baseline=7, target=2,
+            lowered_by="S4 μ #8870 (reify-eval), S27 ζ #8771 (reify-lsp)"),
     # D12 R5: hand-rolled ExprKind / MemberDecl child matches outside reify-ast.
     rcr.Row(row_id="R5",
             construct=re.compile(
@@ -62,6 +72,7 @@ FIXTURE_LINES = {
     "R1": "    is_geometry_let(&value, functions, &known, &selectors);",
     "R2": '    let name = format!("__connector_{}", index);',
     "R3": "    if args.len() == 3 { return None; }",
+    "R4": "    let cells = g.members.iter().chain(g.else_members.iter());",
     "R5": "    ExprKind::InterpolatedString(parts) => walk(parts),",
 }
 
@@ -150,6 +161,20 @@ NOT_COUNTED = {
         Case(rust_fn("    // args.len() == 3")),
         Case(cfg_test_module("assert!(args.len() == 3);")),
     ),
+    "R4": (
+        Case(rust_fn("    // g.members.iter().chain(&g.else_members)")),
+        Case(rust_fn("    /// t.guarded_groups.iter().flat_map(CompiledGuardedGroup::member_decls)")),
+        Case(rust_fn('    let s = "g.members.iter().chain(g.else_members";')),
+        Case(rust_fn(
+            "    for m in group.members.iter_mut().chain(&mut group.else_members) {}")),
+        Case(rust_fn("    .chain(g.else_members.iter().map(|m| hash(m)))")),
+        Case(rust_fn("    group.member_decls().map(move |cell| (group, cell))")),
+        Case(rust_fn("    self.value_cells.iter().chain(self.guarded_member_decls())")),
+        Case(rust_fn("    own.guarded_member_decls().map(Registered::GuardedCell)")),
+        Case(cfg_test_module("let c = g.members.iter().chain(&g.else_members);")),
+        Case(rust_fn("    let c = g.members.iter().chain(&g.else_members);"),
+             rel="crates/demo/tests/t.rs"),
+    ),
     "R5": (
         Case(rust_fn("    ExprKind::InterpolatedString(_) => false,")),
         Case(rust_fn("    CompiledExprKind::InterpolatedString(parts) => {}")),
@@ -165,6 +190,10 @@ COUNTED = {
     "R1": (2, Case(rust_fn("    is_selector_expr(a); classify_geometry_list_let(b);"))),
     "R2": (2, Case(rust_fn('    /* c */ name.starts_with("__connector_") || f("__connector_");'))),
     "R3": (1, Case(rust_fn("    if args.len()==3 {}"))),
+    "R4": (3, Case(rust_fn(
+        "    let a = g.members.iter().chain(&g.else_members);"
+        " let b = t.guarded_groups.iter().flat_map(CompiledGuardedGroup::member_decls);"
+        " let c = t.guarded_groups.iter().flat_map(|grp| grp.member_decls());"))),
     "R5": (2, Case(rust_fn(
         "    MemberDecl::Sketch(_) => {} ExprKind::InterpolatedString(p) => f(p),"))),
 }
@@ -203,6 +232,15 @@ class LiveTree(unittest.TestCase):
             print(result.summary)
             with self.subTest(result.row.row_id):
                 self.assertIsNone(result.violation, result.violation)
+
+    def test_r4_reify_compiler_hits_are_only_the_types_rs_homes(self):
+        row = rows_by_id()["R4"]
+        (result,) = rcr.evaluate((row,), REPO_ROOT)
+        compiler_hits = [hit for hit in result.hits if hit.startswith("crates/reify-compiler/")]
+        outside_homes = [hit for hit in compiler_hits
+                         if not hit.startswith("crates/reify-compiler/src/types.rs:")]
+        self.assertEqual(outside_homes, [])
+        self.assertEqual(len(compiler_hits), row.target, compiler_hits)
 
 
 if __name__ == "__main__":
