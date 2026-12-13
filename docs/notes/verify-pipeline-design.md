@@ -1,6 +1,6 @@
 # Verify pipeline — design rationale
 
-This note explains **why** the verify planner behaves as it does. The planner is the `scripts/reify_verify` package, which the two-line `scripts/verify.sh` shim execs through `scripts/verify.py`. Each section states one rule, says why it holds, and points at the Python symbol that implements it. A `Guard:` line names the test that enforces the rule, where one exists.
+This note explains **why** the verify planner behaves as it does. The planner is the `scripts/reify_verify` package, which the `scripts/verify.sh` shim execs through `scripts/verify.py`. Each section states one rule, says why it holds, and points at the Python symbol that implements it. A `Guard:` line names the test that enforces the rule, where one exists.
 
 **Provenance.** These sections home the comment blocks that ζ classified as persistent rationale when it replaced the bash body with the Python planner, in commit 1102de0467 (`task/9112`, "feat: scripts/verify.sh becomes the two-line exec shim (#9112 step-8, S18 ζ)"). The pre-cutover text is readable with `git show 1102de0467^:scripts/verify.sh`. Each rule here was re-derived against the current Python code. Where a bash comment had gone stale, the section describes what the code does now.
 
