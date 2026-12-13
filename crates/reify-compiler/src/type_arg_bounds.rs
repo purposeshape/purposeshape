@@ -3,19 +3,58 @@
 use std::collections::HashMap;
 
 use reify_core::{Diagnostic, DiagnosticLabel, SourceSpan, Type};
+use reify_ir::{CompiledExpr, CompiledExprKind, CompiledFunction};
 
 use crate::trait_bounds::satisfies_trait_bound;
-use crate::types::{CompiledTrait, TopologyTemplate};
+use crate::types::{CompiledTrait, TopologyTemplate, ValueCellDecl};
 
-/// Where a type argument's `Type` came from.
+#[cfg(test)]
+mod tests;
+
+/// Whether a builtin type argument shows that a builtin really fills the parameter.
+///
+/// Generic-fn inference binds a type parameter to an argument's compiled
+/// `result_type`, and a geometry call's `result_type` is the placeholder `Real`,
+/// so a builtin that came through that inference may stand for geometry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum TypeArgSource {
-    /// Spelled as a type expression, so its `Type` is exactly what the user named.
-    Written,
-    /// Unified from a compiled `result_type` (generic fn call), which can be a
-    /// placeholder — see test
-    /// `builtin_type_arg_bound_tests::fn_path_geometry_arg_to_geometry_trait_bound_stays_clean`.
-    Inferred,
+pub(crate) enum BuiltinBinding {
+    /// The type was named by the user or declared, so a builtin in it is real.
+    Evidence,
+    /// The type passed through generic-fn inference, so a builtin in it may be
+    /// the geometry placeholder `Real` and gets no verdict.
+    MayBePlaceholder,
+}
+
+/// How far a builtin type argument inside `cell`'s type can be trusted.
+///
+/// A cell typed by its initializer, where that initializer calls a generic user
+/// fn, may carry the fn's return type with inferred type args substituted in:
+/// `let h = mk(box(..))` with `fn mk<T: Solid>(x: T) -> List<Holder<T>>` types
+/// to `List<Holder<Real>>`.
+pub(crate) fn value_cell_builtin_binding(
+    cell: &ValueCellDecl,
+    functions: &[CompiledFunction],
+) -> BuiltinBinding {
+    let typed_by_generic_call = cell.default_expr.as_ref().is_some_and(|init| {
+        init.result_type == cell.cell_type && calls_generic_fn(init, functions)
+    });
+    if typed_by_generic_call {
+        BuiltinBinding::MayBePlaceholder
+    } else {
+        BuiltinBinding::Evidence
+    }
+}
+
+fn calls_generic_fn(expr: &CompiledExpr, functions: &[CompiledFunction]) -> bool {
+    let mut found = false;
+    expr.walk(&mut |node| {
+        if let CompiledExprKind::UserFunctionCall { function_name, .. } = &node.kind {
+            found |= functions
+                .iter()
+                .any(|f| f.name == *function_name && !f.type_params.is_empty());
+        }
+    });
+    found
 }
 
 /// The registries a bound verdict reads.
@@ -43,7 +82,8 @@ fn bound_subject(arg: &Type) -> BoundSubject<'_> {
         // Geometry-trait membership is inferred from kernel results, not
         // declared; `Solid`/`Geometry`/`DatumRef` all resolve here.
         Type::Geometry => BoundSubject::Unjudged,
-        // Not classified by this checker.
+        // Not classified by this checker: an applied type is not looked up by
+        // its head name, and a union has no single nominal identity.
         Type::Applied { .. } | Type::Union(_) => BoundSubject::Unjudged,
 
         Type::StructureRef(name) | Type::TraitObject(name) | Type::Enum(name) => {
@@ -69,6 +109,8 @@ fn bound_subject(arg: &Type) -> BoundSubject<'_> {
         | Type::Tensor { .. }
         | Type::Matrix { .. }
         | Type::Feature
+        // Geometric builtins declare no conformance either, and unlike
+        // `Geometry` no trait membership is inferred for them.
         | Type::Orientation(_)
         | Type::Frame(_)
         | Type::Transform(_)
@@ -115,7 +157,7 @@ pub(crate) fn type_arg_bound_violations(
     arg: &Type,
     type_param: &reify_ir::TypeParam,
     target_name: &str,
-    source: TypeArgSource,
+    binding: BuiltinBinding,
     registries: TypeArgBoundRegistries<'_>,
     span: SourceSpan,
 ) -> Vec<Diagnostic> {
@@ -123,8 +165,8 @@ pub(crate) fn type_arg_bound_violations(
     let violation = |arg_text: &str, bound: &str, why: Unsatisfied| {
         bound_violation(arg_text, bound, &type_param.name, target_name, why, span)
     };
-    match (bound_subject(arg), source) {
-        (BoundSubject::Unjudged, _) | (BoundSubject::Builtin, TypeArgSource::Inferred) => {
+    match (bound_subject(arg), binding) {
+        (BoundSubject::Unjudged, _) | (BoundSubject::Builtin, BuiltinBinding::MayBePlaceholder) => {
             Vec::new()
         }
         (BoundSubject::Nominal(name), _) => {
@@ -138,9 +180,11 @@ pub(crate) fn type_arg_bound_violations(
                 .map(|bound| violation(name, bound, Unsatisfied::NotImplemented))
                 .collect()
         }
-        (BoundSubject::Builtin, TypeArgSource::Written) => {
+        (BoundSubject::Builtin, BuiltinBinding::Evidence) => {
             let arg_text = arg.to_string();
             bounds
+                // Kind bounds (`Dimension`, `Nat`) get no verdict here; the kind
+                // arm is owned by #7719.
                 .filter(|bound| registries.traits.contains_key(*bound))
                 .map(|bound| violation(&arg_text, bound, Unsatisfied::BuiltinType))
                 .collect()
@@ -151,9 +195,10 @@ pub(crate) fn type_arg_bound_violations(
 /// Check that type arguments satisfy the bounds on type parameters.
 ///
 /// Each argument is judged by [`type_arg_bound_violations`]: forwarded, projected,
-/// geometry and already-errored arguments are skipped; a user-declared type must
-/// declare conformance to every bound; a builtin type is rejected against every
-/// bound that names a trait, but only when `source` is `Written`.
+/// geometry, applied (`Box<A>`), union and already-errored arguments are skipped;
+/// a user-declared type must declare conformance to every bound; a builtin type
+/// is rejected against every bound that names a trait, but only when `binding`
+/// is `Evidence`.
 /// When type_args are fewer than type_params, fill in defaults from TypeParam.default.
 /// If a type_param has no default and no arg is provided, emit an error.
 /// If type_args exceed type_params, emit an arity error.
@@ -161,7 +206,7 @@ pub(crate) fn check_type_param_bounds(
     type_params: &[reify_ir::TypeParam],
     type_args: &[Type],
     target_name: &str,
-    source: TypeArgSource,
+    binding: BuiltinBinding,
     registries: TypeArgBoundRegistries<'_>,
     diagnostics: &mut Vec<Diagnostic>,
     span: SourceSpan,
@@ -212,7 +257,7 @@ pub(crate) fn check_type_param_bounds(
             effective_arg,
             tp,
             target_name,
-            source,
+            binding,
             registries,
             span,
         ));

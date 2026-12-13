@@ -9,7 +9,7 @@ use reify_core::{
 use reify_ir::{CompiledExpr, CompiledExprKind, Value};
 
 use crate::trait_bounds::satisfies_trait_bound;
-use crate::type_arg_bounds::{TypeArgBoundRegistries, TypeArgSource, type_arg_bound_violations};
+use crate::type_arg_bounds::{BuiltinBinding, TypeArgBoundRegistries, type_arg_bound_violations};
 use crate::types::{
     CompiledTrait, CompiledTypeAlias, DefaultKind, RequirementKind, TopologyTemplate,
 };
@@ -4962,26 +4962,28 @@ pub(crate) fn walk_type_for_applied<'a>(ty: &'a Type, f: &mut impl FnMut(&'a str
 /// so that bound checking proceeds even when arity is wrong (reporting both kinds of
 /// error independently).  For each (arg, type_param) pair:
 ///
-/// - The arg is judged by the shared `type_arg_bound_violations` as a written
-///   arg: forwarded type params are skipped, a user-declared type must declare
-///   conformance to every bound, and a builtin type is rejected against every
-///   bound that names a trait.
+/// - The arg is judged by the shared `type_arg_bound_violations`: forwarded type
+///   params are skipped, a user-declared type must declare conformance to every
+///   bound, and a builtin type is rejected against every bound that names a
+///   trait unless `binding` says it may be a placeholder.
 /// - This site adds `DiagnosticCode::TypeArgBound` to each resulting diagnostic.
 ///
 /// The caller walks every value cell, so an un-annotated `let` reaches here with
-/// an inferred `cell_type` (`let c = couple(a, 2.0)` types to `Coupling<A>`).
-/// Judging that as written is intended: a builtin `A` there is a real violation.
+/// an inferred `cell_type`, and `binding` comes from `value_cell_builtin_binding`.
+/// `let c = couple(a, 2.0)` with `a : Axis` types to `Coupling<Axis>`, and that
+/// `Axis` is a real violation. `let h = mk(box(..))` through a generic `mk` can
+/// type to `Holder<Real>`, where `Real` is the geometry placeholder.
 ///
 /// PRD mnemonic: E_TYPE_ARG_ARITY / E_TYPE_ARG_BOUND.
 pub(crate) fn check_applied_type_arg_bounds(
     name: &str,
     args: &[Type],
-    template_registry: &HashMap<String, &TopologyTemplate>,
-    trait_registry: &HashMap<String, &CompiledTrait>,
+    binding: BuiltinBinding,
+    registries: TypeArgBoundRegistries<'_>,
     diagnostics: &mut Vec<Diagnostic>,
     span: SourceSpan,
 ) {
-    let target = match template_registry.get(name) {
+    let target = match registries.templates.get(name) {
         Some(t) => t,
         None => return, // External / unknown structure — skip without error.
     };
@@ -5015,13 +5017,9 @@ pub(crate) fn check_applied_type_arg_bounds(
 
     // Per-arg bound check — runs over the overlapping prefix even when arity
     // is wrong, so both TypeArgArity and TypeArgBound can be reported.
-    let registries = TypeArgBoundRegistries {
-        templates: template_registry,
-        traits: trait_registry,
-    };
     for (arg, tp) in args.iter().zip(&target.type_params) {
         diagnostics.extend(
-            type_arg_bound_violations(arg, tp, name, TypeArgSource::Written, registries, span)
+            type_arg_bound_violations(arg, tp, name, binding, registries, span)
                 .into_iter()
                 .map(|d| d.with_code(DiagnosticCode::TypeArgBound)),
         );

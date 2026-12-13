@@ -55,7 +55,9 @@ use crate::name_env;
 use crate::overload_resolution::{OverloadResolution, resolve_function_overload};
 use crate::rejected_param_defaults::RejectedParamDefaults;
 use crate::scope::CompilationScope;
-use crate::type_arg_bounds::{TypeArgBoundRegistries, TypeArgSource, check_type_param_bounds};
+use crate::type_arg_bounds::{
+    BuiltinBinding, TypeArgBoundRegistries, check_type_param_bounds, value_cell_builtin_binding,
+};
 use crate::type_resolution::{
     TypeAliasRegistry, check_applied_type_arg_bounds, resolve_type_expr_with_aliases,
     walk_type_for_applied,
@@ -1009,7 +1011,7 @@ pub(crate) fn phase_pending_bound_checks(ctx: &mut CompilationCtx, prelude: &[&C
                     type_params,
                     &type_args,
                     &target_name,
-                    TypeArgSource::Written,
+                    BuiltinBinding::Evidence,
                     TypeArgBoundRegistries {
                         templates: &template_registry,
                         traits: &trait_registry,
@@ -1028,7 +1030,7 @@ pub(crate) fn phase_pending_bound_checks(ctx: &mut CompilationCtx, prelude: &[&C
                     &type_params,
                     &type_args,
                     &target_name,
-                    TypeArgSource::Written,
+                    BuiltinBinding::Evidence,
                     TypeArgBoundRegistries {
                         templates: &template_registry,
                         traits: &trait_registry,
@@ -1076,15 +1078,20 @@ pub(crate) fn phase_pending_bound_checks(ctx: &mut CompilationCtx, prelude: &[&C
     // diagnostics are collected into a local vec first so that the shared
     // borrow of ctx.templates (through template_registry) and the mutable
     // borrow of ctx.diagnostics stay in separate regions.
+    let registries = TypeArgBoundRegistries {
+        templates: &template_registry,
+        traits: &trait_registry,
+    };
     let mut applied_type_diagnostics: Vec<Diagnostic> = Vec::new();
     for template in &ctx.templates {
         for vc in &template.value_cells {
+            let binding = value_cell_builtin_binding(vc, &ctx.resolution_functions);
             walk_type_for_applied(&vc.cell_type, &mut |name, args| {
                 check_applied_type_arg_bounds(
                     name,
                     args,
-                    &template_registry,
-                    &trait_registry,
+                    binding,
+                    registries,
                     &mut applied_type_diagnostics,
                     vc.span,
                 );
@@ -1714,7 +1721,7 @@ fn check_expr_fn_calls(
                 &f.type_params,
                 &type_args,
                 function_name,
-                TypeArgSource::Inferred,
+                BuiltinBinding::MayBePlaceholder,
                 TypeArgBoundRegistries {
                     templates: registries.templates,
                     traits: registries.traits,
