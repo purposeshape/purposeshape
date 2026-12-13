@@ -295,6 +295,14 @@ impl Trial {
         Some(&answered.expected)
     }
 
+    /// What a probe reading `place` as a constraint through the trial's
+    /// view sees of the trial's answer there; none where it answered
+    /// nothing there.
+    pub fn sight_at(&self, place: &ModelPath) -> Option<Sight> {
+        let answered = self.answer(place)?;
+        Some(sight(answered.outcome.clone()))
+    }
+
     /// The view-openers the trial deferred, in order.
     pub fn deferrals(&self) -> &[Deferral] {
         &self.deferrals

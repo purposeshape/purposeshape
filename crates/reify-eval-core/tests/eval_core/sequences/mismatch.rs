@@ -149,10 +149,12 @@ pub enum Mismatch {
         kind: KindId,
         failure: ClaimFailure,
     },
-    /// A read a probe's trial made through its one view differs from what a
-    /// fresh core with no view answers at its place on the trial's edited
-    /// snapshot, or, flagged not depended, on the unedited snapshot
-    /// (catalogue C14).
+    /// A read a probe's trial, or a trial nested in one, made through its
+    /// view differs from what a fresh core with no view answers at its
+    /// place on the edited snapshot of the chain of trials it was made in,
+    /// or, flagged not depended, on the enclosing chain's edited snapshot,
+    /// the snapshot itself for a probe's trial (catalogue C14). The
+    /// contradiction names the chain.
     EditedSnapshot {
         event: usize,
         snapshot: usize,
