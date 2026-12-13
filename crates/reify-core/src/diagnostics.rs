@@ -4053,14 +4053,6 @@ pub enum DiagnosticCode {
     FeaSingularStiffness,
 
     /// Origin: `crates/reify-eval/src/compute_targets/fea_diagnostics.rs`
-    /// (task 2929). Emitted when the CG solver reaches its iteration limit
-    /// without converging. The result is returned but may be inaccurate.
-    ///
-    /// The PRD-prose mnemonic for this code is `W_FEA_NON_CONVERGENCE`
-    /// (severity convention: `W_*` → Warning, `E_*` → Error).
-    FeaNonConvergence,
-
-    /// Origin: `crates/reify-eval/src/compute_targets/fea_diagnostics.rs`
     /// (task 8244). Emitted when an elastic-static conjugate-gradient solve
     /// uses its whole `ElasticOptions.max_iter` cap without its relative
     /// residual reaching `ElasticOptions.cg_tolerance`. Error severity: the

@@ -37,7 +37,6 @@ pub fn fea_diagnostic_to_core(failure: &FeaFailure, span: Option<SourceSpan>) ->
     let code = match failure {
         FeaFailure::UnderConstrained { .. } => DiagnosticCode::FeaUnderConstrained,
         FeaFailure::SingularStiffness(_) => DiagnosticCode::FeaSingularStiffness,
-        FeaFailure::NonConvergence { .. } => DiagnosticCode::FeaNonConvergence,
         FeaFailure::CgCapExhausted { .. } => DiagnosticCode::FeaCgCapExhausted,
         FeaFailure::NoLoads => DiagnosticCode::FeaNoLoads,
         FeaFailure::LoadOnInterior { .. } => DiagnosticCode::FeaLoadOnInterior,
@@ -150,18 +149,6 @@ mod tests {
         assert_eq!(d.message, f.message());
     }
 
-    #[test]
-    fn non_convergence_maps_to_fea_non_convergence_code() {
-        let f = FeaFailure::NonConvergence {
-            iterations: 2000,
-            max_iter: 2000,
-            final_residual: Some(1e-3),
-        };
-        let d = fea_diagnostic_to_core(&f, None);
-        assert_eq!(d.code, Some(DiagnosticCode::FeaNonConvergence));
-        assert_eq!(d.severity, Severity::Warning);
-        assert_eq!(d.message, f.message());
-    }
 
     fn cg_cap_exhausted() -> FeaFailure {
         FeaFailure::CgCapExhausted {
@@ -255,11 +242,6 @@ mod tests {
             FeaFailure::UnderConstrained { support_count: 0 },
             FeaFailure::ThinBody {
                 aspect_ratio: 100.0,
-            },
-            FeaFailure::NonConvergence {
-                iterations: 10,
-                max_iter: 2000,
-                final_residual: None,
             },
         ];
         for f in &advisories {
@@ -372,11 +354,6 @@ mod tests {
         let non_geometric = [
             FeaFailure::NoLoads,
             cg_cap_exhausted(),
-            FeaFailure::NonConvergence {
-                iterations: 2000,
-                max_iter: 2000,
-                final_residual: Some(1e-3),
-            },
             FeaFailure::ThinBody {
                 aspect_ratio: 100.0,
             },

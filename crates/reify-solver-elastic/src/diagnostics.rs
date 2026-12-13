@@ -102,12 +102,6 @@ pub enum FeaFailure {
     /// The mesh's worst tet fails the [`MIN_TET_SHAPE_QUALITY`] gate, so its
     /// stiffness matrix is numerically singular.
     SingularStiffness(DegenerateTet),
-    /// CG solver reached max iterations without converging.
-    NonConvergence {
-        iterations: usize,
-        max_iter: usize,
-        final_residual: Option<f64>,
-    },
     /// The conjugate-gradient solve used its whole iteration cap without its
     /// relative residual reaching the tolerance: the iterate is not a
     /// solution.
@@ -145,19 +139,6 @@ impl FeaFailure {
                 "stiffness matrix is singular: {d}. Refine the mesh or check the geometry \
                  for collapsed or inverted elements."
             ),
-            FeaFailure::NonConvergence {
-                iterations,
-                max_iter,
-                final_residual,
-            } => {
-                let res_str = final_residual
-                    .map(|r| format!(", final residual {r:.3e}"))
-                    .unwrap_or_default();
-                format!(
-                    "CG solver did not converge after {iterations}/{max_iter} iterations{res_str}. \
-                     Consider increasing ElasticOptions max_iter or checking boundary conditions."
-                )
-            }
             FeaFailure::CgCapExhausted {
                 iterations,
                 max_iter,
@@ -209,7 +190,7 @@ impl FeaFailure {
     /// - `SelectorNoMatch { selector, .. }` → [`FeaDiagnosticDetail::UnresolvedSelector`]
     ///   with `selector_path = selector.clone()`.
     ///
-    /// The four non-geometric variants (`NoLoads`, `NonConvergence`, `ThinBody`,
+    /// The four non-geometric variants (`NoLoads`, `CgCapExhausted`, `ThinBody`,
     /// `LoadOnInterior`) return `None` — they convey no geometry for overlay rendering.
     pub fn structured_detail(&self) -> Option<FeaDiagnosticDetail> {
         match self {
@@ -247,7 +228,6 @@ impl FeaFailure {
             }
             // Non-geometric variants — no overlay geometry to render.
             FeaFailure::NoLoads
-            | FeaFailure::NonConvergence { .. }
             | FeaFailure::CgCapExhausted { .. }
             | FeaFailure::ThinBody { .. }
             | FeaFailure::LoadOnInterior { .. } => None,
@@ -290,27 +270,6 @@ pub fn thin_body_advisory(
         Some(FeaFailure::ThinBody { aspect_ratio: ratio })
     } else {
         None
-    }
-}
-
-/// Classify convergence outcome.
-///
-/// Returns `Some(FeaFailure::NonConvergence{..})` when `!converged`;
-/// `None` when the solver converged.
-pub fn classify_convergence(
-    converged: bool,
-    iterations: usize,
-    max_iter: usize,
-    residual: Option<f64>,
-) -> Option<FeaFailure> {
-    if converged {
-        None
-    } else {
-        Some(FeaFailure::NonConvergence {
-            iterations,
-            max_iter,
-            final_residual: residual,
-        })
     }
 }
 
@@ -442,19 +401,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn non_convergence_message_contains_key_phrase() {
-        let f = FeaFailure::NonConvergence {
-            iterations: 2000,
-            max_iter: 2000,
-            final_residual: Some(1.5e-3),
-        };
-        assert!(
-            f.message().contains("did not converge"),
-            "NonConvergence message must contain 'did not converge', got: {}",
-            f.message()
-        );
-    }
 
     #[test]
     fn thin_body_message_contains_key_phrase() {
@@ -556,12 +502,6 @@ mod tests {
     #[test]
     fn advisory_variants_are_not_errors() {
         assert!(!FeaFailure::UnderConstrained { support_count: 0 }.is_error());
-        assert!(!FeaFailure::NonConvergence {
-            iterations: 1,
-            max_iter: 2000,
-            final_residual: None
-        }
-        .is_error());
         assert!(!FeaFailure::NoLoads.is_error());
         assert!(!FeaFailure::ThinBody { aspect_ratio: 100.0 }.is_error());
     }
@@ -603,43 +543,8 @@ mod tests {
         );
     }
 
-    // ── classify_convergence ──────────────────────────────────────────────────
 
-    #[test]
-    fn classify_convergence_non_converged_returns_failure() {
-        let result = classify_convergence(false, 2000, 2000, Some(1.5e-3));
-        assert!(
-            matches!(result, Some(FeaFailure::NonConvergence { .. })),
-            "non-converged solver must yield NonConvergence failure, got {:?}",
-            result
-        );
-    }
 
-    #[test]
-    fn classify_convergence_converged_returns_none() {
-        let result = classify_convergence(true, 42, 2000, Some(1e-8));
-        assert!(
-            result.is_none(),
-            "converged solver must yield None, got {:?}",
-            result
-        );
-    }
-
-    #[test]
-    fn classify_convergence_preserves_fields() {
-        match classify_convergence(false, 1500, 2000, Some(2.5e-4)) {
-            Some(FeaFailure::NonConvergence {
-                iterations,
-                max_iter,
-                final_residual: Some(r),
-            }) => {
-                assert_eq!(iterations, 1500);
-                assert_eq!(max_iter, 2000);
-                assert!((r - 2.5e-4).abs() < 1e-10);
-            }
-            other => panic!("unexpected result: {:?}", other),
-        }
-    }
 
     // ── cg_cap_failure ────────────────────────────────────────────────────────
 
@@ -1109,19 +1014,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn structured_detail_non_convergence_is_none() {
-        let f = FeaFailure::NonConvergence {
-            iterations: 2000,
-            max_iter: 2000,
-            final_residual: None,
-        };
-        assert_eq!(
-            f.structured_detail(),
-            None,
-            "NonConvergence has no overlay geometry → None"
-        );
-    }
 
     #[test]
     fn structured_detail_thin_body_is_none() {

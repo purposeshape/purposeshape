@@ -18,10 +18,13 @@
 
 use reify_ir::honored_set::{HonoredSetDeclaration, IgnoredParam};
 use reify_ir::{StructureInstanceData, Value};
+use reify_solver_elastic::CgSolverOptions;
 
+use super::honored_set::declared_default_value;
 use super::{
     DecodeStdlibInput, InputDecodeError, optional_field, required_bool, required_count,
-    required_enum, required_field, required_positive_count, spellings_of,
+    required_enum, required_field, required_positive_count, required_positive_finite_field,
+    spellings_of,
 };
 use crate::arg_acceptance::{dimensionless_spec, length_spec};
 use crate::compute_targets::shell_solve::ShellForce;
@@ -39,6 +42,8 @@ pub(crate) const ELASTIC_STATIC_HONORED_SET: HonoredSetDeclaration = HonoredSetD
     trampoline: "solver::elastic_static",
     structure: "ElasticOptions",
     honored: &[
+        "max_iter",
+        "cg_tolerance",
         "threads",
         "shell_threshold",
         "shell_voxel_size",
@@ -51,8 +56,6 @@ pub(crate) const ELASTIC_STATIC_HONORED_SET: HonoredSetDeclaration = HonoredSetD
         "max_dofs",
     ],
     ignored: &[
-        IgnoredParam { param: "max_iter", owner: 7080 },
-        IgnoredParam { param: "cg_tolerance", owner: 7080 },
         IgnoredParam { param: "mesh_size", owner: 7074 },
         IgnoredParam { param: "element_order", owner: 7075 },
         IgnoredParam { param: "target_quantity_of_interest", owner: 7457 },
@@ -159,12 +162,46 @@ impl DecodeStdlibInput for AdaptiveParams {
     }
 }
 
+/// The conjugate-gradient limits every elastic-static route solves under:
+/// `max_iter`, a positive count within `u32` so a reported iteration count
+/// always fits `ElasticResult.iterations`, and `cg_tolerance`, a positive
+/// finite ratio. Both are refusals the CG kernel would otherwise panic on.
+impl DecodeStdlibInput for CgSolverOptions {
+    const STRUCTURE: &'static str = STRUCTURE;
+
+    fn decode_fields(data: &StructureInstanceData) -> Result<Self, InputDecodeError> {
+        let max_iter: u32 = required_positive_count(data, STRUCTURE, "max_iter")?;
+        Ok(CgSolverOptions {
+            tolerance: required_positive_finite_field(
+                data,
+                STRUCTURE,
+                "cg_tolerance",
+                &dimensionless_spec(),
+            )?,
+            max_iter: usize::try_from(max_iter).expect("a u32 count fits usize"),
+        })
+    }
+}
+
+/// The CG limits of the stdlib's own `ElasticOptions()`: what a solve runs
+/// under when its overload declares no options to ask for others.
+///
+/// # Panics
+/// If the stdlib's declared default does not decode, an invariant breach
+/// the decoder's tests exercise.
+pub(crate) fn declared_cg_solver_options() -> CgSolverOptions {
+    CgSolverOptions::decode(&declared_default_value(STRUCTURE)).unwrap_or_else(|err| {
+        panic!("INV: the stdlib's ElasticOptions() CG limits do not decode: {err}")
+    })
+}
+
 /// The `ElasticOptions` params `solver::elastic_static` reads.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct ElasticOptions {
     pub(crate) shell_route: ShellRouteParams,
     pub(crate) execution: ExecutionParams,
     pub(crate) adaptive: AdaptiveParams,
+    pub(crate) cg: CgSolverOptions,
 }
 
 impl DecodeStdlibInput for ElasticOptions {
@@ -175,6 +212,7 @@ impl DecodeStdlibInput for ElasticOptions {
             shell_route: ShellRouteParams::decode_fields(data)?,
             execution: ExecutionParams::decode_fields(data)?,
             adaptive: AdaptiveParams::decode_fields(data)?,
+            cg: CgSolverOptions::decode_fields(data)?,
         })
     }
 }

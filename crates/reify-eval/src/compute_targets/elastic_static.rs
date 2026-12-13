@@ -228,12 +228,11 @@ use super::stdlib_inputs::{
     InputDecodeError, LoadPath, LoadSpec, PartitionedSupports, PointLoadSpec, PressureDirection,
     PressureLoadSpec, ShellRouteParams, Target, check_honored_set, decode_loads, decode_supports,
     material_density, partition_supports, read_component, read_positional, required_field,
-    structure_fields, support_structure_name,
+    structure_fields, support_structure_name, declared_cg_solver_options,
 };
 use crate::arg_acceptance::{dimensionless_spec, length_spec, pressure_spec};
 use reify_solver_elastic::{
-    DegenerateTet, FeaFailure, SupportKind, classify_convergence, find_degenerate_tet,
-    thin_body_advisory,
+    FeaFailure, SupportKind, cg_cap_failure, find_degenerate_tet, thin_body_advisory,
 };
 // Task 4802 (R3b-1): structured FEA diagnostic channel.
 use crate::StructuredComputeDetail;
@@ -319,14 +318,6 @@ pub(crate) struct CantileverFeaSolve {
 /// iterations thereafter, bounding IPC overhead for non-converging solves
 /// (e.g. max_iter=2000 → ≤200 sink calls rather than 2000).
 const PROGRESS_STRIDE: usize = 10;
-
-/// CG solver iteration limit shared between `solve_cantilever_fea` (which configures
-/// `CgSolverOptions`) and the trampoline's `classify_convergence` call.
-///
-/// Both consumers MUST reference this const so the diagnostic message ("did not
-/// converge after N/M iterations") can never silently disagree with the actual solver
-/// limit if the limit is ever changed.
-pub(crate) const SOLVER_MAX_ITER: usize = 2000;
 
 /// Find the first `Value::StructureInstance` element of `list` and return its
 /// `source_span()` overlay (task 4089's `@@source_span` key, `reify-ir`
@@ -704,6 +695,9 @@ pub fn solve_elastic_static_trampoline(
         None => (None, Vec::new()),
     };
     let shell_params = options.map(|options| options.shell_route);
+    // The CG limits of every route (task 8244): the decoded options', or for
+    // the options-less Field overload the stdlib's own `ElasticOptions()` ones.
+    let cg = options.map_or_else(declared_cg_solver_options, |options| options.cg);
     // Body overload (task 4870): force the tet/solid route. Shells on arbitrary
     // geometry are out of scope (loads/supports/BCs stay placeholders per task
     // scope), and classify_shell would otherwise read the placeholder dims. On
@@ -1141,9 +1135,15 @@ pub fn solve_elastic_static_trampoline(
         progress_opt,
         &bcs,
         None,
+        cg,
     ) {
         Ok(solve) => solve,
-        Err(degenerate) => return degenerate_mesh_outcome(degenerate),
+        Err(failure) => {
+            if ctx_cancel.as_ref().is_some_and(|c| c.is_cancelled()) {
+                return ComputeOutcome::Cancelled;
+            }
+            return fea_failure_outcome(failure, route_diagnostics);
+        }
     };
 
     // ── (6b) Cancel check ─────────────────────────────────────────────────────
@@ -1357,6 +1357,7 @@ pub fn solve_elastic_static_trampoline(
                                 tip_force,
                                 pressures.clone(),
                                 body_force,
+                                cg,
                             );
                             if seeded.is_none() {
                                 route_diagnostics.push(Diagnostic::warning(
@@ -1385,14 +1386,15 @@ pub fn solve_elastic_static_trampoline(
             // The UNIFORM lane, verbatim 4902. Reached both when the localized
             // lane was never entered and when it failed at runtime, so both
             // paths land on identical, already-tested behaviour rather than
-            // two hand-copied bodies. Its only failure is a refined synthetic
-            // grid failing the shared solve's degenerate-tet gate.
+            // two hand-copied bodies. It fails when a refined synthetic grid
+            // fails the shared solve's degenerate-tet gate, or a solve
+            // exhausts the CG cap.
             //
             // It refines the dims box. On a REALIZED seed that box is not the
             // body (#8248 removes this fallback), so its iterate is never
             // reported in place of the realized seed's fields.
             let uniform_lane_solves_the_seed_geometry = realized_handle.is_none();
-            let run_uniform_lane = || -> Result<AdaptiveLaneOutcome, DegenerateTet> {
+            let run_uniform_lane = || -> Result<AdaptiveLaneOutcome, FeaFailure> {
                 let mut problem = CantileverAdaptiveProblem::new(
                     *iso,
                     length,
@@ -1402,6 +1404,7 @@ pub fn solve_elastic_static_trampoline(
                     pressures.clone(),
                     body_force,
                     bc_override.clone(),
+                    cg,
                 );
                 let status = run_adaptive_refinement(&mut problem, &budget, DORFLER_THETA)?;
                 // Perf-cost visibility (reviewer_comprehensive/performance,
@@ -1511,7 +1514,12 @@ pub fn solve_elastic_static_trampoline(
                 diagnostic,
             } = match lane_outcome {
                 Ok(lane) => lane,
-                Err(degenerate) => return degenerate_mesh_outcome(degenerate),
+                Err(failure) => {
+                    if ctx_cancel.as_ref().is_some_and(|c| c.is_cancelled()) {
+                        return ComputeOutcome::Cancelled;
+                    }
+                    return fea_failure_outcome(failure, route_diagnostics);
+                }
             };
             // Post-loop cancel check (reviewer_comprehensive amendment), the
             // exact shape of §6b above and for the same compute-node-contract
@@ -1597,9 +1605,8 @@ pub fn solve_elastic_static_trampoline(
     // ── (7b) Resample the REPORTED solve onto the seed grid ──────────────────
     //
     // `reported` is the adaptive loop's final iterate when it refined, else
-    // the seed `fea`.
-    let (reported, convergence_advisory) = reported_solve(&fea, refined_solve.as_ref());
-    route_diagnostics.extend(convergence_advisory);
+    // the seed `fea`. Both converged: an exhausted CG cap failed the solve above.
+    let reported = refined_solve.as_ref().unwrap_or(&fea);
     let SampledResultChannels {
         displacement,
         stress,
@@ -1628,7 +1635,7 @@ pub fn solve_elastic_static_trampoline(
         max_von_mises: reported.max_von_mises,
         converged: reported.converged,
         iterations: u32::try_from(reported.iterations)
-            .expect("solve_cantilever_fea caps CG at SOLVER_MAX_ITER iterations"),
+            .expect("ElasticOptions.max_iter decodes within u32 and a solve returns within it"),
         warm_started: reported.warm_started,
         // task 2998/4902: trivial non-adaptive defaults OR the real
         // adaptive-loop outcome, selected above.
@@ -1658,29 +1665,6 @@ pub fn solve_elastic_static_trampoline(
         diagnostics: route_diagnostics,
         structured_detail,
     }
-}
-
-/// The solve an `ElasticResult` reports (`refined` when the adaptive loop
-/// produced one, else `seed`) with THAT solve's CG non-convergence advisory,
-/// so the Warning and the `converged` channel always describe one solve.
-///
-/// The advisory is a Warning on a still-Completed result (task 2929).
-/// `SOLVER_MAX_ITER` is the limit `solve_cantilever_fea` gives CG, so the
-/// "did not converge after N/M iterations" message matches the solver; the
-/// residual is not surfaced by `CantileverFeaSolve`.
-fn reported_solve<'a>(
-    seed: &'a CantileverFeaSolve,
-    refined: Option<&'a CantileverFeaSolve>,
-) -> (&'a CantileverFeaSolve, Option<Diagnostic>) {
-    let reported = refined.unwrap_or(seed);
-    let advisory = classify_convergence(
-        reported.converged,
-        reported.iterations,
-        SOLVER_MAX_ITER,
-        None,
-    )
-    .map(|non_conv| fea_diagnostic_to_core(&non_conv, None));
-    (reported, advisory)
 }
 
 /// The tet path's Sampled `ElasticResult` channels, all on one grid.
@@ -2907,12 +2891,13 @@ fn cantilever_tip_load(
     f
 }
 
-/// The `Failed` outcome for a mesh that [`solve_cantilever_fea`]'s degenerate-tet
-/// gate rejected: one FeaSingularStiffness Error plus the element to highlight.
-fn degenerate_mesh_outcome(degenerate: DegenerateTet) -> ComputeOutcome {
-    let failure = FeaFailure::SingularStiffness(degenerate);
+/// The `Failed` outcome for a solve that failed: the route's accrued
+/// `preceding` diagnostics, then `failure`'s coded Error, plus its structured
+/// detail (the element to highlight, for a degenerate mesh).
+fn fea_failure_outcome(failure: FeaFailure, mut preceding: Vec<Diagnostic>) -> ComputeOutcome {
+    preceding.push(fea_diagnostic_to_core(&failure, None));
     ComputeOutcome::Failed {
-        diagnostics: vec![fea_diagnostic_to_core(&failure, None)],
+        diagnostics: preceding,
         structured_detail: fea_structured_detail(&failure)
             .map(|d| vec![StructuredComputeDetail::Fea(d)])
             .unwrap_or_default(),
@@ -2938,10 +2923,17 @@ fn degenerate_mesh_outcome(degenerate: DegenerateTet) -> ComputeOutcome {
 ///
 /// # Returns
 ///
-/// `Ok((CantileverFeaSolve, CgWarmState))`, or `Err` with the worst tet when the
-/// mesh (synthetic or realized) fails [`find_degenerate_tet`]'s shape-quality gate.
-/// The gate runs before assembly, so a degenerate mesh never reaches the
-/// element-stiffness Jacobian assert or the CG solve.
+/// `Ok((CantileverFeaSolve, CgWarmState))`, or `Err` with:
+/// - [`FeaFailure::SingularStiffness`] naming the worst tet when the mesh
+///   (synthetic or realized) fails [`find_degenerate_tet`]'s shape-quality gate.
+///   The gate runs before assembly, so a degenerate mesh never reaches the
+///   element-stiffness Jacobian assert or the CG solve;
+/// - [`FeaFailure::CgCapExhausted`] when CG used all of `cg.max_iter` without
+///   reaching `cg.tolerance` ([`cg_cap_failure`]).
+///
+/// A cooperatively cancelled solve stops below the cap and returns `Ok` with
+/// its partial displacements and no stress; the trampoline turns it into
+/// `Cancelled`.
 // 10 args: the helper threads mesh geometry, tip load, pressures, gravity body
 // force, CG warm-state, and the task-2926 execution-mode knobs (`deterministic`,
 // `threads`) into a single cohesive solve; splitting them into a struct would not
@@ -2983,7 +2975,10 @@ pub(crate) fn solve_cantilever_fea(
     // `CantileverAdaptiveProblem::refine` (step-14) grow the mesh each adaptive
     // iteration without touching the realized-mesh path.
     grid_override: Option<(usize, usize, usize)>,
-) -> Result<(CantileverFeaSolve, CgWarmState), DegenerateTet> {
+    // task 8244: the CG limits, the decoded ElasticOptions.max_iter /
+    // cg_tolerance (or the stdlib's declared ones for an options-less overload).
+    cg: CgSolverOptions,
+) -> Result<(CantileverFeaSolve, CgWarmState), FeaFailure> {
     // ── Mesh ──────────────────────────────────────────────────────────────────
     //
     // Layout: X-axis = beam length, Y-axis = width, Z-axis = height.
@@ -3079,7 +3074,7 @@ pub(crate) fn solve_cantilever_fea(
     }
 
     if let Some(degenerate) = find_degenerate_tet(&coords, &tet_connectivity) {
-        return Err(degenerate);
+        return Err(FeaFailure::SingularStiffness(degenerate));
     }
 
     let n_nodes = coords.len();
@@ -3224,14 +3219,6 @@ pub(crate) fn solve_cantilever_fea(
     apply_dirichlet_row_elimination(&mut k, &mut f, &dirichlet);
 
     // ── Solve ─────────────────────────────────────────────────────────────────
-    let opts = CgSolverOptions {
-        tolerance: 1e-6,
-        max_iter: SOLVER_MAX_ITER,
-    };
-    // Capture max_iter before `opts` is moved into the solve call (task 4366):
-    // the cancel short-circuit below needs it to distinguish cooperative cancel
-    // from max-iteration exhaustion without threading an extra parameter.
-    let max_iter = opts.max_iter;
     // Determinism contract (task 2926): bit-stability requires a *fixed* CG
     // starting vector. CG converges to the same solution from any initial guess,
     // but the iteration count — and thus the exact bit-pattern of the converged
@@ -3256,9 +3243,9 @@ pub(crate) fn solve_cantilever_fea(
     };
     let warm_started = warm_start.is_some();
     let (cg_result, fresh_warm) = if let Some(cb) = progress {
-        solve_cg_with_warm_state_progress(&k, &f, warm_start, opts, solver_mode, cb)
+        solve_cg_with_warm_state_progress(&k, &f, warm_start, cg, solver_mode, cb)
     } else {
-        solve_cg_with_warm_state(&k, &f, warm_start, opts, solver_mode)
+        solve_cg_with_warm_state(&k, &f, warm_start, cg, solver_mode)
     };
 
     // ── Cancel short-circuit (task 4366) ──────────────────────────────────────
@@ -3294,7 +3281,7 @@ pub(crate) fn solve_cantilever_fea(
     // never reads stress fields, so a stress-less struct is correct.
     let converged = cg_result.converged;
     let iterations = cg_result.iterations;
-    if !converged && iterations < max_iter {
+    if !converged && iterations < cg.max_iter {
         return Ok((
             CantileverFeaSolve {
                 u: cg_result.into_shared_u(),
@@ -3313,6 +3300,14 @@ pub(crate) fn solve_cantilever_fea(
             },
             fresh_warm,
         ));
+    }
+
+    // ── Cap exhaustion (task 8244) ─────────────────────────────────────────────
+    //
+    // An iterate that used the whole cap without reaching cg_tolerance is not a
+    // solution: the solve fails rather than recover stress from it.
+    if let Some(failure) = cg_cap_failure(&cg_result, &cg) {
+        return Err(failure);
     }
 
     // ── Stress recovery: max von Mises across all elements ────────────────────
@@ -3673,6 +3668,8 @@ pub(crate) struct CantileverAdaptiveProblem {
     pressures: Vec<PressureSpec>,
     body_force: [f64; 3],
     bc_override: BcNodeSetOverride,
+    /// The CG limits every solve of the loop runs under (task 8244).
+    cg: CgSolverOptions,
     /// Current synthetic grid resolution, threaded into `solve_cantilever_fea`
     /// via the step-10 `grid_override` seam. Seeded from
     /// `synthetic_grid_counts(length, height)` — the SAME resolution the
@@ -3686,7 +3683,7 @@ pub(crate) struct CantileverAdaptiveProblem {
 }
 
 impl CantileverAdaptiveProblem {
-    // 8 args: mirrors the fixture/BC parameters `solve_cantilever_fea` (see its
+    // 9 args: mirrors the fixture/BC parameters `solve_cantilever_fea` (see its
     // own too-many-arguments allow above) takes on every adaptive-loop
     // iteration; splitting them into a params struct would not aid clarity.
     #[allow(clippy::too_many_arguments)]
@@ -3699,6 +3696,7 @@ impl CantileverAdaptiveProblem {
         pressures: Vec<PressureSpec>,
         body_force: [f64; 3],
         bc_override: BcNodeSetOverride,
+        cg: CgSolverOptions,
     ) -> Self {
         let grid = synthetic_grid_counts(length, height);
         Self {
@@ -3710,6 +3708,7 @@ impl CantileverAdaptiveProblem {
             pressures,
             body_force,
             bc_override,
+            cg,
             grid,
             iterates: IterateRecord::default(),
         }
@@ -3717,10 +3716,10 @@ impl CantileverAdaptiveProblem {
 }
 
 impl AdaptiveProblem for CantileverAdaptiveProblem {
-    /// The v1 uniform-refinement `refine` step cannot fail; a solve fails only
-    /// when the synthetic grid fails `solve_cantilever_fea`'s degenerate-tet
-    /// gate (an absurdly thin forced-tet slab).
-    type Error = DegenerateTet;
+    /// The v1 uniform-refinement `refine` step cannot fail; a solve fails when
+    /// the synthetic grid fails `solve_cantilever_fea`'s degenerate-tet gate
+    /// (an absurdly thin forced-tet slab), or its CG exhausts `cg.max_iter`.
+    type Error = FeaFailure;
 
     fn solve_and_estimate(&mut self) -> Result<AdaptiveEstimate, Self::Error> {
         // The refinement loop is interruptible at CG granularity: a cancel
@@ -3757,6 +3756,7 @@ impl AdaptiveProblem for CantileverAdaptiveProblem {
                 ..CantileverBcs::default()
             },
             Some(self.grid),
+            self.cg,
         )?;
 
         Ok(self.iterates.record(fea, &self.material))
@@ -3838,7 +3838,7 @@ fn ambient_cg_cancel_poll() -> Option<impl FnMut(usize, f64) -> CgIterationContr
 /// Task 4902's uniform lane stays exactly as it is and remains the fallback.
 /// The two differ in every axis that matters — mesh source (realized
 /// `VolumeMesh` vs synthetic grid), refine mechanism (gmsh size-field remesh
-/// vs per-axis grid doubling), error type ([`RealizedLaneError`] vs [`DegenerateTet`]),
+/// vs per-axis grid doubling), error type ([`RealizedLaneError`] vs [`FeaFailure`]),
 /// and BC model (coordinate re-derivation per remesh vs stable node indices)
 /// — so folding them behind one struct would mean a runtime enum in every
 /// method and would put 4902's already-tested fallback behaviour at risk on a
@@ -3892,6 +3892,8 @@ pub(crate) struct RealizedAdaptiveProblem {
     tip_force: [f64; 3],
     pressures: Vec<PressureSpec>,
     body_force: [f64; 3],
+    /// The CG limits every solve of the loop runs under (task 8244).
+    cg: CgSolverOptions,
     /// The post-loop diagnostic reads `refine_count` so it never claims a
     /// mark-driven remesh that did not happen (reviewer_comprehensive
     /// amendment).
@@ -3946,6 +3948,7 @@ impl RealizedAdaptiveProblem {
         tip_force: [f64; 3],
         pressures: Vec<PressureSpec>,
         body_force: [f64; 3],
+        cg: CgSolverOptions,
     ) -> Option<Self> {
         let (coords, tets) = volume_mesh_to_solver_mesh(&volume_mesh)?;
         let current_sizes = reify_solver_elastic::tet_mean_edge_lengths(&coords, &tets);
@@ -3959,6 +3962,7 @@ impl RealizedAdaptiveProblem {
             tip_force,
             pressures,
             body_force,
+            cg,
             iterates: IterateRecord::default(),
         })
     }
@@ -3984,8 +3988,9 @@ impl RealizedAdaptiveProblem {
 pub(crate) enum RealizedLaneError {
     /// The gmsh remesh failed, or produced a mesh this crate cannot widen.
     Remesh(reify_solver_elastic::RefineError),
-    /// The current realized mesh failed the shared solve's degenerate-tet gate.
-    DegenerateMesh(DegenerateTet),
+    /// The solve on the current realized mesh failed: its degenerate-tet gate,
+    /// or an exhausted CG cap.
+    Solve(FeaFailure),
 }
 
 impl From<reify_solver_elastic::RefineError> for RealizedLaneError {
@@ -3998,9 +4003,10 @@ impl std::fmt::Display for RealizedLaneError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Remesh(error) => error.fmt(f),
-            Self::DegenerateMesh(degenerate) => write!(
+            Self::Solve(failure) => write!(
                 f,
-                "the realized mesh failed the solve's degenerate-tet gate: {degenerate}"
+                "the solve on the realized mesh failed: {}",
+                failure.message()
             ),
         }
     }
@@ -4075,8 +4081,9 @@ impl AdaptiveProblem for RealizedAdaptiveProblem {
             &CantileverBcs::default(),
             // Synthetic-grid override is meaningless on the realized path.
             None,
+            self.cg,
         )
-        .map_err(RealizedLaneError::DegenerateMesh)?;
+        .map_err(RealizedLaneError::Solve)?;
 
         Ok(self.iterates.record(fea, &self.material))
     }
@@ -5450,6 +5457,7 @@ mod tests {
             None,
             &CantileverBcs::default(),
             None,
+            declared_cg_solver_options(),
         )
         .expect("well-shaped test mesh passes the degenerate-tet gate");
 
@@ -5498,6 +5506,7 @@ mod tests {
             None,
             &CantileverBcs::default(),
             None,
+            declared_cg_solver_options(),
         )
         .expect("well-shaped test mesh passes the degenerate-tet gate");
         let nz = 6usize;
@@ -5577,6 +5586,7 @@ mod tests {
             None,
             &CantileverBcs::default(),
             None,
+            declared_cg_solver_options(),
         )
         .expect("the synthetic box passes the degenerate-tet gate");
 
@@ -5677,6 +5687,7 @@ mod tests {
             None,
             &point_only_bcs(points),
             None,
+            declared_cg_solver_options(),
         )
         .expect("the synthetic box passes the degenerate-tet gate");
 
@@ -5854,6 +5865,7 @@ mod tests {
             None,
             &CantileverBcs::default(),
             None,
+            declared_cg_solver_options(),
         )
         .expect("well-shaped test mesh passes the degenerate-tet gate");
         assert!(
@@ -6024,6 +6036,7 @@ mod tests {
             None,
             &CantileverBcs::default(),
             None,
+            declared_cg_solver_options(),
         )
         .expect("well-shaped test mesh passes the degenerate-tet gate");
         assert_eq!(
@@ -6053,6 +6066,7 @@ mod tests {
             None,
             &CantileverBcs::default(),
             Some((nx_default * 2, 1, nz_default * 2)),
+            declared_cg_solver_options(),
         )
         .expect("well-shaped test mesh passes the degenerate-tet gate");
         assert!(
@@ -6105,6 +6119,7 @@ mod tests {
             vec![],
             [0.0; 3],
             None,
+            declared_cg_solver_options(),
         );
 
         let est = problem
@@ -6164,6 +6179,7 @@ mod tests {
             vec![],
             [0.0; 3],
             None,
+            declared_cg_solver_options(),
         );
 
         // Default synthetic_grid_counts(1.0, 0.1) = (nx=60, ny=1, nz=6) — the
@@ -6606,11 +6622,12 @@ mod tests {
             [0.0, 0.0, -1000.0],
             vec![],
             [0.0; 3],
+            declared_cg_solver_options(),
         )
         .expect("a widenable P1 tet mesh seeds a RealizedAdaptiveProblem");
 
         match problem.solve_and_estimate() {
-            Err(RealizedLaneError::DegenerateMesh(degenerate)) => assert!(
+            Err(RealizedLaneError::Solve(FeaFailure::SingularStiffness(degenerate))) => assert!(
                 degenerate.quality < MIN_TET_SHAPE_QUALITY,
                 "reported quality {} must fail the gate",
                 degenerate.quality
@@ -6637,10 +6654,14 @@ mod tests {
             vec![],
             [0.0; 3],
             None,
+            declared_cg_solver_options(),
         );
-        let degenerate = problem
+        let FeaFailure::SingularStiffness(degenerate) = problem
             .solve_and_estimate()
-            .expect_err("a q ≈ 3.6e-12 synthetic grid must fail the degenerate-tet gate");
+            .expect_err("a q ≈ 3.6e-12 synthetic grid must fail the degenerate-tet gate")
+        else {
+            panic!("the degenerate-tet gate's failure is SingularStiffness");
+        };
         assert!(
             degenerate.quality < MIN_TET_SHAPE_QUALITY,
             "reported quality {} must fail the gate",
@@ -6880,6 +6901,7 @@ mod tests {
                 ..CantileverBcs::default()
             },
             None,
+            declared_cg_solver_options(),
         )
         .expect("well-shaped test mesh passes the degenerate-tet gate");
         assert!(fea.converged, "the selector-driven cantilever solve must converge");
@@ -6923,6 +6945,7 @@ mod tests {
             None,
             &CantileverBcs::default(),
             None,
+            declared_cg_solver_options(),
         )
         .expect("well-shaped test mesh passes the degenerate-tet gate");
         let mut tip_coord = fea_coord.tip_nodes.clone();
@@ -7707,6 +7730,7 @@ mod tests {
             None,
             &CantileverBcs::default(),
             None,
+            declared_cg_solver_options(),
         )
         .expect("well-shaped test mesh passes the degenerate-tet gate");
 
@@ -7771,6 +7795,7 @@ mod tests {
                     ..CantileverBcs::default()
                 },
                 grid_override,
+                declared_cg_solver_options(),
             )
             .expect("well-shaped test mesh passes the degenerate-tet gate");
             assert!(result.converged, "{case}: solve did not converge");
@@ -7891,6 +7916,7 @@ mod tests {
             None,
             &CantileverBcs::default(),
             None,
+            declared_cg_solver_options(),
         )
         .expect("well-shaped test mesh passes the degenerate-tet gate");
 
@@ -7977,6 +8003,7 @@ mod tests {
             None,
             &CantileverBcs::default(),
             None,
+            declared_cg_solver_options(),
         )
         .expect("well-shaped test mesh passes the degenerate-tet gate");
         // Solve with the anisotropic identity-frame lift path.
@@ -7995,6 +8022,7 @@ mod tests {
             None,
             &CantileverBcs::default(),
             None,
+            declared_cg_solver_options(),
         )
         .expect("well-shaped test mesh passes the degenerate-tet gate");
 
@@ -8113,6 +8141,7 @@ mod tests {
             None,
             &CantileverBcs::default(),
             None,
+            declared_cg_solver_options(),
         )
         .expect("well-shaped test mesh passes the degenerate-tet gate");
 
@@ -8279,6 +8308,7 @@ mod tests {
             None,
             &CantileverBcs::default(),
             None,
+            declared_cg_solver_options(),
         )
         .expect("well-shaped test mesh passes the degenerate-tet gate");
 
@@ -9455,6 +9485,7 @@ mod tests {
             }),
             &CantileverBcs::default(),
             None,
+            declared_cg_solver_options(),
         )
         .expect("well-shaped test mesh passes the degenerate-tet gate");
 
@@ -9498,6 +9529,7 @@ mod tests {
             None,
             &CantileverBcs::default(),
             None,
+            declared_cg_solver_options(),
         )
         .expect("well-shaped test mesh passes the degenerate-tet gate");
 
@@ -9546,6 +9578,7 @@ mod tests {
             None,
             &CantileverBcs::default(),
             None,
+            declared_cg_solver_options(),
         )
         .expect("well-shaped test mesh passes the degenerate-tet gate");
 
@@ -10048,6 +10081,7 @@ mod tests {
             let (sol, _) = solve_cantilever_fea(
                 model, L, W, H, None, tip_force, None, &[], [0.0; 3], true, None, None, &CantileverBcs::default(),
                 None,
+                declared_cg_solver_options(),
             )
             .expect("well-shaped test mesh passes the degenerate-tet gate");
             assert!(sol.converged, "solve_cantilever_fea did not converge");
@@ -12418,6 +12452,7 @@ mod tests {
             [0.0, 0.0, -1000.0],
             vec![],
             [0.0; 3],
+            declared_cg_solver_options(),
         )
         .expect("a widenable P1 tet mesh seeds a RealizedAdaptiveProblem");
 
@@ -12535,6 +12570,7 @@ mod tests {
             [0.0, 0.0, -1000.0],
             vec![],
             [0.0; 3],
+            declared_cg_solver_options(),
         )
         .expect("a widenable P1 tet mesh seeds a RealizedAdaptiveProblem")
     }
@@ -13388,6 +13424,7 @@ mod tests {
             [0.0, 0.0, -1000.0],
             vec![],
             [0.0; 3],
+            declared_cg_solver_options(),
         )
         .expect("a widenable P1 tet mesh seeds a RealizedAdaptiveProblem");
         // Desynchronise the size field from the mesh.
@@ -13586,6 +13623,7 @@ mod tests {
             pressures.clone(),
             body_force,
             None,
+            declared_cg_solver_options(),
         );
         let budget = RefinementBudget {
             target_accuracy: 1e-6,
@@ -13621,6 +13659,7 @@ mod tests {
                 None,
                 &CantileverBcs::default(),
                 grid_override,
+                declared_cg_solver_options(),
             )
             .expect("the stubby synthetic box is not degenerate")
             .0
@@ -13746,6 +13785,7 @@ mod tests {
             tip_force,
             pressures.clone(),
             body_force,
+            declared_cg_solver_options(),
         )
         .expect("a widenable P1 tet mesh seeds a RealizedAdaptiveProblem");
         let budget = RefinementBudget {
@@ -13785,6 +13825,7 @@ mod tests {
                 None,
                 &CantileverBcs::default(),
                 None,
+                declared_cg_solver_options(),
             )
             .expect("the box meshes are not degenerate")
             .0
@@ -13909,73 +13950,6 @@ mod tests {
         );
         let (seed_under_cap, _) = run_adaptive_trampoline_on(DIMS, &[], options_with(0, Some(cap)));
         assert_eq!(seed_under_cap.get("converged"), Some(&Value::Bool(true)));
-    }
-
-    /// A stand-in solve whose only meaningful fields are its CG outcome;
-    /// [`reported_solve`] reads nothing else.
-    fn solve_with_cg_outcome(converged: bool, iterations: usize) -> CantileverFeaSolve {
-        CantileverFeaSolve {
-            u: Arc::new(Vec::new()),
-            coords: Vec::new(),
-            tip_nodes: Vec::new(),
-            max_von_mises: 0.0,
-            converged,
-            iterations,
-            warm_started: false,
-            tet_connectivity: Vec::new(),
-            nodal_stress: Vec::new(),
-            nodal_gradient: Vec::new(),
-            nx: 0,
-            ny: 0,
-            nz: 0,
-        }
-    }
-
-    /// task 8246: the non-convergence Warning describes the solve the result
-    /// reports, never a seed solve the refined iterate replaced. CG
-    /// non-convergence cannot be provoked through the well-conditioned
-    /// cantilever, so the reported-solve choice is driven directly.
-    #[test]
-    fn reported_solve_carries_the_convergence_advisory_of_the_solve_it_reports() {
-        let stalled_seed = solve_with_cg_outcome(false, SOLVER_MAX_ITER);
-        let converged_refined = solve_with_cg_outcome(true, 17);
-        let (reported, advisory) = reported_solve(&stalled_seed, Some(&converged_refined));
-        assert!(
-            std::ptr::eq(reported, &converged_refined),
-            "a refined iterate is reported"
-        );
-        assert!(
-            advisory.is_none(),
-            "a converged refined iterate must not carry the replaced seed's Warning, got \
-             {advisory:?}",
-        );
-
-        let converged_seed = solve_with_cg_outcome(true, 17);
-        let stalled_refined = solve_with_cg_outcome(false, SOLVER_MAX_ITER);
-        let (reported, advisory) = reported_solve(&converged_seed, Some(&stalled_refined));
-        assert!(
-            std::ptr::eq(reported, &stalled_refined),
-            "a refined iterate is reported"
-        );
-        let advisory = advisory.expect("a non-converged refined iterate carries the Warning");
-        assert_eq!(advisory.severity, reify_core::Severity::Warning);
-        assert!(
-            advisory.message.contains(&format!(
-                "after {SOLVER_MAX_ITER}/{SOLVER_MAX_ITER} iterations"
-            )),
-            "the Warning must name the reported solve's iterations, got {:?}",
-            advisory.message,
-        );
-
-        let (reported, advisory) = reported_solve(&stalled_seed, None);
-        assert!(
-            std::ptr::eq(reported, &stalled_seed),
-            "with no refined iterate the seed stands"
-        );
-        assert!(
-            advisory.is_some(),
-            "a non-converged seed it reports carries the Warning"
-        );
     }
 
     // ── ruling #6164: the `rotation` derivative channel ───────────────────────
