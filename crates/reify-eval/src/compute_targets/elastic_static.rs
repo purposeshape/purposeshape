@@ -954,8 +954,19 @@ pub fn solve_elastic_static_trampoline(
         // Retired by #9119, which refuses these supports before routing.
         route_diagnostics.extend(shell_dropped_support_warnings(faces));
         let shell_tip_force = -tip_force[2];
+        // The shell solve has no cancel callback, so a failure is never a cancel.
         let (channels, mid_field, max_von_mises, converged, iterations) =
-            super::shell_solve::solve_shell_static(length, width, height, iso, shell_tip_force);
+            match super::shell_solve::solve_shell_static(
+                length,
+                width,
+                height,
+                iso,
+                shell_tip_force,
+                cg,
+            ) {
+                Ok(solved) => solved,
+                Err(failure) => return fea_failure_outcome(failure, route_diagnostics),
+            };
 
         // `shell_channels_to_value` clones `mid_field` into the ShellStress.mid
         // field, so the same field becomes BOTH `result.stress` and

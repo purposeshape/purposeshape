@@ -31,6 +31,7 @@ use crate::elements::shell_frame::{ShellFrame, build_shell_frame};
 use crate::shell_assembly::shell_element_stiffness_mitc3_plus;
 use crate::shell_boundary::{SupportBodyKind, SupportKind, build_support_bcs};
 use crate::shell_result::{ShellElementStress, shell_element_stress};
+use crate::diagnostics::{FeaFailure, cg_cap_failure};
 use crate::solver::{CgSolverOptions, SolverMode, solve_cg};
 
 /// Per-element MITC3 stress + frame recovery from a flat-plate cantilever shell
@@ -47,7 +48,8 @@ pub struct FlatPlateShellSolve {
     /// Per-element local→global frame (carries `ShellFrame::local_to_global`).
     /// Same length / ordering as `stresses`.
     pub frames: Vec<ShellFrame>,
-    /// Whether the CG solve converged within `max_iter`.
+    /// Whether the CG solve converged: always `true`, since a solve that
+    /// exhausts its cap is an `Err` of [`solve_flat_plate_shell`].
     pub converged: bool,
     /// Number of CG iterations performed.
     pub iterations: usize,
@@ -98,7 +100,8 @@ pub fn solve_flat_plate_shell(
     thickness: f64,
     material: &IsotropicElastic,
     tip_force: f64,
-) -> FlatPlateShellSolve {
+    cg: CgSolverOptions,
+) -> Result<FlatPlateShellSolve, FeaFailure> {
     // ── Mesh resolution ───────────────────────────────────────────────────────
     //
     // Near-square cells: ny ≈ nx · width/length. nx is chosen fine enough that
@@ -207,12 +210,11 @@ pub fn solve_flat_plate_shell(
     apply_dirichlet_row_elimination(&mut k, &mut f, &bcs);
 
     // ── Solve ─────────────────────────────────────────────────────────────────
-    let opts = CgSolverOptions {
-        tolerance: 1e-6,
-        max_iter: 5000,
-    };
-    let cg = solve_cg(&k, &f, opts, SolverMode::Deterministic);
-    let u = cg.u();
+    let cg_result = solve_cg(&k, &f, cg, SolverMode::Deterministic);
+    if let Some(failure) = cg_cap_failure(&cg_result, &cg) {
+        return Err(failure);
+    }
+    let u = cg_result.u();
 
     // ── Per-element stress + frame recovery ──────────────────────────────────
     let mut stresses: Vec<ShellElementStress> = Vec::with_capacity(connectivity.len());
@@ -230,12 +232,12 @@ pub fn solve_flat_plate_shell(
         frames.push(build_shell_frame(&elem_nodes));
     }
 
-    FlatPlateShellSolve {
+    Ok(FlatPlateShellSolve {
         stresses,
         frames,
-        converged: cg.converged,
-        iterations: cg.iterations,
-    }
+        converged: cg_result.converged,
+        iterations: cg_result.iterations,
+    })
 }
 
 #[cfg(test)]
