@@ -466,30 +466,110 @@ pub enum BraceMode {
     LiteralAware,
 }
 
+/// The one brace-block rule [`test_regions`] and [`declares_item`] share.
+///
+/// - A header line ARMS a block with a tag, but only while no block is
+///   pending or active: tracked blocks never nest.
+/// - The first fed line, the header's own included, holding a `{` enters the
+///   block at the depth before that line; one holding a `;` and no `{` first
+///   cancels it, because a blockless item (`#[cfg(test)] use x;`) would
+///   otherwise capture the next unrelated brace below it.
+/// - Depth saturates at zero; the block ends on the line where depth returns
+///   to the depth it entered at, and a file that never balances leaves it
+///   open at EOF.
+struct BlockTracker<T> {
+    depth: usize,
+    pending: Option<T>,
+    active: Option<ActiveBlock<T>>,
+}
+
+#[derive(Clone, Copy)]
+struct ActiveBlock<T> {
+    tag: T,
+    /// The depth the block entered at.
+    base: usize,
+    first_line: usize,
+}
+
+/// Where one line fed to a [`BlockTracker`] sits.
+enum Placement<T> {
+    /// Outside any block, including while one is only pending.
+    Outside,
+    /// Inside the block tagged `tag`, which opened on `first_line`; `closes`
+    /// when this line ends it.
+    Inside {
+        tag: T,
+        first_line: usize,
+        closes: bool,
+    },
+}
+
+impl<T: Copy> BlockTracker<T> {
+    fn new() -> Self {
+        BlockTracker {
+            depth: 0,
+            pending: None,
+            active: None,
+        }
+    }
+
+    /// Arm a block tagged `tag`; ignored while one is pending or active.
+    fn arm(&mut self, tag: T) {
+        if self.pending.is_none() && self.active.is_none() {
+            self.pending = Some(tag);
+        }
+    }
+
+    /// Feed line `index`, whose braces and `;` are counted on `counted`.
+    fn feed(&mut self, index: usize, counted: &str) -> Placement<T> {
+        if let Some(tag) = self.pending {
+            if counted.contains('{') {
+                self.pending = None;
+                self.active = Some(ActiveBlock {
+                    tag,
+                    base: self.depth,
+                    first_line: index,
+                });
+            } else if counted.contains(';') {
+                self.pending = None;
+            }
+        }
+        let opens = counted.bytes().filter(|&b| b == b'{').count();
+        let closes = counted.bytes().filter(|&b| b == b'}').count();
+        self.depth = self.depth.saturating_add(opens).saturating_sub(closes);
+        let Some(block) = self.active else {
+            return Placement::Outside;
+        };
+        let closes = self.depth <= block.base;
+        if closes {
+            self.active = None;
+        }
+        Placement::Inside {
+            tag: block.tag,
+            first_line: block.first_line,
+            closes,
+        }
+    }
+
+    /// The first line of the block still open after the last fed line.
+    fn open_block(&self) -> Option<usize> {
+        self.active.map(|block| block.first_line)
+    }
+}
+
 /// The half-open, 0-based line ranges of the Rust `content` that lie inside
 /// a test-only item under `policy`, each running from the line that opens the
 /// item's block to the line that closes it, both included.
 ///
-/// One tracker:
-/// - A line whose [`CodeLine::code`] is blank (a comment or empty line) is
-///   invisible to it, so `#[cfg(test)]` / `// note` / `mod tests {` still
-///   arms correctly.
-/// - An attribute `policy` admits arms a PENDING region, but only while no
-///   region is active.
-/// - The first counted line, the attribute's own included, holding a `{`
-///   enters the region at the depth before that line; one holding a `;` and
-///   no `{` first cancels it, because a blockless item (`#[cfg(test)] use
-///   x;`) would otherwise capture the next unrelated brace below it.
-/// - Depth saturates at zero; the region ends on the line where depth returns
-///   to the depth it entered at, and a file that never balances runs it to
-///   EOF, the terminating direction.
+/// A line whose [`CodeLine::code`] is blank (a comment or empty line) is
+/// invisible, so `#[cfg(test)]` / `// note` / `mod tests {` still arms
+/// correctly. Every other line is fed to a [`BlockTracker`], which an
+/// attribute `policy` admits arms; a file that never balances runs the region
+/// to EOF, the terminating direction.
 pub fn test_regions(content: &str, policy: TestRegionPolicy, mode: BraceMode) -> Vec<Range<usize>> {
     let view = CodeView::new(content, CommentSyntax::Slash);
     let mut regions = Vec::new();
-    let mut depth = 0usize;
-    // `(depth the region entered at, its first line)` while one is active.
-    let mut active: Option<(usize, usize)> = None;
-    let mut pending = false;
+    let mut tracker = BlockTracker::new();
     for (i, (raw, line)) in content.lines().zip(view.lines()).enumerate() {
         if line.code().trim().is_empty() {
             continue;
@@ -498,29 +578,20 @@ pub fn test_regions(content: &str, policy: TestRegionPolicy, mode: BraceMode) ->
             BraceMode::LineGranular => Cow::Borrowed(raw),
             BraceMode::LiteralAware => line.blanked(),
         };
-        if active.is_none() && !pending && policy.admits(CfgGate::classify(line.code())) {
-            pending = true;
+        if policy.admits(CfgGate::classify(line.code())) {
+            tracker.arm(());
         }
-        if pending {
-            if counted.contains('{') {
-                active = Some((depth, i));
-                pending = false;
-            } else if counted.contains(';') {
-                pending = false;
-            }
-        }
-        let opens = counted.bytes().filter(|&b| b == b'{').count();
-        let closes = counted.bytes().filter(|&b| b == b'}').count();
-        depth = depth.saturating_add(opens).saturating_sub(closes);
-        if let Some((base, start)) = active
-            && depth <= base
+        if let Placement::Inside {
+            first_line,
+            closes: true,
+            ..
+        } = tracker.feed(i, &counted)
         {
-            regions.push(start..i + 1);
-            active = None;
+            regions.push(first_line..i + 1);
         }
     }
-    if let Some((_, start)) = active {
-        regions.push(start..view.lines().len());
+    if let Some(first_line) = tracker.open_block() {
+        regions.push(first_line..view.lines().len());
     }
     regions
 }
@@ -627,15 +698,17 @@ const ITEM_KEYWORDS: &[&str] = &[
 
 /// `true` when the Rust `content` declares `path_item`: a bare item name, or
 /// `Type.method` for an item declared inside an `impl` block whose self type
-/// is `Type` (`impl Type`, `impl<T> Type<T>` or `impl Trait for Type`).
+/// is `Type` (`impl Type`, `impl<T> Type<T>`, `impl Trait for Type`, and the
+/// same through `&`, `&mut` or `dyn`).
 ///
 /// It reads the code with comments removed and literals blanked, so a name
 /// that appears only in a comment or a string declares nothing. A bare name
 /// matches an item outside every `impl` block; `Type.method` matches only
-/// inside one of `Type`'s. Names compare as whole identifiers. An `impl`
-/// block is tracked with the same saturating brace depth as
-/// [`test_regions`]: its header arms it, the first `{` enters it, and it ends
-/// where depth returns to the level it entered at.
+/// inside one of `Type`'s. Names compare as whole identifiers. Each `impl`
+/// block is a [`BlockTracker`] block armed by its header. One whose self type
+/// has no name to read (a tuple, a slice, a generic list the header line does
+/// not close) is still a block: its items are never `Type.method` for any
+/// `Type`, and never bare items either.
 // G-allow: consumed by PREGISTRY's registry item resolver, owned by task #8821, which resolves each registry entry's declaring file through it
 pub fn declares_item(content: &str, path_item: &str) -> bool {
     let (owner, name) = match path_item.split_once('.') {
@@ -643,50 +716,39 @@ pub fn declares_item(content: &str, path_item: &str) -> bool {
         None => (None, path_item),
     };
     let view = CodeView::new(content, CommentSyntax::Slash);
-    let mut depth = 0usize;
-    // Whether the impl block whose header was read, but not yet its `{`, is
-    // one of `owner`'s.
-    let mut pending: Option<bool> = None;
-    // `(depth the impl block entered at, whether it is one of owner's)`.
-    let mut active: Option<(usize, bool)> = None;
-    for line in view.lines() {
+    // Each impl block is tagged with whether it is one of `owner`'s.
+    let mut tracker = BlockTracker::new();
+    for (i, line) in view.lines().iter().enumerate() {
         let code = line.blanked();
-        if active.is_none()
-            && pending.is_none()
-            && let Some(self_type) = impl_self_type(&code)
-        {
-            pending = Some(Some(self_type) == owner);
+        if let Some(self_type) = impl_header(&code) {
+            tracker.arm(owner.is_some_and(|owner| self_type == ImplSelf::Named(owner)));
         }
-        if let Some(is_owner) = pending {
-            if code.contains('{') {
-                active = Some((depth, is_owner));
-                pending = None;
-            } else if code.contains(';') {
-                pending = None;
-            }
-        }
-        let in_scope = match (owner, active) {
-            (None, None) => true,
-            (Some(_), Some((_, is_owner))) => is_owner,
+        let in_scope = match (owner, tracker.feed(i, &code)) {
+            (None, Placement::Outside) => true,
+            (Some(_), Placement::Inside { tag: is_owner, .. }) => is_owner,
             _ => false,
         };
         if in_scope && declared_names(&code).contains(&name) {
             return true;
         }
-        let opens = code.bytes().filter(|&b| b == b'{').count();
-        let closes = code.bytes().filter(|&b| b == b'}').count();
-        depth = depth.saturating_add(opens).saturating_sub(closes);
-        if active.is_some_and(|(base, _)| depth <= base) {
-            active = None;
-        }
     }
     false
 }
 
-/// The self type's name when `code` opens an `impl` header: the last path
-/// segment of the type after `for` (or after the impl's generics), without
-/// its generic arguments.
-fn impl_self_type(code: &str) -> Option<&str> {
+/// The self type of an `impl` header.
+#[derive(Debug, PartialEq, Eq)]
+enum ImplSelf<'a> {
+    /// The type's name: its last path segment, without generic arguments.
+    Named(&'a str),
+    /// A type with no name to read on the header line.
+    Unnamed,
+}
+
+/// The self type of the `impl` header `code` opens, or `None` when `code`
+/// opens no `impl` header. The self type is the type after `for`, or else the
+/// one after the impl's generics, read past any `&`, lifetime, `mut` and
+/// `dyn`.
+fn impl_header(code: &str) -> Option<ImplSelf<'_>> {
     let head = code.trim_start();
     let head = head.strip_prefix("unsafe").map_or(head, str::trim_start);
     let rest = head.strip_prefix("impl")?;
@@ -695,17 +757,42 @@ fn impl_self_type(code: &str) -> Option<&str> {
     }
     let header = skip_generics(rest.trim_start());
     let header = header.split('{').next().unwrap_or(header);
-    let mut words = header
-        .split_whitespace()
-        .take_while(|word| *word != "where");
-    let mut self_type = words.next()?;
-    for word in words.by_ref() {
-        if word == "for" {
-            self_type = words.next()?;
+    let header = &header[..word_at(header, "where").unwrap_or(header.len())];
+    let self_type = word_at(header, "for").map_or(header, |at| &header[at + "for".len()..]);
+    Some(type_name(self_type).map_or(ImplSelf::Unnamed, ImplSelf::Named))
+}
+
+/// Byte offset of the first whole-word `word` in `text`: bounded by
+/// whitespace or the text's ends, so `for<'a>` is not the word `for`.
+fn word_at(text: &str, word: &str) -> Option<usize> {
+    text.match_indices(word).map(|(at, _)| at).find(|&at| {
+        let before = text[..at].chars().next_back();
+        let after = text[at + word.len()..].chars().next();
+        before.is_none_or(char::is_whitespace) && after.is_none_or(char::is_whitespace)
+    })
+}
+
+/// The name of the type `ty` spells, read past any `&`, lifetime, `mut` and
+/// `dyn`: its last path segment, without generic arguments. `None` for a type
+/// that has none (a tuple, a slice, a raw pointer, empty text).
+fn type_name(ty: &str) -> Option<&str> {
+    let mut ty = ty.trim_start();
+    loop {
+        let rest = if let Some(rest) = ty.strip_prefix('&') {
+            rest
+        } else if let Some(rest) = ty.strip_prefix('\'') {
+            rest.trim_start_matches(|c: char| c.is_ascii_alphanumeric() || c == '_')
+        } else if let Some(rest) = ["mut", "dyn"].iter().find_map(|kw| {
+            ty.strip_prefix(kw)
+                .filter(|rest| rest.starts_with(char::is_whitespace))
+        }) {
+            rest
+        } else {
             break;
-        }
+        };
+        ty = rest.trim_start();
     }
-    let path = self_type.split('<').next().unwrap_or(self_type);
+    let path = ty.split('<').next().unwrap_or(ty);
     let segment = path.rsplit("::").next().unwrap_or(path);
     let end = segment
         .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
@@ -1481,6 +1568,23 @@ fn helper() {}
 /* struct Phantom; */
 const S: &str = "fn spectre() {}";
 struct FooBar;
+impl std::fmt::Display for &Widget {
+    fn fmt(&self) {}
+}
+impl<'a> Kernel for &'a mut Holder<u8> {
+    fn borrowed(&self) {}
+}
+impl dyn Kernel {
+    fn erased(&self) {}
+}
+impl Kernel for (Widget, Widget) {
+    fn pair(&self) {}
+}
+impl<
+    T,
+> Holder<T> {
+    fn split(self) {}
+}
 "#;
 
     #[test]
@@ -1499,11 +1603,18 @@ struct FooBar;
             "Widget.build",
             "Holder.take",
             "Widget.eval",
+            "Widget.fmt",
+            "Holder.borrowed",
+            "Kernel.erased",
         ] {
             assert!(declares_item(ITEMS, item), "{item} is declared");
         }
     }
 
+    /// The last rows are the methods of impl blocks behind `&`, `dyn`, a
+    /// tuple or a generic list the header line does not close: each is inside
+    /// an impl block, so none is a bare item, and a nameless self type owns
+    /// no `Type.method`.
     #[test]
     fn declares_item_rejects_what_is_not_that_item() {
         for item in [
@@ -1515,8 +1626,35 @@ struct FooBar;
             "Foo",
             "Widget.helper",
             "Widget.free",
+            "fmt",
+            "borrowed",
+            "erased",
+            "dyn.erased",
+            "pair",
+            "Widget.pair",
+            "split",
         ] {
             assert!(!declares_item(ITEMS, item), "{item} is not declared");
+        }
+    }
+
+    #[test]
+    fn impl_header_reads_the_self_type_past_references_and_dyn() {
+        for (code, self_type) in [
+            ("impl Widget {", ImplSelf::Named("Widget")),
+            ("unsafe impl<T: Send> Send for Holder<T> {}", ImplSelf::Named("Holder")),
+            ("impl Display for &Bar {", ImplSelf::Named("Bar")),
+            ("impl<'a> Trait for &'a mut crate::m::Bar<'a> {", ImplSelf::Named("Bar")),
+            ("impl dyn Kernel {", ImplSelf::Named("Kernel")),
+            ("impl<F> T for F where F: for<'a> Fn(&'a u8) {", ImplSelf::Named("F")),
+            ("impl Trait for (A, B) {", ImplSelf::Unnamed),
+            ("impl Trait for [u8] {", ImplSelf::Unnamed),
+            ("impl<", ImplSelf::Unnamed),
+        ] {
+            assert_eq!(impl_header(code), Some(self_type), "{code:?}");
+        }
+        for code in ["fn f() -> impl Iterator {", "impl_trait_for!(X);", "let x = 1;"] {
+            assert_eq!(impl_header(code), None, "{code:?}");
         }
     }
     // -- is_test_path -------------------------------------------------------
