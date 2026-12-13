@@ -3,7 +3,8 @@
 //! a mismatch or on a count its walk can reach and did not. `--nocapture`
 //! prints each walk's counts, and the most the work checks measured. The
 //! families added for the run checks are walked in `gate_runs`. The wider
-//! walk (`snapshot_function_wider`) walks the same walks one move longer.
+//! walk (`snapshot_function_wider`) walks the same walks one move longer;
+//! the lists of demands by which it splits two of them are kept here.
 
 use super::families::{
     a_call_declaring_its_child, a_cell_an_edit_leaves_as_it_was, a_cell_past_a_depth_setting,
@@ -141,6 +142,11 @@ fn two_cells_one_reading_the_other_walked_as_requests() {
     two_cells_one_reading_the_other_as_requests().walked();
 }
 
+/// The demands the walk's first move opens: one wider test
+/// (`snapshot_function_wider`) walks the parts that open each
+/// (`GateWalk::opening`). The test below holds the list to the walk.
+pub(crate) const AS_REQUESTS_OPENED_FIRST: [&str; 4] = ["[x]", "[y]", "[x, y]", "[]"];
+
 #[test]
 fn two_cells_one_reading_the_other_as_requests_lists_the_demands_its_first_move_opens() {
     let walk = two_cells_one_reading_the_other_as_requests();
@@ -182,6 +188,11 @@ pub(crate) fn two_cells_apart_with_budgets() -> GateWalk {
 fn two_cells_apart_walked_with_budgets() {
     two_cells_apart_with_budgets().walked();
 }
+
+/// The demands the walk's first move opens: one wider test
+/// (`snapshot_function_wider`) walks the parts that open each
+/// (`GateWalk::opening`). The test below holds the list to the walk.
+pub(crate) const WITH_BUDGETS_OPENED_FIRST: [&str; 3] = ["[x]", "[y]", "[x, y]"];
 
 #[test]
 fn two_cells_apart_with_budgets_lists_the_demands_its_first_move_opens() {
