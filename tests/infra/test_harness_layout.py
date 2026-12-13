@@ -51,15 +51,15 @@ def run(argv, cwd=None) -> subprocess.CompletedProcess:
     )
 
 
-def package_manifest(name: str, *, autotests: bool = True, tests=()) -> str:
-    """A package Cargo.toml; each of `tests` is a dict of one [[test]] entry's keys."""
+def package_manifest(name: str, *, autotests: bool = True, tests=(), tail: str = "") -> str:
+    """A package Cargo.toml; each of `tests` is a dict of one [[test]] entry's keys, `tail` closing TOML."""
     lines = ["[package]", f'name = "{name}"', 'version = "0.1.0"', 'edition = "2021"']
     if not autotests:
         lines.append("autotests = false")
     lines += ["", "[lib]", 'path = "lib.rs"']
     for entry in tests:
         lines += ["", "[[test]]", *(f'{key} = "{value}"' for key, value in entry.items())]
-    return "\n".join(lines) + "\n"
+    return "\n".join(lines) + "\n" + tail
 
 
 def entry(name: str, path: str | None) -> dict[str, str]:
@@ -191,6 +191,102 @@ class TestRegistered(EngineCase):
                 "reason=orphan-test-target"
             ],
         )
+
+
+def reify_scope(consolidatable: bool) -> str:
+    return f"\n[package.metadata.reify-scope]\nharness_consolidatable = {str(consolidatable).lower()}\n"
+
+
+def shape_line(crate: str, unit: str, detail: str, extra: str = "") -> str:
+    return (
+        f"HARNESS_LAYOUT FAIL crate={crate} unit={unit} file={crate}/Cargo.toml "
+        f"reason=test-entry-shape detail={detail}{extra}"
+    )
+
+
+class TestEntryShape(EngineCase):
+    """BT5: an explicit package's [[test]] entries have the shape the layout relies on."""
+
+    def check(self, consol_entries=CONSOL_ENTRIES, consol_tail="", plain=None, files=()):
+        repo = FixtureRepo.create(
+            self.scratch,
+            {
+                "consol": package_manifest(
+                    "consol", autotests=False, tests=consol_entries, tail=consol_tail
+                ),
+                "plain": plain or package_manifest("plain"),
+            },
+            (*CONSOL_FILES, *files),
+        )
+        result = repo.engine("check")
+        self.assert_grammar(result)
+        return result
+
+    def assert_shape_fail(self, result, expected: str) -> None:
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertEqual(self.fail_lines(result), [expected])
+
+    def test_a_missing_path(self):
+        result = self.check((*CONSOL_ENTRIES, entry("nopath", None)))
+        self.assert_shape_fail(result, shape_line("consol", "nopath", "missing-path"))
+
+    def test_b_a_name_that_is_not_the_stem(self):
+        result = self.check((entry("harness_a", "tests/harness_a/main.rs"), entry("other", "tests/old.rs")))
+        self.assert_shape_fail(
+            result, shape_line("consol", "other", "name-mismatch", " path=tests/old.rs")
+        )
+
+    def test_c_a_unit_dir_not_named_harness(self):
+        result = self.check(
+            (*CONSOL_ENTRIES, entry("suite", "tests/suite/main.rs")),
+            files=("consol/tests/suite/main.rs",),
+        )
+        self.assert_shape_fail(
+            result, shape_line("consol", "suite", "unit-not-harness", " path=tests/suite/main.rs")
+        )
+
+    def test_d_a_path_of_neither_shape(self):
+        result = self.check((*CONSOL_ENTRIES, entry("x", "t/x.rs")), files=("consol/t/x.rs",))
+        self.assert_shape_fail(result, shape_line("consol", "x", "path-shape", " path=t/x.rs"))
+
+    def test_e_a_scope_key_disagreeing_with_autotests_false(self):
+        result = self.check(consol_tail=reify_scope(False))
+        self.assert_shape_fail(
+            result,
+            shape_line("consol", "-", "scope-disagrees", " autotests=false harness_consolidatable=false"),
+        )
+
+    def test_f_a_scope_key_disagreeing_with_autotests_on(self):
+        result = self.check(plain=package_manifest("plain", tail=reify_scope(True)))
+        self.assert_shape_fail(
+            result,
+            shape_line("plain", "-", "scope-disagrees", " autotests=true harness_consolidatable=true"),
+        )
+
+    def test_g_no_scope_key_is_not_a_disagreement(self):
+        result = self.check(consol_tail="\n[package.metadata.reify-scope]\nother = 1\n")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.fail_lines(result), [])
+
+    def test_agreeing_scope_keys_pass(self):
+        result = self.check(
+            consol_tail=reify_scope(True), plain=package_manifest("plain", tail=reify_scope(False))
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.fail_lines(result), [])
+
+    def test_an_autotests_package_is_not_shape_checked(self):
+        odd = (
+            entry("pathless", None),
+            entry("w", "t/w.rs"),
+            entry("suite", "tests/suite/main.rs"),
+        )
+        result = self.check(
+            plain=package_manifest("plain", tests=odd),
+            files=("plain/tests/pathless.rs", "plain/t/w.rs", "plain/tests/suite/main.rs"),
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.fail_lines(result), [])
 
 
 if __name__ == "__main__":
