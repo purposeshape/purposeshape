@@ -29,7 +29,11 @@
 #     tests are run and how.
 #   - scripts/verify-ledger.py: run (not imported) by the executor's journal
 #     (scripts/reify_verify/journal.py::VERIFY_LEDGER) at run-begin, cargo step
-#     boundaries and teardown.
+#     boundaries and teardown. It imports scripts/reify_verify/phase.py (task
+#     9035) to validate each plan step's phase tag, so any copy of
+#     verify-ledger.py must ship scripts/reify_verify/ (__init__.py and
+#     phase.py) with it. That module needs no row: --print-gates derives the
+#     package's modules.
 #   - scripts/canon_run.py: the canonical-build-path primitive (task 10229).
 #     It decides at which path a build runs, and the PRD's design routes verify
 #     legs and their cargo through it. Invoked, not sourced: no auto-derivation

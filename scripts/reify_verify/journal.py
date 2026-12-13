@@ -8,7 +8,7 @@ infra harness, <main checkout>/data/verify-logs. Otherwise it returns a
 NoJournal, which records nothing.
 
 An active Journal is a `reify-verify-journal.*` dir under TMPDIR holding
-plan.nul, every step's render NUL-terminated, and journal.jsonl. Its run id
+plan.json, every step's render and typed phase, and journal.jsonl. Its run id
 reaches every step; each step also gets its own REIFY_RUN_ALL_TIMING_OUT. A
 step verify-ledger.py's run-begin names is snapshotted at both edges. The
 script's stderr goes to the journal's errors.log, except finalize's, which
@@ -18,6 +18,7 @@ REIFY_AMBIENT_LD_LIBRARY_PATH; none can change the plan, stdout or the exit
 status. Importing this module runs nothing.
 """
 
+import json
 import os
 import random
 import shutil
@@ -31,13 +32,23 @@ from pathlib import Path
 from reify_verify import knobs
 from reify_verify.bashcall import ScriptCall
 from reify_verify.maincheckout import main_checkout_dir
+from reify_verify.phase import Phase
 
 VERIFY_LEDGER = ScriptCall("scripts/verify-ledger.py")
 JOURNAL_PREFIX = "reify-verify-journal."
+PLAN_FILE = "plan.json"
 DEFAULT_LEDGER_DIR = "data/verify-logs"
 TIMING_OUT = "REIFY_RUN_ALL_TIMING_OUT"
 AMBIENT_LD_LIBRARY_PATH = "REIFY_AMBIENT_LD_LIBRARY_PATH"
 SHELL_RANDOM = 32768
+
+
+@dataclass(frozen=True)
+class JournalStep:
+    """One plan step as the journal holds it: its render and the phase the planner tagged it with."""
+
+    cmd: str
+    phase: Phase
 
 
 @dataclass(frozen=True)
@@ -156,10 +167,10 @@ class LedgerTool:
 
 
 def open_journal(
-    renders: Sequence[str], facts: RunFacts, env: Mapping[str, str], repo_root: Path
+    steps: Sequence[JournalStep], facts: RunFacts, env: Mapping[str, str], repo_root: Path
 ) -> Journal | NoJournal:
     """The run's journal, begun, or a NoJournal when the run keeps none; `env` is the env its steps share."""
-    if not renders or knobs.resolve(knobs.RUN_ID, env).value:
+    if not steps or knobs.resolve(knobs.RUN_ID, env).value:
         return NoJournal(env)
     if shutil.which("python3", path=env.get("PATH", os.defpath)) is None:
         return NoJournal(env)
@@ -168,7 +179,7 @@ def open_journal(
     ledger_dir = _ledger_dir(LedgerTool(repo_root, env), env, repo_root)
     if not ledger_dir:
         return NoJournal(env)
-    directory = _journal_dir(renders, env)
+    directory = _journal_dir(steps, env)
     if directory is None:
         return NoJournal(env)
     tool = LedgerTool(repo_root, {**env, knobs.RUN_ID.name: _run_id()})
@@ -201,14 +212,20 @@ def _ledger_dir(tool: LedgerTool, env: Mapping[str, str], repo_root: Path) -> st
     return None if main is None else f"{main}/{DEFAULT_LEDGER_DIR}"
 
 
-def _journal_dir(renders: Sequence[str], env: Mapping[str, str]) -> Path | None:
-    """A fresh journal dir under TMPDIR holding plan.nul; None when either cannot be written."""
+def write_plan(directory: Path, steps: Sequence[JournalStep]) -> None:
+    """Write `directory`/PLAN_FILE: a JSON array of each step's {"cmd", "phase"}, read by run-begin."""
+    plan = [{"cmd": step.cmd, "phase": step.phase.value} for step in steps]
+    (Path(directory) / PLAN_FILE).write_text(json.dumps(plan), encoding="utf-8")
+
+
+def _journal_dir(steps: Sequence[JournalStep], env: Mapping[str, str]) -> Path | None:
+    """A fresh journal dir under TMPDIR holding PLAN_FILE; None when either cannot be written."""
     try:
         directory = Path(tempfile.mkdtemp(prefix=JOURNAL_PREFIX, dir=env.get("TMPDIR") or "/tmp"))
     except OSError:
         return None
     try:
-        (directory / "plan.nul").write_text("".join(f"{render}\0" for render in renders), encoding="utf-8")
+        write_plan(directory, steps)
     except OSError:
         shutil.rmtree(directory, ignore_errors=True)
         return None
