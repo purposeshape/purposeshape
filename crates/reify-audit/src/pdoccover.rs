@@ -236,7 +236,9 @@
 //! relaxing the floor restores the exact silent-false-clean failure the guard
 //! exists to prevent.
 
-use crate::comment_lex::{BlockDepth, lex_line, literal_len};
+use crate::source_shape::{
+    BraceMode, CodeView, CommentSyntax, TEST_ONLY_STRICT, test_regions,
+};
 use crate::pdoccover_baseline::{BASELINE_PATH, BaselineRow, REGENERATE_COMMAND, parse_baseline};
 use crate::ratchet_ledger::{Ledger, committed_rows};
 use crate::scan_util::{
@@ -244,7 +246,6 @@ use crate::scan_util::{
 };
 use crate::kind::{Kind, PdocCoverKind};
 use crate::{AuditContext, Finding, Severity, TrackedFiles};
-use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
@@ -294,30 +295,6 @@ const ALLOW_TOKEN: &str = "pdoccover:allow";
 /// The identifier suffix that marks a const as a builtin-name registry.
 const REGISTRY_SUFFIX: &str = "_NAMES";
 
-/// Strip every comment from `line`: the `/* … */` spans, whose open state
-/// carries across lines in `depth`, and the `// …` tail. The code [`lex_line`]
-/// reports is joined with a single space, so bracket depth and quoted-token
-/// extraction both see only real code. Without this a `/* … "phantom" … */`
-/// span inside a registry body, or a `"box", // renamed from "cube"` tail,
-/// would contribute a name that exists nowhere in the compiler.
-///
-/// Allocates only when two or more code spans must be joined; a line with one
-/// span or none is borrowed. That matters because [`known_name_index`] runs
-/// this over the whole oracle corpus (~200k lines of compiler and stdlib
-/// source on the real tree), and every allocation it makes there is
-/// immediately discarded by [`quoted_tokens`].
-fn strip_comments<'a>(line: &'a str, depth: &mut BlockDepth) -> Cow<'a, str> {
-    let mut code: Option<Cow<'a, str>> = None;
-    *depth = lex_line(line, *depth, |span| {
-        let text = &line[span];
-        code = Some(match code.take() {
-            None => Cow::Borrowed(text),
-            Some(joined) => Cow::Owned(joined.into_owned() + " " + text),
-        });
-    });
-    code.unwrap_or(Cow::Borrowed(""))
-}
-
 /// `true` when `line` carries a `pdoccover:allow` marker at all — with or
 /// without a reason body.
 ///
@@ -344,41 +321,6 @@ fn allow_marker_present(line: &str) -> bool {
 fn is_attribute_line(code: &str) -> bool {
     let t = code.trim_start();
     t.starts_with("#[") || t.starts_with("#![")
-}
-
-/// `true` when `code` is a `#[cfg(test)]` attribute (whitespace-insensitive).
-///
-/// Also matches the `#[cfg_attr(test, …)]`-free common forms `#[cfg(test)]` and
-/// `#![cfg(test)]`. Deliberately narrow: a broader `cfg(…)` match would blank
-/// production registries behind an ordinary feature gate.
-fn is_cfg_test_attr(code: &str) -> bool {
-    let squashed: String = code.chars().filter(|c| !c.is_whitespace()).collect();
-    squashed.starts_with("#[cfg(test)]") || squashed.starts_with("#![cfg(test)]")
-}
-
-/// Replace every string and character literal in `code` with spaces.
-///
-/// Used ONLY for brace counting: a `{` inside `"unknown unit: {}"` must not
-/// move the module-nesting depth that decides what is inside `#[cfg(test)]`
-/// scope. The literals are the shapes [`literal_len`] measures, which keeps a
-/// lifetime from swallowing every brace to the end of the line.
-fn blank_literals(code: &str) -> String {
-    let bytes = code.as_bytes();
-    let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        match literal_len(bytes, i) {
-            Some(len) => {
-                out.resize(out.len() + len, b' ');
-                i += len;
-            }
-            None => {
-                out.push(bytes[i]);
-                i += 1;
-            }
-        }
-    }
-    String::from_utf8_lossy(&out).into_owned()
 }
 
 /// Extract every double-quoted token from `s`, honouring backslash escapes.
@@ -468,76 +410,37 @@ fn registry_header(line: &str) -> Option<&str> {
 }
 
 /// `units.rs` reduced to what the registry scan may read: per line, the CODE
-/// part (block comments, line comments and attributes removed) plus whether the
-/// line sits inside a `#[cfg(test)]` item.
+/// part (comments removed by [`CodeView`], attribute lines blanked) plus
+/// whether the line sits inside a `#[cfg(test)]` item.
 ///
-/// Shared by [`extract_registries`] and [`undiscovered_registry_idents`] so the
+/// Shared by [`extract_registries`] and [`declared_registry_idents`] so the
 /// completeness cross-check reads exactly the same view the census does — a
 /// cross-check computed over a different view could disagree with the thing it
 /// is checking.
-struct CodeView {
-    code: Vec<String>,
+struct RegistryView<'v> {
+    code: Vec<&'v str>,
     in_test: Vec<bool>,
 }
 
-/// Build the [`CodeView`] in ONE forward pass. Block-comment depth and brace
-/// depth both carry across lines, so neither can be done lazily per line.
-fn code_view(units_src: &str) -> CodeView {
-    let lines: Vec<&str> = units_src.lines().collect();
-    let mut block_depth = BlockDepth::default();
-    let mut brace_depth: i32 = 0;
-    // A `#[cfg(test)]` attribute has been seen and its item not yet identified.
-    let mut pending_cfg_test = false;
-    // Brace depth OUTSIDE the currently-open `#[cfg(test)]` block, if any.
-    let mut test_scope: Option<i32> = None;
-    let mut code_lines: Vec<String> = Vec::with_capacity(lines.len());
-    let mut in_test: Vec<bool> = Vec::with_capacity(lines.len());
-
-    for raw in &lines {
-        let code = strip_comments(raw, &mut block_depth).into_owned();
-        let is_attr = is_attribute_line(&code);
-
-        if is_attr && is_cfg_test_attr(&code) {
-            pending_cfg_test = true;
-        }
-
-        // Attributes contribute no braces; skipping them keeps a `cfg_attr`
-        // argument from perturbing the nesting depth.
-        let depth_before = brace_depth;
-        if !is_attr {
-            let counted = blank_literals(&code);
-            brace_depth += counted.matches('{').count() as i32;
-            brace_depth -= counted.matches('}').count() as i32;
-        }
-
-        let entering = test_scope.is_none() && pending_cfg_test && brace_depth > depth_before;
-        if entering {
-            test_scope = Some(depth_before);
-            pending_cfg_test = false;
-        } else if pending_cfg_test && !is_attr && !code.trim().is_empty() {
-            // The `#[cfg(test)]` item opened no block (a gated `use`, `const`
-            // or one-line `fn`) — it cannot be a module, so stop waiting for
-            // one rather than capturing the next unrelated `{`.
-            pending_cfg_test = false;
-        }
-
-        // The line carrying the closing brace still belongs to the block.
-        let inside = test_scope.is_some();
-        if test_scope.is_some_and(|outer| brace_depth <= outer) {
-            test_scope = None;
-        }
-
-        // Attribute lines are blanked only AFTER the cfg(test) reading above,
-        // so the body scan still never sees an attribute's brackets or its
-        // quoted arguments.
-        code_lines.push(if is_attr { String::new() } else { code });
-        in_test.push(inside);
+/// Build the [`RegistryView`] of `units_src` over its already-lexed `view`.
+///
+/// Attribute lines are blanked wholesale: their `[`/`]` would corrupt bracket
+/// depth and their quoted arguments (`#[cfg(feature = "x")]`) would enter the
+/// census as phantom names. Test scope is [`test_regions`] under
+/// [`TEST_ONLY_STRICT`], counting braces with literals blanked
+/// ([`BraceMode::LiteralAware`]), so a `{` inside a message template cannot
+/// shift it.
+fn registry_view<'v>(units_src: &str, view: &'v CodeView<'_>) -> RegistryView<'v> {
+    let code = view
+        .lines()
+        .iter()
+        .map(|line| if is_attribute_line(line.code()) { "" } else { line.code() })
+        .collect();
+    let mut in_test = vec![false; view.lines().len()];
+    for region in test_regions(units_src, TEST_ONLY_STRICT, BraceMode::LiteralAware) {
+        in_test[region].fill(true);
     }
-
-    CodeView {
-        code: code_lines,
-        in_test,
-    }
+    RegistryView { code, in_test }
 }
 
 /// Extract every `*_NAMES` string-slice registry from `units_src`.
@@ -574,16 +477,17 @@ fn code_view(units_src: &str) -> CodeView {
 /// that no chunk edit could ever legitimately satisfy — an entry in the ratchet
 /// with no correct resolution.
 ///
-/// Scope is tracked by brace depth over the same forward pass, with string and
-/// char literals blanked ([`blank_literals`]) so a `{` inside a message
-/// template cannot shift it.
+/// Scope is [`test_regions`]'s, read through [`RegistryView`]: brace depth
+/// counted with literals blanked, so a `{` inside a message template cannot
+/// shift it, and an Allman-braced `mod fixtures` / `{` still opens it.
 // G-allow: consumed by check()/baseline_ledger() in-module, and by the registry-path brittle-parse floor guard in tests/pdoccover.rs — a separate crate, so pub is required.
 pub fn extract_registries(units_src: &str) -> Vec<Registry> {
     let lines: Vec<&str> = units_src.lines().collect();
-    let CodeView {
+    let view = CodeView::new(units_src, CommentSyntax::Slash);
+    let RegistryView {
         code: code_lines,
         in_test,
-    } = code_view(units_src);
+    } = registry_view(units_src, &view);
 
     let mut out: Vec<Registry> = Vec::new();
     let mut i = 0;
@@ -593,7 +497,7 @@ pub fn extract_registries(units_src: &str) -> Vec<Registry> {
             i += 1;
             continue;
         }
-        let Some(ident) = registry_header(&code_lines[i]) else {
+        let Some(ident) = registry_header(code_lines[i]) else {
             i += 1;
             continue;
         };
@@ -632,7 +536,7 @@ pub fn extract_registries(units_src: &str) -> Vec<Registry> {
                     None => continue,
                 }
             } else {
-                code.as_str()
+                code
             };
             let bracket = hay.find('[');
             let terminator = hay.find(';');
@@ -666,10 +570,10 @@ pub fn extract_registries(units_src: &str) -> Vec<Registry> {
             let code = if j == i {
                 match code_lines[j].find('=') {
                     Some(eq) => &code_lines[j][eq..],
-                    None => code_lines[j].as_str(),
+                    None => code_lines[j],
                 }
             } else {
-                code_lines[j].as_str()
+                code_lines[j]
             };
 
             // The header line's own quoted tokens (single-line form) count as
@@ -726,7 +630,7 @@ pub fn extract_registries(units_src: &str) -> Vec<Registry> {
 /// ## What counts as "looks declared"
 ///
 /// An `UPPER_SNAKE` ident ending in `_NAMES` in declaration position — followed
-/// by `:` (and not `::`, which is a path) — on a line the [`CodeView`] keeps.
+/// by `:` (and not `::`, which is a path) — on a line the [`RegistryView`] keeps.
 /// Deliberately blind to the item keyword and to the element type, because
 /// those are exactly what the grammar might be too narrow about. Comments,
 /// attribute lines and `#[cfg(test)]` scope are excluded by the shared code
@@ -750,9 +654,10 @@ pub fn extract_registries(units_src: &str) -> Vec<Registry> {
 /// in `tests/pdoccover.rs` — a separate crate, so `pub` is required.
 // G-allow: consumed by the registry-path completeness cross-check in tests/pdoccover.rs.
 pub fn declared_registry_idents(units_src: &str) -> Vec<String> {
-    let view = code_view(units_src);
+    let view = CodeView::new(units_src, CommentSyntax::Slash);
+    let registry = registry_view(units_src, &view);
     let mut out: BTreeSet<String> = BTreeSet::new();
-    for (code, in_test) in view.code.iter().zip(view.in_test.iter()) {
+    for (code, in_test) in registry.code.iter().zip(registry.in_test.iter()) {
         if *in_test {
             continue;
         }
@@ -953,15 +858,15 @@ pub fn known_name_index(sources: &[(String, String)]) -> BTreeSet<String> {
     let mut out = BTreeSet::new();
     for (path, content) in sources {
         let is_ri = path.ends_with(".ri");
-        let mut block_depth = BlockDepth::default();
-        for raw in content.lines() {
-            let code = strip_comments(raw, &mut block_depth);
+        let syntax = CommentSyntax::for_path(path).unwrap_or(CommentSyntax::Slash);
+        for line in CodeView::new(content, syntax).lines() {
+            let code = line.code();
             if is_ri {
-                if let Some(name) = ri_declared_name(&code) {
+                if let Some(name) = ri_declared_name(code) {
                     out.insert(name.to_string());
                 }
             } else {
-                for tok in quoted_tokens(&code) {
+                for tok in quoted_tokens(code) {
                     if is_identifier_shaped(&tok) {
                         out.insert(tok);
                     }
@@ -1924,75 +1829,6 @@ pub const SOME_OTHER: &[&str] = &["not_a_registry"];
             vec!["GEOMETRY_FUNCTION_NAMES"],
             "only `*_NAMES` string-slice consts are registries; got: {regs:?}"
         );
-    }
-
-    /// The comment stripper must BORROW the common, comment-free line.
-    ///
-    /// `known_name_index` runs it over ~200k lines of compiler and stdlib
-    /// source per fabrication-lane run; an unconditional `Vec<u8>` + `String`
-    /// per line is pure waste on the one genuinely hot path this detector has.
-    /// The early-out must also be an IDENTITY, so the same-output assertions
-    /// below matter as much as the borrow ones.
-    #[test]
-    fn strip_comments_borrows_when_there_is_nothing_to_strip() {
-        let mut depth = BlockDepth::default();
-        for line in [
-            "    \"is_watertight\",",
-            "pub const GEOMETRY_FUNCTION_NAMES: &[&str] = &[",
-            "",
-            "    let msg = \"unresolved unit: {} — see §3\";",
-            "    let escaped = \"a\\\"b\";",
-        ] {
-            let got = strip_comments(line, &mut depth);
-            assert!(
-                matches!(got, Cow::Borrowed(_)),
-                "{line:?} has nothing to strip and must not allocate"
-            );
-            assert_eq!(got, line, "the early-out must be an identity");
-            assert_eq!(
-                depth,
-                BlockDepth::default(),
-                "{line:?} must not open a block"
-            );
-        }
-
-        // Anything that actually rewrites still rewrites correctly.
-        let mut depth = BlockDepth::default();
-        let got = strip_comments("\"a\", /* \"phantom\" */ \"b\",", &mut depth);
-        assert_eq!(quoted_tokens(&got), vec!["a".to_string(), "b".to_string()]);
-        assert_eq!(depth, BlockDepth::default());
-
-        // An OPEN block is stripped even with no `/` on the line — the
-        // early-out must not fire on an open depth.
-        let mut depth = BlockDepth::default();
-        strip_comments("/* opened", &mut depth);
-        let got = strip_comments("still inside the comment", &mut depth);
-        assert!(
-            got.is_empty(),
-            "a line inside an open block must be dropped, got {got:?}"
-        );
-        assert_ne!(depth, BlockDepth::default(), "the block is still open");
-        assert_eq!(strip_comments("x */ y", &mut depth), " y");
-    }
-
-    /// A `'"'` char literal must not open a phantom string that hides the
-    /// real block comment after it.
-    #[test]
-    fn strip_comments_is_char_literal_aware() {
-        let mut depth = BlockDepth::default();
-        let got = strip_comments("let q = '\"'; /* \"phantom\" */ \"b\",", &mut depth);
-        assert_eq!(got, "let q = '\"';   \"b\",");
-        assert_eq!(depth, BlockDepth::default());
-    }
-
-    /// `strip_comments` alone owns `//` stripping, so a char literal must not
-    /// flip quote parity and leak the tail's quoted token.
-    #[test]
-    fn strip_comments_drops_a_line_comment_after_a_char_literal() {
-        let mut depth = BlockDepth::default();
-        let got = strip_comments("    '\"' => \"x\", // renamed from \"y\"", &mut depth);
-        assert_eq!(got, "    '\"' => \"x\", ");
-        assert_eq!(depth, BlockDepth::default());
     }
 
     /// Three spellings that mean exactly what `pub const X_NAMES: &[&str]`
