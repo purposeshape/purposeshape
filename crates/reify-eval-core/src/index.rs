@@ -17,6 +17,7 @@ use crate::content::Content;
 use crate::declaration::Declaration;
 use crate::declared_children::{ChildDeclarations, RunDeclarers};
 use crate::dependence::Dependence;
+use crate::fingerprint::{Canon, Described, Fingerprinted, Serial};
 use crate::input::{Input, InputKey};
 use crate::limits::Limits;
 use crate::outcome::{Erased, Outcome};
@@ -1123,4 +1124,154 @@ impl Indexes {
 /// index.
 pub(crate) fn lost(state: StateId) -> ! {
     panic!("work on a state keeps its index, and {state:?} has none")
+}
+
+impl Fingerprinted for ViewId {
+    fn describe(&self, canon: &mut Canon) -> Described {
+        canon.serial(Serial::View(self.0));
+        Ok(())
+    }
+}
+
+impl Fingerprinted for StateId {
+    fn describe(&self, canon: &mut Canon) -> Described {
+        let StateId { snapshot, view } = self;
+        canon.item(snapshot)?;
+        canon.item(view)
+    }
+}
+
+impl Fingerprinted for NodeKey {
+    fn describe(&self, canon: &mut Canon) -> Described {
+        let NodeKey { state, path } = self;
+        canon.item(state)?;
+        canon.item(path)
+    }
+}
+
+impl Fingerprinted for Place {
+    fn describe(&self, canon: &mut Canon) -> Described {
+        match self {
+            Place::OwnDeclaration => {
+                canon.tag("own declaration");
+                Ok(())
+            }
+            Place::Read(read) => canon.tag("read").item(read),
+        }
+    }
+}
+
+impl Fingerprinted for Views {
+    fn describe(&self, canon: &mut Canon) -> Described {
+        match self {
+            Views::NoneOpened => {
+                canon.tag("no view");
+                Ok(())
+            }
+            Views::Opened(outside) => canon.tag("views").item(outside),
+        }
+    }
+}
+
+/// An entry, its outcome named by its content.
+impl Fingerprinted for Entry {
+    fn describe(&self, canon: &mut Canon) -> Described {
+        let Entry {
+            outcome: _,
+            declaration,
+            content,
+            children_declared,
+            dependence,
+            reads,
+            seq,
+            height,
+            views,
+            run_declarers,
+            claim,
+        } = self;
+        canon.item(declaration)?;
+        canon.item(content)?;
+        canon.item(children_declared)?;
+        canon.item(dependence)?;
+        canon.item(reads)?;
+        canon.serial(Serial::Filed(*seq)).number(*height);
+        canon.item(views)?;
+        canon.item(run_declarers)?;
+        canon.item(claim)
+    }
+}
+
+impl Fingerprinted for Declared {
+    fn describe(&self, canon: &mut Canon) -> Described {
+        let Declared {
+            declaration,
+            dependence,
+            read,
+            run_declarers,
+        } = self;
+        canon.item(declaration)?;
+        canon.item(dependence)?;
+        canon.item(read)?;
+        canon.item(run_declarers)
+    }
+}
+
+impl Fingerprinted for Kept {
+    fn describe(&self, canon: &mut Canon) -> Described {
+        let Kept {
+            keepers,
+            entries,
+            readers,
+            back_readers,
+            unkept_targets,
+            left_out,
+        } = self;
+        canon.item(keepers)?;
+        canon.item(entries)?;
+        canon.item(readers)?;
+        canon.item(back_readers)?;
+        canon.item(unkept_targets)?;
+        canon.item(left_out)
+    }
+}
+
+/// A snapshot's index; a view's is open only while the run that opened it
+/// runs, which the fingerprint does not describe. The inputs and limit
+/// settings are its snapshot's, which its state names.
+impl Fingerprinted for Index {
+    fn describe(&self, canon: &mut Canon) -> Described {
+        let Index {
+            inputs: _,
+            limits: _,
+            level,
+            entries,
+            declarers,
+            declared_by_run,
+            opened,
+            kept,
+            settled,
+            left_unconfirmed,
+        } = self;
+        canon.quiet(opened.is_none())?;
+        canon.item(level)?;
+        canon.item(entries)?;
+        canon.item(declarers)?;
+        canon.item(declared_by_run)?;
+        canon.item(kept)?;
+        canon.item(settled)?;
+        canon.item(left_unconfirmed)
+    }
+}
+
+/// Every live state's index; the counts of views opened and answers filed
+/// only number what comes next.
+impl Fingerprinted for Indexes {
+    fn describe(&self, canon: &mut Canon) -> Described {
+        let Indexes {
+            by_state,
+            views: _,
+            filed: _,
+        } = self;
+        canon.item(by_state)
+    }
 }

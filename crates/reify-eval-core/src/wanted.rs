@@ -6,6 +6,7 @@
 use std::sync::Arc;
 
 use crate::declaration::Declaration;
+use crate::fingerprint::{Canon, Described, Fingerprinted};
 use crate::hash::Encoder;
 use crate::reference::Ref;
 use crate::step::Step;
@@ -38,5 +39,12 @@ impl Wanted {
                 declaration.encode(encoder);
             }
         }
+    }
+}
+
+impl Fingerprinted for Wanted {
+    fn describe(&self, canon: &mut Canon) -> Described {
+        self.encode(canon.encoder());
+        Ok(())
     }
 }

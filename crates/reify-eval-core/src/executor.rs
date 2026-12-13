@@ -29,6 +29,7 @@ use crate::dependence::Dependence;
 use crate::event::{Event, RequestError, RequestId};
 use crate::failure::{Failure, OutsideFailure, panic_message};
 use crate::finish;
+use crate::fingerprint::{self, Fingerprint};
 use crate::in_progress::InProgress;
 use crate::index::{self, Declared, Entry, Indexes, NodeKey, StateId};
 use crate::input::{Input, InputKey};
@@ -378,6 +379,60 @@ impl Executor {
 
     pub fn counters(&self) -> &Counters {
         &self.counters
+    }
+
+    /// The fingerprint of the state, in the debug mode; none while work is
+    /// in progress or events are untaken. The core's id, kinds and
+    /// settings are fixed when it is built, the nonces are unique to it,
+    /// and the counters only measure.
+    pub fn state_fingerprint(&self) -> Option<Fingerprint> {
+        let Executor {
+            core: _,
+            kinds: _,
+            paths,
+            snapshots,
+            indexes,
+            store,
+            nonces: _,
+            rested_on_alternatives: _,
+            debug_mode,
+            reruns,
+            lookups,
+            confirming,
+            tasks,
+            resolving,
+            deferring,
+            waits,
+            restarted,
+            in_progress,
+            readings,
+            ready,
+            requests,
+            counters: _,
+            events,
+            in_flight,
+            resources,
+        } = self;
+        if !debug_mode {
+            return None;
+        }
+        fingerprint::of(|canon| {
+            let bodies = lookups.is_empty() && tasks.is_empty() && readings.is_empty();
+            let paths_waiting = resolving.is_empty() && deferring.is_empty();
+            canon.quiet(bodies && paths_waiting && restarted.is_empty() && events.is_empty())?;
+            canon.item(paths)?;
+            canon.item(&**snapshots)?;
+            canon.item(indexes)?;
+            canon.item(store)?;
+            canon.item(requests)?;
+            canon.item(reruns)?;
+            canon.item(confirming)?;
+            canon.item(waits)?;
+            canon.item(in_progress)?;
+            canon.item(ready)?;
+            canon.item(in_flight)?;
+            canon.item(resources)
+        })
     }
 
     /// The store, taken out before the rest of the executor is dropped.

@@ -1,6 +1,8 @@
 //! What a request may spend, given by the host with the request (contract
 //! 7.6): a machine or session budget, never part of a snapshot.
 
+use crate::fingerprint::{Canon, Described, Fingerprinted};
+
 /// How much work the core may do for one request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Budget {
@@ -48,5 +50,21 @@ impl Allowance {
                 Ok(())
             }
         }
+    }
+}
+
+/// What a request may still spend, and the budget an end by it names.
+impl Fingerprinted for Allowance {
+    fn describe(&self, canon: &mut Canon) -> Described {
+        let Allowance {
+            budget: Budget { paths },
+            paths_resolved,
+        } = self;
+        match paths {
+            Some(paths) => canon.tag("bounded").number(*paths),
+            None => canon.tag("unbounded"),
+        };
+        canon.number(*paths_resolved);
+        Ok(())
     }
 }

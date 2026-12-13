@@ -5,6 +5,7 @@ use crate::declaration::Declaration;
 use crate::declared_children::ChildDeclarations;
 use crate::erased_kind::ErasedKind;
 use crate::failure::Failure;
+use crate::fingerprint::{Canon, Described, Fingerprinted};
 use crate::hash::{Encoder, Hash128};
 use crate::input::Input;
 use crate::nonce::Unique;
@@ -117,5 +118,12 @@ impl Content {
 
     pub fn hash(self) -> Hash128 {
         self.0
+    }
+}
+
+impl Fingerprinted for Content {
+    fn describe(&self, canon: &mut Canon) -> Described {
+        canon.hash(self.0);
+        Ok(())
     }
 }

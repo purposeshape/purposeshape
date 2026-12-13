@@ -36,6 +36,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use crate::content::Content;
+use crate::fingerprint::{Canon, Described, Fingerprinted};
 use crate::hash::{Encoder, Hash128};
 use crate::input::{Input, InputKey};
 use crate::key::Key;
@@ -613,4 +614,36 @@ fn hash(frame: &Frame, members: &[(Member, Content)], substitution: &Substitutio
         encoder.hash(Content::of_supposed(supposed).hash());
     });
     encoder.finish()
+}
+
+impl Fingerprinted for Read {
+    fn describe(&self, canon: &mut Canon) -> Described {
+        match self {
+            Read::Node(path) => canon.tag("node").item(path),
+            Read::Declaration(path) => canon.tag("declaration").item(path),
+            Read::Input(key) => canon.tag("input").item(key),
+        }
+    }
+}
+
+impl Fingerprinted for Site {
+    fn describe(&self, canon: &mut Canon) -> Described {
+        match self {
+            Site::Read(read) => canon.tag("read").item(read),
+            Site::Children(path) => canon.tag("children").item(path),
+        }
+    }
+}
+
+/// A record, by its content.
+impl Fingerprinted for RestedOn {
+    fn describe(&self, canon: &mut Canon) -> Described {
+        let RestedOn {
+            frame: _,
+            members: _,
+            substitution: _,
+            hash,
+        } = self;
+        canon.item(hash)
+    }
 }

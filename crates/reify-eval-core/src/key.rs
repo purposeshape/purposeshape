@@ -7,6 +7,7 @@
 use std::sync::Arc;
 
 use crate::content::Content;
+use crate::fingerprint::{Canon, Described, Fingerprinted};
 use crate::hash::{Encoder, Hash128};
 use crate::recipe::Recipe;
 use crate::substitution::Substitution;
@@ -170,5 +171,12 @@ impl Chain {
     /// Whether the body has read through a view.
     pub fn has_read_through_view(&self) -> bool {
         self.viewed_at.is_some()
+    }
+}
+
+impl Fingerprinted for Key {
+    fn describe(&self, canon: &mut Canon) -> Described {
+        canon.hash(self.0);
+        Ok(())
     }
 }

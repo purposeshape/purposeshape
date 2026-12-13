@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use crate::content::Content;
+use crate::fingerprint::{Canon, Described, Fingerprinted};
 use crate::key::{Chain, Key, Passed};
 use crate::kind_id::KindId;
 use crate::outcome::{Erased, Outcome};
@@ -182,5 +183,44 @@ impl Store {
 
     fn insert(&mut self, key: Key, parent: Option<Key>, stored: Stored) {
         self.tree.entry(key).or_insert(Entry { parent, stored });
+    }
+}
+
+/// A result, its outcome named by its content.
+impl Fingerprinted for StoredResult {
+    fn describe(&self, canon: &mut Canon) -> Described {
+        let StoredResult {
+            kind,
+            outcome: _,
+            content,
+            claim,
+        } = self;
+        canon.text(kind.0).item(content)?;
+        canon.item(claim)
+    }
+}
+
+impl Fingerprinted for Stored {
+    fn describe(&self, canon: &mut Canon) -> Described {
+        match self {
+            Stored::Next(wanted) => canon.tag("next").item(wanted),
+            Stored::RestedOn(records) => canon.tag("rested on").item(records),
+            Stored::Result(result) => canon.tag("result").item(result),
+        }
+    }
+}
+
+impl Fingerprinted for Entry {
+    fn describe(&self, canon: &mut Canon) -> Described {
+        let Entry { parent, stored } = self;
+        canon.item(parent)?;
+        canon.item(stored)
+    }
+}
+
+impl Fingerprinted for Store {
+    fn describe(&self, canon: &mut Canon) -> Described {
+        let Store { tree } = self;
+        canon.item(tree)
     }
 }

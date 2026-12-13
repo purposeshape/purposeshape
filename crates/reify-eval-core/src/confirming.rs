@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use crate::confirm::{Change, Check, Confirmer, Decision, Walk};
+use crate::fingerprint::{Canon, Described, Fingerprinted};
 use crate::counters::Counters;
 use crate::index::{Entry, Indexes, NodeKey, StateId};
 use crate::kept;
@@ -400,4 +401,11 @@ impl Confirming {
 /// the snapshot's own state; none for a view, which no walk covers.
 fn covering(key: NodeKey) -> Option<SnapshotId> {
     key.state.view.is_none().then_some(key.state.snapshot)
+}
+
+impl Fingerprinted for Confirming {
+    fn describe(&self, canon: &mut Canon) -> Described {
+        let Confirming { walks, confirmers } = self;
+        canon.quiet(walks.is_empty() && confirmers.is_empty())
+    }
 }

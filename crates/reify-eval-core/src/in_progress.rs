@@ -29,6 +29,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use crate::fingerprint::{Canon, Described, Fingerprinted};
 use crate::index::NodeKey;
 use crate::key::Key;
 use crate::waits::Waits;
@@ -154,5 +155,18 @@ fn remove_from(map: &mut BTreeMap<Key, BTreeSet<NodeKey>>, at: Key, run: &NodeKe
         if runs.is_empty() {
             map.remove(&at);
         }
+    }
+}
+
+impl Fingerprinted for InProgress {
+    fn describe(&self, canon: &mut Canon) -> Described {
+        let InProgress {
+            asked,
+            standing,
+            runs,
+            joined,
+        } = self;
+        let idle = asked.is_empty() && standing.is_empty() && runs.is_empty();
+        canon.quiet(idle && joined.is_empty())
     }
 }

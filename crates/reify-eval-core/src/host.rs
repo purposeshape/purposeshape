@@ -6,6 +6,7 @@ use crate::counters::Counters;
 use crate::demand::Demand;
 use crate::event::Event;
 use crate::executor::{Executor, Turn};
+use crate::fingerprint::Fingerprint;
 use crate::input::{Input, InputKey};
 use crate::reach::ResourceReach;
 use crate::requests::Request;
@@ -147,6 +148,16 @@ impl Core {
 
     pub fn counters(&self) -> &Counters {
         self.executor.counters()
+    }
+
+    /// A fingerprint of the core's state, equal for two histories that
+    /// reach the same state, for a test that walks a host's moves and
+    /// skips a state it has seen. Only a core built in the debug mode
+    /// (`Builder::debug_mode`) answers; none otherwise, and none in a state
+    /// the fingerprint does not describe, which such a test never takes for
+    /// another.
+    pub fn state_fingerprint(&self) -> Option<Fingerprint> {
+        self.executor.state_fingerprint()
     }
 
     /// The core's results, as a store another core can be built on

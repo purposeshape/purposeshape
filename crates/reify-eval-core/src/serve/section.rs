@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, VecDeque};
 
 use crate::cancel::Cancel;
 use crate::failure::{OutsideFailure, ResourceDeath};
+use crate::fingerprint::{Canon, Described, Fingerprinted};
 use crate::index::NodeKey;
 use crate::job::{Product, SectionFault};
 use crate::mailbox::SectionAsk;
@@ -115,5 +116,12 @@ impl InFlight {
     /// The task that started section `serial`, while it is in flight.
     pub fn starter(&self, serial: u64) -> Option<&NodeKey> {
         self.started.get(&serial).map(|started| &started.key)
+    }
+}
+
+impl Fingerprinted for InFlight {
+    fn describe(&self, canon: &mut Canon) -> Described {
+        let InFlight { started, finished } = self;
+        canon.quiet(started.is_empty() && finished.is_empty())
     }
 }

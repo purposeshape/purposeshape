@@ -18,6 +18,7 @@ use crate::cx::Cx;
 use crate::erased_kind::{Body, ErasedKind};
 use crate::event::{ClaimFailure, Event};
 use crate::failure::{OutsideFailure, panic_message};
+use crate::fingerprint::{Canon, Described, Fingerprinted};
 use crate::hash::Hash128;
 use crate::index::NodeKey;
 use crate::kind_id::KindId;
@@ -398,5 +399,21 @@ impl Rerun {
     /// holds cannot escape the core.
     fn discard(self) {
         let _ = catch_unwind(AssertUnwindSafe(move || drop(self)));
+    }
+}
+
+/// Which body started next is sampled, and the re-runs waiting.
+impl Fingerprinted for Reruns {
+    fn describe(&self, canon: &mut Canon) -> Described {
+        let Reruns {
+            one_in,
+            started,
+            waiting,
+        } = self;
+        match one_in {
+            Some(one_in) => canon.tag("sampled").number(started % one_in.get()),
+            None => canon.tag("unsampled"),
+        };
+        canon.quiet(waiting.is_empty())
     }
 }
