@@ -7,6 +7,7 @@
 mod ambient_defaults;
 mod annotations;
 mod arg_check;
+mod ast_substitution;
 pub mod auto_type_param;
 pub mod cfg;
 mod coerce;
@@ -31,6 +32,7 @@ mod datum_projection;
 mod diagnostics;
 mod direction_operators;
 mod entity;
+mod entity_def_ref;
 mod expr;
 mod flexure_signatures;
 mod fn_return_check;
@@ -75,6 +77,7 @@ pub mod relation_signatures;
 mod scc;
 mod scope;
 pub mod si_units;
+mod sketch_unsupported;
 mod source_unit;
 mod source_unit_paths;
 mod source_unit_tables;
@@ -82,6 +85,7 @@ pub mod stdlib_loader;
 pub(crate) mod stdlib_topo;
 mod template_substitution;
 mod termination;
+mod trait_bounds;
 mod trait_contracts;
 mod trait_requirements;
 mod traits;
@@ -103,11 +107,11 @@ pub use annotations::materialize::{
 };
 pub use compile_builder::pre_pass::check_module_path_decl;
 pub use compile_builder::units_phase::seed_prelude_units;
-pub use entity::satisfies_trait_bound;
 #[doc(hidden)]
 pub use entity::{instantiate_constraint_predicates, unbound_required_params};
 #[doc(hidden)]
 pub use expr::compile_expr;
+pub use trait_bounds::satisfies_trait_bound;
 #[doc(hidden)]
 pub const WILDCARD_STRUCTURE_KIND: &str = expr::WILDCARD_STRUCTURE_KIND;
 pub use port_path::{ElementIndex, PortPath, PortRoot};

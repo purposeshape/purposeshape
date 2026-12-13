@@ -8,7 +8,7 @@ use reify_core::{
 };
 use reify_ir::{CompiledExpr, CompiledExprKind, Value};
 
-use crate::entity::satisfies_trait_bound;
+use crate::trait_bounds::satisfies_trait_bound;
 use crate::types::{
     CompiledTrait, CompiledTypeAlias, DefaultKind, RequirementKind, TopologyTemplate,
 };

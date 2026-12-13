@@ -47,9 +47,10 @@ use crate::conformance::joint_bound::check_expr_mechanism_joint_bound;
 use crate::conformance::walk_ctx::ConformanceRegistries;
 use crate::connect::PendingConnectAutoParam;
 use crate::entity::{
-    AutoResolutionRequest, EntityDefRef, PendingBoundCheck, PendingSubOverrideAuto,
-    check_type_param_bounds, compile_entity,
+    AutoResolutionRequest, PendingBoundCheck, PendingSubOverrideAuto, check_type_param_bounds,
+    compile_entity,
 };
+use crate::entity_def_ref::EntityDefRef;
 use crate::expr::compile_expr;
 use crate::name_env;
 use crate::overload_resolution::{OverloadResolution, resolve_function_overload};
