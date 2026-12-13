@@ -5366,6 +5366,12 @@ for _r7_fn in make_isolated_lane _make_base _note_shared_trash_use _assert_no_sh
         _assert_defined_in_test_helpers "$_r7_fn"
 done
 
+# ── R9 setup: a record appended to the suite's own hits log BEFORE the R2/R5/R8
+# positive controls must survive them, or the shared-trash detector would see
+# nothing recorded by the blocks before Block R. Asserted after R8. ──────────
+printf '%s\n' "R9-preservation-probe" >> "$_TRASH_HITS_FILE"
+R9_HITS_FILE="$_TRASH_HITS_FILE"
+
 # ── R2: positive control for R1 — proves the detector actually fires on a
 # real rename, so R1 cannot silently pass forever if seed's rename message is
 # ever reworded or moved. Redirects _SHARED_TRASH_DIR to an isolated lane's
@@ -5510,6 +5516,15 @@ assert "R8d: ... and PASSES once that entry is gone (a detector, not a constant 
 # R2's discipline, so nothing leaks past test_summary.
 _SHARED_TRASH_DIR="$_SHARED_TRASH_DIR_SAVED_R8"
 : > "$_TRASH_HITS_FILE"
+
+# ── R9: the probe recorded before R2 survived R2, R5 and R8. Then only the probe
+# line is removed, so the real evidence stays untouched and the probe cannot
+# trip the shared-trash detector. ────────────────────────────────────────────
+assert "R9: shared-trash evidence recorded before the R2/R5/R8 positive controls survives them (so the end-of-suite detector sees Blocks A–V)" \
+    grep -Fxq -- R9-preservation-probe "$R9_HITS_FILE"
+R9_KEEP="$_LANE_ROOT/.r9-hits-keep"
+{ grep -vFx -- R9-preservation-probe "$R9_HITS_FILE" || true; } > "$R9_KEEP"
+mv "$R9_KEEP" "$R9_HITS_FILE"
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Block W — rerere disarm at lane cadence (task 6889, open item (c))
