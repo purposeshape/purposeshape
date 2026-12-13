@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Shared test helpers for reify shell test files.
-# Provides assert() and test_summary() with PASS/FAIL counters, plus the
-# infrastructure verdict: assert_infra_input() and test_summary_infra_unavailable().
+# Provides assert() and test_summary() with PASS/FAIL counters, end-of-suite
+# finalizers (test_register_finalizer), plus the infrastructure verdict:
+# assert_infra_input() and test_summary_infra_unavailable().
 #
 # assert()'s output shape: "  PASS: <desc>" / "  FAIL: <desc>", where line 1 is
 # byte-identical (parsed by run_all.sh's cause_hint) and any line 2+ of a
@@ -19,6 +20,7 @@ _REIFY_TEST_HELPERS_SH_SOURCED=1
 
 PASS=0
 FAIL=0
+_TEST_FINALIZERS=()
 
 # Emits "<label><desc>" with line 1 byte-identical and lines 2+ carrying the
 # same `  | ` prefix assert already applies to a failing checker's captured
@@ -98,7 +100,28 @@ assert() {
     return 0
 }
 
+# test_register_finalizer <fn> — <fn> is a no-argument checker (0 = pass).
+# test_summary asserts each registered checker, in registration order, before it
+# prints Results, on every path that reaches test_summary: the ordinary end,
+# test_summary_infra_unavailable, and a suite's `_skip`. So a suite-wide detector
+# observes the whole run wherever it is registered. No EXIT trap is involved,
+# per the rule in the warm-lane section below. An undefined or empty name is
+# refused here, at the line that is wrong.
+test_register_finalizer() {
+    local fn="${1:-}"
+    if [ -z "$fn" ] || ! declare -F "$fn" >/dev/null; then
+        echo "ERROR: test_register_finalizer: '$fn' is not a defined function" >&2
+        return 1
+    fi
+    _TEST_FINALIZERS+=("$fn")
+}
+
 test_summary() {
+    local _fin_fn _fin_pending=(${_TEST_FINALIZERS[@]+"${_TEST_FINALIZERS[@]}"})
+    _TEST_FINALIZERS=()
+    for _fin_fn in ${_fin_pending[@]+"${_fin_pending[@]}"}; do
+        assert "end-of-suite: $_fin_fn" "$_fin_fn"
+    done
     echo ""
     echo "Results: $PASS passed, $FAIL failed"
     if [ "$FAIL" -gt 0 ]; then
