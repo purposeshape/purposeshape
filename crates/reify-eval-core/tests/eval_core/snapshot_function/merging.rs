@@ -403,6 +403,21 @@ mod tests {
         }
     }
 
+    #[test]
+    #[ignore]
+    fn scratch_soundness() {
+        let env = |name: &str| std::env::var(name).ok().map(|value| value.parse::<usize>().unwrap());
+        let (walk, _) = every_gate_walk().swap_remove(env("SW").unwrap());
+        let mut walk = at_most(walk, env("SL").unwrap());
+        if let Some(first) = env("SF") {
+            let next = walk.offered_after_setup()[first];
+            walk.setup.push(next);
+        }
+        let held = held(&walk, Key::StateAndAccount, env("SK").unwrap_or(2));
+        println!("{}, {}: {held}", walk.family.name, walk.alphabet.name);
+        assert!(held.unsound.is_none(), "{held}");
+    }
+
     fn every_gate_walk() -> Vec<(GateWalk, usize)> {
         vec![
             (gate::two_cells_one_reading_the_other_as_a_chain(), 3),

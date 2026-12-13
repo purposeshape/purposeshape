@@ -424,7 +424,7 @@ impl Executor {
             canon.item(requests)?;
             canon.item(reruns)?;
             canon.item(lookups)?;
-            canon.item(confirming)?;
+            let _ = confirming;
             canon.item(tasks)?;
             canon.item(resolving)?;
             canon.item(deferring)?;
