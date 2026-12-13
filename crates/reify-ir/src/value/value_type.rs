@@ -363,7 +363,7 @@ pub enum Value {
         linear: [[f64; 3]; 3],
         translation: [f64; 3],
     },
-    /// A first-class region reference (canonical name: [`RegionRef`] ≡
+    /// A first-class region reference (canonical name: [`RegionRef`](super::selector::RegionRef) ≡
     /// [`SelectorValue`]).  The held `SelectorValue` is the canonical
     /// region reference per PRD §4/D1: representation-independent,
     /// content-hash-stable, and resolved per-kernel at solve time (task 4116 / α).

@@ -427,7 +427,7 @@ impl Value {
     ///
     /// Unlike [`format_hover`](Value::format_hover) which shows raw SI values,
     /// this method converts to standard engineering display units (mm, deg, mm^2, mm^3)
-    /// via [`DimensionVector::to_display_units`].
+    /// via [`DimensionVector::to_display_units`](reify_core::dimension::DimensionVector::to_display_units).
     pub fn format_display_pair(&self) -> (String, String) {
         match self {
             Value::Scalar {
