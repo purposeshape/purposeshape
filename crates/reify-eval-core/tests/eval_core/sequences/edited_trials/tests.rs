@@ -148,13 +148,13 @@ fn a_read_that_did_not_depend_equals_the_unedited_snapshot() {
 }
 
 /// What a faulty probe does to the honest probe's log.
-trait Fault: 'static {
+pub(crate) trait Fault: 'static {
     fn misreport(log: &Log) -> Log;
 }
 
 /// Each trial's reads are reported under another candidate: the trials of
 /// the log reversed.
-struct TrialsReversed;
+pub(crate) struct TrialsReversed;
 
 impl Fault for TrialsReversed {
     fn misreport(log: &Log) -> Log {
@@ -187,7 +187,7 @@ impl Fault for LastTrialDropped {
 }
 
 /// The probe, its log misreported by `F`, registered in the probe's place.
-struct FaultyProbe<F>(PhantomData<fn() -> F>);
+pub(crate) struct FaultyProbe<F>(PhantomData<fn() -> F>);
 
 impl<F: Fault> Kind for FaultyProbe<F> {
     type Out = Log;
@@ -206,7 +206,7 @@ impl<F: Fault> Kind for FaultyProbe<F> {
 
 /// The design the faulty probes are compared on: n tried at 1 and 3, read
 /// through over_input, which did not depend, and over_n, which did.
-fn faulty_design() -> Inputs {
+pub(crate) fn faulty_design() -> Inputs {
     let candidates = [1, 3].map(|n| candidate(Part::Int(n), true, 5));
     on_trial(&candidates, &[read(&["over_input"]), read(&["over_n"])])
 }
