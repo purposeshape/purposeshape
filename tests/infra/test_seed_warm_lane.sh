@@ -71,7 +71,7 @@ _BGPIDS=()
 # ACTIVE definitions still come from the library, so a reintroduced local copy
 # cannot silently shadow them.
 #
-# _note_real_lane: structural companion to the R1 behavioural detector —
+# _note_real_lane: structural companion to the R1 shared-trash detector —
 # logs EVERY run_helper_real lane arg ($2) to _REAL_LANES_FILE (defined below
 # near _LANE_ROOT), regardless of whether THIS run actually triggered a
 # rename-to-trash (defence-in-depth for lanes that don't reach that path
@@ -79,8 +79,8 @@ _BGPIDS=()
 # end-to-end coverage signal). Every run_helper_real call site passes
 # <base_dir> <lane_dir> [flags...] positionally, so $2 is always the lane.
 # The bare-/tmp filtering itself is deliberately NOT done here — it moves into
-# the _assert_no_bare_tmp_lanes checker in Block R, which runs in the main
-# shell (via `assert`'s no-subshell "$@" invocation) and so can safely
+# the _assert_no_bare_tmp_lanes checker below _note_helper_lane, which runs in
+# the main shell (via `assert`'s no-subshell "$@" invocation) and so can safely
 # aggregate into a local array. _note_helper_lane below is the analogous
 # recorder for plain run_helper (task 5609): unlike run_helper_real, whose
 # every call site passes <base> <lane> positionally with no exception,
@@ -153,6 +153,35 @@ _note_helper_lane() {
     return 0
 }
 
+# _assert_no_bare_tmp_lanes <log-file> <label>: the CHECKER both recorders above
+# feed. It fails naming every logged lane whose parent is bare /tmp; <label>
+# names the call convention in that message. It runs in the main shell (via
+# assert's no-subshell "$@"), so a local array is safe here even though the
+# recorders cannot use one. The two no-arg forms below are what this suite
+# registers as end-of-suite finalizers (R3 for run_helper_real, R6 for
+# run_helper).
+_assert_no_bare_tmp_lanes() {
+    local log="$1" label="$2"
+    local lane
+    local offenders=()
+    while IFS= read -r lane; do
+        [ -n "$lane" ] || continue
+        case "$lane" in
+            /*) [ "$(dirname "$lane")" = "/tmp" ] && offenders+=("$lane") ;;
+        esac
+    done < "$log"
+    [ "${#offenders[@]}" -eq 0 ] && return 0
+    printf '%s lane dir was bare /tmp (no private parent): %s\n' \
+        "$label" "${offenders[@]}"
+    return 1
+}
+_assert_no_bare_tmp_run_helper_real_lanes() {
+    _assert_no_bare_tmp_lanes "$_REAL_LANES_FILE" run_helper_real
+}
+_assert_no_bare_tmp_run_helper_lanes() {
+    _assert_no_bare_tmp_lanes "$_HELPER_LANES_FILE" run_helper
+}
+
 cleanup() {
     for pid in "${_BGPIDS[@]+${_BGPIDS[@]}}"; do
         kill "$pid" 2>/dev/null || true
@@ -203,6 +232,13 @@ _REAL_LANES_FILE="$_LANE_ROOT/.real-lanes"
 _HELPER_LANES_FILE="$_LANE_ROOT/.helper-lanes"
 : > "$_REAL_LANES_FILE"
 : > "$_HELPER_LANES_FILE"
+
+# The suite-wide detectors run as end-of-suite finalizers (test_helpers.sh's
+# test_register_finalizer), so they observe every block wherever it sits:
+# R1, the shared-trash detector, then R3 and R6, the bare-/tmp lane checkers.
+test_register_finalizer _assert_no_shared_trash_use
+test_register_finalizer _assert_no_bare_tmp_run_helper_real_lanes
+test_register_finalizer _assert_no_bare_tmp_run_helper_lanes
 
 # _REAL_STUB_ROOT: a single per-run parent for every per-invocation PATH stub
 # dir run_helper_real mints (task #5633). WHY a per-run root registered here,
@@ -3328,9 +3364,6 @@ _q_release_lane_lock
 # mtime. The normative statement, the measured cargo repro behind it, and the
 # operator remedy live in ONE place — docs/prds/warm-lane-pool-cow-seeding.md
 # §9.5 inv.12 — deliberately NOT restated here (G7 no-lockstep-duplication).
-#
-#   Placed BEFORE Block R deliberately: per Block R's ordering note, a block
-#   appended after R2/R5 gets no shared-trash-litter coverage from R1.
 # ─────────────────────────────────────────────────────────────────────────────
 echo ""
 echo "--- Block S: relocation sweep preserves build-script freshness refs (task 5630) ---"
@@ -3606,12 +3639,6 @@ assert "S3b: tracked source still carries the 2020-01-01 bulk stamp ($EPOCH_2020
 # intermittent I14g / M-setup failure mode (see the causal waits added ahead
 # of each, above, per the #5633 code review).
 #
-# Placement note: inserted AFTER Block S and BEFORE Block R (not appended at
-# EOF). Block R's own ordering note below states that a block appended AFTER
-# Block R gets no R1 shared-trash / R3 bare-/tmp detector coverage unless it
-# re-asserts them itself — inserting here keeps this block's run_helper_real
-# call inside the existing sweep, with no duplicated checker.
-#
 # T2 (code review amendment): an earlier revision of this block also carried
 # a "T2" assertion that reused this fixture to re-prove the same trash-
 # survives-the-detached-rm property, purely within Block T. Once I14g and
@@ -3827,10 +3854,6 @@ assert "T4b: counterfactual control — the SAME detached grandchild whose stub 
 # knob's exact-"1" contract; U4/U4b/U4c straddle `absent` vs `present but
 # empty` in the refusal's per-tier attribution, with U4b/U4d straddling the
 # .basecommit trailing-whitespace trim that the same distinction rests on.
-#
-#   Placed AFTER the task-#5633 Block T and BEFORE Block R, for the same reason
-#   Block S is: per Block R's ordering note, a block appended after R2/R5 gets
-#   no shared-trash-litter coverage from R1.
 # ─────────────────────────────────────────────────────────────────────────────
 echo ""
 echo "--- Block U: no delta-touch base ⇒ seed refuses (task 5632) ---"
@@ -5179,14 +5202,10 @@ assert "V18-sensitivity: the pre-amendment spelling still closed fd 7, so the tw
 # run on the host. R0 pins the contract of the `make_isolated_lane <prefix>`
 # helper introduced to fix this; later sub-blocks verify the fix itself.
 #
-# Ordering note (task 5590 amend): R1/R3/R4 assert ONCE, before R2/R5 run.
-# R2 and R5 both transiently mutate _SHARED_TRASH_DIR/_TRASH_HITS_FILE and
-# restore/clear them when done, so by the end of this block the detector
-# state is back to a clean slate — but R1 does NOT re-run against it. A new
-# block appended AFTER Block R that calls run_helper/run_helper_real gets no
-# shared-trash-litter coverage unless it is inserted BEFORE R2 (so the
-# existing R1 assert still covers it) or it re-asserts
-# _assert_no_shared_trash_use itself after R5.
+# The suite-wide detectors R1, R3 and R6 are end-of-suite finalizers,
+# registered right after the lane-log init near the top of this file, so block
+# placement cannot matter. The positive controls R2, R5 and R8 record into
+# private hit logs, and R9 proves the suite's own evidence survives them.
 # ─────────────────────────────────────────────────────────────────────────────
 echo ""
 echo "--- Block R: lane isolation guards ---"
@@ -5213,47 +5232,6 @@ assert "R0e: dirname(<lane>)/.reseed-trash does not already exist (run-private)"
 assert "R0f: returned path is nested under the per-run lane root (_LANE_ROOT), which the EXIT trap reclaims" \
     bash -c '[ -n "$1" ] && [ -n "$2" ] || exit 1; case "$1" in "$2"/*) exit 0 ;; *) exit 1 ;; esac' _ "$R0_LANE_A" "${_LANE_ROOT:-}"
 
-# ── R1: runtime detector — no seed invocation in this whole suite may write
-# into the machine-shared /tmp/.reseed-trash. Fed by _note_shared_trash_use,
-# called from inside run_helper/run_helper_real after every invocation
-# throughout the file, so this observes every prior Block's fixtures too.
-# State is file-backed (see _TRASH_HITS_FILE above) so appends made from
-# inside a backgrounded subshell (Q5d/Q9) are not silently discarded. The
-# checker itself is _assert_no_shared_trash_use, promoted into
-# tests/infra/test_helpers.sh (task 5612) and pinned to that home by R7. ────
-assert "R1: no seed invocation in this suite wrote into the machine-shared $_SHARED_TRASH_DIR" \
-    _assert_no_shared_trash_use
-
-# ── R3: structural guard — every run_helper_real lane dir had a private
-# parent, never bare /tmp. Fed by _note_real_lane, called at the top of
-# run_helper_real for every one of its call sites, which logs EVERY lane
-# unconditionally — the bare-/tmp filtering happens here, reading the
-# file-backed log line by line (this checker runs in the main shell via
-# `assert`'s no-subshell "$@" invocation, so a local array is safe here even
-# though the recorder itself cannot use one).
-#
-# _assert_no_bare_tmp_lanes <log-file> <label>: parameterized (task 5609) so
-# R6 below can share this ONE implementation for run_helper's lanes instead
-# of a near-duplicate checker — <label> names the call convention in the
-# offender message (e.g. "run_helper_real" here, "run_helper" for R6). ─────
-_assert_no_bare_tmp_lanes() {
-    local log="$1" label="$2"
-    local lane
-    local offenders=()
-    while IFS= read -r lane; do
-        [ -n "$lane" ] || continue
-        case "$lane" in
-            /*) [ "$(dirname "$lane")" = "/tmp" ] && offenders+=("$lane") ;;
-        esac
-    done < "$log"
-    [ "${#offenders[@]}" -eq 0 ] && return 0
-    printf '%s lane dir was bare /tmp (no private parent): %s\n' \
-        "$label" "${offenders[@]}"
-    return 1
-}
-assert "R3: every run_helper_real lane dir had a private parent (never bare /tmp)" \
-    _assert_no_bare_tmp_lanes "$_REAL_LANES_FILE" "run_helper_real"
-
 # ── R4: end-to-end coverage — the structural detector must have observed the
 # two run_helper_real invocations made from inside a backgrounded ( ... ) &
 # subshell: Q5d's Q_LANE8 and Q9's Q_LANE11. These are the ONLY two such
@@ -5272,20 +5250,8 @@ assert "R3: every run_helper_real lane dir had a private parent (never bare /tmp
 assert "R4: the structural detector observed the run_helper_real invocations made from inside a backgrounded subshell (Q5d/Q9)" \
     bash -c 'grep -Fxq -- "$2" "$1" && grep -Fxq -- "$3" "$1"' _ "${_REAL_LANES_FILE:-/nonexistent}" "$Q_LANE8" "$Q_LANE11"
 
-# ── R6: regression guard — no run_helper (as opposed to run_helper_real)
-# lane arg was bare /tmp either (task 5609). This pays off the follow-up the
-# _note_real_lane comment above used to defer: run_helper's call sites are
-# NOT uniformly <base> <lane> [flags...] (4 are flag-first with no lane arg
-# at all), so wiring this in safely required auditing every call site's
-# positional shape first — see _note_helper_lane's own comment for that
-# audit. Shares the SAME _assert_no_bare_tmp_lanes checker R3 uses above,
-# parameterized by <log-file, label> so R3 and R6 are one implementation,
-# two callers, rather than a near-duplicate checker. ────────────────────────
-assert "R6: no run_helper lane arg was bare /tmp" \
-    _assert_no_bare_tmp_lanes "${_HELPER_LANES_FILE:-/nonexistent}" "run_helper"
-
 # ── R6a: coverage signal for R6, mirroring R4's role for R3 — proves
-# _note_helper_lane is actually wired in and recording, so R6 above cannot
+# _note_helper_lane is actually wired in and recording, so the R6 finalizer cannot
 # pass vacuously forever against an empty log. Checks for I_SC_BASE_PARENT
 # specifically: task 5609's own I11-I12 fixture (the lane this whole task
 # migrated off bare /tmp), which is a plain run_helper call and so must have
@@ -5342,10 +5308,7 @@ assert "R6b: _assert_no_bare_tmp_lanes flags a bare-/tmp entry in a mixed log as
 # this reads the ACTIVE definition's provenance straight out of the shell.
 # A source-grep would go stale the moment the helper is mentioned in a comment
 # or a heredoc; this cannot. The prior extdebug setting is restored so no later
-# assert's behaviour changes.
-#
-# Placed here with the other structural guards, BEFORE R2/R5 mutate detector
-# state (see the ordering note at the head of Block R). ──────────────────────
+# assert's behaviour changes. ──────────────────────────────────────────────
 _assert_defined_in_test_helpers() {
     local fn="$1" src extdebug_was=off
     if shopt -q extdebug; then extdebug_was=on; fi
@@ -5372,8 +5335,9 @@ done
 printf '%s\n' "R9-preservation-probe" >> "$_TRASH_HITS_FILE"
 R9_HITS_FILE="$_TRASH_HITS_FILE"
 
-# ── R2: positive control for R1 — proves the detector actually fires on a
-# real rename, so R1 cannot silently pass forever if seed's rename message is
+# ── R2: positive control for R1, the shared-trash finalizer — proves the
+# detector actually fires on a real rename, so R1 cannot silently pass forever
+# if seed's rename message is
 # ever reworded or moved. Redirects _SHARED_TRASH_DIR to an isolated lane's
 # OWN private sibling .reseed-trash for one real seed run (rather than
 # deliberately littering the real shared path once per suite run). ─────────
@@ -5396,7 +5360,11 @@ echo "stale artifact" > "$R2_LANE/target/stale.a"
 # match against a path seed never actually produces.
 _SHARED_TRASH_DIR_SAVED="$_SHARED_TRASH_DIR"
 _SHARED_TRASH_DIR="$(dirname "$R2_LANE")/.reseed-trash"
-: > "$_TRASH_HITS_FILE"
+# The control records into its own hits log, so the suite's evidence is kept.
+R2_HITS="$_LANE_ROOT/.r2-hits"
+: > "$R2_HITS"
+_TRASH_HITS_FILE_SAVED="$_TRASH_HITS_FILE"
+_TRASH_HITS_FILE="$R2_HITS"
 
 reset_calls
 RUSTFLAGS="" REIFY_TEST_REFLINK_OK=1 \
@@ -5405,13 +5373,12 @@ RUSTFLAGS="" REIFY_TEST_REFLINK_OK=1 \
 assert "R2: positive control: redirected-trash seed run exits 0" \
     test "$RC" -eq 0
 assert "R2: positive control: detector recorded exactly one hit against the redirected trash dir" \
-    test "$(wc -l < "$_TRASH_HITS_FILE")" -eq 1
+    test "$(wc -l < "$R2_HITS")" -eq 1
 
-# Restore the real shared-path target and clear the positive-control hit
-# before R1 (already asserted above) or any later block could see it. Restore
-# FROM THE SAVED COPY, not a re-typed literal — see the save above.
+# Restore the real shared-path target and the suite's own hits log FROM THE
+# SAVED COPIES, not re-typed literals — see the save above.
 _SHARED_TRASH_DIR="$_SHARED_TRASH_DIR_SAVED"
-: > "$_TRASH_HITS_FILE"
+_TRASH_HITS_FILE="$_TRASH_HITS_FILE_SAVED"
 
 # ── R5: mechanism guard — a recorder append made from inside a backgrounded
 # ( ... ) & subshell must be visible to the parent shell. Drives the REAL
@@ -5422,8 +5389,12 @@ _SHARED_TRASH_DIR="$_SHARED_TRASH_DIR_SAVED"
 # storage survives a subshell. This is the durable companion to R4 — R4 could
 # go vacuous if Q5d/Q9 were ever un-backgrounded (it would then silently test
 # nothing while still passing), but R5 constructs its own subshell, so it
-# always exercises the subshell-visibility property directly. ──────────────
-: > "$_TRASH_HITS_FILE"
+# always exercises the subshell-visibility property directly. It records into
+# its own hits log, restored from a saved copy below. ───────────────────────
+R5_HITS="$_LANE_ROOT/.r5-hits"
+: > "$R5_HITS"
+_TRASH_HITS_FILE_SAVED_R5="$_TRASH_HITS_FILE"
+_TRASH_HITS_FILE="$R5_HITS"
 (
     ERR_OUT="Renaming non-empty /x/target → $_SHARED_TRASH_DIR before re-seed"
     _note_shared_trash_use R5-subshell-probe
@@ -5432,10 +5403,10 @@ R5_PID=$!
 wait "$R5_PID" 2>/dev/null || true
 
 assert "R5: a shared-trash-use append made inside a backgrounded subshell is visible to the parent shell" \
-    test "$(wc -l < "$_TRASH_HITS_FILE")" -eq 1
+    test "$(wc -l < "$R5_HITS")" -eq 1
 
-# Clear the probe's state so nothing leaks past test_summary.
-: > "$_TRASH_HITS_FILE"
+# Restore the suite's own hits log FROM THE SAVED COPY.
+_TRASH_HITS_FILE="$_TRASH_HITS_FILE_SAVED_R5"
 
 # ── R8: real-seed end-to-end proof for the LITTER guard (task 5612) — the
 # filesystem-based companion to R2's ERR_OUT-based positive control.
@@ -5482,7 +5453,10 @@ echo "stale" > "$R8_LANE/target/stale.a"
 # why re-typing would silently revert a future change to the canonical default.
 _SHARED_TRASH_DIR_SAVED_R8="$_SHARED_TRASH_DIR"
 _SHARED_TRASH_DIR="$R8_PARENT/.reseed-trash"
-: > "$_TRASH_HITS_FILE"
+R8_HITS="$_LANE_ROOT/.r8-hits"
+: > "$R8_HITS"
+_TRASH_HITS_FILE_SAVED_R8="$_TRASH_HITS_FILE"
+_TRASH_HITS_FILE="$R8_HITS"
 
 # Snapshot BEFORE the run, exactly as init_isolated_lane_root does for a suite.
 R8_SNAP="$_LANE_ROOT/.r8-snapshot"
@@ -5512,10 +5486,10 @@ rm -rf "${_SHARED_TRASH_DIR:?}"
 assert "R8d: ... and PASSES once that entry is gone (a detector, not a constant failure)" \
     _assert_no_shared_trash_litter "$_SHARED_TRASH_DIR" "$R8_SNAP" "$R8_STEM"
 
-# Restore the real shared-path target and clear this control's hits, matching
-# R2's discipline, so nothing leaks past test_summary.
+# Restore the real shared-path target and the suite's own hits log FROM THE
+# SAVED COPIES, matching R2's discipline.
 _SHARED_TRASH_DIR="$_SHARED_TRASH_DIR_SAVED_R8"
-: > "$_TRASH_HITS_FILE"
+_TRASH_HITS_FILE="$_TRASH_HITS_FILE_SAVED_R8"
 
 # ── R9: the probe recorded before R2 survived R2, R5 and R8. Then only the probe
 # line is removed, so the real evidence stays untouched and the probe cannot
