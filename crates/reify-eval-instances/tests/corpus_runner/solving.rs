@@ -6,7 +6,8 @@
 //! evaluator's value: a number with a unit as its SI scalar, through the
 //! unit table value_match.rs compares with; a unitless integral number as
 //! an integer, any other unitless number as a real; a bool as a bool.
-//! Nothing else can be tried, and an entry giving it is a problem.
+//! Nothing else can be tried, a text included, and an entry giving it is a
+//! problem.
 
 use reify_core::DefinitionName;
 use reify_eval_instances::{Host, Loaded, MemberKinds, Settings, TestCandidates};
@@ -96,6 +97,9 @@ fn tried_value(candidate: &ExpectedValue) -> Result<Value, String> {
             magnitude,
             unit: None,
         } => Ok(integral(*magnitude).map_or(Value::Real(*magnitude), Value::Int)),
+        ExpectedValue::Text(text) => Err(format!(
+            "is the text `\"{text}\"`, which the test solver cannot try"
+        )),
         other => Err(format!("is {other:?}, which the test solver cannot try")),
     }
 }
