@@ -59,12 +59,12 @@ pub(crate) struct WalkedFunctions {
 }
 
 impl WalkedFunctions {
-    /// Walk the body of each function of `reached` not walked yet, a unit's
-    /// whose expression is at `span`, reporting each member read that reads
-    /// a `let` that is not `pub`, unless the `let` is of the structure whose
-    /// own instance associated function it is. A body's references are local
-    /// to the function, so its objects stand at their types, written in the
-    /// module that declares it.
+    /// Walk the body of each function not walked yet of `reached`, what the
+    /// unit whose expression is at `span` reaches, reporting there each
+    /// member read that reads a `let` that is not `pub`, unless the `let` is
+    /// of the structure whose own instance associated function it is. A
+    /// body's references are local to the function, so its objects stand at
+    /// their types, written in the module that declares it.
     pub(crate) fn private_lets(
         &mut self,
         reached: &[Reached<'_, '_>],
@@ -180,9 +180,11 @@ impl<'v, T: Tables> Values<'v, T> {
     /// step per member read or element taken from it; otherwise its type.
     fn standing(&self, expr: &CompiledExpr) -> Standing {
         let from_reference = match &expr.kind {
-            CompiledExprKind::ValueRef(id) => {
-                self.binders.get(id).or_else(|| self.references.get(id)).cloned()
-            }
+            CompiledExprKind::ValueRef(id) => self
+                .binders
+                .get(id)
+                .or_else(|| self.references.get(id))
+                .cloned(),
             CompiledExprKind::IndexAccess { object, .. } => {
                 match (self.standing(object), member_read(expr)) {
                     (Standing::Values(definition), _) => Some(Standing::Value(definition)),
