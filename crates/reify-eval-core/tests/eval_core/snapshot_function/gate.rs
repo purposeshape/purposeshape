@@ -141,6 +141,12 @@ fn two_cells_one_reading_the_other_walked_as_requests() {
     two_cells_one_reading_the_other_as_requests().walked();
 }
 
+#[test]
+fn two_cells_one_reading_the_other_as_requests_lists_the_demands_its_first_move_opens() {
+    let walk = two_cells_one_reading_the_other_as_requests();
+    walk.assert_opens_first(&AS_REQUESTS_OPENED_FIRST);
+}
+
 /// Requests with budgets on one snapshot and its one edit, at most two
 /// live; what the requests walk cannot reach this cannot either.
 pub(crate) fn two_cells_apart_with_budgets() -> GateWalk {
@@ -175,6 +181,12 @@ pub(crate) fn two_cells_apart_with_budgets() -> GateWalk {
 #[test]
 fn two_cells_apart_walked_with_budgets() {
     two_cells_apart_with_budgets().walked();
+}
+
+#[test]
+fn two_cells_apart_with_budgets_lists_the_demands_its_first_move_opens() {
+    let walk = two_cells_apart_with_budgets();
+    walk.assert_opens_first(&WITH_BUDGETS_OPENED_FIRST);
 }
 
 const SECOND: SnapshotNo = SnapshotNo(1);
