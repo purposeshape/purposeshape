@@ -395,7 +395,11 @@ per run by the predone wrapper through the freshness library from
 `REIFY_AUDIT_FRESHNESS_STRICT`. Both survive the hook's 2000-char head clip in
 a refusal's echo; like any rc-0 stderr, neither reaches the MCP caller on a
 passing flip. `scripts/deploy-reify-audit-predone-hook.sh`'s step-6 probe
-reports both values.
+runs the wrapper with each knob exactly as `fused-memory.service`'s
+Environment property (unit plus drop-ins) sets it, never with the deploying
+shell's value, so the two lines it quotes are the live hook's postures: it is
+where to confirm the break-glass is armed or disarmed after a unit edit
+(docs/architecture-audit/f-infra-design.md §11.1.4 step 3).
 
 **Never refuses on incomplete evidence.** Every git leg fail-safes to
 `false`/empty, which on this path would converge on a blocking `High`, so four
