@@ -346,39 +346,45 @@ pub(crate) fn bind_resolution_enums(ctx: &mut CompilationCtx, prelude: &[&Compil
     ctx.hidden_enum_scope = Some(HiddenEnumNameScope::new(hidden));
 }
 
-/// The shadow set of this module's compile, installed via
-/// [`crate::type_resolution::EnumShadowScope`]: the names of the enums a
-/// bare type name means over a same-named template. The membership rule is
-/// [`name_env::enums_shadowing_templates`]; this adapts [`CompilationCtx`] to it.
+/// The enum shadow of this module's compile, installed for the returned
+/// guard's lifetime. It holds two sets drawn from ONE [`enums_shadowing`]
+/// result: the shadow set ([`build_enum_shadow_set`]'s names), and its generic
+/// members, which a type-parameter default does not lower to the bare enum
+/// (#6399; see [`EnumShadowScope::with_generic_enums`]).
 ///
 /// **Every input is final from `pre_pass::collect_decl_refs` onward**, so the
-/// caller may install the resulting scope at ANY point after that phase and get
-/// the same set: `collect_decl_refs` seeds both `ctx.enum_defs` and
+/// caller may install the scope at ANY point after that phase and get the same
+/// sets: `collect_decl_refs` seeds both `ctx.enum_defs` and
 /// `ctx.seen_entity_names`, the only later phase that touches `ctx.enum_defs`
 /// — [`resolve_enum_variant_payloads`] — rewrites PAYLOADS, never names, and
-/// `prelude` is fixed before the install. `ctx.resolution_enums` is still EMPTY
-/// at install time, which is why the imported enums are bound from `prelude`
-/// through [`name_env`] rather than read from `ctx`.
+/// `prelude` is fixed before the install. [`relower_enum_type_params`]
+/// re-lowers a head's defaults, never its arity, so the generic members are
+/// final too. `ctx.resolution_enums` is still EMPTY at install time, which is
+/// why the imported enums are bound from `prelude` through [`name_env`] rather
+/// than read from `ctx`.
+pub(crate) fn enum_shadow_scope(
+    ctx: &CompilationCtx,
+    prelude: &[&CompiledModule],
+) -> EnumShadowScope {
+    let shadowing: Vec<&EnumDef> = enums_shadowing(ctx, prelude).collect();
+    let generic = shadowing
+        .iter()
+        .filter(|e| !e.type_params.is_empty())
+        .map(|e| e.name.clone())
+        .collect();
+    let names = shadowing.into_iter().map(|e| e.name.clone()).collect();
+    EnumShadowScope::with_generic_enums(names, generic)
+}
+
+/// The shadow set alone: the names of the enums a bare type name means over a
+/// same-named template, for a region that lowers no type-parameter head. The
+/// membership rule is [`name_env::enums_shadowing_templates`]; this adapts
+/// [`CompilationCtx`] to it, as [`enum_shadow_scope`] does.
 pub(crate) fn build_enum_shadow_set(
     ctx: &CompilationCtx,
     prelude: &[&CompiledModule],
 ) -> HashSet<String> {
     enums_shadowing(ctx, prelude)
-        .map(|e| e.name.clone())
-        .collect()
-}
-
-/// The generic members of [`build_enum_shadow_set`]'s enums, installed beside
-/// it by [`crate::type_resolution::EnumShadowScope::with_generic_enums`]:
-/// a type-parameter default naming one of them does not lower to the bare
-/// enum (#6399). Final when the shadow set is: [`relower_enum_type_params`]
-/// re-lowers a head's defaults, never its arity.
-pub(crate) fn build_generic_enum_shadow_set(
-    ctx: &CompilationCtx,
-    prelude: &[&CompiledModule],
-) -> HashSet<String> {
-    enums_shadowing(ctx, prelude)
-        .filter(|e| !e.type_params.is_empty())
         .map(|e| e.name.clone())
         .collect()
 }

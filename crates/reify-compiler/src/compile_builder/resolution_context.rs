@@ -41,7 +41,7 @@ pub(crate) fn resolution_context<'a>(
     // lowers to Type::Enum("Fit") rather than being conflated with std.tolerancing's
     // `structure def Fit` (`stdlib/tolerancing.ri`). The membership rule lives in ONE
     // place — `name_env::enums_shadowing_templates`, adapted by
-    // `enums_phase::build_enum_shadow_set`. Oracles:
+    // `enums_phase::enum_shadow_scope`. Oracles:
     // tests/harness_langcore/enum_ctor_param_binding_tests.rs.
     //
     // WHOLE-MODULE RAII binding, deliberately not per-phase. Every phase below that
@@ -61,7 +61,7 @@ pub(crate) fn resolution_context<'a>(
     // The same guard installs the module's generic enums, which a type-parameter
     // default does not lower to the shadowing enum (#6399; see
     // `type_resolution::RESOLUTION_GENERIC_SHADOWING_ENUM_NAMES`). Both sets derive from
-    // the name-environment policy point, `name_env::enums_shadowing_templates`
+    // ONE call to the name-environment policy point, `name_env::enums_shadowing_templates`
     // (same PRD §3 D8, §5 C4).
     //
     // Bound to a NAME, never `let _ = …` (which would drop the guard immediately
@@ -72,13 +72,8 @@ pub(crate) fn resolution_context<'a>(
     // install: that set is a LAST-RESORT fallback consulted only after the
     // structure-name arm fails, whereas this one OVERRIDES that arm's result — they
     // are separate thread-locals and compose without interfering.
-    let enum_shadow_scope = crate::type_resolution::EnumShadowScope::with_generic_enums(
-        crate::compile_builder::enums_phase::build_enum_shadow_set(&compile_ctx, prelude_refs),
-        crate::compile_builder::enums_phase::build_generic_enum_shadow_set(
-            &compile_ctx,
-            prelude_refs,
-        ),
-    );
+    let enum_shadow_scope =
+        crate::compile_builder::enums_phase::enum_shadow_scope(&compile_ctx, prelude_refs);
     crate::compile_builder::enums_phase::relower_enum_type_params(
         &mut compile_ctx,
         parsed,

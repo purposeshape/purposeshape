@@ -115,7 +115,7 @@ pub(crate) fn phase_entities(
     // for the whole phase sequence in `compile_with_prelude_context_checked_with_config`,
     // because `phase_fn_signatures`/`phase_traits` run earlier and must agree with this
     // phase on what the name means (esc-5429-1). See
-    // `enums_phase::build_enum_shadow_set`.
+    // `enums_phase::enum_shadow_scope`.
     //
     // task 5867: split out the LOCAL half first. `structure_names` is the union
     // (local ∪ prelude) its own consumers want, but sub-target resolution needs

@@ -209,10 +209,11 @@ fn resolve_ambient_bare_enum(
 /// or imported) `enum N` should outrank a same-named lower-tier
 /// `structure def N` — today exactly one site,
 /// `lib.rs::compile_with_prelude_context_checked_with_config`, which wraps the
-/// whole phase sequence so every phase agrees on the name. Build the set with
-/// `compile_builder::enums_phase::build_enum_shadow_set` (an adapter over the
-/// membership rule, `name_env::enums_shadowing_templates`) rather than
-/// inlining the filter.
+/// whole phase sequence so every phase agrees on the name. Build the scope
+/// with `compile_builder::enums_phase::enum_shadow_scope`, or the set alone
+/// with `compile_builder::enums_phase::build_enum_shadow_set` (both adapters
+/// over the membership rule, `name_env::enums_shadowing_templates`), rather
+/// than inlining the filter.
 ///
 /// It also installs [`RESOLUTION_GENERIC_SHADOWING_ENUM_NAMES`]: [`Self::new`] installs
 /// it empty, for a region that lowers no type-parameter head;
@@ -230,9 +231,9 @@ impl EnumShadowScope {
         Self::with_generic_enums(enum_names, HashSet::new())
     }
 
-    /// Installs `enum_names` as the shadow set and `generic_enum_names` (built by
-    /// `compile_builder::enums_phase::build_generic_enum_shadow_set`) as the
-    /// shadow set's generic enums.
+    /// Installs `enum_names` as the shadow set and `generic_enum_names` as the
+    /// shadow set's generic enums; `compile_builder::enums_phase::enum_shadow_scope`
+    /// builds both from one result.
     pub(crate) fn with_generic_enums(
         enum_names: HashSet<String>,
         generic_enum_names: HashSet<String>,
