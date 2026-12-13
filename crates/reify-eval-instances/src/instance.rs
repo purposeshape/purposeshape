@@ -144,8 +144,8 @@ pub(crate) struct InstanceKind;
 /// An instance: which declaration of its name it is, whether it is a
 /// root, what its definition's table declares, what the table written in
 /// its braces declares, the guard cells of its arguments among the
-/// braces', the parameters its declarer gave an argument, what its value
-/// reads, its solve, and, for a purpose instance, its subjects.
+/// braces', the parameters its declarer gave an argument, its definition,
+/// its solve, and, for a purpose instance, its subjects.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct PresentInstance {
     position: Position,
@@ -153,7 +153,7 @@ pub(crate) struct PresentInstance {
     own: Declared,
     braces: Declared,
     given: Vec<Given>,
-    as_value: AsValueReads,
+    definition: DefinitionName,
     solve: Solve,
     subjects: SubjectNames,
 }
@@ -259,7 +259,9 @@ impl Kind for InstanceKind {
             return Some(declarations::arguments_verdict(&out.given));
         }
         if *step == step_map::as_value() {
-            return Some(declarations::as_value(&out.as_value));
+            return Some(declarations::as_value(
+                &out.own.as_value_reads(&out.definition),
+            ));
         }
         if *step == step_map::problem() {
             return Some(declarations::problem(out.position));
@@ -596,15 +598,7 @@ impl Written<'_> {
                     })
                 })
                 .unwrap_or_default(),
-            as_value: AsValueReads {
-                definition: self.definition.clone(),
-                parameters: own
-                    .members
-                    .iter()
-                    .filter(|member| member.is_parameter())
-                    .map(|member| member.name().clone())
-                    .collect(),
-            },
+            definition: self.definition.clone(),
             solve: Solve {
                 kind: member_kinds.solves(),
                 given: self.given_solves,
@@ -688,6 +682,20 @@ impl Declared {
                     .map(|contained| (member.name(), contained))
             }),
         )
+    }
+
+    /// What the value of an instance of `definition` with these members
+    /// reads: `definition`, and each parameter, in declaration order.
+    fn as_value_reads(&self, definition: &DefinitionName) -> AsValueReads {
+        AsValueReads {
+            definition: definition.clone(),
+            parameters: self
+                .members
+                .iter()
+                .filter(|member| member.is_parameter())
+                .map(|member| member.name().clone())
+                .collect(),
+        }
     }
 
     /// The member `name`, at `place`, under its guards.
