@@ -6,14 +6,17 @@
 use std::path::Path;
 
 use reify_compiler::parse_with_stdlib;
-use reify_core::{ModulePath, Severity};
+use reify_core::{DefinitionName, ModulePath, Severity};
 use reify_eval_source::{SourceOutput, UnitContent};
 
 mod common;
 #[path = "common/imports.rs"]
 mod imports;
+#[path = "common/modules.rs"]
+mod modules;
 use common::{accepted, entry_definition};
 use imports::accepted_with_imports;
+use modules::module_definition;
 
 const CYLINDRICAL_BODY: &str = "    param diameter : Length = 8mm\n    \
      param length : Length = 40mm\n    \
@@ -73,18 +76,24 @@ fn assert_no_error(output: &SourceOutput) {
     );
 }
 
-/// The content of the unit of `definition`'s member `member`.
+/// The content of the unit of the entry definition `definition`'s member
+/// `member`.
 fn member_content(output: &SourceOutput, definition: &str, member: &str) -> UnitContent {
+    content_of(output, &entry_definition(definition), member)
+}
+
+/// The content of the unit of `definition`'s member `member`.
+fn content_of(output: &SourceOutput, definition: &DefinitionName, member: &str) -> UnitContent {
     let listed = output
         .definitions
-        .get(&entry_definition(definition))
-        .unwrap_or_else(|| panic!("`{definition}` is in the list"));
+        .get(definition)
+        .unwrap_or_else(|| panic!("`{definition:?}` is in the list"));
     let unit = listed
         .members
         .iter()
         .find(|m| m.name.as_ref().is_some_and(|n| n.as_str() == member))
         .and_then(|m| m.unit)
-        .unwrap_or_else(|| panic!("`{definition}.{member}` has a unit"));
+        .unwrap_or_else(|| panic!("`{definition:?}.{member}` has a unit"));
     listed.units.get(unit).content
 }
 
@@ -189,45 +198,55 @@ fn beside_both_libraries(entry: &str) -> SourceOutput {
     output
 }
 
+/// Asserts that the unit `Root.p` of `entry`, which imports `lib`, has
+/// another content once the entry imports `lib2` instead: the same text then
+/// makes an instance of `lib2::Plate`, not `lib::Plate`.
+fn assert_rebinding_the_import_changes_the_content(entry: &str) {
+    let from_lib = beside_both_libraries(entry);
+    let from_lib2 = beside_both_libraries(&entry.replacen("import lib", "import lib2", 1));
+    assert_ne!(
+        member_content(&from_lib, "Root", "p"),
+        member_content(&from_lib2, "Root", "p"),
+        "the same text makes an instance of `lib::Plate` in one and `lib2::Plate` in the \
+         other:\n{entry}"
+    );
+}
+
 /// Reproduces defect `followup:10651:s2-content-omits-resolved-definition`
 /// at the content seam: a unit whose constructor's written name binds
 /// another definition had the same content.
 #[test]
 fn a_constructors_content_holds_the_definition_it_resolves_to() {
-    let entry = "module main\nimport lib\nstructure def Root { let p = Plate().t }\n";
-    let from_lib = beside_both_libraries(entry);
-    let from_lib2 = beside_both_libraries(&entry.replacen("import lib", "import lib2", 1));
-    assert_ne!(
-        member_content(&from_lib, "Root", "p"),
-        member_content(&from_lib2, "Root", "p"),
-        "the same text makes an instance of `lib::Plate` in one and `lib2::Plate` in the other"
+    assert_rebinding_the_import_changes_the_content(
+        "module main\nimport lib\nstructure def Root { let p = Plate().t }\n",
     );
 }
 
 #[test]
 fn a_reached_functions_constructor_content_holds_the_definition_it_resolves_to() {
-    let entry = "module main\nimport lib\nfn mk() -> Length { Plate().t }\n\
-                 structure def Root { let p = mk() }\n";
-    let from_lib = beside_both_libraries(entry);
-    let from_lib2 = beside_both_libraries(&entry.replacen("import lib", "import lib2", 1));
-    assert_ne!(
-        member_content(&from_lib, "Root", "p"),
-        member_content(&from_lib2, "Root", "p"),
-        "the same function text makes an instance of `lib::Plate` in one and `lib2::Plate` \
-         in the other"
+    assert_rebinding_the_import_changes_the_content(
+        "module main\nimport lib\nfn mk() -> Length { Plate().t }\n\
+         structure def Root { let p = mk() }\n",
     );
 }
 
 #[test]
-fn twins_constructing_one_definition_keep_equal_contents() {
-    let output = lowered(
-        "structure def Plate { param t : Length = 1mm }\n\
-         structure def A { let p = Plate().t }\n\
-         structure def B { let p = Plate().t }\n",
+fn twins_in_two_modules_constructing_one_imported_definition_keep_equal_contents() {
+    let output = accepted_with_imports(
+        "module main\nimport lib\nimport twin\nstructure def A { let p = Plate().t }\n",
+        &[
+            ("lib.ri", LIB),
+            (
+                "twin.ri",
+                "module twin\nimport lib\npub structure def B { let p = Plate().t }\n",
+            ),
+        ],
     );
+    assert_no_error(&output);
     assert_eq!(
-        member_content(&output, "A", "p"),
-        member_content(&output, "B", "p"),
-        "the constructor adds the definition it makes, not the one the unit belongs to"
+        content_of(&output, &entry_definition("A"), "p"),
+        content_of(&output, &module_definition("twin", "B"), "p"),
+        "each module binds `Plate` to `lib::Plate`: the constructor adds the definition it \
+         makes, not the module it is written in or the definition the unit belongs to"
     );
 }
