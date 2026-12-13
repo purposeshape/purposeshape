@@ -809,7 +809,28 @@ TopTools_ListOfShape single_shape_list(const TopoDS_Shape& shape) {
     return list;
 }
 
-} // anonymous namespace
+// Hands `history` to a caller that tracks provenance; a caller that passed a
+// null `out` tracks none.
+void set_unify_history(Handle(BRepTools_History)* out, const Handle(BRepTools_History)& history) {
+    if (out != nullptr) {
+        *out = history;
+    }
+}
+
+// The history taking `unwrapped`'s sub-shapes to the unified shape's: the
+// private topology copy's history merged with the unifier's. A NULL handle
+// when OCCT raises while building it.
+Handle(BRepTools_History) compose_unify_history(const TopoDS_Shape& unwrapped,
+                                                BRepBuilderAPI_Copy& copier,
+                                                const Handle(BRepTools_History)& unifier_history) {
+    try {
+        Handle(BRepTools_History) composed = new BRepTools_History(single_shape_list(unwrapped), copier);
+        composed->Merge(unifier_history);
+        return composed;
+    } catch (const Standard_Failure&) {
+        return Handle(BRepTools_History)();
+    }
+}
 
 // The single normalization entry point shared by `boolean_fuse`,
 // `boolean_cut`, `boolean_common` and `fuse_shape_list`.
@@ -826,16 +847,17 @@ TopTools_ListOfShape single_shape_list(const TopoDS_Shape& shape) {
 // (`face_map`, `edge_map`, `edge_face_map`) are populated once and never
 // invalidated — there is no version counter, no guard and no assert, so
 // assigning `shape` after a map has been built silently stales it.
-// History-returning overload. `out_unify_history` receives the
-// `BRepTools_History` taking the unwrapped shape's sub-shapes to the returned
-// shape's: the private topology copy's history merged with the unification
-// pass's. A caller tracking per-sub-shape provenance (`extract_boolean_history`)
-// can therefore CHAIN boolean-child -> unified-survivor. Left as a NULL handle
-// when no unification was applied, which callers must treat as "every child
-// survived unchanged".
-TopoDS_Shape normalize_boolean_result(const TopoDS_Shape& raw,
-                                      const TopTools_ListOfShape& operands,
-                                      Handle(BRepTools_History)& out_unify_history) {
+//
+// A non-null `out_unify_history` receives the `BRepTools_History` taking the
+// unwrapped shape's sub-shapes to the returned shape's, so a caller tracking
+// per-sub-shape provenance (`extract_boolean_history`) can CHAIN
+// boolean-child -> unified-survivor. It is left as a NULL handle when no
+// unification was applied, which callers must treat as "every child survived
+// unchanged". A caller that tracks no provenance passes null and never pays
+// for that history.
+TopoDS_Shape normalize_boolean_result_optional_history(const TopoDS_Shape& raw,
+                                                       const TopTools_ListOfShape& operands,
+                                                       Handle(BRepTools_History)* out_unify_history) {
     TopoDS_Shape unwrapped = unwrap_boolean_compound(raw);
 
     // PAIRWISE-DISJOINT-OPERAND SHORT-CIRCUIT.
@@ -897,7 +919,7 @@ TopoDS_Shape normalize_boolean_result(const TopoDS_Shape& raw,
     if (boolean_operand_solids_are_pairwise_disjoint(operands)) {
         // NULL history — callers must read that as "every child survived
         // unchanged", which is exactly true when no unification pass ran.
-        out_unify_history = Handle(BRepTools_History)();
+        set_unify_history(out_unify_history, Handle(BRepTools_History)());
         return unwrapped;
     }
 
@@ -918,26 +940,28 @@ TopoDS_Shape normalize_boolean_result(const TopoDS_Shape& raw,
     // fail-soft fallback below would hand back an already-edited `unwrapped`.
     // tests/harness_occt_boolean/boolean_normalization_operand_isolation.rs
     // pins it.
-    BRepBuilderAPI_Copy copier(unwrapped, /*copyGeom=*/Standard_False, /*copyMesh=*/Standard_False);
-    if (!copier.IsDone()) {
-        out_unify_history = Handle(BRepTools_History)();
-        return unwrapped;
-    }
-    ShapeUpgrade_UnifySameDomain unifier(
-        copier.Shape(),
-        /*UnifyEdges=*/Standard_True,
-        /*UnifyFaces=*/Standard_True,
-        /*ConcatBSplines=*/Standard_False);
+    //
+    // The copy sits inside the try with the unifier, so a copy that raises or
+    // fails takes the fail-soft fallback below, exactly like a failed
+    // unification, instead of failing the boolean.
+    BRepBuilderAPI_Copy copier;
     TopoDS_Shape unified;
-    Handle(BRepTools_History) unify_history;
+    Handle(BRepTools_History) unifier_history;
     try {
-        unifier.Build();
-        unified = unifier.Shape();
-        unify_history = new BRepTools_History(single_shape_list(unwrapped), copier);
-        // ShapeUpgrade_UnifySameDomain provides a history place holder and
-        // collects into it BY DEFAULT (documented at
-        // ShapeUpgrade_UnifySameDomain.hxx), so it is non-null after Build().
-        unify_history->Merge(unifier.History());
+        copier.Perform(unwrapped, /*copyGeom=*/Standard_False, /*copyMesh=*/Standard_False);
+        if (copier.IsDone()) {
+            ShapeUpgrade_UnifySameDomain unifier(
+                copier.Shape(),
+                /*UnifyEdges=*/Standard_True,
+                /*UnifyFaces=*/Standard_True,
+                /*ConcatBSplines=*/Standard_False);
+            unifier.Build();
+            unified = unifier.Shape();
+            // ShapeUpgrade_UnifySameDomain provides a history place holder and
+            // collects into it BY DEFAULT (documented at
+            // ShapeUpgrade_UnifySameDomain.hxx), so it is non-null after Build().
+            unifier_history = unifier.History();
+        }
     } catch (const Standard_Failure&) {
         // Fall through to the fail-soft check below with a null `unified`.
         unified = TopoDS_Shape();
@@ -968,10 +992,20 @@ TopoDS_Shape normalize_boolean_result(const TopoDS_Shape& raw,
     // unifier to get wrong at the solid level either.
     const bool unified_usable = !unified.IsNull() && unify_history_preserves_volume(unwrapped, unified);
     if (!unified_usable) {
-        out_unify_history = Handle(BRepTools_History)();
+        set_unify_history(out_unify_history, Handle(BRepTools_History)());
         return unwrapped;
     }
-    out_unify_history = unify_history;
+    // The composed history maps every sub-shape, so only an accepted
+    // unification for a provenance-tracking caller builds it.
+    if (out_unify_history != nullptr) {
+        *out_unify_history = compose_unify_history(unwrapped, copier, unifier_history);
+        if (out_unify_history->IsNull()) {
+            // No history can trace the unified shape back to the boolean's
+            // children, so the pristine shape is the only answer callers can
+            // read correctly.
+            return unwrapped;
+        }
+    }
 
     // Unification can re-wrap its output in a compound, so tighten once more.
     // Unwrapping never changes any sub-shape's identity — it only re-wraps the
@@ -980,12 +1014,20 @@ TopoDS_Shape normalize_boolean_result(const TopoDS_Shape& raw,
     return unwrap_boolean_compound(unified);
 }
 
+} // anonymous namespace
+
+// History-returning overload, for `extract_boolean_history`.
+TopoDS_Shape normalize_boolean_result(const TopoDS_Shape& raw,
+                                      const TopTools_ListOfShape& operands,
+                                      Handle(BRepTools_History)& out_unify_history) {
+    return normalize_boolean_result_optional_history(raw, operands, &out_unify_history);
+}
+
 // Convenience overload for the callers that do not track provenance
 // (`boolean_fuse` / `boolean_cut` / `boolean_common` / `fuse_shape_list`).
 TopoDS_Shape normalize_boolean_result(const TopoDS_Shape& raw,
                                       const TopTools_ListOfShape& operands) {
-    Handle(BRepTools_History) unused;
-    return normalize_boolean_result(raw, operands, unused);
+    return normalize_boolean_result_optional_history(raw, operands, nullptr);
 }
 
 // The operand list for a binary boolean, in the order the op received them.
