@@ -1,4 +1,7 @@
-//! Capture-avoiding substitution of free identifiers in a parsed `reify_ast::Expr`.
+//! Substitution of free identifier uses in a parsed `reify_ast::Expr`. Uses
+//! bound by a `Lambda`, `Quantifier` or `Match`-arm binder are left alone, but
+//! replacement expressions are NOT alpha-renamed: a free name inside one is
+//! captured by an enclosing binder of the same name.
 
 use std::collections::HashMap;
 
