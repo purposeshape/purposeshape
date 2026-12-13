@@ -11,18 +11,38 @@
 //!   `w(z) = s + k(z - z_n)`, so the two volume changes are `±0.5·s³·tan(angle)`,
 //!   equal in magnitude and opposite in sign.
 
-#[path = "../common/kernel_recording.rs"]
-mod kernel_recording;
-
 use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
 
 use reify_constraints::SimpleConstraintChecker;
 use reify_core::Severity;
 use reify_eval::{BuildScheduler, Engine, SolverPosture};
-use reify_ir::{ExportFormat, GeometryKernel, GeometryOp};
+use reify_ir::{ExportFormat, GeometryKernel, GeometryOp, GeometryQuery, Value};
+use reify_test_support::kernel_doubles::ObservingKernel;
 use reify_test_support::{MockGeometryKernel, compile_source_with_stdlib, errors_only};
 
 const Z_TOLERANCE_M: f64 = 1e-12;
+
+/// Each op the kernel executed successfully, in dispatch order, with the
+/// volume it reported for the result (`None` when not finite and positive).
+type VolumeRecording = Arc<Mutex<Vec<(GeometryOp, Option<f64>)>>>;
+
+fn volume_recording(
+    inner: Box<dyn GeometryKernel>,
+) -> (ObservingKernel<dyn GeometryKernel>, VolumeRecording) {
+    let recording = VolumeRecording::default();
+    let sink = Arc::clone(&recording);
+    let kernel = ObservingKernel::new(inner).on_execute(move |inner, op, result| {
+        if let Ok(handle) = result {
+            let volume = match inner.query(&GeometryQuery::Volume(handle.id)) {
+                Ok(Value::Real(v)) if v.is_finite() && v > 0.0 => Some(v),
+                _ => None,
+            };
+            sink.lock().unwrap().push((op.clone(), volume));
+        }
+    });
+    (kernel, recording)
+}
 
 fn build(source: &str, kernel: Box<dyn GeometryKernel>) -> Vec<String> {
     let compiled = compile_source_with_stdlib(source);
@@ -119,10 +139,8 @@ fn curated_draft_from_ri_source_builds_about_the_authored_plane() {
         return;
     }
 
-    let (kernel, recording) = kernel_recording::recording_kernel(
-        Box::new(reify_kernel_occt::OcctKernelHandle::spawn()),
-        kernel_recording::volume,
-    );
+    let (kernel, recording) =
+        volume_recording(Box::new(reify_kernel_occt::OcctKernelHandle::spawn()));
     let errors = build(
         r#"pub structure S {
     let b = box(20mm, 20mm, 20mm)
@@ -140,25 +158,23 @@ fn curated_draft_from_ri_source_builds_about_the_authored_plane() {
     let recorded = std::mem::take(&mut *recording.lock().unwrap());
     let v_box = recorded
         .iter()
-        .find(|r| matches!(r.op, GeometryOp::Box { .. }))
-        .and_then(|r| r.measured)
+        .find(|(op, _)| matches!(op, GeometryOp::Box { .. }))
+        .and_then(|(_, volume)| *volume)
         .expect("the box must be built and have a volume");
     let mut drafted: BTreeMap<i64, (f64, Option<f64>)> = BTreeMap::new();
-    for r in &recorded {
+    for (op, volume) in &recorded {
         if let GeometryOp::Draft {
             faces,
             plane_origin,
             ..
-        } = &r.op
+        } = op
         {
             assert_eq!(
                 faces.len(),
                 1,
-                "faces_by_normal(+X) selects the one +X wall; draft op {:?} -> {:?}",
-                r.op,
-                r.handle
+                "faces_by_normal(+X) selects the one +X wall; draft op {op:?}"
             );
-            drafted.insert(origin_z_key(plane_origin), (plane_origin[2], r.measured));
+            drafted.insert(origin_z_key(plane_origin), (plane_origin[2], *volume));
         }
     }
     let drafted: Vec<(f64, Option<f64>)> = drafted.into_values().collect();
