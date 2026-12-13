@@ -325,12 +325,10 @@ chmod +x "$SOAK_STUB_DIR/cp"
 
 # Shared base fixture: an empty .warm-base-meta sidecar so the RUSTFLAGS and
 # invocation-fingerprint guards pass.
-SOAK_BASE_PARENT="$(mktemp -d /tmp/test-seed-lock-soak-base-XXXXXX)"
-_TMPDIRS+=("$SOAK_BASE_PARENT")
+SOAK_BASE_PARENT="$(_make_base lock-soak)"
 SOAK_BASE="$SOAK_BASE_PARENT/target"
 mkdir -p "$SOAK_BASE/debug"
 echo "base artifact" > "$SOAK_BASE/debug/base_artifact.a"
-printf 'RUSTFLAGS=\nINVOCATION=\n' > "$SOAK_BASE_PARENT/.warm-base-meta"
 
 SOAK_OUT_FILE="$(mktemp /tmp/test-seed-lock-soak-out-XXXXXX)"
 _TMPDIRS+=("$SOAK_OUT_FILE")

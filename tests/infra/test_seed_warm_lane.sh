@@ -621,16 +621,11 @@ echo ""
 echo "--- Block B: RUSTFLAGS guard (B5) ---"
 
 # Fixture: a base dir with a sidecar recording RUSTFLAGS
-B_BASE_PARENT="$(mktemp -d /tmp/test-seed-B-parent-XXXXXX)"
+# Write sidecar with recorded RUSTFLAGS=old-flags
+B_BASE_PARENT="$(_make_base B RUSTFLAGS=old-flags INVOCATION=)"
 B_BASE="$B_BASE_PARENT/target"
 B_LANE="$(make_isolated_lane B-lane)"
-_TMPDIRS+=("$B_BASE_PARENT")
 mkdir -p "$B_BASE"
-# Write sidecar with recorded RUSTFLAGS=old-flags
-cat > "$B_BASE_PARENT/.warm-base-meta" <<'SIDECAR_EOF'
-RUSTFLAGS=old-flags
-INVOCATION=
-SIDECAR_EOF
 
 # B1: RUSTFLAGS mismatch → non-zero exit
 reset_calls
@@ -658,10 +653,9 @@ assert "B5: matching RUSTFLAGS passes guard → cp invoked" \
     bash -c 'grep -q "^cp" "$1"' _ "$CALLS_FILE"
 
 # B6: also test: no sidecar → recorded RUSTFLAGS defaults to "" → empty-env RUSTFLAGS matches
-B_BASE2_PARENT="$(mktemp -d /tmp/test-seed-B2-parent-XXXXXX)"
+B_BASE2_PARENT="$(_make_base B2 --no-sidecar)"
 B_BASE2="$B_BASE2_PARENT/target"
 B_LANE3="$(make_isolated_lane B-lane3)"
-_TMPDIRS+=("$B_BASE2_PARENT")
 mkdir -p "$B_BASE2"
 # No sidecar: recorded defaults to ""
 reset_calls
@@ -677,11 +671,9 @@ echo ""
 echo "--- Block C: reflink clone + fail-closed (S2) ---"
 
 # Shared fixture: a base dir (with empty sidecar → guards pass) + a fresh lane dir
-C_BASE_PARENT="$(mktemp -d /tmp/test-seed-C-parent-XXXXXX)"
+C_BASE_PARENT="$(_make_base C)"
 C_BASE="$C_BASE_PARENT/target"
-_TMPDIRS+=("$C_BASE_PARENT")
 mkdir -p "$C_BASE"
-printf 'RUSTFLAGS=\nINVOCATION=\n' > "$C_BASE_PARENT/.warm-base-meta"
 
 # C1: cp invoked with --reflink=always and destination <lane_dir>/target
 C_LANE1="$(make_isolated_lane C-lane1)"
@@ -741,17 +733,15 @@ echo "--- Block D: fresh-checkout mtime (D5) ---"
 EPOCH_2020=1577836800
 
 # Fixture: a base_target_dir + a lane_dir with real source files and target/ + .git/
-D_BASE_PARENT="$(mktemp -d /tmp/test-seed-D-parent-XXXXXX)"
+# Sidecar: no RUSTFLAGS/INVOCATION recorded (defaults "")
+D_BASE_PARENT="$(_make_base D)"
 D_BASE="$D_BASE_PARENT/target"
 D_LANE="$(make_isolated_lane D-lane)"
-_TMPDIRS+=("$D_BASE_PARENT")
 mkdir -p "$D_BASE"
 # Seed a build artifact so run_helper_real's /bin/cp -a propagates it to
 # $D_LANE/target; allows D4 to assert that target/ files keep their mtime.
 mkdir -p "$D_BASE/debug"
 echo "artifact" > "$D_BASE/debug/artifact.a"
-# Sidecar: no RUSTFLAGS/INVOCATION recorded (defaults "")
-printf 'RUSTFLAGS=\nINVOCATION=\n' > "$D_BASE_PARENT/.warm-base-meta"
 # Source files in lane_dir (these should be stamped to 2020-01-01)
 mkdir -p "$D_LANE/src"
 echo 'fn main() {}' > "$D_LANE/src/main.rs"
@@ -894,12 +884,10 @@ echo ""
 echo "--- Block E: reset-in-place (no bulk stamp) ---"
 
 # Fixture: a fresh base (sidecar with no RUSTFLAGS/INVOCATION) + a lane dir
-E_BASE_PARENT="$(mktemp -d /tmp/test-seed-E-parent-XXXXXX)"
+E_BASE_PARENT="$(_make_base E)"
 E_BASE="$E_BASE_PARENT/target"
 E_LANE="$(make_isolated_lane E-lane)"
-_TMPDIRS+=("$E_BASE_PARENT")
 mkdir -p "$E_BASE"
-printf 'RUSTFLAGS=\nINVOCATION=\n' > "$E_BASE_PARENT/.warm-base-meta"
 mkdir -p "$E_LANE/src"
 echo 'fn main() {}' > "$E_LANE/src/main.rs"
 
@@ -926,14 +914,9 @@ echo ""
 echo "--- Block F: invocation fingerprint guard (S1) ---"
 
 # Fixture: base with sidecar recording a specific invocation fingerprint
-F_BASE_PARENT="$(mktemp -d /tmp/test-seed-F-parent-XXXXXX)"
+F_BASE_PARENT="$(_make_base F RUSTFLAGS= INVOCATION=my-invocation-fingerprint)"
 F_BASE="$F_BASE_PARENT/target"
-_TMPDIRS+=("$F_BASE_PARENT")
 mkdir -p "$F_BASE"
-cat > "$F_BASE_PARENT/.warm-base-meta" <<'SIDECAR_EOF'
-RUSTFLAGS=
-INVOCATION=my-invocation-fingerprint
-SIDECAR_EOF
 
 # F1: invocation mismatch → non-zero exit
 F_LANE1="$(make_isolated_lane F-lane1)"
@@ -963,10 +946,9 @@ assert "F5: matching invocation passes guard → cp invoked" \
     bash -c 'grep -q "^cp" "$1"' _ "$CALLS_FILE"
 
 # F6: no sidecar recorded invocation → defaults "" → empty env matches
-F_BASE2_PARENT="$(mktemp -d /tmp/test-seed-F2-parent-XXXXXX)"
+F_BASE2_PARENT="$(_make_base F2 --no-sidecar)"
 F_BASE2="$F_BASE2_PARENT/target"
 F_LANE3="$(make_isolated_lane F-lane3)"
-_TMPDIRS+=("$F_BASE2_PARENT")
 mkdir -p "$F_BASE2"
 # No sidecar → recorded invocation defaults to ""
 reset_calls
@@ -982,9 +964,8 @@ echo ""
 echo "--- Block G: --record-base writer ---"
 
 # Fixture: a base_target_dir to record provenance for
-G_BASE_PARENT="$(mktemp -d /tmp/test-seed-G-parent-XXXXXX)"
+G_BASE_PARENT="$(_make_base G --no-sidecar)"
 G_BASE="$G_BASE_PARENT/target"
-_TMPDIRS+=("$G_BASE_PARENT")
 mkdir -p "$G_BASE"
 
 EXPECTED_SIDECAR="$G_BASE_PARENT/.warm-base-meta"
@@ -1036,11 +1017,9 @@ echo "--- Block H: build-script output-dir invalidation (tauri-* + reify-gui-*) 
 
 # Fixture: a base target/ with build dirs under debug/build and release/build.
 # The sidecar has empty RUSTFLAGS/INVOCATION so guards pass.
-H_BASE_PARENT="$(mktemp -d /tmp/test-seed-H-parent-XXXXXX)"
+H_BASE_PARENT="$(_make_base H)"
 H_BASE="$H_BASE_PARENT/target"
 H_LANE="$(make_isolated_lane H-lane)"
-_TMPDIRS+=("$H_BASE_PARENT")
-printf 'RUSTFLAGS=\nINVOCATION=\n' > "$H_BASE_PARENT/.warm-base-meta"
 
 # Build dirs under two profiles:
 #   debug/build:   tauri-AAAA, tauri-plugin-fs-BBBB, reify-gui-CCCC, serde-DDDD
@@ -1097,11 +1076,9 @@ assert "H1d: info line reports Invalidated 4 non-relocatable dirs (matcher fired
 
 # ── H3a: --reset-in-place does NOT invalidate (scope guard) ──────────────────
 # The invalidation block must live entirely inside `if [ -n "$FRESH_CHECKOUT" ]`.
-H3a_BASE_PARENT="$(mktemp -d /tmp/test-seed-H3a-parent-XXXXXX)"
+H3a_BASE_PARENT="$(_make_base H3a)"
 H3a_BASE="$H3a_BASE_PARENT/target"
 H3a_LANE="$(make_isolated_lane H3a-lane)"
-_TMPDIRS+=("$H3a_BASE_PARENT")
-printf 'RUSTFLAGS=\nINVOCATION=\n' > "$H3a_BASE_PARENT/.warm-base-meta"
 mkdir -p "$H3a_BASE/debug/build/tauri-XXXX"
 echo "out" > "$H3a_BASE/debug/build/tauri-XXXX/output"
 
@@ -1114,11 +1091,9 @@ assert "H3a: debug/build/tauri-XXXX PRESERVED under --reset-in-place (scope guar
 
 # ── H3b: clean no-op when nothing matches (set -euo pipefail safe) ───────────
 # Case 1: build/ exists but contains only unlisted dirs (serde-YYYY)
-H3b1_BASE_PARENT="$(mktemp -d /tmp/test-seed-H3b1-parent-XXXXXX)"
+H3b1_BASE_PARENT="$(_make_base H3b1)"
 H3b1_BASE="$H3b1_BASE_PARENT/target"
 H3b1_LANE="$(make_isolated_lane H3b1-lane)"
-_TMPDIRS+=("$H3b1_BASE_PARENT")
-printf 'RUSTFLAGS=\nINVOCATION=\n' > "$H3b1_BASE_PARENT/.warm-base-meta"
 mkdir -p "$H3b1_BASE/debug/build/serde-YYYY"
 echo "out" > "$H3b1_BASE/debug/build/serde-YYYY/output"
 
@@ -1130,11 +1105,9 @@ assert "H3b: no-match: STDOUT is exactly <lane>/target" \
     bash -c '[ "$1" = "'"$H3b1_LANE/target"'" ]' _ "$OUT"
 
 # Case 2: target/ has NO build/ dir at all
-H3b2_BASE_PARENT="$(mktemp -d /tmp/test-seed-H3b2-parent-XXXXXX)"
+H3b2_BASE_PARENT="$(_make_base H3b2)"
 H3b2_BASE="$H3b2_BASE_PARENT/target"
 H3b2_LANE="$(make_isolated_lane H3b2-lane)"
-_TMPDIRS+=("$H3b2_BASE_PARENT")
-printf 'RUSTFLAGS=\nINVOCATION=\n' > "$H3b2_BASE_PARENT/.warm-base-meta"
 # Only a deps/ dir — no build/ dir at all
 mkdir -p "$H3b2_BASE/debug/deps"
 echo "libserde.rlib" > "$H3b2_BASE/debug/deps/libserde.rlib"
@@ -1147,11 +1120,9 @@ assert "H3b: no-build-dir: STDOUT is exactly <lane>/target" \
     bash -c '[ "$1" = "'"$H3b2_LANE/target"'" ]' _ "$OUT"
 
 # ── H3c: sibling non-build dirs untouched (deps/, .fingerprint/ preserved) ───
-H3c_BASE_PARENT="$(mktemp -d /tmp/test-seed-H3c-parent-XXXXXX)"
+H3c_BASE_PARENT="$(_make_base H3c)"
 H3c_BASE="$H3c_BASE_PARENT/target"
 H3c_LANE="$(make_isolated_lane H3c-lane)"
-_TMPDIRS+=("$H3c_BASE_PARENT")
-printf 'RUSTFLAGS=\nINVOCATION=\n' > "$H3c_BASE_PARENT/.warm-base-meta"
 mkdir -p "$H3c_BASE/debug/build/tauri-ZZZZ"
 mkdir -p "$H3c_BASE/debug/deps"
 mkdir -p "$H3c_BASE/debug/.fingerprint"
@@ -1185,11 +1156,9 @@ assert "H3c: debug/build/tauri-ZZZZ GONE (allow-listed)" \
 # Protects the -maxdepth 3 boundary in the find command.  Build dirs at depth 4+
 # from LANE_TARGET are nested inside build-script out/ subdirs, not cargo profile
 # build dirs; they must NOT be invalidated (false-invalidation risk).
-H3d_BASE_PARENT="$(mktemp -d /tmp/test-seed-H3d-parent-XXXXXX)"
+H3d_BASE_PARENT="$(_make_base H3d)"
 H3d_BASE="$H3d_BASE_PARENT/target"
 H3d_LANE="$(make_isolated_lane H3d-lane)"
-_TMPDIRS+=("$H3d_BASE_PARENT")
-printf 'RUSTFLAGS=\nINVOCATION=\n' > "$H3d_BASE_PARENT/.warm-base-meta"
 # Depth-2 profile build dir: target/debug/build/tauri-OUTER — should be invalidated
 mkdir -p "$H3d_BASE/debug/build/tauri-OUTER"
 echo "out" > "$H3d_BASE/debug/build/tauri-OUTER/output"
@@ -1224,11 +1193,9 @@ echo ""
 echo "--- Block I: replace-existing reset (--fresh-checkout) ---"
 
 # Shared base fixture: base with empty sidecar so RUSTFLAGS+invocation guards pass.
-I_BASE_PARENT="$(mktemp -d /tmp/test-seed-I-parent-XXXXXX)"
+I_BASE_PARENT="$(_make_base I)"
 I_BASE="$I_BASE_PARENT/target"
-_TMPDIRS+=("$I_BASE_PARENT")
 mkdir -p "$I_BASE"
-printf 'RUSTFLAGS=\nINVOCATION=\n' > "$I_BASE_PARENT/.warm-base-meta"
 
 # ── I1-I3: hermetic replace assertions (stub cp, REIFY_TEST_REFLINK_OK=1) ────
 # Lane has a pre-existing NON-EMPTY target (stale content from prior lane use).
@@ -1275,18 +1242,16 @@ assert "I3b: async-branch: cp invoked with --reflink=always (async path reached 
 # run_helper_real: real find/touch + physically-copying cp stub.
 # REIFY_WARM_LANE_RESEED_TRASH_SYNC=1: force synchronous trash removal so the
 # no-trash-leak assertion is race-free (no background rm -rf &).
-I_BASE_REAL_PARENT="$(mktemp -d /tmp/test-seed-I-real-parent-XXXXXX)"
+I_BASE_REAL_PARENT="$(_make_base I-real)"
 I_BASE_REAL="$I_BASE_REAL_PARENT/target"
 # I_LANE_REAL is created via make_isolated_lane (task 5590), NOT bare /tmp
 # (task 5384 amendment; same rationale as I14 below): I7b's sibling-trash
 # assertion resolves dirname(I_LANE_REAL)/.reseed-trash, so a bare-/tmp lane
 # would put it at the machine-shared /tmp/.reseed-trash.
 I_LANE_REAL="$(make_isolated_lane I-real-lane)"
-_TMPDIRS+=("$I_BASE_REAL_PARENT")
 # Seed base with a known artifact so we can verify it appears after the clone.
 mkdir -p "$I_BASE_REAL/debug"
 echo "base artifact" > "$I_BASE_REAL/debug/base_artifact.a"
-printf 'RUSTFLAGS=\nINVOCATION=\n' > "$I_BASE_REAL_PARENT/.warm-base-meta"
 # Seed the lane with a non-empty target containing divergent content.
 mkdir -p "$I_LANE_REAL/target/debug"
 echo "stale content" > "$I_LANE_REAL/target/OLD_DIVERGENT.txt"
@@ -1328,12 +1293,10 @@ _TMPDIRS+=("$I_MOUNT")
 
 # I8-I10b: OUTSIDE-MOUNT — REIFY_WARM_LANE_MOUNT set, LANE_DIR NOT under it.
 # Empty target: no rename-to-trash fires, so only the mount check can refuse.
-I_OUTSIDE_BASE_PARENT="$(mktemp -d /tmp/test-seed-I-out-parent-XXXXXX)"
+I_OUTSIDE_BASE_PARENT="$(_make_base I-out)"
 I_OUTSIDE_BASE="$I_OUTSIDE_BASE_PARENT/target"
 I_OUTSIDE_LANE="$(make_isolated_lane I-out-lane)"
-_TMPDIRS+=("$I_OUTSIDE_BASE_PARENT")
 mkdir -p "$I_OUTSIDE_BASE"
-printf 'RUSTFLAGS=\nINVOCATION=\n' > "$I_OUTSIDE_BASE_PARENT/.warm-base-meta"
 # I_OUTSIDE_LANE is a make_isolated_lane tmpdir, NOT under I_MOUNT (a
 # different /tmp tmpdir) — that's the only property this fixture needs.
 reset_calls
@@ -1425,7 +1388,7 @@ assert "I13b: positive-control-under-mount: cp IS invoked" \
 # dirname(LANE_DIR)/.reseed-trash, so a bare-/tmp lane would put I14_SIBLING_TRASH_DIR
 # at the machine-shared /tmp/.reseed-trash — vulnerable to a flaky I14g on hosts running
 # many concurrent agents/test runs. Same pattern I13 already uses for I_MOUNT above.
-I14_BASE_PARENT="$(mktemp -d /tmp/test-seed-I14-parent-XXXXXX)"
+I14_BASE_PARENT="$(_make_base I14)"
 I14_BASE="$I14_BASE_PARENT/target"
 I14_LANE="$(make_isolated_lane I14-lane)"
 # Set I14_SIBLING_TRASH_DIR early so the I14g assertion below references the
@@ -1433,10 +1396,8 @@ I14_LANE="$(make_isolated_lane I14-lane)"
 # per-run mktemp'd dir, this sibling trash dir is private to this run and is
 # guaranteed not to exist yet, so no pre-clean of stale entries is needed.
 I14_SIBLING_TRASH_DIR="$(dirname "$I14_LANE")/.reseed-trash"
-_TMPDIRS+=("$I14_BASE_PARENT")
 mkdir -p "$I14_BASE/debug"
 echo "base artifact" > "$I14_BASE/debug/base_artifact.a"
-printf 'RUSTFLAGS=\nINVOCATION=\n' > "$I14_BASE_PARENT/.warm-base-meta"
 # Source file so find has real work to stamp (confirms find actually ran)
 mkdir -p "$I14_LANE/src"
 echo "fn main() {}" > "$I14_LANE/src/main.rs"
@@ -1501,17 +1462,15 @@ assert "I14g: relocation: trash IS under pool-level sibling .reseed-trash/ for t
 # Smoke test: with trash relocated outside the lane (#4896), no race between the seed's
 # find walk and the background rm is possible (trash is structurally invisible to the lane-
 # rooted walker).  Confirms exit 0 and correct cloning under real async conditions.
-I15_BASE_PARENT="$(mktemp -d /tmp/test-seed-I15-parent-XXXXXX)"
+I15_BASE_PARENT="$(_make_base I15)"
 I15_BASE="$I15_BASE_PARENT/target"
 # I15_LANE is created via make_isolated_lane (task 5590), NOT bare /tmp (task
 # 5384 amendment; same rationale as I14 above): the script under test
 # mkdir -p's dirname(LANE_DIR)/.reseed-trash for trash relocation, so a bare-/tmp
 # lane would write into the machine-shared /tmp/.reseed-trash.
 I15_LANE="$(make_isolated_lane I15-lane)"
-_TMPDIRS+=("$I15_BASE_PARENT")
 mkdir -p "$I15_BASE/debug"
 echo "base artifact" > "$I15_BASE/debug/base_artifact.a"
-printf 'RUSTFLAGS=\nINVOCATION=\n' > "$I15_BASE_PARENT/.warm-base-meta"
 # Source file so find has real work that overlaps with the background rm
 mkdir -p "$I15_LANE/src"
 echo "fn main() {}" > "$I15_LANE/src/main.rs"
@@ -1569,12 +1528,10 @@ git -C "$M_LANE" add .gitignore
 git -C "$M_LANE" commit -q -m "init"
 
 # Base: real artifact so the cp stub has something to clone.
-M_BASE_PARENT="$(mktemp -d /tmp/test-seed-M-base-XXXXXX)"
+M_BASE_PARENT="$(_make_base M)"
 M_BASE="$M_BASE_PARENT/target"
-_TMPDIRS+=("$M_BASE_PARENT")
 mkdir -p "$M_BASE/debug"
 echo "base artifact" > "$M_BASE/debug/base_artifact.a"
-printf 'RUSTFLAGS=\nINVOCATION=\n' > "$M_BASE_PARENT/.warm-base-meta"
 
 # Pre-create a large non-empty target (300+ files) to trigger the rename-to-trash path.
 mkdir -p "$M_LANE/target"
@@ -1659,12 +1616,10 @@ echo 'fn main() {}' > "$J_LANE/src/diag.rs"
 
 # ── J1: .basecommit present, no .warm-base-meta BASE_COMMIT, no CLI --base-commit ──
 # seed must use .basecommit (shaAUTH) for the git diff call.
-J1_BASE_PARENT="$(mktemp -d /tmp/test-seed-J1-parent-XXXXXX)"
-J1_BASE="$J1_BASE_PARENT/target"
-_TMPDIRS+=("$J1_BASE_PARENT")
-mkdir -p "$J1_BASE"
 # Sidecar has no BASE_COMMIT entry (only guards)
-printf 'RUSTFLAGS=\nINVOCATION=\n' > "$J1_BASE_PARENT/.warm-base-meta"
+J1_BASE_PARENT="$(_make_base J1)"
+J1_BASE="$J1_BASE_PARENT/target"
+mkdir -p "$J1_BASE"
 # Authoritative .basecommit sibling of the resolved gen dir (BASE_TARGET_DIR)
 printf 'shaAUTH' > "${J1_BASE}.basecommit"
 
@@ -1678,13 +1633,11 @@ assert "J1: touch stub called for diff file (delta-touch ran)" \
     bash -c 'grep "^touch" "$1" | grep -q "src/diag.rs"' _ "$CALLS_FILE"
 
 # ── J2: PRIORITY — .basecommit=shaAUTH beats .warm-base-meta BASE_COMMIT=shaMETA ──
-J2_BASE_PARENT="$(mktemp -d /tmp/test-seed-J2-parent-XXXXXX)"
+# Sidecar records a DIVERGENT BASE_COMMIT=shaMETA (legacy, should lose priority)
+J2_BASE_PARENT="$(_make_base J2 RUSTFLAGS= INVOCATION= BASE_COMMIT=shaMETA)"
 J2_BASE="$J2_BASE_PARENT/target"
 J2_LANE="$(make_isolated_lane J2-lane)"
-_TMPDIRS+=("$J2_BASE_PARENT")
 mkdir -p "$J2_BASE"
-# Sidecar records a DIVERGENT BASE_COMMIT=shaMETA (legacy, should lose priority)
-printf 'RUSTFLAGS=\nINVOCATION=\nBASE_COMMIT=shaMETA\n' > "$J2_BASE_PARENT/.warm-base-meta"
 # Authoritative stamp: shaAUTH (must win)
 printf 'shaAUTH' > "${J2_BASE}.basecommit"
 
@@ -1698,12 +1651,10 @@ assert "J2: git diff did NOT use shaMETA (legacy sidecar ignored)" \
     bash -c '! grep "^git" "$1" | grep "diff" | grep -q "shaMETA"' _ "$CALLS_FILE"
 
 # ── J3: CLI --base-commit shaCLI beats .basecommit (highest priority) ──
-J3_BASE_PARENT="$(mktemp -d /tmp/test-seed-J3-parent-XXXXXX)"
+J3_BASE_PARENT="$(_make_base J3)"
 J3_BASE="$J3_BASE_PARENT/target"
 J3_LANE="$(make_isolated_lane J3-lane)"
-_TMPDIRS+=("$J3_BASE_PARENT")
 mkdir -p "$J3_BASE"
-printf 'RUSTFLAGS=\nINVOCATION=\n' > "$J3_BASE_PARENT/.warm-base-meta"
 # .basecommit present but CLI wins
 printf 'shaAUTH' > "${J3_BASE}.basecommit"
 
@@ -1717,12 +1668,10 @@ assert "J3: git diff did NOT use shaAUTH (CLI beats .basecommit)" \
     bash -c '! grep "^git" "$1" | grep "diff" | grep -q "shaAUTH"' _ "$CALLS_FILE"
 
 # ── J4: legacy fallback — no .basecommit, .warm-base-meta has BASE_COMMIT=shaLEGACY ──
-J4_BASE_PARENT="$(mktemp -d /tmp/test-seed-J4-parent-XXXXXX)"
+J4_BASE_PARENT="$(_make_base J4 RUSTFLAGS= INVOCATION= BASE_COMMIT=shaLEGACY)"
 J4_BASE="$J4_BASE_PARENT/target"
 J4_LANE="$(make_isolated_lane J4-lane)"
-_TMPDIRS+=("$J4_BASE_PARENT")
 mkdir -p "$J4_BASE"
-printf 'RUSTFLAGS=\nINVOCATION=\nBASE_COMMIT=shaLEGACY\n' > "$J4_BASE_PARENT/.warm-base-meta"
 # No .basecommit file: fallback to .warm-base-meta
 
 reset_calls
@@ -1738,17 +1687,15 @@ assert "J4: git diff used shaLEGACY (legacy .warm-base-meta fallback)" \
 # file is beside the CONCRETE gen dir (not beside the symlink), so it is NOT
 # found.  Seed silently falls back to legacy sidecar and emits a diagnosable
 # warn — the exact signal that surfaced a mis-wired D8 caller produces.
-J5_PARENT="$(mktemp -d /tmp/test-seed-J5-parent-XXXXXX)"
+# Legacy sidecar beside the symlink's parent (dirname J5_SYMLINK = J5_PARENT)
+J5_PARENT="$(_make_base J5 RUSTFLAGS= INVOCATION= BASE_COMMIT=shaLEGACY)"
 J5_GEN="$J5_PARENT/target.gen.1"
 J5_SYMLINK="$J5_PARENT/target"   # symlink → target.gen.1
 J5_LANE="$(make_isolated_lane J5-lane)"
-_TMPDIRS+=("$J5_PARENT")
 mkdir -p "$J5_GEN"
 ln -s target.gen.1 "$J5_SYMLINK"
 # Authoritative stamp is on the CONCRETE gen sibling — NOT reachable via symlink
 printf 'shaAUTH' > "${J5_GEN}.basecommit"
-# Legacy sidecar beside the symlink's parent (dirname J5_SYMLINK = J5_PARENT)
-printf 'RUSTFLAGS=\nINVOCATION=\nBASE_COMMIT=shaLEGACY\n' > "$J5_PARENT/.warm-base-meta"
 
 reset_calls
 RUSTFLAGS="" REIFY_TEST_REFLINK_OK=1 \
@@ -1772,11 +1719,9 @@ echo ""
 echo "--- Block K: fail-closed delta-touch ---"
 
 # Shared fixture: a base dir + lane for all K cases
-K_BASE_PARENT="$(mktemp -d /tmp/test-seed-K-parent-XXXXXX)"
+K_BASE_PARENT="$(_make_base K)"
 K_BASE="$K_BASE_PARENT/target"
-_TMPDIRS+=("$K_BASE_PARENT")
 mkdir -p "$K_BASE"
-printf 'RUSTFLAGS=\nINVOCATION=\n' > "$K_BASE_PARENT/.warm-base-meta"
 
 # ── K1: git diff fails → seed exits NON-ZERO, STDOUT EMPTY (fail-closed) ──
 K1_LANE="$(make_isolated_lane K1-lane)"
@@ -1819,11 +1764,9 @@ echo "--- Block L: seed-time stale-stamp post-condition ---"
 STALE_EPOCH="$(date -d '2020-01-01T00:00:00' +%s)"
 
 # Shared base fixture
-L_BASE_PARENT="$(mktemp -d /tmp/test-seed-L-parent-XXXXXX)"
+L_BASE_PARENT="$(_make_base L)"
 L_BASE="$L_BASE_PARENT/target"
-_TMPDIRS+=("$L_BASE_PARENT")
 mkdir -p "$L_BASE"
-printf 'RUSTFLAGS=\nINVOCATION=\n' > "$L_BASE_PARENT/.warm-base-meta"
 
 # ── L1: stubbed run_helper — touch no-ops → file stays at 2020 → RED ──────
 L1_LANE="$(make_isolated_lane L1-lane)"
@@ -1883,12 +1826,10 @@ echo "--- Block N: env!()-baked-path test relink on buildroot mismatch ---"
 
 # N: DIFFER fixture — recorded .buildroot points at a DIFFERENT worktree than
 # the consuming lane, so the relink must fire.
-N_BASE_PARENT="$(mktemp -d /tmp/test-seed-N-parent-XXXXXX)"
+N_BASE_PARENT="$(_make_base N)"
 N_BASE="$N_BASE_PARENT/target"
 N_LANE="$(make_isolated_lane N-lane)"
-_TMPDIRS+=("$N_BASE_PARENT")
 mkdir -p "$N_BASE"
-printf 'RUSTFLAGS=\nINVOCATION=\n' > "$N_BASE_PARENT/.warm-base-meta"
 # Recorded build-worktree is a DIFFERENT (nonexistent) path — the differ branch.
 printf '%s' "/nonexistent/other-build-worktree" > "${N_BASE}.buildroot"
 
@@ -2013,12 +1954,10 @@ assert "N12: tests/trailing_comment.rs mtime > 2020 epoch (code line with traili
 # N: EQUAL fixture — recorded .buildroot content == realpath(consuming lane),
 # so the relink must be SKIPPED (base was already built under this lane's own
 # worktree path — re-baking would be a no-op).
-N_EQ_BASE_PARENT="$(mktemp -d /tmp/test-seed-N-eq-parent-XXXXXX)"
+N_EQ_BASE_PARENT="$(_make_base N-eq)"
 N_EQ_BASE="$N_EQ_BASE_PARENT/target"
 N_EQ_LANE="$(make_isolated_lane N-eq-lane)"
-_TMPDIRS+=("$N_EQ_BASE_PARENT")
 mkdir -p "$N_EQ_BASE"
-printf 'RUSTFLAGS=\nINVOCATION=\n' > "$N_EQ_BASE_PARENT/.warm-base-meta"
 # Recorded build-worktree EQUALS the consuming lane's own realpath.
 printf '%s' "$(realpath -m "$N_EQ_LANE")" > "${N_EQ_BASE}.buildroot"
 
@@ -2047,12 +1986,10 @@ assert "N7: tests/env_probe.rs mtime == 2020 epoch (buildroot equal -> skip)" \
 # N: ABSENT fixture — NO .buildroot sidecar present at all (pre-stamp / initial
 # base). Fail-safe: relink still fires — uncertain provenance is treated the
 # same as a confirmed mismatch.
-N_ABS_BASE_PARENT="$(mktemp -d /tmp/test-seed-N-abs-parent-XXXXXX)"
+N_ABS_BASE_PARENT="$(_make_base N-abs)"
 N_ABS_BASE="$N_ABS_BASE_PARENT/target"
 N_ABS_LANE="$(make_isolated_lane N-abs-lane)"
-_TMPDIRS+=("$N_ABS_BASE_PARENT")
 mkdir -p "$N_ABS_BASE"
-printf 'RUSTFLAGS=\nINVOCATION=\n' > "$N_ABS_BASE_PARENT/.warm-base-meta"
 # No ${N_ABS_BASE}.buildroot written.
 
 mkdir -p "$N_ABS_LANE/crates/foo/tests"
@@ -2126,11 +2063,9 @@ echo ""
 echo "--- Block O: base-absent vs reflink-unsupported discrimination (task 4989) ---"
 
 # ── O1-O5: base target dir ABSENT (never created) ────────────────────────────
-O_BASE_PARENT="$(mktemp -d /tmp/test-seed-O-parent-XXXXXX)"
+O_BASE_PARENT="$(_make_base O)"
 O_BASE="$O_BASE_PARENT/target"     # NEVER created — absent base
 O_LANE="$(make_isolated_lane O-lane)"
-_TMPDIRS+=("$O_BASE_PARENT")
-printf 'RUSTFLAGS=\nINVOCATION=\n' > "$O_BASE_PARENT/.warm-base-meta"
 
 reset_calls
 RUSTFLAGS="" REIFY_WARM_LANE_INVOCATION="" \
@@ -2149,11 +2084,9 @@ assert "O5: base-absent: cp NEVER invoked (guard fires before clone)" \
     bash -c '! grep -q "^cp" "$1"' _ "$CALLS_FILE"
 
 # ── O6: base target dir is a BROKEN/DANGLING SYMLINK (removed-base scenario) ──
-O_BASE2_PARENT="$(mktemp -d /tmp/test-seed-O2-parent-XXXXXX)"
+O_BASE2_PARENT="$(_make_base O2)"
 O_BASE2="$O_BASE2_PARENT/target"
 O_LANE2="$(make_isolated_lane O-lane2)"
-_TMPDIRS+=("$O_BASE2_PARENT")
-printf 'RUSTFLAGS=\nINVOCATION=\n' > "$O_BASE2_PARENT/.warm-base-meta"
 ln -s /nonexistent/xyz "$O_BASE2"
 
 reset_calls
@@ -2166,12 +2099,10 @@ assert "O6: broken-symlink base exits 76 (same discrimination as absent dir)" \
 # Mirrors Block C's C4. Pins that a base which EXISTS but whose cp genuinely
 # fails the reflink capability check still yields the ORIGINAL "does not
 # support reflinks" message + exit 1 — the new guard must not shadow this path.
-O_BASE3_PARENT="$(mktemp -d /tmp/test-seed-O3-parent-XXXXXX)"
+O_BASE3_PARENT="$(_make_base O3)"
 O_BASE3="$O_BASE3_PARENT/target"
 O_LANE3="$(make_isolated_lane O-lane3)"
-_TMPDIRS+=("$O_BASE3_PARENT")
 mkdir -p "$O_BASE3"     # base PRESENT this time
-printf 'RUSTFLAGS=\nINVOCATION=\n' > "$O_BASE3_PARENT/.warm-base-meta"
 
 reset_calls
 RUSTFLAGS="" REIFY_WARM_LANE_INVOCATION="" REIFY_TEST_REFLINK_OK=0 \
@@ -2230,11 +2161,9 @@ echo "--- Block P: non-relocatable links-metadata path relocation (esc-5052) ---
 # touches them — relocation must rewrite the baked prefix in place instead.
 P_FOREIGN="/tmp/foreign-wt"
 
-P_BASE_PARENT="$(mktemp -d /tmp/test-seed-P-parent-XXXXXX)"
+P_BASE_PARENT="$(_make_base P)"
 P_BASE="$P_BASE_PARENT/target"
 P_LANE="$(make_isolated_lane P-lane)"
-_TMPDIRS+=("$P_BASE_PARENT")
-printf 'RUSTFLAGS=\nINVOCATION=\n' > "$P_BASE_PARENT/.warm-base-meta"
 printf '%s' "$P_FOREIGN" > "${P_BASE}.buildroot"
 
 mkdir -p "$P_BASE/debug/build/cxx-AAAA" "$P_BASE/debug/build/reify-kernel-occt-BBBB"
@@ -2287,11 +2216,9 @@ assert "P2: build/ahash-CCCC/root-output reads the lane's OUT_DIR (no FOREIGN su
 # relocation is a content rewrite: an unguarded/empty search prefix would match
 # every byte and corrupt the file, so the fail-safe direction is inverted here
 # — skip, and say so on stderr, rather than guess.
-P_ABS_BASE_PARENT="$(mktemp -d /tmp/test-seed-P-abs-parent-XXXXXX)"
+P_ABS_BASE_PARENT="$(_make_base P-abs)"
 P_ABS_BASE="$P_ABS_BASE_PARENT/target"
 P_ABS_LANE="$(make_isolated_lane P-abs-lane)"
-_TMPDIRS+=("$P_ABS_BASE_PARENT")
-printf 'RUSTFLAGS=\nINVOCATION=\n' > "$P_ABS_BASE_PARENT/.warm-base-meta"
 # Deliberately no ${P_ABS_BASE}.buildroot written.
 
 mkdir -p "$P_ABS_BASE/debug/build/cxx-AAAA"
@@ -2315,11 +2242,9 @@ assert "P-abs: stderr names the absent buildroot stamp (actionable warn)" \
 
 # P-eq: buildroot EQUALS the lane (genuine in-place build) — the baked path
 # already reflects the lane's own root, so relocation must be a pure no-op.
-P_EQ_BASE_PARENT="$(mktemp -d /tmp/test-seed-P-eq-parent-XXXXXX)"
+P_EQ_BASE_PARENT="$(_make_base P-eq)"
 P_EQ_BASE="$P_EQ_BASE_PARENT/target"
 P_EQ_LANE="$(make_isolated_lane P-eq-lane)"
-_TMPDIRS+=("$P_EQ_BASE_PARENT")
-printf 'RUSTFLAGS=\nINVOCATION=\n' > "$P_EQ_BASE_PARENT/.warm-base-meta"
 P_EQ_LANE_RP="$(realpath -m "$P_EQ_LANE")"
 printf '%s' "$P_EQ_LANE_RP" > "${P_EQ_BASE}.buildroot"
 
@@ -2349,11 +2274,9 @@ assert "P-eq: no relocation count > 0 reported on stderr" \
 # worktree root at build time). grep -qF then matches nothing on the only
 # candidate; the fix must warn instead of silently reporting a bare
 # "Relocated 0" so the drift is visible rather than reading as success.
-P_MISMATCH_BASE_PARENT="$(mktemp -d /tmp/test-seed-P-mismatch-parent-XXXXXX)"
+P_MISMATCH_BASE_PARENT="$(_make_base P-mismatch)"
 P_MISMATCH_BASE="$P_MISMATCH_BASE_PARENT/target"
 P_MISMATCH_LANE="$(make_isolated_lane P-mismatch-lane)"
-_TMPDIRS+=("$P_MISMATCH_BASE_PARENT")
-printf 'RUSTFLAGS=\nINVOCATION=\n' > "$P_MISMATCH_BASE_PARENT/.warm-base-meta"
 printf '%s' "$P_FOREIGN" > "${P_MISMATCH_BASE}.buildroot"
 
 mkdir -p "$P_MISMATCH_BASE/debug/build/cxx-AAAA"
@@ -2377,11 +2300,9 @@ assert "P-mismatch: stderr warns of the canonicalization-drift possibility (not 
 
 # P3a: --reset-in-place does NOT relocate (scope guard, mirrors Block H's H3a).
 # The relocation sweep must live entirely inside `if [ -n "$FRESH_CHECKOUT" ]`.
-P3A_BASE_PARENT="$(mktemp -d /tmp/test-seed-P3a-parent-XXXXXX)"
+P3A_BASE_PARENT="$(_make_base P3a)"
 P3A_BASE="$P3A_BASE_PARENT/target"
 P3A_LANE="$(make_isolated_lane P3a-lane)"
-_TMPDIRS+=("$P3A_BASE_PARENT")
-printf 'RUSTFLAGS=\nINVOCATION=\n' > "$P3A_BASE_PARENT/.warm-base-meta"
 printf '%s' "$P_FOREIGN" > "${P3A_BASE}.buildroot"
 
 mkdir -p "$P3A_BASE/debug/build/cxx-AAAA"
@@ -2407,13 +2328,12 @@ assert "P3a: build/cxx-AAAA/output UNCHANGED under --reset-in-place (scope guard
 #   P3c — only files NAMED output/root-output are rewritten: a `.d` depfile and
 #         a binary stub that ALSO contain the FOREIGN byte-string are left
 #         BYTE-UNCHANGED (filename-scoped match, not a content scan).
-P3BC_BASE_PARENT="$(mktemp -d /tmp/test-seed-P3bc-parent-XXXXXX)"
+P3BC_BASE_PARENT="$(_make_base P3bc)"
 P3BC_BASE="$P3BC_BASE_PARENT/target"
 P3BC_LANE="$(make_isolated_lane P3bc-lane)"
 P3BC_D_SNAPSHOT="$(mktemp /tmp/test-seed-P3bc-d-snapshot-XXXXXX)"
 P3BC_A_SNAPSHOT="$(mktemp /tmp/test-seed-P3bc-a-snapshot-XXXXXX)"
-_TMPDIRS+=("$P3BC_BASE_PARENT" "$P3BC_D_SNAPSHOT" "$P3BC_A_SNAPSHOT")
-printf 'RUSTFLAGS=\nINVOCATION=\n' > "$P3BC_BASE_PARENT/.warm-base-meta"
+_TMPDIRS+=("$P3BC_D_SNAPSHOT" "$P3BC_A_SNAPSHOT")
 printf '%s' "$P_FOREIGN" > "${P3BC_BASE}.buildroot"
 
 mkdir -p "$P3BC_BASE/debug/build/cxx-AAAA/out"
@@ -2516,12 +2436,10 @@ echo ""
 echo "--- Block Q: acquisition-time lane-lock exclusivity (--lane-lock) ---"
 
 # Shared base fixture: base with empty sidecar so RUSTFLAGS+invocation guards pass.
-Q_BASE_PARENT="$(mktemp -d /tmp/test-seed-Q-parent-XXXXXX)"
+Q_BASE_PARENT="$(_make_base Q)"
 Q_BASE="$Q_BASE_PARENT/target"
-_TMPDIRS+=("$Q_BASE_PARENT")
 mkdir -p "$Q_BASE/debug"
 echo "base artifact" > "$Q_BASE/debug/base_artifact.a"
-printf 'RUSTFLAGS=\nINVOCATION=\n' > "$Q_BASE_PARENT/.warm-base-meta"
 
 # ── Q1: lock HELD by a live consumer → --lane-lock refuses (EX_TEMPFAIL 75),
 # does NOT clobber the lane (sentinel survives), cp never invoked. ───────────
@@ -3381,8 +3299,7 @@ _q_release_lane_lock
 # positionals and the seed mode flags (exit 2). The riskiest of the inert
 # paths: a future "record-base mode: seed-only flags are invalid here"
 # tightening would convert an unconditional DF invocation into a hard fault.
-Q11E_PARENT="$(mktemp -d /tmp/test-seed-Q-q11e-XXXXXX)"
-_TMPDIRS+=("$Q11E_PARENT")
+Q11E_PARENT="$(_make_base Q-q11e --no-sidecar)"
 mkdir -p "$Q11E_PARENT/target"
 
 reset_calls
@@ -3527,11 +3444,9 @@ echo "--- Block S: relocation sweep preserves build-script freshness refs (task 
 
 S_FOREIGN="/tmp/foreign-buildroot-S5630"
 
-S_BASE_PARENT="$(mktemp -d /tmp/test-seed-S-parent-XXXXXX)"
+S_BASE_PARENT="$(_make_base S)"
 S_BASE="$S_BASE_PARENT/target"
 S_LANE="$(make_isolated_lane S-lane)"
-_TMPDIRS+=("$S_BASE_PARENT")
-printf 'RUSTFLAGS=\nINVOCATION=\n' > "$S_BASE_PARENT/.warm-base-meta"
 printf '%s' "$S_FOREIGN" > "${S_BASE}.buildroot"
 
 # A `cc`/`cxx_build`-shaped build dir: `output` carries an OUT_DIR-absolute
@@ -3605,21 +3520,17 @@ assert "S1c: rewritten root-output KEEPS its pre-sed mtime to the NANOSECOND ($S
 _s_make_fixture() {
     # <prefix> <output_touch_stamp> — echoes "<base>|<lane>|<delta_path>".
     #
-    # The base parent is minted via make_isolated_lane (i.e. under $_LANE_ROOT),
-    # NOT bare /tmp, for the SUBSHELL reason documented above _LANE_ROOT: every
-    # call site reads this function's stdout via command substitution
+    # The base parent (_make_base) and the lane (make_isolated_lane) are both
+    # minted under $_LANE_ROOT, NOT bare /tmp: every call site reads this
+    # function's stdout via command substitution
     # (IFS='|' read ... <<< "$(_s_make_fixture ...)"), so a `_TMPDIRS+=(...)`
-    # here would be silently discarded when the subshell exits and every base
-    # parent would leak into bare /tmp — measured litter, the same hazard tasks
-    # 5590/5609 hardened the rest of this file against (and the same resolution
-    # I_SC_BASE_PARENT uses at ~L1140). Anchoring on $_LANE_ROOT, which is
-    # already ONE _TMPDIRS entry reclaimed by the cleanup() EXIT trap, needs no
-    # registration from inside the subshell at all.
+    # here would be silently discarded when the subshell exits. Both
+    # constructors register nothing; the root, one _TMPDIRS entry reclaimed by
+    # the cleanup() EXIT trap, reclaims them.
     local prefix="$1" stamp="$2" parent base lane delta
-    parent="$(make_isolated_lane "$prefix-base")"
+    parent="$(_make_base "$prefix")"
     base="$parent/target"
     lane="$(make_isolated_lane "$prefix-lane")"
-    printf 'RUSTFLAGS=\nINVOCATION=\n' > "$parent/.warm-base-meta"
     printf '%s' "$S_FOREIGN" > "${base}.buildroot"
     mkdir -p "$base/debug/build/fakecc-1111"
     cat > "$base/debug/build/fakecc-1111/output" <<EOF
@@ -3752,14 +3663,12 @@ assert "S2f: sub-second abort names BOTH the output and the delta path on [error
 # gate and keeps asserting the accept path unchanged. That makes S3a/S3b the
 # below-threshold CONTROL for Block U's U1; see Block U for the refusal arms.
 # ─────────────────────────────────────────────────────────────────────────────
-S3_BASE_PARENT="$(mktemp -d /tmp/test-seed-S3-parent-XXXXXX)"
-S3_BASE="$S3_BASE_PARENT/target"
-S3_LANE="$(make_isolated_lane S3-lane)"
-_TMPDIRS+=("$S3_BASE_PARENT")
 # Sidecar deliberately carries NO BASE_COMMIT line; no ${S3_BASE}.basecommit
 # stamp is written; and no --base-commit flag is passed below. All three tiers
 # resolve empty.
-printf 'RUSTFLAGS=\nINVOCATION=\n' > "$S3_BASE_PARENT/.warm-base-meta"
+S3_BASE_PARENT="$(_make_base S3)"
+S3_BASE="$S3_BASE_PARENT/target"
+S3_LANE="$(make_isolated_lane S3-lane)"
 mkdir -p "$S3_BASE/debug"
 echo "artifact" > "$S3_BASE/debug/artifact.a"
 mkdir -p "$S3_LANE/src"
@@ -3826,12 +3735,10 @@ echo "--- Block T: run_helper_real stub-dir lifetime guard (task #5633) ---"
 # artifact + .warm-base-meta, and a lane with a NON-EMPTY target so seed
 # takes the rename-to-trash path and REIFY_TEST_PIN_RESEED_TRASH has
 # something to pin.
-T_BASE_PARENT="$(mktemp -d /tmp/test-seed-T-parent-XXXXXX)"
+T_BASE_PARENT="$(_make_base T)"
 T_BASE="$T_BASE_PARENT/target"
-_TMPDIRS+=("$T_BASE_PARENT")
 mkdir -p "$T_BASE/debug"
 echo "base artifact" > "$T_BASE/debug/base_artifact.a"
-printf 'RUSTFLAGS=\nINVOCATION=\n' > "$T_BASE_PARENT/.warm-base-meta"
 
 T_LANE="$(make_isolated_lane T-lane)"
 mkdir -p "$T_LANE/src"
@@ -4039,9 +3946,9 @@ _u_make_fixture() {
     # <prefix> <with_fingerprint:0|1> [fingerprint_parent_relpath] —
     # echoes "<base>|<lane>".
     #
-    # Base parent and lane are BOTH minted via make_isolated_lane (i.e. under
-    # $_LANE_ROOT), NOT bare /tmp, for the SUBSHELL reason documented above
-    # _s_make_fixture and _LANE_ROOT: every call site reads this function's
+    # Base parent and lane are BOTH minted under $_LANE_ROOT (by _make_base and
+    # make_isolated_lane), NOT bare /tmp, for the SUBSHELL reason documented
+    # above _s_make_fixture: every call site reads this function's
     # stdout via command substitution, so a `_TMPDIRS+=(...)` here would be
     # silently discarded when the subshell exits and every base parent would
     # leak into bare /tmp.
@@ -4051,13 +3958,13 @@ _u_make_fixture() {
     # drive the guard's -maxdepth 3 bound from both sides; nothing else should
     # need it.
     local prefix="$1" with_fingerprint="$2" fp_parent="${3:-debug}" parent base lane
-    parent="$(make_isolated_lane "$prefix-base")"
+    # All three base-resolution tiers deliberately empty: _make_base's default
+    # sidecar carries NO BASE_COMMIT line, no ${base}.basecommit stamp is
+    # written, and no --base-commit flag is passed (except by U2, which is the
+    # discriminator).
+    parent="$(_make_base "$prefix")"
     base="$parent/target"
     lane="$(make_isolated_lane "$prefix-lane")"
-    # All three base-resolution tiers deliberately empty: the sidecar carries NO
-    # BASE_COMMIT line, no ${base}.basecommit stamp is written, and no
-    # --base-commit flag is passed (except by U2, which is the discriminator).
-    printf 'RUSTFLAGS=\nINVOCATION=\n' > "$parent/.warm-base-meta"
     mkdir -p "$base/debug"
     echo "artifact" > "$base/debug/artifact.a"
     # ORDERING WITNESS for the guard's documented call position (before the
@@ -4568,12 +4475,10 @@ echo "--- Block V: detached trash-rm holds no caller FD (task #6219) ---"
 # first invocation, target/ holds the freshly cloned base content, which is
 # itself non-empty, so the second invocation takes the same rename-to-trash
 # path again.
-V_BASE_PARENT="$(mktemp -d /tmp/test-seed-V-parent-XXXXXX)"
+V_BASE_PARENT="$(_make_base V)"
 V_BASE="$V_BASE_PARENT/target"
-_TMPDIRS+=("$V_BASE_PARENT")
 mkdir -p "$V_BASE/debug"
 echo "base artifact" > "$V_BASE/debug/base_artifact.a"
-printf 'RUSTFLAGS=\nINVOCATION=\n' > "$V_BASE_PARENT/.warm-base-meta"
 
 V_LANE="$(make_isolated_lane V-lane)"
 mkdir -p "$V_LANE/target"
@@ -5563,7 +5468,7 @@ _assert_defined_in_test_helpers() {
         "$fn" "${src:-<undefined>}"
     return 1
 }
-for _r7_fn in make_isolated_lane _note_shared_trash_use _assert_no_shared_trash_use; do
+for _r7_fn in make_isolated_lane _make_base _note_shared_trash_use _assert_no_shared_trash_use; do
     assert "R7: the active $_r7_fn definition comes from tests/infra/test_helpers.sh (no local duplicate shadows the promoted helper)" \
         _assert_defined_in_test_helpers "$_r7_fn"
 done
@@ -5573,11 +5478,10 @@ done
 # ever reworded or moved. Redirects _SHARED_TRASH_DIR to an isolated lane's
 # OWN private sibling .reseed-trash for one real seed run (rather than
 # deliberately littering the real shared path once per suite run). ─────────
-R2_BASE_PARENT="$(make_isolated_lane R2-base)"
+R2_BASE_PARENT="$(_make_base R2)"
 R2_BASE="$R2_BASE_PARENT/target"
 mkdir -p "$R2_BASE/debug"
 echo "base artifact" > "$R2_BASE/debug/base_artifact.a"
-printf 'RUSTFLAGS=\nINVOCATION=\n' > "$R2_BASE_PARENT/.warm-base-meta"
 
 R2_LANE="$(make_isolated_lane R2-poscontrol)"
 mkdir -p "$R2_LANE/target"
@@ -5661,11 +5565,10 @@ assert "R5: a shared-trash-use append made inside a backgrounded subshell is vis
 # it and flake. Same technique I14 already uses to inspect the trash location.
 # ─────────────────────────────────────────────────────────────────────────────
 R8_STEM="$_LANE_LITTER_PREFIX"
-R8_BASE_PARENT="$(make_isolated_lane R8-base)"
+R8_BASE_PARENT="$(_make_base R8)"
 R8_BASE="$R8_BASE_PARENT/target"
 mkdir -p "$R8_BASE/debug"
 echo "base artifact" > "$R8_BASE/debug/base_artifact.a"
-printf 'RUSTFLAGS=\nINVOCATION=\n' > "$R8_BASE_PARENT/.warm-base-meta"
 
 R8_LANE="$(make_isolated_lane R8)"
 R8_PARENT="$(dirname "$R8_LANE")"
@@ -5751,11 +5654,9 @@ _SHARED_TRASH_DIR="$_SHARED_TRASH_DIR_SAVED_R8"
 echo ""
 echo "--- Block W: rerere disarm at lane cadence (task 6889) ---"
 
-W_BASE_PARENT="$(mktemp -d /tmp/test-seed-W-parent-XXXXXX)"
+W_BASE_PARENT="$(_make_base W)"
 W_BASE="$W_BASE_PARENT/target"
-_TMPDIRS+=("$W_BASE_PARENT")
 mkdir -p "$W_BASE"
-printf 'RUSTFLAGS=\nINVOCATION=\n' > "$W_BASE_PARENT/.warm-base-meta"
 
 # W1 (a): INVOKED on the --fresh-checkout path — the production ACQUIRE mode.
 W_LANE1="$(make_isolated_lane W-fresh)"
@@ -6038,12 +5939,10 @@ git -C "$X_LANE" add -A
 git -C "$X_LANE" commit -q -m "init"
 
 # Base: real artifact + sidecar so the cp stub has something to clone.
-X_BASE_PARENT="$(mktemp -d /tmp/test-seed-X-base-XXXXXX)"
+X_BASE_PARENT="$(_make_base X)"
 X_BASE="$X_BASE_PARENT/target"
-_TMPDIRS+=("$X_BASE_PARENT")
 mkdir -p "$X_BASE/debug"
 echo "base artifact" > "$X_BASE/debug/base_artifact.a"
-printf 'RUSTFLAGS=\nINVOCATION=\n' > "$X_BASE_PARENT/.warm-base-meta"
 
 # Non-empty pre-existing target/ → the replace path, not the create path.
 mkdir -p "$X_LANE/target/debug"
