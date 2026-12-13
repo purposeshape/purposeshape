@@ -27,6 +27,7 @@ from types import MappingProxyType
 from reify_verify.diagnostics import ERROR
 from reify_verify.invocation import Action, Scope
 from reify_verify.narrowing import Narrowing
+from reify_verify.phase import Phase
 from reify_verify.policy import (
     HeavyPartition,
     Profile,
@@ -115,34 +116,6 @@ class StepKind(Enum):
         if self in (StepKind.MAIN_SHELL, StepKind.SENTINEL):
             return Execution.STRUCTURAL
         return Execution.RENDER
-
-
-class Phase(Enum):
-    """A step's ledger phase; the values are scripts/verify-ledger.py's Phase values, verbatim."""
-
-    TEST_SLOT_ACQUIRE = "test_slot_acquire"
-    TEST_SLOT_RELEASE = "test_slot_release"
-    RELEASE_SKIP_MARKER = "release_skip_marker"
-    INFRA_POOL = "infra_pool"
-    INFRA_SELECTIVE = "infra_selective"
-    INFRA_STATIC = "infra_static"
-    GUI_FEATURE_NEXTEST = "gui_feature_nextest"
-    RELEASE_NEXTEST = "release_nextest"
-    DEBUG_NEXTEST = "debug_nextest"
-    CLIPPY = "clippy"
-    GUI_FEATURE_CHECK = "gui_feature_check"
-    CARGO_CHECK = "cargo_check"
-    RELEASE_PREBUILD = "release_prebuild"
-    CARGO_OTHER = "cargo_other"
-    PSI_GATE = "psi_gate"
-    COMPILE_GATE = "compile_gate"
-    GUI_NODE_LAUNCH = "gui_node_launch"
-    GUI_NODE_JOIN = "gui_node_join"
-    GUI_NODE = "gui_node"
-    POSTFLIGHT = "postflight"
-    BOOKKEEPING = "bookkeeping"
-    PREFLIGHT = "preflight"
-    OTHER = "other"
 
 
 class Launcher(Enum):
@@ -462,6 +435,11 @@ class Step:
             raise ValueError(
                 f"Step: a {self.kind.value} step cannot hold a "
                 f"{type(self.command).__name__} command (allowed: {names})"
+            )
+        if self.phase.cargo_bearing != (self.kind is StepKind.CARGO):
+            raise ValueError(
+                f"Step: a {StepKind.CARGO.value} step carries a cargo-bearing phase and no other "
+                f"step does (kind={self.kind.value}, phase={self.phase.value})"
             )
         if self.defers_failure and self.kind is not StepKind.CARGO:
             raise ValueError(

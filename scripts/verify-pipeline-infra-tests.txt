@@ -1246,15 +1246,14 @@ tests/infra/cargo_metadata_replay.py    tests/infra/test_verify_executor_contrac
 tests/infra/cargo_metadata_replay.py    tests/infra/test_verify_plan_structure.sh
 
 # S18 ζ (#9112; PRD verify-structured-plan-and-role-table D8, D13): the plan-cases member, which
-# holds the premises the retired plan-parity members (#9098, #9099) checked. Its own .py, the
-# helpers it imports and the ledger whose classify it reads select its wrapper; scripts/verify.sh,
+# holds the premises the retired plan-parity members (#9098, #9099) checked. Its own .py and the
+# helpers it imports select its wrapper; scripts/verify.sh,
 # scripts/verify.py and the package modules select it through their tests/infra/test_verify_*.sh rows.
 tests/infra/test_verify_plan_cases.py    tests/infra/test_verify_plan_cases.sh
 tests/infra/verify_scenarios.py    tests/infra/test_verify_plan_cases.sh
 tests/infra/scope_record_harness.py    tests/infra/test_verify_plan_cases.sh
 tests/infra/tree_under_test.py    tests/infra/test_verify_plan_cases.sh
 tests/infra/verify_ledger_env.py    tests/infra/test_verify_plan_cases.sh
-scripts/verify-ledger.py    tests/infra/test_verify_plan_cases.sh
 # The plan-model unit member: its own .py and the helpers it imports, the clone harness included,
 # select its wrapper; the package modules select it through their tests/infra/test_verify_*.sh rows.
 tests/infra/test_verify_plan_model.py    tests/infra/test_verify_plan_model.sh
@@ -1263,6 +1262,8 @@ tests/infra/tree_under_test.py    tests/infra/test_verify_plan_model.sh
 tests/infra/verify_ledger_env.py    tests/infra/test_verify_plan_model.sh
 scripts/reify_verify/plan.py    tests/infra/test_verify_*.sh
 scripts/reify_verify/plan.py    tests/infra/test_verify_policy.sh
+scripts/reify_verify/phase.py    tests/infra/test_verify_*.sh
+scripts/reify_verify/phase.py    tests/infra/test_verify_policy.sh
 scripts/reify_verify/render.py    tests/infra/test_verify_*.sh
 scripts/reify_verify/render.py    tests/infra/test_verify_policy.sh
 scripts/reify_verify/build.py    tests/infra/test_verify_*.sh
@@ -1326,6 +1327,8 @@ scripts/reify_verify/sweep.py    tests/infra/test_verify_*.sh
 scripts/reify_verify/sweep.py    tests/infra/test_verify_policy.sh
 scripts/reify_verify/journal.py    tests/infra/test_verify_*.sh
 scripts/reify_verify/journal.py    tests/infra/test_verify_policy.sh
+scripts/reify_verify/journalplan.py    tests/infra/test_verify_*.sh
+scripts/reify_verify/journalplan.py    tests/infra/test_verify_policy.sh
 scripts/reify_verify/confirm.py    tests/infra/test_verify_*.sh
 scripts/reify_verify/confirm.py    tests/infra/test_verify_policy.sh
 # B5's semaphore half (test_verify_policy.py's TestSemaphoreExemption) pins the lib's role contract
