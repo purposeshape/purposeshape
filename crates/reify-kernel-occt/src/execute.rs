@@ -15,8 +15,8 @@ use crate::floor_constants::RUST_AXIS_MAG_SQ_MIN;
 use crate::history;
 use crate::op_args::{
     extract_f64, extract_length_f64, validate_all_positive_finite, validate_extrude_distance,
-    validate_loft_profile_count, validate_pipe_start_tangent, validate_positive_finite,
-    validate_revolve_params,
+    validate_loft_profile_count, validate_pipe_start_tangent, validate_plane_normal,
+    validate_positive_finite, validate_revolve_params,
 };
 use crate::shape_store::{ReprPolicy, ShapeStore, SubShapeKind};
 use crate::sweep_pose::validate_sweep_pose;
@@ -148,6 +148,7 @@ pub(crate) fn draft_faces(
     plane_normal: [f64; 3],
     faces: &[GeometryHandleId],
 ) -> Result<GeometryHandle, GeometryError> {
+    validate_plane_normal(plane_normal, "draft")?;
     if faces.is_empty() {
         return Err(GeometryError::OperationFailed(
             "draft_faces: face selection must be non-empty \
@@ -515,23 +516,7 @@ pub(crate) fn execute(
             plane_normal,
         } => {
             let shape = store.get(*target)?;
-            // Validate plane normal is non-zero
-            let mag_sq = plane_normal[0] * plane_normal[0]
-                + plane_normal[1] * plane_normal[1]
-                + plane_normal[2] * plane_normal[2];
-            if !plane_normal[0].is_finite()
-                || !plane_normal[1].is_finite()
-                || !plane_normal[2].is_finite()
-            {
-                return Err(GeometryError::OperationFailed(
-                    "mirror plane normal must be a finite non-zero vector".into(),
-                ));
-            }
-            if mag_sq < RUST_AXIS_MAG_SQ_MIN {
-                return Err(GeometryError::OperationFailed(
-                    "mirror plane normal must not be zero-length".into(),
-                ));
-            }
+            validate_plane_normal(*plane_normal, "mirror")?;
             let built = ffi::ffi::mirror_shape(
                 shape,
                 plane_origin[0],
@@ -567,6 +552,7 @@ pub(crate) fn execute(
             // unconverted; this line is where the dimension tag is
             // discarded. Contract: `GeometryOp::Draft.angle` (INV-AD-4).
             let angle_rad = extract_f64(angle)?;
+            validate_plane_normal(*plane_normal, "draft")?;
             if faces.is_empty() {
                 // 3-arg / empty-selection back-compat: draft ALL draftable
                 // faces (unchanged path). Shape stored after the match.
