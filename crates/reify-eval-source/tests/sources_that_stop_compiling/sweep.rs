@@ -7,6 +7,7 @@ use std::path::Path;
 use reify_eval_source::SourceRefusal;
 
 use crate::compiles::{self, Compile, Existing, Guarded};
+use crate::meaning::MeaningTest;
 use crate::own_diagnostics::{Attribution, Refusal};
 use crate::rulings::{Ruling, ruling};
 use crate::tracked::{self, StdlibModules};
@@ -79,11 +80,21 @@ pub enum UnexplainedKind {
     Panicked { compile: Compile, message: String },
 }
 
+/// A file of part 2 under one test, with the lines that meet it.
+#[derive(Debug)]
+pub struct PartTwoRow {
+    pub path: String,
+    pub test: MeaningTest,
+    pub lines: Vec<usize>,
+    pub also_in_part_one: bool,
+}
+
 /// What a sweep of one repository found.
 #[derive(Debug, Default)]
 pub struct Sweep {
     pub census: Census,
     pub part_one: Vec<PartOneRow>,
+    pub part_two: Vec<PartTwoRow>,
     pub unexplained: Vec<Unexplained>,
 }
 

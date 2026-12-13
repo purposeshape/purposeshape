@@ -9,8 +9,10 @@
 
 mod compiles;
 mod fixture_tree;
+mod meaning;
 mod own_diagnostics;
 mod part_one_tests;
+mod part_two_tests;
 mod rulings;
 mod sweep;
 mod the_list;
