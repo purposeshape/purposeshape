@@ -54,7 +54,10 @@ impl ReachedFunctions {
 
 /// `function` with each constructor node naming its definition by path
 /// text, as `module`, which declares the function, binds the name.
-fn named_in(function: &CompiledFunction, module: &ModuleContext<'_>) -> CompiledFunction {
+pub(crate) fn named_in(
+    function: &CompiledFunction,
+    module: &ModuleContext<'_>,
+) -> CompiledFunction {
     let constructors: HashMap<&str, DefinitionName> = module
         .constructors()
         .map(|(written, target)| (written, target.name))
