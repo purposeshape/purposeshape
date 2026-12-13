@@ -53,6 +53,9 @@ use std::time::Duration;
 use serde_json::{json, Value};
 
 use crate::mcp_handshake::check_initialize_response;
+use crate::source_shape::{
+    CfgGate, TEST_ONLY_STRICT, allow_dead_code_attr, g_allow_marker_for, leading_block,
+};
 use crate::{
     ChangedSymbol, DeadSymbol, DeclSuppression, JCodemunchCallFailed, JCodemunchOps,
     SymbolReference, UntestedSymbol,
@@ -1097,13 +1100,16 @@ fn decl_line_out_of_range(decl_line_1based: usize, line_count: usize) -> bool {
 /// collapsing them is what let an unlocatable declaration read as "the
 /// author declined every opt-out".
 ///
-/// Scans upward from the line immediately above `decl_line_1based` over
-/// lines that are: attribute lines (`#[...]`), line-comments (`//`), or
-/// doc-comment lines (`///` or `//!`). Stops at the first non-matching line.
+/// Reads the declaration's [`leading_block`] — the contiguous attribute and
+/// comment lines directly above it — through `source_shape`'s recognisers:
 ///
-/// - `has_allow_dead_code` — an attribute contains `allow(` and `dead_code`
-/// - `has_cfg_test` — an attribute contains `cfg(test)`
-/// - `g_allow_marker` — first `// G-allow: <reason>` with non-blank reason
+/// - `has_allow_dead_code` — a line [`allow_dead_code_attr`] accepts
+///   (`#[allow(.. dead_code ..)]`, or the `#[cfg_attr(_, allow(..))]` form);
+/// - `has_cfg_test` — a line whose leading attribute [`TEST_ONLY_STRICT`]
+///   admits (`#[cfg(test)]`);
+/// - `g_allow_marker` — [`g_allow_marker_for`]: the nearest whole-line
+///   `// G-allow:` or `/// G-allow:` marker with a non-blank body, trimmed.
+///   `scripts/audit-orphan-producers.sh` applies the same grammar.
 ///
 /// `decl_line_1based` arrives verbatim off the jcodemunch wire as
 /// [`ChangedSymbol::line`](crate::ChangedSymbol::line) and is UNTRUSTED: it
@@ -1125,65 +1131,15 @@ fn extract_suppression(lines: &[String], decl_line_1based: usize) -> Option<Decl
     if decl_line_out_of_range(decl_line_1based, lines.len()) {
         return None;
     }
-    let decl_idx = decl_line_1based - 1; // 0-based
-    let mut has_allow_dead_code = false;
-    let mut has_cfg_test = false;
-    let mut g_allow_marker: Option<String> = None;
-
-    // Walk upward from the line above the declaration
-    let mut idx = decl_idx;
-    loop {
-        if idx == 0 {
-            break;
-        }
-        idx -= 1;
-        let line = lines[idx].trim();
-        if is_attr_or_comment(line) {
-            // Check for allow(dead_code)
-            if line.starts_with("#[") && line.contains("allow(") && line.contains("dead_code") {
-                has_allow_dead_code = true;
-            }
-            // Check for cfg(test)
-            if line.starts_with("#[") && line.contains("cfg(test)") {
-                has_cfg_test = true;
-            }
-            // Check for G-allow marker
-            if g_allow_marker.is_none()
-                && let Some(reason) = extract_g_allow(line)
-            {
-                g_allow_marker = Some(reason);
-            }
-        } else {
-            break;
-        }
-    }
-
+    let above = &lines[..decl_line_1based - 1];
+    let block = leading_block(above);
     Some(DeclSuppression {
-        has_allow_dead_code,
-        has_cfg_test,
-        g_allow_marker,
+        has_allow_dead_code: block.iter().any(|line| allow_dead_code_attr(line).is_some()),
+        has_cfg_test: block
+            .iter()
+            .any(|line| TEST_ONLY_STRICT.admits(CfgGate::classify(line))),
+        g_allow_marker: g_allow_marker_for(above).map(str::to_owned),
     })
-}
-
-fn is_attr_or_comment(line: &str) -> bool {
-    // Stop scanning at blank lines — the block must be contiguous.
-    line.starts_with("#[") || line.starts_with("//")
-}
-
-/// Extract a `// G-allow: <reason>` marker from a comment line.
-///
-/// Requires non-blank reason text (mirrors `scripts/audit-orphan-producers.sh`'s
-/// `G_ALLOW_RE` pattern, `//\s*G-allow:\s*(.+)`, where `(.+)` is non-empty).
-fn extract_g_allow(line: &str) -> Option<String> {
-    // Match `//\s*G-allow:\s*(.+)` — non-blank capture
-    let rest = line.strip_prefix("//")?;
-    let rest = rest.trim_start();
-    let rest = rest.strip_prefix("G-allow:")?;
-    let reason = rest.trim_start();
-    if reason.is_empty() {
-        return None;
-    }
-    Some(reason.to_string())
 }
 
 // -----------------------------------------------------------------------
