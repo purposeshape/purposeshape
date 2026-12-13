@@ -1,7 +1,7 @@
 use super::*;
 use crate::value::test_fixtures::{
     make_affine_identity, make_axis, make_bbox, make_direction, make_frame, make_plane,
-    make_point3_max, make_point3_min, make_range, make_transform, orient,
+    make_point3_length, make_point3_max, make_range, make_transform, orient,
 };
 use reify_core::dimension::DimensionVector;
 use std::collections::{BTreeMap, BTreeSet};
@@ -516,7 +516,7 @@ fn value_direction_display_round_trips_bits() {
 
 #[test]
 fn value_bbox_display() {
-    let bbox = make_bbox(make_point3_min(), make_point3_max());
+    let bbox = make_bbox(make_point3_length(), make_point3_max());
     let s = format!("{}", bbox);
     assert!(
         s.starts_with("bbox("),

@@ -1,7 +1,9 @@
 //! Fixtures shared by more than one of `value`'s test modules.
 
+use super::sampled_field::{InterpolationKind, SampledField, SampledGridKind};
+use super::selector::GeometryHandleRef;
+use super::value_type::Value;
 use crate::geometry_id::GeometryHandleId;
-use crate::value::{GeometryHandleRef, InterpolationKind, SampledField, SampledGridKind, Value};
 use reify_core::identity::RealizationNodeId;
 
 /// Build a GeometryHandleRef with the given fields (realized, Some-wrapped).
@@ -82,18 +84,6 @@ pub(super) fn make_plane(origin: Value, normal: Value) -> Value {
     }
 }
 
-pub(super) fn make_point3_origin() -> Value {
-    Value::Point(vec![
-        Value::length(1.0),
-        Value::length(2.0),
-        Value::length(3.0),
-    ])
-}
-
-pub(super) fn make_normal_z() -> Value {
-    Value::Vector(vec![Value::Real(0.0), Value::Real(0.0), Value::Real(1.0)])
-}
-
 pub(super) fn make_axis(origin: Value, direction: Value) -> Value {
     Value::Axis {
         origin: Box::new(origin),
@@ -101,7 +91,7 @@ pub(super) fn make_axis(origin: Value, direction: Value) -> Value {
     }
 }
 
-pub(super) fn make_direction_z() -> Value {
+pub(super) fn make_vector3_unit_z() -> Value {
     Value::Vector(vec![Value::Real(0.0), Value::Real(0.0), Value::Real(1.0)])
 }
 
@@ -117,14 +107,6 @@ pub(super) fn make_bbox(min: Value, max: Value) -> Value {
         min: Box::new(min),
         max: Box::new(max),
     }
-}
-
-pub(super) fn make_point3_min() -> Value {
-    Value::Point(vec![
-        Value::length(1.0),
-        Value::length(2.0),
-        Value::length(3.0),
-    ])
 }
 
 pub(super) fn make_point3_max() -> Value {

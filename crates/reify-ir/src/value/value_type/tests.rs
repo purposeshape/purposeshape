@@ -1,10 +1,9 @@
 use super::*;
 use crate::value::LeafQuery;
 use crate::value::test_fixtures::{
-    make_affine_identity, make_axis, make_bbox, make_direction, make_direction_z, make_frame,
-    make_normal_z, make_orientation_identity, make_plane, make_point3_length, make_point3_max,
-    make_point3_min, make_point3_origin, make_transform, make_vector3_length, orient,
-    sample_field_1d_fixture,
+    make_affine_identity, make_axis, make_bbox, make_direction, make_frame,
+    make_orientation_identity, make_plane, make_point3_length, make_point3_max, make_transform,
+    make_vector3_length, make_vector3_unit_z, orient, sample_field_1d_fixture,
 };
 use reify_core::hash::ContentHash;
 use reify_core::ty::SelectorKind;
@@ -1071,8 +1070,8 @@ fn value_affine_map_infer_type_returns_affine_map_3() {
 
 #[test]
 fn value_plane_construction() {
-    let origin = make_point3_origin();
-    let normal = make_normal_z();
+    let origin = make_point3_length();
+    let normal = make_vector3_unit_z();
     let plane = make_plane(origin.clone(), normal.clone());
     match plane {
         Value::Plane {
@@ -1088,7 +1087,7 @@ fn value_plane_construction() {
 
 #[test]
 fn value_plane_dimension_dimensionless() {
-    let plane = make_plane(make_point3_origin(), make_normal_z());
+    let plane = make_plane(make_point3_length(), make_vector3_unit_z());
     assert_eq!(plane.dimension(), DimensionVector::DIMENSIONLESS);
 }
 
@@ -1096,8 +1095,8 @@ fn value_plane_dimension_dimensionless() {
 
 #[test]
 fn value_axis_construction() {
-    let origin = make_point3_origin();
-    let direction = make_direction_z();
+    let origin = make_point3_length();
+    let direction = make_vector3_unit_z();
     let axis = make_axis(origin.clone(), direction.clone());
     match axis {
         Value::Axis {
@@ -1113,7 +1112,7 @@ fn value_axis_construction() {
 
 #[test]
 fn value_axis_dimension_dimensionless() {
-    let axis = make_axis(make_point3_origin(), make_direction_z());
+    let axis = make_axis(make_point3_length(), make_vector3_unit_z());
     assert_eq!(axis.dimension(), DimensionVector::DIMENSIONLESS);
 }
 
@@ -1147,7 +1146,7 @@ fn value_direction_dimension_dimensionless() {
 
 #[test]
 fn value_bbox_construction() {
-    let min = make_point3_min();
+    let min = make_point3_length();
     let max = make_point3_max();
     let bbox = make_bbox(min.clone(), max.clone());
     match bbox {
@@ -1161,7 +1160,7 @@ fn value_bbox_construction() {
 
 #[test]
 fn value_bbox_dimension_dimensionless() {
-    let bbox = make_bbox(make_point3_min(), make_point3_max());
+    let bbox = make_bbox(make_point3_length(), make_point3_max());
     assert_eq!(bbox.dimension(), DimensionVector::DIMENSIONLESS);
 }
 

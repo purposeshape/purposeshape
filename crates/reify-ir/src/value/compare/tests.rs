@@ -1,10 +1,9 @@
 use super::*;
 use crate::expr::CompiledExpr;
 use crate::value::test_fixtures::{
-    make_affine_identity, make_axis, make_bbox, make_direction, make_direction_z, make_frame,
-    make_normal_z, make_orientation_identity, make_plane, make_point3_length, make_point3_max,
-    make_point3_min, make_point3_origin, make_range, make_transform, make_vector3_length, orient,
-    sample_field_1d_fixture,
+    make_affine_identity, make_axis, make_bbox, make_direction, make_frame,
+    make_orientation_identity, make_plane, make_point3_length, make_point3_max, make_range,
+    make_transform, make_vector3_length, make_vector3_unit_z, orient, sample_field_1d_fixture,
 };
 use crate::value::{FieldSourceKind, Satisfaction, StructureInstanceData};
 use reify_core::dimension::DimensionVector;
@@ -3269,41 +3268,41 @@ fn value_affine_map_ord_same_linear_compare_translation() {
 
 #[test]
 fn value_plane_partial_eq_same() {
-    let p1 = make_plane(make_point3_origin(), make_normal_z());
-    let p2 = make_plane(make_point3_origin(), make_normal_z());
+    let p1 = make_plane(make_point3_length(), make_vector3_unit_z());
+    let p2 = make_plane(make_point3_length(), make_vector3_unit_z());
     assert_eq!(p1, p2);
 }
 
 #[test]
 fn value_plane_partial_eq_different() {
-    let p1 = make_plane(make_point3_origin(), make_normal_z());
+    let p1 = make_plane(make_point3_length(), make_vector3_unit_z());
     let normal_x = Value::Vector(vec![Value::Real(1.0), Value::Real(0.0), Value::Real(0.0)]);
-    let p2 = make_plane(make_point3_origin(), normal_x);
+    let p2 = make_plane(make_point3_length(), normal_x);
     assert_ne!(p1, p2);
 }
 
 #[test]
 fn value_plane_partial_eq_different_origin() {
-    let p1 = make_plane(make_point3_origin(), make_normal_z());
+    let p1 = make_plane(make_point3_length(), make_vector3_unit_z());
     let alt_origin = Value::Point(vec![
         Value::length(9.0),
         Value::length(2.0),
         Value::length(3.0),
     ]);
-    let p2 = make_plane(alt_origin, make_normal_z());
+    let p2 = make_plane(alt_origin, make_vector3_unit_z());
     assert_ne!(p1, p2);
 }
 
 #[test]
 fn value_plane_content_hash_deterministic() {
-    let p1 = make_plane(make_point3_origin(), make_normal_z());
-    let p2 = make_plane(make_point3_origin(), make_normal_z());
+    let p1 = make_plane(make_point3_length(), make_vector3_unit_z());
+    let p2 = make_plane(make_point3_length(), make_vector3_unit_z());
     assert_eq!(p1.content_hash(), p2.content_hash());
 }
 
 #[test]
 fn value_plane_content_hash_no_collision_with_transform() {
-    let plane = make_plane(make_point3_origin(), make_normal_z());
+    let plane = make_plane(make_point3_length(), make_vector3_unit_z());
     let transform = make_transform(make_orientation_identity(), make_vector3_length());
     assert_ne!(plane.content_hash(), transform.content_hash());
 }
@@ -3311,7 +3310,7 @@ fn value_plane_content_hash_no_collision_with_transform() {
 #[test]
 fn value_plane_ord_cross_type() {
     // Plane type_tag=22 > Transform type_tag=21
-    let plane = make_plane(make_point3_origin(), make_normal_z());
+    let plane = make_plane(make_point3_length(), make_vector3_unit_z());
     let transform = make_transform(make_orientation_identity(), make_vector3_length());
     assert!(plane > transform);
 }
@@ -3320,42 +3319,42 @@ fn value_plane_ord_cross_type() {
 
 #[test]
 fn value_axis_partial_eq_same() {
-    let a1 = make_axis(make_point3_origin(), make_direction_z());
-    let a2 = make_axis(make_point3_origin(), make_direction_z());
+    let a1 = make_axis(make_point3_length(), make_vector3_unit_z());
+    let a2 = make_axis(make_point3_length(), make_vector3_unit_z());
     assert_eq!(a1, a2);
 }
 
 #[test]
 fn value_axis_partial_eq_different() {
-    let a1 = make_axis(make_point3_origin(), make_direction_z());
+    let a1 = make_axis(make_point3_length(), make_vector3_unit_z());
     let dir_x = Value::Vector(vec![Value::Real(1.0), Value::Real(0.0), Value::Real(0.0)]);
-    let a2 = make_axis(make_point3_origin(), dir_x);
+    let a2 = make_axis(make_point3_length(), dir_x);
     assert_ne!(a1, a2);
 }
 
 #[test]
 fn value_axis_partial_eq_different_origin() {
-    let a1 = make_axis(make_point3_origin(), make_direction_z());
+    let a1 = make_axis(make_point3_length(), make_vector3_unit_z());
     let alt_origin = Value::Point(vec![
         Value::length(9.0),
         Value::length(2.0),
         Value::length(3.0),
     ]);
-    let a2 = make_axis(alt_origin, make_direction_z());
+    let a2 = make_axis(alt_origin, make_vector3_unit_z());
     assert_ne!(a1, a2);
 }
 
 #[test]
 fn value_axis_content_hash_deterministic() {
-    let a1 = make_axis(make_point3_origin(), make_direction_z());
-    let a2 = make_axis(make_point3_origin(), make_direction_z());
+    let a1 = make_axis(make_point3_length(), make_vector3_unit_z());
+    let a2 = make_axis(make_point3_length(), make_vector3_unit_z());
     assert_eq!(a1.content_hash(), a2.content_hash());
 }
 
 #[test]
 fn value_axis_content_hash_no_collision_with_plane() {
-    let axis = make_axis(make_point3_origin(), make_direction_z());
-    let plane = make_plane(make_point3_origin(), make_normal_z());
+    let axis = make_axis(make_point3_length(), make_vector3_unit_z());
+    let plane = make_plane(make_point3_length(), make_vector3_unit_z());
     // Plane tag=22, Axis tag=23 — distinct even if fields match
     assert_ne!(axis.content_hash(), plane.content_hash());
 }
@@ -3363,8 +3362,8 @@ fn value_axis_content_hash_no_collision_with_plane() {
 #[test]
 fn value_axis_ord_cross_type() {
     // Axis type_tag=23 > Plane type_tag=22
-    let axis = make_axis(make_point3_origin(), make_direction_z());
-    let plane = make_plane(make_point3_origin(), make_normal_z());
+    let axis = make_axis(make_point3_length(), make_vector3_unit_z());
+    let plane = make_plane(make_point3_length(), make_vector3_unit_z());
     assert!(axis > plane);
 }
 
@@ -3411,7 +3410,7 @@ fn value_direction_partial_eq_different() {
 fn value_direction_partial_eq_not_axis() {
     // (e) Direction is a distinct variant from Axis (cross-variant => not equal)
     let dir = make_direction(0.0, 0.0, 1.0);
-    let axis = make_axis(make_point3_origin(), make_direction_z());
+    let axis = make_axis(make_point3_length(), make_vector3_unit_z());
     assert_ne!(dir, axis);
 }
 
@@ -3437,8 +3436,8 @@ fn value_direction_ord_cross_type() {
     // no overlap) from Plane/Axis/Orientation. Direction's tag is the current
     // max, so it sorts after all three.
     let dir = make_direction(1.0, 0.0, 0.0);
-    let plane = make_plane(make_point3_origin(), make_normal_z());
-    let axis = make_axis(make_point3_origin(), make_direction_z());
+    let plane = make_plane(make_point3_length(), make_vector3_unit_z());
+    let axis = make_axis(make_point3_length(), make_vector3_unit_z());
     let orientation = orient(1.0, 0.0, 0.0, 0.0);
     assert!(dir > plane);
     assert!(dir > axis);
@@ -3461,26 +3460,26 @@ fn value_direction_content_hash_separates_distinct_directions() {
 
 #[test]
 fn value_bbox_partial_eq_same() {
-    let b1 = make_bbox(make_point3_min(), make_point3_max());
-    let b2 = make_bbox(make_point3_min(), make_point3_max());
+    let b1 = make_bbox(make_point3_length(), make_point3_max());
+    let b2 = make_bbox(make_point3_length(), make_point3_max());
     assert_eq!(b1, b2);
 }
 
 #[test]
 fn value_bbox_partial_eq_different() {
-    let b1 = make_bbox(make_point3_min(), make_point3_max());
+    let b1 = make_bbox(make_point3_length(), make_point3_max());
     let max2 = Value::Point(vec![
         Value::length(5.0),
         Value::length(6.0),
         Value::length(9.0),
     ]);
-    let b2 = make_bbox(make_point3_min(), max2);
+    let b2 = make_bbox(make_point3_length(), max2);
     assert_ne!(b1, b2);
 }
 
 #[test]
 fn value_bbox_partial_eq_different_min() {
-    let b1 = make_bbox(make_point3_min(), make_point3_max());
+    let b1 = make_bbox(make_point3_length(), make_point3_max());
     let min2 = Value::Point(vec![
         Value::length(9.0),
         Value::length(2.0),
@@ -3492,15 +3491,15 @@ fn value_bbox_partial_eq_different_min() {
 
 #[test]
 fn value_bbox_content_hash_deterministic() {
-    let b1 = make_bbox(make_point3_min(), make_point3_max());
-    let b2 = make_bbox(make_point3_min(), make_point3_max());
+    let b1 = make_bbox(make_point3_length(), make_point3_max());
+    let b2 = make_bbox(make_point3_length(), make_point3_max());
     assert_eq!(b1.content_hash(), b2.content_hash());
 }
 
 #[test]
 fn value_bbox_content_hash_no_collision_with_axis() {
-    let bbox = make_bbox(make_point3_min(), make_point3_max());
-    let axis = make_axis(make_point3_origin(), make_direction_z());
+    let bbox = make_bbox(make_point3_length(), make_point3_max());
+    let axis = make_axis(make_point3_length(), make_vector3_unit_z());
     // BoundingBox tag=24, Axis tag=23 — distinct
     assert_ne!(bbox.content_hash(), axis.content_hash());
 }
@@ -3508,8 +3507,8 @@ fn value_bbox_content_hash_no_collision_with_axis() {
 #[test]
 fn value_bbox_ord_cross_type() {
     // BoundingBox type_tag=24 > Axis type_tag=23
-    let bbox = make_bbox(make_point3_min(), make_point3_max());
-    let axis = make_axis(make_point3_origin(), make_direction_z());
+    let bbox = make_bbox(make_point3_length(), make_point3_max());
+    let axis = make_axis(make_point3_length(), make_vector3_unit_z());
     assert!(bbox > axis);
 }
 
