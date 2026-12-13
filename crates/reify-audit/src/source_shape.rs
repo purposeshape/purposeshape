@@ -514,6 +514,16 @@ pub fn g_allow_marker_for<S: AsRef<str>>(above: &[S]) -> Option<&str> {
         .find_map(|line| g_allow_body(line.as_ref()))
 }
 
+/// The text after a `dead_code`-allowing attribute.
+pub fn allow_dead_code_attr(_line: &str) -> Option<&str> {
+    None
+}
+
+/// `true` when `content` declares the item `path_item`.
+pub fn declares_item(_content: &str, _path_item: &str) -> bool {
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1094,5 +1104,135 @@ mod tests {
             crate::scan_util::allow_marker_body("// G-allow: -", "G-allow:"),
             None
         );
+    }
+    // -- allow_dead_code_attr -----------------------------------------------
+
+    /// Positive pins, the attribute's tail returned verbatim. The first is
+    /// shaped after `crates/reify-eval/src/engine_build.rs`'s real line.
+    #[test]
+    fn allow_dead_code_attr_returns_the_tail_after_the_attribute() {
+        for (line, tail) in [
+            (
+                "#[allow(dead_code)] // production wiring pending task #4744 (volume-mesh)",
+                " // production wiring pending task #4744 (volume-mesh)",
+            ),
+            (
+                "    #[allow(dead_code)] // consumed by #4744 step-20",
+                " // consumed by #4744 step-20",
+            ),
+            (
+                "#[allow(dead_code, unused_variables)] // pending #1234",
+                " // pending #1234",
+            ),
+            (
+                "#[allow( unused_variables , dead_code )]   // pending #1234",
+                "   // pending #1234",
+            ),
+            ("#[allow(dead_code)]", ""),
+            ("#[allow(dead_code)]   ", "   "),
+            ("#[allow(dead_code)] pub fn f() {}", " pub fn f() {}"),
+            ("#[cfg_attr(not(test), allow(dead_code))]", ""),
+            (
+                "#[cfg_attr(feature = \"x\", allow(unused, dead_code))] // r",
+                " // r",
+            ),
+        ] {
+            assert_eq!(allow_dead_code_attr(line), Some(tail), "{line:?}");
+        }
+    }
+
+    /// Negative pins. The `///` / `//!` rows are load-bearing: shaped after
+    /// `crates/reify-core/src/diagnostics.rs`, a doc comment that merely
+    /// MENTIONS the attribute, which must never read as one.
+    #[test]
+    fn allow_dead_code_attr_rejects_all_but_a_dead_code_allow() {
+        for line in [
+            "/// This function is `#[allow(dead_code)]` pending the wiring",
+            "//! module prose about `#[allow(dead_code)]` pending work",
+            "#[allow(unused)]  // pending #1234",
+            "#[allow(deprecated)] // dead_code appears only in prose here",
+            "#[allow(dead_codex)] // pending #1234",
+            "#[allow(dead_codex)]",
+            "#[cfg_attr(feature = \"dead_code\", allow(unused))]",
+            "#![allow(dead_code)]",
+            "let x = 1; // pending #1234",
+        ] {
+            assert_eq!(allow_dead_code_attr(line), None, "{line:?}");
+        }
+    }
+
+    // -- declares_item ------------------------------------------------------
+
+    /// A file declaring one of each item shape, used by both item tests.
+    const ITEMS: &str = r#"
+fn free() {}
+pub(crate) async fn fetch(x: u32) -> u32 {
+    x
+}
+pub struct Widget;
+enum Shape {
+    Round,
+}
+pub trait Kernel {}
+type Alias = u32;
+const LIMIT: usize = 3;
+static mut COUNTER: u32 = 0;
+mod inner {}
+macro_rules! make_thing {
+    () => {};
+}
+impl Widget {
+    pub fn build(&self) {}
+}
+impl<T> Holder<T> {
+    fn take(self) -> T {
+        self.0
+    }
+}
+impl Kernel for Widget {
+    fn eval(&self) {}
+}
+fn helper() {}
+// fn ghost() {}
+/* struct Phantom; */
+const S: &str = "fn spectre() {}";
+struct FooBar;
+"#;
+
+    #[test]
+    fn declares_item_finds_every_item_shape() {
+        for item in [
+            "free",
+            "fetch",
+            "Widget",
+            "Shape",
+            "Kernel",
+            "Alias",
+            "LIMIT",
+            "COUNTER",
+            "inner",
+            "make_thing",
+            "Widget.build",
+            "Holder.take",
+            "Widget.eval",
+        ] {
+            assert!(declares_item(ITEMS, item), "{item} is declared");
+        }
+    }
+
+    #[test]
+    fn declares_item_rejects_what_is_not_that_item() {
+        for item in [
+            "Holder.build",
+            "Widget.take",
+            "ghost",
+            "Phantom",
+            "spectre",
+            "Foo",
+            "Widget.helper",
+            "Widget.free",
+        ] {
+            assert!(!declares_item(ITEMS, item), "{item} is not declared");
+        }
     }
 }
