@@ -49,6 +49,10 @@ fn private_read(reader: &str) -> String {
     format!("`{reader}` reads `area`, a `let` of `Plate` that is not `pub`")
 }
 
+fn function_read(function: &str) -> String {
+    format!("the function `{function}` reads `area`, a `let` of `Plate` that is not `pub`")
+}
+
 const PLATE: &str = "structure def Plate {\n    \
                          param t : Length = 3mm\n    \
                          let area = t * 40mm\n    \
@@ -113,5 +117,48 @@ fn a_read_through_a_value_made_in_the_expression_is_one_error() {
         vec![private_read("made")],
         "`made` reads it through a value the expression makes; `wide` reads a \
          `pub let`"
+    );
+}
+
+#[test]
+fn a_function_body_that_reads_a_private_let_is_one_error_naming_the_function() {
+    let source = format!(
+        "{PLATE}\
+         fn f(p : Plate) -> Area {{ p.area }}\n\
+         fn g(p : Plate) -> Length {{ p.width }}\n\
+         structure def Asm {{\n    \
+             let x = f(Plate(t: 1mm))\n    \
+             let y = f(Plate(t: 2mm))\n    \
+             let w = g(Plate(t: 1mm))\n\
+         }}\n"
+    );
+    let output = lowered(&source);
+    assert_eq!(
+        error_messages(&output),
+        vec![function_read("f")],
+        "`f` reads it once in its text, however many units reach it; `g` reads a \
+         `pub let`"
+    );
+    assert_eq!(
+        asm_members_with_units(&output),
+        ["x", "y", "w"],
+        "a member whose unit reaches a function reading a private `let` keeps its unit"
+    );
+}
+
+#[test]
+fn a_read_in_a_function_reached_through_another_names_the_function_that_reads() {
+    let source = format!(
+        "{PLATE}\
+         fn inner(p : Plate) -> Area {{ p.area }}\n\
+         fn outer(p : Plate) -> Area {{ inner(p) }}\n\
+         structure def Asm {{\n    \
+             let x = outer(Plate(t: 1mm))\n\
+         }}\n"
+    );
+    assert_eq!(
+        error_messages(&lowered(&source)),
+        vec![function_read("inner")],
+        "`inner` reads it; `outer` only calls `inner`"
     );
 }
