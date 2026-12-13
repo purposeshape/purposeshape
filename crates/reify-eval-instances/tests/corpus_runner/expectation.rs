@@ -1,11 +1,26 @@
 //! One `[[expect]]` row: what the host is answered at one path, in exactly
-//! one of the forms of docs/prds/instances-on-the-core.md section 5.8.
+//! one of the forms of docs/prds/instances-on-the-core.md section 5.8 and
+//! docs/prds/solve-on-the-core.md section 5.11; and the row keys that place
+//! it in an entry's runs (runs.rs).
+//!
+//! A form of the solve plan names the leaf that writes its comparison
+//! (section 12.1 rule 9) and the words an entry must need for the row to
+//! wait for that leaf, in one table (`Form::comparer`).
 
 use reify_core::{DiagnosticCode, InstancePath};
 use serde::Deserialize;
 
+use crate::decision_form::Decision;
 use crate::expected_value::ExpectedValue;
-use crate::needs::Owner;
+use crate::needs::{Need, Owner};
+use crate::relation_forms::{
+    Check, Counts, DiffersFrom, Gap, Measure, NearPath, NotFailed, Report, Ties, Tolerance,
+};
+use crate::solve_settings::SolveSettings;
+
+/// Leaf β of docs/prds/solve-on-the-core.md, whose seam answers the failure
+/// "not built yet" at `solves`. It builds no word.
+const SEAM_LEAF: Owner = Owner(11835);
 
 #[derive(Debug, Deserialize)]
 #[serde(try_from = "RawExpectation")]
@@ -13,11 +28,73 @@ pub struct Expectation {
     pub path: Option<InstancePath>,
     pub after_edit: Option<u32>,
     pub form: Form,
+    /// `run = "searches"`: compared only in the run with the searches.
+    pub run: Option<RowRun>,
+    /// Compared in the run with the searches only once, or only until,
+    /// `nested-point` is built.
+    pub nested_point: Option<NestedPointGate>,
+    /// The solve settings this row is asked under, over the entry's.
+    pub settings: Option<SolveSettings>,
+    #[expect(
+        dead_code,
+        reason = "read by leaf λ's comparison within a search's tolerance"
+    )] // debt: ticket tkt_0RXF3RZ3T23TSSXGWCWN0S20BF
+    pub tolerance: Option<Tolerance>,
 }
 
 impl Expectation {
     pub fn is_uncoded_compile_error(&self) -> bool {
         matches!(self.form, Form::CompileError { code: None, .. })
+    }
+
+    /// Each word the entry must need for this row, with what requires it.
+    pub fn required_words(&self) -> Vec<(String, Need)> {
+        let mut required = self
+            .form
+            .comparer()
+            .map(|comparer| comparer.required)
+            .unwrap_or_default();
+        if self.settings.is_some() {
+            required.push(("a row-level `settings`".to_string(), Need::Settings));
+        }
+        required
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum RowRun {
+    Searches,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum NestedPointGate {
+    Built,
+    Unbuilt,
+}
+
+/// Who compares a form of the solve plan: the leaf that writes the
+/// comparison, and each word the entry must need, so that the row waits
+/// for that leaf rather than failing on a form no one compares.
+pub struct Comparer {
+    pub leaf: Owner,
+    pub required: Vec<(String, Need)>,
+}
+
+impl Comparer {
+    fn by_word(form: &str, word: Need) -> Comparer {
+        Comparer {
+            leaf: word.owner(),
+            required: vec![(format!("the `{form}` form"), word)],
+        }
+    }
+
+    fn by_leaf(leaf: Owner) -> Comparer {
+        Comparer {
+            leaf,
+            required: Vec::new(),
+        }
     }
 }
 
@@ -28,7 +105,7 @@ pub enum Form {
     Verdict(Verdict),
     Summary(SummaryCounts),
     Presence(Presence),
-    Failure(FailureCode),
+    Failure(Failure),
     UndeterminedBecause(UndeterminedClass),
     SameAs(InstancePath),
     Open {
@@ -40,9 +117,71 @@ pub enum Form {
         message: String,
         code: Option<DiagnosticCode>,
     },
+    Decision(Decision),
+    Counts(Counts),
+    Ties(Ties),
+    Gap(Gap),
+    AffectedBy(Vec<InstancePath>),
+    Groups(Vec<Vec<InstancePath>>),
+    Measure(Measure),
+    CountsFailure(InstancePath),
+    Report(Report),
+    Check(Check),
+    DiffersFrom(DiffersFrom),
+    NearPath(NearPath),
+    NotFailed,
 }
 
 impl Form {
+    /// The leaf that compares a form of the solve plan, and the words it
+    /// requires; none for a form of the instance plan, which is compared
+    /// today.
+    pub fn comparer(&self) -> Option<Comparer> {
+        let comparer = match self {
+            Form::Decision(decision) => {
+                let mut required: Vec<(String, Need)> = decision
+                    .carried_keys()
+                    .into_iter()
+                    .map(|key| (format!("a decision carrying `{key}`"), Need::SolveReport))
+                    .collect();
+                let leaf = if required.is_empty() {
+                    Need::Reference.owner()
+                } else {
+                    Need::SolveReport.owner()
+                };
+                if decision.names_a_setting() {
+                    required.push((
+                        "a `stopped_by` naming a setting or the range edge".to_string(),
+                        Need::Settings,
+                    ));
+                }
+                Comparer { leaf, required }
+            }
+            Form::Failure(failure) => Comparer::by_leaf(failure.comparing_leaf()?),
+            Form::Counts(_) => Comparer::by_word("counts", Need::Counts),
+            Form::Ties(_) => Comparer::by_word("ties", Need::Counts),
+            Form::Gap(_) => Comparer::by_word("gap", Need::GapOrigins),
+            Form::AffectedBy(_) => Comparer::by_word("affected_by", Need::GapOrigins),
+            Form::Groups(_) => Comparer::by_word("groups", Need::Groups),
+            Form::Measure(_) => Comparer::by_word("measure", Need::Measure),
+            Form::Report(_) => Comparer::by_word("report", Need::SolveReport),
+            Form::CountsFailure(_) | Form::Check(_) => Comparer::by_leaf(Need::SolveReport.owner()),
+            Form::DiffersFrom(_) | Form::NearPath(_) => Comparer::by_leaf(Need::CostForms.owner()),
+            Form::NotFailed => Comparer::by_leaf(Need::Objective.owner()),
+            Form::Value(_)
+            | Form::Verdict(_)
+            | Form::Summary(_)
+            | Form::Presence(_)
+            | Form::UndeterminedBecause(_)
+            | Form::SameAs(_)
+            | Form::Open { .. }
+            | Form::Roots(_)
+            | Form::Compile
+            | Form::CompileError { .. } => return None,
+        };
+        Some(comparer)
+    }
+
     /// Whether the form is about a path. The file's roots and its compile
     /// outcome are about the whole entry.
     fn takes_path(&self) -> bool {
@@ -78,6 +217,95 @@ pub enum FailureCode {
     AmbiguousDeclaration,
     TypeArgumentUnresolved,
     NoKindSupplied,
+    NotBuiltYet,
+}
+
+/// A failure: its code, and what the code carries where the row pins it.
+/// Written as the bare code, or as `{ code, task?, kind?, objectives?,
+/// blocked_by? }`.
+#[derive(Debug, PartialEq)]
+pub struct Failure {
+    pub code: FailureCode,
+    /// The task a "not built yet" names.
+    pub task: Option<Owner>,
+    /// The kind of problem a "not built yet" names.
+    pub kind: Option<String>,
+    /// The objectives a refusal names, each as its source text.
+    pub objectives: Vec<String>,
+    /// What blocks a solve that answers "blocked".
+    pub blocked_by: Option<InstancePath>,
+}
+
+impl Failure {
+    /// The leaf that compares what the row pins beyond a code compared
+    /// today; none where it pins only such a code.
+    fn comparing_leaf(&self) -> Option<Owner> {
+        if !self.objectives.is_empty() {
+            Some(Need::Objective.owner())
+        } else if self.kind.is_some() || self.task.is_some() {
+            Some(Need::Groups.owner())
+        } else if self.blocked_by.is_some() {
+            Some(Need::SolveReport.owner())
+        } else if self.code == FailureCode::NotBuiltYet {
+            Some(SEAM_LEAF)
+        } else {
+            None
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawFailure {
+    code: FailureCode,
+    task: Option<Owner>,
+    kind: Option<String>,
+    #[serde(default)]
+    objectives: Vec<String>,
+    #[serde(default, deserialize_with = "crate::path_text::optional_path")]
+    blocked_by: Option<InstancePath>,
+}
+
+impl TryFrom<toml::Value> for Failure {
+    type Error = String;
+
+    fn try_from(written: toml::Value) -> Result<Self, String> {
+        let raw: RawFailure = match written {
+            toml::Value::String(_) => {
+                let code: FailureCode = written
+                    .try_into()
+                    .map_err(|error| format!("`failure`: {error}"))?;
+                return Ok(Failure {
+                    code,
+                    task: None,
+                    kind: None,
+                    objectives: Vec::new(),
+                    blocked_by: None,
+                });
+            }
+            table => table
+                .try_into()
+                .map_err(|error| format!("`failure`: {error}"))?,
+        };
+        if !raw.objectives.is_empty() && raw.code != FailureCode::NotBuiltYet {
+            return Err("`objectives` is carried only by the failure `not-built-yet`".to_string());
+        }
+        if (raw.task.is_some() || raw.kind.is_some()) && raw.code != FailureCode::NotBuiltYet {
+            return Err(
+                "`task` and `kind` are carried only by the failure `not-built-yet`".to_string(),
+            );
+        }
+        if raw.blocked_by.is_some() && raw.code != FailureCode::Blocked {
+            return Err("`blocked_by` is carried only by the failure `blocked`".to_string());
+        }
+        Ok(Failure {
+            code: raw.code,
+            task: raw.task,
+            kind: raw.kind,
+            objectives: raw.objectives,
+            blocked_by: raw.blocked_by,
+        })
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
@@ -120,7 +348,7 @@ struct RawExpectation {
     verdict: Option<Verdict>,
     summary: Option<SummaryCounts>,
     presence: Option<Presence>,
-    failure: Option<FailureCode>,
+    failure: Option<toml::Value>,
     undetermined_because: Option<UndeterminedClass>,
     #[serde(default, deserialize_with = "crate::path_text::optional_path")]
     same_as: Option<InstancePath>,
@@ -129,6 +357,34 @@ struct RawExpectation {
     compile: Option<Accepted>,
     compile_error: Option<String>,
     code: Option<DiagnosticCode>,
+    decision: Option<Decision>,
+    counts: Option<Counts>,
+    ties: Option<Ties>,
+    gap: Option<Gap>,
+    #[serde(default, deserialize_with = "crate::path_text::optional_paths")]
+    affected_by: Option<Vec<InstancePath>>,
+    #[serde(default, deserialize_with = "optional_path_lists")]
+    groups: Option<Vec<Vec<InstancePath>>>,
+    measure: Option<Measure>,
+    #[serde(default, deserialize_with = "crate::path_text::optional_path")]
+    counts_failure: Option<InstancePath>,
+    report: Option<Report>,
+    check: Option<Check>,
+    differs_from: Option<DiffersFrom>,
+    near_path: Option<NearPath>,
+    not_failed: Option<NotFailed>,
+    run: Option<RowRun>,
+    nested_point: Option<NestedPointGate>,
+    settings: Option<SolveSettings>,
+    tolerance: Option<Tolerance>,
+    /// The catalogue's cell, verbatim, where the form says less than it.
+    as_written: Option<String>,
+}
+
+fn optional_path_lists<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Vec<Vec<InstancePath>>>, D::Error> {
+    crate::path_text::path_lists(deserializer).map(Some)
 }
 
 impl TryFrom<RawExpectation> for Expectation {
@@ -138,13 +394,21 @@ impl TryFrom<RawExpectation> for Expectation {
         if raw.code.is_some() && raw.compile_error.is_none() {
             return Err("`code` is allowed only beside `compile_error`".to_string());
         }
+        if raw
+            .as_written
+            .as_deref()
+            .is_some_and(|text| text.trim().is_empty())
+        {
+            return Err("`as_written` is blank".to_string());
+        }
+        let failure = raw.failure.map(Failure::try_from).transpose()?;
         let code = raw.code;
         let candidates = [
             ("value", raw.value.map(Form::Value)),
             ("verdict", raw.verdict.map(Form::Verdict)),
             ("summary", raw.summary.map(Form::Summary)),
             ("presence", raw.presence.map(Form::Presence)),
-            ("failure", raw.failure.map(Form::Failure)),
+            ("failure", failure.map(Form::Failure)),
             (
                 "undetermined_because",
                 raw.undetermined_because.map(Form::UndeterminedBecause),
@@ -160,6 +424,25 @@ impl TryFrom<RawExpectation> for Expectation {
                 "compile_error",
                 raw.compile_error
                     .map(|message| Form::CompileError { message, code }),
+            ),
+            ("decision", raw.decision.map(Form::Decision)),
+            ("counts", raw.counts.map(Form::Counts)),
+            ("ties", raw.ties.map(Form::Ties)),
+            ("gap", raw.gap.map(Form::Gap)),
+            ("affected_by", raw.affected_by.map(Form::AffectedBy)),
+            ("groups", raw.groups.map(Form::Groups)),
+            ("measure", raw.measure.map(Form::Measure)),
+            (
+                "counts_failure",
+                raw.counts_failure.map(Form::CountsFailure),
+            ),
+            ("report", raw.report.map(Form::Report)),
+            ("check", raw.check.map(Form::Check)),
+            ("differs_from", raw.differs_from.map(Form::DiffersFrom)),
+            ("near_path", raw.near_path.map(Form::NearPath)),
+            (
+                "not_failed",
+                raw.not_failed.map(|NotFailed {}| Form::NotFailed),
             ),
         ];
         let keys: Vec<&str> = candidates.iter().map(|(key, _)| *key).collect();
@@ -190,10 +473,23 @@ impl TryFrom<RawExpectation> for Expectation {
             }
             _ => {}
         }
+        let none_found = matches!(&form, Form::Decision(decision) if decision.is_none_found());
+        if raw.nested_point == Some(NestedPointGate::Unbuilt) && !none_found {
+            return Err(
+                "`nested_point = \"unbuilt\"` is allowed only on a `none-found` decision: it is \
+                 the one place the searches' pin may differ from the reference's \
+                 (docs/prds/solve-on-the-core.md section 5.11)"
+                    .to_string(),
+            );
+        }
         Ok(Expectation {
             path: raw.path,
             after_edit: raw.after_edit,
             form,
+            run: raw.run,
+            nested_point: raw.nested_point,
+            settings: raw.settings,
+            tolerance: raw.tolerance,
         })
     }
 }

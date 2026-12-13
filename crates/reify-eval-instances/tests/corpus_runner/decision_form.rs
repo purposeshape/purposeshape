@@ -1,5 +1,482 @@
 //! An unknown's decision and what it carries, as an `[[expect]]` row pins
-//! it (docs/prds/solve-on-the-core.md sections 5.8 and 5.11).
+//! it (docs/prds/solve-on-the-core.md sections 5.8 and 5.11):
+//! `decision = { word = ..., ... }`, an inline table with closed keys.
+//!
+//! `word` is one decision word, or a list of them meaning any of them. A
+//! `decided` decision may pin its value by exactly one value part: `value`,
+//! `one_of`, `range` or `near`. What a decision carries is pinned by keys
+//! each of which belongs to one word: `terms`, `notes` and `warnings` to
+//! `decided`; `named` and `inner` to `no-value-fits`; `shown` (exactly two
+//! values) or `shown_from` (the set two are shown from) to `not-unique`;
+//! `stopped_by` and `tie` to `none-found`; `cause` to
+//! `presence-undetermined`.
+
+use std::fmt;
+
+use reify_core::InstancePath;
+use serde::Deserialize;
+use serde::de::Error as _;
+
+use crate::expected_value::ExpectedValue;
+use crate::needs::Owner;
+use crate::solve_settings::SettingKey;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum DecisionWord {
+    Decided,
+    NoValueFits,
+    NotUnique,
+    NoneFound,
+    PresenceUndetermined,
+}
+
+impl fmt::Display for DecisionWord {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            DecisionWord::Decided => "decided",
+            DecisionWord::NoValueFits => "no-value-fits",
+            DecisionWord::NotUnique => "not-unique",
+            DecisionWord::NoneFound => "none-found",
+            DecisionWord::PresenceUndetermined => "presence-undetermined",
+        })
+    }
+}
+
+#[derive(Debug, PartialEq)]
+pub struct Decision {
+    /// The words any of which meets the row.
+    pub words: Vec<DecisionWord>,
+    pub value: Option<ValuePart>,
+    pub carried: Carried,
+}
+
+impl Decision {
+    /// Whether the row pins "none found" and nothing else.
+    pub fn is_none_found(&self) -> bool {
+        self.words == [DecisionWord::NoneFound]
+    }
+
+    /// The keys of what the decision carries that the row pins.
+    pub fn carried_keys(&self) -> Vec<&'static str> {
+        self.carried.keys()
+    }
+
+    /// Whether what stopped the search is a setting or the range setting's
+    /// edge.
+    pub fn names_a_setting(&self) -> bool {
+        matches!(
+            self.carried.stopped_by,
+            Some(StoppedBy::Setting { .. } | StoppedBy::RangeEdge { .. })
+        )
+    }
+}
+
+#[derive(Debug, PartialEq)]
+pub enum ValuePart {
+    Value(ExpectedValue),
+    OneOf(Vec<ExpectedValue>),
+    Range(Range),
+    Near(Near),
+}
+
+/// A range with at most one bound on each side and at least one bound.
+#[derive(Debug, PartialEq)]
+pub struct Range {
+    pub lower: Option<Bound>,
+    pub upper: Option<Bound>,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct Bound {
+    pub value: ExpectedValue,
+    pub inclusive: bool,
+}
+
+#[derive(Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Near {
+    pub value: ExpectedValue,
+    pub within: ExpectedValue,
+}
+
+/// Which case of specification 2.2 gave a decided value's terms.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Terms {
+    OwnObjective,
+    ParameterObjective,
+    Default,
+    Pinned,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum NoteKind {
+    StrictBound,
+    ContainerObjectiveNotApplied,
+    RobustnessFloorApplied,
+}
+
+#[derive(Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Note {
+    pub kind: NoteKind,
+    /// The objective's source text, where the note names one.
+    pub objective: Option<String>,
+    pub task: Option<Owner>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Warning {
+    FreeTookOne,
+}
+
+/// The inner solve a "no value fits" names, and its reason.
+#[derive(Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Inner {
+    #[serde(deserialize_with = "crate::path_text::path")]
+    pub path: InstancePath,
+    pub word: DecisionWord,
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Shown {
+    /// The two candidates shown.
+    Two(Vec<ExpectedValue>),
+    /// A set two of which are shown, which two not pinned.
+    From(Vec<ExpectedValue>),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Edge {
+    Lower,
+    Upper,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum MissingBound {
+    Below,
+    Above,
+}
+
+/// What stopped a search that found none.
+#[derive(Debug, PartialEq, Deserialize)]
+#[serde(try_from = "toml::Value")]
+pub enum StoppedBy {
+    Setting {
+        setting: SettingKey,
+        value: u64,
+    },
+    RangeEdge {
+        edge: Edge,
+        missing_bound: MissingBound,
+    },
+    NoCandidates,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SettingStop {
+    setting: SettingKey,
+    value: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EdgeStop {
+    range_edge: Edge,
+    missing_bound: MissingBound,
+}
+
+impl TryFrom<toml::Value> for StoppedBy {
+    type Error = String;
+
+    fn try_from(written: toml::Value) -> Result<Self, String> {
+        let table = match written {
+            toml::Value::String(text) if text == "no-candidates" => {
+                return Ok(StoppedBy::NoCandidates);
+            }
+            toml::Value::Table(table) => table,
+            other => {
+                return Err(format!(
+                    "`stopped_by` is `{{ setting, value }}`, `{{ range_edge, missing_bound }}` \
+                     or \"no-candidates\", got `{other}`"
+                ));
+            }
+        };
+        if table.contains_key("setting") {
+            let stop: SettingStop = toml::Value::Table(table)
+                .try_into()
+                .map_err(|error| format!("`stopped_by`: {error}"))?;
+            Ok(StoppedBy::Setting {
+                setting: stop.setting,
+                value: stop.value,
+            })
+        } else {
+            let stop: EdgeStop = toml::Value::Table(table)
+                .try_into()
+                .map_err(|error| format!("`stopped_by`: {error}"))?;
+            Ok(StoppedBy::RangeEdge {
+                edge: stop.range_edge,
+                missing_bound: stop.missing_bound,
+            })
+        }
+    }
+}
+
+/// What a decision carries beyond its word, where the row pins it.
+#[derive(Debug, Default, PartialEq)]
+pub struct Carried {
+    pub terms: Option<Terms>,
+    pub notes: Option<Vec<Note>>,
+    pub warnings: Option<Vec<Warning>>,
+    pub named: Option<Vec<InstancePath>>,
+    pub inner: Option<Inner>,
+    pub shown: Option<Shown>,
+    pub stopped_by: Option<StoppedBy>,
+    pub tie: Option<Vec<InstancePath>>,
+    pub cause: Option<InstancePath>,
+}
+
+impl Carried {
+    /// Each key the row pins, with the one word that carries it.
+    fn pinned(&self) -> Vec<(&'static str, DecisionWord)> {
+        let shown = match self.shown {
+            Some(Shown::Two(_)) => Some("shown"),
+            Some(Shown::From(_)) => Some("shown_from"),
+            None => None,
+        };
+        [
+            (
+                self.terms.is_some().then_some("terms"),
+                DecisionWord::Decided,
+            ),
+            (
+                self.notes.is_some().then_some("notes"),
+                DecisionWord::Decided,
+            ),
+            (
+                self.warnings.is_some().then_some("warnings"),
+                DecisionWord::Decided,
+            ),
+            (
+                self.named.is_some().then_some("named"),
+                DecisionWord::NoValueFits,
+            ),
+            (
+                self.inner.is_some().then_some("inner"),
+                DecisionWord::NoValueFits,
+            ),
+            (shown, DecisionWord::NotUnique),
+            (
+                self.stopped_by.is_some().then_some("stopped_by"),
+                DecisionWord::NoneFound,
+            ),
+            (self.tie.is_some().then_some("tie"), DecisionWord::NoneFound),
+            (
+                self.cause.is_some().then_some("cause"),
+                DecisionWord::PresenceUndetermined,
+            ),
+        ]
+        .into_iter()
+        .filter_map(|(key, word)| key.map(|key| (key, word)))
+        .collect()
+    }
+
+    fn keys(&self) -> Vec<&'static str> {
+        self.pinned().into_iter().map(|(key, _)| key).collect()
+    }
+}
+
+/// A decision as written: every key optional, so the rules are checked in
+/// `TryFrom` and reported in words.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawDecision {
+    #[serde(deserialize_with = "one_or_list")]
+    word: Vec<DecisionWord>,
+    value: Option<ExpectedValue>,
+    one_of: Option<Vec<ExpectedValue>>,
+    range: Option<RawRange>,
+    near: Option<Near>,
+    terms: Option<Terms>,
+    notes: Option<Vec<Note>>,
+    warnings: Option<Vec<Warning>>,
+    #[serde(default, deserialize_with = "crate::path_text::optional_paths")]
+    named: Option<Vec<InstancePath>>,
+    inner: Option<Inner>,
+    shown: Option<Vec<ExpectedValue>>,
+    shown_from: Option<Vec<ExpectedValue>>,
+    stopped_by: Option<StoppedBy>,
+    #[serde(default, deserialize_with = "crate::path_text::optional_paths")]
+    tie: Option<Vec<InstancePath>>,
+    #[serde(default, deserialize_with = "crate::path_text::optional_path")]
+    cause: Option<InstancePath>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawRange {
+    above: Option<ExpectedValue>,
+    at_least: Option<ExpectedValue>,
+    below: Option<ExpectedValue>,
+    at_most: Option<ExpectedValue>,
+}
+
+/// `word = "decided"` or `word = ["decided", "none-found"]`.
+fn one_or_list<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<DecisionWord>, D::Error> {
+    let written = toml::Value::deserialize(deserializer)?;
+    let words: Vec<DecisionWord> = match written {
+        toml::Value::Array(_) => written.try_into(),
+        one => one.try_into().map(|word| vec![word]),
+    }
+    .map_err(|error| D::Error::custom(format!("`word`: {error}")))?;
+    if words.is_empty() {
+        return Err(D::Error::custom("`word` lists no decision word"));
+    }
+    Ok(words)
+}
+
+/// The one bound of a side, where it has one.
+fn side(
+    sides: [(&str, Option<ExpectedValue>, bool); 2],
+    which: &str,
+) -> Result<Option<Bound>, String> {
+    let written: Vec<(&str, ExpectedValue, bool)> = sides
+        .into_iter()
+        .filter_map(|(key, value, inclusive)| value.map(|value| (key, value, inclusive)))
+        .collect();
+    match <[_; 1]>::try_from(written) {
+        Ok([(_, value, inclusive)]) => Ok(Some(Bound { value, inclusive })),
+        Err(written) if written.is_empty() => Ok(None),
+        Err(written) => {
+            let keys: Vec<&str> = written.iter().map(|(key, ..)| *key).collect();
+            Err(format!(
+                "a range holds one {which} bound; it has `{}`",
+                keys.join("`, `")
+            ))
+        }
+    }
+}
+
+impl TryFrom<RawRange> for Range {
+    type Error = String;
+
+    fn try_from(raw: RawRange) -> Result<Self, String> {
+        let lower = side(
+            [
+                ("above", raw.above, false),
+                ("at_least", raw.at_least, true),
+            ],
+            "lower",
+        )?;
+        let upper = side(
+            [("below", raw.below, false), ("at_most", raw.at_most, true)],
+            "upper",
+        )?;
+        if lower.is_none() && upper.is_none() {
+            return Err("a range holds no bound; it needs at least one".to_string());
+        }
+        Ok(Range { lower, upper })
+    }
+}
+
+impl<'de> Deserialize<'de> for Decision {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Decision::try_from(RawDecision::deserialize(deserializer)?).map_err(D::Error::custom)
+    }
+}
+
+impl TryFrom<RawDecision> for Decision {
+    type Error = String;
+
+    fn try_from(raw: RawDecision) -> Result<Self, String> {
+        let words = raw.word;
+        if let Some(word) = words
+            .iter()
+            .enumerate()
+            .find_map(|(at, word)| words[..at].contains(word).then_some(word))
+        {
+            return Err(format!("`word` lists `{word}` more than once"));
+        }
+        let range = raw.range.map(Range::try_from).transpose()?;
+        let parts = [
+            ("value", raw.value.map(ValuePart::Value)),
+            ("one_of", raw.one_of.map(ValuePart::OneOf)),
+            ("range", range.map(ValuePart::Range)),
+            ("near", raw.near.map(ValuePart::Near)),
+        ];
+        let mut present: Vec<(&str, ValuePart)> = parts
+            .into_iter()
+            .filter_map(|(key, part)| part.map(|part| (key, part)))
+            .collect();
+        if present.len() > 1 {
+            let keys: Vec<&str> = present.iter().map(|(key, _)| *key).collect();
+            return Err(format!(
+                "a decision holds at most one value part; it has `{}`",
+                keys.join("`, `")
+            ));
+        }
+        let value = present.pop();
+        if let Some((key, _)) = &value
+            && !words.contains(&DecisionWord::Decided)
+        {
+            return Err(format!(
+                "a value part (`{key}`) belongs to the decision `decided`, which `word` does \
+                 not name"
+            ));
+        }
+        if matches!(&value, Some((_, ValuePart::OneOf(values))) if values.is_empty()) {
+            return Err("`one_of` lists no value".to_string());
+        }
+        let shown = match (raw.shown, raw.shown_from) {
+            (Some(_), Some(_)) => {
+                return Err("a decision pins `shown` or `shown_from`, not both".to_string());
+            }
+            (Some(two), None) if two.len() != 2 => {
+                return Err(format!(
+                    "`shown` holds the two candidates shown; it has {}",
+                    two.len()
+                ));
+            }
+            (Some(two), None) => Some(Shown::Two(two)),
+            (None, Some(set)) => Some(Shown::From(set)),
+            (None, None) => None,
+        };
+        let carried = Carried {
+            terms: raw.terms,
+            notes: raw.notes,
+            warnings: raw.warnings,
+            named: raw.named,
+            inner: raw.inner,
+            shown,
+            stopped_by: raw.stopped_by,
+            tie: raw.tie,
+            cause: raw.cause,
+        };
+        if let Some((key, word)) = carried
+            .pinned()
+            .into_iter()
+            .find(|(_, word)| !words.contains(word))
+        {
+            return Err(format!(
+                "`{key}` is carried by the decision `{word}`, which `word` does not name"
+            ));
+        }
+        Ok(Decision {
+            words,
+            value: value.map(|(_, part)| part),
+            carried,
+        })
+    }
+}
 
 #[cfg(test)]
 mod tests {

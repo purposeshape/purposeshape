@@ -192,7 +192,7 @@ pub fn settings(entry: &LoadedEntry) -> Settings {
             .record
             .settings
             .as_ref()
-            .map(|settings| settings.path_depth),
+            .and_then(|settings| settings.path_depth),
         children_per_node: None,
     }
 }

@@ -10,6 +10,10 @@
 //! of that class, or by a member whose presence is undetermined of that
 //! class; a summary row by a summary whose three counts, summed over its
 //! groups, are the row's.
+//!
+//! A form of docs/prds/solve-on-the-core.md is a mismatch naming the leaf
+//! that writes its comparison (section 12.1 rule 9) until that leaf does:
+//! the leaf that builds an answer compares it.
 
 use reify_eval_instances::{
     AnswerFailure, Class, HostAnswer, InstanceFailure, Totals, VerdictAnswer,
@@ -21,10 +25,17 @@ use crate::value_match::value_mismatch;
 /// How `answer` misses `form`, as text; none where it meets it. An `open`
 /// row is never missed: its answer is not pinned.
 pub fn mismatch(form: &Form, answer: &HostAnswer) -> Option<String> {
+    if let Some(comparer) = form.comparer() {
+        return Some(format!(
+            "expected {form:?}, answered {answer:?}: leaf {} compares this form, and has not \
+             written its comparison yet",
+            comparer.leaf
+        ));
+    }
     let met = match form {
         Form::Presence(Presence::Present) => matches!(answer, HostAnswer::Present),
         Form::Presence(Presence::Absent) => matches!(answer, HostAnswer::Absent),
-        Form::Failure(code) => failure_met(*code, answer),
+        Form::Failure(failure) => failure_met(failure.code, answer),
         Form::Open { .. } => true,
         Form::Value(expected) => match answer {
             HostAnswer::Value(answered) => return value_mismatch(expected, answered),
@@ -59,6 +70,21 @@ pub fn mismatch(form: &Form, answer: &HostAnswer) -> Option<String> {
                 "a {form:?} row is not one answer's to meet: the runner compares it elsewhere"
             ));
         }
+        Form::Decision(_)
+        | Form::Counts(_)
+        | Form::Ties(_)
+        | Form::Gap(_)
+        | Form::AffectedBy(_)
+        | Form::Groups(_)
+        | Form::Measure(_)
+        | Form::CountsFailure(_)
+        | Form::Report(_)
+        | Form::Check(_)
+        | Form::DiffersFrom(_)
+        | Form::NearPath(_)
+        | Form::NotFailed => {
+            unreachable!("a form of the solve plan has a comparer, checked above")
+        }
     };
     (!met).then(|| format!("expected {form:?}, answered {answer:?}"))
 }
@@ -84,6 +110,7 @@ fn failure_met(code: FailureCode, answer: &HostAnswer) -> bool {
         FailureCode::AmbiguousDeclaration => {
             matches!(failure, AnswerFailure::AmbiguousDeclaration { .. })
         }
+        FailureCode::NotBuiltYet => false,
     }
 }
 

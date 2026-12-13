@@ -1,0 +1,143 @@
+//! The settings of a solve (docs/prds/solve-on-the-core.md section 5.10):
+//! one closed list of keys, read by an entry's `[settings]`, by a row's
+//! `settings` and by a none-found decision's `stopped_by`. Leaf ι's table
+//! names each setting by the same key. A key not on the list fails the
+//! load, naming it.
+
+use std::collections::BTreeMap;
+use std::fmt;
+
+use serde::Deserialize;
+
+use crate::expected_value::ExpectedValue;
+
+/// One setting of section 5.10.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize)]
+#[serde(try_from = "String")]
+pub enum SettingKey {
+    RealSearchSteps,
+    DiscreteCombinations,
+    IntegerDomainValues,
+    MixedDiscreteCombinations,
+    RealRange,
+    CostMargin,
+}
+
+impl SettingKey {
+    pub const ALL: &'static [SettingKey] = &[
+        SettingKey::RealSearchSteps,
+        SettingKey::DiscreteCombinations,
+        SettingKey::IntegerDomainValues,
+        SettingKey::MixedDiscreteCombinations,
+        SettingKey::RealRange,
+        SettingKey::CostMargin,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            SettingKey::RealSearchSteps => "real_search_steps",
+            SettingKey::DiscreteCombinations => "discrete_combinations",
+            SettingKey::IntegerDomainValues => "integer_domain_values",
+            SettingKey::MixedDiscreteCombinations => "mixed_discrete_combinations",
+            SettingKey::RealRange => "real_range",
+            SettingKey::CostMargin => "cost_margin",
+        }
+    }
+
+    /// The value a setting of this key holds, read from its TOML.
+    fn value(self, written: toml::Value) -> Result<SettingValue, String> {
+        let read = match self {
+            SettingKey::RealRange => written.try_into().map(SettingValue::RealRange),
+            SettingKey::CostMargin => written.try_into().map(SettingValue::CostMargin),
+            SettingKey::RealSearchSteps
+            | SettingKey::DiscreteCombinations
+            | SettingKey::IntegerDomainValues
+            | SettingKey::MixedDiscreteCombinations => written.try_into().map(SettingValue::Count),
+        };
+        read.map_err(|error| format!("the setting `{self}`: {error}"))
+    }
+}
+
+impl fmt::Display for SettingKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.name())
+    }
+}
+
+impl TryFrom<String> for SettingKey {
+    type Error = String;
+
+    fn try_from(name: String) -> Result<Self, String> {
+        SettingKey::ALL
+            .iter()
+            .copied()
+            .find(|key| key.name() == name)
+            .ok_or_else(|| {
+                let names: Vec<&str> = SettingKey::ALL.iter().map(|key| key.name()).collect();
+                format!(
+                    "unknown setting `{name}`, expected one of `{}`",
+                    names.join("`, `")
+                )
+            })
+    }
+}
+
+#[derive(Debug, PartialEq)]
+pub enum SettingValue {
+    /// A count that ends a search.
+    Count(u64),
+    RealRange(RealRange),
+    CostMargin(CostMargin),
+}
+
+/// Where a real search looks on a side no constraint bounds, by kind of
+/// quantity.
+#[derive(Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RealRange {
+    pub length: Option<Bounds>,
+    pub angle: Option<Bounds>,
+    pub other: Option<Bounds>,
+}
+
+#[derive(Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Bounds {
+    pub low: ExpectedValue,
+    pub high: ExpectedValue,
+}
+
+/// A `Money` objective's margin: a fraction of the best cost, at least the
+/// floor in SI.
+#[derive(Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CostMargin {
+    pub fraction: f64,
+    pub floor: f64,
+}
+
+/// The solve settings an entry or a row sets, by key.
+#[derive(Debug, Default, PartialEq, Deserialize)]
+#[serde(try_from = "toml::Table")]
+pub struct SolveSettings(BTreeMap<SettingKey, SettingValue>);
+
+impl SolveSettings {
+    pub fn keys(&self) -> impl Iterator<Item = SettingKey> + '_ {
+        self.0.keys().copied()
+    }
+}
+
+impl TryFrom<toml::Table> for SolveSettings {
+    type Error = String;
+
+    fn try_from(table: toml::Table) -> Result<Self, String> {
+        table
+            .into_iter()
+            .map(|(name, written)| {
+                let key = SettingKey::try_from(name)?;
+                Ok((key, key.value(written)?))
+            })
+            .collect::<Result<_, String>>()
+            .map(SolveSettings)
+    }
+}
