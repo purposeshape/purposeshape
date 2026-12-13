@@ -15,6 +15,11 @@
 #      hooks/pre-merge-commit gate runs the full `--scope all --profile both`
 #      verification. No bypass.
 #
+# Before the merge it also arms the main-gate hooks for this checkout and REFUSES
+# when they cannot be armed (`scripts/hooks-armed-guard.sh arm` exits non-zero),
+# so the tripwire is live when refs/heads/main moves. The guard's header owns
+# what "armed" means.
+#
 # It neither marks nor removes the main-gate sentinel. hooks/pre-merge-commit
 # marks it after the gate passes, immediately before the merge commit moves
 # refs/heads/main, and a token another marker (dark-factory's advance_main) mints
@@ -28,7 +33,8 @@ set -uo pipefail
 usage() {
     echo "usage: scripts/land.sh <task-branch>" >&2
     echo "  Lands <task-branch> onto main via a verified --no-ff merge." >&2
-    echo "  Requires: current branch = main, clean working tree, existing branch." >&2
+    echo "  Requires: current branch = main, clean working tree, existing branch," >&2
+    echo "  main-gate hooks armable (scripts/hooks-armed-guard.sh arm exits 0)." >&2
 }
 
 _SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
