@@ -688,6 +688,122 @@ check "IV-e: execution continues past the FAIL (AFTER sentinel present)" \
 check "IV-e: test_summary then exits 1 (got rc=$rc)" \
     "$([ "$rc" -eq 1 ] && echo true || echo false)"
 
+# -- Test m: end-of-suite finalizers (D13) -------------------------------------
+echo ""
+echo "--- Test m: end-of-suite finalizers (D13) ---"
+
+# Prints the 1-based line number of the first line matching ERE $1 in stdin, or 0.
+line_of() {
+    awk -v re="$1" '$0 ~ re { print NR; found = 1; exit } END { if (!found) print 0 }'
+}
+
+# (m1) nothing registered: test_summary's output is byte-identical to today's.
+rc=0
+fin_out=$(bash -c "set -euo pipefail; source '$HELPER_FILE'
+    assert p true
+    test_summary" 2>&1) || rc=$?
+check "m1: with nothing registered, test_summary prints exactly the PASS line, a blank line and Results (got: $fin_out)" \
+    "$([ "$fin_out" = $'  PASS: p\n\nResults: 1 passed, 0 failed' ] && echo true || echo false)"
+check "m1: with nothing registered, test_summary exits 0 (got rc=$rc)" \
+    "$([ "$rc" -eq 0 ] && echo true || echo false)"
+
+# (m2) the registration verb exists.
+if bash -c "source '$HELPER_FILE' && declare -F test_register_finalizer >/dev/null" 2>/dev/null; then ok=true; else ok=false; fi
+check "m2: test_register_finalizer is defined after sourcing" "$ok"
+
+# (m3) finalizers run in registration order, before Results, and are counted.
+rc=0
+fin_out=$(bash -c "set -euo pipefail; source '$HELPER_FILE'
+    f_one() { true; }
+    f_two() { true; }
+    test_register_finalizer f_one
+    test_register_finalizer f_two
+    assert ordinary true
+    test_summary" 2>&1) || rc=$?
+one_at=$(line_of '^  PASS: .*f_one' <<<"$fin_out")
+two_at=$(line_of '^  PASS: .*f_two' <<<"$fin_out")
+results_at=$(line_of '^Results:' <<<"$fin_out")
+check "m3: a PASS line names f_one, then one names f_two, both before Results (lines $one_at, $two_at, $results_at; got: $fin_out)" \
+    "$([ "$one_at" -gt 0 ] && [ "$one_at" -lt "$two_at" ] && [ "$two_at" -lt "$results_at" ] && echo true || echo false)"
+check "m3: Results counts the two finalizers: 3 passed, 0 failed" \
+    "$(grep -qx 'Results: 3 passed, 0 failed' <<<"$fin_out" && echo true || echo false)"
+check "m3: test_summary exits 0 (got rc=$rc)" \
+    "$([ "$rc" -eq 0 ] && echo true || echo false)"
+
+# (m4) a finalizer runs at summary time, not at registration.
+rc=0
+fin_out=$(bash -c "set -euo pipefail; source '$HELPER_FILE'
+    f_late() { [ \"\${X:-}\" = late ]; }
+    test_register_finalizer f_late
+    X=late
+    test_summary" 2>&1) || rc=$?
+check "m4: a checker reading state set AFTER registration PASSes (got rc=$rc, output: $fin_out)" \
+    "$([ "$rc" -eq 0 ] && grep -q '^  PASS: .*f_late' <<<"$fin_out" && echo true || echo false)"
+
+# (m5) a failing finalizer is a counted FAIL with assert's evidence dump.
+rc=0
+fin_out=$(bash -c "set -euo pipefail; source '$HELPER_FILE'
+    f_bad() { echo 'f_bad-evidence-line'; return 1; }
+    test_register_finalizer f_bad
+    test_summary" 2>&1) || rc=$?
+check "m5: a failing finalizer prints a FAIL line naming it (got: $fin_out)" \
+    "$(grep -q '^  FAIL: .*f_bad' <<<"$fin_out" && echo true || echo false)"
+check "m5: the captured-output dump carries the checker's stdout" \
+    "$(grep -qx '  | f_bad-evidence-line' <<<"$fin_out" && echo true || echo false)"
+check "m5: Results counts it: 0 passed, 1 failed" \
+    "$(grep -qx 'Results: 0 passed, 1 failed' <<<"$fin_out" && echo true || echo false)"
+check "m5: test_summary exits 1 (got rc=$rc)" \
+    "$([ "$rc" -eq 1 ] && echo true || echo false)"
+
+# (m6) registration refuses an undefined name and an empty argument.
+for _m6_arg in no_such_finalizer_m6 ''; do
+    rc=0
+    fin_out=$(bash -c "set -euo pipefail; source '$HELPER_FILE'
+        _err=\$(test_register_finalizer \"\$1\" 2>&1 >/dev/null) || echo \"REG_RC=\$?\"
+        echo \"REG_ERR=\$_err\"
+        test_summary" _ "$_m6_arg" 2>&1) || rc=$?
+    check "m6 ('$_m6_arg'): test_register_finalizer returns non-zero (got: $fin_out)" \
+        "$(grep -q '^REG_RC=[1-9]' <<<"$fin_out" && echo true || echo false)"
+    check "m6 ('$_m6_arg'): its stderr carries 'ERROR: test_register_finalizer'" \
+        "$(grep -q '^REG_ERR=ERROR: test_register_finalizer' <<<"$fin_out" && echo true || echo false)"
+    check "m6 ('$_m6_arg'): the following test_summary runs no finalizer (exits 0, no end-of-suite line; got rc=$rc)" \
+        "$([ "$rc" -eq 0 ] && ! grep -q 'end-of-suite' <<<"$fin_out" && echo true || echo false)"
+done
+
+# (m7) a finalizer runs once, even across two test_summary calls.
+rc=0
+fin_out=$(bash -c "set -euo pipefail; source '$HELPER_FILE'
+    _cnt=\$(mktemp)
+    f_count() { echo hit >> \"\$_cnt\"; }
+    test_register_finalizer f_count
+    test_summary
+    test_summary
+    echo \"COUNT=\$(wc -l < \"\$_cnt\")\"
+    rm -f \"\$_cnt\"" 2>&1) || rc=$?
+check "m7: a finalizer runs exactly once across two test_summary calls (got rc=$rc, output: $fin_out)" \
+    "$([ "$rc" -eq 0 ] && grep -qx 'COUNT=1' <<<"$fin_out" && echo true || echo false)"
+
+# (m8) registering installs no EXIT trap (bash traps do not stack).
+fin_out=$(bash -c "source '$HELPER_FILE'
+    f_any() { true; }
+    test_register_finalizer f_any 2>/dev/null || true
+    trap -p EXIT" 2>&1 || true)
+check "m8: after sourcing and registering, trap -p EXIT prints nothing (got: $fin_out)" \
+    "$([ -z "$fin_out" ] && echo true || echo false)"
+
+# (m9) the infrastructure verdict reaches the finalizers too.
+rc=0
+fin_out=$(bash -c "set -euo pipefail; source '$HELPER_FILE'
+    f_infra() { true; }
+    test_register_finalizer f_infra
+    test_summary_infra_unavailable 'x'" 2>&1) || rc=$?
+infra_at=$(line_of '^  PASS: .*f_infra' <<<"$fin_out")
+results_at=$(line_of '^Results:' <<<"$fin_out")
+check "m9: test_summary_infra_unavailable prints the finalizer's PASS line before Results (lines $infra_at, $results_at; got: $fin_out)" \
+    "$([ "$infra_at" -gt 0 ] && [ "$infra_at" -lt "$results_at" ] && echo true || echo false)"
+check "m9: test_summary_infra_unavailable still exits 75 (got rc=$rc)" \
+    "$([ "$rc" -eq 75 ] && echo true || echo false)"
+
 # -- Summary -------------------------------------------------------------------
 echo ""
 echo "Results: $T_PASS passed, $T_FAIL failed"
