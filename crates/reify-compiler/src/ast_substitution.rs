@@ -1,10 +1,12 @@
 //! Substitution of free identifier uses in a parsed `reify_ast::Expr`. Uses
 //! bound by a `Lambda`, `Quantifier` or `Match`-arm binder are left alone, and
-//! the substitution is capture-avoiding: a binder whose name is free in a
-//! replacement landing under it is renamed to a primed name (`x'`, `x''`, ...).
-//! Source identifiers cannot contain `'`, so a primed name never collides with
-//! a written one, and nothing is renamed unless a capture occurs. The rule is
-//! stated in docs/reify-language-spec.md §4.1.3.
+//! the substitution is capture-avoiding for any input: a binder that would
+//! bind a name of the output it does not bind in the input is renamed to a
+//! primed name (`x'`, `x''`, ...). Nothing is renamed unless a capture occurs.
+//! Source identifiers cannot contain `'`, so in an AST straight from the
+//! parser only a replacement's free name can be captured; an AST that was
+//! already substituted into may carry primed names, and a rename avoids those
+//! too. The rule is stated in docs/reify-language-spec.md §4.1.3.
 
 use std::borrow::Cow;
 use std::cell::RefCell;
@@ -37,10 +39,11 @@ pub(crate) fn substitute_expr(
 ///
 /// Those are the complete set of name-binding `ExprKind` forms. `Auto { params }`
 /// is not one: its `name = value` entries are call arguments evaluated in the
-/// enclosing scope. A binder whose name is free in a replacement landing in
-/// its scope is renamed, with its uses, to its name followed by `'`s, so the
-/// replacement keeps its meaning. Every node other than a replaced use keeps
-/// its span.
+/// enclosing scope. A binder that would capture a name (a free name of a
+/// replacement landing in its scope or, once a binder has been renamed, a use
+/// it does not bind in the input) is renamed, with its uses, to its name
+/// followed by `'`s, so every use keeps its meaning. Every node other than a
+/// replaced use keeps its span.
 pub(crate) fn substitute_free_idents(
     expr: &reify_ast::Expr,
     replace: &dyn Fn(&str, SourceSpan) -> Option<reify_ast::Expr>,
@@ -57,8 +60,8 @@ struct Binder<'e> {
     emitted: Cow<'e, str>,
 }
 
-/// The binder at scope index `depth` would capture a free name of a
-/// replacement landing in its scope.
+/// The binder at scope index `depth` would bind a name of the output that it
+/// does not bind in the input.
 #[derive(Debug)]
 struct Capture {
     depth: usize,
@@ -259,10 +262,12 @@ fn rewrite_free_idents<'e>(
     })
 }
 
-/// An identifier use. A use bound in `scope` emits its binder's emitted name.
-/// A free use `replace` maps becomes the replacement, unless a binder in
-/// `scope` emits one of the replacement's free names: that is a capture by
-/// the innermost such binder.
+/// An identifier use, and the one place a capture is detected. A use bound in
+/// `scope` emits its binder's emitted name; a free use becomes its replacement,
+/// or stays as written. No binder that output lands under — every binder in
+/// `scope` for a free use, those inside its own binder for a bound one — may
+/// emit a free name of it: one that does is a capture, reported for the
+/// innermost such binder.
 fn rewrite_ident(
     name: &str,
     span: SourceSpan,
@@ -273,19 +278,20 @@ fn rewrite_ident(
         kind: reify_ast::ExprKind::Ident(name.to_string()),
         span,
     };
-    if let Some(binder) = scope.iter().rev().find(|b| b.written == name) {
-        return Ok(ident(&binder.emitted));
-    }
-    let Some(replacement) = replace(name, span) else {
-        return Ok(ident(name));
+    let (output, first_captor) = match scope.iter().rposition(|b| b.written == name) {
+        Some(binder) => (ident(&scope[binder].emitted), binder + 1),
+        None => (replace(name, span).unwrap_or_else(|| ident(name)), 0),
     };
-    if !scope.is_empty() {
-        let free = free_idents(&replacement);
-        if let Some(depth) = scope.iter().rposition(|b| free.contains(&*b.emitted)) {
-            return Err(Capture { depth });
+    let captors = &scope[first_captor..];
+    if !captors.is_empty() {
+        let free = free_idents(&output);
+        if let Some(captor) = captors.iter().rposition(|b| free.contains(&*b.emitted)) {
+            return Err(Capture {
+                depth: first_captor + captor,
+            });
         }
     }
-    Ok(replacement)
+    Ok(output)
 }
 
 /// The names `expr` uses free, by [`substitute_free_idents`]' own rules.
@@ -613,6 +619,155 @@ mod tests {
         );
     }
 
+    /// Every param of a group that a replacement's free names share is
+    /// renamed, and the siblings stay distinct.
+    #[test]
+    fn every_sibling_binder_a_replacement_would_capture_is_renamed() {
+        let replacement = add(ident("x"), ident("y"));
+
+        let result = substitute_expr(
+            &parse_let_value("|x, y| r"),
+            &binding("r", replacement.clone()),
+        );
+
+        let (params, body) = lambda_params(&result);
+        let [first, second] = params.as_slice() else {
+            panic!("expected two lambda params, got {params:?}");
+        };
+        for param in [first, second] {
+            assert!(
+                !["x", "y"].contains(param),
+                "param `{param}` would capture the replacement's free name"
+            );
+        }
+        assert_ne!(first, second, "the renamed params must stay distinct");
+        assert_eq!(body, &replacement, "the replacement lands as is");
+    }
+
+    /// One arm's patterns bind one local each under the same written name;
+    /// they are ONE binder, so every pattern emits the same renamed local. The
+    /// grammar gives a binding arm one pattern, so the second is added by hand.
+    #[test]
+    fn a_local_shared_by_an_arms_patterns_is_renamed_alike_in_each() {
+        let mut input = parse_let_value("match s { A { a: x } => x > r, _ => r > 0 }");
+        let reify_ast::ExprKind::Match { arms, .. } = &mut input.kind else {
+            panic!("expected a Match, got {:?}", input.kind);
+        };
+        arms[0].patterns.push(reify_ast::MatchPattern::VariantBind {
+            name: "B".to_string(),
+            binders: vec![("b".to_string(), "x".to_string())],
+        });
+
+        let result = substitute_expr(&input, &r_to_x());
+
+        let reify_ast::ExprKind::Match { arms, .. } = &result.kind else {
+            panic!("expected the Match shape to survive, got {:?}", result.kind);
+        };
+        let locals: Vec<&str> = arms[0]
+            .patterns
+            .iter()
+            .flat_map(|p| match p {
+                reify_ast::MatchPattern::VariantBind { binders, .. } => binders.as_slice(),
+                other => panic!("expected only binding patterns, got {other:?}"),
+            })
+            .map(|(_field, local)| local.as_str())
+            .collect();
+        let [a_local, b_local] = locals.as_slice() else {
+            panic!("expected one local per pattern, got {locals:?}");
+        };
+        assert_eq!(a_local, b_local, "both patterns bind the one local");
+        assert_ne!(
+            *a_local, "x",
+            "the local would capture the replacement's `x`"
+        );
+        let (left, right) = operands(&arms[0].body);
+        assert_eq!(ident_name(left), *a_local, "the local's use follows it");
+        assert_eq!(ident_name(right), "x", "the replacement keeps its free `x`");
+    }
+
+    // ── inputs already carrying primed names ─────────────────────────────────
+    //
+    // Source identifiers cannot contain `'`, but an AST that was already
+    // substituted into can, so these inputs are built by hand. A rename must
+    // not capture there either.
+
+    /// A replacement whose free names include the binder's first fresh name
+    /// is captured again by the renamed binder, which must then move on: the
+    /// rename extends the binder's current name, so the loop terminates.
+    #[test]
+    fn a_binder_renamed_into_a_replacements_other_free_name_is_renamed_again() {
+        let replacement = add(ident("x"), ident("x'"));
+
+        let result = substitute_expr(
+            &parse_let_value("|x| r + x"),
+            &binding("r", replacement.clone()),
+        );
+
+        let (param, body) = sole_lambda_param(&result);
+        assert!(
+            !["x", "x'"].contains(&param),
+            "param `{param}` would capture a free name of the replacement"
+        );
+        let (left, right) = operands(body);
+        assert_eq!(left, &replacement, "the replacement lands as is");
+        assert_eq!(ident_name(right), param, "the param's own use follows it");
+    }
+
+    /// Renaming the outer `x` for the replacement's sake must not hand it the
+    /// name of an inner binder its use sits under:
+    /// `|x| (|x'| x + x') + r` with `r -> x`.
+    #[test]
+    fn a_renamed_binders_use_is_not_captured_by_an_inner_binder() {
+        let input = lambda(
+            &["x"],
+            add(lambda(&["x'"], add(ident("x"), ident("x'"))), ident("r")),
+        );
+
+        let result = substitute_expr(&input, &r_to_x());
+
+        let (outer, body) = sole_lambda_param(&result);
+        let (inner_lambda, replaced) = operands(body);
+        let (inner, inner_body) = sole_lambda_param(inner_lambda);
+        assert_ne!(
+            outer, "x",
+            "the outer param would capture the replacement's `x`"
+        );
+        assert_ne!(
+            inner, outer,
+            "the inner param would capture the outer's use"
+        );
+        let (outer_use, inner_use) = operands(inner_body);
+        assert_eq!(ident_name(outer_use), outer, "the outer's use follows it");
+        assert_eq!(ident_name(inner_use), inner, "the inner's use follows it");
+        assert_eq!(
+            ident_name(replaced),
+            "x",
+            "the replacement keeps its free `x`"
+        );
+    }
+
+    /// Renaming `x` for the replacement's sake must not capture a free use
+    /// the input already wrote with that name: `|x| x' + r` with `r -> x`.
+    #[test]
+    fn a_renamed_binder_does_not_capture_a_free_use_of_its_new_name() {
+        let input = lambda(&["x"], add(ident("x'"), ident("r")));
+
+        let result = substitute_expr(&input, &r_to_x());
+
+        let (param, body) = sole_lambda_param(&result);
+        assert!(
+            !["x", "x'"].contains(&param),
+            "param `{param}` would capture a free name"
+        );
+        let (free_use, replaced) = operands(body);
+        assert_eq!(ident_name(free_use), "x'", "the free use is untouched");
+        assert_eq!(
+            ident_name(replaced),
+            "x",
+            "the replacement keeps its free `x`"
+        );
+    }
+
     // ── no needless renaming ─────────────────────────────────────────────────
     //
     // entity.rs's `referenced_by_predicate` probe reads `substitute_expr(..) !=
@@ -708,6 +863,35 @@ mod tests {
         }
     }
 
+    fn add(left: reify_ast::Expr, right: reify_ast::Expr) -> reify_ast::Expr {
+        reify_ast::Expr {
+            kind: reify_ast::ExprKind::BinOp {
+                op: "+".to_string(),
+                left: Box::new(left),
+                right: Box::new(right),
+            },
+            span: SourceSpan::new(0, 0),
+        }
+    }
+
+    fn lambda(params: &[&str], body: reify_ast::Expr) -> reify_ast::Expr {
+        let span = SourceSpan::new(0, 0);
+        reify_ast::Expr {
+            kind: reify_ast::ExprKind::Lambda {
+                params: params
+                    .iter()
+                    .map(|name| reify_ast::LambdaParam {
+                        name: name.to_string(),
+                        type_expr: None,
+                        span,
+                    })
+                    .collect(),
+                body: Box::new(body),
+            },
+            span,
+        }
+    }
+
     fn binding(name: &str, replacement: reify_ast::Expr) -> HashMap<String, reify_ast::Expr> {
         HashMap::from([(name.to_string(), replacement)])
     }
@@ -731,14 +915,22 @@ mod tests {
         }
     }
 
+    /// A lambda's param names and body.
+    fn lambda_params(e: &reify_ast::Expr) -> (Vec<&str>, &reify_ast::Expr) {
+        match &e.kind {
+            reify_ast::ExprKind::Lambda { params, body } => {
+                (params.iter().map(|p| p.name.as_str()).collect(), body)
+            }
+            other => panic!("expected a Lambda, got {other:?}"),
+        }
+    }
+
     /// A one-param lambda's param name and body.
     fn sole_lambda_param(e: &reify_ast::Expr) -> (&str, &reify_ast::Expr) {
-        match &e.kind {
-            reify_ast::ExprKind::Lambda { params, body } => match params.as_slice() {
-                [param] => (&param.name, body),
-                _ => panic!("expected one lambda param, got {params:?}"),
-            },
-            other => panic!("expected a Lambda, got {other:?}"),
+        let (params, body) = lambda_params(e);
+        match params.as_slice() {
+            [param] => (param, body),
+            _ => panic!("expected one lambda param, got {params:?}"),
         }
     }
 }
