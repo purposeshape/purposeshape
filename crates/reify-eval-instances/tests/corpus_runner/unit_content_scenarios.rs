@@ -485,21 +485,27 @@ fn scenario_c2() {
 
 /// `text` with a copy of its definition `written` appended, the copy's
 /// header naming `copy` and its body as written; `None` when the header's
-/// name is not found after `def`.
+/// name is found neither after `def` nor, in the form `structure Name`
+/// that writes no `def`, after `structure`.
 fn with_copy(text: &str, written: &WrittenDefinition, copy: &str) -> Option<String> {
     let declaration = text.get(written.span.start as usize..written.span.end as usize)?;
     let is_identifier = |c: char| c.is_alphanumeric() || c == '_';
-    let header = declaration.match_indices("def").find_map(|(at, _)| {
-        let before_ok = declaration[..at]
-            .chars()
-            .next_back()
-            .is_none_or(|c| !is_identifier(c));
-        let after = &declaration[at + 3..];
-        let name_at = at + 3 + (after.len() - after.trim_start().len());
-        let rest = declaration[name_at..].strip_prefix(written.name.as_str())?;
-        let after_ok = rest.chars().next().is_none_or(|c| !is_identifier(c));
-        (before_ok && after_ok && name_at > at + 3).then_some(name_at)
-    })?;
+    let keywords = ["def", "structure"];
+    let header = keywords
+        .iter()
+        .flat_map(|keyword| declaration.match_indices(keyword))
+        .find_map(|(at, keyword)| {
+            let end = at + keyword.len();
+            let before_ok = declaration[..at]
+                .chars()
+                .next_back()
+                .is_none_or(|c| !is_identifier(c));
+            let after = &declaration[end..];
+            let name_at = end + (after.len() - after.trim_start().len());
+            let rest = declaration[name_at..].strip_prefix(written.name.as_str())?;
+            let after_ok = rest.chars().next().is_none_or(|c| !is_identifier(c));
+            (before_ok && after_ok && name_at > end).then_some(name_at)
+        })?;
     let renamed = format!(
         "{}{copy}{}",
         &declaration[..header],
@@ -526,7 +532,10 @@ fn scenario_c1() {
             let subject = format!("{} `{}`", entry.id, written.name);
             let copy = format!("{}C1Copy", written.name);
             let Some(copied) = with_copy(text, &written, &copy) else {
-                source_problems.push(Problem::new(&subject, "its header names it after `def`"));
+                source_problems.push(Problem::new(
+                    &subject,
+                    "its header's name is found after neither `def` nor `structure`",
+                ));
                 continue;
             };
             let output = match compiled(entry, &copied) {

@@ -1,0 +1,9 @@
+structure def S {
+    let t : Length = auto
+    let w : Length = auto
+    constraint t >= 3mm
+    constraint t <= 12mm
+    constraint w >= 1mm
+    constraint w <= 5mm
+    minimize t
+}

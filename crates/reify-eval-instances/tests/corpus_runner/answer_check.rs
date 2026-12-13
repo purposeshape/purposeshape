@@ -82,7 +82,8 @@ pub fn mismatch(form: &Form, answer: &HostAnswer) -> Option<String> {
         | Form::Check(_)
         | Form::DiffersFrom(_)
         | Form::NearPath(_)
-        | Form::NotFailed => {
+        | Form::NotFailed
+        | Form::Duty(_) => {
             unreachable!("a form of the solve plan has a comparer, checked above")
         }
     };

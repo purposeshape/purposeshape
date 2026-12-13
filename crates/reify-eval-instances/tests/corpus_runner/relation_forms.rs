@@ -3,12 +3,14 @@
 //! (docs/prds/solve-on-the-core.md sections 5.3, 5.4, 5.6 and 5.11): which
 //! constraints count for an unknown, what ties unknowns, where a gap
 //! starts and what can affect a place, an instance's groups, a verdict's
-//! measure, the report for a loop, what `check` says of a root, and how
-//! two answers stand to each other. Each holds only what a catalogue row
-//! needs.
+//! measure, the report for a loop, what `check` says of a root, how two
+//! answers stand to each other, and what a solve over a result that is not
+//! deterministic owes. Each holds only what a catalogue row needs.
 
 use reify_core::InstancePath;
 use serde::Deserialize;
+
+use crate::decision_form::DecisionWord;
 
 use crate::expected_value::ExpectedValue;
 
@@ -127,4 +129,47 @@ pub struct Tolerance {
     #[serde(deserialize_with = "crate::path_text::path")]
     pub of: InstancePath,
     pub times: f64,
+}
+
+/// What a solve over a result that is not deterministic owes, on one side
+/// of the edge where inputs within their declared tolerance disagree on
+/// whether the problem is feasible (docs/solve-specification.md Part 3,
+/// C5): away from it, an agreement between runs; at it, the decisions any
+/// one run may answer. Written `{ away_from_edge = ... }` or
+/// `{ at_edge = [...] }`, one side per row.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(try_from = "RawDuty")]
+pub enum Duty {
+    AwayFromEdge(Agreement),
+    AtEdge(Vec<DecisionWord>),
+}
+
+/// How the values of two runs away from the edge stand to each other.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Agreement {
+    AgreeWithinDeclaredTolerance,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawDuty {
+    away_from_edge: Option<Agreement>,
+    at_edge: Option<Vec<DecisionWord>>,
+}
+
+impl TryFrom<RawDuty> for Duty {
+    type Error = String;
+
+    fn try_from(raw: RawDuty) -> Result<Self, String> {
+        match (raw.away_from_edge, raw.at_edge) {
+            (Some(agreement), None) => Ok(Duty::AwayFromEdge(agreement)),
+            (None, Some(words)) if !words.is_empty() => Ok(Duty::AtEdge(words)),
+            _ => Err(
+                "a `duty` names one side of the edge, `away_from_edge` or `at_edge`, with \
+                 what is owed there"
+                    .to_string(),
+            ),
+        }
+    }
 }

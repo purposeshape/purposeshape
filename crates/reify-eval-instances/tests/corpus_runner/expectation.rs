@@ -14,7 +14,7 @@ use crate::decision_form::Decision;
 use crate::expected_value::ExpectedValue;
 use crate::needs::{Need, Owner};
 use crate::relation_forms::{
-    Check, Counts, DiffersFrom, Gap, Measure, NearPath, NotFailed, Report, Ties, Tolerance,
+    Check, Counts, DiffersFrom, Duty, Gap, Measure, NearPath, NotFailed, Report, Ties, Tolerance,
 };
 use crate::solve_settings::SolveSettings;
 
@@ -130,6 +130,7 @@ pub enum Form {
     DiffersFrom(DiffersFrom),
     NearPath(NearPath),
     NotFailed,
+    Duty(Duty),
 }
 
 impl Form {
@@ -168,6 +169,7 @@ impl Form {
             Form::CountsFailure(_) | Form::Check(_) => Comparer::by_leaf(Need::SolveReport.owner()),
             Form::DiffersFrom(_) | Form::NearPath(_) => Comparer::by_leaf(Need::CostForms.owner()),
             Form::NotFailed => Comparer::by_leaf(Need::Objective.owner()),
+            Form::Duty(_) => Comparer::by_word("duty", Need::ResultInSolve),
             Form::Value(_)
             | Form::Verdict(_)
             | Form::Summary(_)
@@ -373,6 +375,7 @@ struct RawExpectation {
     differs_from: Option<DiffersFrom>,
     near_path: Option<NearPath>,
     not_failed: Option<NotFailed>,
+    duty: Option<Duty>,
     run: Option<RowRun>,
     nested_point: Option<NestedPointGate>,
     settings: Option<SolveSettings>,
@@ -444,6 +447,7 @@ impl TryFrom<RawExpectation> for Expectation {
                 "not_failed",
                 raw.not_failed.map(|NotFailed {}| Form::NotFailed),
             ),
+            ("duty", raw.duty.map(Form::Duty)),
         ];
         let keys: Vec<&str> = candidates.iter().map(|(key, _)| *key).collect();
         let mut present: Vec<(&str, Form)> = candidates

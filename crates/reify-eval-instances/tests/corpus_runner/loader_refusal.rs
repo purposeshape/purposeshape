@@ -124,7 +124,7 @@ fn a_compile_error_row_carries_a_real_code() {
 
 /// The words an entry of the solve plan needs for every form below to
 /// load.
-const EVERY_SOLVE_WORD: &str = r#""instance", "constraint", "unknown", "counts", "gap-origins", "groups", "measure", "reference", "objective", "solve-report", "settings", "real-search", "nested-point""#;
+const EVERY_SOLVE_WORD: &str = r#""instance", "constraint", "unknown", "counts", "gap-origins", "groups", "measure", "reference", "objective", "solve-report", "settings", "real-search", "nested-point", "result-in-solve""#;
 
 /// An entry of the solve plan needing `needs`, with `head` after its prose
 /// keys and `rows` as its rows.
@@ -293,6 +293,14 @@ value = "220/3 mm"
 path = "Text.s"
 value = '"acme"'
 run = "searches"
+
+[[expect]]
+path = "Asm.t"
+duty = { away_from_edge = "agree-within-declared-tolerance" }
+
+[[expect]]
+path = "Asm.t"
+duty = { at_edge = ["decided", "none-found"] }
 "#;
 
 fn accepted_entry() -> String {
@@ -573,6 +581,11 @@ fn each_relation_measure_and_groups_form_needs_its_owners_word() {
         ),
         ("groups", r#"groups = [["Asm.a"]]"#, "`groups`"),
         ("measure", r#"measure = "none""#, "`measure`"),
+        (
+            "duty",
+            r#"duty = { away_from_edge = "agree-within-declared-tolerance" }"#,
+            "`result-in-solve`",
+        ),
     ] {
         let text = solve_entry(
             r#""instance", "constraint", "unknown""#,
@@ -580,6 +593,39 @@ fn each_relation_measure_and_groups_form_needs_its_owners_word() {
             &single_row(row),
         );
         refused_naming(&format!("`{form}` without its word"), &text, &[form, word]);
+    }
+}
+
+#[test]
+fn an_unknown_duty_is_refused_by_name() {
+    for (case, row, named) in [
+        (
+            "an unknown agreement away from the edge",
+            r#"duty = { away_from_edge = "agree-roughly" }"#,
+            "agree-roughly",
+        ),
+        (
+            "an unknown decision word at the edge",
+            r#"duty = { at_edge = ["decided", "chosen"] }"#,
+            "chosen",
+        ),
+        (
+            "an unknown side of the edge",
+            r#"duty = { at_the_edge = ["decided"] }"#,
+            "at_the_edge",
+        ),
+        (
+            "a duty naming both sides in one row",
+            r#"duty = { away_from_edge = "agree-within-declared-tolerance", at_edge = ["decided"] }"#,
+            "`away_from_edge` or `at_edge`",
+        ),
+    ] {
+        let text = solve_entry(
+            r#""instance", "constraint", "unknown", "result-in-solve""#,
+            "",
+            &single_row(row),
+        );
+        refused_naming(case, &text, &[named]);
     }
 }
 

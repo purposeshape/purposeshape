@@ -1,0 +1,17 @@
+tests = '''a real unknown of a dimension other than length whose best value is zero is decided, and two searches from different starting points agree on it within the tolerance a search states.'''
+rule = '''PROPOSED (the floor of 1e-9 in SI units for a dimension other than length).'''
+provenance = '''solve catalogue (docs/prds/solve-on-the-core.corpus.md), `real-answer-near-zero`, from specification Part 3, "Real values", and Part 5 point 8. Found by the second critic: the tolerance of `==` for a dimensionless value is 1e-12 near zero, which two simplex searches cannot be asked to agree to. Turned into this file by the solve plan's leaf α (#11834).'''
+needs = ["measure", "objective", "real-search", "default-search"]
+answer_basis = '''PROPOSED.'''
+note = '''Existing entry: none. The catalogue gives a list but no `reference` among the needs; the list is carried and the needs are left as written (the solve plan's leaf α, design decision 5): the reference run is ready once `measure` and `objective` are built, and `objective` (ζ) follows the reference (ε₂).'''
+options_not_picked = '''Under the other reading: with the tolerance of `==` alone (1e-12 at zero), the second search of the plan's leaf μ lands a little away from the first and the unknown is reported "not unique", falsely.'''
+candidates_line = { holds = "no-real-valued", text = '''no: real-valued. Illustrative, `Balance.r`: -1, -0.5, 0, 0.5, 1.''' }
+
+[[candidates.unknown]]
+path = "Balance.r"
+values = ["-1", "-0.5", "0", "0.5", "1"]
+
+[[expect]]
+path = "Balance.r"
+decision = { word = "decided", near = { value = "0", within = "0.000000001" } }
+as_written = '''decided: 0 with the reference on the list below; with the searches, within 1e-9 of 0, and not "not unique"'''
