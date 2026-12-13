@@ -4,6 +4,11 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
+use reify_core::Severity;
+
+use crate::compiles::{self, Existing, Guarded};
+use crate::tracked::{self, StdlibModules};
+
 /// Where one tracked file falls. Each file falls in exactly one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Category {
@@ -37,6 +42,11 @@ impl Census {
     pub fn sum(&self) -> usize {
         self.counts.values().sum()
     }
+
+    fn add(&mut self, category: Category) {
+        self.tracked += 1;
+        *self.counts.entry(category).or_default() += 1;
+    }
 }
 
 /// What a sweep of one repository found.
@@ -45,6 +55,43 @@ pub struct Sweep {
     pub census: Census,
 }
 
-pub fn sweep(_root: &Path) -> Sweep {
-    Sweep::default()
+/// Every `.ri` file `root`'s git index tracks, compiled both ways.
+pub fn sweep(root: &Path) -> Sweep {
+    let stdlib = StdlibModules::embedded();
+    let mut sweep = Sweep::default();
+    for path in tracked::tracked_ri_paths(root) {
+        sweep.census.add(category(root, &path, &stdlib));
+    }
+    sweep
+}
+
+fn category(root: &Path, path: &str, stdlib: &StdlibModules) -> Category {
+    if tracked::in_corpus(path) {
+        return Category::Corpus;
+    }
+    let absolute = root.join(path);
+    let text = std::fs::read_to_string(&absolute)
+        .unwrap_or_else(|e| panic!("cannot read {}: {e}", absolute.display()));
+    if stdlib.module_of(&text).is_some() {
+        return Category::StandardLibrary;
+    }
+    let accepted = match compiles::existing(&absolute, &text) {
+        Guarded::Panicked(_) => return Category::Unexplained,
+        Guarded::Returned(Existing::NotParsed) => return Category::DoesNotParse,
+        Guarded::Returned(Existing::Compiled { accepted, .. }) => accepted,
+    };
+    let second_refuses = match compiles::second(&absolute, &text) {
+        Guarded::Panicked(_) => true,
+        Guarded::Returned(Err(_)) => true,
+        Guarded::Returned(Ok(output)) => output
+            .diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.severity == Severity::Error),
+    };
+    match (accepted, second_refuses) {
+        (true, false) => Category::BothAccept,
+        (true, true) => Category::PartOne,
+        (false, true) => Category::ExistingRefusesSecondRefuses,
+        (false, false) => Category::ExistingRefusesSecondAccepts,
+    }
 }
