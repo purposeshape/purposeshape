@@ -111,8 +111,11 @@ CI-gated); `observeThenExtras`' docblock is where the mechanism is derived. Edit
 the driver with both in view.
 
 The runner grades every phase, prints a verdict per PRD row per phase
-(`pass | fail | untested`), and exits 1 if any row did not pass. On printer_v01
-the B1 freshness check reds until #6470 at every phase read in GUI steady state
+(`pass | fail | untested`), and exits 1 if any row did not pass. A phase whose
+reading could not be used (a tool outage, a malformed payload, an empty scene,
+out-of-order reads) stops the run after printing the rows graded so far. On
+printer_v01 the B1 freshness check reds until #6470 at every phase read in GUI
+steady state
 (measured 2026-12-13: all but the one read straight after the two refused B7
 writes): the GUI demands composed `Printer.*#realization[N]` keys, which resolve
 to an empty demand cone, so the template value cells read `pending`.

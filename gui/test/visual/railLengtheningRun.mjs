@@ -13,6 +13,7 @@
  * NEVER A PASS ON A READING THAT COULD NOT BE USED. A failure whose kind maps to
  * `NEVER_TESTED` makes every row of its phase `untested`, outranking any `fail`
  * beside it: a violation graded on an unusable reading is no evidence either.
+ * `untestedReadings` is that one classification, and the driver stops on it.
  * An entry that is not a gradePhase result at all is reported in place, never
  * skipped, so a run cannot shrink to its clean phases.
  *
@@ -72,6 +73,21 @@ function rowOfFailure(failure) {
 }
 
 /**
+ * The records in `failures` that are evidence about no PRD row: the reading
+ * they came from could not be used. The live driver stops a run on any
+ * non-empty result, because the engine's state is then unknown.
+ *
+ * Never throws; a non-array yields `[]`.
+ *
+ * @param {unknown} failures
+ * @returns {unknown[]}
+ */
+export function untestedReadings(failures) {
+  if (!Array.isArray(failures)) return [];
+  return failures.filter((failure) => rowOfFailure(failure) === NEVER_TESTED);
+}
+
+/**
  * Grade the rows one observation exercised: the base row always, each row its
  * `requires` promised, and any row a failure names even unpromised.
  */
@@ -83,7 +99,7 @@ function summarizePhase(label, inputs, failures) {
   }
   const failedRows = failures.map(rowOfFailure);
   for (const row of failedRows) if (row !== NEVER_TESTED) exercised.add(row);
-  const unusable = failedRows.includes(NEVER_TESTED);
+  const unusable = untestedReadings(failures).length > 0;
 
   /** @type {Record<string, RailRowVerdict>} */
   const rows = {};

@@ -45,12 +45,17 @@
  *
  * Every phase is graded, whatever an earlier one found, and the run ends with a
  * verdict per PRD §7 row per phase (pass | fail | untested), folded by
- * `summarizeRailGateRun` (./railLengtheningRun.mjs). A failed READ — a tool
- * outage, an unreadable payload, open/idle readiness — still stops the run,
- * after printing the rows graded so far.
+ * `summarizeRailGateRun` (./railLengtheningRun.mjs). A phase whose reading
+ * could not be used stops the run after the rows graded so far are printed,
+ * wherever the read was, observation or extras: a read that threw
+ * (requireLiveRead, an extraction failure, open/idle readiness, or an
+ * undiagnosed transport or fs error), or a verdict carrying a never-tested
+ * record (say an in-band outage on the extras' engine_state or on
+ * reify_save_file). See recordPhase.
  *
- * Exit 0 when every row of every phase passed; 1 when a row was violated or
- * left untested, or a read failed; 2 on an unexpected throw.
+ * Exit 0 when every row of every phase passed; 1 when a row was violated, or
+ * the driver diagnosed why a phase could not be graded (AssertedFailure); 2 on
+ * a throw it did not diagnose (a dropped transport, an fs error, a bug).
  */
 
 import * as fs from 'node:fs';
@@ -69,7 +74,7 @@ import {
   formatFailures,
   observeThenExtras,
 } from './railLengtheningGate.mjs';
-import { formatRunSummary, summarizeRailGateRun } from './railLengtheningRun.mjs';
+import { formatRunSummary, summarizeRailGateRun, untestedReadings } from './railLengtheningRun.mjs';
 import { makeDebugRpc } from './rpcEnvelope.mjs';
 import { debugUrlForPort, resolveDebugPort, waitForServer } from './debugServerEndpoint.mjs';
 import { describeRpcFailure, openFileWithRetry } from './smokeDriverGuards.mjs';
@@ -119,9 +124,9 @@ function log(msg) {
   console.log(`[step ${stepNum}] ${msg}`);
 }
 /**
- * An ASSERTED failure — a failed read, or a run whose rows did not all pass — as
- * opposed to an unexpected throw. `main().catch` tells them apart and exits 1
- * vs 2.
+ * An ASSERTED failure — one the driver diagnosed: a phase it could not grade, or
+ * a run whose rows did not all pass — as opposed to a throw it did not diagnose.
+ * `main().catch` tells them apart and exits 1 vs 2.
  *
  * It is a THROW, not a `process.exit(1)`, and that is load-bearing rather than
  * stylistic: `process.exit` terminates synchronously and runs no pending
@@ -129,7 +134,8 @@ function log(msg) {
  * `mkdtemp` copy of `prj/printer_v01/` on every failing run — precisely the runs
  * this file's header promises to clean up after. `fail` is reachable from every
  * asserted failure (openFileWithRetry, waitForIdle, requireLiveRead, the
- * extraction branch, the end-of-run verdict), so that was every failing run.
+ * extraction branch, recordPhase, the end-of-run verdict), so that was every
+ * failing run.
  */
 class AssertedFailure extends Error {}
 
@@ -286,6 +292,10 @@ async function observePhase(phase, subject) {
  * verdict stays ONE `{ok, failures}` — the driver has a single decision seam and
  * a single place where a record becomes English, which is the whole point of
  * keeping the decision in ./railLengtheningGate.mjs.
+ *
+ * A read that fails inside the phase, in the observation or its extras, rejects
+ * with its own error, because observeThenExtras passes a thunk's failure through
+ * unchanged, so requireLiveRead's outage message reaches main's catch as itself.
  */
 async function gradePhase(phase, subject, gatherExtras) {
   const inputs = await observeThenExtras(() => observePhase(phase, subject), gatherExtras);
@@ -340,15 +350,27 @@ async function attemptRefusedWrite(subject, cellId, value) {
  * Append one graded phase to `run` under the label the summary reports it by,
  * and say how it went.
  *
- * NOT FATAL, deliberately. A violated phase is a well-formed reading of a live
- * engine, so the next edit's phases still mean what they claim, and stopping
- * here would leave every later PRD row ungraded — on printer_v01 the B1
- * freshness gate reds every phase (#6470), which used to end the run at the
- * baseline. Only a failed READ stops the run, because after one the engine's
- * state is unknown and later readings could not be trusted.
+ * A VIOLATION IS RECORDED AND THE RUN CONTINUES. A violated phase is a
+ * well-formed reading of a live engine, so the next edit's phases still mean
+ * what they claim; on printer_v01 the B1 freshness gate reds every phase
+ * (#6470), and stopping on it would leave every later PRD row ungraded.
+ *
+ * A READING THAT COULD NOT BE USED STOPS THE RUN, because the engine's state is
+ * then unknown. Which records say so is decided by `untestedReadings`
+ * (./railLengtheningRun.mjs), the same classification `summarizeRailGateRun`
+ * uses to mark a phase's rows `untested`, so the table and the stop cannot
+ * disagree. The phase is appended first, so the STOPPED EARLY table shows it.
  */
 function recordPhase(run, label, graded) {
   run.push({ label, ...graded });
+  const unusable = untestedReadings(graded.verdict.failures);
+  if (unusable.length > 0) {
+    fail(
+      `phase '${label}' was NEVER TESTED — its reading could not be used:\n  - ` +
+        `${formatFailures(unusable).join('\n  - ')}\n` +
+        `The engine's state is now unknown, so no later phase would mean what it claims.`,
+    );
+  }
   if (graded.verdict.ok) {
     console.log(`  OK: phase '${label}' holds`);
     return;
@@ -512,10 +534,11 @@ async function main() {
 }
 
 main().catch((err) => {
-  // The two exit codes the house convention distinguishes: 1 = a row did not
-  // pass or a read failed, 2 = the run never rendered a verdict. Routing `fail`
-  // through the same unwind as a real throw is what keeps `main`'s `finally` on
-  // the path for both.
+  // The two exit codes the house convention distinguishes: 1 = a row was
+  // violated, or the driver diagnosed why a phase could not be graded; 2 = a
+  // throw it did not diagnose (a dropped transport, an fs error, a bug). Routing
+  // `fail` through the same unwind as a real throw is what keeps `main`'s
+  // `finally` on the path for both.
   if (err instanceof AssertedFailure) {
     console.error(`\nFAIL: ${err.message}`);
     process.exit(1);
