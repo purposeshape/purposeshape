@@ -72,7 +72,7 @@ const PINS: &[(&str, &str)] = &[
         "detect_orphan_dofs",
     ),
     (
-        "crates/reify-ir/src/value/mod.rs",
+        "crates/reify-ir/src/value/display.rs",
         "format_display_triple",
     ),
 ];
