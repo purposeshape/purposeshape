@@ -4017,3 +4017,143 @@ mod feature {
         }
     }
 }
+
+// ── exact_content_hash: the content hash with NaN payloads kept (task 11684) ──
+//
+// A set keeps two NaNs of different payloads as two members, so a key that
+// names a set's member must tell them apart where `content_hash` merges them.
+mod exact_content_hash {
+    use super::*;
+    use crate::value::MATERIALIZED_ANNOTATIONS_KEY;
+
+    fn other_nan() -> f64 {
+        let nan = f64::from_bits(0x7ff8_0000_0000_0001);
+        assert!(nan.is_nan() && nan.to_bits() != f64::NAN.to_bits());
+        nan
+    }
+
+    fn structure_with(field: Value) -> Value {
+        let mut fields = crate::PersistentMap::new();
+        fields.insert("t".to_string(), field);
+        Value::StructureInstance(Box::new(StructureInstanceData {
+            type_id: crate::StructureTypeId(0),
+            type_name: "Plate".into(),
+            version: 1,
+            fields,
+        }))
+    }
+
+    fn complex(re: f64) -> Value {
+        Value::Complex {
+            re,
+            im: 0.0,
+            dimension: DimensionVector::DIMENSIONLESS,
+        }
+    }
+
+    /// Pairs that differ only in a NaN's payload, top-level and nested.
+    fn nan_payload_pairs() -> Vec<(&'static str, Value, Value)> {
+        let leaves: Vec<(&'static str, fn(f64) -> Value)> = vec![
+            ("Real", Value::Real),
+            ("Scalar", Value::length),
+            ("Complex", complex),
+            ("Orientation", |w| orient(w, 0.0, 0.0, 0.0)),
+        ];
+        let mut pairs = Vec::new();
+        for (name, leaf) in leaves {
+            pairs.push((name, leaf(f64::NAN), leaf(other_nan())));
+        }
+        let nested: Vec<(&'static str, fn(Value) -> Value)> = vec![
+            ("List", |v| Value::List(vec![Value::Int(1), v])),
+            ("Set", |v| Value::Set(BTreeSet::from([Value::Int(1), v]))),
+            ("StructureInstance field", structure_with),
+        ];
+        for (name, wrap) in nested {
+            pairs.push((
+                name,
+                wrap(Value::length(f64::NAN)),
+                wrap(Value::length(other_nan())),
+            ));
+        }
+        pairs
+    }
+
+    #[test]
+    fn nan_payloads_are_kept_where_content_hash_merges_them() {
+        for (name, a, b) in nan_payload_pairs() {
+            assert_ne!(a, b, "{name}: the two NaN payloads must be unequal");
+            assert_eq!(
+                a.content_hash(),
+                b.content_hash(),
+                "{name}: content_hash still merges NaN payloads"
+            );
+            assert_ne!(
+                a.exact_content_hash(),
+                b.exact_content_hash(),
+                "{name}: exact_content_hash keeps NaN payloads apart"
+            );
+        }
+    }
+
+    fn nan_free_sample() -> Vec<Value> {
+        let mut with_overlay = match structure_with(Value::length(0.001)) {
+            Value::StructureInstance(data) => data,
+            _ => unreachable!(),
+        };
+        with_overlay.fields.insert(
+            MATERIALIZED_ANNOTATIONS_KEY.to_string(),
+            Value::Map(BTreeMap::new()),
+        );
+        vec![
+            Value::Int(7),
+            Value::Real(0.0),
+            Value::Real(-0.0),
+            Value::Real(1.5),
+            Value::length(0.002),
+            Value::String("plate".into()),
+            Value::Enum {
+                type_name: "Shape".into(),
+                variant: "Round".into(),
+                payload: vec![("r".into(), Value::length(0.003))],
+            },
+            Value::List(vec![Value::Int(1), Value::Real(2.0)]),
+            Value::Set(BTreeSet::from([Value::Int(1), Value::Int(2)])),
+            Value::Map(BTreeMap::from([(Value::Int(1), Value::String("a".into()))])),
+            Value::Option(Some(Box::new(Value::Int(3)))),
+            Value::Option(None),
+            structure_with(Value::length(0.001)),
+            Value::StructureInstance(with_overlay),
+            make_range(Some(Value::Int(0)), Some(Value::Int(9)), true, false),
+            Value::Matrix(vec![vec![Value::Real(1.0), Value::Real(-0.0)]]),
+            make_point3_length(),
+        ]
+    }
+
+    #[test]
+    fn without_nan_it_agrees_with_content_hash() {
+        for value in nan_free_sample() {
+            assert_eq!(
+                value.exact_content_hash(),
+                value.content_hash(),
+                "a NaN-free value hashes the same under both policies: {value:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_set_s_members_have_pairwise_distinct_exact_hashes() {
+        let mut members: BTreeSet<Value> = nan_free_sample().into_iter().collect();
+        for (_, a, b) in nan_payload_pairs() {
+            members.insert(a);
+            members.insert(b);
+        }
+        let mut seen: std::collections::HashMap<ContentHash, &Value> =
+            std::collections::HashMap::new();
+        for member in &members {
+            if let Some(previous) = seen.insert(member.exact_content_hash(), member) {
+                panic!("two members of one set share an exact hash: {previous:?} and {member:?}");
+            }
+        }
+        assert_eq!(seen.len(), members.len());
+    }
+}
