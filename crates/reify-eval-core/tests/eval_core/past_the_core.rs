@@ -37,9 +37,12 @@ fn tell(told: &Tell, what: Told) {
     let _ = told.send((what, thread::current().id()));
 }
 
-/// A resource that tells when it is torn down.
+/// A resource that tells when it is torn down. Given a gate, the first
+/// shape it makes waits there until the gate opens, that is, until every
+/// sender of it is gone.
 struct TellingKernel {
     told: Tell,
+    gate: Option<Receiver<()>>,
 }
 
 impl Drop for TellingKernel {
@@ -76,7 +79,15 @@ struct Kept {
     made_on: ThreadId,
 }
 
-/// Makes the shape numbered by the i64 at "number" in the kernel.
+/// A resource whose teardown opens a `TellingKernel`'s gate. A core tears
+/// a resource down only when the core is dropped, after sending the
+/// resource its stop.
+struct Gatekeeper {
+    _opens: Sender<()>,
+}
+
+/// Makes the shape numbered by the i64 at "number" in the kernel, once
+/// the kernel's gate, if it has one, opens.
 struct MakeShape;
 
 impl Kind for MakeShape {
@@ -91,12 +102,17 @@ impl Kind for MakeShape {
             Err(failure) => return Produced::Deterministic(Outcome::Failure(failure)),
         };
         let kept = cx
-            .exclusive(move |kernel: &mut TellingKernel, section| Kept {
-                shape: section.hold(TellingShape {
-                    number,
-                    told: kernel.told.clone(),
-                }),
-                made_on: thread::current().id(),
+            .exclusive(move |kernel: &mut TellingKernel, section| {
+                if let Some(gate) = kernel.gate.take() {
+                    let _ = gate.recv();
+                }
+                Kept {
+                    shape: section.hold(TellingShape {
+                        number,
+                        told: kernel.told.clone(),
+                    }),
+                    made_on: thread::current().id(),
+                }
             })
             .await;
         Produced::Deterministic(Outcome::of(kept))
@@ -123,14 +139,34 @@ impl Kind for Crack {
 /// tell. The only sender goes into the kernel, so the receiver ends once
 /// the kernel is torn down and every shape is dropped.
 fn telling_core() -> (Core, Receiver<(Told, ThreadId)>) {
-    let mut core = Builder::new()
+    let (mut core, told, heard) = telling_parts();
+    core.add_resource(move || TellingKernel { told, gate: None });
+    (core, heard)
+}
+
+/// A telling core whose kernel makes its first shape only once the
+/// core's `Gatekeeper` is torn down.
+fn gated_telling_core() -> (Core, Receiver<(Told, ThreadId)>) {
+    let (mut core, told, heard) = telling_parts();
+    let (opens, gate) = channel();
+    core.add_resource(move || TellingKernel {
+        told,
+        gate: Some(gate),
+    });
+    core.add_resource(move || Gatekeeper { _opens: opens });
+    (core, heard)
+}
+
+/// A core with the kinds, but no resource yet, and the two ends of where
+/// a telling kernel tells.
+fn telling_parts() -> (Core, Tell, Receiver<(Told, ThreadId)>) {
+    let core = Builder::new()
         .kind::<MakeShape>()
         .and_then(|builder| builder.kind::<Crack>())
         .expect("distinct kinds")
         .build();
     let (told, heard) = channel();
-    core.add_resource(move || TellingKernel { told });
-    (core, heard)
+    (core, told, heard)
 }
 
 /// Root `name`, the shape numbered `number`.
@@ -272,9 +308,19 @@ fn a_shape_kept_past_its_core_on_a_dead_kernel_is_dropped_unreleased_on_the_kern
 /// A section still running when the core is dropped gives its product to
 /// nobody; what the product holds is released, and the kernel torn down,
 /// before the drop returns.
+///
+/// The section makes its shape only once the gatekeeper is torn down,
+/// which the core's drop does only after sending every resource its
+/// stop, so the product is still on its way when the stops are sent. A
+/// drop that took in its untaken reports before sending the stops, not
+/// after every resource answered them, would miss the product and not
+/// wait for the kernel, which would release the shape on its own thread,
+/// unwaited for. The test catches that in most runs, not all: it reads
+/// what is told as soon as the drop returns, and the kernel's thread can
+/// finish the late release first. No host-visible signal orders the two.
 #[test]
 fn a_core_dropped_while_a_section_runs_releases_what_the_section_made_before_the_drop_returns() {
-    let (mut core, told) = telling_core();
+    let (mut core, told) = gated_telling_core();
     let snapshot = core.snapshot([shape_root("shape", 1)]);
     let _request = core.evaluate(&snapshot, toy::roots(&["shape"]), Budget::unlimited());
     assert_eq!(core.turn(), Turn::SectionsRunning(1));
