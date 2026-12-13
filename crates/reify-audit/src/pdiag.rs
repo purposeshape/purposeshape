@@ -139,8 +139,9 @@
 //! ## Scope
 //!
 //! `crates/<name>/src/**.rs` and `gui/src-tauri/src/**.rs`, minus
-//! `SCOPE_EXCLUDE_PREFIXES`, minus any `tests/`-segment path / `tests.rs` /
-//! `*_tests.rs` file, minus `#[cfg(test)]` module bodies. INV-SF-6 governs
+//! `SCOPE_EXCLUDE_PREFIXES`, minus any test path per
+//! [`crate::source_shape::is_test_path`] (a `tests/` segment, `tests.rs`,
+//! `*_tests.rs`, …), minus `#[cfg(test)]` module bodies. INV-SF-6 governs
 //! *emitted* diagnostics; test scaffolding that fabricates a `Diagnostic` to
 //! assert on is out of scope by construction, not by exemption.
 //!
@@ -870,8 +871,8 @@ const SCOPE_EXCLUDE_PREFIXES: &[&str] = &[
 ///    (`tree-sitter-reify/src/parser.c`), and `build.rs` is excluded because a
 ///    build script emits nothing a user ever sees.
 /// 3. Not under a [`SCOPE_EXCLUDE_PREFIXES`] entry.
-/// 4. Not a test locus: no `tests` path segment, and the file stem is neither
-///    `tests` nor `*_tests`. The stem rule is load-bearing rather than
+/// 4. Not a test locus per [`crate::source_shape::is_test_path`], the crate's
+///    one test-path rule. Its stem rule is load-bearing here rather than
 ///    belt-and-braces — `crates/reify-eval/src/engine_build/tests.rs` carries
 ///    its `#[cfg(test)]` on the `mod tests;` declaration in the PARENT file,
 ///    so `scan_file`'s block skip can never see the attribute from inside the
@@ -902,13 +903,7 @@ pub fn is_swept_path(path: &str) -> bool {
         return false;
     }
 
-    let mut parts = path.rsplit('/');
-    let file = parts.next().unwrap_or(path);
-    if parts.any(|segment| segment == "tests") {
-        return false;
-    }
-    let stem = file.strip_suffix(".rs").unwrap_or(file);
-    stem != "tests" && !stem.ends_with("_tests")
+    !crate::source_shape::is_test_path(path)
 }
 
 /// The remediation doc every High finding cites.

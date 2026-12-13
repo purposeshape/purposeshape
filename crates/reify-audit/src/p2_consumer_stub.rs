@@ -461,7 +461,7 @@ pub fn check(ctx: &AuditContext) -> Vec<Finding> {
         //   `git diff main..task/<id> -- <p1> <p2> ...` invocation.
         //   Reference: docs/architecture-audit/f-infra-design.md §5 P2.
         for path in &meta.files {
-            if crate::is_test_path(path) { continue; }
+            if crate::source_shape::is_test_path(path) { continue; }
             if !is_code_ext(path) { continue; }
             if path.starts_with(ptodo::AUDIT_CRATE_PREFIX) { continue; }
 

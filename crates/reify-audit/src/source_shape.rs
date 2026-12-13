@@ -779,9 +779,32 @@ fn is_ident_start(c: char) -> bool {
     c.is_ascii_alphabetic() || c == '_'
 }
 
-/// `true` when `path` is a test file.
-pub fn is_test_path(_path: &str) -> bool {
-    false
+/// `true` when the repo-root-relative `path` is a test file: the crate's ONE
+/// test-path rule, so every detector draws the production/test line in the
+/// same place.
+///
+/// A caller living only in a test file never counts as production use (P1's
+/// caller lookup, P5, PDEAD, PUNTESTED), a stub marker in one is test
+/// scaffolding (P2), it holds no old-core work (POLDCORE), and PDIAG never
+/// sweeps one. The rule is the union of two older ones, each disjunct kept
+/// literally:
+/// - a `tests/` prefix or `/tests/` segment, a `_test.rs` suffix, a
+///   `__tests__/` directory, or a JS/TS `.test.` / `.spec.` infix;
+/// - a `.rs` file stem `tests` or ending `_tests`: the god-file test
+///   evictions (`engine_build/tests.rs`, `check_fails_tests.rs`), whose
+///   `#[cfg(test)]` sits on the `mod` declaration in the PARENT file, so
+///   nothing inside the file itself marks it as test code.
+pub fn is_test_path(path: &str) -> bool {
+    let file = path.rsplit('/').next().unwrap_or(path);
+    let stem = file.strip_suffix(".rs").unwrap_or(file);
+    path.starts_with("tests/")
+        || path.contains("/tests/")
+        || path.ends_with("_test.rs")
+        || path.contains("__tests__/")
+        || path.contains(".test.")
+        || path.contains(".spec.")
+        || stem == "tests"
+        || stem.ends_with("_tests")
 }
 
 #[cfg(test)]

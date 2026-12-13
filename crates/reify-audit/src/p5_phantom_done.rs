@@ -571,7 +571,7 @@ fn check_tests_assert_empty(ctx: &AuditContext, meta: &TaskMetadata) -> Vec<Find
     let test_paths: Vec<String> = meta
         .files
         .iter()
-        .filter(|p| crate::is_test_path(p))
+        .filter(|p| crate::source_shape::is_test_path(p))
         .cloned()
         .collect();
     if test_paths.is_empty() {
