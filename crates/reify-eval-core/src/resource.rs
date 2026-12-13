@@ -31,8 +31,8 @@ impl ResourceThread {
     /// After `Stop`: waits for the thread to end if nothing it made is
     /// still held, since every release is then queued. Otherwise a holder
     /// outside the core keeps a thing, perhaps on this very thread, so the
-    /// thread is let go, to end after the last release.
-    fn end(self) {
+    /// thread runs on detached, to end after the last release.
+    fn join_unless_held(self) {
         if !self.made.any_held() {
             let _ = self.thread.join();
         }
@@ -174,8 +174,8 @@ impl Drop for Resources {
     /// release. Then waits for each thread whose every thing is let go, so
     /// a core nobody outside holds a thing of is released and torn down
     /// before this returns; a thread a holder outside the core still holds
-    /// a thing of is let go, since waiting on that holder, perhaps this
-    /// very thread, could deadlock.
+    /// a thing of runs on detached, since waiting on that holder, perhaps
+    /// this very thread, could deadlock.
     fn drop(&mut self) {
         let (acknowledge, acknowledged) = channel::<()>();
         for thread in self.threads.values() {
@@ -185,7 +185,7 @@ impl Drop for Resources {
         let _ = acknowledged.recv();
         while self.reports.try_recv().is_ok() {}
         for (_, thread) in mem::take(&mut self.threads) {
-            thread.end();
+            thread.join_unless_held();
         }
     }
 }

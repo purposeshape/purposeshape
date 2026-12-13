@@ -40,12 +40,21 @@ impl ThingsMade {
     }
 
     fn let_go(&self) {
-        self.held.fetch_sub(1, Ordering::SeqCst);
+        let held = self.held.fetch_sub(1, Ordering::SeqCst);
+        debug_assert!(
+            held > 0,
+            "a thing let go of is one Held::new counted held, and only its Held lets go, once"
+        );
     }
 
     /// The thread has run, or dropped, one thing's release.
     pub fn released_one(&self) {
-        self.unreleased.fetch_sub(1, Ordering::SeqCst);
+        let unreleased = self.unreleased.fetch_sub(1, Ordering::SeqCst);
+        debug_assert!(
+            unreleased > 0,
+            "a release the thread ran or dropped is for a thing Held::new counted unreleased, \
+             and each thing sends its release once"
+        );
     }
 
     pub fn any_held(&self) -> bool {
