@@ -14,7 +14,7 @@ use std::thread::{self, JoinHandle};
 use crate::cancel::Cancel;
 use crate::core_id::CoreId;
 use crate::failure::{ResourceDeath, panic_message};
-use crate::held::ReleaseHome;
+use crate::held::{ReleaseHome, ThingsMade};
 use crate::job::{Job, Report, SectionFault, SectionRun};
 use crate::mailbox::SectionJob;
 use crate::reach::{ResourceMark, ResourceReach};
@@ -24,12 +24,18 @@ struct ResourceThread {
     jobs: Sender<Job>,
     thread: JoinHandle<()>,
     mark: ResourceMark,
+    made: Arc<ThingsMade>,
 }
 
 impl ResourceThread {
-    fn stop(self) {
-        let _ = self.jobs.send(Job::Stop);
-        let _ = self.thread.join();
+    /// After `Stop`: waits for the thread to end if nothing it made is
+    /// still held, since every release is then queued. Otherwise a holder
+    /// outside the core keeps a thing, perhaps on this very thread, so the
+    /// thread runs on detached, to end after the last release.
+    fn join_unless_held(self) {
+        if !self.made.any_held() {
+            let _ = self.thread.join();
+        }
     }
 }
 
@@ -64,8 +70,9 @@ impl Resources {
     }
 
     /// Starts resource `R`'s thread, which makes it, so `R` need not be
-    /// `Send`. One thread serves `R` for the core's whole life, so whatever
-    /// a section made in `R` goes back to the thread that made it. The
+    /// `Send`. One thread serves `R` for the core's whole life, and on past
+    /// it until every thing made in `R` is released, so whatever a section
+    /// made in `R` goes back to the thread that made it. The
     /// thread is marked with this core and `reach`, and so is each thing a
     /// section holds in `R`, so that a held thing read on a resource of
     /// type `R` outside `reach` is refused there.
@@ -87,8 +94,17 @@ impl Resources {
         let (jobs, queued) = channel();
         let reports = self.reports_in.clone();
         let mark = ResourceMark::new(self.core, *reach);
-        let thread = thread::spawn(move || serve(mark, make, queued, reports));
-        slot.insert(ResourceThread { jobs, thread, mark });
+        let made = Arc::<ThingsMade>::default();
+        let thread = thread::spawn({
+            let made = Arc::clone(&made);
+            move || serve(mark, make, queued, reports, &made)
+        });
+        slot.insert(ResourceThread {
+            jobs,
+            thread,
+            mark,
+            made,
+        });
     }
 
     /// Queues a section on its resource's thread.
@@ -108,7 +124,11 @@ impl Resources {
             serial,
             cancel,
             reports: self.reports_in.clone(),
-            home: ReleaseHome::new(thread.jobs.clone(), Arc::clone(&self.pending_releases)),
+            home: ReleaseHome::new(
+                thread.jobs.clone(),
+                Arc::clone(&self.pending_releases),
+                Arc::clone(&thread.made),
+            ),
             made_in: thread.mark,
         };
         let run: SectionRun = Box::new(move |resource| job(resource, parts));
@@ -148,12 +168,33 @@ impl Resources {
 }
 
 impl Drop for Resources {
-    /// Products nobody took are dropped first, so what they hold is queued
-    /// for release ahead of `Stop`.
+    /// Stops every thread and waits until each has run every job queued
+    /// before `Stop`, so no section's product is still on its way. Then
+    /// drops the products nobody took, so what they hold is queued for
+    /// release. Then waits for each thread whose every thing is let go, so
+    /// a core nobody outside holds a thing of is released and torn down
+    /// before this returns; a thread a holder outside the core still holds
+    /// a thing of runs on detached, since waiting on that holder, perhaps
+    /// this very thread, could deadlock.
+    ///
+    /// A holder outside the core may be a resource, and then the holders
+    /// can form a cycle: a resource that keeps a thing it made, or two
+    /// resources of one reach that each keep a thing the other made. Such
+    /// a thing is let go only when the resource keeping it is torn down,
+    /// which waits until the thing is released, so neither happens: the
+    /// thread, its resource and the thing stay until the process exits,
+    /// with no release run and no teardown. The contract (5.5) does not
+    /// say what should happen in this case.
     fn drop(&mut self) {
+        let (acknowledge, acknowledged) = channel::<()>();
+        for thread in self.threads.values() {
+            let _ = thread.jobs.send(Job::Stop(acknowledge.clone()));
+        }
+        drop(acknowledge);
+        let _ = acknowledged.recv();
         while self.reports.try_recv().is_ok() {}
         for (_, thread) in mem::take(&mut self.threads) {
-            thread.stop();
+            thread.join_unless_held();
         }
     }
 }
@@ -193,17 +234,24 @@ impl<R> State<R> {
 /// A resource thread. Once making the resource, a section on it or a
 /// release in it panics, the resource is dead: the thread answers each
 /// later section `Dead` with what killed it and each release `Released`,
-/// running neither, and drops what is left on `Stop`. Every job is
-/// answered, so the core never waits on a report that will not come.
+/// running neither. Every job is answered, so the core never waits on a
+/// report that will not come. After `Stop` it serves on while anything it
+/// made is unreleased, and then drops its resource, or what is left of a
+/// dead one, after the last release.
 fn serve<R: 'static>(
     mark: ResourceMark,
     make: impl FnOnce() -> R,
     jobs: Receiver<Job>,
     reports: Sender<Report>,
+    made: &ThingsMade,
 ) {
     mark.serve_here::<R>();
     let mut state = State::made(make);
-    for job in jobs {
+    let mut stopped = false;
+    while !(stopped && made.all_released()) {
+        let Ok(job) = jobs.recv() else {
+            break;
+        };
         match job {
             Job::Section { serial, run } => {
                 let product = match &mut state {
@@ -231,9 +279,13 @@ fn serve<R: 'static>(
                 if let Some(message) = failed {
                     state = state.killed(ResourceDeath::ReleasePanicked { message });
                 }
+                made.released_one();
                 let _ = reports.send(Report::Released);
             }
-            Job::Stop => break,
+            Job::Stop(acknowledge) => {
+                stopped = true;
+                drop(acknowledge);
+            }
         }
     }
     let _ = guarded(move || drop(state));
