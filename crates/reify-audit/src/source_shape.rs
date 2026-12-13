@@ -461,6 +461,21 @@ pub fn test_regions(content: &str, policy: TestRegionPolicy, mode: BraceMode) ->
     regions
 }
 
+/// The body of a `// G-allow:` marker line.
+pub fn g_allow_body(_line: &str) -> Option<&str> {
+    None
+}
+
+/// The attribute-and-comment block directly above a declaration.
+pub fn leading_block<S: AsRef<str>>(above: &[S]) -> &[S] {
+    &above[above.len()..]
+}
+
+/// The G-allow marker body governing the declaration below `above`.
+pub fn g_allow_marker_for<S: AsRef<str>>(above: &[S]) -> Option<&str> {
+    leading_block(above).first().map(|line| line.as_ref())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -897,6 +912,149 @@ mod tests {
         assert_eq!(
             test_regions(&content, TEST_ONLY_STRICT, BraceMode::LineGranular),
             vec![1..6]
+        );
+    }
+    // -- G-allow grammar ----------------------------------------------------
+
+    /// The corpus both readers of the G-allow grammar are pinned against.
+    const G_ALLOW_CORPUS: &str = include_str!("../../../tests/infra/fixtures/g_allow_grammar.txt");
+
+    /// One corpus case: the lines directly above a declaration, and the
+    /// marker body expected to govern it.
+    struct CorpusCase<'a> {
+        name: &'a str,
+        expected: Option<&'a str>,
+        above: Vec<&'a str>,
+    }
+
+    /// Parse the corpus's `@@` format (its header states it), panicking on
+    /// anything that does not fit it.
+    fn corpus_cases(text: &str) -> Vec<CorpusCase<'_>> {
+        let mut cases = Vec::new();
+        let mut open: Option<CorpusCase<'_>> = None;
+        for (n, line) in text.lines().enumerate() {
+            let at = n + 1;
+            match (line.strip_prefix("@@"), open.as_mut()) {
+                (Some(" decl"), Some(_)) => cases.extend(open.take()),
+                (Some(directive), Some(_)) => {
+                    panic!("corpus line {at}: {directive:?} inside a case")
+                }
+                (None, Some(case)) => case.above.push(line),
+                (Some(directive), None) => {
+                    if let Some(header) = directive.strip_prefix(" case ") {
+                        let (name, expected) = header
+                            .split_once(" => ")
+                            .unwrap_or_else(|| panic!("corpus line {at}: no ` => ` in {header:?}"));
+                        assert!(
+                            name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+                                && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'),
+                            "corpus line {at}: {name:?} is not a Rust identifier"
+                        );
+                        open = Some(CorpusCase {
+                            name,
+                            expected: (expected != "NONE").then_some(expected),
+                            above: Vec::new(),
+                        });
+                    } else {
+                        assert!(
+                            directive == " --" || directive.starts_with(" -- "),
+                            "corpus line {at}: unknown directive {directive:?}"
+                        );
+                    }
+                }
+                (None, None) => assert!(
+                    line.trim().is_empty(),
+                    "corpus line {at}: text outside a case: {line:?}"
+                ),
+            }
+        }
+        assert!(open.is_none(), "the corpus ends inside a case");
+        cases
+    }
+
+    /// B10, the Rust half: every corpus case resolves to its expected body.
+    /// `tests/infra/test_audit_orphan_producers_g_allow.py` holds the script
+    /// to the same corpus.
+    #[test]
+    fn g_allow_marker_for_resolves_every_corpus_case() {
+        let cases = corpus_cases(G_ALLOW_CORPUS);
+        assert!(!cases.is_empty(), "the corpus parsed to zero cases");
+        for case in &cases {
+            assert_eq!(
+                g_allow_marker_for(&case.above),
+                case.expected,
+                "corpus case {}",
+                case.name
+            );
+        }
+    }
+
+    #[test]
+    fn g_allow_body_reads_a_whole_line_marker() {
+        for (line, body) in [
+            ("// G-allow: foo #1", "foo #1"),
+            ("    // G-allow: bar", "bar"),
+            ("/// G-allow: doc form", "doc form"),
+            ("//G-allow:x", "x"),
+            ("// G-allow: padded   ", "padded"),
+            ("// G-allow: -", "-"),
+            (
+                "// G-allow: consumer pending task #4743 (volume-mesh §8)",
+                "consumer pending task #4743 (volume-mesh §8)",
+            ),
+        ] {
+            assert_eq!(g_allow_body(line), Some(body), "{line:?}");
+        }
+    }
+
+    #[test]
+    fn g_allow_body_rejects_everything_but_a_whole_line_marker() {
+        for line in [
+            "// G-allow:",
+            "// G-allow:   ",
+            "//! G-allow: inner doc",
+            "//// G-allow: four slashes",
+            "/* G-allow: block */",
+            "#[allow(dead_code)] // G-allow: trailing",
+            "let x = 1; // G-allow: trailing",
+            "/// Carries a `// G-allow:` marker when it has no caller.",
+            "// note: G-allow: not at the start",
+            "// TODO: foo",
+            "fn dispatch_volume_mesh()",
+        ] {
+            assert_eq!(g_allow_body(line), None, "{line:?}");
+        }
+    }
+
+    /// DIVERGENCE PIN: the G-allow grammar is deliberately NOT
+    /// `scan_util::allow_marker_body`, the free-floating reader the escape
+    /// markers share.
+    ///
+    /// The trailing line below is the shape
+    /// `crates/reify-stdlib/src/dynamics/mass_props.rs` carried before this
+    /// task moved its marker onto its own line. The G-allow grammar reads no
+    /// marker in it, while the free-floating grammar finds one; converging
+    /// the two would admit every trailing mention into PTODO's hard-gated
+    /// G-allow owner-cite lane. The free-floating grammar also strips one
+    /// leading separator, so a body that is only `-` collapses to blank there
+    /// but stays a body here.
+    #[test]
+    fn g_allow_grammar_deliberately_diverges_from_shared_marker_body() {
+        let trailing = "#[allow(dead_code)] // G-allow: test-only analytic \
+                        ground-truth closed form; KGQ wiring into \
+                        body_mass_props landed via #3829 (done) + #4237 \
+                        dynamics_ops seam (done); fn is permanent test-only \
+                        helper, zero production callers by design";
+        assert_eq!(g_allow_body(trailing), None);
+        let shared = crate::scan_util::allow_marker_body(trailing, "G-allow:");
+        assert!(
+            shared.is_some_and(|b| b.starts_with("test-only analytic")),
+            "the free-floating grammar finds a body in a trailing marker; got {shared:?}"
+        );
+        assert_eq!(g_allow_body("// G-allow: -"), Some("-"));
+        assert_eq!(
+            crate::scan_util::allow_marker_body("// G-allow: -", "G-allow:"),
+            None
         );
     }
 }
