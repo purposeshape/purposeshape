@@ -9,11 +9,12 @@
 
 use std::collections::BTreeSet;
 
-use crate::bookkeeping::{Built, Disputed, EntryState, Waiting, render_waiting, waiting_counts};
+use crate::bookkeeping::{Built, Disputed, Waiting, render_waiting, waiting_counts};
 use crate::corpus_tree::{self, EntryId, LoadedEntry, Problem};
 use crate::parse_check::{
     bare_scalar_lines, expected_to_parse, first_parse_fault, without_purpose_applications,
 };
+use crate::runs::runs_of;
 
 #[test]
 fn the_corpus_is_valid() {
@@ -48,8 +49,13 @@ fn the_corpus_is_valid() {
     problems.extend(disputed.unknown_entries(&ids));
 
     for entry in &entries {
-        let state = EntryState::of(&entry.record.needs, &built, disputed.lists(&entry.id));
-        println!("{:<9}{}  {state}", state.label(), entry.id);
+        let runs = runs_of(
+            &entry.record.needs,
+            &entry.record.candidate_roots(),
+            &built,
+            disputed.lists(&entry.id),
+        );
+        println!("{:<9}{}  {runs}", runs.label(), entry.id);
     }
 
     let computed = waiting_counts(&entries, &built);

@@ -4,7 +4,11 @@
 //!
 //! An entry that lists candidates is run with the reference. An entry that
 //! needs a search's word is also run with the searches, its candidates
-//! ignored. An entry that does neither has one run. Rows are placed by
+//! ignored. An entry that does neither has one run. A run is ready when the
+//! words it waits for are built: the reference waits for every word the
+//! entry needs but a search's, the searches for every word but
+//! `nested-point`, the single run for every word. A disputed entry has no
+//! run. This is the readiness rule of the corpus. Rows are placed by
 //! derivation and two keys: a row about a root that lists no candidates,
 //! a row marked `run = "searches"` and a row marked
 //! `nested_point = "unbuilt"` are left out of the reference run; in the
@@ -14,12 +18,14 @@
 //! row about no path (the compile outcome, the roots) is the entry's, and
 //! is compared in every run.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::fmt;
 
 use reify_core::DefinitionName;
 
+use crate::bookkeeping::{Built, unbuilt_by_owner};
 use crate::expectation::{Expectation, NestedPointGate, RowRun};
-use crate::needs::Need;
+use crate::needs::{Need, Owner};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Run {
@@ -29,6 +35,166 @@ pub enum Run {
     Searches,
     /// The one run of an entry with neither candidates nor a search's word.
     Single,
+}
+
+impl Run {
+    /// Whether the run waits for `need`: the reference for every word but
+    /// a search's, the searches for every word but `nested-point`, which
+    /// gates rows and not the run, and the single run for every word.
+    fn waits_for(self, need: Need) -> bool {
+        match self {
+            Run::Reference => !need.is_search(),
+            Run::Searches => need != Need::NestedPoint,
+            Run::Single => true,
+        }
+    }
+}
+
+impl fmt::Display for Run {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Run::Reference => "reference",
+            Run::Searches => "searches",
+            Run::Single => "single",
+        })
+    }
+}
+
+/// A run that is ready, with what places its rows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ReadyRun {
+    pub run: Run,
+    pub nested_point_built: bool,
+}
+
+/// One run of an entry: the unbuilt words it waits for, and the unbuilt
+/// words that gate some of its rows, each by owner.
+pub struct RunState {
+    pub run: Run,
+    pub waiting_on: BTreeMap<Owner, Vec<Need>>,
+    pub rows_gated_on: BTreeMap<Owner, Vec<Need>>,
+    nested_point_built: bool,
+}
+
+impl RunState {
+    pub fn is_ready(&self) -> bool {
+        self.waiting_on.is_empty()
+    }
+}
+
+/// Whether an entry's runs can run, run by run.
+pub enum EntryRuns {
+    Disputed,
+    Runs(Vec<RunState>),
+}
+
+/// The runs of an entry needing `needs`, with candidates listed for
+/// `candidate_roots`, under the words `built`.
+pub fn runs_of(
+    needs: &[Need],
+    candidate_roots: &HashSet<DefinitionName>,
+    built: &Built,
+    disputed: bool,
+) -> EntryRuns {
+    if disputed {
+        return EntryRuns::Disputed;
+    }
+    let nested_point_built = built.contains(Need::NestedPoint);
+    let states = runs_for(needs, candidate_roots)
+        .into_iter()
+        .map(|run| {
+            let gates = |need: &&Need| run == Run::Searches && **need == Need::NestedPoint;
+            RunState {
+                run,
+                waiting_on: unbuilt_by_owner(
+                    needs.iter().filter(|need| run.waits_for(**need)),
+                    built,
+                ),
+                rows_gated_on: unbuilt_by_owner(needs.iter().filter(gates), built),
+                nested_point_built,
+            }
+        })
+        .collect();
+    EntryRuns::Runs(states)
+}
+
+impl EntryRuns {
+    /// The runs that can run.
+    pub fn ready_runs(&self) -> Vec<ReadyRun> {
+        let EntryRuns::Runs(states) = self else {
+            return Vec::new();
+        };
+        states
+            .iter()
+            .filter(|state| state.is_ready())
+            .map(|state| ReadyRun {
+                run: state.run,
+                nested_point_built: state.nested_point_built,
+            })
+            .collect()
+    }
+
+    pub fn label(&self) -> &'static str {
+        match self {
+            EntryRuns::Disputed => "disputed",
+            EntryRuns::Runs(_) if self.ready_runs().is_empty() => "waiting",
+            EntryRuns::Runs(_) => "ready",
+        }
+    }
+
+    /// The owners of the unbuilt words a run waits for or a row is gated
+    /// on: the owners the entry is counted under in waiting.toml.
+    pub fn waiting_owners(&self) -> BTreeSet<Owner> {
+        let EntryRuns::Runs(states) = self else {
+            return BTreeSet::new();
+        };
+        states
+            .iter()
+            .flat_map(|state| state.waiting_on.keys().chain(state.rows_gated_on.keys()))
+            .copied()
+            .collect()
+    }
+}
+
+/// `owner (word, word), owner (word)`.
+fn owners_text(unbuilt: &BTreeMap<Owner, Vec<Need>>) -> String {
+    let owners: Vec<String> = unbuilt
+        .iter()
+        .map(|(owner, needs)| {
+            let words: Vec<&str> = needs.iter().map(|need| need.word()).collect();
+            format!("{owner} ({})", words.join(", "))
+        })
+        .collect();
+    owners.join(", ")
+}
+
+/// The single run prints what it waits on, as the one-run rule did; an
+/// entry with two runs names each.
+impl fmt::Display for EntryRuns {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let EntryRuns::Runs(states) = self else {
+            return Ok(());
+        };
+        let parts: Vec<String> = states
+            .iter()
+            .filter_map(|state| {
+                let mut text = match (state.run, state.is_ready()) {
+                    (Run::Single, true) => return None,
+                    (Run::Single, false) => format!("on {}", owners_text(&state.waiting_on)),
+                    (run, true) => format!("{run} ready"),
+                    (run, false) => format!("{run} on {}", owners_text(&state.waiting_on)),
+                };
+                if !state.rows_gated_on.is_empty() {
+                    text.push_str(&format!(
+                        ", its rows gated on {}",
+                        owners_text(&state.rows_gated_on)
+                    ));
+                }
+                Some(text)
+            })
+            .collect();
+        f.write_str(&parts.join("; "))
+    }
 }
 
 /// The runs of an entry needing `needs` whose candidates are listed for
@@ -45,18 +211,17 @@ pub fn runs_for(needs: &[Need], candidate_roots: &HashSet<DefinitionName>) -> Ve
     }
 }
 
-/// Whether `run` compares `row`, for an entry whose candidates are listed
-/// for `candidate_roots`, while `nested-point` is built or not.
+/// Whether `ready` compares `row`, for an entry whose candidates are listed
+/// for `candidate_roots`.
 pub fn compared_in(
     row: &Expectation,
-    run: Run,
+    ready: ReadyRun,
     candidate_roots: &HashSet<DefinitionName>,
-    nested_point_built: bool,
 ) -> bool {
     let Some(path) = &row.path else {
         return true;
     };
-    match run {
+    match ready.run {
         Run::Single => row.run != Some(RowRun::Searches),
         Run::Reference => {
             row.run != Some(RowRun::Searches)
@@ -65,8 +230,8 @@ pub fn compared_in(
         }
         Run::Searches => match row.nested_point {
             None => true,
-            Some(NestedPointGate::Built) => nested_point_built,
-            Some(NestedPointGate::Unbuilt) => !nested_point_built,
+            Some(NestedPointGate::Built) => ready.nested_point_built,
+            Some(NestedPointGate::Unbuilt) => !ready.nested_point_built,
         },
     }
 }
@@ -80,9 +245,13 @@ pub fn compared_in_some_run(
     candidate_roots: &HashSet<DefinitionName>,
 ) -> bool {
     runs_for(needs, candidate_roots).into_iter().any(|run| {
-        [false, true]
-            .into_iter()
-            .any(|built| compared_in(row, run, candidate_roots, built))
+        [false, true].into_iter().any(|nested_point_built| {
+            let ready = ReadyRun {
+                run,
+                nested_point_built,
+            };
+            compared_in(row, ready, candidate_roots)
+        })
     })
 }
 

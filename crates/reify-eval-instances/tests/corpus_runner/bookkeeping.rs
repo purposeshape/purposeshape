@@ -1,10 +1,9 @@
 //! The corpus's three bookkeeping files (docs/prds/instances-on-the-core.md
 //! section 5.8): the words built so far, the committed count of waiting
-//! entries per owner, and the disputed entries; and what they make of an
-//! entry's state.
+//! entries per owner, and the disputed entries. Which of an entry's runs
+//! they make ready is runs.rs's.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt;
 
 use serde::Deserialize;
 
@@ -200,55 +199,13 @@ impl Disputed {
     }
 }
 
-/// Whether an entry runs.
-pub enum EntryState {
-    Ready,
-    Disputed,
-    /// The words it needs that are not built, by owner.
-    Waiting(BTreeMap<Owner, Vec<Need>>),
-}
-
-impl EntryState {
-    pub fn of(needs: &[Need], built: &Built, disputed: bool) -> EntryState {
-        if disputed {
-            return EntryState::Disputed;
-        }
-        let unbuilt = unbuilt_by_owner(needs, built);
-        if unbuilt.is_empty() {
-            EntryState::Ready
-        } else {
-            EntryState::Waiting(unbuilt)
-        }
-    }
-
-    pub fn label(&self) -> &'static str {
-        match self {
-            EntryState::Ready => "ready",
-            EntryState::Disputed => "disputed",
-            EntryState::Waiting(_) => "waiting",
-        }
-    }
-}
-
-impl fmt::Display for EntryState {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let EntryState::Waiting(unbuilt) = self else {
-            return Ok(());
-        };
-        let owners: Vec<String> = unbuilt
-            .iter()
-            .map(|(owner, needs)| {
-                let words: Vec<&str> = needs.iter().map(|need| need.word()).collect();
-                format!("{owner} ({})", words.join(", "))
-            })
-            .collect();
-        write!(f, "on {}", owners.join(", "))
-    }
-}
-
-fn unbuilt_by_owner(needs: &[Need], built: &Built) -> BTreeMap<Owner, Vec<Need>> {
+/// The words of `needs` that are not built, by owner.
+pub fn unbuilt_by_owner<'n>(
+    needs: impl IntoIterator<Item = &'n Need>,
+    built: &Built,
+) -> BTreeMap<Owner, Vec<Need>> {
     let mut unbuilt: BTreeMap<Owner, Vec<Need>> = BTreeMap::new();
-    for &need in needs.iter().filter(|&&need| !built.contains(need)) {
+    for &need in needs.into_iter().filter(|&&need| !built.contains(need)) {
         unbuilt.entry(need.owner()).or_default().push(need);
     }
     unbuilt
@@ -256,7 +213,10 @@ fn unbuilt_by_owner(needs: &[Need], built: &Built) -> BTreeMap<Owner, Vec<Need>>
 
 /// The waiting entries per owner: an entry counts once under every owner
 /// of a word it needs that is not built, whether or not it is disputed, so
-/// the counts depend on needs and built words alone.
+/// the counts depend on needs and built words alone. That is the two-run
+/// rule's count (docs/prds/solve-on-the-core.md section 12.5): an entry
+/// whose reference run is ready has only search words unbuilt, so it is
+/// counted under their owners alone.
 pub fn waiting_counts(entries: &[LoadedEntry], built: &Built) -> BTreeMap<Owner, usize> {
     let mut counts = BTreeMap::new();
     for entry in entries {

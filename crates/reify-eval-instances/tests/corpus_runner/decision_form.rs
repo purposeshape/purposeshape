@@ -43,7 +43,7 @@ impl fmt::Display for DecisionWord {
     }
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Decision {
     /// The words any of which meets the row.
     pub words: Vec<DecisionWord>,
@@ -72,7 +72,7 @@ impl Decision {
     }
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum ValuePart {
     Value(ExpectedValue),
     OneOf(Vec<ExpectedValue>),
@@ -81,19 +81,19 @@ pub enum ValuePart {
 }
 
 /// A range with at most one bound on each side and at least one bound.
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Range {
     pub lower: Option<Bound>,
     pub upper: Option<Bound>,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Bound {
     pub value: ExpectedValue,
     pub inclusive: bool,
 }
 
-#[derive(Debug, PartialEq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Near {
     pub value: ExpectedValue,
@@ -118,7 +118,7 @@ pub enum NoteKind {
     RobustnessFloorApplied,
 }
 
-#[derive(Debug, PartialEq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Note {
     pub kind: NoteKind,
@@ -134,7 +134,7 @@ pub enum Warning {
 }
 
 /// The inner solve a "no value fits" names, and its reason.
-#[derive(Debug, PartialEq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Inner {
     #[serde(deserialize_with = "crate::path_text::path")]
@@ -142,7 +142,7 @@ pub struct Inner {
     pub word: DecisionWord,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Shown {
     /// The two candidates shown.
     Two(Vec<ExpectedValue>),
@@ -165,7 +165,7 @@ pub enum MissingBound {
 }
 
 /// What stopped a search that found none.
-#[derive(Debug, PartialEq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(try_from = "toml::Value")]
 pub enum StoppedBy {
     Setting {
@@ -230,7 +230,7 @@ impl TryFrom<toml::Value> for StoppedBy {
 }
 
 /// What a decision carries beyond its word, where the row pins it.
-#[derive(Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Carried {
     pub terms: Option<Terms>,
     pub notes: Option<Vec<Note>>,

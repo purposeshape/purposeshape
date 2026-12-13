@@ -1,10 +1,18 @@
 //! Steps 2-4 of how an entry is checked (docs/prds/instances-on-the-core.md
-//! section 5.8): the source as written is compiled and loaded with its
-//! declared roots (declared_roots.rs); every path the rows name is asked;
-//! each answer is compared with its row; and the paths asked again in
-//! reverse order on a fresh host must answer alike. An entry's
-//! `[settings]` bound the snapshot it is loaded into, and its
-//! `[candidates]` are what the test solver tries (solving.rs).
+//! section 5.8), for each of its ready runs (runs.rs; ready.rs::run_entry):
+//! the source as written is compiled and loaded with its declared roots
+//! (declared_roots.rs); every path the run's rows name is asked; each
+//! answer is compared with its row; and the paths asked again in reverse
+//! order on a fresh host must answer alike. An entry's `[settings]` bound
+//! the snapshot it is loaded into, and its `[candidates]` are what the
+//! test solver tries (solving.rs) in the reference run; the run with the
+//! searches is loaded with none.
+//!
+//! In the run with the searches a value row is compared within the
+//! tolerance the search states, which leaf λ (#11848) compares: until it
+//! does, such a row is a problem naming it. A solve setting an entry or a
+//! row sets is a problem naming leaf ι (#11845) until the host reads one,
+//! so it is never ignored.
 //!
 //! Each path is a request of its own, so the order of asking is real. A
 //! row after an edit is checked by edit_sequence.rs; a `roots` row is
@@ -25,8 +33,8 @@ use crate::compile_step::{compiled, entry_file, no_entry_file};
 use crate::corpus_tree::{LoadedEntry, Problem};
 use crate::declared_roots::{declared_roots, has_roots_row, roots_row_problems};
 use crate::expectation::Form;
-use crate::ready::ready_entries;
-use crate::runs::{ReadyRun, Run, runs_of};
+use crate::ready::{ReadyEntry, ready_entries, run_entry};
+use crate::runs::{ReadyRun, Run, runs_for, runs_of};
 use crate::seeded::seeded;
 use crate::solving::{entry_candidates, load, solving_host_and_kinds};
 
@@ -38,9 +46,12 @@ pub type Answers = HashMap<InstancePath, Asked>;
 
 /// Every way `entry`'s answers differ from what its path rows expect, or
 /// differ between two orders of asking, each naming the entry.
-pub fn evaluate_problems(entry: &LoadedEntry) -> Vec<Problem> {
+pub fn evaluate_problems(entry: &LoadedEntry, run: ReadyRun) -> Vec<Problem> {
+    let as_run = run_entry(entry, run);
+    let entry = &as_run;
     let problem = |what: String| Problem::new(&entry.id, what);
     let (rows, mut problems) = path_rows(entry);
+    problems.extend(unread_settings(entry).into_iter().map(problem));
     if rows.is_empty() && !has_roots_row(entry) {
         return problems;
     }
@@ -90,12 +101,57 @@ pub fn evaluate_problems(entry: &LoadedEntry) -> Vec<Problem> {
         solving,
         paths.iter().rev().copied(),
     );
+    let (compared, left_to_the_search): (Vec<_>, Vec<_>) = rows
+        .iter()
+        .copied()
+        .partition(|(_, form)| run.run != Run::Searches || !is_a_value(form));
+    problems.extend(left_to_the_search.into_iter().map(|(path, _)| {
+        problem(format!(
+            "`{path}`: with the searches a value is compared within the tolerance the search \
+             states, which leaf λ (#11848) compares, and has not written its comparison yet"
+        ))
+    }));
     problems.extend(
-        answer_problems(&paths, &rows, [&forward, &reverse])
+        answer_problems(&paths, &compared, [&forward, &reverse])
             .into_iter()
             .map(problem),
     );
     problems
+}
+
+/// Whether `form` pins a value: a value row, or a decision with a value
+/// part.
+fn is_a_value(form: &Form) -> bool {
+    match form {
+        Form::Value(_) => true,
+        Form::Decision(decision) => decision.value.is_some(),
+        _ => false,
+    }
+}
+
+/// A problem for each solve setting `entry` or one of its rows sets: the
+/// host reads none until leaf ι (#11845) builds the settings table.
+fn unread_settings(entry: &LoadedEntry) -> Vec<String> {
+    let in_table = entry
+        .record
+        .settings
+        .iter()
+        .flat_map(|settings| settings.solve.keys());
+    let in_rows = entry
+        .record
+        .expect
+        .iter()
+        .filter_map(|row| row.settings.as_ref())
+        .flat_map(|settings| settings.keys());
+    in_table
+        .chain(in_rows)
+        .map(|key| {
+            format!(
+                "the solve setting `{key}` is set, but the host reads no solve setting until \
+                 leaf ι (#11845) builds the settings table"
+            )
+        })
+        .collect()
 }
 
 /// Each way the answers to `paths`, asked in row order and in reverse,
@@ -249,17 +305,22 @@ fn row_mismatch(path: &InstancePath, form: &Form, answers: &Answers) -> Option<S
 #[test]
 fn every_ready_entry_answers_as_it_expects() {
     let (ready, mut problems) = ready_entries();
-    let evaluated: Vec<&LoadedEntry> = ready
+    let evaluated: Vec<&ReadyEntry> = ready
         .iter()
-        .filter(|entry| {
+        .filter(|ready| {
+            let entry = &ready.entry;
             entry.record.expect.iter().any(|row| row.path.is_some()) || has_roots_row(entry)
         })
         .collect();
-    for entry in &evaluated {
-        problems.extend(evaluate_problems(entry));
+    let mut runs = 0;
+    for ready in &evaluated {
+        for &run in &ready.runs {
+            runs += 1;
+            problems.extend(evaluate_problems(&ready.entry, run));
+        }
     }
     println!(
-        "evaluated {} ready entries with a path row or a roots row",
+        "evaluated {} ready entries with a path row or a roots row, in {runs} runs",
         evaluated.len()
     );
 
@@ -429,9 +490,19 @@ const HOLDING: &str = "structure def C { param u : Length = 2mm }\n\
                        structure def B { sub c : C }\n\
                        structure def H { sub b : B }\n";
 
-/// The problems `entry` gives, as text.
+/// The one run of a seeded entry with no search word, ready.
+fn only_run(entry: &LoadedEntry) -> ReadyRun {
+    let runs = runs_for(&entry.record.needs, &entry.record.candidate_roots());
+    assert_eq!(runs.len(), 1, "a seeded entry here has one run: {runs:?}");
+    ReadyRun {
+        run: runs[0],
+        nested_point_built: false,
+    }
+}
+
+/// The problems `entry` gives in its one run, as text.
 fn listed(entry: &LoadedEntry) -> Vec<String> {
-    evaluate_problems(entry)
+    evaluate_problems(entry, only_run(entry))
         .iter()
         .map(ToString::to_string)
         .collect()

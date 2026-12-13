@@ -14,7 +14,7 @@ use crate::expected_value::ExpectedValue;
 
 /// On an unknown's path: the constraints that count for it, and those
 /// that do not.
-#[derive(Debug, PartialEq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Counts {
     #[serde(deserialize_with = "crate::path_text::paths")]
@@ -24,7 +24,7 @@ pub struct Counts {
 }
 
 /// The unknowns tied with the row's, and what ties them.
-#[derive(Debug, PartialEq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Ties {
     #[serde(deserialize_with = "crate::path_text::paths")]
@@ -34,7 +34,7 @@ pub struct Ties {
 }
 
 /// On a constraint: the places where its gap can start.
-#[derive(Debug, PartialEq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Gap {
     #[serde(deserialize_with = "crate::path_text::paths")]
@@ -43,7 +43,7 @@ pub struct Gap {
 
 /// A verdict's measure: each comparison's difference of sides, or none
 /// where the constraint is no combination of numeric comparisons.
-#[derive(Debug, PartialEq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(try_from = "toml::Value")]
 pub enum Measure {
     Differences(Vec<ExpectedValue>),
@@ -75,7 +75,7 @@ impl TryFrom<toml::Value> for Measure {
 
 /// The report for a loop: the solves on it, the reads that close it, and
 /// where to write the `auto`s that decide it in one place.
-#[derive(Debug, PartialEq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Report {
     #[serde(deserialize_with = "crate::path_text::paths")]
@@ -97,7 +97,7 @@ pub enum Check {
 
 /// The row's answer differs from the answer at `path` by more than
 /// `by_more_than`.
-#[derive(Debug, PartialEq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DiffersFrom {
     #[serde(deserialize_with = "crate::path_text::path")]
@@ -106,7 +106,7 @@ pub struct DiffersFrom {
 }
 
 /// The row's answer is within `within` of the answer at `path`.
-#[derive(Debug, PartialEq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NearPath {
     #[serde(deserialize_with = "crate::path_text::path")]
@@ -115,13 +115,13 @@ pub struct NearPath {
 }
 
 /// `not_failed = {}`: the answer is not a failure.
-#[derive(Debug, PartialEq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NotFailed {}
 
 /// A real value compared, with the searches, within `times` the tolerance
 /// the search states for the unknown at `of`.
-#[derive(Debug, PartialEq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Tolerance {
     #[serde(deserialize_with = "crate::path_text::path")]

@@ -22,7 +22,7 @@ use crate::solve_settings::SolveSettings;
 /// "not built yet" at `solves`. It builds no word.
 const SEAM_LEAF: Owner = Owner(11835);
 
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 #[serde(try_from = "RawExpectation")]
 pub struct Expectation {
     pub path: Option<InstancePath>,
@@ -98,7 +98,7 @@ impl Comparer {
     }
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 #[expect(dead_code, reason = "read once entries run")] // debt: ticket tkt_0RXF3RZ3T23TSSXGWCWN0S20BF
 pub enum Form {
     Value(ExpectedValue),
@@ -223,7 +223,7 @@ pub enum FailureCode {
 /// A failure: its code, and what the code carries where the row pins it.
 /// Written as the bare code, or as `{ code, task?, kind?, objectives?,
 /// blocked_by? }`.
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Failure {
     pub code: FailureCode,
     /// The task a "not built yet" names.

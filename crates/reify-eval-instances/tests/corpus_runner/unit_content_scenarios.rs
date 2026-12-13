@@ -29,8 +29,8 @@ fn scenario_sources() -> (Vec<LoadedEntry>, Vec<Problem>) {
     let (ready, problems) = ready_entries();
     let runnable_rejections: Vec<_> = ready
         .iter()
-        .filter(|entry| rejects_as_written(entry))
-        .map(|entry| entry.id.clone())
+        .filter(|ready| rejects_as_written(&ready.entry))
+        .map(|ready| ready.entry.id.clone())
         .collect();
     // ready_entries loads the same corpus and has reported its problems.
     let (entries, _) = corpus_tree::load_corpus(&corpus_tree::corpus_root());

@@ -13,7 +13,7 @@ use crate::needs::Need;
 use crate::runs;
 use crate::solve_settings::SolveSettings;
 
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct EntryRecord {
     pub tests: String,
@@ -41,7 +41,7 @@ pub struct EntryRecord {
 
 /// The limits that change answers: the instance layer's path depth, and
 /// the solve settings of docs/prds/solve-on-the-core.md section 5.10.
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 #[serde(try_from = "toml::Table")]
 pub struct Settings {
     pub path_depth: Option<u32>,
@@ -66,7 +66,7 @@ impl TryFrom<toml::Table> for Settings {
     }
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CandidatesLine {
     pub holds: Holds,
@@ -87,14 +87,14 @@ pub enum Holds {
 
 /// The values the test solver tries for each unknown, the k-th of each
 /// together.
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Candidates {
     pub note: Option<String>,
     pub unknown: Vec<CandidateList>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CandidateList {
     #[serde(deserialize_with = "crate::path_text::path")]
@@ -103,7 +103,7 @@ pub struct CandidateList {
 }
 
 /// One edit, applied to the text the edit before it left.
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Edit {
     pub definition: String,
@@ -111,7 +111,7 @@ pub struct Edit {
     pub by: String,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct LoadError(String);
 
 impl fmt::Display for LoadError {

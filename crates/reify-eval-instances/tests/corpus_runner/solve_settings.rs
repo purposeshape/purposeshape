@@ -82,7 +82,7 @@ impl TryFrom<String> for SettingKey {
     }
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum SettingValue {
     /// A count that ends a search.
     Count(u64),
@@ -92,7 +92,7 @@ pub enum SettingValue {
 
 /// Where a real search looks on a side no constraint bounds, by kind of
 /// quantity.
-#[derive(Debug, PartialEq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RealRange {
     pub length: Option<Bounds>,
@@ -100,7 +100,7 @@ pub struct RealRange {
     pub other: Option<Bounds>,
 }
 
-#[derive(Debug, PartialEq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Bounds {
     pub low: ExpectedValue,
@@ -109,7 +109,7 @@ pub struct Bounds {
 
 /// A `Money` objective's margin: a fraction of the best cost, at least the
 /// floor in SI.
-#[derive(Debug, PartialEq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CostMargin {
     pub fraction: f64,
@@ -117,7 +117,7 @@ pub struct CostMargin {
 }
 
 /// The solve settings an entry or a row sets, by key.
-#[derive(Debug, Default, PartialEq, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(try_from = "toml::Table")]
 pub struct SolveSettings(BTreeMap<SettingKey, SettingValue>);
 
