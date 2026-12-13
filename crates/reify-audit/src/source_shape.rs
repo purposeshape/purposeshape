@@ -1,11 +1,19 @@
-//! The source-shape vocabulary the structural detectors share: which `cfg`
-//! attributes gate test-only code ([`CfgGate`], read through a named
-//! [`TestRegionPolicy`]).
+//! The source-shape vocabulary the structural detectors share, so each reads
+//! source through one recogniser instead of a private copy:
 //!
-//! Each detector names the policy it reads with rather than carrying a private
-//! copy of the recogniser, so the one axis that genuinely varies between them,
-//! which attribute shapes count as test-only, is a const each detector picks,
-//! and every other rule is shared.
+//! - which `cfg` attributes gate test-only code (`CfgGate`, read through a
+//!   named `TestRegionPolicy`), and the line ranges such items span
+//!   (`test_regions`);
+//! - a line's code and comment views under its file's comment syntax
+//!   (`CodeView`, `CommentSyntax`);
+//! - the G-allow marker grammar and where a marker must sit (`g_allow_body`,
+//!   `leading_block`, `g_allow_marker_for`);
+//! - a `dead_code`-allowing attribute (`allow_dead_code_attr`), test paths
+//!   (`is_test_path`), and whether a file declares an item (`declares_item`).
+//!
+//! The one axis that genuinely varies between detectors, which attribute
+//! shapes count as test-only, is a policy const each detector names; every
+//! other rule is shared.
 //!
 //! Imports only the two leaf modules `scan_util` and `comment_lex`, so every
 //! detector can import it without forming a module cycle.
@@ -69,31 +77,85 @@ impl CfgGate {
 }
 
 /// The predicate text `P` of a leading `#[cfg(P)]` / `#![cfg(P)]`, or `None`
-/// when `trimmed` does not open with one the line closes. Parentheses inside a
-/// quoted feature name do not count towards the balance.
+/// when `trimmed` does not open with one the line closes.
 fn cfg_predicate(trimmed: &str) -> Option<&str> {
-    let rest = trimmed
-        .strip_prefix("#[cfg(")
-        .or_else(|| trimmed.strip_prefix("#![cfg("))?;
-    let bytes = rest.as_bytes();
+    attribute_call(trimmed)
+        .filter(|attr| attr.name == "cfg")
+        .map(|attr| attr.args)
+}
+
+/// A line's leading `#[name(args)]` or `#![name(args)]` attribute.
+struct AttributeCall<'a> {
+    /// `true` for the inner form `#![…]`.
+    inner: bool,
+    name: &'a str,
+    /// The text between the call's own parentheses.
+    args: &'a str,
+    /// Everything after the attribute's closing `]`, verbatim.
+    tail: &'a str,
+}
+
+/// Parse the attribute `trimmed` (a `trim_start`ed line) opens with, or
+/// `None` when it opens with none the line closes. Parentheses inside a
+/// quoted string do not count towards the balance.
+fn attribute_call(trimmed: &str) -> Option<AttributeCall<'_>> {
+    let (inner, rest) = match trimmed.strip_prefix("#![") {
+        Some(rest) => (true, rest),
+        None => (false, trimmed.strip_prefix("#[")?),
+    };
+    let name_end = rest.find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))?;
+    let (name, rest) = rest.split_at(name_end);
+    let rest = rest.strip_prefix('(').filter(|_| !name.is_empty())?;
+    let close = closing_paren(rest)?;
+    let tail = rest[close + 1..].trim_start().strip_prefix(']')?;
+    Some(AttributeCall {
+        inner,
+        name,
+        args: &rest[..close],
+        tail,
+    })
+}
+
+/// Byte offset of the `)` closing a group whose `(` sits just before `text`,
+/// skipping parentheses inside `"…"` strings.
+fn closing_paren(text: &str) -> Option<usize> {
     let mut depth = 0usize;
     let mut in_string = false;
-    for (i, &b) in bytes.iter().enumerate() {
+    for (i, b) in text.bytes().enumerate() {
         match b {
             b'"' => in_string = !in_string,
             _ if in_string => {}
             b'(' => depth += 1,
-            b')' if depth == 0 => {
-                return rest[i + 1..]
-                    .trim_start()
-                    .starts_with(']')
-                    .then(|| &rest[..i]);
-            }
+            b')' if depth == 0 => return Some(i),
             b')' => depth -= 1,
             _ => {}
         }
     }
     None
+}
+
+/// `args` split at its top-level commas (none inside a nested group or a
+/// string), each item untrimmed.
+fn top_level_items(args: &str) -> Vec<&str> {
+    let mut items = Vec::new();
+    let mut depth = 0usize;
+    let mut in_string = false;
+    let mut start = 0;
+    for (i, b) in args.bytes().enumerate() {
+        match b {
+            b'"' => in_string = !in_string,
+            _ if in_string => {}
+            b'(' => depth += 1,
+            b')' => depth = depth.saturating_sub(1),
+            b',' if depth == 0 => {
+                items.push(&args[start..i]);
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    items.push(&args[start..]);
+    items
 }
 
 /// `true` when `predicate` contains the `test` cfg predicate as a whole token.
@@ -191,7 +253,7 @@ pub const TEST_OR_TEST_FEATURE: TestRegionPolicy = TestRegionPolicy {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CommentSyntax {
     /// `//` line comments and nesting `/* */` blocks: Rust, Reify `.ri`, TS.
-    /// Lexed by [`comment_lex::lex_line`], so every view built on it agrees
+    /// Lexed by `comment_lex::lex_line`, so every view built on it agrees
     /// with PDIAG's comment mask on where literals and blocks end.
     Slash,
     /// `#` line comments and no blocks: shell, Python, TOML, YAML. A `#`
@@ -367,7 +429,7 @@ impl<'a> CodeLine<'a> {
     /// [`CodeLine::code`] with every string and char literal replaced by
     /// spaces, byte offsets preserved, so a `{` inside `"unknown: {}"` cannot
     /// move a brace count. Borrowed when the code holds no literal.
-    pub fn blanked(&self) -> Cow<'_, str> {
+    fn blanked(&self) -> Cow<'_, str> {
         let code: &str = &self.code;
         if !code.contains(['"', '\'']) {
             return Cow::Borrowed(code);
@@ -398,7 +460,8 @@ pub enum BraceMode {
     /// The raw line: a brace in a literal or a trailing comment counts.
     /// PDIAG's long-standing behaviour.
     LineGranular,
-    /// [`CodeLine::blanked`]: comments removed and literals blanked.
+    /// The line's [`CodeLine::code`] with every string and char literal
+    /// blanked to spaces. PDOCCOVER's long-standing behaviour.
     LiteralAware,
 }
 
@@ -514,14 +577,206 @@ pub fn g_allow_marker_for<S: AsRef<str>>(above: &[S]) -> Option<&str> {
         .find_map(|line| g_allow_body(line.as_ref()))
 }
 
-/// The text after a `dead_code`-allowing attribute.
-pub fn allow_dead_code_attr(_line: &str) -> Option<&str> {
-    None
+/// The text after the attribute's closing `]`, verbatim, when the line
+/// (after leading whitespace) opens with an outer attribute that allows
+/// `dead_code`: `#[allow(L)]`, or `#[cfg_attr(<pred>, allow(L))]`, where the
+/// lint list `L` holds `dead_code` as a whole token. `None` otherwise.
+///
+/// The `cfg_attr` form counts because in the build its predicate selects,
+/// the author opted the item out of dead-code warnings just the same. A doc
+/// line that merely mentions the attribute (`/// … #[allow(dead_code)] …`)
+/// never opens with it, so it never counts; nor does `dead_codex`, nor a
+/// `dead_code` written only in a trailing comment.
+pub fn allow_dead_code_attr(line: &str) -> Option<&str> {
+    let attr = attribute_call(line.trim_start()).filter(|attr| !attr.inner)?;
+    let allows_dead_code = match attr.name {
+        "allow" => lists_dead_code(attr.args),
+        "cfg_attr" => top_level_items(attr.args).into_iter().skip(1).any(|item| {
+            item.trim()
+                .strip_prefix("allow")
+                .and_then(|rest| rest.trim_start().strip_prefix('('))
+                .and_then(|rest| rest.strip_suffix(')'))
+                .is_some_and(lists_dead_code)
+        }),
+        _ => false,
+    };
+    allows_dead_code.then_some(attr.tail)
 }
 
-/// `true` when `content` declares the item `path_item`.
-pub fn declares_item(_content: &str, _path_item: &str) -> bool {
+/// `true` when the lint list `lints` names `dead_code` as a whole token.
+fn lists_dead_code(lints: &str) -> bool {
+    lints
+        .split(|c: char| c == ',' || c.is_whitespace())
+        .any(|lint| lint == "dead_code")
+}
+
+/// The keywords that introduce a named item, each followed by its name.
+const ITEM_KEYWORDS: &[&str] = &[
+    "fn",
+    "struct",
+    "enum",
+    "union",
+    "trait",
+    "type",
+    "const",
+    "static",
+    "mod",
+    "macro_rules",
+];
+
+/// `true` when the Rust `content` declares `path_item`: a bare item name, or
+/// `Type.method` for an item declared inside an `impl` block whose self type
+/// is `Type` (`impl Type`, `impl<T> Type<T>` or `impl Trait for Type`).
+///
+/// It reads the code with comments removed and literals blanked, so a name
+/// that appears only in a comment or a string declares nothing. A bare name
+/// matches an item outside every `impl` block; `Type.method` matches only
+/// inside one of `Type`'s. Names compare as whole identifiers. An `impl`
+/// block is tracked with the same saturating brace depth as
+/// [`test_regions`]: its header arms it, the first `{` enters it, and it ends
+/// where depth returns to the level it entered at.
+// G-allow: consumed by PREGISTRY's registry item resolver, owned by task #8821, which resolves each registry entry's declaring file through it
+pub fn declares_item(content: &str, path_item: &str) -> bool {
+    let (owner, name) = match path_item.split_once('.') {
+        Some((owner, name)) => (Some(owner), name),
+        None => (None, path_item),
+    };
+    let view = CodeView::new(content, CommentSyntax::Slash);
+    let mut depth = 0usize;
+    // Whether the impl block whose header was read, but not yet its `{`, is
+    // one of `owner`'s.
+    let mut pending: Option<bool> = None;
+    // `(depth the impl block entered at, whether it is one of owner's)`.
+    let mut active: Option<(usize, bool)> = None;
+    for line in view.lines() {
+        let code = line.blanked();
+        if active.is_none()
+            && pending.is_none()
+            && let Some(self_type) = impl_self_type(&code)
+        {
+            pending = Some(Some(self_type) == owner);
+        }
+        if let Some(is_owner) = pending {
+            if code.contains('{') {
+                active = Some((depth, is_owner));
+                pending = None;
+            } else if code.contains(';') {
+                pending = None;
+            }
+        }
+        let in_scope = match (owner, active) {
+            (None, None) => true,
+            (Some(_), Some((_, is_owner))) => is_owner,
+            _ => false,
+        };
+        if in_scope && declared_names(&code).contains(&name) {
+            return true;
+        }
+        let opens = code.bytes().filter(|&b| b == b'{').count();
+        let closes = code.bytes().filter(|&b| b == b'}').count();
+        depth = depth.saturating_add(opens).saturating_sub(closes);
+        if active.is_some_and(|(base, _)| depth <= base) {
+            active = None;
+        }
+    }
     false
+}
+
+/// The self type's name when `code` opens an `impl` header: the last path
+/// segment of the type after `for` (or after the impl's generics), without
+/// its generic arguments.
+fn impl_self_type(code: &str) -> Option<&str> {
+    let head = code.trim_start();
+    let head = head.strip_prefix("unsafe").map_or(head, str::trim_start);
+    let rest = head.strip_prefix("impl")?;
+    if !rest.starts_with(|c: char| c.is_whitespace() || c == '<') {
+        return None;
+    }
+    let header = skip_generics(rest.trim_start());
+    let header = header.split('{').next().unwrap_or(header);
+    let mut words = header
+        .split_whitespace()
+        .take_while(|word| *word != "where");
+    let mut self_type = words.next()?;
+    for word in words.by_ref() {
+        if word == "for" {
+            self_type = words.next()?;
+            break;
+        }
+    }
+    let path = self_type.split('<').next().unwrap_or(self_type);
+    let segment = path.rsplit("::").next().unwrap_or(path);
+    let end = segment
+        .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .unwrap_or(segment.len());
+    Some(&segment[..end]).filter(|name| !name.is_empty())
+}
+
+/// `text` past a leading `<…>` generic parameter list, if it opens with one;
+/// a `->` inside the list (an `Fn() -> T` bound) is not a closing `>`.
+fn skip_generics(text: &str) -> &str {
+    if !text.starts_with('<') {
+        return text;
+    }
+    let bytes = text.as_bytes();
+    let mut depth = 0usize;
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'-' if bytes.get(i + 1) == Some(&b'>') => i += 1,
+            b'<' => depth += 1,
+            b'>' => {
+                depth -= 1;
+                if depth == 0 {
+                    return &text[i + 1..];
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    ""
+}
+
+/// The names `code` declares: each identifier directly after an
+/// [`ITEM_KEYWORDS`] keyword (past the `!` of `macro_rules!` and the `mut` of
+/// `static mut`).
+fn declared_names(code: &str) -> Vec<&str> {
+    let mut names = Vec::new();
+    let mut rest = code;
+    while let Some(start) = rest.find(is_ident_start) {
+        let word_len = rest[start..]
+            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+            .unwrap_or(rest.len() - start);
+        let word = &rest[start..start + word_len];
+        let preceded_by_ident = rest[..start]
+            .chars()
+            .next_back()
+            .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_');
+        rest = &rest[start + word_len..];
+        if preceded_by_ident || !ITEM_KEYWORDS.contains(&word) {
+            continue;
+        }
+        let mut after = rest.trim_start();
+        if word == "macro_rules" {
+            after = after.strip_prefix('!').map_or("", str::trim_start);
+        }
+        if word == "static" {
+            after = after.strip_prefix("mut ").map_or(after, str::trim_start);
+        }
+        let name_len = after
+            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+            .unwrap_or(after.len());
+        if after.starts_with(is_ident_start) {
+            names.push(&after[..name_len]);
+        }
+    }
+    names
+}
+
+/// `true` for a character that can open a Rust identifier.
+fn is_ident_start(c: char) -> bool {
+    c.is_ascii_alphabetic() || c == '_'
 }
 
 #[cfg(test)]
