@@ -4,6 +4,8 @@
 #   - refuse a missing / nonexistent / 'main' branch argument,
 #   - refuse running off main,
 #   - refuse a dirty working tree (and NOT leave a sentinel behind),
+#   - arm the main-gate hooks through scripts/hooks-armed-guard.sh before the
+#     merge, and refuse to merge unless `arm` exits 0 (task 9195),
 #   - merge via a real --no-ff, so pre-merge-commit runs the gate and its
 #     post-gate mark is what sanctions the move (reference-transaction consumes
 #     that token bound to the old main tip),
@@ -19,6 +21,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 [ -f "$SCRIPT_DIR/test_helpers.sh" ] || { echo "ERROR: test_helpers.sh not found at $SCRIPT_DIR/test_helpers.sh"; exit 1; }
 source "$SCRIPT_DIR/test_helpers.sh"
+[ -f "$SCRIPT_DIR/land_fixture_lib.sh" ] || { echo "ERROR: land_fixture_lib.sh not found at $SCRIPT_DIR/land_fixture_lib.sh"; exit 1; }
+source "$SCRIPT_DIR/land_fixture_lib.sh"
 
 _TMPDIRS=()
 cleanup() { for d in "${_TMPDIRS[@]+${_TMPDIRS[@]}}"; do rm -rf "$d"; done; }
@@ -26,10 +30,12 @@ trap cleanup EXIT
 
 echo "=== scripts/land.sh sanctioned manual-landing path (Fix 3) ==="
 
-# make_repo VAR — a throwaway repo on main carrying scripts/land.sh,
-# scripts/main-gate-mark.sh, the hooks, and a STUB pre-merge-commit that records
-# whether a sentinel exists when the gate STARTS, then acts per the gate mode in
-# <git-common-dir>/gate-mode (no real verify.sh / cargo):
+# make_repo VAR — a throwaway repo on main carrying land.sh's runtime
+# (install_land_runtime), scripts/main-gate-mark.sh, and a STUB pre-merge-commit,
+# with the SHARED core.hooksPath set to the absolute hooks dir. On entry the stub
+# records whether a sentinel exists and the gate env it inherited
+# (<git-common-dir>/gate-env, so its absence means the gate never started), then
+# acts per the gate mode in <git-common-dir>/gate-mode (no real verify.sh / cargo):
 #   absent                  pass: main_gate_mark, exit 0
 #   fail                    exit 1 without marking
 #   foreign-mark-then-fail  another marker mints a token mid-gate, then exit 1
@@ -42,11 +48,8 @@ make_repo() {
     git -C "$dir" init -q -b main
     git -C "$dir" config user.email test@test.com
     git -C "$dir" config user.name Test
-    mkdir -p "$dir/scripts" "$dir/hooks"
-    cp "$REPO_ROOT/scripts/land.sh" "$dir/scripts/"; chmod +x "$dir/scripts/land.sh"
+    install_land_runtime "$dir"
     cp "$REPO_ROOT/scripts/main-gate-mark.sh" "$dir/scripts/"
-    cp "$REPO_ROOT/hooks/main-gate-lib.sh" "$dir/hooks/"
-    cp "$REPO_ROOT/hooks/reference-transaction" "$dir/hooks/"; chmod +x "$dir/hooks/reference-transaction"
     cat > "$dir/hooks/pre-merge-commit" <<'PMC'
 #!/usr/bin/env bash
 ROOT="$(git rev-parse --show-toplevel)"
@@ -356,13 +359,15 @@ assert "override: an explicit REIFY_GATE_EXCLUDE_HEAVY=0 reaches the gate child 
 assert "override: DF_VERIFY_ROLE=merge is still forced — unlike the heavy knob it is NOT negotiable on this path (held test-run slot / PSI exemption, PRD §5 D5)" \
     bash -c "grep -qx 'DF_VERIFY_ROLE=merge' '$RO/.git/gate-env'"
 
-# -- darkened core.hooksPath -> re-assert (task 4380) --------------------------
-# Scenario: before the merge, core.hooksPath has been overwritten to the inert
-# .git/hooks samples dir (no reference-transaction hook) — mirroring the Claude
-# Code worktree bug.  land.sh must idempotently re-assert `core.hooksPath=hooks`
-# so the tripwire is live when refs/heads/main moves.
+# -- darkened core.hooksPath -> re-armed (tasks 4380, 9195) --------------------
+# Scenario: before the merge, the SHARED core.hooksPath has been overwritten to
+# the inert .git/hooks samples dir (no reference-transaction hook), mirroring the
+# Claude Code worktree bug. land.sh arms through scripts/hooks-armed-guard.sh, so
+# the tripwire is live when refs/heads/main moves and the worktree is left ARMED:
+# live, and pinned in its own config.worktree rather than resting on the shared
+# value the clobber rewrites. The real guard's `check` is the oracle for ARMED.
 echo ""
-echo "--- darkened core.hooksPath: land.sh must re-assert and fire the tripwire ---"
+echo "--- darkened core.hooksPath: land.sh must re-arm and fire the tripwire ---"
 R2=""; make_repo R2
 # DARKEN: point to the inert .git/hooks samples dir (no reference-transaction hook).
 git -C "$R2" config core.hooksPath "$R2/.git/hooks"
@@ -376,19 +381,69 @@ assert "darkened-gate: core.hooksPath re-asserted to relative 'hooks'" \
     bash -c "[ \"\$(git -C '$R2' config --get core.hooksPath)\" = 'hooks' ]"
 assert "darkened-gate: tripwire fired and logged 'sanctioned main move'" \
     bash -c "grep -q 'sanctioned main move' '$R2/.git/reify-main-gate.log'"
+assert "darkened-gate: the worktree is left ARMED, live and pinned in config.worktree (hooks-armed-guard.sh check exits 0)" \
+    bash "$REPO_ROOT/scripts/hooks-armed-guard.sh" check "$R2"
 
-# -- idempotency: core.hooksPath already 'hooks', land.sh leaves it intact -----
-# Scenario: core.hooksPath is already the correct relative value; the re-assert
-# line must be a true no-op (no behavior change, exit 0, value unchanged).
+# assert_refused_before_merge <label> <repo> <main tip before land> — land.sh
+# refused (LAND_RC/LAND_OUT from land()) before `git merge` spawned the gate.
+assert_refused_before_merge() {
+    local label="$1" repo="$2" tip="$3"
+    assert "$label: exits non-zero" test "$LAND_RC" -ne 0
+    assert "$label: main unchanged" test "$(git -C "$repo" rev-parse main)" = "$tip"
+    assert "$label: no merge in progress (no MERGE_HEAD)" \
+        bash -c "! test -e '$repo/.git/MERGE_HEAD'"
+    assert "$label: no sentinel" bash -c "! test -e '$repo/.git/reify-main-gate-ok'"
+    assert "$label: the merge gate never started (no gate-env)" \
+        bash -c "! test -e '$repo/.git/gate-env'"
+    assert "$label: the refusal names hooks-armed-guard" \
+        bash -c "printf '%s\n' \"\$1\" | grep -qF hooks-armed-guard" _ "$LAND_OUT"
+}
+
+# -- a hook that does not gate: the pin cannot fix it, so land.sh refuses -------
+# reference-transaction is committed as a bare `exit 0`, so it fires and
+# refuses nothing. The fixture's core.hooksPath already reaches it; arming
+# cannot make it live, and landing anyway would move main past a dark tripwire.
 echo ""
-echo "--- idempotency: core.hooksPath already 'hooks' -> no-op ---"
+echo "--- not-live reference-transaction: land.sh refuses before the merge ---"
+RN=""; make_repo RN
+printf '#!/bin/sh\nexit 0\n' > "$RN/hooks/reference-transaction"
+git -C "$RN" add hooks/reference-transaction
+git -C "$RN" commit -q -m "a reference-transaction that gates nothing"
+tip_n="$(git -C "$RN" rev-parse main)"
+land "$RN" task/foo
+assert_refused_before_merge "not-live hook" "$RN" "$tip_n"
+
+# -- the pin's precondition fails: land.sh refuses ------------------------------
+# core.worktree in shared config is a state scripts/setup-main-gate-worktree-config.sh
+# refuses to enable extensions.worktreeConfig over, so the worktree cannot be
+# pinned and land.sh must not land unarmed.
+echo ""
+echo "--- unpinnable worktree (core.worktree in shared config): land.sh refuses ---"
+RW=""; make_repo RW
+git -C "$RW" config core.worktree "$RW"
+tip_w="$(git -C "$RW" rev-parse main)"
+land "$RW" task/foo
+assert_refused_before_merge "unpinnable worktree" "$RW" "$tip_w"
+
+# -- idempotency: an already-ARMED worktree, land.sh writes no config ----------
+# Armed by the real guard first; arming again must write nothing, so both
+# config files stay byte-identical across the land.
+echo ""
+echo "--- idempotency: already armed -> land.sh writes no config ---"
 R3=""; make_repo R3
-git -C "$R3" config core.hooksPath hooks
+assert "idempotency: the real guard arms the fixture first" \
+    bash "$REPO_ROOT/scripts/hooks-armed-guard.sh" arm "$R3"
+config3="$(cksum < "$R3/.git/config")"
+config_wt3="$(cksum < "$R3/.git/config.worktree")"
 before3="$(git -C "$R3" rev-parse main)"
 land "$R3" task/foo
 after3="$(git -C "$R3" rev-parse main)"
 assert "idempotency: exits 0" test "$LAND_RC" -eq 0
 assert "idempotency: main advanced" bash -c "[ '$before3' != '$after3' ]"
+assert "idempotency: already armed, land.sh leaves .git/config byte-identical" \
+    test "$(cksum < "$R3/.git/config")" = "$config3"
+assert "idempotency: already armed, land.sh leaves .git/config.worktree byte-identical" \
+    test "$(cksum < "$R3/.git/config.worktree")" = "$config_wt3"
 assert "idempotency: core.hooksPath stays 'hooks'" \
     bash -c "[ \"\$(git -C '$R3' config --get core.hooksPath)\" = 'hooks' ]"
 
