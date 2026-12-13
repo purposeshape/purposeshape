@@ -128,3 +128,65 @@ pub(crate) fn demands(family: &Family, labels: &[&str]) -> Vec<DemandId> {
     let each = labels.iter().map(|label| family.demand_labelled(label));
     each.collect()
 }
+
+mod tests {
+    use super::{FIRST, GateWalk, open};
+    use crate::snapshot_function::families::two_cells_apart;
+    use crate::snapshot_function::family::Rule;
+    use crate::snapshot_function::moves::{Alphabet, On};
+    use crate::snapshot_function::reached::{Count, Reached};
+    use crate::snapshot_function::sessions::{Walk, walk, walk_judging_runs};
+
+    /// The gate's budgets walk of two cells apart, at most two requests
+    /// live, of sessions of up to `longest` moves.
+    fn two_cells_apart_with_budgets(longest: usize) -> Walk {
+        let family = two_cells_apart();
+        let alphabet = Alphabet {
+            most_live: 2,
+            ..Alphabet::budgets(&family)
+        };
+        Walk {
+            family,
+            alphabet,
+            setup: Vec::new(),
+            longest,
+        }
+    }
+
+    #[test]
+    fn the_parts_opening_each_demand_reach_what_the_walk_reaches_but_its_session_of_no_move() {
+        let whole = walk_judging_runs(&two_cells_apart_with_budgets(2), 1);
+        let whole = whole.expect("the walk passes");
+        let empty = walk(&two_cells_apart_with_budgets(0)).expect("the walk passes");
+        let mut parts = Vec::new();
+        for label in ["[x]", "[y]", "[x, y]"] {
+            let whole = GateWalk::new(two_cells_apart_with_budgets(2), &[]);
+            parts.extend(whole.runs_judged_one_move_shorter().opening(label));
+        }
+        assert_eq!(parts.len(), 15, "three demands, five budgets each");
+        let parts: Vec<Reached> = parts.iter().map(GateWalk::walked).collect();
+        let split = |of: &dyn Fn(&Reached) -> u64| of(&empty) + parts.iter().map(of).sum::<u64>();
+        for count in Count::ALL {
+            let reached = split(&|part| part.of(count));
+            assert_eq!(whole.of(count), reached, "{count:?}");
+        }
+        for rule in Rule::ALL {
+            let judged = split(&|part| part.times_judged(rule));
+            assert_eq!(whole.times_judged(rule), judged, "{rule:?} judged");
+            let failed = split(&|part| part.failed(rule));
+            assert_eq!(whole.failed(rule), failed, "{rule:?} failed");
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "a move offered first is not an open")]
+    fn a_walk_whose_first_moves_are_not_all_opens_is_not_split_by_the_demand_opened() {
+        let walk = two_cells_apart_with_budgets(2);
+        let x = walk.family.demand_labelled("[x]");
+        let walk = Walk {
+            setup: vec![open(On::Held(FIRST), x)],
+            ..walk
+        };
+        let _parts = GateWalk::new(walk, &[]).opening("[y]");
+    }
+}
