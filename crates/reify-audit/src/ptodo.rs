@@ -2474,6 +2474,30 @@ mod tests {
         );
     }
 
+    /// #7066 A(1): a `///` G-allow marker is a G-allow marker for PTODO's
+    /// register exactly as it is for the orphan script, so its owner cite
+    /// enters the G-allow lane…
+    #[test]
+    fn scan_g_allow_markers_reads_a_triple_slash_marker() {
+        let content = "/// G-allow: consumer pending #4743\npub fn f() {}\n";
+        let markers = scan_g_allow_markers(content);
+        assert_eq!(markers.len(), 1, "got {markers:?}");
+        assert_eq!(markers[0].0, 1);
+        assert_eq!(markers[0].1, vec![4743_u32]);
+    }
+
+    /// …and, the G-allow register owning the line, δ-B / δ-C claim nothing
+    /// on it.
+    #[test]
+    fn scan_file_delegates_a_triple_slash_g_allow_line() {
+        let content = "/// G-allow: consumer pending #4743\npub fn f() {}\n";
+        assert_eq!(
+            scan_file(content, SweptLang::Rust),
+            vec![],
+            "a `///` G-allow line belongs to the G-allow lane, not δ-B/δ-C"
+        );
+    }
+
     /// Class (d), the seam: a `// G-allow:` line whose cites are ALL
     /// provenance-EXEMPT (rules (a)/(b)/(c)) yields no owner, so the G-allow
     /// lane skips it for having nothing to resolve and δ-B skips it for being a
