@@ -2,8 +2,8 @@
 //!
 //! This module provides the building blocks the kinematic snapshot evaluator
 //! (future task 2585) and the generic Newton solver in
-//! `reify_constraints::loop_closure` use to drive closed-chain mechanisms to
-//! consistency.  It is the value-side companion to `reify-constraints::loop_closure`.
+//! `crate::loop_closure_solver` use to drive closed-chain mechanisms to
+//! consistency.  It is the value-side companion to `crate::loop_closure_solver`.
 //!
 //! ## γ widening (PRD KCC-γ, 2026-05-27)
 //!
@@ -49,7 +49,7 @@
 //!
 //! See `docs/prds/v0_2/kinematic-constraints.md` §"Loop-closure solver" for the
 //! design rationale and convergence-tolerance defaults (1 µm position, 1 µrad
-//! rotation — surfaced as `NewtonConfig` knobs in `reify_constraints::loop_closure`).
+//! rotation — surfaced as `NewtonConfig` knobs in `crate::loop_closure_solver`).
 
 use reify_core::Diagnostic;
 use reify_ir::Value;
@@ -495,7 +495,7 @@ pub type LoopClosureSolverInputs = (
 /// Translates a `loop_closure` Map record (the kind appended to a Mechanism
 /// Map's `loop_closures` list by the v0.2 builder) plus the user's
 /// `bindings: &[Value]` slice into the five vectors the closed-chain Newton
-/// solver in `reify_constraints::loop_closure::solve_loop_closure_with_diagnostics`
+/// solver in `crate::loop_closure_solver::solve_loop_closure_with_diagnostics`
 /// consumes:
 ///
 ///   * `chain_a`         — the joints in `path_a` with the leading world
@@ -679,9 +679,8 @@ pub(crate) fn is_driving_kind(kind: JointKind) -> bool {
 /// (the stripped tail would terminate before the closing joint) or if the
 /// first element is not a `kind = "world"` Map.
 ///
-/// Mirrors `reify_constraints::loop_closure::strip_world_sentinel` (which
-/// is private to that module); duplicated here so the stdlib helper is
-/// self-contained without crossing the constraints crate boundary.
+/// Mirrors `crate::loop_closure_solver::strip_world_sentinel`, a `pub(crate)`
+/// function in this crate with the same body.
 fn strip_world_sentinel(path: &[Value]) -> Option<Vec<Value>> {
     if path.len() < 2 {
         return None;
