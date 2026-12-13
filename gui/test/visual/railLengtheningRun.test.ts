@@ -5,8 +5,9 @@
  *
  * WHY A RUN NEEDS ROWS, NOT JUST PHASES. Every phase grades the B1 base gates —
  * the cells, their freshness and the two pins — and on printer_v01 the
- * freshness gate was measured red at every phase. A phase-level pass/fail then
- * says "red" six times and nothing about whether B2, B3, B5 or B7 held.
+ * freshness gate reds every phase read in GUI steady state
+ * (docs/debug-mcp-recipe.md). A phase-level pass/fail then says "red" at each
+ * of them and nothing about whether B2, B3, B5 or B7 held.
  * `summarizeRailGateRun` attributes each failure to its row, so one red row
  * cannot hide the verdict of another, and a reading that was never tested can
  * never be reported as a pass.
@@ -420,7 +421,7 @@ describe("untestedReadings — the one classification that stops a live run", ()
   const extrasEngineStateOutage = () =>
     graded("p", "baseline", fieldCoverage({ error: "engine_state went away" }), { freshness: "pending" });
 
-  it("returns nothing for any phase of the measured printer_v01 run: a tested violation never stops it", () => {
+  it("returns nothing for any phase of a run stale at every phase: a tested violation never stops it", () => {
     for (const phase of liveShapedRun({ freshness: "pending" })) {
       expect(phase.verdict.failures.length).toBeGreaterThan(0);
       expect(stopsOn(phase.verdict.failures)).toEqual([]);
@@ -506,7 +507,6 @@ describe("formatRunSummary — the one place the wording is pinned", () => {
   });
 
   it("names the run as never graded when no phase was", () => {
-    const lines = formatRunSummary(summarize([])) as string[];
-    expect(lines.length).toBeGreaterThan(0);
+    expect(formatRunSummary(summarize([]))).toEqual(["no phase was graded, so no PRD row was tested"]);
   });
 });

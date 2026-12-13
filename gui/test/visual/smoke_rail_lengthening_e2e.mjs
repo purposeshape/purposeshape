@@ -18,7 +18,8 @@
  * EVERY PASS/FAIL DECISION LIVES IN `./railLengtheningGate.mjs`, never here.
  * This file is transport, I/O and sequencing: it opens the subject, reads
  * payloads and the subject's source, hands them to
- * `extractGateInputs`/`checkRailLengtheningGate`, and prints `formatFailures`. That split is what gives the gate a CI signal at all —
+ * `extractGateInputs`/`checkRailLengtheningGate`, and prints `formatFailures`.
+ * That split is what gives the gate a CI signal at all —
  * `./railLengtheningGate.test.ts` exercises the whole decision function as pure
  * data, on every verify run, while this file can only ever run live.
  *
@@ -28,9 +29,10 @@
  * (`readSubjectSource`). Owning the path is what makes that possible, and it
  * means NO PHASE RELOADS THE FILE to read it: the one disk WRITE inside a phase
  * is B2's `reify_save_file`, sequenced by `observeThenExtras`
- * (./railLengtheningGate.mjs), whose docblock says why the order matters. Mutating the tracked design would leave a dirty tree on any
- * crash, make the gate non-idempotent, and put a half-restored engineering
- * design one interrupted run away. Instead the whole `prj/printer_v01/` directory
+ * (./railLengtheningGate.mjs), whose docblock says why the order matters.
+ * Mutating the tracked design would leave a dirty tree on any crash, make the
+ * gate non-idempotent, and put a half-restored engineering design one
+ * interrupted run away. Instead the whole `prj/printer_v01/` directory
  * is copied to a `mkdtemp` dir and removed in a `finally`. Copying the DIRECTORY
  * (not just the one file) keeps `dev_capstan.ri` and `tools/` in place, and the
  * filename must stay `printer.ri` because the module path is filename-derived.
@@ -215,7 +217,8 @@ function requireLiveRead(phase, diagnosis) {
 }
 
 /**
- * Read one observation of the live state and grade it against `phase`.
+ * Read one observation of the live state, as the gate inputs for `phase`;
+ * `gradePhase` grades it.
  *
  * NOTHING HERE RELOADS THE FILE. The three tool reads observe state the engine
  * already held, and the source comes straight off disk, which is what makes
@@ -230,7 +233,7 @@ function requireLiveRead(phase, diagnosis) {
  * are gathered only once this returns. Its source-level twin is
  * `awaited-extras-literal` (./smokeDriverConventions.ts).
  *
- * @returns {Promise<{inputs: object, verdict: {ok: boolean, failures: object[]}}>}
+ * @returns {Promise<import('./railLengtheningGate.mjs').RailGateInputs>}
  */
 async function observePhase(phase, subject) {
   const engineState = await rpc('engine_state');
@@ -352,8 +355,9 @@ async function attemptRefusedWrite(subject, cellId, value) {
  *
  * A VIOLATION IS RECORDED AND THE RUN CONTINUES. A violated phase is a
  * well-formed reading of a live engine, so the next edit's phases still mean
- * what they claim; on printer_v01 the B1 freshness gate reds every phase
- * (#6470), and stopping on it would leave every later PRD row ungraded.
+ * what they claim; on printer_v01 the B1 freshness gate reds every phase read
+ * in GUI steady state (#6470; docs/debug-mcp-recipe.md), and stopping on it
+ * would leave every later PRD row ungraded.
  *
  * A READING THAT COULD NOT BE USED STOPS THE RUN, because the engine's state is
  * then unknown. Which records say so is decided by `untestedReadings`
