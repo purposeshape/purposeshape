@@ -129,6 +129,51 @@ pub fn declaration_depended<T: Trace>(
     on.declaration(trace, path)
 }
 
+/// One thing a path depends on directly, by the rule above read backward.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Source<'t> {
+    /// A place the path's work reached, or one the run that declared it
+    /// reached before declaring it: its answer, read.
+    Read(&'t ModelPath),
+    /// The parent whose answer declared the path.
+    Parent(ModelPath),
+    /// A path whose declaration alone the path depends on: the call whose
+    /// run declared it, or a declarer it read a passed binding through.
+    Declaration(&'t ModelPath),
+}
+
+/// What the path at `path` of `trace` depends on directly: its
+/// declaration's sources, each place its work reached, and the declaration
+/// of each declarer it read a passed binding through. A path depended on a
+/// substitution, by `depended`, exactly when one of these did.
+pub fn sources<'t, T: Trace>(trace: &'t T, path: &ModelPath) -> Vec<Source<'t>> {
+    let mut found = declaration_sources(trace, path);
+    found.extend(trace.places_reached(path).map(Source::Read));
+    found.extend(trace.read_through(path).map(Source::Declaration));
+    found
+}
+
+/// What the declaration of `path` depends on directly: the call whose run
+/// declared it and the places that run reached before declaring it, or
+/// else its parent; nothing for a root.
+pub fn declaration_sources<'t, T: Trace>(trace: &'t T, path: &ModelPath) -> Vec<Source<'t>> {
+    match trace.declaring_run(path) {
+        Some((call, reached_before)) => std::iter::once(Source::Declaration(call))
+            .chain(
+                trace
+                    .places_reached(call)
+                    .take(reached_before)
+                    .map(Source::Read),
+            )
+            .collect(),
+        None => path
+            .parent()
+            .map(|(parent, _)| Source::Parent(parent))
+            .into_iter()
+            .collect(),
+    }
+}
+
 mod tests {
     use std::collections::BTreeSet;
 
