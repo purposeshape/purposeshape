@@ -5,10 +5,14 @@ use std::marker::PhantomData;
 use reify_eval_core::{Core, Cx, Failure, Kind, KindId, Outcome, Produced, Store};
 
 use super::super::design::*;
+use super::super::edited_snapshot::{EditedSnapshot, fresh_core, stayed};
+use super::super::expected::{Expect, Out};
 use super::super::reach::Shape;
 use super::super::session::{core_with_probe, toy_core};
+use super::super::trial_tree::{Chain, chains};
+use super::super::under_probe::{au, n2, p, q, s2, s3, three_views};
 use super::super::under_r::{at, probed, read};
-use super::{Against, compare};
+use super::{Against, compare, sight};
 use crate::probe::{Log, Probe, Saw, Sight};
 use crate::toy;
 
@@ -229,7 +233,7 @@ fn a_probe_flagging_every_read_not_depended_contradicts_the_unedited_snapshot() 
     );
     let contradiction = compare(&design, &probed(&design, &at(&["p"])), &at(&["p"]), &log)
         .expect_err("over_n depended on n, which in the snapshot reads the probe");
-    assert_eq!(contradiction.against, Against::Unedited, "{contradiction}");
+    assert_eq!(contradiction.against, Against::Enclosing, "{contradiction}");
     assert_eq!(contradiction.place, at(&["over_n"]), "{contradiction}");
     let wrong = Failure::WrongType {
         expected: type_name::<i64>(),
@@ -251,4 +255,141 @@ fn a_log_missing_a_trial_the_reference_ran_is_refused() {
         &design,
     );
     let _ = compare(&design, &probed(&design, &at(&["p"])), &at(&["p"]), &log);
+}
+
+#[test]
+fn the_nested_comparison_meets_each_shape_of_views_inside_views() {
+    let shapes = compared_honestly(&three_views(false));
+    for shape in [
+        Shape::EditedTrialThreeViewsDeep,
+        Shape::EditedTrialReachedFollower,
+        Shape::EditedTrialReachedDeferredFromTwoViews,
+        Shape::EditedTrialAnswerStayed,
+    ] {
+        assert!(shapes.contains(&shape), "{shape:?} in {shapes:?}");
+    }
+    let with_pair = compared_honestly(&three_views(true));
+    assert!(
+        with_pair.contains(&Shape::EditedTrialLoopAccepted),
+        "{with_pair:?}"
+    );
+}
+
+/// What a fresh core answers at `place` on `edited`, as a probe sees it.
+fn sight_on(edited: &EditedSnapshot, place: &ModelPath) -> Sight {
+    let mut core = fresh_core();
+    let snapshot = core.snapshot(edited.inputs().to_vec());
+    sight(toy::answer_alone(&mut core, &snapshot, &place.to_core()))
+}
+
+/// The chains under the probe whose openers are `openers`, outermost
+/// first.
+fn chains_of<'r>(
+    reference: &'r super::super::reference::Reference,
+    openers: &[ModelPath],
+) -> Vec<Chain<'r>> {
+    chains(reference, &p())
+        .into_iter()
+        .filter(|chain| chain.links().iter().map(|link| link.opener).eq(openers))
+        .collect()
+}
+
+#[test]
+fn the_answer_that_stays_decides_what_q_reads_under_the_probe_s_trial() {
+    let design = three_views(false);
+    let reference = probed(&design, &p());
+    let under_s3 = chains_of(&reference, &[p(), s3()]);
+    assert_eq!(under_s3.len(), 4, "S3, counting 1, tries m = 0 to 3");
+    for chain in &under_s3 {
+        let enclosing = chain.enclosing().expect("a chain of two");
+        let outer = EditedSnapshot::of_chain(&design, &enclosing, &[]).expect("n is a member");
+        let s2_there = sight_on(&outer, &s2());
+        let mut core = fresh_core();
+        let snapshot = core.snapshot(outer.inputs().to_vec());
+        let stays = stayed(toy::answer_alone(&mut core, &snapshot, &s2().to_core()))
+            .unwrap_or_else(|| panic!("S2 answers a solution: {s2_there:?}"));
+        let answered = chain.innermost().trial.answer(&q()).map(|q| &q.outcome);
+        let Some(Expect::Value(Out::Int(saw))) = answered else {
+            panic!("S3's trial reads q as an int: {answered:?}");
+        };
+        let saw = Sight::Int(*saw);
+        let without = EditedSnapshot::of_chain(&design, chain, &[]).expect("m is a member");
+        let with = EditedSnapshot::of_chain(&design, chain, &[(s2(), stays)])
+            .expect("S2 is a member of the group");
+        assert_ne!(
+            sight_on(&without, &q()),
+            saw,
+            "worked out again with m held, S2 chooses another n2 (len/k)"
+        );
+        assert_eq!(sight_on(&with, &q()), saw, "S2 held at its answer there");
+    }
+}
+
+/// The first read of each trial is reported one more than it saw.
+struct FirstReadOff;
+
+impl Fault for FirstReadOff {
+    fn misreport(log: &Log) -> Log {
+        let off = |(at, saw): (usize, &Saw)| match (at, &saw.sight) {
+            (0, Sight::Int(seen)) => Saw::of(Sight::Int(seen + 1), saw.depended),
+            _ => saw.clone(),
+        };
+        Log(log
+            .0
+            .iter()
+            .map(|trial| trial.iter().enumerate().map(off).collect())
+            .collect())
+    }
+}
+
+#[test]
+fn a_probe_misreporting_the_outer_solve_s_part_contradicts_the_chain_s_edited_snapshot() {
+    let design = three_views(false);
+    let log = logged(
+        core_with_probe::<FaultyProbe<FirstReadOff>>(Store::default(), &toy::World::default()),
+        &design,
+    );
+    let contradiction = compare(&design, &probed(&design, &p()), &p(), &log)
+        .expect_err("elems/[0]/n is S2's part, 1, reported as 2");
+    assert_eq!(contradiction.against, Against::Edited, "{contradiction}");
+    assert_eq!(contradiction.place, n2(), "{contradiction}");
+    assert_eq!(contradiction.chain, [(p(), 0)], "{contradiction}");
+}
+
+#[test]
+fn a_read_of_a_nested_trial_that_did_not_depend_is_compared_with_the_enclosing_edited_snapshot() {
+    let design = three_views(true);
+    let log = logged(toy_core(Store::default(), &toy::World::default()), &design);
+    let flagged = log.0.iter().flatten().all(|saw| saw.depended);
+    assert!(
+        flagged,
+        "every read of the probe depended on its view: {log:?}"
+    );
+    let shapes = compared_honestly(&design);
+    assert!(
+        shapes.contains(&Shape::EditedTrialReadDidNotDepend),
+        "ka in a's trial reads bu, which b, deferred, answers: {shapes:?}"
+    );
+}
+
+#[test]
+fn the_probe_s_read_of_the_pair_fails_in_the_core_and_in_the_fresh_core_and_agrees() {
+    let design = three_views(true);
+    let log = logged(toy_core(Store::default(), &toy::World::default()), &design);
+    let [trial] = &log.0[..] else {
+        panic!("the probe tries n = 1 only");
+    };
+    let read_au = &trial[3].sight;
+    assert!(matches!(read_au, Sight::Failed(_)), "{read_au:?}");
+    let reference = probed(&design, &p());
+    let [chain] = chains_of(&reference, &[p()])
+        .try_into()
+        .unwrap_or_else(|_| panic!("one probe trial"));
+    let edited = EditedSnapshot::of_chain(&design, &chain, &[]).expect("n is a member");
+    let fresh = sight_on(&edited, &au());
+    assert!(
+        matches!(fresh, Sight::Failed(_)),
+        "a and b on a ring: {fresh:?}"
+    );
+    compared_honestly(&design);
 }
