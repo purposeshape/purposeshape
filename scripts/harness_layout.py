@@ -4,8 +4,14 @@
 `check` reads cargo metadata, git's index and each package's Cargo.toml, and
 reports every tracked integration-test file that is not a cargo test target,
 every explicit test target whose file is not tracked, and every explicit
-[[test]] entry off the layout's shape. The layout it enforces is specified in
-docs/contributor/harness-layout-contract.md.
+[[test]] entry off the layout's shape.
+
+`check-registration` compares each package's standalone test targets at a
+base revision with the working tree, reading only Cargo.toml files and git,
+and reports every standalone the tree adds to a package that has
+`autotests = false` on either side.
+
+The layout it enforces is specified in docs/contributor/harness-layout-contract.md.
 
 Every verdict is one HARNESS_LAYOUT line at column 0 on stdout, ending with a
 SUMMARY line; remedy hints go to stderr. Exit 0 clean, 1 on a violation, 2 on
@@ -21,6 +27,7 @@ import shlex
 import subprocess
 import sys
 import tomllib
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
@@ -54,6 +61,15 @@ HINTS = {
         "tests/<stem>.rs or tests/harness_<topic>/main.rs, and a name equal to the stem (the "
         "directory name for main.rs); a package.metadata.reify-scope.harness_consolidatable key, "
         "when present, equals (autotests == false)"
+    ),
+    Reason.STANDALONE_ADDED: (
+        "fold the test into a harness unit, tests/harness_<topic>/main.rs, as `mod <stem>;`; a "
+        "rename of a standalone is refused too, since membership is by path. The grandfather "
+        "baseline only shrinks; growing it is superseded (Leo, 2026-07-22)"
+    ),
+    Reason.CANNOT_DERIVE_DIFF: (
+        "no base revision to compare with: run during a merge, on a merge commit, or on a branch "
+        "with a `main` ref, or pass --base REV"
     ),
     Reason.METADATA_UNAVAILABLE: (
         "an input the engine reads could not be read, so nothing was checked: fix the named input"
@@ -102,13 +118,17 @@ class InputError(Exception):
         self.name = name
 
 
+class CannotDeriveDiff(Exception):
+    """No base revision could be derived or resolved; the message says why."""
+
+
 @dataclass(frozen=True)
 class Report:
+    """One run's verdicts and the SUMMARY's counts beyond units, violations and warnings."""
+
     violations: tuple[Violation, ...]
     units: int = 0
-    packages: int = 0
-    explicit: int = 0
-    targets: int = 0
+    counts: tuple[tuple[str, int | str], ...] = ()
 
 
 def _relative(path: str, workspace_root: str) -> str:
@@ -310,9 +330,10 @@ def render(violation: Violation) -> str:
 
 
 def render_summary(report: Report) -> str:
+    counts = "".join(f" {key}={_value(str(value))}" for key, value in report.counts)
     return (
-        f"{PREFIX} SUMMARY units={report.units} violations={len(report.violations)} warnings=0 "
-        f"packages={report.packages} explicit={report.explicit} targets={report.targets}"
+        f"{PREFIX} SUMMARY units={report.units} violations={len(report.violations)} "
+        f"warnings=0{counts}"
     )
 
 
@@ -341,10 +362,236 @@ def check(root: Path) -> Report:
             for package in packages
             for target in package.test_targets
         ),
-        packages=len(packages),
-        explicit=sum(is_explicit(manifest) for manifest in manifests.values()),
-        targets=sum(len(package.test_targets) for package in packages),
+        counts=(
+            ("packages", len(packages)),
+            ("explicit", sum(is_explicit(manifest) for manifest in manifests.values())),
+            ("targets", sum(len(package.test_targets) for package in packages)),
+        ),
     )
+
+
+def _git(root: Path, *args: str) -> subprocess.CompletedProcess:
+    try:
+        return subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True, check=False)
+    except OSError as error:
+        raise CannotDeriveDiff(f"git: {error}") from error
+
+
+def _resolve_commit(root: Path, rev: str) -> str:
+    result = _git(root, "rev-parse", "--verify", "--quiet", f"{rev}^{{commit}}")
+    if result.returncode != 0 or not result.stdout.strip():
+        raise CannotDeriveDiff(f"{rev} does not name a commit")
+    return result.stdout.strip()
+
+
+def _merge_in_progress(root: Path) -> bool:
+    result = _git(root, "rev-parse", "--git-path", "MERGE_HEAD")
+    return result.returncode == 0 and (root / result.stdout.strip()).is_file()
+
+
+def _head_is_merge_commit(root: Path) -> bool:
+    result = _git(root, "rev-list", "--parents", "-n1", "HEAD")
+    if result.returncode != 0:
+        raise CannotDeriveDiff("HEAD has no commit")
+    return len(result.stdout.split()) >= 3
+
+
+def derive_base(root: Path, explicit: str | None) -> str:
+    """The base commit: --base, else HEAD during a merge, HEAD^1 on a merge commit, else merge-base(main, HEAD)."""
+    if explicit is not None:
+        return _resolve_commit(root, explicit)
+    if _merge_in_progress(root):
+        return _resolve_commit(root, "HEAD")
+    if _head_is_merge_commit(root):
+        return _resolve_commit(root, "HEAD^1")
+    result = _git(root, "merge-base", "main", "HEAD")
+    if result.returncode != 0 or not result.stdout.strip():
+        raise CannotDeriveDiff(
+            "no merge in progress, HEAD is not a merge commit, and main and HEAD have no merge-base"
+        )
+    return result.stdout.strip()
+
+
+@dataclass(frozen=True)
+class Standalone:
+    name: str
+    path: str
+
+
+@dataclass(frozen=True)
+class RegistrationSide:
+    """One package at one side: its crate, whether cargo discovers tests, its standalones and units."""
+
+    crate: str
+    autotests: bool
+    standalones: frozenset[Standalone]
+    units: int
+
+
+ABSENT_SIDE = RegistrationSide(ABSENT, True, frozenset(), 0)
+GLOB_CHARACTERS = frozenset("*?[")
+
+
+def _is_unit_path(parts: tuple[str, ...]) -> bool:
+    return (
+        len(parts) == 3
+        and parts[0] == "tests"
+        and parts[1].startswith("harness_")
+        and parts[2] == "main.rs"
+    )
+
+
+def _entry_path(entry: dict) -> str:
+    """An entry's path, or cargo's first inference for a pathless entry: tests/<name>.rs."""
+    path = entry.get("path")
+    return path if isinstance(path, str) else f"tests/{entry.get('name')}.rs"
+
+
+def _discovered_name(parts: tuple[str, ...]) -> str:
+    return parts[1] if len(parts) == 3 else PurePosixPath(parts[1]).stem
+
+
+def registration_side(package_dir: str, manifest: dict, discovered: Iterable[str]) -> RegistrationSide:
+    """A package's standalones: its non-unit [[test]] paths, plus cargo's discovery when autotests is on.
+
+    `discovered` holds the package's tests/<f>.rs and tests/<d>/main.rs paths, relative to the package.
+    """
+    try:
+        crate = manifest["package"]["name"]
+    except (KeyError, TypeError) as error:
+        raise InputError(f"{package_dir}/Cargo.toml", "no package.name") from error
+    autotests = not is_explicit(manifest)
+    targets = {
+        PurePosixPath(_entry_path(entry)).parts: entry.get("name", ABSENT)
+        for entry in manifest.get("test", [])
+    }
+    if autotests:
+        for rel in discovered:
+            targets.setdefault(PurePosixPath(rel).parts, _discovered_name(PurePosixPath(rel).parts))
+    standalones = frozenset(
+        Standalone(str(name), _in_package(package_dir, "/".join(parts)))
+        for parts, name in targets.items()
+        if not _is_unit_path(parts)
+    )
+    return RegistrationSide(crate, autotests, standalones, len(targets) - len(standalones))
+
+
+def registration_violations(
+    base_view: Mapping[str, RegistrationSide], tree_view: Mapping[str, RegistrationSide], base: str
+) -> tuple[Violation, ...]:
+    """Every standalone the tree adds to a package with autotests = false at either side."""
+    violations = []
+    for package_dir, tree in sorted(tree_view.items()):
+        before = base_view.get(package_dir, ABSENT_SIDE)
+        if tree.autotests and before.autotests:
+            continue
+        before_paths = {standalone.path for standalone in before.standalones}
+        for standalone in sorted(tree.standalones, key=lambda standalone: standalone.path):
+            if standalone.path not in before_paths:
+                violations.append(
+                    Violation(
+                        tree.crate, standalone.name, standalone.path, Reason.STANDALONE_ADDED,
+                        (("base", base[:12]),),
+                    )
+                )
+    return tuple(violations)
+
+
+def _parse_toml(name: str, text: str) -> dict:
+    try:
+        return tomllib.loads(text)
+    except tomllib.TOMLDecodeError as error:
+        raise InputError(name, str(error)) from error
+
+
+def _member_dirs(root_manifest: dict, name: str) -> frozenset[str]:
+    members = root_manifest.get("workspace", {}).get("members", [])
+    for member in members:
+        if not isinstance(member, str) or GLOB_CHARACTERS & set(member):
+            raise InputError(name, f"unsupported workspace member {member!r}")
+    own = {"."} if "package" in root_manifest else set()
+    return frozenset({PurePosixPath(member).as_posix() for member in members} | own)
+
+
+def _discovery(paths: Iterable[str]) -> tuple[str, ...]:
+    """The test-file paths among `paths` (relative to a package): tests/<f>.rs and tests/<d>/main.rs."""
+    return tuple(path for path in paths if is_test_file(".", path))
+
+
+class BaseRevision:
+    """The base side's files, read from git at one commit."""
+
+    def __init__(self, root: Path, base: str):
+        self.root = root
+        self.base = base
+        listing = _git(root, "ls-tree", "-r", "-z", "--name-only", base)
+        if listing.returncode != 0:
+            raise InputError(f"git ls-tree {base}", listing.stderr)
+        self.paths = frozenset(path for path in listing.stdout.split("\0") if path)
+
+    def manifest(self, rel: str) -> dict | None:
+        if rel not in self.paths:
+            return None
+        shown = _git(self.root, "show", f"{self.base}:{rel}")
+        if shown.returncode != 0:
+            raise InputError(f"{self.base[:12]}:{rel}", shown.stderr)
+        return _parse_toml(f"{self.base[:12]}:{rel}", shown.stdout)
+
+    def package_paths(self, package_dir: str) -> tuple[str, ...]:
+        prefix = _in_package(package_dir, "")
+        return tuple(path[len(prefix):] for path in self.paths if path.startswith(prefix))
+
+
+class WorkingTree:
+    """The tree side's files, read from the filesystem."""
+
+    def __init__(self, root: Path):
+        self.root = root
+
+    def manifest(self, rel: str) -> dict | None:
+        path = self.root / rel
+        return read_manifest(self.root, rel) if path.is_file() else None
+
+    def package_paths(self, package_dir: str) -> tuple[str, ...]:
+        tests = self.root / package_dir / "tests"
+        found = [*tests.glob("*.rs"), *tests.glob("*/main.rs")]
+        return tuple(path.relative_to(self.root / package_dir).as_posix() for path in found if path.is_file())
+
+
+def _view(side: BaseRevision | WorkingTree, package_dirs: frozenset[str]) -> dict[str, RegistrationSide]:
+    view = {}
+    for package_dir in package_dirs:
+        manifest = side.manifest(_in_package(package_dir, "Cargo.toml"))
+        if manifest is not None:
+            discovered = _discovery(side.package_paths(package_dir))
+            view[package_dir] = registration_side(package_dir, manifest, discovered)
+    return view
+
+
+def check_registration(root: Path, base: str) -> Report:
+    base_side, tree_side = BaseRevision(root, base), WorkingTree(root)
+    package_dirs = frozenset()
+    for side, name in ((base_side, f"{base[:12]}:Cargo.toml"), (tree_side, "Cargo.toml")):
+        root_manifest = side.manifest("Cargo.toml")
+        if root_manifest is not None:
+            package_dirs |= _member_dirs(root_manifest, name)
+    base_view, tree_view = _view(base_side, package_dirs), _view(tree_side, package_dirs)
+    scoped = [side for side in tree_view.values() if not side.autotests]
+    return Report(
+        registration_violations(base_view, tree_view, base),
+        units=sum(side.units for side in scoped),
+        counts=(
+            ("packages", len(tree_view)),
+            ("explicit", len(scoped)),
+            ("standalones", sum(len(side.standalones) for side in scoped)),
+            ("base", base[:12]),
+        ),
+    )
+
+
+def cannot_derive_report(error: CannotDeriveDiff) -> Report:
+    detail = (("detail", str(error)),)
+    return Report((Violation(ABSENT, ABSENT, ABSENT, Reason.CANNOT_DERIVE_DIFF, detail),))
 
 
 def parse_args(argv: list[str]) -> argparse.Namespace:
@@ -352,13 +599,28 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     commands = parser.add_subparsers(dest="command", required=True)
     check_parser = commands.add_parser("check", help="every tracked test file is a cargo test target")
     check_parser.add_argument("--root", type=Path, default=DEFAULT_ROOT)
+    registration_parser = commands.add_parser(
+        "check-registration", help="the standalone set of an autotests = false package never grows"
+    )
+    registration_parser.add_argument("--base", help="the base revision (default: derived from git)")
+    registration_parser.add_argument("--root", type=Path, default=DEFAULT_ROOT)
     return parser.parse_args(argv)
+
+
+def run(args: argparse.Namespace) -> Report:
+    if args.command == "check":
+        return check(args.root)
+    try:
+        base = derive_base(args.root, args.base)
+    except CannotDeriveDiff as error:
+        return cannot_derive_report(error)
+    return check_registration(args.root, base)
 
 
 def main(argv: list[str]) -> int:
     args = parse_args(argv)
     try:
-        report = check(args.root)
+        report = run(args)
     except InputError as error:
         emit(input_error_report(error))
         return EXIT_INPUT_ERROR
