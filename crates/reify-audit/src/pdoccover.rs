@@ -2776,6 +2776,30 @@ pub const GEOMETRY_FUNCTION_NAMES: &[&str] = &[\"box\"];
         );
     }
 
+    /// An Allman-braced `#[cfg(test)]` module (`mod fixtures` on one line, its
+    /// `{` on the next) is still test scope: the item's header line holds no
+    /// brace and no `;`, so it must keep the region pending until the brace
+    /// opens it, not cancel it and let the fixture registry into the census.
+    #[test]
+    fn extract_registries_skips_allman_braced_cfg_test_module() {
+        let src = "\
+#[cfg(test)]
+mod fixtures
+{
+    const FIXTURE_NAMES: &[&str] = &[\"phantom\"];
+}
+
+pub const GEOMETRY_FUNCTION_NAMES: &[&str] = &[\"box\"];
+";
+        let regs = extract_registries(src);
+        assert_eq!(
+            const_names(&regs),
+            vec!["GEOMETRY_FUNCTION_NAMES"],
+            "an Allman-braced cfg(test) module's registry is a fixture, and the \
+             production registry after it is still discovered; got: {regs:?}"
+        );
+    }
+
     /// Non-ASCII text in doc-comments and entry values must not panic the
     /// byte-level comment stripper.
     ///
