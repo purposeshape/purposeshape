@@ -73,7 +73,7 @@ class FixtureRepo:
         self.root = root
 
     @classmethod
-    def create(cls, root: Path, manifests: dict[str, str], files=()) -> "FixtureRepo":
+    def create(cls, root: Path, manifests: dict[str, str], files=(), branch="main") -> "FixtureRepo":
         repo = cls(root)
         members = ", ".join(f'"{name}"' for name in manifests)
         repo.write("Cargo.toml", f'[workspace]\nresolver = "2"\nmembers = [{members}]\n')
@@ -82,7 +82,7 @@ class FixtureRepo:
             repo.write(f"{name}/lib.rs")
         for path in files:
             repo.write(path)
-        repo.git("init", "-q", "-b", "main")
+        repo.git("init", "-q", "-b", branch)
         repo.commit("fixture base")
         return repo
 
@@ -100,6 +100,9 @@ class FixtureRepo:
     def commit(self, message: str) -> None:
         self.git("add", "-A")
         self.git("commit", "-q", "--allow-empty", "-m", message)
+
+    def rev(self, ref: str) -> str:
+        return self.git("rev-parse", "--verify", ref).strip()
 
     def engine(self, subcommand: str, *args) -> subprocess.CompletedProcess:
         return run([sys.executable, "-I", "-B", ENGINE, subcommand, *args, "--root", self.root])
@@ -287,6 +290,212 @@ class TestEntryShape(EngineCase):
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(self.fail_lines(result), [])
+
+
+HARNESS_A = entry("harness_a", "tests/harness_a/main.rs")
+
+
+def flat(name: str) -> dict[str, str]:
+    return entry(name, f"tests/{name}.rs")
+
+
+def flat_file(name: str) -> str:
+    return f"consol/tests/{name}.rs"
+
+
+def added_line(name: str, base: str, path: str | None = None) -> str:
+    return (
+        f"HARNESS_LAYOUT FAIL crate=consol unit={name} file={path or flat_file(name)} "
+        f"reason=standalone-added base={base[:12]}"
+    )
+
+
+CANNOT_DERIVE = "HARNESS_LAYOUT FAIL crate=- unit=- file=- reason=cannot-derive-diff "
+
+
+class TestRegistration(EngineCase):
+    """BT6: the standalone set of an explicit package never grows (membership, fail closed)."""
+
+    BASE_ENTRIES = (HARNESS_A, flat("s1"), flat("s2"), flat("s3"))
+    BASE_FILES = ("consol/tests/harness_a/main.rs", *(flat_file(n) for n in ("s1", "s2", "s3")))
+
+    def explicit_repo(self, entries=BASE_ENTRIES, files=BASE_FILES) -> FixtureRepo:
+        return FixtureRepo.create(
+            self.scratch,
+            {
+                "consol": package_manifest("consol", autotests=False, tests=entries),
+                "plain": package_manifest("plain"),
+            },
+            files,
+        )
+
+    def on_task_branch(self, repo: FixtureRepo, consol: str, add=(), remove=()) -> None:
+        repo.git("checkout", "-q", "-b", "task")
+        repo.write("consol/Cargo.toml", consol)
+        for path in add:
+            repo.write(path)
+        for path in remove:
+            (repo.root / path).unlink()
+        repo.commit("task")
+
+    def registration(self, repo: FixtureRepo, *args):
+        result = repo.engine("check-registration", *args)
+        self.assert_grammar(result)
+        return result
+
+    def assert_added(self, result, expected: list[str]) -> None:
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertEqual(sorted(self.fail_lines(result)), sorted(expected))
+
+    def assert_clean(self, result) -> None:
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.fail_lines(result), [])
+
+    def test_an_added_and_a_renamed_standalone_red_and_a_removal_does_not(self):
+        repo = self.explicit_repo()
+        base = repo.rev("main")
+        entries = (HARNESS_A, flat("s_renamed"), flat("s2"), flat("s_new"))
+        self.on_task_branch(
+            repo,
+            package_manifest("consol", autotests=False, tests=entries),
+            add=(flat_file("s_renamed"), flat_file("s_new"), "plain/tests/new.rs"),
+            remove=(flat_file("s1"), flat_file("s3")),
+        )
+        self.assert_added(
+            self.registration(repo), [added_line("s_new", base), added_line("s_renamed", base)]
+        )
+
+    def test_a_removal_alone_passes(self):
+        repo = self.explicit_repo()
+        entries = (HARNESS_A, flat("s1"), flat("s2"))
+        self.on_task_branch(
+            repo, package_manifest("consol", autotests=False, tests=entries), remove=(flat_file("s3"),)
+        )
+        self.assert_clean(self.registration(repo))
+
+    def test_a_new_harness_unit_is_not_a_standalone(self):
+        repo = self.explicit_repo()
+        entries = (*self.BASE_ENTRIES, entry("harness_b", "tests/harness_b/main.rs"))
+        self.on_task_branch(
+            repo,
+            package_manifest("consol", autotests=False, tests=entries),
+            add=("consol/tests/harness_b/main.rs",),
+        )
+        self.assert_clean(self.registration(repo))
+
+    def test_a_new_old_shape_root_is_a_standalone(self):
+        repo = self.explicit_repo()
+        base = repo.rev("main")
+        entries = (*self.BASE_ENTRIES, flat("harness_c"))
+        self.on_task_branch(
+            repo,
+            package_manifest("consol", autotests=False, tests=entries),
+            add=(flat_file("harness_c"),),
+        )
+        self.assert_added(self.registration(repo), [added_line("harness_c", base)])
+
+    def test_packages_on_autotests_at_both_sides_are_never_reported(self):
+        repo = self.explicit_repo()
+        repo.git("checkout", "-q", "-b", "task")
+        repo.write("plain/tests/grown.rs")
+        repo.write("plain/tests/suite/main.rs")
+        repo.commit("plain grows")
+        self.assert_clean(self.registration(repo))
+
+    def transition_repo(self) -> FixtureRepo:
+        return FixtureRepo.create(
+            self.scratch,
+            {"consol": package_manifest("consol"), "plain": package_manifest("plain")},
+            ("consol/tests/harness_a/main.rs", flat_file("s1")),
+        )
+
+    def test_turning_autotests_off_with_the_same_targets_passes(self):
+        repo = self.transition_repo()
+        self.on_task_branch(
+            repo, package_manifest("consol", autotests=False, tests=(HARNESS_A, flat("s1")))
+        )
+        self.assert_clean(self.registration(repo))
+
+    def test_turning_autotests_off_and_growing_reds_the_growth_only(self):
+        repo = self.transition_repo()
+        base = repo.rev("main")
+        self.on_task_branch(
+            repo,
+            package_manifest("consol", autotests=False, tests=(HARNESS_A, flat("s1"), flat("s_new"))),
+            add=(flat_file("s_new"),),
+        )
+        self.assert_added(self.registration(repo), [added_line("s_new", base)])
+
+    def test_turning_autotests_back_on_and_growing_reds(self):
+        repo = self.explicit_repo((HARNESS_A, flat("s1")), ("consol/tests/harness_a/main.rs", flat_file("s1")))
+        base = repo.rev("main")
+        self.on_task_branch(
+            repo,
+            package_manifest("consol", tests=(HARNESS_A, flat("s1"))),
+            add=(flat_file("s_new"),),
+        )
+        self.assert_added(self.registration(repo), [added_line("s_new", base)])
+
+    def side_repo(self) -> FixtureRepo:
+        """main and a branch `side` that adds standalone s_side; main then adds s_main at the front."""
+        repo = self.explicit_repo((HARNESS_A, flat("s1")), ("consol/tests/harness_a/main.rs", flat_file("s1")))
+        repo.git("checkout", "-q", "-b", "side")
+        repo.write(
+            "consol/Cargo.toml",
+            package_manifest("consol", autotests=False, tests=(HARNESS_A, flat("s1"), flat("s_side"))),
+        )
+        repo.write(flat_file("s_side"))
+        repo.commit("side adds s_side")
+        repo.git("checkout", "-q", "main")
+        return repo
+
+    def test_during_a_merge_the_base_is_head(self):
+        repo = self.side_repo()
+        base = repo.rev("main")
+        repo.git("merge", "-q", "--no-commit", "--no-ff", "side")
+        self.assert_added(self.registration(repo), [added_line("s_side", base)])
+
+    def merged_repo(self) -> FixtureRepo:
+        repo = self.side_repo()
+        repo.write(
+            "consol/Cargo.toml",
+            package_manifest("consol", autotests=False, tests=(flat("s_main"), HARNESS_A, flat("s1"))),
+        )
+        repo.write(flat_file("s_main"))
+        repo.commit("main adds s_main")
+        repo.git("merge", "-q", "--no-ff", "-m", "merge side", "side")
+        return repo
+
+    def test_on_a_merge_commit_the_base_is_the_first_parent(self):
+        repo = self.merged_repo()
+        self.assert_added(self.registration(repo), [added_line("s_side", repo.rev("HEAD^1"))])
+
+    def test_an_explicit_base_is_honoured_over_derivation(self):
+        repo = self.merged_repo()
+        root = repo.git("rev-list", "--max-parents=0", "HEAD").strip()
+        self.assert_added(
+            self.registration(repo, "--base", root),
+            [added_line("s_main", root), added_line("s_side", root)],
+        )
+
+    def assert_cannot_derive(self, result) -> None:
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        fails = self.fail_lines(result)
+        self.assertEqual(len(fails), 1, result.stdout)
+        self.assertTrue(fails[0].startswith(CANNOT_DERIVE), fails[0])
+
+    def test_no_main_no_merge_cannot_derive_a_diff(self):
+        repo = FixtureRepo.create(
+            self.scratch,
+            {"consol": package_manifest("consol", autotests=False, tests=(HARNESS_A,))},
+            ("consol/tests/harness_a/main.rs",),
+            branch="trunk",
+        )
+        self.assert_cannot_derive(self.registration(repo))
+
+    def test_an_unresolvable_base_cannot_derive_a_diff(self):
+        repo = self.explicit_repo()
+        self.assert_cannot_derive(self.registration(repo, "--base", "deadbeef"))
 
 
 if __name__ == "__main__":
