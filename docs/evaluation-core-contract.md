@@ -784,7 +784,7 @@ structure def Asm {
 **Each written `auto` is one decision, made where it is written.** That is the one thing in this area that is not a value, and it is what gives B the behaviour C offers.
 
 - `auto` written in the definition is decided inside, by the definition's own rules, the same for every `Plate()`.
-- `auto` written at the use site (form (3)) is decided once, at that call, by everything inside the creator that reads the result. With `let c = Plate(t: auto)`, `sub d = Widget(c)` and `sub e = Fidget(c)`, there is one unknown, and the constraints inside `Widget` and `Fidget` both bear on it.
+- `auto` written at the use site (form (3)) is decided once, at that call, by every constraint inside the creator that the source lets it affect. With `let c = Plate(t: auto)`, `sub d = Widget(c)` and `sub e = Fidget(c)`, there is one unknown, and the constraints inside `Widget` and `Fidget` both bear on it.
 - So an `auto` may be written only where it is evaluated once. Inside a lambda or a function body one written `auto` would be many decisions, and planning, which reads declarations only, could not count them. There it is a compile error that says to use a sub or a collection. No source in the repository writes `auto` in a constructor argument outside a sub declaration today.
 
 **What the repository's sources say** (a census by pattern, so approximate): 769 constructor calls in expression position, in 226 of 996 files. They construct 166 definitions. None of those definitions has an unknown, a guarded member or an objective. They are data: materials, loads, options. So the choice between B and C changes no existing model. One thing does change under either: 21 of those definitions have constraints, used at 150 call sites, and today none of those constraints is checked on a value.
@@ -861,7 +861,7 @@ One consequence of Decision 13, given 5.2: a result can be persisted together wi
 
 ## Left to later designs, each needing a ruling then
 
-- **The solve design:** the points listed in section 8, of which how objectives reach a sub's own unknowns is the first; and, from the ruling of esc-10571-3, how a solver says that its result meets the tighter rule of determinism (deterministic given that its non-deterministic inputs conform to their declared tolerances), and declared tolerances themselves (5.6).
+- **Solving, after the solve design** (`docs/solve-specification.md`, `docs/prds/solve-on-the-core.md`): the objectives design (task #11678); the next steps of solving power; and, from the ruling of esc-10571-3, how a solve says that its result meets the tighter rule of determinism (deterministic given that its non-deterministic inputs conform to their declared tolerances; 5.6).
 - **The geometry design:** what `self.a.body` means inside a parent operation when `a` has a placement; how to name "that bit" of a shape. Leo sees the second as the representational layer of a problem that concerns him at the UX layer, geometry selectors, and has no further contribution yet.
 - **The instance design:**
   - what the roots are; whether a definition is evaluated on its own; guards per instance; what the GUI shows for an instance; purposes over more than one subject;
@@ -904,7 +904,7 @@ Each with what should prompt taking it up.
 | Solve | First document: an edge, written as a new snapshot. Architecture: a state transition | An edge, with no write into any snapshot | No engine fits a numeric solve as a graph cycle; iteration inside one node |
 | Solve identity | One per scope, decomposed inside | One per coupled group, homed at a scope | |
 | Trials | Child snapshots, same engine | Follows, as views; structure may differ per trial | No single-engine equivalent found |
-| Coupled scopes | Reported; the designer widens the scope | Can be solved together; when, is left to the solve design | |
+| Coupled scopes | Reported; the designer widens the scope | Never one problem; an unknown written at the use site is how a writer has two chosen together | |
 | Determinacy | Four states; "only increases" | A cell's value carries its determinacy; "only increases" is dropped, since a solve can be redone | |
 | Freshness | Four states, one marker | Departs: outcome and freshness | Buck2 and Bazel keep transient failures out of the cache |
 | Gating ("only on final inputs") | Per-node policy | Left to the executor; a body cannot see freshness | |
