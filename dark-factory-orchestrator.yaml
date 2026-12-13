@@ -395,6 +395,8 @@ verify_env:
   # path would pin every host to one directory (task 11421). Guards:
   # tests/infra/test_run_all_content_skip.sh Sections 8-9.
   REIFY_RUN_ALL_LEDGERS_IN_MAIN_CHECKOUT: "1"
+  # Keep scripts/lib_native_ld_path.sh from loading FreeCAD-snap OCCT on a verify host (esc-8638-3, Leo 2026-12-13).
+  REIFY_NATIVE_LD_SNAP_DIR: /nonexistent
   # Sweep-gated delta-conditional release-pass skip (merge-gate-riders ζ / task
   # 5280, PRD docs/prds/merge-gate-riders.md §5). When DF_VERIFY_ROLE=merge and
   # the merge delta's reverse compile closure does not intersect
