@@ -13,6 +13,7 @@ mod meaning;
 mod own_diagnostics;
 mod part_one_tests;
 mod part_two_tests;
+mod report;
 mod rulings;
 mod sweep;
 mod the_list;

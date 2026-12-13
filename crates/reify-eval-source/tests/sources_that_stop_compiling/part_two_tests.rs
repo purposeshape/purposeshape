@@ -70,20 +70,24 @@ const PART_ONE_WITH_A_FUNCTION: &str = "structure def A {\n    \
                                             let y = a.x\n\
                                         }\n";
 
+/// The files this test sweeps, each at its repo-relative path.
+pub fn fixtures() -> Vec<(&'static str, String)> {
+    let with_plate = |body: &str| format!("{PLATE}{body}");
+    vec![
+        ("t1_constrained.ri", T1.to_owned()),
+        ("t2_function.ri", T2.to_owned()),
+        ("t3_reflective.ri", T3.to_owned()),
+        ("t4_braces.ri", with_plate(T4)),
+        ("t5_bare_name.ri", with_plate(T5)),
+        ("t6_guarded_sub.ri", T6.to_owned()),
+        ("none.ri", with_plate(NONE)),
+        ("part_one_with_a_function.ri", PART_ONE_WITH_A_FUNCTION.to_owned()),
+    ]
+}
+
 #[test]
 fn each_file_meeting_a_test_is_listed_with_the_lines_that_meet_it() {
-    let with_plate = |body: &str| format!("{PLATE}{body}");
-    let (t4, t5, none) = (with_plate(T4), with_plate(T5), with_plate(NONE));
-    let repo = fixture_repo(&[
-        ("t1_constrained.ri", T1),
-        ("t2_function.ri", T2),
-        ("t3_reflective.ri", T3),
-        ("t4_braces.ri", &t4),
-        ("t5_bare_name.ri", &t5),
-        ("t6_guarded_sub.ri", T6),
-        ("none.ri", &none),
-        ("part_one_with_a_function.ri", PART_ONE_WITH_A_FUNCTION),
-    ]);
+    let repo = fixture_repo(&fixtures());
     let rows: Vec<(String, MeaningTest, Vec<usize>, bool)> = sweep(repo.path())
         .part_two
         .into_iter()

@@ -33,6 +33,36 @@ pub enum Category {
     Unexplained,
 }
 
+impl Category {
+    pub const ALL: [Self; 8] = [
+        Self::Corpus,
+        Self::StandardLibrary,
+        Self::DoesNotParse,
+        Self::ExistingRefusesSecondRefuses,
+        Self::ExistingRefusesSecondAccepts,
+        Self::BothAccept,
+        Self::PartOne,
+        Self::Unexplained,
+    ];
+
+    pub fn text(self) -> &'static str {
+        match self {
+            Self::Corpus => "under the corpus tree, excluded",
+            Self::StandardLibrary => "standard-library modules, judged as the standard library",
+            Self::DoesNotParse => "do not parse",
+            Self::ExistingRefusesSecondRefuses => {
+                "the existing compile refuses, and the second output refuses too"
+            }
+            Self::ExistingRefusesSecondAccepts => {
+                "the existing compile refuses, and the second output accepts"
+            }
+            Self::BothAccept => "both compiles accept",
+            Self::PartOne => "in part 1: every refusal a ruling names",
+            Self::Unexplained => "with an unexplained refusal or panic",
+        }
+    }
+}
+
 /// How many tracked files fall in each category.
 #[derive(Debug, Default)]
 pub struct Census {

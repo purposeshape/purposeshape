@@ -47,17 +47,25 @@ const BOTH_ACCEPT: &str = "structure def Plate {\n    \
                                constraint t >= 1mm\n\
                            }\n";
 
-type Row = (String, Ruling, Vec<(Option<DiagnosticCode>, Option<usize>)>);
-
-#[test]
-fn each_file_is_listed_under_its_ruling_with_only_its_own_refusals() {
-    let repo = fixture_repo(&[
+/// The files this test sweeps, each at its repo-relative path.
+pub fn fixtures() -> Vec<(&'static str, String)> {
+    [
         ("private_let.ri", PRIVATE_LET),
         ("objective_in_purpose.ri", OBJECTIVE_IN_PURPOSE),
         ("imports/lib.ri", LIB),
         ("imports/main.ri", MAIN),
         ("both_accept.ri", BOTH_ACCEPT),
-    ]);
+    ]
+    .into_iter()
+    .map(|(path, text)| (path, text.to_owned()))
+    .collect()
+}
+
+type Row = (String, Ruling, Vec<(Option<DiagnosticCode>, Option<usize>)>);
+
+#[test]
+fn each_file_is_listed_under_its_ruling_with_only_its_own_refusals() {
+    let repo = fixture_repo(&fixtures());
     let rows: Vec<Row> = sweep(repo.path())
         .part_one
         .iter()
