@@ -679,8 +679,10 @@ pub(crate) fn is_driving_kind(kind: JointKind) -> bool {
 /// (the stripped tail would terminate before the closing joint) or if the
 /// first element is not a `kind = "world"` Map.
 ///
-/// Mirrors `crate::loop_closure_solver::strip_world_sentinel`, a `pub(crate)`
-/// function in this crate with the same body.
+/// Mirrors `crate::loop_closure_solver::strip_world_sentinel` (same body). It
+/// is not called from here because `loop_closure_solver` depends on this
+/// module, so the call would close a module cycle
+/// (`scripts/assert-module-scc.py`).
 fn strip_world_sentinel(path: &[Value]) -> Option<Vec<Value>> {
     if path.len() < 2 {
         return None;
