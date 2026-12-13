@@ -134,8 +134,9 @@ PSI_GATE_POLL = Knob(
     "psi-gate recheck interval in seconds",
 )
 PSI_GATE_PROC_PATH = Knob(
-    "REIFY_PSI_GATE_PROC_PATH", Parser.TEXT, "/proc/pressure/cpu",
-    "psi-gate CPU PSI source (testability knob)",
+    "REIFY_PSI_GATE_PROC_PATH", Parser.TEXT, "@own-slice",
+    "psi-gate CPU PSI source: a pressure file, or @own-slice for the project slice's cpu.pressure "
+    "(the host /proc/pressure/cpu plus one WARNING when the process is under no df-*.slice)",
 )
 PSI_GATE_DISPATCH_FILE = Knob(
     "REIFY_PSI_GATE_DISPATCH_FILE", Parser.TEXT, "/tmp/reify-verify-last-dispatch",
@@ -171,8 +172,9 @@ COMPILE_GATE_POLL = Knob(
     "compile-gate recheck interval in seconds",
 )
 COMPILE_GATE_PROC_PATH = Knob(
-    "REIFY_COMPILE_GATE_PROC_PATH", Parser.TEXT, "/proc/pressure/cpu",
-    "compile-gate CPU PSI source (testability knob)",
+    "REIFY_COMPILE_GATE_PROC_PATH", Parser.TEXT, "@own-slice",
+    "compile-gate CPU PSI source: a pressure file, or @own-slice for the project slice's cpu.pressure "
+    "(the host /proc/pressure/cpu plus one WARNING when the process is under no df-*.slice)",
 )
 COMPILE_GATE_DISABLE = Knob(
     "REIFY_COMPILE_GATE_DISABLE", Parser.TEXT, "",
