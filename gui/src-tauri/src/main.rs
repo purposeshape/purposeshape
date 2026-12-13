@@ -244,8 +244,7 @@ impl ModeShapeFrameEmitter for TauriModeShapeFrameEmitter {
 /// Tauri implementation of `SolverProgressSink` (task 4079).
 ///
 /// Maps `SolverProgressUpdate` → `types::SolverProgress` and emits it on the
-/// `"solver-progress"` IPC channel.  `eta_ms` is left `None` — ETA estimation
-/// is deferred to a follow-up task.
+/// `"solver-progress"` IPC channel.
 ///
 /// Installed during `setup()` alongside other emitters.  The production path:
 /// 1. `with_solve_slot` installs a fresh handle on the engine.
@@ -261,7 +260,6 @@ impl SolverProgressSink for TauriSolverProgressEmitter {
             solver_kind: update.solver_kind.to_string(),
             iter: update.iter,
             residual: update.residual,
-            eta_ms: None,
         };
         if let Err(e) = emit_typed(&self.app, "solver-progress", &payload) {
             warn!("solver-progress emit failed: {}", e);

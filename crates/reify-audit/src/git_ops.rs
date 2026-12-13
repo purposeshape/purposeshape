@@ -1,4 +1,4 @@
-//! The git seam: the [`GitOps`] trait every detector reads git through, its production [`RealGitOps`] impl, and (in `mock`) the test-support `MockGitOps`.
+//! The git seam: the [`GitOps`] trait every detector reads git through, its production [`RealGitOps`] impl, and (in `mock`) the test-support `MockGitOps`, plus the path predicates that model git's pathspec semantics ([`TrackedFiles`], [`covers`]).
 
 use crate::git_history::{BranchMessages, FirstParentChanges, parse_tip, tip_argv};
 use serde::{Deserialize, Serialize};
@@ -85,6 +85,41 @@ impl TrackedFiles {
     pub fn contains(&self, path: &str) -> bool {
         self.members.contains(path)
     }
+}
+
+/// True iff the declared `metadata.files` entry `declared` accounts for the
+/// landed path `landed` (a tracked file, or a path a commit's delta changed):
+/// either verbatim, or as a path beneath it when `declared` names a directory.
+///
+/// This is git's own pathspec directory semantics: `git ls-tree main -- <dir>`
+/// resolves a directory entry, yet a directory is never a member of a
+/// `git ls-files` listing, and a `--name-only` delta lists the individual
+/// files under a changed or removed directory and never the directory itself.
+/// Exact string equality alone would therefore read every directory entry as
+/// absent.
+///
+/// `metadata.files` is hand-authored and nothing normalises it, so `declared`
+/// may carry a trailing slash (`crates/x/gone/`). It is trimmed before the
+/// compare; otherwise the anchor check would index the byte after the slash,
+/// never see `/`, and miss the directory. The `/` anchor itself keeps
+/// `crates/x/gone_too/a.rs` from satisfying a declared `crates/x/gone`.
+///
+/// An entry that trims to empty names no deliverable, so nothing covers it.
+/// Allocation-free on purpose: callers run it per path inside per-commit and
+/// per-tracked-file scans, one of them on the write-lock-held pre-done path.
+///
+/// Pathspec MAGIC (a leading `:`, an fnmatch wildcard) is not modelled: such
+/// an entry resolves for git and not here, so a caller admitting one must
+/// screen it out rather than read `false` as "absent".
+pub(crate) fn covers(declared: &str, landed: &str) -> bool {
+    let declared = declared.trim_end_matches('/');
+    if declared.is_empty() {
+        return false;
+    }
+    landed == declared
+        || (landed.len() > declared.len()
+            && landed.starts_with(declared)
+            && landed.as_bytes()[declared.len()] == b'/')
 }
 
 /// `git log --format=...` template used by [`RealGitOps::log_grep`] and
@@ -1106,7 +1141,7 @@ impl GitOps for RealGitOps {
 #[cfg(test)]
 mod tests {
     use super::{
-        EnumerationError, GitMethod, GitOps, MockGitOps, RealGitOps, TrackedFiles,
+        EnumerationError, GitMethod, GitOps, MockGitOps, RealGitOps, TrackedFiles, covers,
         parse_rename_target,
     };
 
@@ -1128,6 +1163,28 @@ mod tests {
         assert_eq!(tracked.paths(), owned(&["b.rs", "a.rs"]).as_slice());
         assert!(tracked.contains("a.rs"));
         assert!(!tracked.contains("c.rs"));
+    }
+
+    #[test]
+    fn covers_matches_the_declared_entry_or_a_directory_holding_the_landed_path() {
+        let table = [
+            ("crates/x/a.rs", "crates/x/a.rs", true),
+            ("crates/x/gone", "crates/x/gone/a.rs", true),
+            ("crates/x/gone/", "crates/x/gone/a.rs", true),
+            ("crates/x/gone/", "crates/x/gone", true),
+            ("crates/x/gone", "crates/x/gone_too/a.rs", false),
+            ("crates/x/gone/", "crates/x/gone_too/a.rs", false),
+            ("crates/x/gone/a.rs", "crates/x/gone", false),
+            ("/", "a.rs", false),
+            ("", "a.rs", false),
+        ];
+        for (declared, landed, expected) in table {
+            assert_eq!(
+                covers(declared, landed),
+                expected,
+                "covers({declared:?}, {landed:?})"
+            );
+        }
     }
 
     #[test]

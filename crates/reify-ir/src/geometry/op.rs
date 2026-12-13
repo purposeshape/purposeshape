@@ -503,7 +503,7 @@ pub enum GeometryOp {
         /// radians. `Value::angle(x)` and `Value::Real(x)` are therefore
         /// DELIBERATELY equivalent here, not accidentally so: pinned at the
         /// `Value` layer by `angle_and_real_agree_bit_exactly_under_as_f64`
-        /// (`reify-ir/src/value.rs`) and at real OCCT output by
+        /// (`reify-ir/src/value/value_type/tests.rs`) and at real OCCT output by
         /// `draft_angle_dimensioned_matches_bare_real_volume`
         /// (`crates/reify-kernel-occt/tests/harness_occt_kernel/modify_ops.rs`).
         ///

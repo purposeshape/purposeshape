@@ -73,6 +73,13 @@ gui-reload-pipeline | check_with_solve_slot\( | gui/src-tauri/src/engine.rs | 2 
 # auditcontext-struct-literal: the constructor in crates/reify-audit/src/model.rs
 # is the only struct literal; detectors, bins and tests build through AuditContext::new.
 auditcontext-struct-literal | AuditContext [{] | crates/reify-audit/**/*.rs | 1 | β #8807
+# p5-runsdb-literal: P5 spells the completion-event evidence once, in
+# runs_db_completion_evidence; the other two are model.rs's own with_evidence
+# unit tests.
+p5-runsdb-literal | EvidenceRef::RunsDb [{] | crates/reify-audit/src/**/*.rs | 3 | η #8813
+# p5-sibling-rescue-call: the definition, the pre-done landing scan, and the one
+# sweep rescue step both of the sweep's ordered rescue lists share.
+p5-sibling-rescue-call | try_task_referencing_commits[(] | crates/reify-audit/src/**/*.rs | 3 | η #8813
 # test-path-baked-at-compile-time{,-gui,-tree-sitter}: a test source that bakes
 # a path with env!() is relinked by every warm-lane seed; the ERE mirrors
 # scripts/seed-warm-lane.sh's _ENV_PATH_MACRO_RE. Remedy: read the path at run
@@ -169,5 +176,30 @@ native-cfg-gate-test-support | ^[^/]*has_(occt|gmsh|openvdb) | crates/reify-test
 bespoke-kernel-double-eval | ^ *impl(<[^>]*>)? +([A-Za-z_:]+::)?GeometryKernel for  | crates/reify-eval/**/*.rs | 31 | δ₇ #8964
 bespoke-kernel-double-geometry | ^ *impl(<[^>]*>)? +([A-Za-z_:]+::)?GeometryKernel for  | crates/reify-geometry/**/*.rs | 2 | δ₇ #8964
 bespoke-kernel-double-mesh-morph | ^ *impl(<[^>]*>)? +([A-Za-z_:]+::)?GeometryKernel for  | crates/reify-mesh-morph/**/*.rs | 3 | δ₇ #8964
-# reify-audit-peer-detector-import: a detector module reaches a peer detector's items only through a lower module; scan_util's in-file test references are the 4 the ceiling admits.
-reify-audit-peer-detector-import | crate::(ptodo|pdssentinel|pdiag|pdoccover|pdcheck|pcite|pprdstatus|plinecite):: | crates/reify-audit/src/**/*.rs | 4 | ε #8811
+# reify-audit-peer-detector-import: a detector module reaches a peer detector's items only through a lower module; scan_util's 2 remaining in-file pdssentinel test references are the 2 the ceiling admits.
+reify-audit-peer-detector-import | crate::(ptodo|pdssentinel|pdiag|pdoccover|pdcheck|pcite|pprdstatus|plinecite):: | crates/reify-audit/src/**/*.rs | 2 | ε #8811
+# private-cfg-test-recogniser: one home for "which cfg attributes gate test-only code", source_shape::CfgGate::classify read through a named TestRegionPolicy.
+private-cfg-test-recogniser | fn (is_cfg_test_attr|is_test_cfg_attr)[^a-z_] | crates/reify-audit/src/**/*.rs | 0 | ζ #8812
+# cfg-test-substring: no substring test for cfg(test); the one home is source_shape::CfgGate::classify.
+cfg-test-substring | contains[(]"cfg[(]test[)]"[)] | crates/reify-audit/src/**/*.rs | 0 | ζ #8812
+# g-allow-strip: one home for the G-allow line grammar, source_shape::g_allow_body, its single spelling of the token strip.
+g-allow-strip | strip_prefix[(]"G-allow:"[)] | crates/reify-audit/src/**/*.rs | 1 | ζ #8812
+# check-and-lower-macro: one leaf-refusal combinator, Lowering::lower_guarded (docs/prds/v0_6/syntax-lowering-contract.md §6.2).
+check-and-lower-macro | check_and_lower![(] | crates/reify-syntax/src/ts_parser.rs | 0 | γ #9346
+# pending-annotations-bookkeeping: member-list annotation bookkeeping lives once, in Lowering::lower_member_list (syntax-lowering-contract.md §6.3); lower_source_file keeps its own.
+pending-annotations-bookkeeping | let mut pending_annotations | crates/reify-syntax/src/ts_parser.rs | 2 | δ #9347
+# {compiler,eval}-datum-member-table: datum-projection members are listed once, in the one table crates/reify-ir/src/datum_projection.rs.
+compiler-datum-member-table | const [A-Z_]*DATUM_PROJECTION_MEMBERS | crates/reify-compiler/src/**/*.rs | 0 | S8-θ #8906
+eval-datum-member-table | const [A-Z_]*DATUM_PROJECTION_MEMBERS | crates/reify-eval/src/**/*.rs | 0 | S8-θ #8906
+# private-harness: infra members count through test_helpers.sh's PASS/FAIL, so no
+# member initialises a private counter of its own. The one hit the ceiling
+# admits is test_helpers.sh's own `PASS=0`, the real counter init, which the
+# `test_*.sh` glob also matches. The former second hit was a fixture that
+# η #8694 deleted.
+private-harness | ^(PASS|PASS_COUNT)=0 | tests/infra/test_*.sh | 1 | ο #8725
+# private-assert-label: infra members report through test_helpers.sh's assert,
+# so no member prints a private failure label. private-harness cannot see a
+# harness whose counters are a runner's locals rather than PASS_COUNT.
+private-assert-label | ASSERTION FAILED | tests/infra/test_*.sh | 0 | ο #8725
+# reify-doc-cross-ref-index: the formatters share one CrossRefIndex, crates/reify-doc/src/view.rs.
+reify-doc-cross-ref-index | struct CrossRefIndex | crates/reify-doc/src/*.rs | 1 | K9-D5 #9277

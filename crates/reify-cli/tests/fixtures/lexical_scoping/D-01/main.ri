@@ -1,0 +1,9 @@
+module main
+import lib
+
+structure def Pad : Scored { }
+structure def Entry {
+    sub pad = Pad()
+    let fla = pad.la
+    let ff = pad.(Scored::f)()
+}

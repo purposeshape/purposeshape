@@ -1,0 +1,4 @@
+module libs
+
+structure def Plate { param t : Length = 3mm }
+pub type Sq = Plate

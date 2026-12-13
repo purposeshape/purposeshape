@@ -7,6 +7,7 @@ use super::core::{SolveMeta, SolveRegime, solve_core};
 use super::cost::eval_objective_set;
 use super::derive::{DefaultBoundedParam, Determinedness, default_bounded_strict};
 use crate::domain::DomainTable;
+use crate::progress::ProgressMeter;
 use crate::trial::build_scoring_values;
 use reify_core::{DiagnosticCode, ValueCellId};
 use reify_ir::{AutoParam, ResolutionProblem, SolveResult, Value};
@@ -480,6 +481,7 @@ fn verify_uniqueness(
     table: &DomainTable,
     solved_values: &HashMap<ValueCellId, Value>,
     dispatch: Option<&dyn reify_ir::ComputeDispatch>,
+    progress: Option<&ProgressMeter>,
 ) -> Determinedness {
     // Build perturbed initial point: reflect each param to the opposite
     // end of its bounds range from the solution.  #5711 step-5: this is now
@@ -575,6 +577,7 @@ fn verify_uniqueness(
         &perturbed,
         SolveRegime::RobustnessFloor,
         dispatch,
+        progress,
     )
     .0
     {
@@ -703,11 +706,12 @@ pub(super) fn finalise_uniqueness(
     table: &DomainTable,
     values: HashMap<ValueCellId, Value>,
     dispatch: Option<&dyn reify_ir::ComputeDispatch>,
+    progress: Option<&ProgressMeter>,
 ) -> SolveResult {
     // Check if any param requires uniqueness verification (strict auto)
     let has_strict = problem.auto_params.iter().any(|p| !p.free);
     if has_strict {
-        match verify_uniqueness(problem, table, &values, dispatch) {
+        match verify_uniqueness(problem, table, &values, dispatch, progress) {
             Determinedness::Determined => SolveResult::Solved {
                 values,
                 unique: true,

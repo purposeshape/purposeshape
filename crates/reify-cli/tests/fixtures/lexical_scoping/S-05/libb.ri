@@ -1,0 +1,9 @@
+module libb
+structure def Inner { param k : Real = 10.0
+  let tag = 1.0 }
+pub trait Seal { param thickness : Length }
+pub structure def ORing : Seal { param thickness : Length = 3mm }
+pub structure def Box<T: Seal> {
+    sub i = Inner()
+    let got = i.tag
+}

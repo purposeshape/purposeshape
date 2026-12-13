@@ -24,7 +24,6 @@ use crate::probe::{Log, Probe, Saw, Sight};
 use crate::sequences::design::ModelPath;
 use crate::sequences::edited_snapshot::fresh_core;
 use crate::sequences::edited_trials::sight;
-use crate::sequences::session::core_with_probe;
 use crate::toy::{self, Contented, Problem, Register, SolvedPart};
 
 use super::oracle::Surrounding;
@@ -102,13 +101,13 @@ impl<R: Rule, W: WalkOfReads> Kind for ReadingSolve<R, W> {
     async fn run(cx: &Cx) -> Produced<Decided> {
         let problem = match cx.read::<Problem>(&Ref::binding("problem")).await {
             Outcome::Value(problem) => problem,
-            Outcome::Absent => return Produced::Outcome(Outcome::Absent),
-            Outcome::Failure(failure) => return Produced::Outcome(Outcome::Failure(failure)),
+            Outcome::Absent => return Produced::Deterministic(Outcome::Absent),
+            Outcome::Failure(failure) => return Produced::Deterministic(Outcome::Failure(failure)),
         };
         let deciding = match cx.read::<i64>(&Ref::binding("deciding")).await {
             Outcome::Value(deciding) => *deciding,
-            Outcome::Absent => return Produced::Outcome(Outcome::Absent),
-            Outcome::Failure(failure) => return Produced::Outcome(Outcome::Failure(failure)),
+            Outcome::Absent => return Produced::Deterministic(Outcome::Absent),
+            Outcome::Failure(failure) => return Produced::Deterministic(Outcome::Failure(failure)),
         };
         let log = W::logged(cx, &problem).await;
         let held: Vec<bool> = log.0.iter().map(|row| held(row, deciding)).collect();
@@ -119,7 +118,7 @@ impl<R: Rule, W: WalkOfReads> Kind for ReadingSolve<R, W> {
             },
             None => Decision::NoCandidateHolds,
         };
-        Produced::Outcome(Outcome::of(Decided { decision, log }))
+        Produced::Deterministic(Outcome::of(Decided { decision, log }))
     }
 }
 
@@ -158,15 +157,15 @@ impl<T: SolvedPart> Kind for ReadingSolved<T> {
                 Decision::At { parts, .. } => parts.clone(),
                 Decision::NoCandidateHolds => return blocked_by(solve),
             },
-            Outcome::Absent => return Produced::Outcome(Outcome::Absent),
+            Outcome::Absent => return Produced::Deterministic(Outcome::Absent),
             Outcome::Failure(_) => return blocked_by(solve),
         };
         let index = match cx.read::<i64>(&Ref::binding("part")).await {
             Outcome::Value(index) => *index,
-            Outcome::Absent => return Produced::Outcome(Outcome::Absent),
-            Outcome::Failure(failure) => return Produced::Outcome(Outcome::Failure(failure)),
+            Outcome::Absent => return Produced::Deterministic(Outcome::Absent),
+            Outcome::Failure(failure) => return Produced::Deterministic(Outcome::Failure(failure)),
         };
-        Produced::Outcome(toy::part_as(&parts, index))
+        Produced::Deterministic(toy::part_as(&parts, index))
     }
 
     fn content(out: &T) -> Option<Hash128> {
@@ -175,7 +174,7 @@ impl<T: SolvedPart> Kind for ReadingSolved<T> {
 }
 
 fn blocked_by<T>(solve: Ref) -> Produced<T> {
-    Produced::Outcome(Outcome::Failure(Failure::BlockedBy { at: solve }))
+    Produced::Deterministic(Outcome::Failure(Failure::BlockedBy { at: solve }))
 }
 
 /// The probe, but for the walk of its reads, which is `W`'s: reads the
@@ -191,10 +190,10 @@ impl<W: WalkOfReads> Kind for ProbeWalking<W> {
     async fn run(cx: &Cx) -> Produced<Log> {
         match cx.read::<Problem>(&Ref::binding("problem")).await {
             Outcome::Value(problem) => {
-                Produced::Outcome(Outcome::of(W::logged(cx, &problem).await))
+                Produced::Deterministic(Outcome::of(W::logged(cx, &problem).await))
             }
-            Outcome::Absent => Produced::Outcome(Outcome::Absent),
-            Outcome::Failure(failure) => Produced::Outcome(Outcome::Failure(failure)),
+            Outcome::Absent => Produced::Deterministic(Outcome::Absent),
+            Outcome::Failure(failure) => Produced::Deterministic(Outcome::Failure(failure)),
         }
     }
 }
@@ -295,8 +294,8 @@ impl<S: Supposing> Kind for SupposingAny<S> {
     async fn run(cx: &Cx) -> Produced<Log> {
         let plan = match cx.read::<Plan>(&Ref::binding("plan")).await {
             Outcome::Value(plan) => plan,
-            Outcome::Absent => return Produced::Outcome(Outcome::Absent),
-            Outcome::Failure(failure) => return Produced::Outcome(Outcome::Failure(failure)),
+            Outcome::Absent => return Produced::Deterministic(Outcome::Absent),
+            Outcome::Failure(failure) => return Produced::Deterministic(Outcome::Failure(failure)),
         };
         let mut log = Vec::new();
         for supposed in &plan.trials {
@@ -305,7 +304,7 @@ impl<S: Supposing> Kind for SupposingAny<S> {
             let Log(rows) = read_through_each(&[view], plan.constraints).await;
             log.extend(rows);
         }
-        Produced::Outcome(Outcome::of(Log(log)))
+        Produced::Deterministic(Outcome::of(Log(log)))
     }
 }
 
@@ -397,6 +396,21 @@ pub enum Opener {
     ToySolve,
 }
 
+/// A core of every honest toy kind with `P` in the probe's place, in the
+/// debug mode, on an ungated toy kernel and an empty store: as
+/// `sequences::session::core_with_probe` builds it but for its re-runs of
+/// determinism claims, which no check here reads.
+pub fn probe_core<P: Kind<Out = Log>>() -> Core {
+    toy::ungated(
+        toy::with_every_kind()
+            .kind::<P>()
+            .expect("the probe's id is not a toy kind's")
+            .debug_mode()
+            .on_store(Store::default()),
+        &toy::Watch::default(),
+    )
+}
+
 impl Opener {
     /// The core under test: every honest kind, the opener walking its
     /// reads as `views` says, in the debug mode, on an ungated toy kernel
@@ -408,12 +422,8 @@ impl Opener {
     /// at a time.
     pub fn core(self, views: Views) -> Core {
         match (self, views) {
-            (Opener::Probe | Opener::ToySolve, Views::OneAtATime) => {
-                core_with_probe::<Probe>(Store::default())
-            }
-            (Opener::Probe, Views::HeldTogether) => {
-                core_with_probe::<ProbeWalking<ViewsHeldTogether>>(Store::default())
-            }
+            (Opener::Probe | Opener::ToySolve, Views::OneAtATime) => probe_core::<Probe>(),
+            (Opener::Probe, Views::HeldTogether) => probe_core::<ProbeWalking<ViewsHeldTogether>>(),
             (Opener::ReadingSolve, views) => ReadingKinds::honest(views).core(),
             (Opener::ToySolve, Views::HeldTogether) => {
                 panic!("the toy solve holds one view at a time")

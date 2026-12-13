@@ -543,7 +543,7 @@ apply_hermetic_env() {
     # the signal that mechanism reads.  Both halves are pinned by
     # test_freshness_target_dir_override_is_a_clean_noop and
     # test_semaphore_e2e_harness_isolates_the_freshness_guard in
-    # tests/infra/test_tree_sitter_pipeline.sh.
+    # tests/infra/test_tree_sitter_freshness.sh.
     #
     # Harness-side, not gate-side: verify.sh cannot distinguish a stubbed cargo
     # from a real one, so any relaxation inside the guard would weaken the real

@@ -174,8 +174,10 @@ pub enum UnlistedUnknown {
     /// An `auto` written as an applied constraint definition's argument for
     /// `parameter`, which is not evaluated.
     AppliedConstraintArgument { parameter: PathName },
-    /// An `auto` written as a connector's parameter `parameter` (#10659).
-    ConnectorParameter { parameter: PathName },
-    /// A sub placed `at auto` (#10659).
-    Placement { sub: PathName },
+    /// An `auto` written as a purpose application's value argument for
+    /// `parameter`, which no ruling places.
+    PurposeArgument { parameter: PathName },
+    /// The cell `cell` of the port `port`'s body, written `auto`: a port's
+    /// own unknown, which `problem` cannot list; not built here.
+    PortCell { port: PathName, cell: PathName },
 }

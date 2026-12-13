@@ -18923,7 +18923,7 @@
     // form `selector.face("name")` where arg0 is a hydrated `Value::Selector`
     // cell. RED on base: `eval_named_leaf_selector_ctor` resolves arg0 via
     // `resolve_selector_target`, which returns None for a Value::Selector cell
-    // (GeometryHandleRef::from_geometry_handle matches only Value::GeometryHandle).
+    // (Value::as_geometry_handle_ref matches only Value::GeometryHandle).
 
     /// `face(mid_surface(body), "region_0")` — arg0 is a hydrated
     /// `Value::Selector(Face, ByRole(MidSurfaceFace))` — must evaluate to

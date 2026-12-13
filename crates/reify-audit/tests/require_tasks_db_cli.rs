@@ -28,8 +28,8 @@ use common::task_store::{
 };
 use serde_json::{Value, json};
 
-/// The refusal code. 1–254 is the High-finding count and 125 is the
-/// arg/IO error, so this is the only code that collides with neither.
+/// The refusal code. 0–124 is the High-count channel and 125 the arg/IO
+/// error, so this code collides with neither.
 const STATUSES_UNAVAILABLE_EXIT: i32 = 255;
 
 /// The arg/IO error code: what a flag combination that can guard nothing gets.

@@ -467,6 +467,22 @@ trap '_cleanup_all' EXIT
 # one shared per-user systemd session.
 govtest_reap_stale "$$"
 
+# Private test slice names — siblings under the unique per-run parent
+# reify-govtest$$.slice ($$ = this script's PID).  Shared across Cycle ROW1 /
+# ROW2_3 / ROW4 so every confined+pinned burn in this run nests under the
+# SAME parent, bounding the whole script invocation's aggregate footprint to
+# ~confine-cores CPUs (not per-cycle).  Must differ from the production role
+# slices scripts/lib_cgroup.sh::cgroup_role_slice defaults to, to isolate
+# usage_usec deltas from concurrent production agent placement (ζ) — and from
+# the legacy pre-9998 reify-governed-* names older host listings still show.
+_ROW4_SLICE_TASK="reify-govtest$$-agents.slice"
+_ROW4_SLICE_MERGE="reify-govtest$$-merge.slice"
+# Exported suite-wide so every cpu-governed-exec.sh spawn in this suite
+# inherits the private per-run slices: none can fall back to the production
+# df-reify-governed-* role slices (task 8826).  govtest_slice_teardown already
+# covers these names, since it derives them from $$.
+export REIFY_CPU_GOVERN_SLICE_TASK="$_ROW4_SLICE_TASK" REIFY_CPU_GOVERN_SLICE_MERGE="$_ROW4_SLICE_MERGE"
+
 # _govtest_seam_armed SEAM_VAR — 0 when REIFY_GOVTEST_TEST_MODE=1 arms the
 # exit-early seam SEAM_VAR; otherwise refuses it loudly and returns 1.
 #
@@ -915,28 +931,63 @@ _row4_confine_cpus() {
     _row4_expand_cpu_list "$mask" | tail -n "$want" | paste -sd, -
 }
 # _row4_confine_apply_quota <parent_slice> <quota>
-#   Best-effort: vivify the parent slice (systemctl --user start) then set
-#   its CPUQuota via systemctl --user set-property.  Mirrors the
-#   lib_cgroup.sh cgroup_set_slice_weight vivify-then-set idiom.  NEVER
-#   applied to the child scope/slice (that stays cpu.max=max, C-G1) — only
-#   ever to the shared parent, confining the whole subtree's footprint.
+#   Best-effort: vivify the parent slice, then set its CPUQuota as a runtime
+#   property, through lib_cgroup.sh's shared setter
+#   cgroup_set_slice_runtime_property.  NEVER applied to the child
+#   scope/slice (that stays cpu.max=max, C-G1) — only ever to the shared
+#   parent, confining the whole subtree's footprint.
 _row4_confine_apply_quota() {
-    local parent="$1"
-    local quota="$2"
-    systemctl --user start "$parent" 2>/dev/null || true
-    systemctl --user set-property "$parent" CPUQuota="$quota" 2>/dev/null || true
+    (
+        # shellcheck source=scripts/lib_cgroup.sh
+        source "$LIB_CGROUP" 2>/dev/null
+        cgroup_set_slice_runtime_property "$1" "CPUQuota=$2"
+    ) || true
 }
 
-# Private test slice names — siblings under the unique per-run parent
-# reify-govtest$$.slice ($$ = this script's PID).  Shared across Cycle ROW1 /
-# ROW2_3 / ROW4 so every confined+pinned burn in this run nests under the
-# SAME parent, bounding the whole script invocation's aggregate footprint to
-# ~confine-cores CPUs (not per-cycle).  Must differ from the production role
-# slices scripts/lib_cgroup.sh::cgroup_role_slice defaults to, to isolate
-# usage_usec deltas from concurrent production agent placement (ζ) — and from
-# the legacy pre-9998 reify-governed-* names older host listings still show.
-_ROW4_SLICE_TASK="reify-govtest$$-agents.slice"
-_ROW4_SLICE_MERGE="reify-govtest$$-merge.slice"
+# ============================================================================
+# Cycle SLICE-HYGIENE (task 8826) — the suite's systemd writes leave no
+# persistent drop-in under ~/.config/systemd/user.control, and land only in
+# this run's private slices.  Always runs: a logging systemctl stub in $WORK
+# shadows the real one, and the slice check only resolves names, so no unit
+# is created and no PSI or cgroup substrate is needed.  $WORK is removed by
+# _cleanup_all.
+# ============================================================================
+echo ""
+echo "--- Cycle SLICE-HYGIENE: runtime-only slice properties, private slices (always-on) ---"
+
+_slice_hygiene_bin="$WORK/slice-hygiene-bin"
+_slice_hygiene_log="$WORK/slice-hygiene.log"
+mkdir -p "$_slice_hygiene_bin"
+cat > "$_slice_hygiene_bin/systemctl" <<STUB
+#!/bin/bash
+printf '%s\n' "\$*" >> "$_slice_hygiene_log"
+STUB
+chmod +x "$_slice_hygiene_bin/systemctl"
+
+: > "$_slice_hygiene_log"
+( PATH="$_slice_hygiene_bin:$PATH"; _row4_confine_apply_quota "reify-govtest$$.slice" 200% )
+
+# _slice_hygiene_quota_is_runtime: prints the stub log, then holds when it has
+# the runtime CPUQuota line and no set-property without --runtime.
+_slice_hygiene_quota_is_runtime() {
+    echo "systemctl log:"
+    cat "$_slice_hygiene_log"
+    grep -qxF -- "--user set-property --runtime reify-govtest$$.slice CPUQuota=200%" "$_slice_hygiene_log" &&
+        awk '/set-property/ && !/--runtime/ { print "persistent set-property: " $0; bad = 1 } END { exit bad }' \
+            "$_slice_hygiene_log"
+}
+assert "QUOTA-RUNTIME-1: _row4_confine_apply_quota sets the parent's CPUQuota with set-property --runtime, never persistently" \
+    _slice_hygiene_quota_is_runtime
+
+# SLICE-ISOLATION-1: what an unprefixed cpu-governed-exec.sh spawn inherits
+# (FIXTURE-5, FIXTURE-6, ROW1-2 pass no REIFY_CPU_GOVERN_SLICE_*).  It must
+# resolve this run's private slices, never the production role slices, or the
+# suite re-weights and places scopes in df-reify-governed-agents.slice.
+_slice_isolation_want="reify-govtest$$-agents.slice reify-govtest$$-merge.slice"
+_slice_isolation_got="$(bash -c 'source "$1"; printf "%s %s\n" "$(cgroup_role_slice task)" "$(cgroup_role_slice merge)"' \
+    _ "$LIB_CGROUP" 2>&1 || true)"
+assert "SLICE-ISOLATION-1: an unprefixed wrapper spawn resolves the private slices '${_slice_isolation_want}' (got '${_slice_isolation_got}')" \
+    test "$_slice_isolation_got" = "$_slice_isolation_want"
 
 # systemd derives a slice's parent by stripping the trailing ".slice" suffix
 # then the last '-'-separated segment. Both slice names must derive ONE
@@ -1875,6 +1926,41 @@ EOF_SETPRIV_SHIM
         test "$_fixture_hold5b_rc" -eq 0
     _fixture_hold_reap_tree "$_fixture_hold_victim5"
     _fixture_hold_reap_tree "$_fixture_hold_ready5"
+
+    # ── group 6: a worker handle that dies without forwarding TERM must not leave
+    # its spinner burning.  GNU timeout 9.4 does exactly that when a TERM lands
+    # between its fork and its record of the child's pid: it _exits without
+    # signalling the child.  SIGKILL of the handle places the same death
+    # deterministically, so every spinner must end through its own parent-death
+    # anchor.
+    _fixture_hold_ready6="$WORK/fixture-hold-ready-6"
+    _fixture_hold_spinners6="$WORK/fixture-hold-spinners-6"
+    bash "$FIXTURE" "$_ROW4_CONFINE_W" 0 --pin-cpus "$_ROW4_CONFINE_CPUS" \
+        --ready-file "$_fixture_hold_ready6" >/dev/null 2>&1 &
+    _fixture_hold_pid6=$!
+
+    _fixture_hold6a_rc=0
+    _row4_await_ready 30 "$_fixture_hold_ready6" || _fixture_hold6a_rc=$?
+    if [ "$_fixture_hold6a_rc" -eq 0 ]; then
+        _row4_collect_spinners 30 "$_fixture_hold_ready6" "$_fixture_hold_spinners6" \
+            || _fixture_hold6a_rc=$?
+    fi
+    assert "FIXTURE-HOLD-6a: the burn reports ready and every worker handle has a spinner child (rc ${_fixture_hold6a_rc}; spinners=$(tr '\n' ',' < "$_fixture_hold_spinners6" 2>/dev/null || true); the 30 s deadline is an anti-hang guard only); precondition of -6b" \
+        test "$_fixture_hold6a_rc" -eq 0
+
+    if [ "$_fixture_hold6a_rc" -ne 0 ]; then
+        assert "FIXTURE-HOLD-6b: burn not ready or a spinner was never found (HOLD-6a rc ${_fixture_hold6a_rc}) -- vanish check not run" \
+            false
+    else
+        while IFS= read -r _fixture_hold6_handle; do
+            kill -KILL "$_fixture_hold6_handle" 2>/dev/null || true
+        done < "$_fixture_hold_ready6"
+        _fixture_hold6b_rc=0
+        _row4_await_vanished 30 "$_fixture_hold_spinners6" || _fixture_hold6b_rc=$?
+        assert "FIXTURE-HOLD-6b: after SIGKILL of every worker handle, which forwards nothing to its spinner, every spinner has vanished (rc ${_fixture_hold6b_rc}; the 30 s deadline is an anti-hang guard only)" \
+            test "$_fixture_hold6b_rc" -eq 0
+    fi
+    _fixture_hold_reap "$_fixture_hold_pid6" "$_fixture_hold_ready6" "$_fixture_hold_spinners6"
 fi
 
 # ----------------------------------------------------------------------------

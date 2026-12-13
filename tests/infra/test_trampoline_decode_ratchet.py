@@ -104,6 +104,8 @@ DECODED_PARAM_STRUCTURES = (
 )
 GEOMETRY_OPS = "crates/reify-eval/src/geometry_ops.rs"
 SAMPLED_FIELD_LAYOUT_OWNER = "crates/reify-ir/src/sampled.rs"
+# SampledField's own crate: home of with_data and the Clone impl.
+SAMPLED_FIELD_HOME = "crates/reify-ir/"
 PARAM_LABEL_ALLOWLIST = {
     "youngs_modulus": (COMPUTE_TARGETS + "membrane_load.rs",
                        COMPUTE_TARGETS + "tensegrity_load.rs"),
@@ -147,6 +149,10 @@ GRID_INDEX = re.compile(
     rf"|\(\s*{_OPERAND}{_TIMES}{_OPERAND}{_PLUS}{_OPERAND}\s*\)"
     rf"{_TIMES}{_OPERAND}{_PLUS}{_OPERAND}"
     r"|\bindex_3d\b")
+# A struct-literal field init that copies another value's axis grids, however
+# it clones them. Every metadata copy copies the axes, so this counts one hit
+# per hand-built copy of a SampledField's grid.
+GRID_METADATA_COPY = re.compile(r"\baxis_grids\s*:\s*[A-Za-z_]\w*(?:\.\w+)*\.axis_grids\b")
 # A pattern, not a construction: the path a `let` binds, or a one-line body
 # that ends in a rest `..` or is followed by `=>`, `=` or `|`.
 INLINE_FAILED = re.compile(r"(?<!\blet )(?<!\blet crate::)\bComputeOutcome::Failed\s*\{"
@@ -324,6 +330,14 @@ def rows(root):
                            "z-outermost, not a SampledField grid; μ #8711 routed medial.rs "
                            "and interp.rs through flat_index_3d; a quadratic in t counts "
                            "too, write it a0 + t * (a1 + a2 * t)"),
+        rcr.Row(row_id="grid-metadata-copy",
+                construct=GRID_METADATA_COPY,
+                view=rcr.View.CODE,
+                paths=rcr.scan_set(root, (RUST_SOURCES, GUI_SOURCES),
+                                   (SAMPLED_FIELD_HOME,) + TEST_ONLY + GUI_TEST_ONLY,
+                                   SRC_TEST_ONLY_NAMES),
+                baseline=0, target=0,
+                lowered_by="ξ #8717 routed every metadata copy through SampledField::with_data"),
     )
 
 
@@ -346,6 +360,7 @@ FIXTURE_LINES = {
     "inline-failed": FAILED_CONSTRUCTION,
     "inline-failed-shell-extract": FAILED_CONSTRUCTION,
     "grid-index": "    let n = i * nj * nk + j * nk + k;",
+    "grid-metadata-copy": "        axis_grids: sf.axis_grids.clone(),",
 }
 
 PRODUCER = "crates/demo/src/producer.rs"
@@ -368,7 +383,8 @@ def sample_file(row_id):
             "modal-silent-zero": MODAL_OPS,
             "inline-failed": ELASTIC_STATIC,
             "inline-failed-shell-extract": SHELL_EXTRACT,
-            "grid-index": PRODUCER}[row_id]
+            "grid-index": PRODUCER,
+            "grid-metadata-copy": PRODUCER}[row_id]
 
 
 def write_clean_twin(root):
@@ -608,6 +624,20 @@ NOT_COUNTED = {
         Case(rust_fn("    let x = a2 * t * t + 2.0 * t + 1.0;")),
         Case(rust_fn("    let x = (2.5 * t + 1.0) * t + 0.5;")),
     ),
+    "grid-metadata-copy": (
+        Case(rust_fn("    // axis_grids: sf.axis_grids.clone(),")),
+        Case(rust_fn('    let s = "axis_grids: sf.axis_grids.clone(),";')),
+        Case(rust_fn('    let f = sf.with_data("x", data);')),
+        Case(rust_fn("        axis_grids: grids,")),
+        Case(rust_fn("        axis_grids: build_axis_grids(&spec),")),
+        Case(cfg_test_module("axis_grids: sf.axis_grids.clone(),")),
+        Case(rust_fn("        axis_grids: sf.axis_grids.clone(),"), rel=EXCLUDED_FILE),
+        Case(rust_fn("        axis_grids: sf.axis_grids.clone(),"),
+             rel="crates/reify-expr/src/sampled_fd_tests.rs"),
+        Case(rust_fn("        axis_grids: sf.axis_grids.clone(),"),
+             rel="crates/reify-stdlib/src/fea/test_support.rs"),
+        Case(rust_fn("        axis_grids: sf.axis_grids.clone(),"), rel=GUI_TEST_FILE),
+    ),
 }
 
 REGISTRY_FREE_COUNTED = ((3, Case(rust_fn(
@@ -756,6 +786,13 @@ COUNTED = {
             "    let b = (a2 * t + a1) * t + a0;",
             "    let c = 0.5 * acc * t * t + vel * t + x0;"))),
         (1, Case(rust_fn("    let flat = ((ix * ny + iy) * nz + iz) * stride;"), rel=GUI_FILE)),
+    ),
+    "grid-metadata-copy": (
+        (3, Case(rust_fn(
+            "        axis_grids: source.axis_grids.clone(),",
+            "        axis_grids: self.grid.axis_grids.to_vec(),",
+            "        axis_grids: sf.axis_grids.iter().cloned().collect(),"))),
+        (1, Case(rust_fn("        axis_grids: sf.axis_grids.clone(),"), rel=GUI_FILE)),
     ),
 }
 

@@ -73,7 +73,7 @@ fn assert_verify_uniqueness_aggregated_warn(
 
     let (subscriber, capture) = warn_capturing_subscriber();
     let verdict = tracing::subscriber::with_default(subscriber, || {
-        verify_uniqueness(problem, &domain_table_of(problem), solved_values, None)
+        verify_uniqueness(problem, &domain_table_of(problem), solved_values, None, None)
     });
 
     let msgs = capture.messages();
@@ -210,7 +210,7 @@ fn verify_uniqueness_skips_solve_core_when_param_missing() {
     let debug_count = std::sync::Arc::clone(&counters[&tracing::Level::DEBUG]);
 
     let verdict = tracing::subscriber::with_default(subscriber, || {
-        verify_uniqueness(&problem, &domain_table_of(&problem), &solved_values, None)
+        verify_uniqueness(&problem, &domain_table_of(&problem), &solved_values, None, None)
     });
 
     assert!(
@@ -287,7 +287,7 @@ fn verify_uniqueness_skips_solve_core_when_param_non_numeric() {
     let debug_count = std::sync::Arc::clone(&counters[&tracing::Level::DEBUG]);
 
     let verdict = tracing::subscriber::with_default(subscriber, || {
-        verify_uniqueness(&problem, &domain_table_of(&problem), &solved_values, None)
+        verify_uniqueness(&problem, &domain_table_of(&problem), &solved_values, None, None)
     });
 
     assert!(
@@ -1084,7 +1084,7 @@ fn incumbent_suboptimal_is_suppressed_not_reported_non_unique() {
     let (subscriber, capture) = warn_capturing_subscriber();
     let table = domain_table_of(&problem);
     let verdict = tracing::subscriber::with_default(subscriber, || {
-        verify_uniqueness(&problem, &table, &solved, None)
+        verify_uniqueness(&problem, &table, &solved, None, None)
     });
     assert!(
         matches!(verdict, Determinedness::Determined),
@@ -1113,6 +1113,7 @@ fn incumbent_suboptimal_is_suppressed_not_reported_non_unique() {
         &table,
         &anchor,
         SolveRegime::RobustnessFloor,
+        None,
         None,
     );
     let SolveResult::Solved {

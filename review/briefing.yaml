@@ -132,9 +132,10 @@ phase2_scanners:
     triage: >
       Severity routes High→escalate, Medium→file task, Low→log; the
       tool never flips task status. Parse the JSON artifact under
-      data/audit-runs/ first — exit code 125 is overloaded (infra error
-      vs. literally 125 High findings). An empty ptodo-baseline.txt
-      means structural-only by construction, not a clean corpus.
+      data/audit-runs/ first — the exit code saturates at 124 High
+      findings (the array holds the count) and 125 is always an infra
+      error. An empty ptodo-baseline.txt means structural-only by
+      construction, not a clean corpus.
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Two gap registers are live:

@@ -1,0 +1,7 @@
+module libb
+
+pub trait Seal { param thickness : Length }
+
+pub structure def Box<T: Seal> {
+    param n : Int = 1
+}

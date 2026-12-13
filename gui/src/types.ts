@@ -1162,7 +1162,6 @@ export interface FeaCaseChanged {
  * `gui/src-tauri/src/types.rs::SolverProgress` exactly — no `serde(rename_all)`
  * (PRD `docs/prds/v0_3/gui-event-channel-inventory.md` §2.2 task ζ / §3.2).
  *
- * `eta_ms` is absent from the wire when ETA cannot be estimated (first iteration).
  * Consumer: `SolverProgressOverlay`.
  */
 export interface SolverProgress {
@@ -1172,8 +1171,6 @@ export interface SolverProgress {
   iter: number;
   /** L2 residual norm at this iteration. */
   residual: number;
-  /** Estimated time to completion in milliseconds; absent when ETA not yet estimable. */
-  eta_ms?: number;
 }
 
 /**

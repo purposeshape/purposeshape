@@ -775,7 +775,9 @@ impl QueryKey {
             GeometryQuery::Volume(id) => QueryKey::Volume(*id),
             GeometryQuery::SurfaceArea(id) => QueryKey::SurfaceArea(*id),
             GeometryQuery::Centroid(id) => QueryKey::Centroid(*id),
-            GeometryQuery::BoundingBox(id) => QueryKey::BoundingBox(*id),
+            GeometryQuery::BoundingBox(id) | GeometryQuery::ConservativeBoundingBox(id) => {
+                QueryKey::BoundingBox(*id)
+            }
             GeometryQuery::Distance { from, to } => {
                 let (lo, hi) = normalize_distance_pair(*from, *to);
                 QueryKey::Distance { from: lo, to: hi }
@@ -1188,7 +1190,9 @@ impl MockGeometryKernel {
         self
     }
 
-    /// Configure a BoundingBox query result for a specific handle.
+    /// Configure a BoundingBox query result for a specific handle. The same
+    /// staging answers `ConservativeBoundingBox`: a staged box carries no
+    /// tolerance inflation, so the two queries coincide.
     pub fn with_bbox_result(mut self, handle: GeometryHandleId, value: Value) -> Self {
         self.seed_query(QueryKey::BoundingBox(handle), value);
         self

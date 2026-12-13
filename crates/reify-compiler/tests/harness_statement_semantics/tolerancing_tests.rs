@@ -2887,10 +2887,9 @@ structure def Probe {
 //
 // Hosted here rather than as a standalone crates/reify-compiler/tests/
 // tolerancing_mirror_gate.rs binary: that layout is a C1 re-accretion
-// violation (PRD docs/prds/merge-gate-compile-cost.md §5 C1/C2, enforced by
-// scripts/check-harness-baseline-registration.sh), and grandfathering a new
-// harness-layout-baseline.manifest row is SUPERSEDED — the manifest is a
-// shrinking ratchet, not an allow-list to grow. This file is the compiler-level
+// violation, a new standalone [[test]] entry the registration step refuses
+// (docs/contributor/harness-layout-contract.md) — the standalone set only
+// shrinks, it is not an allow-list to grow. This file is the compiler-level
 // home of stdlib/tolerancing.ri's tests and is itself a member of the
 // harness_statement_semantics compile unit (task #5695, leaf CMP-5, which also
 // removed its baseline row), so folding the gate in adds ZERO compile units,

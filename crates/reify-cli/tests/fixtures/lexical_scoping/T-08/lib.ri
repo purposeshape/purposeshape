@@ -1,0 +1,7 @@
+module lib
+
+pub structure def Hole { param d : Real = 1.0 }
+
+pub trait Drilled {
+    sub h : Hole
+}

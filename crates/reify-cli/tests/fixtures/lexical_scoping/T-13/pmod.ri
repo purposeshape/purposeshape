@@ -1,0 +1,2 @@
+module pmod
+pub enum E { A, B, C }

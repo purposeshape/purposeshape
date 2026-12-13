@@ -28,19 +28,19 @@ impl Kind for GivenFirst {
     async fn run(cx: &Cx) -> Produced<Solution> {
         let given = Ref::binding("given");
         if let Outcome::Failure(_) = cx.read::<i64>(&given).await {
-            return Produced::Outcome(Outcome::Failure(Failure::BlockedBy { at: given }));
+            return Produced::Deterministic(Outcome::Failure(Failure::BlockedBy { at: given }));
         }
         let problem = match cx.read::<Problem>(&Ref::binding("problem")).await {
             Outcome::Value(problem) => problem,
-            Outcome::Absent => return Produced::Outcome(Outcome::Absent),
-            Outcome::Failure(failure) => return Produced::Outcome(Outcome::Failure(failure)),
+            Outcome::Absent => return Produced::Deterministic(Outcome::Absent),
+            Outcome::Failure(failure) => return Produced::Deterministic(Outcome::Failure(failure)),
         };
         for candidate in &problem.candidates {
             if toy::holds(cx, candidate, problem.constraints).await {
-                return Produced::Outcome(Outcome::of(Solution(candidate.clone())));
+                return Produced::Deterministic(Outcome::of(Solution(candidate.clone())));
             }
         }
-        Produced::Outcome(Outcome::Failure(Failure::OfKind {
+        Produced::Deterministic(Outcome::Failure(Failure::OfKind {
             kind: Self::ID,
             code: toy::NO_CANDIDATE_HOLDS,
         }))
@@ -68,14 +68,18 @@ impl Kind for Linear {
             let factor = match cx.read::<i64>(&Ref::binding(format!("f{index}"))).await {
                 Outcome::Value(factor) => *factor,
                 Outcome::Absent => break,
-                Outcome::Failure(failure) => return Produced::Outcome(Outcome::Failure(failure)),
+                Outcome::Failure(failure) => {
+                    return Produced::Deterministic(Outcome::Failure(failure));
+                }
             };
             let term = Ref::binding(format!("x{index}"));
             match cx.read::<i64>(&term).await {
                 Outcome::Value(value) => sum += factor * *value,
-                Outcome::Absent => return Produced::Outcome(Outcome::Absent),
+                Outcome::Absent => return Produced::Deterministic(Outcome::Absent),
                 Outcome::Failure(_) => {
-                    return Produced::Outcome(Outcome::Failure(Failure::BlockedBy { at: term }));
+                    return Produced::Deterministic(Outcome::Failure(Failure::BlockedBy {
+                        at: term,
+                    }));
                 }
             }
         }
@@ -83,7 +87,7 @@ impl Kind for Linear {
             Outcome::Value(constant) => *constant,
             _ => 0,
         };
-        Produced::Outcome(Outcome::of(sum + constant))
+        Produced::Deterministic(Outcome::of(sum + constant))
     }
 
     fn content(out: &i64) -> Option<Hash128> {
@@ -104,11 +108,13 @@ impl Kind for Exceeds {
         for name in ["x", "than"] {
             match cx.read::<i64>(&Ref::binding(name)).await {
                 Outcome::Value(value) => operands.push(*value),
-                Outcome::Absent => return Produced::Outcome(Outcome::Absent),
-                Outcome::Failure(failure) => return Produced::Outcome(Outcome::Failure(failure)),
+                Outcome::Absent => return Produced::Deterministic(Outcome::Absent),
+                Outcome::Failure(failure) => {
+                    return Produced::Deterministic(Outcome::Failure(failure));
+                }
             }
         }
-        Produced::Outcome(Outcome::of(operands[0] > operands[1]))
+        Produced::Deterministic(Outcome::of(operands[0] > operands[1]))
     }
 
     fn content(out: &bool) -> Option<Hash128> {
@@ -126,7 +132,7 @@ impl Kind for Planned {
     const VERSION: u32 = 1;
 
     async fn run(cx: &Cx) -> Produced<i64> {
-        Produced::Outcome(match cx.read::<Members>(&Ref::binding("of")).await {
+        Produced::Deterministic(match cx.read::<Members>(&Ref::binding("of")).await {
             Outcome::Value(members) => {
                 Outcome::of(i64::try_from(members.0.len()).expect("a scope's members are few"))
             }

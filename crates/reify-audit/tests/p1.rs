@@ -546,8 +546,9 @@ mod tests {
 
     /// Required #5 — a non-blank `// G-allow:` marker on the symbol
     /// suppresses the finding; a blank marker (`Some("")`) does NOT,
-    /// pinning the script's `//\s*G-allow:\s*(.+)` rule where `(.+)`
-    /// requires non-empty content. One done task, two symbols → exactly
+    /// pinning the non-blank-body rule of the shared G-allow grammar
+    /// (`reify_audit::source_shape::g_allow_body`, which the orphan script
+    /// mirrors). One done task, two symbols → exactly
     /// one surviving finding (the blank-marker one).
     #[test]
     fn g_allow_marker_suppresses_finding() {

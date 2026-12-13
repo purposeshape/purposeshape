@@ -1,0 +1,8 @@
+module tparam_main
+import tparam
+
+structure def Pad : Graded { }
+structure def Entry {
+    sub pad = Pad()
+    let c = pad.code
+}

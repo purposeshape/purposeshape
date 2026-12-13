@@ -148,7 +148,7 @@ where
 /// each `MemberDecl::MatchArmDeclGroup` arm's member — the same two cells
 /// `reify_ast`'s `walk_members` recurses into UNCONDITIONALLY, so this
 /// root-finder stays congruent with the walker it feeds. Both declare siblings
-/// of the enclosing scope (spec §6.4 + shadow_lint.rs:39-43), so a
+/// of the enclosing scope (spec §6.4 + shadow_lint `opens_sibling_scopes`), so a
 /// specialization scope inside a top-level `where … else …` or `match … { }`
 /// is discovered like any other. The match-arm cell is congruence rather than
 /// a reachable fix: the grammar rejects a specialization body inside an arm

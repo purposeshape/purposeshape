@@ -7,6 +7,7 @@
 mod ambient_defaults;
 mod annotations;
 mod arg_check;
+mod ast_substitution;
 pub mod auto_type_param;
 pub mod cfg;
 mod coerce;
@@ -31,6 +32,7 @@ mod datum_projection;
 mod diagnostics;
 mod direction_operators;
 mod entity;
+mod entity_def_ref;
 mod expr;
 mod flexure_signatures;
 mod fn_return_check;
@@ -75,17 +77,21 @@ pub mod relation_signatures;
 mod scc;
 mod scope;
 pub mod si_units;
+mod sketch_unsupported;
 mod source_unit;
 mod source_unit_paths;
 mod source_unit_tables;
 pub mod stdlib_loader;
 pub(crate) mod stdlib_topo;
+mod template_substitution;
 mod termination;
+mod trait_bounds;
 mod trait_contracts;
 mod trait_requirements;
 mod traits;
 mod trajectory_signatures;
 mod type_acceptance;
+mod type_arg_bounds;
 mod type_compat;
 mod type_resolution;
 #[cfg(test)]
@@ -102,9 +108,13 @@ pub use annotations::materialize::{
 };
 pub use compile_builder::pre_pass::check_module_path_decl;
 pub use compile_builder::units_phase::seed_prelude_units;
-pub use entity::satisfies_trait_bound;
+#[doc(hidden)]
+pub use entity::{instantiate_constraint_predicates, unbound_required_params};
 #[doc(hidden)]
 pub use expr::compile_expr;
+pub use trait_bounds::satisfies_trait_bound;
+#[doc(hidden)]
+pub const WILDCARD_STRUCTURE_KIND: &str = expr::WILDCARD_STRUCTURE_KIND;
 pub use port_path::{ElementIndex, PortPath, PortRoot};
 pub use prelude_context::PreludeContext;
 #[doc(hidden)]
@@ -118,6 +128,8 @@ pub use source_unit_tables::{
     CompiledSourceUnit, InstanceRequest, LOCAL_REFERENCE_ENTITY, LocalReference, MissingMember,
     ReferenceRead, ReferenceRoot, RequestArgument, SourceStep, StructuralQuery,
 };
+#[doc(hidden)]
+pub use template_substitution::{substituted_template, substituted_type};
 #[doc(hidden)]
 pub use trait_contracts::{TraitContracts, assoc_fn_keys, assoc_fn_symbol};
 pub use type_compat::{implicitly_converts_to, type_compatible};
@@ -753,7 +765,7 @@ pub fn compile_with_prelude_context_checked_with_config(
     // Runs after all entity/auto/bound phases so templates are fully
     // populated. Mirrors eval's DefEnv template lookup set; see
     // conformance/sub_component_validation.rs. task 4528.
-    conformance::check_sub_structure_existence(
+    conformance::sub_component_validation::check_sub_structure_existence(
         &compile_ctx.templates,
         prelude_refs,
         &mut compile_ctx.diagnostics,

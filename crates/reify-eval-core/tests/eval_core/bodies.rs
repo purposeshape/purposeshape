@@ -32,7 +32,7 @@ impl Kind for Impatient {
     const VERSION: u32 = 1;
 
     async fn run(cx: &Cx) -> Produced<i64> {
-        Produced::Outcome(two_reads_at_once(cx).await)
+        Produced::Deterministic(two_reads_at_once(cx).await)
     }
 }
 
@@ -70,7 +70,7 @@ impl Kind for ImpatientHolder {
 
     async fn run(cx: &Cx) -> Produced<i64> {
         let _fuse = Fuse;
-        Produced::Outcome(two_reads_at_once(cx).await)
+        Produced::Deterministic(two_reads_at_once(cx).await)
     }
 }
 

@@ -8,4 +8,5 @@ mod common;
 mod auto_placement;
 mod can_read;
 mod instance_making;
+mod sub_placement;
 mod unknowns;
