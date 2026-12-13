@@ -11,7 +11,9 @@
 //! body of a function written in source is compiled by the existing compile,
 //! not as part of the unit; each function some unit reaches is walked once
 //! per lowering ([`WalkedFunctions`]), its reads reported naming the
-//! function, at the expression of the first unit that reaches it.
+//! function, at the expression of the first unit that reaches it. A
+//! structure's own instance associated function, its `fn` or a trait default
+//! given to it, is its text, so it may read the structure's private `let`s.
 //!
 //! The definition a read's object is a value of is found as the reference
 //! walk finds it, through the member tables, wherever the object starts at a
@@ -60,9 +62,10 @@ pub(crate) struct WalkedFunctions {
 impl WalkedFunctions {
     /// Walk the body of each function of `reached` not walked yet, a unit's
     /// whose expression is at `span`, reporting each member read that reads
-    /// a `let` that is not `pub`. A body's references are local to the
-    /// function, so its objects stand at their types, written in the module
-    /// that declares it.
+    /// a `let` that is not `pub`, unless the `let` is of the structure whose
+    /// own instance associated function it is. A body's references are local
+    /// to the function, so its objects stand at their types, written in the
+    /// module that declares it.
     pub(crate) fn private_lets(
         &mut self,
         reached: &[Reached<'_, '_>],
@@ -85,8 +88,12 @@ impl WalkedFunctions {
                 text: declaring.name(),
                 tables,
             };
-            let mut report =
-                |member: &str, definition: &DefinitionName| reports.private_let(member, definition);
+            let owner = declaring.instance_function_owner(function);
+            let mut report = |member: &str, definition: &DefinitionName| {
+                if owner.as_ref() != Some(definition) {
+                    reports.private_let(member, definition);
+                }
+            };
             for expr in body(function) {
                 values.read_members(expr, &mut report);
             }

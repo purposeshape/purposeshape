@@ -10,7 +10,7 @@ use reify_compiler::name_env::{self, Origin, Tier};
 use reify_compiler::{
     CompiledConstraintDef, CompiledModule, CompiledPurpose, CompiledTrait, EntityKind,
     PreludeContext, TopologyTemplate, TraitContracts, UnitEntry, UnitRegistry, WrittenTypes,
-    is_known_builtin, module_trait_contracts, seed_prelude_units,
+    assoc_fn_symbol, is_known_builtin, module_trait_contracts, seed_prelude_units,
 };
 use reify_core::{DefinitionName, ModuleName, ModulePath, PathName};
 use reify_ir::{CompiledFunction, EnumDef};
@@ -253,6 +253,27 @@ impl<'m> ModuleContext<'m> {
     /// The existing compile's template of a definition this module declares.
     pub(crate) fn own_template(&self, name: &str) -> Option<&'m TopologyTemplate> {
         self.compiled.templates.iter().find(|t| t.name == name)
+    }
+
+    /// The definition this module declares whose instance associated
+    /// function `function` is. This module registers each of its
+    /// conformers' instance associated functions, its own `fn` or a trait
+    /// default given to it, under the conformer's symbol for it.
+    pub(crate) fn instance_function_owner(
+        &self,
+        function: &CompiledFunction,
+    ) -> Option<DefinitionName> {
+        self.compiled
+            .templates
+            .iter()
+            .filter(|template| is_source_definition(template))
+            .find(|template| {
+                template
+                    .assoc_fns
+                    .iter()
+                    .any(|assoc_fn| assoc_fn_symbol(&template.name, assoc_fn) == function.name)
+            })
+            .map(|template| self.own_definition(&template.name))
     }
 
     /// The trait bounds and the members of the structure or occurrence
