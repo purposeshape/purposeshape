@@ -9,7 +9,9 @@ The whole-tree gates share one trigger, any staged change at all
 docs/legibility/landing-contract.md), so STAGED_WHOLE_TREE_LEAVES is the one
 place a new gate is added.
 
-The kloc guard's crate set is read from its one owner, harness-layout-lib.sh.
+The kloc guard's crate set is read from its one owner, harness-layout-lib.sh;
+the same trigger, a consolidatable crate's test unit or Cargo.toml, also
+selects the harness-layout member.
 The ptodo, pdiag and pdoccover predicates are copies of reify-audit's
 (crates/reify-audit/src/ptodo.rs::is_swept_ext, pdiag.rs::is_swept_path and
 SCOPE_EXCLUDE_PREFIXES, pdoccover.rs::is_chunk_path and in_oracle_scope,
@@ -43,6 +45,7 @@ KLOC_CRATES = BashCall("tests/infra/harness-layout-lib.sh", "harness_layout_cons
 LOCK_CHARTER_GUARD = ScriptCall("scripts/lock-charter-guard.sh")
 
 KLOC_LEAF = "tests/infra/test_harness_kloc_cap.sh"
+LAYOUT_LEAF = "tests/infra/test_harness_layout.sh"
 PTODO_LEAF = "tests/infra/test_reify_audit_ptodo.sh"
 PDIAG_LEAF = "tests/infra/test_reify_audit_pdiag.sh"
 PDOCCOVER_LEAF = "tests/infra/test_reify_audit_pdoccover.sh"
@@ -163,7 +166,7 @@ def _map_rows(text: str) -> list[tuple[str, str]]:
 def _harness_kloc(
     decision: ScopeDecision, repo_root: Path, env: Mapping[str, str]
 ) -> tuple[tuple[str, ...], tuple[str, ...]]:
-    """select_harness_kloc_guard: a branch adds or edits a consolidatable crate's test unit."""
+    """select_harness_kloc_guard: a branch adds or edits a consolidatable crate's test unit or manifest."""
     records = _merge_base_diff(decision, repo_root, env, "--name-status", "--diff-filter=AM")
     crates = None
     warnings: tuple[str, ...] = ()
@@ -177,16 +180,21 @@ def _harness_kloc(
             crates = frozenset(result.lines)
             warnings = result.stderr_lines
         if crate in crates:
-            return (KLOC_LEAF,), warnings
+            return (KLOC_LEAF, LAYOUT_LEAF), warnings
     return (), warnings
 
 
 def _kloc_candidate_crate(status: str, path: str) -> str | None:
     """The crate of a test unit the C2 accounting measures: a harness module (A or M) or a
-    top-level standalone (A only); None for anything else."""
-    if not path or not fnmatchcase(path, KLOC_TEST_GLOB):
+    top-level standalone (A only); or of a crate manifest (A or M), whose [[test]] entries
+    are the test-target list; None for anything else."""
+    if not path:
         return None
     crate = path.removeprefix("crates/").split("/", 1)[0]
+    if path == f"crates/{crate}/Cargo.toml":
+        return crate
+    if not fnmatchcase(path, KLOC_TEST_GLOB):
+        return None
     tail = path.removeprefix(f"crates/{crate}/tests/")
     if fnmatchcase(tail, "harness_*/*") or fnmatchcase(tail, "harness_*.rs"):
         return crate
