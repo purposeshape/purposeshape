@@ -6321,7 +6321,7 @@ fn resolve_symbolic_selector_target(
         _ => return None,
     };
     let value = values.get(cell_id)?;
-    reify_ir::value::GeometryHandleRef::from_geometry_handle(value)
+    value.as_geometry_handle_ref()
 }
 
 /// Realized-only variant of [`resolve_symbolic_selector_target`]: requires

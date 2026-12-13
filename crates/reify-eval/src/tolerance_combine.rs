@@ -29,7 +29,6 @@
 use crate::graph::ConstraintNodeData;
 use reify_compiler::CompiledModule;
 use reify_core::{ConstraintNodeId, Diagnostic, DiagnosticCode, DimensionVector, Type, ValueCellId};
-use reify_ir::value::GeometryHandleRef;
 use reify_ir::{CompiledExpr, CompiledExprKind, PersistentMap, Satisfaction, Value, ValueMap};
 use std::collections::BTreeMap;
 
@@ -528,13 +527,13 @@ fn resolve_repr_tol_key(
     // — Value-based resolution (hydration-dependent path) ——————————————————
     if let Some(v) = values.get(vcid) {
         // Direct GeometryHandle.
-        if let Some(ghr) = GeometryHandleRef::from_geometry_handle(v) {
+        if let Some(ghr) = v.as_geometry_handle_ref() {
             return Some(ghr.realization_ref.to_string());
         }
         // StructureInstance: scan fields for any GeometryHandle field.
         if let Value::StructureInstance(data) = v {
             for field_val in data.fields.values() {
-                if let Some(ghr) = GeometryHandleRef::from_geometry_handle(field_val) {
+                if let Some(ghr) = field_val.as_geometry_handle_ref() {
                     return Some(ghr.realization_ref.to_string());
                 }
             }

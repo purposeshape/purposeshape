@@ -13,7 +13,7 @@
 
 use std::fmt;
 
-use reify_ir::value::{GeometryHandleRef, LeafQuery, SelectorNode, SelectorValue};
+use reify_ir::value::{LeafQuery, SelectorNode, SelectorValue};
 use reify_ir::{GeometryHandleId, StructureInstanceData, Value};
 
 use super::{InputDecodeError, required_value};
@@ -94,7 +94,7 @@ pub(crate) fn decode_optional_target(
 /// The live kernel handle of a realized `Value::GeometryHandle`; `None` for
 /// any other value or an unrealized handle.
 fn kernel_handle(value: &Value) -> Option<GeometryHandleId> {
-    GeometryHandleRef::from_geometry_handle(value)?.kernel_handle
+    value.as_geometry_handle_ref()?.kernel_handle
 }
 
 #[cfg(test)]

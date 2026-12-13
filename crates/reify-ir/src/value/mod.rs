@@ -352,25 +352,6 @@ impl PartialEq for GeometryHandleRef {
 
 impl Eq for GeometryHandleRef {}
 
-impl GeometryHandleRef {
-    /// Extract a `GeometryHandleRef` from a `Value::GeometryHandle`.
-    /// Returns `None` for any other `Value` variant.
-    pub fn from_geometry_handle(v: &Value) -> Option<Self> {
-        match v {
-            Value::GeometryHandle {
-                realization_ref,
-                upstream_values_hash,
-                kernel_handle,
-            } => Some(Self {
-                realization_ref: realization_ref.clone(),
-                upstream_values_hash: *upstream_values_hash,
-                kernel_handle: *kernel_handle,
-            }),
-            _ => None,
-        }
-    }
-}
-
 /// Query that selects geometry elements from a realized handle (§4.2).
 ///
 /// `Named` / `All` accept any [`SelectorKind`].
@@ -1640,6 +1621,23 @@ impl Value {
             Value::Int(i) => Some(*i as f64),
             Value::Real(r) => Some(*r),
             Value::Scalar { si_value, .. } => Some(*si_value),
+            _ => None,
+        }
+    }
+
+    /// Extract a `GeometryHandleRef` from a `Value::GeometryHandle`.
+    /// Returns `None` for any other `Value` variant.
+    pub fn as_geometry_handle_ref(&self) -> Option<GeometryHandleRef> {
+        match self {
+            Value::GeometryHandle {
+                realization_ref,
+                upstream_values_hash,
+                kernel_handle,
+            } => Some(GeometryHandleRef {
+                realization_ref: realization_ref.clone(),
+                upstream_values_hash: *upstream_values_hash,
+                kernel_handle: *kernel_handle,
+            }),
             _ => None,
         }
     }
