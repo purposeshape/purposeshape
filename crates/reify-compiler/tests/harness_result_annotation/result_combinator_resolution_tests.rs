@@ -542,8 +542,7 @@ fn wrap<T, E>(r: Result<T, E>) -> Length { need(r) }
 // ── (k) B14: two Ok constructions through or_else stay clean (γ #8015) ───────
 
 /// [REGRESSION GUARD] PRD docs/prds/v0_6/generic-enum-type-arg-retention.md
-/// §7 B14 (probe fixture
-/// tests/prd-gate/fixtures/getar_or_else_two_ok_clean.ri, inlined here). (pg-drift:allow — source inlined; the file is never read)
+/// §7 B14 (probe fixture `getar_or_else_two_ok_clean.ri`, inlined here).
 /// Once δ types each construction `Result<Length, ?E>`, both arguments bind
 /// `or_else`'s `E` to a placeholder; `unify`'s placeholder rule keeps that from
 /// becoming a type-argument conflict. Clean today, and must stay clean.

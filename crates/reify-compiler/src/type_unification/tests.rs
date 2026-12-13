@@ -608,3 +608,35 @@ fn unify_nested_placeholder_does_not_mask_a_concrete_mismatch() {
         "Length vs Real in the value slot is a genuine conflict"
     );
 }
+
+// The merge walks every constructor the `eq_modulo_placeholders` guard walks, so
+// a placeholder nested under a non-`Applied` head (here `Option`) also takes the
+// known side, and the conflict that follows is order-independent.
+
+fn option_of(inner: Type) -> Type {
+    Type::Option(Box::new(inner))
+}
+
+#[test]
+fn unify_merges_placeholders_nested_under_any_constructor_in_either_order() {
+    let with_placeholder = option_of(result_of(Type::length(), placeholder("E")));
+    let with_string = option_of(result_of(Type::length(), Type::String));
+    let with_int = option_of(result_of(Type::length(), Type::Int));
+    for (first, second) in [
+        (&with_placeholder, &with_string),
+        (&with_string, &with_placeholder),
+    ] {
+        let mut subst = HashMap::new();
+        assert!(unify(&tp("T"), first, &mut subst).is_ok());
+        assert!(unify(&tp("T"), second, &mut subst).is_ok());
+        assert_eq!(
+            subst.get("T"),
+            Some(&with_string),
+            "the known String slot must survive the merge"
+        );
+        assert!(
+            unify(&tp("T"), &with_int, &mut subst).is_err(),
+            "String vs Int in the error slot is a genuine conflict"
+        );
+    }
+}

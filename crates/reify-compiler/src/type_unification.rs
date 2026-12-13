@@ -123,8 +123,11 @@ pub(crate) struct TypeArgConflict {
 
 /// The more informative of two types that are [`eq_modulo_placeholders`]:
 /// an R1 placeholder slot on either side takes the other side's slot.
-/// `Applied` arguments (where R1 placeholders arise) merge slot by slot; any
-/// other shape keeps `existing`.
+///
+/// Walks exactly the constructor pairs `eq_modulo_placeholders` walks, so the
+/// guard and the merge describe one relation. Called only when that guard
+/// holds, so the shapes agree at every level; a leaf pair is equal, and keeps
+/// `existing`.
 fn merge_placeholder_slots(existing: &Type, arg: &Type) -> Type {
     if existing.is_unbound_placeholder() {
         return arg.clone();
@@ -132,15 +135,85 @@ fn merge_placeholder_slots(existing: &Type, arg: &Type) -> Type {
     if arg.is_unbound_placeholder() {
         return existing.clone();
     }
+    let merge = |x: &Type, y: &Type| Box::new(merge_placeholder_slots(x, y));
+    let merge_all = |xs: &[Type], ys: &[Type]| -> Vec<Type> {
+        xs.iter()
+            .zip(ys)
+            .map(|(x, y)| merge_placeholder_slots(x, y))
+            .collect()
+    };
     match (existing, arg) {
+        (Type::List(x), Type::List(y)) => Type::List(merge(x, y)),
+        (Type::Set(x), Type::Set(y)) => Type::Set(merge(x, y)),
+        (Type::Keyed(x), Type::Keyed(y)) => Type::Keyed(merge(x, y)),
+        (Type::Option(x), Type::Option(y)) => Type::Option(merge(x, y)),
+        (Type::Complex(x), Type::Complex(y)) => Type::Complex(merge(x, y)),
+        (Type::Range(x), Type::Range(y)) => Type::Range(merge(x, y)),
+        (Type::Map(xk, xv), Type::Map(yk, yv)) => Type::Map(merge(xk, yk), merge(xv, yv)),
+        (
+            Type::Field {
+                domain: xd,
+                codomain: xc,
+            },
+            Type::Field {
+                domain: yd,
+                codomain: yc,
+            },
+        ) => Type::Field {
+            domain: merge(xd, yd),
+            codomain: merge(xc, yc),
+        },
+        (
+            Type::Function {
+                params: xp,
+                return_type: xr,
+            },
+            Type::Function {
+                params: yp,
+                return_type: yr,
+            },
+        ) => Type::Function {
+            params: merge_all(xp, yp),
+            return_type: merge(xr, yr),
+        },
+        (Type::Point { n, quantity: xq }, Type::Point { quantity: yq, .. }) => Type::Point {
+            n: *n,
+            quantity: merge(xq, yq),
+        },
+        (Type::Vector { n, quantity: xq }, Type::Vector { quantity: yq, .. }) => Type::Vector {
+            n: *n,
+            quantity: merge(xq, yq),
+        },
+        (
+            Type::Tensor {
+                rank,
+                n,
+                quantity: xq,
+            },
+            Type::Tensor { quantity: yq, .. },
+        ) => Type::Tensor {
+            rank: *rank,
+            n: *n,
+            quantity: merge(xq, yq),
+        },
+        (Type::Matrix { m, n, quantity: xq }, Type::Matrix { quantity: yq, .. }) => {
+            Type::Matrix {
+                m: *m,
+                n: *n,
+                quantity: merge(xq, yq),
+            }
+        }
+        (Type::Union(xs), Type::Union(ys)) => Type::Union(merge_all(xs, ys)),
         (Type::Applied { name, args: xs }, Type::Applied { args: ys, .. }) => Type::Applied {
             name: name.clone(),
-            args: xs
-                .iter()
-                .zip(ys)
-                .map(|(x, y)| merge_placeholder_slots(x, y))
-                .collect(),
+            args: merge_all(xs, ys),
         },
+        (Type::Projection { base: xb, member }, Type::Projection { base: yb, .. }) => {
+            Type::Projection {
+                base: merge(xb, yb),
+                member: member.clone(),
+            }
+        }
         _ => existing.clone(),
     }
 }

@@ -2147,9 +2147,9 @@ structure def Root {
 /// Before task 5465 this passed for the WRONG reason — the whole enum family was
 /// absent from `general_leaf_param_family_is_validated`, so every enum-typed
 /// param fell through silently, including genuine mismatches. It now passes
-/// because the general concrete-leaf arm short-circuits on
-/// `enum_types_compatible`, exactly as `variant_construct.rs:325` already
-/// does — a targeted erasure tolerance, not a blanket family bypass (probe
+/// because `type_acceptance::enum_verdict` judges enum params through
+/// `enum_types_compatible`, the same oracle `compile_variant_construct`'s
+/// payload check uses — a targeted erasure tolerance, not a blanket family bypass (probe
 /// `enum_param_given_wrong_enum_errors_arg_type_mismatch` below is the fence).
 #[test]
 fn generic_enum_param_given_erased_variant_stays_clean() {

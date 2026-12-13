@@ -194,7 +194,8 @@ pub fn implicitly_converts_to(from: &Type, to: &Type) -> bool {
 ///
 /// Returns `true` when `arg_ty` can be used where `param_ty` is declared, under
 /// any of the following rules:
-/// - **Identity**: `param_ty == arg_ty` (delegated to `implicitly_converts_to`).
+/// - **Identity**: placeholder-aware equality, `eq_modulo_placeholders`
+///   (delegated to `implicitly_converts_to`).
 /// - **Int→Real widening**: whole-number literals parse as `Int` and must be
 ///   accepted where `Real` is annotated (e.g. `let x : Real = 42` at
 ///   `conformance.rs:591`).
