@@ -50,12 +50,13 @@ use reify_core::identity::{
 
 // ── instance_path ────────────────────────────────────────────────────────────
 use reify_core::{
-    AutoAnchor, AutoSite, AutoSiteSegment, CallChain, DefinitionName, InstancePath,
-    InstancePathError, ModuleName, PathElement, PathKey, PathName, PathStep,
+    AutoAnchor, AutoSite, AutoSiteSegment, CallChain, ChainLink, DefinitionName, ElementKey,
+    InstancePath, InstancePathError, ModuleName, PathElement, PathKey, PathName, PathStep,
 };
 use reify_core::instance_path::{
     AutoAnchor as AutoAnchorMod, AutoSite as AutoSiteMod, AutoSiteSegment as AutoSiteSegmentMod,
-    CallChain as CallChainMod, DefinitionName as DefinitionNameMod,
+    CallChain as CallChainMod, ChainLink as ChainLinkMod, DefinitionName as DefinitionNameMod,
+    ElementKey as ElementKeyMod,
     InstancePath as InstancePathMod, InstancePathError as InstancePathErrorMod,
     ModuleName as ModuleNameMod, PathElement as PathElementMod, PathKey as PathKeyMod,
     PathName as PathNameMod, PathStep as PathStepMod,
@@ -243,6 +244,10 @@ fn instance_path_flat_and_module_path() {
     let _: fn() -> Option<AutoSiteSegmentMod> = || None;
     let _: fn() -> Option<CallChain> = || None;
     let _: fn() -> Option<CallChainMod> = || None;
+    let _: fn() -> Option<ChainLink> = || None;
+    let _: fn() -> Option<ChainLinkMod> = || None;
+    let _: fn() -> Option<ElementKey> = || None;
+    let _: fn() -> Option<ElementKeyMod> = || None;
     let _: fn() -> Option<DefinitionName> = || None;
     let _: fn() -> Option<DefinitionNameMod> = || None;
     let _: fn() -> Option<InstancePath> = || None;
