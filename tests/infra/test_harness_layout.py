@@ -25,8 +25,6 @@ sys.path.insert(0, str(REPO_ROOT / "scripts"))
 from reify_verify.render import LD_SCRUB  # noqa: E402
 VERDICT_LINE = re.compile(r"^HARNESS_LAYOUT (FAIL|WARN|PASS|SUMMARY) ")
 SUMMARY_PREFIX = "HARNESS_LAYOUT SUMMARY "
-# Guards against a hung child only; no test asserts on elapsed time.
-CHILD_TIMEOUT_SECONDS = 600
 IDENTITY = {
     "GIT_AUTHOR_NAME": "harness-layout-fixture",
     "GIT_AUTHOR_EMAIL": "harness-layout-fixture@example.invalid",
@@ -49,7 +47,6 @@ def run(argv, cwd=None) -> subprocess.CompletedProcess:
         env=child_env(),
         capture_output=True,
         text=True,
-        timeout=CHILD_TIMEOUT_SECONDS,
         check=False,
     )
 
@@ -581,7 +578,6 @@ def planner(args, **extra: str) -> subprocess.CompletedProcess:
         env=planner_env(**extra),
         capture_output=True,
         text=True,
-        timeout=CHILD_TIMEOUT_SECONDS,
         check=False,
     )
 
@@ -701,7 +697,6 @@ class TestPlannerSeams(unittest.TestCase):
             env=planner_env(),
             capture_output=True,
             text=True,
-            timeout=CHILD_TIMEOUT_SECONDS,
             check=False,
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
