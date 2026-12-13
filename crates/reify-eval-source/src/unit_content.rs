@@ -16,7 +16,7 @@ use reify_core::{DefinitionName, InstancePath, PathName, PathStep, Type, ValueCe
 use reify_ir::{CompiledExpr, CompiledExprKind, CompiledFunction};
 
 use crate::module_context::{ModuleContext, ModuleSet};
-use crate::reached_functions::Reached;
+use crate::reached_functions::{Reached, named_in};
 use crate::reference_table::{
     ElementOf, InstanceQuery, Reference, ReferenceRead, ReferenceRoot, ReferenceTable, Roots,
 };
@@ -105,11 +105,18 @@ pub(crate) struct FunctionContents<'m> {
 }
 
 impl<'m> FunctionContents<'m> {
-    fn body(&mut self, function: &'m CompiledFunction) -> Rc<FunctionBody> {
+    /// The body of `function`, which `declaring` declares, with each
+    /// constructor in it naming the definition `declaring` binds its name to.
+    /// A function has one declaring module, so its address keys the body.
+    fn body(
+        &mut self,
+        function: &'m CompiledFunction,
+        declaring: &ModuleContext<'_>,
+    ) -> Rc<FunctionBody> {
         Rc::clone(
             self.bodies
                 .entry(ByAddress(function))
-                .or_insert_with(|| Rc::new(FunctionBody::of(function))),
+                .or_insert_with(|| Rc::new(FunctionBody::of(&named_in(function, declaring)))),
         )
     }
 
@@ -193,7 +200,7 @@ impl<'p, 'm> Callees<'_, 'p, 'm> {
                     continue;
                 }
                 self.reached.push((function, declaring));
-                let body = self.functions.body(function);
+                let body = self.functions.body(function, declaring);
                 self.contents
                     .push(self.functions.content(function, &body, self.own));
                 for written in body.expressions() {
