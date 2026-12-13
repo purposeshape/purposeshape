@@ -536,7 +536,8 @@ structure S {
 }
 
 #[test]
-fn all_constraints_yields_top_level_then_each_groups_where_then_else_constraints_with_their_guard() {
+fn all_constraints_yields_top_level_then_each_groups_where_then_else_constraints_with_their_guard()
+{
     let source = r#"
 structure S {
     param cond : Bool = true
@@ -568,7 +569,8 @@ structure S {
         .map(|item| {
             (
                 item.constraint.id.clone(),
-                item.guard.map(|g| (g.arm, g.group.guard_value_cell.clone())),
+                item.guard
+                    .map(|g| (g.arm, g.group.guard_value_cell.clone())),
             )
         })
         .collect();

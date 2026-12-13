@@ -5291,17 +5291,6 @@ struct GeometryRealizationSink<'a> {
     guarded_groups: &'a mut Vec<CompiledGuardedGroup>,
 }
 
-/// Which arm of a `where`/`else` group a member was declared in.
-///
-/// Only the POLARITY travels with the recursion — the guard CELL is looked up
-/// per-member via `CompilationScope::resolve_guard`, which already yields the
-/// innermost group a member belongs to.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum GuardArm {
-    Where,
-    Else,
-}
-
 /// Recursively emit `RealizationDecl`s for Solid-typed geometry params inside
 /// guarded groups at any nesting depth.
 ///
