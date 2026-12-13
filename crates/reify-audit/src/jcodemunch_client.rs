@@ -2752,6 +2752,39 @@ mod tests {
         );
     }
 
+    /// #7066 A(1): a `///` marker is a G-allow marker here exactly as it is
+    /// for the orphan script.
+    #[test]
+    fn extract_suppression_reads_a_triple_slash_g_allow() {
+        let src = ["/// G-allow: reason", "pub fn f() {}"].map(String::from);
+        let found = extract_suppression(&src, 2).expect("line 2 is in range");
+        assert_eq!(found.g_allow_marker, Some("reason".to_string()));
+    }
+
+    #[test]
+    fn extract_suppression_trims_a_g_allow_body() {
+        let src = ["// G-allow: reason   ", "pub fn f() {}"].map(String::from);
+        let found = extract_suppression(&src, 2).expect("line 2 is in range");
+        assert_eq!(found.g_allow_marker, Some("reason".to_string()));
+    }
+
+    /// In the build its predicate selects, a `cfg_attr` allow opts the item
+    /// out of dead-code warnings just as a plain `#[allow(dead_code)]` does.
+    #[test]
+    fn extract_suppression_reads_a_cfg_attr_dead_code_allow() {
+        let src = ["#[cfg_attr(not(test), allow(dead_code))]", "pub fn f() {}"].map(String::from);
+        let found = extract_suppression(&src, 2).expect("line 2 is in range");
+        assert!(found.has_allow_dead_code);
+    }
+
+    /// An inner attribute cannot precede an item, so it ends the block.
+    #[test]
+    fn extract_suppression_stops_at_an_inner_attribute() {
+        let src = ["// G-allow: r", "#![allow(x)]", "pub fn f() {}"].map(String::from);
+        let found = extract_suppression(&src, 3).expect("line 3 is in range");
+        assert_eq!(found.g_allow_marker, None);
+    }
+
     // ------------------------------------------------------------------
     // step-6 / step-7: extract_suppression totality guard, IN-range boundary
     //
