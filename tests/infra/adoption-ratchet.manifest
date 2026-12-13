@@ -176,8 +176,8 @@ native-cfg-gate-test-support | ^[^/]*has_(occt|gmsh|openvdb) | crates/reify-test
 bespoke-kernel-double-eval | ^ *impl(<[^>]*>)? +([A-Za-z_:]+::)?GeometryKernel for  | crates/reify-eval/**/*.rs | 31 | δ₇ #8964
 bespoke-kernel-double-geometry | ^ *impl(<[^>]*>)? +([A-Za-z_:]+::)?GeometryKernel for  | crates/reify-geometry/**/*.rs | 2 | δ₇ #8964
 bespoke-kernel-double-mesh-morph | ^ *impl(<[^>]*>)? +([A-Za-z_:]+::)?GeometryKernel for  | crates/reify-mesh-morph/**/*.rs | 3 | δ₇ #8964
-# reify-audit-peer-detector-import: a detector module reaches a peer detector's items only through a lower module; scan_util's in-file test references are the 4 the ceiling admits.
-reify-audit-peer-detector-import | crate::(ptodo|pdssentinel|pdiag|pdoccover|pdcheck|pcite|pprdstatus|plinecite):: | crates/reify-audit/src/**/*.rs | 4 | ε #8811
+# reify-audit-peer-detector-import: a detector module reaches a peer detector's items only through a lower module; scan_util's 2 remaining in-file pdssentinel test references are the 2 the ceiling admits.
+reify-audit-peer-detector-import | crate::(ptodo|pdssentinel|pdiag|pdoccover|pdcheck|pcite|pprdstatus|plinecite):: | crates/reify-audit/src/**/*.rs | 2 | ε #8811
 # check-and-lower-macro: one leaf-refusal combinator, Lowering::lower_guarded (docs/prds/v0_6/syntax-lowering-contract.md §6.2).
 check-and-lower-macro | check_and_lower![(] | crates/reify-syntax/src/ts_parser.rs | 0 | γ #9346
 # pending-annotations-bookkeeping: member-list annotation bookkeeping lives once, in Lowering::lower_member_list (syntax-lowering-contract.md §6.3); lower_source_file keeps its own.

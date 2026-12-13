@@ -2206,8 +2206,9 @@ mod tests {
     /// `None` — which is what makes `allow-missing-reason` fall out naturally.
     ///
     /// The blank-body rejection is `scan_util::allow_marker_body`'s own
-    /// contract, and PTODO's G-allow grammar deliberately does NOT share it:
-    /// `scan_util`'s `g_allow_grammar_deliberately_diverges_from_shared_marker_body`
+    /// contract, and the G-allow grammar (`source_shape::g_allow_body`)
+    /// deliberately does NOT share it: `source_shape`'s
+    /// `g_allow_grammar_deliberately_diverges_from_shared_marker_body`
     /// measures `// G-allow: -` keeping its body there and losing it here.
     #[test]
     fn allow_marker_reason_none_for_blank_body() {

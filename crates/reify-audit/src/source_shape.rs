@@ -461,19 +461,57 @@ pub fn test_regions(content: &str, policy: TestRegionPolicy, mode: BraceMode) ->
     regions
 }
 
-/// The body of a `// G-allow:` marker line.
-pub fn g_allow_body(_line: &str) -> Option<&str> {
-    None
+/// The body of `line` when the WHOLE line is a G-allow marker comment, or
+/// `None`.
+///
+/// After leading whitespace the line opens with `//` or `///` (never `//!`,
+/// never `////`), then optional whitespace, then the `G-allow:` token. The
+/// body is the rest of the line trimmed at both ends, and must be non-blank;
+/// `// G-allow: -` keeps `-` as its body. A marker trailing code or an
+/// attribute, a `/* */` marker and a prose mention inside a doc line are not
+/// markers: a marker is a whole comment, never a substring of one.
+/// `scripts/audit-orphan-producers.sh` applies the same line grammar, and
+/// `tests/infra/fixtures/g_allow_grammar.txt` holds both readers to it.
+pub fn g_allow_body(line: &str) -> Option<&str> {
+    let comment = line.trim_start().strip_prefix("//")?;
+    let comment = match comment.strip_prefix('/') {
+        Some(doc) if doc.starts_with('/') => return None,
+        Some(doc) => doc,
+        None if comment.starts_with('!') => return None,
+        None => comment,
+    };
+    let body = comment.trim_start().strip_prefix("G-allow:")?.trim();
+    (!body.is_empty()).then_some(body)
 }
 
-/// The attribute-and-comment block directly above a declaration.
+/// The block of attribute and comment lines directly above a declaration:
+/// the longest tail of `above` (the lines before the declaration, in order)
+/// whose every line opens, after leading whitespace, with `#[` or `//`
+/// (`///` and `//!` included).
+///
+/// A blank line, a code line, an inner attribute `#![` (which cannot precede
+/// an item) or the continuation of a multi-line attribute ends the block, so
+/// nothing beyond one of them can govern the declaration.
 pub fn leading_block<S: AsRef<str>>(above: &[S]) -> &[S] {
-    &above[above.len()..]
+    let start = above
+        .iter()
+        .rposition(|line| {
+            let head = line.as_ref().trim_start();
+            !(head.starts_with("#[") || head.starts_with("//"))
+        })
+        .map_or(0, |end| end + 1);
+    &above[start..]
 }
 
-/// The G-allow marker body governing the declaration below `above`.
+/// The body of the G-allow marker governing the declaration below `above`:
+/// the [`g_allow_body`] nearest the declaration within its
+/// [`leading_block`], so a marker may sit above the declaration's doc
+/// comment and attributes.
 pub fn g_allow_marker_for<S: AsRef<str>>(above: &[S]) -> Option<&str> {
-    leading_block(above).first().map(|line| line.as_ref())
+    leading_block(above)
+        .iter()
+        .rev()
+        .find_map(|line| g_allow_body(line.as_ref()))
 }
 
 #[cfg(test)]
