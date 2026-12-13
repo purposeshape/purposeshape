@@ -4572,6 +4572,7 @@ dependencies = [
  "reify-syntax",
  "reify-test-support",
  "serde",
+ "tempfile",
  "toml 0.8.2",
  "tree-sitter",
  "tree-sitter-reify",

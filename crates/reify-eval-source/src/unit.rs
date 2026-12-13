@@ -43,6 +43,7 @@ pub struct Unit {
     /// through one that does.
     pub functions: Arc<[CompiledFunction]>,
     pub(crate) unresolved_call: Option<String>,
+    pub(crate) indistinguishable_functions: Option<String>,
     /// The unit's expression, where a report about what it reads points.
     pub(crate) span: SourceSpan,
 }
@@ -112,6 +113,14 @@ impl Unit {
     /// in source of that name. Evaluated, it would answer undefined.
     pub fn unresolved_call(&self) -> Option<&str> {
         self.unresolved_call.as_deref()
+    }
+
+    /// The name two functions written in source that the tree reaches
+    /// share, with the same parameter types, declared by different modules.
+    /// reify-expr looks a call up by name and argument types, so it would
+    /// call one of them for both.
+    pub fn indistinguishable_functions(&self) -> Option<&str> {
+        self.indistinguishable_functions.as_deref()
     }
 }
 

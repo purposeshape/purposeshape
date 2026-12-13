@@ -28,6 +28,22 @@ pub(crate) fn compiled(source: &str) -> DefinitionList {
         .definitions
 }
 
+/// The definition list of `entry`, compiled as the entry file `main.ri` of a
+/// fresh directory that holds each `(file name, source)` of `imported` beside
+/// it.
+pub(crate) fn compiled_with_imports(entry: &str, imported: &[(&str, &str)]) -> DefinitionList {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    for (file, source) in imported {
+        std::fs::write(dir.path().join(file), source)
+            .unwrap_or_else(|e| panic!("{file} written: {e}"));
+    }
+    let main = dir.path().join("main.ri");
+    std::fs::write(&main, entry).expect("main.ri written");
+    compile_entry(&main, entry)
+        .unwrap_or_else(|refusal| panic!("the second output lowers {entry:?}: {refusal:?}"))
+        .definitions
+}
+
 /// The definition `name` of the entry module.
 pub(crate) fn in_entry(name: &str) -> DefinitionName {
     DefinitionName::new(None, PathName::new(name).expect("an identifier"))

@@ -18,7 +18,7 @@ use crate::definition_list::{Definition, DefinitionForm, LoweredDefinition};
 use crate::member_kind::MemberKind;
 use crate::member_table::{DeclaredType, LoweredTable, Member, MemberTable, Visibility};
 use crate::module_context::{ModuleContext, ModuleSet};
-use crate::reached_functions::ReachedFunctions;
+use crate::reached_functions::{self, ReachedFunctions};
 use crate::reference_table::{self, ForbiddenReads, MemberView, Roots, Standing, Tables};
 use crate::specialisation_reports::report_unrepeated;
 use crate::structure_names::StructureNames;
@@ -246,6 +246,7 @@ fn finished<'m>(
         sites,
         functions: reached.of_unit(&walked.reached),
         unresolved_call: walked.unresolved_call,
+        indistinguishable_functions: reached_functions::indistinguishable(&walked.reached),
         span,
     }
 }
