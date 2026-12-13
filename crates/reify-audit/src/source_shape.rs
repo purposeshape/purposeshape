@@ -259,6 +259,11 @@ pub enum CommentSyntax {
     /// `#` line comments and no blocks: shell, Python, TOML, YAML. A `#`
     /// starts a comment at the line start or after whitespace, outside a
     /// `'…'` / `"…"` string; `${#arr[@]}`, `"a#b"` and `$#` stay code.
+    ///
+    /// That is the shell and YAML rule. Python and TOML also open a comment
+    /// at a `#` glued to code (`x=1#c`), and Python escapes quotes inside
+    /// `'…'` too; this leader reads neither, so a `.py` or `.toml` line of
+    /// either shape lexes differently here than in its own language.
     Hash,
 }
 
@@ -1196,6 +1201,23 @@ mod tests {
                 "{line:?}"
             );
         }
+    }
+
+    /// KNOWN LIMITATION, pinned so a consumer of `.py` / `.toml` views
+    /// starts from the measured grammar: Python and TOML read `#c` in
+    /// `x=1#c` as a comment, and Python reads `'it\'s # x'` as one string;
+    /// the shell leader reads the first as all code and splits the second.
+    #[test]
+    fn hash_leader_keeps_the_shell_rule_under_python_and_toml() {
+        for path in ["scripts/a.py", "Cargo.toml"] {
+            let syntax = CommentSyntax::for_path(path).expect("a mapped extension");
+            assert_eq!(views("x=1#c", syntax), vec![pair("x=1#c", "")], "{path}");
+        }
+        let python = CommentSyntax::for_path("scripts/a.py").expect("a mapped extension");
+        assert_eq!(
+            views("s = 'it\\'s # x'", python),
+            vec![pair("s = 'it\\'s ", "# x'")]
+        );
     }
 
     #[test]
