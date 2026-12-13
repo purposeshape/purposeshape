@@ -8,6 +8,7 @@ use reify_compiler::program::CompiledProgram;
 use reify_eval_source::SourceRefusal;
 
 use crate::compiles::{self, Compile, Existing, Guarded};
+use crate::definitions;
 use crate::meaning::{self, MeaningTest};
 use crate::own_diagnostics::{Attribution, Refusal};
 use crate::rulings::{Ruling, ruling};
@@ -66,7 +67,6 @@ impl Category {
 /// How many tracked files fall in each category.
 #[derive(Debug, Default)]
 pub struct Census {
-    pub tracked: usize,
     counts: BTreeMap<Category, usize>,
 }
 
@@ -75,13 +75,12 @@ impl Census {
         self.counts.get(&category).copied().unwrap_or(0)
     }
 
-    /// The counts of every category, added up.
-    pub fn sum(&self) -> usize {
+    /// The files counted, each in its one category.
+    pub fn tracked(&self) -> usize {
         self.counts.values().sum()
     }
 
     fn add(&mut self, category: Category) {
-        self.tracked += 1;
         *self.counts.entry(category).or_default() += 1;
     }
 }
@@ -248,11 +247,11 @@ fn outcome(
 /// The tests the file at `path` meets, names looked up in `program`, the
 /// existing compile of it; read on a thread with a large stack.
 fn meaning(path: &Path, text: &str, program: Option<Box<CompiledProgram>>) -> Meaning {
-    let (owned_path, owned_text) = (path.to_path_buf(), text.to_owned());
+    let owned_text = text.to_owned();
     let read = compiles::guarded(move || {
-        let parsed = compiles::parse(&owned_path, &owned_text);
+        let parsed = compiles::parse(&owned_text);
         meaning::meets(&parsed, &owned_text, &|written_type| {
-            compiles::declared_names(program.as_deref(), written_type)
+            definitions::declared_names(program.as_deref(), written_type)
         })
     });
     match read {

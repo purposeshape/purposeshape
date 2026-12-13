@@ -16,6 +16,7 @@ use reify_core::{Diagnostic, DiagnosticCode, Severity};
 use reify_eval_source::SourceOutput;
 
 use crate::compiles::{self, Existing, Guarded};
+use crate::lines::line_of;
 
 /// One error of the second output that belongs to a file's own text.
 #[derive(Debug, Clone)]
@@ -37,12 +38,6 @@ impl Refusal {
             message: diagnostic.message.clone(),
         }
     }
-}
-
-/// The 1-based line of byte `offset` in `text`.
-pub fn line_of(text: &str, offset: usize) -> Option<usize> {
-    let before = text.as_bytes().get(..offset)?;
-    Some(1 + before.iter().filter(|byte| **byte == b'\n').count())
 }
 
 /// What tells two diagnostics apart for subtraction.
@@ -77,11 +72,17 @@ pub struct Attribution {
 }
 
 impl Attribution {
-    /// The standard library's errors are those of an empty entry.
+    /// The standard library's errors are those of an empty entry. With no
+    /// second output of an empty entry there is no baseline, and no sweep.
     pub fn new() -> Self {
         let baseline = match compiles::second(Path::new("empty.ri"), "") {
             Guarded::Returned(Ok(output)) => errors(&output).cloned().collect(),
-            Guarded::Returned(Err(_)) | Guarded::Panicked(_) => Vec::new(),
+            Guarded::Returned(Err(refusal)) => {
+                panic!("the second output refuses an empty entry: {refusal:?}")
+            }
+            Guarded::Panicked(message) => {
+                panic!("the second output of an empty entry panicked: {message}")
+            }
         };
         Self {
             baseline,
@@ -143,7 +144,8 @@ impl Attribution {
     }
 
     /// The own errors of the user module at `path`, whose text is `text`,
-    /// compiled as an entry.
+    /// compiled as an entry. When its second output refuses or panics it has
+    /// none: nothing is subtracted, so its errors stay listed on the entry.
     fn module_own(&mut self, path: &Path, text: &str) -> Vec<Key> {
         let canonical = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
         if let Some(own) = self.modules.get(&canonical) {

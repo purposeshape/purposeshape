@@ -29,7 +29,7 @@ fn census(out: &mut String, sweep: &Sweep, commit: &str) {
     let _ = writeln!(out, "## Census\n");
     let _ = writeln!(out, "Swept at commit `{commit}`.\n");
     let _ = writeln!(out, "| Tracked `.ri` files | Count |\n|---|---|");
-    let _ = writeln!(out, "| all tracked | {} |", sweep.census.tracked);
+    let _ = writeln!(out, "| all tracked | {} |", sweep.census.tracked());
     for category in Category::ALL {
         let _ = writeln!(
             out,

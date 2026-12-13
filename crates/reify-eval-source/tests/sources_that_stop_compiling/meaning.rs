@@ -4,12 +4,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use reify_ast::{
-    Declaration, Expr, ExprKind, FnDef, MatchPattern, MemberDecl, ParsedModule, SubDecl,
-    walk_all_member_bodies,
+    Declaration, Expr, ExprKind, FieldSource, FnDef, MatchPattern, MemberDecl, ParsedModule,
+    SubDecl, walk_all_member_bodies,
 };
 use reify_core::SourceSpan;
 
-use crate::own_diagnostics::line_of;
+use crate::lines::line_of;
 
 /// A syntactic test that a file's meaning may change on the second output.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -70,26 +70,7 @@ pub fn meets(
         found: BTreeMap::new(),
     };
     for declaration in &parsed.declarations {
-        match declaration {
-            Declaration::Structure(s) => finder.body(&s.members),
-            Declaration::Occurrence(o) => finder.body(&o.members),
-            Declaration::Trait(t) => finder.body(&t.members),
-            Declaration::Purpose(p) => {
-                finder.body(&p.members);
-                for structure in &p.structures {
-                    finder.body(&structure.members);
-                }
-            }
-            Declaration::Function(f) => finder.function(f),
-            Declaration::Constraint(c) => {
-                c.params
-                    .iter()
-                    .flat_map(|param| &param.default)
-                    .chain(&c.predicates)
-                    .for_each(|expr| finder.expr(expr));
-            }
-            _ => {}
-        }
+        finder.declaration(declaration);
     }
     finder
         .found
@@ -108,6 +89,45 @@ impl Finder<'_> {
     fn meet(&mut self, test: MeaningTest, span: SourceSpan) {
         if let Some(line) = line_of(self.text, span.start as usize) {
             self.found.entry(test).or_default().insert(line);
+        }
+    }
+
+    /// Every expression `declaration` holds, outside its annotations.
+    fn declaration(&mut self, declaration: &Declaration) {
+        match declaration {
+            Declaration::Structure(s) => self.body(&s.members),
+            Declaration::Occurrence(o) => self.body(&o.members),
+            Declaration::Trait(t) => self.body(&t.members),
+            Declaration::Purpose(p) => {
+                self.body(&p.members);
+                for structure in &p.structures {
+                    self.body(&structure.members);
+                }
+                self.exprs(p.defaults.iter().map(|default| &default.value));
+            }
+            Declaration::Function(f) => self.function(f),
+            Declaration::Constraint(c) => {
+                let defaults = c.params.iter().flat_map(|param| &param.default);
+                self.exprs(defaults.chain(&c.predicates));
+            }
+            Declaration::Field(f) => match &f.source {
+                FieldSource::Analytical { expr } | FieldSource::Composed { expr } => {
+                    self.expr(expr);
+                }
+                FieldSource::Sampled { config } => self.exprs(config.iter().map(|(_, expr)| expr)),
+                FieldSource::Imported { .. } => {}
+            },
+            Declaration::Joint(j) => {
+                let defaults = j.params.iter().flat_map(|param| &param.default);
+                let ranges = j.dof.iter().flat_map(|field| &field.range);
+                self.exprs(defaults.chain(ranges).chain(&j.body));
+            }
+            Declaration::Default(d) => self.expr(&d.value),
+            Declaration::Unit(u) => self.exprs(u.conversion.iter().chain(&u.offset)),
+            Declaration::Import(_)
+            | Declaration::Enum(_)
+            | Declaration::TypeAlias(_)
+            | Declaration::Module(_) => {}
         }
     }
 
@@ -187,6 +207,10 @@ impl Finder<'_> {
                 }
             }
         }
+    }
+
+    fn exprs<'e>(&mut self, exprs: impl IntoIterator<Item = &'e Expr>) {
+        exprs.into_iter().for_each(|expr| self.expr(expr));
     }
 
     fn expr(&mut self, expr: &Expr) {

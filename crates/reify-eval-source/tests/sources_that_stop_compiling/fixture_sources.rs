@@ -94,6 +94,12 @@ const T1: &str = "structure def Box {\n    \
                       let c = constrained(w)\n\
                   }\n";
 
+/// `partially_determined` of a parameter, at line 3.
+const T1_PARTIALLY_DETERMINED: &str = "structure def Box {\n    \
+                                           param w : Length = 3mm\n    \
+                                           constraint !partially_determined(w)\n\
+                                       }\n";
+
 /// A function, at line 1.
 const T2: &str = "fn five(x : Length) -> Length { 5mm }\n\
                   \n\
@@ -107,6 +113,13 @@ const T3: &str = "structure def Box {\n    \
                       let names = self.children\n\
                   }\n";
 
+/// `self.members` at line 3 and `self.descendants` at line 4.
+const T3_MEMBERS_DESCENDANTS: &str = "structure def Box {\n    \
+                                          param w : Length = 3mm\n    \
+                                          constraint forall m in self.members: determined(m)\n    \
+                                          constraint forall m in self.descendants: determined(m)\n\
+                                      }\n";
+
 const PLATE: &str = "structure def Plate {\n    \
                          param t : Length = 3mm\n\
                      }\n\
@@ -117,12 +130,43 @@ const T4: &str = "structure def Asm {\n    \
                       sub p : Plate { constraint t >= 1mm }\n\
                   }\n";
 
+/// An assignment with a guard in a sub's braces, at line 7.
+const T4_GUARDED_ASSIGNMENT: &str = "structure def Asm {\n    \
+                                         param thick : Bool = false\n    \
+                                         sub p : Plate { t = 5mm where thick }\n\
+                                     }\n";
+
 /// A bare name in the braces that both the writer and `Plate` declare, at
 /// line 7.
 const T5: &str = "structure def Asm {\n    \
                       param t : Length = 10mm\n    \
                       sub q : Plate { t = t / 2 }\n\
                   }\n";
+
+/// A library that declares `Plate`, read through an import.
+const T5_IMPORT_LIB: &str = "pub structure def Plate {\n    \
+                                 param t : Length = 3mm\n\
+                             }\n";
+
+/// A bare name in the braces that the writer and the imported `Plate`
+/// declare, at line 5.
+const T5_IMPORT_MAIN: &str = "import lib\n\
+                              \n\
+                              structure def Asm {\n    \
+                                  param t : Length = 10mm\n    \
+                                  sub q : Plate { t = t / 2 }\n\
+                              }\n";
+
+/// A name `Counter` declares, read in the braces only as a lambda's own
+/// parameter.
+const LAMBDA_BINDER: &str = "structure def Counter {\n    \
+                                 param n : Real = 1.0\n\
+                             }\n\
+                             \n\
+                             structure def Asm {\n    \
+                                 param m : Real = 2.0\n    \
+                                 sub c : Counter { n = single(flat_map([m], |n| [n])) }\n\
+                             }\n";
 
 /// A guarded sub on its own line, at line 7.
 const T6: &str = "structure def Fan {\n    \
@@ -133,6 +177,37 @@ const T6: &str = "structure def Fan {\n    \
                       param needs_fan : Bool = false\n    \
                       sub fan : Fan where needs_fan\n\
                   }\n";
+
+/// A sub in a `where` block's branch at line 8, and in its `else` branch at
+/// line 10. The existing compile refuses a sub in a `where` block.
+const T6_WHERE_BLOCK: &str = "structure def Fan {\n    \
+                                  param rpm : Real = 1200\n\
+                              }\n\
+                              \n\
+                              structure def Case {\n    \
+                                  param needs_fan : Bool = false\n    \
+                                  where needs_fan {\n        \
+                                      sub fan : Fan\n    \
+                                  } else {\n        \
+                                      sub spare : Fan\n    \
+                                  }\n\
+                              }\n";
+
+/// A sub in each arm of a `match`, at lines 10 and 11; every arm declares
+/// the one name.
+const T6_MATCH_ARM: &str = "enum Size { Small, Large }\n\
+                            \n\
+                            structure def Fan {\n    \
+                                param rpm : Real = 1200\n\
+                            }\n\
+                            \n\
+                            structure def Case {\n    \
+                                param size : Size = Size.Small\n    \
+                                match size {\n        \
+                                    Small => sub fan : Fan,\n        \
+                                    Large => sub fan : Fan\n    \
+                                }\n\
+                            }\n";
 
 /// Braces holding one assignment that reads a name only the writer declares.
 const NONE: &str = "structure def Asm {\n    \
@@ -206,17 +281,48 @@ pub fn part_one() -> Vec<Fixture> {
     .collect()
 }
 
-/// One file per syntactic test of part 2, one that meets none, and one that
-/// meets a test and is also in part 1.
+/// A file that meets T6 only through a `where` block, which the existing
+/// compile refuses.
+pub fn where_block() -> Fixture {
+    Fixture::new(
+        "t6_where_block.ri",
+        T6_WHERE_BLOCK,
+        Category::ExistingRefusesSecondAccepts,
+    )
+}
+
+/// One file per syntactic test of part 2 and per way of meeting it, files
+/// that meet none, one that meets a test and is also in part 1, and one the
+/// existing compile refuses.
 pub fn part_two() -> Vec<Fixture> {
     let with_plate = |body: &str| format!("{PLATE}{body}");
     vec![
         Fixture::new("t1_constrained.ri", T1, Category::BothAccept),
+        Fixture::new(
+            "t1_partially_determined.ri",
+            T1_PARTIALLY_DETERMINED,
+            Category::BothAccept,
+        ),
         Fixture::new("t2_function.ri", T2, Category::BothAccept),
         Fixture::new("t3_reflective.ri", T3, Category::BothAccept),
+        Fixture::new(
+            "t3_members_descendants.ri",
+            T3_MEMBERS_DESCENDANTS,
+            Category::BothAccept,
+        ),
         Fixture::new("t4_braces.ri", with_plate(T4), Category::BothAccept),
+        Fixture::new(
+            "t4_guarded_assignment.ri",
+            with_plate(T4_GUARDED_ASSIGNMENT),
+            Category::BothAccept,
+        ),
         Fixture::new("t5_bare_name.ri", with_plate(T5), Category::BothAccept),
+        Fixture::new("t5_import/lib.ri", T5_IMPORT_LIB, Category::BothAccept),
+        Fixture::new("t5_import/main.ri", T5_IMPORT_MAIN, Category::BothAccept),
+        Fixture::new("t5_lambda_binder.ri", LAMBDA_BINDER, Category::BothAccept),
         Fixture::new("t6_guarded_sub.ri", T6, Category::BothAccept),
+        where_block(),
+        Fixture::new("t6_match_arm.ri", T6_MATCH_ARM, Category::BothAccept),
         Fixture::new("none.ri", with_plate(NONE), Category::BothAccept),
         Fixture::new(
             "part_one_with_a_function.ri",

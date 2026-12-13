@@ -12,6 +12,7 @@ use crate::fixture_sources::{Fixture, census, part_one, part_two, union};
 use crate::fixture_tree::fixture_repo;
 use crate::report;
 use crate::sweep::{Category, Sweep, sweep};
+use crate::tracked;
 
 const OUT_VARIABLE: &str = "REIFY_SOURCES_SWEEP_OUT";
 
@@ -27,12 +28,12 @@ fn the_workspace_list(out: &Path) {
     let root = workspace_root();
     let commit = head_commit(root);
     let sweep = sweep(root);
-    assert_census_sums(&sweep);
+    assert_every_tracked_file_counted(root, &sweep);
     std::fs::write(out, report::render(&sweep, &commit))
         .unwrap_or_else(|e| panic!("cannot write {}: {e}", out.display()));
     println!(
         "{} tracked files swept at {commit}; the list is in {}",
-        sweep.census.tracked,
+        sweep.census.tracked(),
         out.display()
     );
 }
@@ -49,11 +50,13 @@ fn head_commit(root: &Path) -> String {
         .to_owned()
 }
 
-fn assert_census_sums(sweep: &Sweep) {
+/// The census counts as many files as git's index lists under `root`,
+/// listed again apart from the sweep.
+fn assert_every_tracked_file_counted(root: &Path, sweep: &Sweep) {
     assert_eq!(
-        sweep.census.sum(),
-        sweep.census.tracked,
-        "every tracked file falls in exactly one category"
+        sweep.census.tracked(),
+        tracked::tracked_ri_paths(root).len(),
+        "the census counts every tracked file once"
     );
 }
 
@@ -61,7 +64,7 @@ fn the_fixture_list() {
     let files = union([census(), part_one(), part_two()]);
     let repo = fixture_repo(&files.iter().map(Fixture::source).collect::<Vec<_>>());
     let sweep = sweep(repo.path());
-    assert_census_sums(&sweep);
+    assert_every_tracked_file_counted(repo.path(), &sweep);
     let tagged = |category| {
         files
             .iter()
@@ -77,7 +80,7 @@ fn the_fixture_list() {
         .map(|category| (category, sweep.census.count(category)))
         .collect();
     assert_eq!(
-        (sweep.census.tracked, counts),
+        (sweep.census.tracked(), counts),
         (files.len(), expected),
         "each fixture's expected category is stated beside its source in fixture_sources.rs"
     );
