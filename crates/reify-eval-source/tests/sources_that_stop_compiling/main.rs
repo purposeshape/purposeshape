@@ -6,3 +6,9 @@
 //! In the gate, `the_list` sweeps a fixture repository. The workspace run is
 //! `REIFY_SOURCES_SWEEP_OUT=<file> cargo test --release -p reify-eval-source
 //! --test sources_that_stop_compiling -- --nocapture the_list`.
+
+mod compiles;
+mod fixture_tree;
+mod sweep;
+mod the_list;
+mod tracked;
