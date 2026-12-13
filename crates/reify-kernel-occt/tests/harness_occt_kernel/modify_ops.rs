@@ -413,7 +413,7 @@ fn build_draft_fixture(kernel: &mut OcctKernel) -> (GeometryHandle, GeometryHand
 /// A CHARACTERIZATION pin, expected green against unchanged production
 /// code: the OCCT Draft arm reads its angle via `extract_f64`, a thin
 /// wrapper over `Value::as_f64`, so this closes at actual OCCT output what
-/// `reify_ir::value::tests::angle_and_real_agree_bit_exactly_under_as_f64`
+/// `reify_ir::value::value_type::tests::angle_and_real_agree_bit_exactly_under_as_f64`
 /// pins at the `Value` layer.
 ///
 /// Draft is finicky, so this sweeps up to two CURATED faces — never the

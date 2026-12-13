@@ -457,9 +457,6 @@ crates/reify-ir/src/kernel_validation.rs :: crates/reify-kernel-gmsh/src/repair.
 crates/reify-ir/src/kernel_validation.rs :: crates/reify-kernel-gmsh/src/repair.rs:135
 crates/reify-ir/src/kernel_validation.rs :: crates/reify-kernel-manifold/src/kernel.rs:1159
 crates/reify-ir/src/kernel_validation.rs :: crates/reify-kernel-occt/src/handle.rs:887
-crates/reify-ir/src/value.rs :: dimension.rs:625
-crates/reify-ir/src/value.rs :: value.rs:1737
-crates/reify-ir/src/value.rs :: value.rs:3012
 crates/reify-kernel-fidget/src/iso_mesh_options.rs :: crates/reify-eval/src/realization_cache.rs:85
 crates/reify-kernel-fidget/src/iso_mesh_options.rs :: crates/reify-types/src/hash.rs:27
 crates/reify-kernel-fidget/src/kernel.rs :: crates/reify-eval/src/geometry_ops.rs:482
