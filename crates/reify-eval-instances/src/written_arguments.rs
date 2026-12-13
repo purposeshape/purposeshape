@@ -77,7 +77,8 @@ pub(crate) enum WrittenArgument {
     /// A braces assignment of the unit `unit`, under the braces guard
     /// `guard`, which has a unit.
     Guarded { guard: Guard, unit: UnitId },
-    /// Several arguments, any of them guarded: θ₂'s (#10648).
+    /// Several arguments, any of them guarded, which no rule yet chooses
+    /// among ([`crate::failure::Unbuilt::SeveralGuardedArguments`]).
     SeveralGuarded,
     /// An argument written `auto`, under its braces guard where it has one.
     /// While the guard holds, its value is an unknown of the instance whose

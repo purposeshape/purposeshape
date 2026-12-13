@@ -291,10 +291,7 @@ impl Listing<'_> {
                 return Err(InstanceFailure::NotBuilt(Unbuilt::WrittenWithNoUnit));
             }
             Some(WrittenArgument::SeveralGuarded) => {
-                return Err(InstanceFailure::NoKindSupplied {
-                    member: member.kind,
-                    under_guard: true,
-                });
+                return Err(InstanceFailure::NotBuilt(Unbuilt::SeveralGuardedArguments));
             }
         };
         self.problem.unknowns.push(ProblemUnknown {

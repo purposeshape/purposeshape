@@ -767,15 +767,15 @@ fn constraint_evaluation(
                             body: site.constraint(unit),
                             over,
                         },
-                        None => ConstraintEvaluation::Failure(no_kind_supplied(member, false)),
+                        None => ConstraintEvaluation::Failure(no_kind_supplied(member)),
                     }
                 }
                 ConstraintForm::OverCollection(None) | ConstraintForm::Verdict => {
-                    ConstraintEvaluation::Failure(no_kind_supplied(member, false))
+                    ConstraintEvaluation::Failure(no_kind_supplied(member))
                 }
             }
         }
-        _ => ConstraintEvaluation::Failure(no_kind_supplied(member, false)),
+        _ => ConstraintEvaluation::Failure(no_kind_supplied(member)),
     }
 }
 
@@ -838,7 +838,7 @@ fn count_evaluation(
         (Some(kind), Some(unit)) if kind == kind_ids::CELL => {
             Evaluation::Cell(site.cell(unit, AutosAt::of_own_unit(member)))
         }
-        _ => Evaluation::Failure(no_kind_supplied(member, false)),
+        _ => Evaluation::Failure(no_kind_supplied(member)),
     }
 }
 

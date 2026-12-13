@@ -3,12 +3,16 @@
 //!
 //! The first code is `no-kind-supplied` (PRD 5.4): a member that no kind
 //! evaluates, because its row of the table of member kinds is empty, or
-//! because it is under a guard θ₂ (#10648) owns: at or below an else branch
-//! or a match arm, or one of several declarations of a name; or a cell
+//! because it is written under a guard of a port's body, where no guard
+//! cell is built; or what this crate does not build ([`Unbuilt`]): a cell
 //! whose unit asks something no kind of this crate evaluates yet, which
-//! names it (PRD 5.5); or something a sub's declarer wrote for it with no
-//! unit. A member whose presence is undetermined answers the code of
-//! [`crate::presence`], a description of its own. The second is
+//! names it (PRD 5.5), something a sub's declarer wrote for it with no
+//! unit, or several declarations of a name, or several guarded arguments
+//! for a parameter, that no rule built yet chooses among. A member whose
+//! presence is undetermined answers the code of [`crate::presence`], and
+//! one two of whose declarations hold that of
+//! [`crate::ambiguous_declaration`], each a description of its own. The
+//! second is
 //! `type-argument-unresolved`: a sub whose target is generic and one of
 //! whose type arguments gives no definition, so it instantiates nothing.
 //!
@@ -34,8 +38,8 @@ use crate::content::content_of;
 pub enum InstanceFailure {
     NoKindSupplied {
         member: MemberKind,
-        /// Under a guard θ₂ (#10648) owns: in an alternative, or one of
-        /// several declarations of a name where any is guarded.
+        /// Written under a guard of a port's body, where no guard cell is
+        /// built (PRD 5.4, ports).
         under_guard: bool,
     },
     NotBuilt(Unbuilt),
@@ -98,8 +102,9 @@ pub enum Unbuilt {
     /// blocks no cell is given (#10865).
     MetaAccess,
     /// An instance read as a value where no `as-value` is read: a read the
-    /// second output's walk did not type as an instance, such as one of a
-    /// match arm's cluster (#10648); an argument the arguments verdict
+    /// second output's walk did not type as an instance, such as a bare
+    /// read of a cluster that the walk types opaque; an argument the
+    /// arguments verdict
     /// judges whose member is an instance; or a member read of a value met
     /// in mid-expression whose member, in the instance opened from that
     /// value, is an instance or a collection.
@@ -144,6 +149,9 @@ pub enum Unbuilt {
     /// name and by a sub's placement, and by the problem of the instance
     /// that lists the name.
     SeveralDeclarations,
+    /// A parameter given several braces assignments, any of them guarded:
+    /// no rule yet says which is given.
+    SeveralGuardedArguments,
     /// A constructor call the walk reaches through an evaluation that no
     /// call site numbers, so its instance would have no name (contract
     /// 7.1): in the lambda a field holds, applied by `sample`, by a composed

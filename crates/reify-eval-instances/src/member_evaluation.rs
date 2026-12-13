@@ -31,9 +31,9 @@
 //! exactly a cell's bindings for its own unit where it has one
 //! ([`declarations::supplied`]). A guarded braces argument is read under
 //! its guard, with the chosen declaration's own unit as its default;
-//! several arguments for one parameter, any guarded, answer no-kind-supplied
-//! under a guard (θ₂, #10648); and one with no unit the failure naming what
-//! was written with no unit.
+//! several arguments for one parameter, any guarded, answer that they are
+//! not built; and one with no unit the failure naming what was written with
+//! no unit.
 //!
 //! A name with one declaration takes that declaration's role. A name with
 //! several takes every role any of its declarations gives it, so its
@@ -272,13 +272,13 @@ fn several(
         .iter()
         .any(|member| member_kinds.recipe(member.kind) != row)
     {
-        return Evaluation::Failure(no_kind_supplied(first, false));
+        return Evaluation::Failure(no_kind_supplied(first));
     }
     if !name_declarations::is_built(declarations) {
         return Evaluation::Failure(InstanceFailure::NotBuilt(Unbuilt::SeveralDeclarations));
     }
     match row {
-        None => Evaluation::Failure(no_kind_supplied(first, false)),
+        None => Evaluation::Failure(no_kind_supplied(first)),
         Some(kind) if kind == kind_ids::CELL => cell_evaluation(name, &declared, scope),
         Some(kind) if kind == kind_ids::INSTANCE => Evaluation::Kind {
             kind,
@@ -308,7 +308,7 @@ fn by_row(
     scope: &Scope<'_>,
 ) -> Evaluation {
     let Some(kind) = member_kinds.recipe(deciding.kind) else {
-        return Evaluation::Failure(no_kind_supplied(deciding, false));
+        return Evaluation::Failure(no_kind_supplied(deciding));
     };
     if kind == kind_ids::CELL {
         return cell_evaluation(name, std::slice::from_ref(&deciding), scope);
@@ -325,7 +325,7 @@ fn by_row(
     if kind == kind_ids::PORT {
         return match &deciding.port {
             Some(port) => Evaluation::Port(WrittenPort::of(writer, port)),
-            None => Evaluation::Failure(no_kind_supplied(deciding, false)),
+            None => Evaluation::Failure(no_kind_supplied(deciding)),
         };
     }
     let sub = instantiation(name, deciding, writer);
@@ -339,11 +339,11 @@ fn by_row(
             (Some(elements), Some(by)) => {
                 Evaluation::Collection(Box::new(Collection { elements, by }))
             }
-            _ => Evaluation::Failure(no_kind_supplied(deciding, false)),
+            _ => Evaluation::Failure(no_kind_supplied(deciding)),
         };
     }
     if kind == kind_ids::INSTANCE && sub.is_none() {
-        return Evaluation::Failure(no_kind_supplied(deciding, false));
+        return Evaluation::Failure(no_kind_supplied(deciding));
     }
     Evaluation::Kind {
         kind,
@@ -446,7 +446,7 @@ fn cell_evaluation(name: &PathName, declared: &[&Member], scope: &Scope<'_>) -> 
             GuardedArgument::Unit(unit_key::of(arguments.writer(), unit)),
         ),
         Some(WrittenArgument::SeveralGuarded) => {
-            Evaluation::Failure(no_kind_supplied(declared[0], true))
+            Evaluation::Failure(InstanceFailure::NotBuilt(Unbuilt::SeveralGuardedArguments))
         }
         Some(WrittenArgument::NoUnit { .. }) => Evaluation::Failure(written_with_no_unit()),
         Some(WrittenArgument::Unknown { guard: None }) => {
@@ -527,10 +527,13 @@ fn own_evaluation(declared: &[&Member], site: TableSite<'_>) -> Evaluation {
     }
 }
 
-pub(crate) fn no_kind_supplied(member: &Member, under_guard: bool) -> InstanceFailure {
+/// What `member` answers where no kind evaluates it: its row is empty, or
+/// what it is written as gives no kind. A table's own member is under no
+/// guard of a port's body.
+pub(crate) fn no_kind_supplied(member: &Member) -> InstanceFailure {
     InstanceFailure::NoKindSupplied {
         member: member.kind,
-        under_guard,
+        under_guard: false,
     }
 }
 
