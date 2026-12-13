@@ -19,8 +19,10 @@
 //! arrives at task ω.
 //!
 //! The name list is derived from [`reify_builtins::rows`], never restated —
-//! mirroring `reify-compiler`'s `units.rs` disjointness list — so a row added
-//! by a later τ migration is swept automatically instead of silently escaping.
+//! mirroring the registry list of `reify-compiler`'s
+//! `unresolved_function::tests::registry_rows_and_shared_verbs_are_disjoint_from_every_family`
+//! — so a row added by a later τ migration is swept automatically instead of
+//! silently escaping.
 //!
 //! A row may be registered before its consumers migrate. Their string
 //! dispatch on its name is then ledgered under the leaf that migrates them,
@@ -69,7 +71,8 @@
 //!    literals, i.e. `const PARSE_FN_NAMES: &[&str] = &["parse_length", …]`
 //!    paired with a `.contains(&name)` membership test somewhere else. That is
 //!    the exact `PARSE_FN_NAMES` / `ANALYSIS_FN_NAMES` mechanism α replaced,
-//!    and `reify-compiler`'s `units.rs` registry-vs-legacy disjointness test
+//!    and `reify-compiler`'s registry-vs-legacy disjointness test
+//!    (`unresolved_function::tests::registry_rows_and_shared_verbs_are_disjoint_from_every_family`)
 //!    covers only the slices that EXIST — a new one in a new crate would be
 //!    invisible to it. Flagged at the literals' definition site, which is the
 //!    only place the shape is lexically visible at all. See
@@ -88,7 +91,7 @@
 //!
 //! - **Anything under `#[cfg(test)]`.** A test may legitimately name a builtin
 //!   as a string — that is how you write a call-site regression pin — and a
-//!   NEGATIVE assertion such as `crates/reify-compiler/src/units.rs`'s
+//!   NEGATIVE assertion such as `crates/reify-compiler/src/builtin_families/tests.rs`'s
 //!   `!is_fea_envelope_query("von_mises")` asserts the ABSENCE of a claim, the
 //!   exact opposite of dispatch. Flagging either would make the gate punish
 //!   test coverage. Test-gated blocks are therefore masked out before the scan
@@ -164,7 +167,8 @@ const EXPR_ANALYSIS: &str = "crates/reify-expr/src/analysis.rs";
 const RELATION_SIGNATURES: &str = "crates/reify-compiler/src/relation_signatures.rs";
 const CONSTRAINTS_RELATE_SOLVE: &str = "crates/reify-constraints/src/relate_solve.rs";
 const EVAL_RELATE_SOLVE: &str = "crates/reify-eval/src/relate_solve.rs";
-const COMPILER_UNITS: &str = "crates/reify-compiler/src/units.rs";
+const COMPILER_BUILTIN_FAMILIES: &str = "crates/reify-compiler/src/builtin_families.rs";
+const COMPILER_BUILTIN_FAMILIES_TESTS: &str = "crates/reify-compiler/src/builtin_families/tests.rs";
 const COMPILER_BUILTIN_SIGNATURES: &str = "crates/reify-compiler/src/builtin_signatures.rs";
 const STDLIB_GEOMETRY: &str = "crates/reify-stdlib/src/geometry.rs";
 const EVAL_GEOMETRY_OPS: &str = "crates/reify-eval/src/geometry_ops.rs";
@@ -310,9 +314,9 @@ const SEED_STRING_DISPATCH_LEDGER: &[LedgerEntry] = &[
     // Different builtins that merely share a relation name: the arity-2 geometry
     // queries `angle` / `distance` and the arity-2 construction datum `offset`. They
     // become rows of their own in #6944, keyed apart from the relation rows by argc.
-    ledgered(COMPILER_UNITS, "offset", 2, WHY_DATUM_OFFSET),
-    ledgered(COMPILER_UNITS, "angle", 2, WHY_GEOMETRY_QUERY_DERIVE),
-    ledgered(COMPILER_UNITS, "distance", 2, WHY_GEOMETRY_QUERY_DERIVE),
+    ledgered(COMPILER_BUILTIN_FAMILIES, "offset", 2, WHY_DATUM_OFFSET),
+    ledgered(COMPILER_BUILTIN_FAMILIES, "angle", 2, WHY_GEOMETRY_QUERY_DERIVE),
+    ledgered(COMPILER_BUILTIN_FAMILIES, "distance", 2, WHY_GEOMETRY_QUERY_DERIVE),
     ledgered(STDLIB_GEOMETRY, "offset", 3, WHY_DATUM_OFFSET),
     ledgered(COMPILER_BUILTIN_SIGNATURES, "angle", 1, WHY_ARG_SLOT_TABLE),
     //
@@ -329,6 +333,7 @@ const SEED_STRING_DISPATCH_LEDGER: &[LedgerEntry] = &[
     // see "What this scan still cannot see" in the module doc.
     ledgered(EVAL_GEOMETRY_OPS_TESTS, "angle", 3, WHY_OUT_OF_LINE_TEST_MODULE),
     ledgered(EVAL_GEOMETRY_OPS_TESTS, "distance", 1, WHY_OUT_OF_LINE_TEST_MODULE),
+    ledgered(COMPILER_BUILTIN_FAMILIES_TESTS, "offset", 1, WHY_OUT_OF_LINE_TEST_MODULE),
     ledgered(EVAL_REGISTRY_DRIFT_TESTS, "angle", 2, WHY_OUT_OF_LINE_TEST_MODULE),
     ledgered(EVAL_REGISTRY_DRIFT_TESTS, "distance", 2, WHY_OUT_OF_LINE_TEST_MODULE),
 ];

@@ -1,0 +1,6 @@
+import libc
+
+structure def S {
+    param w : Length = 50mm
+    constraint BigU(v: w)
+}

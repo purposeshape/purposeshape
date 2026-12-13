@@ -1,0 +1,9 @@
+import libf
+
+trait Seal { param color : Int }
+structure def Mine : Seal { param color : Int = 1 }
+
+structure def S {
+    sub m = Mine()
+    let r = pick(m)
+}

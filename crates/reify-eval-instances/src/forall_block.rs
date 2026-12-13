@@ -2,7 +2,7 @@
 //! one verdict per element, each its own constraint, about that element,
 //! at the element's step below the block, and declares its `summary`,
 //! which reads them as constraints. A guarded block reads its guards first
-//! ([`guards::hold`]). It then reads its collection's elements: an absent
+//! ([`declaration_choice::choose`]). It then reads its collection's elements: an absent
 //! collection makes the block absent, one of undetermined presence leaves
 //! the block's undetermined too, naming the collection, and a failed one
 //! blocks it. In a purpose instance it is passed the subjects, and passes
@@ -12,9 +12,9 @@ use reify_eval_core::{Cx, Declaration, Hash128, Kind, KindId, Produced, Ref, Ste
 
 use crate::content::content_of;
 use crate::core_seam::{self, Read};
+use crate::declaration_choice;
 use crate::declarations::{self, COLLECTION, SummaryReads};
 use crate::elements::Elements;
-use crate::guards;
 use crate::kind_ids;
 use crate::presence::PresenceUndetermined;
 use crate::step_map;
@@ -43,10 +43,10 @@ impl BlockElements {
 impl Kind for ForallBlockKind {
     type Out = BlockElements;
     const ID: KindId = kind_ids::FORALL_BLOCK;
-    const VERSION: u32 = 4;
+    const VERSION: u32 = 5;
 
     async fn run(cx: &Cx) -> Produced<BlockElements> {
-        if let Err(answered) = guards::hold(cx, Self::ID).await {
+        if let Err(answered) = declaration_choice::choose(cx, Self::ID).await {
             return answered;
         }
         let subjects =

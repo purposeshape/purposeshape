@@ -1147,7 +1147,7 @@ pub(crate) fn builtin_arg_slots(name: &str, arg_count: usize) -> &'static [Check
 
         // ── frame_at(o, x: Direction, z: Direction) ──────────────────────────
         // arg0: the origin, unchecked (arg0 is never a slot).
-        // args1-2: x / z → Direction, names per units.rs's frame_at row.
+        // args1-2: x / z → Direction, names per builtin_families.rs's frame_at row.
         // Single-form, so arity-agnostic.
         "frame_at" => const { &[direction_arg(1, "x"), direction_arg(2, "z")] },
 
@@ -1535,7 +1535,7 @@ fn direction_mismatch_hint(actual: &Type) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::units::{GEOMETRY_FUNCTION_NAMES, GEOMETRY_TOPOLOGY_SELECTOR_NAMES};
+    use crate::builtin_families::{GEOMETRY_FUNCTION_NAMES, GEOMETRY_TOPOLOGY_SELECTOR_NAMES};
     use reify_core::direction::DIRECTION_MIGRATION_HINT;
     use reify_core::{DimensionVector, Severity, SourceSpan, Type, identity::ValueCellId};
     use reify_ir::CompiledExpr;
@@ -1568,7 +1568,7 @@ mod tests {
     ///   parallel one-entry checker. It is a list helper, never a selector.
     ///
     /// - `linear_pattern`, `linear_pattern_2d` — CSG producers registered in
-    ///   `GEOMETRY_FUNCTION_NAMES` (units.rs), gaining LENGTH `spacing` slots in
+    ///   `GEOMETRY_FUNCTION_NAMES` (builtin_families.rs), gaining LENGTH `spacing` slots in
     ///   task 5652. They must **not** be moved into
     ///   `GEOMETRY_TOPOLOGY_SELECTOR_NAMES` merely to satisfy that invariant:
     ///   `expr.rs::infer_type`'s `NoUserFunctions` ladder consults
@@ -1620,10 +1620,10 @@ mod tests {
     ///
     /// - The PRD 3 leaf ζ ANGLE producers — `rotate`, `arc` and `draft`. The
     ///   same story once more: all three are CSG/curve producers registered in
-    ///   `GEOMETRY_FUNCTION_NAMES` (`crates/reify-compiler/src/units.rs`), none
+    ///   `GEOMETRY_FUNCTION_NAMES` (`crates/reify-compiler/src/builtin_families.rs`), none
     ///   is a topology selector, and none may be moved into
     ///   `GEOMETRY_TOPOLOGY_SELECTOR_NAMES` to satisfy the subset assertion —
-    ///   `topology_selector_result_type` (`units.rs`) has no entry for any of
+    ///   `topology_selector_result_type` (`builtin_families.rs`) has no entry for any of
     ///   them, so slice membership would turn every `rotate(…)` / `arc(…)` /
     ///   `draft(…)` call into a panic on `expr.rs`'s
     ///   `topology_selector_result_type(name).expect(…)`. The other ANGLE-slotted
@@ -1644,13 +1644,13 @@ mod tests {
     ///   unchanged.
     ///
     /// - The direction-typing σ datum constructor `frame_at`, a member of
-    ///   `units.rs`'s `DATUM_CONSTRUCTOR_NAMES` typed by
+    ///   `builtin_families.rs`'s `DATUM_CONSTRUCTOR_NAMES` typed by
     ///   `datum_constructor_result_type`, not a topology selector. Moving it
     ///   into `GEOMETRY_TOPOLOGY_SELECTOR_NAMES` would route it through
     ///   `expr.rs`'s `topology_selector_result_type(name).expect(…)`, which has
     ///   no entry for it.
     ///
-    /// - direction-typing θ-b's arity-2 `angle(a, b)`, a `units.rs`
+    /// - direction-typing θ-b's arity-2 `angle(a, b)`, a `builtin_families.rs`
     ///   `GEOMETRY_QUERY_NAMES` member typed by `geometry_query_result_type`,
     ///   not a topology selector. Moving it into
     ///   `GEOMETRY_TOPOLOGY_SELECTOR_NAMES` would route it through `expr.rs`'s

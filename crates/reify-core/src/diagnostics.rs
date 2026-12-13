@@ -5755,6 +5755,34 @@ pub enum DiagnosticCode {
     /// Severity: Error.
     ConnectEndNotAPlace,
     /// Origin: the second output, `reify-eval-source`
+    /// (docs/prds/instances-on-the-core.md, section 5.2; section 15 item 7).
+    ///
+    /// Emitted when an end of a `connect` written in a sub's braces is
+    /// reached through the writer, `self`: it is then a port of a sibling of
+    /// the sub or of the writer, not of the sub's instance or of one of its
+    /// subs or elements.
+    ///
+    /// Canonical message: ``"a connect written in the braces of `<sub>` must
+    /// join ports of `<sub>` or of its subs or elements; `<end>` is reached
+    /// through `self`; write the connect in `<Parent>`"``.
+    ///
+    /// Severity: Error.
+    ConnectEndOutsideDeclarer,
+    /// Origin: the second output, `reify-eval-source`
+    /// (docs/prds/instances-on-the-core.md, section 5.2; design decision 9).
+    ///
+    /// Emitted when an end of a `connect` names a place, or a member of one,
+    /// that is not a port: a sub or element written without its port, a
+    /// member of a port, or a member of a sub's definition that is not a
+    /// port. An end rooted at a value held in a cell is
+    /// `ConnectEndNotAPlace`.
+    ///
+    /// Canonical message: ``"a connect end must be a port of this instance or of
+    /// one of its subs or elements; `<end>` is <what it is>, not a port"``.
+    ///
+    /// Severity: Error.
+    ConnectEndNotAPort,
+    /// Origin: the second output, `reify-eval-source`
     /// (docs/prds/instances-on-the-core.md, section 5.7).
     ///
     /// Emitted when a guard's condition reads the very member it guards. A
@@ -5791,6 +5819,21 @@ pub enum DiagnosticCode {
     ///
     /// Severity: Error.
     OneNameDifferentMemberKinds,
+    /// Origin: the second output, `reify-eval-source`
+    /// (docs/prds/instances-on-the-core.md, section 5.7; rule E; Leo's ruling
+    /// esc-10648-3).
+    ///
+    /// Emitted when one name is declared twice in the same context: in one
+    /// guarded block, under guards whose conditions are the same expression
+    /// once compiled (for nested guards, the whole chain), or with no guard.
+    /// Declarations under different conditions compile, and rule E answers
+    /// which is present at run time.
+    ///
+    /// Canonical message: ``"`<name>` is declared twice under the same guards;
+    /// declare it once, or under guards whose conditions differ"``.
+    ///
+    /// Severity: Error.
+    OneNameDeclaredTwiceInOneContext,
     /// Origin: the second output, `reify-eval-source`
     /// (docs/prds/instances-on-the-core.md, section 5.7; design decision 10).
     ///

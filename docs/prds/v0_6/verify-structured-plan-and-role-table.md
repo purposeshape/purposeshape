@@ -346,11 +346,11 @@ New lines must never start with `FAILED `, end in ` FAILED`, begin `error: could
 - **Ledger and cleanup.** The background ledger records the true exit code (defect 3 fixed). Cleanup runs once, on every exit path.
 - **The instrumentation ledger (#7424, landed 2026-10-15).** The executor reproduces the `_vl_*` run-journal layer exactly:
   - when it activates: execute mode only, a non-empty plan, `REIFY_VERIFY_RUN_ID` unset, the harness-ancestor refusal, `REIFY_VERIFY_LEDGER_DIR`;
-  - the `plan.nul` it writes;
+  - the `plan.json` it writes: each step's render and typed phase (#9035);
   - the per-step journal events and snapshots;
   - the finalize call that reports a failure on verify's stderr.
 
-  It talks to `scripts/verify-ledger.py` through that script's CLI, as today. Feeding the typed `phase` to the ledger instead of letting `verify-ledger.py` re-parse step text is #9035's change, held behind ζ (§11).
+  It talks to `scripts/verify-ledger.py` through that script's CLI, as today. Since #9035 the ledger takes each step's typed `phase` and no longer re-parses step text.
 - **Confirm.** `--confirm-failed` is a separate, non-fatal runner (critic K1). It never routes through `run_step`'s exit-on-failure.
   - After validation it saves the real stdout and stderr on two non-inheritable fds, then `dup2`s the private log over fd 2. Diagnostics from that point on reach the log, as today.
   - For each profile in `PROFILES` it builds its own `Invocation(action=test, profile=P, scope=all, include_infra=0)`, under the confirm env overrides today's child receives (`REIFY_VERIFY_RETRY_SCOPE=failed_only`, the manifest as both filter files, the tree OID, the scratch sidecar/manifest paths, `REIFY_VERIFY_NEXTEST_CONFIG`). It builds that plan in-process; there is no re-invocation and no awk.

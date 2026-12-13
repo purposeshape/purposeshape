@@ -157,9 +157,9 @@ pub fn check(ctx: &AuditContext) -> Vec<Finding> {
             //
             // Per-symbol guard: an intentional-orphan opt-out the located
             // declaration carries — `#[allow(dead_code)]` / `#[cfg(test)]` /
-            // a non-blank `// G-allow:` marker, whose shared rule (and the
-            // orphan-script regex it mirrors) lives in `DeclSuppression`
-            // (design §5 P1).
+            // a non-blank `// G-allow:` marker, whose shared rule lives in
+            // `DeclSuppression` (design §5 P1) and whose recognisers are
+            // `source_shape`'s, the orphan script's grammar too.
             symbol.decl_located() && !symbol.opts_out()
         });
         // A non-test workspace caller proves the symbol is consumed —

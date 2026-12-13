@@ -39,6 +39,7 @@ mod must_not_compile;
 mod nested_views;
 mod outside;
 mod outside_kinds;
+mod past_the_core;
 mod previous;
 mod previous_questions;
 mod probe;

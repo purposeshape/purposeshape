@@ -1,0 +1,9 @@
+module main
+import qmod
+import nmod
+structure def Pad : Graded { param thickness : Length = 2mm }
+structure def Entry {
+    sub pad : Pad
+    let v = pad.(Graded::grade)()
+    let w = pad.g
+}

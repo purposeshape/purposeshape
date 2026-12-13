@@ -1,0 +1,8 @@
+module lib
+
+field def fl : Real -> Real { source = analytical { |x| 100.0 } }
+
+pub trait Fielded {
+    let ff = fl
+}
+structure def Local : Fielded { }

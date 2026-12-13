@@ -16,6 +16,8 @@
 #
 # Every row must be well-formed and name a `pool` member of
 # run-all-classification.manifest; test_run_all_spawn_order.sh checks both.
+# Not in that window (task 11181 pooled it after): one local run's wall at load ~125-210, until re-measured.
+test_tree_sitter_build_rs.sh 550
 test_verify_scope.sh 524
 test_verify_narrowing_selection.sh 328
 test_verify_scope_record.sh 290
@@ -30,6 +32,8 @@ test_seed_warm_lane.sh 212
 test_run_all.sh 207
 test_affected_crates_lib.sh 205
 test_with_jcodemunch_serve.sh 170
+# Not in that window (task 11181 pooled it after): one local run's wall at load ~185-210, until re-measured.
+test_tree_sitter_generate_stamp.sh 168
 test_proc_reaper.sh 164
 test_verify_executor_contract.sh 152
 test_compute_trampoline_registration_wired.sh 140
@@ -37,6 +41,8 @@ test_task_branch_contamination_sweep.sh 121
 test_trampoline_decode_ratchet.sh 120
 test_verify_policy.sh 120
 test_verify_selector_copies.sh 119
+# Not in that window (task 7383 added it after): one local run's wall at load ~111, until re-measured.
+test_printer_v01_check_clean.sh 110
 # Re-measured after task 8694 deleted Sections D-G: one local run's wall at load ~190, until re-measured.
 test_slot_timeout_marker.sh 109
 test_cpu_admit.sh 98

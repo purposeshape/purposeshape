@@ -24,11 +24,11 @@ The first line is the verify environment of `dark-factory-orchestrator.yaml` (`v
 
 One command runs both skills' checks: 26 walks, 55,928 sessions, 230,814 moves, 618,459 answers compared. Over them R1 and R2 are judged once a session in 46,424 sessions, R3 on 157,000 steps, R4 on 9,890 sessions, R5 470,000 times, R6 on 6,853 sessions, R7 on 67 pairs of steps, R0 on 225 held demands. After the build, in the dev profile, a passing run took 360 CPU-seconds and 189 s on 32 cores at a load average of 120 to 146 (2026-12-10). What the run checks add to that is under "What the run checks cost".
 
-A passing run ends `test result: ok. 107 passed; 0 failed; 26 ignored`. Twenty-six of the tests that passed are the walks, each printing one line that begins with its family's name and `sessions:`; the others are unit tests of the check. The 26 ignored are the wider walks. On a loaded host it takes 3 to 10 minutes of wall time, so run it in the background or with a long timeout, to a log file.
+A passing run ends `test result: ok. 116 passed; 0 failed; 31 ignored`. Twenty-six of the tests that passed are the walks, each printing one line that begins with its family's name and `sessions:`; the others are unit tests of the check. The 31 ignored are the wider walks. On a loaded host it takes 3 to 10 minutes of wall time, so run it in the background or with a long timeout, to a log file.
 
 `--nocapture` prints, after each walk's counts, a line "the run checks:" with how many times each rule was judged and how many times it failed where the family only counts it, and for those the first session and fault. A walk whose runs are judged less far than its longest sessions says so in its line: "(the runs judged up to 4 moves of 5)".
 
-The wider walks (`snapshot_function_wider.rs`, 26 tests, `#[ignore]`d) judge the same rules one move longer. The offline deep-test lane runs them in release after merges; by hand:
+The wider walks (`snapshot_function_wider.rs`, 31 tests, `#[ignore]`d) judge the same rules one move longer. The offline deep-test lane runs them in release after merges; by hand:
 
 ```
 cargo test --release -p reify-eval-core --test eval_core snapshot_function_wider -- --ignored --nocapture
@@ -42,13 +42,13 @@ The merge gate gives each test under `snapshot_function::gate::` 1,800 s, and th
 
 Measured on 2026-12-10 with main's test binary and this check's side by side, each walk alone in its own process, at a load average of 160 to 285: the run checks cost a walk between 1.07 and 1.9 times its CPU, 1.4 at the median. The eighteen gate walks main has took 279 CPU-seconds without them and 379 with; the eight walks of the six new families add 34, the largest 11.
 
-A walk can therefore judge the runs one move short of its longest sessions (`GateWalk::runs_judged_one_move_shorter`, `gate_walk.rs`): the longer sessions are played on cores whose runs are not logged, and only the checks of `eval-core-snapshot-function` judge them. `one_longer` lengthens both lengths. Five tests use it, three for cost and two for a finding:
+A walk can therefore judge the runs one move short of its longest sessions (`GateWalk::runs_judged_one_move_shorter`, `gate_walk.rs`): the longer sessions are played on cores whose runs are not logged, and only the checks of `eval-core-snapshot-function` judge them. `one_longer` lengthens both lengths. A walk split into parts by `GateWalk::opening` keeps how far its runs are judged: each part's setup is one move longer, and its runs are judged one move less far after it. Five walks use it, three for cost and two for a finding:
 
-| Test | Longest | Runs judged to | Why |
+| Walk | Longest | Runs judged to | Why |
 |---|---|---|---|
 | gate: two cells, one reading the other, chain | 5 | 4 | the slowest gate walk: 64 CPU-seconds on main against 79 with the runs judged throughout; as built, 67 against 72 in a second measurement. Its wider twin judges the runs to 5 moves of 6 |
-| wider: two cells, one reading the other, requests | 5 | 4 | the slowest wider walk: 87 against 133 throughout; as built, 100 against 107 |
-| wider: two cells apart, budgets | 4 | 3 | 67 against 100 throughout; as built, 75 against 79 |
+| wider: two cells, one reading the other, requests | 5 | 4 | the slowest wider walk: 87 against 133 throughout; as built, 100 against 107. Since task 11648, walked in parts by the demand its first move opens, four tests, each part judging the runs to the same depth |
+| wider: two cells apart, budgets | 4 | 3 | 67 against 100 throughout; as built, 75 against 79. Since task 11648, walked in parts by the demand its first move opens, three tests, each part judging the runs to the same depth |
 | wider: a measure over a shape, chain | 7 | 6 | finding F4 fails R2 at seven moves |
 | wider: a picker beside a held shape, after a held edit | 5 after its setup | 4 | finding F5 fails R6 at five |
 

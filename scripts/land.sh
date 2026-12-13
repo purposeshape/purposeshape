@@ -15,6 +15,11 @@
 #      hooks/pre-merge-commit gate runs the full `--scope all --profile both`
 #      verification. No bypass.
 #
+# Before the merge it also arms the main-gate hooks for this checkout and REFUSES
+# when they cannot be armed (`scripts/hooks-armed-guard.sh arm` exits non-zero),
+# so the tripwire is live when refs/heads/main moves. The guard's header owns
+# what "armed" means.
+#
 # It neither marks nor removes the main-gate sentinel. hooks/pre-merge-commit
 # marks it after the gate passes, immediately before the merge commit moves
 # refs/heads/main, and a token another marker (dark-factory's advance_main) mints
@@ -28,9 +33,11 @@ set -uo pipefail
 usage() {
     echo "usage: scripts/land.sh <task-branch>" >&2
     echo "  Lands <task-branch> onto main via a verified --no-ff merge." >&2
-    echo "  Requires: current branch = main, clean working tree, existing branch." >&2
+    echo "  Requires: current branch = main, clean working tree, existing branch," >&2
+    echo "  main-gate hooks armable (scripts/hooks-armed-guard.sh arm exits 0)." >&2
 }
 
+_SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(git rev-parse --show-toplevel 2>/dev/null || true)"
 if [ -z "$ROOT" ]; then
     echo "land.sh: ERROR — not inside a git repository." >&2
@@ -72,16 +79,16 @@ if [ -n "$(git status --porcelain)" ]; then
     exit 1
 fi
 
-# Defensively re-assert the relative gate path so hooks/reference-transaction is
-# live at the exact refs/heads/main move below.  Claude Code's worktree feature
-# can overwrite the SHARED core.hooksPath to the inert .git/hooks samples dir;
-# this is the guard for the manual-landing path (see task 4380).  The write goes
-# to the per-worktree config (extensions.worktreeConfig, task 4379), which git
-# reads first — so it beats any shared-config clobber.  When the per-worktree
-# core.hooksPath is already 'hooks' this is a true no-op.  If worktreeConfig is
-# not enabled, git config --worktree errors and we fail loudly below.
-git config --worktree core.hooksPath hooks \
-    || { echo 'land.sh: ERROR — could not set per-worktree core.hooksPath (extensions.worktreeConfig missing, or read-only/locked config); aborting before the main move to avoid landing with a dark gate.' >&2; exit 1; }
+# hooks/reference-transaction must be live at the refs/heads/main move below.
+# The guard owns the pin, its preconditions and the liveness probe; its contract
+# is the scripts/hooks-armed-guard.sh header.
+arm_rc=0
+"$_SCRIPT_DIR/hooks-armed-guard.sh" arm "$ROOT" >&2 || arm_rc=$?
+case "$arm_rc" in
+    0) ;;
+    2) echo "land.sh: ERROR — hooks-armed-guard.sh arm: the pin cannot make the main-gate hooks live (exit 2); restore hooks/reference-transaction. Aborting before the main move." >&2; exit 1 ;;
+    *) echo "land.sh: ERROR — hooks-armed-guard.sh arm failed (exit $arm_rc); aborting before the main move to avoid landing with a dark gate." >&2; exit 1 ;;
+esac
 
 # Run the merge gate as role=merge so the held test-run slot and PSI gate exempt
 # the manual-land path — without this a manual land queues behind a task slot

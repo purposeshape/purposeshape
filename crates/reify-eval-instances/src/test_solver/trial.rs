@@ -226,19 +226,22 @@ impl<'t, 'cx> Walk<'t, 'cx> {
     }
 
     /// Leaves each instance the problem of the instance at `at` declares
-    /// as a child to visit, a sub or each element of a collection; `false`
-    /// where a collection's elements reject the tuple.
+    /// as a child to visit, a sub, a connector or each element of a
+    /// collection, each through its own step; `false` where a collection's
+    /// elements reject the tuple.
     async fn children_found(&mut self, at: &[Step], problem: &Problem) -> bool {
         for child in &problem.children {
-            let member = joined(at, [&step_map::member(&child.member)]);
+            let child_at = joined(at, [&child.at]);
             if let ChildInstances::One { .. } = child.instances {
-                self.found([member]);
+                self.found([child_at]);
                 continue;
             }
-            match self.read::<Elements>(&member).await {
-                Seen::Value(elements, _) => {
-                    self.found(elements.steps().map(|element| joined(&member, [&element])))
-                }
+            match self.read::<Elements>(&child_at).await {
+                Seen::Value(elements, _) => self.found(
+                    elements
+                        .steps()
+                        .map(|element| joined(&child_at, [&element])),
+                ),
                 Seen::Nothing => {}
                 Seen::Rejects => return false,
             }

@@ -22,8 +22,8 @@
 //! pattern spacings, above; λ's DIAGNOSTIC LABEL probe (PRD §6 boundary row 18,
 //! decision D7); and λ's `isosurface(..., iso)` gate (decision D12), at the
 //! bottom. λ's two halves live here rather than in a test binary of their own
-//! because `scripts/check-harness-baseline-registration.sh` refuses a
-//! newly-added one.
+//! because the registration step refuses a newly-added standalone
+//! (docs/contributor/harness-layout-contract.md).
 
 use reify_core::Severity;
 use reify_ir::GeometryOp;

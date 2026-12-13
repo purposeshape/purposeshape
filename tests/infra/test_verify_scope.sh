@@ -1865,7 +1865,7 @@ _PDOCCOVER_LEAF='tests/infra/test_reify_audit_pdoccover\.sh'
 
 # ---------------------------------------------------------------------------
 # Scenario PDOCCOVER-DRIFT: verify.sh's pdoccover_input_path is a DERIVED COPY
-# of the four things the PDOCCOVER scanner reads: UNITS_PATH, is_chunk_path
+# of the four things the PDOCCOVER scanner reads: REGISTRY_CENSUS_PATH, is_chunk_path
 # (CHUNKS_PREFIX plus its .md suffix), in_oracle_scope's starts_with/ends_with
 # pairs, and BASELINE_PATH. Each is a literal in the Rust, so — unlike
 # PDIAG-DRIFT, which must replay is_swept_path's unit-test corpus because its
@@ -1875,11 +1875,12 @@ _PDOCCOVER_LEAF='tests/infra/test_reify_audit_pdoccover\.sh'
 #
 # A root (the chunk corpus, each oracle pair) gets a NESTED positive, pinning
 # that the bash glob crosses `/` the way starts_with does, and a wrong-suffix
-# `.orig` negative that reds a copy which dropped the suffix. UNITS_PATH and
-# BASELINE_PATH are exact paths: the positive pins that the selector accepts the
-# path, the `.orig` negative that it is not a prefix. UNITS_PATH has no arm of
-# its own in pdoccover_input_path (units.rs is an in_oracle_scope path), so its
-# positive is what reds if the census file ever leaves the oracle roots.
+# `.orig` negative that reds a copy which dropped the suffix. REGISTRY_CENSUS_PATH
+# and BASELINE_PATH are exact paths: the positive pins that the selector accepts
+# the path, the `.orig` negative that it is not a prefix. REGISTRY_CENSUS_PATH has
+# no arm of its own in pdoccover_input_path (builtin_families.rs is an
+# in_oracle_scope path), so its positive is what reds if the census file ever
+# leaves the oracle roots.
 #
 # The derivations never fail on a miss (this suite runs under set -e +
 # pipefail, where a grep that finds nothing would abort the whole file): a
@@ -1889,7 +1890,7 @@ echo ""
 echo "--- Scenario PDOCCOVER-DRIFT: every PDOCCOVER input re-derived from the Rust source, probed through the branch-scope selector ---"
 _PDOC_RS="$REPO_ROOT/crates/reify-audit/src/pdoccover.rs"
 _PDOC_BL_RS="$REPO_ROOT/crates/reify-audit/src/pdoccover_baseline.rs"
-_PDOC_UNITS="$(sed -n 's/^pub const UNITS_PATH: &str = "\([^"]*\)";$/\1/p' "$_PDOC_RS")"
+_PDOC_CENSUS="$(sed -n 's/^pub const REGISTRY_CENSUS_PATH: &str = "\([^"]*\)";$/\1/p' "$_PDOC_RS")"
 _PDOC_CHUNKS_PREFIX="$(sed -n 's/^pub const CHUNKS_PREFIX: &str = "\([^"]*\)";$/\1/p' "$_PDOC_RS")"
 _PDOC_BASELINE="$(sed -n 's/^pub const BASELINE_PATH: &str = "\([^"]*\)";$/\1/p' "$_PDOC_BL_RS")"
 # Requiring the literal CHUNKS_PREFIX ties the suffix to the prefix derived above.
@@ -1901,8 +1902,8 @@ _PDOC_ORACLE_PAIRS="$(printf '%s\n' "$_PDOC_ORACLE_BODY" \
     | sed -n 's/.*starts_with("\([^"]*\)") && path\.ends_with("\([^"]*\)").*/\1 \2/p')"
 _PDOC_ORACLE_STARTS="$(printf '%s\n' "$_PDOC_ORACLE_BODY" | awk '{ n += gsub(/starts_with\(/, "&") } END { print n + 0 }')"
 _PDOC_ORACLE_READ="$(printf '%s\n' "$_PDOC_ORACLE_PAIRS" | awk 'NF { n++ } END { print n + 0 }')"
-assert "PDOCCOVER-DRIFT: derived UNITS_PATH is NON-EMPTY (the census probes are not vacuous)" \
-    test -n "$_PDOC_UNITS"
+assert "PDOCCOVER-DRIFT: derived REGISTRY_CENSUS_PATH is NON-EMPTY (the census probes are not vacuous)" \
+    test -n "$_PDOC_CENSUS"
 assert "PDOCCOVER-DRIFT: derived CHUNKS_PREFIX is NON-EMPTY (the chunk probes are not vacuous)" \
     test -n "$_PDOC_CHUNKS_PREFIX"
 assert "PDOCCOVER-DRIFT: derived is_chunk_path suffix is NON-EMPTY (the chunk probes are not vacuous)" \
@@ -1938,7 +1939,7 @@ while read -r _pdoc_symbol _pdoc_exact; do
     plan_for_branch "${_pdoc_exact}.orig"
     assert "PDOCCOVER-DRIFT: ${_pdoc_exact}.orig -> NO PDOCCOVER leaf ($_pdoc_symbol is an exact path, not a prefix)" \
         plan_lacks "$_PDOCCOVER_LEAF"
-done <<< "UNITS_PATH $_PDOC_UNITS"$'\n'"BASELINE_PATH $_PDOC_BASELINE"
+done <<< "REGISTRY_CENSUS_PATH $_PDOC_CENSUS"$'\n'"BASELINE_PATH $_PDOC_BASELINE"
 
 # ---------------------------------------------------------------------------
 # Scenario B-PDOCCOVER-*: the diff-status and scope boundaries the DRIFT probes

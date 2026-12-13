@@ -19,9 +19,9 @@ pub struct DeclSuppression {
     pub has_cfg_test: bool,
     /// The reason text of a `// G-allow:` marker on the declaration, if any.
     /// A `Some` with non-blank content suppresses the finding; `Some("")` /
-    /// whitespace does NOT (mirrors `scripts/audit-orphan-producers.sh`'s
-    /// `G_ALLOW_RE` pattern, `//\s*G-allow:\s*(.+)`, where `(.+)` requires
-    /// content).
+    /// whitespace does NOT. The grammar is
+    /// [`crate::source_shape::g_allow_marker_for`]'s, which
+    /// `scripts/audit-orphan-producers.sh` applies identically.
     pub g_allow_marker: Option<String>,
 }
 
