@@ -6,76 +6,14 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use reify_compiler::stdlib_loader::stdlib_sources;
 use reify_test_support::workspace_root::workspace_root;
 
+use crate::fixture_sources::{Fixture, census, part_one, part_two, union};
 use crate::fixture_tree::fixture_repo;
 use crate::report;
 use crate::sweep::{Category, Sweep, sweep};
-use crate::{part_one_tests, part_two_tests};
 
 const OUT_VARIABLE: &str = "REIFY_SOURCES_SWEEP_OUT";
-
-/// One definition both compiles accept.
-const BOTH_ACCEPT: &str = "structure def Plate {\n    \
-                               param t : Length = 3mm\n    \
-                               constraint t >= 1mm\n\
-                           }\n";
-
-const DOES_NOT_PARSE: &str = "structure def {\n";
-
-/// A sub whose type names no definition, which both compiles refuse.
-const BOTH_REFUSE: &str = "structure def Rig {\n    \
-                               sub p : NoSuchDefinition\n\
-                           }\n";
-
-/// An applied purpose, which the existing compile refuses (decision D5) and
-/// the second output accepts.
-const ONLY_EXISTING_REFUSES: &str = "purpose robust(subject : Structure) {\n    \
-                                         constraint subject.t >= 3mm\n\
-                                     }\n\
-                                     \n\
-                                     structure def Bracket {\n    \
-                                         param t : Length = 5mm\n    \
-                                         purpose robust(self)\n\
-                                     }\n";
-
-/// The first registered stdlib module that is not generated, at a path of
-/// its own and with its text.
-fn stdlib_copy() -> (String, String) {
-    let (module, text) = stdlib_sources()
-        .into_iter()
-        .find(|(module, _)| *module != "std.si_units")
-        .expect("the standard library registers a tracked module");
-    (format!("stdlib/{}.ri", module.replace('.', "/")), text)
-}
-
-/// The census's own fixtures, one per category, with those of the part-1 and
-/// part-2 tests.
-fn fixtures() -> Vec<(String, String)> {
-    let (stdlib_path, stdlib_text) = stdlib_copy();
-    let own = [
-        ("both_accept.ri", BOTH_ACCEPT),
-        ("does_not_parse.ri", DOES_NOT_PARSE),
-        ("both_refuse.ri", BOTH_REFUSE),
-        ("only_existing_refuses.ri", ONLY_EXISTING_REFUSES),
-        (
-            "crates/reify-eval-instances/tests/corpus/x/y.ri",
-            BOTH_ACCEPT,
-        ),
-    ]
-    .map(|(path, text)| (path.to_owned(), text.to_owned()));
-    let others = part_one_tests::fixtures()
-        .into_iter()
-        .chain(part_two_tests::fixtures())
-        .map(|(path, text)| (path.to_owned(), text));
-    let by_path: BTreeMap<String, String> = own
-        .into_iter()
-        .chain([(stdlib_path, stdlib_text)])
-        .chain(others)
-        .collect();
-    by_path.into_iter().collect()
-}
 
 #[test]
 fn the_list() {
@@ -120,36 +58,28 @@ fn assert_census_sums(sweep: &Sweep) {
 }
 
 fn the_fixture_list() {
-    let files = fixtures();
-    let borrowed: Vec<(&str, String)> = files
-        .iter()
-        .map(|(path, text)| (path.as_str(), text.clone()))
-        .collect();
-    let repo = fixture_repo(&borrowed);
+    let files = union([census(), part_one(), part_two()]);
+    let repo = fixture_repo(&files.iter().map(Fixture::source).collect::<Vec<_>>());
     let sweep = sweep(repo.path());
     assert_census_sums(&sweep);
+    let tagged = |category| {
+        files
+            .iter()
+            .filter(|fixture| fixture.category == category)
+            .count()
+    };
+    let expected: Vec<(Category, usize)> = Category::ALL
+        .into_iter()
+        .map(|category| (category, tagged(category)))
+        .collect();
     let counts: Vec<(Category, usize)> = Category::ALL
         .into_iter()
         .map(|category| (category, sweep.census.count(category)))
         .collect();
     assert_eq!(
         (sweep.census.tracked, counts),
-        (
-            18,
-            vec![
-                (Category::Corpus, 1),
-                (Category::StandardLibrary, 1),
-                (Category::DoesNotParse, 1),
-                (Category::ExistingRefusesSecondRefuses, 1),
-                (Category::ExistingRefusesSecondAccepts, 1),
-                (Category::BothAccept, 8),
-                (Category::PartOne, 5),
-                (Category::Unexplained, 0),
-            ]
-        ),
-        "the census's own fixtures fall one in each category; the part-1 test's four \
-         refused files and the part-2 test's file with a private-let read are in part 1, \
-         and their other files both compiles accept"
+        (files.len(), expected),
+        "each fixture's expected category is stated beside its source in fixture_sources.rs"
     );
     assert_rendering(&sweep, &report::render(&sweep, "zz-commit-0123"));
 }
