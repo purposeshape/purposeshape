@@ -256,27 +256,44 @@ and **auditable** — the drift-guard lists exactly what is deferred.
   the run checks, are in `snapshot_function::gate_runs::`, outside this tier's filter and under the
   default ceiling: 34 CPU-seconds together, the largest 11. The wider walks follow the same rule: in
   release, each alone, the slowest (`two_cells_one_reading_the_other_walked_as_requests`) took 100
-  CPU-seconds before and 107 after, and `two_cells_apart_walked_with_budgets` 75 and 79. Which walks
-  stop short, and how to time one, is in that skill ("What the run checks cost").
+  CPU-seconds before and 107 after, and `two_cells_apart_walked_with_budgets` 75 and 79. Task 11648
+  has since walked each of those two in parts, each part judging the run checks as far as the walk
+  did (below). Which walks stop short, and how to time one, is in that skill ("What the run checks
+  cost").
 
   The wider snapshot-function walks, `snapshot_function_wider::*` (the heavy filterset's tenth atom,
-  task 11502), are heavy members **measured short of the tier's 3x false-kill floor**. They are
-  `#[ignore]`d, so of the offline lane's two heavy passes only the release one runs them. Task 11502
-  ran all eighteen in release under nextest in one invocation on the main host, twice on 2026-12-10.
-  In the first run, `two_cells_one_reading_the_other_walked_as_requests` took 1182.3s and
-  `two_cells_apart_walked_with_budgets` 867.3s, at loadavg1 130.0 before and 181.8 after. In the
-  second, after five other walks had been lengthened by a move, they took 1043.1s and 945.8s, at 166.0
-  before and 183.6 after, and `two_cells_one_reading_the_other_walked_as_a_chain` took 666.9s. 2160s is
-  1.8x to 2.5x the first two. Both are above the M = 545.2s the ceiling was sized on (below). The walks
-  are single-threaded, and each run had about 0.3 to 0.4 core in all (362 to 403 CPU-seconds over 17.5
-  to 20 minutes of wall). Alone in release on 2026-12-08, the requests walk took about 46
-  CPU-seconds. Those runs were made from a task agent's session. The lane runs its heavy passes under
+  task 11502), are heavy members **measured within the tier's 3x false-kill floor** since task 11648
+  split the two slowest. They are `#[ignore]`d, so of the offline lane's two heavy passes only the
+  release one runs them. Task 11502 ran all eighteen in release under nextest in one invocation on the
+  main host, twice on 2026-12-10. In the first run, `two_cells_one_reading_the_other_walked_as_requests`
+  took 1182.3s and `two_cells_apart_walked_with_budgets` 867.3s, at loadavg1 130.0 before and 181.8
+  after. In the second, after five other walks had been lengthened by a move, they took 1043.1s and
+  945.8s, at 166.0 before and 183.6 after, and `two_cells_one_reading_the_other_walked_as_a_chain` took
+  666.9s. 2160s was 1.8x to 2.5x the first two, short of the floor, and both were above the M = 545.2s
+  the ceiling was sized on (below). The walks are single-threaded, and each run had about 0.3 to 0.4
+  core in all (362 to 403 CPU-seconds over 17.5 to 20 minutes of wall). Alone in release on
+  2026-12-08, the requests walk took about 46 CPU-seconds.
+
+  Task 11648 then split those two walks by the demand their first move opens (`GateWalk::opening`):
+  the requests walk into four tests and the budgets walk into three, each part judging the run checks
+  as far as the walk did. Why the parts lose nothing is in "Run it" of
+  `.claude/skills/eval-core-snapshot-function/SKILL.md`. In one release nextest invocation of all 31
+  wider tests on the main host on 2026-12-13, at loadavg1 174.5 before and 148.8 after, every test
+  passed, the slowest in 415.7s (`two_cells_one_reading_the_other_walked_as_a_chain`, not split). Each
+  of the seven new tests took 243 to 245s. That run had about 1.3 cores (533 CPU-seconds over 7.0
+  minutes), more than task 11502's, so the seven are also held to an estimate scaled from task 11502's
+  worst whole-walk run. Each requests test walks a quarter of its walk's 140,393 sessions, and the
+  largest budgets test (`_opening_x_and_y`) 0.338 of its walk's 114,742. Share x worst whole-walk wall
+  x the run checks' CPU ratio gives 0.25 x 1182.3s x 107/100 = 316s and 0.338 x 945.8s x 79/75 =
+  336s. These are estimates, not measurements, and both are under 720s. So each of the seven is within
+  the floor, and no ruling on a shortfall is needed.
+
+  These runs were made from a task agent's session. The lane runs its heavy passes under
   `nice -n 19 ionice -c3` (`DF_VERIFY_ROLE=offline scripts/verify.sh test --scope all --print-plan`),
   so the runs measured the walks and not the lane: no runtime in the lane itself has been measured
-  yet. **Whether the heavy tier accepts that margin for them has not been ruled** (escalation
-  esc-11502-1). Until it is, the gate walks' rule applies: if a wider walk comes near the ceiling,
-  narrow or split it (its extension in `snapshot_function_wider.rs`, or its alphabet). Do not raise
-  the ceiling.
+  yet. If a wider walk comes near the ceiling, narrow or split it (its extension in
+  `snapshot_function_wider.rs`, its alphabet, or its parts by `GateWalk::opening`). Do not raise the
+  ceiling.
 
   The wider trial-truth walks, `trial_truth_wider::*` (the heavy filterset's eleventh atom, task
   11620), are heavy members **measured within the tier's 3x false-kill floor**. They are `#[ignore]`d,
