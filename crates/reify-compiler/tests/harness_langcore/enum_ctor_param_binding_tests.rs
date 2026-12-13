@@ -37,7 +37,7 @@
 //!   ahead of a same-named local enum.
 //! * **Imported user-module enums (#5969)** — the section of that name: two
 //!   RED rows (an imported `pub enum` shadows a std structure, in a param and
-//!   in a type-parameter default) and four guards, green before AND after,
+//!   in a type-parameter default) and five guards, green before AND after,
 //!   that fail against a fold admitting more than user enums from a strictly
 //!   higher tier.
 //! * **Characterization (green on main, must stay green)** —
@@ -1342,8 +1342,8 @@ structure def Consumer {
     );
 }
 
-/// Guard: fails against a fold that lets a STD enum shadow (here
-/// std.ports.mechanical's `enum ThreadSystem` over a user module's structure).
+/// Guard: an imported `structure def ThreadSystem` outranks
+/// std.ports.mechanical's `enum ThreadSystem` (the strict-tier comparison).
 #[test]
 fn std_enum_does_not_shadow_an_imported_structure() {
     const BOLTS: (&str, &str) = (
@@ -1366,5 +1366,28 @@ structure def Consumer {
         Type::StructureRef("ThreadSystem".to_string()),
         "a std `enum ThreadSystem` must not shadow an imported \
          `structure def ThreadSystem`; got {t:?}"
+    );
+}
+
+/// Guard, conservation (`docs/prds/v0_6/enum-shadow-coherence.md` §5 C3):
+/// std.ports.mechanical's `enum ThreadSystem` has no same-named template
+/// anywhere. A fold that admits std enums would put it in the shadow set and
+/// lower this default to `Type::Enum`.
+#[test]
+fn type_param_default_naming_a_std_enum_stays_structure_ref() {
+    const MAIN: &str = r#"module main
+
+import std.ports.mechanical
+
+structure def Foo<T = ThreadSystem> {
+    param x : Length = 1mm
+}
+"#;
+    let program = compile_entry_importing(&[], MAIN);
+    let params = type_params_of(program.entry(), DeclKind::Structure, "Foo");
+    assert_eq!(
+        params[0].default,
+        Some(Type::StructureRef("ThreadSystem".to_string())),
+        "`<T = ThreadSystem>` naming a std enum must stay a structure ref"
     );
 }
