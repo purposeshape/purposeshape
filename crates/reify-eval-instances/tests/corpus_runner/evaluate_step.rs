@@ -20,11 +20,13 @@ use reify_eval_instances::{DemandError, Host, HostAnswer, Loaded, Settings, Test
 use reify_eval_source::DefinitionList;
 
 use crate::answer_check;
+use crate::bookkeeping::Built;
 use crate::compile_step::{compiled, entry_file, no_entry_file};
 use crate::corpus_tree::{LoadedEntry, Problem};
 use crate::declared_roots::{declared_roots, has_roots_row, roots_row_problems};
 use crate::expectation::Form;
 use crate::ready::ready_entries;
+use crate::runs::{ReadyRun, Run, runs_of};
 use crate::seeded::seeded;
 use crate::solving::{entry_candidates, load, solving_host_and_kinds};
 
@@ -703,5 +705,103 @@ fn an_entry_of_presence_rows_answered_as_expected_gives_no_problem() {
         problems.is_empty(),
         "presence undetermined, `present` and a read below such a member answered as \
          expected are no problem: {problems:#?}"
+    );
+}
+
+/// A plate whose `t` two bounds force to 4 mm, and a sub whose guard reads
+/// it: with the candidates, `t` is 4 mm and the sub present.
+const FORCED_UNDER_A_GUARD: &str = "structure def Plate { param t : Length = auto  \
+                                    constraint t >= 4mm  constraint t <= 4mm }\n\
+                                    structure def P { param v : Length = 1mm }\n\
+                                    structure def Asm { sub a : Plate  \
+                                    sub extra : P where self.a.t > 3mm }\n";
+
+const FORCED_NEEDS: &str = r#""instance", "guard", "constraint", "unknown", "solve-forced""#;
+
+fn forced_entry(needs: &str, rows: &str) -> LoadedEntry {
+    let expectations = format!(
+        r#"tests = "seeded"
+rule = "seeded"
+provenance = "PRD 12.1 rule 10"
+needs = [{needs}]
+answer_basis = "seeded"
+
+[[candidates.unknown]]
+path = "Asm.a.t"
+values = ["3 mm", "4 mm"]
+{rows}"#
+    );
+    seeded(
+        "seeded-forced-under-a-guard",
+        &expectations,
+        FORCED_UNDER_A_GUARD,
+    )
+}
+
+/// The ready runs of `entry` once `words` are built.
+fn ready_runs_under(entry: &LoadedEntry, words: &str) -> Vec<ReadyRun> {
+    let (built, found) = Built::parse(&format!("built = [{words}]\n"));
+    assert!(found.is_empty(), "the seeded built.toml parses: {found:?}");
+    runs_of(
+        &entry.record.needs,
+        &entry.record.candidate_roots(),
+        &built,
+        false,
+    )
+    .ready_runs()
+}
+
+#[test]
+fn an_entry_with_candidates_and_no_search_word_passes_in_its_reference_run() {
+    let entry = forced_entry(
+        FORCED_NEEDS,
+        "\n[[expect]]\npath = \"Asm.a.t\"\nvalue = \"4 mm\"\n\n\
+         [[expect]]\npath = \"Asm.extra\"\npresence = \"present\"\n",
+    );
+    let runs = ready_runs_under(
+        &entry,
+        r#""constraint", "guard", "instance", "solve-forced", "unknown""#,
+    );
+    assert_eq!(
+        runs.iter().map(|ready| ready.run).collect::<Vec<_>>(),
+        [Run::Reference]
+    );
+    let problems: Vec<String> = evaluate_problems(&entry, runs[0])
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    assert!(problems.is_empty(), "unexpected problems: {problems:#?}");
+}
+
+#[test]
+fn the_search_run_ignores_the_candidates_and_leaves_a_value_to_leaf_lambda() {
+    let entry = forced_entry(
+        &format!(r#"{FORCED_NEEDS}, "real-search""#),
+        "\n[[expect]]\npath = \"Asm.a.t\"\nvalue = \"4 mm\"\n\n\
+         [[expect]]\npath = \"Asm.extra\"\npresence = \"undetermined\"\nrun = \"searches\"\n",
+    );
+    let runs = ready_runs_under(
+        &entry,
+        r#""constraint", "guard", "instance", "real-search", "solve-forced", "unknown""#,
+    );
+    let searches = runs
+        .iter()
+        .copied()
+        .find(|ready| ready.run == Run::Searches)
+        .unwrap_or_else(|| panic!("the search run is ready, got {runs:?}"));
+    let problems: Vec<String> = evaluate_problems(&entry, searches)
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    assert_eq!(
+        problems.len(),
+        1,
+        "only the value row is a problem: the guard reads a `t` no candidate decided, so \
+         `extra`'s presence is undetermined; got {problems:#?}"
+    );
+    assert!(
+        problems[0].contains("Asm.a.t") && problems[0].contains("#11848"),
+        "the value row with the searches names leaf λ, #11848: {}",
+        problems[0]
     );
 }
