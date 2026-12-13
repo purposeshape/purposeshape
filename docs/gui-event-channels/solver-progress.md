@@ -89,10 +89,12 @@ producer and was removed (PRD §13 Q3).
   kind tag `"nelder-mead"` (`SolverKind::NelderMead.tag()`), the running Nelder-Mead iteration count
   of the whole solve call (every multistart start and re-solve), and the best Nelder-Mead penalty
   cost of the current run. It reports once per `ITERATIONS_PER_REPORT` (100) iterations.
-- **Not yet on this channel:** no production path hands the constraint solver a callback today.
-  The solve kind of the new evaluation engine (#10610) will hand it one, and the hop from the core
-  to this channel belongs to the session layer (#10551). How `best_cost` maps onto the wire's
-  `residual` is that adapter's decision.
+- **Not on this channel, and not planned to be:** no production path hands the constraint solver a
+  callback, and none is planned. Leo ruled on 2026-12-13 that the new evaluation engine does not
+  host `DimensionalSolver`'s loop (`docs/prds/solve-on-the-core.md` §5.9); the new engine's own
+  searches report progress through the core (#11856). This callback goes with the old path at the
+  switch, which the session layer (#10551) owns, together with the hop from the core to this
+  channel.
 
 ---
 
