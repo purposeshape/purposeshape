@@ -6,8 +6,6 @@
 //! Sits below all three: it reaches gmsh through [`crate::ffi`] and validates the
 //! element buffer through [`crate::tet_readback`], and imports nothing from the
 //! producers or from the `GmshKernel` trait-impl file.
-//!
-//! Only compiled when `cfg(has_gmsh)` is set by `build.rs`.
 
 use std::collections::HashMap;
 

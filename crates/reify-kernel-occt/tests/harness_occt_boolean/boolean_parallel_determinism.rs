@@ -8,7 +8,7 @@
 //! Every run also checks, from OCCT's side, that its builds really ran in the
 //! requested mode, so the comparison can never quietly be serial against serial.
 
-#![cfg(all(has_occt, feature = "test-fixtures"))]
+#![cfg(feature = "test-fixtures")]
 
 use std::fmt::Debug;
 

@@ -111,9 +111,7 @@ impl IsotropicElastic {
     ///
     /// This is the single source of truth for Poisson-ratio validation in this
     /// crate. Both [`Self::d_matrix`] and [`crate::elements::shell_frame::plane_stress_d`]
-    /// delegate here rather than carrying inline checks. A future hardening pass
-    /// (PRD task #21 diagnostics) may promote these to a fallible
-    /// `IsotropicElastic::new(e, nu) -> Result<Self, ConstitutiveError>`.
+    /// delegate here rather than carrying inline checks.
     #[inline]
     pub(crate) fn debug_assert_valid(&self) {
         debug_assert!(

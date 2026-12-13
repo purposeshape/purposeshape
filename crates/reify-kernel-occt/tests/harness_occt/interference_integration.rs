@@ -12,8 +12,6 @@
 //!   `distance_between_shapes`).
 //! - `dx=5.0`: 50% overlap (x∈[0,5] is the common slab).
 
-#![cfg(has_occt)]
-
 use reify_kernel_occt::OcctKernel;
 use reify_ir::{GeometryHandleId, GeometryOp, QueryError, Value};
 

@@ -25,6 +25,9 @@ pub enum ReferenceRoot {
     BracesLet,
     /// The variable of a forall block: the element the block ranges over.
     Element,
+    /// A subject of the purpose the unit is written in: the place an
+    /// application binds it to. Its name is the first step.
+    Subject,
 }
 
 /// One step of a reference, as written in the source.

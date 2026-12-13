@@ -5,7 +5,6 @@
 /// from the conda-forge env at /opt/reify-deps).
 ///
 /// This test is RED until step-2 (build wiring + cxx-bridge + cpp wrapper) lands.
-#[cfg(has_openvdb)]
 #[test]
 fn openvdb_version_is_13() {
     // cxx-bridge generates the functions at ffi::ffi:: (matching OCCT's

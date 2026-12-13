@@ -6,8 +6,6 @@
 //! exactly `angle`, and |volume change| == 0.5 * side^3 * tan(angle), the prism
 //! swept as the wall pivots about its base edge.
 
-#![cfg(has_occt)]
-
 use reify_ir::{GeometryHandleId, GeometryOp, GeometryQuery, Value};
 use reify_kernel_occt::OcctKernel;
 

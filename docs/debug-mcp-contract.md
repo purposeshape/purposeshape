@@ -13,7 +13,7 @@
 | §0 AI write tools: write targets confined to the design's directory | `write_confinement_tests.rs` — the rule; `debug_write_confinement_tests.rs` — both write seams enforce it, atomically |
 | §1 Tool-def → dispatch → handler wiring | [step-3] `debugContract.test.ts` — error-envelope + wiring |
 | §2 JSON error envelope | [step-3] same file |
-| §2d Image + trailing-text envelope | EMISSION: `debug_server.rs` `mcp_content_blocks_*` tests. DECODE: `rpc.test.ts` case 4b + `rpcEnvelope.test.ts`'s branch-3 fall-through case — the same success envelope through both JS decoders |
+| §2d Image + trailing-text envelope | EMISSION: `tests/debug_protocol_tests.rs` `mcp_content_blocks_*` tests. DECODE: `rpc.test.ts` case 4b + `rpcEnvelope.test.ts`'s branch-3 fall-through case — the same success envelope through both JS decoders |
 | §3 Coordinate convention | [step-5] `debugContract.test.ts` — coordinate convention; `debugElementPlacement.test.ts` — the placement trio on every bounds-reporting tool |
 | §4 Synthetic-event fidelity gaps | [step-7] `debugContract.test.ts` — pick↔raycast |
 | §5 pick\_entity\_at ↔ raycast convention | [step-7] same file |
@@ -30,7 +30,7 @@ separately by `gui/src-tauri/src/tests/debug_boundary_tests.rs` (steps 1–2).
 
 ### Source of truth
 
-**`tool_defs()` in `gui/src-tauri/src/debug_server.rs`** is the canonical,
+**`tool_defs()` in `gui/src-tauri/src/debug_protocol.rs`** is the canonical,
 authoritative list of advertised MCP tools (currently **68**).  Every `ToolDef`
 entry there becomes visible to MCP clients via `tools/list`.
 
@@ -221,7 +221,8 @@ enumerate — *not* "all five route through `write_on_engine_and_refresh_baselin
 
 That claim is enforced mechanically, not merely written down here:
 `gui/src-tauri/src/tests/debug_write_tool_routing_tests.rs` (task 5100 θ)
-parses the `reify_*` dispatch arms out of `debug_server.rs` — so a sixth write
+parses the `reify_*` dispatch arms out of `debug_server.rs`, and the seams out of
+`debug_protocol.rs` — so a sixth write
 tool is picked up automatically and must route or go red — and checks each
 handler for a seam, following at most one delegation hop (which is what
 `reify_open_file` needs). Every name the `ToolDef` registry advertises must
@@ -237,7 +238,7 @@ on a naming convention. The gate ASSERTS by default;
 `REIFY_INV_GUI_2_BYPASS=1` is the break-glass that downgrades it to a warning.
 
 Two properties of that scan are worth knowing before editing `debug_server.rs`
-around the write tools. First, every behavioural check reads a view of the
+or `debug_protocol.rs` around the write tools. First, every behavioural check reads a view of the
 source with comments AND string-literal contents blanked, so naming a seam in
 a doc comment, a tracing message or a `json!` field does not satisfy it — only
 a call does. Nor does naming one in CODE without calling it: a fn item parked
@@ -432,7 +433,7 @@ missing: a client cannot ask whether the baseline advanced, and does not need
 to. The invariant (a command following an AI write diffs against the
 AI-ADVANCED baseline, not a pre-AI stale one — INV-GUI-2, survey bug #7) is
 pinned where `compute_delta` and `last_state` both are, by
-`debug_server::tests::write_tools::write_helper_refreshes_the_delta_baseline` —
+`tests::debug_protocol_tests::write_tools::write_helper_refreshes_the_delta_baseline` —
 which drives the real `write_on_engine_and_refresh_baseline` seam, not
 `compute_delta` directly, and asserts both that the baseline moved to S1 and
 that a second diff against S1 emits no events at all. Driving the SEAM is what
@@ -486,7 +487,7 @@ the pushed payload comes on top and is not measured, since a headless test
 cannot. `printer.ri`, the design the dogfood drove, could not be measured: it
 crashes the engine on load (#7383). Reproduce with
 `REIFY_REBUILD_COST_DESIGN=prj/printer_v01/dev_capstan.ri cargo test -p reify-gui --lib --features gui --release rebuild_cost -- --ignored --nocapture`
-(`gui/src-tauri/src/debug_server/tests/rebuild_cost.rs`). The trade-off stands
+(`gui/src-tauri/src/tests/debug_server_tests/rebuild_cost.rs`). The trade-off stands
 as accepted: the four tools keep one seam, and the committed-buffer accessor
 remains the named fix, filed as #8074.
 
@@ -533,7 +534,7 @@ and the write are still separate filesystem operations, though, so a directory
 swapped for a symlink between them can redirect the write. Rule:
 `gui/src-tauri/src/write_confinement.rs` (`confine_to_design_dir` returning a
 `ConfinedTarget`, refusals typed as `WriteTargetRefusal`); seam call:
-`confined_write_target` in `debug_server.rs`. `handle_reify_export`'s envelope
+`confined_write_target` in `debug_protocol.rs`. `handle_reify_export`'s envelope
 still echoes the caller's `output_path`.
 
 **`reify_save_file` refuses a buffer the engine rejected.** It persists the
@@ -592,7 +593,7 @@ against the same registry:
 
 A new frontend-mediated tool requires three coordinated changes:
 
-1. **`gui/src-tauri/src/debug_server.rs` — `tool_defs()`**
+1. **`gui/src-tauri/src/debug_protocol.rs` — `tool_defs()`**
    Add a `ToolDef { name, description, input_schema }` entry so the tool
    appears in MCP `tools/list` responses.
 
@@ -781,7 +782,7 @@ inside a tool result.
 
 ### 2d — Image tool results: image block + optional trailing text
 
-**Source:** `mcp_content_blocks()` in `gui/src-tauri/src/debug_server.rs`.
+**Source:** `mcp_content_blocks()` in `gui/src-tauri/src/debug_protocol.rs`.
 
 A tool result is a content **array**, and for image tools it is not always of
 length 1. The two wire shapes a decoder has to handle:
@@ -814,7 +815,7 @@ Two further facts about this envelope live with the code that enforces them:
 
 - GATING RULE — the exact condition under which the trailing block is emitted:
   the `mcp_content_blocks` doc comment, property 2
-  (`gui/src-tauri/src/debug_server.rs`).
+  (`gui/src-tauri/src/debug_protocol.rs`).
 - The trailing block never carries a top-level string `error`: the
   CROSS-LANGUAGE INVARIANT paragraph in `isInBandError`'s docblock
   (`gui/test/visual/rpcEnvelope.mjs`), stated there for BOTH languages.
@@ -879,7 +880,7 @@ read on every envelope this contract admits, because §2d fixes the image at
 positional to keep branch PRECEDENCE explicit at the point of reading, not
 because a test would catch that rewrite.
 
-Coverage: §2d is pinned on both sides. EMISSION by `debug_server.rs`'s
+Coverage: §2d is pinned on both sides. EMISSION by `tests/debug_protocol_tests.rs`'s
 `mcp_content_blocks_*` tests; DECODE by one *success* two-block envelope fed
 through both decoders — case 4b of `gui/test/visual/rpc.test.ts`'s "the
 documented divergence" suite, which asserts the two verdicts side by side, and

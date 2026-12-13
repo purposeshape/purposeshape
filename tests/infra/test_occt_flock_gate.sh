@@ -377,7 +377,7 @@ assert "Test 17b: release nextest pass uses cold-aware 90m release inner timeout
 # checks that the rendered timeout token in the plan output matches.
 #
 # T1–T3: REIFY_VERIFY_TEST_TIMEOUT (debug/base nextest budget, default 60m)
-# T4–T5: REIFY_VERIFY_CLIPPY_TIMEOUT (clippy+gui-feature check budget, default 45m)
+# T4–T5: REIFY_VERIFY_CLIPPY_TIMEOUT (budget of both clippy passes, workspace and gui-feature, default 45m)
 # T6–T7: REIFY_VERIFY_CHECK_TIMEOUT (cargo check budget, default 30m)
 # T8–T9: REIFY_VERIFY_TEST_TIMEOUT_RELEASE (release-pass inner budget, default 90m; task 5382)
 # (The merge OUTER wall ≥ debug_inner + release_inner relationship guard, formerly T10, is
@@ -440,8 +440,10 @@ assert "T3: REIFY_VERIFY_TEST_TIMEOUT=banana (malformed): falls back to 60m defa
     occt_plan_grep_or_dump 'timeout --kill-after=60 60m .*cargo nextest run --workspace' "$_T3_PLAN" "$_T3_ERR"
 rm -f "$_T3_ERR"
 
-# T4: REIFY_VERIFY_CLIPPY_TIMEOUT=70m → cargo clippy AND gui-feature cargo check
-#     both render `timeout --kill-after=60 70m` in verify.sh lint --print-plan.
+# T4: REIFY_VERIFY_CLIPPY_TIMEOUT=70m → the workspace cargo clippy AND the gui-feature
+#     cargo clippy both render `timeout --kill-after=60 70m` in verify.sh lint --print-plan.
+#     The workspace line is the one that OPENS with its timeout: the gui-feature line
+#     opens with the gui-crate guard (`if test -f …`) and also contains `cargo clippy`.
 #     RED: current code always emits 45m.
 _T4_ERR="$(mktemp)"
 _T4_RAW=""
@@ -456,9 +458,9 @@ assert "T4: --print-plan capture complete (structural markers present, load-robu
 _T4_PLAN="$(plan_strip_comments "$_T4_RAW")"
 export _T4_PLAN
 assert "T4: REIFY_VERIFY_CLIPPY_TIMEOUT=70m: clippy pass uses 70m outer timeout" \
-    occt_plan_grep_or_dump 'timeout --kill-after=60 70m .*cargo clippy' "$_T4_PLAN" "$_T4_ERR"
-assert "T4: REIFY_VERIFY_CLIPPY_TIMEOUT=70m: gui-feature cargo check uses 70m outer timeout" \
-    occt_plan_grep_or_dump 'timeout --kill-after=60 70m .*cargo check -p reify-gui' "$_T4_PLAN" "$_T4_ERR"
+    occt_plan_grep_or_dump '^timeout --kill-after=60 70m .*cargo clippy' "$_T4_PLAN" "$_T4_ERR"
+assert "T4: REIFY_VERIFY_CLIPPY_TIMEOUT=70m: gui-feature cargo clippy uses 70m outer timeout" \
+    occt_plan_grep_or_dump 'timeout --kill-after=60 70m .*cargo clippy -p reify-gui --features gui' "$_T4_PLAN" "$_T4_ERR"
 rm -f "$_T4_ERR"
 
 # T5: REIFY_VERIFY_CLIPPY_TIMEOUT unset → clippy uses 45m (workstation default preserved).
@@ -475,7 +477,7 @@ assert "T5: --print-plan capture complete (structural markers present, load-robu
 _T5_PLAN="$(plan_strip_comments "$_T5_RAW")"
 export _T5_PLAN
 assert "T5: REIFY_VERIFY_CLIPPY_TIMEOUT unset: clippy pass uses default 45m" \
-    occt_plan_grep_or_dump 'timeout --kill-after=60 45m .*cargo clippy' "$_T5_PLAN" "$_T5_ERR"
+    occt_plan_grep_or_dump '^timeout --kill-after=60 45m .*cargo clippy' "$_T5_PLAN" "$_T5_ERR"
 rm -f "$_T5_ERR"
 
 # T6: REIFY_VERIFY_CHECK_TIMEOUT=50m → cargo check --workspace --tests renders

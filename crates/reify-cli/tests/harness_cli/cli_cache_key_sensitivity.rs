@@ -51,9 +51,9 @@ fn an_option_edit_misses_the_warm_solve_entry() {
         &["solver::elastic_static"],
         &[
             Variant {
-                name: "element_order_p2",
+                name: "deterministic",
                 from: "[mount], ElasticOptions()",
-                to: "[mount], ElasticOptions(element_order: ElementOrder.P2)",
+                to: "[mount], ElasticOptions(deterministic: true)",
             },
             // Off, not On: On forces the shell route, which hard-errors on
             // this thick body.

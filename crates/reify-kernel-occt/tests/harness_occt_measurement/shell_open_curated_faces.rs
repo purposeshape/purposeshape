@@ -5,20 +5,16 @@
 //! applied to a CURATED SUBSET of a solid's faces (vs the numeric
 //! `shell_shape` path which uses explicit 0-based face indices).
 //!
-//! Gated on `#![cfg(has_occt)]` and `OCCT_AVAILABLE` so non-OCCT builds
-//! skip without linker errors (mirrors `per_edge_fillet.rs` and
-//! `shell_shape_oob_face_index_integration.rs`).
+//! Mirrors `per_edge_fillet.rs` and `shell_shape_oob_face_index_integration.rs`.
 //!
 //! RED premise: `shell_solid_faces` does not exist yet (added in step-8);
 //! this file will FAIL TO BUILD until the method ships.  Test (a) would
 //! additionally fail at runtime because the execute arm currently ignores
 //! `open_face_handles`.
 
-#![cfg(has_occt)]
-
 use crate::common::{self, Xyz};
 use reify_ir::{GeometryError, GeometryHandleId, GeometryOp, GeometryQuery, Value};
-use reify_kernel_occt::{OCCT_AVAILABLE, OcctKernel};
+use reify_kernel_occt::OcctKernel;
 
 /// Box dimensions in SI metres (the kernel stores lengths in metres):
 /// 30 × 20 × 10 mm — NON-cube so every face-pair has a DISTINCT area,
@@ -74,9 +70,6 @@ fn volume_of(kernel: &mut OcctKernel, id: GeometryHandleId) -> f64 {
 /// the formula (~1.8% underrun); the 3% tolerance accommodates this.
 #[test]
 fn shell_solid_faces_top_face_volume_pins_face_identity() {
-    if !OCCT_AVAILABLE {
-        return;
-    }
     let (mut kernel, box_id) = build_noncube_box();
 
     // --- Analytic expected volumes (SI m³) ---
@@ -160,9 +153,6 @@ fn shell_solid_faces_top_face_volume_pins_face_identity() {
 /// Mirrors `draft_faces_empty_selection_returns_error` (`harness_occt_kernel/modify_ops.rs`).
 #[test]
 fn shell_solid_faces_empty_selection_returns_error() {
-    if !OCCT_AVAILABLE {
-        return;
-    }
     let (mut kernel, box_id) = build_noncube_box();
     let result = kernel.shell_solid_faces(box_id, THICKNESS_M, &[]);
     match result {
@@ -182,9 +172,6 @@ fn shell_solid_faces_empty_selection_returns_error() {
 /// opening an arbitrary face or panicking.
 #[test]
 fn shell_solid_faces_foreign_face_returns_error() {
-    if !OCCT_AVAILABLE {
-        return;
-    }
     let (mut kernel, box1_id) = build_noncube_box();
 
     // Build a second box in the SAME kernel; extract one of its faces.

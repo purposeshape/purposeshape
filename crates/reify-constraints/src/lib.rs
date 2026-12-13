@@ -15,7 +15,9 @@ pub mod hc4;
 mod inequality;
 pub mod interval;
 pub mod linalg;
+mod mixed_solve;
 mod predicates;
+mod progress;
 pub mod relate_solve;
 mod registry;
 pub mod scaling;
@@ -23,6 +25,8 @@ pub mod sketch;
 mod slvs_sys;
 mod solver;
 mod solvespace;
+#[cfg(test)]
+mod test_entity;
 // Test-only: every item in it is `#[cfg(test)]`; its module doc says why.
 mod test_support;
 mod trial;
@@ -35,6 +39,7 @@ pub use predicates::{
     centrality_gate, has_inequality_slack, objective_is_money, robustness_floor_applies,
     signed_term_contribution,
 };
+pub use progress::{ITERATIONS_PER_REPORT, SolveProgress, SolveProgressSink, SolverKind};
 pub use registry::{
     ObjectiveConsumption, SolverRegistry, decompose_problem, objective_consumption,
 };

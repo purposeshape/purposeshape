@@ -18,7 +18,7 @@
 // interior mutability that does NOT participate in `PartialEq`/`Ord`/`Hash`/
 // `content_hash`. `BTreeMap<Value, _>` (notably `Value::Map`) therefore preserves
 // its ordering invariants, but `clippy::mutable_key_type` still fires. See
-// `value.rs::SampledField` for the full rationale.
+// `value/sampled_field.rs::SampledField` for the full rationale.
 #![allow(clippy::mutable_key_type)]
 
 pub mod annotation;
@@ -27,12 +27,14 @@ pub mod boundary_attachment;
 pub mod color;
 pub mod completeness;
 pub mod constraint;
+pub mod datum_projection;
 pub mod dense_sdf;
 pub mod direction;
 pub mod direction_decode;
 pub mod expr;
 pub mod geometry;
 mod geometry_id;
+pub mod honored_set;
 pub mod indeterminate;
 pub mod kernel_validation;
 pub mod node_traits;
@@ -41,6 +43,7 @@ pub mod product_tree;
 pub mod provenance;
 pub mod ranked;
 pub mod realized_query;
+pub mod reflective_query;
 pub mod resolution_profile;
 pub mod ri_literal;
 pub mod sampled;
@@ -111,6 +114,10 @@ pub use geometry::{
     ShapeRelease, TopologyExtraction, TopologyTessellation, VolumeMeshing, VoxelSurfacing,
     Voxelization, has_capability, unsupported_attributed_volume_meshing,
 };
+pub use honored_set::{
+    HonoredSetDeclaration, HonoredSetPartitionError, IgnoredParam, InapplicableParam,
+    ParamNotApplicable, ParamNotHonored,
+};
 pub use indeterminate::{
     ComputeFailureKind, IndeterminateReason, RefusedOperation, StructuralReason, TransientReason,
     UnresolvableSelectors,
@@ -138,6 +145,7 @@ pub use product_tree::{
 pub use provenance::{FieldImportProvenance, SnapshotProvenance};
 pub use completeness::{Completeness, PartialReason, SolutionSet};
 pub use ranked::{BestFoundReason, OptimalityStatus, RankedCandidate, RankedSolveResult};
+pub use reflective_query::ReflectiveQueryKind;
 pub use structure_registry::{StructureMeta, StructureRegistry};
 pub use structure_type_id::StructureTypeId;
 pub use traits::{EnumDef, EnumVariantDef, VariantPayload, TraitBound, TraitDef, TraitMember, TraitRef, TypeParam};

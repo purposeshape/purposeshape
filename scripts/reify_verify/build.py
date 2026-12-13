@@ -66,6 +66,7 @@ from reify_verify.plan import (
     Guarded,
     HeadStamp,
     InfraLeafLoop,
+    Launcher,
     NodeLaneJoin,
     NodeLaneStart,
     NodeProject,
@@ -152,7 +153,6 @@ LOAD_TIME_LIBS = (
     LoadTimeLib("scripts/lib_clock_stop.sh", LIB_SLOT_ACQUIRE),
     LoadTimeLib("scripts/lib_event_log.sh", LIB_SLOT_ACQUIRE),
     LoadTimeLib("scripts/cpu-admit.sh"),
-    LoadTimeLib("scripts/lib_proc_reaper.sh"),
     LoadTimeLib("scripts/heavy-test-filter-lib.sh"),
     LoadTimeLib("scripts/lib_git_env_scrub.sh"),
 )
@@ -658,7 +658,7 @@ def _tool(phase: Phase, command, gate_path=None, guard_file=None) -> Step:
 
 STATIC_GATES = (
     Script("scripts/check-infra-classification-manifest.sh"),
-    Script("scripts/check-harness-baseline-registration.sh", ("--from-git",)),
+    Script("scripts/harness_layout.py", ("check-registration",), launcher=Launcher.PYTHON),
     Script("scripts/check-manifold-deps.sh"),
     Script("scripts/tree-sitter-generate.sh"),
     Script("scripts/tree-sitter-freshness.sh", ("ensure",)),
@@ -731,14 +731,14 @@ def _clippy(inputs: PlanInputs) -> tuple[Step, ...]:
 def _gui_feature_check(inputs: PlanInputs) -> tuple[Step, ...]:
     if not inputs.lints_rust:
         return ()
-    check = Cargo(
-        "check", Packages((narrowing.GUI_CRATE,)), ("--features", "gui", "--tests"),
+    clippy = Cargo(
+        "clippy", Packages((narrowing.GUI_CRATE,)), ("--features", "gui", "--all-targets", "--", "-D", "warnings"),
         inputs.walls.clippy, inputs.cargo_prio,
     )
     guard = GUI_CRATE_GUARD
     return (
         Step(
-            StepKind.CARGO, Phase.GUI_FEATURE_CHECK, guard.around(check), guard.setup.path,
+            StepKind.CARGO, Phase.GUI_FEATURE_CHECK, guard.around(clippy), guard.setup.path,
             guard.manifest,
         ),
     )
@@ -767,7 +767,7 @@ def _infra_checks(checks) -> tuple[Step, ...]:
         _tool(
             Phase.INFRA_STATIC,
             Guarded(
-                "-f", path, Script(path, wall=wall, via_bash=True),
+                "-f", path, Script(path, wall=wall, launcher=Launcher.BASH),
                 f"WARNING: {Path(path).name} not found, skipping",
             ),
             path,
@@ -809,7 +809,7 @@ def _infra_pool(inputs: PlanInputs) -> tuple[Step, ...]:
         return ()
     audit, cli = (_release_prebuild(inputs, package) for package in RELEASE_PREBUILDS)
     run_all = Script(
-        RUN_ALL.path, wall=RUN_ALL_POOL_WALL, via_bash=True, env=RUN_ALL_POOL_ENV,
+        RUN_ALL.path, wall=RUN_ALL_POOL_WALL, launcher=Launcher.BASH, env=RUN_ALL_POOL_ENV,
         stderr_to_stdout=True,
     )
     return (

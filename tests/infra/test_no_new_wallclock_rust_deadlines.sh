@@ -102,19 +102,19 @@
 #
 # SCOPE, stated first because it bounds every other claim here. `_LIVE_ROOTS`
 # is the glob expansion of crates/*/tests plus gui/src-tauri/src/tests,
-# gui/src-tauri/src/debug_server/tests, gui/src-tauri/tests and
-# tree-sitter-reify/tests, scanned RECURSIVELY. #6438 shipped this guard scoped to the single
+# gui/src-tauri/tests and tree-sitter-reify/tests, scanned RECURSIVELY. #6438 shipped this guard scoped to the single
 # non-recursive directory gui/src-tauri/src/tests, where all four flakes
 # happened, and said plainly that the rest of the Rust tree was unguarded;
 # #6597 closed that. The glob is deliberate: a new crate's tests are ratcheted
 # the day they land, so the guard does not need editing to stay honest, and an
 # unmatched glob is rejected loudly rather than skipped.
 #
-# "EVERY TEST ROOT" IS CHECKED, NOT PROMISED. The four enumerated roots are the
+# "EVERY TEST ROOT" IS CHECKED, NOT PROMISED. The three enumerated roots are the
 # part no glob covers, and an enumeration is exactly where a root goes missing:
 # the #6597 review found gui/src-tauri/src/debug_server/tests unscanned -- 31
 # test fns, a CHILD of debug_server::tests, so recursing gui/src-tauri/src/tests
-# never reaches it -- in the very crate that produced all four flakes. So the
+# never reaches it -- in the very crate that produced all four flakes. (Those
+# tests have since moved under gui/src-tauri/src/tests, task #6964.) So the
 # claim is derived rather than trusted. Section 3 builds ground truth from the
 # tree (see SCOPE IS CARGO'S TARGET MODEL below) and reds on any root this list
 # does not cover, naming it. A test directory split out tomorrow therefore reds
@@ -152,8 +152,9 @@
 # The ratchet runs in TWO DIRECTIONS, which is what makes it shrink-only. A live
 # record absent from the baseline is `+` and reds; a baseline row matching
 # nothing live is `-` and ALSO reds, so a fixed site must be drained in the same
-# diff. That follows tests/infra/harness-layout-baseline.manifest, which reds on
-# orphan rows -- deliberately not ptodo-baseline.txt's subset-only rule, which
+# diff. That follows tests/infra/run-all-classification.manifest, whose stale
+# rows red (run-all-classification-lib.sh's classification_orphaned) --
+# deliberately not ptodo-baseline.txt's subset-only rule, which
 # has no forcing function to drain it (a limitation #6859 accepts openly, and
 # one this guard need not inherit at a row count small enough to audit by
 # hand -- the run prints it).
@@ -736,17 +737,17 @@ _emit_record_stream() {
 # Prints the baseline's ROWS -- every line that is neither blank nor a `#`
 # comment, indented or not -- so the committed file can carry the header that
 # explains what a row MEANS. That follows
-# tests/infra/harness-layout-baseline.manifest, not ptodo-baseline.txt, which
+# tests/infra/run-all-classification.manifest, not ptodo-baseline.txt, which
 # forbids comments.
 #
-# ONE `grep -v` with two anchored alternatives, borrowed verbatim from
-# harness-layout-lib.sh's _harness_layout_baseline_load, for its exit-status
+# ONE `grep -v` with two anchored alternatives, borrowed verbatim from the
+# loader of the retired harness-layout baseline, for its exit-status
 # property: a single rc, so grep's error rc 2 ("cannot read the baseline")
 # stays distinguishable from its rc 1 ("the baseline has no rows"). Two piped
 # `grep -v`s would hide that behind PIPESTATUS, and a blanket `|| true` would
 # collapse an unreadable baseline into a clean pass -- the vacuous green
-# fixtures 4e-12 and 4e-13 exist to pin, and which that file's own comment
-# records as a real bug elsewhere.
+# fixtures 4e-12 and 4e-13 exist to pin, and which that loader's comment
+# recorded as a real bug elsewhere.
 #
 # A FUNCTION rather than two lines inside the ratchet because Section 3 counts
 # the rows too, and "what counts as a row" belongs in one place.
@@ -1617,20 +1618,6 @@ echo "--- Section 3: live scan of every Rust test root ---"
 _LIVE_ROOTS=(
     crates/*/tests
     gui/src-tauri/src/tests
-    # A test root under src/, and not reachable from the one above it. Its
-    # CONTENTS are tests -- 31 #[test]/#[tokio::test] fns in write_tools.rs --
-    # split out of debug_server.rs's `mod tests` for SIZE alone, and deliberately
-    # a CHILD of debug_server::tests rather than a sibling under src/tests/, so
-    # `use super::*` still reaches the private production items. That parentage is
-    # why recursing gui/src-tauri/src/tests never reaches it, and why the #6597
-    # review found it unscanned -- in the crate that produced all four flakes.
-    #
-    # ENUMERATED rather than globbed as `gui/src-tauri/src/*/tests`: a glob with
-    # one member today collapses to its literal pattern string the day that member
-    # moves, which _wallclock_assert_roots would then report as a missing root --
-    # a hard error for a tree that is actually fine. The completeness check below
-    # is what keeps the enumeration honest instead of a glob.
-    gui/src-tauri/src/debug_server/tests
     gui/src-tauri/tests
     tree-sitter-reify/tests
 )
@@ -1654,11 +1641,11 @@ assert "live scan: every _LIVE_ROOTS entry exists on disk" \
 # `crates/*/tests` that matched nothing still leaves the enumerated roots
 # behind, and the list would look plausible. Naming two crates known to hold
 # baselined sites means the list cannot shrink silently.
-# gui/src-tauri/src/debug_server/tests is named for a different reason: it is
-# the root the #6597 review found MISSING, so it is pinned by name as well as
-# by the general completeness check below -- a specific regression and a
-# general property, which are not the same assertion.
-for _s3_want in gui/src-tauri/src/tests gui/src-tauri/src/debug_server/tests \
+# The root the #6597 review found MISSING, gui/src-tauri/src/debug_server/tests,
+# is gone: its tests moved under gui/src-tauri/src/tests (task #6964), which
+# recursion reaches. A root like it reappearing is the general completeness
+# check's job below.
+for _s3_want in gui/src-tauri/src/tests \
                 gui/src-tauri/tests \
                 crates/reify-audit/tests crates/reify-fdm/tests \
                 tree-sitter-reify/tests; do
@@ -2117,7 +2104,7 @@ assert "4c-2: the already-baselined record is NOT reported as new" \
 #       opens with a ~55-line `#` header explaining what a row means; if the
 #       loader counted those as rows, every one of them would be a permanent
 #       stale record and the gate could never be green. Blank lines likewise.
-#       Same stripping rule as tests/infra/harness-layout-baseline.manifest
+#       Same stripping rule as tests/infra/run-all-classification.manifest
 #       (and deliberately NOT ptodo-baseline.txt, which forbids comments).
 # ---------------------------------------------------------------------------
 _s4c3_tmpdir="$(mktemp -d)"; _TMPDIRS+=("$_s4c3_tmpdir")
@@ -2166,8 +2153,8 @@ assert "4c-4: an empty baseline reports every live record as new (returns 1)" \
 # A baseline row matching nothing live is ALSO a red. That is what makes this
 # ratchet SHRINK-ONLY rather than a pile that accretes dead rows: fix a site
 # and you must delete its row in the same diff, so the file can only get
-# smaller. It is the harness-layout-baseline.manifest precedent (which reds on
-# orphan rows), deliberately NOT ptodo-baseline.txt's subset-only rule -- that
+# smaller. It is the run-all-classification.manifest precedent (whose stale
+# rows red), deliberately NOT ptodo-baseline.txt's subset-only rule -- that
 # one has no forcing function to drain it, a limitation #6859 accepts openly
 # and this guard need not inherit at a hand-auditable number of rows.
 #

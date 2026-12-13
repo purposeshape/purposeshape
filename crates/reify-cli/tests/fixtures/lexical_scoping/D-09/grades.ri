@@ -1,0 +1,10 @@
+module grades
+import p
+
+pub trait Graded {
+    param g : Grade = Grade.Hard
+    let code = match Grade.Hard { Soft => 1.0, Hard => 2.0 }
+    constraint match Grade.Hard { Soft => 1.0, Hard => 2.0 } > 0.0
+    fn grade(self) -> Real { match Grade.Hard { Soft => 1.0, Hard => 2.0 } }
+}
+structure def Local : Graded { }

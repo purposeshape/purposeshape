@@ -8,7 +8,6 @@ tests/infra/test_trampoline_decode_ratchet.sh. Later S15 leaves add their rows t
 this file. Run this file directly to print each row's measured count.
 """
 
-import fnmatch
 import re
 import sys
 import unittest
@@ -22,7 +21,7 @@ sys.path.insert(0, str(INFRA_DIR))
 
 import rust_construct_ratchet as rcr  # noqa: E402
 from rust_construct_ratchet_fixtures import (  # noqa: E402
-    TempRoot, cfg_test_module, rust_fn, write_file)
+    TempRoot, appended_sample, cfg_test_module, reverted_edit, rust_fn, write_file)
 
 RUST_SOURCES = "crates/*/src/**/*.rs"
 GUI_SOURCES = "gui/src-tauri/src/**/*.rs"
@@ -104,6 +103,9 @@ DECODED_PARAM_STRUCTURES = (
     ("tensegrity", TENSEGRITY_PARAMS, "φ #9295"),
 )
 GEOMETRY_OPS = "crates/reify-eval/src/geometry_ops.rs"
+SAMPLED_FIELD_LAYOUT_OWNER = "crates/reify-ir/src/sampled.rs"
+# SampledField's own crate: home of with_data and the Clone impl.
+SAMPLED_FIELD_HOME = "crates/reify-ir/"
 PARAM_LABEL_ALLOWLIST = {
     "youngs_modulus": (COMPUTE_TARGETS + "membrane_load.rs",
                        COMPUTE_TARGETS + "tensegrity_load.rs"),
@@ -128,6 +130,29 @@ FLOAT_ZERO = r"(?:0\.0*(?:_?f64)?|0_?f64)(?![\w.])"
 # `unwrap_or_default()` counts whatever its type: the lexer cannot see an f64.
 SILENT_ZERO = re.compile(r"unwrap_or\(\s*" + FLOAT_ZERO + r"\s*\)|unwrap_or_default\(\)"
                          r"|=>\s*" + FLOAT_ZERO + r"|\[\s*0\.0\s*;\s*3\s*\]")
+# A hand-spelled Regular3D flattening: the three-term `i * nj * nk + j * nk + k`,
+# its Horner form `(i * nj + j) * nk + k`, or a call to a private `index_3d`. The
+# word boundary keeps `flat_index_3d`, the shared layout's name, out of it.
+# An operand is an identifier or field path (`self.nz`, `dims.0`) or an integer
+# literal, optionally indexed (`idx[0]`). A float literal is never a stride, and
+# no match starts inside one or inside a field path.
+# The strides are not required to differ, since a cubic grid flattens with one
+# (`i * n * n + j * n + k`), so a quadratic in `t` (`a2 * t * t + a1 * t + a0`,
+# or Horner `(a2 * t + a1) * t + a0`) counts too. Write such a quadratic as
+# `a0 + t * (a1 + a2 * t)`, which does not.
+_OPERAND = r"(?:[A-Za-z_]\w*(?:\.\w+)*|\d\w*)(?:\[[^\[\]]*\])*"
+_TIMES = r"\s*\*\s*"
+_PLUS = r"\s*\+\s*"
+GRID_INDEX = re.compile(
+    rf"(?<![\w.]){_OPERAND}{_TIMES}{_OPERAND}{_TIMES}{_OPERAND}"
+    rf"{_PLUS}{_OPERAND}{_TIMES}{_OPERAND}{_PLUS}{_OPERAND}"
+    rf"|\(\s*{_OPERAND}{_TIMES}{_OPERAND}{_PLUS}{_OPERAND}\s*\)"
+    rf"{_TIMES}{_OPERAND}{_PLUS}{_OPERAND}"
+    r"|\bindex_3d\b")
+# A struct-literal field init that copies another value's axis grids, however
+# it clones them. Every metadata copy copies the axes, so this counts one hit
+# per hand-built copy of a SampledField's grid.
+GRID_METADATA_COPY = re.compile(r"\baxis_grids\s*:\s*[A-Za-z_]\w*(?:\.\w+)*\.axis_grids\b")
 # A pattern, not a construction: the path a `let` binds, or a one-line body
 # that ends in a rest `..` or is followed by `=>`, `=` or `|`.
 INLINE_FAILED = re.compile(r"(?<!\blet )(?<!\blet crate::)\bComputeOutcome::Failed\s*\{"
@@ -147,28 +172,10 @@ def result_type_write(structure):
                       + r'(?:\.(?:to_string|to_owned|into)\(\))?\s*,')
 
 
-def _is_excluded(path, excluded, excluded_names):
-    name = path.rsplit("/", 1)[-1]
-    return (any(path.startswith(entry) if entry.endswith("/") else path == entry
-                for entry in excluded)
-            or any(fnmatch.fnmatchcase(name, pattern) for pattern in excluded_names))
-
-
-def scan_set(root, globs, excluded, excluded_names=()):
-    """Repo-relative posix paths the globs match, minus each path equal to an
-    excluded file entry or under an excluded directory entry (ending in '/'),
-    and minus each path whose file name matches an excluded name pattern."""
-    root = Path(root)
-    matched = {path.relative_to(root).as_posix()
-               for glob in globs for path in root.glob(glob) if path.is_file()}
-    return tuple(sorted(path for path in matched
-                        if not _is_excluded(path, excluded, excluded_names)))
-
-
 def reify_eval_production(root, excluded=()):
     """reify-eval's src/ files minus its test-only files (a `#[cfg(test)] mod`
     declared from a parent, which the lexer cannot see) and `excluded`."""
-    return scan_set(root, (REIFY_EVAL_SOURCES,), excluded, SRC_TEST_ONLY_NAMES)
+    return rcr.scan_set(root, (REIFY_EVAL_SOURCES,), excluded, SRC_TEST_ONLY_NAMES)
 
 
 def param_literal(param):
@@ -208,7 +215,7 @@ def decoded_param_read_row(production, row_id, param, lowered_by):
                    construct=param_literal(param),
                    view=rcr.View.STARTS_IN_CODE,
                    paths=tuple(path for path in production
-                               if not _is_excluded(path, PARAM_LABEL_ALLOWLIST.get(param, ()), ())),
+                               if not rcr.is_excluded(path, PARAM_LABEL_ALLOWLIST.get(param, ()))),
                    baseline=baseline, target=target, lowered_by=lowered_by)
 
 
@@ -240,8 +247,8 @@ def result_type_literal_rows(root):
     The scan drops the test-only trees and every `#[cfg(test)]`-declared
     `*tests.rs` / `*test_support*.rs` file, which the lexer cannot see."""
     # One scan for every row: the rows differ only by their owner.
-    production = scan_set(root, (RUST_SOURCES, GUI_SOURCES), TEST_ONLY + GUI_TEST_ONLY,
-                          SRC_TEST_ONLY_NAMES)
+    production = rcr.scan_set(root, (RUST_SOURCES, GUI_SOURCES), TEST_ONLY + GUI_TEST_ONLY,
+                              SRC_TEST_ONLY_NAMES)
     return tuple(result_type_literal_row(production, row_id, structure, owner, lowered_by)
                  for row_id, structure, owner, lowered_by in RESULT_TYPE_LITERALS)
 
@@ -261,7 +268,7 @@ def rows(root):
         rcr.Row(row_id="registry-free-literal",
                 construct=REGISTRY_FREE_LITERAL,
                 view=rcr.View.STARTS_IN_CODE,
-                paths=scan_set(root, (RUST_SOURCES,), EXCLUSIONS),
+                paths=rcr.scan_set(root, (RUST_SOURCES,), EXCLUSIONS),
                 baseline=1, target=0,
                 lowered_by="#9899 lowers modal_ops.rs's DisplacementTimeHistory literal; "
                            "ε #8690, ζ₀ #9287 and ζ #8693 lowered it"),
@@ -274,7 +281,7 @@ def rows(root):
         rcr.Row(row_id="registry-free-gui",
                 construct=REGISTRY_FREE_LITERAL,
                 view=rcr.View.STARTS_IN_CODE,
-                paths=scan_set(root, (GUI_SOURCES,), GUI_TEST_ONLY),
+                paths=rcr.scan_set(root, (GUI_SOURCES,), GUI_TEST_ONLY),
                 baseline=2, target=2,
                 lowered_by="exempt gui display defaults; S25 splits engine.rs, "
                            "#7867 retires the field"),
@@ -310,6 +317,27 @@ def rows(root):
                 view=rcr.View.CODE,
                 paths=(SHELL_EXTRACT, SHELL_EXTRACT_CHILDREN),
                 baseline=1, target=1, lowered_by="λ #8706"),
+        rcr.Row(row_id="grid-index",
+                construct=GRID_INDEX,
+                view=rcr.View.CODE,
+                paths=rcr.scan_set(root, (RUST_SOURCES, GUI_SOURCES),
+                                   (SAMPLED_FIELD_LAYOUT_OWNER,) + GUI_TEST_ONLY,
+                                   SRC_TEST_ONLY_NAMES),
+                baseline=4, target=2,
+                lowered_by="#8789 routes resample.rs's classify_grid_misses read and gui "
+                           "engine.rs's sample_stride_field_nearest read; hold: "
+                           "elastic_static.rs and modal_ops.rs number FE hex-mesh nodes "
+                           "z-outermost, not a SampledField grid; μ #8711 routed medial.rs "
+                           "and interp.rs through flat_index_3d; a quadratic in t counts "
+                           "too, write it a0 + t * (a1 + a2 * t)"),
+        rcr.Row(row_id="grid-metadata-copy",
+                construct=GRID_METADATA_COPY,
+                view=rcr.View.CODE,
+                paths=rcr.scan_set(root, (RUST_SOURCES, GUI_SOURCES),
+                                   (SAMPLED_FIELD_HOME,) + TEST_ONLY + GUI_TEST_ONLY,
+                                   SRC_TEST_ONLY_NAMES),
+                baseline=0, target=0,
+                lowered_by="ξ #8717 routed every metadata copy through SampledField::with_data"),
     )
 
 
@@ -331,6 +359,8 @@ FIXTURE_LINES = {
     "modal-silent-zero": "    let m = masses.get(i).copied().unwrap_or(0.0);",
     "inline-failed": FAILED_CONSTRUCTION,
     "inline-failed-shell-extract": FAILED_CONSTRUCTION,
+    "grid-index": "    let n = i * nj * nk + j * nk + k;",
+    "grid-metadata-copy": "        axis_grids: sf.axis_grids.clone(),",
 }
 
 PRODUCER = "crates/demo/src/producer.rs"
@@ -352,7 +382,9 @@ def sample_file(row_id):
             "read-scalar-si": MODAL_OPS,
             "modal-silent-zero": MODAL_OPS,
             "inline-failed": ELASTIC_STATIC,
-            "inline-failed-shell-extract": SHELL_EXTRACT}[row_id]
+            "inline-failed-shell-extract": SHELL_EXTRACT,
+            "grid-index": PRODUCER,
+            "grid-metadata-copy": PRODUCER}[row_id]
 
 
 def write_clean_twin(root):
@@ -366,13 +398,6 @@ def write_clean_twin(root):
         if row.baseline:
             samples = [FIXTURE_LINES[row.row_id]] * row.baseline
             write_file(root, sample_file(row.row_id), rust_fn(*samples), mode="a")
-
-
-def append_sample(root, rel, line):
-    """Append one sample to `rel`; return its 'path:line'."""
-    start = (root / rel).read_text(encoding="utf-8").count("\n")
-    write_file(root, rel, rust_fn(line), mode="a")
-    return f"{rel}:{start + 2}"
 
 
 def evaluate_by_id(root):
@@ -408,14 +433,16 @@ class ScanSet(TempRoot):
                    "crates/reify-eval/src/engine_eval.rs")
         for rel in kept + dropped:
             self.write(rel, rust_fn())
-        self.assertEqual(scan_set(self.root, (RUST_SOURCES,), EXCLUSIONS), tuple(sorted(kept)))
+        self.assertEqual(rcr.scan_set(self.root, (RUST_SOURCES,), EXCLUSIONS),
+                         tuple(sorted(kept)))
 
     def test_gui_scan_keeps_production_and_drops_the_test_tree(self):
         kept = ("gui/src-tauri/src/engine.rs", "gui/src-tauri/src/debug_server/tools.rs")
         dropped = ("gui/src-tauri/src/tests/engine_tests.rs",)
         for rel in kept + dropped:
             self.write(rel, rust_fn())
-        self.assertEqual(scan_set(self.root, (GUI_SOURCES,), GUI_TEST_ONLY), tuple(sorted(kept)))
+        self.assertEqual(rcr.scan_set(self.root, (GUI_SOURCES,), GUI_TEST_ONLY),
+                         tuple(sorted(kept)))
 
     def test_reify_eval_production_drops_test_only_names_and_other_crates(self):
         kept = (MODAL_OPS, ELASTIC_STATIC, STDLIB_INPUTS + "mod.rs")
@@ -447,12 +474,11 @@ class RowsFlagAndClear(TempRoot):
                 self.assertIsNone(result.violation, result.violation)
 
     def test_one_more_in_a_scanned_file_reds(self):
+        write_clean_twin(self.root)
         for row_id, line in FIXTURE_LINES.items():
             with self.subTest(row_id):
-                root = self.fresh_root()
-                write_clean_twin(root)
-                location = append_sample(root, sample_file(row_id), line)
-                result = evaluate_row(root, row_id)
+                with appended_sample(self.root, sample_file(row_id), line) as location:
+                    result = evaluate_row(self.root, row_id)
                 self.assertEqual(result.count, result.row.baseline + 1)
                 self.assertIsNotNone(result.violation)
                 self.assertIn(row_id, result.violation)
@@ -581,6 +607,37 @@ NOT_COUNTED = {
     "inline-failed-shell-extract": INLINE_FAILED_NOT_COUNTED + (
         Case(rust_fn(FAILED_CONSTRUCTION), rel=ELASTIC_STATIC),
     ),
+    "grid-index": (
+        Case(rust_fn("    // let n = i * nj * nk + j * nk + k;")),
+        Case(rust_fn('    let s = "i * nj * nk + j * nk + k";')),
+        Case(rust_fn("    let n = sdf.flat_index_3d([i, j, k]);")),
+        Case(rust_fn("    let n = flat_index_3d(counts, [i, j, k]);")),
+        Case(rust_fn("    let n = i * nj + j;")),
+        Case(cfg_test_module("let n = i * nj * nk + j * nk + k;")),
+        Case(rust_fn("    let n = i * nj * nk + j * nk + k;"), rel=SAMPLED_FIELD_LAYOUT_OWNER),
+        Case(rust_fn("    let n = i * nj * nk + j * nk + k;"),
+             rel="crates/reify-shell-extract/src/medial_tests.rs"),
+        Case(rust_fn("    let n = i * nj * nk + j * nk + k;"), rel=GUI_TEST_FILE),
+        # The rewrite GRID_INDEX's comment names for a quadratic it counts.
+        Case(rust_fn("    let x = a0 + t * (a1 + a2 * t);")),
+        # A float literal is never a stride, so these operands end the match.
+        Case(rust_fn("    let x = a2 * t * t + 2.0 * t + 1.0;")),
+        Case(rust_fn("    let x = (2.5 * t + 1.0) * t + 0.5;")),
+    ),
+    "grid-metadata-copy": (
+        Case(rust_fn("    // axis_grids: sf.axis_grids.clone(),")),
+        Case(rust_fn('    let s = "axis_grids: sf.axis_grids.clone(),";')),
+        Case(rust_fn('    let f = sf.with_data("x", data);')),
+        Case(rust_fn("        axis_grids: grids,")),
+        Case(rust_fn("        axis_grids: build_axis_grids(&spec),")),
+        Case(cfg_test_module("axis_grids: sf.axis_grids.clone(),")),
+        Case(rust_fn("        axis_grids: sf.axis_grids.clone(),"), rel=EXCLUDED_FILE),
+        Case(rust_fn("        axis_grids: sf.axis_grids.clone(),"),
+             rel="crates/reify-expr/src/sampled_fd_tests.rs"),
+        Case(rust_fn("        axis_grids: sf.axis_grids.clone(),"),
+             rel="crates/reify-stdlib/src/fea/test_support.rs"),
+        Case(rust_fn("        axis_grids: sf.axis_grids.clone(),"), rel=GUI_TEST_FILE),
+    ),
 }
 
 REGISTRY_FREE_COUNTED = ((3, Case(rust_fn(
@@ -705,16 +762,50 @@ COUNTED = {
     "inline-failed-shell-extract": INLINE_FAILED_COUNTED + (
         (1, Case(rust_fn(FAILED_CONSTRUCTION), rel=SHELL_EXTRACT_PHASE_DIAGNOSTICS)),
     ),
+    "grid-index": (
+        (3, Case(rust_fn(
+            "    let a = i * nj * nk + j * nk + k;",
+            "    let b = (i * nj + j) * nk + k;",
+            "    let c = index_3d(i, j, k, ny, nz);"))),
+        (2, Case("fn index_3d(i: usize, j: usize, k: usize, ny: usize, nz: usize) -> usize "
+                 "{ i * ny * nz + j * nz + k }\n")),
+        # Indexed and field-path operands, and a Horner read scaled by a stride.
+        (4, Case(rust_fn(
+            "    let a = idx[0] * ny * nz + idx[1] * nz + idx[2];",
+            "    let b = i * self.ny * self.nz + j * self.nz + k;",
+            "    let c = (self.ix * dims[1] + iy) * dims[2] + iz;",
+            "    let d = ((ix * ny + iy) * nz + iz) * stride;"))),
+        # A cubic grid flattens with one stride; this is why the strides are
+        # not required to differ.
+        (2, Case(rust_fn(
+            "    let a = i * n * n + j * n + k;",
+            "    let b = (i * n + j) * n + k;"))),
+        # Known false positive: a quadratic in `t` has the same shape.
+        (3, Case(rust_fn(
+            "    let a = a2 * t * t + a1 * t + a0;",
+            "    let b = (a2 * t + a1) * t + a0;",
+            "    let c = 0.5 * acc * t * t + vel * t + x0;"))),
+        (1, Case(rust_fn("    let flat = ((ix * ny + iy) * nz + iz) * stride;"), rel=GUI_FILE)),
+    ),
+    "grid-metadata-copy": (
+        (3, Case(rust_fn(
+            "        axis_grids: source.axis_grids.clone(),",
+            "        axis_grids: self.grid.axis_grids.to_vec(),",
+            "        axis_grids: sf.axis_grids.iter().cloned().collect(),"))),
+        (1, Case(rust_fn("        axis_grids: sf.axis_grids.clone(),"), rel=GUI_FILE)),
+    ),
 }
 
 
 class RowExclusions(TempRoot):
 
+    def setUp(self):
+        super().setUp()
+        write_clean_twin(self.root)
+
     def evaluate_case(self, row_id, case):
-        root = self.fresh_root()
-        write_clean_twin(root)
-        write_file(root, case.rel or sample_file(row_id), case.text, mode="a")
-        return evaluate_row(root, row_id)
+        with reverted_edit(self.root, case.rel or sample_file(row_id), case.text):
+            return evaluate_row(self.root, row_id)
 
     def test_excluded_spellings_do_not_count(self):
         for row_id, cases in NOT_COUNTED.items():
@@ -737,21 +828,23 @@ class LiveTree(unittest.TestCase):
     def test_every_exclusion_names_a_live_path(self):
         allowlisted = tuple(rel for rels in PARAM_LABEL_ALLOWLIST.values() for rel in rels)
         owners = tuple(owner for _, _, owner, _ in RESULT_TYPE_STRUCTURES)
-        for entry in (EXCLUSIONS + GUI_TEST_ONLY + owners + (STDLIB_INPUTS,) + allowlisted):
+        for entry in (EXCLUSIONS + GUI_TEST_ONLY + owners + (STDLIB_INPUTS, SAMPLED_FIELD_LAYOUT_OWNER)
+                      + allowlisted):
             with self.subTest(entry):
                 self.assertTrue((REPO_ROOT / entry).exists(), f"{entry} names no path")
 
     def test_every_allowlisted_pair_still_spells_its_param(self):
-        for param, rels in PARAM_LABEL_ALLOWLIST.items():
-            for rel in rels:
-                with self.subTest(param=param, rel=rel):
-                    probe = rcr.Row(row_id=f"allowlist-probe-{param}",
-                                    construct=param_literal(param),
-                                    view=rcr.View.STARTS_IN_CODE, paths=(rel,),
-                                    baseline=0, target=0, lowered_by="allowlist liveness")
-                    (result,) = rcr.evaluate((probe,), REPO_ROOT)
-                    self.assertGreater(result.count, 0,
-                                       f"stale allowlist entry: {rel} no longer spells {param!r}")
+        pairs = tuple((param, rel) for param, rels in PARAM_LABEL_ALLOWLIST.items()
+                      for rel in rels)
+        probes = tuple(rcr.Row(row_id=f"allowlist-probe-{param}-{rel}",
+                               construct=param_literal(param),
+                               view=rcr.View.STARTS_IN_CODE, paths=(rel,),
+                               baseline=0, target=0, lowered_by="allowlist liveness")
+                       for param, rel in pairs)
+        for (param, rel), result in zip(pairs, rcr.evaluate(probes, REPO_ROOT), strict=True):
+            with self.subTest(param=param, rel=rel):
+                self.assertGreater(result.count, 0,
+                                   f"stale allowlist entry: {rel} no longer spells {param!r}")
 
     def test_every_row_sits_exactly_at_its_baseline(self):
         for result in rcr.evaluate(rows(REPO_ROOT), REPO_ROOT):

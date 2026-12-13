@@ -43,10 +43,10 @@ impl Kind for DeclaresTwoChildren {
         for read in cx.read_all::<i64>(&both).await {
             match read {
                 Outcome::Value(value) => sum += *value,
-                other => return Produced::Outcome(other),
+                other => return Produced::Deterministic(other),
             }
         }
-        Produced::Outcome(Outcome::of(sum))
+        Produced::Deterministic(Outcome::of(sum))
     }
 
     fn content(out: &i64) -> Option<Hash128> {

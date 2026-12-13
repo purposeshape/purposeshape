@@ -16,7 +16,10 @@ pub enum MemberKind {
     /// which gives no verdict. The lowering tells it from a constraint, since
     /// that takes the definition's collections.
     CountConstraint,
-    /// `constraint Name(..)`, applying a `constraint def`.
+    /// `constraint Name(..)`, applying a `constraint def`; in a purpose's
+    /// body, where the grammar has no such line, a constraint whose
+    /// expression is a call of a constraint definition. The lowering tells
+    /// that from a constraint, since it takes the names the module binds.
     AppliedConstraintDefinition,
     /// `purpose Name(..)`, applying a purpose.
     AppliedPurpose,
@@ -49,14 +52,19 @@ pub enum MemberKind {
 
 impl MemberKind {
     /// Whether a member of this kind gives a verdict, and so is numbered
-    /// among an instance's constraints, `/constraint[k]`; a count constraint
-    /// gives its collection's count instead.
+    /// among an instance's constraints, `/constraint[k]`: a connect's is the
+    /// compatibility of its ends' directions, and a chain or a forall block
+    /// of connects gives one too. A count constraint gives its collection's
+    /// count instead, and a `relate` block places parts and gives none.
     pub fn gives_verdict(self) -> bool {
         matches!(
             self,
             MemberKind::Constraint
                 | MemberKind::AppliedConstraintDefinition
                 | MemberKind::ForallConstraint
+                | MemberKind::Connect
+                | MemberKind::Chain
+                | MemberKind::ForallConnect
         )
     }
 }

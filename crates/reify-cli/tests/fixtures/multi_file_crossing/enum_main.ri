@@ -1,0 +1,21 @@
+module enum_main
+
+import fits
+
+fn describe(f: FitClass) -> Real {
+    match f {
+        Clearance => 1.0,
+        Transition => 2.0,
+        Interference => 3.0
+    }
+}
+
+structure def Entry {
+    param fit : FitClass = FitClass.Transition
+    let code = describe(fit)
+    let direct = match fit {
+        Clearance => 10.0,
+        Transition => 20.0,
+        Interference => 30.0
+    }
+}

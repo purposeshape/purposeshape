@@ -13,7 +13,6 @@ use reify_audit::pdoccover_baseline::{
 };
 use reify_audit::{AuditContext, Finding, GitOps, MockJCodemunchOps, RealGitOps, TrackedFiles};
 use reify_test_support::test_package;
-use rusqlite::Connection;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -72,9 +71,8 @@ fn with_ctx<R>(root: &Path, f: impl FnOnce(&AuditContext<'_>, &TrackedFiles) -> 
     let tracked = git
         .ls_files()
         .unwrap_or_else(|e| panic!("the fixture must be a tree git can list: {e}"));
-    let conn = Connection::open_in_memory().expect("in-memory sqlite");
     let jc = MockJCodemunchOps::new();
-    let ctx = AuditContext::new(root.to_path_buf(), &conn, &git, &jc);
+    let ctx = AuditContext::new(root.to_path_buf(), &git, &jc);
     f(&ctx, &tracked)
 }
 

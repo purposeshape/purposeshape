@@ -1,0 +1,8 @@
+module trait_main
+import lib
+
+structure def Mine : Hidden { param h : Real = 3.0 }
+structure def Entry {
+    sub m = Mine()
+    let h = m.h
+}

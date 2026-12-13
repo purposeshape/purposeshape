@@ -25,7 +25,7 @@
 //! zero-Error-diagnostics precondition). Compiles WITH stdlib because
 //! `parse_length_r`'s result type is the PRELUDE `Result<T,E>` (task #4035).
 //!
-//! LAYOUT: this is a module of the `harness_builtin_registry.rs` compile unit
+//! LAYOUT: this is a module of the `harness_builtin_registry` compile unit
 //! (C1 contract, `docs/contributor/harness-layout-contract.md`), not a standalone
 //! `tests/*.rs` binary. `common` is therefore declared ONCE at that root and
 //! imported here as `use crate::common::…` — a local `mod common;` would load

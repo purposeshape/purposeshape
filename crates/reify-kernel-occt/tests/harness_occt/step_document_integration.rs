@@ -2,7 +2,7 @@
 //! §5 C1, boundary signal B1): the plain product tree, metre units, typed read
 //! failures, process-global unit-static hygiene, and each product's solids as
 //! kernel handles in product-local coordinates.
-#![cfg(all(has_occt, feature = "test-fixtures"))]
+#![cfg(feature = "test-fixtures")]
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -377,7 +377,8 @@ fn xde_reader_runs_inside_the_gmsh_linked_binary() {
     assert_eq!(doc.tree().roots(), &[pref("Container", 1)]);
 }
 
-/// BRepBndLib enlarges every box by Precision::Confusion (1e-7 m).
+/// The bounding-box query is exact on analytic faces and keeps a residual of up to
+/// Precision::Confusion (1e-7 m) on B-spline faces.
 const BBOX_TOL: f64 = 1e-6;
 
 /// `[xmin, ymin, zmin, xmax, ymax, zmax]` through the public query path.

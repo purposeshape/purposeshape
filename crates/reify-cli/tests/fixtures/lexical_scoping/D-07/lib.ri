@@ -1,0 +1,13 @@
+module lib
+import p
+
+pub trait Timed {
+    param pt : Time = 2fortnight
+    let lu = 2fortnight
+}
+
+structure def Local : Timed { }
+structure def LocalEntry {
+    sub l = Local()
+    let lu2 = l.lu
+}

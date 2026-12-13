@@ -29,7 +29,7 @@
 
 use reify_core::{ContentHash, ModulePath, Severity, Type, ValueCellId, VersionId};
 use reify_eval::Engine;
-use reify_ir::{CompiledExprKind, ObjectiveSense, Satisfaction};
+use reify_ir::{CompiledExprKind, ObjectiveSense, ReflectiveQueryKind, Satisfaction};
 use reify_test_support::{
     make_engine, make_simple_engine, mm, parse_and_compile, parse_and_compile_with_stdlib,
 };
@@ -470,10 +470,10 @@ purpose check_params(subject : Widget) {
     let query = purpose
         .resolved_queries
         .iter()
-        .find(|q| q.query_kind == "params" && q.param_name == "subject")
+        .find(|q| q.query_kind == ReflectiveQueryKind::Params && q.param_name == "subject")
         .expect("expected a ResolvedSchemaQuery with query_kind='params' and param_name='subject'");
     assert_eq!(query.param_name, "subject");
-    assert_eq!(query.query_kind, "params");
+    assert_eq!(query.query_kind, ReflectiveQueryKind::Params);
 }
 
 #[test]

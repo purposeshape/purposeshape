@@ -2,8 +2,6 @@
 //! the ISO header, the declared length and plane-angle units against the
 //! coordinate payload, and the selected application-protocol schema.
 
-#![cfg(has_occt)]
-
 use reify_ir::{GeometryOp, Value};
 use reify_kernel_occt::OcctKernelHandle;
 
@@ -210,7 +208,7 @@ struct PlaneAngleAudit {
 /// would have failed the proxy on a perfectly correct file. Walking the
 /// association is the form task #6344's runtime guard uses too: this
 /// helper's model-level mirror is `audit_step_plane_angle_units` in
-/// `cpp/occt_wrapper.cpp`, pinned by
+/// `cpp/step_io.cpp`, pinned by
 /// `tests/harness_step_export/step_plane_angle_guard_integration.rs`. That
 /// guard refuses the export before any bytes are written; this pin quantifies
 /// over the bytes that were.
@@ -378,8 +376,7 @@ fn assert_plane_angle_units_are_si_radians(audit: &PlaneAngleAudit, write_path: 
 /// sibling `NAMED_UNIT(*)` is the *redeclared* marker, so a pin written
 /// for `SI_UNIT(*,.RADIAN.)` fails immediately.
 ///
-/// No runtime `OCCT_AVAILABLE` skip: inside this member's `#![cfg(has_occt)]`
-/// gate such a check is tautological (`src/lib.rs`'s module docs, #6343), and
+/// No runtime OCCT-presence skip: build.rs fails closed without OCCT, and
 /// build-time OCCT presence is gated before any compile by the OCCT arm of
 /// `scripts/check-manifold-deps.sh`.
 #[test]

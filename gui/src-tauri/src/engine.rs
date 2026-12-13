@@ -824,7 +824,7 @@ pub(crate) fn module_key(name: &str) -> String {
 ///
 /// Both put the possibly-stem-only spelling FIRST and the real path SECOND:
 ///
-///  * `debug_server::filter_diagnostics_for_file` —
+///  * `debug_protocol::filter_diagnostics_for_file` —
 ///    `f(&d.file_path, requested)`: the STAMPED key is the loose side, the
 ///    caller's path the strict one.
 ///  * `commands::update_source_target_matches_active` —
@@ -3413,7 +3413,7 @@ impl EngineSession {
     /// compile — and catastrophic for a write-back, which would replace a
     /// user's canonical `.ri` with source that does not compile (task #5097 δ,
     /// review finding; the interlock lives in
-    /// `debug_server::reify_save_file_on_engine_and_refresh_baseline`).
+    /// `debug_protocol::reify_save_file_on_engine_and_refresh_baseline`).
     ///
     /// Gated on `is_some()` regardless of [`CompileFailureKind`]: `ColdStart`
     /// reaches `files_early` by the same route, so a kind-specific guard would
@@ -3424,15 +3424,6 @@ impl EngineSession {
     ///
     /// Distinct from [`Self::is_stale`], which reports the *hot-reload* banner
     /// (`last_reload_error`) rather than the recorded failing SOURCE.
-    ///
-    /// Gated to match its consumers: the only production caller is
-    /// `debug_server`, which is itself `#[cfg(feature = "gui")]` in lib.rs,
-    /// so an ungated definition is dead code in the default-feature build
-    /// that `scripts/verify.sh`'s
-    /// `clippy … -- -D warnings` pass runs. `test` is in the `any` so
-    /// `engine_tests::holds_rejected_source_tracks_the_compile_failure` still
-    /// runs in BOTH feature configurations rather than only under `gui`.
-    #[cfg(any(test, feature = "gui"))]
     pub(crate) fn holds_rejected_source(&self) -> bool {
         self.compile_failure.is_some()
     }

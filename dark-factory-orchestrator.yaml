@@ -379,27 +379,22 @@ sequential_lint_first: true
 # because incremental and sccache are mutually exclusive.
 verify_env:
   REIFY_RUN_ALL_EXCLUDE_HOST_INFRA: "1"
-  # Setting this decides nothing by itself: scripts/verify.sh role-scopes its EFFECT (the
-  # _GATE_HEAVY_EXCLUDE guard), so not every role this env reaches skips heavy members.
-  # Resolved effect per role: the `# heavy partition — HEAVY=` line of `DF_VERIFY_ROLE=<role>
-  # scripts/verify.sh test --scope all --print-plan`; why: docs/prds/offline-deep-test-lane.md DA6.
+  # Setting this decides nothing by itself: verify role-scopes its EFFECT through each role's
+  # `heavy` field in ROLE_TABLE (scripts/reify_verify/policy.py), so not every role this env
+  # reaches skips heavy members. Resolved effect per role: `REIFY_GATE_EXCLUDE_HEAVY=1
+  # scripts/verify.sh --print-role-policy` (each role's `resolved.heavy_partition`), or the
+  # `# heavy partition — HEAVY=` line of `--print-plan`; why: docs/prds/offline-deep-test-lane.md DA6.
   REIFY_GATE_EXCLUDE_HEAVY: "1"
-  # Durable FLAKY-ledger path (merge-gate-health W5a, 2026-07-19). Without this the
-  # Phase-2.5 ledger defaults to the RUNNING checkout's data/verify-logs/ — i.e. the
-  # _merge-verify lane, wiped by git clean on every reseed, so the ledger (and DF 2358's
-  # chronic-flake auto-filer) could never accumulate at the tier where flakes matter.
-  REIFY_RUN_ALL_FLAKY_LEDGER: "/home/leo/src/reify/data/verify-logs/flaky-ledger.jsonl"
-  # Durable content-skip state-ledger path (merge-gate-riders δ / task 5276, PRD
-  # docs/prds/merge-gate-riders.md §4.3). Activates the merge-tier content-addressed
-  # per-member SKIP engine landed INERT by γ (task 5273): run_all.sh's _ra_skip_engine
-  # stays a no-op until this names a state file (two-key + state-path gate). MUST be an
-  # absolute MAIN-checkout path (not an in-lane relative default) for the SAME amnesia
-  # reason as the FLAKY_LEDGER above — an in-lane path lives in the _merge-verify warm
-  # lane, wiped by git clean on every reseed, so the keys-only ledger could never
-  # accumulate the per-member green shas across merges. The .json extension is cosmetic:
-  # γ's on-disk schema is whitespace-delimited plain text (_ra_skip_read_state), never
-  # JSON-parsed, and the file is git-ignored (data/verify-logs/) so it is never tracked.
-  REIFY_RUN_ALL_SKIP_STATE: "/home/leo/src/reify/data/verify-logs/run-all-skip-state.json"
+  # run_all.sh keeps its FLAKY ledger (merge-gate-health W5a) and content-skip state
+  # (merge-gate-riders δ / task 5276) in THIS HOST's main checkout's data/verify-logs/,
+  # resolved by tests/infra/run-all-ledger-paths-lib.sh through scripts/lib_main_checkout.sh:
+  # the main checkout, not the running one, because the _merge-verify lane is wiped on
+  # reseed. Setting it is also the content-skip engine's state-path activation. Never add
+  # REIFY_RUN_ALL_FLAKY_LEDGER or REIFY_RUN_ALL_SKIP_STATE here: the merge spec ships
+  # verify_env to every remote verify host and wins over the host's own, so an explicit
+  # path would pin every host to one directory (task 11421). Guards:
+  # tests/infra/test_run_all_content_skip.sh Sections 8-9.
+  REIFY_RUN_ALL_LEDGERS_IN_MAIN_CHECKOUT: "1"
   # Sweep-gated delta-conditional release-pass skip (merge-gate-riders ζ / task
   # 5280, PRD docs/prds/merge-gate-riders.md §5). When DF_VERIFY_ROLE=merge and
   # the merge delta's reverse compile closure does not intersect
@@ -1541,26 +1536,6 @@ ptodo_liveness_sweep_enabled: true
 
 merge_deep:
   chain_cap: 6
-
-# SHADOW EVAL CONCURRENCY (Leo, 2026-11-01, reify task 9676; dark-factory PRD
-# plans/live-shadow-eval-prd.md decision 7; twin of dark_factory task 8120). Two cells at
-# once. Only max_concurrent is set here: `enabled` stays at its default (off) because
-# enabling is dark-factory gate 5393's ruling.
-# Why 2: a shadow cell's config is a model_copy of the project config, so
-# verify_admission_enabled and verify_admission_slots_dir are inherited unchanged and
-# cells verify with role='task' on the same admission semaphore as production task
-# verifies. Reify's task legs now run remote (verify_task_host_policy: remote_all, above),
-# so the workstation semaphore frees more often and can absorb more verifies.
-# FINDING (dark_factory 8120, 2026-11-19): shadow cell verifies are local-only, so every
-# extra cell lands on the workstation's task slots. Do not raise above 2 without remote
-# cell verifies. The code-level evidence and whether a shadow runner is wired yet live in
-# the `shadow_eval:` block of dark-factory's own dark-factory-orchestrator.yaml; do not
-# restate them here.
-# verify_admission_task_slots is deliberately untouched by this task.
-# Rollback: one reload_config with max_concurrent back at 1 (or delete this block).
-# Green tier; apply with reload_config and read the shadow_eval.max_concurrent disposition.
-shadow_eval:
-  max_concurrent: 2
 
 # Leo 2026-11-29, gate esc-10458-1 ruling 4 (rules gate 11490 early): main-tip sweep off
 # for all projects. Restart-tier: takes effect at this orchestrator's next restart.

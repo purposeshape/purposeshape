@@ -145,14 +145,22 @@ class Phase(Enum):
     OTHER = "other"
 
 
+class Launcher(Enum):
+    """How a Script's program runs: `./<path>`, `bash <path>`, or `python3 -I -B <path>`."""
+
+    EXEC = "exec"
+    BASH = "bash"
+    PYTHON = "python"
+
+
 @dataclass(frozen=True)
 class Script:
-    """A repo script: `[K=V ...] [timeout <wall>] (bash <path>|./<path>) [args] [2>&1]`."""
+    """A repo script: `[K=V ...] [timeout <wall>] <launcher's program> [args] [2>&1]`."""
 
     path: str
     args: tuple[str, ...] = ()
     wall: str | None = None
-    via_bash: bool = False
+    launcher: Launcher = Launcher.EXEC
     env: tuple[tuple[str, str], ...] = ()
     stderr_to_stdout: bool = False
 

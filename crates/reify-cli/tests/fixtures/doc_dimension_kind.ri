@@ -1,0 +1,8 @@
+// `reify doc` fixture: one Length param and one MechanicalPort port, so the
+// Parameters Dimension cell and the Ports Kind cell carry values.
+import std.ports.mechanical
+
+structure def Shaft {
+    param length : Length = 10mm
+    port head : out MechanicalPort
+}

@@ -23,7 +23,6 @@ use reify_audit::{
     AuditContext, EvidenceRef, Finding, GitMethod, MockGitOps, MockJCodemunchOps, Pattern,
     Severity, Subject, TrackedFiles,
 };
-use rusqlite::Connection;
 use std::path::Path;
 
 /// The tracked-file listing a test hands the detector.
@@ -56,9 +55,8 @@ mod tests {
         git.fail(GitMethod::LsFiles);
         let tracked = listing(vec!["untracked.rs".to_string()]);
 
-        let conn = Connection::open_in_memory().expect("in-memory sqlite");
         let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(root.to_path_buf(), &conn, &git, &jc);
+        let ctx = AuditContext::new(root.to_path_buf(), &git, &jc);
 
         let findings = reify_audit::ptodo::check(&ctx, &tracked);
 
@@ -114,9 +112,8 @@ mod tests {
         let git = MockGitOps::new();
         let tracked = listing(all_paths);
 
-        let conn = Connection::open_in_memory().expect("in-memory sqlite");
         let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(root.to_path_buf(), &conn, &git, &jc);
+        let ctx = AuditContext::new(root.to_path_buf(), &git, &jc);
 
         let findings = reify_audit::ptodo::check(&ctx, &tracked);
 
@@ -220,9 +217,8 @@ mod tests {
         let git = MockGitOps::new();
         let tracked = listing(vec!["cited.rs".to_string(), "untracked.rs".to_string()]);
 
-        let conn = Connection::open_in_memory().expect("in-memory sqlite");
         let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(root.to_path_buf(), &conn, &git, &jc)
+        let ctx = AuditContext::new(root.to_path_buf(), &git, &jc)
             .with_status_source(task_store::open(&[("4444", "done")]));
 
         let findings = reify_audit::ptodo::check(&ctx, &tracked);
@@ -269,9 +265,8 @@ mod tests {
         let git = MockGitOps::new();
         let tracked = listing(vec!["parked.rs".to_string(), "untracked.rs".to_string()]);
 
-        let conn = Connection::open_in_memory().expect("in-memory sqlite");
         let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(root.to_path_buf(), &conn, &git, &jc)
+        let ctx = AuditContext::new(root.to_path_buf(), &git, &jc)
             .with_tasks(task_store::corpus([parked_task("42", "deferred")]))
             .with_status_source(task_store::open(&[("42", "deferred")]));
 
@@ -321,9 +316,8 @@ mod tests {
             "ignore_op.rs".to_string(),
         ]);
 
-        let conn = Connection::open_in_memory().expect("in-memory sqlite");
         let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(root.to_path_buf(), &conn, &git, &jc);
+        let ctx = AuditContext::new(root.to_path_buf(), &git, &jc);
 
         let findings = reify_audit::ptodo::check(&ctx, &tracked);
 
@@ -361,10 +355,9 @@ mod tests {
         let git = MockGitOps::new();
         let tracked = listing(vec!["ignore_cite.rs".to_string()]);
 
-        let conn = Connection::open_in_memory().expect("in-memory sqlite");
         let jc = MockJCodemunchOps::new();
         // #4444 is 'done' (terminal).
-        let ctx = AuditContext::new(root.to_path_buf(), &conn, &git, &jc)
+        let ctx = AuditContext::new(root.to_path_buf(), &git, &jc)
             .with_status_source(task_store::open(&[("4444", "done")]));
 
         let findings = reify_audit::ptodo::check(&ctx, &tracked);
@@ -388,7 +381,7 @@ mod tests {
         write_file(root2, "ignore_cite.rs", "#[ignore = \"blocked on #4444\"]\nfn f() {}\n");
         let git2 = MockGitOps::new();
         let tracked2 = listing(vec!["ignore_cite.rs".to_string()]);
-        let ctx2 = AuditContext::new(root2.to_path_buf(), &conn, &git2, &jc)
+        let ctx2 = AuditContext::new(root2.to_path_buf(), &git2, &jc)
             .with_status_source(task_store::open(&[("4444", "pending")]));
         let findings2 = reify_audit::ptodo::check(&ctx2, &tracked2);
         assert!(
@@ -434,10 +427,9 @@ mod tests {
             "benign.rs".to_string(),
         ]);
 
-        let conn = Connection::open_in_memory().expect("in-memory sqlite");
         let jc = MockJCodemunchOps::new();
         // #4744 is `done` (terminal) → the cited line resolves to `orphaned`.
-        let ctx = AuditContext::new(root.to_path_buf(), &conn, &git, &jc)
+        let ctx = AuditContext::new(root.to_path_buf(), &git, &jc)
             .with_status_source(task_store::open(&[("4744", "done")]));
 
         let findings = reify_audit::ptodo::check(&ctx, &tracked);
@@ -497,8 +489,8 @@ mod tests {
         let root = dir.path();
         write_file(root, name, &content);
 
-        let (git, conn, jc, tracked) = mock_ops(&[name]);
-        let mut ctx = AuditContext::new(root.to_path_buf(), &conn, &git, &jc);
+        let (git, jc, tracked) = mock_ops(&[name]);
+        let mut ctx = AuditContext::new(root.to_path_buf(), &git, &jc);
         if let Some(rows) = statuses {
             ctx = ctx.with_status_source(task_store::open(rows));
         }
@@ -571,10 +563,9 @@ mod tests {
             "benign.rs".to_string(),
         ]);
 
-        let conn = Connection::open_in_memory().expect("in-memory sqlite");
         let jc = MockJCodemunchOps::new();
         // #2947 terminal (cancelled) → orphaned; #5235 non-terminal → silent.
-        let ctx = AuditContext::new(root.to_path_buf(), &conn, &git, &jc)
+        let ctx = AuditContext::new(root.to_path_buf(), &git, &jc)
             .with_status_source(task_store::open(&[("2947", "cancelled"), ("5235", "pending")]));
 
         let findings = reify_audit::ptodo::check(&ctx, &tracked);
@@ -783,8 +774,8 @@ mod tests {
         }
 
         let paths: Vec<&str> = slash.iter().chain(&hash).copied().collect();
-        let (git, conn, jc, tracked) = mock_ops(&paths);
-        let ctx = AuditContext::new(root.to_path_buf(), &conn, &git, &jc)
+        let (git, jc, tracked) = mock_ops(&paths);
+        let ctx = AuditContext::new(root.to_path_buf(), &git, &jc)
             .with_status_source(task_store::open(&[("4578", "cancelled")]));
         let findings = reify_audit::ptodo::check(&ctx, &tracked);
 
@@ -926,11 +917,10 @@ mod tests {
         );
         // "crates/new_module.rs" is NOT set in the mock → returns None → no finding.
 
-        let conn = Connection::open_in_memory().expect("in-memory sqlite");
         let jc = MockJCodemunchOps::new();
         // A pending task whose metadata.files names a deleted path, an existing
         // directory, and a new (never) path.
-        let ctx = AuditContext::new(root.to_path_buf(), &conn, &git, &jc)
+        let ctx = AuditContext::new(root.to_path_buf(), &git, &jc)
             .with_tasks(task_store::corpus([task_with_files(
                 "99",
                 "pending",
@@ -987,6 +977,56 @@ mod tests {
         );
     }
 
+    /// Sweep a marker-free tree whose corpus holds pending task #5485 citing a
+    /// never-existed fixture under the deprecated `docs/prds/**/fixtures/`
+    /// directory, and return its `task-cites-deprecated-dir` findings.
+    /// `source` is the run's status source; `None` leaves none at all.
+    fn deprecated_dir_findings(source: Option<StatusSource>) -> Vec<Finding> {
+        const SANCTIONED: &str = "tests/prd-gate/fixtures/deprecated_dir_probe.ri";
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        write_file(root, SANCTIONED, "part p {}\n");
+
+        let (git, jc, tracked) = mock_ops(&[SANCTIONED]);
+        let mut ctx = AuditContext::new(root.to_path_buf(), &git, &jc).with_tasks(
+            task_store::corpus([task_with_files(
+                "5485",
+                "pending",
+                &["docs/prds/v0_6/fixtures/deprecated_dir_probe.ri"],
+            )]),
+        );
+        if let Some(source) = source {
+            ctx = ctx.with_status_source(source);
+        }
+        let (findings, _stats) = reify_audit::ptodo::check_with_stats(&ctx, &tracked);
+        findings
+            .into_iter()
+            .filter(|f| f.kind() == Kind::PTodo(PtodoKind::TaskCitesDeprecatedDir))
+            .collect()
+    }
+
+    /// End to end: with the task statuses read, the inverse lane reports the
+    /// deprecated cite once, keyed to the citing task.
+    #[test]
+    fn check_reports_a_cite_under_a_deprecated_dir() {
+        let findings = deprecated_dir_findings(Some(task_store::open(&[("5485", "pending")])));
+
+        assert_eq!(
+            findings.iter().map(Finding::subject_key).collect::<Vec<_>>(),
+            vec!["5485"],
+            "exactly one task-cites-deprecated-dir finding, for #5485; got {findings:?}"
+        );
+    }
+
+    /// The kind is DB-dependent (§6.7/§19): with no status source it degrades
+    /// with the other status lanes and reports nothing.
+    #[test]
+    fn check_without_a_status_source_reports_no_deprecated_dir_cite() {
+        let findings = deprecated_dir_findings(None);
+
+        assert!(findings.is_empty(), "no status source, no inverse lane; got {findings:?}");
+    }
+
     /// Sweep a tree on which every status lane has a finding to make — an
     /// orphaned cite (β), a G-allow owner cite to a terminal task, and a corpus
     /// task citing a deleted path (ζ) — beside one untracked marker (α).
@@ -999,7 +1039,7 @@ mod tests {
         write_file(root, "owner.rs", "// G-allow: task #1234 const-slice registry\n");
         write_file(root, "untracked.rs", "// TODO: wire\n");
 
-        let (mut git, conn, jc, tracked) = mock_ops(&["cited.rs", "owner.rs", "untracked.rs"]);
+        let (mut git, jc, tracked) = mock_ops(&["cited.rs", "owner.rs", "untracked.rs"]);
         git.set_last_commit_for_path(
             "crates/deleted/mod.rs",
             reify_audit::GitCommit {
@@ -1007,7 +1047,7 @@ mod tests {
                 subject: "delete crates/deleted/mod.rs".to_string(),
             },
         );
-        let mut ctx = AuditContext::new(root.to_path_buf(), &conn, &git, &jc).with_tasks(
+        let mut ctx = AuditContext::new(root.to_path_buf(), &git, &jc).with_tasks(
             task_store::corpus([task_with_files("99", "pending", &["crates/deleted/mod.rs"])]),
         );
         if let Some(source) = source {
@@ -1146,10 +1186,9 @@ mod tests {
         let git = MockGitOps::new();
         let tracked = listing(tracked_paths);
 
-        let conn = Connection::open_in_memory().expect("in-memory sqlite");
         let jc = MockJCodemunchOps::new();
         // Fixture statuses: 4590=done (terminal), 4592=in-progress (live).
-        let ctx = AuditContext::new(root.to_path_buf(), &conn, &git, &jc)
+        let ctx = AuditContext::new(root.to_path_buf(), &git, &jc)
             .with_status_source(task_store::open(&[("4590", "done"), ("4592", "in-progress")]));
 
         let findings = reify_audit::ptodo::check(&ctx, &tracked);
@@ -1200,9 +1239,8 @@ mod tests {
         let git = MockGitOps::new();
         let tracked = listing(vec!["bare.rs".to_string()]);
 
-        let conn = Connection::open_in_memory().expect("in-memory sqlite");
         let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(root.to_path_buf(), &conn, &git, &jc);
+        let ctx = AuditContext::new(root.to_path_buf(), &git, &jc);
 
         let findings = reify_audit::ptodo::check(&ctx, &tracked);
 
@@ -1238,10 +1276,9 @@ mod tests {
     /// `paths` as the tracked-file listing handed to the detector. Returns
     /// owned `(git, conn, jc, tracked)`; the caller assembles the
     /// `AuditContext` so the borrows stay local to it.
-    fn mock_ops(paths: &[&str]) -> (MockGitOps, Connection, MockJCodemunchOps, TrackedFiles) {
+    fn mock_ops(paths: &[&str]) -> (MockGitOps, MockJCodemunchOps, TrackedFiles) {
         let tracked = listing(paths.iter().map(|s| s.to_string()).collect());
-        let conn = Connection::open_in_memory().expect("in-memory sqlite");
-        (MockGitOps::new(), conn, MockJCodemunchOps::new(), tracked)
+        (MockGitOps::new(), MockJCodemunchOps::new(), tracked)
     }
 
     /// Stage the mixed fixture shared by the counting-contract and delegation
@@ -1286,8 +1323,8 @@ mod tests {
         let root = dir.path();
         let paths = write_mixed_fixture(root);
 
-        let (git, conn, jc, tracked) = mock_ops(&paths);
-        let ctx = AuditContext::new(root.to_path_buf(), &conn, &git, &jc);
+        let (git, jc, tracked) = mock_ops(&paths);
+        let ctx = AuditContext::new(root.to_path_buf(), &git, &jc);
 
         let (_findings, stats) = reify_audit::ptodo::check_with_stats(&ctx, &tracked);
 
@@ -1317,8 +1354,8 @@ mod tests {
         write_file(root, "clean_a.rs", "fn a() -> u32 { 1 }\n");
         write_file(root, "clean_b.rs", "pub fn b() {}\n");
 
-        let (git, conn, jc, tracked) = mock_ops(&["clean_a.rs", "clean_b.rs"]);
-        let ctx = AuditContext::new(root.to_path_buf(), &conn, &git, &jc);
+        let (git, jc, tracked) = mock_ops(&["clean_a.rs", "clean_b.rs"]);
+        let ctx = AuditContext::new(root.to_path_buf(), &git, &jc);
 
         let (findings, stats) = reify_audit::ptodo::check_with_stats(&ctx, &tracked);
 
@@ -1356,8 +1393,8 @@ mod tests {
         let root = dir.path();
         let paths = write_mixed_fixture(root);
 
-        let (git, conn, jc, tracked) = mock_ops(&paths);
-        let ctx = AuditContext::new(root.to_path_buf(), &conn, &git, &jc);
+        let (git, jc, tracked) = mock_ops(&paths);
+        let ctx = AuditContext::new(root.to_path_buf(), &git, &jc);
 
         let (with_stats, _stats) = reify_audit::ptodo::check_with_stats(&ctx, &tracked);
         let plain = reify_audit::ptodo::check(&ctx, &tracked);
@@ -1398,9 +1435,8 @@ mod field_reads {
         let mut git = MockGitOps::new();
         let tracked = listing(files.iter().map(|(path, _)| path.to_string()).collect());
         configure(&mut git);
-        let conn = Connection::open_in_memory().expect("in-memory sqlite");
         let jc = MockJCodemunchOps::new();
-        let ctx = AuditContext::new(root.to_path_buf(), &conn, &git, &jc)
+        let ctx = AuditContext::new(root.to_path_buf(), &git, &jc)
             .with_tasks(task_store::corpus(tasks))
             .with_status_source(task_store::open(statuses));
         reify_audit::ptodo::check(&ctx, &tracked)
@@ -1427,11 +1463,13 @@ mod field_reads {
                 ("1234", "done"),
                 ("50", "pending"),
                 ("51", "pending"),
+                ("52", "pending"),
             ],
             vec![
                 parked_task("42", "deferred"),
                 task_with_files("50", "pending", &["crates/deleted.rs"]),
                 task_with_files("51", "pending", &["crates/old.rs"]),
+                task_with_files("52", "pending", &["docs/prds/v0_6/fixtures/x.ri"]),
             ],
             |git| {
                 git.set_last_commit_for_path(
@@ -1448,8 +1486,10 @@ mod field_reads {
     }
 
     /// What the summary-parsing `ptodo::fingerprint` returned for
-    /// [`every_kind_findings`], recorded before task 8808 deleted it.
-    const RECORDED_FINGERPRINTS: [&str; 11] = [
+    /// [`every_kind_findings`], recorded before task 8808 deleted it. The
+    /// `task-cites-deprecated-dir` row postdates that parser: task 6933 added
+    /// the kind and recorded its `Finding::fingerprint`.
+    const RECORDED_FINGERPRINTS: [&str; 12] = [
         "bare_ignore.rs :: bare-ignore :: #[ignore]",
         "g_allow_orphaned.rs :: g-allow-orphaned :: #1234 status=done: // G-allow: task #1234 const-slice registry",
         "g_allow_unknown.rs :: g-allow-unknown-id :: #9998: // G-allow: task #9998 unknown owner",
@@ -1461,6 +1501,7 @@ mod field_reads {
         "untracked.rs :: untracked :: // TODO: wire this",
         "50 :: task-cites-deleted-path :: task #50 cites deleted path 'crates/deleted.rs' (last touched beef01)",
         "51 :: task-cites-renamed-path :: task #51 cites renamed path 'crates/old.rs' (renamed to 'crates/new/old.rs' in abc123)",
+        "52 :: task-cites-deprecated-dir :: task #52 cites 'docs/prds/v0_6/fixtures/x.ri' under deprecated directory 'docs/prds/**/fixtures/' (standard: tests/prd-gate/README.md → \"Where fixtures live\")",
     ];
 
     #[test]
@@ -1978,6 +2019,168 @@ mod inverse {
         assert!(
             findings.is_empty(),
             "a corpus task missing from the statuses must produce no finding; got {findings:?}"
+        );
+    }
+
+    // ── task-cites-deprecated-dir (task #6933, PRD §22) ──────────────────────
+
+    /// The #5485 shape: a fixture cited under the deprecated PRD-fixtures
+    /// directory, whose real home is [`SANCTIONED`]. The basename is a probe no
+    /// real fixture has, because a `.rs` line naming a real one couples it to
+    /// the Rust suite (`scripts/reify_verify/scope.py`).
+    const DEPRECATED: &str = "docs/prds/v0_6/fixtures/deprecated_dir_probe.ri";
+    const SANCTIONED: &str = "tests/prd-gate/fixtures/deprecated_dir_probe.ri";
+
+    /// The directory [`SANCTIONED`] lies in, with its trailing `/`.
+    fn sanctioned_dir() -> &'static str {
+        &SANCTIONED[..=SANCTIONED.rfind('/').expect("SANCTIONED has a directory")]
+    }
+
+    /// Each finding's kind and the `metadata.files` entry it cites, in order.
+    fn kinds_and_cited_paths(findings: &[reify_audit::Finding]) -> Vec<(Kind, String)> {
+        findings
+            .iter()
+            .map(|f| {
+                let cited = match &f.evidence()[0] {
+                    EvidenceRef::MetadataFiles { entries } => entries.join(","),
+                    other => panic!("MetadataFiles must be the first evidence; got {other:?}"),
+                };
+                (f.kind(), cited)
+            })
+            .collect()
+    }
+
+    // Scenario 23 (PRD §9): the positive control. The cited path never
+    // existed, which is exactly the case the deleted/renamed arms pass as
+    // "to be created", so only the deprecated-directory rule can see it.
+    #[test]
+    fn never_existed_cite_under_a_deprecated_dir_emits_one_finding() {
+        let statuses = statuses(&[("5485", "pending")]);
+        let corpus = corpus([task_with_files("5485", "pending", &[DEPRECATED])]);
+        let git = MockGitOps::new();
+        let tracked = tracked(&[SANCTIONED]);
+
+        let findings = reify_audit::ptodo::resolve_inverse(&statuses, &corpus, &git, &tracked);
+
+        assert_eq!(findings.len(), 1, "exactly one finding; got {findings:?}");
+        let f = &findings[0];
+        assert_eq!(f.kind(), Kind::PTodo(PtodoKind::TaskCitesDeprecatedDir));
+        assert_eq!(f.pattern(), Pattern::PTodo, "pattern: {f:?}");
+        assert_eq!(f.severity(), Severity::Medium, "severity: {f:?}");
+        assert_eq!(f.subject(), &Subject::Task("5485".to_string()));
+        let summary = f.summary();
+        assert!(
+            summary.starts_with("task-cites-deprecated-dir:"),
+            "summary must start with the kind prefix: {summary}"
+        );
+        for needle in [DEPRECATED, "docs/prds/**/fixtures/", "tests/prd-gate/README.md"] {
+            assert!(summary.contains(needle), "summary must name {needle:?}: {summary}");
+        }
+        assert!(
+            matches!(&f.evidence()[0], EvidenceRef::MetadataFiles { entries } if entries == &[DEPRECATED.to_string()]),
+            "MetadataFiles carrying exactly the cited path must be the first evidence: {:?}",
+            f.evidence(),
+        );
+        assert_eq!(
+            f.evidence().get(1),
+            Some(&EvidenceRef::File { path: sanctioned_dir().to_string() }),
+            "the sanctioned home must be the second evidence, as File: {:?}",
+            f.evidence(),
+        );
+    }
+
+    // Scenario 24 (PRD §9): a deprecated cite is reported as deprecated
+    // whatever git says about it, never also as renamed or deleted.
+    #[test]
+    fn deprecated_dir_takes_precedence_over_renamed_and_deleted() {
+        const DELETED_DEPRECATED: &str = "docs/prds/v0_7/fixtures/gone.ri";
+        let statuses = statuses(&[("60", "pending")]);
+        let corpus = corpus([task_with_files("60", "pending", &[DEPRECATED, DELETED_DEPRECATED])]);
+
+        let mut git = MockGitOps::new();
+        git.set_last_commit_for_path(DEPRECATED, mock_commit("abc123", "move fixtures"));
+        git.set_rename_target_for_path(DEPRECATED, "abc123", SANCTIONED);
+        git.set_last_commit_for_path(DELETED_DEPRECATED, mock_commit("def456", "drop gone.ri"));
+        let tracked = tracked(&[SANCTIONED]);
+
+        let findings = reify_audit::ptodo::resolve_inverse(&statuses, &corpus, &git, &tracked);
+
+        let deprecated = Kind::PTodo(PtodoKind::TaskCitesDeprecatedDir);
+        assert_eq!(
+            kinds_and_cited_paths(&findings),
+            vec![
+                (deprecated, DEPRECATED.to_string()),
+                (deprecated, DELETED_DEPRECATED.to_string()),
+            ],
+            "one deprecated finding per cited path, and no renamed or deleted one"
+        );
+    }
+
+    // The rule fires whatever the path's existence: a deprecated path still
+    // tracked at HEAD is reported too.
+    #[test]
+    fn tracked_cite_under_a_deprecated_dir_still_emits_finding() {
+        let statuses = statuses(&[("61", "pending")]);
+        let corpus = corpus([task_with_files("61", "pending", &[DEPRECATED])]);
+        let git = MockGitOps::new();
+        let tracked = tracked(&[DEPRECATED]);
+
+        let findings = reify_audit::ptodo::resolve_inverse(&statuses, &corpus, &git, &tracked);
+
+        assert_eq!(
+            kinds_and_cited_paths(&findings),
+            vec![(Kind::PTodo(PtodoKind::TaskCitesDeprecatedDir), DEPRECATED.to_string())],
+        );
+    }
+
+    // Scenario 25 (PRD §9): the same fixture cited at its sanctioned home is
+    // a to-be-created path like any other, so it passes.
+    #[test]
+    fn sanctioned_fixture_dir_cite_no_finding() {
+        let statuses = statuses(&[("62", "pending")]);
+        let corpus = corpus([task_with_files("62", "pending", &[SANCTIONED])]);
+        let git = MockGitOps::new();
+        let tracked = tracked(&["crates/alive.rs"]);
+
+        let findings = reify_audit::ptodo::resolve_inverse(&statuses, &corpus, &git, &tracked);
+
+        assert!(findings.is_empty(), "a sanctioned cite must pass; got {findings:?}");
+    }
+
+    #[test]
+    fn terminal_task_citing_a_deprecated_dir_no_finding() {
+        let statuses = statuses(&[("63", "done"), ("64", "cancelled")]);
+        let corpus = corpus([
+            task_with_files("63", "done", &[DEPRECATED]),
+            task_with_files("64", "cancelled", &[DEPRECATED]),
+        ]);
+        let git = MockGitOps::new();
+        let tracked = tracked(&[SANCTIONED]);
+
+        let findings = reify_audit::ptodo::resolve_inverse(&statuses, &corpus, &git, &tracked);
+
+        assert!(findings.is_empty(), "terminal tasks must not be reported; got {findings:?}");
+    }
+
+    // One task citing a deprecated path and a deleted one gets one finding of
+    // each kind, ordered by cited path.
+    #[test]
+    fn mixed_task_reports_deprecated_and_deleted_in_cited_path_order() {
+        let statuses = statuses(&[("65", "pending")]);
+        let corpus = corpus([task_with_files("65", "pending", &[DEPRECATED, "crates/deleted.rs"])]);
+
+        let mut git = MockGitOps::new();
+        git.set_last_commit_for_path("crates/deleted.rs", mock_commit("abc123", "rm deleted.rs"));
+        let tracked = tracked(&[SANCTIONED]);
+
+        let findings = reify_audit::ptodo::resolve_inverse(&statuses, &corpus, &git, &tracked);
+
+        assert_eq!(
+            kinds_and_cited_paths(&findings),
+            vec![
+                (Kind::PTodo(PtodoKind::TaskCitesDeletedPath), "crates/deleted.rs".to_string()),
+                (Kind::PTodo(PtodoKind::TaskCitesDeprecatedDir), DEPRECATED.to_string()),
+            ],
         );
     }
 }

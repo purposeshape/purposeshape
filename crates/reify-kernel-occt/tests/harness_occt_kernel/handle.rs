@@ -3,8 +3,6 @@
 //! no-op, topology extraction, and actor death: a panicking request and the
 //! refusals that follow it.
 
-#![cfg(has_occt)]
-
 use reify_ir::{
     BRepKind, ExportError, ExportFormat, GeometryError, GeometryHandleId, GeometryOp,
     GeometryQuery, KernelFault, QueryError, TessError, Value,

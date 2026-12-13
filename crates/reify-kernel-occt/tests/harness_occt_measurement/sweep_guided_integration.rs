@@ -30,8 +30,6 @@
 //! Reify-authored, argument-naming rejection, since a selector can hand any
 //! extracted sub-shape to either of them.
 
-#![cfg(has_occt)]
-
 use crate::common::{self, Xyz};
 use reify_kernel_occt::OcctKernel;
 use reify_ir::{BRepKind, GeometryError, GeometryHandleId, GeometryOp, GeometryQuery, Value};

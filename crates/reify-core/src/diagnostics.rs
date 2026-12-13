@@ -1863,10 +1863,10 @@ pub enum DiagnosticCode {
     /// (variant payload-field type resolution failure arm, gated on
     /// `!type_param_names.is_empty()`).
     ///
-    /// Only emitted when the enclosing enum IS generic (`<T, …>`). Non-generic
-    /// enums with an unknown payload field type name continue to resolve
-    /// silently to `Type::Error` with no diagnostic (pre-existing behavior,
-    /// unchanged — see `enum_unknown_type_param_tests.rs` regression pins).
+    /// Only emitted when the enclosing enum IS generic (`<T, …>`). A
+    /// non-generic enum's unknown payload field type draws `UnresolvedType`
+    /// (`"unresolved type: <T>"`) from the same arm instead, pinned by
+    /// `enum_unknown_type_param_tests.rs` (B).
     ///
     /// Canonical message form:
     /// `"type '<expr>' in variant '<variant>' of generic enum '<enum>' is not a declared type parameter or a known type"`
@@ -2239,10 +2239,9 @@ pub enum DiagnosticCode {
     /// Emitted as `Severity::Error` when the body SDF is present but is not a
     /// usable Regular3D voxel grid: any `GridValidationError` other than
     /// `EmptyAxisGrid` (an unsupported grid kind, an axis-vector length
-    /// mismatch), and any `MedialError` that is not `GridValidation`
-    /// (`InvalidAxisGeometry`, `DataLengthMismatch`, `AxisExtentsOverflow`).
-    /// ν #8714 moves those three into `GridValidationError`; the mapping
-    /// already routes them to this code either way.
+    /// mismatch, invalid axis geometry, a flat-data length mismatch or an
+    /// axis-extents overflow), from either the medial-mask or the mid-surface
+    /// phase.
     ///
     /// Canonical message form:
     /// `"shell-extract::extract: <phase> phase: {error}"`.
@@ -3346,6 +3345,35 @@ pub enum DiagnosticCode {
     /// `docs/prds/v0_6/shift-invert-eigensolve.md`) retires it by honoring the
     /// shift on the lumped path. Advisory: the solve continues at the default.
     ModalOptionUnsupported,
+    /// Origin: `reify_ir::honored_set` (`ParamNotHonored::to_error`), raised at
+    /// trampoline extraction by each trampoline's C1 `HonoredSetDeclaration`;
+    /// the first is `solver::elastic_static`.
+    ///
+    /// Canonical message form:
+    /// `"E_PARAM_NOT_HONORED: <Struct>.<param> = <value> is declared but not yet honored by <trampoline> (declared default <default>); honoring it is owned by #<owner>"`,
+    /// with `it declares no default` in place of `declared default <default>`
+    /// for a defaultless param.
+    ///
+    /// `Severity::Error`: the solve fails. Fires (C3) on a value that departs
+    /// from the structure_def's declared default (a defaultless param fires on
+    /// presence); a param spelled at its default, absent, or `Undef` is silent.
+    ///
+    /// References: PRD `docs/prds/v0_6/trampoline-param-drop-closure.md` §4
+    /// C1–C3 and INV-PD-1.
+    ParamNotHonored,
+    /// Origin: `reify_ir::honored_set` (`ParamNotApplicable::to_warning`),
+    /// raised at trampoline extraction by each trampoline's C1
+    /// `HonoredSetDeclaration`.
+    ///
+    /// Canonical message form:
+    /// `"W_PARAM_NOT_APPLICABLE: <Struct>.<param> = <value> has no effect on <trampoline>: <reason>"`.
+    ///
+    /// `Severity::Warning`: the solve completes. Fires under the same C3 rule
+    /// as `ParamNotHonored`.
+    ///
+    /// References: PRD `docs/prds/v0_6/trampoline-param-drop-closure.md` §4
+    /// C1–C3 and INV-PD-1.
+    ParamNotApplicable,
     /// Origin: `crates/reify-eval/src/compute_targets/buckling.rs` and
     /// `crates/reify-eval/src/modal_ops.rs`, via the shift-honoring solve paths
     /// (leaves γ #7260 and δ #7261).  Minted here unemitted by leaf α (#7258) so
@@ -5727,6 +5755,34 @@ pub enum DiagnosticCode {
     /// Severity: Error.
     ConnectEndNotAPlace,
     /// Origin: the second output, `reify-eval-source`
+    /// (docs/prds/instances-on-the-core.md, section 5.2; section 15 item 7).
+    ///
+    /// Emitted when an end of a `connect` written in a sub's braces is
+    /// reached through the writer, `self`: it is then a port of a sibling of
+    /// the sub or of the writer, not of the sub's instance or of one of its
+    /// subs or elements.
+    ///
+    /// Canonical message: ``"a connect written in the braces of `<sub>` must
+    /// join ports of `<sub>` or of its subs or elements; `<end>` is reached
+    /// through `self`; write the connect in `<Parent>`"``.
+    ///
+    /// Severity: Error.
+    ConnectEndOutsideDeclarer,
+    /// Origin: the second output, `reify-eval-source`
+    /// (docs/prds/instances-on-the-core.md, section 5.2; design decision 9).
+    ///
+    /// Emitted when an end of a `connect` names a place, or a member of one,
+    /// that is not a port: a sub or element written without its port, a
+    /// member of a port, or a member of a sub's definition that is not a
+    /// port. An end rooted at a value held in a cell is
+    /// `ConnectEndNotAPlace`.
+    ///
+    /// Canonical message: ``"a connect end must be a port of this instance or of
+    /// one of its subs or elements; `<end>` is <what it is>, not a port"``.
+    ///
+    /// Severity: Error.
+    ConnectEndNotAPort,
+    /// Origin: the second output, `reify-eval-source`
     /// (docs/prds/instances-on-the-core.md, section 5.7).
     ///
     /// Emitted when a guard's condition reads the very member it guards. A
@@ -8087,6 +8143,33 @@ mod tests {
     fn diagnostic_code_modal_option_unsupported_serde_pascal_case() {
         let s = serde_json::to_string(&DiagnosticCode::ModalOptionUnsupported).unwrap();
         assert_eq!(s, "\"ModalOptionUnsupported\"");
+    }
+
+    // --- ParamNotHonored / ParamNotApplicable (task #7079, INV-PD-1) ---
+    // Pairs with `reify_ir::honored_set` (ParamNotHonored::to_error /
+    // ParamNotApplicable::to_warning). Severity and Debug are not asserted,
+    // for the reasons the shift-variants block below records.
+
+    #[test]
+    fn diagnostic_code_param_codes_with_code_round_trip() {
+        let e = Diagnostic::error("x").with_code(DiagnosticCode::ParamNotHonored);
+        assert_eq!(e.code, Some(DiagnosticCode::ParamNotHonored));
+        let w = Diagnostic::warning("x").with_code(DiagnosticCode::ParamNotApplicable);
+        assert_eq!(w.code, Some(DiagnosticCode::ParamNotApplicable));
+    }
+
+    #[cfg(feature = "serde")]
+    #[test]
+    fn diagnostic_code_param_not_honored_serde_pascal_case() {
+        let s = serde_json::to_string(&DiagnosticCode::ParamNotHonored).unwrap();
+        assert_eq!(s, "\"ParamNotHonored\"");
+    }
+
+    #[cfg(feature = "serde")]
+    #[test]
+    fn diagnostic_code_param_not_applicable_serde_pascal_case() {
+        let s = serde_json::to_string(&DiagnosticCode::ParamNotApplicable).unwrap();
+        assert_eq!(s, "\"ParamNotApplicable\"");
     }
 
     // --- §5.3/§5.4 shift-invert DiagnosticCode tests (task α, #7258) ---

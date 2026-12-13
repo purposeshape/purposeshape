@@ -28,7 +28,11 @@ tasks:
     binding: 'built here, in crates/reify-cli/tests/harness_cli.rs: a `#[path]` plus `mod cli_lexical_scoping_cells;`
       line in the existing harness root (no new test binary). The harness root exists on main and registers
       every member this way. Measured at main 56c7018748: `git grep -nE -e ''mod cli_lexical_scoping_cells''
-      main -- crates/reify-cli/tests/harness_cli.rs` -> rc=1, 0 line(s).'
+      main -- crates/reify-cli/tests/harness_cli.rs` -> rc=1, 0 line(s). CORRECTED 2026-12-09 by #9397:
+      cargo-native-harness-layout β₁ moved the root to crates/reify-cli/tests/harness_cli/main.rs, where
+      a member is a bare `mod <stem>;` line with no `#[path]`, so delivered_check.paths names both root
+      shapes; a grep row matches when any path matches, so it is satisfiable before and after the move.
+      Pattern and expect unchanged.'
     verdict: PASS
     delivered_check:
       kind: grep
@@ -36,6 +40,7 @@ tasks:
       expect: present
       paths:
       - crates/reify-cli/tests/harness_cli.rs
+      - crates/reify-cli/tests/harness_cli/main.rs
   - name: baseline-file
     binding: 'built here: `crates/reify-cli/tests/fixtures/lexical_scoping/known_failures.toml`, one row
       per failing cell, each citing a live owning task (INV-SF-5); A-10 and A-12 start in it, owned by

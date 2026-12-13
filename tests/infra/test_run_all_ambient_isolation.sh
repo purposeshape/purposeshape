@@ -296,11 +296,6 @@ done <<< "$VERIFY_ENV_KV"
 # OBSERVED, not grepped: run_all_injected_env_keys (run_all_ambient_isolation_lib.sh)
 # spawns the real run_all.sh against a one-member fixture and diffs that
 # member's env keys against a direct spawn of the same member.
-#
-# The runner path is passed as a LITERAL argument, never through a bind line:
-# test_slot_timeout_marker.sh Section F reads a variable bound to run_all.sh
-# and handed to this lib's forwarding function as a derivation EDGE, which
-# would re-route this member off its pinned via:test_run_all.sh (FC6a).
 # ---------------------------------------------------------------------------
 echo ""
 echo "--- Derivation (3/4): what run_all.sh itself (and every lib it sources) injects into a spawned pool member ---"
@@ -423,8 +418,7 @@ done <<< "$MANIFEST_KEYS"
 # ---------------------------------------------------------------------------
 # Strip rows, proved behaviourally (task 10716): run_all_stripped_env_keys
 # spawns the real run_all.sh with every strip-row key set to a sentinel and
-# reports which the member never saw. The runner path is a LITERAL argument,
-# for the same Section F / FC6a reason as source 3's probe above.
+# reports which the member never saw.
 # ---------------------------------------------------------------------------
 if [ -n "$MANIFEST_STRIP_KEYS" ]; then
     echo ""

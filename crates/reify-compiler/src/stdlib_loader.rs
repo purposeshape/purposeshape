@@ -113,6 +113,10 @@ pub fn stdlib_sources() -> Vec<(&'static str, String)> {
             include_str!("../stdlib/standard_stock.ri").to_owned(),
         ),
         (
+            "std.stock.sheet",
+            include_str!("../stdlib/stock.ri").to_owned(),
+        ),
+        (
             "std.modal.analysis",
             include_str!("../stdlib/modal_analysis.ri").to_owned(),
         ),

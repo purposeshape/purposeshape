@@ -11,7 +11,7 @@
 /**
  * The port reify-gui's debug server binds when `REIFY_DEBUG_PORT` is unset or
  * invalid. Mirrors the fallback of `parse_debug_port` in
- * `gui/src-tauri/src/debug_server.rs`; keep the two in lockstep.
+ * `gui/src-tauri/src/debug_protocol.rs`; keep the two in lockstep.
  */
 export const DEFAULT_DEBUG_PORT = 3939;
 

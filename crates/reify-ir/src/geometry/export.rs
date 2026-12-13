@@ -1,14 +1,40 @@
-//! Mesh export: the export-options surface and the STL and 3MF writers.
+//! Mesh export: the export-format vocabulary, the export-options surface and
+//! the STL and 3MF writers.
+
+use strum::IntoEnumIterator;
 
 use super::mesh::{Mesh, compute_facet_normal, mesh_vertex};
 
 /// Export formats for geometry.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, strum::EnumIter)]
 pub enum ExportFormat {
     Step,
     Stl,
     Obj,
     ThreeMF,
+}
+
+impl ExportFormat {
+    /// This format's lowercase spellings, canonical first. Whether a kernel
+    /// can WRITE the format is not this vocabulary's concern.
+    fn spellings(self) -> &'static [&'static str] {
+        match self {
+            ExportFormat::Step => &["step", "stp"],
+            ExportFormat::Stl => &["stl"],
+            ExportFormat::Obj => &["obj"],
+            ExportFormat::ThreeMF => &["3mf"],
+        }
+    }
+
+    /// The format a spelling names, by exact match; spellings are lowercase.
+    pub fn from_spelling(spelling: &str) -> Option<Self> {
+        Self::iter().find(|f| f.spellings().contains(&spelling))
+    }
+
+    /// Every spelling, in declaration order, each format's canonical one first.
+    pub fn all_spellings() -> impl Iterator<Item = &'static str> {
+        Self::iter().flat_map(|f| f.spellings().iter().copied())
+    }
 }
 
 /// Kernel-neutral STEP application protocol (schema) for STEP export.

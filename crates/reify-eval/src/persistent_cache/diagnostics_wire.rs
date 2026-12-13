@@ -10,6 +10,7 @@
 use std::io;
 
 use reify_compute_contract::{ElementId, FeaDetail, RigidBodyMode, StructuredComputeDetail};
+use reify_core::persistent_cache::{severity_from_u8, severity_to_u8};
 use serde::{Deserialize, Serialize};
 
 /// On-disk wire mirror of [`reify_core::Diagnostic`].
@@ -49,40 +50,14 @@ use serde::{Deserialize, Serialize};
 /// insertion a non-event and degrades a rename or removal to `None`.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 struct PersistedDiagnostic {
-    /// Encoded by [`severity_to_u8`]; an unknown byte is rejected loudly by
-    /// [`severity_from_u8`] rather than deserialised into a default.
+    /// Encoded by [`reify_core::persistent_cache::severity_to_u8`]; an unknown
+    /// byte is rejected loudly by [`reify_core::persistent_cache::severity_from_u8`]
+    /// rather than deserialised into a default.
     severity: u8,
     message: String,
     /// The stable serde variant name, never the positional index.
     code: Option<String>,
     candidates: Vec<String>,
-}
-
-/// Encode a [`reify_core::Severity`] as its on-disk `u8` discriminant.
-fn severity_to_u8(s: reify_core::Severity) -> u8 {
-    match s {
-        reify_core::Severity::Info => 0,
-        reify_core::Severity::Warning => 1,
-        reify_core::Severity::Error => 2,
-    }
-}
-
-/// Decode an on-disk severity discriminant, rejecting unknown values with
-/// `InvalidData` so a corrupt or tampered entry surfaces as a cache miss
-/// rather than as a silently-wrong severity.
-fn severity_from_u8(b: u8) -> io::Result<reify_core::Severity> {
-    match b {
-        0 => Ok(reify_core::Severity::Info),
-        1 => Ok(reify_core::Severity::Warning),
-        2 => Ok(reify_core::Severity::Error),
-        other => Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!(
-                "PersistedDiagnostic unknown Severity discriminant {other} \
-                 (corrupted or tampered cache entry?)"
-            ),
-        )),
-    }
 }
 
 /// Encode a [`reify_core::DiagnosticCode`] as its stable on-disk name.
@@ -112,10 +87,10 @@ fn code_to_wire_name(c: reify_core::DiagnosticCode) -> Option<String> {
 /// Decode an on-disk code name, degrading to `None` when this build does not
 /// know it.
 ///
-/// Unlike [`severity_from_u8`], an unrecognised name is NOT `InvalidData`:
-/// dropping one code is a bounded, safe degradation, whereas rejecting the
-/// entry would throw away a still-valid cached solve. The `tracing::warn!`
-/// keeps that degradation observable.
+/// Unlike [`reify_core::persistent_cache::severity_from_u8`], an unrecognised
+/// name is NOT `InvalidData`: dropping one code is a bounded, safe
+/// degradation, whereas rejecting the entry would throw away a still-valid
+/// cached solve. The `tracing::warn!` keeps that degradation observable.
 fn code_from_wire_name(name: &str) -> Option<reify_core::DiagnosticCode> {
     match serde_json::from_value(serde_json::Value::String(name.to_owned())) {
         Ok(code) => Some(code),
@@ -146,7 +121,7 @@ fn diagnostic_to_persisted(d: &reify_core::Diagnostic) -> PersistedDiagnostic {
 /// `Diagnostic` is `#[non_exhaustive]`, so a literal would not compile from
 /// outside reify-core and would silently need updating on every new field.
 fn diagnostic_from_persisted(p: &PersistedDiagnostic) -> io::Result<reify_core::Diagnostic> {
-    let mut out = match severity_from_u8(p.severity)? {
+    let mut out = match severity_from_u8("PersistedDiagnostic.severity", p.severity)? {
         reify_core::Severity::Info => reify_core::Diagnostic::info(p.message.clone()),
         reify_core::Severity::Warning => reify_core::Diagnostic::warning(p.message.clone()),
         reify_core::Severity::Error => reify_core::Diagnostic::error(p.message.clone()),
@@ -401,8 +376,8 @@ mod tests {
     #[test]
     fn persisted_diagnostic_rejects_out_of_range_severity_discriminant() {
         // A corrupted or tampered entry must be rejected loudly rather than
-        // silently defaulting to Info — the same posture as
-        // `severity_from_u8` in reify-shell-extract.
+        // silently defaulting to Info — the posture of
+        // `reify_core::persistent_cache::severity_from_u8`.
         let corrupt = PersistedDiagnostic {
             severity: 7,
             message: "corrupt".to_string(),
@@ -417,8 +392,9 @@ mod tests {
             "expected InvalidData, got {err:?}"
         );
         assert!(
-            err.to_string().contains('7'),
-            "the rejection must name the offending discriminant, got: {err}"
+            err.to_string()
+                .starts_with("PersistedDiagnostic.severity unknown Severity discriminant 7"),
+            "the rejection must name the field and the offending discriminant, got: {err}"
         );
     }
 

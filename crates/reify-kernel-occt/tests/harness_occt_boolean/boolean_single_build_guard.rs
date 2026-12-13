@@ -22,8 +22,6 @@
 //! `build_boolean_pass` throws on an op that is already done. A site that
 //! builds an op without going through the helper is seen by neither guard.
 
-#![cfg(has_occt)]
-
 use std::path::{Path, PathBuf};
 
 const EAGER_BOOLEAN_CLASSES: [&str; 4] = [

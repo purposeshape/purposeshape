@@ -1,7 +1,7 @@
 //! Real `OpenVdbKernel` — backed by the cxx-bridge FFI to libopenvdb 13.x.
 //!
-//! Gated on `cfg(has_openvdb)`, which `build.rs` always sets: it fails the
-//! build when libopenvdb is missing.
+//! `build.rs` fails the build when libopenvdb is missing, so this kernel
+//! always exists.
 //!
 //! # Design
 //!

@@ -88,25 +88,25 @@ git config --worktree core.hooksPath hooks \
 # (merge-starvation / livelock; PRD §5 D5). Exporting propagates the role to the
 # pre-merge-commit child spawned by git merge.
 #
-# That same child inherits REIFY_GATE_EXCLUDE_HEAVY, which scopes the heavy-filter
-# members (scripts/heavy-test-filter-lib.sh) out of this local gate exactly as
-# dark-factory-orchestrator.yaml:230 already does for every orchestrator-spawned
-# role. Defaulting it to 1 is load-bearing, not tidiness: this path runs
-# --profile both --scope all, so the debug --workspace pass runs the heavy members
-# under a binding 3600s wall where their 12h per-test ceiling is unreachable and a
-# hang degrades to a bare `timeout` exit 124 naming nothing. Do not remove this
-# without also removing that ceiling.
+# That same child inherits REIFY_GATE_EXCLUDE_HEAVY. The env var decides nothing by
+# itself: verify scopes its effect by role (the `heavy` field of ROLE_TABLE,
+# scripts/reify_verify/policy.py). This path runs as DF_VERIFY_ROLE=merge, a role on
+# which it takes effect, so the PAIR of exports below keeps the heavy-filter members
+# (scripts/heavy-test-filter-lib.sh) out of this local gate. Effect on every role:
+# `REIFY_GATE_EXCLUDE_HEAVY=1 scripts/verify.sh --print-role-policy` (each role's
+# `resolved.heavy_partition`); why the per-test ceiling is safe where heavy members
+# do and do not run: docs/prds/offline-deep-test-lane.md DA6.
 #
-# The decision, the coverage-vs-diagnosability trade behind it, why the hook is
-# deliberately left alone, and the accepted residual are recorded ONCE in
-# docs/prds/offline-deep-test-lane.md DA5 (esc-6485-3 option B, Leo 2026-08-31).
-# Propagation into the gate child is pinned behaviourally, not by grep, in
-# tests/infra/test_land_script.sh.
+# Defaulting it to 1 is the ruling recorded in DA5 (esc-6485-3 option B, Leo
+# 2026-08-31), with why the hook is left alone and the accepted residual. Changing
+# the default re-opens DA5 with its owner; its original diagnosability ground no
+# longer holds (DA5's PREMISE CHANGED note, §10 open question). Propagation into the
+# gate child is pinned behaviourally, not by grep, in tests/infra/test_land_script.sh.
 #
 # `:-` rather than a bare 1, deliberately: DA5 settles the DEFAULT, not whether an
 # operator may override it. `REIFY_GATE_EXCLUDE_HEAVY=0 scripts/land.sh <branch>`
-# still buys full local heavy coverage, at the cost of the attribution above — the
-# behaviour every local land had before task 6485.
+# still buys full local heavy coverage — the behaviour every local land had before
+# task 6485.
 export DF_VERIFY_ROLE=merge
 export REIFY_GATE_EXCLUDE_HEAVY="${REIFY_GATE_EXCLUDE_HEAVY:-1}"
 echo "land.sh: merging '$BRANCH' into main (--no-ff; pre-merge-commit runs the full gate)..." >&2

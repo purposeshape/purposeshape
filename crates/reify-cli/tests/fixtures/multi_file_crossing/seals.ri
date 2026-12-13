@@ -1,0 +1,5 @@
+module seals
+
+pub trait Seal {
+    param thickness : Length
+}

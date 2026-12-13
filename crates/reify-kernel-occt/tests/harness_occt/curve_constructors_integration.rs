@@ -1,7 +1,5 @@
 //! Integration tests for curve constructor operations via the public OcctKernel API.
 
-#![cfg(has_occt)]
-
 use reify_kernel_occt::OcctKernel;
 use reify_ir::{BRepKind, GeometryError, GeometryOp};
 

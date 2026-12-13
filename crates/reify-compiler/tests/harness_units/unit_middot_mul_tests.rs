@@ -167,8 +167,8 @@ fn prd_gate_fixture_unit_middot_mul_compiles_clean() {
 /// A clean compile is NOT sufficient evidence that the fixture works — if
 /// `lower_unit_expr` fails to recognise the `·` operator it returns `None`, which
 /// propagates through `lower_quantity_literal` and `lower_let` as a dropped
-/// member, and `check_and_lower!` stays silent because it keys off a CST error
-/// that no longer exists.  The observable result is a template with zero errors
+/// member, and the leaf guard `lower_guarded` stays silent because it keys off a
+/// CST error that no longer exists.  The observable result is a template with zero errors
 /// and zero value cells: assertion (i) would still pass.  The presence half is
 /// the assertion that distinguishes "correct" from "silently wrong".
 ///

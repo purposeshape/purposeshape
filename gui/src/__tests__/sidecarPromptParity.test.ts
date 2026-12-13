@@ -1,7 +1,7 @@
 /**
  * Parity guard (task 7049): the in-app assistant's system prompt as rendered
  * when the host's reify-debug server is live — `buildSystemPrompt({ reifyDebugLive: true })`
- * in gui/sidecar/src/system-prompt.ts — ↔ tool_defs() in debug_server.rs, the
+ * in gui/sidecar/src/system-prompt.ts — ↔ tool_defs() in debug_protocol.rs, the
  * registry the sidecar's reify-debug MCP connection is served from.
  *
  * It lives in the gui suite, not beside the prompt, because the merge gate runs

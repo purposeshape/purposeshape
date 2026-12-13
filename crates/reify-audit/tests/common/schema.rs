@@ -6,6 +6,7 @@
 //! The helpers carry `#[allow(dead_code)]` because each test binary
 //! consumes only a subset — mirrors the reify-cli/reify-eval convention.
 
+use reify_audit::task_rows::RunsDb;
 use rusqlite::Connection;
 use std::path::Path;
 
@@ -25,6 +26,13 @@ pub fn seed_db() -> Connection {
     let conn = Connection::open_in_memory().expect("open in-memory sqlite");
     conn.execute_batch(RUNS_DB_SCHEMA).expect("create schema");
     conn
+}
+
+/// The run's runs.db handle over a seeded connection, probed as the binary
+/// probes its file. Hand it over after the connection's inserts.
+#[allow(dead_code)]
+pub fn runs_db(conn: Connection) -> RunsDb {
+    RunsDb::from_connection(":memory:", conn)
 }
 
 /// Seed a single event row for `task_id` with the given `event_type`.

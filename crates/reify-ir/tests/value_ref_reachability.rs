@@ -14,7 +14,8 @@ use reify_ast::QuantifierKind;
 use reify_core::{ContentHash, Type, ValueCellId};
 use reify_ir::{
     BinOp, CompiledExpr, CompiledExprKind, CompiledMatchArm, CompiledPattern,
-    DeterminacyPredicateKind, ResolvedFunction, SelectorKind, StructureTypeId, UnOp, Value,
+    DeterminacyPredicateKind, ReflectiveQueryKind, ResolvedFunction, SelectorKind, StructureTypeId,
+    UnOp, Value,
 };
 
 struct CountingAllocator;
@@ -347,7 +348,7 @@ fn corpus() -> Vec<Case> {
             "purpose_reflective_aggregation",
             CompiledExpr::purpose_reflective_aggregation(
                 "subject".to_string(),
-                "params".to_string(),
+                ReflectiveQueryKind::Params,
                 Type::Bool,
             ),
             [],

@@ -5,9 +5,12 @@ returns a frozen StepEnvironment holding two envs, never touching os.environ:
 
 - planning: every planning subprocess after this stage runs under it. It is
   the ambient env with DF_VERIFY_ROLE normalised, the ~/.cargo/env delta,
-  RUSTC_WRAPPER, CARGO_INCREMENTAL, the jobserver's CARGO_MAKEFLAGS when the
-  FIFO is adopted, and REIFY_AMBIENT_LD_LIBRARY_PATH. It carries no plan
-  loader path: bash exports that only at the phase boundary.
+  RUSTC_WRAPPER, CARGO_INCREMENTAL, REIFY_REQUIRE_ORPHAN_AUDIT (so the
+  G-allow pins fail rather than skip when the orphan audit cannot run;
+  reify_test_support::REQUIRE_ORPHAN_AUDIT_VAR), the jobserver's
+  CARGO_MAKEFLAGS when the FIFO is adopted, and REIFY_AMBIENT_LD_LIBRARY_PATH.
+  It carries no plan loader path: bash exports that only at the phase
+  boundary.
 - steps: planning plus the plan LD_LIBRARY_PATH, without BASH_ENV and ENV,
   which a fresh non-interactive bash per step would otherwise read.
 
@@ -50,6 +53,11 @@ BOOT_ID = Path("/proc/sys/kernel/random/boot_id")
 PROC = Path("/proc")
 UNKNOWN_BOOT = "-"
 STEP_DROPPED_ENV = ("BASH_ENV", "ENV")
+UNCONDITIONAL_EXPORTS = (
+    ("RUSTC_WRAPPER", "sccache"),
+    ("CARGO_INCREMENTAL", "0"),
+    ("REIFY_REQUIRE_ORPHAN_AUDIT", "1"),
+)
 NEXTEST_PROBE = ("cargo", "nextest", "--version")
 NEXTEST_INSTALL = ("cargo", "install", "cargo-nextest", "--locked")
 NEXTEST_PROBE_RETRIES = 3
@@ -90,7 +98,7 @@ def build(
         lines.append(CargoEnvSourced(cargo_env))
     else:
         lines.append(CargoEnvMissing())
-    for name, value in (("RUSTC_WRAPPER", "sccache"), ("CARGO_INCREMENTAL", "0")):
+    for name, value in UNCONDITIONAL_EXPORTS:
         planning[name] = value
         lines.append(Exported(name, value))
     jobserver_line, warning = _jobserver(role_policy, planning)

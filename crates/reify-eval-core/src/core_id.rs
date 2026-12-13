@@ -4,6 +4,8 @@
 use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use crate::hash::Encoder;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) struct CoreId(u64);
 
@@ -12,6 +14,12 @@ impl CoreId {
     pub fn fresh() -> Self {
         static MADE: AtomicU64 = AtomicU64::new(0);
         Self(MADE.fetch_add(1, Ordering::Relaxed) + 1)
+    }
+
+    /// The id, as a field of what `encoder` hashes. It is unique only
+    /// within this process, which a store does not outlive (Part D).
+    pub fn encode(self, encoder: &mut Encoder) {
+        encoder.number(self.0);
     }
 
     /// Panics unless `made_by` is this core: a snapshot or a request is

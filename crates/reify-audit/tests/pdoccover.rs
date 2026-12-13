@@ -27,7 +27,6 @@ use reify_audit::{
     AuditContext, EvidenceRef, Finding, GitMethod, MockGitOps, MockJCodemunchOps, Pattern,
     Severity, TrackedFiles,
 };
-use rusqlite::Connection;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
@@ -44,14 +43,13 @@ fn repo_root() -> PathBuf {
     reify_test_support::workspace_root::workspace_root().to_path_buf()
 }
 
-/// Owns the mock seams so an [`AuditContext`] (which borrows all three) can be
+/// Owns the mock seams so an [`AuditContext`] (which borrows both) can be
 /// handed out without every test repeating the construction, plus the listing
 /// the detector is handed.
 ///
 /// Only the file *list* is synthetic — `check()` reads real content from disk
 /// under `project_root`, exactly as `pdssentinel::check` does.
 struct Harness {
-    conn: Connection,
     git: MockGitOps,
     jc: MockJCodemunchOps,
     tracked: TrackedFiles,
@@ -60,7 +58,6 @@ struct Harness {
 impl Harness {
     fn new(tracked: &[&str]) -> Self {
         Self {
-            conn: Connection::open_in_memory().expect("in-memory sqlite"),
             git: MockGitOps::new(),
             jc: MockJCodemunchOps::new(),
             tracked: TrackedFiles::new(tracked.iter().map(|p| p.to_string()).collect())
@@ -69,7 +66,7 @@ impl Harness {
     }
 
     fn ctx(&self, root: &Path) -> AuditContext<'_> {
-        AuditContext::new(root.to_path_buf(), &self.conn, &self.git, &self.jc)
+        AuditContext::new(root.to_path_buf(), &self.git, &self.jc)
     }
 }
 
@@ -2027,9 +2024,8 @@ fn real_repo_smoke_findings_are_well_formed_and_deterministic() {
     let repo_root = repo_root().canonicalize().expect("canonicalize repo root");
 
     let git = reify_audit::RealGitOps::new(&repo_root);
-    let conn = Connection::open_in_memory().expect("in-memory sqlite");
     let jc = MockJCodemunchOps::new();
-    let ctx = AuditContext::new(repo_root.clone(), &conn, &git, &jc);
+    let ctx = AuditContext::new(repo_root.clone(), &git, &jc);
 
     // The listing check() is handed. A tree git cannot list (a
     // vendored/exported tree with no work-tree, or an empty index) has none,

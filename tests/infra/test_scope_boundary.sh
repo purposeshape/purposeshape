@@ -87,6 +87,10 @@ Y_CRATE="reify-eval"
 # EINTR spurious-failure surface documented in esc-4574-42 (task #4866).
 plan_has()   { plan_match "$1" "$2"; }
 plan_lacks() { ! plan_match "$1" "$2"; }
+# axis_lacks <plan_str> <pattern> — true if NO narrowing-axis line matches (#6391):
+# the fixed `-p reify-gui --features gui` clippy pass carries a -p that no
+# narrowing put there.
+axis_lacks() { ! plan_narrowing_axis_match "$1" "$2"; }
 
 # ---------------------------------------------------------------------------
 # B4 Part 1: real reverse-closure includes downstream dependent Y (C3 ground-truth)
@@ -198,7 +202,7 @@ assert "B5: NARROW_ACTIVE=0 in scope=all plan header (C1 preserved)" \
 assert "B5: clippy keeps --workspace for scope=all (C1 preserved)" \
     plan_has "$PLAN_ALL" 'cargo clippy --workspace'
 assert "B5: clippy carries NO narrowing -p for scope=all" \
-    plan_lacks "$PLAN_ALL" 'cargo clippy.*-p [a-z]'
+    axis_lacks "$PLAN_ALL" 'cargo clippy.*-p [a-z]'
 assert "B5: typecheck keeps cargo check --workspace for scope=all" \
     plan_has "$PLAN_ALL_TC" 'cargo check --workspace'
 assert "B5: typecheck carries NO narrowing -p for scope=all" \

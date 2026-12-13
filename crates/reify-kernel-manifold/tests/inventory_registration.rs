@@ -3,11 +3,9 @@
 //! Pins the Manifold [`CapabilityDescriptor`] (step-1/step-2) and the
 //! `inventory::submit!` plumbing (step-3/step-4).
 //!
-//! Unlike the OCCT counterpart (`crates/reify-kernel-occt/tests/harness_occt/inventory_registration.rs`),
-//! these tests are NOT gated on an `OCCT_AVAILABLE`-style flag — manifold's
-//! `inventory::submit!` is unconditional now that real Manifold C++ FFI is
-//! wired via the `manifold3d` cargo dep (no system-library detection
-//! analogous to OCCT's `has_occt`).
+//! Manifold's `inventory::submit!` is unconditional now that real Manifold
+//! C++ FFI is wired via the `manifold3d` cargo dep, so these tests run on
+//! every build.
 //!
 //! # Design template
 //!

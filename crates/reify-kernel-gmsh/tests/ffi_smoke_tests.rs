@@ -7,13 +7,6 @@
 //! process state with these tests; mixing the two paths in one binary
 //! would couple test ordering to gmsh's process-wide initialisation
 //! semantics (see that file's module doc for the failure modes).
-//!
-//! Only compiled / run when `cfg(has_gmsh)` is set by `build.rs`. On stub
-//! builds (no `/opt/reify-deps`) the file is empty and the test binary
-//! contains zero tests — preserving the all-OK posture of `cargo test
-//! -p reify-kernel-gmsh` on hosts without libgmsh.
-
-#![cfg(has_gmsh)]
 
 use reify_ir::{ElementOrderTag, VolumeConnectivity, VolumeMesh};
 use reify_kernel_gmsh::BackgroundSizeField;

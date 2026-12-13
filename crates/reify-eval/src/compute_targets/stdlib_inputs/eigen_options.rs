@@ -7,7 +7,7 @@
 //!   `n_modes`, `shift_frequency` and `damping`;
 //! - [`BucklingOptions`]: what `solver::buckling` reads: all seven params.
 //!
-//! #7079 and #7084 attach their declaration of each read set here.
+//! #7084 attaches its mechanism_modal declaration here.
 //!
 //! Every field declared with a default is read as declared, and none falls
 //! back to a value restated from the `.ri`: an absent one is `Missing`.

@@ -1,8 +1,10 @@
-//! The gate: each family walked under the alphabets it is for, each walk
-//! at most about 10,000 sessions, failing on a mismatch or on a count
-//! its walk can reach and did not. `--nocapture` prints
-//! each walk's counts, and the most the work checks measured. The wider
-//! walk (`snapshot_function_wider`) walks the same walks one move longer.
+//! The gate: each family of the snapshot-function check walked under the
+//! alphabets it is for, each walk at most about 10,000 sessions, failing on
+//! a mismatch or on a count its walk can reach and did not. `--nocapture`
+//! prints each walk's counts, and the most the work checks measured. The
+//! families added for the run checks are walked in `gate_runs`. The wider
+//! walk (`snapshot_function_wider`) walks the same walks one move longer;
+//! the lists of demands by which it splits two of them are kept here.
 
 use super::families::{
     a_call_declaring_its_child, a_cell_an_edit_leaves_as_it_was, a_cell_past_a_depth_setting,
@@ -11,57 +13,11 @@ use super::families::{
     a_ring_that_an_input_opens, a_solve_its_solved_part_and_a_probe, two_cells_apart,
     two_cells_one_reading_the_other,
 };
-use super::family::{DemandId, Family, SnapshotNo};
+use super::family::{Rule, SnapshotNo};
+use super::gate_walk::{FIRST, FIRST_REQUEST, GateWalk, demands, open};
 use super::moves::{Alphabet, Move, On, RequestNo};
 use super::reached::Count;
-use super::sessions::{Walk, walk};
-
-/// A walk and the counts it must reach above zero.
-pub(crate) struct GateWalk {
-    walk: Walk,
-    required: Vec<Count>,
-}
-
-/// The counts every walk reaches.
-const EVERY_WALK: [Count; 3] = [Count::Sessions, Count::Moves, Count::AnswersCompared];
-
-impl GateWalk {
-    /// `walk`, which must reach the counts every walk reaches and `required`.
-    fn new(walk: Walk, required: &[Count]) -> Self {
-        Self {
-            walk,
-            required: [&EVERY_WALK[..], required].concat(),
-        }
-    }
-
-    /// The same walk with sessions one move longer, and the same counts.
-    pub(crate) fn one_longer(self) -> Self {
-        let walk = Walk {
-            longest: self.walk.longest + 1,
-            ..self.walk
-        };
-        Self { walk, ..self }
-    }
-
-    /// Walks it, failing on a mismatch, or where a required count is zero.
-    pub(crate) fn walked(&self) {
-        let Walk {
-            family, alphabet, ..
-        } = &self.walk;
-        let reached = walk(&self.walk).unwrap_or_else(|mismatch| panic!("{mismatch}"));
-        println!("{}, {}: {reached}", family.name, alphabet.name);
-        let unreached = reached.unreached().into_iter();
-        let missed: Vec<Count> = unreached
-            .filter(|count| self.required.contains(count))
-            .collect();
-        assert!(
-            missed.is_empty(),
-            "{}, {}: the walk left these counts at zero: {missed:?}",
-            family.name,
-            alphabet.name
-        );
-    }
-}
+use super::sessions::Walk;
 
 /// Edits in a row from the latest snapshot, the empty demand left out.
 /// With no `Forget` the host holds every snapshot it made, so no index is
@@ -90,8 +46,10 @@ pub(crate) fn two_cells_one_reading_the_other_as_a_chain() -> GateWalk {
         Count::OnePathSecondBeforeFirstAnswered,
         Count::OnePathSecondAfterFirstAnswered,
         Count::BoundOfNothing,
+        Count::QuietTurn,
+        Count::RanTogether,
     ];
-    GateWalk::new(walk, &required)
+    GateWalk::new(walk, &required).runs_judged_one_move_shorter()
 }
 
 #[test]
@@ -125,6 +83,7 @@ pub(crate) fn two_cells_one_reading_the_other_four_snapshots_deep() -> GateWalk 
         Count::StaleAnswerPossible,
         Count::UnfinishedSource,
         Count::ThreeUnfinishedGenerations,
+        Count::QuietTurn,
     ];
     GateWalk::new(walk, &required)
 }
@@ -173,6 +132,7 @@ pub(crate) fn two_cells_one_reading_the_other_as_requests() -> GateWalk {
         Count::OnePathSecondBeforeFirstAnswered,
         Count::OnePathSecondAfterFirstAnswered,
         Count::BoundOfNothing,
+        Count::QuietTurn,
     ];
     GateWalk::new(walk, &required)
 }
@@ -180,6 +140,17 @@ pub(crate) fn two_cells_one_reading_the_other_as_requests() -> GateWalk {
 #[test]
 fn two_cells_one_reading_the_other_walked_as_requests() {
     two_cells_one_reading_the_other_as_requests().walked();
+}
+
+/// The demands the walk's first move opens: one wider test
+/// (`snapshot_function_wider`) walks the parts that open each
+/// (`GateWalk::opening`). The test below holds the list to the walk.
+pub(crate) const AS_REQUESTS_OPENED_FIRST: [&str; 4] = ["[x]", "[y]", "[x, y]", "[]"];
+
+#[test]
+fn two_cells_one_reading_the_other_as_requests_lists_the_demands_its_first_move_opens() {
+    let walk = two_cells_one_reading_the_other_as_requests();
+    walk.assert_opens_first(&AS_REQUESTS_OPENED_FIRST);
 }
 
 /// Requests with budgets on one snapshot and its one edit, at most two
@@ -206,6 +177,9 @@ pub(crate) fn two_cells_apart_with_budgets() -> GateWalk {
         Count::OnePathSecondBeforeFirstAnswered,
         Count::OnePathSecondAfterFirstAnswered,
         Count::BoundOfNothing,
+        Count::ExactSession,
+        Count::ExactSessionOverTwoSnapshots,
+        Count::QuietTurn,
     ];
     GateWalk::new(walk, &required)
 }
@@ -215,23 +189,18 @@ fn two_cells_apart_walked_with_budgets() {
     two_cells_apart_with_budgets().walked();
 }
 
-const FIRST: SnapshotNo = SnapshotNo(0);
+/// The demands the walk's first move opens: one wider test
+/// (`snapshot_function_wider`) walks the parts that open each
+/// (`GateWalk::opening`). The test below holds the list to the walk.
+pub(crate) const WITH_BUDGETS_OPENED_FIRST: [&str; 3] = ["[x]", "[y]", "[x, y]"];
+
+#[test]
+fn two_cells_apart_with_budgets_lists_the_demands_its_first_move_opens() {
+    let walk = two_cells_apart_with_budgets();
+    walk.assert_opens_first(&WITH_BUDGETS_OPENED_FIRST);
+}
+
 const SECOND: SnapshotNo = SnapshotNo(1);
-
-/// A request for `demand` on `on`, with no budget.
-fn open(on: On, demand: DemandId) -> Move {
-    Move::Open {
-        on,
-        demand,
-        budget: None,
-    }
-}
-
-/// `family`'s demands under `labels`.
-fn demands(family: &Family, labels: &[&str]) -> Vec<DemandId> {
-    let each = labels.iter().map(|label| family.demand_labelled(label));
-    each.collect()
-}
 
 /// Edits in a row from the latest snapshot, each request for [r] or [ri],
 /// on an edit of d and bs together or of u, which nothing reads. No index
@@ -261,6 +230,17 @@ pub(crate) fn a_picker_leaving_a_costly_arm_as_a_chain() -> GateWalk {
         Count::OnePathSecondAfterFirstAnswered,
         Count::CarelessBoxPossible,
         Count::BoundOfNothing,
+        Count::ExactSession,
+        Count::ExactSessionOverTwoSnapshots,
+        Count::OneRunForTwoDemands,
+        Count::OneRunForTwoDemandsOnTwoSnapshots,
+        Count::FoundAgainWithoutInheriting,
+        Count::DroppedForACause,
+        Count::DroppedForACauseOthersKept,
+        Count::QuietTurn,
+        Count::QuietTurnWithSectionsRunning,
+        Count::RanTogether,
+        Count::TickFromAnInheritingSource,
     ];
     GateWalk::new(walk, &required)
 }
@@ -307,7 +287,7 @@ fn the_costly_arm_chain_walks_reader_first_after_one_edit_and_over_two() {
 
 /// Edits in a row from the latest snapshot, each request for [r]. The box
 /// two reads below r is rebuilt where r leaves it: the walk counts the
-/// boxes no demand needed and judges no work.
+/// boxes no demand needed, judges no work, and must see R4 and R6 fail.
 pub(crate) fn a_picker_leaving_an_arm_over_a_shape_as_a_chain() -> GateWalk {
     let family = a_picker_leaving_an_arm_over_a_shape();
     let walk = Walk {
@@ -322,8 +302,13 @@ pub(crate) fn a_picker_leaving_an_arm_over_a_shape_as_a_chain() -> GateWalk {
         Count::UnfinishedSource,
         Count::SourceWithSectionInFlight,
         Count::CarelessBoxPossible,
+        Count::FoundAgainWithoutInheriting,
+        Count::DroppedForACause,
+        Count::DroppedForACauseOthersKept,
+        Count::QuietTurn,
+        Count::QuietTurnWithSectionsRunning,
     ];
-    GateWalk::new(walk, &required)
+    GateWalk::new(walk, &required).failing(&[Rule::R4, Rule::R6])
 }
 
 #[test]
@@ -364,6 +349,12 @@ pub(crate) fn a_picker_beside_a_held_shape_after_a_held_edit() -> GateWalk {
         Count::OnePathSecondAfterFirstAnswered,
         Count::CarelessBoxPossible,
         Count::BoundOfNothing,
+        Count::ExactSession,
+        Count::ExactSessionOverTwoSnapshots,
+        Count::DroppedForACause,
+        Count::QuietTurn,
+        Count::QuietTurnWithSectionsRunning,
+        Count::TickFromAnInheritingSource,
     ];
     GateWalk::new(walk, &required)
 }
@@ -426,6 +417,7 @@ pub(crate) fn two_cells_one_reading_the_other_branching() -> GateWalk {
         Count::OnePathSecondBeforeFirstAnswered,
         Count::OnePathSecondAfterFirstAnswered,
         Count::BoundOfNothing,
+        Count::QuietTurn,
     ];
     GateWalk::new(walk, &required)
 }
@@ -480,6 +472,11 @@ pub(crate) fn a_reader_deferred_behind_an_earlier_read_as_a_chain() -> GateWalk 
         Count::OnePathSecondBeforeFirstAnswered,
         Count::OnePathSecondAfterFirstAnswered,
         Count::BoundOfNothing,
+        Count::ExactSession,
+        Count::ExactSessionOverTwoSnapshots,
+        Count::FoundAgainWithoutInheriting,
+        Count::QuietTurn,
+        Count::TickFromAnInheritingSource,
     ];
     GateWalk::new(walk, &required)
 }
@@ -530,7 +527,18 @@ pub(crate) fn a_measure_over_a_shape_as_a_chain() -> GateWalk {
         Count::PausedConfirmationResumed,
         Count::OnePathSecondBeforeFirstAnswered,
         Count::OnePathSecondAfterFirstAnswered,
+        Count::RunInFlightJoined,
         Count::BoundOfNothing,
+        Count::ExactSession,
+        Count::ExactSessionOverTwoSnapshots,
+        Count::OneRunForTwoDemands,
+        Count::OneRunForTwoDemandsOnTwoSnapshots,
+        Count::FoundAgainWithoutInheriting,
+        Count::DroppedForACause,
+        Count::DroppedForACauseOthersKept,
+        Count::QuietTurn,
+        Count::QuietTurnWithSectionsRunning,
+        Count::TickFromAnInheritingSource,
     ];
     GateWalk::new(walk, &required)
 }
@@ -590,8 +598,19 @@ pub(crate) fn a_measure_over_a_shape_as_requests() -> GateWalk {
         Count::PausedConfirmationResumed,
         Count::OnePathSecondBeforeFirstAnswered,
         Count::OnePathSecondAfterFirstAnswered,
+        Count::RunInFlightJoined,
         Count::CarelessBoxPossible,
         Count::BoundOfNothing,
+        Count::ExactSession,
+        Count::ExactSessionOverTwoSnapshots,
+        Count::OneRunForTwoDemands,
+        Count::OneRunForTwoDemandsOnTwoSnapshots,
+        Count::FoundAgainWithoutInheriting,
+        Count::DroppedForACause,
+        Count::DroppedForACauseOthersKept,
+        Count::QuietTurn,
+        Count::QuietTurnWithSectionsRunning,
+        Count::TickFromAnInheritingSource,
     ];
     GateWalk::new(walk, &required)
 }
@@ -625,6 +644,70 @@ fn the_measure_requests_walk_replaces_and_ends_against_a_running_section() {
     assert!(walk_of.enumerates(&[&running[..], &ended].concat()));
 }
 
+/// After a request for [m] given a turn, which leaves s's section running,
+/// and a request for [m] on the edit of u, whose lookup of s meets the run
+/// of that box on the snapshot it was edited from: up to three more moves
+/// of the measure requests walk. The next turn or run joins the run in
+/// flight; after it, the joined run's own request ended while the joiner
+/// waits on it, the joiner's demand replaced, or a further edit.
+pub(crate) fn a_measure_over_a_shape_joined() -> GateWalk {
+    let requests = a_measure_over_a_shape_as_requests().walk;
+    let family = &requests.family;
+    let m = family.demand_labelled("[m]");
+    let on_u = On::Edited {
+        from: FIRST,
+        edit: family.edit_labelled("u := 1"),
+    };
+    let walk = Walk {
+        setup: vec![open(On::Held(FIRST), m), Move::Turn, open(on_u, m)],
+        longest: 3,
+        ..requests
+    };
+    let required = [
+        Count::StaleAnswerPossible,
+        Count::SourceWithSectionInFlight,
+        Count::EndThatMattered,
+        Count::RunInFlightJoined,
+        Count::ExactSession,
+        Count::ExactSessionOverTwoSnapshots,
+        Count::OneRunForTwoDemands,
+        Count::OneRunForTwoDemandsOnTwoSnapshots,
+        Count::DroppedForACause,
+        Count::DroppedForACauseOthersKept,
+        Count::QuietTurn,
+        Count::QuietTurnWithSectionsRunning,
+        Count::TickFromAnInheritingSource,
+    ];
+    GateWalk::new(walk, &required)
+}
+
+#[test]
+fn a_measure_over_a_shape_walked_joined() {
+    a_measure_over_a_shape_joined().walked();
+}
+
+/// After the join, the joined run's own request ended while the joiner
+/// waits on it; and the joiner's demand replaced by nothing, then the run's
+/// own request ended.
+#[test]
+fn the_joined_measure_walk_ends_the_joined_run_s_request_and_replaces_the_joiner_s_demand() {
+    let walk_of = a_measure_over_a_shape_joined().walk;
+    let nothing = walk_of.family.demand_labelled("[]");
+    let after = |moves: &[Move]| [&walk_of.setup[..], moves].concat();
+    let (starter, joiner) = (RequestNo(0), RequestNo(1));
+    let ended = [Move::Turn, Move::End { request: starter }, Move::Wait];
+    let replaced = [
+        Move::Turn,
+        Move::Replace {
+            request: joiner,
+            demand: nothing,
+        },
+        Move::End { request: starter },
+    ];
+    assert!(walk_of.enumerates(&after(&ended)));
+    assert!(walk_of.enumerates(&after(&replaced)));
+}
+
 /// Edits in a row from the latest snapshot, each request for [q]: the depth
 /// setting raised, lowered and put back, and u, which nothing reads. No
 /// section, no budget, no `Forget`. The family is not plain: no work is
@@ -646,6 +729,7 @@ pub(crate) fn a_cell_past_a_depth_setting_as_a_chain() -> GateWalk {
         Count::EditOntoIndexedSnapshot,
         Count::OnePathSecondBeforeFirstAnswered,
         Count::OnePathSecondAfterFirstAnswered,
+        Count::QuietTurn,
     ];
     GateWalk::new(walk, &required)
 }
@@ -704,6 +788,11 @@ pub(crate) fn a_cell_an_edit_leaves_as_it_was_as_a_chain() -> GateWalk {
         Count::OnePathSecondAfterFirstAnswered,
         Count::BoundBelowDownstream,
         Count::BoundOfNothing,
+        Count::ExactSession,
+        Count::ExactSessionOverTwoSnapshots,
+        Count::FoundAgainWithoutInheriting,
+        Count::QuietTurn,
+        Count::TickFromAnInheritingSource,
     ];
     GateWalk::new(walk, &required)
 }
@@ -753,6 +842,7 @@ pub(crate) fn a_call_declaring_its_child_as_a_chain() -> GateWalk {
         Count::EditOntoIndexedSnapshot,
         Count::OnePathSecondBeforeFirstAnswered,
         Count::OnePathSecondAfterFirstAnswered,
+        Count::QuietTurn,
     ];
     GateWalk::new(walk, &required)
 }
@@ -814,6 +904,7 @@ pub(crate) fn a_solve_its_solved_part_and_a_probe_as_a_chain() -> GateWalk {
         Count::OnePathSecondAfterFirstAnswered,
         Count::LogWithReadsThatDependedAndDidNot,
         Count::LogToldWithNoBodyRun,
+        Count::QuietTurn,
     ];
     GateWalk::new(walk, &required)
 }
@@ -877,6 +968,7 @@ pub(crate) fn a_ring_that_an_input_opens_as_a_chain() -> GateWalk {
         Count::OnePathSecondAfterFirstAnswered,
         Count::RingEnteredAtTheEarlierPath,
         Count::RingEnteredAtTheLaterPath,
+        Count::QuietTurn,
     ];
     GateWalk::new(walk, &required)
 }
@@ -910,6 +1002,7 @@ pub(crate) fn a_ring_that_an_input_opens_as_requests() -> GateWalk {
         Count::OnePathSecondAfterFirstAnswered,
         Count::RingEnteredAtTheEarlierPath,
         Count::RingEnteredAtTheLaterPath,
+        Count::QuietTurn,
     ];
     GateWalk::new(walk, &required)
 }
@@ -942,4 +1035,27 @@ fn the_ring_requests_walk_enters_the_ring_at_either_path_and_splits_it_either_wa
         assert!(walk_of.enumerates(&before));
     }
     assert!(walk_of.enumerates(&[open(On::Held(FIRST), both), Move::Run]));
+}
+
+/// x answered, its request ended, and x asked on u := 1 and run: x is
+/// found in the store, with no index inherited.
+#[test]
+fn the_two_cells_chain_finds_x_again_without_inheriting() {
+    let walk_of = two_cells_one_reading_the_other_as_a_chain().walk;
+    let family = &walk_of.family;
+    let x = family.demand_labelled("[x]");
+    let on_u = On::Edited {
+        from: FIRST,
+        edit: family.edit_labelled("u := 1"),
+    };
+    let found_again = [
+        open(On::Held(FIRST), x),
+        Move::Run,
+        Move::End {
+            request: FIRST_REQUEST,
+        },
+        open(on_u, x),
+        Move::Run,
+    ];
+    assert!(walk_of.enumerates(&found_again));
 }

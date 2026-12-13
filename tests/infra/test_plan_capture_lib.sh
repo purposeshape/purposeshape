@@ -331,6 +331,46 @@ assert "capture_print_plan (e): accepted on the first attempt (counter == 1)" \
 assert "capture_print_plan (e): OUT holds the complete dump" \
     plan_capture_complete "$_OUT_E"
 
+# (f) Task 5260 (moved from test_tree_sitter_pipeline.sh by #8725): a
+#     truncated/SIGPIPE-class capture holding only the '# verify.sh plan'
+#     header, without the '# --- commands' marker, is retried to completion.
+#     Its fake emitter keeps its own counter file and passes it as an explicit
+#     argument, with no reliance on dynamic scope.
+test_print_plan_capture_retries_on_truncation() {
+    local counter out="" rc=0
+    counter=$(mktemp) || return 1
+    printf '0' > "$counter"
+    _fake_plan_emit() {
+        local _cf="$1" _n
+        _n=$(cat "$_cf")
+        _n=$((_n + 1))
+        printf '%s' "$_n" > "$_cf"
+        echo "# verify.sh plan"
+        if [ "$_n" -ge 2 ]; then
+            # Marker BEFORE the command line, as verify.sh emits it:
+            # plan_capture_complete requires a line after it, so do not reorder.
+            echo "# --- commands"
+            echo "./scripts/tree-sitter-generate.sh"
+        fi
+    }
+    capture_print_plan out 3 _fake_plan_emit "$counter" || rc=$?
+    rm -f "$counter"
+    if [ "$rc" -ne 0 ]; then
+        echo "capture_print_plan returned $rc (expected 0: retry to a complete capture)"
+        return 1
+    fi
+    if ! plan_capture_complete "$out"; then
+        echo "capture is not complete after retries: <<<$out>>>"
+        return 1
+    fi
+    if [[ "$out" != *"# verify.sh plan"* ]] || [[ "$out" != *"# --- commands"* ]]; then
+        echo "capture missing a structural marker: <<<$out>>>"
+        return 1
+    fi
+}
+assert "capture_print_plan (f): a header-only truncated first dump is retried to a complete capture (task 5260)" \
+    test_print_plan_capture_retries_on_truncation
+
 # ---------------------------------------------------------------------------
 # Section 5: plan_count_noncomment_lines — fork-free non-comment line counter
 # ---------------------------------------------------------------------------
@@ -418,9 +458,9 @@ assert "plan_is_narrowing_axis_line (g): cargo test -p <affected> fallback is ON
 assert "plan_is_narrowing_axis_line (h): release-sensitivity nextest pass is OFF-axis" \
     refute plan_is_narrowing_axis_line "timeout --kill-after=60 90m nice -n 5 cargo nextest run -p reify-eval -p reify-eval-fea-tests -p reify-gui -p reify-ir -p reify-solver-elastic --release --config-file /tmp/reify-nextest-occt.<print-plan-placeholder> 9<&-"
 
-# (i) Fixed gui-feature compile check — always `-p reify-gui`, never narrowed.
-assert "plan_is_narrowing_axis_line (i): fixed gui-feature cargo check is OFF-axis" \
-    refute plan_is_narrowing_axis_line "if test -f gui/src-tauri/Cargo.toml; then ./scripts/ensure-gui-sidecar-placeholder.sh && timeout --kill-after=60 45m nice -n 5 cargo check -p reify-gui --features gui --tests; fi"
+# (i) Fixed gui-feature clippy pass — always `-p reify-gui`, never narrowed.
+assert "plan_is_narrowing_axis_line (i): fixed gui-feature cargo clippy is OFF-axis" \
+    refute plan_is_narrowing_axis_line "if test -f gui/src-tauri/Cargo.toml; then ./scripts/ensure-gui-sidecar-placeholder.sh && timeout --kill-after=60 45m nice -n 5 cargo clippy -p reify-gui --features gui --all-targets -- -D warnings; fi"
 
 # (j) Fixed gui-feature nextest pass — always `-p reify-gui`, never narrowed.
 assert "plan_is_narrowing_axis_line (j): fixed gui-feature nextest pass is OFF-axis" \
@@ -476,7 +516,7 @@ assert "plan_is_narrowing_axis_line (p): a --release-bearing clippy classifies O
 #
 # _AXIS_SAMPLE_PLAN is assembled from the same verbatim capture as Section 6:
 # a narrowing-ACTIVE `--profile both --scope branch` run (narrowed clippy +
-# narrowed debug nextest, release-sensitivity pass, fixed gui-feature check,
+# narrowed debug nextest, release-sensitivity pass, fixed gui-feature clippy,
 # non-cargo tool line) plus a merge-gate release pre-build line.
 # ---------------------------------------------------------------------------
 echo ""
@@ -487,7 +527,7 @@ _AXIS_SAMPLE_PLAN="# verify.sh plan — action=all profile=both scope=branch inc
 # --- commands (executed in order; '&&' semantics — stop on first failure) ---
 export LD_LIBRARY_PATH=\"\${REIFY_AMBIENT_LD_LIBRARY_PATH-}\"; ./scripts/check-manifold-deps.sh
 timeout --kill-after=60 45m nice -n 15 ionice -c 2 -n 7 cargo clippy -p reify-doc -p reify-ir --all-targets -- -D warnings
-if test -f gui/src-tauri/Cargo.toml; then ./scripts/ensure-gui-sidecar-placeholder.sh && timeout --kill-after=60 45m nice -n 15 ionice -c 2 -n 7 cargo check -p reify-gui --features gui --tests; fi
+if test -f gui/src-tauri/Cargo.toml; then ./scripts/ensure-gui-sidecar-placeholder.sh && timeout --kill-after=60 45m nice -n 15 ionice -c 2 -n 7 cargo clippy -p reify-gui --features gui --all-targets -- -D warnings; fi
 if test -f crates/reify-audit/Cargo.toml; then timeout --kill-after=60 45m nice -n 5 cargo build --release -p reify-audit 2>&1; fi
 timeout --kill-after=60 60m nice -n 15 ionice -c 2 -n 7 cargo nextest run -p reify-doc -p reify-ir --config-file /tmp/reify-nextest-occt.<print-plan-placeholder> 9<&-
 timeout --kill-after=60 90m nice -n 15 ionice -c 2 -n 7 cargo nextest run -p reify-eval -p reify-eval-fea-tests -p reify-gui -p reify-ir -p reify-solver-elastic --release --config-file /tmp/reify-nextest-occt.<print-plan-placeholder> 9<&-"

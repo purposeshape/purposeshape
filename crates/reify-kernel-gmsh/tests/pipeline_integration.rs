@@ -1,11 +1,11 @@
 //! Integration tests for the `mesh_volume` pipeline wrapper and its helpers.
 //!
-//! This file tests both the pure-Rust helpers (no `cfg(has_gmsh)` gate) and
-//! the FFI-backed orchestrating wrapper (`#[cfg(has_gmsh)]` module).
+//! This file tests both the pure-Rust helpers and the FFI-backed
+//! orchestrating wrapper.
 //!
-//! Pure-Rust helper tests run on every host — no libgmsh required.
-//! Integration tests that call `mesh_surface_to_volume_with_diagnostics` are
-//! inside the `with_libgmsh` module, gated with `#[cfg(has_gmsh)]`.
+//! The pure-Rust helper tests do not drive libgmsh. Integration tests that
+//! call `mesh_surface_to_volume_with_diagnostics` are inside the
+//! `with_libgmsh` module.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -193,8 +193,6 @@ fn resolve_mesh_size_empty_indices_collapses_to_none() {
 /// (b) DEBUG event count == 0 on the error path.
 #[test]
 fn resolve_mesh_size_propagates_auto_size_error_and_suppresses_debug_event() {
-    reify_test_support::prime_tracing_callsite_cache();
-
     // 3 vertices (9 floats) → n_vertices = 3. Index 99 is out of range;
     // auto_mesh_size_from_features returns Err(AutoSizeError::IndexOutOfBounds).
     // Pattern mirrors auto_size_tests.rs::out_of_bounds_index_returns_err.
@@ -325,10 +323,6 @@ fn compute_thickness_warnings_some_delegates_to_through_thickness_check() {
 /// Pins the task description's "emit a debug log when applied" requirement.
 #[test]
 fn repair_pre_stage_emits_debug_event_when_some_supplied() {
-    // Prime the callsite cache so per-test with_default subscribers see events
-    // even if a prior test thread hit the callsite with no subscriber active.
-    reify_test_support::prime_tracing_callsite_cache();
-
     let mesh = sliver_mesh();
 
     // --- (a) Some(cfg): exactly 1 DEBUG event must be emitted ---
@@ -465,10 +459,9 @@ fn resolve_mesh_size_emits_debug_event_recording_source_and_value() {
 }
 
 // ---------------------------------------------------------------------------
-// mesh_surface_to_volume_with_diagnostics — cfg(has_gmsh) wrapper tests
+// mesh_surface_to_volume_with_diagnostics — wrapper tests
 // ---------------------------------------------------------------------------
 
-#[cfg(has_gmsh)]
 mod with_libgmsh {
     use super::{slab_surface_mesh, unit_cube_mesh};
 

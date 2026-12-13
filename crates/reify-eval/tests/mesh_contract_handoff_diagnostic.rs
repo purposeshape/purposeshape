@@ -8,11 +8,11 @@
 //! `Engine::with_test_kernels_and_registry`, driven through
 //! `Engine::build`), swapping the tessellate mock for one of two variants:
 //!
-//! - [`CorruptTessellateKernel`] returns a single-triangle mesh with a NaN
+//! - [`corrupt_tessellate_kernel`] returns a single-triangle mesh with a NaN
 //!   vertex coordinate — trips `MeshInvariant::Finite` in `Mesh::check_mesh_contract`
 //!   (checked before any other obligation in `Mesh::check_contract`, so the
 //!   single open triangle's `Closed` obligation is never reached).
-//! - [`ValidTessellateKernel`] returns a closed, consistently outward-wound
+//! - [`valid_tessellate_kernel`] returns a closed, consistently outward-wound
 //!   unit tetrahedron — satisfies every `Mesh::check_mesh_contract` obligation (the
 //!   no-false-positive control).
 //!
@@ -62,50 +62,18 @@ use reify_eval::Engine;
 use reify_ir::geometry::MeshContractMode;
 use reify_ir::{CapabilityDescriptor, CompiledExpr, ExportFormat, Operation, ReprKind};
 use reify_test_support::builders::{CompiledModuleBuilder, TopologyTemplateBuilder};
-use reify_test_support::mocks::MockGeometryKernel;
+use reify_test_support::mocks::{MockGeometryKernel, minimal_valid_mesh};
 use reify_test_support::{MockConstraintChecker, manufacturing_purpose, mm, step_output_template};
 
 /// occt-like tessellate kernel whose `tessellate` always returns a
 /// deliberately contract-violating single-triangle mesh: vertex 0's
-/// x-coordinate is NaN. `execute` / `query` / `export` delegate to an inner
-/// [`MockGeometryKernel`], mirroring `CountingTessellateKernel` in
-/// `cross_kernel_handoff.rs`.
-struct CorruptTessellateKernel {
-    inner: MockGeometryKernel,
-}
-
-impl reify_ir::GeometryKernel for CorruptTessellateKernel {
-    fn execute(
-        &mut self,
-        op: &reify_ir::GeometryOp,
-    ) -> Result<reify_ir::GeometryHandle, reify_ir::GeometryError> {
-        self.inner.execute(op)
-    }
-
-    fn query(&self, q: &reify_ir::GeometryQuery) -> Result<reify_ir::Value, reify_ir::QueryError> {
-        self.inner.query(q)
-    }
-
-    fn export(
-        &self,
-        handle: reify_ir::GeometryHandleId,
-        format: reify_ir::ExportFormat,
-        writer: &mut dyn std::io::Write,
-    ) -> Result<(), reify_ir::ExportError> {
-        self.inner.export(handle, format, writer)
-    }
-
-    fn tessellate(
-        &self,
-        _handle: reify_ir::GeometryHandleId,
-        _tolerance: f64,
-    ) -> Result<reify_ir::Mesh, reify_ir::TessError> {
-        Ok(reify_ir::Mesh {
-            vertices: vec![f32::NAN, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0],
-            indices: vec![0, 1, 2],
-            normals: None,
-        })
-    }
+/// x-coordinate is NaN.
+fn corrupt_tessellate_kernel() -> MockGeometryKernel {
+    MockGeometryKernel::new().with_tessellation_output(reify_ir::Mesh {
+        vertices: vec![f32::NAN, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0],
+        indices: vec![0, 1, 2],
+        normals: None,
+    })
 }
 
 /// occt-like tessellate kernel whose `tessellate` always returns a valid,
@@ -114,42 +82,12 @@ impl reify_ir::GeometryKernel for CorruptTessellateKernel {
 /// — the same fixture as `reify_ir::geometry::mesh::tests::welded_tetra_mesh`,
 /// satisfying every `Mesh::check_mesh_contract` obligation.
 ///
-/// Sourced from the shared [`reify_test_support::mocks::minimal_valid_mesh`]
-/// helper rather than hand-rolled here, so a future correction to the tetra's
-/// winding cannot silently desync this control half from the other mock
-/// producers that use it.
-struct ValidTessellateKernel {
-    inner: MockGeometryKernel,
-}
-
-impl reify_ir::GeometryKernel for ValidTessellateKernel {
-    fn execute(
-        &mut self,
-        op: &reify_ir::GeometryOp,
-    ) -> Result<reify_ir::GeometryHandle, reify_ir::GeometryError> {
-        self.inner.execute(op)
-    }
-
-    fn query(&self, q: &reify_ir::GeometryQuery) -> Result<reify_ir::Value, reify_ir::QueryError> {
-        self.inner.query(q)
-    }
-
-    fn export(
-        &self,
-        handle: reify_ir::GeometryHandleId,
-        format: reify_ir::ExportFormat,
-        writer: &mut dyn std::io::Write,
-    ) -> Result<(), reify_ir::ExportError> {
-        self.inner.export(handle, format, writer)
-    }
-
-    fn tessellate(
-        &self,
-        _handle: reify_ir::GeometryHandleId,
-        _tolerance: f64,
-    ) -> Result<reify_ir::Mesh, reify_ir::TessError> {
-        Ok(reify_test_support::mocks::minimal_valid_mesh(false))
-    }
+/// Sourced from the shared [`minimal_valid_mesh`] helper rather than
+/// hand-rolled here, so a future correction to the tetra's winding cannot
+/// silently desync this control half from the other mock producers that use
+/// it.
+fn valid_tessellate_kernel() -> MockGeometryKernel {
+    MockGeometryKernel::new().with_tessellation_output(minimal_valid_mesh(false))
 }
 
 /// manifold-like ingest kernel counting `ingest_mesh` calls. Mirrors
@@ -286,12 +224,7 @@ fn tessellate_handoff_warn_mode_warns_without_aborting() {
     // ── (a) VIOLATION build: occt.tessellate returns a NaN-vertex mesh. ────
     let ingest_count = Arc::new(Mutex::new(0usize));
     let mut kernels: BTreeMap<String, Box<dyn reify_ir::GeometryKernel>> = BTreeMap::new();
-    kernels.insert(
-        "occt".to_string(),
-        Box::new(CorruptTessellateKernel {
-            inner: MockGeometryKernel::new(),
-        }),
-    );
+    kernels.insert("occt".to_string(), Box::new(corrupt_tessellate_kernel()));
     kernels.insert(
         "manifold".to_string(),
         Box::new(CountingManifoldKernel {
@@ -352,12 +285,7 @@ fn tessellate_handoff_warn_mode_warns_without_aborting() {
     // ── (b) VALID build: occt.tessellate returns a closed, outward-wound
     //    tetrahedron — no mesh-contract warning (no false positive). ───────
     let mut valid_kernels: BTreeMap<String, Box<dyn reify_ir::GeometryKernel>> = BTreeMap::new();
-    valid_kernels.insert(
-        "occt".to_string(),
-        Box::new(ValidTessellateKernel {
-            inner: MockGeometryKernel::new(),
-        }),
-    );
+    valid_kernels.insert("occt".to_string(), Box::new(valid_tessellate_kernel()));
     valid_kernels.insert(
         "manifold".to_string(),
         Box::new(CountingManifoldKernel {
@@ -436,12 +364,7 @@ fn tessellate_handoff_enforce_mode_aborts_the_build() {
     // ── (a) VIOLATION build: occt.tessellate returns a NaN-vertex mesh. ────
     let ingest_count = Arc::new(Mutex::new(0usize));
     let mut kernels: BTreeMap<String, Box<dyn reify_ir::GeometryKernel>> = BTreeMap::new();
-    kernels.insert(
-        "occt".to_string(),
-        Box::new(CorruptTessellateKernel {
-            inner: MockGeometryKernel::new(),
-        }),
-    );
+    kernels.insert("occt".to_string(), Box::new(corrupt_tessellate_kernel()));
     kernels.insert(
         "manifold".to_string(),
         Box::new(CountingManifoldKernel {
@@ -510,12 +433,7 @@ fn tessellate_handoff_enforce_mode_aborts_the_build() {
     //    tetrahedron must still build cleanly (no false positive). ──────────
     let valid_ingest_count = Arc::new(Mutex::new(0usize));
     let mut valid_kernels: BTreeMap<String, Box<dyn reify_ir::GeometryKernel>> = BTreeMap::new();
-    valid_kernels.insert(
-        "occt".to_string(),
-        Box::new(ValidTessellateKernel {
-            inner: MockGeometryKernel::new(),
-        }),
-    );
+    valid_kernels.insert("occt".to_string(), Box::new(valid_tessellate_kernel()));
     valid_kernels.insert(
         "manifold".to_string(),
         Box::new(CountingManifoldKernel {

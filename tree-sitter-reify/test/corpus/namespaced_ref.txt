@@ -376,7 +376,7 @@ structure S {
 ; attached; #7094 supplied the verdict — REJECT, rather than let a reading that
 ; changes the parsed value stay silent (INV-SF-7 `parse-is-value-faithful`).
 ; Owned by `constraint_def_body_item_boundary_join_is_rejected` in
-; crates/reify-syntax/tests/harness_syntax/member_continuation_ambiguity_tests.rs.
+; crates/reify-syntax/tests/harness_syntax_grammar/member_continuation_ambiguity_tests.rs.
 ================================================================================
 namespaced_ref item boundary: a predicate ending `.name` JOINS a following `(` predicate
 ================================================================================
@@ -408,7 +408,7 @@ constraint def C {
 ; point — the verdict is about the LAYOUT, not about whether the absorbed
 ; callee happened to be `a` or `a.b`.
 ; Owned by `constraint_def_bare_ident_control_join_is_rejected` in
-; crates/reify-syntax/tests/harness_syntax/member_continuation_ambiguity_tests.rs.
+; crates/reify-syntax/tests/harness_syntax_grammar/member_continuation_ambiguity_tests.rs.
 ================================================================================
 namespaced_ref item boundary control: a predicate ending in a BARE ident joins the same way
 ================================================================================
@@ -439,7 +439,7 @@ constraint def C {
 ; (`reify_syntax::member_continuation::MEMBER_LIST_CONTAINERS`), and reports the
 ; `(` opening `(x)` here just as it does in the two rows above.
 ; Owned by `relate_body_item_boundary_join_is_rejected` in
-; crates/reify-syntax/tests/harness_syntax/member_continuation_ambiguity_tests.rs.
+; crates/reify-syntax/tests/harness_syntax_grammar/member_continuation_ambiguity_tests.rs.
 ================================================================================
 namespaced_ref item boundary: relate's relation_member repeat joins the same way
 ================================================================================

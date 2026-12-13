@@ -203,12 +203,12 @@ impl Kind for ZeroMeasure {
     async fn run(cx: &Cx) -> Produced<i64> {
         let shape = match cx.read::<BoxShape>(&Ref::binding("shape")).await {
             Outcome::Value(shape) => shape,
-            Outcome::Failure(failure) => return Produced::Outcome(Outcome::Failure(failure)),
-            Outcome::Absent => return Produced::Outcome(Outcome::Absent),
+            Outcome::Failure(failure) => return Produced::Deterministic(Outcome::Failure(failure)),
+            Outcome::Absent => return Produced::Deterministic(Outcome::Absent),
         };
         cx.exclusive(move |kernel: &mut ToyKernel, _| kernel.measure(shape.handle.0))
             .await;
-        Produced::Outcome(Outcome::of(0_i64))
+        Produced::Deterministic(Outcome::of(0_i64))
     }
 
     fn content(out: &i64) -> Option<Hash128> {

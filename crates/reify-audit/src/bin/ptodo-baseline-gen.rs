@@ -144,14 +144,11 @@ fn main() -> ExitCode {
                 .to_string(),
         },
     };
-    // `conn` is an inert placeholder the PTODO lanes never read.
-    let conn = rusqlite::Connection::open_in_memory()
-        .expect("in-memory sqlite connection for AuditContext placeholder");
     let jc = NoopJCodemunchOps;
-    let ctx = AuditContext::new(root, &conn, &git, &jc).with_status_source(status_source);
+    let ctx = AuditContext::new(root, &git, &jc).with_status_source(status_source);
 
     let (findings, stats) = reify_audit::ptodo::check_with_stats(&ctx, &tracked);
-    let tasks_db = if tasks_db_degraded(true, ctx.status_source(), stats.tasks_db).is_some() {
+    let tasks_db = if tasks_db_degraded(true, ctx.status_source(), &stats.tasks_db).is_some() {
         "absent"
     } else {
         "present"

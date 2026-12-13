@@ -6,13 +6,11 @@
 //! The fixture is `test_fixtures::b5_sphere`, shared with the run-twice
 //! determinism tests so both cover the same grid.
 
-#[cfg(has_openvdb)]
 use reify_kernel_openvdb::test_fixtures::b5_sphere as fixture;
 
 /// B5: every voxel of the padded block is active, the voxel size is h, the
 /// bounds are centre ± (n−1)·h/2, and the densified values are exactly the
 /// stored samples clamped to ±band·h.
-#[cfg(has_openvdb)]
 #[test]
 fn b5_dense_ingest_round_trip_every_voxel_active() {
     use fixture::{BAND, GRID_CENTRE, H};
@@ -115,7 +113,6 @@ fn b5_dense_ingest_round_trip_every_voxel_active() {
 
 /// The ingested level set surfaces where the analytic sphere is: proves the
 /// sign convention, LEVEL_SET semantics and the origin translation.
-#[cfg(has_openvdb)]
 #[test]
 fn ingested_sphere_tessellates_at_its_analytic_position() {
     use fixture::{H, RADIUS};
@@ -148,7 +145,6 @@ fn ingested_sphere_tessellates_at_its_analytic_position() {
 
 /// The ingested grid declares metre units: a `.vdb` round trip validates
 /// against a Length codomain and is refused against a dimensionless one.
-#[cfg(has_openvdb)]
 #[test]
 fn ingested_grid_declares_length_units() {
     use reify_core::Type;
@@ -177,7 +173,6 @@ fn ingested_grid_declares_length_units() {
 
 /// Options whose voxel size disagrees with the grid's spacing are refused,
 /// naming both sizes.
-#[cfg(has_openvdb)]
 #[test]
 fn ingest_refuses_mismatched_voxel_size() {
     use fixture::{BAND, H};

@@ -10,6 +10,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::iter;
 
+use reify_eval_core::KindId;
+
 use crate::sequences::design::{Decl, Inputs, Key, ModelPath};
 use crate::sequences::expected::{Expect, Expected, Out};
 use crate::sequences::reference::Reference;
@@ -23,10 +25,12 @@ pub struct Meaning {
 }
 
 /// A fresh reference that has answered a demand, the paths it answered,
-/// and the volume of each box it made, by the path that answered it.
+/// the kind of each node among them, and the volume of each box it made,
+/// by the path that answered it.
 struct Fresh {
     reference: Reference,
     answered: BTreeSet<ModelPath>,
+    nodes: BTreeMap<ModelPath, KindId>,
     boxes: BTreeMap<ModelPath, i64>,
 }
 
@@ -43,7 +47,12 @@ impl Fresh {
                 boxes.insert(path.clone(), volume);
             }
         }
+        let declared = answered_paths.iter().filter_map(|path| {
+            let decl = reference.declared(path)?;
+            Some((path.clone(), decl.kind.id()))
+        });
         Self {
+            nodes: declared.collect(),
             reference,
             answered: answered_paths,
             boxes,
@@ -147,6 +156,17 @@ impl Meaning {
         demanded: impl IntoIterator<Item = &'a ModelPath>,
     ) -> &BTreeSet<ModelPath> {
         &self.fresh(inputs, demanded).answered
+    }
+
+    /// The kind of each node a fresh reference answers for `inputs`
+    /// answering each of `demanded`, by its path: the paths of
+    /// `answered_for` at which a node is declared.
+    pub fn nodes_answered<'a>(
+        &mut self,
+        inputs: &Inputs,
+        demanded: impl IntoIterator<Item = &'a ModelPath>,
+    ) -> &BTreeMap<ModelPath, KindId> {
+        &self.fresh(inputs, demanded).nodes
     }
 
     /// The volume of each box a fresh reference makes for `inputs`

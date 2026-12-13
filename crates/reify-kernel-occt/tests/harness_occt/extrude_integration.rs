@@ -3,8 +3,6 @@
 //! These tests exercise GeometryOp::Extrude through OcctKernel::execute(),
 //! testing error-path validation (zero/NaN/Infinity distance).
 
-#![cfg(has_occt)]
-
 use reify_kernel_occt::OcctKernel;
 use reify_ir::{GeometryError, GeometryHandleId, GeometryOp, Value};
 

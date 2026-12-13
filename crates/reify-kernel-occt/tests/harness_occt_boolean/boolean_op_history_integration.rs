@@ -16,10 +16,6 @@
 //!   (parent_index range, subshape index range, silent_drop_count == 0, etc.).
 //!   Op-specific assertions (both-parents vs left-only) remain in each test.
 //!
-//! Gated on `OCCT_AVAILABLE`: the test bails out early in builds without OCCT,
-//! mirroring the pattern used by the other `crates/reify-kernel-occt/tests/*`
-//! integration files.
-//!
 //! ## Result indices are in the POST-UNIFICATION domain (task 7054)
 //!
 //! `extract_boolean_history` normalizes its result before building the
@@ -40,9 +36,7 @@
 //! and be counted as a drop. See
 //! `boolean_result_normalization_integration.rs` for the tests that pin it.
 
-#![cfg(has_occt)]
-
-use reify_kernel_occt::{OCCT_AVAILABLE, OcctKernelHandle};
+use reify_kernel_occt::OcctKernelHandle;
 use reify_ir::{
     BooleanOpHistoryRecords, GeometryHandleId, GeometryOp, GeometryQuery, Value,
 };
@@ -240,9 +234,6 @@ fn assert_boolean_history_well_formed(
 /// Part of v0.2 persistent-naming-v2 (task 2590, step-14).
 #[test]
 fn boolean_fuse_with_history_reports_per_parent_face_and_edge_records() {
-    if !OCCT_AVAILABLE {
-        return;
-    }
     let (kernel, left_id, right_id) = setup_two_overlapping_boxes();
 
     let (result_handle, history) = kernel
@@ -315,9 +306,6 @@ fn boolean_fuse_with_history_reports_per_parent_face_and_edge_records() {
 /// Part of v0.2 persistent-naming-v2 (task 2656, step-2).
 #[test]
 fn boolean_cut_with_history_reports_per_parent_face_and_edge_records() {
-    if !OCCT_AVAILABLE {
-        return;
-    }
     let (kernel, left_id, right_id) = setup_two_overlapping_boxes();
 
     // left − right: A with a corner notch cut out (volume ≈ 500 mm³ > 0).
@@ -374,9 +362,6 @@ fn boolean_cut_with_history_reports_per_parent_face_and_edge_records() {
 /// Part of v0.2 persistent-naming-v2 (task 2656, step-4).
 #[test]
 fn boolean_common_with_history_reports_per_parent_face_and_edge_records() {
-    if !OCCT_AVAILABLE {
-        return;
-    }
     let (kernel, left_id, right_id) = setup_two_overlapping_boxes();
 
     // A ∩ B = overlap half-box [0, 5mm]×[-5mm, +5mm]×[-5mm, +5mm] (vol ≈ 500 mm³).

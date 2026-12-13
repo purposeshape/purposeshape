@@ -10,8 +10,6 @@
 //! Validation precedes any handle lookup on every path, so unissued handles
 //! stand in for real geometry in the rejection cases.
 
-#![cfg(has_occt)]
-
 use reify_ir::{
     AttributeHistory, GeometryError, GeometryHandle, GeometryHandleId, GeometryOp, GeometryQuery,
     Value,

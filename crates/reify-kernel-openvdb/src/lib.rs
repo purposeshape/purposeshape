@@ -24,9 +24,7 @@
 //! `CapabilityDescriptor` and submits the inventory registration.
 //!
 //! `build.rs` calls `reify_build_utils::require(NativeDep::OpenVdb)`, which
-//! fails the build when libopenvdb is missing (kernel-interface PRD R5), so
-//! the `has_openvdb` cfg is always set; its gates stay until β₂ #8936 and
-//! β₃ #8957 sweep them.
+//! fails the build when libopenvdb is missing (kernel-interface PRD R5).
 //!
 //! # Design templates
 //!
@@ -46,8 +44,8 @@ pub mod register;
 pub mod test_fixtures;
 
 // Process-global TBB single-thread scope for run-twice determinism tests;
-// test-only like `test_fixtures`, and real-FFI-only.
-#[cfg(all(has_openvdb, any(test, feature = "test-fixtures")))]
+// test-only like `test_fixtures`.
+#[cfg(any(test, feature = "test-fixtures"))]
 pub mod tbb_scope;
 
 pub use marching_cubes_options::MarchingCubesOptions;
@@ -55,20 +53,16 @@ pub use mesh_to_voxel_options::{
     DENSIFY_BUDGET_VOXELS, MIN_FEATURE_VOXELS_ACROSS, MeshToVoxelOptions, VoxelResolutionError,
 };
 
-// Real FFI bridge — only compiled when the build script detects OpenVDB.
-#[cfg(has_openvdb)]
+// Real FFI bridge to libopenvdb.
 pub mod ffi;
 
-// Shared library-initialisation helper used by both `kernel_real` and `ingest`
-// (cfg(has_openvdb) read path) — only compiled when has_openvdb is set.
-#[cfg(has_openvdb)]
+// Shared library-initialisation helper used by both `kernel_real` and
+// `ingest` (read path).
 mod init;
 
-// Real kernel (FFI-backed) — only compiled when has_openvdb is set.
-#[cfg(has_openvdb)]
+// Real kernel (FFI-backed).
 pub mod kernel_real;
 
-#[cfg(has_openvdb)]
 pub use kernel_real::OpenVdbKernel;
 
 pub use ingest::{

@@ -1,0 +1,4 @@
+purpose robust(subject : Structure) { constraint subject.t >= 3mm }
+purpose strict(subject : Structure) {
+    purpose robust(subject)
+}

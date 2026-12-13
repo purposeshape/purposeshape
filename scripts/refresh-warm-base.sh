@@ -82,10 +82,11 @@
 #      here: reflinked extents stay shared with the advancing source until
 #      that drops them too.
 #      Executable spec: tests/infra/test_refresh_warm_base.sh Block LIVE.
-#   2c.Evict build-script runs the advancing worktree's cargo would rerun: one
-#      call to the sibling scripts/evict-dirty-target-units.py --build-root
-#      <advancing worktree> on <base_dir>.gen.<N>.partial, which deletes each
-#      such run's `output` freshness reference from the staging copy only. A
+#   2c.Evict build-script runs and compile units the advancing worktree's
+#      cargo would rerun or rebuild: one call to the sibling
+#      scripts/evict-dirty-target-units.py --build-root <advancing worktree> on
+#      <base_dir>.gen.<N>.partial, which deletes each one's freshness reference
+#      (a run's `output`, a unit's dep-info) from the staging copy only. A
 #      failure, or a missing sibling, aborts the refresh before the
 #      partial→gen rename. Rule: that script's header and PRD §9.5 inv.14.
 #      Executable spec: tests/infra/test_evict_dirty_target_units.py RefreshStep.
@@ -696,9 +697,11 @@ ok "Reflink copy complete (gen ${_next_gen})."
 "$_SCRIPT_DIR/prune-unconsulted-target.sh" --window-days 7 --prune-dead-unit-records \
     --atime-probe "$ADVANCING_DIR" "${_new_gen_partial}/debug"
 
-# Step 3c: evict build-script runs the advancing worktree's cargo would rerun
-# (header item 2c). Called plainly, like Step 3b, so set -e aborts on any
-# failure (a missing sibling included) before the rename below.
+# Step 3c: evict build-script runs and compile units the advancing worktree's
+# cargo would rerun or rebuild, deleting each one's freshness reference
+# (`output` / dep-info) (header item 2c). Called plainly, like Step 3b, so
+# set -e aborts on any failure (a missing sibling included) before the rename
+# below.
 "$_SCRIPT_DIR/evict-dirty-target-units.py" --build-root "$_prov_wt" "$_new_gen_partial"
 
 # Step 3d: evict tree-sitter-reify build-script runs whose input stamp disagrees

@@ -7,7 +7,7 @@
 //! by `closest_point_on_shape_integration.rs`; these tests verify that the
 //! Projector trait methods are wired through to those primitives correctly.
 
-#![cfg(all(has_occt, feature = "mesh-morph"))]
+#![cfg(feature = "mesh-morph")]
 
 use reify_kernel_occt::{OcctKernel, OcctProjector};
 use reify_mesh_morph::Projector;

@@ -239,9 +239,8 @@
 #                                      exiting, unlike the load-bearing knobs
 #                                      above.
 #   REIFY_RUN_ALL_FLAKY_LEDGER         Path to the durable append-only JSONL
-#                                      FLAKY ledger (task #5142; default
-#                                      $_H2_REPO_ROOT/data/verify-logs/
-#                                      flaky-ledger.jsonl, git-ignored).
+#                                      FLAKY ledger (task #5142; resolved
+#                                      by run-all-ledger-paths-lib.sh).
 #                                      Every `=== FLAKY (passed on serial
 #                                      retry) ===` emission (Phase 2.5
 #                                      deflake above) appends one JSON line
@@ -254,6 +253,11 @@
 #                                      _ra_flaky_ledger_append.
 #   REIFY_RUN_ALL_FLAKY_LEDGER_DISABLE Set to 1 to disable the FLAKY ledger
 #                                      entirely (break-glass; default unset).
+#   REIFY_RUN_ALL_LEDGERS_IN_MAIN_CHECKOUT
+#                                      "1" keeps the FLAKY ledger and the
+#                                      content-skip state in the main
+#                                      checkout of INFRA_DIR (task 11421;
+#                                      see run-all-ledger-paths-lib.sh).
 #   REIFY_RUN_ALL_FLAKY_CHRONIC_N      Chronic-offender WARNING threshold
 #                                      (task #5142; default 3). Once a pool
 #                                      member appears in >=N of the last
@@ -1555,10 +1559,11 @@ echo "=== Running all infra tests in: $INFRA_DIR ==="
 #                                    `export DF_VERIFY_ROLE=task` above — NOT
 #                                    the normalized DF_VERIFY_ROLE, which is
 #                                    always "task" from that export onward)
-#   AND REIFY_RUN_ALL_SKIP_STATE non-empty
+#   AND a state path resolves (run-all-ledger-paths-lib.sh)
 # hold. So every existing run_all invocation / fixture (none set these) is a
 # silent no-op, and activation is left to sibling task 5276 wiring the durable
-# state path. Integrated in the POOL path only (the merge tier runs the pool);
+# state path. The one LOUD miss: both keys hold but
+# REIFY_RUN_ALL_LEDGERS_IN_MAIN_CHECKOUT=1 resolved no state path. Integrated in the POOL path only (the merge tier runs the pool);
 # legacy/H9 paths and the background role never skip.
 # ===========================================================================
 _RA_SKIP_KEPT=()                 # result: the members the engine keeps, in input order
@@ -1577,6 +1582,7 @@ _RA_SKIP_STATE_BAD=0             # 1 iff the state file contains a malformed lin
 _RA_SKIP_TOPLEVEL=""             # repo toplevel resolved from <infra-dir>
 _RA_SKIP_INFRA_REL=""            # <infra-dir> path relative to toplevel (trailing slash, or "")
 _RA_SKIP_SPECS=()                # scratch: closure pathspecs for one member
+_RA_SKIP_STATE=""                # the state ledger path, resolved once below (empty ⇒ engine inert)
 
 # _ra_skip_read_closures — populate _RA_SKIP_DECL from the closures manifest
 # (RUN_ALL_SKIP_CLOSURES_MANIFEST override, default beside this script).
@@ -1595,7 +1601,7 @@ _ra_skip_read_closures() {
     return 0
 }
 
-# _ra_skip_read_state — parse the REIFY_RUN_ALL_SKIP_STATE ledger into the
+# _ra_skip_read_state — parse the _RA_SKIP_STATE ledger into the
 # _RA_STATE_* maps + the global merge counter. Line format (whitespace-
 # delimited, no jq dependency on the read path):
 #   __MERGES__ <int>                          the global merge counter
@@ -1609,7 +1615,7 @@ _ra_skip_read_state() {
     _RA_SKIP_GLOBAL_MERGES=0
     _RA_SKIP_STATE_MISSING=0
     _RA_SKIP_STATE_BAD=0
-    local _s="${REIFY_RUN_ALL_SKIP_STATE:-}"
+    local _s="$_RA_SKIP_STATE"
     if [ -z "$_s" ] || [ ! -f "$_s" ]; then
         _RA_SKIP_STATE_MISSING=1
         return 0
@@ -1673,10 +1679,17 @@ _ra_skip_engine() {
     _RA_SKIP_MAPPED=()
     _RA_SKIP_EXEC_MAPPED=()
 
-    # Two-key + state-path inert gate. Any miss ⇒ silent no-op (feature off).
+    # Two-key + state-path inert gate. Any miss ⇒ silent no-op (feature off),
+    # except a state path the ledgers knob asked for and could not resolve:
+    # that misconfigured host runs the full pool LOUDLY, every merge verify.
     [ "${REIFY_RUN_ALL_CONTENT_SKIP:-}" = "1" ] || return 0
     [ "$_role" = "merge" ] || return 0
-    [ -n "${REIFY_RUN_ALL_SKIP_STATE:-}" ] || return 0
+    if [ -z "$_RA_SKIP_STATE" ]; then
+        if run_all_ledgers_main_checkout_unresolved "$_infra_dir"; then
+            echo "WARNING: run_all.sh content-skip: REIFY_RUN_ALL_LEDGERS_IN_MAIN_CHECKOUT=1 but no main checkout resolves from '$_infra_dir' — no state path, running full pool (no skips this run); flaky ledger at '$_RA_FLAKY_LEDGER'"
+        fi
+        return 0
+    fi
     _RA_SKIP_ACTIVE=1
 
     _RA_SKIP_TOPLEVEL="$(reify_git_env_scrub git -C "$_infra_dir" rev-parse --show-toplevel 2>/dev/null || true)"
@@ -1692,7 +1705,7 @@ _ra_skip_engine() {
     # state path is a DIFFERENT case (feature simply off) already handled by the
     # inert gate above, which returns before this point.
     if [ "$_RA_SKIP_STATE_MISSING" = "1" ] || [ "$_RA_SKIP_STATE_BAD" = "1" ]; then
-        echo "WARNING: run_all.sh content-skip: state '${REIFY_RUN_ALL_SKIP_STATE:-}' absent or unparseable — running full pool (no skips this run)"
+        echo "WARNING: run_all.sh content-skip: state '$_RA_SKIP_STATE' absent or unparseable — running full pool (no skips this run)"
         return 0
     fi
 
@@ -1799,7 +1812,7 @@ _ra_skip_state_write() {
     [ "$_RA_SKIP_ACTIVE" = "1" ] || return 0
     [ "$1" -eq 0 ] || return 0
     command -v flock >/dev/null 2>&1 || return 0
-    local _state="${REIFY_RUN_ALL_SKIP_STATE:-}"
+    local _state="$_RA_SKIP_STATE"
     [ -n "$_state" ] || return 0
 
     local _head _now _new_global
@@ -1854,10 +1867,14 @@ _H2_SLOT_ACQUIRE_LIB="$_H2_REPO_ROOT/scripts/lib_slot_acquire.sh"
 _H2_CPU_ADMIT_LIB="$_H2_REPO_ROOT/scripts/cpu-admit.sh"
 _H2_LOAD_TOLERANCE_LIB="$SCRIPT_DIR/load_tolerance_lib.sh"
 
-# FLAKY ledger path (task #5142): overridable for test isolation; defaults
-# under the repo's git-ignored data/verify-logs/ tree (.git/info/exclude),
-# so the default file is never accidentally committed.
-_RA_FLAKY_LEDGER="${REIFY_RUN_ALL_FLAKY_LEDGER:-$_H2_REPO_ROOT/data/verify-logs/flaky-ledger.jsonl}"
+# The FLAKY ledger (task #5142) and the content-skip state: where they live is
+# run-all-ledger-paths-lib.sh's (task 11421), anchored on INFRA_DIR.
+_RA_LEDGER_PATHS_LIB="$SCRIPT_DIR/run-all-ledger-paths-lib.sh"
+[ -f "$_RA_LEDGER_PATHS_LIB" ] || { echo "ERROR: run_all.sh: the flaky ledger and content-skip state paths require the ledger-paths lib at $_RA_LEDGER_PATHS_LIB" >&2; exit 1; }
+# shellcheck source=tests/infra/run-all-ledger-paths-lib.sh
+source "$_RA_LEDGER_PATHS_LIB"
+_RA_FLAKY_LEDGER="$(run_all_flaky_ledger_path "$INFRA_DIR" "$_H2_REPO_ROOT")"
+_RA_SKIP_STATE="$(run_all_skip_state_path "$INFRA_DIR")"
 
 # Chronic-offender scan thresholds (task #5142): resolved unconditionally
 # (common to both the pool and legacy-serial paths, mirroring _RA_FLAKY_LEDGER

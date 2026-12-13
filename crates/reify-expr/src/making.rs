@@ -89,6 +89,11 @@ pub(crate) fn evaluate_arguments(args: &[CompiledExpr], ctx: &EvalContext) -> Ve
 /// origin of its argument. The call's arguments were the last evaluated by
 /// [`evaluate_arguments`]: between that and this, the caller only looks the
 /// function up.
+///
+/// # Panics
+///
+/// When the origins kept, `args` and `function`'s parameters differ in
+/// number.
 #[inline(never)]
 pub(crate) fn in_function_body(
     call: &CompiledExpr,
@@ -99,12 +104,16 @@ pub(crate) fn in_function_body(
     let round =
         round(ctx).expect("a function body is entered so under the new engine's reader only");
     let origins = round.origins.take_call_arguments();
-    assert_eq!(
+    assert!(
+        origins.len() == args.len() && args.len() == function.params.len(),
+        "a call of `{}` enters its body with {} kept origins, {} arguments and {} \
+         parameters: the origins `evaluate_arguments` kept must be this call's \
+         arguments' (nothing may be evaluated between it and `in_function_body`), \
+         and the function looked up must take the call's arity",
+        function.name,
         origins.len(),
         args.len(),
-        "the origins kept for a call of `{}` are not its arguments': nothing may be \
-         evaluated between `evaluate_arguments` and `in_function_body`",
-        function.name
+        function.params.len()
     );
     let parameters = function
         .params
@@ -175,9 +184,8 @@ pub(crate) fn function_not_called(function: &str, ctx: &EvalContext) -> Value {
     round.function_not_called(function, why)
 }
 
-/// Enter the iterating site `site` over `iterated`: a quantifier over its
-/// collection, or a built-in over its arguments. A no-op under the old
-/// engine's reader.
+/// Enter the iterating site `site` of a quantifier over its collection,
+/// `iterated`. A no-op under the old engine's reader.
 pub(crate) fn enter_iteration(site: &CompiledExpr, iterated: &[Value], ctx: &EvalContext) {
     if let Some(round) = round(ctx) {
         round
@@ -189,7 +197,7 @@ pub(crate) fn enter_iteration(site: &CompiledExpr, iterated: &[Value], ctx: &Eva
 /// Enter the element `index` of the iteration the walk is directly inside.
 pub(crate) fn enter_element(index: usize, ctx: &EvalContext) {
     if let Some(round) = round(ctx) {
-        round.chain.enter_index(Some(index as u64));
+        round.chain.enter_element(index as u64);
     }
 }
 
@@ -201,7 +209,8 @@ pub(crate) fn leave(ctx: &EvalContext) {
 }
 
 /// `dispatch(args, ctx)` for the built-in called at `call`, given `args`,
-/// inside its site: each lambda it applies is one application of it.
+/// inside its site: each lambda it applies is one application of it, and
+/// the body of each lambda among `args` is numbered once for all of them.
 #[inline(never)]
 pub(crate) fn at_built_in_site(
     call: &CompiledExpr,
@@ -209,10 +218,12 @@ pub(crate) fn at_built_in_site(
     ctx: &EvalContext,
     dispatch: fn(&[Value], &EvalContext) -> Value,
 ) -> Value {
-    enter_iteration(call, args, ctx);
-    let value = dispatch(args, ctx);
-    leave(ctx);
-    value
+    let Some(round) = round(ctx) else {
+        return dispatch(args, ctx);
+    };
+    round
+        .chain
+        .within_iterating_site(call, args, || dispatch(args, ctx))
 }
 
 /// `lambda` applied to `args` once, at the site of the call `call` of a
@@ -242,11 +253,9 @@ pub(crate) fn apply_at_site(
 #[inline(never)]
 pub(crate) fn in_lambda_body(body: &CompiledExpr, ctx: &EvalContext) -> Value {
     let round = round(ctx).expect("a lambda body is entered so under the new engine's reader only");
-    round.chain.enter_index(round.chain.next_application());
-    round.chain.enter_tree(body);
+    round.chain.enter_application(body);
     let value = eval_expr(body, ctx);
-    round.chain.leave_tree();
-    round.chain.leave_link();
+    round.chain.leave_application();
     value
 }
 

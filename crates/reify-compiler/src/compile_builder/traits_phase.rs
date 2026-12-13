@@ -37,10 +37,36 @@ pub(crate) fn build_trait_registry<'a>(
     local: &'a [CompiledTrait],
     prelude: &[&'a CompiledModule],
 ) -> HashMap<String, &'a CompiledTrait> {
-    name_env::bind(local, prelude.iter().copied())
+    bind_traits(local, prelude)
         .winners()
         .map(|t| (t.name.clone(), t))
         .collect()
+}
+
+/// For each imported trait, by name, the enums its defining module declares:
+/// the enum names that trait's default code may spell wherever it compiles
+/// (esc-5525-9). A local trait has no entry.
+pub(crate) fn trait_home_enum_names<'a>(
+    local: &'a [CompiledTrait],
+    prelude: &[&'a CompiledModule],
+) -> HashMap<String, HashSet<String>> {
+    bind_traits(local, prelude)
+        .winning_candidates()
+        .iter()
+        .filter_map(|candidate| {
+            let home = candidate.origin.module()?;
+            let module = prelude.iter().find(|module| &module.path == home)?;
+            let enums = module.enum_defs.iter().map(|e| e.name.clone()).collect();
+            Some((candidate.definition.name.clone(), enums))
+        })
+        .collect()
+}
+
+fn bind_traits<'a>(
+    local: &'a [CompiledTrait],
+    prelude: &[&'a CompiledModule],
+) -> name_env::Bindings<'a, CompiledTrait> {
+    name_env::bind(local, prelude.iter().copied())
 }
 
 /// Run phase-8 (traits). Returns the compile-time `trait_names` set used by

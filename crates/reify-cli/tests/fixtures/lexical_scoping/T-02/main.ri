@@ -1,0 +1,10 @@
+module main
+import lib
+
+enum Grade { Hard, Soft }
+
+structure def Pad : Has { param g : Grade = Grade.Hard }
+structure def Entry {
+    sub pad = Pad()
+    let c = pad.code
+}

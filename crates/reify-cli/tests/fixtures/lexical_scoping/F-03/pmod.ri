@@ -1,0 +1,3 @@
+module pmod
+
+pub fn pf(x: Real) -> Real { x * 7.0 }

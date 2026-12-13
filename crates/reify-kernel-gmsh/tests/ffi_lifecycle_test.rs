@@ -11,13 +11,6 @@
 //! finalized library; a subsequent direct `gmshInitialize` without an
 //! intervening finalize is undefined). One test per binary side-steps
 //! both failure modes.
-//!
-//! Only compiled / run when `cfg(has_gmsh)` is set by `build.rs`. On
-//! stub builds (no `/opt/reify-deps`) the file is empty and this test
-//! binary contains zero tests — preserving the all-OK posture of
-//! `cargo test -p reify-kernel-gmsh` on hosts without libgmsh.
-
-#![cfg(has_gmsh)]
 
 use reify_kernel_gmsh::ffi;
 use reify_kernel_gmsh::init;

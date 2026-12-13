@@ -1,15 +1,19 @@
-//! The `check_and_lower!` diagnostic's source excerpt is length-bounded.
+//! The leaf refusal's source excerpt is length-bounded.
 //!
 //! INV-SF-7 `parse-is-value-faithful` (docs/legibility/design-invariants.md), task #5392:
 //! a diagnostic that reprints a block of source is unreadable, and on a recovered parse the
 //! offending node can span an entire declaration. These tests pin that the `invalid <label>: `
-//! diagnostics emitted by `check_and_lower!` carry a BOUNDED, single-line excerpt, while
+//! refusals emitted by the leaf guard `lower_guarded` carry a BOUNDED, single-line excerpt, while
 //! leaving the prefix — and any excerpt already inside the bound — untouched.
 //!
-//! SCOPE is `check_and_lower!` alone. The sibling `syntax error in <context>: ` arms in
-//! `ts_parser.rs` no longer interpolate raw `node_text` (task #6156), but `lower_connect_body`'s
-//! parameter and port-mapping arms still do (task #7756), so nothing here says the
-//! diagnostic-excerpt class is closed across the parser.
+//! SCOPE is the leaf refusal alone. The sibling `syntax error in <context>: ` arms in
+//! `ts_parser.rs` excerpt through the same bound (task #6156), and a faulty connect parameter
+//! or port mapping is reported by the connect leaf's refusal. `lower_connect_body`'s
+//! field-absent fallbacks (`connect parameter missing name`, `incomplete port mapping`)
+//! excerpt through the bound too (task #7756), and tree-sitter never reaches them:
+//! `connect_body_entry_missing_a_field_never_reaches_a_clean_cst_fallback` pins that.
+//! Nothing here says the diagnostic-excerpt class is closed across the parser: other
+//! lowering-mismatch fallbacks in `ts_parser.rs` may still interpolate raw `node_text`.
 //!
 //! Asserted through the public `reify_syntax::parse` API on the messages it actually emits,
 //! not against the private `snippet` helper: the contract is the user-visible diagnostic.
@@ -22,7 +26,7 @@ use reify_ast::ParseError;
 
 use crate::parse_error_lookup::{only_error_starting_with, parse_errors};
 
-/// The bound a `check_and_lower!` excerpt must honour: at most this many characters, plus the
+/// The bound a leaf-refusal excerpt must honour: at most this many characters, plus the
 /// ellipsis that marks a cut.
 const MAX_EXCERPT_CHARS: usize = 40;
 
@@ -78,7 +82,7 @@ fn assert_verbatim(body: &str, expected: &str, errors: &[ParseError]) {
 fn long_malformed_connect_is_truncated_with_an_ellipsis() {
     // `{ <member> -> }` has a "from" but no "to", so tree-sitter error recovery sets
     // has_error() on the connect_statement while keeping its kind — the proven vehicle for
-    // reaching `check_and_lower!` with an `invalid connect` label.
+    // reaching the connect leaf's refusal with an `invalid connect` label.
     let errors = parse_errors(
         "structure S { port a : out T  port b : in T  connect a -> b { shaft_alignment_reference_member -> } }",
     );
@@ -155,4 +159,42 @@ fn short_multibyte_diagnostic_is_unchanged() {
         "connect a -> b { \"kg·m^-3\"",
         &errors,
     );
+}
+
+// ── a connect entry missing a field is reported by the leaf refusal alone ──
+
+#[test]
+fn connect_body_entry_missing_a_field_never_reaches_a_clean_cst_fallback() {
+    // A dropped trailing token survives as a MISSING node inside the field, which makes the
+    // entry faulty and silently skipped; a dropped leading token recovers as an ERROR with no
+    // entry node at all. Either way the only connect diagnostic is the leaf's bounded refusal,
+    // so `lower_connect_body`'s field-absent fallbacks, which need a NON-faulty entry lacking a
+    // mandatory field, are unreachable on any tree-sitter CST.
+    //
+    // The guard is an allowlist, not a denylist of the fallbacks' own message prefixes: a
+    // reworded fallback, or a new one (`connect parameter '<name>' missing value` is the one
+    // that a grammar change making `value` optional would reach), is then still caught.
+    let missing_field_bodies = [
+        "grade =",  // parameter value missing: `value: (MISSING number_literal)`
+        "shaft ->", // port mapping `to` missing: `to: (MISSING identifier)`
+        "= 8.8",    // parameter name missing: ERROR, no parameter node
+        "-> shaft", // port mapping `from` missing: ERROR, no mapping node
+    ];
+    for body in missing_field_bodies {
+        let source =
+            format!("structure S {{ port a : out T  port b : in T  connect a -> b {{ {body} }} }}");
+        let errors = parse_errors(&source);
+        assert!(
+            !errors.is_empty(),
+            "expected the malformed source {source:?} to produce diagnostics, got none"
+        );
+        only_error_starting_with(&errors, "invalid connect: ");
+        assert!(
+            errors.iter().all(|e| {
+                e.message.starts_with("invalid connect: ")
+                    || e.message.starts_with("syntax error in ")
+            }),
+            "expected only the leaf refusal or a syntax-error recovery for {source:?}, got: {errors:?}"
+        );
+    }
 }

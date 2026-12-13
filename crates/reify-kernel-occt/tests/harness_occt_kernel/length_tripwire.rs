@@ -2,8 +2,6 @@
 //! reported (and, when armed, panic in debug), dimensioned ones are not, and the
 //! deliberately-ungated fields stay ungated.
 
-#![cfg(has_occt)]
-
 use crate::support::{assert_ungated_fields_are_bare, make_box_20_10_5};
 use reify_ir::{GeometryHandleId, GeometryOp, Value};
 use reify_kernel_occt::OcctKernel;

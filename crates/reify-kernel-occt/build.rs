@@ -3,10 +3,10 @@ use std::path::PathBuf;
 
 use reify_build_utils::{LibLoc, NativeDep, read_soname_version};
 
-// Pull in the shared constants so build.rs can emit the generated C++ header
-// with the authoritative CPP_LINE_WIRE_MIN_LENGTH_SQ value. Using #[path] here
-// avoids duplicating the literal value in build.rs — duplicating would reintroduce
-// the exact drift class this task eliminates.
+// Pull in the shared constants so build.rs can emit every generated C++ floor
+// (the `CPP_*` constants) from its authoritative value. Using #[path] here
+// avoids duplicating the literal values in build.rs — duplicating would
+// reintroduce the exact drift class the single source eliminates.
 #[path = "src/floor_constants.rs"]
 mod floor_constants;
 
@@ -19,28 +19,61 @@ fn main() {
     // Emit the generated C++ header so occt_wrapper.cpp can include it.
     println!("cargo:rerun-if-changed=src/floor_constants.rs");
     let out_dir = PathBuf::from(env::var("OUT_DIR").unwrap());
-    let cpp_floor_value = format!("{:.17e}", floor_constants::CPP_LINE_WIRE_MIN_LENGTH_SQ);
+    // One row per C++ floor; the C++ symbol is the Rust identifier itself.
+    macro_rules! cpp_floor {
+        ($name:ident) => {
+            (stringify!($name), floor_constants::$name)
+        };
+    }
+    let cpp_floors = [
+        cpp_floor!(CPP_LINE_WIRE_MIN_LENGTH_SQ),
+        cpp_floor!(CPP_AXIS_MAG_SQ_MIN),
+        cpp_floor!(CPP_ANGLE_ABS_MIN),
+    ];
+    let declarations: String = cpp_floors
+        .iter()
+        .map(|(name, value)| format!("constexpr double {name} = {value:.17e};\n"))
+        .collect();
     let header_content = format!(
         "#pragma once\n\
          // Auto-generated from src/floor_constants.rs by build.rs. Do not edit.\n\
          namespace occt {{\n\
-         constexpr double CPP_LINE_WIRE_MIN_LENGTH_SQ = {cpp_floor_value};\n\
+         {declarations}\
          }}\n"
     );
-    std::fs::write(out_dir.join("line_wire_floors.h"), header_content)
-        .expect("failed to write line_wire_floors.h");
+    std::fs::write(out_dir.join("floor_constants.h"), header_content)
+        .expect("failed to write floor_constants.h");
 
     println!("cargo:rerun-if-changed=cpp/occt_wrapper.h");
     println!("cargo:rerun-if-changed=cpp/occt_wrapper.cpp");
+    println!("cargo:rerun-if-changed=cpp/occt_common.h");
+    println!("cargo:rerun-if-changed=cpp/step_io.cpp");
+    println!("cargo:rerun-if-changed=cpp/occt_fixtures.h");
+    println!("cargo:rerun-if-changed=cpp/occt_fixtures.cpp");
     println!("cargo:rerun-if-changed=cpp/boolean_safe_frame.h");
     println!("cargo:rerun-if-changed=cpp/boolean_safe_frame.cpp");
     println!("cargo:rerun-if-changed=src/ffi.rs");
+
+    // `test-fixtures` gates the bridge's test-only block (src/ffi.rs) and the
+    // fixtures TU below. cxx-build 1.0.194 evaluates a bridge's
+    // `feature = "..."` cfg against the CARGO_FEATURE_* names, where Cargo has
+    // spelled this feature TEST_FIXTURES; its lookup folds case but not `-`
+    // to `_`, so it would never generate the block. Re-export the same fact
+    // under the feature's own spelling before the bridge is expanded. (Later
+    // cxx-build releases read CARGO_CFG_FEATURE instead, keeping the hyphen.)
+    let test_fixtures = env::var_os("CARGO_FEATURE_TEST_FIXTURES").is_some();
+    if test_fixtures {
+        // SAFETY: nothing else runs in this build script yet; it is
+        // single-threaded until `build.compile` below.
+        unsafe { env::set_var("CARGO_FEATURE_test-fixtures", "1") };
+    }
 
     // Build the cxx bridge + C++ wrapper
     let crate_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
     let mut build = cxx_build::bridge("src/ffi.rs");
     build
         .file("cpp/occt_wrapper.cpp")
+        .file("cpp/step_io.cpp")
         .file("cpp/boolean_safe_frame.cpp")
         .include(&include_dir)
         .include(crate_dir.join("cpp"))
@@ -59,15 +92,18 @@ fn main() {
         // `flag_if_supported` drop would quietly reopen the divergence
         // risk this pin exists to close. Task #5241, follow-up to #5164.
         //
-        // This pins contraction off for the whole ~6000-line TU, but that's
-        // currently free: occt_wrapper.cpp is FFI marshalling glue and the
-        // heavy numeric work lives in the linked OCCT libraries, which this
-        // flag doesn't touch. If a hot numeric loop is ever added directly
-        // to this TU and FMA loss there matters, prefer narrowing the pin
-        // to just that block with `#pragma STDC FP_CONTRACT OFF` instead of
-        // relying on this TU-wide flag.
+        // This pins contraction off for every TU of this build, but that's
+        // currently free: the TUs are FFI marshalling glue and the heavy
+        // numeric work lives in the linked OCCT libraries, which this flag
+        // doesn't touch. If a hot numeric loop is ever added directly to a
+        // TU and FMA loss there matters, prefer narrowing the pin to just
+        // that block with `#pragma STDC FP_CONTRACT OFF` instead of relying
+        // on this build-wide flag.
         .flag("-ffp-contract=off");
 
+    if test_fixtures {
+        build.file("cpp/occt_fixtures.cpp");
+    }
     build.compile("reify_occt_wrapper");
 
     // Link OCCT libraries

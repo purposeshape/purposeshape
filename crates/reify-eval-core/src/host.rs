@@ -7,6 +7,7 @@ use crate::demand::Demand;
 use crate::event::Event;
 use crate::executor::{Executor, Turn};
 use crate::input::{Input, InputKey};
+use crate::reach::ResourceReach;
 use crate::requests::Request;
 use crate::snapshot::Snapshot;
 use crate::store::{Store, StoredResult};
@@ -35,12 +36,13 @@ impl Core {
     /// host or its budget ends it or its demand is replaced
     /// (`replace_demand`). The first request on a snapshot made by
     /// `Snapshot::edit` takes what the new snapshot inherits (contract
-    /// 4.4): what is kept then on the snapshot it was edited from, if a
-    /// live request is on that one and none there still wants an answer,
-    /// that one's own inherited entries have all been confirmed, and the
-    /// two hold the same limit settings. What it inherits is confirmed
-    /// outward from what the edit changed, and is answered again only
-    /// where a read differs.
+    /// 4.4): what is kept then on the snapshot it was edited from, if that
+    /// one still has its index and a live request is on it, whether or not
+    /// that request has been answered in full or that one's own inherited
+    /// entries confirmed, and whatever limit settings the two hold; an
+    /// entry whose check may come out otherwise under the new settings is
+    /// removed. What it inherits is confirmed outward from what the edit
+    /// changed, and is answered again only where a read differs.
     ///
     /// # Panics
     ///
@@ -118,13 +120,29 @@ impl Core {
     }
 
     /// Adds resource `R` on a thread of its own; `make` runs there, so `R`
-    /// need not be `Send`.
+    /// need not be `Send`. The resource is in a reach of its own, so it
+    /// reaches only the things it made (see `add_resource_in`).
     ///
     /// # Panics
     ///
     /// If the core already has a resource of type `R`.
     pub fn add_resource<R: 'static>(&mut self, make: impl FnOnce() -> R + Send + 'static) {
-        self.executor.add_resource(make);
+        self.executor.add_resource(&ResourceReach::new(), make);
+    }
+
+    /// Adds resource `R` as `add_resource` does, in `reach`: it reaches
+    /// every thing held in a resource of type `R` added in `reach`, on any
+    /// core, so a section on it may use such a thing.
+    ///
+    /// # Panics
+    ///
+    /// If the core already has a resource of type `R`.
+    pub fn add_resource_in<R: 'static>(
+        &mut self,
+        reach: &ResourceReach,
+        make: impl FnOnce() -> R + Send + 'static,
+    ) {
+        self.executor.add_resource(reach, make);
     }
 
     pub fn counters(&self) -> &Counters {
@@ -134,14 +152,31 @@ impl Core {
     /// The core's results, as a store another core can be built on
     /// (`Builder::on_store`); the core is gone. A result that holds a thing
     /// inside a resource stays good only beside this core's resource, which
-    /// goes with it.
+    /// goes with it, or a resource of the same type in the same reach
+    /// (`add_resource_in`): a section that reads the thing through its
+    /// `Held` on a resource of its type outside that reach panics, naming
+    /// both cores, and that resource is dead from then on (Leo's ruling of
+    /// esc-10571-3, contract 5.5).
     pub fn into_store(self) -> Store {
         self.executor.into_store()
     }
 
     /// A new store holding each result `keep` accepts, with what leads to
     /// it, sharing those results with this core, which is left as it was.
-    /// `keep` sees every stored result once.
+    /// `keep` sees every stored result once, with its kind and whether it
+    /// was claimed deterministic (PRD 5.2): a host can hand a new core the
+    /// results that were not, so that the new core evaluates as this one
+    /// did given those results. A view-opener whose trials took a result
+    /// that is not deterministic is not deterministic, whatever its body
+    /// claims, so it is among them. A result that holds a thing inside a
+    /// resource stays good only where a resource can reach that thing, as
+    /// with `into_store`: the thing names the core and the reach of the
+    /// resource that made it, so a host that hands such a result to another
+    /// core adds that core's resource of the same type in the same reach
+    /// (`add_resource_in`), or leaves the result out. A section that reads
+    /// the thing through its `Held` on a resource of its type outside that
+    /// reach panics, naming both cores, and that resource is dead from then
+    /// on (Leo's ruling of esc-10571-3, contract 5.5).
     pub fn selected_store(&self, keep: impl FnMut(&StoredResult) -> bool) -> Store {
         self.executor.selected_store(keep)
     }

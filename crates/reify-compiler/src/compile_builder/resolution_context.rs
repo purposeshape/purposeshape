@@ -38,7 +38,7 @@ pub(crate) fn resolution_context<'a>(
     // #5429 / PRD docs/prds/v0_6/uniform-member-access.md §4 M5, D8: a MODULE-LOCAL
     // `enum N` shadows a PRELUDE `structure def N` in declared-type positions, so
     // `enum Fit` + `param fit : Fit` lowers to Type::Enum("Fit") rather than being
-    // conflated with std.tolerancing's `structure def Fit` (stdlib/tolerancing.ri:268).
+    // conflated with std.tolerancing's `structure def Fit` (`stdlib/tolerancing.ri`).
     // The set-construction rules (local-only, minus local structure names) live in ONE
     // place — see `enums_phase::build_local_enum_shadow_set`. Oracles:
     // tests/harness_langcore/enum_ctor_param_binding_tests.rs.
@@ -55,7 +55,11 @@ pub(crate) fn resolution_context<'a>(
     // both set inputs are final, so the scope also covers `resolve_enum_variant_payloads`:
     // outside it a payload field typed by a shadowed name lowers to
     // `Type::StructureRef(N)` (#6394; PRD docs/prds/v0_6/enum-shadow-coherence.md §2 R4,
-    // §3 D1). Interim policy: stdlib-namespace α #5493 folds this install into its
+    // §3 D1). It also covers the enum type-parameter heads, which `collect_decl_refs`
+    // seeded without it and `relower_enum_type_params` lowers again under it (#6399).
+    // The same guard installs the module's generic enums, which a type-parameter
+    // default does not lower to the shadowing enum (#6399; see
+    // `type_resolution::RESOLUTION_GENERIC_LOCAL_ENUM_NAMES`). Interim policy: stdlib-namespace α #5493 folds this install into its
     // shared policy point (same PRD §3 D8, §5 C4).
     //
     // Bound to a NAME, never `let _ = …` (which would drop the guard immediately
@@ -66,8 +70,14 @@ pub(crate) fn resolution_context<'a>(
     // install: that set is a LAST-RESORT fallback consulted only after the
     // structure-name arm fails, whereas this one OVERRIDES that arm's result — they
     // are separate thread-locals and compose without interfering.
-    let local_enum_shadow_scope = crate::type_resolution::LocalEnumShadowScope::new(
+    let local_enum_shadow_scope = crate::type_resolution::LocalEnumShadowScope::with_generic_enums(
         crate::compile_builder::enums_phase::build_local_enum_shadow_set(&compile_ctx),
+        crate::compile_builder::enums_phase::build_generic_local_enum_set(&compile_ctx),
+    );
+    crate::compile_builder::enums_phase::relower_enum_type_params(
+        &mut compile_ctx,
+        parsed,
+        &local_enum_shadow_scope,
     );
 
     crate::compile_builder::units_phase::phase_units(
@@ -75,8 +85,9 @@ pub(crate) fn resolution_context<'a>(
         prelude_refs,
         &decl_refs.unit_refs,
     );
-    // Mirror the resolution_enums gate (lib.rs:270-277): when prelude_refs is
-    // empty (#no_prelude pragma or empty prelude), pass &[] so prelude aliases
+    // Mirror the `resolution_enums` gate (`compile_with_prelude_context_checked_with_config`
+    // passes `prelude_refs` to `enums_phase::bind_resolution_enums`): when prelude_refs
+    // is empty (#no_prelude pragma or empty prelude), pass &[] so prelude aliases
     // are not seeded — consistent with how units, enums, traits, and functions
     // suppress prelude contribution when the pragma is active.
     let prelude_aliases = if prelude_refs.is_empty() {

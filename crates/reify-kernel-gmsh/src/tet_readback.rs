@@ -4,8 +4,6 @@
 //! [`crate::init::mesh_generate_with_recovery`]), so all three tet meshers read
 //! their tets back through one shared, checked call,
 //! [`read_tet_connectivity`], rather than each validating the buffer itself.
-//!
-//! Only compiled when `cfg(has_gmsh)` is set by `build.rs`.
 
 use reify_ir::{ElementOrderTag, GeometryError};
 

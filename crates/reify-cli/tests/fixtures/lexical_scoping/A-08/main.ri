@@ -1,0 +1,9 @@
+import libq
+
+enum Zq { Xray, Yank }
+
+fn pick(x: Gl<Int>) -> Real { match x[0] { Alpha => 1.0, Beta => 2.0 } }
+
+structure def S {
+    let one = 1.0
+}

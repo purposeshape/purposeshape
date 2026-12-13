@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 description = "CLI binary for Reify"
 build = "build.rs"
+autotests = false
 
 [[bin]]
 name = "reify"
@@ -50,6 +51,8 @@ libc = "0.2"
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }
 reify-test-support.workspace = true
+serde = { workspace = true, features = ["derive"] }
+toml.workspace = true
 # The cache tests name `ElasticResult` from its defining crate.
 reify-compute-contract.workspace = true
 # Reaches reify_kernel_openvdb::test_fixtures for the CLI tests' box mesh; only
@@ -64,3 +67,16 @@ reify-kernel-openvdb = { workspace = true, features = ["test-fixtures"] }
 reify-gui.workspace = true
 # The same parity gate names the LSP's severities (reify_lsp re-exports no lsp_types).
 tower-lsp.workspace = true
+
+# Test targets are declared, not discovered (autotests = false): docs/contributor/harness-layout-contract.md
+[[test]]
+name = "harness_cli"
+path = "tests/harness_cli/main.rs"
+
+[[test]]
+name = "harness_cli_check"
+path = "tests/harness_cli_check/main.rs"
+
+[[test]]
+name = "harness_cli_surface"
+path = "tests/harness_cli_surface/main.rs"

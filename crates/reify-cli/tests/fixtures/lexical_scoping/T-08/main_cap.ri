@@ -1,0 +1,9 @@
+module main_cap
+import lib
+
+structure def Hole { param d : Real = 2.0 }
+
+structure def S : Drilled { sub h : Hole }
+structure def Entry {
+    sub s = S()
+}

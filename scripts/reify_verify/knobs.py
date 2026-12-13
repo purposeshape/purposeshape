@@ -7,11 +7,12 @@ a ${X-d} read keeps an explicit empty value (TEXT_UNSET_ONLY), a
 _resolve_timeout_knob is DURATION. A default computed where the knob is used
 is a DerivedDefault, and an unset knob with one resolves to None.
 
-REIFY_PROC_REAPER_DISABLE and REIFY_REAPER_GRACE_SECS are lib_proc_reaper.sh's,
-and here because the executor reads them too. Not here, because something else
+REIFY_PROC_REAPER_DISABLE and REIFY_REAPER_GRACE_SECS are the executor's own
+teardown knobs (stepproc.spawn, teardown.tear_down). Not here, because something else
 owns them: DF_VERIFY_ROLE (policy.parse_role reads it); the knobs only
-verify.sh's bash libs read (REIFY_TEST_SEMAPHORE_*, REIFY_CLOCK_HEARTBEAT_SECS,
-the reaper's other knobs); and the values verify.sh sets for its children rather than
+verify.sh's bash libs read (REIFY_TEST_SEMAPHORE_*, REIFY_CLOCK_HEARTBEAT_SECS);
+the host-wide reaper's REIFY_REAPER_* knobs, which only `lib_proc_reaper.sh
+reap-orphans` reads, outside verify; and the values verify.sh sets for its children rather than
 reads (REIFY_AMBIENT_LD_LIBRARY_PATH, REIFY_RUN_ALL_TIMING_OUT,
 REIFY_HEAVY_NEXTEST_FILTER, REIFY_VERIFY_EVENT_LOG, which it passes through or
 removes).
@@ -105,7 +106,7 @@ PREBUILD_TIMEOUT = Knob(
 )
 CLIPPY_TIMEOUT = Knob(
     "REIFY_VERIFY_CLIPPY_TIMEOUT", Parser.DURATION, "45m",
-    "outer wall of cargo clippy and of the gui-feature cargo check pass",
+    "outer wall of both cargo clippy passes, the workspace pass and the gui-feature pass",
 )
 GUI_FEATURE_TEST_TIMEOUT = Knob(
     "REIFY_VERIFY_GUI_FEATURE_TEST_TIMEOUT", Parser.DURATION, "45m",

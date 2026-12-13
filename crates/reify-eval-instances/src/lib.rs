@@ -2,14 +2,17 @@
 //! are built under: docs/prds/instances-on-the-core.md section 5.1.
 
 mod adapter;
+mod applied_purpose;
 mod argument_unknowns;
 mod arguments_verdict;
 mod as_value;
+mod at_cells;
 mod auto_sites;
 mod cause;
 mod cell;
 mod cell_result;
 mod collection;
+mod connectors;
 mod constrained;
 mod constraint;
 mod constraint_form;
@@ -34,11 +37,14 @@ mod member_lists;
 mod member_table;
 mod member_values;
 mod placement;
+mod port;
+mod port_members;
 mod presence;
 mod problem;
 mod problem_node;
 mod step_map;
 mod structure_value;
+mod subject_bindings;
 mod summary;
 mod summary_result;
 mod table_site;
@@ -52,6 +58,7 @@ mod unsupplied;
 mod verdict;
 mod written_arguments;
 mod written_braces;
+mod written_port;
 
 pub use cause::Class;
 pub use failure::{CountFailure, InstanceFailure, Unbuilt};

@@ -27,7 +27,7 @@ This note explains **why** the verify planner behaves as it does. The planner is
 - debug test pass, 60m: η/4521's worst observed completion (798.9 s) × 4.5, the house production-weighted margin;
 - release test pass, 90m: a cold sccache relink of the native kernels (OCCT, OpenVDB, gmsh, manifold) runs under a separate sccache profile from debug, and pushed the combined release build and execution past the 60m debug budget (task 5382, esc-5370-2);
 - merge-path release pre-builds, 45m: the cold duration has never been measured. The only datum is a lower bound: a fixed 10m wall SIGTERM'd `reify-cli` mid-compile on a cold merge lane with no failing assertion (esc-5382-1). 45m is that 10m × 4.5. A margin on a truncation point carries less assurance than one on an observed completion, so if a pre-build is ever cut at 45m, **measure the real duration and re-derive; never multiply again**. The pre-builds take this budget from the release test pass, which then inherits a warm native cone, so the two budgets are not additive;
-- gui-feature test pass, 45m: a cold `--features gui` build (tauri, webkit2gtk, OCCT link) measured 20m42s; a warm re-run took 137 s, of which nextest execution over 906 tests was 59 s. It is a separate knob from the clippy wall because it budgets build plus execution, where clippy budgets a compile only.
+- gui-feature test pass, 45m: a cold `--features gui` build (tauri, webkit2gtk, OCCT link) measured 20m42s; a warm re-run took 137 s, of which nextest execution over 906 tests was 59 s. It is a separate knob from the clippy wall because it budgets build plus execution, where the two clippy passes compile and execute nothing.
 
 The merge role's outer wall, which must not preempt these inner walls, is `merge_verify_cold_command_timeout_secs` in `dark-factory-orchestrator.yaml`; that key's comment block is the single source for the relationship.
 
@@ -135,10 +135,10 @@ Guard: `tests/infra/test_verify_scope.sh` (VS-pos, VS-neg, VS-incl, VS-coverage,
 
 ### The harness-kLOC guard fires on a branch that grows a harness
 
-`tests/infra/test_harness_kloc_cap.sh` has no map row, because its trigger is not one artifact: it is growing a harness in a consolidatable crate (task 5328). Under `--scope branch` it is selected when the merge-base diff adds or modifies a `crates/<c>/tests/harness_*.rs` root or a file under a `harness_*/` module directory, or adds a top-level standalone `crates/<c>/tests/*.rs`. Roots and module files accept A and M: the cap measures the root plus its module directory, and a modified root is the only trace a rename-based consolidation leaves, since the diff filter drops R entries. A standalone file accepts only A, because re-accretion is an add by construction and an edit to a grandfathered file carries no signal. The crate set is read from its one owner, `tests/infra/harness-layout-lib.sh`. Branch scope only: an introducer sees the violation on their own lane in seconds instead of at the merge gate, which stays the wholesale authority, so a miss here costs latency, never coverage.
+`tests/infra/test_harness_kloc_cap.sh` has no map row, because its trigger is not one artifact: it is growing a harness in a consolidatable crate (task 5328). Under `--scope branch` it is selected when the merge-base diff adds or modifies a `crates/<c>/tests/harness_*.rs` root or a file under a `harness_*/` module directory, or adds a top-level standalone `crates/<c>/tests/*.rs`. Roots and module files accept A and M: the cap measures the root plus its module directory, and a modified root is the only trace a rename-based consolidation leaves, since the diff filter drops R entries. A standalone file accepts only A, because re-accretion is an add by construction and an edit to a grandfathered file carries no signal. The same trigger selects the harness-layout member, `tests/infra/test_harness_layout.sh`. A separate trigger, a changed `crates/<c>/Cargo.toml` of a consolidatable crate under any scope, selects that member alone: the manifest's `[[test]]` entries are the test-target list, and the kLOC guard never reads it. The crate set is read from its one owner, `tests/infra/harness-layout-lib.sh`, for both triggers, so no infra-map row restates it. The test-unit trigger is branch scope only: an introducer sees the violation on their own lane in seconds instead of at the merge gate, which stays the wholesale authority, so a miss here costs latency, never coverage.
 
-Symbol: `scripts/reify_verify/selection.py::_harness_kloc`
-Guard: `tests/infra/test_verify_scope.sh` (B-KLOC, B-KLOC-rename, B-KLOC-merge)
+Symbol: `scripts/reify_verify/selection.py::_harness_layout_triggers`
+Guard: `tests/infra/test_verify_scope.sh` (B-KLOC, B-KLOC-rename, B-KLOC-merge), `tests/infra/test_verify_narrowing_selection.py` (the consolidatable-crate scenarios)
 
 ### The cheap PTODO ratchet runs on the staged hook path
 
@@ -188,6 +188,13 @@ Guard: `tests/infra/test_verify_scope.sh` (CT-1, CT-1-vacuity, CT-EXTLESS, CT-CO
 
 Symbol: `scripts/reify_verify/selection.py::CANONICAL_CONFIG_PATH_LEAF`
 Guard: `tests/infra/test_verify_scope.sh` (CANON-1, CANON-1-vacuity, CANON-CONFIG, CANON-EXTLESS)
+
+### The lock-charter guard fires on a diff that adds a path its allowlist rejects
+
+Under `--scope staged` and `--scope branch`, the paths the diff adds, with rename detection off so a renamed-to path counts as an add and minus those under `.task/` as the scope stage drops them, are read NUL-separated (`-z`, so git quotes no path) and passed to `scripts/lock-charter-guard.sh check` at plan time (task 9061). A rejected path selects `tests/infra/test_lock_charter_guard.sh`, with a warning naming the path and the allowlist. That test's live-corpus sweeps classify every tracked path against the same allowlist, so one add the allowlist lacks reds it for everyone: on 2026-10-15 a `.tsv` added by task 8662 kept `main` red until task 9058 extended the allowlist. Since task 9871 every merge runs the wholesale infra pool, so the live holes were task-verify latency and the staged hook path, which is the only gate for direct commits on `main` and for unattended writers. The guard decides selection and the test decides the verdict, so the allowlist keeps one home; an over-selection (a gitlink) costs one leaf run, never a false red. The guard classifies both vectors, extension (`_EXTS`) and whole basename (`_EXTLESS`), so the extensionless sweep (Cycle 9) shares the trigger. A diff that cannot be read, or a guard exit other than 0 or 1, selects the leaf (fail wide, C5), because nothing stands behind the staged path. That includes a run whose scope stage already failed wide, since such a decision keeps its requested mode and carries no paths. Running the guard makes it a `--print-gates` path, so the infra map carries a row from it back to `tests/infra/test_lock_charter_*.sh`.
+
+Symbol: `scripts/reify_verify/selection.py::_lock_charter`
+Guard: `tests/infra/test_verify_narrowing_selection.py` (TestInfraSelectionMatchesPlanText, TestLockCharterSelectionFollowsTheAllowlist)
 
 ## Narrowing & gui reach
 
@@ -360,12 +367,12 @@ Guard: `tests/infra/test_verify_confirm_failed.sh`
 
 ## Lint/build side & infra emitters
 
-### The harness-layout baseline gate is diff-scoped
+### The harness-layout registration step is diff-scoped and fails closed
 
-Among the early static gates, `scripts/check-harness-baseline-registration.sh --from-git` fails fast, naming the crate and file, when **this diff** adds a standalone `crates/<c>/tests/<f>.rs` to a consolidatable crate without a matching row in `tests/infra/harness-layout-baseline.manifest` (task 5300). The kloc cap's whole-tree scan re-fires on every innocent rebaser once such drift is on `main`, and that caused a thrash. This gate derives the added-file set from the diff, so it fires only on the offending diff and leaves rebasers green. It is cheap (bash and git, no cargo) and fails open on an underivable base. Like every static gate, it is emitted only for a plan that runs the Rust family, so docs-only and frontend-only plans carry none of the static gates (a docs-only plan has no command steps at all).
+Among the early static gates, `python3 -I -B scripts/harness_layout.py check-registration` fails fast, naming the crate, the entry and its file, when **this diff** adds a standalone test target (any `[[test]]` path that is not `tests/harness_*/main.rs`) to a crate with `autotests = false` (task 9403). Membership is by path, so renaming a grandfathered standalone is refused too: the standalone set only shrinks. The step compares each package's standalone set at a base revision with the working tree, so it fires only on the offending diff and leaves rebasers green. The base is `MERGE_HEAD`'s HEAD during a merge, `HEAD^1` on a merge commit, and `merge-base main HEAD` otherwise. A base that cannot be derived is a FAIL (`reason=cannot-derive-diff`), never a silent pass. The tree side is the working tree, not the index, as it is for the cargo steps: under the hook's `--scope staged`, an unstaged `[[test]]` addition reds a commit that does not contain it, and a staged addition reverted in the working tree passes. It is cheap (Cargo.toml files through `tomllib`, and git; no cargo). Like every static gate, it is emitted only for a plan that runs the Rust family, so docs-only and frontend-only plans carry none of the static gates (a docs-only plan has no command steps at all).
 
 Symbol: `scripts/reify_verify/build.py::STATIC_GATES`
-Guard: `tests/infra/test_harness_baseline_registration_gate.sh`
+Guard: `tests/infra/test_harness_layout.sh`
 
 ### Force a tree-sitter parser rebuild before any cargo step
 
@@ -383,7 +390,7 @@ Guard: `tests/infra/test_tree_sitter_pipeline.sh` (`test_verify_plan_brackets_th
 
 ### The node lane typechecks on the test side too, and overlaps clippy
 
-The node lane (the gui, sidecar and tree-sitter npm projects) runs when the gui family runs and the action is test or lint. A pure typecheck action skips it: verify's `typecheck` action means `cargo check`, and the frontend has no equivalent. `npm run typecheck` runs on the test side as well as the lint side, because the task-lane inner loop runs `verify.sh test`, and a type-only break that renders fine at runtime would otherwise stay invisible until lint or merge, where every task inheriting it goes red (task 4448). The lane is built once per plan, so action=all typechecks once. It runs before the test region, so a broken typecheck fails in minutes, not after the long Rust build and test. When the plan also runs clippy, the lane starts in the background before clippy and is joined after the gui-feature compile check. npm uses no jobserver tokens, so the overlap costs nothing in compile contention. Otherwise its projects run in the foreground, one step each.
+The node lane (the gui, sidecar and tree-sitter npm projects) runs when the gui family runs and the action is test or lint. A pure typecheck action skips it: verify's `typecheck` action means `cargo check`, and the frontend has no equivalent. `npm run typecheck` runs on the test side as well as the lint side, because the task-lane inner loop runs `verify.sh test`, and a type-only break that renders fine at runtime would otherwise stay invisible until lint or merge, where every task inheriting it goes red (task 4448). The lane is built once per plan, so action=all typechecks once. It runs before the test region, so a broken typecheck fails in minutes, not after the long Rust build and test. When the plan also runs clippy, the lane starts in the background before clippy and is joined after the gui-feature clippy pass. npm uses no jobserver tokens, so the overlap costs nothing in compile contention. Otherwise its projects run in the foreground, one step each.
 
 Symbol: `scripts/reify_verify/build.py::NodeLane`, `scripts/reify_verify/build.py::_node_lane_start`, `scripts/reify_verify/build.py::_node_lane_join`
 Guard: `tests/infra/test_verify_executor_contract.py` (`TestNodeLane`), `tests/infra/test_verify_failfast_order.sh`
@@ -395,9 +402,11 @@ On the test side the gui project runs vitest through `scripts/gui-vitest-run.sh`
 Symbol: `scripts/reify_verify/build.py::VitestArm`
 Guard: `tests/infra/test_verify_gui_retry_specs.sh`, `tests/infra/test_verify_plan_structure.py` (`TestGuiVitestArm`, `TestGuiSpecAllowlistAgreement`)
 
-### The gui-feature compile check sits on the lint side
+### The gui-feature clippy pass sits on the lint side
 
-`cargo check -p reify-gui --features gui --tests` compile-checks the `#[cfg(feature = "gui")]` code that no workspace check, clippy or nextest pass reaches. It sits on the lint side beside clippy: it is a compile check, and the lint side runs on every gate path. It runs when the Rust family runs, not when the gui family does, because only a Rust change can break gui-gated Rust; frontend-only and docs-only commits stay fast. `scripts/ensure-gui-sidecar-placeholder.sh` runs first, because the tauri build script panics when the sidecar binary is absent; the placeholder satisfies it without clobbering a real built sidecar.
+`cargo clippy -p reify-gui --features gui --all-targets -- -D warnings` lints and type-checks the `#[cfg(feature = "gui")]` code: debug_server's axum/DebugBridge half, event_bus and main.rs. The workspace clippy pass builds without the feature and cannot see that code. `debug_protocol`, the debug-MCP half with no tauri or axum contact, is ungated, so the workspace pass lints it and its tests need no gui feature. The gui-feature pass sits on the lint side beside the workspace clippy pass and shares its wall, `REIFY_VERIFY_CLIPPY_TIMEOUT`; the lint side runs on every gate path. It runs when the Rust family runs, not when the gui family does, because only a Rust change can break gui-gated Rust; frontend-only and docs-only commits stay fast. `scripts/ensure-gui-sidecar-placeholder.sh` runs first, because the tauri build script panics when the sidecar binary is absent; the placeholder satisfies it without clobbering a real built sidecar.
+
+The pass carries no `--no-deps`, so clippy also lints the workspace members in reify-gui's dependency graph, some of them under fewer features than the workspace union gives them (`reify-kernel-occt` without `mesh-morph`, for one). That is deliberate. clippy-driver records `CLIPPY_ARGS` as an env dependency of every unit it compiles, and `--no-deps` travels in `CLIPPY_ARGS`. So the units both passes share, such as the featureless build-dependency `reify-build-utils`, would be invalidated by each pass in turn, and the rebuild cascades to their dependents. Measured on 2026-12-09 in one warm lane, without sccache (task 6964): with `--no-deps` on this pass, the workspace pass that followed rebuilt 33 units in 4m31s, and this pass rebuilt 31 after a workspace pass. With today's arguments, alternating the two passes rebuilt nothing.
 
 Symbol: `scripts/reify_verify/build.py::_gui_feature_check`
 Guard: `tests/infra/test_verify_gui_feature_check.sh`

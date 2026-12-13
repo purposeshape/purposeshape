@@ -15,11 +15,13 @@ pub mod diagnostics;
 pub mod document;
 pub mod goto_def;
 pub mod hover;
+pub mod lsp_method;
 pub mod references;
 pub mod server;
 pub mod symbols;
 #[cfg(test)]
 mod test_fixtures;
+mod workspace;
 
 /// Re-export test support types for cross-crate test use.
 #[cfg(any(test, feature = "test-support"))]
@@ -55,13 +57,19 @@ mod tests {
     use std::future::Future;
     use std::pin::Pin;
 
-    use tower_lsp::lsp_types::{DidOpenTextDocumentParams, TextDocumentItem, Url};
+    use tower_lsp::lsp_types::{
+        DidChangeTextDocumentParams, DidCloseTextDocumentParams, DidOpenTextDocumentParams,
+        InitializedParams, TextDocumentContentChangeEvent, TextDocumentIdentifier,
+        TextDocumentItem, Url, VersionedTextDocumentIdentifier,
+    };
     use tower_lsp::{LanguageServer, LspService, jsonrpc};
 
     use super::stdio_language_server;
     use crate::blocking_work::test_support::{
-        IDLE_POOL_WOULD_HAVE_RUN_IT_BY, SaturatedBlockingPool, blocking_work_requests, poll_once,
+        IDLE_POOL_WOULD_HAVE_RUN_IT_BY, SaturatedBlockingPool, blocking_work_requests,
+        inline_work_methods, poll_once,
     };
+    use crate::lsp_method::LspMethod;
     use crate::server::ReifyLanguageServer;
 
     const URI: &str = "file:///stdio.ri";
@@ -89,21 +97,74 @@ mod tests {
     /// Drive the typed handler that serves `method`.
     fn answer<'a>(
         server: &'a ReifyLanguageServer,
-        method: &str,
+        method: LspMethod,
         request: serde_json::Value,
     ) -> Resolution<'a> {
         match method {
-            "textDocument/definition" => resolution(server.goto_definition(params(request))),
-            "textDocument/prepareRename" => resolution(server.prepare_rename(params(request))),
-            "textDocument/rename" => resolution(server.rename(params(request))),
-            "textDocument/references" => resolution(server.references(params(request))),
-            "textDocument/hover" => resolution(server.hover(params(request))),
-            "textDocument/completion" => resolution(server.completion(params(request))),
-            "textDocument/documentSymbol" => resolution(server.document_symbol(params(request))),
-            "textDocument/documentHighlight" => {
-                resolution(server.document_highlight(params(request)))
-            }
-            other => panic!("no handler arm for {other}"),
+            LspMethod::Definition => resolution(server.goto_definition(params(request))),
+            LspMethod::PrepareRename => resolution(server.prepare_rename(params(request))),
+            LspMethod::Rename => resolution(server.rename(params(request))),
+            LspMethod::References => resolution(server.references(params(request))),
+            LspMethod::Hover => resolution(server.hover(params(request))),
+            LspMethod::Completion => resolution(server.completion(params(request))),
+            LspMethod::DocumentSymbol => resolution(server.document_symbol(params(request))),
+            LspMethod::DocumentHighlight => resolution(server.document_highlight(params(request))),
+            LspMethod::Initialize
+            | LspMethod::Initialized
+            | LspMethod::DidOpen
+            | LspMethod::DidChange
+            | LspMethod::DidClose
+            | LspMethod::Shutdown => panic!("no blocking-work handler arm for {method}"),
+        }
+    }
+
+    /// Drive the handler that serves `method`, one whose handler runs no
+    /// blocking work, against the document at [`URI`] holding
+    /// `reify_test_support::bracket_source()`.
+    fn run_inline<'a>(
+        server: &'a ReifyLanguageServer,
+        method: LspMethod,
+    ) -> Pin<Box<dyn Future<Output = ()> + 'a>> {
+        let uri = || Url::parse(URI).unwrap();
+        let bracket_source = || reify_test_support::bracket_source().to_string();
+        match method {
+            LspMethod::Initialize => Box::pin(async move {
+                server
+                    .initialize(params(reify_test_support::minimal_init_params()))
+                    .await
+                    .expect("initialize should succeed");
+            }),
+            LspMethod::Initialized => Box::pin(server.initialized(InitializedParams {})),
+            LspMethod::DidOpen => Box::pin(server.did_open(DidOpenTextDocumentParams {
+                text_document: TextDocumentItem::new(
+                    uri(),
+                    "reify".to_string(),
+                    1,
+                    bracket_source(),
+                ),
+            })),
+            LspMethod::DidChange => Box::pin(server.did_change(DidChangeTextDocumentParams {
+                text_document: VersionedTextDocumentIdentifier::new(uri(), 2),
+                content_changes: vec![TextDocumentContentChangeEvent {
+                    range: None,
+                    range_length: None,
+                    text: bracket_source(),
+                }],
+            })),
+            LspMethod::DidClose => Box::pin(server.did_close(DidCloseTextDocumentParams {
+                text_document: TextDocumentIdentifier::new(uri()),
+            })),
+            LspMethod::Shutdown => Box::pin(async move {
+                server.shutdown().await.expect("shutdown should succeed");
+            }),
+            LspMethod::Completion
+            | LspMethod::Hover
+            | LspMethod::Definition
+            | LspMethod::DocumentSymbol
+            | LspMethod::DocumentHighlight
+            | LspMethod::PrepareRename
+            | LspMethod::Rename
+            | LspMethod::References => panic!("{method} runs blocking work; answer() drives it"),
         }
     }
 
@@ -131,8 +192,10 @@ mod tests {
                 })
                 .await;
 
-            let mut answers = blocking_work_requests(URI)
-                .map(|(method, request)| (method, answer(server, method, request)));
+            let mut answers: Vec<_> = blocking_work_requests(URI)
+                .into_iter()
+                .map(|(method, request)| (method, answer(server, method, request)))
+                .collect();
 
             for (method, answer) in &mut answers {
                 assert!(
@@ -154,6 +217,29 @@ mod tests {
                 answer
                     .await
                     .unwrap_or_else(|failure| panic!("{method}: {failure}"));
+            }
+        });
+    }
+
+    #[test]
+    fn stdio_server_runs_the_methods_without_blocking_work_on_the_polling_task() {
+        let pool = SaturatedBlockingPool::new();
+        pool.block_on(async {
+            let (service, _socket) = LspService::new(stdio_language_server);
+            let server = service.inner();
+            let methods = inline_work_methods();
+            assert!(
+                !methods.is_empty(),
+                "non-vacuity: some method must run no blocking work"
+            );
+            for method in methods {
+                let mut handler = run_inline(server, method);
+                assert!(
+                    poll_once(&mut handler).await.is_ready(),
+                    "{method} waited with the blocking pool saturated although its \
+                     runs_blocking_work() is false; didOpen/didChange stay on the serve task \
+                     per PRD docs/prds/v0_6/tooling-front-end.md §12 Q2"
+                );
             }
         });
     }
