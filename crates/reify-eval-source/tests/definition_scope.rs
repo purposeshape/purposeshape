@@ -427,12 +427,13 @@ fn a_binders_read_of_a_private_let_of_the_definition_its_trait_names_is_an_error
 }
 
 /// lib's text for the trait-default tests: a trait holding a list of `Foo`,
-/// the definition `foo` writes, and a trait whose default reads its `area`.
-fn lib_sized(foo: &str) -> String {
+/// the definition `foo_definition` writes, and a trait whose default reads
+/// its `area`.
+fn lib_sized(foo_definition: &str) -> String {
     format!(
         "module lib\n\
          pub trait Holder {{ param fs : List<Foo> = [] }}\n\
-         {foo}\n\
+         {foo_definition}\n\
          pub trait Sized {{ fn total(self, fs : List<Foo>) -> Area {{ fs[0].area }} }}\n"
     )
 }
