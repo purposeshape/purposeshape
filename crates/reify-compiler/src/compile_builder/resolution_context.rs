@@ -36,10 +36,11 @@ pub(crate) fn resolution_context<'a>(
     let decl_refs = crate::compile_builder::pre_pass::collect_decl_refs(&mut compile_ctx, parsed);
 
     // #5429 / PRD docs/prds/v0_6/uniform-member-access.md §4 M5, D8: a user enum
-    // (local, or a direct/re-exported import's pub enum) `enum N` shadows a PRELUDE
-    // `structure def N` in declared-type positions, so `enum Fit` + `param fit : Fit`
-    // lowers to Type::Enum("Fit") rather than being conflated with std.tolerancing's
-    // `structure def Fit` (`stdlib/tolerancing.ri`). The membership rule lives in ONE
+    // (local, or a direct/re-exported import's pub enum) `enum N` shadows a same-named
+    // LOWER-tier `structure def N` in declared-type positions, so `enum Fit` +
+    // `param fit : Fit` lowers to Type::Enum("Fit") rather than being conflated with
+    // std.tolerancing's `structure def Fit` (`stdlib/tolerancing.ri`). A structure of
+    // the same or a higher tier wins. The membership rule lives in ONE
     // place — `name_env::enums_shadowing_templates`, adapted by
     // `enums_phase::enum_shadow_scope`. Oracles:
     // tests/harness_langcore/enum_ctor_param_binding_tests.rs.
