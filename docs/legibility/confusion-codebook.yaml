@@ -4006,6 +4006,13 @@ entries:
     manifested_phase: ops
     note: A bounded-wait watcher-rearm call exits 137, and the agent re-issues the same foreground bounded wait (Bash x6 with timeout 3600) rather than switching to a background watch.
     evidence_quote: Wait for next actionable L1 escalation) -> [exit 137] Exit code 137
+  - date: '2026-12-12'
+    project: reify
+    session: 985727ef-788c-4aa3-8eaf-80ebe3955ebf
+    origin_phase: ops
+    manifested_phase: ops
+    note: The foreground watcher re-arm died with exit 137, and the agent then retried the same foreground command rather than switching to a background wait.
+    evidence_quote: '(record 258) Bash({"command": "cd $DARK_FACTORY_ROOT && scripts/watcher-rearm.sh --queue-dir /home/leo/src/reify/data/escalations --level 1 --timeout 3600", "description": "Wait for next actionable L1 escalation", "tim...) -> [exit 137] Exit code 137'
   last_seen_runs:
   - census-reify-20261022
   - census-reify-20261030
@@ -5233,6 +5240,20 @@ entries:
     manifested_phase: ops
     note: The same bounded watcher-rearm command (--timeout 3600) is re-issued 16 times in the Retry Loops section, and record 539 shows an exit 124 from the background task output. The digest does not show the exact ceiling-hit moment for every retry, so this match is moderately supported.
     evidence_quote: 'Bash x16 (16 distinct results): {"command": "cd /home/leo/src/dark-factory && DARK_FACTORY_ROOT=/home/leo/src/dark-factory scripts/watcher-rearm.sh --queue-dir /home/leo/src/reify/data/escalations --level 2 --timeout 3600", "description": "Re-arm the L2 escalation watcher for reify", "run_in_background": true, "timeout": 3660000}'
+  - date: '2026-12-12'
+    project: reify
+    session: 985727ef-788c-4aa3-8eaf-80ebe3955ebf
+    origin_phase: ops
+    manifested_phase: ops
+    note: The bounded watcher-rearm wait hit its own CEILING (exit 124) and was re-issued with the same command, timeout, and description six times.
+    evidence_quote: 'Bash x6 (1 designed-outcome results: [exit 124] [watcher-rearm-declared]) (6 distinct results): {"command": "cd $DARK_FACTORY_ROOT && scripts/watcher-rearm.sh --queue-dir /home/leo/src/reify/data/escalations --level 1 --timeout 3600"'
+  - date: '2026-12-12'
+    project: reify
+    session: 988cde23-0b28-49a2-a547-305ed9eb2518
+    origin_phase: ops
+    manifested_phase: ops
+    note: The session re-issues the same bounded watcher-rearm wait six times. The digest records the CEILING outcome (exit 124) from the same watcher-rearm.sh call, which is the mechanism the entry title names.
+    evidence_quote: 'Bash x6 (5 distinct results): {"command": "R=$((1797132691-$(date +%s))); echo remaining=$R; [ $R -gt 3600 ] && R=3600; cd $DARK_FACTORY_ROOT && scripts/watcher-rearm.sh --queue-dir /home/leo/src/reify/data/escalations --level 1 --timeout $R | head -c 3500"'
   last_seen_runs:
   - census-reify-20261022
   - census-reify-20261030
@@ -10211,6 +10232,13 @@ entries:
     manifested_phase: unknown
     note: Agent reads .task/plan.json in a warm-lane worktree and gets 'File does not exist'. This is the missing warm-lane plan.json mechanism the entry names. The digest does not show the phase.
     evidence_quote: 'Read({"file_path": "/home/leo/src/warm-lanes/worktrees/_lane-18/.task/plan.json"}) -> File does not exist. Note: your current working directory is /home/leo/src/warm-lanes/worktrees/_lane-18.'
+  - date: '2026-12-12'
+    project: reify
+    session: 93a09d6d-08a8-4b80-985d-8268f45ce4f5
+    origin_phase: unknown
+    manifested_phase: unknown
+    note: The session reads .task/plan.json in a warm-lane worktree and gets 'No such file or directory', matching the warm-lane missing plan.json mechanism.
+    evidence_quote: 'cat: .task/plan.json: No such file or directory'
   last_seen_runs:
   - census-reify-20261022
   - census-reify-20261106
@@ -35005,6 +35033,32 @@ candidates:
     origin_phase: unknown
     manifested_phase: unknown
     evidence_quote: the task said the harness could serve as RED evidence, but it only prints σ=0 eigenvalues
+- id: cand-20261212-1
+  title: Verify gate entry point assumed to be scripts/verify.sh but actually invoked from scripts/reify_verify/build.py
+  cause: The location of the verification gate's runner is not discoverable from the expected entry script, so an agent can edit the wrong file; the agent only avoided this by a self-recorded premise correction.
+  area: verification tooling
+  first_seen: '2026-12-12'
+  disposition: pending
+  sightings:
+  - date: '2026-12-12'
+    project: reify
+    session: 93a09d6d-08a8-4b80-985d-8268f45ce4f5
+    origin_phase: unknown
+    manifested_phase: unknown
+    evidence_quote: '**Premise correction:** the gate calls the runner from `scripts/reify_verify/build.py`, not `scripts/verify.sh`. I recorded this so later steps don''t edit `verify.sh`.'
+- id: cand-20261212-2
+  title: Stale code comment names a symbol in a crate that does not exist, sending a search to a dead target
+  cause: A code comment left behind after a refactor names a path and symbol that no longer exist, so an agent following the comment searches for something absent and loses context on the dead lead.
+  area: code comments / stale documentation
+  first_seen: '2026-12-12'
+  disposition: pending
+  sightings:
+  - date: '2026-12-12'
+    project: reify
+    session: 7604e15f-251f-42ec-9b0b-c6b7f3185c18/subagents/agent-af6b37d239398703b
+    origin_phase: unknown
+    manifested_phase: unknown
+    evidence_quote: in reify-stdlib/loop_closure.rs names `reify_constraints::loop_closure`, which does not exist in this crate (stale comment).
 historical_backfill:
   run_id: census-reify-20261022
   unmatched_task_ids:
