@@ -8,18 +8,18 @@ use reify_ast::ParsedModule;
 use crate::compile_builder::ctx::CompilationCtx;
 use crate::compile_builder::pre_pass::DeclRefs;
 use crate::prelude_context::PreludeContext;
-use crate::type_resolution::LocalEnumShadowScope;
+use crate::type_resolution::EnumShadowScope;
 use crate::types::CompiledModule;
 
-/// A module's resolution context, with the module-local enum shadow installed
-/// for as long as the caller keeps `local_enum_shadow_scope`.
+/// A module's resolution context, with the enum shadow installed
+/// for as long as the caller keeps `enum_shadow_scope`.
 pub(crate) struct ResolutionContext<'a> {
     pub(crate) ctx: CompilationCtx,
     pub(crate) decl_refs: DeclRefs<'a>,
     /// The prelude, or none under `#no_prelude`.
     pub(crate) prelude_refs: &'a [&'a CompiledModule],
-    /// The module-local enum shadow; it is uninstalled when this drops.
-    pub(crate) local_enum_shadow_scope: LocalEnumShadowScope,
+    /// The enum shadow; it is uninstalled when this drops.
+    pub(crate) enum_shadow_scope: EnumShadowScope,
 }
 
 /// The resolution context of `parsed`, compiled against `prelude`, built on
@@ -60,7 +60,7 @@ pub(crate) fn resolution_context<'a>(
     // seeded without it and `relower_enum_type_params` lowers again under it (#6399).
     // The same guard installs the module's generic enums, which a type-parameter
     // default does not lower to the shadowing enum (#6399; see
-    // `type_resolution::RESOLUTION_GENERIC_LOCAL_ENUM_NAMES`). Both sets derive from
+    // `type_resolution::RESOLUTION_GENERIC_SHADOWING_ENUM_NAMES`). Both sets derive from
     // the name-environment policy point, `name_env::enums_shadowing_templates`
     // (same PRD §3 D8, §5 C4).
     //
@@ -72,7 +72,7 @@ pub(crate) fn resolution_context<'a>(
     // install: that set is a LAST-RESORT fallback consulted only after the
     // structure-name arm fails, whereas this one OVERRIDES that arm's result — they
     // are separate thread-locals and compose without interfering.
-    let local_enum_shadow_scope = crate::type_resolution::LocalEnumShadowScope::with_generic_enums(
+    let enum_shadow_scope = crate::type_resolution::EnumShadowScope::with_generic_enums(
         crate::compile_builder::enums_phase::build_enum_shadow_set(&compile_ctx, prelude_refs),
         crate::compile_builder::enums_phase::build_generic_enum_shadow_set(
             &compile_ctx,
@@ -82,7 +82,7 @@ pub(crate) fn resolution_context<'a>(
     crate::compile_builder::enums_phase::relower_enum_type_params(
         &mut compile_ctx,
         parsed,
-        &local_enum_shadow_scope,
+        &enum_shadow_scope,
     );
 
     crate::compile_builder::units_phase::phase_units(
@@ -130,6 +130,6 @@ pub(crate) fn resolution_context<'a>(
         ctx: compile_ctx,
         decl_refs,
         prelude_refs,
-        local_enum_shadow_scope,
+        enum_shadow_scope,
     }
 }

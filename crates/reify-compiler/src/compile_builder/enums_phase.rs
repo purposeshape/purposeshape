@@ -20,7 +20,7 @@ use crate::CompiledModule;
 use crate::compile_builder::ctx::CompilationCtx;
 use crate::name_env;
 use crate::type_resolution::{
-    HiddenEnumNameScope, LocalEnumShadowScope, convert_type_params, resolve_enum_type_with_args,
+    EnumShadowScope, HiddenEnumNameScope, convert_type_params, resolve_enum_type_with_args,
     resolve_type_expr_with_aliases, unresolved_alias_body_name,
 };
 
@@ -60,7 +60,7 @@ fn enum_decls_aligned_with<'p>(
 pub(crate) fn relower_enum_type_params(
     ctx: &mut CompilationCtx,
     parsed: &ParsedModule,
-    _shadow_scope: &LocalEnumShadowScope,
+    _shadow_scope: &EnumShadowScope,
 ) {
     let enum_decls = enum_decls_aligned_with(parsed, &ctx.enum_defs);
     for (enum_decl, enum_def) in enum_decls.into_iter().zip(ctx.enum_defs.iter_mut()) {
@@ -347,7 +347,7 @@ pub(crate) fn bind_resolution_enums(ctx: &mut CompilationCtx, prelude: &[&Compil
 }
 
 /// The shadow set of this module's compile, installed via
-/// [`crate::type_resolution::LocalEnumShadowScope`]: the names of the enums a
+/// [`crate::type_resolution::EnumShadowScope`]: the names of the enums a
 /// bare type name means over a same-named template. The membership rule is
 /// [`name_env::enums_shadowing_templates`]; this adapts [`CompilationCtx`] to it.
 ///
@@ -369,7 +369,7 @@ pub(crate) fn build_enum_shadow_set(
 }
 
 /// The generic members of [`build_enum_shadow_set`]'s enums, installed beside
-/// it by [`crate::type_resolution::LocalEnumShadowScope::with_generic_enums`]:
+/// it by [`crate::type_resolution::EnumShadowScope::with_generic_enums`]:
 /// a type-parameter default naming one of them does not lower to the bare
 /// enum (#6399). Final when the shadow set is: [`relower_enum_type_params`]
 /// re-lowers a head's defaults, never its arity.

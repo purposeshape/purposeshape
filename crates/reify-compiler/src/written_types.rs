@@ -17,7 +17,7 @@ use crate::compile_builder::resolution_context::{ResolutionContext, resolution_c
 use crate::name_env;
 use crate::prelude_context::PreludeContext;
 use crate::type_resolution::{
-    EnumNameScope, LocalEnumShadowScope, TypeAliasRegistry, resolve_type_expr_with_aliases,
+    EnumNameScope, EnumShadowScope, TypeAliasRegistry, resolve_type_expr_with_aliases,
 };
 
 /// What one module's written types resolve against.
@@ -30,7 +30,7 @@ pub struct WrittenTypes {
     enums: Vec<EnumDef>,
     /// The user enums (local or imported) that shadow a lower-tier structure
     /// of their name.
-    local_enum_shadow: HashSet<String>,
+    enum_shadow: HashSet<String>,
 }
 
 impl WrittenTypes {
@@ -47,7 +47,7 @@ impl WrittenTypes {
             .cloned()
             .collect();
         let structures = structure_names(&resolution);
-        let local_enum_shadow =
+        let enum_shadow =
             enums_phase::build_enum_shadow_set(&resolution.ctx, resolution.prelude_refs);
         let ctx = resolution.ctx;
         Self {
@@ -55,14 +55,14 @@ impl WrittenTypes {
             structures,
             traits: ctx.resolution_trait_names,
             enums,
-            local_enum_shadow,
+            enum_shadow,
         }
     }
 
     /// The type `written` names, in a definition whose type parameters are
     /// `type_params`; `None` when it does not resolve.
     pub fn resolve(&self, written: &TypeExpr, type_params: &HashSet<String>) -> Option<Type> {
-        let _shadow = LocalEnumShadowScope::new(self.local_enum_shadow.clone());
+        let _shadow = EnumShadowScope::new(self.enum_shadow.clone());
         let _enums = EnumNameScope::new(&self.enums);
         resolve_type_expr_with_aliases(
             written,

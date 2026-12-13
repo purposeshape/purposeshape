@@ -20,7 +20,7 @@
 //! * **RED before the #6394 hoist (the enum-variant PAYLOAD axis)** —
 //!   [`shadow_payload_field_lowers_to_enum_type`] and
 //!   [`shadow_payload_binder_fixture_has_no_errors`]. They were RED while the
-//!   `LocalEnumShadowScope` was installed after payload resolution: an
+//!   `EnumShadowScope` was installed after payload resolution: an
 //!   enum-variant payload field typed by the shadowed name lowered to
 //!   `Type::StructureRef("Fit")` while every param/let/fn/trait position lowered
 //!   to `Type::Enum("Fit")`, so passing that payload's `match` binder to a
@@ -244,7 +244,7 @@ fn enum_ctor_emits_no_structure_ref_mismatch() {
 //
 // PRD `docs/prds/v0_6/enum-shadow-coherence.md` §2 R4 / §3 D1. Both were RED
 // before the #6394 hoist, when `resolve_enum_variant_payloads` ran outside the
-// `LocalEnumShadowScope`, leaving the payload position the one declared-type
+// `EnumShadowScope`, leaving the payload position the one declared-type
 // position in the module that did not see the shadow set.
 
 /// R4's root claim, pinned in the IR. `Boxed.B`'s payload field `f` must lower
@@ -267,7 +267,7 @@ fn shadow_payload_field_lowers_to_enum_type() {
         "`Boxed.B`'s payload field must lower through the SAME shadow set as \
          every param/let/fn/trait position; a `StructureRef` means payload \
          resolution did not see that set (ran outside the \
-         `LocalEnumShadowScope`); got {f:?}"
+         `EnumShadowScope`); got {f:?}"
     );
 }
 
@@ -545,7 +545,7 @@ enum Boxed { B { f: Fit } }
 // ── Alias-position coherence (#6394 hoist, `phase_aliases`) ──────────────────
 //
 // A conservation guard, green before AND after the hoist, for `phase_aliases`,
-// which the #6394 hoist newly runs inside the `LocalEnumShadowScope`. Its alias
+// which the #6394 hoist newly runs inside the `EnumShadowScope`. Its alias
 // DFS reaches the shadow override through `resolve_parameterized_builtin_type`'s
 // inner-arg recursion, but with empty structure sets by design (see the
 // `aliases_phase` module doc), so a `List<Fit>` alias body is resolved at its use
