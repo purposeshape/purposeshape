@@ -125,8 +125,10 @@ _harness_layout_norm_path() {
 
 # harness_layout_roots <tests_dir> — print every harness root in <tests_dir>,
 # one per line: each `harness_*.rs`, then each `harness_*/main.rs` (glob order
-# within a shape). Both shapes are accepted until β₁–β₅ (#9397–#9401) move
-# every unit to main.rs; δ (#9403) ends the old shape by deleting its glob here.
+# within a shape). Both shapes stay accepted here. β₁–β₅ (introduced by
+# #9397–#9401) moved every unit to main.rs, and since #9403 a new old-shape root
+# is a standalone [[test]] entry that `scripts/harness_layout.py
+# check-registration` refuses.
 # A no-match glob is dropped by `[ -f ]`, and the explicit `return 0` keeps a
 # `set -e` caller alive when the last candidate is such a non-match.
 harness_layout_roots() {
