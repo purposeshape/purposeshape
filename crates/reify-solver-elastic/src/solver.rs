@@ -1632,6 +1632,130 @@ mod tests {
     }
 
     // -----------------------------------------------------------------------
+    // CgResult.relative_residual
+    // -----------------------------------------------------------------------
+
+    /// K = [[4, 1], [1, 3]], f = [1, 2]: CG needs two iterations to solve it.
+    fn spd_2x2_system() -> (SparseRowMat<usize, f64>, [f64; 2]) {
+        let k = SparseRowMat::try_new_from_triplets(
+            2,
+            2,
+            &[
+                Triplet::new(0_usize, 0_usize, 4.0_f64),
+                Triplet::new(0_usize, 1_usize, 1.0_f64),
+                Triplet::new(1_usize, 0_usize, 1.0_f64),
+                Triplet::new(1_usize, 1_usize, 3.0_f64),
+            ],
+        )
+        .unwrap();
+        (k, [1.0, 2.0])
+    }
+
+    /// `‖f − K·u‖ / ‖f‖`, recomputed from the returned iterate.
+    fn true_relative_residual(k: &SparseRowMat<usize, f64>, f: &[f64], u: &[f64]) -> f64 {
+        let mut ku = vec![0.0_f64; f.len()];
+        spmv_seq(k, u, &mut ku);
+        let r: Vec<f64> = f.iter().zip(&ku).map(|(fi, kui)| fi - kui).collect();
+        (norm2_squared(&r) / norm2_squared(f)).sqrt()
+    }
+
+    fn assert_relative_close(actual: f64, expected: f64, what: &str) {
+        assert!(
+            (actual - expected).abs() <= 1e-9 * expected.abs(),
+            "{what}: relative_residual {actual:e} differs from ‖f − K·u‖/‖f‖ = {expected:e}"
+        );
+    }
+
+    #[test]
+    fn a_capped_solve_reports_the_relative_residual_of_its_iterate() {
+        let (k, f) = spd_2x2_system();
+        let tolerance = 1e-15;
+        let result = solve_cg(
+            &k,
+            &f,
+            CgSolverOptions {
+                tolerance,
+                max_iter: 1,
+            },
+            SolverMode::Deterministic,
+        );
+
+        assert!(!result.converged);
+        assert_eq!(result.iterations, 1);
+        assert!(
+            result.relative_residual > tolerance,
+            "a capped solve's residual {:e} must sit above the tolerance {tolerance:e}",
+            result.relative_residual
+        );
+        assert_relative_close(
+            result.relative_residual,
+            true_relative_residual(&k, &f, result.u()),
+            "capped cold solve",
+        );
+    }
+
+    #[test]
+    fn a_converged_solve_reports_a_relative_residual_below_its_tolerance() {
+        let (k, f) = spd_2x2_system();
+        let tolerance = 1e-10;
+        let result = solve_cg(
+            &k,
+            &f,
+            CgSolverOptions {
+                tolerance,
+                max_iter: 100,
+            },
+            SolverMode::Deterministic,
+        );
+
+        assert!(result.converged);
+        assert!(
+            result.relative_residual < tolerance,
+            "a converged solve's residual {:e} must sit below the tolerance {tolerance:e}",
+            result.relative_residual
+        );
+    }
+
+    #[test]
+    fn a_zero_rhs_solve_reports_a_zero_relative_residual() {
+        let (k, _) = spd_2x2_system();
+        let result = solve_cg(
+            &k,
+            &[0.0, 0.0],
+            CgSolverOptions {
+                tolerance: 1e-10,
+                max_iter: 100,
+            },
+            SolverMode::Deterministic,
+        );
+
+        assert_eq!(result.iterations, 0);
+        assert_eq!(result.relative_residual, 0.0);
+    }
+
+    #[test]
+    fn a_warm_started_solve_reports_its_residual_relative_to_the_rhs() {
+        let (k, f) = spd_2x2_system();
+        let result = solve_cg_warm(
+            &k,
+            &f,
+            Some(&[0.1, 0.5]),
+            CgSolverOptions {
+                tolerance: 1e-15,
+                max_iter: 1,
+            },
+            SolverMode::Deterministic,
+        );
+
+        assert!(!result.converged);
+        assert_relative_close(
+            result.relative_residual,
+            true_relative_residual(&k, &f, result.u()),
+            "capped warm solve",
+        );
+    }
+
+    // -----------------------------------------------------------------------
     // (step-8 impl — see commit message; plumbing already correct from step-4)
     // -----------------------------------------------------------------------
 

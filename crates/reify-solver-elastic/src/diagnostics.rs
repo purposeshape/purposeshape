@@ -602,6 +602,126 @@ mod tests {
         }
     }
 
+    // ── cg_cap_failure ────────────────────────────────────────────────────────
+
+    /// The 1D Laplacian `tridiag(-1, 2, -1)` of size 20 with a unit RHS:
+    /// Jacobi-PCG needs about 20 iterations, so a cap of a few is exhausted.
+    fn laplacian_1d_system() -> (faer::sparse::SparseRowMat<usize, f64>, Vec<f64>) {
+        use faer::sparse::{SparseRowMat, Triplet};
+        let n = 20_usize;
+        let mut triplets = Vec::new();
+        for i in 0..n {
+            triplets.push(Triplet::new(i, i, 2.0_f64));
+            if i > 0 {
+                triplets.push(Triplet::new(i, i - 1, -1.0));
+            }
+            if i + 1 < n {
+                triplets.push(Triplet::new(i, i + 1, -1.0));
+            }
+        }
+        let k = SparseRowMat::try_new_from_triplets(n, n, &triplets).unwrap();
+        (k, vec![1.0; n])
+    }
+
+    fn cg_options(tolerance: f64, max_iter: usize) -> crate::solver::CgSolverOptions {
+        crate::solver::CgSolverOptions {
+            tolerance,
+            max_iter,
+        }
+    }
+
+    fn solve_laplacian(options: crate::solver::CgSolverOptions) -> crate::solver::CgResult {
+        let (k, f) = laplacian_1d_system();
+        crate::solver::solve_cg(&k, &f, options, crate::solver::SolverMode::Deterministic)
+    }
+
+    fn cap_exhausted() -> FeaFailure {
+        FeaFailure::CgCapExhausted {
+            iterations: 50,
+            max_iter: 50,
+            relative_residual: 3.25e-4,
+            tolerance: 1e-6,
+        }
+    }
+
+    #[test]
+    fn cg_cap_failure_names_a_capped_run_with_its_own_numbers() {
+        let options = cg_options(1e-12, 3);
+        let result = solve_laplacian(options);
+
+        match cg_cap_failure(&result, &options) {
+            Some(FeaFailure::CgCapExhausted {
+                iterations,
+                max_iter,
+                relative_residual,
+                tolerance,
+            }) => {
+                assert_eq!(iterations, result.iterations);
+                assert_eq!(max_iter, 3);
+                assert_eq!(relative_residual, result.relative_residual);
+                assert_eq!(tolerance, 1e-12);
+            }
+            other => panic!("a capped run must be CgCapExhausted, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn cg_cap_failure_passes_a_converged_run() {
+        let options = cg_options(1e-8, 1000);
+        let result = solve_laplacian(options);
+
+        assert!(result.converged);
+        assert!(cg_cap_failure(&result, &options).is_none());
+    }
+
+    #[test]
+    fn cg_cap_failure_passes_a_cancelled_run() {
+        use crate::solver::{CgIterationControl, SolverMode, solve_cg_with_progress};
+        let (k, f) = laplacian_1d_system();
+        let options = cg_options(1e-12, 10);
+        let mut cancel_at_two = |iteration: usize, _residual: f64| {
+            if iteration == 2 {
+                CgIterationControl::Cancel
+            } else {
+                CgIterationControl::Continue
+            }
+        };
+        let result = solve_cg_with_progress(
+            &k,
+            &f,
+            None,
+            options,
+            SolverMode::Deterministic,
+            &mut cancel_at_two,
+        );
+
+        assert!(!result.converged);
+        assert_eq!(result.iterations, 2);
+        assert!(cg_cap_failure(&result, &options).is_none());
+    }
+
+    #[test]
+    fn cg_cap_exhausted_is_an_error_without_overlay_geometry() {
+        assert!(cap_exhausted().is_error());
+        assert!(cap_exhausted().structured_detail().is_none());
+    }
+
+    #[test]
+    fn cg_cap_exhausted_message_names_the_code_the_counts_the_residual_and_the_knob() {
+        let message = cap_exhausted().message();
+        for needle in [
+            "E_FEA_CG_CAP_EXHAUSTED",
+            "50/50",
+            &format!("{:.3e}", 3.25e-4),
+            "max_iter",
+        ] {
+            assert!(
+                message.contains(needle),
+                "message must contain {needle:?}, got: {message}"
+            );
+        }
+    }
+
     // ── tet shape quality / find_degenerate_tet ───────────────────────────────
 
     /// A `reps`-hex grid over a `dims` box, each hex split into the 6
