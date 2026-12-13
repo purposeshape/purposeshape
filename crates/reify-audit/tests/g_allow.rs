@@ -11,8 +11,10 @@
 //! baseline report).
 //!
 //! Anti-gaming rationale: this pin defends against gaming the orphan-producer script
-//! via boilerplate `// G-allow:` markers — the script's regex (`//\s*G-allow:\s*(.+)`)
-//! only requires non-blank reason text. Semantic accuracy (the reason names a real
+//! via boilerplate `// G-allow:` markers — the script's grammar (a whole `//` or
+//! `///` comment line in the attribute/comment block above the `pub fn`; see
+//! `reify_audit::source_shape::g_allow_marker_for`) only requires non-blank
+//! reason text. Semantic accuracy (the reason names a real
 //! deferred consumer or tracked task) is enforced by reviewer review; this test
 //! surfaces surface-level approvals to reviewers. See esc-3667-113 triage.
 //!
@@ -115,8 +117,8 @@ fn reify_audit_pub_fns_are_g_allow_marked() {
         orphan_count,
         0,
         "reify-audit has {orphan_count} unmarked orphan pub fn(s); \
-         each needs a `// G-allow: ...` comment on the line immediately \
-         above the `pub fn` declaration.\nOrphans:\n{:#}",
+         each needs a `// G-allow: ...` comment line in the attribute and \
+         comment block directly above the `pub fn` declaration.\nOrphans:\n{:#}",
         result["orphans"]
     );
 }
