@@ -1,9 +1,14 @@
 //! Substitution of free identifier uses in a parsed `reify_ast::Expr`. Uses
-//! bound by a `Lambda`, `Quantifier` or `Match`-arm binder are left alone, but
-//! replacement expressions are NOT alpha-renamed: a free name inside one is
-//! captured by an enclosing binder of the same name.
+//! bound by a `Lambda`, `Quantifier` or `Match`-arm binder are left alone, and
+//! the substitution is capture-avoiding: a binder whose name is free in a
+//! replacement landing under it is renamed to a primed name (`x'`, `x''`, ...).
+//! Source identifiers cannot contain `'`, so a primed name never collides with
+//! a written one, and nothing is renamed unless a capture occurs. The rule is
+//! stated in docs/reify-language-spec.md §4.1.3.
 
-use std::collections::HashMap;
+use std::borrow::Cow;
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 
 use reify_core::SourceSpan;
 
@@ -32,83 +37,93 @@ pub(crate) fn substitute_expr(
 ///
 /// Those are the complete set of name-binding `ExprKind` forms. `Auto { params }`
 /// is not one: its `name = value` entries are call arguments evaluated in the
-/// enclosing scope. Every node other than a replaced use keeps its span.
+/// enclosing scope. A binder whose name is free in a replacement landing in
+/// its scope is renamed, with its uses, to its name followed by `'`s, so the
+/// replacement keeps its meaning. Every node other than a replaced use keeps
+/// its span.
 pub(crate) fn substitute_free_idents(
     expr: &reify_ast::Expr,
     replace: &dyn Fn(&str, SourceSpan) -> Option<reify_ast::Expr>,
 ) -> reify_ast::Expr {
     rewrite_free_idents(expr, replace, &[])
+        .expect("a capture names an enclosing binder, and the root has none")
 }
 
-/// [`substitute_free_idents`]' recursion; `bound` holds the names the enclosing
-/// binders have captured at this point.
+/// A binder in scope: the name the source WROTE, which its uses match, and the
+/// name the output EMITS for it, which differs only once it has been renamed.
+#[derive(Clone)]
+struct Binder<'e> {
+    written: &'e str,
+    emitted: Cow<'e, str>,
+}
+
+/// The binder at scope index `depth` would capture a free name of a
+/// replacement landing in its scope.
+#[derive(Debug)]
+struct Capture {
+    depth: usize,
+}
+
+/// [`substitute_free_idents`]' recursion; `scope` holds the enclosing
+/// binders, outermost first.
 fn rewrite_free_idents<'e>(
     expr: &'e reify_ast::Expr,
     replace: &dyn Fn(&str, SourceSpan) -> Option<reify_ast::Expr>,
-    bound: &[&'e str],
-) -> reify_ast::Expr {
-    use reify_ast::{Expr, ExprKind, MatchArm, MatchPattern, StringPart};
+    scope: &[Binder<'e>],
+) -> Result<reify_ast::Expr, Capture> {
+    use reify_ast::{Expr, ExprKind, LambdaParam, StringPart};
 
-    let sub = |e: &'e Expr| rewrite_free_idents(e, replace, bound);
-    let sub_box = |e: &'e Expr| Box::new(sub(e));
-    let sub_vec = |es: &'e [Expr]| -> Vec<Expr> { es.iter().map(sub).collect() };
-    let sub_under = |binders: &mut dyn Iterator<Item = &'e str>, e: &'e Expr| {
-        let inner: Vec<&'e str> = bound.iter().copied().chain(binders).collect();
-        rewrite_free_idents(e, replace, &inner)
-    };
+    let sub = |e: &'e Expr| rewrite_free_idents(e, replace, scope);
+    let sub_box = |e: &'e Expr| sub(e).map(Box::new);
+    let sub_vec = |es: &'e [Expr]| es.iter().map(sub).collect::<Result<Vec<_>, _>>();
 
     let kind = match &expr.kind {
         // ── the substitution site ────────────────────────────────────────
-        ExprKind::Ident(name) => {
-            if !bound.contains(&name.as_str())
-                && let Some(replacement) = replace(name, expr.span)
-            {
-                return replacement;
-            }
-            ExprKind::Ident(name.clone())
-        }
+        ExprKind::Ident(name) => return rewrite_ident(name, expr.span, replace, scope),
 
         // ── binders ──────────────────────────────────────────────────────
-        ExprKind::Lambda { params, body } => ExprKind::Lambda {
-            params: params.clone(),
-            body: Box::new(sub_under(&mut params.iter().map(|p| p.name.as_str()), body)),
-        },
+        ExprKind::Lambda { params, body } => {
+            let (body, group) = rewrite_under_binders(
+                params.iter().map(|p| p.name.as_str()),
+                body,
+                replace,
+                scope,
+            )?;
+            ExprKind::Lambda {
+                params: params
+                    .iter()
+                    .map(|p| LambdaParam {
+                        name: emitted_name(&group, &p.name),
+                        ..p.clone()
+                    })
+                    .collect(),
+                body: Box::new(body),
+            }
+        }
         ExprKind::Quantifier {
             kind,
             variable,
             variable_span,
             collection,
             predicate,
-        } => ExprKind::Quantifier {
-            kind: *kind,
-            variable: variable.clone(),
-            variable_span: *variable_span,
-            collection: sub_box(collection),
-            predicate: Box::new(sub_under(
-                &mut std::iter::once(variable.as_str()),
-                predicate,
-            )),
-        },
+        } => {
+            let collection = sub_box(collection)?;
+            let (predicate, group) =
+                rewrite_under_binders([variable.as_str()], predicate, replace, scope)?;
+            ExprKind::Quantifier {
+                kind: *kind,
+                variable: emitted_name(&group, variable),
+                variable_span: *variable_span,
+                collection,
+                predicate: Box::new(predicate),
+            }
+        }
         ExprKind::Match { discriminant, arms } => ExprKind::Match {
-            discriminant: sub_box(discriminant),
+            discriminant: sub_box(discriminant)?,
             arms: arms
                 .iter()
-                .map(|arm| {
-                    let mut arm_binders = arm
-                        .patterns
-                        .iter()
-                        .flat_map(|p| match p {
-                            MatchPattern::VariantBind { binders, .. } => binders.as_slice(),
-                            MatchPattern::Wildcard | MatchPattern::Variant(_) => &[],
-                        })
-                        .map(|(_, local)| local.as_str());
-                    MatchArm {
-                        patterns: arm.patterns.clone(),
-                        body: sub_under(&mut arm_binders, &arm.body),
-                        span: arm.span,
-                    }
-                })
-                .collect(),
+                .map(|arm| rewrite_match_arm(arm, replace, scope))
+                .collect::<Result<_, _>>()?,
         },
 
         // ── leaves ───────────────────────────────────────────────────────
@@ -122,16 +137,19 @@ fn rewrite_free_idents<'e>(
         // ── structural recursion ─────────────────────────────────────────
         ExprKind::Auto { free, params } => ExprKind::Auto {
             free: *free,
-            params: params.iter().map(|(n, v)| (n.clone(), sub(v))).collect(),
+            params: params
+                .iter()
+                .map(|(n, v)| Ok((n.clone(), sub(v)?)))
+                .collect::<Result<_, _>>()?,
         },
         ExprKind::BinOp { op, left, right } => ExprKind::BinOp {
             op: op.clone(),
-            left: sub_box(left),
-            right: sub_box(right),
+            left: sub_box(left)?,
+            right: sub_box(right)?,
         },
         ExprKind::UnOp { op, operand } => ExprKind::UnOp {
             op: op.clone(),
-            operand: sub_box(operand),
+            operand: sub_box(operand)?,
         },
         ExprKind::FunctionCall {
             name,
@@ -139,11 +157,11 @@ fn rewrite_free_idents<'e>(
             arg_names,
         } => ExprKind::FunctionCall {
             name: name.clone(),
-            args: sub_vec(args),
+            args: sub_vec(args)?,
             arg_names: arg_names.clone(),
         },
         ExprKind::MemberAccess { object, member } => ExprKind::MemberAccess {
-            object: sub_box(object),
+            object: sub_box(object)?,
             member: member.clone(),
         },
         ExprKind::Conditional {
@@ -151,27 +169,30 @@ fn rewrite_free_idents<'e>(
             then_branch,
             else_branch,
         } => ExprKind::Conditional {
-            condition: sub_box(condition),
-            then_branch: sub_box(then_branch),
-            else_branch: sub_box(else_branch),
+            condition: sub_box(condition)?,
+            then_branch: sub_box(then_branch)?,
+            else_branch: sub_box(else_branch)?,
         },
-        ExprKind::ListLiteral(items) => ExprKind::ListLiteral(sub_vec(items)),
-        ExprKind::SetLiteral(items) => ExprKind::SetLiteral(sub_vec(items)),
-        ExprKind::MapLiteral(pairs) => {
-            ExprKind::MapLiteral(pairs.iter().map(|(k, v)| (sub(k), sub(v))).collect())
-        }
+        ExprKind::ListLiteral(items) => ExprKind::ListLiteral(sub_vec(items)?),
+        ExprKind::SetLiteral(items) => ExprKind::SetLiteral(sub_vec(items)?),
+        ExprKind::MapLiteral(pairs) => ExprKind::MapLiteral(
+            pairs
+                .iter()
+                .map(|(k, v)| Ok((sub(k)?, sub(v)?)))
+                .collect::<Result<_, _>>()?,
+        ),
         ExprKind::IndexAccess { object, index } => ExprKind::IndexAccess {
-            object: sub_box(object),
-            index: sub_box(index),
+            object: sub_box(object)?,
+            index: sub_box(index)?,
         },
         ExprKind::AdHocSelector {
             base,
             selector,
             args,
         } => ExprKind::AdHocSelector {
-            base: sub_box(base),
+            base: sub_box(base)?,
             selector: selector.clone(),
-            args: sub_vec(args),
+            args: sub_vec(args)?,
         },
         ExprKind::Range {
             lower,
@@ -179,19 +200,19 @@ fn rewrite_free_idents<'e>(
             lower_inclusive,
             upper_inclusive,
         } => ExprKind::Range {
-            lower: lower.as_deref().map(sub_box),
-            upper: upper.as_deref().map(sub_box),
+            lower: lower.as_deref().map(sub_box).transpose()?,
+            upper: upper.as_deref().map(sub_box).transpose()?,
             lower_inclusive: *lower_inclusive,
             upper_inclusive: *upper_inclusive,
         },
         ExprKind::QualifiedAccess { qualifier, member } => ExprKind::QualifiedAccess {
-            qualifier: sub_box(qualifier),
+            qualifier: sub_box(qualifier)?,
             member: member.clone(),
         },
         ExprKind::InstanceQualifiedAccess { object, qualified } => {
             ExprKind::InstanceQualifiedAccess {
-                object: sub_box(object),
-                qualified: sub_box(qualified),
+                object: sub_box(object)?,
+                qualified: sub_box(qualified)?,
             }
         }
         ExprKind::TraitMethodCall {
@@ -200,10 +221,10 @@ fn rewrite_free_idents<'e>(
             method,
             args,
         } => ExprKind::TraitMethodCall {
-            object: sub_box(object),
+            object: sub_box(object)?,
             trait_name: trait_name.clone(),
             method: method.clone(),
-            args: sub_vec(args),
+            args: sub_vec(args)?,
         },
         ExprKind::TraitStaticCall {
             trait_name,
@@ -212,27 +233,163 @@ fn rewrite_free_idents<'e>(
         } => ExprKind::TraitStaticCall {
             trait_name: trait_name.clone(),
             method: method.clone(),
-            args: sub_vec(args),
+            args: sub_vec(args)?,
         },
         ExprKind::VariantConstruct { name, fields } => ExprKind::VariantConstruct {
             name: name.clone(),
-            fields: fields.iter().map(|(f, v)| (f.clone(), sub(v))).collect(),
+            fields: fields
+                .iter()
+                .map(|(f, v)| Ok((f.clone(), sub(v)?)))
+                .collect::<Result<_, _>>()?,
         },
         ExprKind::InterpolatedString(parts) => ExprKind::InterpolatedString(
             parts
                 .iter()
                 .map(|part| match part {
-                    StringPart::Literal(text) => StringPart::Literal(text.clone()),
-                    StringPart::Hole(e) => StringPart::Hole(sub_box(e)),
+                    StringPart::Literal(text) => Ok(StringPart::Literal(text.clone())),
+                    StringPart::Hole(e) => sub_box(e).map(StringPart::Hole),
                 })
-                .collect(),
+                .collect::<Result<_, _>>()?,
         ),
     };
 
-    Expr {
+    Ok(Expr {
         kind,
         span: expr.span,
+    })
+}
+
+/// An identifier use. A use bound in `scope` emits its binder's emitted name.
+/// A free use `replace` maps becomes the replacement, unless a binder in
+/// `scope` emits one of the replacement's free names: that is a capture by
+/// the innermost such binder.
+fn rewrite_ident(
+    name: &str,
+    span: SourceSpan,
+    replace: &dyn Fn(&str, SourceSpan) -> Option<reify_ast::Expr>,
+    scope: &[Binder<'_>],
+) -> Result<reify_ast::Expr, Capture> {
+    let ident = |name: &str| reify_ast::Expr {
+        kind: reify_ast::ExprKind::Ident(name.to_string()),
+        span,
+    };
+    if let Some(binder) = scope.iter().rev().find(|b| b.written == name) {
+        return Ok(ident(&binder.emitted));
     }
+    let Some(replacement) = replace(name, span) else {
+        return Ok(ident(name));
+    };
+    if !scope.is_empty() {
+        let free = free_idents(&replacement);
+        if let Some(depth) = scope.iter().rposition(|b| free.contains(&*b.emitted)) {
+            return Err(Capture { depth });
+        }
+    }
+    Ok(replacement)
+}
+
+/// The names `expr` uses free, by [`substitute_free_idents`]' own rules.
+fn free_idents(expr: &reify_ast::Expr) -> HashSet<String> {
+    let names = RefCell::new(HashSet::new());
+    substitute_free_idents(expr, &|name, _use_span| {
+        names.borrow_mut().insert(name.to_string());
+        None
+    });
+    names.into_inner()
+}
+
+/// One match arm: its patterns' `VariantBind` locals are one binder group over
+/// its body.
+fn rewrite_match_arm<'e>(
+    arm: &'e reify_ast::MatchArm,
+    replace: &dyn Fn(&str, SourceSpan) -> Option<reify_ast::Expr>,
+    scope: &[Binder<'e>],
+) -> Result<reify_ast::MatchArm, Capture> {
+    use reify_ast::MatchPattern;
+
+    let locals = arm
+        .patterns
+        .iter()
+        .flat_map(|p| match p {
+            MatchPattern::VariantBind { binders, .. } => binders.as_slice(),
+            MatchPattern::Wildcard | MatchPattern::Variant(_) => &[],
+        })
+        .map(|(_field, local)| local.as_str());
+    let (body, group) = rewrite_under_binders(locals, &arm.body, replace, scope)?;
+    let patterns = arm
+        .patterns
+        .iter()
+        .map(|p| match p {
+            MatchPattern::VariantBind { name, binders } => MatchPattern::VariantBind {
+                name: name.clone(),
+                binders: binders
+                    .iter()
+                    .map(|(field, local)| (field.clone(), emitted_name(&group, local)))
+                    .collect(),
+            },
+            MatchPattern::Wildcard | MatchPattern::Variant(_) => p.clone(),
+        })
+        .collect();
+    Ok(reify_ast::MatchArm {
+        patterns,
+        body,
+        span: arm.span,
+    })
+}
+
+/// Walk `body` with one binder group pushed onto `scope`: a lambda's params, a
+/// quantifier's variable, or one match arm's payload locals. A name written
+/// twice in the group is one binder. Each time the walk reports a capture by a
+/// binder of this group, that binder is renamed and the body walked again; a
+/// capture by an enclosing binder propagates. Returns the body and the group's
+/// binders with their final emitted names.
+fn rewrite_under_binders<'e>(
+    written: impl IntoIterator<Item = &'e str>,
+    body: &'e reify_ast::Expr,
+    replace: &dyn Fn(&str, SourceSpan) -> Option<reify_ast::Expr>,
+    scope: &[Binder<'e>],
+) -> Result<(reify_ast::Expr, Vec<Binder<'e>>), Capture> {
+    let base = scope.len();
+    let mut inner = scope.to_vec();
+    for name in written {
+        if inner[base..].iter().all(|b| b.written != name) {
+            inner.push(Binder {
+                written: name,
+                emitted: Cow::Borrowed(name),
+            });
+        }
+    }
+    loop {
+        match rewrite_free_idents(body, replace, &inner) {
+            Ok(body) => return Ok((body, inner.split_off(base))),
+            Err(Capture { depth }) if depth >= base => {
+                inner[depth].emitted = Cow::Owned(fresh_name(&inner, depth));
+            }
+            Err(capture) => return Err(capture),
+        }
+    }
+}
+
+/// A new emitted name for the binder at `depth`: its current one followed by
+/// `'`s, the first that no binder in `scope` emits. Every rename lengthens the
+/// name, so repeated captures of one binder always make progress.
+fn fresh_name(scope: &[Binder<'_>], depth: usize) -> String {
+    let mut name = scope[depth].emitted.to_string();
+    loop {
+        name.push('\'');
+        if scope.iter().all(|b| b.emitted != name) {
+            return name;
+        }
+    }
+}
+
+/// The name the output emits for the binder `group` holds for `written`.
+fn emitted_name(group: &[Binder<'_>], written: &str) -> String {
+    group
+        .iter()
+        .find(|b| b.written == written)
+        .map(|b| b.emitted.to_string())
+        .expect("every name a binder group was built from is one of its binders")
 }
 
 #[cfg(test)]
