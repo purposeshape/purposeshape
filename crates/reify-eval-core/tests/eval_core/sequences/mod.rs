@@ -2,6 +2,7 @@
 //! reference interpreter (PRD 5.5, leaf γ): the design model, the
 //! interpreter, the cases and the session that runs one on a core.
 
+mod accepted_trial;
 mod case;
 pub(crate) mod chain_reads;
 mod charge;
