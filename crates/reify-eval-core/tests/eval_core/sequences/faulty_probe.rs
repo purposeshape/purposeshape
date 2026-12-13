@@ -1,6 +1,9 @@
 //! The signal of the flag comparison: a probe that misreports whether its
 //! reads depended on their view's substitution, registered in the core
-//! under test in the honest probe's place, is caught by check 1.
+//! under test in the honest probe's place, is caught by check 1, or first
+//! by the edited-snapshot comparison, which runs ahead of check 1 and holds
+//! a read flagged not depended to what a fresh core answers on the
+//! unedited snapshot.
 
 use std::marker::PhantomData;
 
@@ -143,34 +146,57 @@ fn probe_case() -> Case {
     }
 }
 
-/// Whether check 1 reports the probe with the fault `F` on `case`, on the
-/// core under test with that probe in the honest one's place: the only
+/// Which check reports the probe with the fault `F` on `case`, if any, on
+/// the core under test with that probe in the honest one's place: the only
 /// core that registers it, so no other test sees it, and one that differs
 /// from the honest core in that kind alone.
-fn caught<F: Fault>(case: &Case) -> bool {
+fn caught_by<F: Fault>(case: &Case) -> Option<MismatchKind> {
     let faulty = check(case, &core_with_probe::<FaultyProbe<F>>);
-    faulty.is_err_and(|mismatch| mismatch.kind() == MismatchKind::Reference)
+    faulty.err().map(|mismatch| mismatch.kind())
+}
+
+/// Whether check 1 reports the probe with the fault `F` on `case`.
+fn caught<F: Fault>(case: &Case) -> bool {
+    caught_by::<F>(case) == Some(MismatchKind::Reference)
 }
 
 /// `caught` instantiated at one fault.
 type CatchesFault = fn(&Case) -> bool;
 
+/// Never depended flags the read of dependent, 2 and 3 under the trials,
+/// not depended, and a fresh core answers 1 there on the unedited
+/// snapshot: the comparison, running first, reports it. Each other fault
+/// gets a flag wrong that the comparison does not hold to a snapshot.
 #[test]
-fn a_probe_misreporting_whether_its_reads_depended_is_caught_by_check_1() {
+fn a_probe_misreporting_whether_its_reads_depended_is_caught_by_the_comparison_or_check_1() {
     let case = probe_case();
     if let Err(mismatch) = check(&case, &toy_core) {
         panic!("the honest probe passes: {mismatch}");
     }
-    for (fault, caught) in [
-        ("never depended", caught::<NeverDepended>(&case)),
-        ("always depended", caught::<AlwaysDepended>(&case)),
+    let (comparison, check_1) = (MismatchKind::EditedSnapshot, MismatchKind::Reference);
+    for (fault, caught, by) in [
+        (
+            "never depended",
+            caught_by::<NeverDepended>(&case),
+            comparison,
+        ),
+        (
+            "always depended",
+            caught_by::<AlwaysDepended>(&case),
+            check_1,
+        ),
         (
             "failures not depended",
-            caught::<FailuresNotDepended>(&case),
+            caught_by::<FailuresNotDepended>(&case),
+            check_1,
         ),
-        ("absent not depended", caught::<AbsentNotDepended>(&case)),
+        (
+            "absent not depended",
+            caught_by::<AbsentNotDepended>(&case),
+            check_1,
+        ),
     ] {
-        assert!(caught, "{fault}");
+        assert_eq!(caught, Some(by), "{fault}");
     }
 }
 

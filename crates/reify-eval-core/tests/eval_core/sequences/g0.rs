@@ -17,7 +17,9 @@
 //! view's own substitution, a probe met inside another's trials included,
 //! and a probe over unknowns that read it, whose reads through its view
 //! reach a count and a guard on trial and a supposed place below an absent
-//! parent or of another type, drawn by `on_trial_draws`) in
+//! parent or of another type, drawn by `on_trial_draws`, and a root of its
+//! own holding a probe over a count whose element is a nested group of
+//! solves, so that views open three deep, drawn by `three_level_draws`) in
 //! designs that may hold rings of waits and limit settings, with
 //! evaluations that may be given a paths budget, and requests left live on
 //! a snapshot an edit is then evaluated on, so that the new snapshot
@@ -33,8 +35,11 @@
 //! pass check 1, check 2, check 3 (the debug mode re-derives every final
 //! answer told from its snapshot's index and agrees), the order check and
 //! the budget check, and the edited-snapshot comparison, run on every
-//! probe's first answer on each snapshot (`edited_trials`, catalogue C14),
-//! and together reach every shape the census names, so
+//! probe's first answer on each snapshot ahead of check 1: the probe's
+//! trials and the trials nested in them, compared with edited snapshots in
+//! which what an opener took in before its view stays at its answer
+//! (`edited_trials`, catalogue C14), and together reach every shape the
+//! census names, so
 //! the run is not vacuous.
 //! REIFY_EVAL_CORE_SEQUENCES=N widens the run to seeds 1..=N outside the
 //! gate (PRD 5.5), and the widened run reports, on one line, its seeds, how

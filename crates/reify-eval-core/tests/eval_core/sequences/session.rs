@@ -147,6 +147,15 @@ fn is_nondeterministic_shape_value(reference: &mut Reference, place: &ModelPath)
     })
 }
 
+/// Whether the probe's log `log` holds as many trials as `expected`, the
+/// reference's, and as many reads in each: the edited-snapshot comparison
+/// pairs each logged read with the one the reference made beside it, and a
+/// log of another shape is check 1's to report.
+fn same_shape(log: &Log, expected: &Log) -> bool {
+    let reads = |log: &Log| log.0.iter().map(Vec::len).collect::<Vec<_>>();
+    reads(log) == reads(expected)
+}
+
 /// Whether `read` is the failure of a limit setting.
 fn is_limit_failure(read: &Expect) -> bool {
     matches!(
@@ -875,6 +884,13 @@ impl Session {
             Seen::of_answer(answer),
             Seen::of_expected(&expected.outcome),
         );
+        let first = self.answered.insert((snapshot, path.clone()));
+        if first
+            && let (Seen::Log(log), Seen::Log(expected)) = (&core, &reference)
+            && same_shape(log, expected)
+        {
+            self.edited_trials_census(at, snapshot, &model_path, log)?;
+        }
         if core != reference {
             return Err(Mismatch::Reference {
                 event: at,
@@ -888,10 +904,6 @@ impl Session {
         self.census(snapshot, &model_path, &expected);
         if late_for_left_live {
             self.reach.reached(Shape::LeftLiveAnswer);
-        }
-        let first = self.answered.insert((snapshot, path.clone()));
-        if first && let Seen::Log(log) = &core {
-            self.edited_trials_census(at, snapshot, &model_path, log)?;
         }
         if first {
             self.reach.path_answered();
@@ -924,10 +936,15 @@ impl Session {
     }
 
     /// Compares the trials the probe at `probe` ran on snapshot `snapshot`,
-    /// whose log the core told after event `at`, with their edited
-    /// snapshots, and counts the shapes the compared reads reached
-    /// (catalogue C14). Check 1 has passed, so a later answer at the same
-    /// place is the same log and is not compared again.
+    /// whose log the core told after event `at`, and the trials nested in
+    /// them, with their edited snapshots, and counts the shapes the
+    /// compared reads reached (catalogue C14). It runs on the probe's first
+    /// answer on the snapshot, once the reference has answered the probe,
+    /// whose trials it needs, and before check 1 compares the core's answer
+    /// with the reference's: the comparison is the witness that shares no
+    /// rule with the core, so a fault both see is reported as the
+    /// comparison's. Check 1 then holds a later answer at the same place to
+    /// the same log, so it is not compared again.
     fn edited_trials_census(
         &mut self,
         at: usize,
