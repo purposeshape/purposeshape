@@ -150,7 +150,11 @@ impl Finder<'_> {
         let guards = sub
             .spec_param_override_guards
             .iter()
-            .chain(sub.keyed_members.iter().flat_map(|e| &e.param_override_guards))
+            .chain(
+                sub.keyed_members
+                    .iter()
+                    .flat_map(|e| &e.param_override_guards),
+            )
             .flatten();
         for guard in guards.clone() {
             self.expr(&guard.condition);

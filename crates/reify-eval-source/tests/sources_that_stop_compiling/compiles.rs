@@ -9,11 +9,11 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use reify_ast::ParsedModule;
+use reify_compiler::TopologyTemplate;
 use reify_compiler::cfg::CfgSet;
 use reify_compiler::parse_with_stdlib;
-use reify_compiler::stdlib_loader::load_stdlib;
 use reify_compiler::program::{self, CompiledProgram};
-use reify_compiler::TopologyTemplate;
+use reify_compiler::stdlib_loader::load_stdlib;
 use reify_core::{ModulePath, Severity};
 use reify_eval_source::{SourceOutput, SourceRefusal, compile_entry};
 use reify_ir::Satisfaction;

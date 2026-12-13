@@ -108,7 +108,10 @@ pub enum UnexplainedKind {
     /// The second output refused the program of a file the existing compile
     /// accepts.
     ProgramRefused(SourceRefusal),
-    Panicked { compile: Compile, message: String },
+    Panicked {
+        compile: Compile,
+        message: String,
+    },
 }
 
 /// A file of part 2 under one test, with the lines that meet it.
@@ -127,6 +130,8 @@ pub struct Sweep {
     pub part_one: Vec<PartOneRow>,
     pub part_two: Vec<PartTwoRow>,
     pub unexplained: Vec<Unexplained>,
+    /// The standard library's own errors, which every program carries.
+    pub standard_library_errors: Vec<Refusal>,
 }
 
 impl Sweep {
@@ -170,7 +175,10 @@ pub struct Record {
 pub fn sweep(root: &Path) -> Sweep {
     let stdlib = StdlibModules::embedded();
     let mut attribution = Attribution::new();
-    let mut sweep = Sweep::default();
+    let mut sweep = Sweep {
+        standard_library_errors: attribution.baseline_refusals(),
+        ..Sweep::default()
+    };
     for path in tracked::tracked_ri_paths(root) {
         let (outcome, meaning) = outcome(root, &path, &stdlib, &mut attribution);
         let record = record(&path, outcome);

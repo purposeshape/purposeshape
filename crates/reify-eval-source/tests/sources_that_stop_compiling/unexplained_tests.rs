@@ -57,10 +57,7 @@ fn a_panic_of_either_compile_is_caught_and_listed_naming_the_compile() {
     assert_eq!(existing_panics.category, Category::Unexplained);
     assert_eq!(
         unexplained(&existing_panics),
-        vec![(
-            "a.ri".to_owned(),
-            "Existing panicked: zz-boom".to_owned()
-        )]
+        vec![("a.ri".to_owned(), "Existing panicked: zz-boom".to_owned())]
     );
 
     let second_panics_on_a_refused_file = record(

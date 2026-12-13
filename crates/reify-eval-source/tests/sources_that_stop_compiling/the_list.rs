@@ -209,7 +209,10 @@ fn assert_rendering(sweep: &Sweep, rendering: &str) {
         for row in rows {
             for refusal in &row.refusals {
                 let code = format!("{:?}", refusal.code.expect("a part-1 refusal has a code"));
-                let line = refusal.line.expect("a fixture's refusal has a line").to_string();
+                let line = refusal
+                    .line
+                    .expect("a fixture's refusal has a line")
+                    .to_string();
                 assert!(
                     body.iter().any(|text| text.contains(&row.path)
                         && text.contains(&code)
@@ -253,4 +256,3 @@ fn assert_rendering(sweep: &Sweep, rendering: &str) {
         "an empty Unexplained section says so"
     );
 }
-

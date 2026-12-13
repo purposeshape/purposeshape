@@ -81,7 +81,10 @@ pub fn fixtures() -> Vec<(&'static str, String)> {
         ("t5_bare_name.ri", with_plate(T5)),
         ("t6_guarded_sub.ri", T6.to_owned()),
         ("none.ri", with_plate(NONE)),
-        ("part_one_with_a_function.ri", PART_ONE_WITH_A_FUNCTION.to_owned()),
+        (
+            "part_one_with_a_function.ri",
+            PART_ONE_WITH_A_FUNCTION.to_owned(),
+        ),
     ]
 }
 

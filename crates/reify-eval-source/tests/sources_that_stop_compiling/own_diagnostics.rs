@@ -89,9 +89,17 @@ impl Attribution {
         }
     }
 
-    /// The standard library's own errors, which no span places in a module.
-    pub fn baseline(&self) -> &[Diagnostic] {
-        &self.baseline
+    /// The standard library's own errors, with no line: no span places one
+    /// in a module.
+    pub fn baseline_refusals(&self) -> Vec<Refusal> {
+        self.baseline
+            .iter()
+            .map(|diagnostic| Refusal {
+                code: diagnostic.code,
+                line: None,
+                message: diagnostic.message.clone(),
+            })
+            .collect()
     }
 
     /// The errors of `output`, the second output of a program whose existing

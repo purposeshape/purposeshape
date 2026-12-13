@@ -122,9 +122,7 @@ pub fn ruling(code: DiagnosticCode) -> Option<Ruling> {
         C::PurposeSubjectNotAnInstance | C::ConnectEndNotAPlace => Ruling::ValueAsPlace,
         C::AutoInSubBraces => Ruling::AutoInSubBraces,
         C::PurposeApplicationMisplaced => Ruling::PurposeLineMisplaced,
-        C::MemberFormForbiddenInBraces | C::SpecializationForbiddenDecl => {
-            Ruling::BracesMemberForm
-        }
+        C::MemberFormForbiddenInBraces | C::SpecializationForbiddenDecl => Ruling::BracesMemberForm,
         C::BracesLetRepeatsDefinitionMember | C::BracesLetReadFromOutside => Ruling::BracesLet,
         C::GuardReadsGuardedMember => Ruling::GuardReadsWhatItGuards,
         C::OneNameDifferentMemberKinds => Ruling::OneNameTwoKinds,
