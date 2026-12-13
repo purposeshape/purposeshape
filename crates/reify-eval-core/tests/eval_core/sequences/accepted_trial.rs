@@ -18,7 +18,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-use reify_eval_core::{Answer, Path, Store};
+use reify_eval_core::{Answer, Budget, Path, Store};
 
 use super::design::{Inputs, ModelPath, to_core};
 use super::edited_trials::sight;
@@ -112,8 +112,9 @@ pub fn check(
 }
 
 /// What a core `make_core` builds answers at each of `places` on the
-/// snapshot of `snapshot`, asked in one request, each as a probe sees a
-/// constraint; none where it leaves one pending.
+/// snapshot of `snapshot`, asked in one request run until no section is
+/// running, as the session runs one, each as a probe sees a constraint;
+/// none where it leaves one pending.
 fn answers_at(
     snapshot: &Inputs,
     places: &[&ModelPath],
@@ -124,7 +125,19 @@ fn answers_at(
     let world = toy::World::default();
     let mut core = make_core(Store::default(), &world);
     let opened = core.snapshot(to_core(snapshot));
-    let answers = toy::answers_to(&mut core, &opened, &asked);
+    let request = core.evaluate(
+        &opened,
+        toy::demand(asked.iter().copied()),
+        Budget::unlimited(),
+    );
+    core.run();
+    let events = core.take_events();
+    let answers: Vec<_> = asked
+        .iter()
+        .map(|path| toy::answer_at(&events, &request, path))
+        .collect();
+    core.end(request);
+    core.drain();
     if answers
         .iter()
         .any(|answer| matches!(answer, Answer::Pending(_)))
