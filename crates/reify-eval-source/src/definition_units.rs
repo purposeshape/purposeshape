@@ -24,14 +24,15 @@ use crate::subject_reads::{self, SubjectCheck};
 use crate::unit::{PendingUnit, Reader, Unit, Units};
 use crate::unit_content::{self, FunctionContents};
 use crate::uses;
-use crate::value_member_reads;
+use crate::value_member_reads::{self, WalkedFunctions};
 
 /// The definitions `lowered`, each with its units finished and its uses
 /// recorded. The steps of a reference may reach a definition of `stdlib`, the
 /// standard library's finished part; every definition's module is one of
 /// `modules`. A defect found typing a unit's references goes to
 /// `diagnostics`; one a specialisation's units repeat is dropped
-/// (`specialisation_reports`).
+/// (`specialisation_reports`). A read of a private `let` in the body of a
+/// function some unit reaches goes there once (`value_member_reads`).
 pub(crate) fn finish<'p, 'm>(
     lowered: Vec<LoweredDefinition>,
     stdlib: &[Definition],
@@ -87,6 +88,7 @@ pub(crate) fn finish<'p, 'm>(
     );
     let mut functions = FunctionContents::default();
     let mut reached = ReachedFunctions::default();
+    let mut walked_functions = WalkedFunctions::default();
     let units: Vec<Units> = pending
         .into_iter()
         .zip(&tables)
@@ -99,6 +101,7 @@ pub(crate) fn finish<'p, 'm>(
                     &index,
                     &mut functions,
                     &mut reached,
+                    &mut walked_functions,
                     &mut found,
                 );
                 report_unrepeated(diagnostics, found);
@@ -110,11 +113,13 @@ pub(crate) fn finish<'p, 'm>(
                     &index,
                     &mut functions,
                     &mut reached,
+                    &mut walked_functions,
                     diagnostics,
                 )
             }
         })
         .collect();
+    diagnostics.extend(walked_functions.into_reports());
     let units_by_name: HashMap<&DefinitionName, &Units> = tables
         .iter()
         .map(|(name, _, _, _)| name)
@@ -153,12 +158,23 @@ fn finished_units<'m>(
     index: &Index<'_, '_, 'm>,
     functions: &mut FunctionContents<'m>,
     reached: &mut ReachedFunctions,
+    walked_functions: &mut WalkedFunctions,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Units {
     Units::new(
         pending
             .into_iter()
-            .map(|unit| finished(unit, form, index, functions, reached, diagnostics))
+            .map(|unit| {
+                finished(
+                    unit,
+                    form,
+                    index,
+                    functions,
+                    reached,
+                    walked_functions,
+                    diagnostics,
+                )
+            })
             .collect(),
     )
 }
@@ -170,6 +186,7 @@ fn finished<'m>(
     index: &Index<'_, '_, 'm>,
     functions: &mut FunctionContents<'m>,
     reached: &mut ReachedFunctions,
+    walked_functions: &mut WalkedFunctions,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Unit {
     let PendingUnit {
@@ -214,6 +231,7 @@ fn finished<'m>(
         index.modules,
         functions,
     );
+    walked_functions.private_lets(&walked.reached, index, span);
     let sites = ConstructorSites::new(&compiled.expr, &compiled.instance_requests, constructs);
     Unit {
         content: walked.content,
