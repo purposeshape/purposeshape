@@ -1,8 +1,10 @@
 //! What a list of member values reads (PRD 5.4): the values of an
 //! instance's present subs and collections, for `children`, `members` and
-//! `descendants`, and of a collection's elements, for its value and its
-//! descendants. Each is a list of steps below the node's declarer, read in
-//! order, each read either one element or a list spliced in.
+//! `descendants` ([`of_members`]), and of a collection's elements, for its
+//! value ([`collection_value`]) and its descendants
+//! ([`collection_descendants`]). Each is a list of steps below the node's
+//! declarer, read in order, each read either one element or a list spliced
+//! in.
 //!
 //! The rules follow docs/prds/v0_6/structural-query-traversal.md §2.1, in
 //! declaration order: `children` is each sub's value and each collection's
@@ -51,38 +53,57 @@ pub(crate) fn of_members<'m>(
     )
 }
 
-/// What `query` lists of a collection whose elements are at `elements`:
-/// `children` is its value, each element's value; `descendants` is each
-/// element's value, then its descendants.
-pub(crate) fn of_elements(
-    query: InstanceQuery,
-    elements: impl IntoIterator<Item = Step>,
-) -> MemberValues {
+/// The value of a collection whose elements are at `elements`: each
+/// element's value, as one element.
+pub(crate) fn collection_value(elements: impl IntoIterator<Item = Step>) -> MemberValues {
     MemberValues(
         elements
             .into_iter()
-            .flat_map(|element| listed(query, element, Contained::Sub))
+            .map(|element| Listed::Value(value_at(&element)))
+            .collect(),
+    )
+}
+
+/// The descendants of a collection whose elements are at `elements`: each
+/// element's value, then its descendants spliced in, as `descendants` lists
+/// a sub.
+pub(crate) fn collection_descendants(elements: impl IntoIterator<Item = Step>) -> MemberValues {
+    MemberValues(
+        elements
+            .into_iter()
+            .flat_map(|element| listed(InstanceQuery::Descendants, element, Contained::Sub))
             .collect(),
     )
 }
 
 /// What `query` lists of the member at `at`, a `contained`.
 fn listed(query: InstanceQuery, at: Step, contained: Contained) -> Vec<Listed> {
-    let value = || vec![at.clone(), step_map::as_value()];
-    let below = || {
-        vec![
-            at.clone(),
-            step_map::structural_query(InstanceQuery::Descendants),
-        ]
-    };
     match (query, contained) {
         (InstanceQuery::Children, _) | (InstanceQuery::Members, Contained::Sub) => {
-            vec![Listed::Value(value())]
+            vec![Listed::Value(value_at(&at))]
         }
-        (InstanceQuery::Members, Contained::Collection) => vec![Listed::Splice(value())],
+        (InstanceQuery::Members, Contained::Collection) => vec![Listed::Splice(value_at(&at))],
         (InstanceQuery::Descendants, Contained::Sub) => {
-            vec![Listed::Value(value()), Listed::Splice(below())]
+            vec![
+                Listed::Value(value_at(&at)),
+                Listed::Splice(descendants_at(&at)),
+            ]
         }
-        (InstanceQuery::Descendants, Contained::Collection) => vec![Listed::Splice(below())],
+        (InstanceQuery::Descendants, Contained::Collection) => {
+            vec![Listed::Splice(descendants_at(&at))]
+        }
     }
+}
+
+/// The steps to the value of the node at `at`.
+fn value_at(at: &Step) -> Vec<Step> {
+    vec![at.clone(), step_map::as_value()]
+}
+
+/// The steps to the descendants of the node at `at`.
+fn descendants_at(at: &Step) -> Vec<Step> {
+    vec![
+        at.clone(),
+        step_map::structural_query(InstanceQuery::Descendants),
+    ]
 }

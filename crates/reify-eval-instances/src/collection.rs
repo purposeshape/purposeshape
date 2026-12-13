@@ -57,14 +57,13 @@ impl Kind for CollectionKind {
             }));
         }
         if *step == step_map::as_value() {
-            return Some(declarations::member_values(&member_lists::of_elements(
-                InstanceQuery::Children,
-                out.steps(),
-            )));
+            return Some(declarations::member_values(
+                &member_lists::collection_value(out.steps()),
+            ));
         }
         match step_map::structural_query_of(step) {
             Some(InstanceQuery::Descendants) => Some(declarations::member_values(
-                &member_lists::of_elements(InstanceQuery::Descendants, out.steps()),
+                &member_lists::collection_descendants(out.steps()),
             )),
             Some(InstanceQuery::Children | InstanceQuery::Members) => None,
             None => out.declaration(step),
