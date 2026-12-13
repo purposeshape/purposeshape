@@ -1356,7 +1356,7 @@ fn construct_point_or_vector(args: &[Value], expected_n: usize, is_point: bool) 
 /// keep it reachable. The producer that does is `frame3` — an [`eval_geometry`]
 /// arm, not a standalone item — which validates only that its origin is a
 /// 3-component `Value::Point` and never its dimension,
-/// together with `Frame.xy_plane` (`reify-expr`'s `frame_xy_plane`), which
+/// together with `Frame.xy_plane` (`reify-ir`'s `datum_projection::frame_plane`), which
 /// clones that origin verbatim. MEASURED, not argued:
 /// `mirror(box(10mm, 10mm, 10mm), frame3(point3(0, 0, 0), orient_identity()).xy_plane)`
 /// exits 1 naming `ox`.
