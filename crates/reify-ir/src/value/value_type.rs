@@ -820,7 +820,7 @@ impl Value {
     //
     // These methods centralise logic that previously lived as match-on-Value
     // blocks in downstream crates (builders, classifier, LSP analysis).
-    // Adding a new Value variant now only requires updating value.rs (and
+    // Adding a new Value variant now only requires updating the value module (and
     // ty.rs for the corresponding Type variant), instead of editing 4+
     // files across 4 crates.
 

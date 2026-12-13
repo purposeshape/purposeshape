@@ -1,5 +1,7 @@
-use super::display_number::{dimension_unit_label, format_display_number, format_display_number_rel};
-use super::value_type::{normalize_range_flags, user_fields, Value};
+use super::display_number::{
+    dimension_unit_label, format_display_number, format_display_number_rel,
+};
+use super::value_type::{Value, normalize_range_flags, user_fields};
 
 /// ` { name: value, … }` for an enum payload in stored order, or "" for a unit variant.
 /// Stored order is the variant's declaration order, kept on purpose: structure

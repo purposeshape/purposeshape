@@ -37,7 +37,7 @@ fn dimension_unit_label_curates_frequency_and_stiffness() {
     assert_eq!(dimension_unit_label(&DimensionVector::FREQUENCY), "Hz");
     assert_eq!(dimension_unit_label(&DimensionVector::STIFFNESS), "N/m");
     // TRANSLATIONAL_STIFFNESS is the SAME DimensionVector as STIFFNESS
-    // (dimension.rs:625/:633 — the alias row sits after "Stiffness" so
+    // (reify_core's NAMED_DIMENSIONS — the alias row sits after "Stiffness" so
     // canonical_name() keeps reporting "Stiffness"), so the alias
     // inherits the curation for free. Stated as behaviour rather than a
     // name-identity assertion: whichever name the registry is keyed on,
@@ -139,7 +139,7 @@ fn dimension_unit_label_uses_ascii_exponent_labels() {
     }
 }
 
-/// THE PRD-§10 FENCE, the value.rs twin of dimension.rs's
+/// THE PRD-§10 FENCE, the value module's twin of dimension.rs's
 /// `s1_composed_labels_keep_middot_separator`. Green before task λ (#5788)
 /// and required to STAY green after it: the ENGINEERING-NOTATION formatter
 /// keeps its superscript digits, and λ must not "finish the job" by
@@ -152,7 +152,7 @@ fn dimension_unit_label_uses_ascii_exponent_labels() {
 /// nothing to accept and nothing to normalize. PRD §10 puts the magnitude
 /// formatter explicitly out of scope.
 ///
-/// WHY this is a test and not a comment: value.rs carries 27 glyph-bearing
+/// WHY this is a test and not a comment: the value module carries 27 glyph-bearing
 /// lines, and in three places (`resolve_display_none_renders_engineering_
 /// notation_when_no_rung_fits`) a `×10ⁿ` MAGNITUDE and a curated LABEL sit
 /// on ADJACENT LINES — so the site a sweep must skip is one line from the

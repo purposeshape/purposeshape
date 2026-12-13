@@ -1,11 +1,11 @@
 use super::*;
+use crate::value::LeafQuery;
 use crate::value::test_fixtures::{
     make_affine_identity, make_axis, make_bbox, make_direction, make_direction_z, make_frame,
     make_normal_z, make_orientation_identity, make_plane, make_point3_length, make_point3_max,
     make_point3_min, make_point3_origin, make_transform, make_vector3_length, orient,
     sample_field_1d_fixture,
 };
-use crate::value::LeafQuery;
 use reify_core::hash::ContentHash;
 use reify_core::ty::SelectorKind;
 

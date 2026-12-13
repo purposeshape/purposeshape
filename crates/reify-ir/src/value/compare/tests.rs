@@ -1,15 +1,15 @@
 use super::*;
 use crate::expr::CompiledExpr;
-use crate::value::{FieldSourceKind, Satisfaction, StructureInstanceData};
-use reify_core::dimension::DimensionVector;
-use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
 use crate::value::test_fixtures::{
     make_affine_identity, make_axis, make_bbox, make_direction, make_direction_z, make_frame,
     make_normal_z, make_orientation_identity, make_plane, make_point3_length, make_point3_max,
     make_point3_min, make_point3_origin, make_range, make_transform, make_vector3_length, orient,
     sample_field_1d_fixture,
 };
+use crate::value::{FieldSourceKind, Satisfaction, StructureInstanceData};
+use reify_core::dimension::DimensionVector;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 // Boundary float values used by IEEE 754 totalOrder ordering tests.
 // All 7 values are bit-distinct; insertion order is intentionally scrambled

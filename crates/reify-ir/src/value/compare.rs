@@ -1,7 +1,7 @@
 use reify_core::hash::ContentHash;
 use reify_core::identity::ValueCellId;
 
-use super::value_type::{normalize_range_flags, user_fields, Value, ValueMap};
+use super::value_type::{Value, ValueMap, normalize_range_flags, user_fields};
 
 // ── Float ordering strategy ───────────────────────────────────────────────────
 //
@@ -116,8 +116,8 @@ impl Value {
             // tag=6; INV-5: bare-enum hash = of(&[6])+of_str(type)+of_str(variant)
             // with NO length and NO payload bytes for EMPTY payloads (preserves
             // bit-for-bit bare-enum hash — S5 pins this).  Non-empty payloads
-            // fold fields sorted by name (mirrors Value::StructureInstance at
-            // value.rs:1737-1743), giving construction-order-independent hashing.
+            // fold fields sorted by name (mirrors the Value::StructureInstance arm
+            // below), giving construction-order-independent hashing.
             Value::Enum { type_name, variant, payload } => {
                 let mut h = ContentHash::of(&[6])
                     .combine(ContentHash::of_str(type_name))
@@ -492,7 +492,7 @@ impl PartialEq for Value {
                 } else {
                     // Payload comparison is field-order-independent: sort both
                     // by field name, then compare element-wise.  Mirrors the
-                    // StructureInstance Ord pattern (value.rs:3012-3019).
+                    // StructureInstance arm of `impl Ord for Value`.
                     let mut ae: Vec<(&String, &Value)> = ap.iter().map(|(k, v)| (k, v)).collect();
                     ae.sort_by(|x, y| x.0.cmp(y.0));
                     let mut be: Vec<(&String, &Value)> = bp.iter().map(|(k, v)| (k, v)).collect();
@@ -811,8 +811,8 @@ impl Ord for Value {
                 },
             ) => {
                 // Sort both payload vecs by field name; compare lexicographically
-                // by (field_name, value) — mirrors StructureInstance Ord
-                // (value.rs:3012-3019), preserving the a==b ↔ cmp==Equal contract.
+                // by (field_name, value) — mirrors the StructureInstance arm
+                // below, preserving the a==b ↔ cmp==Equal contract.
                 let mut ae: Vec<(&String, &Value)> = ap.iter().map(|(k, v)| (k, v)).collect();
                 ae.sort_by(|x, y| x.0.cmp(y.0));
                 let mut be: Vec<(&String, &Value)> = bp.iter().map(|(k, v)| (k, v)).collect();

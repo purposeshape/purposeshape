@@ -760,7 +760,7 @@ fn value_types_in_scope() {
     // tautological — `ValueMod` is proven identical to `Value` by the
     // type-identity assertions above — and the name TABLE is pinned
     // variant-by-variant by `kind_name_is_pinned_for_every_variant` in
-    // reify-ir/src/value.rs, not here.
+    // reify-ir/src/value/value_type/tests.rs, not here.
     let _: fn(&Value) -> &'static str = Value::kind_name;
     let bb: Value = Value::BoundingBox {
         min: Box::new(Value::Undef),
