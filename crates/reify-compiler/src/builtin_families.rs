@@ -1,3 +1,11 @@
+//! The compiler's builtin-name catalogue: the name families that the typing
+//! ladder in `expr.rs` dispatches on, with their `is_*` predicates and
+//! result-type functions. A name in two families would be silently shadowed by
+//! the earlier ladder arm, so each family is a row of
+//! `unresolved_function::BUILTIN_NAME_FAMILIES`, held pairwise disjoint (bar
+//! its declared `INTENTIONAL_OVERLAPS`) by
+//! `unresolved_function::tests::builtin_name_families_are_pairwise_disjoint`.
+
 use reify_core::field_calculus::{DifferentialOp, differential_codomain};
 use reify_core::{Diagnostic, DiagnosticCode, DiagnosticLabel, DimensionVector, SourceSpan, Type};
 use reify_ir::CompiledExpr;

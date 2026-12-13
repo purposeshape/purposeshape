@@ -19,10 +19,10 @@
 //! arrives at task ω.
 //!
 //! The name list is derived from [`reify_builtins::rows`], never restated —
-//! mirroring `reify-compiler`'s
-//! `unresolved_function::tests::builtin_name_families_are_pairwise_disjoint`
-//! family list — so a row added by a later τ migration is swept automatically
-//! instead of silently escaping.
+//! mirroring the registry list of `reify-compiler`'s
+//! `unresolved_function::tests::registry_rows_and_shared_verbs_are_disjoint_from_every_family`
+//! — so a row added by a later τ migration is swept automatically instead of
+//! silently escaping.
 //!
 //! A row may be registered before its consumers migrate. Their string
 //! dispatch on its name is then ledgered under the leaf that migrates them,

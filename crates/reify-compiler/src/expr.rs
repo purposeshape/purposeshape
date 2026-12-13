@@ -3857,8 +3857,9 @@ fn compile_expr_guarded_with_expected_inner(
                         // `measure_gdt_conformance` pass keys on an explicit
                         // `actual` binding, never this default — so the
                         // INVALID-handle sentinel is inert. Pinned disjoint from
-                        // the sibling families by the builtin_families marker tests, so
-                        // this arm's position in the ladder is unobservable.
+                        // the sibling families by
+                        // `unresolved_function::tests::builtin_name_families_are_pairwise_disjoint`,
+                        // so this arm's position in the ladder is unobservable.
                         tolerancing_marker_result_type(name)
                             .expect("is_tolerancing_marker implies result type")
                     } else if is_geometry_function(name) {
