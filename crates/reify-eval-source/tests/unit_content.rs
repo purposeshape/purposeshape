@@ -1,6 +1,7 @@
 //! The content of a unit of source (docs/prds/instances-on-the-core.md
-//! section 5.2): what a unit means, which holds no definition name, seen
-//! through the second output's one entry, `compile_entry`.
+//! section 5.2): what a unit means, which holds no name of the definition
+//! the unit belongs to, and holds the definition each constructor call
+//! resolves to, seen through the second output's one entry, `compile_entry`.
 
 use std::path::Path;
 

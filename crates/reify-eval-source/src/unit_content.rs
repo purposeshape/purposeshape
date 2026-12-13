@@ -1,8 +1,11 @@
 //! What a unit of source means, as one hash: the content a unit is compared
-//! and keyed by. It holds no definition name and no source position: the
-//! compiled tree's hash covers neither, its references are local to it, and
-//! a read of the instance itself, with a trait call dispatched on it, is
-//! hashed by meaning, not by the conformer's name. It holds the body of every
+//! and keyed by. It holds no name of the definition the unit belongs to and
+//! no source position: the compiled tree's hash covers neither, its
+//! references are local to it, and a read of the instance itself, with a
+//! trait call dispatched on it, is hashed by meaning, not by the conformer's
+//! name. Each constructor call, in the unit's tree or in a function it
+//! reaches, is hashed by the definition it resolves to (its path text), since
+//! the instance it makes declares that definition. It holds the body of every
 //! function the unit reaches, since editing one changes what the unit
 //! computes (docs/prds/instances-on-the-core.md Part 11, item 5).
 
