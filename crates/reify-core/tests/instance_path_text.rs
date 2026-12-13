@@ -361,7 +361,10 @@ fn an_element_link_is_at_and_its_key_s_32_lowercase_hex_digits() {
             "Asm/open[@0123456789abcdeffedcba9876543210,0]",
             path(
                 asm(),
-                vec![PathStep::Open(Some(links(vec![wide, ChainLink::Number(0)])))],
+                vec![PathStep::Open(Some(links(vec![
+                    wide,
+                    ChainLink::Number(0),
+                ])))],
             ),
         ),
         (

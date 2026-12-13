@@ -22,7 +22,8 @@
 //! those names; no typed step names them, so a host cannot ask for one, and
 //! the reader reaches them only through a structural query. An instance a
 //! node's unit made, `/made[chain]`, is in space `made`, keyed by its
-//! chain, every index a site link (rule F has one kind of index); the list
+//! chain, every number a site link and every element of an iteration over
+//! a set an element link, by its key ([`links`]); the list
 //! of what a node made, `/made`, is a fixed child. The instance a cell opens
 //! from the value it holds, `/open`, is a fixed child; one a node's unit
 //! opens from a value met in mid-expression, `/open[chain]`, is in space
@@ -55,8 +56,8 @@
 use std::str::FromStr;
 
 use reify_core::{
-    AutoAnchor, AutoSite, AutoSiteSegment, DefinitionName, InstancePath, PathElement, PathKey,
-    PathName, PathStep,
+    AutoAnchor, AutoSite, AutoSiteSegment, CallChain, ChainLink, DefinitionName, InstancePath,
+    PathElement, PathKey, PathName, PathStep,
 };
 use reify_eval_core::{Link, Root, Space, Step, StepKey};
 use reify_eval_source::InstanceQuery;
@@ -173,8 +174,8 @@ pub(crate) fn made_list() -> Step {
 }
 
 /// The instance a node's unit made at the call `chain` names.
-pub(crate) fn made(chain: &[u64]) -> Step {
-    Step::chain(MADE, chain.iter().map(|&index| Link::Site(index)))
+pub(crate) fn made(chain: &CallChain) -> Step {
+    Step::chain(MADE, links(chain))
 }
 
 /// The instance a cell opens from the value it holds.
@@ -184,8 +185,17 @@ pub(crate) fn open() -> Step {
 
 /// The instance a node's unit opens, from a value met in mid-expression, at
 /// the member read `chain` names.
-pub(crate) fn open_chain(chain: &[u64]) -> Step {
-    Step::chain(OPEN, chain.iter().map(|&index| Link::Site(index)))
+pub(crate) fn open_chain(chain: &CallChain) -> Step {
+    Step::chain(OPEN, links(chain))
+}
+
+/// The core links of `chain`, the one mapping of a made, an opened and an
+/// auto site's chain: a number is a site link, an element an element link.
+fn links(chain: &CallChain) -> impl Iterator<Item = Link> + '_ {
+    chain.links().iter().map(|link| match *link {
+        ChainLink::Number(number) => Link::Site(number),
+        ChainLink::Element(key) => Link::Element(key.bits()),
+    })
 }
 
 /// The solve of an instance's unknowns, which each unknown reads its
@@ -234,7 +244,7 @@ pub(crate) fn made_by(site: &AutoSite) -> Option<Vec<Step>> {
             .into_iter()
             .chain(anchor)
             .chain(argument.map(member))
-            .chain([made(chain.indices())])
+            .chain([made(chain)])
             .collect(),
     )
 }
@@ -582,10 +592,10 @@ fn step_steps(step: &PathStep) -> Option<Vec<Step>> {
         PathStep::Count(collection) => Some(vec![count(collection)]),
         PathStep::AsValue => Some(vec![as_value()]),
         PathStep::Problem => Some(vec![problem()]),
-        PathStep::Made(chain) => Some(vec![made(chain.indices())]),
+        PathStep::Made(chain) => Some(vec![made(chain)]),
         PathStep::MadeList => Some(vec![made_list()]),
         PathStep::Open(None) => Some(vec![open()]),
-        PathStep::Open(Some(chain)) => Some(vec![open_chain(chain.indices())]),
+        PathStep::Open(Some(chain)) => Some(vec![open_chain(chain)]),
         PathStep::Solves => Some(vec![solves()]),
         PathStep::Auto(site) => Some(vec![auto(site)]),
         PathStep::Purpose(k) => Some(vec![purpose(*k)]),
@@ -1155,8 +1165,8 @@ mod tests {
             Ok(vec![open_chain(&chain)])
         );
         assert_ne!(made(&chain), open_chain(&chain));
-        let element_seven = CallChain::of_links(vec![ChainLink::Element(ElementKey::new(7))])
-            .expect("one link");
+        let element_seven =
+            CallChain::of_links(vec![ChainLink::Element(ElementKey::new(7))]).expect("one link");
         assert_ne!(made(&element_seven), made(&call_chain(&[7])));
     }
 
@@ -1294,7 +1304,11 @@ mod tests {
                 None,
                 vec![argument("p"), chain(&[0]), argument("t")]
             )),
-            Some(vec![member(&name("d")), member(&name("p")), made(&call_chain(&[0]))])
+            Some(vec![
+                member(&name("d")),
+                member(&name("p")),
+                made(&call_chain(&[0]))
+            ])
         );
         assert_eq!(
             made_by(&constructor_site(

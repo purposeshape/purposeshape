@@ -37,7 +37,7 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 
-use reify_core::{PathName, PathStep, ValueCellId};
+use reify_core::{CallChain, PathName, PathStep, ValueCellId};
 use reify_eval_core::Ref;
 use reify_eval_source::{
     ConstructorAuto, Reference, ReferenceRead, ReferenceRoot, ReferenceTable, Unit,
@@ -108,12 +108,12 @@ impl Autos {
             return;
         };
         for (read, anchored) in &self.0 {
-            let named = anchored.auto.chain.indices();
+            let named = anchored.auto.chain.links();
             let given = given_alone(request, &anchored.auto.argument, read);
-            let drifted = if at.as_slice() == named {
+            let drifted = if at.links() == named {
                 !given
             } else {
-                given && at.as_slice() > named
+                given && at.links() > named
             };
             assert!(
                 !drifted,
@@ -144,7 +144,7 @@ pub(super) struct Answers<'r> {
     /// Each instance made.
     pub(super) made: &'r Made,
     /// The value of each member read of an opened value, by its chain.
-    pub(super) opened: &'r HashMap<Vec<u64>, Value>,
+    pub(super) opened: &'r HashMap<CallChain, Value>,
     /// The class of each reference answered undefined.
     pub(super) classes: &'r HashMap<ValueCellId, Class>,
 }
@@ -167,7 +167,7 @@ pub(super) struct Asked {
     /// Each make missing, in first-asked order, once a chain.
     pub(super) makes: Vec<Make>,
     /// The chain of each make answered, in asked order.
-    pub(super) answered_makes: Vec<Vec<u64>>,
+    pub(super) answered_makes: Vec<CallChain>,
     /// Each open missing, in first-asked order, once a chain.
     pub(super) opens: Vec<Open>,
     /// Whether a make was asked through an iteration over a set.
@@ -177,7 +177,7 @@ pub(super) struct Asked {
 impl Asked {
     /// The chain `at` names, for `asking`; none, recorded, where it names
     /// none.
-    fn chain<'a>(&mut self, at: &'a MadeAt, asking: Asking) -> Option<&'a Vec<u64>> {
+    fn chain<'a>(&mut self, at: &'a MadeAt, asking: Asking) -> Option<&'a CallChain> {
         let unbuilt = match (at, asking) {
             (MadeAt::Chain(chain), _) => return Some(chain),
             (MadeAt::InASetIteration, Asking::Make) => {

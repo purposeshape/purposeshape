@@ -56,10 +56,10 @@ use reify_core::{
 use reify_core::instance_path::{
     AutoAnchor as AutoAnchorMod, AutoSite as AutoSiteMod, AutoSiteSegment as AutoSiteSegmentMod,
     CallChain as CallChainMod, ChainLink as ChainLinkMod, DefinitionName as DefinitionNameMod,
-    ElementKey as ElementKeyMod,
-    InstancePath as InstancePathMod, InstancePathError as InstancePathErrorMod,
-    ModuleName as ModuleNameMod, PathElement as PathElementMod, PathKey as PathKeyMod,
-    PathName as PathNameMod, PathStep as PathStepMod,
+    ElementKey as ElementKeyMod, InstancePath as InstancePathMod,
+    InstancePathError as InstancePathErrorMod, ModuleName as ModuleNameMod,
+    PathElement as PathElementMod, PathKey as PathKeyMod, PathName as PathNameMod,
+    PathStep as PathStepMod,
 };
 
 // ── instance_path_text ───────────────────────────────────────────────────────

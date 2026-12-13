@@ -541,6 +541,7 @@ fn steps_shown(place: &ModelPath) -> impl Iterator<Item = String> + '_ {
     let link = |link: &Link| match link {
         Link::Site(site) => site.to_string(),
         Link::Iteration(index) => format!("[{index}]"),
+        Link::Element(key) => format!("@{key:032x}"),
     };
     place.steps.iter().map(move |step| match step.key() {
         StepKey::Name(name) => name.to_string(),

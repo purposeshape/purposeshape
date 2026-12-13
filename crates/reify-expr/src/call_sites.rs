@@ -40,7 +40,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::ops::ControlFlow;
 use std::rc::Rc;
 
-use reify_core::Type;
+use reify_core::{CallChain, ChainLink, Type};
 use reify_ir::{CompiledExpr, CompiledExprKind, CompiledFunction, Value};
 
 /// The number of each site and of each member read of one tree, found by
@@ -162,7 +162,7 @@ fn is_quantifier_predicate(node: &CompiledExpr, child: &CompiledExpr) -> bool {
 pub enum MadeAt {
     /// The sites and iteration indices from the unit's tree to the call or
     /// the member read, then its own number.
-    Chain(Vec<u64>),
+    Chain(CallChain),
     /// Some iterating site on the way iterates a set, which has no order
     /// source can observe to index it by (Q-I11, esc-11203-2).
     InASetIteration,
@@ -281,7 +281,7 @@ pub(crate) struct Chain {
     links: RefCell<Vec<Link>>,
     trees: RefCell<Vec<Rc<TreeNumbers>>>,
     functions: RefCell<HashMap<*const CompiledFunction, Rc<TreeNumbers>>>,
-    asked: RefCell<BTreeSet<Vec<u64>>>,
+    asked: RefCell<BTreeSet<CallChain>>,
     /// The numbering of a body applied where no site numbers it: no sites
     /// and no member reads.
     unnumbered: Rc<TreeNumbers>,
@@ -466,8 +466,13 @@ impl Chain {
             Link::Site { number, .. } => *number,
             Link::Index(index) => *index,
         });
-        match numbers.chain([last]).collect::<Option<Vec<u64>>>() {
-            Some(chain) => MadeAt::Chain(chain),
+        let links = numbers
+            .chain([last])
+            .map(|number| number.map(ChainLink::Number));
+        match links.collect::<Option<Vec<ChainLink>>>() {
+            Some(links) => {
+                MadeAt::Chain(CallChain::of_links(links).expect("a chain ends in its own number"))
+            }
             None => MadeAt::Unnumbered,
         }
     }

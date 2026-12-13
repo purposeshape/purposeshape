@@ -67,7 +67,7 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 
-use reify_core::{Diagnostic, ValueCellId};
+use reify_core::{CallChain, Diagnostic, ValueCellId};
 use reify_eval_core::Ref;
 use reify_eval_source::{ReferenceRead, Unit};
 use reify_expr::{EvalContext, Evaluated, eval_expr_or_pending};
@@ -94,7 +94,7 @@ pub(crate) struct Rounds<'u> {
     /// Each instance made.
     made: Made,
     /// The value of each member read of an opened value, by its chain.
-    opened: HashMap<Vec<u64>, Value>,
+    opened: HashMap<CallChain, Value>,
     /// Each ref answered, in need order, once.
     read: Vec<Ref>,
     /// Each ref answered undefined, with its class.
@@ -456,6 +456,11 @@ mod tests {
         }
     }
 
+    /// The chain of these numbers.
+    fn chain(numbers: &[u64]) -> CallChain {
+        CallChain::new(numbers.to_vec()).expect("a non-empty chain")
+    }
+
     fn length(millimetres: f64) -> Value {
         Value::Scalar {
             si_value: millimetres / 1000.0,
@@ -497,7 +502,7 @@ mod tests {
              sample(fn_field(|p : Real| Plate(t: p * 1mm) == Plate(t: 2mm)), 2.0) }\n",
         );
         let (end, needs) = driven(member_unit(&definitions, "A", "s"), |_| Answered::Absent);
-        let made = step_map::made(&[]).space();
+        let made = step_map::made(&chain(&[0])).space();
         assert!(
             needs
                 .iter()
@@ -1093,7 +1098,7 @@ mod tests {
             .into_value();
         let unit = member_unit(&definitions, "A", "a");
         let area = Ref::binding(PLACE)
-            .step(step_map::open_chain(&[0]))
+            .step(step_map::open_chain(&chain(&[0])))
             .step(member_step("area"));
 
         let (end, opens) = opened_with(unit, &plate, &Answered::Value(length(40.0), None));
@@ -1172,7 +1177,7 @@ mod tests {
     /// Steps `unit`, the constructor `auto`s it writes named at the member
     /// `member`, to its end, answering each read 2 mm and each make a
     /// plate, and gives the end, every read and the chain of every make.
-    fn with_autos_of(unit: &Unit, member: &str) -> (Next, Vec<Ref>, Vec<Vec<u64>>) {
+    fn with_autos_of(unit: &Unit, member: &str) -> (Next, Vec<Ref>, Vec<CallChain>) {
         let name = PathName::new(member).expect("an identifier");
         let mut rounds = Rounds::new(unit, Some(&AutosAt::of_member(&name)));
         let plate = StructureValue::new(in_entry("Plate")).into_value();
@@ -1202,14 +1207,14 @@ mod tests {
 
     /// The core ref of the unknown of the `auto` written as the argument
     /// `argument` of the call at `chain` in the member `member`.
-    fn constructor_auto(member: &str, chain: &[u64], argument: &str) -> Ref {
+    fn constructor_auto(member: &str, numbers: &[u64], argument: &str) -> Ref {
         let site = AutoSite::new(
             AutoAnchor::Member {
                 name: PathName::new(member).expect("an identifier"),
                 key: None,
             },
             vec![
-                AutoSiteSegment::Chain(CallChain::new(chain.to_vec()).expect("an index")),
+                AutoSiteSegment::Chain(chain(numbers)),
                 AutoSiteSegment::Argument(PathName::new(argument).expect("an identifier")),
             ],
         )
@@ -1232,7 +1237,7 @@ mod tests {
         let (end, reads, makes) = with_autos_of(member_unit(&definitions, "A", "d"), "d");
         assert!(matches!(end, Next::Finished(_)), "{end:?}");
         assert_eq!(reads, [constructor_auto("d", &[1], "t")]);
-        assert_eq!(makes, [vec![1], vec![0]]);
+        assert_eq!(makes, [chain(&[1]), chain(&[0])]);
     }
 
     /// `unit` with the two elements of the list its tree is swapped: the

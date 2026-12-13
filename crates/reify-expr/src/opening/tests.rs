@@ -5,7 +5,7 @@
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
 
-use reify_core::{DimensionVector, Severity, ValueCellId};
+use reify_core::{CallChain, DimensionVector, Severity, ValueCellId};
 use reify_ir::{
     CompiledExpr, CompiledFunction, PersistentMap, StructureInstanceData, UndefCause, Value,
     ValueMap,
@@ -183,11 +183,16 @@ fn pending_eval(compiled: &Compiled, member: &str, reader: &StubReader) -> Evalu
     eval_expr_or_pending(expr, &ctx, reader)
 }
 
-fn opened(value: Value, member: &str, chain: &[u64]) -> Opened {
+/// The chain of these numbers.
+fn chain(numbers: &[u64]) -> CallChain {
+    CallChain::new(numbers.to_vec()).expect("a non-empty chain")
+}
+
+fn opened(value: Value, member: &str, numbers: &[u64]) -> Opened {
     Opened {
         value,
         member: member.to_string(),
-        at: MadeAt::Chain(chain.to_vec()),
+        at: MadeAt::Chain(chain(numbers)),
     }
 }
 
@@ -243,7 +248,10 @@ fn a_member_read_in_a_quantifier_body_opens_once_per_element_differing_in_the_in
     // The quantifier is site 0; `q.double` is the tree's member read 0.
     assert_eq!(
         reader.places(),
-        vec![MadeAt::Chain(vec![0, 0, 0]), MadeAt::Chain(vec![0, 1, 0])]
+        vec![
+            MadeAt::Chain(chain(&[0, 0, 0])),
+            MadeAt::Chain(chain(&[0, 1, 0]))
+        ]
     );
     assert_eq!(evaluated, Evaluated::Value(Value::Bool(true)));
 }

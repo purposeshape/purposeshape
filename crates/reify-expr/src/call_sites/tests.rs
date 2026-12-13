@@ -5,10 +5,15 @@
 
 use std::collections::BTreeSet;
 
-use reify_core::Type;
+use reify_core::{CallChain, Type};
 use reify_ir::{CompiledExpr, CompiledExprKind, StructureTypeId, Value, ValueMap};
 
 use super::{Chain, MadeAt};
+
+/// The chain of these numbers.
+fn chain(numbers: &[u64]) -> CallChain {
+    CallChain::new(numbers.to_vec()).expect("a non-empty chain")
+}
 
 fn plate_type() -> Type {
     Type::StructureRef("Plate".to_string())
@@ -111,7 +116,10 @@ fn a_lambda_applied_at_a_built_in_site_is_numbered_in_its_own_tree() {
     let iterated = iterated_with(Value::Int(2));
     assert_eq!(
         made_at_two_applications(&iterated, lambda_body(&iterated)),
-        vec![MadeAt::Chain(vec![1, 0, 1]), MadeAt::Chain(vec![1, 1, 1])]
+        vec![
+            MadeAt::Chain(chain(&[1, 0, 1])),
+            MadeAt::Chain(chain(&[1, 1, 1]))
+        ]
     );
 }
 
@@ -121,7 +129,10 @@ fn a_body_the_site_was_not_given_is_numbered_afresh_with_the_same_chains() {
     let fresh = lambda_body(&iterated).clone();
     assert_eq!(
         made_at_two_applications(&iterated, &fresh),
-        vec![MadeAt::Chain(vec![1, 0, 1]), MadeAt::Chain(vec![1, 1, 1])]
+        vec![
+            MadeAt::Chain(chain(&[1, 0, 1])),
+            MadeAt::Chain(chain(&[1, 1, 1]))
+        ]
     );
 }
 
@@ -191,7 +202,7 @@ fn a_set_among_a_built_in_sites_iterated_values_names_nothing_whatever_else_is_n
     }
     assert_eq!(
         made_in_built_in_over(list(), NoNumber::Nothing),
-        MadeAt::Chain(vec![1, 0, 1])
+        MadeAt::Chain(chain(&[1, 0, 1]))
     );
     for missing in [NoNumber::ALink, NoNumber::TheConstructor] {
         assert_eq!(

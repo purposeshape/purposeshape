@@ -55,7 +55,10 @@ fn a_module_name_has_at_least_one_segment() {
 #[test]
 fn a_call_chain_has_at_least_one_link() {
     assert_eq!(CallChain::new(vec![]), Err(InstancePathError::EmptyChain));
-    assert_eq!(CallChain::of_links(vec![]), Err(InstancePathError::EmptyChain));
+    assert_eq!(
+        CallChain::of_links(vec![]),
+        Err(InstancePathError::EmptyChain)
+    );
     assert_eq!(
         chain(&[2, 5]).links(),
         &[ChainLink::Number(2), ChainLink::Number(5)]
@@ -63,7 +66,9 @@ fn a_call_chain_has_at_least_one_link() {
     let element = ChainLink::Element(ElementKey::new(0xfeed));
     let links = vec![ChainLink::Number(0), element, ChainLink::Number(1)];
     assert_eq!(
-        CallChain::of_links(links.clone()).expect("three links").links(),
+        CallChain::of_links(links.clone())
+            .expect("three links")
+            .links(),
         links.as_slice()
     );
     assert_eq!(ElementKey::new(0xfeed).bits(), 0xfeed);
