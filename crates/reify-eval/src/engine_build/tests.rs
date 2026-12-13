@@ -6577,13 +6577,13 @@ structure Assembly {
                     target: GeometryHandleId(70),
                     faces: vec![],
                     angle: Value::angle(0.1),
-                    plane: GeometryHandleId(71),
+                    plane_origin: [0.0, 0.0, 0.0],
+                    plane_normal: [0.0, 0.0, 1.0],
                 },
                 expected: vec![GeometryHandleId(70)],
-                // Draft's `plane` is a reference geometry / constraint, not a
-                // parent whose sub-shapes propagate — analogous to SweepGuided's
-                // guide.
-                label: "Draft → [target] only; plane excluded (reference constraint, not a parent)",
+                // Draft's neutral plane is a datum (origin + normal), not a
+                // handle, so it can never be a parent.
+                label: "Draft → [target] only; neutral plane is a datum, not a parent",
             },
             // ── Single-profile sweep ops (path / spine excluded) ──────────────
             Case {
@@ -7261,15 +7261,23 @@ structure Assembly {
             10, 110, "ZoneSlab"
         );
 
-        // Draft.plane is a constraint, not a parent — must NOT be remapped
+        // Draft's neutral plane is a datum (origin + normal), not a handle — an
+        // unrelated handle in the map must not leak into it
         {
-            let mut op = GeometryOp::Draft { target: h(10), faces: vec![], angle: Value::angle(0.1), plane: h(20) };
+            let mut op = GeometryOp::Draft {
+                target: h(10),
+                faces: vec![],
+                angle: Value::angle(0.1),
+                plane_origin: [0.0, 0.0, -0.01],
+                plane_normal: [0.0, 0.0, 1.0],
+            };
             seen.insert(GeometryOpDiscriminants::from(&op));
             substitute_op_parents(&mut op, &make_map(&[(10, 110), (20, 220)]));
             match &op {
-                GeometryOp::Draft { target, angle, plane, .. } => {
+                GeometryOp::Draft { target, angle, plane_origin, plane_normal, .. } => {
                     assert_eq!(*target, h(110), "Draft.target must be remapped");
-                    assert_eq!(*plane, h(20), "Draft.plane must NOT be remapped (reference constraint)");
+                    assert_eq!(*plane_origin, [0.0, 0.0, -0.01], "Draft.plane_origin is a datum and must survive parent remapping unchanged");
+                    assert_eq!(*plane_normal, [0.0, 0.0, 1.0], "Draft.plane_normal is a datum and must survive parent remapping unchanged");
                     assert_eq!(*angle, Value::angle(0.1), "Draft.angle must be an ANGLE-dimensioned Value and must survive parent remapping unchanged (task 5777)");
                 }
                 _ => panic!("op must still be Draft"),
@@ -7684,7 +7692,8 @@ structure Assembly {
                     // shared with the LENGTH-semantic Chamfer/Shell/Thicken cases
                     // in this same table, so it must stay as it is (task 5777).
                     angle: Value::angle(0.1),
-                    plane: h(2),
+                    plane_origin: [0.0, 0.0, 0.0],
+                    plane_normal: [0.0, 0.0, 1.0],
                 },
                 expected: Operation::ModifyDraft,
                 label: "Draft → ModifyDraft",
