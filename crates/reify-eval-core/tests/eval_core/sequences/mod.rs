@@ -33,6 +33,7 @@ mod probe_draws;
 mod reach;
 mod reduce;
 pub(crate) mod reference;
+mod reference_loops;
 mod requirement;
 mod rng;
 pub mod seen;
