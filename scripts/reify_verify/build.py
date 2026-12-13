@@ -658,7 +658,7 @@ def _tool(phase: Phase, command, gate_path=None, guard_file=None) -> Step:
 
 STATIC_GATES = (
     Script("scripts/check-infra-classification-manifest.sh"),
-    Script("scripts/check-harness-baseline-registration.sh", ("--from-git",)),
+    Script("scripts/harness_layout.py", ("check-registration",), launcher=Launcher.PYTHON),
     Script("scripts/check-manifold-deps.sh"),
     Script("scripts/tree-sitter-generate.sh"),
     Script("scripts/tree-sitter-freshness.sh", ("ensure",)),

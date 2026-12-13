@@ -219,6 +219,14 @@ class ClassifyTests(unittest.TestCase):
             ],
         )
 
+    def test_a_python_launched_repo_script_is_preflight(self):
+        line = (
+            'export LD_LIBRARY_PATH="${REIFY_AMBIENT_LD_LIBRARY_PATH-}"; '
+            "python3 -I -B scripts/harness_layout.py check-registration"
+        )
+        (entry,) = classify([line])
+        self.assertEqual(entry, {"index": 0, "phase": "preflight", "cargo": False, "nextest": False})
+
     def test_unrecognised_line_is_other(self):
         (entry,) = classify(["echo something-new"])
         self.assertEqual(entry, {"index": 0, "phase": "other", "cargo": False, "nextest": False})
