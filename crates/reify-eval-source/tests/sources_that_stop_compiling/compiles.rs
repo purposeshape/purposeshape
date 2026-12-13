@@ -17,6 +17,13 @@ use reify_test_support::MockConstraintChecker;
 
 const STACK_BYTES: usize = 256 * 1024 * 1024;
 
+/// Which of the two compiles.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Compile {
+    Existing,
+    Second,
+}
+
 /// What a compile returned, or the message it panicked with.
 #[derive(Debug)]
 pub enum Guarded<T> {

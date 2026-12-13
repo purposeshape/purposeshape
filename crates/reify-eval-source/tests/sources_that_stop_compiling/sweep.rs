@@ -6,7 +6,7 @@ use std::path::Path;
 
 use reify_eval_source::SourceRefusal;
 
-use crate::compiles::{self, Existing, Guarded};
+use crate::compiles::{self, Compile, Existing, Guarded};
 use crate::own_diagnostics::{Attribution, Refusal};
 use crate::rulings::{Ruling, ruling};
 use crate::tracked::{self, StdlibModules};
@@ -59,6 +59,23 @@ pub struct PartOneRow {
     pub refusals: Vec<Refusal>,
 }
 
+/// A file's refusal or panic that no ruling explains.
+#[derive(Debug)]
+pub struct Unexplained {
+    pub path: String,
+    pub kind: UnexplainedKind,
+}
+
+#[derive(Debug)]
+pub enum UnexplainedKind {
+    /// An own refusal with no code, or with a code no ruling is mapped to.
+    Unmapped(Refusal),
+    /// The second output refused the program of a file the existing compile
+    /// accepts.
+    ProgramRefused(SourceRefusal),
+    Panicked { compile: Compile, message: String },
+}
+
 /// What a sweep of one repository found.
 #[derive(Debug, Default)]
 pub struct Sweep {
@@ -99,6 +116,7 @@ pub enum Outcome {
 pub struct Record {
     pub category: Category,
     pub part_one: Vec<PartOneRow>,
+    pub unexplained: Vec<Unexplained>,
 }
 
 /// Every `.ri` file `root`'s git index tracks, compiled both ways.
@@ -155,6 +173,7 @@ pub fn record(path: &str, outcome: Outcome) -> Record {
     let category = |category| Record {
         category,
         part_one: Vec::new(),
+        unexplained: Vec::new(),
     };
     let (existing, second) = match outcome {
         Outcome::Corpus => return category(Category::Corpus),
@@ -199,5 +218,6 @@ pub fn record(path: &str, outcome: Outcome) -> Record {
             Category::PartOne
         },
         part_one,
+        unexplained: Vec::new(),
     }
 }
