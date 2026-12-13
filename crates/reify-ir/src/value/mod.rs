@@ -5179,7 +5179,7 @@ mod tests {
 
         #[test]
         fn geometry_handle_ref_threads_option_kernel_handle() {
-            // (c) GeometryHandleRef::from_geometry_handle must propagate the
+            // (c) Value::as_geometry_handle_ref must propagate the
             //     Option: symbolic yields kernel_handle == None, realized yields
             //     kernel_handle == Some(GeometryHandleId(42)).
             let rr = RealizationNodeId::new("Bracket", 0);
@@ -5194,10 +5194,12 @@ mod tests {
                 upstream_values_hash: uvh,
                 kernel_handle: Some(GeometryHandleId(42)),
             };
-            let sym_ref = GeometryHandleRef::from_geometry_handle(&symbolic)
-                .expect("from_geometry_handle must return Some for Value::GeometryHandle");
-            let real_ref = GeometryHandleRef::from_geometry_handle(&realized)
-                .expect("from_geometry_handle must return Some for Value::GeometryHandle");
+            let sym_ref = symbolic
+                .as_geometry_handle_ref()
+                .expect("as_geometry_handle_ref must return Some for Value::GeometryHandle");
+            let real_ref = realized
+                .as_geometry_handle_ref()
+                .expect("as_geometry_handle_ref must return Some for Value::GeometryHandle");
             assert_eq!(
                 sym_ref.kernel_handle, None,
                 "symbolic GeometryHandleRef must have kernel_handle == None"
@@ -13045,7 +13047,7 @@ mod tests {
             }
         }
 
-        /// Build a Value::GeometryHandle for use with from_geometry_handle (realized, Some-wrapped).
+        /// Build a Value::GeometryHandle for use with as_geometry_handle_ref (realized, Some-wrapped).
         fn gh_value(entity: &str, index: u32, hash: [u8; 32], kernel_id: u64) -> Value {
             Value::GeometryHandle {
                 realization_ref: RealizationNodeId::new(entity, index),
@@ -13054,13 +13056,14 @@ mod tests {
             }
         }
 
-        // (a) GeometryHandleRef: from_geometry_handle extracts fields correctly;
+        // (a) Value::as_geometry_handle_ref extracts fields correctly;
         //     kernel_handle excluded from Value-level equality.
         #[test]
-        fn geometry_handle_ref_from_geometry_handle_extracts_fields() {
+        fn as_geometry_handle_ref_extracts_fields() {
             let v = gh_value("Bracket", 0, [7u8; 32], 42);
-            let r = GeometryHandleRef::from_geometry_handle(&v)
-                .expect("from_geometry_handle must return Some for Value::GeometryHandle");
+            let r = v
+                .as_geometry_handle_ref()
+                .expect("as_geometry_handle_ref must return Some for Value::GeometryHandle");
             assert_eq!(r.realization_ref.entity, "Bracket");
             assert_eq!(r.realization_ref.index, 0);
             assert_eq!(r.upstream_values_hash, [7u8; 32]);
@@ -13068,10 +13071,10 @@ mod tests {
         }
 
         #[test]
-        fn geometry_handle_ref_from_geometry_handle_non_gh_returns_none() {
-            // from_geometry_handle on a non-GeometryHandle variant returns None
-            assert!(GeometryHandleRef::from_geometry_handle(&Value::Real(1.0)).is_none());
-            assert!(GeometryHandleRef::from_geometry_handle(&Value::Int(0)).is_none());
+        fn as_geometry_handle_ref_is_none_for_other_variants() {
+            // as_geometry_handle_ref on a non-GeometryHandle variant returns None
+            assert!(Value::Real(1.0).as_geometry_handle_ref().is_none());
+            assert!(Value::Int(0).as_geometry_handle_ref().is_none());
         }
 
         #[test]
