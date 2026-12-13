@@ -498,5 +498,31 @@ class TestRegistration(EngineCase):
         self.assert_cannot_derive(self.registration(repo, "--base", "deadbeef"))
 
 
+# Floors, not pins: each is re-derived by `python3 scripts/harness_layout.py check`'s
+# SUMMARY line on the real checkout. `explicit` counts the crates that declare their
+# test targets (`autotests = false`): every consolidatable crate does.
+LIVE_FLOORS = {"packages": 37, "units": 45, "explicit": 5}
+
+
+def summary_counts(stdout: str) -> dict[str, int]:
+    summary = stdout.splitlines()[-1]
+    fields = dict(token.split("=", 1) for token in summary.removeprefix(SUMMARY_PREFIX).split())
+    return {key: int(value) for key, value in fields.items() if value.isdigit()}
+
+
+class TestLiveCheckout(EngineCase):
+    """BT13: the real checkout passes `check`, over a non-vacuous set of packages and units."""
+
+    def test_the_checkout_passes_check(self):
+        result = run([sys.executable, "-I", "-B", ENGINE, "check"])
+        sys.stdout.write(result.stdout)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.fail_lines(result), [])
+        self.assert_grammar(result)
+        counts = summary_counts(result.stdout)
+        for key, floor in LIVE_FLOORS.items():
+            self.assertGreaterEqual(counts[key], floor, f"{key} below its floor: {result.stdout}")
+
+
 if __name__ == "__main__":
     unittest.main()
