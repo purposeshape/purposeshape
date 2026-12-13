@@ -265,10 +265,12 @@ export const PIN_ABSENT = "absent";
 /**
  * @typedef {'outage'|'shape'|'vacuity'|'subject'|'stale'|'value'|'constraint'
  *           |'canonical'|'coverage'|'reload'|'rejection'|'read-order'} RailGateFailureGate
- *   Which gate rejected the run. Load-bearing beyond labelling: `outage`,
- *   `shape`, `vacuity` and `read-order` mean the invariant was never TESTED, while
- *   `value` and `constraint` mean it was tested and violated. A caller that cannot
+ *   Which gate rejected the run. Load-bearing beyond labelling: some kinds mean
+ *   the invariant was never TESTED (`outage`, `shape`, `vacuity`, `subject`,
+ *   `read-order`), the rest that it was tested and violated. A caller that cannot
  *   tell those apart reports a debug-tool outage as an AI-write-path regression.
+ *   {@link PRD_ROW_OF_GATE} is the one table of which is which, and of the PRD
+ *   §7 row each tested kind is evidence about.
  *
  * @typedef {object} RailGateFailure
  * @property {RailGateFailureGate} gate
@@ -279,6 +281,21 @@ export const PIN_ABSENT = "absent";
  * @property {unknown} [expected] Gate-specific; absent for `outage`, where the
  *                               tool failed and nothing was expected of its value.
  */
+
+/**
+ * The PRD §7 row every observation exercises: B1, the viewport and property
+ * panel following the AI edit. Its gates are {@link BASE_GATES}.
+ */
+export const BASE_PRD_ROW = "B1";
+
+/** The row a failure kind maps to when its reading could not be used; see {@link PRD_ROW_OF_GATE}. */
+export const NEVER_TESTED = "never-tested";
+
+/** The B1 gates {@link checkRailLengtheningGate} grades on every observation. */
+const BASE_GATES = Object.freeze(["value", "constraint", "stale"]);
+
+/** The kinds that mean the reading was unusable, so nothing was tested. `read-order` is EXTRA_GATES'. */
+const UNUSABLE_READING_GATES = Object.freeze(["outage", "shape", "vacuity", "subject"]);
 
 /** Shape-expectation tokens — see {@link SHAPE_PROSE}. */
 const ARRAY = "array";
@@ -1066,13 +1083,18 @@ export function checkReadOrder(observed) {
  * rather than the subject. It rides the same "a supplied reading is what asks to
  * be graded" mechanism because that is precisely its shape — a clean run parks
  * no marker and the row never fires.
+ *
+ * `gate` is the failure kind the row's predicate reports a violation under, and
+ * `row` the PRD §7 row that violation is evidence about — the one statement of
+ * either, from which {@link PRD_ROW_OF_GATE} and {@link PRD_ROW_OF_REQUIRES} are
+ * derived.
  */
 const EXTRA_GATES = Object.freeze({
-  sourceCanonical: { check: checkSourceCanonical, list: false },
-  fieldCoverage: { check: checkFieldCoverage, list: false },
-  idempotentReload: { check: checkIdempotentReload, list: false },
-  rejectionAtomicity: { check: checkRejectionAtomicity, list: true },
-  [READ_ORDER]: { check: checkReadOrder, list: false },
+  sourceCanonical: { check: checkSourceCanonical, list: false, gate: "canonical", row: "B2" },
+  fieldCoverage: { check: checkFieldCoverage, list: false, gate: "coverage", row: "B3" },
+  idempotentReload: { check: checkIdempotentReload, list: false, gate: "reload", row: "B5" },
+  rejectionAtomicity: { check: checkRejectionAtomicity, list: true, gate: "rejection", row: "B7" },
+  [READ_ORDER]: { check: checkReadOrder, list: false, gate: "read-order", row: NEVER_TESTED },
 });
 
 /**
@@ -1088,6 +1110,31 @@ const REQUIRABLE_ROWS = Object.freeze(Object.keys(EXTRA_GATES).filter((n) => n !
 
 /** Shape token for an unrecognised entry in `requires`. */
 const KNOWN_EXTRA = `one-of-${REQUIRABLE_ROWS.join("|")}`;
+
+/**
+ * Each name a run may promise in `requires` → the PRD §7 row it exercises.
+ * Derived from {@link EXTRA_GATES}, never kept by hand beside it.
+ */
+export const PRD_ROW_OF_REQUIRES = Object.freeze(
+  Object.fromEntries(REQUIRABLE_ROWS.map((name) => [name, EXTRA_GATES[name].row])),
+);
+
+/**
+ * Each {@link RailGateFailureGate} kind → the PRD §7 row a failure of that kind
+ * is evidence about, or {@link NEVER_TESTED}.
+ *
+ * The base gates every phase grades — the tracked cells, their freshness and the
+ * two pins — are {@link BASE_PRD_ROW}. A NEVER_TESTED kind means the reading
+ * could not be used at all (the tool failed, the payload was malformed, the scene
+ * was empty, the wrong file was graded, the reads were out of order), so it is
+ * evidence about no row, and a caller folding a run must not read any row of
+ * that observation as passing on it.
+ */
+export const PRD_ROW_OF_GATE = Object.freeze({
+  ...Object.fromEntries(BASE_GATES.map((gate) => [gate, BASE_PRD_ROW])),
+  ...Object.fromEntries(Object.values(EXTRA_GATES).map(({ gate, row }) => [gate, row])),
+  ...Object.fromEntries(UNUSABLE_READING_GATES.map((gate) => [gate, NEVER_TESTED])),
+});
 
 // ─── The verdict ─────────────────────────────────────────────────────────────
 

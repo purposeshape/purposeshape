@@ -43,7 +43,14 @@
  * or, self-launching:
  *   npm --prefix gui run test:smoke:rail-lengthening
  *
- * Exit 0 on all-pass, 1 on an asserted failure, 2 on an unexpected throw.
+ * Every phase is graded, whatever an earlier one found, and the run ends with a
+ * verdict per PRD §7 row per phase (pass | fail | untested), folded by
+ * `summarizeRailGateRun` (./railLengtheningRun.mjs). A failed READ — a tool
+ * outage, an unreadable payload, open/idle readiness — still stops the run,
+ * after printing the rows graded so far.
+ *
+ * Exit 0 when every row of every phase passed; 1 when a row was violated or
+ * left untested, or a read failed; 2 on an unexpected throw.
  */
 
 import * as fs from 'node:fs';
@@ -62,6 +69,7 @@ import {
   formatFailures,
   observeThenExtras,
 } from './railLengtheningGate.mjs';
+import { formatRunSummary, summarizeRailGateRun } from './railLengtheningRun.mjs';
 import { makeDebugRpc } from './rpcEnvelope.mjs';
 import { debugUrlForPort, resolveDebugPort, waitForServer } from './debugServerEndpoint.mjs';
 import { describeRpcFailure, openFileWithRetry } from './smokeDriverGuards.mjs';
@@ -111,16 +119,17 @@ function log(msg) {
   console.log(`[step ${stepNum}] ${msg}`);
 }
 /**
- * An ASSERTED failure — a gate row that was tested and violated — as opposed to
- * an unexpected throw. `main().catch` tells them apart and exits 1 vs 2.
+ * An ASSERTED failure — a failed read, or a run whose rows did not all pass — as
+ * opposed to an unexpected throw. `main().catch` tells them apart and exits 1
+ * vs 2.
  *
  * It is a THROW, not a `process.exit(1)`, and that is load-bearing rather than
  * stylistic: `process.exit` terminates synchronously and runs no pending
  * `finally`, so exiting here would skip `main`'s cleanup and leak a full
  * `mkdtemp` copy of `prj/printer_v01/` on every failing run — precisely the runs
  * this file's header promises to clean up after. `fail` is reachable from every
- * asserted failure (openFileWithRetry, requireLiveRead, requirePhase, the
- * extraction branch), so that was every failing run.
+ * asserted failure (openFileWithRetry, waitForIdle, requireLiveRead, the
+ * extraction branch, the end-of-run verdict), so that was every failing run.
  */
 class AssertedFailure extends Error {}
 
@@ -280,9 +289,7 @@ async function observePhase(phase, subject) {
  */
 async function gradePhase(phase, subject, gatherExtras) {
   const inputs = await observeThenExtras(() => observePhase(phase, subject), gatherExtras);
-  const verdict = checkRailLengtheningGate(inputs);
-  console.log(`  graded '${phase}': ok=${verdict.ok}`);
-  return { inputs, verdict };
+  return { inputs, verdict: checkRailLengtheningGate(inputs) };
 }
 
 /**
@@ -329,15 +336,34 @@ async function attemptRefusedWrite(subject, cellId, value) {
   return { tool: `reify_set_parameter(${cellId}, ${value})`, error: envelope, sourceBefore, sourceAfter };
 }
 
-/** Report a phase verdict, failing the run when it did not hold. */
-function requirePhase(phase, verdict) {
-  if (verdict.ok) {
-    console.log(`  OK: phase '${phase}' holds`);
+/**
+ * Append one graded phase to `run` under the label the summary reports it by,
+ * and say how it went.
+ *
+ * NOT FATAL, deliberately. A violated phase is a well-formed reading of a live
+ * engine, so the next edit's phases still mean what they claim, and stopping
+ * here would leave every later PRD row ungraded — on printer_v01 the B1
+ * freshness gate reds every phase (#6470), which used to end the run at the
+ * baseline. Only a failed READ stops the run, because after one the engine's
+ * state is unknown and later readings could not be trusted.
+ */
+function recordPhase(run, label, graded) {
+  run.push({ label, ...graded });
+  if (graded.verdict.ok) {
+    console.log(`  OK: phase '${label}' holds`);
     return;
   }
-  fail(
-    `phase '${phase}' violated:\n  - ${formatFailures(verdict.failures).join('\n  - ')}`,
+  console.log(
+    `  RED: phase '${label}' violated:\n  - ${formatFailures(graded.verdict.failures).join('\n  - ')}`,
   );
+}
+
+/** Print the per-row table for `run` under `heading`, returning the summary it rendered. */
+function reportRun(heading, run) {
+  const summary = summarizeRailGateRun(run);
+  console.log(`\n=== ${heading}: verdict per PRD §7 row (pass | fail | untested) ===`);
+  for (const line of formatRunSummary(summary)) console.log(line);
+  return summary;
 }
 
 // ─── Main ────────────────────────────────────────────────────────────────────
@@ -351,6 +377,8 @@ async function main() {
 
   const { work, subject } = copySubject();
   console.log(`  driving a COPY: ${subject}`);
+  /** Every graded phase, in order — see recordPhase. */
+  const run = [];
   try {
     // The retry budget, the `.ok` verdict and the failure wording live in
     // ./smokeDriverGuards.mjs, where vitest can cover them; a direct
@@ -375,7 +403,7 @@ async function main() {
       requires: ['fieldCoverage'],
       fieldCoverage: await rpc('engine_state'),
     }));
-    requirePhase('baseline', baseline.verdict);
+    recordPhase(run, 'baseline', baseline);
 
     // ── Edit 1: the rails overrun the frame ─────────────────────────────────
     log(`Setting ${Y_RAIL_LEN_CELL} to 1100mm via reify_set_parameter…`);
@@ -399,7 +427,7 @@ async function main() {
       requires: ['fieldCoverage'],
       fieldCoverage: await rpc('engine_state'),
     }));
-    requirePhase('after-y-rail', afterYRail.verdict);
+    recordPhase(run, 'after-y-rail', afterYRail);
 
     // ── B5: the FS watcher re-fires on the write, and must change nothing ────
     log(`Waiting past the ${WATCHER_DEBOUNCE_MS}ms watcher debounce, then re-reading…`);
@@ -410,7 +438,7 @@ async function main() {
       requires: ['idempotentReload'],
       idempotentReload: { before: afterYRail.inputs, after: reReadInputs },
     }));
-    requirePhase('after-y-rail (post-debounce)', settled.verdict);
+    recordPhase(run, 'after-y-rail (post-debounce)', settled);
 
     // ── B2: the edit landed in the SOURCE, and saving it changes nothing ─────
     log('Grading after-y-rail B2 (the literal is on disk, and the save is a no-op)…');
@@ -420,7 +448,7 @@ async function main() {
         [Y_RAIL_LEN_CELL]: '1100mm',
       }),
     }));
-    requirePhase('after-y-rail (B2 on disk)', onDisk.verdict);
+    recordPhase(run, 'after-y-rail (B2 on disk)', onDisk);
 
     // ── Edit 2: the frame catches up ────────────────────────────────────────
     log(`Setting ${RAIL_SPAN_CELL} to 1100mm via reify_set_parameter…`);
@@ -442,7 +470,7 @@ async function main() {
       }),
       fieldCoverage: await rpc('engine_state'),
     }));
-    requirePhase('after-rail-span', afterRailSpan.verdict);
+    recordPhase(run, 'after-rail-span', afterRailSpan);
 
     // ── B7: two refusals, neither of which may touch disk ───────────────────
     // Two DIFFERENT reasons on purpose. x_rail_len is a derived `let` with no
@@ -465,22 +493,29 @@ async function main() {
       requires: ['rejectionAtomicity'],
       rejectionAtomicity: rejections,
     }));
-    requirePhase('after-rail-span (B7 rejections)', refused.verdict);
+    recordPhase(run, 'after-rail-span (B7 rejections)', refused);
+  } catch (err) {
+    // The rows graded before the run stopped are still the record of this run.
+    reportRun('STOPPED EARLY', run);
+    throw err;
   } finally {
     // Removed whatever happened above, so a crashed run leaves no half-edited
     // copy of an engineering design behind and the next run starts clean.
     fs.rmSync(work, { recursive: true, force: true });
   }
 
+  if (!reportRun('rail-lengthening run', run).ok) {
+    fail('not every PRD row of every phase passed — see the table above');
+  }
   console.log('\n=== SMOKE PASS: smoke_rail_lengthening_e2e ===');
   process.exit(0);
 }
 
 main().catch((err) => {
-  // The two exit codes the house convention distinguishes: 1 = a row was tested
-  // and violated, 2 = the run never rendered a verdict. Routing `fail` through
-  // the same unwind as a real throw is what keeps `main`'s `finally` on the path
-  // for both.
+  // The two exit codes the house convention distinguishes: 1 = a row did not
+  // pass or a read failed, 2 = the run never rendered a verdict. Routing `fail`
+  // through the same unwind as a real throw is what keeps `main`'s `finally` on
+  // the path for both.
   if (err instanceof AssertedFailure) {
     console.error(`\nFAIL: ${err.message}`);
     process.exit(1);
