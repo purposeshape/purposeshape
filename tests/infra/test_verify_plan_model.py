@@ -54,6 +54,7 @@ from reify_verify import (  # noqa: E402
     diagnostics,
     environment,
     gatepaths,
+    jsondata,
     narrowing,
     nextest,
     policy,
@@ -83,6 +84,7 @@ from reify_verify.plan import (  # noqa: E402
     Chain,
     ConfirmRecorded,
     Guarded,
+    Launcher,
     Marker,
     NextestFlags,
     NextestRun,
@@ -167,6 +169,32 @@ class TestStepInvariants(unittest.TestCase):
     def test_a_kind_holds_a_command_it_allows(self):
         step = Step(StepKind.TOOL, Phase.OTHER, Script("scripts/x.sh"), None, None)
         self.assertEqual(render.render_step(step), f"{render.LD_SCRUB}./scripts/x.sh")
+
+
+class TestScriptLauncher(unittest.TestCase):
+    """A Script's launcher is one axis: exec it, run it under bash, or run it under an isolated python3."""
+
+    def test_exec_is_the_default(self):
+        self.assertEqual(render.render_command(Script("scripts/x.sh")), "./scripts/x.sh")
+
+    def test_bash(self):
+        self.assertEqual(
+            render.render_command(Script("scripts/x.sh", launcher=Launcher.BASH, wall="5m")),
+            f"{render.KILL_AFTER} 5m bash scripts/x.sh",
+        )
+
+    def test_python(self):
+        script = Script("scripts/x.py", ("check-registration",), launcher=Launcher.PYTHON)
+        self.assertEqual(
+            render.render_command(script), "python3 -I -B scripts/x.py check-registration"
+        )
+
+    def test_the_tagged_json_names_the_launcher(self):
+        script = Script("scripts/x.py", ("check-registration",), launcher=Launcher.PYTHON)
+        step = Step(StepKind.TOOL, Phase.OTHER, script, None, None)
+        data = jsondata.to_data(step.command, tagged=True)
+        self.assertEqual(data["type"], "Script")
+        self.assertEqual(data["launcher"], "python")
 
 
 class TestRefusedInvariant(unittest.TestCase):
