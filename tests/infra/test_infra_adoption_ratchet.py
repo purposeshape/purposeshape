@@ -29,6 +29,7 @@ KERNEL_DOUBLE_EVAL_ROW = "bespoke-kernel-double-eval"
 KERNEL_DOUBLE_GEOMETRY_ROW = "bespoke-kernel-double-geometry"
 KERNEL_DOUBLE_MESH_MORPH_ROW = "bespoke-kernel-double-mesh-morph"
 EOF_TRASH_GUARD_ROW = "eof-trash-guard-call"
+SEED_BASE_MKTEMP_ROW = "seed-base-mktemp"
 # The crate each bespoke-kernel-double row scans.
 KERNEL_DOUBLE_ROW_CRATES = {
     KERNEL_DOUBLE_EVAL_ROW: "reify-eval",
@@ -368,6 +369,26 @@ class RealManifest(TempRoot):
                       "    test_register_finalizer assert_no_shared_trash_litter",
                       '    _assert_no_shared_trash_litter "$_SHARED_TRASH_DIR" "$R8_SNAP" "$R8_STEM"',
                       '_out_clean="$(assert_no_shared_trash_litter 2>&1)"; _rc_clean=$?'):
+            with self.subTest(shape):
+                self.assertIsNone(pattern.search(shape))
+
+    def test_seed_base_mktemp_row_holds_every_infra_shell_file_at_zero(self):
+        row = self.real_row(SEED_BASE_MKTEMP_ROW)
+        self.assertEqual(row.path_glob, "tests/infra/*.sh")
+        self.assertEqual(row.ceiling, 0)
+
+    def test_seed_base_mktemp_row_matches_every_historical_base_parent(self):
+        pattern = self.real_row(SEED_BASE_MKTEMP_ROW).pattern
+        for shape in ('B_BASE_PARENT="$(mktemp -d /tmp/test-seed-B-parent-XXXXXX)"',
+                      'J5_PARENT="$(mktemp -d /tmp/test-seed-J5-parent-XXXXXX)"',
+                      'SOAK_BASE_PARENT="$(mktemp -d /tmp/test-seed-lock-soak-base-XXXXXX)"'):
+            with self.subTest(shape):
+                self.assertIsNotNone(pattern.search(shape))
+
+    def test_seed_base_mktemp_row_ignores_the_constructor_and_other_mktemps(self):
+        pattern = self.real_row(SEED_BASE_MKTEMP_ROW).pattern
+        for shape in ('R2_BASE_PARENT="$(_make_base R2)"',
+                      'STUB_DIR="$(mktemp -d /tmp/test-seed-warm-lane-stub-XXXXXX)"'):
             with self.subTest(shape):
                 self.assertIsNone(pattern.search(shape))
 
