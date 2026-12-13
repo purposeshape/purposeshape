@@ -427,14 +427,19 @@ assert "A6d: GIT_DIR exported, anchored at the MAIN checkout -> still the MAIN c
     test "$_R_POISON_MAIN" = "$FIX_MAIN"
 
 echo ""
-echo "--- A7: every canonical scrub variable, set hostile, leaves the answer unchanged ---"
+echo "--- A7: no canonical scrub variable reaches the resolver's git calls ---"
 
 # The resolver must strip the workspace's ONE list of repository-redirecting
 # variables, REIFY_GIT_ENV_SCRUB_VARS in scripts/lib_git_env_scrub.sh.  The
 # sweep reads that list from its home rather than restating it, so a widened
-# list widens the sweep with no edit here.  A6 covers the silently WRONG answer
-# (a decoy repo); this covers the silently ABSENT one: a nonexistent path in a
-# variable the resolver forgot to strip fails its git query outright.
+# list widens the sweep with no edit here.
+#
+# The ANSWER alone cannot pin that: set to a nonexistent path, only GIT_DIR,
+# GIT_COMMON_DIR and GIT_OBJECT_DIRECTORY fail the resolver's query; the other
+# five leave it answering correctly (measured, git 2.43).  So the sweep observes
+# what git RECEIVES: a PATH `git` shim records each call's GIT_* environment and
+# then execs the real git, and no member may appear in any call.  The answer is
+# still asserted, since the shim leaves git's behaviour unchanged.
 #
 # Read in a child bash with the list's source guard cleared: an inherited guard
 # would return before the list is defined.
@@ -462,20 +467,73 @@ assert "A7b: CONTROL — a hostile GIT_OBJECT_DIRECTORY really does break a raw 
              ! env GIT_OBJECT_DIRECTORY="$1" git -C "$2" rev-parse --path-format=absolute --git-common-dir >/dev/null 2>&1' \
         _ "$_HOSTILE" "$FIX_LANE"
 
+# The recording shim.  Each call appends a `--- git <args>` line, then every
+# GIT_* variable it received, then execs the real git resolved here once.
+_REAL_GIT="$(command -v git)" || _REAL_GIT=""
+_SHIM_DIR="$FIX_ROOT/git-env-shim"
+_SHIM_LOG="$FIX_ROOT/git-env-shim.log"
+mkdir -p "$_SHIM_DIR"
+{
+    printf '#!/usr/bin/env bash\n'
+    printf '_log=%q\n_git=%q\n' "$_SHIM_LOG" "$_REAL_GIT"
+    cat <<'SHIM'
+{ printf -- '--- git %s\n' "$*"; env | grep '^GIT_' || true; } >> "$_log"
+exec "$_git" "$@"
+SHIM
+} > "$_SHIM_DIR/git"
+chmod +x "$_SHIM_DIR/git"
+
+# _shim_calls — how many git calls the shim recorded since the last truncation.
+_shim_calls() {
+    grep -c '^--- git ' "$_SHIM_LOG" || true
+}
+
+# _shim_leaks — every scrub-list member the shim saw in any recorded call.
+_shim_leaks() {
+    local v
+    for v in $_SCRUB_VARS; do
+        if grep -q "^$v=" "$_SHIM_LOG"; then printf '%s ' "$v"; fi
+    done
+}
+
 _HOSTILE_ALL=()
 for _v in $_SCRUB_VARS; do
     _HOSTILE_ALL+=("$_v=$_HOSTILE")
-    _R_HOSTILE="$(_resolver_out / "$FIX_LANE" "$_v=$_HOSTILE")" || _R_HOSTILE=""
-    assert "A7c: $_v=<nonexistent path> exported, anchored at the lane -> still the MAIN checkout" \
-        test "$_R_HOSTILE" = "$FIX_MAIN"
 done
 
+# CONTROL: called directly, unscrubbed, the shim records every member it is
+# handed.  Without this, a shim that recorded nothing (or was never reached)
+# would make every leak check below pass vacuously.
+: > "$_SHIM_LOG"
+env "${_HOSTILE_ALL[@]}" PATH="$_SHIM_DIR:$PATH" git --version >/dev/null 2>&1 || true
+_SHIM_SEEN_ALL=yes
+for _v in $_SCRUB_VARS; do
+    grep -q "^$_v=" "$_SHIM_LOG" || _SHIM_SEEN_ALL=no
+done
+assert "A7b: SHIM CONTROL — the PATH git shim wraps a real git and records every scrub variable it is handed" \
+    bash -c '[ -x "$1" ] && [ "$1" != "$2" ] && [ "$3" -ge 1 ] && [ "$4" = yes ]' \
+        _ "$_REAL_GIT" "$_SHIM_DIR/git" "$(_shim_calls)" "$_SHIM_SEEN_ALL"
+
+for _v in $_SCRUB_VARS; do
+    : > "$_SHIM_LOG"
+    _R_HOSTILE="$(_resolver_out / "$FIX_LANE" "PATH=$_SHIM_DIR:$PATH" "$_v=$_HOSTILE")" \
+        || _R_HOSTILE=""
+    assert "A7c: $_v=<nonexistent path> exported, anchored at the lane -> still the MAIN checkout" \
+        test "$_R_HOSTILE" = "$FIX_MAIN"
+    assert "A7c: $_v=<nonexistent path> exported -> the resolver's git calls receive no scrub variable (leaked: $(_shim_leaks))" \
+        bash -c '[ "$1" -ge 1 ] && [ -z "$2" ]' _ "$(_shim_calls)" "$(_shim_leaks)"
+done
+
+: > "$_SHIM_LOG"
 _R_HOSTILE_ALL=""
 if [ "${#_HOSTILE_ALL[@]}" -gt 0 ]; then
-    _R_HOSTILE_ALL="$(_resolver_out / "$FIX_LANE" "${_HOSTILE_ALL[@]}")" || _R_HOSTILE_ALL=""
+    _R_HOSTILE_ALL="$(_resolver_out / "$FIX_LANE" "PATH=$_SHIM_DIR:$PATH" "${_HOSTILE_ALL[@]}")" \
+        || _R_HOSTILE_ALL=""
 fi
 assert "A7d: EVERY scrub variable exported hostile at once, anchored at the lane -> still the MAIN checkout" \
     test "$_R_HOSTILE_ALL" = "$FIX_MAIN"
+assert "A7d: EVERY scrub variable exported hostile at once -> the resolver's git calls receive none of them (leaked: $(_shim_leaks))" \
+    bash -c '[ "$1" -ge 1 ] && [ -z "$2" ]' _ "$(_shim_calls)" "$(_shim_leaks)"
 
 echo ""
 echo "--- A8: the scrub dependency is required: its absence fails loudly ---"
