@@ -8,6 +8,7 @@
 //! --test sources_that_stop_compiling -- --nocapture the_list`.
 
 mod compiles;
+mod fixture_sources;
 mod fixture_tree;
 mod meaning;
 mod own_diagnostics;

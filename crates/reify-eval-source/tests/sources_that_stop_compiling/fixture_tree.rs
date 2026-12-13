@@ -5,7 +5,7 @@ use reify_test_support::{TempDir, prefixed_tempdir};
 
 /// A repository whose index tracks each `(repo-relative path, source)` pair.
 /// No commit is made: `git ls-files` reads the index.
-pub fn fixture_repo(files: &[(&str, String)]) -> TempDir {
+pub fn fixture_repo(files: &[(&str, &str)]) -> TempDir {
     let dir = prefixed_tempdir("reify-sources-that-stop-compiling-");
     for (rel, source) in files {
         let path = dir.path().join(rel);
