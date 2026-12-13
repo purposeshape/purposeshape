@@ -5,10 +5,11 @@
 //! they showed when its prefix was walked (P0). The first mismatch ends the
 //! walk, so it is one of the shortest.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use reify_eval_core::Builder;
 
+use super::account::Account;
 use super::driver::{Driver, Played, Shown};
 use super::family::Family;
 use super::judge::{Fault, Mismatch, judged, replayed};
@@ -127,6 +128,88 @@ pub fn sessions<E>(
         of_this_length = longer;
     }
     Ok(())
+}
+
+/// What a walk plays at one number of moves after its setup: its sessions,
+/// and their distinct accounts, a session with no account counted as one
+/// of its own.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Depth {
+    pub sessions: u64,
+    pub accounts: u64,
+}
+
+/// What a walk that merged the sessions of equal accounts could save:
+/// for each number of moves after the setup, up to the walk's longest,
+/// the sessions `walk` plays and their distinct accounts. Each session is
+/// played and judged as the walk plays it, on cores with every toy kind,
+/// their runs logged, but not closed, and no session is merged.
+///
+/// # Panics
+///
+/// On the first mismatch, which it prints: the walk itself fails there.
+pub fn by_depth(walk: &Walk) -> Vec<Depth> {
+    let mut accounts = vec![Accounts::default(); walk.longest + 1];
+    let mut moves = walk.setup.clone();
+    let (mut meaning, mut reached) = (Meaning::default(), Reached::default());
+    let mut visit = |moves: &[Move]| {
+        let _printed = PrintedIfPanicking {
+            family: &walk.family,
+            moves,
+        };
+        let mut session = Session::new(&walk.family, Kinds::Logged, moves.len());
+        for step in moves {
+            let played = session.play(Step::Move(*step), &mut meaning, &mut reached);
+            played.unwrap_or_else(|mismatch| panic!("{mismatch}"));
+        }
+        let account = Account::of(&session.driver, &session.work, &session.runs);
+        accounts[moves.len() - walk.setup.len()].note(account.map(|account| account.digest()));
+        session.driver.offered(&walk.alphabet)
+    };
+    deeper(&mut moves, walk.setup.len() + walk.longest, &mut visit);
+    accounts.iter().map(Accounts::depth).collect()
+}
+
+/// Visits the session of `moves` and every session it extends by offered
+/// moves to at most `most` moves, depth first.
+fn deeper(moves: &mut Vec<Move>, most: usize, visit: &mut impl FnMut(&[Move]) -> Vec<Move>) {
+    let offered = visit(moves);
+    if moves.len() == most {
+        return;
+    }
+    for next in offered {
+        moves.push(next);
+        deeper(moves, most, visit);
+        moves.pop();
+    }
+}
+
+/// The accounts of the sessions at one depth.
+#[derive(Clone, Default)]
+struct Accounts {
+    sessions: u64,
+    digests: BTreeSet<u128>,
+    with_none: u64,
+}
+
+impl Accounts {
+    fn note(&mut self, digest: Option<u128>) {
+        self.sessions += 1;
+        match digest {
+            Some(digest) => {
+                self.digests.insert(digest);
+            }
+            None => self.with_none += 1,
+        }
+    }
+
+    fn depth(&self) -> Depth {
+        let distinct = u64::try_from(self.digests.len()).expect("a count fits u64");
+        Depth {
+            sessions: self.sessions,
+            accounts: distinct + self.with_none,
+        }
+    }
 }
 
 struct Walker<'w> {
@@ -334,10 +417,11 @@ mod tests {
 
     use reify_eval_core::{Builder, Cx, Kind, KindId, Outcome, Produced};
 
-    use super::{Walk, by_depth, sessions, walk, walk_judging_runs, walk_on};
+    use super::{Depth, Walk, by_depth, sessions, walk, walk_judging_runs, walk_on};
     use crate::sequences::seen::Seen;
     use crate::snapshot_function::driver::Driver;
     use crate::snapshot_function::families::{two_cells_apart, two_cells_one_reading_the_other};
+    use crate::snapshot_function::gate;
     use crate::snapshot_function::family::{DemandId, EditId, Rule, SnapshotNo};
     use crate::snapshot_function::judge::{Check, Fault};
     use crate::snapshot_function::moves::{Alphabet, Move, On, RequestNo, Step};
@@ -482,6 +566,36 @@ mod tests {
         for (at, depth) in depths.iter().enumerate() {
             assert!(depth.accounts >= 1, "at {at} moves: {depths:?}");
             assert!(depth.accounts <= depth.sessions, "at {at} moves: {depths:?}");
+        }
+    }
+
+    /// For the three gate walks whose sessions grow fastest with length,
+    /// at each number of moves up to two past the gate's: the sessions
+    /// played, their distinct accounts, and how many sessions each account
+    /// stands for, the most a walk that merged equal states could save
+    /// (.claude/skills/eval-core-snapshot-function/SKILL.md, "What merging
+    /// can save").
+    #[test]
+    #[ignore = "a measurement, tens of minutes of CPU: run it by hand in release with --ignored --nocapture"]
+    fn what_merging_can_save_on_three_gate_walks() {
+        let walks = [
+            ("two cells, chain", gate::two_cells_one_reading_the_other_as_a_chain()),
+            ("two cells, requests", gate::two_cells_one_reading_the_other_as_requests()),
+            ("two cells apart, budgets", gate::two_cells_apart_with_budgets()),
+        ];
+        for (name, gate_walk) in walks {
+            let gate = gate_walk.walk.longest;
+            let walk = Walk {
+                longest: gate + 2,
+                ..gate_walk.walk
+            };
+            println!("{name} (the gate walks {gate} moves):");
+            println!("  moves  sessions  accounts  sessions per account");
+            for (moves, depth) in by_depth(&walk).iter().enumerate() {
+                let per = depth.sessions as f64 / depth.accounts as f64;
+                let Depth { sessions, accounts } = depth;
+                println!("  {moves:>5}  {sessions:>8}  {accounts:>8}  {per:>20.1}");
+            }
         }
     }
 
