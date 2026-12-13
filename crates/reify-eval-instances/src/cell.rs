@@ -271,6 +271,5 @@ async fn evaluated(cx: &Cx, unit: &Unit, autos_at: Option<&AutosAt>) -> Produced
         Ended::Unsupplied(unbuilt) => {
             core_seam::failed(kind_ids::CELL, &InstanceFailure::NotBuilt(unbuilt))
         }
-        Ended::Failed(failure) => core_seam::failed(kind_ids::CELL, &failure),
     }
 }

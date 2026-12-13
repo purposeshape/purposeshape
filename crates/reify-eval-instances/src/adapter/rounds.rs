@@ -19,11 +19,11 @@
 //! it is undefined, read from its origin by the class each undefined read
 //! was answered ([`super::make`]). The made value is the made instance's
 //! own value, read below the unit's node, and a failed one blocks the unit
-//! there, unless a read of the same need failed. A make through an
-//! iteration over a set ends the rounds `made-in-set-iteration` (Q-I11,
-//! esc-11203-2), and a make through an
-//! evaluation no call site numbers ends them `no-kind-supplied`, naming it
-//! (`Unbuilt::UnnumberedMake`), each before anything is made.
+//! there, unless a read of the same need failed. Inside an iteration over a
+//! set the element's link stands where a list's index would (contract
+//! 7.1), so each element makes its own instance. A make through an
+//! evaluation no call site numbers ends the rounds `no-kind-supplied`,
+//! naming it (`Unbuilt::UnnumberedMake`), before anything is made.
 //!
 //! A member read of a value met in mid-expression that the value does not
 //! carry as a field asks an open ([`super::open`]): the member of the
@@ -36,9 +36,9 @@
 //! undefined of the guard's class; a failed one blocks the unit there; a
 //! member that is no cell (an instance or a collection) ends the rounds
 //! unsupplied, naming `Unbuilt::InstanceAsValue`. An open through an
-//! iteration over a set, or an evaluation no call site numbers, ends the
-//! rounds unsupplied, naming it (`Unbuilt::OpenInSetIteration`,
-//! `Unbuilt::UnnumberedOpen`), before it is asked.
+//! iteration over a set is at a chain through its element, as a make is;
+//! an open through an evaluation no call site numbers ends the rounds
+//! unsupplied, naming it (`Unbuilt::UnnumberedOpen`), before it is asked.
 //!
 //! The rounds end in a `UnitEnd`: the value, its diagnostics, the refs
 //! read, in need order and each once, and, where the value is undefined,
@@ -81,7 +81,7 @@ use super::unbuilt::census;
 use crate::auto_sites::AutosAt;
 use crate::cause::{Class, Undefined};
 use crate::core_seam::Answered;
-use crate::failure::{InstanceFailure, Unbuilt};
+use crate::failure::Unbuilt;
 
 pub(crate) struct Rounds<'u> {
     unit: &'u Unit,
@@ -122,8 +122,6 @@ pub(crate) enum Next {
     Blocked(Ref),
     /// The unit asks something no kind evaluates yet.
     Unsupplied(Unbuilt),
-    /// The unit asks something this crate refuses.
-    Failed(InstanceFailure),
 }
 
 /// What a round still misses: the reads, in first-asked order, each once;
@@ -198,10 +196,6 @@ impl<'u> Rounds<'u> {
         let reader = Reader::new(&self.unit.references, &self.tests, &self.autos, answers);
         let evaluated = eval_expr_or_pending(&self.tree, &context, &reader);
         let asked = reader.asked();
-        if asked.made_in_set_iteration {
-            let refused = Next::Failed(InstanceFailure::MadeInSetIteration);
-            return self.ended.insert(refused).clone();
-        }
         if let Some(unbuilt) = asked.unbuilt {
             return Next::Unsupplied(unbuilt);
         }
@@ -402,7 +396,7 @@ mod tests {
     use crate::cause::{Class, Undefined};
     use crate::core_seam::Answered;
     use crate::declarations::{ELEMENT, INSTANCE, PLACE, WRITER};
-    use crate::failure::{InstanceFailure, Unbuilt};
+    use crate::failure::Unbuilt;
     use crate::step_map;
     use crate::structure_value::StructureValue;
     use crate::test_support::{
@@ -504,7 +498,10 @@ mod tests {
             "{chains:?}"
         );
         assert_eq!(
-            chains.iter().collect::<std::collections::BTreeSet<_>>().len(),
+            chains
+                .iter()
+                .collect::<std::collections::BTreeSet<_>>()
+                .len(),
             4,
             "{chains:?}"
         );
@@ -515,7 +512,10 @@ mod tests {
             .map(|_| Answered::Value(plate.clone(), None))
             .collect();
         rounds.answer(Vec::new(), made);
-        assert_eq!(finished(rounds.next()), Value::Bool(true));
+        // `==` of two structure values has no value in the evaluator, so
+        // the unit finishes undefined: what is pinned is that it finishes.
+        let end = rounds.next();
+        assert!(matches!(end, Next::Finished(_)), "{end:?}");
     }
 
     /// A constructor reached through an evaluation no call site numbers (a

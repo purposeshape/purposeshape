@@ -213,7 +213,7 @@ impl StubReader {
             .into_iter()
             .filter_map(|a| match a.at {
                 MadeAt::Chain(chain) => Some(chain),
-                MadeAt::InASetIteration | MadeAt::Unnumbered => None,
+                MadeAt::Unnumbered => None,
             })
             .collect()
     }
@@ -581,9 +581,8 @@ fn kept_position(members: &BTreeSet<Value>, member: &Value) -> usize {
 /// and so the position the evaluator keeps it at. 1 mm is kept first in
 /// one set and second in the other.
 fn two_sets_holding(member: f64, value: fn(Value) -> Value) -> [BTreeSet<Value>; 2] {
-    let set = |members: &[f64]| -> BTreeSet<Value> {
-        members.iter().map(|&t| value(mm(t))).collect()
-    };
+    let set =
+        |members: &[f64]| -> BTreeSet<Value> { members.iter().map(|&t| value(mm(t))).collect() };
     let sets = [set(&[member, 2.0]), set(&[0.5, member, 3.0])];
     let positions = sets
         .each_ref()

@@ -58,6 +58,7 @@ pub use upstream_values_hash::realization_upstream_values_hash;
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::ops::ControlFlow;
 use std::sync::Arc;
 
 use reify_ast::QuantifierKind;
@@ -2234,26 +2235,21 @@ fn eval_quantifier(
         return Value::Undef;
     }
 
-    // Extract elements from collection (List or Set)
-    let elements: Vec<&Value> = match &coll_val {
-        Value::List(items) => items.iter().collect(),
-        Value::Set(items) => items.iter().collect(),
-        _ => return Value::Undef, // not a collection
-    };
-
-    // A make in the predicate is named by the quantifier's site and the
-    // element's index (`making`).
-    making::enter_iteration(quantifier, std::slice::from_ref(&coll_val), ctx);
-    let mut fold = QuantifierFold::new(kind);
-    for (index, elem) in elements.iter().enumerate() {
-        making::enter_element(index, ctx);
-        let pred_val = eval_pred_for_value_elem(elem, variable_id, predicate, ctx);
-        making::leave(ctx);
-        if fold.take(pred_val) && !ctx.reads_every_operand() {
-            break;
-        }
+    if !matches!(coll_val, Value::List(_) | Value::Set(_)) {
+        return Value::Undef; // not a collection
     }
-    making::leave(ctx);
+
+    // A make or an open in the predicate is named by the quantifier's site
+    // and the element's link (`making`).
+    let mut fold = QuantifierFold::new(kind);
+    making::for_each_element(quantifier, &coll_val, ctx, &mut |element| {
+        let pred_val = eval_pred_for_value_elem(element, variable_id, predicate, ctx);
+        if fold.take(pred_val) && !ctx.reads_every_operand() {
+            ControlFlow::Break(())
+        } else {
+            ControlFlow::Continue(())
+        }
+    });
     fold.outcome()
 }
 
