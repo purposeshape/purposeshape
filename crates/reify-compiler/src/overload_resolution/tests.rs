@@ -1176,10 +1176,13 @@ fn exact_tier_placeholder_arg_prefers_concrete_overload_over_generic() {
         ),
         _ => panic!("Result<Length, ?E> must resolve to the concrete overload"),
     }
+    // The concrete candidate fails tier 3 (Length is not Force inside
+    // `heads_unifiable`), so the generic is the only survivor.
     let near_miss = resolve_function_overload("f", &[res(force, ph("E"))], &fns);
     assert!(
-        !matches!(&near_miss, OverloadResolution::Resolved(m) if m.type_params.is_empty()),
-        "Result<Force, ?E> must not resolve to the concrete Result<Length, String> overload"
+        matches!(&near_miss, OverloadResolution::Resolved(m) if !m.type_params.is_empty()),
+        "Result<Force, ?E> must resolve to the generic f<T>(T), not to the concrete \
+         Result<Length, String> overload, and not to NoMatch or Ambiguous"
     );
 }
 
