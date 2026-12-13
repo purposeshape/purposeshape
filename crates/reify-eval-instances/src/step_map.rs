@@ -101,6 +101,19 @@ const SOLVES_WORD: &str = "solves";
 /// The test solver's candidates, a child its body declares.
 #[cfg(any(test, feature = "test-solver"))]
 const TEST_CANDIDATES_WORD: &str = "test-candidates";
+/// The structural query listing each sub's and collection's value.
+const CHILDREN_WORD: &str = "children";
+/// The structural query splicing a collection's elements in.
+const MEMBERS_WORD: &str = "members";
+/// The structural query listing values below, pre-order.
+const DESCENDANTS_WORD: &str = "descendants";
+
+/// The structural queries, in the order an instance declares their lists.
+const STRUCTURAL_QUERIES: [InstanceQuery; 3] = [
+    InstanceQuery::Children,
+    InstanceQuery::Members,
+    InstanceQuery::Descendants,
+];
 
 /// The member called `name`.
 pub(crate) fn member(name: &PathName) -> Step {
@@ -279,11 +292,31 @@ fn site_of_text(text: &str) -> Option<AutoSite> {
 /// descendants, of a collection.
 pub(crate) fn structural_query(query: InstanceQuery) -> Step {
     let word = match query {
-        InstanceQuery::Children => "children",
-        InstanceQuery::Members => "members",
-        InstanceQuery::Descendants => "descendants",
+        InstanceQuery::Children => CHILDREN_WORD,
+        InstanceQuery::Members => MEMBERS_WORD,
+        InstanceQuery::Descendants => DESCENDANTS_WORD,
     };
     Step::new(QUERY, StepKey::Name(word.into()))
+}
+
+/// The structural query whose list `step` is; none for a step of another
+/// space.
+pub(crate) fn structural_query_of(step: &Step) -> Option<InstanceQuery> {
+    match (step.space(), step.key()) {
+        (QUERY, StepKey::Name(word)) => match &**word {
+            CHILDREN_WORD => Some(InstanceQuery::Children),
+            MEMBERS_WORD => Some(InstanceQuery::Members),
+            DESCENDANTS_WORD => Some(InstanceQuery::Descendants),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// The lists of the structural queries, in the order an instance declares
+/// them.
+pub(crate) fn structural_query_steps() -> [Step; 3] {
+    STRUCTURAL_QUERIES.map(structural_query)
 }
 
 /// The member table of `definition`, below `defs`.

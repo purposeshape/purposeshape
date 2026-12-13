@@ -56,17 +56,19 @@ impl Kind for CollectionKind {
                 ..SummaryReads::default()
             }));
         }
-        let listed = if *step == step_map::as_value() {
-            InstanceQuery::Children
-        } else if *step == step_map::structural_query(InstanceQuery::Descendants) {
-            InstanceQuery::Descendants
-        } else {
-            return out.declaration(step);
-        };
-        Some(declarations::member_values(&member_lists::of_elements(
-            listed,
-            out.steps(),
-        )))
+        if *step == step_map::as_value() {
+            return Some(declarations::member_values(&member_lists::of_elements(
+                InstanceQuery::Children,
+                out.steps(),
+            )));
+        }
+        match step_map::structural_query_of(step) {
+            Some(InstanceQuery::Descendants) => Some(declarations::member_values(
+                &member_lists::of_elements(InstanceQuery::Descendants, out.steps()),
+            )),
+            Some(InstanceQuery::Children | InstanceQuery::Members) => None,
+            None => out.declaration(step),
+        }
     }
 
     fn steps(out: &Elements) -> impl Iterator<Item = Step> {

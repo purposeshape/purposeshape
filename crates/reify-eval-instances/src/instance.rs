@@ -274,10 +274,7 @@ impl Kind for InstanceKind {
             } = out.solve;
             return Some(declarations::solves(kind, given, in_braces));
         }
-        if let Some(query) = STRUCTURAL_QUERIES
-            .into_iter()
-            .find(|query| *step == step_map::structural_query(*query))
-        {
+        if let Some(query) = step_map::structural_query_of(step) {
             return Some(declarations::member_values(&out.own.member_values(query)));
         }
         if let Some(k) = step_map::purpose_index(step) {
@@ -340,7 +337,6 @@ impl Kind for InstanceKind {
             step_map::problem(),
             step_map::solves(),
         ];
-        let queries = STRUCTURAL_QUERIES.map(step_map::structural_query);
         let constrained = out
             .own
             .members
@@ -356,17 +352,10 @@ impl Kind for InstanceKind {
             .chain(out.guard_steps())
             .chain(out.auto_steps())
             .chain(fixed)
-            .chain(queries)
+            .chain(step_map::structural_query_steps())
             .chain(constrained)
     }
 }
-
-/// The structural queries every instance answers, each a member list.
-const STRUCTURAL_QUERIES: [InstanceQuery; 3] = [
-    InstanceQuery::Children,
-    InstanceQuery::Members,
-    InstanceQuery::Descendants,
-];
 
 impl PresentInstance {
     /// What the instance's summary reads.
