@@ -1,0 +1,7 @@
+import libs
+
+fn thick(x: Sq) -> Length { x.t }
+
+structure def S {
+    let one = 1.0
+}

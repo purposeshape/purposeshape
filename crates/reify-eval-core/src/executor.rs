@@ -43,6 +43,7 @@ use crate::nonce::Nonces;
 use crate::outcome::{Erased, Outcome};
 use crate::path_table::{PathId, PathTable};
 use crate::produced::Claim;
+use crate::reach::ResourceReach;
 use crate::ready::ReadyQueue;
 use crate::recipe::Recipe;
 use crate::record::{Answers, Reading};
@@ -180,12 +181,16 @@ impl Executor {
             counters: Counters::default(),
             events: Vec::new(),
             in_flight: InFlight::default(),
-            resources: Resources::new(),
+            resources: Resources::new(core),
         }
     }
 
-    pub fn add_resource<R: 'static>(&mut self, make: impl FnOnce() -> R + Send + 'static) {
-        self.resources.add(make);
+    pub fn add_resource<R: 'static>(
+        &mut self,
+        reach: &ResourceReach,
+        make: impl FnOnce() -> R + Send + 'static,
+    ) {
+        self.resources.add(reach, make);
     }
 
     pub fn snapshot(&mut self, inputs: impl IntoIterator<Item = (InputKey, Input)>) -> Snapshot {

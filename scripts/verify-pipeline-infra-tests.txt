@@ -112,8 +112,7 @@ tests/infra/e3_analysis_fixtures.py    tests/infra/test_e3_analysis.sh
 scripts/provision-warm-lane-fs.sh    tests/infra/test_warm_lane_pool.sh
 scripts/seed-warm-lane.sh            tests/infra/test_warm_lane_pool.sh
 # Task #4948: guards the per-lane target/ independence premise that H1's
-# intra-run-serial classification of test_reify_audit_ptodo.sh /
-# test_tree_sitter_generate_stamp.sh / test_tree_sitter_build_rs.sh silently
+# intra-run-serial classification of test_reify_audit_ptodo.sh silently
 # rests on.
 scripts/seed-warm-lane.sh            tests/infra/test_target_per_lane_independence.sh
 # Task 6889: the SUT's OWN suite. Measured gap — tests/infra/test_seed_warm_lane.sh
@@ -242,6 +241,15 @@ scripts/drop-canon-invocation-files.py  tests/infra/test_target_per_lane_indepen
 scripts/drop-canon-invocation-files.py  tests/infra/test_tree_sitter_stale_run_eviction.sh
 scripts/drop-canon-invocation-files.py  tests/infra/test_verify_ledger_lane_seed.sh
 scripts/drop-canon-invocation-files.py  tests/infra/test_hooks_armed_guard.sh
+# Task 11573: canon_cache_fixture.py's shared helpers (process_gone's reap
+# race), pinned by a .py suite behind a thin .sh wrapper. An edit to the fixture
+# also selects every suite that imports it.
+tests/infra/canon_cache_fixture.py  tests/infra/test_canon_cache_fixture.sh
+tests/infra/canon_cache_fixture.py  tests/infra/test_canon_cache_units.sh
+tests/infra/canon_cache_fixture.py  tests/infra/test_canon_run_units.sh
+tests/infra/canon_cache_fixture.py  tests/infra/test_canon_run_host.sh
+tests/infra/canon_cache_fixture.py  tests/infra/test_canon_cache_host.sh
+tests/infra/test_canon_cache_fixture.py  tests/infra/test_canon_cache_fixture.sh
 # Task 10168: tree-sitter-freshness.sh evict-stale, the promote-time removal of
 # tree-sitter-reify build-script runs whose input stamp disagrees with the
 # promoted tree, pinned by a .py suite behind a thin .sh wrapper.
@@ -1394,3 +1402,7 @@ scripts/lib_proc_reaper.sh    tests/infra/test_proc_reaper.sh
 scripts/reap-orphaned-test-binaries.sh    tests/infra/test_proc_reaper.sh
 # Task 9061: the verify planner runs this guard's `check` at plan time (selection.py::_lock_charter), so an edit to it selects the lock-charter tests (the guard, its lifecycle pins, the decompose guard) and catches an _EXTS edit made without its CANONICAL_EXTS / lcl_canonical_extensions pins (the esc-6067-3 shape) at task verify.
 scripts/lock-charter-guard.sh    tests/infra/test_lock_charter_*.sh
+# Task 9403: the harness-layout engine, the consolidatable-crate set's owner and nextest's config select its member. A consolidatable crate's Cargo.toml selects it through scripts/reify_verify/selection.py, which reads the crate set from that owner.
+scripts/harness_layout.py                tests/infra/test_harness_layout.sh
+tests/infra/harness-layout-lib.sh        tests/infra/test_harness_layout.sh
+.config/nextest.toml                     tests/infra/test_harness_layout.sh

@@ -47,10 +47,7 @@ pub(crate) fn member_of<'d>(
 
 /// The sub `sub`, as what arguments are written for.
 pub(crate) fn written_for(sub: &str) -> WrittenFor {
-    WrittenFor {
-        member: PathName::new(sub).expect("an identifier"),
-        key: None,
-    }
+    WrittenFor::member(PathName::new(sub).expect("an identifier"), None)
 }
 
 /// What the sub `sub` of the entry definition `definition` writes for its

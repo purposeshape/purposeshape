@@ -1,0 +1,8 @@
+import libb
+
+fn helper(x: Real) -> Real { x * 1000.0 }
+
+structure def S {
+    sub b = Box<ORing>()
+    let ww = b.w
+}

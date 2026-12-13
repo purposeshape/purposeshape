@@ -4,6 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 description = "Engine facade and evaluation loop for Reify"
+autotests = false
 
 [dependencies]
 workspace-feature-union.workspace = true
@@ -200,3 +201,952 @@ reify-mesh-morph = { workspace = true, features = ["testing"] }
 # tests/imported_field_smoke_e2e.rs, is itself `test-fixtures`-gated, so
 # dropping this dev-dep breaks those tests in has_openvdb builds.
 reify-kernel-openvdb = { workspace = true, features = ["test-fixtures"] }
+
+# Test targets are declared, not discovered (autotests = false): docs/contributor/harness-layout-contract.md
+[[test]]
+name = "harness_auto_resolution"
+path = "tests/harness_auto_resolution/main.rs"
+
+[[test]]
+name = "harness_cache"
+path = "tests/harness_cache/main.rs"
+
+[[test]]
+name = "harness_constraint_verdicts"
+path = "tests/harness_constraint_verdicts/main.rs"
+
+[[test]]
+name = "harness_corpus_gates"
+path = "tests/harness_corpus_gates/main.rs"
+
+[[test]]
+name = "harness_dynamics"
+path = "tests/harness_dynamics/main.rs"
+
+[[test]]
+name = "harness_engine"
+path = "tests/harness_engine/main.rs"
+
+[[test]]
+name = "harness_fea_solver_e2e"
+path = "tests/harness_fea_solver_e2e/main.rs"
+
+[[test]]
+name = "harness_geometry"
+path = "tests/harness_geometry/main.rs"
+
+[[test]]
+name = "harness_kernel_realization"
+path = "tests/harness_kernel_realization/main.rs"
+
+[[test]]
+name = "harness_mechanism"
+path = "tests/harness_mechanism/main.rs"
+
+[[test]]
+name = "harness_milestone_integration"
+path = "tests/harness_milestone_integration/main.rs"
+
+[[test]]
+name = "harness_modal"
+path = "tests/harness_modal/main.rs"
+
+[[test]]
+name = "harness_process_dfm"
+path = "tests/harness_process_dfm/main.rs"
+
+[[test]]
+name = "harness_stress_scenarios"
+path = "tests/harness_stress_scenarios/main.rs"
+
+[[test]]
+name = "harness_sweep"
+path = "tests/harness_sweep/main.rs"
+
+[[test]]
+name = "harness_tolerance"
+path = "tests/harness_tolerance/main.rs"
+
+[[test]]
+name = "harness_topology_selector"
+path = "tests/harness_topology_selector/main.rs"
+
+[[test]]
+name = "achieved_repr_tol"
+path = "tests/achieved_repr_tol.rs"
+
+[[test]]
+name = "ad_hoc_selector_smoke_tests"
+path = "tests/ad_hoc_selector_smoke_tests.rs"
+
+[[test]]
+name = "affine_apply_e2e"
+path = "tests/affine_apply_e2e.rs"
+
+[[test]]
+name = "affine_tapered_spacer_gate"
+path = "tests/affine_tapered_spacer_gate.rs"
+
+[[test]]
+name = "ambient_default_material_integration_gate"
+path = "tests/ambient_default_material_integration_gate.rs"
+
+[[test]]
+name = "annotation_materialization_eval"
+path = "tests/annotation_materialization_eval.rs"
+
+[[test]]
+name = "appearance_resolve_e2e"
+path = "tests/appearance_resolve_e2e.rs"
+
+[[test]]
+name = "apply_transform_e2e"
+path = "tests/apply_transform_e2e.rs"
+
+[[test]]
+name = "arbitrary_pattern_transform_e2e"
+path = "tests/arbitrary_pattern_transform_e2e.rs"
+
+[[test]]
+name = "as_printed_zones_test_fixtures"
+path = "tests/as_printed_zones_test_fixtures.rs"
+
+[[test]]
+name = "aspect_massive_eval"
+path = "tests/aspect_massive_eval.rs"
+
+[[test]]
+name = "assert_dag_complete_gate"
+path = "tests/assert_dag_complete_gate.rs"
+
+[[test]]
+name = "bom_report_eval"
+path = "tests/bom_report_eval.rs"
+
+[[test]]
+name = "boolean_ops_e2e"
+path = "tests/boolean_ops_e2e.rs"
+
+[[test]]
+name = "boundary2_consumer"
+path = "tests/boundary2_consumer.rs"
+
+[[test]]
+name = "boundary4_geometry"
+path = "tests/boundary4_geometry.rs"
+
+[[test]]
+name = "boundary5_engine"
+path = "tests/boundary5_engine.rs"
+
+[[test]]
+name = "cancellation_compute_dispatch"
+path = "tests/cancellation_compute_dispatch.rs"
+
+[[test]]
+name = "centered_primitives_e2e"
+path = "tests/centered_primitives_e2e.rs"
+
+[[test]]
+name = "centrality_default"
+path = "tests/centrality_default.rs"
+
+[[test]]
+name = "chained_comparison_eval"
+path = "tests/chained_comparison_eval.rs"
+
+[[test]]
+name = "chamfer_e2e"
+path = "tests/chamfer_e2e.rs"
+
+[[test]]
+name = "circular_pattern_angle"
+path = "tests/circular_pattern_angle.rs"
+
+[[test]]
+name = "collection_sub_eval"
+path = "tests/collection_sub_eval.rs"
+
+[[test]]
+name = "compile_geometry_op_characterization"
+path = "tests/compile_geometry_op_characterization.rs"
+
+[[test]]
+name = "compose_example_smoke"
+path = "tests/compose_example_smoke.rs"
+
+[[test]]
+name = "compute_contract_reexport_compat"
+path = "tests/compute_contract_reexport_compat.rs"
+
+[[test]]
+name = "compute_dispatch_registry"
+path = "tests/compute_dispatch_registry.rs"
+
+[[test]]
+name = "cone_primitive_e2e"
+path = "tests/cone_primitive_e2e.rs"
+
+[[test]]
+name = "conformance_runtime"
+path = "tests/conformance_runtime.rs"
+
+[[test]]
+name = "connect_eval"
+path = "tests/connect_eval.rs"
+
+[[test]]
+name = "constraint_def_eval"
+path = "tests/constraint_def_eval.rs"
+
+[[test]]
+name = "continuous_cost_min_example_e2e"
+path = "tests/continuous_cost_min_example_e2e.rs"
+
+[[test]]
+name = "cost_aggregation_eval"
+path = "tests/cost_aggregation_eval.rs"
+
+[[test]]
+name = "cost_robustness_tradeoff_example_e2e"
+path = "tests/cost_robustness_tradeoff_example_e2e.rs"
+
+[[test]]
+name = "cost_subtree_aggregate_eval"
+path = "tests/cost_subtree_aggregate_eval.rs"
+
+[[test]]
+name = "coupling_approximated"
+path = "tests/coupling_approximated.rs"
+
+[[test]]
+name = "cross_kernel_attribute_collision_e2e"
+path = "tests/cross_kernel_attribute_collision_e2e.rs"
+
+[[test]]
+name = "cross_kernel_handoff"
+path = "tests/cross_kernel_handoff.rs"
+
+[[test]]
+name = "cross_sub_geometry_e2e"
+path = "tests/cross_sub_geometry_e2e.rs"
+
+[[test]]
+name = "curve_constructors_e2e"
+path = "tests/curve_constructors_e2e.rs"
+
+[[test]]
+name = "datum_projection_eval_tests"
+path = "tests/datum_projection_eval_tests.rs"
+
+[[test]]
+name = "determinacy_integration_gate"
+path = "tests/determinacy_integration_gate.rs"
+
+[[test]]
+name = "determinacy_intrinsics"
+path = "tests/determinacy_intrinsics.rs"
+
+[[test]]
+name = "determinacy_predicates"
+path = "tests/determinacy_predicates.rs"
+
+[[test]]
+name = "dfm_fits_build_volume_e2e"
+path = "tests/dfm_fits_build_volume_e2e.rs"
+
+[[test]]
+name = "differential_field_ops_e2e"
+path = "tests/differential_field_ops_e2e.rs"
+
+[[test]]
+name = "dimensionless_real_arithmetic_e2e"
+path = "tests/dimensionless_real_arithmetic_e2e.rs"
+
+[[test]]
+name = "dimensionless_unification_example_e2e"
+path = "tests/dimensionless_unification_example_e2e.rs"
+
+[[test]]
+name = "drivebelt_trait_bounds"
+path = "tests/drivebelt_trait_bounds.rs"
+
+[[test]]
+name = "e2e_bracket"
+path = "tests/e2e_bracket.rs"
+
+[[test]]
+name = "e2e_meta"
+path = "tests/e2e_meta.rs"
+
+[[test]]
+name = "edit_source"
+path = "tests/edit_source.rs"
+
+[[test]]
+name = "ensure_openvdb_kernel"
+path = "tests/ensure_openvdb_kernel.rs"
+
+[[test]]
+name = "eval_instrumentation_counters"
+path = "tests/eval_instrumentation_counters.rs"
+
+[[test]]
+name = "eval_param_overrides"
+path = "tests/eval_param_overrides.rs"
+
+[[test]]
+name = "evaluate_profile_eval_e2e"
+path = "tests/evaluate_profile_eval_e2e.rs"
+
+[[test]]
+name = "extrude_e2e"
+path = "tests/extrude_e2e.rs"
+
+[[test]]
+name = "extrude_infinite_e2e"
+path = "tests/extrude_infinite_e2e.rs"
+
+[[test]]
+name = "extrude_symmetric_e2e"
+path = "tests/extrude_symmetric_e2e.rs"
+
+[[test]]
+name = "failed_propagation"
+path = "tests/failed_propagation.rs"
+
+[[test]]
+name = "fallback_recovery_e2e"
+path = "tests/fallback_recovery_e2e.rs"
+
+[[test]]
+name = "fdm_slice_e2e"
+path = "tests/fdm_slice_e2e.rs"
+
+[[test]]
+name = "feature_accessor_eval"
+path = "tests/feature_accessor_eval.rs"
+
+[[test]]
+name = "feature_datum_tests"
+path = "tests/feature_datum_tests.rs"
+
+[[test]]
+name = "feature_id_boundary_e2e"
+path = "tests/feature_id_boundary_e2e.rs"
+
+[[test]]
+name = "field_eval_tests"
+path = "tests/field_eval_tests.rs"
+
+[[test]]
+name = "field_import_provenance"
+path = "tests/field_import_provenance.rs"
+
+[[test]]
+name = "field_source_kinds_smoke"
+path = "tests/field_source_kinds_smoke.rs"
+
+[[test]]
+name = "fields_restrict_e2e"
+path = "tests/fields_restrict_e2e.rs"
+
+[[test]]
+name = "fields_stdlib_eval"
+path = "tests/fields_stdlib_eval.rs"
+
+[[test]]
+name = "fillet_curated_edges_e2e"
+path = "tests/fillet_curated_edges_e2e.rs"
+
+[[test]]
+name = "fillet_e2e"
+path = "tests/fillet_e2e.rs"
+
+[[test]]
+name = "fn_eval"
+path = "tests/fn_eval.rs"
+
+[[test]]
+name = "fn_field_example_smoke"
+path = "tests/fn_field_example_smoke.rs"
+
+[[test]]
+name = "fn_param_default_eval_tests"
+path = "tests/fn_param_default_eval_tests.rs"
+
+[[test]]
+name = "forall_runtime_re_elaboration"
+path = "tests/forall_runtime_re_elaboration.rs"
+
+[[test]]
+name = "forward_kinematics_e2e"
+path = "tests/forward_kinematics_e2e.rs"
+
+[[test]]
+name = "from_samples_example_smoke"
+path = "tests/from_samples_example_smoke.rs"
+
+[[test]]
+name = "gcode_import_eval_e2e"
+path = "tests/gcode_import_eval_e2e.rs"
+
+[[test]]
+name = "gdt_legality"
+path = "tests/gdt_legality.rs"
+
+[[test]]
+name = "generate_eval"
+path = "tests/generate_eval.rs"
+
+[[test]]
+name = "generic_enum_erasure_e2e"
+path = "tests/generic_enum_erasure_e2e.rs"
+
+[[test]]
+name = "generic_stdlib_fn_e2e"
+path = "tests/generic_stdlib_fn_e2e.rs"
+
+[[test]]
+name = "gravity_load"
+path = "tests/gravity_load.rs"
+
+[[test]]
+name = "gravity_self_weight_e2e"
+path = "tests/gravity_self_weight_e2e.rs"
+
+[[test]]
+name = "grounding_tests"
+path = "tests/grounding_tests.rs"
+
+[[test]]
+name = "guard_eval"
+path = "tests/guard_eval.rs"
+
+[[test]]
+name = "half_space_e2e"
+path = "tests/half_space_e2e.rs"
+
+[[test]]
+name = "hoist_selector_round_trip"
+path = "tests/hoist_selector_round_trip.rs"
+
+[[test]]
+name = "hoist_selector_template_lets"
+path = "tests/hoist_selector_template_lets.rs"
+
+[[test]]
+name = "implies_e2e"
+path = "tests/implies_e2e.rs"
+
+[[test]]
+name = "imported_field_e2e"
+path = "tests/imported_field_e2e.rs"
+
+[[test]]
+name = "imported_field_smoke_e2e"
+path = "tests/imported_field_smoke_e2e.rs"
+
+[[test]]
+name = "incremental"
+path = "tests/incremental.rs"
+
+[[test]]
+name = "incremental_integration"
+path = "tests/incremental_integration.rs"
+
+[[test]]
+name = "input_shape_eval_e2e"
+path = "tests/input_shape_eval_e2e.rs"
+
+[[test]]
+name = "input_shape_tots_compute_node"
+path = "tests/input_shape_tots_compute_node.rs"
+
+[[test]]
+name = "integration_corner_cases"
+path = "tests/integration_corner_cases.rs"
+
+[[test]]
+name = "integration_full_v01"
+path = "tests/integration_full_v01.rs"
+
+[[test]]
+name = "interactive_edit_loop"
+path = "tests/interactive_edit_loop.rs"
+
+[[test]]
+name = "isosurface_iso_option_e2e"
+path = "tests/isosurface_iso_option_e2e.rs"
+
+[[test]]
+name = "isosurface_wiring_e2e"
+path = "tests/isosurface_wiring_e2e.rs"
+
+[[test]]
+name = "joint_drive_expansion_boundary"
+path = "tests/joint_drive_expansion_boundary.rs"
+
+[[test]]
+name = "joint_origin_offset_e2e"
+path = "tests/joint_origin_offset_e2e.rs"
+
+[[test]]
+name = "journal"
+path = "tests/journal.rs"
+
+[[test]]
+name = "keyed_forall_eval"
+path = "tests/keyed_forall_eval.rs"
+
+[[test]]
+name = "keyed_identity_reelaboration"
+path = "tests/keyed_identity_reelaboration.rs"
+
+[[test]]
+name = "keyed_sub_eval"
+path = "tests/keyed_sub_eval.rs"
+
+[[test]]
+name = "kleene_e2e"
+path = "tests/kleene_e2e.rs"
+
+[[test]]
+name = "load_case"
+path = "tests/load_case.rs"
+
+[[test]]
+name = "loft_guided_e2e"
+path = "tests/loft_guided_e2e.rs"
+
+[[test]]
+name = "long_chain_diagnostic"
+path = "tests/long_chain_diagnostic.rs"
+
+[[test]]
+name = "m10_combined"
+path = "tests/m10_combined.rs"
+
+[[test]]
+name = "m10_geometric_types"
+path = "tests/m10_geometric_types.rs"
+
+[[test]]
+name = "m11_field_calculus"
+path = "tests/m11_field_calculus.rs"
+
+[[test]]
+name = "m11_full_integration"
+path = "tests/m11_full_integration.rs"
+
+[[test]]
+name = "m5_integration"
+path = "tests/m5_integration.rs"
+
+[[test]]
+name = "m6_data_carrying_enum"
+path = "tests/m6_data_carrying_enum.rs"
+
+[[test]]
+name = "manifold_cross_kernel_real"
+path = "tests/manifold_cross_kernel_real.rs"
+
+[[test]]
+name = "manifold_ingest_attribute_forwarding_e2e"
+path = "tests/manifold_ingest_attribute_forwarding_e2e.rs"
+
+[[test]]
+name = "match_block_decls_e2e"
+path = "tests/match_block_decls_e2e.rs"
+
+[[test]]
+name = "material_field_cancellation"
+path = "tests/material_field_cancellation.rs"
+
+[[test]]
+name = "materials_starter_library"
+path = "tests/materials_starter_library.rs"
+
+[[test]]
+name = "merged_cluster_solve"
+path = "tests/merged_cluster_solve.rs"
+
+[[test]]
+name = "mesh_contract_handoff_diagnostic"
+path = "tests/mesh_contract_handoff_diagnostic.rs"
+
+[[test]]
+name = "meta_eval_integration"
+path = "tests/meta_eval_integration.rs"
+
+[[test]]
+name = "mid_surface_fold_e2e"
+path = "tests/mid_surface_fold_e2e.rs"
+
+[[test]]
+name = "mirror_circular_value_forms_e2e"
+path = "tests/mirror_circular_value_forms_e2e.rs"
+
+[[test]]
+name = "money_acceptance_sweep_eval"
+path = "tests/money_acceptance_sweep_eval.rs"
+
+[[test]]
+name = "money_arithmetic_eval"
+path = "tests/money_arithmetic_eval.rs"
+
+[[test]]
+name = "morph_arm_e2e"
+path = "tests/morph_arm_e2e.rs"
+
+[[test]]
+name = "morph_producer_seam"
+path = "tests/morph_producer_seam.rs"
+
+[[test]]
+name = "no_stale_undef_edit_path_gate"
+path = "tests/no_stale_undef_edit_path_gate.rs"
+
+[[test]]
+name = "no_stale_undef_invariant_gate"
+path = "tests/no_stale_undef_invariant_gate.rs"
+
+[[test]]
+name = "node_traits_boundary"
+path = "tests/node_traits_boundary.rs"
+
+[[test]]
+name = "nurbs_surface_e2e"
+path = "tests/nurbs_surface_e2e.rs"
+
+[[test]]
+name = "observed_demand_measurement"
+path = "tests/observed_demand_measurement.rs"
+
+[[test]]
+name = "occurrence_eval"
+path = "tests/occurrence_eval.rs"
+
+[[test]]
+name = "offset_curve_e2e"
+path = "tests/offset_curve_e2e.rs"
+
+[[test]]
+name = "only_run_on_final_inputs_gating"
+path = "tests/only_run_on_final_inputs_gating.rs"
+
+[[test]]
+name = "opaque_state_lifecycle"
+path = "tests/opaque_state_lifecycle.rs"
+
+[[test]]
+name = "optimized_registry_tests"
+path = "tests/optimized_registry_tests.rs"
+
+[[test]]
+name = "option_recovery_map_or_e2e"
+path = "tests/option_recovery_map_or_e2e.rs"
+
+[[test]]
+name = "param_default_sibling_let_order"
+path = "tests/param_default_sibling_let_order.rs"
+
+[[test]]
+name = "parse_length_e2e"
+path = "tests/parse_length_e2e.rs"
+
+[[test]]
+name = "pattern_single_pass_e2e"
+path = "tests/pattern_single_pass_e2e.rs"
+
+[[test]]
+name = "pattern_spacing_units_e2e"
+path = "tests/pattern_spacing_units_e2e.rs"
+
+[[test]]
+name = "pinned_support"
+path = "tests/pinned_support.rs"
+
+[[test]]
+name = "pointwise_field_combinators_e2e"
+path = "tests/pointwise_field_combinators_e2e.rs"
+
+[[test]]
+name = "polymorphic_zero_eval"
+path = "tests/polymorphic_zero_eval.rs"
+
+[[test]]
+name = "ports_breadth_integration_eval"
+path = "tests/ports_breadth_integration_eval.rs"
+
+[[test]]
+name = "ports_mechanical_thread_eval"
+path = "tests/ports_mechanical_thread_eval.rs"
+
+[[test]]
+name = "pragma_override_routing"
+path = "tests/pragma_override_routing.rs"
+
+[[test]]
+name = "prelude_sub_elaboration"
+path = "tests/prelude_sub_elaboration.rs"
+
+[[test]]
+name = "pressure_load"
+path = "tests/pressure_load.rs"
+
+[[test]]
+name = "printer_print_envelope_e2e"
+path = "tests/printer_print_envelope_e2e.rs"
+
+[[test]]
+name = "printer_z_compliant_mount_e2e"
+path = "tests/printer_z_compliant_mount_e2e.rs"
+
+[[test]]
+name = "profile_2d_e2e"
+path = "tests/profile_2d_e2e.rs"
+
+[[test]]
+name = "progressive_emission"
+path = "tests/progressive_emission.rs"
+
+[[test]]
+name = "purpose_activation"
+path = "tests/purpose_activation.rs"
+
+[[test]]
+name = "qualified_access_eval"
+path = "tests/qualified_access_eval.rs"
+
+[[test]]
+name = "query_capability_gating"
+path = "tests/query_capability_gating.rs"
+
+[[test]]
+name = "r3b_carried_topology_selector_resolution"
+path = "tests/r3b_carried_topology_selector_resolution.rs"
+
+[[test]]
+name = "realization_cache_alloc"
+path = "tests/realization_cache_alloc.rs"
+
+[[test]]
+name = "realization_cache_alloc_rotating_options_hash"
+path = "tests/realization_cache_alloc_rotating_options_hash.rs"
+
+[[test]]
+name = "recursive_unfold"
+path = "tests/recursive_unfold.rs"
+
+[[test]]
+name = "region_resolution_boundary"
+path = "tests/region_resolution_boundary.rs"
+
+[[test]]
+name = "relate_mount_origin_e2e"
+path = "tests/relate_mount_origin_e2e.rs"
+
+[[test]]
+name = "relate_mounted_joint_sweep_e2e"
+path = "tests/relate_mounted_joint_sweep_e2e.rs"
+
+[[test]]
+name = "relate_solve_e2e"
+path = "tests/relate_solve_e2e.rs"
+
+[[test]]
+name = "relational_selectors_v2"
+path = "tests/relational_selectors_v2.rs"
+
+[[test]]
+name = "representation_within_assertion"
+path = "tests/representation_within_assertion.rs"
+
+[[test]]
+name = "resolution"
+path = "tests/resolution.rs"
+
+[[test]]
+name = "resolve_order"
+path = "tests/resolve_order.rs"
+
+[[test]]
+name = "rigid_mass_props_autoderive_gui_path"
+path = "tests/rigid_mass_props_autoderive_gui_path.rs"
+
+[[test]]
+name = "rigid_moment_of_inertia_autoderive_smoke"
+path = "tests/rigid_moment_of_inertia_autoderive_smoke.rs"
+
+[[test]]
+name = "robustness_floor_signal"
+path = "tests/robustness_floor_signal.rs"
+
+[[test]]
+name = "rotate_e2e"
+path = "tests/rotate_e2e.rs"
+
+[[test]]
+name = "rounded_primitives_e2e"
+path = "tests/rounded_primitives_e2e.rs"
+
+[[test]]
+name = "scale_non_uniform_e2e"
+path = "tests/scale_non_uniform_e2e.rs"
+
+[[test]]
+name = "scope_coupling"
+path = "tests/scope_coupling.rs"
+
+[[test]]
+name = "self_keyword_eval"
+path = "tests/self_keyword_eval.rs"
+
+[[test]]
+name = "snapshot_graph"
+path = "tests/snapshot_graph.rs"
+
+[[test]]
+name = "solve_elastic_static_body_e2e"
+path = "tests/solve_elastic_static_body_e2e.rs"
+
+[[test]]
+name = "solver_optimality_unproven"
+path = "tests/solver_optimality_unproven.rs"
+
+[[test]]
+name = "solver_pragma_dispatch"
+path = "tests/solver_pragma_dispatch.rs"
+
+[[test]]
+name = "solver_progress_emit_e2e"
+path = "tests/solver_progress_emit_e2e.rs"
+
+[[test]]
+name = "spatial_ops_smoke"
+path = "tests/spatial_ops_smoke.rs"
+
+[[test]]
+name = "spec_param_override_resolution"
+path = "tests/spec_param_override_resolution.rs"
+
+[[test]]
+name = "spec_shape_physical_golden"
+path = "tests/spec_shape_physical_golden.rs"
+
+[[test]]
+name = "specialization_scope_e2e"
+path = "tests/specialization_scope_e2e.rs"
+
+[[test]]
+name = "std_fields_surface_e2e"
+path = "tests/std_fields_surface_e2e.rs"
+
+[[test]]
+name = "stdlib_constants_e2e"
+path = "tests/stdlib_constants_e2e.rs"
+
+[[test]]
+name = "stdlib_doc_surface"
+path = "tests/stdlib_doc_surface.rs"
+
+[[test]]
+name = "stdlib_prelude_tests"
+path = "tests/stdlib_prelude_tests.rs"
+
+[[test]]
+name = "step_schema_e2e"
+path = "tests/step_schema_e2e.rs"
+
+[[test]]
+name = "structure_ctor_named_arg_binding"
+path = "tests/structure_ctor_named_arg_binding.rs"
+
+[[test]]
+name = "structure_in_purpose_ambient_eval"
+path = "tests/structure_in_purpose_ambient_eval.rs"
+
+[[test]]
+name = "structure_instance_e2e"
+path = "tests/structure_instance_e2e.rs"
+
+[[test]]
+name = "sub_placement_assembly_gate"
+path = "tests/sub_placement_assembly_gate.rs"
+
+[[test]]
+name = "sub_placement_surfacing"
+path = "tests/sub_placement_surfacing.rs"
+
+[[test]]
+name = "tensegrity_t0a"
+path = "tests/tensegrity_t0a.rs"
+
+[[test]]
+name = "tessellation"
+path = "tests/tessellation.rs"
+
+[[test]]
+name = "test_runner"
+path = "tests/test_runner.rs"
+
+[[test]]
+name = "thin_walled_bracket_e2e"
+path = "tests/thin_walled_bracket_e2e.rs"
+
+[[test]]
+name = "toolhead_motor_sizing_e2e"
+path = "tests/toolhead_motor_sizing_e2e.rs"
+
+[[test]]
+name = "tube_pipe_e2e"
+path = "tests/tube_pipe_e2e.rs"
+
+[[test]]
+name = "type_hygiene_integration_gate"
+path = "tests/type_hygiene_integration_gate.rs"
+
+[[test]]
+name = "underdetermined"
+path = "tests/underdetermined.rs"
+
+[[test]]
+name = "unfold_commit_parity"
+path = "tests/unfold_commit_parity.rs"
+
+[[test]]
+name = "unit_expressions_e2e"
+path = "tests/unit_expressions_e2e.rs"
+
+[[test]]
+name = "version_id_discipline_gate"
+path = "tests/version_id_discipline_gate.rs"
+
+[[test]]
+name = "volume_mesh_realization_e2e"
+path = "tests/volume_mesh_realization_e2e.rs"
+
+[[test]]
+name = "voxel_to_mesh_e2e"
+path = "tests/voxel_to_mesh_e2e.rs"
+
+[[test]]
+name = "warm_state_donation"
+path = "tests/warm_state_donation.rs"
+
+[[test]]
+name = "wedge_e2e"
+path = "tests/wedge_e2e.rs"
+
+[[test]]
+name = "zone_constructors_e2e"
+path = "tests/zone_constructors_e2e.rs"
+
+[[test]]
+name = "zone_slab_e2e"
+path = "tests/zone_slab_e2e.rs"
+
+[[test]]
+name = "zv_shaped_ramp_db_reduction"
+path = "tests/zv_shaped_ramp_db_reduction.rs"

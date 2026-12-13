@@ -18,7 +18,7 @@
 // interior mutability that does NOT participate in `PartialEq`/`Ord`/`Hash`/
 // `content_hash`. `BTreeMap<Value, _>` (notably `Value::Map`) therefore preserves
 // its ordering invariants, but `clippy::mutable_key_type` still fires. See
-// `value.rs::SampledField` for the full rationale.
+// `value/sampled_field.rs::SampledField` for the full rationale.
 #![allow(clippy::mutable_key_type)]
 
 pub mod annotation;

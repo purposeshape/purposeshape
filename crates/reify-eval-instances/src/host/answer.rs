@@ -14,6 +14,7 @@ use crate::failure::InstanceFailure;
 use crate::forall_block::BlockElements;
 use crate::forall_values::BlockValues;
 use crate::instance::PresentInstance;
+use crate::port::PortGroup;
 use crate::problem::{
     ChildInstances, GuardAt, OutsideReads, Problem, ProblemChild, ProblemUnknown, UnknownAt,
 };
@@ -24,7 +25,7 @@ use crate::verdict::{Verdict, VerdictState};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HostAnswer {
     Absent,
-    /// An instance, a collection of instances, or a forall block.
+    /// An instance, a collection of instances, a forall block, or a port.
     Present,
     /// A cell's value.
     Value(reify_ir::Value),
@@ -145,9 +146,11 @@ pub struct OutsideReadsAnswer {
     pub writer: Vec<PathName>,
 }
 
+/// A child of a problem: a sub, a collection, or a typed connect's
+/// connector, at its typed steps below the problem's instance.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChildAnswer {
-    pub member: PathName,
+    pub at: Vec<PathStep>,
     pub definition: DefinitionName,
     pub guards: Vec<Vec<PathStep>>,
     pub instances: ChildInstancesAnswer,
@@ -202,6 +205,7 @@ pub(crate) fn of_value(value: &Erased) -> HostAnswer {
         || any.is::<Elements>()
         || any.is::<BlockElements>()
         || any.is::<BlockValues>()
+        || any.is::<PortGroup>()
     {
         HostAnswer::Present
     } else if let Some(cell) = any.downcast_ref::<CellResult>() {
@@ -297,7 +301,7 @@ fn outside_answer(outside: &OutsideReads) -> OutsideReadsAnswer {
 
 fn child_answer(child: &ProblemChild) -> ChildAnswer {
     ChildAnswer {
-        member: child.member.clone(),
+        at: step_map::typed(&child.at),
         definition: child.definition.clone(),
         guards: typed_guards(&child.guards),
         instances: match &child.instances {

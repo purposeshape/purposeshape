@@ -133,10 +133,7 @@ fn application_arguments(
         "an application's arguments name no unknown with a site: {:?}",
         member.arguments
     );
-    let unnamed = WrittenFor {
-        member: purpose.clone(),
-        key: None,
-    };
+    let unnamed = WrittenFor::member(purpose.clone(), None);
     WrittenArguments::new(site.owner().clone(), unnamed, member.arguments.clone())
 }
 

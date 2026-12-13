@@ -710,10 +710,10 @@ fn ctor_conformance_one(
 // `skip_set_entries_exist_under_examples_dir` above, over the same directory
 // tree, and it reuses the same shared corpus root. A new standalone integration binary in
 // `reify-compiler` would also be a re-accretion violation of the C1 harness
-// layout contract (PRD docs/prds/merge-gate-compile-cost.md §5; gated by
-// scripts/check-harness-baseline-registration.sh) — folding it into this
-// existing compile unit adds no link to the merge gate at all, which is what
-// that ratchet is for.
+// layout contract (docs/contributor/harness-layout-contract.md: a new
+// standalone [[test]] entry is one the registration step refuses) — folding it
+// into this existing compile unit adds no link to the merge gate at all, which
+// is what that ratchet is for.
 
 /// Subdirectory of `examples/` holding the best-practices exemplar corpus.
 const CORPUS_SUBDIR: &str = "best_practices";

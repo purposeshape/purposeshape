@@ -1,0 +1,8 @@
+import libg
+
+fn helper(x: Real) -> Real { x * 1000.0 }
+
+structure def S {
+    let a = calc()
+    let b = gen(1.0)
+}

@@ -135,10 +135,10 @@ Guard: `tests/infra/test_verify_scope.sh` (VS-pos, VS-neg, VS-incl, VS-coverage,
 
 ### The harness-kLOC guard fires on a branch that grows a harness
 
-`tests/infra/test_harness_kloc_cap.sh` has no map row, because its trigger is not one artifact: it is growing a harness in a consolidatable crate (task 5328). Under `--scope branch` it is selected when the merge-base diff adds or modifies a `crates/<c>/tests/harness_*.rs` root or a file under a `harness_*/` module directory, or adds a top-level standalone `crates/<c>/tests/*.rs`. Roots and module files accept A and M: the cap measures the root plus its module directory, and a modified root is the only trace a rename-based consolidation leaves, since the diff filter drops R entries. A standalone file accepts only A, because re-accretion is an add by construction and an edit to a grandfathered file carries no signal. The crate set is read from its one owner, `tests/infra/harness-layout-lib.sh`. Branch scope only: an introducer sees the violation on their own lane in seconds instead of at the merge gate, which stays the wholesale authority, so a miss here costs latency, never coverage.
+`tests/infra/test_harness_kloc_cap.sh` has no map row, because its trigger is not one artifact: it is growing a harness in a consolidatable crate (task 5328). Under `--scope branch` it is selected when the merge-base diff adds or modifies a `crates/<c>/tests/harness_*.rs` root or a file under a `harness_*/` module directory, or adds a top-level standalone `crates/<c>/tests/*.rs`. Roots and module files accept A and M: the cap measures the root plus its module directory, and a modified root is the only trace a rename-based consolidation leaves, since the diff filter drops R entries. A standalone file accepts only A, because re-accretion is an add by construction and an edit to a grandfathered file carries no signal. The same trigger selects the harness-layout member, `tests/infra/test_harness_layout.sh`. A separate trigger, a changed `crates/<c>/Cargo.toml` of a consolidatable crate under any scope, selects that member alone: the manifest's `[[test]]` entries are the test-target list, and the kLOC guard never reads it. The crate set is read from its one owner, `tests/infra/harness-layout-lib.sh`, for both triggers, so no infra-map row restates it. The test-unit trigger is branch scope only: an introducer sees the violation on their own lane in seconds instead of at the merge gate, which stays the wholesale authority, so a miss here costs latency, never coverage.
 
-Symbol: `scripts/reify_verify/selection.py::_harness_kloc`
-Guard: `tests/infra/test_verify_scope.sh` (B-KLOC, B-KLOC-rename, B-KLOC-merge)
+Symbol: `scripts/reify_verify/selection.py::_harness_layout_triggers`
+Guard: `tests/infra/test_verify_scope.sh` (B-KLOC, B-KLOC-rename, B-KLOC-merge), `tests/infra/test_verify_narrowing_selection.py` (the consolidatable-crate scenarios)
 
 ### The cheap PTODO ratchet runs on the staged hook path
 
@@ -367,12 +367,12 @@ Guard: `tests/infra/test_verify_confirm_failed.sh`
 
 ## Lint/build side & infra emitters
 
-### The harness-layout baseline gate is diff-scoped
+### The harness-layout registration step is diff-scoped and fails closed
 
-Among the early static gates, `scripts/check-harness-baseline-registration.sh --from-git` fails fast, naming the crate and file, when **this diff** adds a standalone `crates/<c>/tests/<f>.rs` to a consolidatable crate without a matching row in `tests/infra/harness-layout-baseline.manifest` (task 5300). The kloc cap's whole-tree scan re-fires on every innocent rebaser once such drift is on `main`, and that caused a thrash. This gate derives the added-file set from the diff, so it fires only on the offending diff and leaves rebasers green. It is cheap (bash and git, no cargo) and fails open on an underivable base. Like every static gate, it is emitted only for a plan that runs the Rust family, so docs-only and frontend-only plans carry none of the static gates (a docs-only plan has no command steps at all).
+Among the early static gates, `python3 -I -B scripts/harness_layout.py check-registration` fails fast, naming the crate, the entry and its file, when **this diff** adds a standalone test target (any `[[test]]` path that is not `tests/harness_*/main.rs`) to a crate with `autotests = false` (task 9403). Membership is by path, so renaming a grandfathered standalone is refused too: the standalone set only shrinks. The step compares each package's standalone set at a base revision with the working tree, so it fires only on the offending diff and leaves rebasers green. The base is `MERGE_HEAD`'s HEAD during a merge, `HEAD^1` on a merge commit, and `merge-base main HEAD` otherwise. A base that cannot be derived is a FAIL (`reason=cannot-derive-diff`), never a silent pass. The tree side is the working tree, not the index, as it is for the cargo steps: under the hook's `--scope staged`, an unstaged `[[test]]` addition reds a commit that does not contain it, and a staged addition reverted in the working tree passes. It is cheap (Cargo.toml files through `tomllib`, and git; no cargo). Like every static gate, it is emitted only for a plan that runs the Rust family, so docs-only and frontend-only plans carry none of the static gates (a docs-only plan has no command steps at all).
 
 Symbol: `scripts/reify_verify/build.py::STATIC_GATES`
-Guard: `tests/infra/test_harness_baseline_registration_gate.sh`
+Guard: `tests/infra/test_harness_layout.sh`
 
 ### Force a tree-sitter parser rebuild before any cargo step
 

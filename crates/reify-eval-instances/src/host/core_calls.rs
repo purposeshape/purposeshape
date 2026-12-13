@@ -58,6 +58,7 @@ use crate::instance::InstanceKind;
 use crate::made_list::MadeListKind;
 use crate::member_table::MemberTableKind;
 use crate::member_values::MemberValuesKind;
+use crate::port::PortKind;
 use crate::presence::PresenceUndetermined;
 use crate::problem_node::ProblemKind;
 use crate::summary::SummaryKind;
@@ -105,6 +106,7 @@ fn this_crates_kinds() -> Result<Registered, DuplicateKind> {
         .and_then(Registered::kind::<MadeListKind>)
         .and_then(Registered::kind::<MemberTableKind>)
         .and_then(Registered::kind::<MemberValuesKind>)
+        .and_then(Registered::kind::<PortKind>)
         .and_then(Registered::kind::<ProblemKind>)
         .and_then(Registered::kind::<SummaryKind>)
         .and_then(Registered::kind::<UnknownKind>)

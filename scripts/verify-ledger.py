@@ -158,7 +158,13 @@ PHASE_RULES = (
             _contains("reify-audit binary missing"),
         ),
     ),
-    (Phase.PREFLIGHT, _matches(r"\./scripts/[\w.-]+\.sh")),
+    (
+        Phase.PREFLIGHT,
+        _any_of(
+            _matches(r"\./scripts/[\w.-]+\.sh"),
+            _matches(r"\bpython3 -I -B scripts/[\w.-]+\.py"),
+        ),
+    ),
 )
 
 

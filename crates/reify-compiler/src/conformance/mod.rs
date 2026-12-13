@@ -25,7 +25,7 @@ use std::collections::{HashMap, HashSet};
 use reify_core::{Diagnostic, Type};
 
 use crate::ambient_defaults::AmbientDefaults;
-use crate::entity::EntityDefRef;
+use crate::entity_def_ref::EntityDefRef;
 use crate::scope::CompilationScope;
 use crate::type_resolution::TypeAliasRegistry;
 use crate::types::{
