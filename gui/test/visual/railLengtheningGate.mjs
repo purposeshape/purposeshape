@@ -419,6 +419,14 @@ export function formatFailures(failures) {
           `flip across the write-tool payload (INV-GUI-2)`
         );
       case "canonical":
+        // The one canonical record about the whole file rather than a literal
+        // in it: checkSourceOnDisk's empty source.
+        if (f.expected === NON_EMPTY_STRING) {
+          return (
+            `${failurePath(f)} is ${describeValue(f.observed)} — the subject's .ri read back EMPTY ` +
+            `from disk, so whatever wrote it last truncated the design (INV-GUI-3)`
+          );
+        }
         return (
           `${failurePath(f)} is ${describeValue(f.observed)}, expected ` +
           `${describeValue(f.expected)} — the AI edit did not land in the SOURCE, so the value ` +
@@ -647,6 +655,30 @@ export function findEditableParams(source, cellNames) {
 // and the driver keeps a single decision seam and a single rendering site.
 
 /**
+ * Grade the subject's source as read from disk ({@link SUBJECT_SOURCE_ON_DISK}).
+ *
+ * A non-string is a read that could not be used (`shape`). An EMPTY string is
+ * not: the driver reads its own copy with a plain file read, so "" is what is on
+ * disk, and a write that truncated the design is the worst B2 regression there
+ * is. It is graded `canonical`, the row's own kind, rather than `shape`, which
+ * would file it under no row at all.
+ *
+ * @param {unknown} source
+ * @returns {RailGateFailure[]}
+ */
+function checkSourceOnDisk(source) {
+  if (typeof source !== "string") {
+    return [shapeFailure(SUBJECT_SOURCE_ON_DISK, "source", source, NON_EMPTY_STRING)];
+  }
+  if (source.length === 0) {
+    return [
+      { gate: "canonical", tool: SUBJECT_SOURCE_ON_DISK, field: "source", observed: source, expected: NON_EMPTY_STRING },
+    ];
+  }
+  return [];
+}
+
+/**
  * PRD §7 B2 — the AI edit is canonical ON DISK (INV-GUI-3).
  *
  * `reify_set_parameter` rewrites a param's DEFAULT LITERAL, so the assertion is
@@ -670,9 +702,8 @@ export function checkSourceCanonical(observed) {
   /** @type {RailGateFailure[]} */
   const failures = [];
 
-  if (typeof src.source !== "string" || src.source.length === 0) {
-    failures.push(shapeFailure(SUBJECT_SOURCE_ON_DISK, "source", src.source, NON_EMPTY_STRING));
-  }
+  const sourceFailures = checkSourceOnDisk(src.source);
+  failures.push(...sourceFailures);
 
   // A B2 reading with nothing to compare is a VACUITY, not a pass: without this
   // a missing, null or array-valued `expected` drops the entire literal-
@@ -685,8 +716,10 @@ export function checkSourceCanonical(observed) {
     );
   }
 
+  // Compared only on a source that was read and holds text: every literal is
+  // absent from an empty file, and listing each would bury the one cause.
   const declarations = scanDeclarations(src.source);
-  for (const [cell, want] of Object.entries(expected ?? {})) {
+  for (const [cell, want] of sourceFailures.length > 0 ? [] : Object.entries(expected ?? {})) {
     const found = declarations.get(cell);
     // One reading, three reasons it can differ: wrong literal, wrong keyword,
     // or not there at all. Reporting them in the same slot keeps the record
@@ -908,7 +941,8 @@ export function checkIdempotentReload(observed) {
  * The atomicity half needs BOTH sources to be real readings before comparing
  * them: `undefined !== undefined` is false, so a disk read that came back with
  * no `source` string graded a full B7 pass having observed the file on neither
- * side.
+ * side. An EMPTY string IS a reading (see {@link checkSourceOnDisk}), so a
+ * refusal that emptied the file is a moved source, graded `rejection`.
  *
  * @param {{tool?: unknown, error?: unknown, sourceBefore?: unknown,
  *          sourceAfter?: unknown}} observed
@@ -943,7 +977,7 @@ export function checkRejectionAtomicity(observed) {
     ["sourceBefore", src.sourceBefore],
     ["sourceAfter", src.sourceAfter],
   ])) {
-    if (typeof value !== "string" || value.length === 0) {
+    if (typeof value !== "string") {
       failures.push(shapeFailure(tool, field, value, NON_EMPTY_STRING));
       bothRead = false;
     }
@@ -1250,9 +1284,7 @@ export function checkRailLengtheningGate(inputs) {
   }
 
   // ── Gate 4: the subject's source, as read from disk ─────────────────────
-  if (typeof src.source !== "string" || src.source.length === 0) {
-    failures.push(shapeFailure(SUBJECT_SOURCE_ON_DISK, "source", src.source, NON_EMPTY_STRING));
-  }
+  failures.push(...checkSourceOnDisk(src.source));
 
   // ── Gates 5-7: the three tracked cells ──────────────────────────────────
   const cells = asObject(src.cells) ?? {};
@@ -1444,7 +1476,9 @@ function cellReading(values, cell) {
  *   `store_state`     → `{editor: {activeFile, dirtyFiles, openFiles}, …}`
  *   `demand_dispatch` → `{dispatch_by_realization, eval_set, full_scope}`
  *   `source`          → the `.ri` text itself, a plain string — no envelope,
- *                       because no tool produced it ({@link SUBJECT_SOURCE_ON_DISK})
+ *                       because no tool produced it ({@link SUBJECT_SOURCE_ON_DISK}).
+ *                       An EMPTY string is not an extraction failure: it is what
+ *                       is on disk, and the verdict grades it ({@link checkSourceOnDisk}).
  *
  * An extraction failure means the invariant was NEVER TESTED — an outage, not a
  * pass. The undefined inputs it leaves behind are what make the verdict fail
@@ -1471,7 +1505,7 @@ export function extractGateInputs(payloads) {
   const editor = store === null ? null : asObject(store["editor"]);
 
   let source;
-  if (typeof src.source !== "string" || src.source.length === 0) {
+  if (typeof src.source !== "string") {
     failures.push(shapeFailure(SUBJECT_SOURCE_ON_DISK, "source", src.source, NON_EMPTY_STRING));
   } else {
     source = src.source;

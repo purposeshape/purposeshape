@@ -69,6 +69,7 @@ import {
   PRINTER_RELPATH,
   RAIL_SPAN_CELL,
   SUBJECT_BASENAME,
+  SUBJECT_SOURCE_ON_DISK,
   X_RAIL_LEN_CELL,
   Y_RAIL_LEN_CELL,
   checkRailLengtheningGate,
@@ -201,6 +202,11 @@ function readSubjectSource(subject) {
   return fs.readFileSync(subject, 'utf8');
 }
 
+/** What took the reading a failure record names: this driver's disk read, or a debug-MCP tool. */
+function readKind(tool) {
+  return tool === SUBJECT_SOURCE_ON_DISK ? 'disk read' : `debug-MCP read (${tool})`;
+}
+
 /**
  * Abort on a failed READ, naming it as the outage it is.
  *
@@ -266,10 +272,12 @@ async function observePhase(phase, subject) {
 
   // A failed READ is not a failed INVARIANT. Extraction names the outage and
   // leaves the field undefined; grading that would append a second, misleading
-  // message under a headline blaming the AI write path.
+  // message under a headline blaming the AI write path. The headline names
+  // each failing read by what took it, so a disk read is never called a tool's.
   if (extractionFailures.length > 0) {
     const outages = extractionFailures.filter((f) => f.gate === 'outage').map((f) => f.tool);
-    const kind = outages.length > 0 ? `debug-MCP tool outage (${outages.join(', ')})` : 'debug-MCP read';
+    const reads = [...new Set(extractionFailures.map((f) => readKind(f.tool)))];
+    const kind = outages.length > 0 ? `debug-MCP tool outage (${outages.join(', ')})` : reads.join(', ');
     fail(
       `${kind} — phase '${phase}' NOT evaluated:\n  - ` +
         `${formatFailures(extractionFailures).join('\n  - ')}\n` +
