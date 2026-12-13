@@ -969,11 +969,6 @@ const EXTRAS_THUNK = "a thunk — see observeThenExtras";
 /** The {@link RailGateInputs} field a read-order problem is parked in. */
 const READ_ORDER = "readOrder";
 
-/** `err`'s message, or a description of whatever non-Error was thrown. */
-function throwReason(err) {
-  return err instanceof Error && typeof err.message === "string" ? err.message : describeValue(err);
-}
-
 /** A marker the verdict renders as a `read-order` record. */
 function readOrderMarker(field, observed) {
   return { [READ_ORDER]: { field, observed } };
@@ -1008,11 +1003,13 @@ function readOrderMarker(field, observed) {
  * can execute. `awaited-extras-literal` catches the source spelling; neither is
  * complete alone. Heuristic 10: enforced where it can be, stated where it must be.
  *
- * NEVER REJECTS, for any pair of arguments — a rejecting thunk, a non-thunk, a
- * symbol — because the caller holding the result is a live driver whose job is
- * to REPORT. Each problem becomes a {@link READ_ORDER} marker that
- * {@link checkRailLengtheningGate} turns into a `read-order` record, so the
- * disarmed spelling reds the run instead of quietly reordering it.
+ * REJECTS exactly when a thunk rejects or throws, with that thunk's own reason
+ * unchanged; a rejecting `observe` means the extras are never gathered. A thunk
+ * that ran and failed is a failed READ, which the caller classifies (the live
+ * driver stops the run), and calling it `read-order` would name the wrong
+ * subsystem. Every SPELLING problem — a non-thunk `observe` or extras — still
+ * becomes a {@link READ_ORDER} marker that {@link checkRailLengtheningGate}
+ * turns into a `read-order` record, so the disarmed spelling reds the run.
  *
  * @param {() => unknown} observe       Takes the phase's own readings.
  * @param {(() => unknown) | undefined} [gatherExtras]  Extra readings, or
@@ -1024,12 +1021,7 @@ export async function observeThenExtras(observe, gatherExtras) {
   if (typeof observe !== "function") {
     return readOrderMarker("observe", describeValue(observe));
   }
-  let inputs;
-  try {
-    inputs = await observe();
-  } catch (err) {
-    return readOrderMarker("observe", `a thunk that threw: ${throwReason(err)}`);
-  }
+  const inputs = await observe();
 
   if (gatherExtras === undefined) return { ...asObject(inputs) };
   if (typeof gatherExtras !== "function") {
@@ -1037,14 +1029,10 @@ export async function observeThenExtras(observe, gatherExtras) {
     // thunk form produces, leaving the reordering to be noticed by nobody.
     return { ...asObject(inputs), ...readOrderMarker("extras", typeof gatherExtras) };
   }
-  try {
-    // The await-then-await IS the contract. A `Promise.all` here, or hoisting
-    // either call above this line, reinstates the interleaving described above.
-    const extras = await gatherExtras();
-    return { ...asObject(inputs), ...asObject(extras) };
-  } catch (err) {
-    return { ...asObject(inputs), ...readOrderMarker("extras", `a thunk that threw: ${throwReason(err)}`) };
-  }
+  // The await-then-await IS the contract. A `Promise.all` here, or hoisting
+  // either call above this line, reinstates the interleaving described above.
+  const extras = await gatherExtras();
+  return { ...asObject(inputs), ...asObject(extras) };
 }
 
 /**
