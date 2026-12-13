@@ -52,13 +52,19 @@ pub(crate) struct Walked<'p, 'm> {
     pub(crate) unresolved_call: Option<String>,
 }
 
-/// The content of the unit whose compiled tree is `tree`, whose references
-/// are `references`, whose roots are `roots` and whose text is `text`'s,
-/// among `modules`. A function the tree reaches, calling it or through a
-/// function that does, is folded in once, in the order a depth-first walk in
-/// tree order first calls it; a call with no body here, a built-in's, is the
-/// built-in code's version. A function's content is taken from `functions`,
-/// computed there the first time any unit reaches it.
+/// The content of the unit whose named tree is `tree`, whose references are
+/// `references`, whose roots are `roots` and whose text is `text`'s, among
+/// `modules`. `tree` must be the unit's named tree, the output of
+/// [`ConstructorSites::named_in`](crate::constructor_sites::ConstructorSites::named_in):
+/// each constructor node in it names the definition it resolves to by path
+/// text, so its hash covers that definition. A reached function's body is
+/// named here, as its declaring module binds each name.
+///
+/// A function the tree reaches, calling it or through a function that does,
+/// is folded in once, in the order a depth-first walk in tree order first
+/// calls it; a call with no body here, a built-in's, is the built-in code's
+/// version. A function's content is taken from `functions`, computed there
+/// the first time any unit reaches it.
 pub(crate) fn content<'p, 'm>(
     tree: &CompiledExpr,
     references: &ReferenceTable,
@@ -119,7 +125,7 @@ impl<'m> FunctionContents<'m> {
         Rc::clone(
             self.bodies
                 .entry(ByAddress(function))
-                .or_insert_with(|| Rc::new(FunctionBody::of(&named_in(function, declaring)))),
+                .or_insert_with(|| Rc::new(FunctionBody::of(named_in(function, declaring)))),
         )
     }
 
@@ -224,20 +230,23 @@ struct FunctionBody {
 }
 
 impl FunctionBody {
-    fn of(function: &CompiledFunction) -> Self {
+    fn of(function: CompiledFunction) -> Self {
+        let CompiledFunction {
+            param_defaults,
+            body,
+            ..
+        } = function;
         Self {
-            defaults: function
-                .param_defaults
-                .iter()
-                .map(|default| default.clone().map(without_copied_members))
+            defaults: param_defaults
+                .into_iter()
+                .map(|default| default.map(without_copied_members))
                 .collect(),
-            lets: function
-                .body
+            lets: body
                 .let_bindings
-                .iter()
-                .map(|(name, value)| (name.clone(), without_copied_members(value.clone())))
+                .into_iter()
+                .map(|(name, value)| (name, without_copied_members(value)))
                 .collect(),
-            result: without_copied_members(function.body.result_expr.clone()),
+            result: without_copied_members(body.result_expr),
         }
     }
 
