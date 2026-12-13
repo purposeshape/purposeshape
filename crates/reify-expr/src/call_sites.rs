@@ -29,7 +29,9 @@
 //! application, and an element of a list, is linked by its index; an
 //! element of a set by its key ([`element_link`]), since a set has no order
 //! source can observe to index it by: inside an iteration over a set, the
-//! element stands where the index would (contract 7.1). A built-in site
+//! element stands where the index would (contract 7.1), and the elements
+//! are visited in the order of their links (`crate::making`), never in the
+//! order the evaluator keeps the set in. A built-in site
 //! numbers its applications in turn whatever its arguments hold. A
 //! constructor call's chain is that, then the call's own number; a member
 //! read's is that, then the read's own number. A constructor or a member

@@ -18,6 +18,7 @@
 //! call-out here is skipped or a no-op, and a constructor builds its value
 //! as it always has.
 
+use std::collections::BTreeSet;
 use std::ops::ControlFlow;
 
 use reify_core::{ChainLink, ValueCellId};
@@ -192,9 +193,13 @@ pub(crate) fn function_not_called(function: &str, ctx: &EvalContext) -> Value {
 /// elements are visited inside the quantifier's site, each at its own link:
 /// a list's element at its index, a set's at its key
 /// (`crate::call_sites::element_link`), so what the predicate makes or opens
-/// for an element is named by it (contract 7.1). Under the old engine's
-/// reader the elements are visited in the order they are kept and nothing
-/// is entered. Anything but a list or a set has no element.
+/// for an element is named by it (contract 7.1). They are visited in the
+/// order of their links: a set's never in the order the evaluator keeps it
+/// in, so the order a node makes in (its made list), which of two failures
+/// it reports, and the order of the refs in a cause are functions of the
+/// steps. Under the old engine's reader the elements are visited in the
+/// order they are kept and nothing is entered. Anything but a list or a set
+/// has no element.
 #[inline(never)]
 pub(crate) fn for_each_element(
     quantifier: &CompiledExpr,
@@ -228,16 +233,39 @@ fn kept_elements(collection: &Value) -> Box<dyn Iterator<Item = &Value> + '_> {
     }
 }
 
-/// The elements of `collection`, each with the link it stands at.
+/// The elements of `collection`, each with the link it stands at, in the
+/// order of the links.
 fn linked_elements(collection: &Value) -> Vec<(ChainLink, &Value)> {
     match collection {
         Value::List(items) => (0..).map(ChainLink::Number).zip(items.iter()).collect(),
-        Value::Set(items) => items
-            .iter()
-            .map(|element| (element_link(element), element))
-            .collect(),
+        Value::Set(members) => in_link_order(members),
         _ => Vec::new(),
     }
+}
+
+/// The members of a set, each with its element link, in the order of the
+/// links.
+///
+/// # Panics
+///
+/// When two members share a link: an element link names one member of its
+/// set, or two instances would have one name.
+fn in_link_order(members: &BTreeSet<Value>) -> Vec<(ChainLink, &Value)> {
+    let mut linked: Vec<(ChainLink, &Value)> = members
+        .iter()
+        .map(|member| (element_link(member), member))
+        .collect();
+    linked.sort_by_key(|(link, _)| *link);
+    for pair in linked.windows(2) {
+        if let [(link, one), (next, other)] = pair {
+            assert!(
+                link != next,
+                "an element link names one member of its set, but {one:?} and {other:?} \
+                 share {link:?}"
+            );
+        }
+    }
+    linked
 }
 
 /// `dispatch(args, ctx)` for the built-in called at `call`, given `args`,
