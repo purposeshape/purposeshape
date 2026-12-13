@@ -237,7 +237,7 @@
 //! exists to prevent.
 
 use crate::source_shape::{
-    BraceMode, CodeView, CommentSyntax, TEST_ONLY_STRICT, test_regions,
+    BraceMode, CodeView, CommentSyntax, TEST_ONLY_STRICT, test_line_mask,
 };
 use crate::pdoccover_baseline::{BASELINE_PATH, BaselineRow, REGENERATE_COMMAND, parse_baseline};
 use crate::ratchet_ledger::{Ledger, committed_rows};
@@ -426,20 +426,17 @@ struct RegistryView<'v> {
 ///
 /// Attribute lines are blanked wholesale: their `[`/`]` would corrupt bracket
 /// depth and their quoted arguments (`#[cfg(feature = "x")]`) would enter the
-/// census as phantom names. Test scope is [`test_regions`] under
+/// census as phantom names. Test scope is [`test_line_mask`] under
 /// [`TEST_ONLY_STRICT`], counting braces with literals blanked
 /// ([`BraceMode::LiteralAware`]), so a `{` inside a message template cannot
 /// shift it.
-fn registry_view<'v>(units_src: &str, view: &'v CodeView<'_>) -> RegistryView<'v> {
+fn registry_view<'v>(view: &'v CodeView<'_>) -> RegistryView<'v> {
     let code = view
         .lines()
         .iter()
         .map(|line| if is_attribute_line(line.code()) { "" } else { line.code() })
         .collect();
-    let mut in_test = vec![false; view.lines().len()];
-    for region in test_regions(units_src, TEST_ONLY_STRICT, BraceMode::LiteralAware) {
-        in_test[region].fill(true);
-    }
+    let in_test = test_line_mask(view, TEST_ONLY_STRICT, BraceMode::LiteralAware);
     RegistryView { code, in_test }
 }
 
@@ -477,7 +474,7 @@ fn registry_view<'v>(units_src: &str, view: &'v CodeView<'_>) -> RegistryView<'v
 /// that no chunk edit could ever legitimately satisfy — an entry in the ratchet
 /// with no correct resolution.
 ///
-/// Scope is [`test_regions`]'s, read through [`RegistryView`]: brace depth
+/// Scope is [`test_line_mask`]'s, read through [`RegistryView`]: brace depth
 /// counted with literals blanked, so a `{` inside a message template cannot
 /// shift it, and an Allman-braced `mod fixtures` / `{` still opens it.
 // G-allow: consumed by check()/baseline_ledger() in-module, and by the registry-path brittle-parse floor guard in tests/pdoccover.rs — a separate crate, so pub is required.
@@ -487,7 +484,7 @@ pub fn extract_registries(units_src: &str) -> Vec<Registry> {
     let RegistryView {
         code: code_lines,
         in_test,
-    } = registry_view(units_src, &view);
+    } = registry_view(&view);
 
     let mut out: Vec<Registry> = Vec::new();
     let mut i = 0;
@@ -655,7 +652,7 @@ pub fn extract_registries(units_src: &str) -> Vec<Registry> {
 // G-allow: consumed by the registry-path completeness cross-check in tests/pdoccover.rs.
 pub fn declared_registry_idents(units_src: &str) -> Vec<String> {
     let view = CodeView::new(units_src, CommentSyntax::Slash);
-    let registry = registry_view(units_src, &view);
+    let registry = registry_view(&view);
     let mut out: BTreeSet<String> = BTreeSet::new();
     for (code, in_test) in registry.code.iter().zip(registry.in_test.iter()) {
         if *in_test {
@@ -853,12 +850,21 @@ fn ri_declared_name(code: &str) -> Option<&str> {
 /// ("formerly known as `offset_surface`") is precisely the fabrication case,
 /// and letting the discussion vouch for it would disarm the lane for exactly
 /// the names people write about.
+///
+/// Panics on a path whose extension has no [`CommentSyntax`]: the oracle
+/// scope admits only `.rs` and `.ri`, so such a path means the scope widened
+/// without choosing how its comments are read.
 // G-allow: consumed by check() in-module and by unit tests.
 pub fn known_name_index(sources: &[(String, String)]) -> BTreeSet<String> {
     let mut out = BTreeSet::new();
     for (path, content) in sources {
         let is_ri = path.ends_with(".ri");
-        let syntax = CommentSyntax::for_path(path).unwrap_or(CommentSyntax::Slash);
+        let syntax = CommentSyntax::for_path(path).unwrap_or_else(|| {
+            panic!(
+                "known_name_index: {path} has no comment syntax; \
+                 in_oracle_scope admits only .rs and .ri sources"
+            )
+        });
         for line in CodeView::new(content, syntax).lines() {
             let code = line.code();
             if is_ri {
@@ -2727,6 +2733,14 @@ pub const SECOND_NAMES: &[&str] = &[
     /// Convenience: `known_name_index` over one `(path, content)` pair.
     fn oracle(path: &str, content: &str) -> BTreeSet<String> {
         known_name_index(&[(path.to_string(), content.to_string())])
+    }
+
+    /// A source with no comment syntax is refused, never lexed under a
+    /// guessed one.
+    #[test]
+    #[should_panic(expected = "has no comment syntax")]
+    fn oracle_refuses_a_source_with_no_comment_syntax() {
+        oracle("crates/reify-compiler/src/notes.md", "\"clamp\"");
     }
 
     /// (a) A `*_NAMES` registry entry is evidence the name exists.

@@ -2,8 +2,8 @@
 //! source through one recogniser instead of a private copy:
 //!
 //! - which `cfg` attributes gate test-only code (`CfgGate`, read through a
-//!   named `TestRegionPolicy`), and the line ranges such items span
-//!   (`test_regions`);
+//!   named `TestRegionPolicy`), and the lines such items span
+//!   (`test_line_mask`);
 //! - a line's code and comment views under its file's comment syntax
 //!   (`CodeView`, `CommentSyntax`);
 //! - the G-allow marker grammar and where a marker must sit (`g_allow_body`,
@@ -385,6 +385,7 @@ impl<'a> SplitLine<'a> {
     /// view is the empty slice at the line's own start.
     fn finish(self, line: &'a str, syntax: CommentSyntax) -> CodeLine<'a> {
         CodeLine {
+            raw: line,
             code: self.code.unwrap_or(Cow::Borrowed(&line[..0])),
             comment: self.comment.unwrap_or(Cow::Borrowed(&line[..0])),
             syntax,
@@ -406,6 +407,8 @@ fn join<'a>(acc: &mut Option<Cow<'a, str>>, text: &'a str) {
 
 /// One line of a [`CodeView`].
 pub struct CodeLine<'a> {
+    /// The line itself, verbatim.
+    raw: &'a str,
     code: Cow<'a, str>,
     comment: Cow<'a, str>,
     syntax: CommentSyntax,
@@ -454,8 +457,8 @@ impl<'a> CodeLine<'a> {
     }
 }
 
-/// Which text of a line [`test_regions`] counts `{`, `}` and `;` on. This is
-/// the one axis the region trackers differ on.
+/// Which text of a line [`test_line_mask`] counts `{`, `}` and `;` on. This
+/// is the one axis the region trackers differ on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BraceMode {
     /// The raw line: a brace in a literal or a trailing comment counts.
@@ -557,25 +560,37 @@ impl<T: Copy> BlockTracker<T> {
     }
 }
 
-/// The half-open, 0-based line ranges of the Rust `content` that lie inside
-/// a test-only item under `policy`, each running from the line that opens the
-/// item's block to the line that closes it, both included.
+/// Per line of the Rust source `view` lexes (a [`CommentSyntax::Slash`]
+/// view), whether it lies inside a test-only item under `policy`: from the
+/// line that opens the item's block to the line that closes it, both
+/// included.
 ///
 /// A line whose [`CodeLine::code`] is blank (a comment or empty line) is
 /// invisible, so `#[cfg(test)]` / `// note` / `mod tests {` still arms
-/// correctly. Every other line is fed to a [`BlockTracker`], which an
-/// attribute `policy` admits arms; a file that never balances runs the region
-/// to EOF, the terminating direction.
-pub fn test_regions(content: &str, policy: TestRegionPolicy, mode: BraceMode) -> Vec<Range<usize>> {
-    let view = CodeView::new(content, CommentSyntax::Slash);
+/// correctly. An attribute `policy` admits arms a pending region, entered at
+/// the first later `{` and cancelled by a `;` before one, so a blockless
+/// `#[cfg(test)] use x;` marks nothing. A file that never balances runs the
+/// region to EOF, the terminating direction.
+pub fn test_line_mask(view: &CodeView<'_>, policy: TestRegionPolicy, mode: BraceMode) -> Vec<bool> {
+    let mut in_test = vec![false; view.lines().len()];
+    for region in test_regions(view, policy, mode) {
+        in_test[region].fill(true);
+    }
+    in_test
+}
+
+/// [`test_line_mask`] as half-open, 0-based line ranges: every non-blank
+/// line is fed to one [`BlockTracker`], which an attribute `policy` admits
+/// arms.
+fn test_regions(view: &CodeView<'_>, policy: TestRegionPolicy, mode: BraceMode) -> Vec<Range<usize>> {
     let mut regions = Vec::new();
     let mut tracker = BlockTracker::new();
-    for (i, (raw, line)) in content.lines().zip(view.lines()).enumerate() {
+    for (i, line) in view.lines().iter().enumerate() {
         if line.code().trim().is_empty() {
             continue;
         }
         let counted = match mode {
-            BraceMode::LineGranular => Cow::Borrowed(raw),
+            BraceMode::LineGranular => Cow::Borrowed(line.raw),
             BraceMode::LiteralAware => line.blanked(),
         };
         if policy.admits(CfgGate::classify(line.code())) {
@@ -705,7 +720,8 @@ const ITEM_KEYWORDS: &[&str] = &[
 /// that appears only in a comment or a string declares nothing. A bare name
 /// matches an item outside every `impl` block; `Type.method` matches only
 /// inside one of `Type`'s. Names compare as whole identifiers. Each `impl`
-/// block is a [`BlockTracker`] block armed by its header. One whose self type
+/// block is tracked by the brace rule [`test_line_mask`] uses, armed by its
+/// header rather than an attribute. One whose self type
 /// has no name to read (a tuple, a slice, a generic list the header line does
 /// not close) is still a block: its items are never `Type.method` for any
 /// `Type`, and never bare items either.
@@ -1191,12 +1207,18 @@ mod tests {
 
     // -- test_regions -------------------------------------------------------
 
-    /// `test_regions` over `lines` in BOTH brace modes, asserting they agree.
+    /// `test_regions` over `lines` in BOTH brace modes, asserting they agree
+    /// and that [`test_line_mask`] marks exactly the lines of the ranges.
     fn regions(lines: &[&str], policy: TestRegionPolicy) -> Vec<Range<usize>> {
         let content = lines.join("\n");
-        let granular = test_regions(&content, policy, BraceMode::LineGranular);
-        let aware = test_regions(&content, policy, BraceMode::LiteralAware);
+        let view = CodeView::new(&content, CommentSyntax::Slash);
+        let granular = test_regions(&view, policy, BraceMode::LineGranular);
+        let aware = test_regions(&view, policy, BraceMode::LiteralAware);
         assert_eq!(granular, aware, "the brace modes disagree on {lines:?}");
+        let mask = test_line_mask(&view, policy, BraceMode::LineGranular);
+        let marked: Vec<usize> = (0..lines.len()).filter(|&i| mask[i]).collect();
+        let spanned: Vec<usize> = granular.iter().cloned().flatten().collect();
+        assert_eq!(marked, spanned, "the mask disagrees with the ranges on {lines:?}");
         granular
     }
 
@@ -1324,12 +1346,13 @@ mod tests {
             "fn prod() {}",
         ]
         .join("\n");
+        let view = CodeView::new(&content, CommentSyntax::Slash);
         assert_eq!(
-            test_regions(&content, TEST_ONLY_STRICT, BraceMode::LiteralAware),
+            test_regions(&view, TEST_ONLY_STRICT, BraceMode::LiteralAware),
             vec![1..5]
         );
         assert_eq!(
-            test_regions(&content, TEST_ONLY_STRICT, BraceMode::LineGranular),
+            test_regions(&view, TEST_ONLY_STRICT, BraceMode::LineGranular),
             vec![1..6]
         );
     }

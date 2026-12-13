@@ -130,7 +130,7 @@
 //!   appendix A) rather than a claim about the current tree; re-measure it
 //!   before re-measuring [`PDIAG_CODE_WINDOW`].
 //! - Brace counting for the `#[cfg(test)]` skip
-//!   ([`crate::source_shape::test_regions`] in `BraceMode::LineGranular`) is
+//!   ([`crate::source_shape::test_line_mask`] in `BraceMode::LineGranular`) is
 //!   literal-unaware: an
 //!   unbalanced `{` or `}` inside a string literal or a trailing comment can
 //!   drift the depth counter. The blast radius is bounded to where a skip
@@ -202,7 +202,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::comment_lex::{self, BlockDepth};
 use crate::kind::{Kind, PdiagKind};
-use crate::source_shape::{BraceMode, TEST_OR_ANY_TEST, test_regions};
+use crate::source_shape::{BraceMode, CodeView, CommentSyntax, TEST_OR_ANY_TEST, test_line_mask};
 use crate::{AuditContext, Finding, Severity, TrackedFiles};
 
 /// One `Diagnostic::error(...)` / `Diagnostic::warning(...)` construction site.
@@ -390,7 +390,7 @@ fn anchor_positions(line: &str) -> Vec<usize> {
 /// Two suppressions layer on top of that:
 ///
 /// - **`#[cfg(test)]` block skip.** A line inside one of
-///   [`test_regions`]' regions under [`TEST_OR_ANY_TEST`] (braces counted on
+///   [`test_line_mask`]'s regions under [`TEST_OR_ANY_TEST`] (braces counted on
 ///   the raw line, [`BraceMode::LineGranular`]) carries no sites. A region
 ///   starts at the brace the attributed item opens and ends when brace depth
 ///   returns to the level it was armed at, so it is brace-scoped rather than
@@ -418,10 +418,11 @@ fn scan_file(content: &str) -> Vec<Site> {
     // `PDIAG_CODE_WINDOW` times per site and risked the two anchoring rules
     // drifting apart. An anchor-free line's `Vec` never allocates.
     let anchors: Vec<Vec<usize>> = lines.iter().map(|line| anchor_positions(line)).collect();
-    let mut in_test = vec![false; lines.len()];
-    for region in test_regions(content, TEST_OR_ANY_TEST, BraceMode::LineGranular) {
-        in_test[region].fill(true);
-    }
+    let in_test = test_line_mask(
+        &CodeView::new(content, CommentSyntax::Slash),
+        TEST_OR_ANY_TEST,
+        BraceMode::LineGranular,
+    );
     let mut out = Vec::new();
 
     for (i, line) in lines.iter().enumerate() {
