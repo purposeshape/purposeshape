@@ -107,7 +107,10 @@ edits it to compile, its meaning can still change.
   below.
 - **T6** (5.7: a sub in a `where` block, and subs in the arms of a `match`,
   exist under their guards): a guarded sub, a sub in a `where` block's
-  branch, or a sub in a `match` arm.
+  branch, or a sub in a `match` arm. The existing compile refuses every sub
+  in a `where` block ("sub declarations in guarded blocks are not yet
+  supported"), so a file with one is counted among the files it refuses
+  and is not read for part 2.
 
 Each row gives the lines where the test is met.
 
@@ -119,7 +122,9 @@ Each row gives the lines where the test is met.
   `tests/prd-gate/`, 2 under `prj/printer_v01/`, 2 under
   `examples/kinematic/`, and `examples/surface_finish_cost.ri` and
   `examples/surface_finish_functional.ri`. Every one reads a `let` of a
-  user definition; none reads a `let` of the standard library.
+  user definition; none reads a `let` of the standard library. 17 of the
+  67 existed at `4f334348e2`, 12 of them unchanged since; the other 50
+  were added since. So the PRD's 9 was low at its own commit.
 - **Purposes that hold an objective**: the PRD counted six. Here six
   objectives in six purposes, in five files.
 - **Files that declare a function**: 67 at `4f334348e2`, by a grep for `fn`
