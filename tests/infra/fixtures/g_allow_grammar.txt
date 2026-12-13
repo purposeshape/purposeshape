@@ -9,9 +9,23 @@
 @@ --   `@@ case NAME => EXPECTED`    opens a case. NAME is a Rust identifier;
 @@ --                                 EXPECTED is NONE, or the marker body.
 @@ --   `@@ decl`                     closes the case where the declaration sits.
-@@ -- The lines between a case header and its `@@ decl` are verbatim the lines
-@@ -- directly above the declaration; blank lines and trailing whitespace in
-@@ -- them are significant. Blank lines outside a case are ignored.
+@@ --   `@@ trailing-whitespace`      inside a case, after its first line: asserts
+@@ --                                 the case line directly above it ends in
+@@ --                                 whitespace. Every case whose meaning rests
+@@ --                                 on trailing whitespace carries one, so an
+@@ --                                 editor that strips it reds both readers
+@@ --                                 instead of quietly turning the case into
+@@ --                                 a copy of another.
+@@ -- The lines between a case header and its `@@ decl`, minus directives, are
+@@ -- verbatim the lines directly above the declaration; blank lines and
+@@ -- trailing whitespace in them are significant. Blank lines outside a case
+@@ -- are ignored.
+@@ --
+@@ -- Coupling: crates/reify-audit include_str!s this file, but
+@@ -- scripts/affected-crates-lib.sh maps tests/infra/** to no crate, so a
+@@ -- change to this file alone runs only the Python half in a task-scoped
+@@ -- verify, and the Rust half first runs at the `--scope all` merge gate.
+@@ -- After editing it, run `cargo test -p reify-audit --lib source_shape`.
 
 @@ case plain_marker => reason
 // G-allow: reason
@@ -74,6 +88,7 @@ const X: u32 = 1;
 
 @@ case blank_body => NONE
 // G-allow:   
+@@ trailing-whitespace
 @@ decl
 
 @@ case dash_body => -
@@ -82,6 +97,7 @@ const X: u32 = 1;
 
 @@ case trailing_whitespace_trimmed => reason
 // G-allow: reason   
+@@ trailing-whitespace
 @@ decl
 
 @@ case no_space_marker => x

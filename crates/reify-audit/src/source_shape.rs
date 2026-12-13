@@ -1378,6 +1378,12 @@ mod tests {
             let at = n + 1;
             match (line.strip_prefix("@@"), open.as_mut()) {
                 (Some(" decl"), Some(_)) => cases.extend(open.take()),
+                (Some(" trailing-whitespace"), Some(case)) => assert!(
+                    case.above
+                        .last()
+                        .is_some_and(|above| above.ends_with(char::is_whitespace)),
+                    "corpus line {at}: the case line above has lost its trailing whitespace"
+                ),
                 (Some(directive), Some(_)) => {
                     panic!("corpus line {at}: {directive:?} inside a case")
                 }
@@ -1412,6 +1418,12 @@ mod tests {
         }
         assert!(open.is_none(), "the corpus ends inside a case");
         cases
+    }
+
+    #[test]
+    #[should_panic(expected = "lost its trailing whitespace")]
+    fn corpus_cases_refuses_a_stripped_trailing_whitespace_line() {
+        corpus_cases("@@ case c => NONE\n// G-allow:\n@@ trailing-whitespace\n@@ decl\n");
     }
 
     /// B10, the Rust half: every corpus case resolves to its expected body.

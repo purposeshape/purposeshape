@@ -88,6 +88,11 @@ def parse_corpus(text):
             elif directive == " decl":
                 cases.append(Case(open_case.name, open_case.expected, tuple(above)))
                 open_case, above = None, []
+            elif directive == " trailing-whitespace":
+                if not (above and above[-1][-1:].isspace()):
+                    raise CorpusError(
+                        f"corpus line {at}: the case line above has lost its "
+                        "trailing whitespace")
             else:
                 raise CorpusError(f"corpus line {at}: {directive!r} inside a case")
         elif directive is None:
@@ -147,6 +152,7 @@ class CorpusParserTest(unittest.TestCase):
             "\n"
             "@@ case keeps_trailing_space => body\n"
             "// G-allow: body   \n"
+            "@@ trailing-whitespace\n"
             "\n"
             "@@ decl\n"
             "@@ case none_case => NONE\n"
@@ -165,6 +171,8 @@ class CorpusParserTest(unittest.TestCase):
             "@@ case no_arrow\n@@ decl\n",
             "@@ case c => NONE\n@@ -- comment inside\n@@ decl\n",
             "@@ unknown\n",
+            "@@ case c => NONE\n// G-allow:\n@@ trailing-whitespace\n@@ decl\n",
+            "@@ case c => NONE\n@@ trailing-whitespace\n@@ decl\n",
         ):
             with self.subTest(text=text):
                 with self.assertRaises(CorpusError):
