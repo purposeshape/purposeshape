@@ -67,6 +67,7 @@ use crate::overload_resolution::{
 use crate::trajectory_signatures::trajectory_scalar_intrinsic_result_type;
 use crate::type_resolution::nameable_enums;
 use crate::type_unification::unify;
+use crate::units::{unit_resolve_error_to_diagnostic, unit_to_scalar};
 use crate::source_unit_paths::{self, NotAPath};
 use reify_core::overload::{slot_matches_wildcard_tier, type_carries_type_param};
 use reify_ir::ReflectiveQueryKind;
@@ -3484,7 +3485,7 @@ fn compile_expr_guarded_with_expected_inner(
                     // task 4581 / esc-4120-17: BT1↔BT6 code uniformity. When the
                     // no-match is specifically a wrong-kind Selector→Selector param
                     // mismatch, tag with SelectorKindMismatch so both the composition
-                    // path (BT1, units.rs) and the param-binding path (BT6) carry the
+                    // path (BT1, builtin_families.rs) and the param-binding path (BT6) carry the
                     // same DiagnosticCode. Message and label are unchanged.
                     //
                     // task 5476 (PRD placeholder-type-eradication-ratchet §3.3 /
@@ -3856,7 +3857,7 @@ fn compile_expr_guarded_with_expected_inner(
                         // `measure_gdt_conformance` pass keys on an explicit
                         // `actual` binding, never this default — so the
                         // INVALID-handle sentinel is inert. Pinned disjoint from
-                        // the sibling families by the units.rs marker tests, so
+                        // the sibling families by the builtin_families marker tests, so
                         // this arm's position in the ladder is unobservable.
                         tolerancing_marker_result_type(name)
                             .expect("is_tolerancing_marker implies result type")
@@ -3966,7 +3967,7 @@ fn compile_expr_guarded_with_expected_inner(
                         // variant with a best-effort `n` when the shape is not
                         // statically determinable. Both slices are pinned disjoint
                         // from the geometry/dynamics families AND from each other
-                        // (units.rs `builtin_name_families_are_pairwise_disjoint`),
+                        // (unresolved_function.rs `builtin_name_families_are_pairwise_disjoint`),
                         // so this arm's position in the ladder is unobservable.
                         // NOTE: `determinant(AffineMap)` → Real is served by the
                         // earlier `affine_map_algebra_result_type` arm above, so
@@ -3998,7 +3999,7 @@ fn compile_expr_guarded_with_expected_inner(
                         // strictly more correct.)
                         //
                         // The family is pinned disjoint from all sibling
-                        // families by the units.rs disjointness test, so this
+                        // families by the unresolved_function.rs disjointness test, so this
                         // arm's position in the ladder is unobservable.
                         joint_ctor_result_type(name, &compiled_args)
                     } else if is_flexure_typed_fn(name) {
@@ -4034,7 +4035,7 @@ fn compile_expr_guarded_with_expected_inner(
                         // exist.
                         //
                         // The family is pinned disjoint from all sibling families
-                        // by the units.rs disjointness test, so this arm's
+                        // by the unresolved_function.rs disjointness test, so this arm's
                         // position in the ladder is unobservable. The one hard
                         // requirement is that it precede the first-arg fallback.
                         flexure_joint_type()
@@ -4064,7 +4065,7 @@ fn compile_expr_guarded_with_expected_inner(
                         // nothing (PRD §7.3(6)).
                         //
                         // Folding parse into the analysis POSITION is
-                        // unobservable: `units.rs`'s
+                        // unobservable: `unresolved_function.rs`'s
                         // `builtin_name_families_are_pairwise_disjoint`
                         // pins every row name absent from every legacy sibling
                         // family slice, so at most one arm can ever claim a
@@ -4119,7 +4120,7 @@ fn compile_expr_guarded_with_expected_inner(
                         // on — so the `expect` is infallible here.
                         // The family is pinned disjoint from all sibling families
                         // by `builtin_name_families_are_pairwise_disjoint`
-                        // in `units.rs`, so arm position is unobservable.
+                        // in `unresolved_function.rs`, so arm position is unobservable.
                         fea_envelope_result_type(name).expect(
                             "is_fea_envelope_query guarantees fea_envelope_result_type is Some",
                         )
@@ -4149,7 +4150,7 @@ fn compile_expr_guarded_with_expected_inner(
                         // laplacian lives in `reify-expr`; fn_field/from_samples/
                         // restrict/compose arrive in tasks β/γ/δ.  The FIELD_OP
                         // family is pinned disjoint from all sibling families
-                        // (units.rs `builtin_name_families_are_pairwise_disjoint`),
+                        // (unresolved_function.rs `builtin_name_families_are_pairwise_disjoint`),
                         // so this arm's position in the ladder is unobservable.
                         t
                     } else if is_orientation_typed_fn(name) {
@@ -4183,7 +4184,7 @@ fn compile_expr_guarded_with_expected_inner(
                         // the frame_at exclusion; the two traps) are documented
                         // ONCE, on ORIENTATION_TYPED_FN_NAMES. The family is
                         // pinned disjoint from all sibling families by the
-                        // units.rs disjointness test, so this arm's position in
+                        // unresolved_function.rs disjointness test, so this arm's position in
                         // the ladder is unobservable.
                         orientation_typed_fn_result_type(name)
                     } else if is_orientation_decomposer_fn(name) {
@@ -4265,7 +4266,7 @@ fn compile_expr_guarded_with_expected_inner(
                         //
                         // Emitting here rather than inside the three resolvers
                         // keeps them pure `Option`-returning functions with no
-                        // `&mut Vec<Diagnostic>` threaded through `units.rs` and
+                        // `&mut Vec<Diagnostic>` threaded through `builtin_families.rs` and
                         // `list_helpers.rs`.
                         let arg_shape_expected =
                             crate::unresolved_function::arg_shape_expectation(name);
@@ -9149,7 +9150,7 @@ pub structure Rack {
     }
 
     /// RBD-β (task 3829, step-9). `body_mass_props` is a **name-recognised
-    /// compiler builtin** (registered in `units.rs` `DYNAMICS_QUERY_NAMES`),
+    /// compiler builtin** (registered in `builtin_families.rs` `DYNAMICS_QUERY_NAMES`),
     /// NOT a `pub fn`. With an empty template + function registry it must lower
     /// to a stdlib `FunctionCall` whose `result_type` is
     /// `StructureRef("MassProperties")` — set up-front by the `is_dynamics_query`
@@ -10866,7 +10867,7 @@ structure def Probe { let x = takes_marker(5mm) }
     /// `Selector(Face)`. Same arity, non-generic, every other param equal — the
     /// exact shape `is_selector_kind_mismatch_nomatch` looks for. This pins the
     /// task 4581 / esc-4120-17 BT1↔BT6 code-uniformity contract, which is what
-    /// makes the composition path (`units.rs`) and this param-binding path report
+    /// makes the composition path (`builtin_families.rs`) and this param-binding path report
     /// one code. GREEN before #5476 and must stay GREEN after.
     #[test]
     fn selector_kind_mismatch_nomatch_keeps_its_own_code() {

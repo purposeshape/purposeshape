@@ -904,7 +904,7 @@ pub fn try_infer_traits_for_function_call_in_env(
         // ─── Variadic Boolean combinators → fold combine_* across args ──
         //
         // `union_all` / `intersection_all` are recognised by
-        // [`crate::units::is_geometry_function`] and routed here from the
+        // [`crate::builtin_families::is_geometry_function`] and routed here from the
         // conformance walker. Without explicit arms they would silently take
         // the unknown-name `_ => None` fallback below, which is harmless
         // today (every primitive is Bounded) but defeats the Bounded check
@@ -1157,7 +1157,7 @@ fn geometry_operand_traits_in_env(
 /// Two accepted shapes, mirroring `conformance/mod.rs`'s `is_geometry_arg`:
 ///   1. `result_type == Type::Geometry` — a `ValueRef` to a `let g = box(…)`,
 ///      which `entity.rs` registers with the real geometry type; and
-///   2. a `FunctionCall` whose callee is in [`crate::units::is_geometry_function`]
+///   2. a `FunctionCall` whose callee is in [`crate::builtin_families::is_geometry_function`]
 ///      — `box(…)`/`half_space(…)` etc., which `expr.rs` types as a
 ///      `Type::dimensionless_scalar()` placeholder, NOT `Type::Geometry`.
 ///
@@ -1168,7 +1168,7 @@ fn is_geometry_operand(expr: &CompiledExpr) -> bool {
         || matches!(
             &expr.kind,
             CompiledExprKind::FunctionCall { function, .. }
-                if crate::units::is_geometry_function(function.name.as_str())
+                if crate::builtin_families::is_geometry_function(function.name.as_str())
         )
 }
 
@@ -1208,7 +1208,7 @@ mod tests {
     /// `List<Geometry>` gate went unnoticed.
     fn geom_call(name: &str) -> CompiledExpr {
         assert!(
-            crate::units::is_geometry_function(name),
+            crate::builtin_families::is_geometry_function(name),
             "geom_call({name}) must name a real geometry builtin, or this test \
              pins a shape the compiler never emits",
         );

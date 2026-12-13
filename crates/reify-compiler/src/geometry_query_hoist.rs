@@ -45,7 +45,7 @@ const GEOMETRY_QUERY_HOIST_PREFIX: &str = "__geoq_";
 /// `true` iff a call `name(args…)` is a whole-handle geometry query whose
 /// arg[0] is an inline geometry-producing call and therefore should be hoisted:
 ///   - `name` ∈ {volume, area, centroid, bounding_box}
-///     ([`crate::units::is_whole_handle_geometry_query`]),
+///     ([`crate::builtin_families::is_whole_handle_geometry_query`]),
 ///   - exactly one argument (mirrors eval's `is_geometry_query_call`
 ///     `args.len() == 1` gate), and
 ///   - arg[0] is a geometry-producing `FunctionCall` — a primitive / boolean /
@@ -60,7 +60,7 @@ fn is_hoistable_query_call(
     args: &[reify_ast::Expr],
     functions: &[CompiledFunction],
 ) -> bool {
-    crate::units::is_whole_handle_geometry_query(name)
+    crate::builtin_families::is_whole_handle_geometry_query(name)
         && args.len() == 1
         && matches!(args[0].kind, reify_ast::ExprKind::FunctionCall { .. })
         && is_geometry_let(&args[0], functions, &HashSet::new(), &HashSet::new())

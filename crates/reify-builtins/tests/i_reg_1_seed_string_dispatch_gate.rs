@@ -168,6 +168,7 @@ const RELATION_SIGNATURES: &str = "crates/reify-compiler/src/relation_signatures
 const CONSTRAINTS_RELATE_SOLVE: &str = "crates/reify-constraints/src/relate_solve.rs";
 const EVAL_RELATE_SOLVE: &str = "crates/reify-eval/src/relate_solve.rs";
 const COMPILER_BUILTIN_FAMILIES: &str = "crates/reify-compiler/src/builtin_families.rs";
+const COMPILER_BUILTIN_FAMILIES_TESTS: &str = "crates/reify-compiler/src/builtin_families/tests.rs";
 const COMPILER_BUILTIN_SIGNATURES: &str = "crates/reify-compiler/src/builtin_signatures.rs";
 const STDLIB_GEOMETRY: &str = "crates/reify-stdlib/src/geometry.rs";
 const EVAL_GEOMETRY_OPS: &str = "crates/reify-eval/src/geometry_ops.rs";
@@ -332,6 +333,7 @@ const SEED_STRING_DISPATCH_LEDGER: &[LedgerEntry] = &[
     // see "What this scan still cannot see" in the module doc.
     ledgered(EVAL_GEOMETRY_OPS_TESTS, "angle", 3, WHY_OUT_OF_LINE_TEST_MODULE),
     ledgered(EVAL_GEOMETRY_OPS_TESTS, "distance", 1, WHY_OUT_OF_LINE_TEST_MODULE),
+    ledgered(COMPILER_BUILTIN_FAMILIES_TESTS, "offset", 1, WHY_OUT_OF_LINE_TEST_MODULE),
     ledgered(EVAL_REGISTRY_DRIFT_TESTS, "angle", 2, WHY_OUT_OF_LINE_TEST_MODULE),
     ledgered(EVAL_REGISTRY_DRIFT_TESTS, "distance", 2, WHY_OUT_OF_LINE_TEST_MODULE),
 ];
