@@ -263,7 +263,8 @@ and **auditable** — the drift-guard lists exactly what is deferred.
 
   The wider snapshot-function walks, `snapshot_function_wider::*` (the heavy filterset's tenth atom,
   task 11502), are heavy members **measured within the tier's 3x false-kill floor** since task 11648
-  split the two slowest. They are `#[ignore]`d, so of the offline lane's two heavy passes only the
+  split the two slowest, though by the estimate below the slowest test not split is only just within
+  it. They are `#[ignore]`d, so of the offline lane's two heavy passes only the
   release one runs them. Task 11502 ran all eighteen in release under nextest in one invocation on the
   main host, twice on 2026-12-10. In the first run, `two_cells_one_reading_the_other_walked_as_requests`
   took 1182.3s and `two_cells_apart_walked_with_budgets` 867.3s, at loadavg1 130.0 before and 181.8
@@ -286,7 +287,12 @@ and **auditable** — the drift-guard lists exactly what is deferred.
   largest budgets test (`_opening_x_and_y`) 0.338 of its walk's 114,742. Share x worst whole-walk wall
   x the run checks' CPU ratio gives 0.25 x 1182.3s x 107/100 = 316s and 0.338 x 945.8s x 79/75 =
   336s. These are estimates, not measurements, and both are under 720s. So each of the seven is within
-  the floor, and no ruling on a shortfall is needed.
+  the floor, and no ruling on a shortfall is needed. The same estimate for the slowest test not split,
+  `two_cells_one_reading_the_other_walked_as_a_chain`, is 666.9s from task 11502's second run x 72/67
+  = 717s. Its own run checks' CPU ratio was not measured, so 72/67 is its gate twin's (the
+  `eval-core-no-extra-work` skill, "What the run checks cost"). 717s is under 720s by 0.5%, where the
+  seven leave more than half the floor unused. It is the next walk to split with `GateWalk::opening`
+  if a run shows it nearer the ceiling.
 
   These runs were made from a task agent's session. The lane runs its heavy passes under
   `nice -n 19 ionice -c3` (`DF_VERIFY_ROLE=offline scripts/verify.sh test --scope all --print-plan`),
