@@ -112,8 +112,14 @@ fn same_named_functions_with_other_parameter_types_are_told_apart() {
                  pub fn tripled(n : Real) -> Real { helper(n) }\n";
     let (_dir, entry) = three_files(main, LIB_A, lib_b);
     let output = lowered(&entry, main);
+    let both = member_unit(&output, "A", "both");
     assert_eq!(
-        member_unit(&output, "A", "both").indistinguishable_functions(),
+        both.functions.iter().filter(|f| f.name == "helper").count(),
+        2,
+        "`both` reaches a's `helper` and b's"
+    );
+    assert_eq!(
+        both.indistinguishable_functions(),
         None,
         "a's `helper` takes a `Length` and b's a `Real`, so the evaluator tells them apart"
     );
