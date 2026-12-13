@@ -2,10 +2,12 @@
 //! section 5.2, design Part 10): its compatibility verdict numbered among
 //! the instance's constraints, the connector sub a typed connect declares at
 //! `/connect[k]`, that connector's `auto` parameters as unknowns of the
-//! declarer, a connect written in a sub's braces, and the ends a compile
-//! refuses: one that names nothing, one reached through the writer, and one
-//! that names a place, or a member of one, that is no port. A sub written in
-//! several arms is an end through any arm that declares the port.
+//! declarer, a connect written in a sub's braces and read against the sub's
+//! names, and the ends a compile refuses: one that names nothing, one
+//! reached through the writer, one that names a place, or a member of one,
+//! that is no port, and one that names no one place of its sub. A sub
+//! written in several arms is an end through any arm that declares the
+//! port.
 
 use reify_core::{
     AutoAnchor, AutoSite, AutoSiteSegment, Diagnostic, DiagnosticCode, PathName, PathStep,
@@ -31,6 +33,8 @@ fn connect_compatibility_is_a_verdict_numbered_among_the_constraints() {
          Part\n    constraint x > 2mm\n    connect a.o -> b.i\n    connect b.i -> a.i2\n    \
          constraint x < 5mm\n}}\n"
     );
+    let (_, errors) = compiled_with_errors(&source);
+    assert!(errors.is_empty(), "{errors:?}");
     assert_in_both_orders(
         &source,
         "Asm",
@@ -186,6 +190,44 @@ fn error_codes(errors: &[Diagnostic]) -> Vec<Option<DiagnosticCode>> {
     errors.iter().map(|error| error.code).collect()
 }
 
+/// An end written in a sub's braces is read against the sub's names: a
+/// sibling of the sub named bare is no member there, and the message says
+/// whose names it was read against; a `let` of the braces is a value held in
+/// a cell of the sub's instance.
+#[test]
+fn a_braces_end_is_read_against_the_subs_names() {
+    let sibling = format!(
+        "{MOTOR}structure def Asm {{\n    sub other : Other\n    sub m : Motor {{ connect shaft \
+         -> other.p }}\n}}\n"
+    );
+    let (_, errors) = compiled_with_errors(&sibling);
+    assert_eq!(
+        error_codes(&errors),
+        [Some(DiagnosticCode::StructureMemberNotFound)],
+        "{errors:?}"
+    );
+    let message = &errors[0].message;
+    assert!(
+        ["`m`", "`other`", "`Motor`"]
+            .iter()
+            .all(|named| message.contains(named))
+            && !message.contains("`Asm`"),
+        "the message names the sub, the end's root and the sub's definition, not the writer: \
+         {message}"
+    );
+
+    let braces_let = format!(
+        "{MOTOR}structure def Asm {{\n    sub m : Motor {{ let mylet : Length = 1mm  connect \
+         mylet -> shaft }}\n}}\n"
+    );
+    let (_, errors) = compiled_with_errors(&braces_let);
+    assert_eq!(
+        error_codes(&errors),
+        [Some(DiagnosticCode::ConnectEndNotAPlace)],
+        "{errors:?}"
+    );
+}
+
 /// An end whose root names no member of the declarer, or whose port the
 /// sub's definition lacks, is reported; the second names the sub's
 /// definition and the missing member.
@@ -223,9 +265,12 @@ fn a_connect_end_naming_nothing_is_reported() {
     );
 }
 
+const KEYED: &str = "    sub ks : Keyed<Part> {\n        \"a\" => {}\n    }\n";
+
 /// An end that names a place, or a member of one, that is no port is
 /// refused: a sub or element written without its port, a member of an own
-/// port, and a sub or cell of a sub's definition.
+/// port, a sub or cell of a sub's definition, an end of no port's shape, and
+/// an end that names no one place of its sub.
 #[test]
 fn a_connect_end_that_names_no_port_is_refused() {
     let cases = [
@@ -308,6 +353,41 @@ fn a_connect_end_that_names_no_port_is_refused() {
                  connect mine[0] -> b.i\n}}\n"
             ),
         ),
+        (
+            "an element of a single sub",
+            format!(
+                "{PART}structure def Asm {{\n    sub a : Part\n    sub b : Part\n    connect \
+                 a[0].o -> b.i\n}}\n"
+            ),
+        ),
+        (
+            "a list written with no element",
+            format!(
+                "{PART}structure def Asm {{\n    sub ps : List<Part>\n    constraint ps.count == \
+                 2\n    sub b : Part\n    connect ps.o -> b.i\n}}\n"
+            ),
+        ),
+        (
+            "a key on a list",
+            format!(
+                "{PART}structure def Asm {{\n    sub ps : List<Part>\n    constraint ps.count == \
+                 2\n    sub b : Part\n    connect ps[\"k\"].o -> b.i\n}}\n"
+            ),
+        ),
+        (
+            "a position on a keyed sub",
+            format!(
+                "{PART}structure def Asm {{\n{KEYED}    sub b : Part\n    connect ks[0].o -> \
+                 b.i\n}}\n"
+            ),
+        ),
+        (
+            "a key the keyed sub does not write",
+            format!(
+                "{PART}structure def Asm {{\n{KEYED}    sub b : Part\n    connect ks[\"zz\"].o -> \
+                 b.i\n}}\n"
+            ),
+        ),
     ];
     for (label, source) in &cases {
         let (_, errors) = compiled_with_errors(source);
@@ -317,6 +397,18 @@ fn a_connect_end_that_names_no_port_is_refused() {
             "{label}: {errors:?}"
         );
     }
+}
+
+/// An element of a collection, named as the collection names its elements,
+/// is an end: a list's by position and a keyed sub's by a key it writes.
+#[test]
+fn an_element_of_a_collection_is_an_end() {
+    let source = format!(
+        "{PART}structure def Asm {{\n    sub ps : List<Part>\n    constraint ps.count == 2\n\
+         {KEYED}    connect ps[0].o -> ks[\"a\"].i\n}}\n"
+    );
+    let (_, errors) = compiled_with_errors(&source);
+    assert!(errors.is_empty(), "{errors:?}");
 }
 
 /// A sub written in several arms is an end through any arm whose definition

@@ -21,7 +21,7 @@ use crate::applied_constraint::{self, AppliedConstraint};
 use crate::braces::{self, WrittenLet};
 use crate::braces_let_types::{self, BracesLetTypes, LetTyping};
 use crate::collection_counts::{self, CountRules, CountSource, ListCollection};
-use crate::connection::{self, ConnectWritten, Connection, Connector, Place};
+use crate::connection::{self, ConnectWritten, Connection, Connector, InBraces, Place};
 use crate::constructor_auto::ConstructorAuto;
 use crate::count_constraint;
 use crate::definition_scope::{DefinitionNames, template_cell_type};
@@ -676,6 +676,8 @@ struct BracesIn<'b, 'm> {
     /// The type of each `let` the braces write, and the compile that typed
     /// each untyped one, which is its unit.
     lets: &'b BracesLetTypes<'b>,
+    /// The name of each `let` the braces write, typed or not.
+    let_names: &'b [&'b str],
 }
 
 /// What one member's form writes: everything of its table entry but its
@@ -985,7 +987,10 @@ impl<'l> Lowering<'l> {
             index: self.next_connect,
             place,
             text: written.names,
-            braces_of: written.braces.map(|braces| braces.sub),
+            braces: written.braces.map(|braces| InBraces {
+                sub: braces.sub,
+                lets: braces.let_names,
+            }),
             declarer: self.definition,
         };
         self.next_connect += 1;
@@ -1266,6 +1271,10 @@ impl<'l> Lowering<'l> {
             _ => None,
         };
         let written_lets = braces::written_lets(instance.members.unwrap_or_default());
+        let let_names: Vec<&str> = written_lets
+            .iter()
+            .map(|written| written.binding.name.as_str())
+            .collect();
         if let Some(target) = &target {
             self.diagnostics
                 .extend(braces::repeated_lets(&written_lets, instance.of, target));
@@ -1320,6 +1329,7 @@ impl<'l> Lowering<'l> {
                 guards: &guards,
                 place,
                 lets,
+                let_names: &let_names,
             };
             let outer_connects = std::mem::replace(&mut self.next_connect, 0);
             let table = self.table(members, &written.in_braces(&braces));
