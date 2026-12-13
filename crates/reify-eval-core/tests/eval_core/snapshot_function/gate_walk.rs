@@ -238,12 +238,34 @@ mod tests {
             let reached = split(&|part| part.of(count));
             assert_eq!(whole.of(count), reached, "{count:?}");
         }
-        for rule in Rule::ALL {
+        for rule in Rule::ALL.into_iter().filter(|rule| *rule != Rule::R0) {
             let judged = split(&|part| part.times_judged(rule));
             assert_eq!(whole.times_judged(rule), judged, "{rule:?} judged");
             let failed = split(&|part| part.failed(rule));
             assert_eq!(whole.failed(rule), failed, "{rule:?} failed");
         }
+        r0_judged_in_the_split_as_in_the_walk(&whole, &empty, &parts);
+    }
+
+    /// R0 is judged once per walk for each distinct held pair of inputs and
+    /// demand, not once per session, and its verdict depends on the pair
+    /// alone: so the split judges each pair the walk judges at least once,
+    /// and fails where the walk fails.
+    fn r0_judged_in_the_split_as_in_the_walk(whole: &Reached, empty: &Reached, parts: &[Reached]) {
+        let three = |of: fn(&Reached) -> u64| {
+            let parts: u64 = parts.iter().map(of).sum();
+            (of(whole), of(empty), parts)
+        };
+        let (walk, no_move, split) = three(|reached| reached.times_judged(Rule::R0));
+        let judged = format!("whole {walk}, session of no move {no_move}, parts {split}");
+        assert!(walk > 0, "R0 judged ({judged}): the walk holds requests");
+        assert!(
+            no_move + split >= walk,
+            "R0 judged ({judged}): the split judged it less"
+        );
+        let (walk, no_move, split) = three(|reached| reached.failed(Rule::R0));
+        let failed = format!("whole {walk}, session of no move {no_move}, parts {split}");
+        assert_eq!(walk > 0, no_move + split > 0, "R0 failed ({failed})");
     }
 
     #[test]
