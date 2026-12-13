@@ -1402,12 +1402,7 @@ scripts/lib_proc_reaper.sh    tests/infra/test_proc_reaper.sh
 scripts/reap-orphaned-test-binaries.sh    tests/infra/test_proc_reaper.sh
 # Task 9061: the verify planner runs this guard's `check` at plan time (selection.py::_lock_charter), so an edit to it selects the lock-charter tests (the guard, its lifecycle pins, the decompose guard) and catches an _EXTS edit made without its CANONICAL_EXTS / lcl_canonical_extensions pins (the esc-6067-3 shape) at task verify.
 scripts/lock-charter-guard.sh    tests/infra/test_lock_charter_*.sh
-# Task 9403: the harness-layout engine, the five consolidatable crates' [[test]] lists and nextest's config select its member.
+# Task 9403: the harness-layout engine, the consolidatable-crate set's owner and nextest's config select its member. A consolidatable crate's Cargo.toml selects it through scripts/reify_verify/selection.py, which reads the crate set from that owner.
 scripts/harness_layout.py                tests/infra/test_harness_layout.sh
 tests/infra/harness-layout-lib.sh        tests/infra/test_harness_layout.sh
-crates/reify-cli/Cargo.toml              tests/infra/test_harness_layout.sh
-crates/reify-compiler/Cargo.toml         tests/infra/test_harness_layout.sh
-crates/reify-eval/Cargo.toml             tests/infra/test_harness_layout.sh
-crates/reify-kernel-occt/Cargo.toml      tests/infra/test_harness_layout.sh
-crates/reify-syntax/Cargo.toml           tests/infra/test_harness_layout.sh
 .config/nextest.toml                     tests/infra/test_harness_layout.sh

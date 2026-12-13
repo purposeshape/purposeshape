@@ -312,9 +312,11 @@ SELECTION_SCENARIOS = {
     "branch modified harness root": SelectionScenario(
         "branch", branch_commit("crates/reify-eval/tests/harness_cache/main.rs"), (KLOC, LAYOUT)
     ),
-    # The infra map's row for the manifest comes first, so its LAYOUT leaf precedes the selector's KLOC.
     "branch modified consolidatable crate manifest": SelectionScenario(
-        "branch", branch_commit("crates/reify-eval/Cargo.toml"), (LAYOUT, KLOC)
+        "branch", branch_commit("crates/reify-eval/Cargo.toml"), (LAYOUT,)
+    ),
+    "staged modified consolidatable crate manifest": SelectionScenario(
+        "staged", staged("crates/reify-eval/Cargo.toml"), (LAYOUT, *STAGED_WHOLE_TREE)
     ),
     "branch modified non-consolidatable crate manifest": SelectionScenario(
         "branch", branch_commit("crates/reify-doc/Cargo.toml")
