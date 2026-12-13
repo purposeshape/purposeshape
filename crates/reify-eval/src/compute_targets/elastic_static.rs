@@ -13952,6 +13952,61 @@ mod tests {
         assert_eq!(seed_under_cap.get("converged"), Some(&Value::Bool(true)));
     }
 
+    /// A cap the gmsh-realized lane's remeshed solve exhausts fails the solve:
+    /// falling back to the uniform lane would report an answer for a solve the
+    /// user's own budget refused. The cap is derived in-test, between the
+    /// realized seed's CG count and the remeshed solve's.
+    #[test]
+    fn a_cg_cap_exhausted_on_the_realized_lane_fails_instead_of_falling_back() {
+        if !reify_solver_elastic::GMSH_AVAILABLE {
+            eprintln!("skipping: libgmsh not available in this build");
+            return;
+        }
+        const DIMS: [f64; 3] = [1.0, 0.1, 0.1];
+        let vm = make_box_tet_volume_mesh(DIMS, [6, 1, 1]);
+        let options_with = |refinements: i64, cap: Option<usize>| {
+            let options = adaptive_options_with_iterations(refinements);
+            match cap {
+                Some(cap) => reify_test_support::stdlib_defaults::with_fields(
+                    options,
+                    &[("max_iter", Value::Int(i64::try_from(cap).expect("a small cap")))],
+                ),
+                None => options,
+            }
+        };
+        let run = |refinements, cap| {
+            run_adaptive_trampoline_outcome_on(
+                DIMS,
+                &[vm_read_handle(vm.clone())],
+                options_with(refinements, cap),
+            )
+        };
+        let completed_iterations = |outcome: ComputeOutcome| match outcome {
+            ComputeOutcome::Completed {
+                result: Value::StructureInstance(d),
+                ..
+            } => result_iterations(&d.fields),
+            other => panic!("expected a Completed ElasticResult, got {other:?}"),
+        };
+        let seed_iterations = completed_iterations(run(0, None));
+        let remeshed_iterations = completed_iterations(run(1, None));
+        assert!(
+            remeshed_iterations > seed_iterations,
+            "fixture: the remeshed solve must need more CG iterations than the seed, got \
+             {remeshed_iterations} vs {seed_iterations}"
+        );
+        let cap = (seed_iterations + remeshed_iterations) / 2;
+
+        let outcome = run(1, Some(cap));
+        let diagnostics = assert_cg_cap_exhausted(&outcome, cap);
+        assert!(
+            !diagnostics
+                .iter()
+                .any(|d| d.message.contains("falling back to uniform")),
+            "a cap exhaustion is not a lane failure to fall back from, got {diagnostics:?}"
+        );
+    }
+
     // ── ruling #6164: the `rotation` derivative channel ───────────────────────
     //
     // `rotation` = ∇×u / 2 is the DESIGNATED CROSSING where the radian enters
