@@ -1849,6 +1849,13 @@ entries:
     manifested_phase: unknown
     note: The agent chained sleep 60 with cat/tail on a background task's output file, and the sandbox guard blocked it. This is the sleep-chain polling mechanism the entry names.
     evidence_quote: 'Blocked: sleep 60 followed by: cat /tmp/claude-1000/-home-leo-src-warm-lanes-worktrees--lane-25/1779cb20-44de-47f1-b9e7-b78f28690862/tasks/bfp9vvobz.output tail -5. To wait for a condition, use Monitor with an until-loop'
+  - date: '2026-12-11'
+    project: reify
+    session: 874a7c36-464b-4399-a80d-eedc3634ebc9
+    origin_phase: unknown
+    manifested_phase: unknown
+    note: A sleep-chain poll of a background task's output file was blocked by the sandbox guard.
+    evidence_quote: '<tool_use_error>Blocked: sleep 60 followed by: cat /tmp/claude-1000/-home-leo-src-warm-lanes-worktrees--lane-23/c98195dd-b3fc-4754-bb2a-a62841289492/tasks/b8m8pssdm.output tail -20 ps aux grep -c ''''[r]ustc''''.'''
 - id: entry-cand-20260728-5
   title: grep with 2>/dev/null conflates 'no matches' with a real path/argument error
   severity: medium
@@ -5307,6 +5314,13 @@ entries:
     manifested_phase: ops
     note: The session re-issues the same bounded watcher-rearm wait six times. The digest records the CEILING outcome (exit 124) from the same watcher-rearm.sh call, which is the mechanism the entry title names.
     evidence_quote: 'Bash x6 (5 distinct results): {"command": "R=$((1797132691-$(date +%s))); echo remaining=$R; [ $R -gt 3600 ] && R=3600; cd $DARK_FACTORY_ROOT && scripts/watcher-rearm.sh --queue-dir /home/leo/src/reify/data/escalations --level 1 --timeout $R | head -c 3500"'
+  - date: '2026-12-11'
+    project: reify
+    session: 3e539361-6924-4518-ab44-3ec193086f9f
+    origin_phase: ops
+    manifested_phase: ops
+    note: After the first watcher-rearm.sh wait hit its CEILING (exit 124), the agent re-issued the same bounded rearm wait with only the --timeout value changed (3600 to 2700) instead of changing approach.
+    evidence_quote: scripts/watcher-rearm.sh --queue-dir /home/leo/src/reify/data/escalations --level 1 --timeout 2700
   last_seen_runs:
   - census-reify-20261022
   - census-reify-20261030
@@ -10292,6 +10306,13 @@ entries:
     manifested_phase: unknown
     note: The session reads .task/plan.json in a warm-lane worktree and gets 'No such file or directory', matching the warm-lane missing plan.json mechanism.
     evidence_quote: 'cat: .task/plan.json: No such file or directory'
+  - date: '2026-12-11'
+    project: reify
+    session: 6a20738a-d99c-4d2d-bf16-d6e7c38715f6
+    origin_phase: unknown
+    manifested_phase: unknown
+    note: Read of the warm-lane .task/plan.json returned 'does not exist' in the lane worktree, which matches the codebook entry's missing-plan.json bootstrap mechanism. The digest does not show the phase.
+    evidence_quote: 'Read({"file_path": "/home/leo/src/warm-lanes/worktrees/_lane-9/.task/plan.json"}) -> File does not exist. Note: your current working directory is /home/leo/src/warm-lanes/worktrees/_lane-9.'
   last_seen_runs:
   - census-reify-20261022
   - census-reify-20261106
@@ -14860,6 +14881,13 @@ entries:
     origin_phase: prd
     manifested_phase: recon
     evidence_quote: PRD references `SchemaNode` (criterion 7) but the type does not exist — the substitute is `EvaluationGraph::topology_fingerprint()`. Multiple production comments and tests call this out as the placeholder mapping
+  - date: '2026-12-11'
+    project: reify
+    session: 146d52bf-5349-40b6-9ed7-2280f7f97de3
+    origin_phase: prd
+    manifested_phase: implement
+    note: PRD criterion names SchemaNode, which does not exist; the substitute mapping (EvaluationGraph::topology_fingerprint()) lives only in scattered comments and tests.
+    evidence_quote: PRD references `SchemaNode` (criterion 7) but the type does not exist — the substitute is `EvaluationGraph::topology_fingerprint()`. Multiple production comments and tests call this out as the placeholder mapping
   filed_tickets:
   - ticket: null
     project_root: /home/leo/src/reify
@@ -14921,6 +14949,13 @@ entries:
     manifested_phase: unknown
     note: An escalation shows a task's referenced file no longer exists on main. A successor file exists, and no open task carries the deleted path in its files metadata.
     evidence_quote: git cat-file -e main:crates/reify-eval/src/realization_read_gamma.rs exits 128 (the file does not exist). The successor exists on main.
+  - date: '2026-12-11'
+    project: reify
+    session: 146d52bf-5349-40b6-9ed7-2280f7f97de3
+    origin_phase: unknown
+    manifested_phase: implement
+    note: Task spec's file path (fea_loads.rs) does not exist on main; the directory holds other files, and the agent found the path missing.
+    evidence_quote: crates/reify-eval/src/compute_targets/fea_loads.rs does not exist. The directory holds fea_diagnostics.rs, load_cases.rs, membrane_load.rs, tensegrity_load.rs and others, but no fea_loads.rs.
   filing: filed
   sighting_fits:
   - session: c5eeba71-ba47-4491-a0cd-2112e221427d
@@ -14972,6 +15007,13 @@ entries:
     origin_phase: unknown
     manifested_phase: unknown
     evidence_quote: 'cat: /home/leo/src/warm-lanes/worktrees/_lane-13/.task/metadata.json: No such file or directory; plan.json at same path (.task/) exists and readable'
+  - date: '2026-12-11'
+    project: reify
+    session: 146d52bf-5349-40b6-9ed7-2280f7f97de3
+    origin_phase: unknown
+    manifested_phase: implement
+    note: Warm-lane .task/metadata.json assumed present but absent, while plan.json exists at the same .task/ path.
+    evidence_quote: 'cat: /home/leo/src/warm-lanes/worktrees/_lane-13/.task/metadata.json: No such file or directory; plan.json at same path (.task/) exists and readable'
   filing: withheld
 - id: entry-cand-20261205-1
   title: Task spec prose names a not-yet-landed dependency or field as existing substrate
@@ -15020,6 +15062,20 @@ entries:
     manifested_phase: unknown
     note: An escalation reports that the PRD seam assumes a dark-factory side (a per-step sidecar reader) that does not exist yet. Running /prd now would author against a wrong seam.
     evidence_quote: DF's side (DF_VERIFY_SKIP_STEPS, a per-step sidecar reader) does not exist in orchestrator/src.\n- DF's A7 per-test redesign does not touch the seam yet
+  - date: '2026-12-11'
+    project: reify
+    session: 146d52bf-5349-40b6-9ed7-2280f7f97de3
+    origin_phase: unknown
+    manifested_phase: implement
+    note: Task specs reference a not-yet-landed harness and an absent field as if they were existing substrate; the agent had to detect and work around each reference.
+    evidence_quote: 'Task specs reference substrate that does not exist yet (a parity harness pending in #5521, a field absent from the type).'
+  - date: '2026-12-11'
+    project: reify
+    session: e10311fb-b353-45cc-a32d-6b4d2a7a6437
+    origin_phase: unknown
+    manifested_phase: implement
+    note: The task text states that every diagnostic code comes from leaf β, but β never declared the code the new compile error needs. The spec treats a substrate as existing that had not been provided, which is the mechanism this entry names. Evidence is a single self-correction line, so confidence is moderate.
+    evidence_quote: the task text says every diagnostic code comes from leaf β, but the new compile error needs a code β never declared
   filed_tickets:
   - ticket: tkt_0RXT5X8MT788MF1QJW1JTBWRNG
     project_root: /home/leo/src/reify
@@ -15069,6 +15125,13 @@ entries:
     - comments
     - h11
     - kind:confusion
+  - date: '2026-12-11'
+    project: reify
+    session: 874a7c36-464b-4399-a80d-eedc3634ebc9
+    origin_phase: unknown
+    manifested_phase: recon
+    note: A stale comment in reify-stdlib/loop_closure.rs cites a nonexistent crate path, and the agent's git grep search for that symbol then hits a dead target.
+    evidence_quote: in reify-stdlib/loop_closure.rs names `reify_constraints::loop_closure`, which does not exist in this crate (stale comment). | git grep ''reify_constraints'' over crates/ and gui/
   filed_tickets:
   - ticket: tkt_0RY2RYVD9V1SYQ74CPY7DAF8YW
     project_root: /home/leo/src/reify
@@ -35475,6 +35538,58 @@ candidates:
   finding_anchor: slug:grep-unscoped-lane-timeout
   finding_tags:
   - kind:confusion
+- id: cand-20261211-1
+  title: Repeated identical polling of a wrapper log that is never created, with no diagnosis that the wrapper failed to start
+  cause: The agent re-ran the same classification-progress check about 20 times, each time seeing the same missing wrapper log, and never diagnosed why the log was absent. Nothing in the session shows whether the wrapper launched or where it would write its output, so the agent had no signal to change strategy.
+  area: verify test-harness wrapper logging
+  first_seen: '2026-12-11'
+  disposition: pending
+  sightings:
+  - date: '2026-12-11'
+    project: reify
+    session: 88222380-e1d6-4282-a9c8-595b9b3acccb
+    origin_phase: verify
+    manifested_phase: verify
+    evidence_quote: 'ls: cannot access ''/tmp/task6352-s8-wrapper.log'': No such file or directory'
+- id: cand-20261211-2
+  title: Doc status marks a dependency as pending after it has already merged, so dispatch-time decisions act on stale state
+  cause: A PRD/spec doc records a dependency as pending/absent, but the dependency had already merged to main by dispatch time. Agents that trust the doc will act on a false premise, such as proposing wrong status edits or building around a harness that already exists.
+  area: docs/prds (spec status tracking)
+  first_seen: '2026-12-11'
+  disposition: pending
+  sightings:
+  - date: '2026-12-11'
+    project: reify
+    session: 146d52bf-5349-40b6-9ed7-2280f7f97de3
+    origin_phase: prd
+    manifested_phase: implement
+    evidence_quote: 'task 11306 proposed marking #5521 as "pending, harness does not exist" in docs/prds/v0_6/spec-conformance-suite.md. By dispatch #5521 had already merged (2026-11-18) and its harness was tracked at crates/reify-cli/tests/harness_cli_surface/cross_surface_resolution_par'
+- id: cand-20261211-3
+  title: Identical watcher-rearm Bash invocation re-issued 59 times in a run_in_background loop without diagnosing the recurring result
+  cause: The escalation watcher re-issues the same watcher-rearm.sh command repeatedly, each run in the background, with no change to arguments or strategy between attempts, so the agent never diagnoses why the re-arm keeps ending and spends many runs on the same failing action.
+  area: tooling/escalation-watcher
+  first_seen: '2026-12-11'
+  disposition: pending
+  sightings:
+  - date: '2026-12-11'
+    project: reify
+    session: 29a7d0ec-9545-4c8b-8028-b84318502b49
+    origin_phase: ops
+    manifested_phase: ops
+    evidence_quote: 'Bash x59 (59 distinct results): {"command": "export DARK_FACTORY_ROOT=/home/leo/src/dark-factory; cd $DARK_FACTORY_ROOT && scripts/watcher-rearm.sh --queue-dir /home/leo/src/reify/data/escalations --level 2 --timeout 3600", "description": "Re-arm the L2 escalation watcher", "run_in_background": true, "timeout": 3660000}'
+- id: cand-20261211-4
+  title: Task plan identifies test pins by prose and hard-coded counts that go stale when sibling tasks delete them, forcing a premise correction
+  cause: The plan names specific pins in prose and cites a numeric check count, but a sibling task had already deleted one pin and the count had drifted, so the agent had to re-verify the plan's premises before acting.
+  area: plan/task-spec authoring for test-pin and count references
+  first_seen: '2026-12-11'
+  disposition: pending
+  sightings:
+  - date: '2026-12-11'
+    project: reify
+    session: a87b223c-1c69-4210-9dd5-1af83a99e448
+    origin_phase: unknown
+    manifested_phase: implement
+    evidence_quote: The "pipeline divergence" pin was already deleted by task 8725 (commit 011543b9b3). The "89 checks" figure is also out of date, so the plan identifies the pins by section rather than by count.
 historical_backfill:
   run_id: census-reify-20261022
   unmatched_task_ids:
