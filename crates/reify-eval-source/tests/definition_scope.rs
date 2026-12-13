@@ -389,3 +389,39 @@ fn a_read_through_an_inherited_member_walks_the_definition_its_trait_names() {
         errors(&output)
     );
 }
+
+#[test]
+fn a_binders_read_through_an_inherited_member_walks_the_definition_its_trait_names() {
+    let main = "module main\n\
+                import lib\n\
+                structure def Foo { let area = 1mm * 1mm }\n\
+                structure def Asm : Holder { let a = exists q in self.fs: q.area > 1mm * 1mm }\n";
+    let lib = "module lib\n\
+               pub trait Holder { param fs : List<Foo> = [] }\n\
+               structure def Foo { pub let area = 2mm * 2mm }\n";
+    let (_dir, entry) = two_files(main, lib);
+    let output = lowered(&entry, main);
+    assert!(
+        errors(&output).is_empty(),
+        "`q` is an element of `fs`, which holds lib's `Foo`, whose `area` is `pub`: {:#?}",
+        errors(&output)
+    );
+}
+
+#[test]
+fn a_binders_read_of_a_private_let_of_the_definition_its_trait_names_is_an_error() {
+    let main = "module main\n\
+                import lib\n\
+                structure def Asm : Holder { let a = exists q in self.fs: q.area > 1mm * 1mm }\n";
+    let lib = "module lib\n\
+               pub trait Holder { param fs : List<Foo> = [] }\n\
+               structure def Foo { let area = 2mm * 2mm }\n";
+    let (_dir, entry) = two_files(main, lib);
+    let output = lowered(&entry, main);
+    assert_eq!(
+        errors(&output).iter().map(|d| d.code).collect::<Vec<_>>(),
+        [Some(DiagnosticCode::PrivateLetReadFromAnotherDefinition)],
+        "`q` is an element of `fs`, which holds lib's `Foo`, whose `area` is not `pub`: {:#?}",
+        errors(&output)
+    );
+}
