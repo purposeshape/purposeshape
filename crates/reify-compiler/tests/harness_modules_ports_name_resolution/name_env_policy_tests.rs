@@ -689,7 +689,11 @@ const NON_SHADOWING_ENUMS: &[(&str, &str)] = &[
     ("PeerImport", "a same-tier imported template wins"),
     ("UnderLocal", "a local template wins over an imported enum"),
     ("LocalPeer", "a same-module template wins"),
-    ("StdEnum", "a std enum shadows nothing"),
+    ("StdEnum", "an import-tier template wins over a std enum"),
+    (
+        "StdOnlyEnum",
+        "a std enum shadows nothing, even with no template",
+    ),
     (
         "HiddenOverStd",
         "an import's non-pub enum is invisible (D-5)",
@@ -711,6 +715,7 @@ impl ShadowFixture {
             .template(template("LocalOverStd"))
             .template(template("HiddenOverStd"))
             .enum_def(enum_def("StdEnum"))
+            .enum_def(enum_def("StdOnlyEnum"))
             .build();
         let a = CompiledModuleBuilder::new(module_path("a"))
             .enum_def(enum_def("OverStd"))
