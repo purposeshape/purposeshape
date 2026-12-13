@@ -26,9 +26,11 @@ impl<T> ReadyQueue<T> {
     }
 }
 
-impl<T> Fingerprinted for ReadyQueue<T> {
+/// The work ready, in order, stale entries with it: the core skips one
+/// when it comes to it.
+impl<T: Fingerprinted> Fingerprinted for ReadyQueue<T> {
     fn describe(&self, canon: &mut Canon) -> Described {
         let ReadyQueue { queue } = self;
-        canon.quiet(queue.is_empty())
+        canon.item(queue)
     }
 }

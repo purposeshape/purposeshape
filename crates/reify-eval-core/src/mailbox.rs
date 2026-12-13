@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll};
 
+use crate::fingerprint::{Canon, Described, Fingerprinted};
 use crate::job::Product;
 use crate::outcome::{Erased, Outcome};
 use crate::section::SectionParts;
@@ -177,5 +178,22 @@ impl Future for Exchange<'_> {
                 Poll::Pending
             }
         }
+    }
+}
+
+/// A body's mailbox, empty between the core's steps for a body the
+/// fingerprint describes: an ask is taken, and a reply is taken at the
+/// poll owed, before a turn ends. A run that opened a view is never
+/// described.
+impl Fingerprinted for Mailbox {
+    fn describe(&self, canon: &mut Canon) -> Described {
+        let Mailbox {
+            slot,
+            views,
+            dropped_views,
+        } = self;
+        let empty = matches!(*lock(slot), Slot::Empty);
+        let no_view = views.load(Ordering::SeqCst) == 0 && lock(dropped_views).is_empty();
+        canon.quiet(empty && no_view)
     }
 }

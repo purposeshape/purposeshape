@@ -11,7 +11,7 @@
 //! content, never by a handle it holds. Path ids are kept as they are, the
 //! whole path table described in id order, since interning an old path
 //! gives its old id. The ids the core numbers in the order it makes them
-//! (entry filing order, requests, views) are renamed by their
+//! (entry filing order, requests, views, sections) are renamed by their
 //! rank among those the state holds: src keeps no hashed collection, so the
 //! core compares such ids only by equality and order, and a new one always
 //! exceeds every one held.
@@ -50,6 +50,7 @@ pub(crate) enum Serial {
     Filed(u64),
     Request(u64),
     View(u64),
+    Section(u64),
 }
 
 impl Serial {
@@ -58,6 +59,7 @@ impl Serial {
             Serial::Filed(_) => 0,
             Serial::Request(_) => 1,
             Serial::View(_) => 2,
+            Serial::Section(_) => 3,
         }
     }
 }
@@ -124,6 +126,10 @@ impl Canon {
     pub fn hash(&mut self, hash: Hash128) -> &mut Self {
         self.encoder.hash(hash);
         self
+    }
+
+    pub fn flag(&mut self, flag: bool) -> &mut Self {
+        self.tag(if flag { "yes" } else { "no" })
     }
 
     pub fn text(&mut self, text: &str) -> &mut Self {
@@ -276,6 +282,13 @@ impl Fingerprinted for usize {
 impl Fingerprinted for Hash128 {
     fn describe(&self, canon: &mut Canon) -> Described {
         canon.hash(*self);
+        Ok(())
+    }
+}
+
+impl Fingerprinted for Serial {
+    fn describe(&self, canon: &mut Canon) -> Described {
+        canon.serial(*self);
         Ok(())
     }
 }

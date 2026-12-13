@@ -406,6 +406,7 @@ fn covering(key: NodeKey) -> Option<SnapshotId> {
 impl Fingerprinted for Confirming {
     fn describe(&self, canon: &mut Canon) -> Described {
         let Confirming { walks, confirmers } = self;
-        canon.quiet(walks.is_empty() && confirmers.is_empty())
+        canon.item(walks)?;
+        canon.item(confirmers)
     }
 }

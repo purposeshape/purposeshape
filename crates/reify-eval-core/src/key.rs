@@ -180,3 +180,17 @@ impl Fingerprinted for Key {
         Ok(())
     }
 }
+
+/// Where a body stands: the key it ends at hashes its recipe and every
+/// request it passed with what each read, so the keys passed follow.
+impl Fingerprinted for Chain {
+    fn describe(&self, canon: &mut Canon) -> Described {
+        let Chain {
+            passed: _,
+            key,
+            viewed_at,
+        } = self;
+        canon.item(key)?;
+        canon.item(viewed_at)
+    }
+}

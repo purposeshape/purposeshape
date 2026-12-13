@@ -48,6 +48,7 @@ use std::mem;
 use std::sync::Arc;
 
 use crate::content::Content;
+use crate::fingerprint::{Canon, Described, Fingerprinted};
 use crate::index::{Entry, Index, Order, Place, read_keys};
 use crate::input::InputKey;
 use crate::kinds::Kinds;
@@ -611,5 +612,39 @@ impl Confirmer {
             parent == path && self.entry.children_declared.contains(step)
         });
         recorded && index.declared_by_run(node).is_none()
+    }
+}
+
+impl Fingerprinted for Walk {
+    fn describe(&self, canon: &mut Canon) -> Described {
+        let Walk {
+            changed,
+            dirty,
+            queue,
+            deferred,
+            altered,
+            current,
+            working,
+        } = self;
+        canon.item(changed)?;
+        canon.item(dirty)?;
+        canon.item(queue)?;
+        canon.item(deferred)?;
+        canon.item(altered)?;
+        canon.item(current)?;
+        canon.item(working)
+    }
+}
+
+impl Fingerprinted for Confirmer {
+    fn describe(&self, canon: &mut Canon) -> Described {
+        let Confirmer {
+            entry,
+            next,
+            queued,
+        } = self;
+        canon.item(entry)?;
+        canon.count(*next).flag(*queued);
+        Ok(())
     }
 }

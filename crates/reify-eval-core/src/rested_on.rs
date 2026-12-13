@@ -647,3 +647,26 @@ impl Fingerprinted for RestedOn {
         canon.item(hash)
     }
 }
+
+/// What a run's views rested on: nothing, for a run the fingerprint
+/// describes; a run that opened a view is never described.
+impl<N> Fingerprinted for Recording<N> {
+    fn describe(&self, canon: &mut Canon) -> Described {
+        let Recording {
+            reads,
+            pending,
+            members,
+            outside,
+            supposed,
+            depths,
+            recipes,
+            declared_by_independent_runs,
+            unfileable,
+            took_nondeterministic,
+        } = self;
+        let read = *reads > 0 || !pending.is_empty() || !members.is_empty();
+        let viewed = !outside.is_empty() || !supposed.is_empty() || depths.is_some();
+        let noted = !recipes.is_empty() || !declared_by_independent_runs.is_empty();
+        canon.quiet(!(read || viewed || noted || *unfileable || *took_nondeterministic))
+    }
+}

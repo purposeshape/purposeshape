@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, VecDeque};
 
 use crate::cancel::Cancel;
 use crate::failure::{OutsideFailure, ResourceDeath};
-use crate::fingerprint::{Canon, Described, Fingerprinted};
+use crate::fingerprint::{Canon, Described, Fingerprinted, Serial};
 use crate::index::NodeKey;
 use crate::job::{Product, SectionFault};
 use crate::mailbox::SectionAsk;
@@ -119,9 +119,25 @@ impl InFlight {
     }
 }
 
+/// The sections in flight, by rank, each with its task and resource. Which
+/// of them have finished is the resource threads' progress: a turn takes
+/// in what has arrived without blocking, but only a wait or a drain hands
+/// a section over, the earliest first, blocking until it has arrived.
 impl Fingerprinted for InFlight {
     fn describe(&self, canon: &mut Canon) -> Described {
-        let InFlight { started, finished } = self;
-        canon.quiet(started.is_empty() && finished.is_empty())
+        let InFlight {
+            started,
+            finished: _,
+        } = self;
+        canon.sequence(started.iter(), |canon, (serial, started)| {
+            let Started {
+                key,
+                resource,
+                resource_name: _,
+            } = started;
+            canon.serial(Serial::Section(*serial)).item(key)?;
+            canon.type_id(*resource);
+            Ok(())
+        })
     }
 }

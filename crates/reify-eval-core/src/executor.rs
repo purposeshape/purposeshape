@@ -381,10 +381,9 @@ impl Executor {
         &self.counters
     }
 
-    /// The fingerprint of the state, in the debug mode; none while work is
-    /// in progress or events are untaken. The core's id, kinds and
-    /// settings are fixed when it is built, the nonces are unique to it,
-    /// and the counters only measure.
+    /// The fingerprint of the state, in the debug mode; none while events
+    /// are untaken. The core's id, kinds and settings are fixed when it is
+    /// built, the nonces are unique to it, and the counters only measure.
     pub fn state_fingerprint(&self) -> Option<Fingerprint> {
         let Executor {
             core: _,
@@ -417,18 +416,22 @@ impl Executor {
             return None;
         }
         fingerprint::of(|canon| {
-            let bodies = lookups.is_empty() && tasks.is_empty() && readings.is_empty();
-            let paths_waiting = resolving.is_empty() && deferring.is_empty();
-            canon.quiet(bodies && paths_waiting && restarted.is_empty() && events.is_empty())?;
+            canon.quiet(events.is_empty())?;
             canon.item(paths)?;
             canon.item(&**snapshots)?;
             canon.item(indexes)?;
             canon.item(store)?;
             canon.item(requests)?;
             canon.item(reruns)?;
+            canon.item(lookups)?;
             canon.item(confirming)?;
+            canon.item(tasks)?;
+            canon.item(resolving)?;
+            canon.item(deferring)?;
             canon.item(waits)?;
+            canon.item(restarted)?;
             canon.item(in_progress)?;
+            canon.item(readings)?;
             canon.item(ready)?;
             canon.item(in_flight)?;
             canon.item(resources)

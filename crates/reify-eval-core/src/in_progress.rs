@@ -166,7 +166,22 @@ impl Fingerprinted for InProgress {
             runs,
             joined,
         } = self;
-        let idle = asked.is_empty() && standing.is_empty() && runs.is_empty();
-        canon.quiet(idle && joined.is_empty())
+        canon.item(asked)?;
+        canon.item(standing)?;
+        canon.item(runs)?;
+        canon.item(joined)
+    }
+}
+
+impl Fingerprinted for Run {
+    fn describe(&self, canon: &mut Canon) -> Described {
+        let Run {
+            asked_at,
+            stands_at,
+            joiners,
+        } = self;
+        canon.item(asked_at)?;
+        canon.item(stands_at)?;
+        canon.item(joiners)
     }
 }

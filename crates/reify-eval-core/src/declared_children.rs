@@ -129,3 +129,13 @@ impl Fingerprinted for RunDeclarers {
         canon.item(&self.0)
     }
 }
+
+impl Fingerprinted for DeclaredChildren {
+    fn describe(&self, canon: &mut Canon) -> Described {
+        let DeclaredChildren { by_step } = self;
+        canon.sequence(by_step.iter(), |canon, (step, declaration)| {
+            step.encode(canon.encoder());
+            canon.item(declaration)
+        })
+    }
+}

@@ -116,6 +116,6 @@ impl Fingerprinted for Waits {
             awaits,
             awaited_by: _,
         } = self;
-        canon.quiet(awaits.is_empty())
+        canon.item(awaits)
     }
 }

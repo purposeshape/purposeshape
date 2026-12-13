@@ -1275,3 +1275,11 @@ impl Fingerprinted for Indexes {
         canon.item(by_state)
     }
 }
+
+impl Fingerprinted for Order {
+    fn describe(&self, canon: &mut Canon) -> Described {
+        let Order { height, seq } = self;
+        canon.number(*height).serial(Serial::Filed(*seq));
+        Ok(())
+    }
+}

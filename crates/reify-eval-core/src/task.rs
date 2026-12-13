@@ -13,6 +13,7 @@ use crate::declaration::Declaration;
 use crate::declared_children::{ChildDeclarations, DeclaredChildren, RunDeclarers};
 use crate::dependence::Dependence;
 use crate::erased_kind::{Body, ErasedKind};
+use crate::fingerprint::{Canon, Described, Fingerprinted, Serial};
 use crate::index::{Declared, Index, NodeKey, Place, StateId};
 use crate::job::Product;
 use crate::key::{Chain, Key};
@@ -72,6 +73,10 @@ pub(crate) struct Task {
     /// What it asked and was replied so far, where it is one of the runs
     /// the debug mode samples to check a claim of determinism.
     transcript: Option<Transcript>,
+    /// How many section products it has been given: under O2 a body's
+    /// state is a function of its declaration and every reply it was
+    /// given, and its chain records its reads alone.
+    products_given: u64,
     body: Body,
 }
 
@@ -106,6 +111,7 @@ impl Task {
             section: None,
             owed_poll: false,
             transcript,
+            products_given: 0,
             body,
         }
     }
@@ -239,6 +245,7 @@ impl Task {
     /// Gives the body what its section returned; it no longer waits.
     pub fn resume(&mut self, product: Product) {
         self.section = None;
+        self.products_given += 1;
         self.reply(Reply::Product(product));
     }
 
@@ -298,5 +305,44 @@ impl Task {
     pub fn abandon(self) {
         self.cancel.set();
         self.discard();
+    }
+}
+
+/// A suspended body, by what its state is a function of (O2): its recipe
+/// and every read with what it was given, which its chain's key hashes, its
+/// declaration and the products it was given; with what it waits on. A
+/// body that opened a view or keeps a transcript is never described.
+impl Fingerprinted for Task {
+    fn describe(&self, canon: &mut Canon) -> Described {
+        let Task {
+            declaration,
+            dependence,
+            views,
+            chain,
+            children,
+            recording,
+            reads,
+            run_declarers,
+            mailbox,
+            cancel,
+            section,
+            owed_poll,
+            transcript,
+            products_given,
+            body: _,
+        } = self;
+        canon.quiet(views.is_empty() && transcript.is_none())?;
+        canon.item(declaration)?;
+        canon.item(dependence)?;
+        canon.item(chain)?;
+        canon.item(children)?;
+        canon.item(recording)?;
+        canon.item(reads)?;
+        canon.item(run_declarers)?;
+        canon.item(&**mailbox)?;
+        canon.item(&section.map(Serial::Section))?;
+        canon.flag(cancel.is_set()).flag(*owed_poll);
+        canon.number(*products_given);
+        Ok(())
     }
 }
