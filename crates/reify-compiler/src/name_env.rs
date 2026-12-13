@@ -670,9 +670,11 @@ impl<'a, D: Definition> Bindings<'a, D> {
 
 /// The enums a bare type name means over a same-named template: a user enum —
 /// local, or an import's pub enum — wins a bare type name over a same-named
-/// template only from a strictly higher tier; a std enum never does. Every
-/// template counts, whatever its visibility, since the resolver's structure
-/// names chain them all. Returned in [`bind_visible`] winner order.
+/// template only from a strictly higher tier; a std enum never does. So a
+/// same-module template still beats a same-module enum, and std's
+/// `enum ThreadSystem` never retypes a user's own `structure def ThreadSystem`.
+/// Every template counts, whatever its visibility, since the resolver's
+/// structure names chain them all. Returned in [`bind_visible`] winner order.
 ///
 /// Contract: `docs/prds/v0_6/enum-shadow-coherence.md` §5 C1;
 /// tiers: `docs/prds/v0_6/stdlib-namespace.md` §3.1.

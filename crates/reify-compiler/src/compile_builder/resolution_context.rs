@@ -35,12 +35,13 @@ pub(crate) fn resolution_context<'a>(
 
     let decl_refs = crate::compile_builder::pre_pass::collect_decl_refs(&mut compile_ctx, parsed);
 
-    // #5429 / PRD docs/prds/v0_6/uniform-member-access.md §4 M5, D8: a MODULE-LOCAL
-    // `enum N` shadows a PRELUDE `structure def N` in declared-type positions, so
-    // `enum Fit` + `param fit : Fit` lowers to Type::Enum("Fit") rather than being
-    // conflated with std.tolerancing's `structure def Fit` (`stdlib/tolerancing.ri`).
-    // The set-construction rules (local-only, minus local structure names) live in ONE
-    // place — see `enums_phase::build_local_enum_shadow_set`. Oracles:
+    // #5429 / PRD docs/prds/v0_6/uniform-member-access.md §4 M5, D8: a user enum
+    // (local, or a direct/re-exported import's pub enum) `enum N` shadows a PRELUDE
+    // `structure def N` in declared-type positions, so `enum Fit` + `param fit : Fit`
+    // lowers to Type::Enum("Fit") rather than being conflated with std.tolerancing's
+    // `structure def Fit` (`stdlib/tolerancing.ri`). The membership rule lives in ONE
+    // place — `name_env::enums_shadowing_templates`, adapted by
+    // `enums_phase::build_enum_shadow_set`. Oracles:
     // tests/harness_langcore/enum_ctor_param_binding_tests.rs.
     //
     // WHOLE-MODULE RAII binding, deliberately not per-phase. Every phase below that
@@ -59,8 +60,9 @@ pub(crate) fn resolution_context<'a>(
     // seeded without it and `relower_enum_type_params` lowers again under it (#6399).
     // The same guard installs the module's generic enums, which a type-parameter
     // default does not lower to the shadowing enum (#6399; see
-    // `type_resolution::RESOLUTION_GENERIC_LOCAL_ENUM_NAMES`). Interim policy: stdlib-namespace α #5493 folds this install into its
-    // shared policy point (same PRD §3 D8, §5 C4).
+    // `type_resolution::RESOLUTION_GENERIC_LOCAL_ENUM_NAMES`). Both sets derive from
+    // the name-environment policy point, `name_env::enums_shadowing_templates`
+    // (same PRD §3 D8, §5 C4).
     //
     // Bound to a NAME, never `let _ = …` (which would drop the guard immediately
     // and make the scope a silent no-op), and returned in the context: it drops
@@ -71,8 +73,11 @@ pub(crate) fn resolution_context<'a>(
     // structure-name arm fails, whereas this one OVERRIDES that arm's result — they
     // are separate thread-locals and compose without interfering.
     let local_enum_shadow_scope = crate::type_resolution::LocalEnumShadowScope::with_generic_enums(
-        crate::compile_builder::enums_phase::build_local_enum_shadow_set(&compile_ctx),
-        crate::compile_builder::enums_phase::build_generic_local_enum_set(&compile_ctx),
+        crate::compile_builder::enums_phase::build_enum_shadow_set(&compile_ctx, prelude_refs),
+        crate::compile_builder::enums_phase::build_generic_enum_shadow_set(
+            &compile_ctx,
+            prelude_refs,
+        ),
     );
     crate::compile_builder::enums_phase::relower_enum_type_params(
         &mut compile_ctx,

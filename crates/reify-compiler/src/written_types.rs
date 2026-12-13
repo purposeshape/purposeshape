@@ -1,7 +1,7 @@
 //! A module's resolver of the type a `let` is written with, resolved as
 //! `compile_entity` resolves a let annotation: over the module's resolution
-//! context, with its enums the ambient fallback and its local enums
-//! shadowing prelude structures. The existing compile does not call it; the
+//! context, with its enums the ambient fallback and its user enums (local or
+//! imported) shadowing lower-tier structures. The existing compile does not call it; the
 //! second output types the lets written in a sub's braces with it, which no
 //! template carries.
 
@@ -28,7 +28,8 @@ pub struct WrittenTypes {
     traits: HashSet<String>,
     /// The enums the module may name, the ambient fallback.
     enums: Vec<EnumDef>,
-    /// The module's own enums that shadow a prelude structure of their name.
+    /// The user enums (local or imported) that shadow a lower-tier structure
+    /// of their name.
     local_enum_shadow: HashSet<String>,
 }
 
@@ -46,7 +47,8 @@ impl WrittenTypes {
             .cloned()
             .collect();
         let structures = structure_names(&resolution);
-        let local_enum_shadow = enums_phase::build_local_enum_shadow_set(&resolution.ctx);
+        let local_enum_shadow =
+            enums_phase::build_enum_shadow_set(&resolution.ctx, resolution.prelude_refs);
         let ctx = resolution.ctx;
         Self {
             aliases: ctx.alias_registry,

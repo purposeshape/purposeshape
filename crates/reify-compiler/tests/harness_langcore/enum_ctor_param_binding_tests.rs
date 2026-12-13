@@ -517,8 +517,8 @@ enum Boxed { B { f: Fit } }
 /// field typed `Fit`.
 ///
 /// The payload-axis mirror of [`local_structure_wins_over_same_named_local_enum`]:
-/// `build_local_enum_shadow_set` subtracts the local structure/occurrence names,
-/// and that subtraction must hold on the newly-covered phase too.
+/// `build_enum_shadow_set` leaves out an enum a same-module structure/occurrence
+/// name outranks, and that must hold on the newly-covered phase too.
 #[test]
 fn local_structure_wins_over_same_named_local_enum_in_payload() {
     const SOURCE: &str = r#"

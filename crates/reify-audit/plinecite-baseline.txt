@@ -61,10 +61,8 @@ crates/reify-compiler/src/auto_type_param.rs :: diagnostics.rs:510
 crates/reify-compiler/src/auto_type_param.rs :: expr.rs:1659
 crates/reify-compiler/src/builtin_signatures.rs :: ty.rs:432
 crates/reify-compiler/src/compile_builder/entities_phase.rs :: entity.rs:1175
-crates/reify-compiler/src/compile_builder/entities_phase.rs :: entity.rs:3692
 crates/reify-compiler/src/compile_builder/entities_phase.rs :: expr.rs:1530
 crates/reify-compiler/src/compile_builder/entities_phase.rs :: lib.rs:382
-crates/reify-compiler/src/compile_builder/enums_phase.rs :: stdlib/ports_mechanical.ri:35
 crates/reify-compiler/src/compile_builder/pre_pass.rs :: server.rs:196
 crates/reify-compiler/src/compile_builder/pre_pass.rs :: server.rs:283
 crates/reify-compiler/src/compile_builder/pre_pass.rs :: server.rs:379
@@ -144,8 +142,6 @@ crates/reify-compiler/src/type_compat.rs :: conformance.rs:591
 crates/reify-compiler/src/type_compat.rs :: functions.rs:289
 crates/reify-compiler/src/type_resolution.rs :: conformance/mod.rs:973
 crates/reify-compiler/src/type_resolution.rs :: crates/reify-core/src/ty.rs:305
-crates/reify-compiler/src/type_resolution.rs :: entity.rs:3897
-crates/reify-compiler/src/type_resolution.rs :: entity.rs:3937
 crates/reify-compiler/src/type_resolution.rs :: reify-ast/src/decl.rs:36
 crates/reify-compiler/src/type_resolution.rs :: stdlib/ports_mechanical.ri:35
 crates/reify-compiler/src/type_resolution.rs :: stdlib/tolerancing.ri:268
