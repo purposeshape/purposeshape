@@ -752,6 +752,8 @@ crates/reify-build-utils/native-deps.toml  tests/infra/test_verify_ld_library_pa
 # resolver-only edit is the other half of the same contract (Part A).
 scripts/setup-dev.sh                    tests/infra/test_host_global_unit_pinning.sh
 scripts/lib_main_checkout.sh            tests/infra/test_host_global_unit_pinning.sh
+# Task 9318: the resolver strips the scrub lib's set, so a change to that set changes what Part A's A7 sweeps.
+scripts/lib_git_env_scrub.sh            tests/infra/test_host_global_unit_pinning.sh
 
 # Task 6864: the SECOND host-global unit generator, install_boot_unit() in
 # scripts/setup-agent-cache-redirect.sh, migrated onto the same shared resolver.

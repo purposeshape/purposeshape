@@ -51,8 +51,7 @@
 # ---------------------------------------------------------------------------
 # An EMPTY GIT_DIR is not an unset one: git 2.43 hard-fails it with
 # `fatal: not a git repository: ''` (measured).  The prefix form would convert
-# a working run into a total failure.  Same rationale, same measurement, as
-# scripts/lib_main_checkout.sh:74-78.
+# a working run into a total failure.
 #
 # ---------------------------------------------------------------------------
 # DELIBERATELY NO `set -euo pipefail`

@@ -57,6 +57,13 @@ LIB_MAIN_CHECKOUT="$REPO_ROOT/scripts/lib_main_checkout.sh"
 # shellcheck source=tests/infra/test_helpers.sh
 source "$SCRIPT_DIR/test_helpers.sh"
 
+[ -f "$SCRIPT_DIR/copy_list_preflight_lib.sh" ] || {
+    echo "ERROR: copy_list_preflight_lib.sh not found at $SCRIPT_DIR/copy_list_preflight_lib.sh" >&2
+    exit 1
+}
+# shellcheck source=tests/infra/copy_list_preflight_lib.sh
+source "$SCRIPT_DIR/copy_list_preflight_lib.sh"
+
 _TMPDIRS=()
 cleanup() {
     local d
@@ -120,6 +127,16 @@ _mk_fixture_root() {
     root="$(cd "$root" && pwd -P)" || return 1
     _TMPDIRS+=("$root")
     _FIXTURE_ROOT="$root"
+}
+
+# _copy_resolver <dest_scripts_dir> — the resolver's DERIVED copy set:
+# lib_main_checkout.sh plus every lib it sources, transitively.
+_copy_resolver() {
+    local dest="$1" lib
+    cp "$LIB_MAIN_CHECKOUT" "$dest/" || return 1
+    while IFS= read -r lib; do
+        cp "$REPO_ROOT/scripts/$lib" "$dest/" || return 1
+    done < <(derive_source_closure "$REPO_ROOT/scripts" lib_main_checkout.sh)
 }
 
 # _write_systemctl_shim <bindir> <logfile> — a `systemctl` placed earlier on PATH
@@ -599,7 +616,7 @@ _mk_generator_fixture() {
     # resolver the installer sources.
     printf '#!/usr/bin/env bash\nexit 0\n' > "$GEN_MAIN/scripts/jobserver-balancer.py" || return 1
     printf '#!/usr/bin/env bash\nexit 0\n' > "$GEN_MAIN/scripts/jobserver-canary.sh" || return 1
-    cp "$REPO_ROOT/scripts/lib_main_checkout.sh" "$GEN_MAIN/scripts/lib_main_checkout.sh" || return 1
+    _copy_resolver "$GEN_MAIN/scripts" || return 1
     chmod +x "$GEN_MAIN/scripts/jobserver-balancer.py" "$GEN_MAIN/scripts/jobserver-canary.sh" || return 1
 
     _fixture_init_commit "$GEN_MAIN" || return 1
@@ -615,8 +632,8 @@ _mk_generator_fixture() {
         # exercised is the unresolvable-anchor branch.
         mkdir -p "$GEN_LANE/scripts" || return 1
         cp "$GEN_MAIN/scripts/jobserver-balancer.py" \
-           "$GEN_MAIN/scripts/jobserver-canary.sh" \
-           "$GEN_MAIN/scripts/lib_main_checkout.sh" "$GEN_LANE/scripts/" || return 1
+           "$GEN_MAIN/scripts/jobserver-canary.sh" "$GEN_LANE/scripts/" || return 1
+        _copy_resolver "$GEN_LANE/scripts" || return 1
     else
         _fixture_git -C "$GEN_MAIN" worktree add -q --detach "$GEN_LANE" >/dev/null 2>&1 || return 1
         mkdir -p "$GEN_LANE/scripts" || return 1
@@ -1063,7 +1080,7 @@ _mk_boot_unit_fixture() {
     # The MAIN checkout holds the executable copy the unit's ExecStart must
     # name, plus the resolver the function sources.
     cp "$REPO_ROOT/scripts/setup-agent-cache-redirect.sh" "$BU_MAIN/scripts/" || return 1
-    cp "$REPO_ROOT/scripts/lib_main_checkout.sh" "$BU_MAIN/scripts/" || return 1
+    _copy_resolver "$BU_MAIN/scripts" || return 1
     chmod +x "$BU_MAIN/scripts/setup-agent-cache-redirect.sh" || return 1
 
     _fixture_init_commit "$BU_MAIN" || return 1
@@ -1074,7 +1091,7 @@ _mk_boot_unit_fixture() {
         # still carries the resolver, so the ONLY thing exercised is the
         # unresolvable-anchor branch.
         mkdir -p "$BU_LANE/scripts" || return 1
-        cp "$BU_MAIN/scripts/lib_main_checkout.sh" "$BU_LANE/scripts/" || return 1
+        _copy_resolver "$BU_LANE/scripts" || return 1
     else
         _fixture_git -C "$BU_MAIN" worktree add -q --detach "$BU_LANE" >/dev/null 2>&1 || return 1
     fi
