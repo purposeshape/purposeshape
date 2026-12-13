@@ -14,6 +14,7 @@ mod braces;
 mod braces_let_types;
 mod can_read;
 mod collection_counts;
+mod connection;
 mod constructor_auto;
 mod constructor_sites;
 mod count_constraint;
@@ -32,6 +33,7 @@ mod member_kind;
 mod member_table;
 mod module_context;
 mod objective;
+mod port_body;
 mod program_modules;
 mod purpose_application;
 mod purpose_body;
@@ -45,6 +47,7 @@ mod specialisation;
 mod specialisation_reports;
 mod stdlib_modules;
 mod structure_names;
+mod sub_placement;
 mod subject_path;
 mod subject_reads;
 mod table_collections;
@@ -53,7 +56,6 @@ mod type_arguments;
 mod unit;
 mod unit_content;
 mod unit_id;
-mod unlisted_unknowns;
 mod uses;
 mod value_member_reads;
 mod written_auto;
@@ -63,6 +65,7 @@ use std::path::Path;
 use reify_core::Diagnostic;
 
 pub use can_read::written_with_braces;
+pub use connection::{ConnectEnd, Connection, Connector, EndAt};
 pub use constructor_auto::ConstructorAuto;
 pub use constructor_sites::{ConstructorSite, ConstructorSites, SiteArgument};
 pub use default_roots::default_roots;
@@ -71,13 +74,15 @@ pub use forall_range::{CollectionRoot, ForallOver};
 pub use guard::Guard;
 pub use member_kind::MemberKind;
 pub use member_table::{
-    CollectionMember, DeclaredType, KeyedEntry, Member, MemberOrigin, MemberTable, Visibility,
+    CollectionMember, DeclaredType, KeyedEntry, Member, MemberOrigin, MemberTable, PortBody,
+    Visibility,
 };
 pub use objective::Sense;
 pub use purpose_application::AppliedPurpose;
 pub use purpose_parameters::{PurposeParameters, Subject, SubjectType};
 pub use reference_table::{InstanceQuery, Reference, ReferenceRead, ReferenceRoot, ReferenceTable};
 pub use refusal::SourceRefusal;
+pub use sub_placement::At;
 pub use table_reads::{ArgumentRead, Names, Readable, TableReads, UnlistedUnknown, WrittenReads};
 pub use type_arguments::{TypeArgumentProblem, UnresolvedTypeArgument};
 pub use unit::{Argument, ArgumentScope, Unit, Units};

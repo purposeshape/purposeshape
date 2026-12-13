@@ -37,6 +37,7 @@ use crate::forall_range::{CollectionRoot, ForallOver};
 use crate::member_kind::MemberKind;
 use crate::member_table::{CollectionMember, DeclaredType, Member, MemberTable};
 use crate::reference_table::{ReferenceRead, ReferenceRoot};
+use crate::sub_placement::At;
 use crate::table_reads::{ArgumentRead, Readable, TableReads, UnlistedUnknown, WrittenReads};
 use crate::unit::{Argument, ArgumentScope, Units};
 use crate::unit_id::UnitId;
@@ -293,6 +294,16 @@ fn own_units(member: &Member) -> impl Iterator<Item = UnitId> {
         .chain(member.unit)
 }
 
+/// The unit of a single sub's placement, where it has one. It is no part of
+/// what reading the sub reads: the placement is a cell of the declarer, not
+/// of the sub's instance.
+fn placement_unit(member: &Member) -> Option<UnitId> {
+    match member.at {
+        Some(At::Pose(unit)) => unit,
+        Some(At::Auto) | None => None,
+    }
+}
+
 /// The units of `argument`: its guard's and its expression's.
 fn argument_units(argument: &Argument) -> impl Iterator<Item = UnitId> {
     argument
@@ -460,6 +471,11 @@ impl<'d> Pass<'d> {
                         inside.absorb(&Readable::of_cell(name));
                     }
                 }
+            }
+            if let Some(unit) = placement_unit(member)
+                && frame.units.get(unit).may_make_instances()
+            {
+                inside.absorb(&self.units_read(frame, [unit]));
             }
             if frame.writer.is_none() {
                 self.below(frame.instance, member, &mut inside);
@@ -770,6 +786,7 @@ impl<'d> Pass<'d> {
             if !member.kind.gives_verdict() {
                 making.absorb(&self.making_read(own, own_units(member)));
             }
+            making.absorb(&self.making_read(own, placement_unit(member)));
             for written in written_instances(member) {
                 let Some(target) = self.target(written.target) else {
                     continue;
@@ -816,7 +833,7 @@ impl<'d> Pass<'d> {
             written: self.written(definition).into(),
             making: Box::new(self.making(definition)),
             inside,
-            unlisted: unlisted(frame, &definition.members, anchored),
+            unlisted: unlisted_in_units(frame, &definition.members, anchored, true),
         };
         let braces = braces_tables(&definition.members)
             .into_iter()
@@ -824,10 +841,7 @@ impl<'d> Pass<'d> {
                 let table = written
                     .braces
                     .expect("braces_tables lists only braces written");
-                let mut reads = TableReads {
-                    unlisted: table.unlisted_in_syntax().to_vec(),
-                    ..TableReads::default()
-                };
+                let mut reads = TableReads::default();
                 if let Some(target) = self.target(written.target) {
                     let braces = Frame::braces(target, definition, Some(table));
                     let (constraints, inside) = self.table_read(braces, table);
@@ -847,21 +861,13 @@ impl<'d> Pass<'d> {
     }
 }
 
-/// The unknowns the own table `table` of `frame`'s instance holds that its
-/// `problem` cannot list yet, its units anchoring constructor `auto`s as
-/// `anchored` says: those its syntax tree shows, then those its units and
-/// arguments write.
-fn unlisted(frame: Frame<'_>, table: &MemberTable, anchored: &Anchored) -> Vec<UnlistedUnknown> {
-    let mut found = table.unlisted_in_syntax().to_vec();
-    found.extend(unlisted_in_units(frame, table, anchored, true));
-    found
-}
-
-/// The unknowns written as an applied constraint definition's or an applied
-/// purpose's `auto` argument, or as a constructor's that has no anchor in
-/// `anchored`, in the
-/// units of `table`'s members, in `frame`, and with `arguments` those its
-/// subs' arguments write.
+/// The unknowns the table `table` of `frame`'s instance holds that its
+/// `problem` cannot list yet: those written as an applied constraint
+/// definition's or an applied purpose's `auto` argument, a port's cells
+/// written `auto`, or as a constructor's that has no anchor in `anchored`,
+/// in the units of `table`'s members, its subs' placements, its
+/// connectors' arguments and its ports' cells, and with `arguments` those
+/// its subs' arguments write.
 fn unlisted_in_units(
     frame: Frame<'_>,
     table: &MemberTable,
@@ -870,7 +876,7 @@ fn unlisted_in_units(
 ) -> Vec<UnlistedUnknown> {
     let mut found = Vec::new();
     walk(table, &mut Vec::new(), &mut |member, _| {
-        let mut units: Vec<UnitId> = own_units(member).collect();
+        let mut units: Vec<UnitId> = own_units(member).chain(placement_unit(member)).collect();
         if member.kind == MemberKind::AppliedConstraintDefinition {
             for argument in &member.arguments {
                 if argument.unknown {
@@ -897,6 +903,22 @@ fn unlisted_in_units(
                 units.extend(written.arguments.iter().flat_map(argument_units));
             }
         }
+        if let Some(connector) = member.connector() {
+            units.extend(connector.arguments.iter().flat_map(argument_units));
+        }
+        if let (Some(body), Some(port)) = (&member.port, &member.name) {
+            walk(&body.cells, &mut Vec::new(), &mut |cell, _| {
+                if cell.unknown
+                    && let Some(name) = &cell.name
+                {
+                    found.push(UnlistedUnknown::PortCell {
+                        port: port.clone(),
+                        cell: name.clone(),
+                    });
+                }
+                units.extend(own_units(cell));
+            });
+        }
         for unit in units {
             let unlisted = anchored.unlisted(unit, frame.units.get(unit));
             found.extend(
@@ -921,11 +943,17 @@ fn reachable<'d>(
     while let Some(definition) = order.get(next).copied() {
         next += 1;
         walk(&definition.members, &mut Vec::new(), &mut |member, _| {
-            if let DeclaredType::Definition(target) = &member.declared_type
-                && let Some(found) = definitions.get(target)
-                && seen.insert(&found.name)
-            {
-                order.push(found);
+            let connector = member.connector().map(|connector| &connector.definition);
+            let declared = match &member.declared_type {
+                DeclaredType::Definition(target) => Some(target),
+                _ => None,
+            };
+            for target in declared.into_iter().chain(connector) {
+                if let Some(found) = definitions.get(target)
+                    && seen.insert(&found.name)
+                {
+                    order.push(found);
+                }
             }
         });
     }

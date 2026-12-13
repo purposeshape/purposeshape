@@ -82,4 +82,12 @@ impl TableSite<'_> {
             TableSite::Braces { .. } => step_map::braces_guard(k),
         }
     }
+
+    /// The step of the connector of the table's connect `k`.
+    pub(crate) fn connect_step(&self, k: u64) -> Step {
+        match self {
+            TableSite::Definition(_) => step_map::connect(k),
+            TableSite::Braces { .. } => step_map::braces_connect(k),
+        }
+    }
 }

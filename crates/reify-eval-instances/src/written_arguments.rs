@@ -11,7 +11,7 @@
 
 use std::hash::{Hash, Hasher};
 
-use reify_core::{AutoSite, DefinitionName, PathKey, PathName};
+use reify_core::{AutoAnchor, AutoSite, DefinitionName, PathKey, PathName};
 use reify_eval_core::Hash128;
 use reify_eval_source::{Argument, ArgumentScope, Guard, UnitId};
 
@@ -26,15 +26,30 @@ pub(crate) struct WrittenArguments {
     arguments: Vec<Argument>,
 }
 
-/// The member a declarer wrote arguments for: a sub, or, with its key, a
-/// keyed collection's entry.
+/// What a declarer wrote arguments for, as the anchor of the unknowns they
+/// write: a sub, a keyed collection's entry with its key, or a connect's
+/// connector.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct WrittenFor {
-    pub(crate) member: PathName,
-    pub(crate) key: Option<PathKey>,
+    anchor: AutoAnchor,
 }
 
 impl WrittenFor {
+    /// The sub `member`, or with `key` the keyed collection `member`'s
+    /// entry.
+    pub(crate) fn member(member: PathName, key: Option<PathKey>) -> Self {
+        Self {
+            anchor: AutoAnchor::Member { name: member, key },
+        }
+    }
+
+    /// The connector of the declarer's connect `k`.
+    pub(crate) fn connector(k: u64) -> Self {
+        Self {
+            anchor: AutoAnchor::Connect(k),
+        }
+    }
+
     /// The site of the unknown an `auto` written here for `parameter` is.
     pub(crate) fn unknown_site(&self, parameter: &PathName) -> AutoSite {
         self.autos_at(parameter)
@@ -45,7 +60,7 @@ impl WrittenFor {
     /// Where the unknowns the argument for `parameter` written here writes
     /// are named.
     pub(crate) fn autos_at(&self, parameter: &PathName) -> AutosAt {
-        AutosAt::of_argument(&self.member, self.key.as_ref(), parameter)
+        AutosAt::of_argument(&self.anchor, parameter)
     }
 }
 
@@ -205,10 +220,7 @@ mod tests {
     fn written_for_len(sub: &str) -> Option<WrittenArgument> {
         let definitions = compiled(SOURCE);
         let arguments = member_of(&definitions, "Asm", sub).arguments.clone();
-        let written_for = WrittenFor {
-            member: PathName::new(sub).expect("an identifier"),
-            key: None,
-        };
+        let written_for = WrittenFor::member(PathName::new(sub).expect("an identifier"), None);
         WrittenArguments::new(in_entry("Asm"), written_for, arguments).for_parameter(&len())
     }
 
@@ -236,9 +248,11 @@ mod tests {
     #[test]
     fn an_auto_argument_s_site_names_its_writer_s_sub_and_key() {
         let definitions = compiled(SOURCE);
-        let written_for = |key: Option<&str>| WrittenFor {
-            member: PathName::new("a").expect("an identifier"),
-            key: key.map(PathKey::new),
+        let written_for = |key: Option<&str>| {
+            WrittenFor::member(
+                PathName::new("a").expect("an identifier"),
+                key.map(PathKey::new),
+            )
         };
         let arguments = member_of(&definitions, "Asm", "a").arguments.clone();
         for key in [None, Some("k")] {
@@ -263,10 +277,7 @@ mod tests {
             "the sub and key written for are part of the content"
         );
         let no_auto = member_of(&definitions, "Asm", "d").arguments.clone();
-        let other_sub = WrittenFor {
-            member: PathName::new("d").expect("an identifier"),
-            key: None,
-        };
+        let other_sub = WrittenFor::member(PathName::new("d").expect("an identifier"), None);
         assert_eq!(
             WrittenArguments::new(in_entry("Asm"), written_for(None), no_auto.clone()).content(),
             WrittenArguments::new(in_entry("Asm"), other_sub, no_auto).content(),

@@ -10,8 +10,9 @@
 //! a call with a chain. Every other stays unlisted: one in a guard's
 //! condition, a constraint, an objective, a count, a forall range, a
 //! nameless member, a braces table, an argument written in braces or for a
-//! keyed entry, an applied constraint definition's argument, or a call with
-//! no static chain (in a lambda body or a quantifier's predicate). One walk
+//! keyed entry, an applied constraint definition's argument, a connector's
+//! argument, a sub's placement, or a call with no static chain (in a lambda
+//! body or a quantifier's predicate). One walk
 //! applies it: it records the anchored `auto`s on the member table and
 //! answers the units it anchors ([`Anchored`]), which
 //! [`crate::TableReads::unlisted`] reads.

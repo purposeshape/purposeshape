@@ -2,6 +2,7 @@ built = [
     "braces",
     "collection",
     "compile-error",
+    "connect",
     "constraint",
     "edits",
     "eval-reads",

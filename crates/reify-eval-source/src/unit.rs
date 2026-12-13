@@ -214,6 +214,8 @@ pub(crate) enum Reader {
     Count(String),
     /// What a forall block ranges over, a range or a list of values.
     ForallRange,
+    /// The placement of the sub of this name.
+    Placement(String),
     /// The condition of a guard: of the member or argument this reader names,
     /// or of a form that names nothing, a `where` block say, when `None`.
     Guard(Option<Box<Reader>>),
@@ -234,6 +236,7 @@ impl Reader {
                 "what a forall block of `{}` ranges over",
                 instance.name().as_str()
             ),
+            Reader::Placement(sub) => format!("the placement of `{sub}`"),
             Reader::Guard(Some(guarded)) => format!("the guard of {}", guarded.words(instance)),
             Reader::Guard(None) => format!("a guard of `{}`", instance.name().as_str()),
             Reader::InBraces { sub, reader } => match &**reader {

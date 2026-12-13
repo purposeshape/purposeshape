@@ -52,14 +52,19 @@ pub enum MemberKind {
 
 impl MemberKind {
     /// Whether a member of this kind gives a verdict, and so is numbered
-    /// among an instance's constraints, `/constraint[k]`; a count constraint
-    /// gives its collection's count instead.
+    /// among an instance's constraints, `/constraint[k]`: a connect's is the
+    /// compatibility of its ends' directions, and a chain or a forall block
+    /// of connects gives one too. A count constraint gives its collection's
+    /// count instead, and a `relate` block places parts and gives none.
     pub fn gives_verdict(self) -> bool {
         matches!(
             self,
             MemberKind::Constraint
                 | MemberKind::AppliedConstraintDefinition
                 | MemberKind::ForallConstraint
+                | MemberKind::Connect
+                | MemberKind::Chain
+                | MemberKind::ForallConnect
         )
     }
 }

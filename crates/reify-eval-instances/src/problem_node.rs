@@ -6,9 +6,16 @@
 //! numbers come from [`crate::placement`], as the instance's do.
 //!
 //! A problem it cannot list whole is refused, never listed in part: an
-//! unknown the member table marks unlisted answers `Unbuilt::Unknown`, and
-//! an unknown, constraint, objective or child at or below an alternative,
-//! which θ₂ (#10648) builds, answers `no-kind-supplied` under a guard.
+//! unknown the member table marks unlisted (an `auto` written as an
+//! unanchored constructor call's, an applied constraint's or a purpose
+//! application's argument, or as a port's cell, the port's own unknown)
+//! answers `Unbuilt::Unknown`; a constraint a port's body writes, which no
+//! kind evaluates yet (#11763), answers what it answers itself,
+//! `no-kind-supplied`; and an unknown,
+//! constraint, objective or child at or below an alternative, which θ₂
+//! (#10648) builds, answers `no-kind-supplied` under a guard. A sub's
+//! `at auto` and a connector's `auto` arguments are listed, as the
+//! arguments a table writes are.
 //!
 //! An instance made by an expression lists its problem as any instance
 //! does: each parameter it was made with is given, under no guard, so it is
@@ -18,9 +25,9 @@
 //! A purpose only checks (PRD 5.6 item 10): nothing at or below a purpose
 //! instance belongs to any owner's problem, by path and by construction,
 //! with nothing filtered here. A problem lists only members that give a
-//! verdict, objectives, unknowns and children that are subs or
-//! collections, so neither an application nor its purpose's constraints
-//! are listed; reify-eval-source's `can_read` leaves an application's
+//! verdict, objectives, unknowns and children that are subs, collections
+//! or typed connects' connectors, so neither an application nor its
+//! purpose's constraints are listed; reify-eval-source's `can_read` leaves an application's
 //! value arguments and the purpose's reads out of what the applier's
 //! constraints read; and a purpose instance is given no solve of its
 //! applier's. An instance a purpose's expression makes keeps its own
@@ -44,6 +51,7 @@ use crate::given_arguments::GivenArguments;
 use crate::kind_ids;
 use crate::made_arguments::MadeArguments;
 use crate::placement::{Placement, each_member};
+use crate::port_members;
 use crate::problem::{
     ChildInstances, GuardAt, KeyedChild, OutsideReads, Problem, ProblemChild, ProblemConstraint,
     ProblemObjective, ProblemUnknown, UnknownAt,
@@ -58,7 +66,7 @@ pub(crate) struct ProblemKind;
 impl Kind for ProblemKind {
     type Out = Problem;
     const ID: KindId = kind_ids::PROBLEM;
-    const VERSION: u32 = 6;
+    const VERSION: u32 = 8;
 
     async fn run(cx: &Cx) -> Produced<Problem> {
         match listed(cx).await {
@@ -162,12 +170,22 @@ impl Listing<'_> {
         constraints: &mut u64,
     ) -> Result<(), InstanceFailure> {
         let child = matches!(member.kind, MemberKind::Sub | MemberKind::Collection);
+        let connection = member.connection.as_ref();
+        let connector = connection.and_then(|connection| connection.connector.as_ref());
         let written = argument_unknowns::of_member(member, placement, site);
         let listed = member.unknown
             || member.kind.gives_verdict()
             || member.objective.is_some()
             || child
+            || connector.is_some()
             || !written.is_empty();
+        if let Some(failure) = member
+            .port
+            .as_ref()
+            .and_then(|body| port_members::unlisted_verdict(&body.cells))
+        {
+            return Err(failure);
+        }
         if listed && placement.in_alternative {
             return Err(InstanceFailure::NoKindSupplied {
                 member: member.kind,
@@ -202,7 +220,21 @@ impl Listing<'_> {
                 guards: guards.clone(),
             });
         }
+        if let (Some(connection), Some(connector)) = (connection, connector) {
+            self.problem.children.push(ProblemChild {
+                at: site.connect_step(connection.index),
+                definition: connector.definition.clone(),
+                guards: guards.clone(),
+                instances: ChildInstances::One {
+                    arguments: connector.arguments.clone(),
+                    braces: None,
+                },
+            });
+        }
         let Some(name) = &member.name else {
+            self.problem
+                .unknowns
+                .extend(written.iter().map(argument_unknown));
             return Ok(());
         };
         if member.unknown {
@@ -300,7 +332,7 @@ impl Listing<'_> {
             _ => return Err(no_kind),
         };
         self.problem.children.push(ProblemChild {
-            member: name.clone(),
+            at: step_map::member(name),
             definition: definition.clone(),
             guards,
             instances,
@@ -354,6 +386,7 @@ fn outside(
 #[cfg(test)]
 mod tests {
     use reify_core::{AutoAnchor, AutoSite, AutoSiteSegment, CallChain, PathKey, PathName};
+    use reify_eval_core::Step;
     use reify_eval_source::{Argument, DefinitionList, MemberKind, Sense};
 
     use super::problem_of;
@@ -658,12 +691,18 @@ mod tests {
     fn the_children_are_listed_as_data() {
         let definitions = compiled(SOURCE);
         let problem = problem(&definitions, "Asm", Some(("Top", "asm"))).expect("Asm's problem");
-        let names: Vec<&str> = problem
+        let at: Vec<Step> = problem
             .children
             .iter()
-            .map(|child| child.member.as_str())
+            .map(|child| child.at.clone())
             .collect();
-        assert_eq!(names, ["b", "vents"]);
+        assert_eq!(
+            at,
+            [
+                step_map::member(&name("b")),
+                step_map::member(&name("vents"))
+            ]
+        );
         let b = &problem.children[0];
         assert_eq!(b.definition, in_entry("Beam"));
         assert_eq!(b.guards, [GuardAt::own(step_map::guard(0))]);
