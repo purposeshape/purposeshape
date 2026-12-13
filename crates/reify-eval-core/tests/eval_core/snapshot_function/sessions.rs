@@ -10,14 +10,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use reify_eval_core::Builder;
 
 use super::account::Account;
-use super::driver::{Driver, Played, Shown};
+use super::driver::{Driver, Shown};
 use super::family::Family;
-use super::judge::{Fault, Mismatch, judged, replayed};
+use super::judge::{Mismatch, replayed};
 use super::meaning::Meaning;
 use super::moves::{Alphabet, Move, Step, in_words};
-use super::reached::{Census, Count, Reached};
-use super::runs::{Oracle, RunsCheck};
-use super::work::WorkCheck;
+use super::reached::{Count, Reached};
+use super::runs::Oracle;
+use super::session::{Kinds, Session};
 use crate::toy;
 
 /// A family, the alphabet a host's moves are drawn from, the moves every
@@ -82,15 +82,6 @@ pub fn walk_judging_runs(walk: &Walk, runs_judged: usize) -> Result<Reached, Box
 /// logged.
 pub fn walk_on(walk: &Walk, kinds: fn() -> Builder) -> Result<Reached, Box<Mismatch>> {
     walked(walk, Kinds::Given(kinds), walk.longest)
-}
-
-/// The kinds each session's core registers beside the probe.
-#[derive(Clone, Copy)]
-enum Kinds {
-    /// Every toy kind, each and the probe logged.
-    Logged,
-    /// Those the builder registers, and the probe, none logged.
-    Given(fn() -> Builder),
 }
 
 fn walked(walk: &Walk, kinds: Kinds, runs_judged: usize) -> Result<Reached, Box<Mismatch>> {
@@ -272,92 +263,6 @@ fn offered_in_setup(driver: &Driver, alphabet: &Alphabet, step: Move, at: usize)
         at + 1,
         alphabet.name
     );
-}
-
-/// One session's core and what it has played.
-struct Session<'f> {
-    driver: Driver<'f>,
-    census: Census,
-    work: WorkCheck,
-    runs: RunsCheck,
-    steps: Vec<Step>,
-    /// How many of the steps are the session's moves; those after are the
-    /// closing probe's.
-    moves: usize,
-}
-
-impl<'f> Session<'f> {
-    fn new(family: &'f Family, kinds: Kinds, moves: usize) -> Self {
-        let driver = match kinds {
-            Kinds::Logged => Driver::logged(family),
-            Kinds::Given(kinds) => Driver::new(family, kinds()),
-        };
-        Self {
-            driver,
-            census: Census::default(),
-            work: WorkCheck::default(),
-            runs: RunsCheck::default(),
-            steps: Vec::new(),
-            moves,
-        }
-    }
-
-    fn play(
-        &mut self,
-        step: Step,
-        meaning: &mut Meaning,
-        reached: &mut Reached,
-    ) -> Result<Played, Box<Mismatch>> {
-        let played = self.driver.play(step);
-        self.steps.push(step);
-        judged(&played, &self.driver, meaning).map_err(|fault| self.mismatch(fault))?;
-        self.census.count(&played, &self.driver, meaning, reached);
-        let worked = self
-            .work
-            .step(&played, &self.driver, meaning, reached, &self.steps);
-        worked.map_err(|fault| self.mismatch(fault))?;
-        let ran = self
-            .runs
-            .step(&played, &self.driver, meaning, reached, &self.steps);
-        ran.map_err(|fault| self.mismatch(fault))?;
-        Ok(played)
-    }
-
-    fn mismatch(&self, fault: Fault) -> Box<Mismatch> {
-        let family = self.driver.family();
-        Box::new(Mismatch::new(family, &self.steps, self.moves, fault))
-    }
-
-    /// The closing probe (P6): the core run to rest, where the work checks
-    /// judge the boxes made and the run checks what ran and was filed; on
-    /// each snapshot the host still holds, in the order made, a request for
-    /// every compared path, run to rest; every request ended; the core
-    /// drained.
-    fn close(
-        &mut self,
-        meaning: &mut Meaning,
-        oracle: &mut Oracle,
-        reached: &mut Reached,
-    ) -> Result<(), Box<Mismatch>> {
-        self.play(Step::Move(Move::Run), meaning, reached)?;
-        let boxes = self
-            .work
-            .at_rest_before_the_probe(&self.driver, meaning, reached);
-        boxes.map_err(|fault| self.mismatch(fault))?;
-        let ran =
-            self.runs
-                .at_rest_before_the_probe(&self.driver, meaning, oracle, reached, &self.steps);
-        ran.map_err(|fault| self.mismatch(fault))?;
-        for snapshot in self.driver.held() {
-            self.play(Step::Probe(snapshot), meaning, reached)?;
-            self.play(Step::Move(Move::Run), meaning, reached)?;
-        }
-        for request in self.driver.unended() {
-            self.play(Step::Move(Move::End { request }), meaning, reached)?;
-        }
-        self.play(Step::Drain, meaning, reached)?;
-        Ok(())
-    }
 }
 
 /// What each session walked so far showed at each of its moves, kept while

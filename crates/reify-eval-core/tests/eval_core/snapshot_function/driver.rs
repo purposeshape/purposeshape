@@ -8,8 +8,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use reify_eval_core::{
-    Budget, Builder, Core, Event, Kind, KindId, Path, Request, RequestError, RequestId, Snapshot,
-    Store, Turn,
+    Budget, Builder, Core, Event, Fingerprint, Kind, KindId, Path, Request, RequestError,
+    RequestId, Snapshot, Store, Turn,
 };
 
 use super::account::{Names, RequestName, SnapshotName};
@@ -471,6 +471,11 @@ impl<'f> Driver<'f> {
     pub fn settled(&self) -> bool {
         let mut live = self.live();
         self.known_idle() && live.all(|live| self.answered_in_full(live.request))
+    }
+
+    /// The fingerprint of the core's state (`Core::state_fingerprint`).
+    pub fn state_fingerprint(&self) -> Option<Fingerprint> {
+        self.core.state_fingerprint()
     }
 
     /// The snapshots the session made.

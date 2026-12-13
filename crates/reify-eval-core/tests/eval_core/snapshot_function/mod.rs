@@ -21,5 +21,6 @@ mod merging;
 mod moves;
 mod reached;
 mod runs;
+mod session;
 mod sessions;
 mod work;

@@ -15,7 +15,7 @@ use reify_eval_core::Hash128;
 
 use super::driver::{Driver, DriverAccount, kinds_counted};
 use super::family::SnapshotNo;
-use super::moves::RequestNo;
+use super::moves::{Move, RequestNo};
 use super::runs::{RunsAccount, RunsCheck};
 use super::work::{WorkAccount, WorkCheck};
 use crate::toy;
@@ -89,6 +89,37 @@ impl Names {
 
     pub fn snapshot(&self, snapshot: SnapshotNo) -> SnapshotName {
         self.snapshots[snapshot.0]
+    }
+
+    /// `step` with each request and snapshot it names numbered by its
+    /// name, so that two sessions of one account name it alike.
+    pub fn named(&self, step: Move) -> Move {
+        let request = |request| RequestNo(self.request(request).0);
+        step.renumbered(request, |snapshot| SnapshotNo(self.snapshot(snapshot).0))
+    }
+
+    /// The move `named` names, as `named` gives it, in this session's
+    /// numbering.
+    ///
+    /// # Panics
+    ///
+    /// If it names a request or snapshot this session has no such name for.
+    pub fn numbered(&self, named: Move) -> Move {
+        let request = |name: RequestNo| {
+            let found = self.requests.iter().find(|(_, of)| of.0 == name.0);
+            let found = found.map(|(request, _)| *request);
+            found.unwrap_or_else(|| panic!("no request is named {}", name.0))
+        };
+        let snapshot = |name: SnapshotNo| {
+            let found = self.snapshots.iter().position(|of| of.0 == name.0);
+            SnapshotNo(found.unwrap_or_else(|| panic!("no snapshot is named {}", name.0)))
+        };
+        named.renumbered(request, snapshot)
+    }
+
+    /// `request`'s name, unless the host has ended it.
+    pub fn unended(&self, request: RequestNo) -> Option<RequestName> {
+        self.requests.get(&request).copied()
     }
 
     /// # Panics

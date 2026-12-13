@@ -7,6 +7,356 @@
 //! counts read is left out of the account (`account`), so merging may lose
 //! a count, which the gate's required counts show, but never a verdict.
 
+use std::collections::BTreeMap;
+use std::fmt;
+
+use reify_eval_core::{Fingerprint, Path, RequestError, Turn};
+
+use super::account::{Account, Names, RequestName};
+use super::driver::{Counts, Driver, Played, Told};
+use super::judge::Check;
+use super::meaning::Meaning;
+use super::moves::{Move, Step, in_words};
+use super::reached::Reached;
+use super::runs::Oracle;
+use super::session::{Kinds, Session};
+use super::sessions::{Walk, sessions};
+use crate::sequences::seen::Seen;
+
+/// What two sessions must agree on to be merged.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Key {
+    /// The fingerprint of the core's state and the account: the walk's.
+    StateAndAccount,
+    /// The account alone, which leaves the core's state out.
+    AccountAlone,
+}
+
+type Keyed = (Option<Fingerprint>, u128);
+
+impl Key {
+    /// The key of `session`; none where it has no account, or, for a key
+    /// of the core's state, where that has no fingerprint.
+    fn of(self, session: &Session) -> Option<Keyed> {
+        let account = Account::of(&session.driver, &session.work, &session.runs)?;
+        let state = match self {
+            Key::StateAndAccount => Some(session.driver.state_fingerprint()?),
+            Key::AccountAlone => None,
+        };
+        Some((state, account.digest()))
+    }
+}
+
+/// Two sessions of one key that showed otherwise after one continuation.
+pub struct Unsound {
+    family: &'static str,
+    kept: Observed,
+    merged: Observed,
+}
+
+impl Unsound {
+    /// Each session, then the continuation, in words: the kept one's,
+    /// then the merged one's.
+    pub fn in_words(&self) -> [Vec<String>; 2] {
+        [&self.kept, &self.merged].map(|side| side.words.clone())
+    }
+}
+
+impl fmt::Display for Unsound {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (kept, merged) = (&self.kept, &self.merged);
+        writeln!(f, "two sessions of {} with one key show otherwise:", self.family)?;
+        for (name, side) in [("kept", kept), ("merged", merged)] {
+            writeln!(f, "{name}, its last {} moves the continuation:", side.continued)?;
+            for (at, step) in side.words.iter().enumerate() {
+                writeln!(f, "  {}. {step}", at + 1)?;
+            }
+        }
+        let steps = kept.saw.steps.iter().zip(&merged.saw.steps);
+        match steps.enumerate().find(|(_, (kept, merged))| kept != merged) {
+            Some((at, (kept, merged))) => writeln!(
+                f,
+                "at the continuation's or the close's step {}:\n  kept: {kept:?}\n  merged: {merged:?}",
+                at + 1
+            ),
+            None => writeln!(
+                f,
+                "kept: {} steps, offered {:?}, failed {:?}\nmerged: {} steps, offered {:?}, failed {:?}",
+                kept.saw.steps.len(),
+                kept.saw.offered,
+                kept.saw.failed,
+                merged.saw.steps.len(),
+                merged.saw.offered,
+                merged.saw.failed
+            ),
+        }
+    }
+}
+
+/// What holding each merge of a walk to the session it merges into found:
+/// the sessions walked, those a merge would skip, the continuations each
+/// such two were held alike under, and the first two that showed
+/// otherwise, if two did.
+pub struct Held {
+    pub sessions: usize,
+    pub merged: usize,
+    pub continuations: usize,
+    pub unsound: Option<Box<Unsound>>,
+}
+
+impl fmt::Display for Held {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Held {
+            sessions,
+            merged,
+            continuations,
+            unsound,
+        } = self;
+        write!(
+            f,
+            "{sessions} sessions, {merged} merged, held alike under {continuations} continuations"
+        )?;
+        match unsound {
+            Some(unsound) => write!(f, "; unsound:\n{unsound}"),
+            None => Ok(()),
+        }
+    }
+}
+
+/// Walks `walk` with no merging, groups its sessions by the key `key`
+/// takes, and holds each session of a group to the group's first under
+/// every continuation of up to `k` moves offered and the close, stopping
+/// at the first two that show otherwise.
+///
+/// # Panics
+///
+/// If a session of the walk fails a check: the walk itself fails there.
+pub fn held(walk: &Walk, key: Key, k: usize) -> Held {
+    let mut judging = Judging {
+        meaning: Meaning::default(),
+        oracle: Oracle::of(&walk.family),
+    };
+    let (sessions, groups) = grouped(walk, key, &mut judging);
+    let mut held = Held {
+        sessions,
+        merged: 0,
+        continuations: 0,
+        unsound: None,
+    };
+    for members in groups.values() {
+        let Some((kept, others)) = members.split_first() else {
+            continue;
+        };
+        for merged in others {
+            held.merged += 1;
+            let compared = compared(walk, [kept, merged], k, &mut judging);
+            held.continuations += compared.continuations;
+            if compared.unsound.is_some() {
+                held.unsound = compared.unsound;
+                return held;
+            }
+        }
+    }
+    held
+}
+
+/// What judging shares between sessions: the reference's answers and the
+/// fresh runs of the run checks, each worked out once.
+struct Judging {
+    meaning: Meaning,
+    oracle: Oracle,
+}
+
+/// How many sessions `walk` has, and its sessions by their keys, each in
+/// the order walked; a session with no key is in no group.
+fn grouped(
+    walk: &Walk,
+    key: Key,
+    judging: &mut Judging,
+) -> (usize, BTreeMap<Keyed, Vec<Vec<Move>>>) {
+    let mut groups: BTreeMap<Keyed, Vec<Vec<Move>>> = BTreeMap::new();
+    let mut walked = 0;
+    let visit = |moves: &[Move]| {
+        walked += 1;
+        let session = played(walk, moves, judging);
+        if let Some(keyed) = key.of(&session) {
+            groups.entry(keyed).or_default().push(moves.to_vec());
+        }
+        Ok::<_, ()>(session.driver.offered(&walk.alphabet))
+    };
+    sessions(&walk.setup, walk.longest, visit).expect("the visit never fails");
+    (walked, groups)
+}
+
+/// The session of `moves` on a fresh core whose runs are logged, each step
+/// judged.
+///
+/// # Panics
+///
+/// On a mismatch, which it prints.
+fn played<'w>(walk: &'w Walk, moves: &[Move], judging: &mut Judging) -> Session<'w> {
+    let mut session = Session::new(&walk.family, Kinds::Logged, moves.len());
+    for step in moves {
+        let played = session.play(Step::Move(*step), &mut judging.meaning, &mut Reached::default());
+        played.unwrap_or_else(|mismatch| panic!("{mismatch}"));
+    }
+    session
+}
+
+/// How many continuations two sessions were held alike under, and the
+/// one under which they showed otherwise, if one did.
+struct Compared {
+    continuations: usize,
+    unsound: Option<Box<Unsound>>,
+}
+
+/// Holds `merged` to `kept` under every continuation of up to `k` moves
+/// offered after `kept`, each named canonically, so that it is the same
+/// continuation in both.
+fn compared(walk: &Walk, [kept, merged]: [&Vec<Move>; 2], k: usize, judging: &mut Judging) -> Compared {
+    let mut pending: Vec<Vec<Move>> = vec![Vec::new()];
+    let mut continuations = 0;
+    while let Some(continuation) = pending.pop() {
+        continuations += 1;
+        let kept = observed(walk, kept, &continuation, judging);
+        let merged = observed(walk, merged, &continuation, judging);
+        if kept.saw != merged.saw {
+            let family = walk.family.name;
+            let unsound = Unsound {
+                family,
+                kept,
+                merged,
+            };
+            return Compared {
+                continuations,
+                unsound: Some(Box::new(unsound)),
+            };
+        }
+        if continuation.len() < k && kept.saw.failed.is_none() {
+            let longer = kept.saw.offered.iter().map(|next| {
+                let mut longer = continuation.clone();
+                longer.push(*next);
+                longer
+            });
+            pending.extend(longer);
+        }
+    }
+    Compared {
+        continuations,
+        unsound: None,
+    }
+}
+
+/// One side of a comparison: what it showed, and its session and
+/// continuation in words.
+struct Observed {
+    saw: Saw,
+    words: Vec<String>,
+    continued: usize,
+}
+
+/// What a session showed after it: each step of the continuation and of
+/// the close, the moves offered after the continuation, named
+/// canonically, and the check that failed, if one did.
+#[derive(Debug, Default, PartialEq)]
+struct Saw {
+    steps: Vec<Showed>,
+    offered: Vec<Move>,
+    failed: Option<Check>,
+}
+
+/// What one step showed: what the core told, with requests named
+/// canonically, what a turn returned, and what was counted over it.
+#[derive(Debug, PartialEq)]
+struct Showed {
+    told: Vec<Named>,
+    turned: Option<Turn>,
+    counted: Counts,
+}
+
+/// A thing told, its request named canonically: by its place among the
+/// requests the host had not ended after the step, none for one it had.
+#[derive(Debug, PartialEq)]
+enum Named {
+    Answered {
+        request: Option<RequestName>,
+        path: Path,
+        seen: Seen,
+    },
+    Ended {
+        request: Option<RequestName>,
+        error: RequestError,
+    },
+}
+
+impl Showed {
+    fn of(played: &Played, driver: &Driver) -> Self {
+        let names = Names::of(driver);
+        let told = played.told.iter().map(|told| match told {
+            Told::Answered { request, path, seen } => Named::Answered {
+                request: names.unended(*request),
+                path: path.clone(),
+                seen: seen.clone(),
+            },
+            Told::Ended { request, error } => Named::Ended {
+                request: names.unended(*request),
+                error: error.clone(),
+            },
+        });
+        Self {
+            told: told.collect(),
+            turned: played.turned,
+            counted: played.after.since(&played.before),
+        }
+    }
+}
+
+/// The session of `moves`, then the continuation `named` names, then the
+/// close, on a fresh core whose runs are logged.
+fn observed(walk: &Walk, moves: &[Move], named: &[Move], judging: &mut Judging) -> Observed {
+    let mut session = played(walk, moves, judging);
+    let mut saw = Saw::default();
+    let mut steps: Vec<Step> = moves.iter().map(|step| Step::Move(*step)).collect();
+    let continued = continue_and_close(walk, &mut session, named, &mut saw, &mut steps, judging);
+    if let Err(check) = continued {
+        saw.failed = Some(check);
+    }
+    Observed {
+        saw,
+        words: in_words(&walk.family, &steps).steps,
+        continued: named.len(),
+    }
+}
+
+/// Plays the continuation `named` names and the close on `session`,
+/// noting in `saw` what each step showed and in `steps` the moves made:
+/// the check that failed, if one did.
+fn continue_and_close(
+    walk: &Walk,
+    session: &mut Session,
+    named: &[Move],
+    saw: &mut Saw,
+    steps: &mut Vec<Step>,
+    judging: &mut Judging,
+) -> Result<(), Check> {
+    let reached = &mut Reached::default();
+    for next in named {
+        let step = Names::of(&session.driver).numbered(*next);
+        steps.push(Step::Move(step));
+        let played = session.play(Step::Move(step), &mut judging.meaning, reached);
+        let played = played.map_err(|mismatch| mismatch.check())?;
+        saw.steps.push(Showed::of(&played, &session.driver));
+    }
+    let names = Names::of(&session.driver);
+    let offered = session.driver.offered(&walk.alphabet).into_iter();
+    saw.offered = offered.map(|step| names.named(step)).collect();
+    saw.offered.sort();
+    let Judging { meaning, oracle } = judging;
+    let observe = |played: &Played, driver: &Driver| saw.steps.push(Showed::of(played, driver));
+    let closed = session.close_observed(meaning, oracle, reached, observe);
+    closed.map_err(|mismatch| mismatch.check())
+}
+
 mod tests {
     use super::{Key, held};
     use crate::snapshot_function::gate::{self, two_cells_one_reading_the_other_as_a_chain};
