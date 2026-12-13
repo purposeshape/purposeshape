@@ -3,6 +3,7 @@
 
 use std::any::Any;
 use std::sync::Arc;
+use std::sync::mpsc::Sender;
 
 use crate::failure::ResourceDeath;
 
@@ -13,10 +14,13 @@ pub(crate) type SectionRun = Box<dyn FnOnce(&mut dyn Any) -> Product + Send>;
 
 pub(crate) type ReleaseRun = Box<dyn FnOnce(&mut dyn Any) + Send>;
 
+/// A job for a resource thread. `Stop` says the core is gone; the thread
+/// drops its acknowledgement once every job queued before it has run, so
+/// every section's product has been sent by then.
 pub(crate) enum Job {
     Section { serial: u64, run: SectionRun },
     Release(ReleaseRun),
-    Stop,
+    Stop(Sender<()>),
 }
 
 pub(crate) enum Report {
