@@ -713,12 +713,35 @@ describe("extractGateInputs — (h) folding live payloads into flat scalars", ()
 
   it.each([
     ["absent", undefined],
-    ["empty", ""],
+    ["not text", 42],
   ])("flags a source read from disk that is %s", (_name, source) => {
     const payloads = payloadsFor("baseline", 800, 800, 510, STATUS_SATISFIED, STATUS_SATISFIED);
     const { failures } = extractGateInputs({ ...payloads, source }) as Extraction;
     expect(forGate(failures, "shape").map((f) => [f.tool, f.field, f.expected])).toEqual([
       [SUBJECT_SOURCE_ON_DISK, "source", "non-empty-string"],
+    ]);
+  });
+
+  it("passes an EMPTY source through: it is what is on disk, and the verdict grades it", () => {
+    // A plain file read that returns "" is an OBSERVATION — the file is empty —
+    // not a read that failed. Faulting it here made the driver abort the phase
+    // as an unusable read, filing the worst B2/B7 regression under no row.
+    const payloads = payloadsFor("baseline", 800, 800, 510, STATUS_SATISFIED, STATUS_SATISFIED);
+    const { inputs, failures } = extractGateInputs({ ...payloads, source: "" }) as Extraction;
+    expect(failures).toEqual([]);
+    expect(inputs.source).toBe("");
+  });
+
+  it("the verdict grades an EMPTY source as `canonical`: the file on disk is empty", () => {
+    const { failures } = checkRailLengtheningGate({ ...BASELINE, source: "" }) as Verdict;
+    expect(forField(failures, "source")).toEqual([
+      {
+        gate: "canonical",
+        tool: SUBJECT_SOURCE_ON_DISK,
+        field: "source",
+        observed: "",
+        expected: "non-empty-string",
+      },
     ]);
   });
 
@@ -873,6 +896,14 @@ describe("formatFailures — the single site where a record becomes English", ()
     ] as Failure[])[0]!;
     expect(line).not.toContain("native code");
     expect(line).toContain("constructor");
+  });
+
+  it("explains an EMPTY source as the empty file, never with the raw shape token", () => {
+    const { failures } = checkRailLengtheningGate({ ...BASELINE, source: "" }) as Verdict;
+    const line = formatFailures(forField(failures, "source"))[0]!;
+    expect(line).toContain(`${SUBJECT_SOURCE_ON_DISK}.source`);
+    expect(line).toContain('""');
+    expect(line).not.toContain("non-empty-string");
   });
 
   it("degrades a malformed record to a dump rather than throwing", () => {
@@ -1220,6 +1251,44 @@ describe("checkSourceCanonical — (k) B2, the edit is canonical ON DISK", () =>
     ]);
   });
 
+  it("grades an EMPTY source as ONE `canonical` record naming the empty file", () => {
+    // One cause, reported once: every expected literal is also absent from an
+    // empty file, and listing each would bury the reason under its symptoms.
+    const failures = checkSourceCanonical({
+      source: "",
+      expected: EDITED_LITERALS,
+      saveFile: { success: true },
+      sourceAfterSave: "",
+    }) as Failure[];
+    expect(failures).toEqual([
+      {
+        gate: "canonical",
+        tool: SUBJECT_SOURCE_ON_DISK,
+        field: "source",
+        observed: "",
+        expected: "non-empty-string",
+      },
+    ]);
+  });
+
+  it("faults a save that EMPTIED the file — B2's no-op half, at its worst", () => {
+    const failures = checkSourceCanonical({
+      source: EDITED_SOURCE,
+      expected: EDITED_LITERALS,
+      saveFile: { success: true },
+      sourceAfterSave: "",
+    }) as Failure[];
+    expect(failures).toEqual([
+      {
+        gate: "canonical",
+        tool: "reify_save_file",
+        field: "source-after-save",
+        observed: "",
+        expected: EDITED_SOURCE,
+      },
+    ]);
+  });
+
   it("faults a save that CHANGED the source — B2's no-op half", () => {
     const failures = checkSourceCanonical({
       source: EDITED_SOURCE,
@@ -1469,7 +1538,7 @@ describe("checkRejectionAtomicity — (n) B7, a refused write mutates nothing", 
     ["neither side", { sourceBefore: undefined, sourceAfter: undefined }],
     ["the before side", { sourceBefore: undefined, sourceAfter: SRC }],
     ["the after side", { sourceBefore: SRC, sourceAfter: undefined }],
-    ["either side, when the file read back empty", { sourceBefore: "", sourceAfter: "" }],
+    ["either side, when neither read was text", { sourceBefore: 42, sourceAfter: null }],
   ])("faults a reading that observed the source on %s", (_name, sources) => {
     // `undefined !== undefined` is false, so a disk read that came back with no
     // `source` string graded a full "the refused write mutated nothing" pass
@@ -1485,6 +1554,39 @@ describe("checkRejectionAtomicity — (n) B7, a refused write mutates nothing", 
     expect(failures.every((f) => f.gate === "shape" && f.expected === "non-empty-string")).toBe(
       true,
     );
+  });
+
+  it.each([
+    ["after", { sourceBefore: SRC, sourceAfter: "" }],
+    ["before", { sourceBefore: "", sourceAfter: SRC }],
+  ])("faults a source EMPTY on the %s side as a moved source — `rejection`, not `shape`", (_side, sources) => {
+    // An empty file is a reading of what is on disk. A refused write that
+    // truncated the design is the most severe B7 violation there is.
+    const failures = checkRejectionAtomicity({
+      tool: "reify_set_parameter",
+      error: { error: "no default literal" },
+      ...sources,
+    }) as Failure[];
+    expect(failures).toEqual([
+      {
+        gate: "rejection",
+        tool: "reify_set_parameter",
+        field: "source",
+        observed: sources.sourceAfter,
+        expected: sources.sourceBefore,
+      },
+    ]);
+  });
+
+  it("passes a file EMPTY on both sides: the refusal moved nothing, and gate 4 reports the empty file", () => {
+    expect(
+      checkRejectionAtomicity({
+        tool: "reify_set_parameter",
+        error: { error: "no default literal" },
+        sourceBefore: "",
+        sourceAfter: "",
+      }),
+    ).toEqual([]);
   });
 
   it("reports BOTH a wrong verdict and a moved source in one call", () => {

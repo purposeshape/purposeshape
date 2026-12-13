@@ -188,7 +188,7 @@ const NEVER_TESTED_PHASES: [string, () => Graded][] = [
         sourceCanonical: { ...sourceCanonical()().sourceCanonical, saveFile: { error: "no active file" } },
       })),
   ],
-  ["shape", () => graded("p", "baseline", () => ({ ...fieldCoverage()(), source: "" }))],
+  ["shape", () => graded("p", "baseline", () => ({ ...fieldCoverage()(), source: null }))],
   ["vacuity", () => graded("p", "baseline", fieldCoverage(), { meshCount: 0 })],
   ["subject", () => graded("p", "baseline", fieldCoverage(), { activeFile: "/tmp/x/dev_capstan.ri" })],
 ];
@@ -320,6 +320,28 @@ describe("summarizeRailGateRun — (d) each failure kind lands on its row", () =
     const { rows } = summarize([phase]).phases[0]!;
     expect(Object.values(rows).every((v) => v === "untested")).toBe(true);
   });
+
+  it.each([
+    ["by any phase's own source read", "B2", () =>
+      graded("p", "baseline", () => ({ ...fieldCoverage()(), source: "" }))],
+    ["after a refused write", "B7", () =>
+      graded("p", "after-rail-span", () => ({
+        ...rejectionAtomicity()(),
+        rejectionAtomicity: [{ ...rejectionAtomicity()().rejectionAtomicity[0], sourceAfter: "" }],
+      }))],
+  ] as [string, string, () => Graded][])(
+    "a file read back EMPTY %s is a tested %s failure, and stops nothing",
+    (_when, row, build) => {
+      // A plain file read returning "" is what is on disk: the write truncated
+      // the design. Filing it under no row would call the worst regression of
+      // all an unusable reading.
+      const phase = build();
+      const { rows } = summarize([phase]).phases[0]!;
+      expect(rows[row]).toBe("fail");
+      expect(Object.values(rows)).not.toContain("untested");
+      expect(untestedReadings(phase.verdict.failures)).toEqual([]);
+    },
+  );
 
   it("a never-tested kind outranks a tested violation in the same phase", () => {
     // An empty scene makes the stale cells meaningless: the fail it would
