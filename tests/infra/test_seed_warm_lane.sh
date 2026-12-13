@@ -510,39 +510,13 @@ reset_calls() {
     > "$CALLS_FILE"
 }
 
-# _wait_for_reader_lock <ready-marker> <deadline-seconds>
-# Causal ordering (technique R, docs/prds/infra-test-wallclock-deflake.md,
-# task #4847): polls for the READY marker file in 0.05s ticks instead of a
-# fixed sleep, so a background flock holder's acquisition is causally
-# guaranteed complete before the caller's next statement runs -- a fixed
-# sleep races the holder under CPU/IO load. Mirrors
-# tests/infra/test_thin_warm_lane.sh's and tests/infra/test_warm_lane_gc.sh's
-# identically-named helper.
-_wait_for_reader_lock() {
-    local ready_marker="$1"
-    local deadline_s="$2"
-    local max_ticks=$(( deadline_s * 20 ))
-    local tick=0
-    while [ "$tick" -lt "$max_ticks" ]; do
-        [ -f "$ready_marker" ] && return 0
-        sleep 0.05
-        tick=$(( tick + 1 ))
-    done
-    return 1
-}
-
 # _wait_until <deadline-seconds> <predicate-cmd...> (task #5633 code review)
 # Generic bounded causal poll (technique R, docs/prds/infra-test-wallclock-deflake.md):
 # runs "$@" every 0.05s until it exits 0 or <deadline-seconds> elapses,
-# returning 0 the instant the predicate first succeeds and 1 on timeout. Same
-# tick cadence and deadline arithmetic as _wait_for_reader_lock above,
-# factored out so every OTHER bounded wait in this file shares one skeleton
-# instead of hand-copying it (this file's third and fourth near-identical
-# copies of that skeleton, pre-refactor). _wait_for_reader_lock itself is
-# deliberately NOT rebased onto this helper: its own docstring documents an
-# intentional identical-shape mirror with tests/infra/test_thin_warm_lane.sh
-# and tests/infra/test_warm_lane_gc.sh, and this task holds no lock on either
-# sibling file to keep them in sync with a rebase made only here.
+# returning 0 the instant the predicate first succeeds and 1 on timeout, so
+# every bounded predicate wait in this file shares one skeleton instead of
+# hand-copying it. A wait for a marker FILE uses slot_holder_handshake_lib.sh's
+# holder_wait_for_marker instead.
 _wait_until() {
     local deadline_s="$1"
     shift
@@ -2388,10 +2362,10 @@ assert "P3c: build/cxx-AAAA/output WAS relocated in this same run (guards non-va
 #
 # Uses run_helper_real (real fixture: a non-empty <lane_dir>/target containing
 # a sentinel file) so the mv/clobber actually executes or is actually refused.
-# The held-lock scenarios use a BACKGROUNDED subshell lock-holder + the
-# _wait_for_reader_lock causal handshake (mirrors test_thin_warm_lane.sh B3),
-# not an fd inherited in this test shell, so contention is against a genuinely
-# separate process -- deterministic RED/GREEN, no fixed-sleep race.
+# The held-lock scenarios start a BACKGROUNDED subshell lock-holder through
+# _q_hold_lane_lock (below), not an fd inherited in this test shell, so
+# contention is against a genuinely separate process -- deterministic
+# RED/GREEN, no fixed-sleep race.
 #
 # Q1/Q2/Q3 (step-1/step-2). Q4 (step-3/step-4). Q5 (step-5/step-6).
 # Q5d, Q6a/Q6b (task #5223 amend, reviewer_comprehensive test-coverage
@@ -2441,23 +2415,42 @@ Q_BASE="$Q_BASE_PARENT/target"
 mkdir -p "$Q_BASE/debug"
 echo "base artifact" > "$Q_BASE/debug/base_artifact.a"
 
+# _q_sentinel_lane <tag> — mint an isolated lane whose target/ holds a
+# sentinel file, and echo it. Subshell-safe: it registers nothing.
+_q_sentinel_lane() {
+    local lane
+    lane="$(make_isolated_lane "Q-lane-$1")" || return 1
+    mkdir -p "$lane/target"
+    echo "sentinel content" > "$lane/target/SENTINEL.txt"
+    printf '%s\n' "$lane"
+}
+
+# _q_hold_lane_lock <lane> — start a BACKGROUNDED flock -x holder on
+# ${lane}.lock and wait for its ready marker, which the holder touches only
+# after acquiring, so the lock is provably held by a separate process when this
+# returns (a fixed sleep would race the holder under load). Every Block Q holder
+# starts here, so none can drop that wait. Sets Q_HELD_LOCK_PID; release with
+# _q_release_lane_lock.
+_q_hold_lane_lock() {
+    local lane="$1"
+    local lock="${lane}.lock"
+    local ready="${lock}.ready-marker"
+    _TMPDIRS+=("$lock" "$ready")
+    touch "$lock"
+    ( flock -x 9 && touch "$ready" && sleep 300 ) 9>"$lock" &
+    Q_HELD_LOCK_PID=$!
+    _BGPIDS+=("$Q_HELD_LOCK_PID")
+    holder_wait_for_marker "$ready" 150
+}
+_q_release_lane_lock() {
+    kill "$Q_HELD_LOCK_PID" 2>/dev/null || true
+    wait "$Q_HELD_LOCK_PID" 2>/dev/null || true
+}
+
 # ── Q1: lock HELD by a live consumer → --lane-lock refuses (EX_TEMPFAIL 75),
 # does NOT clobber the lane (sentinel survives), cp never invoked. ───────────
-Q_LANE1="$(make_isolated_lane Q-lane1)"
-mkdir -p "$Q_LANE1/target"
-echo "sentinel content" > "$Q_LANE1/target/SENTINEL.txt"
-
-Q_LOCK1="${Q_LANE1}.lock"
-_TMPDIRS+=("$Q_LOCK1")
-Q_READY1="${Q_LOCK1}.ready-marker"
-_TMPDIRS+=("$Q_READY1")
-touch "$Q_LOCK1"
-# Causal handshake: the subshell touches Q_READY1 AFTER acquiring flock -x, so
-# the run below only fires once the lock is provably held by this OTHER process.
-( flock -x 9 && touch "$Q_READY1" && sleep 300 ) 9>"$Q_LOCK1" &
-Q_LOCK1_PID=$!
-_BGPIDS+=("$Q_LOCK1_PID")
-_wait_for_reader_lock "$Q_READY1" 30
+Q_LANE1="$(_q_sentinel_lane 1)"
+_q_hold_lane_lock "$Q_LANE1"
 
 reset_calls
 RUSTFLAGS="" REIFY_TEST_REFLINK_OK=1 \
@@ -2473,8 +2466,7 @@ assert "Q1: sentinel file in <lane>/target still present (lane NOT clobbered)" \
 assert "Q1: cp NEVER invoked (refused before clone)" \
     bash -c '! grep -q "^cp" "$1"' _ "$CALLS_FILE"
 
-kill "$Q_LOCK1_PID" 2>/dev/null || true
-wait "$Q_LOCK1_PID" 2>/dev/null || true
+_q_release_lane_lock
 
 # ── Q2: lock FREE → --lane-lock succeeds (RC 0, stdout resolved <lane>/target,
 # target replaced from base). ─────────────────────────────────────────────────
@@ -2502,19 +2494,8 @@ assert "Q2: cp invoked with --reflink=always" \
 # task-required regression: the #5223 guard is no longer bypassable by a caller
 # that simply forgets --lane-lock (the exact esc-5214 acquire-path clobber).
 # Pairs with Q9 (queue instead of refuse under WAIT=unlimited). ───────────────
-Q_LANE3="$(make_isolated_lane Q-lane3)"
-mkdir -p "$Q_LANE3/target"
-echo "sentinel content" > "$Q_LANE3/target/SENTINEL.txt"
-
-Q_LOCK3="${Q_LANE3}.lock"
-_TMPDIRS+=("$Q_LOCK3")
-Q_READY3="${Q_LOCK3}.ready-marker"
-_TMPDIRS+=("$Q_READY3")
-touch "$Q_LOCK3"
-( flock -x 9 && touch "$Q_READY3" && sleep 300 ) 9>"$Q_LOCK3" &
-Q_LOCK3_PID=$!
-_BGPIDS+=("$Q_LOCK3_PID")
-_wait_for_reader_lock "$Q_READY3" 30
+Q_LANE3="$(_q_sentinel_lane 3)"
+_q_hold_lane_lock "$Q_LANE3"
 
 reset_calls
 RUSTFLAGS="" REIFY_TEST_REFLINK_OK=1 \
@@ -2532,8 +2513,7 @@ assert "Q3: fail-safe default: sentinel survives (lane NOT clobbered)" \
 assert "Q3: fail-safe default: cp NEVER invoked (refused before clone)" \
     bash -c '! grep -q "^cp" "$1"' _ "$CALLS_FILE"
 
-kill "$Q_LOCK3_PID" 2>/dev/null || true
-wait "$Q_LOCK3_PID" 2>/dev/null || true
+_q_release_lane_lock
 
 # ── Q4: FD-hygiene — a detached background trash-rm must NOT inherit the held
 # lane-lock FD 9, so the lock is fully released the instant seed itself exits
@@ -2699,26 +2679,15 @@ assert "Q4e: lane lock is re-acquirable immediately after the ABORTED seed exits
 # and the timeout code (124). See the --lane-lock note in
 # scripts/seed-warm-lane.sh's header.
 #
-# Q5a: lock HELD (same backgrounded flock -x holder + _wait_for_reader_lock
-# causal handshake as Q1) + WAIT=1 -> still refuses (75), but only AFTER the
-# bounded wait elapses -- i.e. it queued, it did not refuse at 0s like Q1.
+# Q5a: lock HELD (the _q_hold_lane_lock holder, as in Q1) + WAIT=1 -> still
+# refuses (75), but only AFTER the bounded wait elapses -- i.e. it queued, it
+# did not refuse at 0s like Q1.
 # SECONDS is a plain lower-bound check (-ge, not -le/-lt) so it cannot be a
 # flaky wall-clock UPPER bound (tests/infra/test_no_new_wallclock_upper_bounds.sh
 # only flags -le/-lt time comparisons; a slower CI host only ever makes an
 # elapsed-queued wait LONGER, never shorter, so -ge 1 cannot flake high).
-Q_LANE5="$(make_isolated_lane Q-lane5)"
-mkdir -p "$Q_LANE5/target"
-echo "sentinel content" > "$Q_LANE5/target/SENTINEL.txt"
-
-Q_LOCK5="${Q_LANE5}.lock"
-_TMPDIRS+=("$Q_LOCK5")
-Q_READY5="${Q_LOCK5}.ready-marker"
-_TMPDIRS+=("$Q_READY5")
-touch "$Q_LOCK5"
-( flock -x 9 && touch "$Q_READY5" && sleep 300 ) 9>"$Q_LOCK5" &
-Q_LOCK5_PID=$!
-_BGPIDS+=("$Q_LOCK5_PID")
-_wait_for_reader_lock "$Q_READY5" 30
+Q_LANE5="$(_q_sentinel_lane 5)"
+_q_hold_lane_lock "$Q_LANE5"
 
 reset_calls
 SECONDS=0
@@ -2735,8 +2704,7 @@ assert "Q5a: sentinel file in <lane>/target still present (lane NOT clobbered)" 
 assert "Q5a: cp NEVER invoked (refused before clone)" \
     bash -c '! grep -q "^cp" "$1"' _ "$CALLS_FILE"
 
-kill "$Q_LOCK5_PID" 2>/dev/null || true
-wait "$Q_LOCK5_PID" 2>/dev/null || true
+_q_release_lane_lock
 
 # Q5b: lock FREE + WAIT=1 -> succeeds exactly as Q2 (the knob only changes
 # behavior when the lock is contended; an uncontended flock -w N acquires on
@@ -2777,19 +2745,10 @@ assert "Q5c: cp NEVER invoked (rejected before any mutation)" \
 # never refuses. Exercises the bare blocking `flock 9` branch
 # (seed-warm-lane.sh's _llw_unlimited=1 path); same binding scope as Q5
 # above. Mixed-case "UnLiMiTeD" also covers the case-insensitive glob match. ──
-Q_LANE8="$(make_isolated_lane Q-lane8)"
-mkdir -p "$Q_LANE8/target"
-echo "sentinel content" > "$Q_LANE8/target/SENTINEL.txt"
+Q_LANE8="$(_q_sentinel_lane 8)"
 
 Q_LOCK8="${Q_LANE8}.lock"
-_TMPDIRS+=("$Q_LOCK8")
-Q_READY8="${Q_LOCK8}.ready-marker"
-_TMPDIRS+=("$Q_READY8")
-touch "$Q_LOCK8"
-( flock -x 9 && touch "$Q_READY8" && sleep 300 ) 9>"$Q_LOCK8" &
-Q_LOCK8_PID=$!
-_BGPIDS+=("$Q_LOCK8_PID")
-_wait_for_reader_lock "$Q_READY8" 30
+_q_hold_lane_lock "$Q_LANE8"
 
 # Run seed itself in the BACKGROUND -- with WAIT=unlimited it must block for
 # as long as the holder above lives. Completion signal is a done-marker file
@@ -2837,10 +2796,9 @@ assert "Q5d: sentinel file in <lane>/target still present while blocked (no clob
     test -f "$Q_LANE8/target/SENTINEL.txt"
 
 # Release the holder; the queued seed should now acquire the lock and run.
-kill "$Q_LOCK8_PID" 2>/dev/null || true
-wait "$Q_LOCK8_PID" 2>/dev/null || true
+_q_release_lane_lock
 
-_wait_for_reader_lock "$Q_DONE8" 30
+holder_wait_for_marker "$Q_DONE8" 150
 wait "$Q_SEED8_PID" 2>/dev/null || true
 
 Q5D_RC="$(cat "${Q_DONE8}.rc" 2>/dev/null || echo "unset")"
@@ -2866,19 +2824,8 @@ assert "Q5d: base_artifact.a IS present in <lane>/target (clone from base succee
 # (which --reset-in-place's OWN clobber guard would otherwise refuse with
 # exit 1) -> exit 75, not 1: proves the lock check runs and refuses BEFORE
 # the clobber guard gets a chance to run its own (different) refusal.
-Q_LANE9="$(make_isolated_lane Q-lane9)"
-mkdir -p "$Q_LANE9/target"
-echo "sentinel content" > "$Q_LANE9/target/SENTINEL.txt"
-
-Q_LOCK9="${Q_LANE9}.lock"
-_TMPDIRS+=("$Q_LOCK9")
-Q_READY9="${Q_LOCK9}.ready-marker"
-_TMPDIRS+=("$Q_READY9")
-touch "$Q_LOCK9"
-( flock -x 9 && touch "$Q_READY9" && sleep 300 ) 9>"$Q_LOCK9" &
-Q_LOCK9_PID=$!
-_BGPIDS+=("$Q_LOCK9_PID")
-_wait_for_reader_lock "$Q_READY9" 30
+Q_LANE9="$(_q_sentinel_lane 9)"
+_q_hold_lane_lock "$Q_LANE9"
 
 reset_calls
 RUSTFLAGS="" REIFY_TEST_REFLINK_OK=1 \
@@ -2893,8 +2840,7 @@ assert "Q6a: sentinel file in <lane>/target still present (lane NOT touched)" \
 assert "Q6a: cp NEVER invoked" \
     bash -c '! grep -q "^cp" "$1"' _ "$CALLS_FILE"
 
-kill "$Q_LOCK9_PID" 2>/dev/null || true
-wait "$Q_LOCK9_PID" 2>/dev/null || true
+_q_release_lane_lock
 
 # Q6b: lock FREE + --reset-in-place + --lane-lock, on an EMPTY lane (no
 # pre-existing target/ at all, mirroring Block E's E1 fixture) -> exit 0:
@@ -2916,24 +2862,13 @@ assert "Q6b: cp invoked with --reflink=always" \
 
 # ── Q7: --assume-lane-lock-held opt-out is HONORED — a caller that already holds
 # ${LANE_DIR}.lock passes --assume-lane-lock-held so seed SKIPS its own default
-# acquisition and does NOT self-refuse. The held-lock fixture (Q1's backgrounded
-# flock -x holder) simulates the caller's own hold; with the opt-out seed reseeds
+# acquisition and does NOT self-refuse. The held-lock fixture (_q_hold_lane_lock's
+# backgrounded flock -x holder) simulates the caller's own hold; with the opt-out seed reseeds
 # normally (RC 0, target replaced) instead of refusing (75). This is the
 # mechanism thin --reseed (FD 9) and gc reclaim (FD 8) rely on to avoid the
 # flock-non-reentrancy self-refuse under the fail-safe default. ───────────────
-Q_LANE12="$(make_isolated_lane Q-lane12)"
-mkdir -p "$Q_LANE12/target"
-echo "sentinel content" > "$Q_LANE12/target/SENTINEL.txt"
-
-Q_LOCK12="${Q_LANE12}.lock"
-_TMPDIRS+=("$Q_LOCK12")
-Q_READY12="${Q_LOCK12}.ready-marker"
-_TMPDIRS+=("$Q_READY12")
-touch "$Q_LOCK12"
-( flock -x 9 && touch "$Q_READY12" && sleep 300 ) 9>"$Q_LOCK12" &
-Q_LOCK12_PID=$!
-_BGPIDS+=("$Q_LOCK12_PID")
-_wait_for_reader_lock "$Q_READY12" 30
+Q_LANE12="$(_q_sentinel_lane 12)"
+_q_hold_lane_lock "$Q_LANE12"
 
 reset_calls
 RUSTFLAGS="" REIFY_TEST_REFLINK_OK=1 \
@@ -2950,8 +2885,7 @@ assert "Q7: base_artifact.a present in <lane>/target (clone from base succeeded)
 assert "Q7: cp invoked with --reflink=always" \
     bash -c 'grep "^cp" "$1" | grep -q -- "--reflink=always"' _ "$CALLS_FILE"
 
-kill "$Q_LOCK12_PID" 2>/dev/null || true
-wait "$Q_LOCK12_PID" 2>/dev/null || true
+_q_release_lane_lock
 
 # ── Q7b (task #5705): --assume-lane-lock-held must leave the CALLER's lock
 # ALONE. seed now drops its lane lock with an explicit `flock -u 9` before
@@ -3044,19 +2978,10 @@ assert "Q8: cp NEVER invoked (rejected before any mutation)" \
 # pin "refuse OR queue rather than clobber" for the no-`--lane-lock` acquire path
 # (the esc-5214 regression). Mirrors Q5d's backgrounded-seed + done-marker
 # pattern, but WITHOUT --lane-lock (the lock is now default-on). ──────────────
-Q_LANE11="$(make_isolated_lane Q-lane11)"
-mkdir -p "$Q_LANE11/target"
-echo "sentinel content" > "$Q_LANE11/target/SENTINEL.txt"
+Q_LANE11="$(_q_sentinel_lane 11)"
 
 Q_LOCK11="${Q_LANE11}.lock"
-_TMPDIRS+=("$Q_LOCK11")
-Q_READY11="${Q_LOCK11}.ready-marker"
-_TMPDIRS+=("$Q_READY11")
-touch "$Q_LOCK11"
-( flock -x 9 && touch "$Q_READY11" && sleep 300 ) 9>"$Q_LOCK11" &
-Q_LOCK11_PID=$!
-_BGPIDS+=("$Q_LOCK11_PID")
-_wait_for_reader_lock "$Q_READY11" 30
+_q_hold_lane_lock "$Q_LANE11"
 
 # Run seed in the BACKGROUND -- with WAIT=unlimited and the lock held it must
 # block until the holder below is killed. Completion signal is a done-marker
@@ -3091,10 +3016,9 @@ assert "Q9: sentinel survives while blocked (no clobber yet)" \
     test -f "$Q_LANE11/target/SENTINEL.txt"
 
 # Release the holder; the queued seed should now acquire the lock and reseed.
-kill "$Q_LOCK11_PID" 2>/dev/null || true
-wait "$Q_LOCK11_PID" 2>/dev/null || true
+_q_release_lane_lock
 
-_wait_for_reader_lock "$Q_DONE11" 30
+holder_wait_for_marker "$Q_DONE11" 150
 wait "$Q_SEED11_PID" 2>/dev/null || true
 
 Q9_RC="$(cat "${Q_DONE11}.rc" 2>/dev/null || echo "unset")"
@@ -3121,25 +3045,15 @@ assert "Q9: base_artifact.a present in <lane>/target (clone from base succeeded)
 # Q6a/Q6b exercise reset-in-place WITH --lane-lock, and
 # E1/H3a exercise reset-in-place with NO held lock — so a leak of the default-on
 # acquire into reset-in-place would silently pass every case above. Q10 pins it
-# directly: a live consumer HOLDS ${LANE}.lock (Q7's backgrounded flock -x holder
-# fixture) and seed runs --reset-in-place WITHOUT --lane-lock/--assume-lane-lock-held
+# directly: a live consumer HOLDS ${LANE}.lock (_q_hold_lane_lock's backgrounded
+# flock -x holder) and seed runs --reset-in-place WITHOUT --lane-lock/--assume-lane-lock-held
 # on an EMPTY lane (Q6b's success-path fixture — reset-in-place refuses a
 # non-empty target). Because reset-in-place does NOT default-acquire, the held
 # lock is simply ignored and seed proceeds (RC 0, cp ran); if the default acquire
 # leaked into reset-in-place this would instead refuse with exit 75. ───────────
 Q_LANE14="$(make_isolated_lane Q-lane14)"
 
-Q_LOCK14="${Q_LANE14}.lock"
-_TMPDIRS+=("$Q_LOCK14")
-Q_READY14="${Q_LOCK14}.ready-marker"
-_TMPDIRS+=("$Q_READY14")
-touch "$Q_LOCK14"
-# Same causal handshake as Q1/Q7: the holder touches Q_READY14 only AFTER
-# acquiring flock -x, so the run below fires with the lock provably held.
-( flock -x 9 && touch "$Q_READY14" && sleep 300 ) 9>"$Q_LOCK14" &
-Q_LOCK14_PID=$!
-_BGPIDS+=("$Q_LOCK14_PID")
-_wait_for_reader_lock "$Q_READY14" 30
+_q_hold_lane_lock "$Q_LANE14"
 
 reset_calls
 RUSTFLAGS="" REIFY_TEST_REFLINK_OK=1 \
@@ -3156,8 +3070,7 @@ assert "Q10: base_artifact.a present in <lane>/target (reset-in-place clone from
 assert "Q10: cp invoked with --reflink=always (reset-in-place proceeded, not refused)" \
     bash -c 'grep "^cp" "$1" | grep -q -- "--reflink=always"' _ "$CALLS_FILE"
 
-kill "$Q_LOCK14_PID" 2>/dev/null || true
-wait "$Q_LOCK14_PID" 2>/dev/null || true
+_q_release_lane_lock
 
 # ── Q11: --distinct-lock-refusal-rc — the lane-lock refusal gets its OWN exit
 # code, distinct from EX_TEMPFAIL 75 (task 5568). ───────────────────────────
@@ -3176,39 +3089,11 @@ Q11_FLAG="--distinct-lock-refusal-rc"
 # non-vacuity control (the token must be ABSENT on a success run).
 Q_CONTENDED_TOKEN="LANE_LOCK_CONTENDED"
 
-# _q_hold_lane_lock <tag> — mint an isolated lane carrying a sentinel file,
-# start a BACKGROUNDED flock -x holder on ${LANE}.lock, and block on the
-# _wait_for_reader_lock causal handshake so the lock is provably held before
-# returning (a fixed sleep would race the holder under load). Contention is
-# therefore against a genuinely separate process, as in Q1. Sets Q_HELD_LANE /
-# Q_HELD_LOCK_PID; release with _q_release_lane_lock.
-#
-# Factored because Q11/Q12/Q13 need EIGHT near-identical contended fixtures,
-# and hand-copying the holder block is exactly where a dropped
-# _wait_for_reader_lock turns into a flaky test.
-_q_hold_lane_lock() {
-    local tag="$1"
-    Q_HELD_LANE="$(make_isolated_lane "Q-lane-$tag")"
-    mkdir -p "$Q_HELD_LANE/target"
-    echo "sentinel content" > "$Q_HELD_LANE/target/SENTINEL.txt"
-    local lock="${Q_HELD_LANE}.lock"
-    local ready="${lock}.ready-marker"
-    _TMPDIRS+=("$lock" "$ready")
-    touch "$lock"
-    ( flock -x 9 && touch "$ready" && sleep 300 ) 9>"$lock" &
-    Q_HELD_LOCK_PID=$!
-    _BGPIDS+=("$Q_HELD_LOCK_PID")
-    _wait_for_reader_lock "$ready" 30
-}
-_q_release_lane_lock() {
-    kill "$Q_HELD_LOCK_PID" 2>/dev/null || true
-    wait "$Q_HELD_LOCK_PID" 2>/dev/null || true
-}
-
 # Q11a: lock HELD + the flag → 77, and the refusal is otherwise IDENTICAL to
 # Q1 (fail-closed stdout, lane not clobbered, no clone attempted). The flag
 # selects a code; it must not weaken the guard the code reports.
-_q_hold_lane_lock q11a
+Q_HELD_LANE="$(_q_sentinel_lane q11a)"
+_q_hold_lane_lock "$Q_HELD_LANE"
 reset_calls
 RUSTFLAGS="" REIFY_TEST_REFLINK_OK=1 \
     run_helper_real "$Q_BASE" "$Q_HELD_LANE" --fresh-checkout --lane-lock "$Q11_FLAG"
@@ -3229,7 +3114,8 @@ _q_release_lane_lock
 # what makes either landing order safe. Read as a differential against Q11a,
 # it also proves the flag is the SOLE cause of the rc change (nothing else in
 # this invocation differs).
-_q_hold_lane_lock q11b
+Q_HELD_LANE="$(_q_sentinel_lane q11b)"
+_q_hold_lane_lock "$Q_HELD_LANE"
 reset_calls
 RUSTFLAGS="" REIFY_TEST_REFLINK_OK=1 \
     run_helper_real "$Q_BASE" "$Q_HELD_LANE" --fresh-checkout --lane-lock
@@ -3282,7 +3168,8 @@ assert "Q11c: NON-VACUITY for Q13 — the $Q_CONTENDED_TOKEN token is ABSENT on 
 # NOT a usage error (exit 2) and NOT a refusal (75/77): exit 0. The holder is
 # BACKGROUNDED (Q7's shape), so seed does not inherit FD 9 — and
 # --assume-lane-lock-held makes seed skip its own acquire anyway.
-_q_hold_lane_lock q11d
+Q_HELD_LANE="$(_q_sentinel_lane q11d)"
+_q_hold_lane_lock "$Q_HELD_LANE"
 reset_calls
 RUSTFLAGS="" REIFY_TEST_REFLINK_OK=1 \
     run_helper_real "$Q_BASE" "$Q_HELD_LANE" --fresh-checkout --assume-lane-lock-held "$Q11_FLAG"
@@ -3337,7 +3224,8 @@ assert "Q11f: WAIT=unlimited + the flag → STDOUT is exactly <lane_dir>/target"
 # because a slower host only ever makes an elapsed queued wait LONGER.
 # (tests/infra/test_no_new_wallclock_upper_bounds.sh flags -le/-lt time
 # comparisons for exactly this reason — same idiom and rationale as Q5a.)
-_q_hold_lane_lock q12a
+Q_HELD_LANE="$(_q_sentinel_lane q12a)"
+_q_hold_lane_lock "$Q_HELD_LANE"
 reset_calls
 SECONDS=0
 RUSTFLAGS="" REIFY_TEST_REFLINK_OK=1 REIFY_WARM_LANE_LANE_LOCK_WAIT=1 \
@@ -3357,7 +3245,8 @@ _q_release_lane_lock
 # Q12b: COMPAT PIN for the queue arm — same fixture, same WAIT=1, flag ABSENT
 # → 75 unchanged. Q11b's guarantee, extended to the second refusal arm: both
 # arms must keep today's default so an unpatched dark-factory is unaffected.
-_q_hold_lane_lock q12b
+Q_HELD_LANE="$(_q_sentinel_lane q12b)"
+_q_hold_lane_lock "$Q_HELD_LANE"
 reset_calls
 RUSTFLAGS="" REIFY_TEST_REFLINK_OK=1 REIFY_WARM_LANE_LANE_LOCK_WAIT=1 \
     run_helper_real "$Q_BASE" "$Q_HELD_LANE" --fresh-checkout --lane-lock
@@ -3383,7 +3272,8 @@ _q_release_lane_lock
 # Q13a: flock -n refusal, flag ABSENT → the token is present. This is the case
 # that matters most: it is the UNPATCHED-FLEET configuration, where the rc is
 # still the ambiguous 75 and the token is the ONLY discriminant.
-_q_hold_lane_lock q13a
+Q_HELD_LANE="$(_q_sentinel_lane q13a)"
+_q_hold_lane_lock "$Q_HELD_LANE"
 reset_calls
 RUSTFLAGS="" REIFY_TEST_REFLINK_OK=1 \
     run_helper_real "$Q_BASE" "$Q_HELD_LANE" --fresh-checkout --lane-lock
@@ -3394,7 +3284,8 @@ _q_release_lane_lock
 
 # Q13b: flock -w timeout refusal, flag ABSENT → the SAME token, so one grep
 # catches both arms despite their divergent prose.
-_q_hold_lane_lock q13b
+Q_HELD_LANE="$(_q_sentinel_lane q13b)"
+_q_hold_lane_lock "$Q_HELD_LANE"
 reset_calls
 RUSTFLAGS="" REIFY_TEST_REFLINK_OK=1 REIFY_WARM_LANE_LANE_LOCK_WAIT=1 \
     run_helper_real "$Q_BASE" "$Q_HELD_LANE" --fresh-checkout --lane-lock
@@ -3406,7 +3297,8 @@ _q_release_lane_lock
 # Q13c: both arms WITH the flag → the token is STILL present, i.e. it is
 # unconditional rather than an artifact of the new code path. (The rc under
 # the flag is Q11a's/Q12a's contract, not re-asserted here.)
-_q_hold_lane_lock q13c1
+Q_HELD_LANE="$(_q_sentinel_lane q13c1)"
+_q_hold_lane_lock "$Q_HELD_LANE"
 reset_calls
 RUSTFLAGS="" REIFY_TEST_REFLINK_OK=1 \
     run_helper_real "$Q_BASE" "$Q_HELD_LANE" --fresh-checkout --lane-lock "$Q11_FLAG"
@@ -3415,7 +3307,8 @@ assert "Q13c: flock -n refusal WITH the flag → the $Q_CONTENDED_TOKEN token is
     bash -c 'printf "%s\n" "$2" | grep -q "$1"' _ "$Q_CONTENDED_TOKEN" "$ERR_OUT"
 _q_release_lane_lock
 
-_q_hold_lane_lock q13c2
+Q_HELD_LANE="$(_q_sentinel_lane q13c2)"
+_q_hold_lane_lock "$Q_HELD_LANE"
 reset_calls
 RUSTFLAGS="" REIFY_TEST_REFLINK_OK=1 REIFY_WARM_LANE_LANE_LOCK_WAIT=1 \
     run_helper_real "$Q_BASE" "$Q_HELD_LANE" --fresh-checkout --lane-lock "$Q11_FLAG"
