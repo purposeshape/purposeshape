@@ -291,24 +291,25 @@ fn site_of_text(text: &str) -> Option<AutoSite> {
 /// The list a structural query `query` reads of an instance, or, for
 /// descendants, of a collection.
 pub(crate) fn structural_query(query: InstanceQuery) -> Step {
-    let word = match query {
+    Step::new(QUERY, StepKey::Name(query_word(query).into()))
+}
+
+/// The word a structural query's list is spelled by.
+fn query_word(query: InstanceQuery) -> &'static str {
+    match query {
         InstanceQuery::Children => CHILDREN_WORD,
         InstanceQuery::Members => MEMBERS_WORD,
         InstanceQuery::Descendants => DESCENDANTS_WORD,
-    };
-    Step::new(QUERY, StepKey::Name(word.into()))
+    }
 }
 
-/// The structural query whose list `step` is; none for a step of another
-/// space.
+/// The structural query, among those an instance declares, whose list
+/// `step` is; none for a step of another space.
 pub(crate) fn structural_query_of(step: &Step) -> Option<InstanceQuery> {
     match (step.space(), step.key()) {
-        (QUERY, StepKey::Name(word)) => match &**word {
-            CHILDREN_WORD => Some(InstanceQuery::Children),
-            MEMBERS_WORD => Some(InstanceQuery::Members),
-            DESCENDANTS_WORD => Some(InstanceQuery::Descendants),
-            _ => None,
-        },
+        (QUERY, StepKey::Name(word)) => STRUCTURAL_QUERIES
+            .into_iter()
+            .find(|query| query_word(*query) == &**word),
         _ => None,
     }
 }
@@ -743,9 +744,14 @@ mod tests {
     #[test]
     fn a_structural_query_step_reads_back_as_its_query_in_a_space_of_its_own() {
         use InstanceQuery::{Children, Descendants, Members};
-        for q in [Children, Members, Descendants] {
-            assert_eq!(structural_query_of(&structural_query(q)), Some(q), "{q:?}");
+        for step in structural_query_steps() {
+            let q = structural_query_of(&step).expect("a declared query step reads back");
+            assert_eq!(structural_query(q), step, "{q:?}");
         }
+        assert_eq!(
+            structural_query_steps().map(|step| structural_query_of(&step)),
+            [Some(Children), Some(Members), Some(Descendants)]
+        );
         assert_eq!(
             structural_query_steps(),
             [
