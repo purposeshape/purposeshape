@@ -135,16 +135,31 @@ Each row gives the lines where the test is met.
 
 ## The unexplained refusals
 
-21 files the existing compile accepts get second-output errors whose code
+23 files the existing compile accepts get second-output errors whose code
 no ruling explains. None is a panic or a refusal of the program. They were
 not fixed here, and the second output's rules were not changed to shorten
-the list: each is a construct the second output does not lower yet (a
+the list.
+
+21 of them are each a construct the second output does not lower yet (a
 top-level `field def` read by name, a purpose-body determinacy intrinsic,
 a `meta` read, the declared type of a `match` over an `Option`), a
 comparison of geometry, or, in one file, a braces guard that names nothing
 (5.7's row "the guard on an assignment in the braces is honoured", under the
 expression compiler's generic code). They are reported in escalation
 `esc-10663-1`, with each source excerpt and diagnostic.
+
+The other 2 get `ConstraintExpressionNotBool` on a constraint that is
+written as a `Bool`, so 5.7's row "a constraint whose expression is not
+`Bool`" does not explain them, and that code is not mapped to it.
+`examples/process/std_process_dfm.ri` applies the standard library's
+`FitsBuildVolume` (`stdlib/process.ri`), whose predicate calls
+`fits_build_volume`, a name the compiler's `EVAL_DEFERRED_BUILTIN_NAMES`
+holds and types as its first argument, `BoundingBox`.
+`tests/prd-gate/fixtures/placement_b9_no_undeclared.ri` calls
+`no_undeclared_interference`, which nothing defines, typed the same way as
+`Asm`. Editing either source cannot meet the row: every application of
+`FitsBuildVolume` stops compiling at the switch until that typing is fixed.
+They are reported in escalation `esc-10663-3`.
 
 ---
 
@@ -165,8 +180,8 @@ Swept at commit `6fb6855c46306aaa77921a7f74d6f2627adddab6`.
 | the existing compile refuses, and the second output refuses too | 135 |
 | the existing compile refuses, and the second output accepts | 126 |
 | both compiles accept | 889 |
-| in part 1: every refusal a ruling names | 73 |
-| with an unexplained refusal or panic | 21 |
+| in part 1: every refusal a ruling names | 71 |
+| with an unexplained refusal or panic | 23 |
 
 ## The standard library's own errors on the second output
 
@@ -401,12 +416,6 @@ none
 - `tests/prd-gate/fixtures/tooling_fe_hover_decl_kinds.ri`, line 7: `ObjectiveInPurpose` an objective inside purpose `lightweight`; write it in the definition
 - `tests/prd-gate/fixtures/tooling_fe_purpose_nested_members.ri`, line 11: `ObjectiveInPurpose` an objective inside purpose `exploration`; write it in the definition
 
-### 5.7: a constraint whose expression is not `Bool` is a compile error (2 files, 3 refusals)
-
-- `examples/process/std_process_dfm.ri`, line 187: `ConstraintExpressionNotBool` a constraint must be a `Bool`, but this expression is a `BoundingBox`
-- `examples/process/std_process_dfm.ri`, line 197: `ConstraintExpressionNotBool` a constraint must be a `Bool`, but this expression is a `BoundingBox`
-- `tests/prd-gate/fixtures/placement_b9_no_undeclared.ri`, line 9: `ConstraintExpressionNotBool` a constraint must be a `Bool`, but this expression is a `Asm`
-
 ## Part 2: files whose meaning may change
 
 ### T1 (D3): a call of `constrained` or `partially_determined`, whose reading changes (5 files)
@@ -603,9 +612,12 @@ none
 - `examples/m11_field_calculus.ri`, line 35: `UnresolvedName` unresolved name: constant_field
 - `examples/m9_combined.ri`, line 67: (no code) entity has no meta block
 - `examples/m9_combined.ri`, line 68: (no code) entity has no meta block
+- `examples/process/std_process_dfm.ri`, line 187: `ConstraintExpressionNotBool` a constraint must be a `Bool`, but this expression is a `BoundingBox`
+- `examples/process/std_process_dfm.ri`, line 197: `ConstraintExpressionNotBool` a constraint must be a `Bool`, but this expression is a `BoundingBox`
 - `examples/stdlib/fields.ri`, line 27: `UnresolvedName` unresolved name: temp
 - `tests/prd-gate/fixtures/decl_passes_forward_geometry_alias.ri`, line 10: `CmpOperandKind` comparison `>` left operand must be a comparable kind, got `Geometry`
 - `tests/prd-gate/fixtures/determinacy_intrinsics.ri`, line 7: `DeterminacyIntrinsicScope` E_DETERMINACY_INTRINSIC_SCOPE: `AllParamsDetermined` is a purpose-body determinacy intrinsic and may only appear as a top-level constraint inside a purpose body
 - `tests/prd-gate/fixtures/determinacy_intrinsics.ri`, line 11: `DeterminacyIntrinsicScope` E_DETERMINACY_INTRINSIC_SCOPE: `AllGeometryDetermined` is a purpose-body determinacy intrinsic and may only appear as a top-level constraint inside a purpose body
 - `tests/prd-gate/fixtures/implicit_solids_imported_sdf.ri`, line 13: `UnresolvedName` unresolved name: vdb_sdf
 - `tests/prd-gate/fixtures/parse_length_match_resolves.ri`, line 24: `UnresolvedType` in `ParseLengthMatchProbe`: the type of `bore` does not resolve
+- `tests/prd-gate/fixtures/placement_b9_no_undeclared.ri`, line 9: `ConstraintExpressionNotBool` a constraint must be a `Bool`, but this expression is a `Asm`

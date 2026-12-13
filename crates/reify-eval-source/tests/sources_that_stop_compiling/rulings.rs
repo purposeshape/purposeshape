@@ -26,7 +26,6 @@ pub enum Ruling {
     CountReadsOwnElements,
     CountSource,
     AutoNotEvaluatedOnce,
-    ConstraintNotBool,
     RecursionWithoutGuard,
     DuplicateDefinition,
     ConnectionEnds,
@@ -88,9 +87,6 @@ impl Ruling {
                 "5.7 (design 6.3): `auto` in an arm, a lambda, a function body or a quantifier's \
                  body is a compile error"
             }
-            Self::ConstraintNotBool => {
-                "5.7: a constraint whose expression is not `Bool` is a compile error"
-            }
             Self::RecursionWithoutGuard => {
                 "D13 item 13: a recursion through subs with no guard is a compile error"
             }
@@ -130,7 +126,6 @@ pub fn ruling(code: DiagnosticCode) -> Option<Ruling> {
         C::CollectionCountReadsOwnElements => Ruling::CountReadsOwnElements,
         C::CollectionCountHasNoSource | C::CollectionCountHasSeveralSources => Ruling::CountSource,
         C::AutoNotEvaluatedOnce => Ruling::AutoNotEvaluatedOnce,
-        C::ConstraintExpressionNotBool => Ruling::ConstraintNotBool,
         C::RecursiveSubWithoutGuard => Ruling::RecursionWithoutGuard,
         C::DuplicateDefinition => Ruling::DuplicateDefinition,
         C::ConnectEndNotAPort | C::ConnectEndOutsideDeclarer | C::AtOnCollectionSub => {
