@@ -110,8 +110,7 @@ _skip() {
 # background flock holder's acquisition is causally guaranteed complete before
 # the caller's next statement runs. A fixed sleep races the holder under load —
 # the exact bug class this harness exists to measure. Mirrors the
-# identically-named helper in test_seed_warm_lane.sh / test_thin_warm_lane.sh /
-# test_warm_lane_gc.sh.
+# identically-named helper in test_thin_warm_lane.sh.
 _wait_for_reader_lock() {
     local ready_marker="$1"
     local deadline_s="$2"
