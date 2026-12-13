@@ -3,7 +3,15 @@
 //! parameter defaults. A call that omits trailing arguments is padded with a
 //! clone of the callee's compiled defaults for them (reify-compiler
 //! `try_default_padding`), and the call carries no mark of which they are; a
-//! clone keeps its original's content hash, which tells it apart.
+//! clone keeps its original's content hash, by which the rule finds it.
+//!
+//! The rule is not exact: it also takes a trailing argument the caller wrote
+//! for a copy when it compiles to the same hash as the callee's default at
+//! its position. A function call hashes only its name and arguments, so a
+//! written `mk().area` matches a default `mk().area` even where `mk` binds to
+//! another function in the caller's module. Such an argument is not walked as
+//! the caller's text, so a read in it that is private only as the caller's
+//! module binds it goes unreported.
 
 use reify_ir::{CompiledExpr, CompiledFunction};
 
