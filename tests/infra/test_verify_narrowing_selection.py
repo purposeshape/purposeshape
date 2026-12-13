@@ -253,6 +253,7 @@ PTODO_STAGED = ("tests/infra/test_reify_audit_ptodo.sh", {"REIFY_PTODO_RATCHET_R
 CITED_TEST_PATHS = ("tests/infra/test_cited_test_paths_resolve.sh", {})
 CANONICAL_CONFIG_PATH = ("tests/infra/test_orchestrator_config_canonical_path.sh", {})
 KLOC = (KLOC_LEAF, {})
+LAYOUT = ("tests/infra/test_harness_layout.sh", {})
 PDIAG = ("tests/infra/test_reify_audit_pdiag.sh", {})
 PDOCCOVER = ("tests/infra/test_reify_audit_pdoccover.sh", {})
 LOCK_CHARTER = ("tests/infra/test_lock_charter_guard.sh", {})
@@ -260,7 +261,8 @@ STAGED_WHOLE_TREE = (CITED_TEST_PATHS, CANONICAL_CONFIG_PATH)
 SELECTOR_LEAF_GLOBS = frozenset(
     glob
     for glob, _ in (
-        PTODO_STAGED, CITED_TEST_PATHS, CANONICAL_CONFIG_PATH, KLOC, PDIAG, PDOCCOVER, LOCK_CHARTER
+        PTODO_STAGED, CITED_TEST_PATHS, CANONICAL_CONFIG_PATH, KLOC, LAYOUT, PDIAG, PDOCCOVER,
+        LOCK_CHARTER,
     )
 )
 
@@ -304,9 +306,18 @@ SELECTION_SCENARIOS = {
         (PTODO_STAGED, *STAGED_WHOLE_TREE),
     ),
     "staged .task/ only": SelectionScenario("staged", lambda c: c.stage_ignored(".task/zz-scope-record")),
-    "branch added top-level test": SelectionScenario("branch", branch_commit(KLOC_ELIGIBLE_TEST), (KLOC,)),
+    "branch added top-level test": SelectionScenario(
+        "branch", branch_commit(KLOC_ELIGIBLE_TEST), (KLOC, LAYOUT)
+    ),
     "branch modified harness root": SelectionScenario(
-        "branch", branch_commit("crates/reify-eval/tests/harness_cache/main.rs"), (KLOC,)
+        "branch", branch_commit("crates/reify-eval/tests/harness_cache/main.rs"), (KLOC, LAYOUT)
+    ),
+    # The infra map's row for the manifest comes first, so its LAYOUT leaf precedes the selector's KLOC.
+    "branch modified consolidatable crate manifest": SelectionScenario(
+        "branch", branch_commit("crates/reify-eval/Cargo.toml"), (LAYOUT, KLOC)
+    ),
+    "branch modified non-consolidatable crate manifest": SelectionScenario(
+        "branch", branch_commit("crates/reify-doc/Cargo.toml")
     ),
     "branch modified standalone": SelectionScenario(
         "branch", branch_commit("crates/reify-eval/tests/achieved_repr_tol.rs")
