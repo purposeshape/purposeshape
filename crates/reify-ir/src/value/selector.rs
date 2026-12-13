@@ -1,3 +1,5 @@
+//! Topology selectors: the geometry handle reference, the selector expression tree and the canonical region reference.
+
 use reify_core::hash::ContentHash;
 use reify_core::ty::SelectorKind;
 use crate::geometry_id::{FeatureId, Role};

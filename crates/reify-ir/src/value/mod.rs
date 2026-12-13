@@ -1,4 +1,6 @@
-//! Facade over runtime values; each child module owns one concern of `Value`.
+//! Facade over runtime values: the `Value` type with its comparison and rendering impls,
+//! and the value-level vocabulary beside it (selectors, sampled fields, number formatting,
+//! evaluation status, keyed members).
 
 mod compare;
 mod display;

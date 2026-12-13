@@ -1,3 +1,5 @@
+//! The runtime `Value` enum, its structure-instance payload and `ValueMap`, with their constructors and accessors.
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 

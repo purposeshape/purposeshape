@@ -1,3 +1,5 @@
+//! Keyed-member identity: the author-assigned key of a `Keyed<T>` member and the cell id it stamps.
+
 use reify_core::identity::ValueCellId;
 
 // ── Keyed-member identity (task 3930 β) ──────────────────────────────────────

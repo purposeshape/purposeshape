@@ -1,3 +1,5 @@
+//! The evaluation status of a value cell: determinacy, undefinedness cause, satisfaction, freshness and the error and result references.
+
 use reify_core::diagnostics::{DiagnosticCode, SourceSpan};
 use reify_core::hash::ContentHash;
 use reify_core::identity::ValueCellId;

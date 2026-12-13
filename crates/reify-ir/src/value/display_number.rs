@@ -1,3 +1,5 @@
+//! Number and unit formatting for display: significant-figure rounding, engineering notation, unit labels and the display-unit resolver.
+
 use std::borrow::Cow;
 use std::sync::OnceLock;
 

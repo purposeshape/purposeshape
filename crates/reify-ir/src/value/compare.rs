@@ -1,3 +1,5 @@
+//! `Value`'s equality, total order and content hash: one contract, `a == b` ⇔ `a.cmp(&b) == Equal`, which the hash follows bar NaN payloads.
+
 use reify_core::hash::ContentHash;
 use reify_core::identity::ValueCellId;
 

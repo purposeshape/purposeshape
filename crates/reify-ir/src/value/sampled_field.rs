@@ -1,3 +1,5 @@
+//! The sampled-field payload: a gridded sample set, its grid shape and interpolation kind, and its NaN-safe total order.
+
 /// Spatial-grid shape stored on a [`SampledField`].
 ///
 /// Determines how many axes are active and how the runtime extracts query

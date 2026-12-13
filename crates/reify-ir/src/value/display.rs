@@ -1,3 +1,5 @@
+//! How a `Value` renders: hover text, GUI display strings and the `Display` impl.
+
 use super::display_number::{
     dimension_unit_label, format_display_number, format_display_number_rel,
 };
