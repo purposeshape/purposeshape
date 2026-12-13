@@ -22,6 +22,7 @@ mod demand_changes;
 mod determinism;
 mod ending;
 mod failures;
+mod fingerprint;
 mod fold;
 mod growth;
 mod hash;
