@@ -10,6 +10,7 @@ the gate runs this file through its wrapper tests/infra/test_harness_layout.sh,
 which lets the engine's HARNESS_LAYOUT lines through at column 0.
 """
 
+import json
 import os
 import re
 import subprocess
@@ -20,6 +21,8 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 ENGINE = REPO_ROOT / "scripts" / "harness_layout.py"
+sys.path.insert(0, str(REPO_ROOT / "scripts"))
+from reify_verify.render import LD_SCRUB  # noqa: E402
 VERDICT_LINE = re.compile(r"^HARNESS_LAYOUT (FAIL|WARN|PASS|SUMMARY) ")
 SUMMARY_PREFIX = "HARNESS_LAYOUT SUMMARY "
 # Guards against a hung child only; no test asserts on elapsed time.
@@ -522,6 +525,157 @@ class TestLiveCheckout(EngineCase):
         counts = summary_counts(result.stdout)
         for key, floor in LIVE_FLOORS.items():
             self.assertGreaterEqual(counts[key], floor, f"{key} below its floor: {result.stdout}")
+
+
+PLANNER = ("/usr/bin/python3", "-I", "-B", "scripts/verify.py")
+PLANNED_ROLES = {"task", "merge", "background", "offline"}
+ENGINE_PATH = "scripts/harness_layout.py"
+REG_RENDER_TAIL = f"python3 -I -B {ENGINE_PATH} check-registration"
+DEPS_PREFLIGHT = "scripts/check-manifold-deps.sh"
+PROBE_SOURCE = "crates/reify-eval/src/zz_9403_probe.rs"
+PROBE_DOC = "docs/notes/zz_9403_probe.md"
+PROBE_BLOB_SOURCE = "HEAD:crates/reify-eval/Cargo.toml"
+
+
+def planner_env(**extra: str) -> dict[str, str]:
+    """The caller's env without any REIFY_*, DF_* or GIT_* key (run_all sets REIFY_INFRA_SUITE_ACTIVE)."""
+    stripped = ("REIFY_", "DF_", "GIT_")
+    env = {key: value for key, value in os.environ.items() if not key.startswith(stripped)}
+    env.update(extra)
+    return env
+
+
+def planner(args, **extra: str) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        [*PLANNER, *args],
+        cwd=REPO_ROOT,
+        env=planner_env(**extra),
+        capture_output=True,
+        text=True,
+        timeout=CHILD_TIMEOUT_SECONDS,
+        check=False,
+    )
+
+
+def json_lines(text: str) -> list[dict]:
+    return [json.loads(line) for line in text.splitlines() if line.strip()]
+
+
+def plan_steps(args, **extra: str) -> list[dict]:
+    result = planner([*args, "--print-plan=json"], **extra)
+    if result.returncode != 0:
+        raise AssertionError(f"verify.py {' '.join(args)} exited {result.returncode}: {result.stderr}")
+    return [record for record in json_lines(result.stdout) if record.get("record") == "step"]
+
+
+def scripts_of(command: dict):
+    """Every Script node of a step's command tree."""
+    if command.get("type") == "Script":
+        yield command
+    for value in command.values():
+        if isinstance(value, dict):
+            yield from scripts_of(value)
+        elif isinstance(value, list):
+            for item in value:
+                if isinstance(item, dict):
+                    yield from scripts_of(item)
+
+
+def is_registration(step: dict) -> bool:
+    command = step["command"]
+    return (
+        command.get("type") == "Script"
+        and command.get("path") == ENGINE_PATH
+        and command.get("args") == ["check-registration"]
+        and command.get("launcher") == "python"
+    )
+
+
+def first_index(steps: list[dict], predicate) -> int | None:
+    return next((step["index"] for step in steps if predicate(step)), None)
+
+
+def runs_script(path: str, args=None):
+    def predicate(step: dict) -> bool:
+        return any(
+            script["path"] == path and (args is None or script["args"] == args)
+            for script in scripts_of(step["command"])
+        )
+
+    return predicate
+
+
+class TestPlannerSeams(unittest.TestCase):
+    """BT14: the planner emits check-registration wherever the old diff gate ran, before the costly poles."""
+
+    def roles(self) -> set[str]:
+        result = planner(["--print-role-policy"])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return {record["role"] for record in json_lines(result.stdout) if record.get("kind") == "role"}
+
+    def test_every_role_plans_the_registration_step_early(self):
+        roles = self.roles()
+        self.assertTrue(PLANNED_ROLES <= roles, roles)
+        for role in sorted(roles):
+            with self.subTest(role=role):
+                steps = plan_steps(["all", "--scope", "all", "--profile", "both"], DF_VERIFY_ROLE=role)
+                registration = [step for step in steps if is_registration(step)]
+                self.assertEqual(len(registration), 1, [step["gate_path"] for step in steps])
+                (step,) = registration
+                self.assertEqual((step["kind"], step["phase"]), ("tool", "preflight"))
+                self.assertTrue(step["render"].startswith(LD_SCRUB), step["render"])
+                self.assertTrue(step["render"].endswith(REG_RENDER_TAIL), step["render"])
+                deps = first_index(steps, runs_script(DEPS_PREFLIGHT))
+                self.assertIsNotNone(deps)
+                self.assertLess(step["index"], deps)
+                for later in (
+                    runs_script("scripts/verify.sh", ["psi-gate"]),
+                    runs_script("tests/infra/run_all.sh"),
+                ):
+                    index = first_index(steps, later)
+                    if index is not None:
+                        self.assertLess(step["index"], index)
+
+    def staged_plan(self, path: str) -> list[dict]:
+        scratch = tempfile.TemporaryDirectory(prefix="harness-layout-index-")
+        self.addCleanup(scratch.cleanup)
+        index = str(Path(scratch.name) / "index")
+        git = ["git", "-C", str(REPO_ROOT)]
+        env = planner_env(GIT_INDEX_FILE=index)
+        blob = subprocess.run(
+            [*git, "rev-parse", PROBE_BLOB_SOURCE], env=env, capture_output=True, text=True, check=True
+        ).stdout.strip()
+        subprocess.run([*git, "read-tree", "HEAD"], env=env, capture_output=True, check=True)
+        subprocess.run(
+            [*git, "update-index", "--add", "--cacheinfo", f"100644,{blob},{path}"],
+            env=env,
+            capture_output=True,
+            check=True,
+        )
+        return plan_steps(
+            ["all", "--profile", "debug", "--scope", "staged", "--include-infra"], GIT_INDEX_FILE=index
+        )
+
+    def test_a_staged_source_change_plans_the_registration_step(self):
+        steps = self.staged_plan(PROBE_SOURCE)
+        self.assertEqual(sum(is_registration(step) for step in steps), 1)
+
+    def test_a_staged_docs_change_plans_neither_static_gate(self):
+        steps = self.staged_plan(PROBE_DOC)
+        self.assertFalse(any(is_registration(step) for step in steps))
+        self.assertIsNone(first_index(steps, runs_script(DEPS_PREFLIGHT)))
+
+    def test_the_engine_requires_the_full_gate(self):
+        result = subprocess.run(
+            ["bash", "scripts/verify-pipeline-guard.sh", "requires-full-gate", ENGINE_PATH],
+            cwd=REPO_ROOT,
+            env=planner_env(),
+            capture_output=True,
+            text=True,
+            timeout=CHILD_TIMEOUT_SECONDS,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
 
 if __name__ == "__main__":
