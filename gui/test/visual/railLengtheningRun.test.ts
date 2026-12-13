@@ -5,8 +5,8 @@
  *
  * WHY A RUN NEEDS ROWS, NOT JUST PHASES. Every phase grades the B1 base gates —
  * the cells, their freshness and the two pins — and on printer_v01 the
- * freshness gate reds at every phase (owned by #6470). A phase-level pass/fail
- * then says "red" six times and nothing about whether B2, B3, B5 or B7 held.
+ * freshness gate was measured red at every phase. A phase-level pass/fail then
+ * says "red" six times and nothing about whether B2, B3, B5 or B7 held.
  * `summarizeRailGateRun` attributes each failure to its row, so one red row
  * cannot hide the verdict of another, and a reading that was never tested can
  * never be reported as a pass.
