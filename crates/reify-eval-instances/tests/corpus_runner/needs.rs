@@ -1,5 +1,7 @@
 //! The fixed vocabulary of what an entry needs, and the one task that builds
-//! each word (docs/prds/instances-on-the-core.md section 5.8).
+//! each word: a leaf of docs/prds/instances-on-the-core.md (section 5.8), a
+//! leaf of docs/prds/solve-on-the-core.md (section 12.2), or a task outside
+//! both plans.
 
 use std::fmt;
 
@@ -17,11 +19,14 @@ impl fmt::Display for Owner {
 }
 
 /// One row per word: the variant, the word as an entry spells it, and its
-/// owner, a `leaf` of docs/prds/instances-on-the-core.md or a `task` outside
-/// it. The enum, `Need::ALL`, `word`, `owner` and `owned_by_this_prd` are all
-/// made from it.
+/// owner, a `leaf` of docs/prds/instances-on-the-core.md, a `solve` leaf of
+/// docs/prds/solve-on-the-core.md, or a `task` outside both. A row marked
+/// `search` is a search's word: an entry needing one is also run with the
+/// searches (docs/prds/solve-on-the-core.md section 5.11). The enum,
+/// `Need::ALL`, `word`, `owner`, `owned_by_instance_plan` and `is_search` are
+/// all made from it.
 macro_rules! vocabulary {
-    ($($need:ident = $word:literal, $kind:ident $owner:literal;)*) => {
+    ($($need:ident = $word:literal, $kind:ident $owner:literal $(, $search:ident)?;)*) => {
         /// A word of the vocabulary. An entry spelling any other word fails
         /// to load, naming the word.
         #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize)]
@@ -45,10 +50,19 @@ macro_rules! vocabulary {
                 }
             }
 
-            /// Whether a leaf of this PRD builds the word.
-            pub fn owned_by_this_prd(self) -> bool {
+            /// Whether a leaf of docs/prds/instances-on-the-core.md builds
+            /// the word.
+            pub fn owned_by_instance_plan(self) -> bool {
                 match self {
-                    $(Need::$need => owned_by_this_prd!($kind),)*
+                    $(Need::$need => owned_by_instance_plan!($kind),)*
+                }
+            }
+
+            /// Whether the word is a search's: an entry needing it is run
+            /// with the searches as well as with the reference.
+            pub fn is_search(self) -> bool {
+                match self {
+                    $(Need::$need => is_search!($($search)?),)*
                 }
             }
         }
@@ -56,12 +70,25 @@ macro_rules! vocabulary {
 }
 
 /// The ownership column of one `vocabulary!` row.
-macro_rules! owned_by_this_prd {
+macro_rules! owned_by_instance_plan {
     (leaf) => {
         true
     };
+    (solve) => {
+        false
+    };
     (task) => {
         false
+    };
+}
+
+/// The search mark of one `vocabulary!` row.
+macro_rules! is_search {
+    () => {
+        false
+    };
+    (search) => {
+        true
     };
 }
 
@@ -91,11 +118,26 @@ vocabulary! {
     Generic = "generic", leaf 10660;
     StateTests = "state-tests", leaf 10661;
     Edits = "edits", leaf 10662;
-    SolveReal = "solve-real", task 10610;
+    Counts = "counts", solve 11836;
+    GapOrigins = "gap-origins", solve 11837;
+    Measure = "measure", solve 11838;
+    Groups = "groups", solve 11839;
+    Reference = "reference", solve 11840;
+    Objective = "objective", solve 11842;
+    SolveReport = "solve-report", solve 11843;
+    Settings = "settings", solve 11845;
+    DiscreteSearch = "discrete-search", solve 11847, search;
+    RealSearch = "real-search", solve 11848, search;
+    DefaultSearch = "default-search", solve 11849, search;
+    CostForms = "cost-forms", solve 11850, search;
+    MixedSearch = "mixed-search", solve 11851, search;
+    NestedPoint = "nested-point", solve 11857, search;
+    ResultInSolve = "result-in-solve", solve 11859;
     Geometry = "geometry", task 10611;
     Session = "session", task 10551;
     IndexedSubs = "indexed-subs", task 5482;
     RequiredArguments = "required-arguments", task 7874;
+    OpeningDecidedValues = "opening-decided-values", task 11465;
 }
 
 impl fmt::Display for Need {

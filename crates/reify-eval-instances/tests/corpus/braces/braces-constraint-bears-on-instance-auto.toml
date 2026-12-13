@@ -1,9 +1,10 @@
 tests = "A constraint written in a sub's braces is a member of that instance and bears on its own `auto`."
 rule = "decision 4 (braces half); decision 1; Part 4; ruling 3 of `seat-context.md`"
 provenance = "design Part 14 decision 4 (braces model); Part 4. language-1 L5; language-2 C4. logic-2 Part C on decision 4; logic-3 holds-up (17.5 mm)."
-needs = ["instance", "braces", "constraint", "summary", "unknown", "solve-real"]
+needs = ["instance", "braces", "constraint", "summary", "unknown", "counts", "measure", "objective", "real-search", "default-search"]
 answer_basis = "stated: decision 4, \"the braces give 17.5 mm\". Trace: the feasible range is (15 mm, 20 mm], middle 17.5 mm. All three verdicts (the braces' one and Motor's two bounds) hold at 17.5 mm, and `Rig.motor` has no arguments, so its `/arguments` verdict is satisfied and the summary counts nothing (readings B4, B5). The forced form of the same model is `braces-constraint-forces-instance-auto`."
 today = "the braces' constraint is dropped with no diagnostic, `Motor` is checked once at its definition, and `check` says \"All constraints satisfied\" (run, `p7.ri`)."
+note = "Pinned answers the rulings or the specification put in doubt (docs/prds/solve-on-the-core.corpus.md, Last part B): `Rig.motor.shaft_d` 17.5 mm is the middle of a range with one strict end, (15 mm, 20 mm]. It rests on the middle, specification 2.2, \"Third\" (PROPOSED, the objectives design's); Leo was shown the middle only in its simplest case (7.5 mm for 3 mm to 12 mm). The proposed middle measures slack as written, so the strict end does not move the interior answer. No ruling covers an answer that rests on the middle of a range with one strict end: the ruling of 2026-12-13 on a strict bound (\"Just inside the bound\") is about an objective that presses on it, and this part has no written objective"
 
 [[expect]]
 path = "Rig.motor.shaft_d"

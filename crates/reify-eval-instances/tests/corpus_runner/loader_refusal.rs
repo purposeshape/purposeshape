@@ -102,13 +102,15 @@ fn a_compile_error_row_carries_a_real_code() {
     let message = refusal(&uncoded);
     assert!(
         message.contains("a `compile_error` row needs a `code`"),
-        "a compile error of this PRD with no code must be refused, got: {message}"
+        "a compile error of the instance plan with no code must be refused, got: {message}"
     );
 
     let owned_elsewhere =
         compile_error_entry(r#""compile-error", "braces", "required-arguments""#, "");
     if let Err(error) = EntryRecord::from_toml(&owned_elsewhere) {
-        panic!("an entry needing a word owned outside this PRD may leave out the code: {error}");
+        panic!(
+            "an entry needing a word owned outside the instance plan may leave out the code: {error}"
+        );
     }
 
     let coded = compile_error_entry(
