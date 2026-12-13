@@ -167,8 +167,24 @@ class TestStepInvariants(unittest.TestCase):
             self.assertIn(part, message)
 
     def test_a_kind_holds_a_command_it_allows(self):
-        step = Step(StepKind.TOOL, Phase.OTHER, Script("scripts/x.sh"), None, None)
+        step = Step(StepKind.TOOL, Phase.PREFLIGHT, Script("scripts/x.sh"), None, None)
         self.assertEqual(render.render_step(step), f"{render.LD_SCRUB}./scripts/x.sh")
+
+    def test_a_cargo_step_refuses_a_phase_that_bears_no_cargo(self):
+        with self.assertRaises(ValueError) as raised:
+            Step(
+                StepKind.CARGO, Phase.PREFLIGHT, Cargo("clippy", Workspace(), (), "45m", ""), None, None
+            )
+        message = str(raised.exception)
+        for part in ("Step", "cargo", "preflight"):
+            self.assertIn(part, message)
+
+    def test_a_cargo_bearing_phase_is_refused_on_any_other_kind(self):
+        with self.assertRaises(ValueError) as raised:
+            Step(StepKind.TOOL, Phase.CLIPPY, Script("scripts/x.sh"), None, None)
+        message = str(raised.exception)
+        for part in ("tool", "clippy"):
+            self.assertIn(part, message)
 
 
 class TestScriptLauncher(unittest.TestCase):
@@ -191,7 +207,7 @@ class TestScriptLauncher(unittest.TestCase):
 
     def test_the_tagged_json_names_the_launcher(self):
         script = Script("scripts/x.py", ("check-registration",), launcher=Launcher.PYTHON)
-        step = Step(StepKind.TOOL, Phase.OTHER, script, None, None)
+        step = Step(StepKind.TOOL, Phase.PREFLIGHT, script, None, None)
         data = jsondata.to_data(step.command, tagged=True)
         self.assertEqual(data["type"], "Script")
         self.assertEqual(data["launcher"], "python")
@@ -219,7 +235,7 @@ class TestEmitterGateDeclarations(unittest.TestCase):
         cls.inputs = lint_inputs(base_env(DF_VERIFY_ROLE="merge"))
 
     def emitter(self, declared):
-        step = Step(StepKind.TOOL, Phase.OTHER, Script("scripts/named.sh"), "scripts/named.sh", None)
+        step = Step(StepKind.TOOL, Phase.PREFLIGHT, Script("scripts/named.sh"), "scripts/named.sh", None)
         return build.Emitter("probe emitter", declared, lambda _inputs: (step,))
 
     def test_an_undeclared_gate_path_is_refused(self):
@@ -859,7 +875,7 @@ class TestDeferredFailure(unittest.TestCase):
         for kind, command in ((StepKind.TOOL, Script("scripts/x.sh")), (StepKind.SENTINEL, SemaphoreRelease())):
             with self.subTest(kind=kind.value):
                 with self.assertRaises(ValueError) as raised:
-                    Step(kind, Phase.OTHER, command, None, None, defers_failure=True)
+                    Step(kind, Phase.BOOKKEEPING, command, None, None, defers_failure=True)
                 message = str(raised.exception)
                 self.assertIn("Step", message)
                 self.assertIn(kind.value, message)
