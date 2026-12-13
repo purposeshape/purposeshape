@@ -267,7 +267,7 @@ Solver trials are not host events. They happen inside `solve` bodies, and the ge
 
 Check 1 catches a fault that a fresh evaluation and an incremental one would both commit. Check 2 catches dependence on history. Check 3 localises a fault in what was inherited to the moment it happens. Check 4 catches dependence on the order of requests.
 
-For one rule the interpreter is not an independent witness: when two nodes that open views depend on each other, the interpreter has to decide "cycle" by a rule, and it will be the rule the core uses. There check 4 is the witness, since a wrong rule shows as answers that differ with the order of requests.
+The interpreter decides "cycle" from the definition: the answers that cannot be worked out because each needs another of them first. Its way of finding them has no order of demand in it and shares no mechanism with the core's waits. What it shares with the core is the rule for which decision a view-opener is under a view. Two checks stated on answers alone witness that rule in part: every solve that answers a value has its constraints holding in the snapshot, and at the places its accepted trial read, the trial saw what the snapshot has. Check 4 does not witness it: a wrong rule can be the same in every order.
 
 **Failing cases.** A failing case is shrunk (events removed, the design reduced) and printed as a literal that can be pasted in as a named test, with its seed. Every failure found while building the crate becomes a named regression test in the same change that fixes it.
 
