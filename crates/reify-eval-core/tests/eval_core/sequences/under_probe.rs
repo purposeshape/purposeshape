@@ -146,9 +146,24 @@ pub fn n2() -> ModelPath {
     group().child(step("n"))
 }
 
+/// S2's first constraint, follow = elems/[0]/m - 3.
+pub fn follow() -> ModelPath {
+    group().child(step("follow"))
+}
+
+/// S2's second constraint, defer = n + d/k - 1.
+pub fn defer() -> ModelPath {
+    group().child(step("defer"))
+}
+
 /// The first element of the group's collection.
 fn element() -> ModelPath {
     group().child(step("elems")).child(index(0))
+}
+
+/// S3's constraint, q = m + count - 4.
+pub fn q() -> ModelPath {
+    element().child(step("q"))
 }
 
 /// The solve S3 of the first element of the group's collection.

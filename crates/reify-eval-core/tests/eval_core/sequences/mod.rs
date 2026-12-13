@@ -3,6 +3,7 @@
 //! interpreter, the cases and the session that runs one on a core.
 
 mod case;
+pub(crate) mod chain_reads;
 mod charge;
 mod child_draws;
 pub(crate) mod dependence;
