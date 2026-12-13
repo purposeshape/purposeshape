@@ -242,11 +242,12 @@ mod tests {
     use super::{FIRST, GateWalk, open};
     use crate::snapshot_function::families::two_cells_apart;
     use crate::snapshot_function::family::Rule;
-    use crate::snapshot_function::gate;
     use crate::snapshot_function::moves::{Alphabet, On};
     use crate::snapshot_function::reached::{Count, Reached};
     use crate::snapshot_function::sessions::{Walk, walk, walk_judging_runs};
-    use crate::snapshot_function_wider::{AS_REQUESTS_OPENED_FIRST, WITH_BUDGETS_OPENED_FIRST};
+
+    /// The demands the first move of `two_cells_apart_with_budgets` opens.
+    const BUDGETS_OPENED_FIRST: [&str; 3] = ["[x]", "[y]", "[x, y]"];
 
     /// The gate's budgets walk of two cells apart, at most two requests
     /// live, of sessions of up to `longest` moves.
@@ -270,9 +271,10 @@ mod tests {
         let whole = whole.expect("the walk passes");
         let empty = walk(&two_cells_apart_with_budgets(0)).expect("the walk passes");
         let mut parts = Vec::new();
-        for label in ["[x]", "[y]", "[x, y]"] {
+        for label in BUDGETS_OPENED_FIRST {
             let whole_walk = GateWalk::new(two_cells_apart_with_budgets(1), &[]).one_longer();
-            parts.extend(whole_walk.runs_judged_one_move_shorter().opening(label));
+            let whole_walk = whole_walk.runs_judged_one_move_shorter();
+            parts.extend(whole_walk.opening(label, &BUDGETS_OPENED_FIRST));
         }
         assert_eq!(parts.len(), 15, "three demands, five budgets each");
         let parts: Vec<Reached> = parts.iter().map(GateWalk::walked).collect();
@@ -311,37 +313,6 @@ mod tests {
         assert_eq!(in_walk > 0, no_move + split > 0, "R0 failed ({failed})");
     }
 
-    /// The merge gate does not run `snapshot_function_wider`, so it checks
-    /// here, without walking, that each walk that module walks in parts has
-    /// a test for every demand its first move opens: a demand added to the
-    /// family would otherwise leave the sessions opening it unwalked there.
-    /// The first moves of a wider walk are its gate twin's: `one_longer`
-    /// keeps the family, the alphabet and the setup.
-    #[test]
-    fn each_wider_walk_walked_in_parts_has_a_test_for_every_demand_its_first_move_opens() {
-        let walked_in_parts = [
-            (
-                gate::two_cells_one_reading_the_other_as_requests(),
-                &AS_REQUESTS_OPENED_FIRST[..],
-            ),
-            (
-                gate::two_cells_apart_with_budgets(),
-                &WITH_BUDGETS_OPENED_FIRST[..],
-            ),
-        ];
-        for (gate_twin, tested) in walked_in_parts {
-            let named = gate_twin.label();
-            let mut opened = gate_twin.demands_opened_first();
-            opened.sort_unstable();
-            let mut tested = tested.to_vec();
-            tested.sort_unstable();
-            assert_eq!(
-                opened, tested,
-                "{named}: the demands opened first, and tested"
-            );
-        }
-    }
-
     #[test]
     #[should_panic(expected = "a move offered first is not an open")]
     fn a_walk_whose_first_moves_are_not_all_opens_is_not_split_by_the_demand_opened() {
@@ -351,25 +322,35 @@ mod tests {
             setup: vec![open(On::Held(FIRST), x)],
             ..walk
         };
-        let _parts = GateWalk::new(walk, &[]).one_longer().opening("[y]");
+        let wider = GateWalk::new(walk, &[]).one_longer();
+        let _parts = wider.opening("[y]", &BUDGETS_OPENED_FIRST);
     }
 
     #[test]
     #[should_panic(expected = "not made longer, so no gate twin holds the counts")]
     fn a_gate_walk_is_not_split() {
-        let _parts = GateWalk::new(two_cells_apart_with_budgets(2), &[]).opening("[x]");
+        let gate = GateWalk::new(two_cells_apart_with_budgets(2), &[]);
+        let _parts = gate.opening("[x]", &BUDGETS_OPENED_FIRST);
     }
 
     #[test]
     #[should_panic(expected = "its runs are judged only in the session of no move")]
     fn a_walk_judging_the_runs_of_no_move_alone_is_not_split() {
         let wider = GateWalk::new(two_cells_apart_with_budgets(0), &[]).one_longer();
-        let _parts = wider.runs_judged_one_move_shorter().opening("[x]");
+        let wider = wider.runs_judged_one_move_shorter();
+        let _parts = wider.opening("[x]", &BUDGETS_OPENED_FIRST);
     }
 
     #[test]
-    #[should_panic(expected = "no move offered first opens [y]")]
-    fn a_walk_is_not_split_by_a_demand_its_first_move_never_opens() {
+    #[should_panic(expected = "the demands its first move opens are not the demands its tests open")]
+    fn a_walk_is_not_split_unless_its_tests_open_every_demand_its_first_move_opens() {
+        let wider = GateWalk::new(two_cells_apart_with_budgets(1), &[]).one_longer();
+        let _parts = wider.opening("[x]", &["[x]", "[y]"]);
+    }
+
+    #[test]
+    #[should_panic(expected = "[y] is not among the demands its tests open")]
+    fn a_walk_is_not_split_by_a_demand_its_tests_do_not_open() {
         let walk = two_cells_apart_with_budgets(1);
         let x = walk.family.demand_labelled("[x]");
         let alphabet = Alphabet {
@@ -377,6 +358,6 @@ mod tests {
             ..walk.alphabet
         };
         let walk = Walk { alphabet, ..walk };
-        let _parts = GateWalk::new(walk, &[]).one_longer().opening("[y]");
+        let _parts = GateWalk::new(walk, &[]).one_longer().opening("[y]", &["[x]"]);
     }
 }
