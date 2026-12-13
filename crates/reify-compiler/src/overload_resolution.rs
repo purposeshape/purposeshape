@@ -32,10 +32,10 @@ pub(crate) enum OverloadResolution<'a> {
 /// `f(Int)` and `f(Real)` are treated as distinct overloads.
 ///
 /// When both a concrete and a trait-object overload would match (the wildcard
-/// relaxation makes the trait param accept a concrete arg), exact full-equality
-/// matches win: the wildcard matches are discarded before Resolved/Ambiguous
-/// classification so a concrete arg resolves to its concrete overload rather
-/// than being reported as ambiguous.
+/// relaxation makes the trait param accept a concrete arg), exact-tier matches
+/// (every slot passes `slot_matches_exact_tier`) win: the wildcard matches are
+/// discarded before Resolved/Ambiguous classification so a concrete arg
+/// resolves to its concrete overload rather than being reported as ambiguous.
 pub(crate) fn resolve_function_overload<'a>(
     name: &str,
     arg_types: &[Type],

@@ -281,7 +281,7 @@ pub fn type_compatible(param_ty: &Type, arg_ty: &Type) -> bool {
     // would violate the one-directional PRD D3 requirement.
     //
     // Identity (AnySelector vs AnySelector) is already covered by
-    // `implicitly_converts_to`'s `from == to` short-circuit below.
+    // `implicitly_converts_to`'s `eq_modulo_placeholders` short-circuit below.
     if matches!((param_ty, arg_ty), (Type::AnySelector, Type::Selector(_))) {
         return true;
     }
@@ -440,7 +440,7 @@ pub(crate) fn fn_param_default_compatible(param_ty: &Type, default_ty: &Type) ->
 ///   separate trait-checking machinery, not here.
 /// - **Same-type non-numeric params** (e.g. `param actual : Geometry` with a
 ///   `Geometry`-typed arg) exit at Rule 3 via `type_compatible`'s identity
-///   short-circuit (`from == to`).
+///   short-circuit (`eq_modulo_placeholders`).
 /// - For a non-numeric param, Rule 5 therefore fires only for genuinely
 ///   cross-category pairs such as `Bool` or `String` passed where a
 ///   `Geometry`/struct param is declared — those are real errors and correctly

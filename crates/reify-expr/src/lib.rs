@@ -1782,9 +1782,10 @@ fn eval_ad_hoc_selector(
 /// - For a *generic* candidate a type-param-carrying param acts as a **wildcard**
 ///   (matches any arg type) — eval is type-erased (INV-2), so the concrete arg
 ///   binds the param positionally with no runtime type check.
-/// - **Exact-match-wins tie-break:** if any candidate matches ALL params by exact
-///   equality, generic wildcard matches are discarded first, so a concrete
-///   overload still beats a generic one (mirrors resolve_function_overload).
+/// - **Exact-match-wins tie-break:** if any candidate passes
+///   [`slot_matches_exact_tier`] at ALL params, generic wildcard matches are
+///   discarded first, so a concrete overload still beats a generic one
+///   (mirrors resolve_function_overload).
 ///
 /// # Three tie-break tiers
 ///
