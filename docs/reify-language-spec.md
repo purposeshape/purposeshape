@@ -2450,16 +2450,16 @@ This is a tooling/implementation concern, not a language semantics concern: the 
 ### 9.3 `auto` Resolution
 
 - A decision, not an absence.
-- **Strict `auto` (default):** Resolved value must be uniquely determined or uniquely optimal. If not, resolution failure with diagnostic.
+- **Strict `auto` (default):** Resolved value must be uniquely determined or uniquely optimal. If not, the unknown has no value and the report says why.
 - **Free `auto`:** Returns a feasible solution, warns about non-uniqueness.
 
-**Which commands resolve `auto`:** every CLI subcommand that evaluates a model (`reify check` with or without `--strict`, `test`, `build`, `eval` / `run`, `report` and `explain`) and the GUI viewport; the other drivers are covered in §10.2. A driver that does not resolve shows the value as `undef` (`AwaitingSolve`, §9.2.9). A strict `auto` that its constraints bound on one side only is a compile-time error naming the missing bound (e.g. ``no constraint bounds `Flange.radius` above``): the solve could only return the edge of the solver's internal default domain.
+**Which commands resolve `auto`:** every CLI subcommand that evaluates a model (`reify check` with or without `--strict`, `test`, `build`, `eval` / `run`, `report` and `explain`) and the GUI viewport; the other drivers are covered in §10.2. A driver that does not resolve shows the value as `undef` (`AwaitingSolve`, §9.2.9). A strict `auto` that its constraints bound on one side only is a compile-time error naming the missing bound (e.g. ``no constraint bounds `Flange.radius` above``): the solve could only return the edge of the solver's internal default domain. An objective that presses on a strict bound gives a value just inside it. An objective that runs to a side no constraint bounds gives no value.
 
 **`auto` for type parameters:** Valid -- means "pick a type that satisfies the bounds." See §3.9 and `docs/auto-type-param-resolution.md` for the resolution algorithm (per-parameter BFS, cap of 10, lexicographic tiebreak by FQN).
 
 **Interaction with `undef`:** If some parameters are `undef` (not `auto`), the optimizer's result for `auto` parameters is conditional on the `undef` parameters. When `undef` parameters later become determined, dependent `auto` resolutions are invalidated and re-resolved.
 
-**Tiebreaking rule:** When multiple values are equally optimal, a deterministic tiebreaking rule applies (e.g., lexicographic ordering, closest to conventional default). The specific rule matters less than it being deterministic and documented.
+**Tiebreaking rule:** For `auto(free)`, when several values are equally good, one of them is taken and a warning says so. A strict `auto` takes none (§2.9).
 
 ### 9.4 Determinacy Predicates
 
@@ -2592,11 +2592,11 @@ structure def System {
 Default resolution strategy:
 
 1. Resolve `auto` parameters in leaf scopes using local objectives.
-2. Treat resolved leaf scopes as fixed.
+2. An inner instance decides its own unknowns from what it is given, afresh under each value an outer instance tries.
 3. Resolve `auto` parameters in parent scopes using parent's objectives.
 4. Continue upward to root.
 
-Bottom-up is an approximation when scopes are coupled. Implementation should detect coupling and surface diagnostics.
+That nesting is the meaning, not an approximation. Implementation should detect coupling and surface diagnostics.
 
 ### 10.7 Default Objectives
 
@@ -2626,6 +2626,8 @@ minimize price_per_kg * density * volume_expr(self.thickness)
 A scope that is itself `Costed` (the BOM cost-rollup trait -- see `docs/prds/v0_6/io-lifecycle-bom-cost.md`) may instead write `minimize self.line_cost` whenever `line_cost` is closed-form in the scope's own auto parameters. See `examples/continuous_cost_min.ri` for a runnable end-to-end example.
 
 **Subtree / whole-model cost.** A parent's `minimize cost(self.descendants)`, written INLINED in the `minimize` -- never behind a `let` -- forms a merged solve cluster spanning parent and child, so the child's `auto` parameters are jointly resolved under the parent's cost objective rather than treated as frozen constants read bottom-up (M-WHOLE β/δ + the joint-drive seam). See `docs/prds/v0_6/whole-model-objective-coupling.md` (M-WHOLE) and `docs/prds/v0_6/whole-model-joint-drive-seam.md` for the coupling mechanism. Worked example: `examples/whole_model_joint_drive.ri`, asserted end-to-end by `crates/reify-eval/tests/joint_drive_expansion_boundary.rs::bt5_parent_objective_drives_child_auto_strictly_below_the_frozen_cascade` (the child auto resolves strictly below its frozen-cascade freeze; the merged whole-assembly cost strictly below the frozen baseline). This is a v1 slice with real boundaries, not an aspirational note: the aggregate must stay inlined in the `minimize` to couple -- an unexpanded `let subtree = cost(...)` followed by `minimize subtree` forms no cluster at all (the example file's header works this boundary case in detail); only depth-1 `Costed` descendants participate (as above); the coupled structure must be reachable by exactly one non-collection instance path for the parent-side surfacing to resolve; and a cluster wider than a fixed auto-dimension cap degrades to the ordinary bottom-up frozen-approximate solve plus a `W_COUPLING_APPROXIMATED` diagnostic instead of failing outright.
+
+**On the new evaluation engine**, a parent's objective over a child's own unknown is refused until the objectives design (task #11678) rules, and the fixed cap on a merged problem has no successor: nothing is simplified.
 
 **The robustness floor.** When a scope's resolved objective is `Money`-dimensioned and the scope has at least one inequality constraint, the solver synthesizes a **robustness floor**: every inequality's signed slack must be at least a margin `m` (`slack_i >= m`), and cost is minimized subject to that floor. This holds the resolved value strictly off the binding constraint -- pure cost-minimization would otherwise park the value exactly on the boundary, a fragile, zero-margin design. Non-`Money` objectives are unchanged by this default: the dimension trigger confines the new behavior to cost objectives, so existing objectives (e.g. a mass/stiffness weighted sum) produce byte-for-byte the same problem as before.
 
