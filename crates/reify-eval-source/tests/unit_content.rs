@@ -9,7 +9,10 @@ use reify_core::{ModulePath, Severity};
 use reify_eval_source::{SourceOutput, UnitContent};
 
 mod common;
+#[path = "common/imports.rs"]
+mod imports;
 use common::{accepted, entry_definition};
+use imports::accepted_with_imports;
 
 const CYLINDRICAL_BODY: &str = "    param diameter : Length = 8mm\n    \
      param length : Length = 40mm\n    \
@@ -52,6 +55,12 @@ fn lowered(source: &str) -> SourceOutput {
         "the existing compile accepts the program: {errors:#?}\n{source}"
     );
     let output = accepted(Path::new("contents.ri"), source);
+    assert_no_error(&output);
+    output
+}
+
+/// Asserts that the second output reports no Error.
+fn assert_no_error(output: &SourceOutput) {
     let errors: Vec<_> = output
         .diagnostics
         .iter()
@@ -61,7 +70,6 @@ fn lowered(source: &str) -> SourceOutput {
         errors.is_empty(),
         "the second output accepts it: {errors:#?}"
     );
-    output
 }
 
 /// The content of the unit of `definition`'s member `member`.
@@ -166,4 +174,45 @@ fn a_functions_content_does_not_depend_on_which_unit_reached_it_first() {
              same whichever of them the lowering reaches first"
         );
     }
+}
+
+const LIB: &str = "module lib\npub structure def Plate { param t : Length = 1mm }\n";
+const LIB2: &str = "module lib2\npub structure def Plate { param t : Length = 2mm }\n";
+
+/// The second output of `entry`, compiled beside both libraries, so only
+/// what the entry imports differs between two of them, once it has accepted
+/// the program with no Error.
+fn beside_both_libraries(entry: &str) -> SourceOutput {
+    let output = accepted_with_imports(entry, &[("lib.ri", LIB), ("lib2.ri", LIB2)]);
+    assert_no_error(&output);
+    output
+}
+
+/// Reproduces defect `followup:10651:s2-content-omits-resolved-definition`
+/// at the content seam: a unit whose constructor's written name binds
+/// another definition had the same content.
+#[test]
+fn a_constructors_content_holds_the_definition_it_resolves_to() {
+    let entry = "module main\nimport lib\nstructure def Root { let p = Plate().t }\n";
+    let from_lib = beside_both_libraries(entry);
+    let from_lib2 = beside_both_libraries(&entry.replacen("import lib", "import lib2", 1));
+    assert_ne!(
+        member_content(&from_lib, "Root", "p"),
+        member_content(&from_lib2, "Root", "p"),
+        "the same text makes an instance of `lib::Plate` in one and `lib2::Plate` in the other"
+    );
+}
+
+#[test]
+fn twins_constructing_one_definition_keep_equal_contents() {
+    let output = lowered(
+        "structure def Plate { param t : Length = 1mm }\n\
+         structure def A { let p = Plate().t }\n\
+         structure def B { let p = Plate().t }\n",
+    );
+    assert_eq!(
+        member_content(&output, "A", "p"),
+        member_content(&output, "B", "p"),
+        "the constructor adds the definition it makes, not the one the unit belongs to"
+    );
 }
