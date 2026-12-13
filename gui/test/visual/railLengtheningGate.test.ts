@@ -64,6 +64,7 @@ import {
   STATUS_SATISFIED,
   STATUS_VIOLATED,
   SUBJECT_BASENAME,
+  SUBJECT_SOURCE_ON_DISK,
   TOOL_DOCK_PIN,
   TRAVEL_AVAIL_CELL,
   X_RAIL_LEN_CELL,
@@ -589,7 +590,9 @@ function payloadsFor(
       constraints: constraintsFor(railSpanStatus, toolDockStatus),
     },
     storeState: { editor: { activeFile: SUBJECT_PATH, dirtyFiles: [], openFiles: [] } },
-    openFile: { success: true, source: "param y_rail_len : Length = 800mm\n" },
+    // A plain string: the driver reads the subject's source off the copy it
+    // owns, on disk, rather than through an engine-side tool envelope.
+    source: "param y_rail_len : Length = 800mm\n",
     demandDispatch: {
       dispatch_by_realization: Object.fromEntries(
         new Array(40).fill(0).map((_, i) => [`Printer#realization[${i}]`, 1]),
@@ -674,14 +677,23 @@ describe("extractGateInputs — (h) folding live payloads into flat scalars", ()
       phase: "baseline",
       engineState: null,
       storeState: 42,
-      openFile: [],
+      source: [],
       demandDispatch: "nope",
     }) as Extraction;
     expect(forGate(failures, "shape").map((f) => f.tool)).toEqual([
       "engine_state",
       "store_state",
-      "reify_open_file",
+      SUBJECT_SOURCE_ON_DISK,
       "demand_dispatch",
+    ]);
+    expect(failures.filter((f) => f.tool === SUBJECT_SOURCE_ON_DISK)).toEqual([
+      {
+        gate: "shape",
+        tool: SUBJECT_SOURCE_ON_DISK,
+        field: "source",
+        observed: [],
+        expected: "non-empty-string",
+      },
     ]);
   });
 
@@ -698,14 +710,27 @@ describe("extractGateInputs — (h) folding live payloads into flat scalars", ()
     ]);
   });
 
-  it("flags a missing reify_open_file source", () => {
+  it.each([
+    ["absent", undefined],
+    ["empty", ""],
+  ])("flags a source read from disk that is %s", (_name, source) => {
     const payloads = payloadsFor("baseline", 800, 800, 510, STATUS_SATISFIED, STATUS_SATISFIED);
-    const { failures } = extractGateInputs({
-      ...payloads,
-      openFile: { success: true },
-    }) as Extraction;
+    const { failures } = extractGateInputs({ ...payloads, source }) as Extraction;
     expect(forGate(failures, "shape").map((f) => [f.tool, f.field, f.expected])).toEqual([
-      ["reify_open_file", "source", "non-empty-string"],
+      [SUBJECT_SOURCE_ON_DISK, "source", "non-empty-string"],
+    ]);
+  });
+
+  it("the verdict names the same disk reader when a caller hands it no source", () => {
+    const { failures } = checkRailLengtheningGate({ ...BASELINE, source: undefined }) as Verdict;
+    expect(forField(failures, "source")).toEqual([
+      {
+        gate: "shape",
+        tool: SUBJECT_SOURCE_ON_DISK,
+        field: "source",
+        observed: undefined,
+        expected: "non-empty-string",
+      },
     ]);
   });
 
@@ -1143,7 +1168,7 @@ describe("checkSourceCanonical — (k) B2, the edit is canonical ON DISK", () =>
     expect(forGate(failures, "canonical")).toHaveLength(1);
     expect(failures[0]).toMatchObject({
       gate: "canonical",
-      tool: "reify_open_file",
+      tool: SUBJECT_SOURCE_ON_DISK,
       field: `source[${Y_RAIL_LEN_CELL}]`,
       observed: "800mm",
       expected: "1100mm",
@@ -1174,6 +1199,24 @@ describe("checkSourceCanonical — (k) B2, the edit is canonical ON DISK", () =>
       field: `source[${X_RAIL_LEN_CELL}]`,
       observed: "let",
     });
+  });
+
+  it("faults a source that was never read off disk, naming the disk reader", () => {
+    const failures = checkSourceCanonical({
+      source: undefined,
+      expected: EDITED_LITERALS,
+      saveFile: { success: true },
+      sourceAfterSave: EDITED_SOURCE,
+    }) as Failure[];
+    expect(forGate(failures, "shape")).toEqual([
+      {
+        gate: "shape",
+        tool: SUBJECT_SOURCE_ON_DISK,
+        field: "source",
+        observed: undefined,
+        expected: "non-empty-string",
+      },
+    ]);
   });
 
   it("faults a save that CHANGED the source — B2's no-op half", () => {
@@ -1427,9 +1470,9 @@ describe("checkRejectionAtomicity — (n) B7, a refused write mutates nothing", 
     ["the after side", { sourceBefore: SRC, sourceAfter: undefined }],
     ["either side, when the file read back empty", { sourceBefore: "", sourceAfter: "" }],
   ])("faults a reading that observed the source on %s", (_name, sources) => {
-    // `undefined !== undefined` is false, so a well-shaped `reify_open_file`
-    // answer carrying no `source` string graded a full "the refused write
-    // mutated nothing" pass having looked at the file on neither side. Every
+    // `undefined !== undefined` is false, so a disk read that came back with no
+    // `source` string graded a full "the refused write mutated nothing" pass
+    // having looked at the file on neither side. Every
     // sibling predicate here faults a non-string source by name; this one did
     // not, which made the omission inconsistent as well as vacuous.
     const failures = checkRejectionAtomicity({
