@@ -8,9 +8,14 @@
 //!
 //! Builds a P1-tet FEA mesh (1×1×6 hex blocks, 6 tets per hex = 36 tets,
 //! 28 nodes), assembles K, applies Dirichlet BCs, solves CG with warm-state
-//! support, recovers element stresses, computes max von Mises.
+//! support under the decoded `ElasticOptions.max_iter` / `cg_tolerance`,
+//! recovers element stresses, computes max von Mises.
 //!
-//! Returns `ComputeOutcome::Completed` with:
+//! A CG solve that exhausts `max_iter` without reaching `cg_tolerance` fails
+//! the solve with an E_FEA_CG_CAP_EXHAUSTED Error (`ComputeOutcome::Failed`),
+//! on every route; an unconverged iterate is never returned as a result.
+//!
+//! Otherwise returns `ComputeOutcome::Completed` with:
 //! - `result`         — `ElasticResult`-shaped `Value::StructureInstance`
 //! - `new_warm_state` — the `CgWarmState` serialised as `OpaqueState`
 //! - `cost_per_byte`  — crude estimate for cache eviction
@@ -315,8 +320,8 @@ pub(crate) struct CantileverFeaSolve {
 // ── Progress-emit throttle ────────────────────────────────────────────────────
 
 /// Emit a `SolverProgressUpdate` on iteration 1 and every `PROGRESS_STRIDE`
-/// iterations thereafter, bounding IPC overhead for non-converging solves
-/// (e.g. max_iter=2000 → ≤200 sink calls rather than 2000).
+/// iterations thereafter, bounding IPC overhead for long solves (e.g. one that
+/// runs to the default max_iter=20000 → ≤2000 sink calls rather than 20000).
 const PROGRESS_STRIDE: usize = 10;
 
 /// Find the first `Value::StructureInstance` element of `list` and return its
@@ -1030,8 +1035,8 @@ pub fn solve_elastic_static_trampoline(
         None => (None, None),
     };
     // Emit every PROGRESS_STRIDE iterations (and always on iter 1) to bound IPC
-    // overhead — a non-converging solve with max_iter=2000 fires at most
-    // ~200 emit calls rather than 2000.  The cancel poll is unaffected.
+    // overhead — a solve running to the default max_iter=20000 fires at most
+    // ~2000 emit calls rather than 20000.  The cancel poll is unaffected.
     let mut progress_closure = |iter: usize, residual: f64| -> CgIterationControl {
         if let Some(ref sink) = ctx_sink
             && (iter == 1 || iter.is_multiple_of(PROGRESS_STRIDE))
@@ -1668,9 +1673,9 @@ pub fn solve_elastic_static_trampoline(
     //
     // `cost_per_byte` — 1 / size_bytes of the warm state.
     //
-    // `diagnostics`   — `route_diagnostics`: empty on the normal tet path (CG
-    //                   convergence failures are reflected in `converged =
-    //                   Bool(false)`), or a Warning when a Shell-classified
+    // `diagnostics`   — `route_diagnostics`: empty on the normal tet path (an
+    //                   exhausted CG cap never reaches here: it failed the
+    //                   solve above), or a Warning when a Shell-classified
     //                   non-isotropic body soft-fell-back to tet under
     //                   `Auto`/`Off` (esc-3594 suggestion 3).  The shell path
     //                   also carries `route_diagnostics` (XY-force warning

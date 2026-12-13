@@ -4,12 +4,13 @@
 //! → register_compute_fns → engine.eval pipeline for each diagnostic fixture.
 //!
 //! Strategy (per plan):
-//!   - Fixtures that are `.ri`-triggerable (no-loads, no-supports, thin-body)
-//!     are tested e2e against the assembled eval harness.
-//!   - Non-convergence and singular/degenerate are covered by solver-side
-//!     classifier unit tests in reify-solver-elastic/src/diagnostics.rs and
-//!     conversion unit tests in reify-eval/src/compute_targets/fea_diagnostics.rs;
-//!     they cannot be driven to failure through the well-conditioned cantilever.
+//!   - Fixtures that are `.ri`-triggerable (no-loads, no-supports, thin-body,
+//!     and an exhausted CG cap: `fea_cg_cap_exhausted.ri` with its
+//!     `fea_cg_cap_sufficient.ri` control, task 8244) are tested e2e against
+//!     the assembled eval harness.
+//!   - Singular/degenerate meshes are covered by solver-side classifier unit
+//!     tests in reify-solver-elastic/src/diagnostics.rs and conversion unit
+//!     tests in reify-eval/src/compute_targets/fea_diagnostics.rs.
 //!
 //! Convention (matching solve_elastic_static_e2e.rs):
 //!   - Never assert spans or labels.

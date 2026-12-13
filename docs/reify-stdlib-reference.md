@@ -2567,8 +2567,8 @@ Every param has a default, so a bare `ElasticOptions()` is the standard setup; o
 |---|---|---|
 | `element_order` | P1 or P2 tetrahedra | **No** — the static solve always assembles P1. `BucklingOptions` and `ModalOptions` declare their own `element_order`, which those solvers honour. |
 | `mesh_size` | target mesh edge length; `none` = solver's choice | **No** |
-| `max_iter` | conjugate-gradient (CG) iteration cap | **No** — the static solve uses its own fixed CG tolerance and iteration cap |
-| `cg_tolerance` | CG relative-residual convergence threshold | **No** — see `max_iter` |
+| `max_iter` | conjugate-gradient (CG) iteration cap | **Yes**, on every route (tet and shell). A solve that exhausts it fails with `E_FEA_CG_CAP_EXHAUSTED` rather than return an unconverged result |
+| `cg_tolerance` | CG relative-residual convergence threshold (`‖r‖/‖f‖`) | **Yes**, on every route |
 | `threads` | worker-thread count; `none` = host CPU count | **Yes**; small problems run single-threaded whatever the value |
 | `shell_threshold` | thickness/extent ratio below which `Auto` picks the shell route | **Yes**, on the box-dimension overloads; the `body : Solid` overload always solves as a solid |
 | `shell_voxel_size` | voxel size for medial-axis extraction; `none` = solver's choice | **No** — any value is discarded |
@@ -2630,7 +2630,7 @@ structure def ShellStress {
 | `max_von_mises`, `converged`, `iterations` | set | set |
 | `error_indicator`, `global_relative_energy_error`, `convergence_status` | the adaptive loop's values when it ran (§16.2's `adaptive`), else the defaults | the defaults |
 
-`max_von_mises` is the peak von Mises stress over the mesh's elements — on a shell result, over the top, mid and bottom layers. It is not the same number as `max(von_mises(result.stress))` (§10): `stress` is resampled from the element values onto a sample grid, and on a solid result that field reduction is never higher, so `max_von_mises` is the more conservative yield check. `converged` and `iterations` report the conjugate-gradient solve against the solver's own iteration cap, not `ElasticOptions.max_iter` (§16.2), so `iterations` can exceed `max_iter`. The defaults of the three a-posteriori fields — `none`, `none` and `Converged { final_indicator: 0.0 }` — are what a single-shot, non-adaptive solve reports. For what the derivative channels mean — why `curl` is dimensionless and `rotation` / `shear_angles` carry `Angle` — see §11's "`ElasticResult` derivative channels".
+`max_von_mises` is the peak von Mises stress over the mesh's elements — on a shell result, over the top, mid and bottom layers. It is not the same number as `max(von_mises(result.stress))` (§10): `stress` is resampled from the element values onto a sample grid, and on a solid result that field reduction is never higher, so `max_von_mises` is the more conservative yield check. `converged` and `iterations` report the conjugate-gradient solve: `converged` is `true` on every returned result and `iterations` is at most `ElasticOptions.max_iter` (§16.2), because a solve that exhausts the cap fails with `E_FEA_CG_CAP_EXHAUSTED` instead of returning. The defaults of the three a-posteriori fields — `none`, `none` and `Converged { final_indicator: 0.0 }` — are what a single-shot, non-adaptive solve reports. For what the derivative channels mean — why `curl` is dimensionless and `rotation` / `shear_angles` carry `Angle` — see §11's "`ElasticResult` derivative channels".
 
 ### 16.4 `solve_elastic_static`
 

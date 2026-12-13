@@ -517,14 +517,14 @@ structure def ElasticOptions {
 //                     Convenience scalar for safety-factor / yield-margin
 //                     comparisons; equivalent to
 //                     `field_max(von_mises(stress))`. Pressure-typed (Pa).
-//   converged       — true iff the CG solver hit the residual tolerance
-//                     before exhausting `max_iter`. Downstream consumers
-//                     should refuse to trust `displacement`/`stress` when
-//                     `converged == false`.
-//   iterations      — actual CG iteration count. Useful for diagnostics
-//                     ("solver hit the cap" vs "solver converged in 12
-//                     iters") and for tightening / relaxing `cg_tolerance`
-//                     on subsequent runs.
+//   converged       — true on every returned result: a solve whose CG
+//                     exhausts `ElasticOptions.max_iter` before reaching
+//                     `cg_tolerance` fails with E_FEA_CG_CAP_EXHAUSTED rather
+//                     than return an unconverged iterate.
+//   iterations      — the reported solve's CG iteration count, at most
+//                     `ElasticOptions.max_iter`. Useful for sizing `max_iter`
+//                     and for tightening / relaxing `cg_tolerance` on
+//                     subsequent runs.
 //   warm_started    — solve telemetry: true iff the CG solve started from
 //                     the donated prior warm state (the warm-start heuristic
 //                     accepted it). False for a cold solve, the shell route,
@@ -668,9 +668,10 @@ structure def ElasticResult {
     // explicit in production code rather than relying solely on test coverage
     // (task 2544 convention).
     //
-    // Cross-structure invariant `iterations <= ElasticOptions.max_iter` is enforced
-    // by the runtime FEA solver — Reify constraints can only reference cells in the
-    // same `structure def` scope.
+    // Cross-structure invariant `iterations <= ElasticOptions.max_iter`: the
+    // runtime FEA solver enforces it (a solve that would exceed the cap fails
+    // with E_FEA_CG_CAP_EXHAUSTED) — Reify constraints can only reference cells in
+    // the same `structure def` scope.
     constraint iterations >= 0
     // `max_von_mises` is the peak von-Mises equivalent stress — a Frobenius norm
     // of the deviatoric stress tensor, hence a magnitude. Negative values are
