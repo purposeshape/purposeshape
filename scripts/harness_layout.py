@@ -390,7 +390,7 @@ def _git(root: Path, *args: str) -> subprocess.CompletedProcess:
     try:
         return subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True, check=False)
     except OSError as error:
-        raise CannotDeriveDiff(f"git: {error}") from error
+        raise InputError("git", str(error)) from error
 
 
 def _resolve_commit(root: Path, rev: str) -> str:
