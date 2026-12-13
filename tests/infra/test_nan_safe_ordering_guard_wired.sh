@@ -453,7 +453,7 @@ HK_EXCLUDED=(
     'crates/reify-eval/src/engine_build.rs'
     'crates/reify-eval/src/persistent_cache/eviction.rs'
     'crates/reify-eval/src/warm_pool.rs'
-    'crates/reify-ir/src/value.rs'
+    'crates/reify-ir/src/value/mod.rs'
 )
 
 _hk_i=0
