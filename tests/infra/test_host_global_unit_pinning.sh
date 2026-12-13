@@ -18,7 +18,11 @@
 # scripts/lib_main_checkout.sh from install_build_services() and interpolates
 # the resolved main checkout into both ExecStarts (and the chmod that makes
 # exactly those two executables runnable), leaving every per-worktree call site
-# alone — which is what B5b/B5c pin.  Same defect class, same fix shape, as the
+# alone — which is what B5b/B5c pin.  Since task 7335 the pin logic lives in
+# setup-dev.sh's resolve_jobserver_dir() and the jobserver unit text in its
+# render_jobserver_unit(), both in a sourceable library block that
+# install_build_services() calls (scripts/redeploy-jobserver-unit.sh sources
+# the same block).  Same defect class, same fix shape, as the
 # prior art in scripts/setup-agent-cache-redirect.sh's install_boot_unit()
 # (cited by FUNCTION rather than line range, so the reference cannot rot; that
 # site was itself migrated onto this same resolver by task 6864 — Part C), and
@@ -645,13 +649,16 @@ echo "--- B0: generator fixture (function extracted into a FAKE LANE) ---"
 # or a passing test could not distinguish "pinned correctly" from "chmod
 # happened to fail".
 #
-# install_build_services() is extracted by column-0 sed anchors and written to
-# <fake lane>/scripts/setup-dev.sh, so ${BASH_SOURCE[0]} inside the function
-# resolves to the FAKE LANE. That is what reproduces the bug's exact trigger
-# condition — an installer invoked from a warm lane — rather than simulating
-# it. setup-dev.sh cannot simply be sourced: it is straight-line and would
-# apt-install, curl rustup and build native deps long before reaching the
-# function.
+# install_build_services() and the two library functions it calls
+# (resolve_jobserver_dir, render_jobserver_unit) are extracted by column-0 sed
+# anchors and written to <fake lane>/scripts/setup-dev.sh, so
+# ${BASH_SOURCE[0]} inside install_build_services resolves to the FAKE LANE.
+# That is what reproduces the bug's exact trigger condition — an installer
+# invoked from a warm lane — rather than simulating it. Sourcing setup-dev.sh
+# stops after its library block (task 7335), but install_build_services is not
+# in that block: it sits in the straight-line installer, which would
+# apt-install, curl rustup and build native deps long before reaching it, so
+# extraction is still the only way to run it alone.
 # ---------------------------------------------------------------------------
 _mk_generator_fixture() {
     local stem="$1" mode="${2:-main-exec}" root
@@ -718,8 +725,10 @@ _mk_generator_fixture() {
               "$GEN_LANE/scripts/jobserver-canary.sh" || return 1
     fi
 
-    sed -n '/^install_build_services() {$/,/^}$/p' "$REPO_ROOT/scripts/setup-dev.sh" \
-        > "$GEN_LANE/scripts/setup-dev.sh" || return 1
+    sed -n -e '/^resolve_jobserver_dir() {$/,/^}$/p' \
+        -e '/^render_jobserver_unit() {$/,/^}$/p' \
+        -e '/^install_build_services() {$/,/^}$/p' \
+        "$REPO_ROOT/scripts/setup-dev.sh" > "$GEN_LANE/scripts/setup-dev.sh" || return 1
     return 0
 }
 
@@ -795,6 +804,12 @@ assert "B0c: the extracted snippet carries the balancer ExecStart" \
 
 assert "B0d: the extracted snippet carries the canary ExecStart" \
     bash -c 'grep -E "^ExecStart=.*jobserver-canary\.sh" "$1" >/dev/null' _ "$_EXTRACT"
+
+assert "B0f: the extracted snippet defines render_jobserver_unit" \
+    grep -qF 'render_jobserver_unit() {' "$_EXTRACT"
+
+assert "B0g: the extracted snippet defines resolve_jobserver_dir" \
+    grep -qF 'resolve_jobserver_dir() {' "$_EXTRACT"
 
 # The bug's trigger condition: the installer is running from a DIFFERENT tree
 # than the one its host-global units must name.

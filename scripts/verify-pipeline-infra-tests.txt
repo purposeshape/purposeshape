@@ -1447,3 +1447,7 @@ scripts/lock-charter-guard.sh    tests/infra/test_lock_charter_*.sh
 scripts/harness_layout.py                tests/infra/test_harness_layout.sh
 tests/infra/harness-layout-lib.sh        tests/infra/test_harness_layout.sh
 .config/nextest.toml                     tests/infra/test_harness_layout.sh
+# Task 7335: reify-jobserver.service's one rendering site is setup-dev.sh's library block, which the redeploy script sources and test_redeploy_jobserver_unit.py pins.
+scripts/redeploy-jobserver-unit.sh            tests/infra/test_redeploy_jobserver_unit.sh
+scripts/setup-dev.sh                          tests/infra/test_redeploy_jobserver_unit.sh
+tests/infra/test_redeploy_jobserver_unit.py   tests/infra/test_redeploy_jobserver_unit.sh
