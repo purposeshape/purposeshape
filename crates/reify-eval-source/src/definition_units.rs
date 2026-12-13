@@ -231,7 +231,7 @@ fn finished<'m>(
         index.modules,
         functions,
     );
-    walked_functions.private_lets(&walked.reached, index, span);
+    walked_functions.private_lets(&walked.reached, index.modules, index, span);
     let sites = ConstructorSites::new(&compiled.expr, &compiled.instance_requests, constructs);
     Unit {
         content: walked.content,

@@ -23,14 +23,18 @@
 //! ends at the values of, so a binder over an inherited member reads its
 //! trait module's definition. Any other object (a value the expression makes,
 //! a binder over anything else) is a value of its type in the tree's text:
-//! the unit's, or for a function's body the module that declares the
-//! function.
+//! the unit's, or for a function's body the module whose text wrote the
+//! function, which for a trait default given to a structure is the trait's
+//! module. An instance associated function's `self` stands at the structure
+//! whose function it is.
 
 use std::collections::{HashMap, HashSet};
 
 use reify_core::{DefinitionName, Diagnostic, ModuleName, SourceSpan, ValueCellId};
 use reify_ir::{CompiledExpr, CompiledExprKind, CompiledFunction, Value};
 
+use crate::inherited_members::conformed_traits;
+use crate::module_context::{InstanceFunction, ModuleContext, ModuleSet};
 use crate::reached_functions::Reached;
 use crate::reference_table::{EndStandings, ForbiddenReads, Roots, Standing, Tables};
 
@@ -62,28 +66,40 @@ impl WalkedFunctions {
     /// Walk the body of each function not walked yet of `reached`, what the
     /// unit whose expression is at `span` reaches, reporting there each
     /// member read that reads a `let` that is not `pub`, unless the `let` is
-    /// of the structure whose own instance associated function it is. A
-    /// body's references are local to the function, so its objects stand at
-    /// their types, written in the module that declares it.
-    pub(crate) fn private_lets(
+    /// of the structure whose own instance associated function it is. An
+    /// instance associated function's `self` stands at that structure; a
+    /// body's other references are local to the function, so its objects
+    /// stand at their types, written in the module whose text wrote it.
+    pub(crate) fn private_lets<'p, 'm>(
         &mut self,
-        reached: &[Reached<'_, '_>],
+        reached: &[Reached<'p, 'm>],
+        modules: &ModuleSet<'p, 'm>,
         tables: &impl Tables,
         span: SourceSpan,
     ) {
-        let no_references = EndStandings::new();
         for &(function, declaring) in reached {
             if !self.walked.insert(function as *const CompiledFunction) {
                 continue;
             }
+            let instance = declaring.instance_function(function);
+            let Some(text) = written_in(instance.as_ref(), declaring, modules) else {
+                continue;
+            };
+            let owner = instance.map(|instance| instance.owner);
+            let references: EndStandings = owner
+                .iter()
+                .map(|owner| {
+                    let self_id = ValueCellId::new(&function.name, "self");
+                    (self_id, Standing::Value(owner.clone()))
+                })
+                .collect();
             let mut reports = ForbiddenReads {
                 reader: format!("the function `{}`", function.name),
                 span,
                 read_in: None,
                 diagnostics: &mut self.reports,
             };
-            let mut values = Values::new(&no_references, declaring.name(), tables);
-            let owner = declaring.instance_function_owner(function);
+            let mut values = Values::new(&references, text.name(), tables);
             let mut report = |member: &str, definition: &DefinitionName| {
                 if owner.as_ref() != Some(definition) {
                     reports.private_let(member, definition);
@@ -98,6 +114,30 @@ impl WalkedFunctions {
     pub(crate) fn into_reports(self) -> Vec<Diagnostic> {
         self.reports
     }
+}
+
+/// The module whose text wrote the function `declaring` registers, which
+/// `instance` is when it is an instance associated function: for a trait
+/// default given to a structure, the module of that trait among those the
+/// structure conforms to; else `declaring`. `None` when the structure's
+/// bounds reach no trait of the default's name, which its lowering reports.
+fn written_in<'p, 'm>(
+    instance: Option<&InstanceFunction<'_>>,
+    declaring: &'p ModuleContext<'m>,
+    modules: &ModuleSet<'p, 'm>,
+) -> Option<&'p ModuleContext<'m>> {
+    let Some(InstanceFunction {
+        owner,
+        bounds,
+        trait_default: Some(trait_name),
+    }) = instance
+    else {
+        return Some(declaring);
+    };
+    conformed_traits(owner, bounds, declaring, modules)
+        .iter()
+        .find(|conformed| conformed.name().as_str() == *trait_name)
+        .and_then(|conformed| modules.module(conformed.module()))
 }
 
 /// The expressions of `function`'s text: its parameters' defaults, its

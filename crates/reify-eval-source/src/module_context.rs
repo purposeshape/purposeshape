@@ -255,25 +255,29 @@ impl<'m> ModuleContext<'m> {
         self.compiled.templates.iter().find(|t| t.name == name)
     }
 
-    /// The definition this module declares whose instance associated
-    /// function `function` is. This module registers each of its
-    /// conformers' instance associated functions, its own `fn` or a trait
-    /// default given to it, under the conformer's symbol for it.
-    pub(crate) fn instance_function_owner(
+    /// `function` as an instance associated function of a definition this
+    /// module declares. This module registers each of its conformers'
+    /// instance associated functions, its own `fn` or a trait default given
+    /// to it, under the conformer's symbol for it.
+    pub(crate) fn instance_function(
         &self,
         function: &CompiledFunction,
-    ) -> Option<DefinitionName> {
+    ) -> Option<InstanceFunction<'m>> {
         self.compiled
             .templates
             .iter()
             .filter(|template| is_source_definition(template))
-            .find(|template| {
-                template
+            .find_map(|template| {
+                let assoc_fn = template
                     .assoc_fns
                     .iter()
-                    .any(|assoc_fn| assoc_fn_symbol(&template.name, assoc_fn) == function.name)
+                    .find(|assoc_fn| assoc_fn_symbol(&template.name, assoc_fn) == function.name)?;
+                Some(InstanceFunction {
+                    owner: self.own_definition(&template.name),
+                    bounds: &template.trait_bounds,
+                    trait_default: (!assoc_fn.is_override).then_some(assoc_fn.trait_name.as_str()),
+                })
             })
-            .map(|template| self.own_definition(&template.name))
     }
 
     /// The trait bounds and the members of the structure or occurrence
@@ -333,6 +337,18 @@ impl<'m> ModuleContext<'m> {
 pub(crate) struct SubTarget<'m> {
     pub(crate) name: DefinitionName,
     pub(crate) template: &'m TopologyTemplate,
+}
+
+/// An instance associated function, as the module declaring its structure
+/// registers it.
+pub(crate) struct InstanceFunction<'m> {
+    /// The structure whose function it is.
+    pub(crate) owner: DefinitionName,
+    /// The traits the owner is written to conform to, in its module's text.
+    pub(crate) bounds: &'m [String],
+    /// The trait whose default body the function is, when the owner writes
+    /// no `fn` of its own.
+    pub(crate) trait_default: Option<&'m str>,
 }
 
 /// Every module a program's names can bind into: its user modules and the
