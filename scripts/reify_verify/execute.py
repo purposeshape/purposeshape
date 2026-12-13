@@ -55,7 +55,8 @@ from reify_verify import build, render, stepproc, teardown
 from reify_verify.diagnostics import emit
 from reify_verify.holder import Holder
 from reify_verify.invocation import Invocation
-from reify_verify.journal import Journal, JournalStep, NoJournal, RunFacts, open_journal
+from reify_verify.journal import Journal, NoJournal, RunFacts, open_journal
+from reify_verify.journalplan import JournalStep
 from reify_verify.nextest import NextestConfig
 from reify_verify.plan import (
     Execution,

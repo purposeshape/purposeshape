@@ -7,9 +7,10 @@ the record composed from it, the sccache and concurrency snapshots taken at
 cargo step boundaries, the nextest JUnit build/execution split, the lane seed
 stamp, the infra-harness ancestry check the default ledger applies, and the
 append-only JSONL ledger. Each plan step arrives tagged with its phase by the
-planner; the ledger validates the tag against reify_verify.phase and never
-interprets a command line. Callers only write numeric timing events and invoke
-these subcommands. Schema, activation rules and consumer rules:
+planner; the ledger reads the plan through reify_verify.journalplan, which
+refuses a tag that is not a reify_verify.phase value, and never interprets a
+command line. Callers only write numeric timing events and invoke these
+subcommands. Schema, activation rules and consumer rules:
 docs/notes/verify-instrumentation-ledger.md.
 """
 
@@ -34,6 +35,7 @@ from typing import NamedTuple
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from verify_events_lib import read_events  # noqa: E402  (imported after sys.path manipulation)
+from reify_verify.journalplan import read_plan  # noqa: E402
 from reify_verify.phase import Phase  # noqa: E402
 
 RECORD_SCHEMA = "reify.verify-run/1"
@@ -45,36 +47,16 @@ FINGERPRINT_PROFILES = ("debug", "release")
 
 
 # ---------------------------------------------------------------------------
-# Journal: <journal>/plan.json (the executor), meta.json (run-begin),
-# journal.jsonl (step events from verify.sh, observations from boundary),
-# step-<i>.run-all.jsonl (run_all.sh's copy of its C2 event records, through
-# lib_event_log.sh's EVENT_LOG_COPY_TO), errors.log (every instrument failure).
+# Journal: <journal>/plan.json (the executor, through reify_verify.journalplan),
+# meta.json (run-begin), journal.jsonl (step events from verify.sh,
+# observations from boundary), step-<i>.run-all.jsonl (run_all.sh's copy of
+# its C2 event records, through lib_event_log.sh's EVENT_LOG_COPY_TO),
+# errors.log (every instrument failure).
 # ---------------------------------------------------------------------------
 
 
 def journal_path(journal, name):
     return Path(journal) / name
-
-
-def plan_step(index, entry):
-    """One plan.json entry as (cmd, Phase); an entry of any other shape, or an unknown tag, is refused."""
-    if not (isinstance(entry, dict) and isinstance(entry.get("cmd"), str) and isinstance(entry.get("phase"), str)):
-        raise ValueError(f'plan step {index} is not an object with str "cmd" and "phase": {entry!r}')
-    tag = entry["phase"]
-    try:
-        return entry["cmd"], Phase(tag)
-    except ValueError:
-        raise ValueError(
-            f"plan step {index} carries phase {tag!r}, which is not a reify_verify.phase.Phase value"
-        ) from None
-
-
-def read_plan(journal):
-    """Each plan step's (cmd, Phase), the phase being the planner's own tag."""
-    plan = json.loads(journal_path(journal, "plan.json").read_text(encoding="utf-8"))
-    if not isinstance(plan, list):
-        raise ValueError(f"plan.json holds a {type(plan).__name__}, not a list of plan steps")
-    return [plan_step(index, entry) for index, entry in enumerate(plan)]
 
 
 def read_meta(journal):
@@ -1126,8 +1108,14 @@ def phase_report_conflicts(args):
 
 def cmd_run_begin(args):
     plan = [
-        {"index": index, "phase": phase.value, "cargo": phase.cargo_bearing, "nextest": phase.nextest, "cmd": cmd}
-        for index, (cmd, phase) in enumerate(read_plan(args.journal))
+        {
+            "index": index,
+            "phase": step.phase.value,
+            "cargo": step.phase.cargo_bearing,
+            "nextest": step.phase.nextest,
+            "cmd": step.cmd,
+        }
+        for index, step in enumerate(read_plan(args.journal))
     ]
     meta = {
         "run_id": args.run_id,

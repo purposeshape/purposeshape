@@ -5,7 +5,7 @@ test_verify_ledger_cli.py — stdlib unittest for scripts/verify-ledger.py.
 Drives the tool only as a subprocess CLI (never imports its internals), the
 same way scripts/verify.sh, tests/infra/run_all.sh and seed-warm-lane.sh
 reach it. Its journals' plans are written by the executor's own writer,
-reify_verify.journal.write_plan. run_all.sh discovers `test_*.sh` only, so the gate runs this file
+reify_verify.journalplan.write_plan. run_all.sh discovers `test_*.sh` only, so the gate runs this file
 through its thin wrapper tests/infra/test_verify_ledger_cli.sh.
 
 Schema and rationale: docs/notes/verify-instrumentation-ledger.md.
@@ -29,7 +29,7 @@ from verify_ledger_env import hermetic_env  # noqa: E402  (imported after sys.pa
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT / "scripts"))
-from reify_verify.journal import PLAN_FILE, JournalStep, write_plan  # noqa: E402
+from reify_verify.journalplan import PLAN_FILE, JournalStep, write_plan  # noqa: E402
 from reify_verify.phase import Phase  # noqa: E402
 
 TOOL = REPO_ROOT / "scripts" / "verify-ledger.py"

@@ -8,7 +8,8 @@ infra harness, <main checkout>/data/verify-logs. Otherwise it returns a
 NoJournal, which records nothing.
 
 An active Journal is a `reify-verify-journal.*` dir under TMPDIR holding
-plan.json, every step's render and typed phase, and journal.jsonl. Its run id
+the plan file (reify_verify.journalplan), every step's render and typed
+phase, and journal.jsonl. Its run id
 reaches every step; each step also gets its own REIFY_RUN_ALL_TIMING_OUT. A
 step verify-ledger.py's run-begin names is snapshotted at both edges. The
 script's stderr goes to the journal's errors.log, except finalize's, which
@@ -18,7 +19,6 @@ REIFY_AMBIENT_LD_LIBRARY_PATH; none can change the plan, stdout or the exit
 status. Importing this module runs nothing.
 """
 
-import json
 import os
 import random
 import shutil
@@ -31,24 +31,15 @@ from pathlib import Path
 
 from reify_verify import knobs
 from reify_verify.bashcall import ScriptCall
+from reify_verify.journalplan import JournalStep, write_plan
 from reify_verify.maincheckout import main_checkout_dir
-from reify_verify.phase import Phase
 
 VERIFY_LEDGER = ScriptCall("scripts/verify-ledger.py")
 JOURNAL_PREFIX = "reify-verify-journal."
-PLAN_FILE = "plan.json"
 DEFAULT_LEDGER_DIR = "data/verify-logs"
 TIMING_OUT = "REIFY_RUN_ALL_TIMING_OUT"
 AMBIENT_LD_LIBRARY_PATH = "REIFY_AMBIENT_LD_LIBRARY_PATH"
 SHELL_RANDOM = 32768
-
-
-@dataclass(frozen=True)
-class JournalStep:
-    """One plan step as the journal holds it: its render and the phase the planner tagged it with."""
-
-    cmd: str
-    phase: Phase
 
 
 @dataclass(frozen=True)
@@ -212,14 +203,8 @@ def _ledger_dir(tool: LedgerTool, env: Mapping[str, str], repo_root: Path) -> st
     return None if main is None else f"{main}/{DEFAULT_LEDGER_DIR}"
 
 
-def write_plan(directory: Path, steps: Sequence[JournalStep]) -> None:
-    """Write `directory`/PLAN_FILE: a JSON array of each step's {"cmd", "phase"}, read by run-begin."""
-    plan = [{"cmd": step.cmd, "phase": step.phase.value} for step in steps]
-    (Path(directory) / PLAN_FILE).write_text(json.dumps(plan), encoding="utf-8")
-
-
 def _journal_dir(steps: Sequence[JournalStep], env: Mapping[str, str]) -> Path | None:
-    """A fresh journal dir under TMPDIR holding PLAN_FILE; None when either cannot be written."""
+    """A fresh journal dir under TMPDIR holding the plan file; None when either cannot be written."""
     try:
         directory = Path(tempfile.mkdtemp(prefix=JOURNAL_PREFIX, dir=env.get("TMPDIR") or "/tmp"))
     except OSError:

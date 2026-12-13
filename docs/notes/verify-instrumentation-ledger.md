@@ -154,8 +154,9 @@ One JSON object per line.
 **Phases.** The normative definition is `Phase` in
 `scripts/reify_verify/phase.py`, with its `cargo_bearing` and `nextest`
 properties. Each plan step carries its phase (`Step.phase`). The executor
-writes it with the step's render to `<journal>/plan.json`, and run-begin
-rejects any tag that is not a `Phase` value. A step of kind `cargo`, and only
+writes it with the step's render to `<journal>/plan.json`, whose format
+`scripts/reify_verify/journalplan.py` owns, and run-begin rejects any tag that
+is not a `Phase` value. A step of kind `cargo`, and only
 such a step, carries a cargo-bearing phase.
 
 - **Cargo-bearing** (these carry sccache and concurrency snapshots):

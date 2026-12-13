@@ -1327,6 +1327,8 @@ scripts/reify_verify/sweep.py    tests/infra/test_verify_*.sh
 scripts/reify_verify/sweep.py    tests/infra/test_verify_policy.sh
 scripts/reify_verify/journal.py    tests/infra/test_verify_*.sh
 scripts/reify_verify/journal.py    tests/infra/test_verify_policy.sh
+scripts/reify_verify/journalplan.py    tests/infra/test_verify_*.sh
+scripts/reify_verify/journalplan.py    tests/infra/test_verify_policy.sh
 scripts/reify_verify/confirm.py    tests/infra/test_verify_*.sh
 scripts/reify_verify/confirm.py    tests/infra/test_verify_policy.sh
 # B5's semaphore half (test_verify_policy.py's TestSemaphoreExemption) pins the lib's role contract

@@ -38,7 +38,7 @@ from verify_ledger_env import hermetic_env  # noqa: E402  (imported after sys.pa
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT / "scripts"))
-from reify_verify.journal import JournalStep, write_plan  # noqa: E402
+from reify_verify.journalplan import JournalStep, write_plan  # noqa: E402
 from reify_verify.phase import Phase  # noqa: E402
 
 SEED = REPO_ROOT / "scripts" / "seed-warm-lane.sh"
