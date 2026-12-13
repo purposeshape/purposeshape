@@ -1489,10 +1489,16 @@ pub fn solve_elastic_static_trampoline(
                                 diagnostic,
                             })
                         }
+                        // The user's own CG budget refused this solve: the
+                        // uniform lane would report an answer it refused.
+                        Err(RealizedLaneError::Solve(
+                            failure @ FeaFailure::CgCapExhausted { .. },
+                        )) => Err(failure),
                         Err(e) => {
                             // libgmsh IS linked but this remesh failed (an open
                             // or non-manifold surface, no volume elements
-                            // produced, ...). An `adaptive: true` request must
+                            // produced, ...), or the realized mesh failed the
+                            // degenerate-tet gate. An `adaptive: true` request must
                             // never regress from "an answer with
                             // uniform-fallback a-posteriori fields" to Failed,
                             // so re-run on the uniform lane.
@@ -3981,9 +3987,11 @@ impl RealizedAdaptiveProblem {
     }
 }
 
-/// Why a [`RealizedAdaptiveProblem`] seam call failed. The wiring site treats
-/// both variants alike: it warns, naming this error, and re-runs on the
-/// uniform lane.
+/// Why a [`RealizedAdaptiveProblem`] seam call failed. The wiring site warns,
+/// naming this error, and re-runs on the uniform lane, for every error but
+/// one: a `Solve` whose CG exhausted its cap fails the solve, since the
+/// fallback would report a seed or box answer for a solve the user's own
+/// `max_iter` / `cg_tolerance` budget refused.
 #[derive(Debug)]
 pub(crate) enum RealizedLaneError {
     /// The gmsh remesh failed, or produced a mesh this crate cannot widen.
@@ -4014,10 +4022,11 @@ impl std::fmt::Display for RealizedLaneError {
 
 impl AdaptiveProblem for RealizedAdaptiveProblem {
     /// A gmsh remesh CAN fail at runtime (an open or non-manifold surface, or
-    /// a gmsh FFI error), and the realized
-    /// mesh can fail the shared solve's degenerate-tet gate. The wiring site
-    /// catches either and re-runs on the uniform lane rather than failing the
-    /// solve.
+    /// a gmsh FFI error), the realized mesh can fail the shared solve's
+    /// degenerate-tet gate, and a solve can exhaust the CG cap. The wiring
+    /// site re-runs the first two on the uniform lane rather than failing the
+    /// solve; a cap exhaustion is not a fallback, because the uniform lane
+    /// would report an answer for a solve the user's own budget refused.
     type Error = RealizedLaneError;
 
     /// Solve on the CURRENT realized mesh and estimate the Z-Z error.
