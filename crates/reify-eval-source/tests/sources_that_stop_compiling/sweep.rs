@@ -7,6 +7,8 @@ use std::path::Path;
 use reify_core::Severity;
 
 use crate::compiles::{self, Existing, Guarded};
+use crate::own_diagnostics::Refusal;
+use crate::rulings::Ruling;
 use crate::tracked::{self, StdlibModules};
 
 /// Where one tracked file falls. Each file falls in exactly one.
@@ -49,10 +51,19 @@ impl Census {
     }
 }
 
+/// A file of part 1 under one ruling, with its own refusals under it.
+#[derive(Debug)]
+pub struct PartOneRow {
+    pub path: String,
+    pub ruling: Ruling,
+    pub refusals: Vec<Refusal>,
+}
+
 /// What a sweep of one repository found.
 #[derive(Debug, Default)]
 pub struct Sweep {
     pub census: Census,
+    pub part_one: Vec<PartOneRow>,
 }
 
 /// Every `.ri` file `root`'s git index tracks, compiled both ways.
