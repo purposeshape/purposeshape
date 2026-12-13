@@ -106,9 +106,14 @@ def git_out(*args):
     ).stdout.strip()
 
 
+def write_plan_text(directory, text):
+    """plan.json holding `text` verbatim, JSON or not."""
+    (Path(directory) / PLAN_FILE).write_text(text, encoding="utf-8")
+
+
 def write_untyped_plan(directory, entries):
     """plan.json holding `entries` as given: tags write_plan, which takes only Phase values, cannot write."""
-    (Path(directory) / PLAN_FILE).write_text(json.dumps(entries), encoding="utf-8")
+    write_plan_text(directory, json.dumps(entries))
 
 
 class JournalFixture:
@@ -824,6 +829,14 @@ REAL_PLANS = (
     ("task", "typecheck"),
 )
 UNKNOWN_TAGS = ("bogus", "other", "cargo_other", "debug_cargo_test")
+# Each plan.json body run-begin must refuse: (body, what its error line names).
+MALFORMED_PLANS = {
+    "an object, not a list": ("{}", "dict"),
+    "an entry that is a list": ('[["a", "b"]]', "plan step 0"),
+    "an entry whose cmd is not a str": ('[{"cmd": 1, "phase": "preflight"}]', "plan step 0"),
+    "an entry with no phase": ('[{"cmd": "echo x"}]', "plan step 0"),
+    "a body that is not JSON": ("cargo clippy\0preflight\0", "JSONDecodeError"),
+}
 
 
 class TaggedPlanTests(unittest.TestCase):
@@ -836,6 +849,31 @@ class TaggedPlanTests(unittest.TestCase):
     def cargo_indices(self, journal):
         self.assertEqual(journal.begin.returncode, 0, journal.begin.stderr)
         return [int(tok) for tok in journal.begin.stdout.split()]
+
+    def assert_run_begin_refused(self, journal, *names):
+        """run-begin wrote no meta.json and logged an error naming `names`; finalize then records nothing and says why."""
+        self.assertEqual(journal.begin.returncode, 0, journal.begin.stderr)
+        self.assertEqual(journal.begin.stdout, "")
+        self.assertFalse((journal.dir / "meta.json").exists())
+        errors = (journal.dir / "errors.log").read_text().splitlines()
+        self.assertTrue(
+            any(line.startswith("run-begin: ") and all(name in line for name in names) for line in errors), errors
+        )
+
+        ledger = Path(tempfile.mkdtemp(prefix="vl-ledger-"))
+        self.addCleanup(shutil.rmtree, ledger, True)
+        finalize = journal.finalize(ledger, 0)
+        self.assertEqual(finalize.returncode, 0)
+        self.assertEqual(ledger_records(ledger), [])
+        lines = finalize.stderr.splitlines()
+        self.assertTrue(any(line.startswith("verify-ledger.py: finalize: ") for line in lines), finalize.stderr)
+        self.assertTrue(
+            any(
+                "unrecorded instrument error: run-begin: " in line and all(name in line for name in names)
+                for line in lines
+            ),
+            finalize.stderr,
+        )
 
     def test_the_tag_decides_the_phase_and_the_snapshots_not_the_text(self):
         journal = JournalFixture(
@@ -850,30 +888,15 @@ class TaggedPlanTests(unittest.TestCase):
     def test_an_unknown_phase_tag_is_an_instrument_error(self):
         for tag in UNKNOWN_TAGS:
             with self.subTest(tag=tag):
-                ledger = Path(tempfile.mkdtemp(prefix="vl-ledger-"))
-                self.addCleanup(shutil.rmtree, ledger, True)
                 entries = [{"cmd": PREFLIGHT_LINE, "phase": "preflight"}, {"cmd": "echo x", "phase": tag}]
                 journal = JournalFixture(self, entries, write=write_untyped_plan)
-                self.assertEqual(journal.begin.returncode, 0, journal.begin.stderr)
-                self.assertEqual(journal.begin.stdout, "")
-                self.assertFalse((journal.dir / "meta.json").exists())
-                errors = (journal.dir / "errors.log").read_text().splitlines()
-                self.assertTrue(
-                    any("run-begin" in line and "1" in line.split() and repr(tag) in line for line in errors),
-                    errors,
-                )
+                self.assert_run_begin_refused(journal, "plan step 1", repr(tag))
 
-                finalize = journal.finalize(ledger, 0)
-                self.assertEqual(finalize.returncode, 0)
-                self.assertEqual(ledger_records(ledger), [])
-                lines = finalize.stderr.splitlines()
-                self.assertTrue(
-                    any(line.startswith("verify-ledger.py: finalize: ") for line in lines), finalize.stderr
-                )
-                self.assertTrue(
-                    any("unrecorded instrument error:" in line and repr(tag) in line for line in lines),
-                    finalize.stderr,
-                )
+    def test_a_malformed_plan_is_an_instrument_error(self):
+        for case, (body, names) in MALFORMED_PLANS.items():
+            with self.subTest(case=case):
+                journal = JournalFixture(self, body, write=write_plan_text)
+                self.assert_run_begin_refused(journal, names)
 
     def test_a_cargo_step_that_runs_no_nextest_gets_no_junit_split(self):
         # journal.py passes --junit at every snapshotted step's after-edge, so only the tag's
