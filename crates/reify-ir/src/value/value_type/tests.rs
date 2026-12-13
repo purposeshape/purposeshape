@@ -6,6 +6,7 @@ use crate::value::test_fixtures::{
     sample_field_1d_fixture,
 };
 use crate::value::LeafQuery;
+use reify_core::hash::ContentHash;
 use reify_core::ty::SelectorKind;
 
 /// Dimensioning an angle literal does not change the number any `as_f64`
