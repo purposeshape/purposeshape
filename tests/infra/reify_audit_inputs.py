@@ -123,7 +123,7 @@ class PdoccoverInputs:
 
 
 def pdoccover_inputs(root: Path) -> PdoccoverInputs:
-    """is_chunk_path and in_oracle_scope's prefix/suffix roots; UNITS_PATH and BASELINE_PATH.
+    """is_chunk_path and in_oracle_scope's prefix/suffix roots; REGISTRY_CENSUS_PATH and BASELINE_PATH.
     oracle_starts counts in_oracle_scope's starts_with calls, oracle_pairs those read here."""
     lines = _lines(root, PDOCCOVER_RS)
     chunks_prefix = _const(lines, "CHUNKS_PREFIX")
@@ -133,7 +133,7 @@ def pdoccover_inputs(root: Path) -> PdoccoverInputs:
     pairs = [pair for line in oracle_body for pair in _ORACLE_PAIR.findall(line)]
     chunk_roots = [("is_chunk_path", chunks_prefix, suffix) for suffix in chunk_suffixes if chunks_prefix]
     exact = (
-        ("UNITS_PATH", _const(lines, "UNITS_PATH")),
+        ("REGISTRY_CENSUS_PATH", _const(lines, "REGISTRY_CENSUS_PATH")),
         ("BASELINE_PATH", _const(_lines(root, PDOCCOVER_BASELINE_RS), "BASELINE_PATH")),
     )
     return PdoccoverInputs(

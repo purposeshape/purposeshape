@@ -21,7 +21,9 @@
 //! ## Direction 1 — omission
 //!
 //! Census: the `*_NAMES` string-slice registries declared in PRODUCTION scope
-//! in `crates/reify-compiler/src/units.rs` (the PRD-pinned corpus). Registries
+//! in [`REGISTRY_CENSUS_PATH`], `crates/reify-compiler/src/builtin_families.rs`
+//! (the PRD-pinned corpus, which moved there from `units.rs` with the builtin
+//! catalogue). Registries
 //! inside a `#[cfg(test)]` module are test fixtures and are excluded — see
 //! [`extract_registries`]. Each name is compliant iff exactly one of:
 //!
@@ -48,7 +50,7 @@
 //! and every `.ri` declaration in the bundled stdlib. Using the omission
 //! census as the oracle would false-flag legitimate builtins wholesale —
 //! `clamp`, `lerp` and `dot` are real and documented, but live in
-//! `math_signatures.rs`, not `units.rs`.
+//! `math_signatures.rs`, not `builtin_families.rs`.
 //!
 //! The asymmetry is the design: a false NEGATIVE (a fabricated name that
 //! happens to collide with an unrelated string literal) costs one missed
@@ -158,7 +160,7 @@
 //!
 //! ## Escape hatch
 //!
-//! `// pdoccover:allow — <reason>` on the registry entry line (units.rs side)
+//! `// pdoccover:allow — <reason>` on the registry entry line (census side)
 //! or on the mentioning line (chunk side). The **prefixed** token is the only
 //! form consumed; the bare `doccover:allow` of earlier PRD drafts was renamed
 //! 2026-07-25 for uniformity with `ptodo:allow` / `ds-sentinel:allow` and is
@@ -228,7 +230,7 @@
 //!
 //! | Guard | Defends |
 //! |---|---|
-//! | `registry_extraction_floor_guard_against_real_units_rs` | the real `units.rs` still yields every PRD-named registry, non-empty, above a distinct-name floor |
+//! | `registry_extraction_floor_guard_against_real_census_source` | the real census source still yields every PRD-named registry, non-empty, above a distinct-name floor |
 //! | `chunk_call_mention_floor_guard_against_real_chunks` | the real chunk corpus still yields a call-shaped census above a floor, spanning several files, containing structural anchors |
 //!
 //! Both freeze floors, never exact counts, so ordinary source edits never flip
@@ -253,8 +255,9 @@ use std::fmt;
 // Paths
 // -----------------------------------------------------------------------
 
-/// The omission-census registry source (PRD-pinned).
-pub const UNITS_PATH: &str = "crates/reify-compiler/src/units.rs";
+/// The omission-census registry source (PRD-pinned): the compiler's builtin
+/// catalogue.
+pub const REGISTRY_CENSUS_PATH: &str = "crates/reify-compiler/src/builtin_families.rs";
 
 /// The documentation chunk corpus directory prefix.
 pub const CHUNKS_PREFIX: &str = "crates/reify-mcp/src/tools/chunks/";
@@ -409,7 +412,7 @@ fn registry_header(line: &str) -> Option<&str> {
     Some(ident)
 }
 
-/// `units.rs` reduced to what the registry scan may read: per line, the CODE
+/// The census source reduced to what the registry scan may read: per line, the CODE
 /// part (comments removed by [`CodeView`], attribute lines blanked) plus
 /// whether the line sits inside a `#[cfg(test)]` item.
 ///
@@ -422,7 +425,7 @@ struct RegistryView<'v> {
     in_test: Vec<bool>,
 }
 
-/// Build the [`RegistryView`] of `units_src` over its already-lexed `view`.
+/// Build the [`RegistryView`] of `census_src` over its already-lexed `view`.
 ///
 /// Attribute lines are blanked wholesale: their `[`/`]` would corrupt bracket
 /// depth and their quoted arguments (`#[cfg(feature = "x")]`) would enter the
@@ -440,7 +443,7 @@ fn registry_view<'v>(view: &'v CodeView<'_>) -> RegistryView<'v> {
     RegistryView { code, in_test }
 }
 
-/// Extract every `*_NAMES` string-slice registry from `units_src`.
+/// Extract every `*_NAMES` string-slice registry from `census_src`.
 ///
 /// Pure `&str -> Vec<Registry>`, no IO, so the grammar is unit-testable
 /// without disk access (the `pdssentinel.rs` `scan_content` split).
@@ -464,10 +467,11 @@ fn registry_view<'v>(view: &'v CodeView<'_>) -> RegistryView<'v> {
 /// ## `#[cfg(test)]` scope is excluded
 ///
 /// A registry declared inside a `#[cfg(test)]` module is a TEST FIXTURE, not a
-/// builtin-name registry, and must never enter the census. The real `units.rs`
-/// declares two (`AFFINE_ALGEBRA_NAMES`, `LIST_HELPER_NAMES` — "local fixtures
-/// for name families that have no pub single-source slice"); today their
-/// contents happen to be real builtin names, so the resulting findings were not
+/// builtin-name registry, and must never enter the census. The census source's
+/// inline test module once declared two (`AFFINE_ALGEBRA_NAMES`,
+/// `LIST_HELPER_NAMES` — "local fixtures for name families that have no pub
+/// single-source slice"); their contents happened to be real builtin names, so
+/// the resulting findings were not
 /// *wrong*, but the provenance string sent a reader to go document a
 /// `#[cfg(test)]` const. Worse, a future negative-test fixture holding a
 /// deliberately fake name would enter the census as an `undocumented-name:`
@@ -478,9 +482,9 @@ fn registry_view<'v>(view: &'v CodeView<'_>) -> RegistryView<'v> {
 /// counted with literals blanked, so a `{` inside a message template cannot
 /// shift it, and an Allman-braced `mod fixtures` / `{` still opens it.
 // G-allow: consumed by check()/baseline_ledger() in-module, and by the registry-path brittle-parse floor guard in tests/pdoccover.rs — a separate crate, so pub is required.
-pub fn extract_registries(units_src: &str) -> Vec<Registry> {
-    let lines: Vec<&str> = units_src.lines().collect();
-    let view = CodeView::new(units_src, CommentSyntax::Slash);
+pub fn extract_registries(census_src: &str) -> Vec<Registry> {
+    let lines: Vec<&str> = census_src.lines().collect();
+    let view = CodeView::new(census_src, CommentSyntax::Slash);
     let RegistryView {
         code: code_lines,
         in_test,
@@ -647,11 +651,11 @@ pub fn extract_registries(units_src: &str) -> Vec<Registry> {
 /// different KIND of const (a tuple slice, an alias of another registry) is
 /// legitimately not a name registry. It means "a human must classify this",
 /// which is why the caller is a test naming the ident rather than a finding
-/// category. Consumed by `registry_extraction_floor_guard_against_real_units_rs`
+/// category. Consumed by `registry_extraction_floor_guard_against_real_census_source`
 /// in `tests/pdoccover.rs` — a separate crate, so `pub` is required.
 // G-allow: consumed by the registry-path completeness cross-check in tests/pdoccover.rs.
-pub fn declared_registry_idents(units_src: &str) -> Vec<String> {
-    let view = CodeView::new(units_src, CommentSyntax::Slash);
+pub fn declared_registry_idents(census_src: &str) -> Vec<String> {
+    let view = CodeView::new(census_src, CommentSyntax::Slash);
     let registry = registry_view(&view);
     let mut out: BTreeSet<String> = BTreeSet::new();
     for (code, in_test) in registry.code.iter().zip(registry.in_test.iter()) {
@@ -828,7 +832,7 @@ fn ri_declared_name(code: &str) -> Option<&str> {
 ///
 /// ## Deliberately broader than the omission census
 ///
-/// The census is the PRD-pinned `units.rs` registries; the oracle is every
+/// The census is the PRD-pinned [`REGISTRY_CENSUS_PATH`] registries; the oracle is every
 /// shred of evidence across the compiler and the stdlib. It HAS to be broader:
 /// `clamp`, `lerp` and `dot` are legitimately documented builtins declared in
 /// `math_signatures.rs`, not in any `*_NAMES` registry, and flagging them as
@@ -1099,7 +1103,7 @@ fn call_shape_sites(line: &str) -> Vec<(&str, usize, usize)> {
 /// that is also a topology selector, say). The census is keyed by NAME, not by
 /// declaration site, so such a name yields at most one finding: reporting the
 /// same undocumented name twice would make the ratchet count depend on an
-/// internal `units.rs` factoring detail.
+/// internal census-source factoring detail.
 #[derive(Debug, Clone)]
 struct CensusName {
     name: String,
@@ -1117,7 +1121,7 @@ struct CensusName {
 /// Distinct census names in name-sorted order.
 ///
 /// Sorting here (rather than at emission) is what makes the finding list
-/// deterministic irrespective of declaration order inside `units.rs`.
+/// deterministic irrespective of declaration order inside the census source.
 ///
 /// ## Non-identifier tokens never enter the census
 ///
@@ -1179,7 +1183,7 @@ struct Inputs {
     /// Sorted tracked-path list, retained for the fabrication lane's oracle
     /// read.
     tracked: Vec<String>,
-    /// `*_NAMES` registries from `units.rs`; empty when it is untracked or
+    /// `*_NAMES` registries from [`REGISTRY_CENSUS_PATH`]; empty when it is untracked or
     /// unreadable — [`DegenerateInputs::EmptyCensus`], one finding rather
     /// than nothing or everything.
     registries: Vec<Registry>,
@@ -1196,7 +1200,7 @@ fn is_chunk_path(path: &str) -> bool {
 ///
 /// Path membership comes from the `tracked` listing the caller hands in —
 /// content from `std::fs`, mirroring `pdssentinel::check`. Only tracked files
-/// participate, so a stray untracked `units.rs.orig` or a scratch chunk never
+/// participate, so a stray untracked `builtin_families.rs.orig` or a scratch chunk never
 /// perturbs the census.
 ///
 /// The committed ledger is deliberately NOT an input: both lanes are blind to
@@ -1205,8 +1209,8 @@ fn load_inputs(ctx: &AuditContext<'_>, tracked: &TrackedFiles) -> Inputs {
     let mut tracked: Vec<String> = tracked.paths().to_vec();
     tracked.sort();
 
-    let registries = if tracked.iter().any(|p| p == UNITS_PATH) {
-        ctx.read_relative(UNITS_PATH)
+    let registries = if tracked.iter().any(|p| p == REGISTRY_CENSUS_PATH) {
+        ctx.read_relative(REGISTRY_CENSUS_PATH)
             .map(|src| extract_registries(&src))
             .unwrap_or_default()
     } else {
@@ -1253,7 +1257,7 @@ fn load_oracle_sources(ctx: &AuditContext<'_>, inputs: &Inputs) -> Vec<(String, 
 /// The key is carried alongside rather than re-parsed out of the summary so
 /// the ordering contract cannot silently drift if a summary is ever reworded.
 /// `path` is part of the key because one name can earn the same category from
-/// both lanes — an `allow-missing-reason` in `units.rs` and another in a chunk
+/// both lanes — an `allow-missing-reason` in the census source and another in a chunk
 /// are two distinct defects in two distinct files.
 struct Keyed {
     kind: PdocCoverKind,
@@ -1358,13 +1362,13 @@ fn omission_findings(inputs: &Inputs) -> LaneResults {
     let mut out = LaneResults::default();
     for (c, disposition) in omission_dispositions(inputs) {
         let name = c.name.as_str();
-        let declared_at = format!("{} ({UNITS_PATH}:{})", c.const_name, c.line);
+        let declared_at = format!("{} ({REGISTRY_CENSUS_PATH}:{})", c.const_name, c.line);
         match disposition {
             Disposition::Clean | Disposition::Allowed => {}
             Disposition::AllowMissingReason => out.findings.push(keyed(
                 PdocCoverKind::AllowMissingReason,
                 name,
-                UNITS_PATH,
+                REGISTRY_CENSUS_PATH,
                 format!(
                     "— `{ALLOW_TOKEN}` on {declared_at} has no reason body, so it \
                      grants no exemption; write `// {ALLOW_TOKEN} — <reason>` or \
@@ -1374,7 +1378,7 @@ fn omission_findings(inputs: &Inputs) -> LaneResults {
             Disposition::StaleAllow(reason) => out.findings.push(keyed(
                 PdocCoverKind::StaleAllowEntry,
                 name,
-                UNITS_PATH,
+                REGISTRY_CENSUS_PATH,
                 format!(
                     "— {declared_at} is documented under {CHUNKS_PREFIX}, so its \
                      `{ALLOW_TOKEN} — {reason}` marker is obsolete; delete the marker",
@@ -1386,7 +1390,7 @@ fn omission_findings(inputs: &Inputs) -> LaneResults {
                     keyed(
                         PdocCoverKind::UndocumentedName,
                         name,
-                        UNITS_PATH,
+                        REGISTRY_CENSUS_PATH,
                         format!(
                             "— declared in {declared_at}, mentioned in no chunk under \
                              {CHUNKS_PREFIX}; document it, or mark the entry line \
@@ -1573,11 +1577,12 @@ fn fabrication_findings(ctx: &AuditContext<'_>, inputs: &Inputs) -> LaneResults 
 /// only finding. A tree git cannot list never reaches here: the caller holds
 /// no listing to hand in.
 ///
-/// There is no empty-oracle variant: `units.rs` is itself in oracle scope, so
+/// There is no empty-oracle variant: the census source is itself in oracle scope, so
 /// a non-empty census always seeds a non-empty oracle.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DegenerateInputs {
-    /// No identifier-shaped registry name in a tracked, readable `units.rs`.
+    /// No identifier-shaped registry name in a tracked, readable
+    /// [`REGISTRY_CENSUS_PATH`].
     EmptyCensus,
     /// No tracked, readable chunk under [`CHUNKS_PREFIX`].
     NoChunks,
@@ -1586,7 +1591,7 @@ pub enum DegenerateInputs {
 impl fmt::Display for DegenerateInputs {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let empty = match self {
-            Self::EmptyCensus => format!("the registry census of {UNITS_PATH} is empty"),
+            Self::EmptyCensus => format!("the registry census of {REGISTRY_CENSUS_PATH} is empty"),
             Self::NoChunks => format!("no tracked chunk under {CHUNKS_PREFIX} is readable"),
         };
         write!(
@@ -1629,7 +1634,7 @@ fn audit(ctx: &AuditContext<'_>, tracked: &TrackedFiles) -> Result<Audit, Degene
 /// empty input, instead of verdicts settled against inputs it never read.
 fn degenerate_inputs_finding(degenerate: DegenerateInputs) -> Keyed {
     let (kind, input) = match degenerate {
-        DegenerateInputs::EmptyCensus => (PdocCoverKind::CensusEmpty, UNITS_PATH),
+        DegenerateInputs::EmptyCensus => (PdocCoverKind::CensusEmpty, REGISTRY_CENSUS_PATH),
         DegenerateInputs::NoChunks => (PdocCoverKind::NoChunks, CHUNKS_PREFIX),
     };
     keyed(kind, input, input, format!("— {degenerate}"))
@@ -2334,7 +2339,7 @@ mod tests {
         );
     }
 
-    // ── step-4: hardening against the real units.rs shapes ──────────────
+    // ── step-4: hardening against the real census-source shapes ─────────
 
     /// A `#[…]` attribute line inside a registry body contributes NO entry and
     /// does not desynchronise bracket depth — its `[`/`]` are not the
@@ -2492,7 +2497,7 @@ pub const AFTER_NAMES: &[&str] = &["sphere"];
     /// `i = j + 1` skips the real declaration entirely — a name leaving the
     /// census silently, which no floor guard can catch (assertion (ii) there
     /// only rejects EMPTY registries, and the mis-bound one is non-empty).
-    /// `units.rs` has no alias-form const today; this pins the behaviour before
+    /// The census source has no alias-form const today; this pins the behaviour before
     /// one arrives.
     #[test]
     fn extract_registries_alias_form_yields_nothing_and_consumes_nothing() {
@@ -2534,8 +2539,9 @@ pub const ALIAS_NAMES: &[&str] = OTHER_NAMES;
     /// A registry declared inside a `#[cfg(test)]` module is a TEST FIXTURE and
     /// must NOT enter the census.
     ///
-    /// The real `units.rs` declares two such consts ("local fixtures for name
-    /// families that have no pub single-source slice"). Reporting them told a
+    /// The census source's inline test module once declared two such consts
+    /// ("local fixtures for name families that have no pub single-source
+    /// slice"). Reporting them told a
     /// reader to go document a `#[cfg(test)]` const; worse, a negative-test
     /// fixture holding a deliberately fake name — the natural thing to write —
     /// would become an `undocumented-name:` that no chunk edit could ever
@@ -2647,7 +2653,8 @@ pub const GEOMETRY_FUNCTION_NAMES: &[&str] = &[\"box\"];
     ///
     /// Regression: the first block-comment implementation sliced the `&str`
     /// with `&line[i..i+1]`-style indices and panicked with "byte index N is
-    /// not a char boundary" on the real `units.rs`, whose doc-comments contain
+    /// not a char boundary" on the real census source (then `units.rs`), whose
+    /// doc-comments contain
     /// `§`, `→` and em dashes. The hermetic fixtures above were all-ASCII and
     /// missed it; the step-3 floor guard against the real file caught it.
     #[test]
@@ -2719,9 +2726,9 @@ pub const SECOND_NAMES: &[&str] = &[
     // known_name_index — the fabrication direction's existence oracle
     //
     // Deliberately ASYMMETRIC with the omission census. The census is the
-    // PRD-pinned `units.rs` registries; the oracle is every shred of evidence
-    // that a name is real, across the compiler and the stdlib. It has to be
-    // broader, because legitimately-documented names live outside units.rs
+    // PRD-pinned `builtin_families.rs` registries; the oracle is every shred of
+    // evidence that a name is real, across the compiler and the stdlib. It has
+    // to be broader, because legitimately-documented names live outside it
     // (`clamp`, `lerp` and `dot` are in `math_signatures.rs`) and flagging
     // those as fabrications would make the gate unusable.
     //

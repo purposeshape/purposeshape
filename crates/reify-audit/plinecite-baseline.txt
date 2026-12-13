@@ -152,11 +152,6 @@ crates/reify-compiler/src/type_resolution.rs :: stdlib/tolerancing.ri:268
 crates/reify-compiler/src/type_resolution.rs :: ty.rs:462
 crates/reify-compiler/src/types.rs :: materials_appearance.ri:17
 crates/reify-compiler/src/types.rs :: type_resolution.rs:629
-crates/reify-compiler/src/units.rs :: fea_multi_case.ri:36
-crates/reify-compiler/src/units.rs :: functions.rs:106
-crates/reify-compiler/src/units.rs :: units.rs:1302
-crates/reify-compiler/src/units.rs :: value.rs:1299
-crates/reify-compiler/src/units.rs :: value.rs:547
 crates/reify-compiler/src/unresolved_function.rs :: complex.rs:138
 crates/reify-compiler/src/unresolved_function.rs :: complex.rs:160
 crates/reify-compiler/src/unresolved_function.rs :: complex.rs:191
