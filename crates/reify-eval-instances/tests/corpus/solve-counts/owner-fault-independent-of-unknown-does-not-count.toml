@@ -1,0 +1,29 @@
+tests = '''a constraint written in the owner that fails whatever the unknown is does not count for it.'''
+rule = '''Q1, 2026-12-08, "By source, per constraint (Recommended)" (quoted in `unknown-decided-beside-part-broken-whatever-it-is`: "A part broken for a reason the unknown cannot affect leaves the unknown its value, with the fault reported."). This model was not among those shown.'''
+provenance = '''solve catalogue (docs/prds/solve-on-the-core.corpus.md), `owner-fault-independent-of-unknown-does-not-count`, from sitting Q1 ("The same failing constraint written in the owner itself (pinned and passing today) gives 20 mm with one violated under every option"); turned into this file by the solve plan's leaf α (#11834).'''
+needs = ["counts", "measure", "reference", "real-search"]
+answer_basis = '''FOLLOWS, from Q1, 2026-12-08, "By source, per constraint (Recommended)".'''
+note = '''Existing entry: same, `unknowns/trial-independent-violation-does-not-bear` (same source and answers; pinned). That entry runs today under the instance plan's words, so it is left untouched and this entry is its own file (the solve plan's leaf α, design decision 3: adding this plan's words to it would stop it running until ε₂).'''
+options_not_picked = '''the same under all three options (sitting Q1).'''
+candidates_line = { holds = "yes", text = '''yes. `Asm.x`: 10mm, 20mm.''' }
+
+[[candidates.unknown]]
+path = "Asm.x"
+values = ["10mm", "20mm"]
+
+[[expect]]
+path = "Asm.x"
+decision = { word = "decided", value = "20 mm" }
+as_written = '''20 mm (decided); with the searches, within the tolerance the search states'''
+
+[[expect]]
+path = "Asm/constraint[0]"
+verdict = "violated"
+
+[[expect]]
+path = "Asm/constraint[1]"
+verdict = "satisfied"
+
+[[expect]]
+path = "Asm/summary"
+summary = { violated = 1, undetermined = 0, failed = 0 }

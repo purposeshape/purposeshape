@@ -1,0 +1,90 @@
+tests = '''the cause of an undetermined verdict is followed back through a `let`, so a constraint written through a `let` and the same constraint written inline are judged alike.'''
+rule = '''F1, 2026-12-09, "Turned down (Recommended)": "An undetermined constraint turns the candidate down where the unknown can affect where the gap starts (the source relation of question 1); otherwise it is left out, as you ruled on question 2."; Q3, 2026-12-08, Leo's rule: "let b = bar; foo(b) is equivalent to foo(bar)". Specification 1, "Cause": "followed back through the cells the constraint read", and, PROPOSED there, "it is followed through any `let`".'''
+provenance = '''solve catalogue (docs/prds/solve-on-the-core.corpus.md), `gap-cause-followed-through-let`, from addendum F1, "Settled by building under A": "the cause is followed back through `let`s, so that `let y = xs[3].w + p   constraint y > 0` and `constraint xs[3].w + p > 0` are judged alike when only `p` is missing". The roots around those two lines are the models seat's. Turned into this file by the solve plan's leaf α (#11834).'''
+needs = ["counts", "gap-origins", "reference", "discrete-search"]
+answer_basis = '''FOLLOWS.'''
+note = '''Existing entry: related, `trial-infeasibility/index-past-end-on-trial-rejects-candidate`.'''
+options_not_picked = '''Under the other reading: a cause that stops at `y` (which `n` can affect) would turn 4 down as well: `LetForm.n` no value fits while `InlineForm.n` is 4. In the same way a cause that stops at `stress` would turn 5 mm down: `BracketLet.t` no value fits while `BracketInline.t` is 5 mm, where the ruling of 2026-12-08 ("Decide from the rest") was shown at 5 mm for the inline form. The plan's 5.3 (leaf γ₂) and the second critic's finding on the walk.'''
+candidates_line = { holds = "yes", text = '''yes. `LetForm.n`, `InlineForm.n`: 1, 2, 3, 4 each. `BracketLet.t`, `BracketInline.t`: 4mm, 5mm each.''' }
+
+[[candidates.unknown]]
+path = "LetForm.n"
+values = ["1", "2", "3", "4"]
+
+[[candidates.unknown]]
+path = "InlineForm.n"
+values = ["1", "2", "3", "4"]
+
+[[candidates.unknown]]
+path = "BracketLet.t"
+values = ["4mm", "5mm"]
+
+[[candidates.unknown]]
+path = "BracketInline.t"
+values = ["4mm", "5mm"]
+
+[[expect]]
+path = "BracketLet.t"
+decision = { word = "decided", value = "5 mm" }
+as_written = '''5 mm (decided): the stress constraint's own cause is the cell `stress`, which `t` can affect; followed through the `let`, the gap starts at `load`, which it cannot, so the constraint is left out'''
+
+[[expect]]
+path = "BracketLet.stress"
+affected_by = ["BracketLet.t"]
+as_written = '''the stress constraint's own cause is the cell `stress`, which `t` can affect'''
+
+[[expect]]
+path = "BracketLet/constraint[1]"
+verdict = "undetermined"
+
+[[expect]]
+path = "BracketLet/constraint[1]"
+gap = { starts_at = ["BracketLet.load"] }
+as_written = '''undetermined (cause `load`)'''
+
+[[expect]]
+path = "BracketInline.t"
+decision = { word = "decided", value = "5 mm" }
+as_written = '''5 mm (decided), as `BracketLet`'''
+
+[[expect]]
+path = "BracketInline/constraint[1]"
+verdict = "undetermined"
+
+[[expect]]
+path = "BracketInline/constraint[1]"
+gap = { starts_at = ["BracketInline.load"] }
+as_written = '''undetermined (cause `load`)'''
+
+[[expect]]
+path = "LetForm.n"
+decision = { word = "decided", value = "4" }
+as_written = '''4 (decided): at 1 to 3 `xs[3]` is past the end, a cause `n` affects, so turned down; at 4 the only cause is `p`, so the constraint is left out'''
+
+[[expect]]
+path = "LetForm.y"
+affected_by = ["LetForm.n"]
+as_written = '''a cause that stops at `y` (which `n` can affect) would turn 4 down as well'''
+
+[[expect]]
+path = "LetForm/constraint[2]"
+verdict = "undetermined"
+
+[[expect]]
+path = "LetForm/constraint[2]"
+gap = { starts_at = ["LetForm.p"] }
+as_written = '''undetermined (cause `p`)'''
+
+[[expect]]
+path = "InlineForm.n"
+decision = { word = "decided", value = "4" }
+as_written = '''4 (decided), as `LetForm`'''
+
+[[expect]]
+path = "InlineForm/constraint[2]"
+verdict = "undetermined"
+
+[[expect]]
+path = "InlineForm/constraint[2]"
+gap = { starts_at = ["InlineForm.p"] }
+as_written = '''undetermined (cause `p`)'''
