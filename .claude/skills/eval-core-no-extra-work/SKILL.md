@@ -24,7 +24,7 @@ The first line is the verify environment of `dark-factory-orchestrator.yaml` (`v
 
 One command runs both skills' checks: 26 walks, 55,928 sessions, 230,814 moves, 618,459 answers compared. Over them R1 and R2 are judged once a session in 46,424 sessions, R3 on 157,000 steps, R4 on 9,890 sessions, R5 470,000 times, R6 on 6,853 sessions, R7 on 67 pairs of steps, R0 on 225 held demands. After the build, in the dev profile, a passing run took 360 CPU-seconds and 189 s on 32 cores at a load average of 120 to 146 (2026-12-10). What the run checks add to that is under "What the run checks cost".
 
-A passing run ends `test result: ok. 114 passed; 0 failed; 31 ignored`. Twenty-six of the tests that passed are the walks, each printing one line that begins with its family's name and `sessions:`; the others are unit tests of the check. The 31 ignored are the wider walks. On a loaded host it takes 3 to 10 minutes of wall time, so run it in the background or with a long timeout, to a log file.
+A passing run ends `test result: ok. 116 passed; 0 failed; 31 ignored`. Twenty-six of the tests that passed are the walks, each printing one line that begins with its family's name and `sessions:`; the others are unit tests of the check. The 31 ignored are the wider walks. On a loaded host it takes 3 to 10 minutes of wall time, so run it in the background or with a long timeout, to a log file.
 
 `--nocapture` prints, after each walk's counts, a line "the run checks:" with how many times each rule was judged and how many times it failed where the family only counts it, and for those the first session and fault. A walk whose runs are judged less far than its longest sessions says so in its line: "(the runs judged up to 4 moves of 5)".
 
