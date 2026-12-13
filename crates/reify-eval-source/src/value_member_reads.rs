@@ -40,22 +40,20 @@ use crate::inherited_members::conformed_traits;
 use crate::module_context::{InstanceFunction, ModuleContext, ModuleSet};
 use crate::padded_defaults::written_arguments;
 use crate::reached_functions::Reached;
-use crate::reference_table::{EndStandings, ForbiddenReads, Roots, Standing, Tables};
+use crate::reference_table::{EndStandings, ForbiddenReads, Standing, Tables};
 
 /// Report to `reports` each member read of the unit's `tree` that reads a
 /// `let` that is not `pub`, once per read. `standings` holds what each of
-/// the unit's references stands at; the tree's calls bind in `text`, the
-/// module whose text the unit is.
-pub(crate) fn private_lets<'m>(
+/// the unit's references stands at; `text` is the module whose text the
+/// unit is, where the tree's calls bind.
+pub(crate) fn private_lets(
     tree: &CompiledExpr,
     standings: &EndStandings,
-    roots: &Roots<'_>,
-    text: &ModuleContext<'m>,
-    modules: &ModuleSet<'_, 'm>,
+    text: &ModuleContext<'_>,
     tables: &impl Tables,
     reports: &mut ForbiddenReads<'_>,
 ) {
-    let mut values = Values::new(standings, roots.text, text, modules, tables);
+    let mut values = Values::new(standings, text.name(), text.functions(), tables);
     values.read_members(tree, &mut |member, definition| {
         reports.private_let(member, definition)
     });
@@ -106,7 +104,7 @@ impl WalkedFunctions {
                 read_in: None,
                 diagnostics: &mut self.reports,
             };
-            let mut values = Values::new(&references, text.name(), declaring, modules, tables);
+            let mut values = Values::new(&references, text.name(), declaring.functions(), tables);
             let mut report = |member: &str, definition: &DefinitionName| {
                 if owner.as_ref() != Some(definition) {
                     reports.private_let(member, definition);
@@ -159,32 +157,29 @@ fn body(function: &CompiledFunction) -> impl Iterator<Item = &CompiledExpr> {
 }
 
 /// What the objects of a tree stand at: a tree whose references stand at
-/// `references`, written in the module `text`, whose calls bind in
-/// `calls_in`, one of `modules`, and the quantifier variables bound where
-/// the walk is.
-struct Values<'v, 'm, T> {
+/// `references`, written in the module `text`, whose calls run the
+/// `functions` of their name, and the quantifier variables bound where the
+/// walk is.
+struct Values<'v, T> {
     references: &'v EndStandings,
     binders: HashMap<ValueCellId, Standing>,
     text: Option<&'v ModuleName>,
-    calls_in: &'v ModuleContext<'m>,
-    modules: &'v ModuleSet<'v, 'm>,
+    functions: &'v [CompiledFunction],
     tables: &'v T,
 }
 
-impl<'v, 'm, T: Tables> Values<'v, 'm, T> {
+impl<'v, T: Tables> Values<'v, T> {
     fn new(
         references: &'v EndStandings,
         text: Option<&'v ModuleName>,
-        calls_in: &'v ModuleContext<'m>,
-        modules: &'v ModuleSet<'v, 'm>,
+        functions: &'v [CompiledFunction],
         tables: &'v T,
     ) -> Self {
         Self {
             references,
             binders: HashMap::new(),
             text,
-            calls_in,
-            modules,
+            functions,
             tables,
         }
     }
@@ -225,8 +220,10 @@ impl<'v, 'm, T: Tables> Values<'v, 'm, T> {
                 function_name,
                 args,
             } => {
-                let callees = self.modules.functions_called(self.calls_in, function_name);
-                let callees = callees.iter().map(|&(function, _)| function);
+                let callees = self
+                    .functions
+                    .iter()
+                    .filter(|function| function.name == *function_name);
                 for argument in written_arguments(args, callees) {
                     self.read_members(argument, report);
                 }

@@ -228,15 +228,7 @@ fn finished<'m>(
                 frame.instance.name().as_str()
             )
         });
-    value_member_reads::private_lets(
-        &compiled.expr,
-        &standings,
-        &roots,
-        text,
-        index.modules,
-        index,
-        &mut reports,
-    );
+    value_member_reads::private_lets(&compiled.expr, &standings, text, index, &mut reports);
     let sites = ConstructorSites::new(&compiled.expr, &compiled.instance_requests, constructs);
     let tree = sites.named_in(compiled.expr);
     let walked = unit_content::content(&tree, &references, &roots, text, index.modules, functions);
