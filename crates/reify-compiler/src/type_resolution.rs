@@ -9,6 +9,7 @@ use reify_core::{
 use reify_ir::{CompiledExpr, CompiledExprKind, Value};
 
 use crate::trait_bounds::satisfies_trait_bound;
+use crate::type_arg_bounds::{BuiltinBinding, TypeArgBoundRegistries, type_arg_bound_violations};
 use crate::types::{
     CompiledTrait, CompiledTypeAlias, DefaultKind, RequirementKind, TopologyTemplate,
 };
@@ -4961,24 +4962,28 @@ pub(crate) fn walk_type_for_applied<'a>(ty: &'a Type, f: &mut impl FnMut(&'a str
 /// so that bound checking proceeds even when arity is wrong (reporting both kinds of
 /// error independently).  For each (arg, type_param) pair:
 ///
-/// - Skips `Type::TypeParam(_)` args — bounds are enforced at the concrete
-///   instantiation site (mirrors `check_type_param_bounds`, entity.rs:3897).
-/// - Skips non-named/builtin args where `as_name()` returns `None` — they cannot
-///   violate a structure-trait bound.
-/// - For each bound declared on the type parameter, calls `satisfies_trait_bound`
-///   (entity.rs:3937) with the arg structure's `trait_bounds`; a false result
-///   pushes `DiagnosticCode::TypeArgBound`.
+/// - The arg is judged by the shared `type_arg_bound_violations`: forwarded type
+///   params are skipped, a user-declared type must declare conformance to every
+///   bound, and a builtin type is rejected against every bound that names a
+///   trait unless `binding` says it may be a placeholder.
+/// - This site adds `DiagnosticCode::TypeArgBound` to each resulting diagnostic.
+///
+/// The caller walks every value cell, so an un-annotated `let` reaches here with
+/// an inferred `cell_type`, and `binding` comes from `value_cell_builtin_binding`.
+/// `let c = couple(a, 2.0)` with `a : Axis` types to `Coupling<Axis>`, and that
+/// `Axis` is a real violation. `let h = mk(box(..))` through a generic `mk` can
+/// type to `Holder<Real>`, where `Real` is the geometry placeholder.
 ///
 /// PRD mnemonic: E_TYPE_ARG_ARITY / E_TYPE_ARG_BOUND.
 pub(crate) fn check_applied_type_arg_bounds(
     name: &str,
     args: &[Type],
-    template_registry: &HashMap<String, &TopologyTemplate>,
-    trait_registry: &HashMap<String, &CompiledTrait>,
+    binding: BuiltinBinding,
+    registries: TypeArgBoundRegistries<'_>,
     diagnostics: &mut Vec<Diagnostic>,
     span: SourceSpan,
 ) {
-    let target = match template_registry.get(name) {
+    let target = match registries.templates.get(name) {
         Some(t) => t,
         None => return, // External / unknown structure — skip without error.
     };
@@ -5012,45 +5017,12 @@ pub(crate) fn check_applied_type_arg_bounds(
 
     // Per-arg bound check — runs over the overlapping prefix even when arity
     // is wrong, so both TypeArgArity and TypeArgBound can be reported.
-    let check_len = args.len().min(target.type_params.len());
-    for i in 0..check_len {
-        let arg = &args[i];
-        let tp = &target.type_params[i];
-
-        // Skip forwarded type-param args — their bounds are enforced at the
-        // concrete instantiation site (mirrors entity.rs:3897).
-        if matches!(arg, Type::TypeParam(_)) {
-            continue;
-        }
-
-        // Skip builtin/non-named args — they cannot violate a structure bound.
-        let arg_name = match arg.as_name() {
-            Some(n) => n,
-            None => continue,
-        };
-
-        let arg_template = template_registry.get(arg_name);
-
-        for bound in &tp.bounds {
-            let bound_name = &bound.trait_ref.name;
-            let satisfied = arg_template.is_some_and(|t| {
-                satisfies_trait_bound(&t.trait_bounds, bound_name, trait_registry)
-            });
-
-            if !satisfied {
-                diagnostics.push(
-                    Diagnostic::error(format!(
-                        "type argument '{}' does not satisfy bound '{}' on type parameter '{}' of '{}'",
-                        arg_name, bound_name, tp.name, name,
-                    ))
-                    .with_code(DiagnosticCode::TypeArgBound)
-                    .with_label(DiagnosticLabel::new(
-                        span,
-                        format!("'{}' does not implement '{}'", arg_name, bound_name),
-                    )),
-                );
-            }
-        }
+    for (arg, tp) in args.iter().zip(&target.type_params) {
+        diagnostics.extend(
+            type_arg_bound_violations(arg, tp, name, binding, registries, span)
+                .into_iter()
+                .map(|d| d.with_code(DiagnosticCode::TypeArgBound)),
+        );
     }
 }
 
