@@ -5,6 +5,7 @@ use std::fmt;
 
 use reify_eval_core::{Answer, ClaimFailure, KindId, Path, Rederived, RequestError, Step};
 
+use super::accepted_trial::Unaccepted;
 use super::design::ModelPath;
 use super::edited_trials::Contradiction;
 use super::expected::Invalid;
@@ -160,6 +161,15 @@ pub enum Mismatch {
         snapshot: usize,
         contradiction: Box<Contradiction>,
     },
+    /// On a solve's first answer on a snapshot, a read of its accepted
+    /// trial whose constraint does not hold on the snapshot, or whose
+    /// answer there is not what the trial saw, on a core the session's
+    /// factory builds (`accepted_trial`).
+    AcceptedTrial {
+        event: usize,
+        snapshot: usize,
+        unaccepted: Box<Unaccepted>,
+    },
 }
 
 /// Which check a mismatch failed, for keeping a shrunk case on the same
@@ -181,6 +191,7 @@ pub enum MismatchKind {
     Disagreed,
     ClaimFailed,
     EditedSnapshot,
+    AcceptedTrial,
 }
 
 impl Mismatch {
@@ -201,6 +212,7 @@ impl Mismatch {
             Mismatch::Disagreed { .. } => MismatchKind::Disagreed,
             Mismatch::ClaimFailed { .. } => MismatchKind::ClaimFailed,
             Mismatch::EditedSnapshot { .. } => MismatchKind::EditedSnapshot,
+            Mismatch::AcceptedTrial { .. } => MismatchKind::AcceptedTrial,
         }
     }
 }
@@ -353,6 +365,14 @@ impl fmt::Display for Mismatch {
             } => write!(
                 f,
                 "after event {event}, on snapshot {snapshot}: {contradiction}"
+            ),
+            Mismatch::AcceptedTrial {
+                event,
+                snapshot,
+                unaccepted,
+            } => write!(
+                f,
+                "after event {event}, on snapshot {snapshot}: {unaccepted}"
             ),
         }
     }

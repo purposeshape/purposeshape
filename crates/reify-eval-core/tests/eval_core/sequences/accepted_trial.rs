@@ -1,5 +1,151 @@
 //! The two answer-only checks of a solve's accepted trial (the note of
-//! 2026-12-07, item 3(b)).
+//! 2026-12-07, item 3(b)). They apply to a solve the reference answered a
+//! value on a snapshot, with constraints, whose accepted trial (the last
+//! it ran) obeys the requirement on kinds (`requirement`). A core the
+//! session's own factory builds, on an empty store in a world of its own,
+//! answers the unedited snapshot, and there:
+//!
+//! - (i) every constraint the trial read holds: absent, or an i64 of zero
+//!   or more; a settled constraint holds as the trial read it;
+//! - (ii) at every place the trial read, the answer is what the trial saw,
+//!   each as a probe sees a constraint (`edited_trials::sight`).
+//!
+//! They witness the rule for which solve follows a trial only in part: a
+//! deliberately wrong rule passed both on 464 of the 704 two-solve designs
+//! it got wrong (COMPARISON.md section 9). And they are for values only: a
+//! solve that answered absent or a failure accepted no trial.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+
+use reify_eval_core::{Answer, Path, Store};
+
+use super::design::{Inputs, ModelPath, to_core};
+use super::edited_trials::sight;
+use super::expected::Expect;
+use super::reference::Reference;
+use super::requirement::obeys;
+use super::session::MakeCore;
+use crate::probe::Sight;
+use crate::toy;
+
+/// Which of the two checks a read failed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Which {
+    /// (i): the constraint does not hold on the snapshot.
+    ConstraintHolds,
+    /// (ii): the snapshot's answer is not what the trial saw.
+    AnswerAsSeen,
+}
+
+/// A read of a solve's accepted trial that a check failed: the solve, the
+/// place read, which check, what the trial saw and what the snapshot
+/// answers there.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Unaccepted {
+    pub solve: ModelPath,
+    pub place: ModelPath,
+    pub which: Which,
+    pub saw: Sight,
+    pub answer: Sight,
+}
+
+impl fmt::Display for Unaccepted {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let failed = match self.which {
+            Which::ConstraintHolds => "which does not hold",
+            Which::AnswerAsSeen => "which is not what the trial saw",
+        };
+        write!(
+            f,
+            "the solve at {:?} accepted a trial that read {:?} and saw {:?}; on the snapshot \
+             the core answers {:?} there, {failed}",
+            self.solve, self.place, self.saw, self.answer
+        )
+    }
+}
+
+/// Checks the accepted trial of the solve at `solve`, which `reference`
+/// answered `outcome` on the snapshot of `snapshot`, on a core `make_core`
+/// builds: none where the checks do not apply, or where the core leaves a
+/// read pending, which check 1 reports; else the first read a check fails.
+pub fn check(
+    snapshot: &Inputs,
+    reference: &Reference,
+    solve: &ModelPath,
+    outcome: &Expect,
+    make_core: &MakeCore,
+) -> Option<Result<(), Box<Unaccepted>>> {
+    if !matches!(outcome, Expect::Value(_)) {
+        return None;
+    }
+    let trial = reference.trials(solve).last()?;
+    if !obeys(trial, solve) {
+        return None;
+    }
+    let read: Vec<&ModelPath> = trial.read_places().iter().flatten().collect();
+    if read.is_empty() {
+        return None;
+    }
+    let saw: Vec<Sight> = read
+        .iter()
+        .map(|place| trial.sight_at(place))
+        .collect::<Option<_>>()?;
+    let answers = answers_at(snapshot, &read, make_core)?;
+    let reads = || read.iter().zip(&saw).zip(&answers);
+    let unaccepted = |which, ((place, saw), answer): ((&&ModelPath, &Sight), &Sight)| {
+        Box::new(Unaccepted {
+            solve: solve.clone(),
+            place: ModelPath::clone(place),
+            which,
+            saw: saw.clone(),
+            answer: answer.clone(),
+        })
+    };
+    if let Some(unheld) = reads().find(|(_, answer)| !holds(answer)) {
+        return Some(Err(unaccepted(Which::ConstraintHolds, unheld)));
+    }
+    if let Some(unseen) = reads().find(|((_, saw), answer)| saw != answer) {
+        return Some(Err(unaccepted(Which::AnswerAsSeen, unseen)));
+    }
+    Some(Ok(()))
+}
+
+/// What a core `make_core` builds answers at each of `places` on the
+/// snapshot of `snapshot`, asked in one request, each as a probe sees a
+/// constraint; none where it leaves one pending.
+fn answers_at(
+    snapshot: &Inputs,
+    places: &[&ModelPath],
+    make_core: &MakeCore,
+) -> Option<Vec<Sight>> {
+    let paths: Vec<Path> = places.iter().map(|place| place.to_core()).collect();
+    let asked: Vec<&Path> = paths.iter().collect::<BTreeSet<_>>().into_iter().collect();
+    let world = toy::World::default();
+    let mut core = make_core(Store::default(), &world);
+    let opened = core.snapshot(to_core(snapshot));
+    let answers = toy::answers_to(&mut core, &opened, &asked);
+    if answers
+        .iter()
+        .any(|answer| matches!(answer, Answer::Pending(_)))
+    {
+        return None;
+    }
+    let seen: BTreeMap<&Path, Sight> = asked
+        .into_iter()
+        .zip(answers.into_iter().map(sight))
+        .collect();
+    Some(paths.iter().map(|path| seen[path].clone()).collect())
+}
+
+/// Whether a constraint read as `sight` holds, as a toy solve decides it.
+fn holds(sight: &Sight) -> bool {
+    match sight {
+        Sight::Absent => true,
+        Sight::Int(value) => *value >= 0,
+        Sight::Failed(_) | Sight::Log(_) => false,
+    }
+}
 
 mod tests {
     use reify_eval_core::{

@@ -307,6 +307,10 @@ shapes! {
     /// unknown only through its own view, whose failure the comparison
     /// accepted.
     EditedTrialLoopAccepted,
+    /// A solve's first answer on a snapshot whose accepted trial the two
+    /// answer-only checks judged: its constraints hold on the snapshot, and
+    /// each place it read answers there what the trial saw.
+    AcceptedTrialChecked,
 }
 
 /// What a run reached.

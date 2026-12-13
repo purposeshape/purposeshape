@@ -22,6 +22,7 @@ use reify_eval_core::{
     RequestError, RequestId, Snapshot, SnapshotId, Space, Step, StepKey, Store,
 };
 
+use super::accepted_trial;
 use super::case::{Case, HostEvent, Then};
 use super::charge::charged;
 use super::design::{Claim, Inputs, Key, ModelPath, ModelRef, ToyKind, Val, to_core};
@@ -208,7 +209,7 @@ enum FreshCheck {
 /// order check's is in a world of its own.
 pub fn check(case: &Case, make_core: &MakeCore) -> Result<Reach, Mismatch> {
     let world = toy::World::default();
-    let mut session = Session::new(case, make_core(Store::default(), &world));
+    let mut session = Session::new(case, make_core, make_core(Store::default(), &world));
     for (at, event) in case.events.iter().enumerate() {
         session.host_event(at, event)?;
     }
@@ -298,7 +299,9 @@ struct ToldSolve {
     path: ModelPath,
 }
 
-struct Session {
+struct Session<'m> {
+    /// How the session builds a core, for the checks that build their own.
+    make_core: &'m MakeCore,
     core: Core,
     models: Vec<Inputs>,
     /// The snapshot each snapshot was edited from; none for the first.
@@ -323,8 +326,8 @@ struct Session {
     reach: Reach,
 }
 
-impl Session {
-    fn new(case: &Case, mut core: Core) -> Self {
+impl<'m> Session<'m> {
+    fn new(case: &Case, make_core: &'m MakeCore, mut core: Core) -> Self {
         let models = case.snapshots();
         let initial = core.snapshot(to_core(&models[0]));
         let edits = case.events.iter().filter_map(|event| match event {
@@ -336,6 +339,7 @@ impl Session {
             edited_from: [None].into_iter().chain(edits).collect(),
             models,
             snapshots: vec![initial],
+            make_core,
             core,
             requests: BTreeMap::new(),
             demanded: BTreeMap::new(),
@@ -917,6 +921,7 @@ impl Session {
             self.opened(request).told_solve = true;
             if first {
                 self.rested_on_census(snapshot, &model_path);
+                self.accepted_trial_census(at, snapshot, &model_path, &expected.outcome)?;
             }
             self.sibling_census(opened_at, snapshot, &model_path);
             self.told_solves.push(ToldSolve {
@@ -964,6 +969,34 @@ impl Session {
         for shape in shapes {
             self.reach.reached(shape);
         }
+        Ok(())
+    }
+
+    /// Checks the accepted trial of the solve at `solve`, answered
+    /// `outcome` on snapshot `snapshot` after event `at`, on a core the
+    /// session's factory builds (`accepted_trial`), and counts the check
+    /// where it applied.
+    fn accepted_trial_census(
+        &mut self,
+        at: usize,
+        snapshot: usize,
+        solve: &ModelPath,
+        outcome: &Expect,
+    ) -> Result<(), Mismatch> {
+        let Some(reference) = self.references[snapshot].as_ref() else {
+            unreachable!("check 1 answered the solve with the snapshot's reference")
+        };
+        let model = &self.models[snapshot];
+        let checked = accepted_trial::check(model, reference, solve, outcome, self.make_core);
+        let Some(checked) = checked else {
+            return Ok(());
+        };
+        checked.map_err(|unaccepted| Mismatch::AcceptedTrial {
+            event: at,
+            snapshot,
+            unaccepted,
+        })?;
+        self.reach.reached(Shape::AcceptedTrialChecked);
         Ok(())
     }
 
