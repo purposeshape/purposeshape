@@ -35,7 +35,7 @@ import {
   formatFailures,
   observeThenExtras,
 } from "./railLengtheningGate.mjs";
-import { formatRunSummary, summarizeRailGateRun } from "./railLengtheningRun.mjs";
+import { formatRunSummary, summarizeRailGateRun, untestedReadings } from "./railLengtheningRun.mjs";
 
 type Failure = { gate: string; tool: string; field?: string; observed: unknown; expected?: unknown };
 type Verdict = { ok: boolean; failures: Failure[] };
@@ -176,6 +176,33 @@ function liveShapedRun(perturb: Perturbation = {}): Graded[] {
   ];
 }
 
+/** One phase per never-tested kind, each the only kind its verdict carries. */
+const NEVER_TESTED_PHASES: [string, () => Graded][] = [
+  [
+    "outage",
+    // reify_save_file answering in-band inside B2's extras.
+    () =>
+      graded("p", "after-y-rail", () => ({
+        ...sourceCanonical()(),
+        sourceCanonical: { ...sourceCanonical()().sourceCanonical, saveFile: { error: "no active file" } },
+      })),
+  ],
+  ["shape", () => graded("p", "baseline", () => ({ ...fieldCoverage()(), source: "" }))],
+  ["vacuity", () => graded("p", "baseline", fieldCoverage(), { meshCount: 0 })],
+  ["subject", () => graded("p", "baseline", fieldCoverage(), { activeFile: "/tmp/x/dev_capstan.ri" })],
+];
+
+/** A phase whose extras were passed in the disarmed spelling: a plain object where a thunk belongs. */
+async function readOrderPhase(): Promise<Graded> {
+  const extraction = extractGateInputs(payloadsFor("baseline")) as { inputs: Record<string, unknown> };
+  const inputs = (await observeThenExtras(() => extraction.inputs, fieldCoverage()() as never)) as Record<
+    string,
+    unknown
+  >;
+  const verdict = checkRailLengtheningGate({ ...inputs, requires: ["fieldCoverage"] }) as Verdict;
+  return { label: "p", inputs, verdict };
+}
+
 const summarize = (graded: unknown) => summarizeRailGateRun(graded) as RunSummary;
 const rowsOf = (summary: RunSummary) => summary.phases.map((p) => [p.label, p.rows]);
 
@@ -277,19 +304,7 @@ describe("summarizeRailGateRun — (d) each failure kind lands on its row", () =
     }
   });
 
-  it.each([
-    [
-      "outage",
-      () =>
-        graded("p", "after-y-rail", () => ({
-          ...sourceCanonical()(),
-          sourceCanonical: { ...sourceCanonical()().sourceCanonical, saveFile: { error: "no active file" } },
-        })),
-    ],
-    ["shape", () => graded("p", "baseline", () => ({ ...fieldCoverage()(), source: "" }))],
-    ["vacuity", () => graded("p", "baseline", fieldCoverage(), { meshCount: 0 })],
-    ["subject", () => graded("p", "baseline", fieldCoverage(), { activeFile: "/tmp/x/dev_capstan.ri" })],
-  ])("a never-tested `%s` makes EVERY row of the phase 'untested', never 'pass'", (kind, build) => {
+  it.each(NEVER_TESTED_PHASES)("a never-tested `%s` makes EVERY row of the phase 'untested', never 'pass'", (kind, build) => {
     const phase = build();
     expect(new Set(phase.verdict.failures.map((f) => f.gate))).toEqual(new Set([kind]));
     const { rows } = summarize([phase]).phases[0]!;
@@ -298,12 +313,9 @@ describe("summarizeRailGateRun — (d) each failure kind lands on its row", () =
   });
 
   it("a never-tested `read-order` makes every row 'untested' too", async () => {
-    const extraction = extractGateInputs(payloadsFor("baseline")) as { inputs: Record<string, unknown> };
-    // The disarmed spelling: a plain object where a thunk belongs.
-    const inputs = await observeThenExtras(() => extraction.inputs, fieldCoverage()() as never);
-    const verdict = checkRailLengtheningGate({ ...inputs, requires: ["fieldCoverage"] }) as Verdict;
-    expect(verdict.failures.map((f) => f.gate)).toContain("read-order");
-    const { rows } = summarize([{ label: "p", inputs, verdict }]).phases[0]!;
+    const phase = await readOrderPhase();
+    expect(phase.verdict.failures.map((f) => f.gate)).toContain("read-order");
+    const { rows } = summarize([phase]).phases[0]!;
     expect(Object.values(rows).every((v) => v === "untested")).toBe(true);
   });
 
@@ -364,6 +376,87 @@ describe("summarizeRailGateRun — (e) never throws, and reports junk rather tha
       expect(Array.isArray(lines)).toBe(true);
       expect((lines as unknown[]).every((l) => typeof l === "string")).toBe(true);
     }
+  });
+});
+
+describe("untestedReadings — the one classification that stops a live run", () => {
+  const stopsOn = (failures: unknown) => untestedReadings(failures) as unknown[];
+
+  /** A violation of B1 beside an in-band outage on the extras' own engine_state read. */
+  const extrasEngineStateOutage = () =>
+    graded("p", "baseline", fieldCoverage({ error: "engine_state went away" }), { freshness: "pending" });
+
+  it("returns nothing for any phase of the measured printer_v01 run: a tested violation never stops it", () => {
+    for (const phase of liveShapedRun({ freshness: "pending" })) {
+      expect(phase.verdict.failures.length).toBeGreaterThan(0);
+      expect(stopsOn(phase.verdict.failures)).toEqual([]);
+    }
+  });
+
+  it("returns an in-band outage inside the EXTRAS, and not the stale records beside it", () => {
+    const { verdict } = extrasEngineStateOutage();
+    const gates = new Set(verdict.failures.map((f) => f.gate));
+    expect(gates).toEqual(new Set(["outage", "stale"]));
+    expect(stopsOn(verdict.failures)).toEqual([
+      expect.objectContaining({ gate: "outage", tool: "engine_state" }),
+    ]);
+  });
+
+  it("returns reify_save_file's in-band outage inside B2's extras", () => {
+    const [, build] = NEVER_TESTED_PHASES.find(([kind]) => kind === "outage")!;
+    const { verdict } = build();
+    expect(stopsOn(verdict.failures)).toEqual([
+      expect.objectContaining({ gate: "outage", tool: "reify_save_file" }),
+    ]);
+  });
+
+  it("returns a read-order spelling problem's record", async () => {
+    const { verdict } = await readOrderPhase();
+    expect(stopsOn(verdict.failures)).toContainEqual(expect.objectContaining({ gate: "read-order" }));
+  });
+
+  it.each(NEVER_TESTED_PHASES)("returns a never-tested `%s` verdict's own records", (kind, build) => {
+    const { verdict } = build();
+    const stops = stopsOn(verdict.failures);
+    expect(stops.length).toBeGreaterThan(0);
+    expect(stops).toEqual(verdict.failures.filter((f) => f.gate === kind));
+  });
+
+  it("AGREES with the fold: it stops a phase exactly when every one of its rows is 'untested'", async () => {
+    const phases: Graded[] = [
+      ...liveShapedRun(),
+      ...liveShapedRun({ freshness: "pending" }),
+      extrasEngineStateOutage(),
+      ...NEVER_TESTED_PHASES.map(([, build]) => build()),
+      await readOrderPhase(),
+    ];
+    const outcomes = phases.map((phase) => {
+      const stops = stopsOn(phase.verdict.failures).length > 0;
+      const rows = Object.values(summarize([phase]).phases[0]!.rows);
+      expect(rows.length).toBeGreaterThan(0);
+      expect(stops).toBe(rows.every((v) => v === "untested"));
+      return stops;
+    });
+    // Both answers occur, so the agreement is not vacuous.
+    expect(new Set(outcomes)).toEqual(new Set([true, false]));
+  });
+
+  it.each([
+    ["null", null],
+    ["a number", 42],
+    ["an object", { gate: "outage" }],
+  ])("returns [] for %s, never throwing", (_name, arg) => {
+    expect(stopsOn(arg)).toEqual([]);
+  });
+
+  it("returns a junk entry rather than skipping it: an unrecognised record is evidence about no row", () => {
+    const junk = [null, "outage", { gate: "no-such-gate", tool: "x", observed: 1 }];
+    const tested = extrasEngineStateOutage().verdict.failures.filter((f) => f.gate === "stale");
+    expect(tested.length).toBeGreaterThan(0);
+    const input = [...tested, ...junk];
+    const out = stopsOn(input);
+    expect(out).toEqual(junk);
+    expect(out).not.toBe(input);
   });
 });
 
