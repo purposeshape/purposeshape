@@ -7,6 +7,7 @@
 //! What it covers, its bounds and how to read a failure:
 //! .claude/skills/eval-core-snapshot-function/SKILL.md.
 
+mod account;
 mod driver;
 mod families;
 mod family;
