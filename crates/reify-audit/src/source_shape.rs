@@ -15,8 +15,9 @@
 //! shapes count as test-only, is a policy const each detector names; every
 //! other rule is shared.
 //!
-//! Imports only the two leaf modules `scan_util` and `comment_lex`, so every
-//! detector can import it without forming a module cycle.
+//! Its production code imports only the leaf module `comment_lex`, so every
+//! detector can import it without forming a module cycle; its tests also read
+//! the leaf `scan_util::allow_marker_body` for the divergence pin.
 
 use std::borrow::Cow;
 use std::ops::Range;
@@ -211,11 +212,10 @@ impl TestRegionPolicy {
 /// jcodemunch's declaration suppression.
 ///
 /// PDOCCOVER is deliberately narrow: a broader match would blank a production
-/// `*_NAMES` registry that sits behind an ordinary feature gate. For
-/// jcodemunch's suppression this is exactly the set its `cfg(test)` substring
-/// test matched on every live attribute line, so adopting it changes no
-/// output, while a broader policy would newly suppress symbols under
-/// `any(test, feature = …)` gates with no finding behind the change.
+/// `*_NAMES` registry that sits behind an ordinary feature gate. jcodemunch's
+/// suppression is narrow for the same reason: an `any(test, feature = …)`
+/// symbol is built whenever the feature is on, so suppressing it would hide
+/// code a production build can carry.
 pub const TEST_ONLY_STRICT: TestRegionPolicy = TestRegionPolicy {
     admitted: &[CfgGate::Test],
 };
@@ -230,7 +230,7 @@ pub const TEST_ONLY_STRICT: TestRegionPolicy = TestRegionPolicy {
 ///   nothing.
 /// - `feature = "test…"` is excluded: a feature-gated body can be present in a
 ///   production build. The tree carries 44 `#[cfg(feature = "test-fixtures")]`
-///   gates (measured 2026-12-13; PDIAG's own doc had said 38).
+///   gates (measured 2026-12-13).
 pub const TEST_OR_ANY_TEST: TestRegionPolicy = TestRegionPolicy {
     admitted: &[CfgGate::Test, CfgGate::AnyWithTest],
 };
@@ -422,6 +422,7 @@ impl<'a> CodeLine<'a> {
 
     /// The line's comment text: the non-code spans, delimiters included,
     /// joined by one space; empty when the line has none.
+    // G-allow: consumed by PLINECITE's comment-leader reader, owned by task #8822, which reads each line cite's comment text through it
     pub fn comment(&self) -> &str {
         &self.comment
     }
