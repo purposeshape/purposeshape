@@ -3,20 +3,23 @@
 //! snapshot, the first request and the moves and demands both gate files
 //! (`gate`, `gate_runs`) build their walks from.
 
-use super::family::{DemandId, Family, Rule, SnapshotNo};
+use super::family::{Asks, DemandId, Family, Rule, SnapshotNo};
 use super::moves::{Move, On, RequestNo, Step, in_words};
 use super::reached::{Count, Reached};
 use super::sessions::{Walk, walk_judging_runs};
 
 /// A walk, the counts it must reach above zero, the rules counted on its
-/// family that it must see fail, and the most moves after the setup of a
+/// family that it must see fail, the most moves after the setup of a
 /// session whose runs are logged and judged, which is the walk's longest
-/// unless the walk says otherwise.
+/// unless the walk says otherwise, and whether `one_longer` made it, so
+/// that a gate walk shorter than it, its gate twin, is held to the same
+/// counts and rules.
 pub(crate) struct GateWalk {
     pub(crate) walk: Walk,
     required: Vec<Count>,
     failing: Vec<Rule>,
     runs_judged: usize,
+    lengthened: bool,
 }
 
 /// The counts every walk reaches.
@@ -30,6 +33,7 @@ impl GateWalk {
             walk,
             required: [&EVERY_WALK[..], required].concat(),
             failing: Vec::new(),
+            lengthened: false,
         }
     }
 
@@ -61,6 +65,7 @@ impl GateWalk {
         Self {
             walk,
             runs_judged: self.runs_judged + 1,
+            lengthened: true,
             ..self
         }
     }
@@ -68,43 +73,78 @@ impl GateWalk {
     /// The parts of the walk whose first move after the setup opens a
     /// request for the demand under `label`, one per budget, each judging
     /// the runs as far as the walk. Each is held only to the counts every
-    /// walk reaches; why that loses nothing:
+    /// walk reaches, and to no failing rule: it drops the walk's required
+    /// counts and failing rules. That loses nothing only for a walk made
+    /// longer, whose gate twin is held to them; why:
     /// .claude/skills/eval-core-snapshot-function/SKILL.md, "Run it".
     ///
     /// # Panics
     ///
-    /// Unless the walk has a first move and judges the runs of a session
-    /// that makes one, every move offered first is an open, and one opens
-    /// the demand: only then do the parts by demand cover the walk but its
-    /// session of no move.
+    /// Unless `one_longer` made the walk; it judges the runs of a session
+    /// that makes a move; every move offered first is an open; and one opens
+    /// the demand. Only then do the parts by demand cover the walk but its
+    /// session of no move, and lose nothing.
     pub(crate) fn opening(self, label: &str) -> Vec<GateWalk> {
-        let walk = self.label();
+        let named = self.label();
         assert!(
-            self.walk.longest >= 1,
-            "{walk}: no session makes a move, so none is split by opening {label}"
+            self.lengthened,
+            "{named}: not made longer, so no gate twin holds the counts and failing rules \
+             its parts opening {label} would drop"
         );
         assert!(
             self.runs_judged >= 1,
-            "{walk}: its runs are judged only in the session of no move, which no part \
+            "{named}: its runs are judged only in the session of no move, which no part \
              opening {label} plays"
         );
         let demand = self.walk.family.demand_labelled(label);
-        let first = self.walk.offered_after_setup();
-        let not_open = first.iter().find(|step| !matches!(step, Move::Open { .. }));
-        assert!(
-            not_open.is_none(),
-            "{walk}: a move offered first is not an open, so the parts opening {label} and \
-             the other demands do not cover the walk: {not_open:?}"
-        );
-        let opening = first
-            .into_iter()
-            .filter(|step| matches!(step, Move::Open { demand: opened, .. } if *opened == demand));
-        let parts: Vec<GateWalk> = opening.map(|step| self.part_after(step)).collect();
+        let first = self.first_opens().into_iter();
+        let opening = first.filter(|(_, opened)| *opened == demand);
+        let parts: Vec<GateWalk> = opening.map(|(step, _)| self.part_after(step)).collect();
         assert!(
             !parts.is_empty(),
-            "{walk}: no move offered first opens {label}"
+            "{named}: no move offered first opens {label}"
         );
         parts
+    }
+
+    /// The labels of the demands the moves offered first open, each once,
+    /// in the order offered: the labels `opening` splits the walk by.
+    ///
+    /// # Panics
+    ///
+    /// If a move offered first is not an open.
+    pub(crate) fn demands_opened_first(&self) -> Vec<&'static str> {
+        let mut labels = Vec::new();
+        for (_, demand) in self.first_opens() {
+            let label = self.walk.family.asked(Asks::Demand(demand));
+            if !labels.contains(&label) {
+                labels.push(label);
+            }
+        }
+        labels
+    }
+
+    /// The moves offered first after the setup, each with the demand it
+    /// opens.
+    ///
+    /// # Panics
+    ///
+    /// If one is not an open: then the parts by the demand opened first do
+    /// not cover the walk.
+    fn first_opens(&self) -> Vec<(Move, DemandId)> {
+        let first = self.walk.offered_after_setup().into_iter();
+        let opens = first.map(|step| match step {
+            Move::Open { demand, .. } => Ok((step, demand)),
+            not_open => Err(not_open),
+        });
+        let opens: Result<Vec<_>, Move> = opens.collect();
+        opens.unwrap_or_else(|step| {
+            let named = self.label();
+            panic!(
+                "{named}: a move offered first is not an open, so the parts by the demand \
+                 opened first do not cover the walk: {step:?}"
+            )
+        })
     }
 
     /// The part of the walk whose sessions start with the setup and then
@@ -128,6 +168,7 @@ impl GateWalk {
             required: EVERY_WALK.to_vec(),
             failing: Vec::new(),
             runs_judged: self.runs_judged - 1,
+            lengthened: false,
         }
     }
 
@@ -201,9 +242,11 @@ mod tests {
     use super::{FIRST, GateWalk, open};
     use crate::snapshot_function::families::two_cells_apart;
     use crate::snapshot_function::family::Rule;
+    use crate::snapshot_function::gate;
     use crate::snapshot_function::moves::{Alphabet, On};
     use crate::snapshot_function::reached::{Count, Reached};
     use crate::snapshot_function::sessions::{Walk, walk, walk_judging_runs};
+    use crate::snapshot_function_wider::{AS_REQUESTS_OPENED_FIRST, WITH_BUDGETS_OPENED_FIRST};
 
     /// The gate's budgets walk of two cells apart, at most two requests
     /// live, of sessions of up to `longest` moves.
@@ -228,8 +271,8 @@ mod tests {
         let empty = walk(&two_cells_apart_with_budgets(0)).expect("the walk passes");
         let mut parts = Vec::new();
         for label in ["[x]", "[y]", "[x, y]"] {
-            let whole = GateWalk::new(two_cells_apart_with_budgets(2), &[]);
-            parts.extend(whole.runs_judged_one_move_shorter().opening(label));
+            let whole_walk = GateWalk::new(two_cells_apart_with_budgets(1), &[]).one_longer();
+            parts.extend(whole_walk.runs_judged_one_move_shorter().opening(label));
         }
         assert_eq!(parts.len(), 15, "three demands, five budgets each");
         let parts: Vec<Reached> = parts.iter().map(GateWalk::walked).collect();
@@ -256,27 +299,84 @@ mod tests {
             let parts: u64 = parts.iter().map(of).sum();
             (of(whole), of(empty), parts)
         };
-        let (walk, no_move, split) = three(|reached| reached.times_judged(Rule::R0));
-        let judged = format!("whole {walk}, session of no move {no_move}, parts {split}");
-        assert!(walk > 0, "R0 judged ({judged}): the walk holds requests");
+        let (in_walk, no_move, split) = three(|reached| reached.times_judged(Rule::R0));
+        let judged = format!("whole {in_walk}, session of no move {no_move}, parts {split}");
+        assert!(in_walk > 0, "R0 judged ({judged}): the walk holds requests");
         assert!(
-            no_move + split >= walk,
+            no_move + split >= in_walk,
             "R0 judged ({judged}): the split judged it less"
         );
-        let (walk, no_move, split) = three(|reached| reached.failed(Rule::R0));
-        let failed = format!("whole {walk}, session of no move {no_move}, parts {split}");
-        assert_eq!(walk > 0, no_move + split > 0, "R0 failed ({failed})");
+        let (in_walk, no_move, split) = three(|reached| reached.failed(Rule::R0));
+        let failed = format!("whole {in_walk}, session of no move {no_move}, parts {split}");
+        assert_eq!(in_walk > 0, no_move + split > 0, "R0 failed ({failed})");
+    }
+
+    /// The merge gate does not run `snapshot_function_wider`, so it checks
+    /// here, without walking, that each walk that module walks in parts has
+    /// a test for every demand its first move opens: a demand added to the
+    /// family would otherwise leave the sessions opening it unwalked there.
+    /// The first moves of a wider walk are its gate twin's: `one_longer`
+    /// keeps the family, the alphabet and the setup.
+    #[test]
+    fn each_wider_walk_walked_in_parts_has_a_test_for_every_demand_its_first_move_opens() {
+        let walked_in_parts = [
+            (
+                gate::two_cells_one_reading_the_other_as_requests(),
+                &AS_REQUESTS_OPENED_FIRST[..],
+            ),
+            (
+                gate::two_cells_apart_with_budgets(),
+                &WITH_BUDGETS_OPENED_FIRST[..],
+            ),
+        ];
+        for (gate_twin, tested) in walked_in_parts {
+            let named = gate_twin.label();
+            let mut opened = gate_twin.demands_opened_first();
+            opened.sort_unstable();
+            let mut tested = tested.to_vec();
+            tested.sort_unstable();
+            assert_eq!(
+                opened, tested,
+                "{named}: the demands opened first, and tested"
+            );
+        }
     }
 
     #[test]
     #[should_panic(expected = "a move offered first is not an open")]
     fn a_walk_whose_first_moves_are_not_all_opens_is_not_split_by_the_demand_opened() {
-        let walk = two_cells_apart_with_budgets(2);
+        let walk = two_cells_apart_with_budgets(1);
         let x = walk.family.demand_labelled("[x]");
         let walk = Walk {
             setup: vec![open(On::Held(FIRST), x)],
             ..walk
         };
-        let _parts = GateWalk::new(walk, &[]).opening("[y]");
+        let _parts = GateWalk::new(walk, &[]).one_longer().opening("[y]");
+    }
+
+    #[test]
+    #[should_panic(expected = "not made longer, so no gate twin holds the counts")]
+    fn a_gate_walk_is_not_split() {
+        let _parts = GateWalk::new(two_cells_apart_with_budgets(2), &[]).opening("[x]");
+    }
+
+    #[test]
+    #[should_panic(expected = "its runs are judged only in the session of no move")]
+    fn a_walk_judging_the_runs_of_no_move_alone_is_not_split() {
+        let wider = GateWalk::new(two_cells_apart_with_budgets(0), &[]).one_longer();
+        let _parts = wider.runs_judged_one_move_shorter().opening("[x]");
+    }
+
+    #[test]
+    #[should_panic(expected = "no move offered first opens [y]")]
+    fn a_walk_is_not_split_by_a_demand_its_first_move_never_opens() {
+        let walk = two_cells_apart_with_budgets(1);
+        let x = walk.family.demand_labelled("[x]");
+        let alphabet = Alphabet {
+            demands: vec![x],
+            ..walk.alphabet
+        };
+        let walk = Walk { alphabet, ..walk };
+        let _parts = GateWalk::new(walk, &[]).one_longer().opening("[y]");
     }
 }

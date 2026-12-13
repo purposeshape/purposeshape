@@ -60,13 +60,27 @@ fn two_cells_one_reading_the_other_walked_four_snapshots_deep() {
         .walked();
 }
 
+/// The demands the first move of two cells one reading the other as
+/// requests opens: one test below walks the parts opening each. The merge
+/// gate does not run this module, so a test of `gate_walk`, which it does
+/// run, holds the list to the demands the walk's first move opens.
+pub(crate) const AS_REQUESTS_OPENED_FIRST: [&str; 4] = [X, Y, X_AND_Y, NOTHING];
+
+/// The same for two cells apart with budgets.
+pub(crate) const WITH_BUDGETS_OPENED_FIRST: [&str; 3] = [X, Y, X_AND_Y];
+
+const X: &str = "[x]";
+const Y: &str = "[y]";
+const X_AND_Y: &str = "[x, y]";
+const NOTHING: &str = "[]";
+
 #[test]
 #[ignore = "wider snapshot-function walk, minutes of CPU: the offline deep-test lane runs it, or run it with --ignored"]
 fn two_cells_one_reading_the_other_walked_as_requests_opening_x() {
-    let whole = two_cells_one_reading_the_other_as_requests()
+    let wider = two_cells_one_reading_the_other_as_requests()
         .one_longer()
         .runs_judged_one_move_shorter();
-    for part in whole.opening("[x]") {
+    for part in wider.opening(X) {
         part.walked();
     }
 }
@@ -74,10 +88,10 @@ fn two_cells_one_reading_the_other_walked_as_requests_opening_x() {
 #[test]
 #[ignore = "wider snapshot-function walk, minutes of CPU: the offline deep-test lane runs it, or run it with --ignored"]
 fn two_cells_one_reading_the_other_walked_as_requests_opening_y() {
-    let whole = two_cells_one_reading_the_other_as_requests()
+    let wider = two_cells_one_reading_the_other_as_requests()
         .one_longer()
         .runs_judged_one_move_shorter();
-    for part in whole.opening("[y]") {
+    for part in wider.opening(Y) {
         part.walked();
     }
 }
@@ -85,10 +99,10 @@ fn two_cells_one_reading_the_other_walked_as_requests_opening_y() {
 #[test]
 #[ignore = "wider snapshot-function walk, minutes of CPU: the offline deep-test lane runs it, or run it with --ignored"]
 fn two_cells_one_reading_the_other_walked_as_requests_opening_x_and_y() {
-    let whole = two_cells_one_reading_the_other_as_requests()
+    let wider = two_cells_one_reading_the_other_as_requests()
         .one_longer()
         .runs_judged_one_move_shorter();
-    for part in whole.opening("[x, y]") {
+    for part in wider.opening(X_AND_Y) {
         part.walked();
     }
 }
@@ -96,10 +110,10 @@ fn two_cells_one_reading_the_other_walked_as_requests_opening_x_and_y() {
 #[test]
 #[ignore = "wider snapshot-function walk, minutes of CPU: the offline deep-test lane runs it, or run it with --ignored"]
 fn two_cells_one_reading_the_other_walked_as_requests_opening_nothing() {
-    let whole = two_cells_one_reading_the_other_as_requests()
+    let wider = two_cells_one_reading_the_other_as_requests()
         .one_longer()
         .runs_judged_one_move_shorter();
-    for part in whole.opening("[]") {
+    for part in wider.opening(NOTHING) {
         part.walked();
     }
 }
@@ -107,10 +121,10 @@ fn two_cells_one_reading_the_other_walked_as_requests_opening_nothing() {
 #[test]
 #[ignore = "wider snapshot-function walk, minutes of CPU: the offline deep-test lane runs it, or run it with --ignored"]
 fn two_cells_apart_walked_with_budgets_opening_x() {
-    let whole = two_cells_apart_with_budgets()
+    let wider = two_cells_apart_with_budgets()
         .one_longer()
         .runs_judged_one_move_shorter();
-    for part in whole.opening("[x]") {
+    for part in wider.opening(X) {
         part.walked();
     }
 }
@@ -118,10 +132,10 @@ fn two_cells_apart_walked_with_budgets_opening_x() {
 #[test]
 #[ignore = "wider snapshot-function walk, minutes of CPU: the offline deep-test lane runs it, or run it with --ignored"]
 fn two_cells_apart_walked_with_budgets_opening_y() {
-    let whole = two_cells_apart_with_budgets()
+    let wider = two_cells_apart_with_budgets()
         .one_longer()
         .runs_judged_one_move_shorter();
-    for part in whole.opening("[y]") {
+    for part in wider.opening(Y) {
         part.walked();
     }
 }
@@ -129,10 +143,10 @@ fn two_cells_apart_walked_with_budgets_opening_y() {
 #[test]
 #[ignore = "wider snapshot-function walk, minutes of CPU: the offline deep-test lane runs it, or run it with --ignored"]
 fn two_cells_apart_walked_with_budgets_opening_x_and_y() {
-    let whole = two_cells_apart_with_budgets()
+    let wider = two_cells_apart_with_budgets()
         .one_longer()
         .runs_judged_one_move_shorter();
-    for part in whole.opening("[x, y]") {
+    for part in wider.opening(X_AND_Y) {
         part.walked();
     }
 }
