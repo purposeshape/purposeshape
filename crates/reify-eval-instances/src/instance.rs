@@ -144,8 +144,8 @@ pub(crate) struct InstanceKind;
 /// An instance: which declaration of its name it is, whether it is a
 /// root, what its definition's table declares, what the table written in
 /// its braces declares, the guard cells of its arguments among the
-/// braces', the parameters its declarer gave an argument, what its value
-/// reads, its solve, and, for a purpose instance, its subjects.
+/// braces', the parameters its declarer gave an argument, its definition,
+/// its solve, and, for a purpose instance, its subjects.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct PresentInstance {
     position: Position,
@@ -153,7 +153,7 @@ pub(crate) struct PresentInstance {
     own: Declared,
     braces: Declared,
     given: Vec<Given>,
-    as_value: AsValueReads,
+    definition: DefinitionName,
     solve: Solve,
     subjects: SubjectNames,
 }
@@ -259,7 +259,9 @@ impl Kind for InstanceKind {
             return Some(declarations::arguments_verdict(&out.given));
         }
         if *step == step_map::as_value() {
-            return Some(declarations::as_value(&out.as_value));
+            return Some(declarations::as_value(
+                &out.own.as_value_reads(&out.definition),
+            ));
         }
         if *step == step_map::problem() {
             return Some(declarations::problem(out.position));
@@ -272,10 +274,7 @@ impl Kind for InstanceKind {
             } = out.solve;
             return Some(declarations::solves(kind, given, in_braces));
         }
-        if let Some(query) = STRUCTURAL_QUERIES
-            .into_iter()
-            .find(|query| *step == step_map::structural_query(*query))
-        {
+        if let Some(query) = step_map::structural_query_of(step) {
             return Some(declarations::member_values(&out.own.member_values(query)));
         }
         if let Some(k) = step_map::purpose_index(step) {
@@ -338,7 +337,6 @@ impl Kind for InstanceKind {
             step_map::problem(),
             step_map::solves(),
         ];
-        let queries = STRUCTURAL_QUERIES.map(step_map::structural_query);
         let constrained = out
             .own
             .members
@@ -354,17 +352,10 @@ impl Kind for InstanceKind {
             .chain(out.guard_steps())
             .chain(out.auto_steps())
             .chain(fixed)
-            .chain(queries)
+            .chain(step_map::structural_query_steps())
             .chain(constrained)
     }
 }
-
-/// The structural queries every instance answers, each a member list.
-const STRUCTURAL_QUERIES: [InstanceQuery; 3] = [
-    InstanceQuery::Children,
-    InstanceQuery::Members,
-    InstanceQuery::Descendants,
-];
 
 impl PresentInstance {
     /// What the instance's summary reads.
@@ -596,15 +587,7 @@ impl Written<'_> {
                     })
                 })
                 .unwrap_or_default(),
-            as_value: AsValueReads {
-                definition: self.definition.clone(),
-                parameters: own
-                    .members
-                    .iter()
-                    .filter(|member| member.is_parameter())
-                    .map(|member| member.name().clone())
-                    .collect(),
-            },
+            definition: self.definition.clone(),
             solve: Solve {
                 kind: member_kinds.solves(),
                 given: self.given_solves,
@@ -688,6 +671,20 @@ impl Declared {
                     .map(|contained| (member.name(), contained))
             }),
         )
+    }
+
+    /// What the value of an instance of `definition` with these members
+    /// reads: `definition`, and each parameter, in declaration order.
+    fn as_value_reads(&self, definition: &DefinitionName) -> AsValueReads {
+        AsValueReads {
+            definition: definition.clone(),
+            parameters: self
+                .members
+                .iter()
+                .filter(|member| member.is_parameter())
+                .map(|member| member.name().clone())
+                .collect(),
+        }
     }
 
     /// The member `name`, at `place`, under its guards.
@@ -1255,6 +1252,15 @@ mod tests {
                 "at_root {at_root}"
             );
         }
+        let plate = declarations::as_value(&AsValueReads {
+            definition: in_entry("Plate"),
+            parameters: vec![name("t"), name("thin")],
+        });
+        assert_eq!(
+            InstanceKind::declares(&instance_of_p(), &step_map::as_value()),
+            Some(plate),
+            "nothing the braces write"
+        );
     }
 
     /// The name `x`, a parameter where `on` holds and a `let` where it does
