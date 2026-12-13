@@ -18,14 +18,17 @@
 //! The definition a read's object is a value of is found as the reference
 //! walk finds it, through the member tables, wherever the object starts at a
 //! reference: a member's value type binds in the module that wrote it, which
-//! for an inherited member is its trait's. Any other object (a value the
-//! expression makes, a binder's value) is a value of its type in the tree's
-//! text: the unit's, or for a function's body the module that declares the
+//! for an inherited member is its trait's. A quantifier's variable, while its
+//! predicate is walked, is a value of the definition its collection's walk
+//! ends at the values of, so a binder over an inherited member reads its
+//! trait module's definition. Any other object (a value the expression makes,
+//! a binder over anything else) is a value of its type in the tree's text:
+//! the unit's, or for a function's body the module that declares the
 //! function.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
-use reify_core::{DefinitionName, Diagnostic, ModuleName, SourceSpan};
+use reify_core::{DefinitionName, Diagnostic, ModuleName, SourceSpan, ValueCellId};
 use reify_ir::{CompiledExpr, CompiledExprKind, CompiledFunction, Value};
 
 use crate::reached_functions::Reached;
@@ -41,11 +44,7 @@ pub(crate) fn private_lets(
     tables: &impl Tables,
     reports: &mut ForbiddenReads<'_>,
 ) {
-    let mut values = Values {
-        references: standings,
-        text: roots.text,
-        tables,
-    };
+    let mut values = Values::new(standings, roots.text, tables);
     values.read_members(tree, &mut |member, definition| {
         reports.private_let(member, definition)
     });
@@ -83,11 +82,7 @@ impl WalkedFunctions {
                 read_in: None,
                 diagnostics: &mut self.reports,
             };
-            let mut values = Values {
-                references: &no_references,
-                text: declaring.name(),
-                tables,
-            };
+            let mut values = Values::new(&no_references, declaring.name(), tables);
             let owner = declaring.instance_function_owner(function);
             let mut report = |member: &str, definition: &DefinitionName| {
                 if owner.as_ref() != Some(definition) {
@@ -117,14 +112,25 @@ fn body(function: &CompiledFunction) -> impl Iterator<Item = &CompiledExpr> {
 }
 
 /// What the objects of a tree stand at: a tree whose references stand at
-/// `references`, written in the module `text`.
+/// `references`, written in the module `text`, and the quantifier variables
+/// bound where the walk is.
 struct Values<'v, T> {
     references: &'v EndStandings,
+    binders: HashMap<ValueCellId, Standing>,
     text: Option<&'v ModuleName>,
     tables: &'v T,
 }
 
-impl<T: Tables> Values<'_, T> {
+impl<'v, T: Tables> Values<'v, T> {
+    fn new(references: &'v EndStandings, text: Option<&'v ModuleName>, tables: &'v T) -> Self {
+        Self {
+            references,
+            binders: HashMap::new(),
+            text,
+            tables,
+        }
+    }
+
     /// Give `report` each member read of `node`'s tree that reads a `let`
     /// that is not `pub`, with the definition whose `let` it is.
     fn read_members(
@@ -141,14 +147,42 @@ impl<T: Tables> Values<'_, T> {
         {
             report(member, &definition);
         }
-        node.for_each_child(&mut |child| self.read_members(child, report));
+        match &node.kind {
+            CompiledExprKind::Quantifier {
+                variable_id,
+                collection,
+                predicate,
+                ..
+            } => {
+                self.read_members(collection, report);
+                let element = match self.standing(collection) {
+                    Standing::Values(definition) => Some(Standing::Value(definition)),
+                    _ => None,
+                };
+                let shadowed = self.bind(variable_id, element);
+                self.read_members(predicate, report);
+                self.bind(variable_id, shadowed);
+            }
+            _ => node.for_each_child(&mut |child| self.read_members(child, report)),
+        }
+    }
+
+    /// Bind the quantifier variable `id` to `standing`, or unbind it, so it
+    /// stands at its type; what it was bound to.
+    fn bind(&mut self, id: &ValueCellId, standing: Option<Standing>) -> Option<Standing> {
+        match standing {
+            Some(standing) => self.binders.insert(id.clone(), standing),
+            None => self.binders.remove(id),
+        }
     }
 
     /// What `expr` stands at: from a reference, its walk's end, then one
     /// step per member read or element taken from it; otherwise its type.
     fn standing(&self, expr: &CompiledExpr) -> Standing {
         let from_reference = match &expr.kind {
-            CompiledExprKind::ValueRef(id) => self.references.get(id).cloned(),
+            CompiledExprKind::ValueRef(id) => {
+                self.binders.get(id).or_else(|| self.references.get(id)).cloned()
+            }
             CompiledExprKind::IndexAccess { object, .. } => {
                 match (self.standing(object), member_read(expr)) {
                     (Standing::Values(definition), _) => Some(Standing::Value(definition)),
