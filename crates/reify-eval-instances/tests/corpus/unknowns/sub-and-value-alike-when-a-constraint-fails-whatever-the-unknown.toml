@@ -1,9 +1,12 @@
-tests = "an instance whose constraint is violated whatever its owner's unknown is answers alike whether the owner holds it as a sub or makes it as a structure value: the unknown is decided alike, and the constraint is violated in both."
-rule = "Leo's word of 2026-12-01 (\"The two forms must answer the same\"); Part 6.1 (\"It makes no difference how the instance holding the constraint came to exist\")."
-provenance = "the note Leo's word of 2026-12-01 added to task 10655 (instances-on-the-core μ₁), from the /team session on which undecided questions to answer now; the model is the one that note gives."
+tests = "an instance whose constraint is violated whatever its owner's unknown is answers alike whether the owner holds it as a sub or makes it as a structure value: the unknown is decided alike, and the constraint is violated in both. Solve catalogue entry `unknown-decided-beside-part-broken-whatever-it-is`: a part whose constraint fails whatever the unknown is leaves the unknown its value, with the fault reported, in the sub form and the value form alike."
+rule = "Leo's word of 2026-12-01 (\"The two forms must answer the same\"); Part 6.1 (\"It makes no difference how the instance holding the constraint came to exist\"). Solve catalogue (docs/prds/solve-on-the-core.corpus.md), `unknown-decided-beside-part-broken-whatever-it-is` and Last part A: Q1, dialog of 2026-12-08: Leo picked \"By source, per constraint (Recommended)\". The option: \"A part broken for a reason the unknown cannot affect leaves the unknown its value, with the fault reported.\" Shown with it: \"both forms `u` = 20 mm with `Plate`'s constraint violated\"."
+provenance = "the note Leo's word of 2026-12-01 added to task 10655 (instances-on-the-core μ₁), from the /team session on which undecided questions to answer now; the model is the one that note gives. Carries the solve catalogue's `unknown-decided-beside-part-broken-whatever-it-is` (from: sitting Q1 model A, the 1 December pair; design draft, table row 1; rulings, \"By building the reference\", shown: \"20 mm with the fault reported\"), turned into this file by the solve plan's leaf α (#11834)."
 needs = ["instance", "constraint", "made", "braces", "unknown", "counts", "measure", "reference", "real-search"]
-answer_basis = "stated: Leo's word of 2026-12-01, \"The essential Is that when the design is broken the user gets told about it in a way that they can't miss. IMO, it's also desirable to have uniformity [...] exactly which way we handle it uniformly matters less as far as I can see.\" So `AsmV.u` is whatever `AsmS.u` is, and `Plate`'s `w >= 2mm`, violated by its default 1 mm whatever `t` is, is violated in each form. Which answer the two forms share is open: the value of `u` and both summaries, owner task 10610, whose solve design takes how a constraint comes to count for a solve as its first item. The braces assignment `t = u` reads the bare name `u`, which Part 4's rule for names in the braces resolves in the writer, so the entry needs `braces`."
-note = "predicted by reading only, under the test solver's rule (the first candidate under which no constraint that depended on the trial is violated, undetermined or failed): in `AsmS` the plate is declared from source, its constraint is not flagged as depending, and 20 mm is taken with one violated verdict; in `AsmV` the plate is declared by the cell `d` after it has read `u`, so the core flags its constraint as depending, every candidate is rejected, and `u` is not decided. That is the difference this entry holds open; it needs `solve-real`, so no test solver has to pass it. Pinned answers the rulings or the specification put in doubt (docs/prds/solve-on-the-core.corpus.md, Last part B): none; Last part A gives its open rows"
+answer_basis = "RULED for the values and the plate's verdicts (solve catalogue, Last part A): `AsmS.u` and `AsmV.u` are \"20 mm (decided); with the searches, within the tolerance the search states\", by 2026-12-08, \"By source, per constraint (Recommended)\" (shown: \"both forms `u` = 20 mm with `Plate`'s constraint violated\"). FOLLOWS from the same: `AsmS/summary` and `AsmV/summary` are \"violated 1, undetermined 0, failed 0 each\", and `AsmS/constraint[0]` and `AsmS/constraint[1]` are satisfied. Leo's word of 2026-12-01, \"The essential Is that when the design is broken the user gets told about it in a way that they can't miss. IMO, it's also desirable to have uniformity [...] exactly which way we handle it uniformly matters less as far as I can see.\", is kept: `AsmV.u` is whatever `AsmS.u` is, and `Plate`'s `w >= 2mm`, violated by its default 1 mm whatever `t` is, is violated in each form. Before that ruling the value of `u` and both summaries were open for #10610, the solve design milestone. The braces assignment `t = u` reads the bare name `u`, which Part 4's rule for names in the braces resolves in the writer, so the entry needs `braces`."
+today = "on the instance layer's test solver, the sub form answers 20 mm with one violated constraint and the value form leaves `u` with no value (sitting Q1; rulings, \"What was measured\", branch `task/solve-design-trial-cost`)."
+note = "predicted by reading only, under the test solver's rule (the first candidate under which no constraint that depended on the trial is violated, undetermined or failed): in `AsmS` the plate is declared from source, its constraint is not flagged as depending, and 20 mm is taken with one violated verdict; in `AsmV` the plate is declared by the cell `d` after it has read `u`, so the core flags its constraint as depending, every candidate is rejected, and `u` is not decided. That is the difference this entry held open; its words wait for the real solve, so no test solver has to pass it. Pinned answers the rulings or the specification put in doubt (docs/prds/solve-on-the-core.corpus.md, Last part B): none; Last part A gives its open rows"
+options_not_picked = "by source, a whole instance at a time: no value in both forms, the report names `Plate`'s `w >= 2mm`. By what the trial used: 20 mm, one violated (sitting Q1 table)."
+candidates_line = { holds = "yes", text = "yes. `AsmS.u`: 10mm, 20mm. `AsmV.u`: 10mm, 20mm. (10 mm breaks `u == 20mm`; 20 mm meets it exactly.)" }
 
 [candidates]
 note = "10 mm breaks `u == 20mm`; 20 mm meets it. Plate's own constraint is violated under both."
@@ -30,12 +33,24 @@ verdict = "violated"
 
 [[expect]]
 path = "AsmS.u"
-open = { owner = 10610 }
+decision = { word = "decided", value = "20 mm" }
+
+[[expect]]
+path = "AsmV.u"
+decision = { word = "decided", value = "20 mm" }
+
+[[expect]]
+path = "AsmS/constraint[0]"
+verdict = "satisfied"
+
+[[expect]]
+path = "AsmS/constraint[1]"
+verdict = "satisfied"
 
 [[expect]]
 path = "AsmS/summary"
-open = { owner = 10610 }
+summary = { violated = 1, undetermined = 0, failed = 0 }
 
 [[expect]]
 path = "AsmV/summary"
-open = { owner = 10610 }
+summary = { violated = 1, undetermined = 0, failed = 0 }

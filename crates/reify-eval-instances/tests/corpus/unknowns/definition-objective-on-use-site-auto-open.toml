@@ -1,9 +1,21 @@
 tests = "`Plate(t: auto)` in a `let` evaluated exactly once compiles and gives the holder an unknown on which `Plate`'s constraint and the holder's constraint both bear."
-rule = "contract Example 11, lines (3) and (4); Part 6.3; Part 12 (Example 11)."
-provenance = "contract Part B Example 11, lines (3), (4); design Part 12 \"Example 11\"."
-needs = ["compile-error", "unknown", "made", "nested-solve"]
-answer_basis = "open. `d.t` is `Asm`'s unknown with `t ≥ 3 mm` and `t > 5 mm` bearing and nothing bounding it above; `Plate`'s `minimize t` does not reach an unknown moved to the use \"unless the solve design says so\" (Part 6.5). So the value of `Asm.d/made[0].t` and the verdict of `Asm/constraint[0]` depend on the solve design: open, owner task 10610 (readings E37). Only compilation is pinned, so the entry runs (readings F, last note)."
+rule = "contract Example 11, lines (3) and (4); Part 6.3; Part 12 (Example 11). Solve catalogue (docs/prds/solve-on-the-core.corpus.md), Last part A: 2026-12-09, \"Yes: 5 mm (Recommended)\" (`Plate`'s `minimize t` follows the unknown moved to the use site, `Asm` writing no objective) and 2026-12-13, \"Just inside the bound (Recommended)\" (under the strict `t > 5mm`, with nothing above, the objective presses on a strict bound)."
+provenance = "contract Part B Example 11, lines (3), (4); design Part 12 \"Example 11\". Its rows were answered by the solve catalogue's Last part A and written here by the solve plan's leaf α (#11834)."
+needs = ["compile-error", "unknown", "made", "nested-solve", "measure", "objective", "solve-report", "real-search"]
+answer_basis = "FOLLOWS (solve catalogue, Last part A), from two rulings: 2026-12-09, \"Yes: 5 mm (Recommended)\" (`Plate`'s `minimize t` follows the unknown moved to the use site, `Asm` writing no objective) and 2026-12-13, \"Just inside the bound (Recommended)\" (under the strict `t > 5mm`, with nothing above, the objective presses on a strict bound). So `Asm.d/made[0].t` is \"decided: above 5 mm and at most 5.001 mm, within the tolerance the search states; the decision carries a note that the bound is strict\", and `Asm/constraint[0]` is satisfied. \"No list can reproduce it: the row runs with the searches only.\" Before those rulings both rows were open for #10610, the solve design milestone (readings E37), and only compilation was pinned."
 today = "form (3) does not compile (contract Example 11); a length `auto` in a constructor argument is a type error (design Part 6.3, run)."
+candidates_line = { holds = "no-real-valued", text = "no: real-valued (an objective pressing on a strict bound decides a value just inside it; no list can reproduce it, so the rows run with the searches only)." }
 
 [[expect]]
 compile = "ok"
+
+[[expect]]
+path = "Asm.d/made[0].t"
+decision = { word = "decided", range = { above = "5 mm", at_most = "5.001 mm" }, notes = [{ kind = "strict-bound" }] }
+run = "searches"
+as_written = "decided: above 5 mm and at most 5.001 mm, within the tolerance the search states; the decision carries a note that the bound is strict"
+
+[[expect]]
+path = "Asm/constraint[0]"
+verdict = "satisfied"
+run = "searches"
