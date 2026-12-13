@@ -77,6 +77,7 @@ pub mod relation_signatures;
 mod scc;
 mod scope;
 pub mod si_units;
+mod sketch_unsupported;
 mod source_unit;
 mod source_unit_paths;
 mod source_unit_tables;
@@ -106,11 +107,11 @@ pub use annotations::materialize::{
 };
 pub use compile_builder::pre_pass::check_module_path_decl;
 pub use compile_builder::units_phase::seed_prelude_units;
-pub use trait_bounds::satisfies_trait_bound;
 #[doc(hidden)]
 pub use entity::{instantiate_constraint_predicates, unbound_required_params};
 #[doc(hidden)]
 pub use expr::compile_expr;
+pub use trait_bounds::satisfies_trait_bound;
 #[doc(hidden)]
 pub const WILDCARD_STRUCTURE_KIND: &str = expr::WILDCARD_STRUCTURE_KIND;
 pub use port_path::{ElementIndex, PortPath, PortRoot};

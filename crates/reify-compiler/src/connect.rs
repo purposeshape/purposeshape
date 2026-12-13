@@ -6,10 +6,10 @@ use reify_core::{
 };
 use reify_ir::{CompiledExpr, CompiledFunction, StructuralReason, Value};
 
-use crate::trait_bounds::trait_satisfies;
 use crate::expr::{compile_expr, extract_auto_free};
 use crate::port_path::PortPath;
 use crate::scope::CompilationScope;
+use crate::trait_bounds::trait_satisfies;
 use crate::types::{
     CompiledConnection, CompiledConstraint, CompiledPort, CompiledTrait, GuardState,
     SubComponentDecl, ValueCellDecl, ValueCellKind, Visibility,

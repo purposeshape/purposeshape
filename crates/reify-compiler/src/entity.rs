@@ -1,7 +1,6 @@
 use super::*;
 use crate::ast_substitution::substitute_expr;
 use crate::compile_builder::hash::hash_pragma;
-use crate::compile_builder::sketch_unsupported;
 use crate::entity_def_ref::EntityDefRef;
 use crate::geometry_query_hoist::{
     DesugaredMembers, InstantiationHoists, desugar_inline_geometry_query_args,
@@ -13,6 +12,7 @@ use crate::member_cell_decls::{
     resolve_auto_let_cell_type,
 };
 use crate::rejected_param_defaults::RejectedParamDefaults;
+use crate::sketch_unsupported;
 use crate::trait_bounds::satisfies_trait_bound;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
