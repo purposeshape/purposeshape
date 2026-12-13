@@ -4,10 +4,11 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
+use reify_compiler::program::CompiledProgram;
 use reify_eval_source::SourceRefusal;
 
 use crate::compiles::{self, Compile, Existing, Guarded};
-use crate::meaning::MeaningTest;
+use crate::meaning::{self, MeaningTest};
 use crate::own_diagnostics::{Attribution, Refusal};
 use crate::rulings::{Ruling, ruling};
 use crate::tracked::{self, StdlibModules};
@@ -141,29 +142,45 @@ pub fn sweep(root: &Path) -> Sweep {
     let mut attribution = Attribution::new();
     let mut sweep = Sweep::default();
     for path in tracked::tracked_ri_paths(root) {
-        let outcome = outcome(root, &path, &stdlib, &mut attribution);
-        sweep.add(record(&path, outcome));
+        let (outcome, meaning) = outcome(root, &path, &stdlib, &mut attribution);
+        let record = record(&path, outcome);
+        let also_in_part_one = !record.part_one.is_empty();
+        sweep
+            .part_two
+            .extend(meaning.into_iter().map(|(test, lines)| PartTwoRow {
+                path: path.clone(),
+                test,
+                lines,
+                also_in_part_one,
+            }));
+        sweep.add(record);
     }
     sweep
 }
 
+/// The tests a file meets, each with its lines.
+type Meaning = Vec<(MeaningTest, Vec<usize>)>;
+
+/// What became of the file at `path`, and, when the existing compile
+/// accepts it, the tests it meets.
 fn outcome(
     root: &Path,
     path: &str,
     stdlib: &StdlibModules,
     attribution: &mut Attribution,
-) -> Outcome {
+) -> (Outcome, Meaning) {
     if tracked::in_corpus(path) {
-        return Outcome::Corpus;
+        return (Outcome::Corpus, Vec::new());
     }
     let absolute = root.join(path);
     let text = std::fs::read_to_string(&absolute)
         .unwrap_or_else(|e| panic!("cannot read {}: {e}", absolute.display()));
     if stdlib.module_of(&text).is_some() {
-        return Outcome::StandardLibrary;
+        let meaning = meaning(&absolute, &text, None);
+        return (Outcome::StandardLibrary, meaning);
     }
     let (existing, program) = match compiles::existing(&absolute, &text) {
-        Guarded::Returned(Existing::NotParsed) => return Outcome::DoesNotParse,
+        Guarded::Returned(Existing::NotParsed) => return (Outcome::DoesNotParse, Vec::new()),
         Guarded::Returned(Existing::Compiled { program, accepted }) => {
             let verdict = if accepted {
                 Verdict::Accepted
@@ -181,7 +198,31 @@ fn outcome(
         Guarded::Returned(Err(refusal)) => Guarded::Returned(Err(refusal)),
         Guarded::Panicked(message) => Guarded::Panicked(message),
     };
-    Outcome::Compiled { existing, second }
+    let meaning = match (&existing, program) {
+        (Guarded::Returned(Verdict::Accepted), Some(program)) => {
+            meaning(&absolute, &text, Some(program))
+        }
+        _ => Vec::new(),
+    };
+    (Outcome::Compiled { existing, second }, meaning)
+}
+
+/// The tests the file at `path` meets, names looked up in `program`, the
+/// existing compile of it; read on a thread with a large stack.
+fn meaning(path: &Path, text: &str, program: Option<Box<CompiledProgram>>) -> Meaning {
+    let (owned_path, owned_text) = (path.to_path_buf(), text.to_owned());
+    let read = compiles::guarded(move || {
+        let parsed = compiles::parse(&owned_path, &owned_text);
+        meaning::meets(&parsed, &owned_text, &|written_type| {
+            compiles::declared_names(program.as_deref(), written_type)
+        })
+    });
+    match read {
+        Guarded::Returned(meaning) => meaning,
+        Guarded::Panicked(message) => {
+            panic!("reading {} for part 2 panicked: {message}", path.display())
+        }
+    }
 }
 
 /// One file's outcome, turned into its census category and list entries.
