@@ -5,7 +5,9 @@
 //! equal for two histories that reach one state, whatever the serials and
 //! handles each history made on the way.
 
-use reify_eval_core::{Budget, Core, Event, Input, InputKey, Path, Request, Snapshot, Store};
+use reify_eval_core::{
+    Budget, Core, Event, Fingerprint, Input, InputKey, Path, Request, Snapshot, Store, Turn,
+};
 
 use crate::toy::{self, Watch};
 
@@ -16,6 +18,17 @@ fn two_cells(a: i64) -> Vec<(InputKey, Input)> {
         ("y", toy::cell_over([toy::sibling(&["x"]), toy::input("b")])),
     ]);
     let mut inputs = vec![toy::named("a", a), toy::named("b", 10_i64)];
+    inputs.extend(toy::root_scope("top", members));
+    inputs
+}
+
+/// `top { s = shape[side], m = measure[s] }`, side = 1.
+fn a_measure_over_a_shape() -> Vec<(InputKey, Input)> {
+    let members = toy::members([
+        ("s", toy::shape("side")),
+        ("m", toy::measure(toy::sibling(&["s"]))),
+    ]);
+    let mut inputs = vec![toy::named("side", 1_i64)];
     inputs.extend(toy::root_scope("top", members));
     inputs
 }
@@ -35,6 +48,8 @@ struct Host {
     _watch: Watch,
     /// Until the host forgets it.
     first: Option<Snapshot>,
+    /// The snapshots the host's edits made.
+    edited: Vec<Snapshot>,
 }
 
 impl Host {
@@ -44,15 +59,25 @@ impl Host {
     }
 
     fn built(debug: bool) -> Self {
+        Self::of(debug, two_cells(1))
+    }
+
+    /// A host of a debug core and the snapshot of a measure over a shape.
+    fn of_a_shape() -> Self {
+        Self::of(true, a_measure_over_a_shape())
+    }
+
+    fn of(debug: bool, inputs: Vec<(InputKey, Input)>) -> Self {
         let watch = Watch::default();
         let builder = toy::with_every_kind().on_store(Store::default());
         let builder = if debug { builder.debug_mode() } else { builder };
         let mut core = toy::ungated(builder, &watch);
-        let first = core.snapshot(two_cells(1));
+        let first = core.snapshot(inputs);
         Self {
             core,
             _watch: watch,
             first: Some(first),
+            edited: Vec::new(),
         }
     }
 
@@ -62,6 +87,18 @@ impl Host {
         let demand = toy::demand(paths.iter().copied());
         let first = self.first.as_ref().expect("the host holds the first snapshot");
         self.core.evaluate(first, demand, budget)
+    }
+
+    /// A request for `paths` on the first snapshot edited by a := `a`,
+    /// which the host holds beside it, with no budget; what it told taken.
+    fn open_on_an_edit(&mut self, a: i64, paths: &[&Path]) -> Request {
+        let first = self.first.as_ref().expect("the host holds the first snapshot");
+        let (key, value) = toy::named("a", a);
+        let edited = first.edit([(key, Some(value))]);
+        let request = self.core.evaluate(&edited, toy::demand(paths.iter().copied()), Budget::unlimited());
+        self.core.take_events();
+        self.edited.push(edited);
+        request
     }
 
     /// Runs the core to rest and takes what it told.
@@ -164,4 +201,71 @@ fn a_snapshot_the_host_holds_is_in_the_fingerprint() {
     let fingerprint = held.core.state_fingerprint();
     assert!(fingerprint.is_some());
     assert_ne!(fingerprint, dropped.core.state_fingerprint());
+}
+
+/// On two cells, a request for [y] run to rest, then one for [y] on the
+/// edit of a, which starts the confirmation of what the edit inherited:
+/// only a turn takes it on.
+fn confirming() -> Host {
+    let mut host = Host::debug();
+    let _first = host.answered(&[&y()]);
+    let _edited = host.open_on_an_edit(2, &[&y()]);
+    host
+}
+
+/// On a measure over a shape, a request for [s] and a turn, which leaves
+/// the shape's section running.
+fn a_section_running() -> Host {
+    let mut host = Host::of_a_shape();
+    let _s = host.open(&[&toy::below("top", &["s"])], Budget::unlimited());
+    let turned = host.core.turn();
+    host.core.take_events();
+    assert!(matches!(turned, Turn::SectionsRunning(_)), "{turned:?}");
+    host
+}
+
+/// On two cells, a request for [x] given no turn.
+fn opened() -> Host {
+    let mut host = Host::debug();
+    let _x = host.open(&[&x()], Budget::unlimited());
+    host.core.take_events();
+    host
+}
+
+/// The fingerprint of `host`'s core, which must have one.
+fn described(host: &Host) -> Fingerprint {
+    let fingerprint = host.core.state_fingerprint();
+    fingerprint.expect("the state is described")
+}
+
+#[test]
+fn a_confirmation_under_way_has_a_fingerprint_other_than_once_it_is_run() {
+    let mut host = confirming();
+    let under_way = described(&host);
+    host.run();
+    assert_ne!(under_way, described(&host));
+}
+
+#[test]
+fn a_section_in_flight_has_a_fingerprint_other_than_once_it_is_run() {
+    let mut host = a_section_running();
+    let running = described(&host);
+    host.run();
+    assert_ne!(running, described(&host));
+}
+
+#[test]
+fn a_request_opened_and_not_turned_has_a_fingerprint() {
+    let mut host = opened();
+    let opened = described(&host);
+    host.run();
+    assert_ne!(opened, described(&host));
+}
+
+/// Section serials, request serials and box handles are each core's own.
+#[test]
+fn two_cores_fed_the_same_calls_have_one_fingerprint_while_work_is_in_progress() {
+    for reach in [confirming, a_section_running, opened] {
+        assert_eq!(described(&reach()), described(&reach()));
+    }
 }
