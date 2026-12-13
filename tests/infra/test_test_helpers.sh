@@ -755,13 +755,17 @@ check "m5: Results counts it: 0 passed, 1 failed" \
 check "m5: test_summary exits 1 (got rc=$rc)" \
     "$([ "$rc" -eq 1 ] && echo true || echo false)"
 
-# (m6) registration refuses an undefined name and an empty argument.
+# (m6) registration refuses an undefined name and an empty argument. The call
+# runs in the probe's own shell, so a refused name that still reached the
+# registry would be run by the following test_summary.
 for _m6_arg in no_such_finalizer_m6 ''; do
     rc=0
+    _m6_errf=$(mktemp)
     fin_out=$(bash -c "set -euo pipefail; source '$HELPER_FILE'
-        _err=\$(test_register_finalizer \"\$1\" 2>&1 >/dev/null) || echo \"REG_RC=\$?\"
-        echo \"REG_ERR=\$_err\"
-        test_summary" _ "$_m6_arg" 2>&1) || rc=$?
+        test_register_finalizer \"\$1\" 2>\"\$2\" || echo \"REG_RC=\$?\"
+        echo \"REG_ERR=\$(cat \"\$2\")\"
+        test_summary" _ "$_m6_arg" "$_m6_errf" 2>&1) || rc=$?
+    rm -f "$_m6_errf"
     check "m6 ('$_m6_arg'): test_register_finalizer returns non-zero (got: $fin_out)" \
         "$(grep -q '^REG_RC=[1-9]' <<<"$fin_out" && echo true || echo false)"
     check "m6 ('$_m6_arg'): its stderr carries 'ERROR: test_register_finalizer'" \
