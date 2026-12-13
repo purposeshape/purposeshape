@@ -245,15 +245,16 @@ describe("summarizeRailGateRun — (b) a violated phase does not end the run", (
     expect(summarize([phase]).phases[0]!.rows).toEqual({ B1: "fail", B2: "pass" });
   });
 
-  it("keeps a red B1 at every phase from hiding the extra rows — the printer_v01 reading", () => {
-    const summary = summarize(liveShapedRun({ freshness: "pending" }));
-    expect(summary.ok).toBe(false);
-    expect(summary.phases).toHaveLength(6);
-    for (const phase of summary.phases) {
-      const { B1, ...extra } = phase.rows;
-      expect(B1).toBe("fail");
-      expect(Object.values(extra).every((v) => v === "pass")).toBe(true);
-    }
+  it("keeps a red B1 at every phase from hiding any row graded on its own reading", () => {
+    expect(rowsOf(summarize(liveShapedRun({ freshness: "pending" })))).toEqual([
+      ["baseline", { B1: "fail", B3: "pass" }],
+      ["after-y-rail", { B1: "fail", B3: "pass" }],
+      ["after-y-rail (post-debounce)", { B1: "fail", B5: "pass" }],
+      ["after-y-rail (B2 on disk)", { B1: "fail", B2: "pass" }],
+      ["after-rail-span", { B1: "fail", B2: "pass", B3: "pass" }],
+      // B7 is the one row graded on the base readings too: see block (f).
+      ["after-rail-span (B7 rejections)", { B1: "fail", B7: "fail" }],
+    ]);
   });
 
   it("carries each phase's own failure records, so the run keeps the evidence", () => {
@@ -377,6 +378,39 @@ describe("summarizeRailGateRun — (e) never throws, and reports junk rather tha
       expect((lines as unknown[]).every((l) => typeof l === "string")).toBe(true);
     }
   });
+});
+
+describe("summarizeRailGateRun — (f) the B7 phase's base readings are B7 evidence too", () => {
+  // The driver observes the B7 phase AFTER its two refused writes, so a cell or
+  // pin that moved there is the engine half of "a refused write mutates
+  // nothing", which checkRejectionAtomicity cannot see: it reads disk.
+  // after-rail-span expects both pins satisfied, so one violated pin fails it.
+  const baseFailures: [string, Perturbation][] = [
+    ["value", { cells: { [TRAVEL_AVAIL_CELL]: 999 } }],
+    ["constraint", { railSpanPinStatus: STATUS_VIOLATED }],
+    ["stale", { freshness: "pending" }],
+  ];
+
+  it.each(baseFailures)("a `%s` failure at the B7 phase fails B7 as well as B1", (kind, perturb) => {
+    const phase = graded("after-rail-span (B7 rejections)", "after-rail-span", rejectionAtomicity(), perturb);
+    expect(new Set(phase.verdict.failures.map((f) => f.gate))).toEqual(new Set([kind]));
+    expect(summarize([phase]).phases[0]!.rows).toEqual({ B1: "fail", B7: "fail" });
+  });
+
+  it.each([
+    ["B2", sourceCanonical()],
+    ["B3", fieldCoverage()],
+    ["B5", idempotentReload()],
+  ] as [string, (inputs: Record<string, unknown>) => Record<string, unknown>][])(
+    "a base failure leaves %s, whose phase is observed before its own reading, on that reading",
+    (row, extras) => {
+      for (const [kind, perturb] of baseFailures) {
+        const phase = graded("p", "after-rail-span", extras, perturb);
+        expect(new Set(phase.verdict.failures.map((f) => f.gate))).toEqual(new Set([kind]));
+        expect(summarize([phase]).phases[0]!.rows).toEqual({ B1: "fail", [row]: "pass" });
+      }
+    },
+  );
 });
 
 describe("untestedReadings — the one classification that stops a live run", () => {
