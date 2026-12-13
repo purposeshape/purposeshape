@@ -130,6 +130,17 @@ fn satisfaction_content_hash_deterministic() {
 }
 
 #[test]
+fn satisfaction_content_hash_distinct_variants() {
+    let satisfied = Satisfaction::Satisfied.content_hash();
+    let violated = Satisfaction::Violated.content_hash();
+    let indeterminate = Satisfaction::Indeterminate.content_hash();
+
+    assert_ne!(satisfied, violated);
+    assert_ne!(satisfied, indeterminate);
+    assert_ne!(violated, indeterminate);
+}
+
+#[test]
 fn determinacy_state_auto_exists_and_is_distinct() {
     // Auto variant should exist and be distinct from other variants
     let auto = DeterminacyState::Auto;
@@ -166,6 +177,67 @@ fn determinacy_state_auto_discriminant_is_3() {
     assert_eq!(DeterminacyState::Undetermined as u8, 1);
     assert_eq!(DeterminacyState::Provisional as u8, 2);
     assert_eq!(DeterminacyState::Auto as u8, 3);
+}
+
+#[test]
+fn test_freshness_final() {
+    let f = Freshness::Final;
+    let f2 = f.clone();
+    assert_eq!(f, f2);
+    assert_eq!(format!("{:?}", f), "Final");
+}
+
+#[test]
+fn test_freshness_intermediate() {
+    let f = Freshness::Intermediate { generation: 42 };
+    let f2 = f.clone();
+    assert_eq!(f, f2);
+    match &f {
+        Freshness::Intermediate { generation } => assert_eq!(*generation, 42),
+        _ => panic!("expected Intermediate"),
+    }
+}
+
+#[test]
+fn test_freshness_pending_none() {
+    let f = Freshness::Pending {
+        last_substantive: ResultRef::none(),
+    };
+    let f2 = f.clone();
+    assert_eq!(f, f2);
+    match &f {
+        Freshness::Pending { last_substantive } => assert!(!last_substantive.has_hash()),
+        _ => panic!("expected Pending"),
+    }
+}
+
+#[test]
+fn test_freshness_pending_some() {
+    let hash = ContentHash::of(b"test");
+    let f = Freshness::Pending {
+        last_substantive: ResultRef::of_hash(hash),
+    };
+    let f2 = f.clone();
+    assert_eq!(f, f2);
+    match &f {
+        Freshness::Pending { last_substantive } => {
+            assert_eq!(last_substantive.content_hash(), Some(hash))
+        }
+        _ => panic!("expected Pending"),
+    }
+}
+
+#[test]
+fn test_freshness_failed() {
+    let f = Freshness::Failed {
+        error: ErrorRef::new("type mismatch"),
+    };
+    let f2 = f.clone();
+    assert_eq!(f, f2);
+    match &f {
+        Freshness::Failed { error } => assert_eq!(error.message(), "type mismatch"),
+        _ => panic!("expected Failed"),
+    }
 }
 
 // --- Freshness::default() tests (task #2326) ---
