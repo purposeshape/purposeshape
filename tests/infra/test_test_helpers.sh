@@ -118,14 +118,14 @@ echo ""
 echo "--- Test i: assert prints correct prefix ---"
 
 pass_output=$(bash -c "source '$HELPER_FILE' && assert 'my test' true" 2>/dev/null || echo "")
-if echo "$pass_output" | grep -q "PASS: my test"; then
+if grep -q "PASS: my test" <<<"$pass_output"; then
     check "assert prints 'PASS: <desc>' on success" "true"
 else
     check "assert prints 'PASS: <desc>' on success (got: $pass_output)" "false"
 fi
 
 fail_output=$(bash -c "source '$HELPER_FILE' && assert 'my test' false" 2>/dev/null || echo "")
-if echo "$fail_output" | grep -q "FAIL: my test"; then
+if grep -q "FAIL: my test" <<<"$fail_output"; then
     check "assert prints 'FAIL: <desc>' on failure" "true"
 else
     check "assert prints 'FAIL: <desc>' on failure (got: $fail_output)" "false"
@@ -159,7 +159,7 @@ else
     check "test_summary exits 1 when FAIL>0 (got rc=$rc)" "false"
 fi
 
-if echo "$summary_output" | grep -q "Results:.*passed.*failed"; then
+if grep -q "Results:.*passed.*failed" <<<"$summary_output"; then
     check "test_summary prints results line" "true"
 else
     check "test_summary prints results line (got: $summary_output)" "false"
@@ -227,13 +227,13 @@ else
     check "assert survives mktemp failure: test_summary exits 0 (got rc=$rc, output: $mtf_out)" "false"
 fi
 
-if echo "$mtf_out" | grep -q "REACHED-SECOND-STATEMENT"; then
+if grep -q "REACHED-SECOND-STATEMENT" <<<"$mtf_out"; then
     check "assert survives mktemp failure: suite reaches the statement after the first assert" "true"
 else
     check "assert survives mktemp failure: suite reaches the statement after the first assert (got: $mtf_out)" "false"
 fi
 
-if echo "$mtf_out" | grep -q "Results: 2 passed, 0 failed"; then
+if grep -q "Results: 2 passed, 0 failed" <<<"$mtf_out"; then
     check "assert survives mktemp failure: test_summary prints Results line" "true"
 else
     check "assert survives mktemp failure: test_summary prints Results line (got: $mtf_out)" "false"
@@ -283,19 +283,19 @@ else
     check "assert FAIL under mktemp failure: test_summary still runs and exits 1 (got rc=$rc, output: $mtf_fail_out)" "false"
 fi
 
-if echo "$mtf_fail_out" | grep -q "REACHED-AFTER-FAIL"; then
+if grep -q "REACHED-AFTER-FAIL" <<<"$mtf_fail_out"; then
     check "assert FAIL under mktemp failure: suite reaches the statement after the failing assert" "true"
 else
     check "assert FAIL under mktemp failure: suite reaches the statement after the failing assert (got: $mtf_fail_out)" "false"
 fi
 
-if echo "$mtf_fail_out" | grep -qF "  FAIL: failing assert under tmpfile fallback"; then
+if grep -qF "  FAIL: failing assert under tmpfile fallback" <<<"$mtf_fail_out"; then
     check "assert FAIL under mktemp failure: byte-identical FAIL line still emitted" "true"
 else
     check "assert FAIL under mktemp failure: byte-identical FAIL line still emitted (got: $mtf_fail_out)" "false"
 fi
 
-if echo "$mtf_fail_out" | grep -q "Results: 1 passed, 1 failed"; then
+if grep -q "Results: 1 passed, 1 failed" <<<"$mtf_fail_out"; then
     check "assert FAIL under mktemp failure: test_summary prints the correct Results line" "true"
 else
     check "assert FAIL under mktemp failure: test_summary prints the correct Results line (got: $mtf_fail_out)" "false"
@@ -303,7 +303,7 @@ fi
 
 # The dump guard must be FALSE when $_f is empty, so no captured-output dump
 # is attempted (mechanically, none is even possible: there is no tmpfile).
-if echo "$mtf_fail_out" | grep -qF "assert: captured output"; then
+if grep -qF "assert: captured output" <<<"$mtf_fail_out"; then
     check "assert FAIL under mktemp failure: no captured-output dump is attempted (no tmpfile exists) (got: $mtf_fail_out)" "false"
 else
     check "assert FAIL under mktemp failure: no captured-output dump is attempted (no tmpfile exists)" "true"
@@ -350,13 +350,13 @@ else
     check "assert survives rm failure: test_summary exits 0 (got rc=$rc, output: $rmf_out)" "false"
 fi
 
-if echo "$rmf_out" | grep -q "REACHED-AFTER-RM-FAILURE"; then
+if grep -q "REACHED-AFTER-RM-FAILURE" <<<"$rmf_out"; then
     check "assert survives rm failure: suite reaches the statement after the assert" "true"
 else
     check "assert survives rm failure: suite reaches the statement after the assert (got: $rmf_out)" "false"
 fi
 
-if echo "$rmf_out" | grep -q "Results: 1 passed, 0 failed"; then
+if grep -q "Results: 1 passed, 0 failed" <<<"$rmf_out"; then
     check "assert survives rm failure: test_summary prints the correct Results line" "true"
 else
     check "assert survives rm failure: test_summary prints the correct Results line (got: $rmf_out)" "false"
@@ -368,7 +368,7 @@ fi
 # succeed, and the three checks above would still pass, but vacuously). The
 # sentinel cannot self-match: no assert description or other helper output
 # contains it.
-if echo "$rmf_out" | grep -qF "RM-STUB-INVOKED"; then
+if grep -qF "RM-STUB-INVOKED" <<<"$rmf_out"; then
     check "assert survives rm failure: sub-shell's rm stub was genuinely invoked (non-vacuity)" "true"
 else
     check "assert survives rm failure: sub-shell's rm stub was genuinely invoked (non-vacuity) (got: $rmf_out)" "false"
@@ -448,19 +448,19 @@ _eb_fail_out=$(bash -c "
     assert 'boom desc' _eb_boom
 " 2>&1 || true)
 
-if printf '%s\n' "$_eb_fail_out" | grep -qF '  FAIL: boom desc'; then
+if grep -qF '  FAIL: boom desc' <<<"$_eb_fail_out"; then
     check "FAIL line stays byte-identical when a dump follows" "true"
 else
     check "FAIL line stays byte-identical when a dump follows (got: $_eb_fail_out)" "false"
 fi
 
-if printf '%s\n' "$_eb_fail_out" | grep -qF 'EVIDENCE_NEEDLE_ABC'; then
+if grep -qF 'EVIDENCE_NEEDLE_ABC' <<<"$_eb_fail_out"; then
     check "assert dumps the failing command's captured stderr needle on FAIL" "true"
 else
     check "assert dumps the failing command's captured stderr needle on FAIL (got: $_eb_fail_out)" "false"
 fi
 
-if printf '%s\n' "$_eb_fail_out" | grep -qF 'assert: captured output'; then
+if grep -qF 'assert: captured output' <<<"$_eb_fail_out"; then
     check "assert FAIL dump has a stable dump marker (assert: captured output)" "true"
 else
     check "assert FAIL dump has a stable dump marker (assert: captured output) (got: $_eb_fail_out)" "false"
