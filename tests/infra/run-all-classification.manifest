@@ -97,6 +97,7 @@ test_agent_cargo_shim.sh pool
 test_amendment_rounds_default_restored.sh pool
 test_analysis_stratum_ratchet.sh pool
 test_audit_orphan_producers.sh pool
+test_audit_orphan_producers_g_allow.sh pool
 test_await_merge_landing.sh pool
 test_bundle_closure.sh pool
 test_canon_cache_fixture.sh pool
