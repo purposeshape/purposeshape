@@ -409,6 +409,114 @@ _R_POISON_MAIN="$(_resolver_out / "$FIX_MAIN" \
 assert "A6d: GIT_DIR exported, anchored at the MAIN checkout -> still the MAIN checkout" \
     test "$_R_POISON_MAIN" = "$FIX_MAIN"
 
+echo ""
+echo "--- A7: every canonical scrub variable, set hostile, leaves the answer unchanged ---"
+
+# The resolver must strip the workspace's ONE list of repository-redirecting
+# variables, REIFY_GIT_ENV_SCRUB_VARS in scripts/lib_git_env_scrub.sh.  The
+# sweep reads that list from its home rather than restating it, so a widened
+# list widens the sweep with no edit here.  A6 covers the silently WRONG answer
+# (a decoy repo); this covers the silently ABSENT one: a nonexistent path in a
+# variable the resolver forgot to strip fails its git query outright.
+#
+# Read in a child bash with the list's source guard cleared: an inherited guard
+# would return before the list is defined.
+_SCRUB_VARS="$(env -u _REIFY_LIB_GIT_ENV_SCRUB_SH_SOURCED bash -c \
+    'source "$1" || exit 1; printf "%s" "$REIFY_GIT_ENV_SCRUB_VARS"' \
+    _ "$REPO_ROOT/scripts/lib_git_env_scrub.sh")" || _SCRUB_VARS=""
+_HOSTILE="$FIX_ROOT/hostile-absent"
+
+# PREMISE: a derived list can shrink silently, and a shrunken list shrinks the
+# sweep with it.  GIT_OBJECT_DIRECTORY is the member that breaks an unscrubbed
+# resolver (A7b); GIT_INDEX_FILE is the one git really exports into hooks.
+assert "A7a: PREMISE — the derived scrub list is non-empty and names GIT_OBJECT_DIRECTORY and GIT_INDEX_FILE" \
+    bash -c 'list="$1"; shift; [ -n "$list" ] || exit 1
+             for want; do
+                 found=no
+                 for v in $list; do [ "$v" = "$want" ] && found=yes; done
+                 [ "$found" = yes ] || exit 1
+             done' _ "$_SCRUB_VARS" GIT_OBJECT_DIRECTORY GIT_INDEX_FILE
+
+# CONTROL, asserted before the sweep (the A6a idiom): the resolver's own query,
+# unscrubbed, answers without the hostile value and FAILS with it.  Were git to
+# stop checking the object directory, the sweep below would test nothing.
+assert "A7b: CONTROL — a hostile GIT_OBJECT_DIRECTORY really does break a raw \`git -C\` common-dir query" \
+    bash -c 'env -u GIT_OBJECT_DIRECTORY git -C "$2" rev-parse --path-format=absolute --git-common-dir >/dev/null 2>&1 &&
+             ! env GIT_OBJECT_DIRECTORY="$1" git -C "$2" rev-parse --path-format=absolute --git-common-dir >/dev/null 2>&1' \
+        _ "$_HOSTILE" "$FIX_LANE"
+
+_HOSTILE_ALL=()
+for _v in $_SCRUB_VARS; do
+    _HOSTILE_ALL+=("$_v=$_HOSTILE")
+    _R_HOSTILE="$(_resolver_out / "$FIX_LANE" "$_v=$_HOSTILE")" || _R_HOSTILE=""
+    assert "A7c: $_v=<nonexistent path> exported, anchored at the lane -> still the MAIN checkout" \
+        test "$_R_HOSTILE" = "$FIX_MAIN"
+done
+
+_R_HOSTILE_ALL=""
+if [ "${#_HOSTILE_ALL[@]}" -gt 0 ]; then
+    _R_HOSTILE_ALL="$(_resolver_out / "$FIX_LANE" "${_HOSTILE_ALL[@]}")" || _R_HOSTILE_ALL=""
+fi
+assert "A7d: EVERY scrub variable exported hostile at once, anchored at the lane -> still the MAIN checkout" \
+    test "$_R_HOSTILE_ALL" = "$FIX_MAIN"
+
+echo ""
+echo "--- A8: the scrub dependency is required: its absence fails loudly ---"
+
+# The resolver's git calls run with 2>/dev/null, so a resolver loaded WITHOUT
+# its scrub would fail silently on every call.  Sourcing must refuse instead:
+# non-zero status, a stderr line naming what is missing, nothing defined.
+#
+# _dep_probe <errfile> <lib> [ENV=VAL ...] — MAIN-SHELL ONLY (sets globals).
+# Sources <lib> in a fresh bash with both libs' source guards cleared, then
+# ENV=VAL applied.  Sets _PROBE_RC to the source status and _PROBE_OUT to the
+# child's stdout, which carries DEFINED when reify_main_checkout exists
+# afterwards; stderr goes to <errfile>.
+_PROBE_RC=0; _PROBE_OUT=""
+_dep_probe() {
+    local errfile="$1" lib="$2"
+    shift 2
+    _PROBE_RC=0
+    _PROBE_OUT="$(env -u _REIFY_LIB_MAIN_CHECKOUT_SH_SOURCED \
+        -u _REIFY_LIB_GIT_ENV_SCRUB_SH_SOURCED "$@" \
+        bash -c 'source "$1"; rc=$?
+                 declare -F reify_main_checkout >/dev/null && echo DEFINED
+                 exit $rc' _ "$lib" 2>"$errfile")" || _PROBE_RC=$?
+}
+
+_mk_fixture_root reify-mainck-nodep   # main shell, NOT $( ) — see its banner
+_NODEP_ROOT="$_FIXTURE_ROOT"
+mkdir -p "$_NODEP_ROOT/scripts"
+cp "$LIB_MAIN_CHECKOUT" "$_NODEP_ROOT/scripts/lib_main_checkout.sh"
+
+# CONTROL: the probe can see a successful load, so the negatives below are not
+# passing because the probe itself is broken.
+_dep_probe "$_NODEP_ROOT/control.err" "$LIB_MAIN_CHECKOUT"
+assert "A8 CONTROL: the real lib, guards cleared, sources with rc 0 and defines reify_main_checkout" \
+    bash -c '[ "$1" -eq 0 ] && [ "$2" = DEFINED ]' _ "$_PROBE_RC" "$_PROBE_OUT"
+
+assert "A8a: NON-VACUITY — the copied lib has no lib_git_env_scrub.sh beside it" \
+    test ! -e "$_NODEP_ROOT/scripts/lib_git_env_scrub.sh"
+
+_dep_probe "$_NODEP_ROOT/nodep.err" "$_NODEP_ROOT/scripts/lib_main_checkout.sh"
+assert "A8a: dependency ABSENT -> sourcing returns non-zero" \
+    test "$_PROBE_RC" -ne 0
+assert "A8a: dependency ABSENT -> stderr names lib_git_env_scrub.sh" \
+    grep -qF -- lib_git_env_scrub.sh "$_NODEP_ROOT/nodep.err"
+assert "A8a: dependency ABSENT -> reify_main_checkout is NOT defined" \
+    bash -c 'case "$1" in *DEFINED*) exit 1 ;; esac' _ "$_PROBE_OUT"
+
+# The inherited-guard state: the scrub lib's guard is a plain variable, so an
+# ancestor that exports it makes the dependency's source return at its guard
+# having defined nothing — present on disk, absent in the shell.
+_dep_probe "$_NODEP_ROOT/guard.err" "$LIB_MAIN_CHECKOUT" _REIFY_LIB_GIT_ENV_SCRUB_SH_SOURCED=1
+assert "A8b: scrub-lib guard INHERITED -> sourcing returns non-zero" \
+    test "$_PROBE_RC" -ne 0
+assert "A8b: scrub-lib guard INHERITED -> stderr names reify_git_env_scrub" \
+    grep -qF -- reify_git_env_scrub "$_NODEP_ROOT/guard.err"
+assert "A8b: scrub-lib guard INHERITED -> reify_main_checkout is NOT defined" \
+    bash -c 'case "$1" in *DEFINED*) exit 1 ;; esac' _ "$_PROBE_OUT"
+
 # =============================================================================
 # PART B — the GENERATOR contract (setup-dev.sh install_build_services)
 #
