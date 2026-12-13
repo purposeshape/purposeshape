@@ -364,6 +364,16 @@ mod tests {
         );
     }
 
+    #[test]
+    fn an_edit_that_rebinds_a_constructor_in_a_reached_function_answers_as_a_fresh_load() {
+        let entry = "module main\nimport lib\nfn mk() -> Length { Plate().t }\n\
+                     structure def Root { let p = mk() }\n";
+        assert_a_rebinding_edit_answers_as_a_fresh_load(
+            entry,
+            &entry.replacen("import lib", "import lib2", 1),
+        );
+    }
+
     fn empty_table() -> Input {
         let table = MemberTable::default();
         let content = member_table_content(&table);

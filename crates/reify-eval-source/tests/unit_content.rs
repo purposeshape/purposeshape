@@ -204,6 +204,20 @@ fn a_constructors_content_holds_the_definition_it_resolves_to() {
 }
 
 #[test]
+fn a_reached_functions_constructor_content_holds_the_definition_it_resolves_to() {
+    let entry = "module main\nimport lib\nfn mk() -> Length { Plate().t }\n\
+                 structure def Root { let p = mk() }\n";
+    let from_lib = beside_both_libraries(entry);
+    let from_lib2 = beside_both_libraries(&entry.replacen("import lib", "import lib2", 1));
+    assert_ne!(
+        member_content(&from_lib, "Root", "p"),
+        member_content(&from_lib2, "Root", "p"),
+        "the same function text makes an instance of `lib::Plate` in one and `lib2::Plate` \
+         in the other"
+    );
+}
+
+#[test]
 fn twins_constructing_one_definition_keep_equal_contents() {
     let output = lowered(
         "structure def Plate { param t : Length = 1mm }\n\
