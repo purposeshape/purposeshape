@@ -559,6 +559,23 @@ dark-factory-orchestrator.yaml       tests/infra/test_reference_transaction_gate
 hooks/main-gate-lib.sh               tests/infra/test_land_*.sh
 hooks/reference-transaction          tests/infra/test_land_*.sh
 hooks/pre-commit                     tests/infra/test_reference_transaction_gate.sh
+# Task 9195: test_land_script.sh and test_verify_semaphore_wiring.sh (Section 3b)
+# both run real copies of land.sh's runtime closure, installed by
+# tests/infra/land_fixture_lib.sh; land.sh arms through hooks-armed-guard.sh and
+# fails closed. An edit to any closure file, or to the lib, selects both suites.
+scripts/land.sh                               tests/infra/test_verify_semaphore_wiring.sh
+scripts/hooks-armed-guard.sh                  tests/infra/test_land_*.sh
+scripts/hooks-armed-guard.sh                  tests/infra/test_verify_semaphore_wiring.sh
+scripts/setup-main-gate-worktree-config.sh    tests/infra/test_land_*.sh
+scripts/setup-main-gate-worktree-config.sh    tests/infra/test_verify_semaphore_wiring.sh
+scripts/lib_worktree_hooks_pin.sh             tests/infra/test_land_*.sh
+scripts/lib_worktree_hooks_pin.sh             tests/infra/test_verify_semaphore_wiring.sh
+scripts/lib_git_env_scrub.sh                  tests/infra/test_land_*.sh
+scripts/lib_git_env_scrub.sh                  tests/infra/test_verify_semaphore_wiring.sh
+hooks/main-gate-lib.sh                        tests/infra/test_verify_semaphore_wiring.sh
+hooks/reference-transaction                   tests/infra/test_verify_semaphore_wiring.sh
+tests/infra/land_fixture_lib.sh               tests/infra/test_land_*.sh
+tests/infra/land_fixture_lib.sh               tests/infra/test_verify_semaphore_wiring.sh
 
 # Task 5259 (W4c): the ambient-isolation lib's hostile+baseline disambiguation
 # is guarded by BOTH the consumer (test_run_all_ambient_isolation.sh) and the
