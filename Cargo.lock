@@ -4588,8 +4588,10 @@ dependencies = [
  "reify-compiler",
  "reify-core",
  "reify-expr",
+ "reify-git-env",
  "reify-ir",
  "reify-syntax",
+ "reify-test-support",
  "tempfile",
  "workspace-feature-union",
 ]

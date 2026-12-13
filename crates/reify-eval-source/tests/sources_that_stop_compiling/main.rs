@@ -1,0 +1,8 @@
+//! The list of PRD docs/prds/instances-on-the-core.md task τ (#10663),
+//! docs/notes/instances-sources-that-stop-compiling.md: every tracked `.ri`
+//! file the existing compile accepts and the second output refuses, and every
+//! one whose meaning a stated syntactic test says may change.
+//!
+//! In the gate, `the_list` sweeps a fixture repository. The workspace run is
+//! `REIFY_SOURCES_SWEEP_OUT=<file> cargo test --release -p reify-eval-source
+//! --test sources_that_stop_compiling -- --nocapture the_list`.
