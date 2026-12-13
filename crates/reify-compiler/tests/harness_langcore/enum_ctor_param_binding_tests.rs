@@ -37,9 +37,10 @@
 //!   ahead of a same-named local enum.
 //! * **Imported user-module enums (#5969)** — the section of that name: two
 //!   RED rows (an imported `pub enum` shadows a std structure, in a param and
-//!   in a type-parameter default) and five guards, green before AND after,
-//!   that fail against a fold admitting more than user enums from a strictly
-//!   higher tier.
+//!   in a type-parameter default) and six guards, green before AND after.
+//!   Five fail against a fold admitting more than user enums from a strictly
+//!   higher tier; one fails against a generic set that misses an imported
+//!   generic enum (#6399).
 //! * **Characterization (green on main, must stay green)** —
 //!   [`enum_ctor_fixture_constraint_is_satisfied`] and
 //!   [`enum_ctor_fixture_binds_the_variant`]. PRD boundary row 9's
@@ -1262,6 +1263,34 @@ structure def Foo<T = Fit> {
         params[0].default,
         Some(Type::Enum("Fit".to_string())),
         "`<T = Fit>` must name the imported enum"
+    );
+}
+
+/// Guard: an imported GENERIC enum enters the generic set beside the shadow
+/// set, so `<T = Opt>` keeps the `StructureRef` fallback, as the local mirror
+/// `type_param_default_naming_generic_local_enum_keeps_structure_ref` does. It
+/// fails against a generic set drawn from the local enums alone, which would
+/// lower this default to the arity-free bare `Type::Enum` (#6399).
+#[test]
+fn type_param_default_naming_an_imported_generic_enum_keeps_structure_ref() {
+    const PARTS_OPT: (&str, &str) = (
+        "parts",
+        "module parts\n\npub enum Opt<U> { S { v: U }, N }\n",
+    );
+    const MAIN: &str = r#"module main
+
+import parts
+
+structure def Foo<T = Opt> {
+    param x : Length = 1mm
+}
+"#;
+    let program = compile_entry_importing(&[PARTS_OPT], MAIN);
+    let params = type_params_of(program.entry(), DeclKind::Structure, "Foo");
+    assert_eq!(
+        params[0].default,
+        Some(Type::StructureRef("Opt".to_string())),
+        "`<T = Opt>` naming an imported generic enum must keep the structure-ref fallback"
     );
 }
 
