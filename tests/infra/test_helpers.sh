@@ -275,6 +275,33 @@ make_isolated_lane() {
     mktemp -d "$parent/${_LANE_LITTER_PREFIX:-$prefix}-lane-XXXXXX"
 }
 
+# _make_base <tag> [sidecar-line... | --no-sidecar] — mktemps a seed BASE parent
+# under $_LANE_ROOT and echoes it. It writes <parent>/.warm-base-meta: by default
+# the empty RUSTFLAGS=/INVOCATION= guard pair seed-warm-lane.sh validates, else
+# the given lines verbatim, or nothing under --no-sidecar. <parent>/target is
+# left to the caller, since absent-base, symlink and gen-dir fixtures each need
+# control of it. Subshell-safe and registered nowhere, for the reason
+# make_isolated_lane gives above.
+_make_base() {
+    local tag="${1:-}" parent
+    if [ -z "${_LANE_ROOT:-}" ]; then
+        echo "ERROR: _make_base: _LANE_ROOT is empty — call init_isolated_lane_root <stem> first" >&2
+        return 1
+    fi
+    if [ -z "$tag" ]; then
+        echo "ERROR: _make_base requires a <tag> argument" >&2
+        return 1
+    fi
+    shift
+    parent="$(mktemp -d "$_LANE_ROOT/${tag}-base-XXXXXX")" || return 1
+    if [ "$#" -eq 0 ]; then
+        printf '%s\n' RUSTFLAGS= INVOCATION= > "$parent/.warm-base-meta" || return 1
+    elif [ "$#" -ne 1 ] || [ "$1" != "--no-sidecar" ]; then
+        printf '%s\n' "$@" > "$parent/.warm-base-meta" || return 1
+    fi
+    printf '%s\n' "$parent"
+}
+
 # ─────────────────────────────────────────────────────────────────────────────
 # Shared-trash runtime detector
 #
