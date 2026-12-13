@@ -104,7 +104,7 @@ impl GateWalk {
         );
         self.assert_opens_first(tested);
         assert!(
-            tested.iter().any(|listed| *listed == label),
+            tested.contains(&label),
             "{named}: {label} is not among the demands its tests open: {tested:?}"
         );
         let demand = self.walk.family.demand_labelled(label);
