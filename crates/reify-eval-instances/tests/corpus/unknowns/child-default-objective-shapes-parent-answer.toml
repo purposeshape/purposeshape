@@ -6,7 +6,7 @@ answer_basis = "traced. Given h = `a.len`, `a` decides `k` on [0, h] by the defa
 note = "Pinned answers the rulings or the specification put in doubt (docs/prds/solve-on-the-core.corpus.md, Last part B): `Asm.a.k` 30 mm rests on the child's middle (`k` = `len`/2, PROPOSED, #11678); `Asm.a.len` 60 mm then follows by `==` closeness (ruled 2026-12-12)"
 
 [candidates]
-note = "Under h = 20 mm, `a`'s solve finds no `k` (30 mm breaks `k <= len`), so `Asm/constraint[0]` is undetermined because of the trial and 20 mm is rejected; a solver that rejects only a violated constraint takes it (critic-design F1). Under h = 120 mm, `a.len <= 100mm` is violated. The first taken is 60 mm with `k` 30 mm. A first-feasible test solver cannot model the child's default objective, so this list reproduces the pinned answer without testing it; the entry waits for task 10610."
+note = "Under h = 20 mm, `a`'s solve finds no `k` (30 mm breaks `k <= len`), so `Asm/constraint[0]` is undetermined because of the trial and 20 mm is rejected; a solver that rejects only a violated constraint takes it (critic-design F1). Under h = 120 mm, `a.len <= 100mm` is violated. The first taken is 60 mm with `k` 30 mm. A first-feasible test solver cannot model the child's default objective, so this list reproduces the pinned answer without testing it; the entry waits for `objective` (leaf ζ, #11842), which compares a part by the child's default; before the solve plan it waited for #10610, the solve design milestone."
 
 [[candidates.unknown]]
 path = "Asm/auto[a.len]"

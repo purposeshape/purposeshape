@@ -262,6 +262,96 @@ The catalogue lands with this PRD and is frozen when leaf α turns it into files
 
 An entry that lists candidates is run with the reference. An entry is also run with the searches when it needs a search's word, with its candidates ignored. From leaf κ₂ on, the runner compares the two on every entry whose unknowns are all discrete and whose lists the catalogue marks as holding every candidate, in both orders of request. The one entry that pins "none found" for the searches and a value for the reference says so from the start, with the word of the leaf that removes the difference (`nested-point`, leaf τ), so no leaf edits an expected answer. Property tests over generated small models do the same in every order of candidates, as the model checks of 2026-12-01 did. The two-places run and the edited-session run of the instance plan apply to every entry unchanged.
 
+**As built (α, #11834).** The keys are the ones `tests/corpus_runner/entry.rs`, `expectation.rs`, `decision_form.rs`, `relation_forms.rs` and `solve_settings.rs` accept. An unknown word, form, decision word, note kind, warning or setting fails the load, naming it. Section 15, point 1, is decided as follows. A decision is the row form `decision = { word, ... }`. `word` is `decided`, `no-value-fits`, `not-unique`, `none-found` or `presence-undetermined`, or a list of them where any one may answer (`["decided", "none-found"]`). A decided value is at most one of `value`, `one_of = [...]`, `range = { above | at_least, below | at_most }` and `near = { value, within }`, and only beside `decided`. What a decision carries is a key allowed only beside the word that carries it:
+- with `decided`: `terms` (`own-objective`, `parameter-objective`, `default` or `pinned`: the case of specification 2.2 that gave them), `notes = [{ kind, objective?, task? }]` with the kinds `strict-bound`, `container-objective-not-applied` and `robustness-floor-applied`, and `warnings = ["free-took-one"]`;
+- with `no-value-fits`: `named` (the constraints the reason names) and `inner = { path, word }` (an inner solve and its reason);
+- with `not-unique`: `shown` (the two candidates shown) or `shown_from` (a set two of which are shown);
+- with `none-found`: `stopped_by` (`{ setting, value }`, `{ range_edge = "lower" | "upper", missing_bound = "below" | "above" }` or `"no-candidates"`) and `tie` (what ties the unknown);
+- with `presence-undetermined`: `cause`.
+
+A failure is still the bare code (`failure = "cycle"`), or a table `{ code, task?, kind?, objectives?, blocked_by? }`. The code `not-built-yet` is added; `task`, `kind` and `objectives` are carried by it alone, and `blocked_by` by `blocked` alone. The other forms, one per row as before:
+- `counts = { constraints, not }` and `ties = { unknowns, by }` on an unknown;
+- `gap = { starts_at }` on a constraint, and `affected_by = [...]`;
+- `groups = [[...], ...]` at a planning node;
+- `measure = { differences = [...] }` or `"none"`;
+- `counts_failure`;
+- `report = { solves, closing_reads, auto_at }`, the report for a loop, each closing read as its source text;
+- `check = "fails" | "passes" | "passes-with-partial-flag"`;
+- `differs_from = { path, by_more_than }` and `near_path = { path, within }`, how two answers stand;
+- `not_failed = {}`;
+- `duty = { away_from_edge = "agree-within-declared-tolerance" }` or `{ at_edge = [words] }`, what a solve over a result that is not deterministic owes.
+
+Each row may also carry:
+- `run = "searches"`;
+- `nested_point = "built" | "unbuilt"`, and `"unbuilt"` only on a `none-found` decision;
+- `settings`, the settings the row is asked under;
+- `tolerance = { of, times }`, a real value compared within `times` the tolerance the search states for the unknown at `of`;
+- `as_written`, the catalogue's cell verbatim where the form says less.
+
+An entry may also carry `options_not_picked`, and `candidates_line = { holds, text, roots_yes? }`, where `holds` is `yes`, `partly`, `no-real-valued` or `no-other-reason` and `roots_yes` goes only with `partly`. `[settings]` holds `path_depth` beside the keys of 5.10: `real_search_steps`, `discrete_combinations`, `integer_domain_values` and `mixed_discrete_combinations` (counts), `real_range = { length | angle | other = { low, high } }` and `cost_margin = { fraction, floor }`. One closed list of those keys is read by `[settings]`, by a row's `settings` and by `stopped_by`, so leaf ι's table names each setting by these keys. The answer notation gains a rational magnitude (`200/3 mm`, which the catalogue states exactly) and a text value, quoted inside the notation (`value = '"acme"'`).
+
+Each new form names the leaf that writes its comparison (12.1 rule 9) and the words an entry must need for the row, in one table (`Form::comparer`). The loader refuses a row whose word the entry does not list. The words each form requires:
+- a decision that carries any key: `solve-report`, compared by η; a bare decision is ε₂'s;
+- a `stopped_by` naming a setting or the range edge, a row's `settings`, and an entry's solve settings: `settings`;
+- `counts` and `ties`: `counts`;
+- `gap` and `affected_by`: `gap-origins`;
+- `groups`: `groups`;
+- `measure`: `measure`;
+- `duty`: `result-in-solve`;
+- `report`: `solve-report`, to which the catalogue's Needs rule gives the report for a loop.
+
+The forms that require no word are compared by:
+- a failure naming objectives: ζ;
+- a failure naming a kind or a task: δ;
+- a failure naming what blocks: η;
+- a bare `not-built-yet`: β;
+- `check` and `counts_failure`: η;
+- `differs_from` and `near_path`: ν;
+- `not_failed`: ζ.
+
+Until its leaf writes the comparison, `answer_check.rs` answers each such form with a mismatch naming the leaf, never a skip.
+
+The two runs are `tests/corpus_runner/runs.rs`, which replaces the one readiness rule.
+- **Which runs.** An entry that lists candidates has a run with the reference. An entry that needs a search's word has a run with the searches, its candidates ignored. The search words are `discrete-search`, `real-search`, `default-search`, `cost-forms`, `mixed-search` and `nested-point`, marked in the vocabulary's one table. An entry with neither has a single run.
+- **When each is ready.** The reference waits for every word but a search's, the searches for every word but `nested-point`, and the single run for every word. A disputed entry has no run.
+- **Which rows each compares.** The reference compares a row only when the row's root lists candidates and the row is marked neither for the searches nor `"unbuilt"`. The run with the searches compares a `"built"` row only once `nested-point` is built, and an `"unbuilt"` row only until then. The single run compares every row not marked for the searches. A row compared in no run fails the load.
+- **Entry-level rows.** The compile and roots rows belong to the entry and are checked when any run is ready.
+- **Values with the searches.** A value compared in the run with the searches is a mismatch naming λ until λ writes the comparison within the tolerance.
+- **Waiting counts.** `waiting.toml` keeps its formula, an entry counted under every owner of an unbuilt word. Where the reference is ready, the unbuilt words are the search words, so this is the rule's count.
+- **Whole-corpus scenarios.** Scenarios C1, C2, C3 and C6 compile every entry, ready or not, and leave out a disputed entry (`bookkeeping::scenario_entries`).
+
+The vocabulary's owner column has three kinds, a leaf of the instance plan, a leaf of this plan and a task, plus a search mark. `owned_by_instance_plan` (until now `owned_by_this_prd`) keeps the compile-error code rule to the instance plan's words. The words of 12.2 are added with their leaves, with `result-in-solve` for υ (#11859) and `opening-decided-values` for task #11465 (named after the instance layer's `Unbuilt::OpeningDecidedValues`). `solve-real` is retired: a file that lists it fails to load, naming it. The eleven entries of the catalogue's Last part B carry the words its table gives. `values/value-carries-type-parameters-and-decided-values` also carries `opening-decided-values`.
+
+Where the catalogue's entries went:
+- **Carried by existing entries (5).** Four are carried by their Last part A twins, which the catalogue calls "same" for every root: `unknown-decided-beside-part-broken-whatever-it-is` by `unknowns/sub-and-value-alike-when-a-constraint-fails-whatever-the-unknown`, `undetermined-presence-left-out-of-solve` by `unknowns/undetermined-presence-in-solve-left-open`, `recursion-levels-count-for-outer-unknown` by `unknowns/solve-across-recursive-instance-left-open`, and `structure-controlled-by-same-solve-unknown` by `unknowns/guarded-sub-auto-controlled-by-owner-unknown-left-open`. The fifth, `braces-constructor-auto-stays-compile-error`, is carried by `braces/braces-constructor-argument-auto-rejected`; its basis is now Leo's ruling of 2026-12-12 ("All seven stand", point 7), and it runs and passes. Where a twin's table and Last part A differ, Last part A's row stands and the catalogue's cell is kept in `as_written`.
+- **Files of their own (46), in eight themes named for the catalogue's parts:**
+  - Part 1: `solve-counts` (which constraints count), `solve-left-out` (what cannot be evaluated), `solve-braces` and `solve-answers` (what a solve answers);
+  - Part 2: `solve-objectives`;
+  - Part 3: `solve-nesting`;
+  - Part 4: `solve-searches`;
+  - Part 5: `solve-not-built`.
+- **The second mixed fixture (12.5).** `solve-searches/discrete-and-real-unknowns-in-one-part-money`, basis PROPOSED.
+- **Running "same" entries.** One that runs today and is in neither Last part is left untouched, and its catalogue entry is a file of its own: carrying it would add this plan's words and stop it running until ε₂.
+
+Words were added to an entry's Needs in two cases, and no answer changed:
+- `solve-report`, on `solve-objectives/equality-met-as-closely-as-possible`. Its `EqStrict.x` pins the note that the bound is strict. The catalogue's own Needs rule gives that note to `solve-report`, and its Needs line omits the word, so the entry would otherwise be ready at λ and fail on a note η has not built. The entry's `note` says so.
+- `result-in-solve`, on `solve-not-built/nondeterministic-result-duty-away-from-the-edge` (12.5).
+
+`solve-searches/real-answer-near-zero` keeps its list without `reference`: its reference run is ready once `measure` and `objective` are built, and ζ comes after ε₂.
+
+`nested_point` is used by one entry, `solve-nesting/nested-only-fitting-point`:
+- **Marked `"built"`.** `Asm.a.len` 48 mm and `Asm.a/constraint[1]` satisfied. The constraint is marked because, before `nested-point`, `a.len` is none found and the coupling cannot hold.
+- **Marked `"unbuilt"`.** The `none-found` row naming the tie.
+
+For Leo at gate θ₁:
+- **The open rows of Last part A,** kept `open` with their owners:
+  - `trial-infeasibility/input-absent-at-every-trial-left-open`: `M.vents`, `M/constraint[0]`, `M/constraint[1]` and `M/summary`, all #11843.
+  - `unknowns/undetermined-presence-in-solve-left-open`: `Asm/auto[b.len]`, #11844, with the catalogue's PROPOSED cell in `as_written`; `Asm/summary`, #11843.
+  - `unknowns/guarded-sub-auto-controlled-by-owner-unknown-left-open`: the final answers of `Asm.x`, `Asm.b` and `Asm.b.len`, #11864, beside their pinned failure "not built yet".
+- **The disputed entries,** both under escalation esc-11834-1. No source was rewritten to compile.
+  - `solve-counts/instance-made-through-function-value-taken-whole`, whose source calls a `let`-bound lambda by name. The second output reports "member access not yet supported: .t" with no code.
+  - `solve-not-built/nondeterministic-result-duty-away-from-the-edge`, with the made-up `peak_stress`. The second output reports `DimensionMismatch`, "dimension mismatch in comparison: Scalar[m] vs Scalar[kg·m^-1·s^-2]".
+
 ### 5.12 The scope by the switch, row by row
 
 The table Leo was shown on 2026-12-12, with the counts taken again on 2026-12-13 over the 1,316 tracked `.ri` files outside the corpus (212 written `auto`s in 131 files), and four rows the first table did not have.
