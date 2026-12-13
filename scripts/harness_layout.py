@@ -30,7 +30,7 @@ import shlex
 import subprocess
 import sys
 import tomllib
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
@@ -239,10 +239,10 @@ def _package_relative(package_dir: str, path: str) -> str | None:
         return None
 
 
-def is_test_file(package_dir: str, path: str) -> bool:
-    """A file cargo would take as a test target: tests/<f>.rs or tests/<d>/main.rs."""
-    rel = _package_relative(package_dir, path)
-    return rel is not None and parse_test_path(rel) is not None
+def package_files(package_dir: str, paths: Iterable[str]) -> Iterator[tuple[str, str]]:
+    """Each workspace-relative path inside the package, paired with its package-relative form."""
+    prefix = _in_package(package_dir, "")
+    return ((path, path[len(prefix):]) for path in paths if path.startswith(prefix))
 
 
 def is_harness_unit(package_dir: str, path: str) -> bool:
@@ -255,10 +255,11 @@ def registered_violations(
     packages: tuple[Package, ...], tracked: frozenset[str], manifests: dict[Package, dict]
 ) -> tuple[Violation, ...]:
     violations = []
+    ordered = sorted(tracked)
     for package in packages:
         sources = {target.src_path for target in package.test_targets}
-        for path in sorted(tracked):
-            if is_test_file(package.dir, path) and path not in sources:
+        for path, rel in package_files(package.dir, ordered):
+            if parse_test_path(rel) is not None and path not in sources:
                 violations.append(Violation(package.name, ABSENT, path, Reason.UNREGISTERED_TEST_FILE))
         if is_explicit(manifests[package]):
             for target in package.test_targets:
@@ -543,8 +544,7 @@ class BaseRevision:
         return _parse_toml(f"{self.base[:12]}:{rel}", shown.stdout)
 
     def package_paths(self, package_dir: str) -> tuple[str, ...]:
-        prefix = _in_package(package_dir, "")
-        return tuple(path[len(prefix):] for path in self.paths if path.startswith(prefix))
+        return tuple(rel for _, rel in package_files(package_dir, self.paths))
 
 
 class WorkingTree:
