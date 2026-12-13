@@ -38,10 +38,7 @@ impl Walk {
         let Some(after) = moves.strip_prefix(setup) else {
             return false;
         };
-        let mut driver = Driver::new(&self.family, toy::with_every_kind());
-        for step in setup {
-            driver.play(Step::Move(*step));
-        }
+        let mut driver = self.setup_played();
         for step in after {
             if !driver.offered(&self.alphabet).contains(step) {
                 return false;
@@ -49,6 +46,21 @@ impl Walk {
             driver.play(Step::Move(*step));
         }
         after.len() <= longest
+    }
+
+    /// The moves the alphabet offers once the setup is played: the first
+    /// move of each session but the setup alone.
+    pub fn offered_after_setup(&self) -> Vec<Move> {
+        self.setup_played().offered(&self.alphabet)
+    }
+
+    /// A core with every toy kind on which the setup has been played.
+    fn setup_played(&self) -> Driver<'_> {
+        let mut driver = Driver::new(&self.family, toy::with_every_kind());
+        for step in &self.setup {
+            driver.play(Step::Move(*step));
+        }
+        driver
     }
 }
 

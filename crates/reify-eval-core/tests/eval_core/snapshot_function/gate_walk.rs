@@ -5,7 +5,7 @@
 
 use super::family::{DemandId, Family, Rule, SnapshotNo};
 use super::moves::{Move, On, RequestNo, Step, in_words};
-use super::reached::Count;
+use super::reached::{Count, Reached};
 use super::sessions::{Walk, walk_judging_runs};
 
 /// A walk, the counts it must reach above zero, the rules counted on its
@@ -65,8 +65,75 @@ impl GateWalk {
         }
     }
 
-    /// Walks it, failing on a mismatch, or where a required count is zero.
-    pub(crate) fn walked(&self) {
+    /// The parts of the walk whose first move after the setup opens a
+    /// request for the demand under `label`, one per budget, each judging
+    /// the runs as far as the walk. Each is held only to the counts every
+    /// walk reaches; why that loses nothing:
+    /// .claude/skills/eval-core-snapshot-function/SKILL.md, "Run it".
+    ///
+    /// # Panics
+    ///
+    /// Unless the walk has a first move and judges the runs of a session
+    /// that makes one, every move offered first is an open, and one opens
+    /// the demand: only then do the parts by demand cover the walk but its
+    /// session of no move.
+    pub(crate) fn opening(self, label: &str) -> Vec<GateWalk> {
+        let walk = self.label();
+        assert!(
+            self.walk.longest >= 1,
+            "{walk}: no session makes a move, so none is split by opening {label}"
+        );
+        assert!(
+            self.runs_judged >= 1,
+            "{walk}: its runs are judged only in the session of no move, which no part \
+             opening {label} plays"
+        );
+        let demand = self.walk.family.demand_labelled(label);
+        let first = self.walk.offered_after_setup();
+        let not_open = first.iter().find(|step| !matches!(step, Move::Open { .. }));
+        assert!(
+            not_open.is_none(),
+            "{walk}: a move offered first is not an open, so the parts opening {label} and \
+             the other demands do not cover the walk: {not_open:?}"
+        );
+        let opening = first
+            .into_iter()
+            .filter(|step| matches!(step, Move::Open { demand: opened, .. } if *opened == demand));
+        let parts: Vec<GateWalk> = opening.map(|step| self.part_after(step)).collect();
+        assert!(
+            !parts.is_empty(),
+            "{walk}: no move offered first opens {label}"
+        );
+        parts
+    }
+
+    /// The part of the walk whose sessions start with the setup and then
+    /// `first`, its runs judged in the same sessions as the walk's: the
+    /// part's runs are counted after its longer setup.
+    fn part_after(&self, first: Move) -> GateWalk {
+        let Walk {
+            family,
+            alphabet,
+            setup,
+            longest,
+        } = &self.walk;
+        let walk = Walk {
+            family: family.clone(),
+            alphabet: alphabet.clone(),
+            setup: [setup.as_slice(), &[first]].concat(),
+            longest: longest - 1,
+        };
+        GateWalk {
+            walk,
+            required: EVERY_WALK.to_vec(),
+            failing: Vec::new(),
+            runs_judged: self.runs_judged - 1,
+        }
+    }
+
+    /// Walks it, failing on a mismatch, or where a required count is zero:
+    /// what it reached.
+    pub(crate) fn walked(&self) -> Reached {
         let label = self.label();
         let reached = walk_judging_runs(&self.walk, self.runs_judged);
         let reached = reached.unwrap_or_else(|mismatch| panic!("{mismatch}"));
@@ -85,6 +152,7 @@ impl GateWalk {
             never.is_empty(),
             "{label}: the walk never saw these rules fail: {never:?}"
         );
+        reached
     }
 
     /// The walk's family and alphabet, and its setup in words where it has
