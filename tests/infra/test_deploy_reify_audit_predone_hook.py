@@ -8,7 +8,9 @@ failed install stops the deploy before it touches the drop-in or the service,
 step 4 writes the predone-hook-reify.conf drop-in (backing up a differing one,
 leaving an identical one alone; --dry-run prints that content and writes
 nothing), and its step-6 end-to-end probe of the wrapper fails the deploy when
-the binary the wrapper judges after the restart is missing or stale.
+the binary the wrapper judges after the restart is missing or stale, runs with
+the posture knobs fused-memory.service's Environment sets (never the deploying
+shell's), and fails the deploy when that property cannot be split.
 
 WHAT RUNS THIS: run_all.sh discovers `test_*.sh` only, so the discovered member
 is the thin wrapper tests/infra/test_deploy_reify_audit_predone_hook.sh.
@@ -29,9 +31,11 @@ checkout (REIFY_MAIN_CHECKOUT) are all the workspace, against
   - a PATH of /usr/bin:/bin behind a stub dir holding that module's StubCargo,
     a `logger` that only records its argv (so no advisory reaches the real
     journal), and a `systemctl` that records its argv, reports the unit
-    active, serves the Environment lines of the unit and then of its *.conf
-    drop-ins (what systemd loads), and on `restart` runs an
-    optional per-test `on-restart` hook that changes the world the probe sees.
+    active, serves the Environment property in systemd's `show` shape (one
+    line joining the assignments of the unit's and then its *.conf drop-ins'
+    Environment= lines, prefixed `Environment=` unless `--value`), and on
+    `restart` runs an optional per-test `on-restart` hook that changes the
+    world the probe sees.
 The installer builds a shared clone of committed main, so the untracked
 scripts/ copies never reach its build. No real build, journal write, unit
 or drop-in edit, reload, restart or escalation can happen.
@@ -67,7 +71,14 @@ printf '%s\\n' "$*" >> "$(dirname "$0")/systemctl.log"
 case " $* " in
     *" is-active "*) echo active; exit 0 ;;
     *" show "*)
-        cat "$REIFY_PREDONE_UNIT_FILE" "$REIFY_PREDONE_UNIT_FILE".d/*.conf 2>/dev/null | grep '^Environment='
+        assignments=()
+        while IFS= read -r line; do
+            assignments+=("${line#Environment=}")
+        done < <(cat "$REIFY_PREDONE_UNIT_FILE" "$REIFY_PREDONE_UNIT_FILE".d/*.conf 2>/dev/null | grep '^Environment=')
+        case " $* " in
+            *" --value "*) printf '%s\\n' "${assignments[*]}" ;;
+            *) printf 'Environment=%s\\n' "${assignments[*]}" ;;
+        esac
         exit 0
         ;;
     *" restart "*)
@@ -90,6 +101,7 @@ _AMBIENT_KNOBS = (
     "REIFY_PREDONE_SERVICE",
     "CARGO_TARGET_DIR",
     "REIFY_AUDIT_FRESHNESS_STRICT",
+    "REIFY_AUDIT_PREDONE_WARN_ONLY",
     "REIFY_AUDIT_RUNS_DB",
     "REIFY_DEPLOY_ACTIVE_WAIT_SECS",
     "FUSED_MEMORY_URL",
@@ -176,6 +188,25 @@ class DeployTest(unittest.TestCase):
 
     def set_on_restart(self, command):
         write_executable(self.on_restart, f"#!/usr/bin/env bash\n{command}\n")
+
+    def install_posture_echoing_binary(self):
+        """After the restart, the binary prints the pre-done posture its own environment selects.
+
+        The mapping (literal `1` -> warn-only, anything else -> refuse) is the
+        binary's, pinned by crates/reify-audit/tests/cli.rs. Its build record is
+        untouched and does not pin the bytes, so the binary stays fresh.
+        """
+        self.set_on_restart(
+            'cat > "$REIFY_AUDIT_BIN" <<\'EOF\'\n'
+            "#!/bin/sh\n"
+            'if [ "${REIFY_AUDIT_PREDONE_WARN_ONLY-}" = 1 ]; then posture=warn-only; else posture=refuse; fi\n'
+            'echo "reify-audit: pre-done posture: refusal=$posture" >&2\n'
+            "echo stub-reify-audit\n"
+            "EOF"
+        )
+
+    def add_unit_lines(self, *lines):
+        self.unit_file.write_text(MIGRATED_UNIT + "".join(f"{line}\n" for line in lines))
 
     def systemctl_calls(self):
         return self.systemctl_log.read_text().splitlines() if self.systemctl_log.exists() else []
@@ -296,29 +327,43 @@ class DeployTest(unittest.TestCase):
         self.assertIn("printed no", warn_only_lines[0])
         self.assertNotIn("refusal=", warn_only_lines[0])
 
-    def test_the_probe_reports_both_knobs_effective_postures(self):
-        self.env["REIFY_AUDIT_FRESHNESS_STRICT"] = "1"
-        self.set_on_restart(
-            'cat > "$REIFY_AUDIT_BIN" <<\'EOF\'\n'
-            "#!/bin/sh\n"
-            "echo 'reify-audit: pre-done posture: refusal=warn-only' >&2\n"
-            "echo stub-reify-audit\n"
-            "EOF"
-        )
-        result = self.run_deploy(PROBE_TASK_ID)
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+    def assert_probe_reports(self, result, freshness, refusal):
         self.assertIn("probe exit 0", result.stdout)
         self.assertEqual(
-            len(self.lines_naming(result.stdout, "REIFY_AUDIT_FRESHNESS_STRICT", "freshness=strict")),
+            len(self.lines_naming(result.stdout, "REIFY_AUDIT_FRESHNESS_STRICT", f"freshness={freshness}")),
             1,
             result.stdout,
         )
         self.assertEqual(
-            len(self.lines_naming(result.stdout, "REIFY_AUDIT_PREDONE_WARN_ONLY", "refusal=warn-only")),
+            len(self.lines_naming(result.stdout, "REIFY_AUDIT_PREDONE_WARN_ONLY", f"refusal={refusal}")),
             1,
             result.stdout,
         )
+
+    def test_the_probe_runs_under_the_services_postures_not_the_deploy_shells(self):
+        self.add_unit_lines("Environment=REIFY_AUDIT_PREDONE_WARN_ONLY=1", "Environment=REIFY_AUDIT_FRESHNESS_STRICT=1")
+        self.install_posture_echoing_binary()
+        result = self.run_deploy(PROBE_TASK_ID)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assert_probe_reports(result, freshness="strict", refusal="warn-only")
         self.assertFalse(self.advisory_sentinel.exists())
+
+    def test_the_deploy_shells_postures_never_reach_the_probe(self):
+        self.env["REIFY_AUDIT_FRESHNESS_STRICT"] = "1"
+        self.env["REIFY_AUDIT_PREDONE_WARN_ONLY"] = "1"
+        self.install_posture_echoing_binary()
+        result = self.run_deploy(PROBE_TASK_ID)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assert_probe_reports(result, freshness="fail-open", refusal="refuse")
+
+    def test_an_unsplittable_service_environment_fails_the_deploy(self):
+        self.add_unit_lines('Environment="REIFY_AUDIT_PREDONE_WARN_ONLY=1')
+        result = self.run_deploy(PROBE_TASK_ID)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertTrue(
+            any(SERVICE in line and "Environment" in line for line in self.fatal_lines(result)), result.stderr
+        )
+        self.assertNotIn("probe exit", result.stdout)
 
     def test_an_existing_dropin_is_backed_up_and_rewritten(self):
         old_dropin = "[Service]\n" + self.raw_binary_line
