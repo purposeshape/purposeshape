@@ -5,12 +5,14 @@
 //! group's branches included; a member with no name is no declaration.
 //!
 //! It also holds the one answer to whether the evaluation of a name with its
-//! declarations is built ([`is_built`]), so every reader of a name's
-//! declarations agrees on it.
+//! declarations is built ([`is_built`]), and the guard tests its node
+//! chooses a declaration by ([`guard_tests`]), so the instance, its problem,
+//! its unknowns and its placement cells agree on both.
 
 use reify_core::PathName;
-use reify_eval_source::{Member, MemberTable};
+use reify_eval_source::{DeclaredType, Member, MemberKind, MemberTable};
 
+use crate::guards::GuardTest;
 use crate::placement::{Placement, each_member};
 use crate::table_site::TableSite;
 
@@ -46,8 +48,45 @@ pub(crate) fn of_table<'t>(table: &'t MemberTable, site: TableSite<'_>) -> Vec<D
     written
 }
 
-/// Whether the evaluation of a name with `declarations` is built: so far,
-/// only where it has one declaration.
+/// The guard tests of each of `declarations`, written at `site`, in table
+/// order, each outermost first: what the name's node chooses its
+/// declaration by.
+pub(crate) fn guard_tests(
+    declarations: &[(&Member, Placement)],
+    site: TableSite<'_>,
+) -> Vec<Vec<GuardTest>> {
+    declarations
+        .iter()
+        .map(|(member, placement)| placement.under(site, member.guard))
+        .collect()
+}
+
+/// Whether the evaluation of a name with `declarations` is built (rule E,
+/// PRD 5.4): always for one declaration; for several, where every one is a
+/// single sub whose definition resolved, written with no `at`, or every one
+/// is a cell that is no unknown, and none writes an `auto`. Each excluded
+/// form gives every declaration a node at one step, `/auto[site]` or
+/// `/at[name]`, that the choice among them does not reach.
 pub(crate) fn is_built(declarations: &[(&Member, Placement)]) -> bool {
-    declarations.len() == 1
+    if let [_] = declarations {
+        return true;
+    }
+    let members = || declarations.iter().map(|(member, _)| *member);
+    let subs = members().all(|member| {
+        member.kind == MemberKind::Sub
+            && matches!(member.declared_type, DeclaredType::Definition(_))
+            && member.at.is_none()
+    });
+    let cells = members().all(|member| member.kind == MemberKind::Cell && !member.unknown);
+    (subs || cells) && members().all(writes_no_auto)
+}
+
+/// Whether `member` writes no `auto`: as an argument, or as a constructor
+/// call's argument rule F anchors, in its own expression or an argument.
+fn writes_no_auto(member: &Member) -> bool {
+    member.constructor_autos.is_empty()
+        && member
+            .arguments
+            .iter()
+            .all(|argument| !argument.unknown && argument.constructor_autos.is_empty())
 }

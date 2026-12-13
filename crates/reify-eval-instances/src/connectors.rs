@@ -115,9 +115,11 @@ pub(crate) fn declaration(
 ) -> Option<Declaration> {
     let connector = connectors.iter().find(|connector| connector.k == k)?;
     let declaration = match &connector.evaluated_by {
-        ConnectorEvaluation::Instance(instantiation) => {
-            declarations::member(kind_ids::INSTANCE, Some(instantiation), at_root)
-        }
+        ConnectorEvaluation::Instance(instantiation) => declarations::member(
+            kind_ids::INSTANCE,
+            std::slice::from_ref(instantiation),
+            at_root,
+        ),
         ConnectorEvaluation::Failure(failure) => declarations::unsupplied(failure),
     };
     Some(declarations::under_choice(

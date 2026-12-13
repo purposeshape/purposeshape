@@ -8,36 +8,37 @@
 //! the table of member kinds, under the guard tests it is written under,
 //! outermost first and its own last: an else branch's member under its
 //! block's guard false, a match arm's under the discriminant being one of
-//! the arm's variants. An empty row answers no-kind-supplied. A name
-//! declared more than once where any declaration is guarded answers
-//! no-kind-supplied under a guard (θ₂, #10648). Otherwise the name's last
-//! declaration decides. The member table lists a name once where the
-//! definition re-declares an inherited member, and where several traits'
-//! declarations of a cell fold into one (PRD 5.2, spec 8.8). Any other name
-//! declared more than once with no guard reaches here once per declaration:
-//! one body's repeated name, or traits' declarations the table does not
-//! fold, such as two `sub`s or `fn`s of one name, a `let` with no written
-//! type, or cells of different forms or types. Its last declaration decides
-//! it until rule E (θ₂, #10648).
+//! the arm's variants. An empty row answers no-kind-supplied.
+//!
+//! A name with several declarations is one node, declared under the guard
+//! tests of each, an unguarded one's empty, which its node reads first to
+//! choose one by rule E ([`crate::declaration_choice`]). Two declarations
+//! no guard tells apart, such as two traits' subs the member table does not
+//! fold, are therefore ambiguous. Where [`name_declarations::is_built`]
+//! builds it, a sub is declared with one instantiation per declaration, its
+//! instance reading the chosen one's, and a cell with one own default per
+//! declaration, any argument given the name being shared by all. Other
+//! declarations answer that they are not built, and ones whose rows differ,
+//! which only follows a reported compile error, no-kind-supplied; either
+//! under the same choice.
 //!
 //! A cell is evaluated from the unit of the argument its declarer wrote for
 //! it, where one was written, keyed by the writer's definition; else from
 //! the argument it was made with, for an instance made by an expression
-//! ([`crate::made_arguments`]); else from its own unit, keyed by the
-//! instance's definition; else from none. A member whose row names a kind
+//! ([`crate::made_arguments`]); else from the own unit of its chosen
+//! declaration, keyed by the instance's definition; else from none. A member whose row names a kind
 //! supplied from outside this crate, a geometry member's, is declared with
 //! exactly a cell's bindings for its own unit where it has one
 //! ([`declarations::supplied`]). A guarded braces argument is read under
-//! its guard, with the parameter's own unit as its default; several
-//! arguments for one parameter, any guarded, answer no-kind-supplied under
-//! a guard (θ₂, #10648); and one with no unit the failure naming what was
-//! written with no unit.
+//! its guard, with the chosen declaration's own unit as its default;
+//! several arguments for one parameter, any guarded, answer no-kind-supplied
+//! under a guard (θ₂, #10648); and one with no unit the failure naming what
+//! was written with no unit.
 //!
-//! A name one declaration decides takes that declaration's role. A name of
-//! θ₂'s, which answers no-kind-supplied, takes every role any of its
-//! declarations gives it, so its instance's value and member lists read it
-//! and are blocked, whatever its declarations' order, rather than leave it
-//! out.
+//! A name with one declaration takes that declaration's role. A name with
+//! several takes every role any of its declarations gives it, so its
+//! instance's value and member lists read it, whatever its declarations'
+//! order, rather than leave it out.
 
 use reify_core::{DefinitionName, PathName};
 use reify_eval_core::{Declaration, KindId};
@@ -48,7 +49,7 @@ use reify_eval_source::{
 use crate::auto_sites::AutosAt;
 use crate::declarations::{
     self, CellSource, Collection, CollectionBy, GuardedArgument, GuardedDefault, Instantiation,
-    UnitPlace, WrittenEntry,
+    OwnDefault, UnitPlace, WrittenEntry,
 };
 use crate::failure::{InstanceFailure, Unbuilt};
 use crate::given_arguments::GivenArguments;
@@ -72,15 +73,15 @@ pub(crate) struct Scope<'s> {
     pub(crate) arguments: Option<GivenArguments<'s>>,
 }
 
-/// A named member, how it is evaluated, the guard cells it is declared
-/// under, outermost first, and its role: whether its instance's value
-/// reads it as a parameter, and whether its instance's member lists list it
-/// as a sub or a collection.
+/// A named member, how it is evaluated, the guard tests of each
+/// declaration of its name, in table order, each outermost first, and its
+/// role: whether its instance's value reads it as a parameter, and whether
+/// its instance's member lists list it as a sub or a collection.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct DeclaredMember {
     name: PathName,
     evaluated_by: Evaluation,
-    guards: Vec<GuardTest>,
+    guards: Vec<Vec<GuardTest>>,
     parameter: bool,
     contained: Option<Contained>,
 }
@@ -106,25 +107,24 @@ impl DeclaredMember {
         self.evaluated_by.declares_a_summary()
     }
 
-    /// The member, declared at `place`, under its guards.
+    /// The member, declared at `place`, under the guard tests of its
+    /// declarations.
     pub(crate) fn declaration(&self, place: &UnitPlace<'_>) -> Declaration {
-        declarations::under_choice(
-            self.evaluated_by.declaration(place),
-            std::slice::from_ref(&self.guards),
-        )
+        declarations::under_choice(self.evaluated_by.declaration(place), &self.guards)
     }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) enum Evaluation {
-    /// By the kind its row gives, instantiating as `sub` says where the
-    /// member is a sub.
+    /// By the kind its row gives, instantiating, where the member is a sub,
+    /// as each of `subs` says, one per declaration of its name in table
+    /// order; none where it is no sub.
     Kind {
         kind: KindId,
-        sub: Option<Instantiation>,
+        subs: Vec<Instantiation>,
     },
     /// By the collection kind.
-    Collection(Collection),
+    Collection(Box<Collection>),
     /// By the port kind, over what its body writes.
     Port(WrittenPort),
     /// By `kind`, supplied from outside this crate, bound as a cell from
@@ -144,10 +144,9 @@ impl Evaluation {
     /// instances, or a port.
     fn declares_a_summary(&self) -> bool {
         match self {
-            Evaluation::Kind { kind, sub: Some(_) } => *kind == kind_ids::INSTANCE,
+            Evaluation::Kind { kind, subs } => !subs.is_empty() && *kind == kind_ids::INSTANCE,
             Evaluation::Collection(_) | Evaluation::Port(_) => true,
-            Evaluation::Kind { sub: None, .. }
-            | Evaluation::Supplied { .. }
+            Evaluation::Supplied { .. }
             | Evaluation::Cell(_)
             | Evaluation::Unknown
             | Evaluation::Failure(_) => false,
@@ -157,9 +156,7 @@ impl Evaluation {
     /// The child evaluated so, declared at `place`.
     pub(crate) fn declaration(&self, place: &UnitPlace<'_>) -> Declaration {
         match self {
-            Evaluation::Kind { kind, sub } => {
-                declarations::member(*kind, sub.as_ref(), place.at_root)
-            }
+            Evaluation::Kind { kind, subs } => declarations::member(*kind, subs, place.at_root),
             Evaluation::Collection(collection) => {
                 declarations::collection(collection, place.at_root)
             }
@@ -218,9 +215,9 @@ impl Role {
     }
 
     /// Every role any of `declarations` declares: a parameter if any is
-    /// one, contained as the first contained one is. A name that answers
-    /// no-kind-supplied takes this, so the value and the lists read it and
-    /// fail whatever its declarations' order, rather than leave it out.
+    /// one, contained as the first contained one is. A name with several
+    /// declarations takes this, so the value and the lists read it whatever
+    /// its declarations' order, rather than leave it out.
     fn of_any(declarations: &[(&Member, Placement)]) -> Self {
         let roles = || declarations.iter().map(|(member, _)| Self::of(member));
         Self {
@@ -231,46 +228,67 @@ impl Role {
 }
 
 /// How `name`, with `declarations`, is evaluated in `scope`, the guard
-/// tests it is declared under, and its role. One declaration is evaluated
-/// by its row under its tests, an else branch's or a match arm's included.
-/// A name declared more than once where any declaration is guarded answers
-/// no-kind-supplied under a guard, under no test, taking every role any of
-/// its declarations declares (rule E, θ₂). Otherwise the last declaration
-/// decides.
+/// tests of each declaration, and its role. One declaration is evaluated by
+/// its row, and takes its role. Several are evaluated as [`several`] says,
+/// and take every role any of them declares.
 fn evaluation(
     name: &PathName,
     declarations: &[(&Member, Placement)],
     member_kinds: &MemberKinds,
     scope: &Scope<'_>,
-) -> (Evaluation, Vec<GuardTest>, Role) {
-    if name_declarations::is_built(declarations)
-        && let [(member, placement)] = declarations
-    {
-        let guards = placement.under(scope.site, member.guard);
+) -> (Evaluation, Vec<Vec<GuardTest>>, Role) {
+    let guards = name_declarations::guard_tests(declarations, scope.site);
+    if let [(member, _)] = declarations {
         return (
             by_row(name, member, member_kinds, scope),
             guards,
             Role::of(member),
         );
     }
-    if let Some((guarded, _)) = declarations
-        .iter()
-        .find(|(member, placement)| placement.is_guarded(member))
-    {
-        return (
-            Evaluation::Failure(no_kind_supplied(guarded, true)),
-            Vec::new(),
-            Role::of_any(declarations),
-        );
-    }
-    let (deciding, _) = declarations
-        .last()
-        .expect("a written name has a declaration");
     (
-        by_row(name, deciding, member_kinds, scope),
-        Vec::new(),
-        Role::of(deciding),
+        several(name, declarations, member_kinds, scope),
+        guards,
+        Role::of_any(declarations),
     )
+}
+
+/// How `name`, with several `declarations`, is evaluated in `scope` by rule
+/// E (PRD 5.4), where [`name_declarations::is_built`] builds it: subs, one
+/// instantiation per declaration, or cells, one own default per
+/// declaration and any argument given the name shared. Declarations whose
+/// rows of the table of member kinds differ, which only follows a reported
+/// compile error, answer no-kind-supplied; any other declarations answer
+/// that they are not built.
+fn several(
+    name: &PathName,
+    declarations: &[(&Member, Placement)],
+    member_kinds: &MemberKinds,
+    scope: &Scope<'_>,
+) -> Evaluation {
+    let declared: Vec<&Member> = declarations.iter().map(|(member, _)| *member).collect();
+    let first = declared[0];
+    let row = member_kinds.recipe(first.kind);
+    if declared
+        .iter()
+        .any(|member| member_kinds.recipe(member.kind) != row)
+    {
+        return Evaluation::Failure(no_kind_supplied(first, false));
+    }
+    if !name_declarations::is_built(declarations) {
+        return Evaluation::Failure(InstanceFailure::NotBuilt(Unbuilt::SeveralDeclarations));
+    }
+    match row {
+        None => Evaluation::Failure(no_kind_supplied(first, false)),
+        Some(kind) if kind == kind_ids::CELL => cell_evaluation(name, &declared, scope),
+        Some(kind) if kind == kind_ids::INSTANCE => Evaluation::Kind {
+            kind,
+            subs: declared
+                .iter()
+                .filter_map(|member| instantiation(name, member, scope.site.owner()))
+                .collect(),
+        },
+        Some(_) => Evaluation::Failure(InstanceFailure::NotBuilt(Unbuilt::SeveralDeclarations)),
+    }
 }
 
 /// How `name`, decided by its declaration `deciding`, is evaluated in
@@ -293,7 +311,7 @@ fn by_row(
         return Evaluation::Failure(no_kind_supplied(deciding, false));
     };
     if kind == kind_ids::CELL {
-        return cell_evaluation(name, deciding, scope);
+        return cell_evaluation(name, std::slice::from_ref(&deciding), scope);
     }
     if !MemberKinds::builds(kind)
         && let Some(unit) = deciding.unit
@@ -310,21 +328,7 @@ fn by_row(
             None => Evaluation::Failure(no_kind_supplied(deciding, false)),
         };
     }
-    let sub = match &deciding.declared_type {
-        DeclaredType::Definition(definition) => Some(Instantiation {
-            definition: definition.clone(),
-            arguments: WrittenArguments::new(
-                writer.clone(),
-                WrittenFor::member(name.clone(), None),
-                deciding.arguments.clone(),
-            ),
-            braces: written_braces(writer, deciding.braces.as_ref()),
-        }),
-        DeclaredType::None
-        | DeclaredType::Value(_)
-        | DeclaredType::Written(_)
-        | DeclaredType::UnresolvedTypeArgument(_) => None,
-    };
+    let sub = instantiation(name, deciding, writer);
     if kind == kind_ids::INSTANCE
         && let DeclaredType::UnresolvedTypeArgument(unresolved) = &deciding.declared_type
     {
@@ -332,14 +336,45 @@ fn by_row(
     }
     if kind == kind_ids::COLLECTION {
         return match (sub, collection_by(name, deciding, writer)) {
-            (Some(elements), Some(by)) => Evaluation::Collection(Collection { elements, by }),
+            (Some(elements), Some(by)) => {
+                Evaluation::Collection(Box::new(Collection { elements, by }))
+            }
             _ => Evaluation::Failure(no_kind_supplied(deciding, false)),
         };
     }
     if kind == kind_ids::INSTANCE && sub.is_none() {
         return Evaluation::Failure(no_kind_supplied(deciding, false));
     }
-    Evaluation::Kind { kind, sub }
+    Evaluation::Kind {
+        kind,
+        subs: sub.into_iter().collect(),
+    }
+}
+
+/// What the declaration `member` of `name`, written in the text of the
+/// definition `writer`, instantiates: its definition, with the arguments
+/// and the braces `writer` wrote; nothing where its type gives no
+/// definition.
+fn instantiation(
+    name: &PathName,
+    member: &Member,
+    writer: &DefinitionName,
+) -> Option<Instantiation> {
+    match &member.declared_type {
+        DeclaredType::Definition(definition) => Some(Instantiation {
+            definition: definition.clone(),
+            arguments: WrittenArguments::new(
+                writer.clone(),
+                WrittenFor::member(name.clone(), None),
+                member.arguments.clone(),
+            ),
+            braces: written_braces(writer, member.braces.as_ref()),
+        }),
+        DeclaredType::None
+        | DeclaredType::Value(_)
+        | DeclaredType::Written(_)
+        | DeclaredType::UnresolvedTypeArgument(_) => None,
+    }
 }
 
 /// The braces `table` as the definition `writer` wrote them; none where it
@@ -387,30 +422,31 @@ fn written_entry(
     }
 }
 
-/// How the cell `name`, declared by `member`, is evaluated in `scope`: from
-/// the argument written for it or made with, else from its own unit, else
-/// from nothing.
-fn cell_evaluation(name: &PathName, member: &Member, scope: &Scope<'_>) -> Evaluation {
+/// How the cell `name`, with the declarations `declared`, is evaluated in
+/// `scope`: from the argument written for it or made with, which every
+/// declaration shares, else from the own default of the declaration rule E
+/// chooses.
+fn cell_evaluation(name: &PathName, declared: &[&Member], scope: &Scope<'_>) -> Evaluation {
     let arguments = match scope.arguments {
-        None => return own_evaluation(member, scope.site),
+        None => return own_evaluation(declared, scope.site),
         Some(GivenArguments::Made(made)) => {
             return match made.for_parameter(name) {
                 Some(argument) => Evaluation::Cell(CellSource::Made(argument.clone())),
-                None => own_evaluation(member, scope.site),
+                None => own_evaluation(declared, scope.site),
             };
         }
         Some(GivenArguments::Written(arguments)) => arguments,
     };
     match arguments.for_parameter(name) {
-        None => own_evaluation(member, scope.site),
+        None => own_evaluation(declared, scope.site),
         Some(WrittenArgument::Guarded { guard, unit }) => guarded(
-            member,
+            declared,
             scope,
             guard.index,
             GuardedArgument::Unit(unit_key::of(arguments.writer(), unit)),
         ),
         Some(WrittenArgument::SeveralGuarded) => {
-            Evaluation::Failure(no_kind_supplied(member, true))
+            Evaluation::Failure(no_kind_supplied(declared[0], true))
         }
         Some(WrittenArgument::NoUnit { .. }) => Evaluation::Failure(written_with_no_unit()),
         Some(WrittenArgument::Unknown { guard: None }) => {
@@ -419,7 +455,7 @@ fn cell_evaluation(name: &PathName, member: &Member, scope: &Scope<'_>) -> Evalu
             })
         }
         Some(WrittenArgument::Unknown { guard: Some(guard) }) => guarded(
-            member,
+            declared,
             scope,
             guard.index,
             GuardedArgument::WritersUnknown(arguments.unknown_site(name)),
@@ -438,34 +474,56 @@ fn cell_evaluation(name: &PathName, member: &Member, scope: &Scope<'_>) -> Evalu
     }
 }
 
-/// The cell `member` given `argument` under the braces guard `k`, in
-/// `scope`: its own default where the guard is false, which for an `auto`
-/// parameter is its solve's decision (scenario S8).
-fn guarded(member: &Member, scope: &Scope<'_>, k: u64, argument: GuardedArgument) -> Evaluation {
+/// The cell with the declarations `declared` given `argument` under the
+/// braces guard `k`, in `scope`: where the guard is false, the chosen
+/// declaration's own default, which for an `auto` parameter is its solve's
+/// decision (scenario S8).
+fn guarded(
+    declared: &[&Member],
+    scope: &Scope<'_>,
+    k: u64,
+    argument: GuardedArgument,
+) -> Evaluation {
     Evaluation::Cell(CellSource::GuardedBraces {
         argument,
         guard: k,
-        default: match member.unit {
-            Some(unit) => GuardedDefault::Unit {
-                unit: scope.site.unit(unit),
-                autos_at: AutosAt::of_own_unit(member),
-            },
-            None if member.unknown => GuardedDefault::Decision,
-            None => GuardedDefault::Nothing,
-        },
+        defaults: declared
+            .iter()
+            .map(|member| match member.unit {
+                Some(unit) => GuardedDefault::Unit {
+                    unit: scope.site.unit(unit),
+                    autos_at: AutosAt::of_own_unit(member),
+                },
+                None if member.unknown => GuardedDefault::Decision,
+                None => GuardedDefault::Nothing,
+            })
+            .collect(),
     })
 }
 
-/// The cell `member`, written at `site`, from its own unit; else, for an
-/// unknown, the unknown's cell; else, in a definition, from nothing, a
-/// parameter with no default; else, in braces, where every member writes a
-/// value, the failure naming what has no unit.
-fn own_evaluation(member: &Member, site: TableSite<'_>) -> Evaluation {
-    match member.unit {
-        Some(unit) => Evaluation::Cell(site.cell(unit, AutosAt::of_own_unit(member))),
-        None if member.unknown => Evaluation::Unknown,
-        None if site.in_braces() => Evaluation::Failure(written_with_no_unit()),
-        None => Evaluation::Cell(CellSource::Nothing),
+/// The cell with the declarations `declared`, written at `site`, from the
+/// chosen declaration's own unit, else, in a definition, from nothing, a
+/// parameter with no default. One unknown declaration is the unknown's
+/// cell. In braces, where every member writes a value, a declaration with
+/// no unit answers the failure naming what has none.
+fn own_evaluation(declared: &[&Member], site: TableSite<'_>) -> Evaluation {
+    if let [member] = declared
+        && member.unit.is_none()
+        && member.unknown
+    {
+        return Evaluation::Unknown;
+    }
+    let defaults: Option<Vec<OwnDefault>> = declared
+        .iter()
+        .map(|member| match member.unit {
+            Some(unit) => Some(site.own_default(unit, AutosAt::of_own_unit(member))),
+            None if site.in_braces() => None,
+            None => Some(OwnDefault::Nothing),
+        })
+        .collect();
+    match defaults {
+        Some(defaults) => Evaluation::Cell(CellSource::Own(defaults)),
+        None => Evaluation::Failure(written_with_no_unit()),
     }
 }
 

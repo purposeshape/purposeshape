@@ -14,14 +14,18 @@
 //!
 //! This is the one enumeration of them: the instance declares a cell for
 //! each, and its problem lists each, so the two agree by construction, as
-//! [`crate::placement`] makes them agree on guards.
+//! [`crate::placement`] makes them agree on guards. The autos of a name
+//! whose several declarations are not built
+//! ([`crate::name_declarations::is_built`]) are left out: the instance
+//! answers the name not built, and its problem is refused.
 
-use reify_core::{AutoSite, PathElement};
+use reify_core::{AutoSite, PathElement, PathName};
 use reify_eval_core::Step;
 use reify_eval_source::{Argument, At, CollectionMember, Member, MemberKind, MemberTable};
 
 use crate::auto_sites::AutosAt;
 use crate::guards::GuardTest;
+use crate::name_declarations;
 use crate::placement::{Placement, each_member};
 use crate::step_map;
 use crate::table_site::TableSite;
@@ -41,14 +45,29 @@ pub(crate) struct ArgumentUnknown {
 }
 
 /// Each `auto` the members of `table`, written at `site`, write as
-/// arguments, in table order.
+/// arguments, in table order, but those of a name whose declarations
+/// [`name_declarations::is_built`] does not build, which the instance
+/// answers are not built, and whose problem it refuses.
 pub(crate) fn of_table(table: &MemberTable, site: TableSite<'_>) -> Vec<ArgumentUnknown> {
+    let unbuilt: Vec<PathName> = name_declarations::of_table(table, site)
+        .into_iter()
+        .filter(|written| !name_declarations::is_built(&written.declarations))
+        .map(|written| written.name)
+        .collect();
     let mut unknowns = Vec::new();
     each_member(
         table,
         site,
         &Placement::default(),
-        &mut |member, placement| unknowns.extend(of_member(member, placement, site)),
+        &mut |member, placement| {
+            if member
+                .name
+                .as_ref()
+                .is_none_or(|name| !unbuilt.contains(name))
+            {
+                unknowns.extend(of_member(member, placement, site));
+            }
+        },
     );
     unknowns
 }

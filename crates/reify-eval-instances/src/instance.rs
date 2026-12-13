@@ -4,12 +4,13 @@
 //! An instance declares one child per named member, the names inside a
 //! group's branches included, at the place of the name's first declaration,
 //! evaluated as [`crate::member_evaluation`] says from every declaration of
-//! the name. A child is declared under the guard tests its declaration is
-//! written under, and reads them before anything else
-//! ([`crate::declaration_choice`]); a sub's instance reads them before its
-//! table. A member with no name gets no child here: its steps belong to the
-//! kind that evaluates it. A root also declares `defs`, the definition
-//! table.
+//! the name. A child is declared under the guard tests of each declaration
+//! of its name, and reads them before anything else to choose one, by rule
+//! E ([`crate::declaration_choice`]); a sub's instance then reads the
+//! table, definition, arguments and braces of the declaration chosen, and
+//! hands that position's to its `problem` and `constrained` nodes. A member
+//! with no name gets no child here: its steps belong to the kind that
+//! evaluates it. A root also declares `defs`, the definition table.
 //!
 //! An instance also declares `/constraint[k]` for each member that gives a
 //! verdict (PRD 5.3), numbered by its position among them in table order,
@@ -118,7 +119,7 @@ use crate::declaration_choice;
 use crate::declarations::{
     self, ARGUMENTS, AT_ROOT, AsValueReads, AtRoot, BRACES, CellSource, CollectionAt,
     ConstraintSource, DEFINITION, GIVEN_SOLVES, Given, GivenSolves, MADE_ARGUMENTS, MEMBER_KINDS,
-    SummaryReads, TABLE, UnitPlace,
+    Position, SummaryReads, TABLE, UnitPlace,
 };
 use crate::failure::{CountFailure, InstanceFailure};
 use crate::given_arguments::GivenArguments;
@@ -140,13 +141,14 @@ use crate::written_braces::WrittenBraces;
 
 pub(crate) struct InstanceKind;
 
-/// An instance: whether it is a root, what its definition's table
-/// declares, what the table written in its braces declares, the guard
-/// cells of its arguments among the braces', the parameters its declarer
-/// gave an argument, what its value reads, its solve, and, for a purpose
-/// instance, its subjects.
+/// An instance: which declaration of its name it is, whether it is a
+/// root, what its definition's table declares, what the table written in
+/// its braces declares, the guard cells of its arguments among the
+/// braces', the parameters its declarer gave an argument, what its value
+/// reads, its solve, and, for a purpose instance, its subjects.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct PresentInstance {
+    position: Position,
     at_root: bool,
     own: Declared,
     braces: Declared,
@@ -233,7 +235,7 @@ enum ConstraintEvaluation {
 impl Kind for InstanceKind {
     type Out = PresentInstance;
     const ID: KindId = kind_ids::INSTANCE;
-    const VERSION: u32 = 23;
+    const VERSION: u32 = 24;
 
     async fn run(cx: &Cx) -> Produced<PresentInstance> {
         match instance(cx).await {
@@ -260,7 +262,7 @@ impl Kind for InstanceKind {
             return Some(declarations::as_value(&out.as_value));
         }
         if *step == step_map::problem() {
-            return Some(declarations::problem());
+            return Some(declarations::problem(out.position));
         }
         if *step == step_map::solves() {
             let Solve {
@@ -316,7 +318,7 @@ impl Kind for InstanceKind {
         }
         if let Some(name) = step_map::constrained_name(step) {
             let own = out.own.members.iter().any(|member| *member.name() == name);
-            return own.then(|| declarations::constrained(&name));
+            return own.then(|| declarations::constrained(&name, out.position));
         }
         if let Some(name) = step_map::member_name(step) {
             return out.own.member(&name, &place);
@@ -490,21 +492,24 @@ impl ConstraintEvaluation {
     }
 }
 
-/// The instance the body reads, or what it answers instead: a sub under a
-/// guard that does not hold is not there. It is a root where its
-/// declaration binds the root marker, which only a root's does, and is
-/// given its declarer's solve where its declaration binds that marker.
+/// The instance the body reads, or what it answers instead: a sub none of
+/// whose declarations is chosen by its guards is not there. It reads the
+/// table, definition, arguments and braces of the declaration chosen. It is
+/// a root where its declaration binds the root marker, which only a root's
+/// does, and is given its declarer's solve where its declaration binds that
+/// marker.
 async fn instance(cx: &Cx) -> Result<PresentInstance, Produced<PresentInstance>> {
-    declaration_choice::choose(cx, InstanceKind::ID).await?;
+    let position = declaration_choice::choose(cx, InstanceKind::ID).await?;
+    let chosen = |name: &str| Ref::binding(declarations::at_position(name, position));
     let at_root = core_seam::optional::<AtRoot, _>(cx, &Ref::binding(AT_ROOT))
         .await?
         .is_some();
-    let table = core_seam::need::<MemberTable, _>(cx, &Ref::binding(TABLE)).await?;
+    let table = core_seam::need::<MemberTable, _>(cx, &chosen(TABLE)).await?;
     let member_kinds = core_seam::need::<MemberKinds, _>(cx, &Ref::binding(MEMBER_KINDS)).await?;
-    let definition = core_seam::need::<DefinitionName, _>(cx, &Ref::binding(DEFINITION)).await?;
+    let definition = core_seam::need::<DefinitionName, _>(cx, &chosen(DEFINITION)).await?;
     let written_arguments =
-        core_seam::optional::<WrittenArguments, _>(cx, &Ref::binding(ARGUMENTS)).await?;
-    let braces = core_seam::optional::<WrittenBraces, _>(cx, &Ref::binding(BRACES)).await?;
+        core_seam::optional::<WrittenArguments, _>(cx, &chosen(ARGUMENTS)).await?;
+    let braces = core_seam::optional::<WrittenBraces, _>(cx, &chosen(BRACES)).await?;
     let made = core_seam::optional::<MadeArguments, _>(cx, &Ref::binding(MADE_ARGUMENTS)).await?;
     let given_solves = core_seam::optional::<GivenSolves, _>(cx, &Ref::binding(GIVEN_SOLVES))
         .await?
@@ -518,7 +523,7 @@ async fn instance(cx: &Cx) -> Result<PresentInstance, Produced<PresentInstance>>
         given_solves,
         subjects: subjects.as_deref(),
     };
-    Ok(written.present(at_root, &member_kinds))
+    Ok(written.present(position, at_root, &member_kinds))
 }
 
 /// What an instance is made from: its definition and that definition's
@@ -543,7 +548,12 @@ impl Written<'_> {
     ///
     /// If the braces give a collection's count, which the second output
     /// reads only of a definition's own table: an earlier stage's fault.
-    fn present(&self, at_root: bool, member_kinds: &MemberKinds) -> PresentInstance {
+    fn present(
+        &self,
+        position: Position,
+        at_root: bool,
+        member_kinds: &MemberKinds,
+    ) -> PresentInstance {
         let own = Declared::of(
             self.table,
             member_kinds,
@@ -576,6 +586,7 @@ impl Written<'_> {
             braces.counts
         );
         PresentInstance {
+            position,
             at_root,
             given: self
                 .arguments
@@ -870,7 +881,7 @@ mod tests {
     use reify_eval_source::{BranchCondition, DefinitionList, InstanceQuery, MemberKind};
 
     use super::{InstanceKind, PresentInstance, Written};
-    use crate::declarations::{self, AsValueReads, CellSource, UnitPlace};
+    use crate::declarations::{self, AsValueReads, CellSource, OwnDefault, Position, UnitPlace};
     use crate::failure::{InstanceFailure, Unbuilt};
     use crate::given_arguments::GivenArguments;
     use crate::guards::GuardTest;
@@ -922,7 +933,7 @@ mod tests {
             given_solves: false,
             subjects: None,
         };
-        written.present(at_root, &MemberKinds::built())
+        written.present(Position::Only, at_root, &MemberKinds::built())
     }
 
     /// A sub whose braces write a guarded assignment, a `let`, a constraint,
@@ -955,7 +966,7 @@ mod tests {
             given_solves: true,
             subjects: None,
         };
-        written.present(false, &MemberKinds::built())
+        written.present(Position::Only, false, &MemberKinds::built())
     }
 
     fn name(text: &str) -> PathName {
@@ -1135,10 +1146,10 @@ mod tests {
         assert_eq!(
             InstanceKind::declares(&root, &step_map::count(&vents)),
             Some(declarations::cell(
-                &CellSource::Own {
+                &CellSource::Own(vec![OwnDefault::InDefinition {
                     unit: unit_key::of(&in_entry("Asm"), count_unit),
                     autos_at: None,
-                },
+                }]),
                 &UnitPlace {
                     at_root: true,
                     step: &step_map::count(&vents),
@@ -1197,7 +1208,7 @@ mod tests {
                 given_solves,
                 subjects: None,
             }
-            .present(!given_solves, &solves_row)
+            .present(Position::Only, !given_solves, &solves_row)
         };
         let at_root = Declaration::new(kind_ids::TEST_SOLVE)
             .bind(declarations::INSTANCE, Binding::Declarer(Vec::new()));
@@ -1255,8 +1266,11 @@ mod tests {
         )
     }
 
+    /// A name declared twice takes every role either declaration gives it,
+    /// whether rule E builds it (a parameter and a `let`, both cells) or
+    /// its rows differ (a sub and a `let`, which answers no-kind-supplied).
     #[test]
-    fn a_name_answering_no_kind_supplied_is_read_by_the_value_and_lists_whatever_its_order() {
+    fn a_name_declared_twice_is_read_by_the_value_and_lists_whatever_its_order() {
         let param = "param x : Int = 1";
         let let_x = "let x = 2";
         let expected = declarations::as_value(&AsValueReads {
@@ -1284,6 +1298,38 @@ mod tests {
                 InstanceKind::declares(&top, &step_map::structural_query(InstanceQuery::Children)),
                 Some(declarations::member_values(&children)),
                 "{first} then {second}"
+            );
+        }
+    }
+
+    /// A sub declared in both branches of a `where` block, the then-branch's
+    /// placed with `at`.
+    const PLACED_TWICE: &str = "structure def Beam { param len : Length = 1mm }\nstructure def \
+                                Asm { param on : Bool = true  let p : Length = 2mm  where on { \
+                                sub d : Beam at p } else { sub d : Beam } }\n";
+
+    /// Several declarations of a sub, one placed with `at`, are not built:
+    /// the sub and its placement both answer so, each under the choice of
+    /// both declarations, so each is absent, blocked or ambiguous as the
+    /// other is.
+    #[test]
+    fn a_sub_declared_twice_and_placed_answers_not_built_at_the_sub_and_its_placement() {
+        let asm = instance_of(&compiled(PLACED_TWICE), "Asm", false);
+        let tests = [BranchCondition::GuardTrue, BranchCondition::GuardFalse].map(|condition| {
+            vec![GuardTest {
+                guard: step_map::guard(0),
+                condition,
+            }]
+        });
+        let not_built = declarations::under_choice(
+            declarations::unsupplied(&InstanceFailure::NotBuilt(Unbuilt::SeveralDeclarations)),
+            &tests,
+        );
+        for step in [member("d"), step_map::at(&name("d"))] {
+            assert_eq!(
+                InstanceKind::declares(&asm, &step),
+                Some(not_built.clone()),
+                "{step:?}"
             );
         }
     }

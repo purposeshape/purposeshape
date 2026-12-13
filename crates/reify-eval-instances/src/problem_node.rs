@@ -11,10 +11,16 @@
 //! application's argument, or as a port's cell, the port's own unknown)
 //! answers `Unbuilt::Unknown`; and a constraint a port's body writes, which
 //! no kind evaluates yet (#11763), answers what it answers itself,
-//! `no-kind-supplied`. An unknown, constraint, objective or child written
-//! in an else branch or a match arm is listed under its guard tests as any
-//! guarded one is. A sub's `at auto` and a connector's `auto` arguments are
-//! listed, as the arguments a table writes are.
+//! `no-kind-supplied`; and an unknown, an `auto` or a child written for a
+//! name whose several declarations the instance does not build
+//! ([`crate::name_declarations::is_built`]) answers
+//! `Unbuilt::SeveralDeclarations`, as the instance answers that name. An
+//! unknown, constraint, objective or child written in an else branch or a
+//! match arm is listed under its guard tests as any guarded one is, and a
+//! sub name built from several declarations is listed once per
+//! declaration, each under its own tests. A sub's `at auto` and a
+//! connector's `auto` arguments are listed, as the arguments a table writes
+//! are.
 //!
 //! An instance made by an expression lists its problem as any instance
 //! does: each parameter it was made with is given, under no guard, so it is
@@ -49,6 +55,7 @@ use crate::failure::{InstanceFailure, Unbuilt};
 use crate::given_arguments::GivenArguments;
 use crate::kind_ids;
 use crate::made_arguments::MadeArguments;
+use crate::name_declarations;
 use crate::placement::{Placement, each_member};
 use crate::port_members;
 use crate::problem::{
@@ -144,6 +151,11 @@ impl Listing<'_> {
     /// Lists what `table`, written at `site`, holds; its constraints are
     /// numbered among the table's own.
     fn table(&mut self, table: &MemberTable, site: TableSite<'_>) -> Result<(), InstanceFailure> {
+        let unbuilt: Vec<PathName> = name_declarations::of_table(table, site)
+            .into_iter()
+            .filter(|written| !name_declarations::is_built(&written.declarations))
+            .map(|written| written.name)
+            .collect();
         let mut constraints = 0;
         let mut failure = None;
         each_member(
@@ -152,7 +164,8 @@ impl Listing<'_> {
             &Placement::default(),
             &mut |member, placement| {
                 if failure.is_none()
-                    && let Err(found) = self.member(member, placement, site, &mut constraints)
+                    && let Err(found) =
+                        self.member(member, placement, site, &unbuilt, &mut constraints)
                 {
                     failure = Some(found);
                 }
@@ -161,11 +174,16 @@ impl Listing<'_> {
         failure.map_or(Ok(()), Err)
     }
 
+    /// Lists what `member`, written at `site` and `placement`, holds.
+    /// Where it is listed and declares a name of `unbuilt`, whose
+    /// declarations the instance does not build, the problem is refused,
+    /// as the instance answers that name.
     fn member(
         &mut self,
         member: &Member,
         placement: &Placement,
         site: TableSite<'_>,
+        unbuilt: &[PathName],
         constraints: &mut u64,
     ) -> Result<(), InstanceFailure> {
         let child = matches!(member.kind, MemberKind::Sub | MemberKind::Collection);
@@ -224,6 +242,9 @@ impl Listing<'_> {
                 .extend(written.iter().map(argument_unknown));
             return Ok(());
         };
+        if unbuilt.contains(name) && (member.unknown || child || !written.is_empty()) {
+            return Err(InstanceFailure::NotBuilt(Unbuilt::SeveralDeclarations));
+        }
         if member.unknown {
             self.named_unknown(member, name, guards.clone())?;
         }
@@ -827,6 +848,53 @@ mod tests {
                 steps: vec![step_map::guard(0)],
                 condition: BranchCondition::GuardIsOneOf(vec![name("Round")]),
             }]
+        );
+    }
+
+    /// A sub declared in both branches of a `where` block: `Built` places
+    /// neither declaration, and `Placed` places one with `at`.
+    const DECLARED_TWICE: &str = "structure def Disc { param d : Length = 1mm }\n\
+         structure def Built {\n    param c : Bool = true\n    where c { sub r : Disc } else { sub \
+         r : Disc { d = 2mm } }\n}\n\
+         structure def Placed {\n    param c : Bool = true\n    let p : Length = 2mm\n    where c \
+         { sub r : Disc at p } else { sub r : Disc }\n}\n";
+
+    /// A sub name whose declarations rule E builds is listed once per
+    /// declaration, each under its own tests; the walk of a trial visits
+    /// the child once, by its step.
+    #[test]
+    fn a_built_sub_name_is_listed_once_per_declaration_under_its_tests() {
+        let definitions = compiled(DECLARED_TWICE);
+        let built = problem(&definitions, "Built", None).expect("Built's problem is listed");
+        let listed: Vec<_> = built
+            .children
+            .iter()
+            .map(|child| (child.at.clone(), child.guards.clone()))
+            .collect();
+        let under = |condition| {
+            vec![GuardAt {
+                steps: vec![step_map::guard(0)],
+                condition,
+            }]
+        };
+        assert_eq!(
+            listed,
+            [
+                (member_step("r"), under(BranchCondition::GuardTrue)),
+                (member_step("r"), under(BranchCondition::GuardFalse)),
+            ]
+        );
+    }
+
+    /// A sub name declared more than once, one declaration placed with
+    /// `at`, is not built, and its problem is refused as the instance
+    /// answers the name.
+    #[test]
+    fn a_listed_name_whose_declarations_are_not_built_refuses_the_problem() {
+        let definitions = compiled(DECLARED_TWICE);
+        assert_eq!(
+            problem(&definitions, "Placed", None).err(),
+            Some(InstanceFailure::NotBuilt(Unbuilt::SeveralDeclarations))
         );
     }
 

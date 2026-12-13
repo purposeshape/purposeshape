@@ -48,11 +48,6 @@ impl Placement {
         });
         Placement { tests }
     }
-
-    /// Whether `member`, written here, is under any guard.
-    pub(crate) fn is_guarded(&self, member: &Member) -> bool {
-        member.guard.is_some() || !self.tests.is_empty()
-    }
 }
 
 /// Visits each member of `table`, written at `site`, in table order, with

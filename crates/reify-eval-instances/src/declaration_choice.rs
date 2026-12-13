@@ -112,8 +112,7 @@ pub(crate) async fn choose<T: Value>(cx: &Cx, kind: KindId) -> Result<Position, 
         .map(|tests| guards::below(&declarer, tests))
         .collect();
     match decide(&states_of(cx, &cells).await) {
-        Decision::Chosen(_) if cells.len() == 1 => Ok(Position::Only),
-        Decision::Chosen(position) => Ok(Position::Of(position)),
+        Decision::Chosen(position) => Ok(Position::among(position, cells.len())),
         Decision::Absent => Err(core_seam::absent()),
         Decision::Blocked(at) => Err(core_seam::blocked_by(at)),
         Decision::Undetermined { class, at } => {

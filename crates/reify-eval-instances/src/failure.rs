@@ -137,6 +137,13 @@ pub enum Unbuilt {
     /// braces, where no one scope binds the names written there, a bare name
     /// of the braces binding two definitions.
     WrittenWithNoUnit,
+    /// A name declared more than once whose declarations rule E's
+    /// evaluation does not build: several collections, unknowns, ports or
+    /// geometry members, a sub written with `at`, or declarations writing
+    /// an `auto`. Answered under the choice of its declarations, by the
+    /// name and by a sub's placement, and by the problem of the instance
+    /// that lists the name.
+    SeveralDeclarations,
     /// A constructor call the walk reaches through an evaluation that no
     /// call site numbers, so its instance would have no name (contract
     /// 7.1): in the lambda a field holds, applied by `sample`, by a composed
