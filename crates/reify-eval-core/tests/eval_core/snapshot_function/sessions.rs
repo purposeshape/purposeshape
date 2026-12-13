@@ -334,7 +334,7 @@ mod tests {
 
     use reify_eval_core::{Builder, Cx, Kind, KindId, Outcome, Produced};
 
-    use super::{Walk, sessions, walk, walk_judging_runs, walk_on};
+    use super::{Walk, by_depth, sessions, walk, walk_judging_runs, walk_on};
     use crate::sequences::seen::Seen;
     use crate::snapshot_function::driver::Driver;
     use crate::snapshot_function::families::{two_cells_apart, two_cells_one_reading_the_other};
@@ -455,6 +455,33 @@ mod tests {
             family,
             setup: Vec::new(),
             longest,
+        }
+    }
+
+    #[test]
+    fn by_depth_counts_every_session_of_each_length_and_no_more_accounts_than_sessions() {
+        let walk = two_cells_as_a_chain(2);
+        let depths = by_depth(&walk);
+        let mut enumerated = vec![0_u64; walk.longest + 1];
+        let visit = |moves: &[Move]| {
+            enumerated[moves.len() - walk.setup.len()] += 1;
+            let mut driver = Driver::new(&walk.family, toy::with_every_kind());
+            for step in moves {
+                driver.play(Step::Move(*step));
+            }
+            Ok::<_, ()>(driver.offered(&walk.alphabet))
+        };
+        sessions(&walk.setup, walk.longest, visit).expect("the visit never fails");
+        let played: Vec<u64> = depths.iter().map(|depth| depth.sessions).collect();
+        assert_eq!(played, enumerated);
+        assert_eq!(
+            (depths[0].sessions, depths[0].accounts),
+            (1, 1),
+            "the session of no move"
+        );
+        for (at, depth) in depths.iter().enumerate() {
+            assert!(depth.accounts >= 1, "at {at} moves: {depths:?}");
+            assert!(depth.accounts <= depth.sessions, "at {at} moves: {depths:?}");
         }
     }
 
