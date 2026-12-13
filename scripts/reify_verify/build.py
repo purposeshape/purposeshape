@@ -1,4 +1,4 @@
-"""build — one gate invocation planned: the stages, in scripts/verify.sh's order (PRD D1, D2).
+"""build — one gate invocation planned: the stages, in the order the pre-cutover bash verify.sh ran them (PRD D1, D2).
 
 plan_invocation runs the planning stages and returns either the Plan and the
 diagnostics bash prints on its way there, in bash's order, or a refusal: the
