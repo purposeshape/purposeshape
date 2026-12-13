@@ -113,12 +113,15 @@ the driver with both in view.
 The runner grades every phase, prints a verdict per PRD row per phase
 (`pass | fail | untested`), and exits 1 if any row did not pass. A phase whose
 reading could not be used (a tool outage, a malformed payload, an empty scene,
-out-of-order reads) stops the run after printing the rows graded so far. On
-printer_v01 the B1 freshness check reds until #6470 at every phase read in GUI
-steady state
-(measured 2026-12-13: all but the one read straight after the two refused B7
-writes): the GUI demands composed `Printer.*#realization[N]` keys, which resolve
-to an empty demand cone, so the template value cells read `pending`.
+out-of-order reads) stops the run after printing the rows graded so far. The
+B7 phase is observed AFTER its two refused writes, so its cells and pins are
+B7's engine half as well as B1: a base failure there reds both rows, and a B1
+pass there says the refusals left the engine alone rather than that the edit
+synced live. On printer_v01 the B1 freshness check reds until #6470 at every
+phase read in GUI steady state (measured 2026-12-13: all but the one read
+straight after the two refused B7 writes, which had re-evaluated every cell):
+the GUI demands composed `Printer.*#realization[N]` keys, which resolve to an
+empty demand cone, so the template value cells read `pending`.
 
 Its decision function and its per-row fold are pure and ARE CI-gated,
 separately: `gui/test/visual/railLengtheningGate.mjs` and

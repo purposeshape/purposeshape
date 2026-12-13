@@ -1076,13 +1076,21 @@ export function checkReadOrder(observed) {
  * `row` the PRD §7 row that violation is evidence about — the one statement of
  * either, from which {@link PRD_ROW_OF_GATE} and {@link PRD_ROW_OF_REQUIRES} are
  * derived.
+ *
+ * `observedAfter` marks a row whose action the phase's own observation comes
+ * AFTER, so that phase's base-gate failures are evidence about the row as well
+ * as about {@link BASE_PRD_ROW}. Only B7 is: the driver makes its refused writes
+ * and then observes, so a cell or pin that moved is B7's engine half ("no
+ * partial mutation of … engine"), which {@link checkRejectionAtomicity} cannot
+ * see because it reads disk. B2's save comes after the observation
+ * ({@link observeThenExtras}), so B2's phase readings say nothing about it.
  */
 const EXTRA_GATES = Object.freeze({
-  sourceCanonical: { check: checkSourceCanonical, list: false, gate: "canonical", row: "B2" },
-  fieldCoverage: { check: checkFieldCoverage, list: false, gate: "coverage", row: "B3" },
-  idempotentReload: { check: checkIdempotentReload, list: false, gate: "reload", row: "B5" },
-  rejectionAtomicity: { check: checkRejectionAtomicity, list: true, gate: "rejection", row: "B7" },
-  [READ_ORDER]: { check: checkReadOrder, list: false, gate: "read-order", row: NEVER_TESTED },
+  sourceCanonical: { check: checkSourceCanonical, list: false, gate: "canonical", row: "B2", observedAfter: false },
+  fieldCoverage: { check: checkFieldCoverage, list: false, gate: "coverage", row: "B3", observedAfter: false },
+  idempotentReload: { check: checkIdempotentReload, list: false, gate: "reload", row: "B5", observedAfter: false },
+  rejectionAtomicity: { check: checkRejectionAtomicity, list: true, gate: "rejection", row: "B7", observedAfter: true },
+  [READ_ORDER]: { check: checkReadOrder, list: false, gate: "read-order", row: NEVER_TESTED, observedAfter: false },
 });
 
 /**
@@ -1108,11 +1116,22 @@ export const PRD_ROW_OF_REQUIRES = Object.freeze(
 );
 
 /**
+ * The names in `requires` whose row also takes its phase's base-gate failures
+ * as evidence; see `observedAfter` on {@link EXTRA_GATES}, from which this is
+ * derived.
+ */
+export const REQUIRES_OBSERVED_AFTER = Object.freeze(
+  REQUIRABLE_ROWS.filter((name) => EXTRA_GATES[name].observedAfter),
+);
+
+/**
  * Each {@link RailGateFailureGate} kind → the PRD §7 row a failure of that kind
  * is evidence about, or {@link NEVER_TESTED}.
  *
  * The base gates every phase grades — the tracked cells, their freshness and the
- * two pins — are {@link BASE_PRD_ROW}. A NEVER_TESTED kind means the reading
+ * two pins — are {@link BASE_PRD_ROW}. They are also evidence about the row of
+ * any {@link REQUIRES_OBSERVED_AFTER} name their phase promises, which only a
+ * caller holding the phase can apply. A NEVER_TESTED kind means the reading
  * could not be used at all (the tool failed, the payload was malformed, the scene
  * was empty, the wrong file was graded, the reads were out of order), so it is
  * evidence about no row, and a caller folding a run must not read any row of

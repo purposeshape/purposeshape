@@ -506,7 +506,9 @@ async function main() {
     // extras in this file that WRITE rather than read, and the phase observation
     // must post-date them: a refusal that corrupted the engine shows up in the
     // cells and pins graded below, which it could not if the observation were
-    // taken first. The thunk then carries pure data, so nothing is hoisted.
+    // taken first, and the run table charges it to B7 as well as B1
+    // (`observedAfter` on EXTRA_GATES, ./railLengtheningGate.mjs). The thunk
+    // then carries pure data, so nothing is hoisted.
     const rejections = [
       await attemptRefusedWrite(subject, X_RAIL_LEN_CELL, '900mm'),
       await attemptRefusedWrite(subject, RAIL_SPAN_CELL, '45deg'),

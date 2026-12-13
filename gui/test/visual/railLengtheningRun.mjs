@@ -8,7 +8,9 @@
  * say whether B2, B3, B5 or B7 held. This module attributes each failure to the
  * row it is evidence about, through the gate module's own vocabulary
  * (`PRD_ROW_OF_GATE`, `PRD_ROW_OF_REQUIRES`), so a row reads `fail` only where
- * it was tested and violated.
+ * it was tested and violated. A base-gate failure is evidence about one more
+ * row only where the phase observes after that row's own action
+ * (`REQUIRES_OBSERVED_AFTER`: B7, whose refused writes precede the reading).
  *
  * NEVER A PASS ON A READING THAT COULD NOT BE USED. A failure whose kind maps to
  * `NEVER_TESTED` makes every row of its phase `untested`, outranking any `fail`
@@ -28,6 +30,7 @@ import {
   NEVER_TESTED,
   PRD_ROW_OF_GATE,
   PRD_ROW_OF_REQUIRES,
+  REQUIRES_OBSERVED_AFTER,
   formatFailures,
 } from "./railLengtheningGate.mjs";
 
@@ -89,15 +92,25 @@ export function untestedReadings(failures) {
 
 /**
  * Grade the rows one observation exercised: the base row always, each row its
- * `requires` promised, and any row a failure names even unpromised.
+ * `requires` promised, and any row a failure names even unpromised. A base-gate
+ * failure fails the base row and every promised row observed after its own
+ * action (`REQUIRES_OBSERVED_AFTER`).
  */
 function summarizePhase(label, inputs, failures) {
   const exercised = new Set([BASE_PRD_ROW]);
+  const baseRows = [BASE_PRD_ROW];
   const promised = asObject(inputs)?.requires;
   for (const name of Array.isArray(promised) ? promised : []) {
-    if (hasOwn(PRD_ROW_OF_REQUIRES, name)) exercised.add(PRD_ROW_OF_REQUIRES[name]);
+    if (!hasOwn(PRD_ROW_OF_REQUIRES, name)) continue;
+    exercised.add(PRD_ROW_OF_REQUIRES[name]);
+    if (REQUIRES_OBSERVED_AFTER.includes(name)) baseRows.push(PRD_ROW_OF_REQUIRES[name]);
   }
-  const failedRows = failures.map(rowOfFailure);
+  const failedRows = new Set(
+    failures.flatMap((failure) => {
+      const row = rowOfFailure(failure);
+      return row === BASE_PRD_ROW ? baseRows : [row];
+    }),
+  );
   for (const row of failedRows) if (row !== NEVER_TESTED) exercised.add(row);
   const unusable = untestedReadings(failures).length > 0;
 
@@ -105,7 +118,7 @@ function summarizePhase(label, inputs, failures) {
   const rows = {};
   for (const row of ROW_ORDER) {
     if (!exercised.has(row)) continue;
-    rows[row] = unusable ? UNTESTED : failedRows.includes(row) ? FAIL : PASS;
+    rows[row] = unusable ? UNTESTED : failedRows.has(row) ? FAIL : PASS;
   }
   return { label, rows, failures: [...failures] };
 }
