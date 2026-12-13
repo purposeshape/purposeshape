@@ -61,9 +61,8 @@ fn two_cells_one_reading_the_other_walked_four_snapshots_deep() {
 }
 
 /// The demands the first move of two cells one reading the other as
-/// requests opens: one test below walks the parts opening each. The merge
-/// gate does not run this module, so a test of `gate_walk`, which it does
-/// run, holds the list to the demands the walk's first move opens.
+/// requests opens: one test below walks the parts opening each, and
+/// `opening` holds the list to the demands the walk's first move opens.
 pub(crate) const AS_REQUESTS_OPENED_FIRST: [&str; 4] = [X, Y, X_AND_Y, NOTHING];
 
 /// The same for two cells apart with budgets.
@@ -80,7 +79,7 @@ fn two_cells_one_reading_the_other_walked_as_requests_opening_x() {
     let wider = two_cells_one_reading_the_other_as_requests()
         .one_longer()
         .runs_judged_one_move_shorter();
-    for part in wider.opening(X) {
+    for part in wider.opening(X, &AS_REQUESTS_OPENED_FIRST) {
         part.walked();
     }
 }
@@ -91,7 +90,7 @@ fn two_cells_one_reading_the_other_walked_as_requests_opening_y() {
     let wider = two_cells_one_reading_the_other_as_requests()
         .one_longer()
         .runs_judged_one_move_shorter();
-    for part in wider.opening(Y) {
+    for part in wider.opening(Y, &AS_REQUESTS_OPENED_FIRST) {
         part.walked();
     }
 }
@@ -102,7 +101,7 @@ fn two_cells_one_reading_the_other_walked_as_requests_opening_x_and_y() {
     let wider = two_cells_one_reading_the_other_as_requests()
         .one_longer()
         .runs_judged_one_move_shorter();
-    for part in wider.opening(X_AND_Y) {
+    for part in wider.opening(X_AND_Y, &AS_REQUESTS_OPENED_FIRST) {
         part.walked();
     }
 }
@@ -113,7 +112,7 @@ fn two_cells_one_reading_the_other_walked_as_requests_opening_nothing() {
     let wider = two_cells_one_reading_the_other_as_requests()
         .one_longer()
         .runs_judged_one_move_shorter();
-    for part in wider.opening(NOTHING) {
+    for part in wider.opening(NOTHING, &AS_REQUESTS_OPENED_FIRST) {
         part.walked();
     }
 }
@@ -124,7 +123,7 @@ fn two_cells_apart_walked_with_budgets_opening_x() {
     let wider = two_cells_apart_with_budgets()
         .one_longer()
         .runs_judged_one_move_shorter();
-    for part in wider.opening(X) {
+    for part in wider.opening(X, &WITH_BUDGETS_OPENED_FIRST) {
         part.walked();
     }
 }
@@ -135,7 +134,7 @@ fn two_cells_apart_walked_with_budgets_opening_y() {
     let wider = two_cells_apart_with_budgets()
         .one_longer()
         .runs_judged_one_move_shorter();
-    for part in wider.opening(Y) {
+    for part in wider.opening(Y, &WITH_BUDGETS_OPENED_FIRST) {
         part.walked();
     }
 }
@@ -146,7 +145,7 @@ fn two_cells_apart_walked_with_budgets_opening_x_and_y() {
     let wider = two_cells_apart_with_budgets()
         .one_longer()
         .runs_judged_one_move_shorter();
-    for part in wider.opening(X_AND_Y) {
+    for part in wider.opening(X_AND_Y, &WITH_BUDGETS_OPENED_FIRST) {
         part.walked();
     }
 }

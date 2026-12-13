@@ -3,6 +3,8 @@
 //! snapshot, the first request and the moves and demands both gate files
 //! (`gate`, `gate_runs`) build their walks from.
 
+use std::collections::BTreeSet;
+
 use super::family::{Asks, DemandId, Family, Rule, SnapshotNo};
 use super::moves::{Move, On, RequestNo, Step, in_words};
 use super::reached::{Count, Reached};
@@ -72,19 +74,23 @@ impl GateWalk {
 
     /// The parts of the walk whose first move after the setup opens a
     /// request for the demand under `label`, one per budget, each judging
-    /// the runs as far as the walk. Each is held only to the counts every
-    /// walk reaches, and to no failing rule: it drops the walk's required
-    /// counts and failing rules. That loses nothing only for a walk made
-    /// longer, whose gate twin is held to them; why:
+    /// the runs as far as the walk. `tested` is the labels of the demands
+    /// the caller has a test for, one test splitting the walk by each: so a
+    /// demand added to the family reds every split test rather than leaving
+    /// the sessions it opens unwalked. Each part is held only to the counts
+    /// every walk reaches, and to no failing rule: it drops the walk's
+    /// required counts and failing rules. That loses nothing only for a walk
+    /// made longer, whose gate twin is held to them; why:
     /// .claude/skills/eval-core-snapshot-function/SKILL.md, "Run it".
     ///
     /// # Panics
     ///
     /// Unless `one_longer` made the walk; it judges the runs of a session
-    /// that makes a move; every move offered first is an open; and one opens
-    /// the demand. Only then do the parts by demand cover the walk but its
-    /// session of no move, and lose nothing.
-    pub(crate) fn opening(self, label: &str) -> Vec<GateWalk> {
+    /// that makes a move; every move offered first is an open; the demands
+    /// those moves open are those under `tested`; and `tested` holds
+    /// `label`. Only then do the caller's tests, by the demand opened first,
+    /// cover the walk but its session of no move, and lose nothing.
+    pub(crate) fn opening(self, label: &str, tested: &[&str]) -> Vec<GateWalk> {
         let named = self.label();
         assert!(
             self.lengthened,
@@ -96,32 +102,41 @@ impl GateWalk {
             "{named}: its runs are judged only in the session of no move, which no part \
              opening {label} plays"
         );
+        self.assert_opens_first(tested);
+        assert!(
+            tested.iter().any(|listed| *listed == label),
+            "{named}: {label} is not among the demands its tests open: {tested:?}"
+        );
         let demand = self.walk.family.demand_labelled(label);
         let first = self.first_opens().into_iter();
         let opening = first.filter(|(_, opened)| *opened == demand);
-        let parts: Vec<GateWalk> = opening.map(|(step, _)| self.part_after(step)).collect();
-        assert!(
-            !parts.is_empty(),
-            "{named}: no move offered first opens {label}"
-        );
-        parts
+        opening.map(|(step, _)| self.part_after(step)).collect()
     }
 
-    /// The labels of the demands the moves offered first open, each once,
-    /// in the order offered: the labels `opening` splits the walk by.
+    /// Panics unless the demands the moves offered first open are those
+    /// under `tested`, the labels of the demands the caller has a test for,
+    /// whatever their order or repeats; or, through `first_opens`, if a move
+    /// offered first is not an open.
+    pub(crate) fn assert_opens_first(&self, tested: &[&str]) {
+        let opened = self.demands_opened_first();
+        let listed: BTreeSet<&str> = tested.iter().copied().collect();
+        let named = self.label();
+        assert!(
+            opened == listed,
+            "{named}: the demands its first move opens are not the demands its tests open: \
+             opened first {opened:?}, tested {tested:?}"
+        );
+    }
+
+    /// The labels of the demands the moves offered first open.
     ///
     /// # Panics
     ///
     /// If a move offered first is not an open.
-    pub(crate) fn demands_opened_first(&self) -> Vec<&'static str> {
-        let mut labels = Vec::new();
-        for (_, demand) in self.first_opens() {
-            let label = self.walk.family.asked(Asks::Demand(demand));
-            if !labels.contains(&label) {
-                labels.push(label);
-            }
-        }
-        labels
+    fn demands_opened_first(&self) -> BTreeSet<&'static str> {
+        let opens = self.first_opens().into_iter();
+        let asked = |(_, demand)| self.walk.family.asked(Asks::Demand(demand));
+        opens.map(asked).collect()
     }
 
     /// The moves offered first after the setup, each with the demand it
@@ -342,7 +357,9 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "the demands its first move opens are not the demands its tests open")]
+    #[should_panic(
+        expected = "the demands its first move opens are not the demands its tests open"
+    )]
     fn a_walk_is_not_split_unless_its_tests_open_every_demand_its_first_move_opens() {
         let wider = GateWalk::new(two_cells_apart_with_budgets(1), &[]).one_longer();
         let _parts = wider.opening("[x]", &["[x]", "[y]"]);
@@ -358,6 +375,7 @@ mod tests {
             ..walk.alphabet
         };
         let walk = Walk { alphabet, ..walk };
-        let _parts = GateWalk::new(walk, &[]).one_longer().opening("[y]", &["[x]"]);
+        let wider = GateWalk::new(walk, &[]).one_longer();
+        let _parts = wider.opening("[y]", &["[x]"]);
     }
 }
