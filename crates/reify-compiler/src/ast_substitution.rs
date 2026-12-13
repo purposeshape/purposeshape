@@ -316,43 +316,9 @@ mod tests {
     /// the arm-bound name; only the generate-unroll walker had this rule.
     #[test]
     fn substitute_expr_respects_a_match_arm_payload_binder() {
-        let source = "structure S {\n    let x = match f(r) { Circle { radius: r } => r * 2, _ => r * 3 }\n}";
-        let parsed = reify_syntax::parse(source, reify_core::ModulePath::single("test_subst"));
-        assert!(
-            parsed.errors.is_empty(),
-            "parse errors: {:?}",
-            parsed.errors
-        );
-        let expr = parsed
-            .declarations
-            .iter()
-            .find_map(|decl| match decl {
-                reify_ast::Declaration::Structure(s) => s.members.iter().find_map(|m| match m {
-                    reify_ast::MemberDecl::Let(l) if l.name == "x" => Some(l.value.clone()),
-                    _ => None,
-                }),
-                _ => None,
-            })
-            .expect("`let x` must parse");
+        let expr = parse_let_value("match f(r) { Circle { radius: r } => r * 2, _ => r * 3 }");
+        let result = substitute_expr(&expr, &binding("r", ident("outer")));
 
-        let mut bindings: HashMap<String, reify_ast::Expr> = HashMap::new();
-        bindings.insert(
-            "r".to_string(),
-            reify_ast::Expr {
-                kind: reify_ast::ExprKind::Ident("outer".to_string()),
-                span: SourceSpan::new(0, 0),
-            },
-        );
-        let result = substitute_expr(&expr, &bindings);
-
-        let ident_of = |e: &reify_ast::Expr| match &e.kind {
-            reify_ast::ExprKind::Ident(n) => n.clone(),
-            other => panic!("expected an Ident, got {other:?}"),
-        };
-        let left_operand = |e: &reify_ast::Expr| match &e.kind {
-            reify_ast::ExprKind::BinOp { left, .. } => ident_of(left),
-            other => panic!("expected an arm body `r * k`, got {other:?}"),
-        };
         let reify_ast::ExprKind::Match { discriminant, arms } = &result.kind else {
             panic!("expected the Match shape to survive, got {:?}", result.kind);
         };
@@ -363,19 +329,259 @@ mod tests {
             );
         };
         assert_eq!(
-            ident_of(&args[0]),
+            ident_name(&args[0]),
             "outer",
             "the discriminant is outside every binder"
         );
         assert_eq!(
-            left_operand(&arms[0].body),
+            ident_name(operands(&arms[0].body).0),
             "r",
             "the arm-bound `r` must survive"
         );
         assert_eq!(
-            left_operand(&arms[1].body),
+            ident_name(operands(&arms[1].body).0),
             "outer",
             "a binder-free arm still substitutes"
         );
+    }
+
+    // ── capture avoidance ────────────────────────────────────────────────────
+    //
+    // Every capture test binds `r -> x` and lands the replacement under a
+    // binder the source also wrote `x`. The binder's output name is whatever
+    // the walker picks; what is pinned is alpha-equivalence: the binder no
+    // longer shares the replacement's free name, and its own uses follow it.
+
+    /// A lambda param written `x` must not capture the replacement's free `x`.
+    #[test]
+    fn a_lambda_param_does_not_capture_a_replacements_free_name() {
+        let result = substitute_expr(&parse_let_value("|x| r + x"), &r_to_x());
+
+        let (param, body) = sole_lambda_param(&result);
+        assert_ne!(param, "x", "the param would capture the replacement's `x`");
+        let (left, right) = operands(body);
+        assert_eq!(ident_name(left), "x", "the replacement keeps its free `x`");
+        assert_eq!(ident_name(right), param, "the param's own use follows it");
+    }
+
+    /// A quantifier variable written `x` must not capture the replacement's
+    /// free `x` in its predicate; the collection sits outside the binder.
+    #[test]
+    fn a_quantifier_variable_does_not_capture_a_replacements_free_name() {
+        let result = substitute_expr(&parse_let_value("forall x in xs: x > r"), &r_to_x());
+
+        let reify_ast::ExprKind::Quantifier {
+            variable,
+            collection,
+            predicate,
+            ..
+        } = &result.kind
+        else {
+            panic!(
+                "expected the Quantifier shape to survive, got {:?}",
+                result.kind
+            );
+        };
+        assert_ne!(
+            variable, "x",
+            "the variable would capture the replacement's `x`"
+        );
+        assert_eq!(ident_name(collection), "xs", "the collection is untouched");
+        let (left, right) = operands(predicate);
+        assert_eq!(
+            ident_name(left),
+            variable,
+            "the variable's own use follows it"
+        );
+        assert_eq!(ident_name(right), "x", "the replacement keeps its free `x`");
+    }
+
+    /// A match arm's payload local written `x` must not capture the
+    /// replacement's free `x` in that arm's body; a binder-free sibling arm
+    /// takes the replacement unchanged.
+    #[test]
+    fn a_match_arm_binder_does_not_capture_a_replacements_free_name() {
+        let result = substitute_expr(
+            &parse_let_value("match s { Circle { radius: x } => x > r, _ => r > 0 }"),
+            &r_to_x(),
+        );
+
+        let reify_ast::ExprKind::Match { arms, .. } = &result.kind else {
+            panic!("expected the Match shape to survive, got {:?}", result.kind);
+        };
+        let [reify_ast::MatchPattern::VariantBind { binders, .. }] = arms[0].patterns.as_slice()
+        else {
+            panic!(
+                "expected arm 0's one `Circle {{ .. }}` pattern, got {:?}",
+                arms[0].patterns
+            );
+        };
+        let [(field, local)] = binders.as_slice() else {
+            panic!("expected one payload binder, got {binders:?}");
+        };
+        assert_eq!(field, "radius", "the payload field name is not a binder");
+        assert_ne!(local, "x", "the local would capture the replacement's `x`");
+        let (left, right) = operands(&arms[0].body);
+        assert_eq!(ident_name(left), local, "the local's own use follows it");
+        assert_eq!(ident_name(right), "x", "the replacement keeps its free `x`");
+        assert_eq!(
+            ident_name(operands(&arms[1].body).0),
+            "x",
+            "a binder-free arm takes the replacement as is"
+        );
+    }
+
+    /// Both of two nested lambda params written `x` sit over the replacement,
+    /// so neither may keep the name `x`; the body's `x` use follows the inner.
+    #[test]
+    fn nested_same_name_binders_both_avoid_a_replacements_free_name() {
+        let result = substitute_expr(&parse_let_value("|x| |x| r + x"), &r_to_x());
+
+        let (outer, inner_lambda) = sole_lambda_param(&result);
+        let (inner, body) = sole_lambda_param(inner_lambda);
+        assert_ne!(
+            outer, "x",
+            "the outer param would capture the replacement's `x`"
+        );
+        assert_ne!(
+            inner, "x",
+            "the inner param would capture the replacement's `x`"
+        );
+        let (left, right) = operands(body);
+        assert_eq!(ident_name(left), "x", "the replacement keeps its free `x`");
+        assert_eq!(
+            ident_name(right),
+            inner,
+            "the use follows the innermost binder"
+        );
+    }
+
+    // ── no needless renaming ─────────────────────────────────────────────────
+    //
+    // entity.rs's `referenced_by_predicate` probe reads `substitute_expr(..) !=
+    // input` as "the param is referenced", and `InstantiationHoists` matches
+    // instantiated predicates exactly, so a binder is renamed only when it
+    // would really capture.
+
+    /// A replacement whose free name no binder shares renames nothing: the
+    /// result is exactly the hand-written `|x| y + x`.
+    #[test]
+    fn a_replacement_no_binder_would_capture_renames_nothing() {
+        let expected = parse_let_value("|x| y + x");
+        let (_, expected_body) = sole_lambda_param(&expected);
+        // The `y` use itself, so the replacement carries the span the
+        // expected tree records for it.
+        let y = operands(expected_body).0.clone();
+
+        let result = substitute_expr(&parse_let_value("|x| r + x"), &binding("r", y));
+
+        assert_eq!(result, expected);
+    }
+
+    /// A quantifier's collection sits outside its variable, so a replacement
+    /// landing there is not captured and the variable keeps its name.
+    #[test]
+    fn a_replacement_in_a_quantifier_collection_renames_nothing() {
+        let result = substitute_expr(&parse_let_value("forall x in r: x > 0"), &r_to_x());
+
+        let reify_ast::ExprKind::Quantifier {
+            variable,
+            collection,
+            predicate,
+            ..
+        } = &result.kind
+        else {
+            panic!(
+                "expected the Quantifier shape to survive, got {:?}",
+                result.kind
+            );
+        };
+        assert_eq!(variable, "x", "nothing under the variable was replaced");
+        assert_eq!(
+            ident_name(collection),
+            "x",
+            "the collection takes the replacement"
+        );
+        assert_eq!(
+            ident_name(operands(predicate).0),
+            "x",
+            "the variable's use is untouched"
+        );
+    }
+
+    /// A binding with no use replaces nothing, so the result equals the input
+    /// even though the binding's free name matches a binder.
+    #[test]
+    fn an_unused_binding_returns_the_input_unchanged() {
+        let input = parse_let_value("|x| r + x");
+
+        let result = substitute_expr(&input, &binding("q", ident("x")));
+
+        assert_eq!(result, input);
+    }
+
+    // ── helpers ──────────────────────────────────────────────────────────────
+
+    /// Parse `expr_src` as the value of `let probe` in a one-member structure.
+    fn parse_let_value(expr_src: &str) -> reify_ast::Expr {
+        let source = format!("structure S {{\n    let probe = {expr_src}\n}}");
+        let parsed = reify_syntax::parse(&source, reify_core::ModulePath::single("test_subst"));
+        assert!(
+            parsed.errors.is_empty(),
+            "parse errors in `{expr_src}`: {:?}",
+            parsed.errors
+        );
+        parsed
+            .declarations
+            .iter()
+            .find_map(|decl| match decl {
+                reify_ast::Declaration::Structure(s) => s.members.iter().find_map(|m| match m {
+                    reify_ast::MemberDecl::Let(l) if l.name == "probe" => Some(l.value.clone()),
+                    _ => None,
+                }),
+                _ => None,
+            })
+            .expect("`let probe` must parse")
+    }
+
+    fn ident(name: &str) -> reify_ast::Expr {
+        reify_ast::Expr {
+            kind: reify_ast::ExprKind::Ident(name.to_string()),
+            span: SourceSpan::new(0, 0),
+        }
+    }
+
+    fn binding(name: &str, replacement: reify_ast::Expr) -> HashMap<String, reify_ast::Expr> {
+        HashMap::from([(name.to_string(), replacement)])
+    }
+
+    /// `r -> x`: the replacement every capture test lands under an `x` binder.
+    fn r_to_x() -> HashMap<String, reify_ast::Expr> {
+        binding("r", ident("x"))
+    }
+
+    fn ident_name(e: &reify_ast::Expr) -> &str {
+        match &e.kind {
+            reify_ast::ExprKind::Ident(n) => n,
+            other => panic!("expected an Ident, got {other:?}"),
+        }
+    }
+
+    fn operands(e: &reify_ast::Expr) -> (&reify_ast::Expr, &reify_ast::Expr) {
+        match &e.kind {
+            reify_ast::ExprKind::BinOp { left, right, .. } => (left, right),
+            other => panic!("expected a binary operation, got {other:?}"),
+        }
+    }
+
+    /// A one-param lambda's param name and body.
+    fn sole_lambda_param(e: &reify_ast::Expr) -> (&str, &reify_ast::Expr) {
+        match &e.kind {
+            reify_ast::ExprKind::Lambda { params, body } => match params.as_slice() {
+                [param] => (&param.name, body),
+                _ => panic!("expected one lambda param, got {params:?}"),
+            },
+            other => panic!("expected a Lambda, got {other:?}"),
+        }
     }
 }
