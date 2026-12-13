@@ -638,6 +638,53 @@ fn an_elements_chain_is_the_same_whatever_else_its_set_holds() {
     );
 }
 
+/// Two of the lengths 1 mm to 20 mm, each made a value by `value`: the
+/// first kept before the second in a set, but with the larger element link,
+/// so that an iteration in the order the set is kept in and one in the
+/// order of the links tell apart.
+fn kept_against_link_order(value: fn(Value) -> Value) -> (Value, Value) {
+    let lengths: Vec<Value> = (1..=20).map(|n| value(mm(f64::from(n)))).collect();
+    let mut pairs = lengths.iter().enumerate().flat_map(|(at, first)| {
+        lengths[at + 1..]
+            .iter()
+            .map(move |second| (first.clone(), second.clone()))
+    });
+    pairs
+        .find(|(first, second)| first < second && element_link(first) > element_link(second))
+        .expect("two lengths in 1..=20 mm whose links run against the order a set keeps them in")
+}
+
+/// A set iteration visits its elements in the order of their element links,
+/// whatever order the set is kept in: the make at the smaller link is asked
+/// first, and so is the open.
+#[test]
+fn a_set_iterations_makes_and_opens_are_asked_in_the_order_of_their_links() {
+    let compiled = compiled();
+    let at = |element: &Value, own: u64| {
+        linked(vec![
+            ChainLink::Number(0),
+            element_link(element),
+            ChainLink::Number(own),
+        ])
+    };
+
+    let (kept_first, kept_second) = kept_against_link_order(|t| t);
+    let s = BTreeSet::from([kept_first.clone(), kept_second.clone()]);
+    let reader = StubReader::new().with("s", Value::Set(s));
+    pending_eval(&compiled, "each_of_s", &reader);
+    assert_eq!(
+        reader.places(),
+        vec![at(&kept_second, 1), at(&kept_first, 1)]
+    );
+
+    let (kept_first, kept_second) = kept_against_link_order(sheet);
+    let qs = BTreeSet::from([kept_first.clone(), kept_second.clone()]);
+    let reader = StubReader::new().with("qs", Value::Set(qs));
+    pending_eval(&compiled, "opens_each_of_qs", &reader);
+    let opened_at: Vec<MadeAt> = reader.opened().into_iter().map(|open| open.at).collect();
+    assert_eq!(opened_at, vec![at(&kept_second, 0), at(&kept_first, 0)]);
+}
+
 #[test]
 fn constructors_in_a_set_literal_are_numbered_in_source_order_and_not_flagged() {
     let compiled = compiled();
