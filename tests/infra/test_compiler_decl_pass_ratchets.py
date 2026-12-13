@@ -61,8 +61,7 @@ ROWS = (
             construct=re.compile(
                 r"\bExprKind::InterpolatedString\((?!_\))|\bMemberDecl::Sketch\b"),
             view=rcr.View.CODE,
-            paths=("crates/reify-lsp/src/references/walk.rs",
-                   "crates/reify-lsp/src/references/local.rs",
+            paths=("crates/reify-lsp/src/references/local.rs",
                    "crates/reify-compiler/src/compile_builder/dot_chain_lint.rs",
                    "crates/reify-compiler/src/compile_builder/shadow_lint.rs",
                    "crates/reify-compiler/src/geometry_query_hoist.rs"),
