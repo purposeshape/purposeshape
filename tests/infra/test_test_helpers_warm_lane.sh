@@ -958,4 +958,60 @@ else
 fi
 check "WL-j18: _wl_classify_new_trash called as a plain statement visibly mutates _wl_new_real in the caller's shell, not silently discarded as inside \$( ) (#6299)" "$ok"
 
+echo ""
+echo "--- Warm-lane isolation: init_isolated_lane_root arms the litter guard as end-of-suite finalizers (D13) ---"
+
+# _wl_line_of <ERE> <text> — 1-based number of the first line of <text> matching
+# <ERE>, or 0.
+_wl_line_of() {
+    awk -v re="$1" '$0 ~ re { print NR; found = 1; exit } END { if (!found) print 0 }' <<<"$2"
+}
+
+# (WL-k1) A clean run: init alone arms both checks, with no hand-placed assert.
+cat > "$_WL_DIR/finalizer-clean.sh" <<'PROBE'
+set -uo pipefail
+source "$1"
+_TMPDIRS=()
+_SHARED_TRASH_DIR="$TMPDIR/fake-trash"
+init_isolated_lane_root teststem || { echo "init-failed"; exit 9; }
+test_summary
+PROBE
+_wl_run "$_WL_DIR/finalizer-clean.sh"
+_wl_live_at="$(_wl_line_of '^  PASS: .*assert_shared_trash_litter_detector_live' "$_WL_OUT")"
+_wl_guard_at="$(_wl_line_of '^  PASS: .*assert_no_shared_trash_litter' "$_WL_OUT")"
+_wl_results_at="$(_wl_line_of '^Results:' "$_WL_OUT")"
+if [ "$_WL_RC" -eq 0 ] && [ "$_wl_live_at" -gt 0 ] && [ "$_wl_live_at" -lt "$_wl_guard_at" ] \
+    && [ "$_wl_guard_at" -lt "$_wl_results_at" ]; then ok=true; else ok=false; fi
+check "WL-k1: after init_isolated_lane_root, test_summary alone PASSes the liveness control and then the litter guard, before Results (rc=$_WL_RC lines $_wl_live_at/$_wl_guard_at/$_wl_results_at got: $(_wl_flat "$_WL_OUT$_WL_ERR"))" "$ok"
+
+# (WL-k2) Litter produced after init is caught with no hand-placed call.
+cat > "$_WL_DIR/finalizer-litter.sh" <<'PROBE'
+set -uo pipefail
+source "$1"
+_TMPDIRS=()
+_SHARED_TRASH_DIR="$TMPDIR/fake-trash"
+init_isolated_lane_root teststem || { echo "init-failed"; exit 9; }
+mkdir -p "$_SHARED_TRASH_DIR/teststem-lane-abcdef.4242"
+test_summary
+PROBE
+_wl_run "$_WL_DIR/finalizer-litter.sh"
+if [ "$_WL_RC" -eq 1 ] && [[ "$_WL_OUT$_WL_ERR" == *teststem-lane-abcdef.4242* ]] \
+    && grep -q '^  FAIL: .*assert_no_shared_trash_litter' <<<"$_WL_OUT"; then ok=true; else ok=false; fi
+check "WL-k2: litter attributable to the stem, made after init, FAILs the end-of-suite litter guard and is named (rc=$_WL_RC got: $(_wl_flat "$_WL_OUT$_WL_ERR"))" "$ok"
+
+# (WL-k3) The substrate-gate shape: an early `_skip` still reaches the guard.
+cat > "$_WL_DIR/finalizer-skip.sh" <<'PROBE'
+set -uo pipefail
+source "$1"
+_skip() { test_summary; exit 0; }
+_TMPDIRS=()
+_SHARED_TRASH_DIR="$TMPDIR/fake-trash"
+init_isolated_lane_root teststem || { echo "init-failed"; exit 9; }
+mkdir -p "$_SHARED_TRASH_DIR/teststem-lane-abcdef.4242"
+_skip
+PROBE
+_wl_run "$_WL_DIR/finalizer-skip.sh"
+if [ "$_WL_RC" -eq 1 ]; then ok=true; else ok=false; fi
+check "WL-k3: a suite that ends through a _skip early exit still runs the litter guard and fails on its litter (rc=$_WL_RC got: $(_wl_flat "$_WL_OUT$_WL_ERR"))" "$ok"
+
 test_summary
