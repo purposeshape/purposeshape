@@ -38,6 +38,7 @@ pub fn fea_diagnostic_to_core(failure: &FeaFailure, span: Option<SourceSpan>) ->
         FeaFailure::UnderConstrained { .. } => DiagnosticCode::FeaUnderConstrained,
         FeaFailure::SingularStiffness(_) => DiagnosticCode::FeaSingularStiffness,
         FeaFailure::NonConvergence { .. } => DiagnosticCode::FeaNonConvergence,
+        FeaFailure::CgCapExhausted { .. } => DiagnosticCode::FeaCgCapExhausted,
         FeaFailure::NoLoads => DiagnosticCode::FeaNoLoads,
         FeaFailure::LoadOnInterior { .. } => DiagnosticCode::FeaLoadOnInterior,
         FeaFailure::SelectorNoMatch { .. } => DiagnosticCode::FeaSelectorNoMatch,

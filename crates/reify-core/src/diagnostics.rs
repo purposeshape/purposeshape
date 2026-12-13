@@ -4061,6 +4061,16 @@ pub enum DiagnosticCode {
     FeaNonConvergence,
 
     /// Origin: `crates/reify-eval/src/compute_targets/fea_diagnostics.rs`
+    /// (task 8244). Emitted when an elastic-static conjugate-gradient solve
+    /// uses its whole `ElasticOptions.max_iter` cap without its relative
+    /// residual reaching `ElasticOptions.cg_tolerance`. Error severity: the
+    /// solve fails, `ComputeOutcome::Failed`, and no result is returned.
+    ///
+    /// The PRD-prose mnemonic for this code is `E_FEA_CG_CAP_EXHAUSTED`
+    /// (severity convention: `W_*` → Warning, `E_*` → Error).
+    FeaCgCapExhausted,
+
+    /// Origin: `crates/reify-eval/src/compute_targets/fea_diagnostics.rs`
     /// (task 2929). Emitted when no loads are applied to the model (all
     /// applied forces are zero). The solve produces a trivial all-zero
     /// result.

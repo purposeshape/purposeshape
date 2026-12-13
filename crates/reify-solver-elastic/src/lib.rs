@@ -511,7 +511,8 @@ pub mod boundary;
 pub mod diagnostics;
 pub use diagnostics::{
     DegenerateTet, DofDirection, ElementId, FeaDiagnosticDetail, FeaFailure, MIN_TET_SHAPE_QUALITY,
-    classify_convergence, find_degenerate_tet, tet_shape_quality, thin_body_advisory,
+    cg_cap_failure, classify_convergence, find_degenerate_tet, tet_shape_quality,
+    thin_body_advisory,
 };
 pub mod buckling_kernel;
 pub mod constitutive;

@@ -11,6 +11,7 @@
 use std::fmt;
 
 use crate::result::tet_signed_volume_p1;
+use crate::solver::{CgResult, CgSolverOptions};
 
 /// The 6 rigid-body degrees of freedom of a connected 3D elastic continuum.
 ///
@@ -107,6 +108,15 @@ pub enum FeaFailure {
         max_iter: usize,
         final_residual: Option<f64>,
     },
+    /// The conjugate-gradient solve used its whole iteration cap without its
+    /// relative residual reaching the tolerance: the iterate is not a
+    /// solution.
+    CgCapExhausted {
+        iterations: usize,
+        max_iter: usize,
+        relative_residual: f64,
+        tolerance: f64,
+    },
     /// No loads were specified (all-zero applied force).
     NoLoads,
     /// A load was applied to an interior node (not a boundary selector).
@@ -148,6 +158,18 @@ impl FeaFailure {
                      Consider increasing ElasticOptions max_iter or checking boundary conditions."
                 )
             }
+            FeaFailure::CgCapExhausted {
+                iterations,
+                max_iter,
+                relative_residual,
+                tolerance,
+            } => format!(
+                "E_FEA_CG_CAP_EXHAUSTED: the conjugate-gradient solve reached its iteration cap \
+                 ({iterations}/{max_iter} iterations) with relative residual \
+                 {relative_residual:.3e} above cg_tolerance {tolerance:.3e}; the iterate is not \
+                 a solution, so no result is returned. Raise ElasticOptions.max_iter or loosen \
+                 ElasticOptions.cg_tolerance."
+            ),
             FeaFailure::NoLoads => {
                 "No loads applied to the FEA model. \
                  Add at least one PointLoad or PressureLoad to produce a non-trivial result."
@@ -226,6 +248,7 @@ impl FeaFailure {
             // Non-geometric variants — no overlay geometry to render.
             FeaFailure::NoLoads
             | FeaFailure::NonConvergence { .. }
+            | FeaFailure::CgCapExhausted { .. }
             | FeaFailure::ThinBody { .. }
             | FeaFailure::LoadOnInterior { .. } => None,
         }
@@ -237,6 +260,7 @@ impl FeaFailure {
         matches!(
             self,
             FeaFailure::SingularStiffness(_)
+                | FeaFailure::CgCapExhausted { .. }
                 | FeaFailure::LoadOnInterior { .. }
                 | FeaFailure::SelectorNoMatch { .. }
         )
@@ -288,6 +312,21 @@ pub fn classify_convergence(
             final_residual: residual,
         })
     }
+}
+
+/// The one statement of whether a conjugate-gradient run exhausted its cap:
+/// `Some(CgCapExhausted)` iff it did not converge and used all of
+/// `options.max_iter`. A cooperatively cancelled run stops below the cap and
+/// is not a failure of the solve.
+pub fn cg_cap_failure(result: &CgResult, options: &CgSolverOptions) -> Option<FeaFailure> {
+    (!result.converged && result.iterations >= options.max_iter).then_some(
+        FeaFailure::CgCapExhausted {
+            iterations: result.iterations,
+            max_iter: options.max_iter,
+            relative_residual: result.relative_residual,
+            tolerance: options.tolerance,
+        },
+    )
 }
 
 /// The smallest oriented [`tet_shape_quality`] a P1 tet may have. q is 1 for a regular

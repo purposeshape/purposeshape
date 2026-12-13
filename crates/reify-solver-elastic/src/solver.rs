@@ -135,7 +135,7 @@ pub fn resolve_execution_modes(
 }
 
 /// Tuning parameters for [`solve_cg`].
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CgSolverOptions {
     /// Relative residual tolerance: converge when `‖r‖ < tolerance · ‖f‖`.
     /// Must be a finite positive value. Default: `1e-8`.
@@ -186,6 +186,10 @@ pub struct CgResult {
     pub iterations: usize,
     /// `true` if the residual met the tolerance criterion before `max_iter`.
     pub converged: bool,
+    /// The recurrence residual `‖r‖/‖f‖` of the returned iterate: the
+    /// quantity the convergence test compares against the tolerance. `0` for
+    /// a zero RHS.
+    pub relative_residual: f64,
 }
 
 impl CgResult {
@@ -503,6 +507,7 @@ fn solve_cg_impl(
             u: Arc::new(vec![0.0; n]),
             iterations: 0,
             converged: true,
+            relative_residual: 0.0,
         };
     }
     let tol_sq = opts.tolerance * opts.tolerance * f_norm_sq;
@@ -553,7 +558,7 @@ fn solve_cg_impl(
             )
         }
     };
-    run.into_cg_result()
+    run.into_cg_result(f_norm_sq)
 }
 
 /// Jacobi-preconditioned CG on the deterministic primitives, ending in a
@@ -954,19 +959,21 @@ pub(crate) enum CgEnd {
     NonPositiveCurvature { iteration: usize, pkp: f64 },
 }
 
-/// The final iterate of a [`cg_loop`] run, the iterations it completed, and
-/// how it ended.
+/// The final iterate of a [`cg_loop`] run, the iterations it completed, how
+/// it ended, and its final recurrence residual `r·r`.
 #[derive(Debug)]
 pub(crate) struct CgRun {
     pub(crate) u: Vec<f64>,
     pub(crate) iterations: usize,
     pub(crate) end: CgEnd,
+    pub(crate) r_norm_sq: f64,
 }
 
 impl CgRun {
-    /// The public `solve_cg*` result; a non-positive curvature panics, as
-    /// those entry points always have.
-    fn into_cg_result(self) -> CgResult {
+    /// The public `solve_cg*` result, its residual made relative to the
+    /// RHS's `‖f‖²`; a non-positive curvature panics, as those entry points
+    /// always have.
+    fn into_cg_result(self, f_norm_sq: f64) -> CgResult {
         let converged = match self.end {
             CgEnd::Converged => true,
             CgEnd::Cancelled | CgEnd::CapReached => false,
@@ -980,6 +987,7 @@ impl CgRun {
             u: Arc::new(self.u),
             iterations: self.iterations,
             converged,
+            relative_residual: (self.r_norm_sq / f_norm_sq).sqrt(),
         }
     }
 }
@@ -1048,11 +1056,13 @@ where
     // iterations to re-tighten the maintained residual. Future readers
     // should NOT "fix" this apparent inconsistency: it reflects the real
     // numerical state of the system at u₀, not a bug.
-    if norm2sq_fn(&r) < tol_sq {
+    let mut r_norm_sq = norm2sq_fn(&r);
+    if r_norm_sq < tol_sq {
         return CgRun {
             u,
             iterations: 0,
             end: CgEnd::Converged,
+            r_norm_sq,
         };
     }
 
@@ -1084,6 +1094,7 @@ where
                     iteration: iter + 1,
                     pkp,
                 },
+                r_norm_sq,
             };
         }
         let alpha = rz / pkp;
@@ -1098,7 +1109,7 @@ where
         }
 
         // Convergence check: ‖r_{k+1}‖² < tol² · ‖f‖²
-        let r_norm_sq = norm2sq_fn(&r);
+        r_norm_sq = norm2sq_fn(&r);
 
         // Per-iteration progress callback: fires post-residual-norm-update,
         // before the convergence branch, so the converging iteration is always
@@ -1117,6 +1128,7 @@ where
                 u,
                 iterations: iter + 1,
                 end: CgEnd::Cancelled,
+                r_norm_sq,
             };
         }
 
@@ -1125,6 +1137,7 @@ where
                 u,
                 iterations: iter + 1,
                 end: CgEnd::Converged,
+                r_norm_sq,
             };
         }
 
@@ -1149,6 +1162,7 @@ where
         u,
         iterations: max_iter,
         end: CgEnd::CapReached,
+        r_norm_sq,
     }
 }
 
@@ -1284,8 +1298,8 @@ mod tests {
             SolverMode::Deterministic,
             "deterministic=true must resolve to Deterministic"
         );
-        let det_a = solve_cg(&k, &f, opts.clone(), det_mode);
-        let det_b = solve_cg(&k, &f, opts.clone(), det_mode);
+        let det_a = solve_cg(&k, &f, opts, det_mode);
+        let det_b = solve_cg(&k, &f, opts, det_mode);
         assert!(
             det_a.converged && det_b.converged,
             "resolver-driven deterministic solves must converge"
@@ -1769,7 +1783,7 @@ mod tests {
             tolerance: 1e-10,
             max_iter: 1000,
         };
-        let result = solve_cg(&k, &f, opts.clone(), SolverMode::Deterministic);
+        let result = solve_cg(&k, &f, opts, SolverMode::Deterministic);
 
         assert!(
             result.converged,
@@ -1860,7 +1874,7 @@ mod tests {
             max_iter: 1000,
         };
 
-        let result_a = solve_cg(&k, &f, opts.clone(), SolverMode::Deterministic);
+        let result_a = solve_cg(&k, &f, opts, SolverMode::Deterministic);
         let result_b = solve_cg(&k, &f, opts, SolverMode::Deterministic);
 
         assert_eq!(
@@ -1915,10 +1929,10 @@ mod tests {
         };
 
         // (1) Tolerance-equivalence: Parallel { threads: 4 } vs Deterministic.
-        let det = solve_cg(&k, &f, opts.clone(), SolverMode::Deterministic);
+        let det = solve_cg(&k, &f, opts, SolverMode::Deterministic);
         assert!(det.converged, "deterministic must converge on fan-mesh");
 
-        let par4 = solve_cg(&k, &f, opts.clone(), SolverMode::Parallel { threads: 4 });
+        let par4 = solve_cg(&k, &f, opts, SolverMode::Parallel { threads: 4 });
         assert!(
             par4.converged,
             "Parallel {{ threads: 4 }} must converge on fan-mesh"
@@ -2016,11 +2030,11 @@ mod tests {
             max_iter: 500,
         };
 
-        let det = solve_cg(&k, &f, opts.clone(), SolverMode::Deterministic);
+        let det = solve_cg(&k, &f, opts, SolverMode::Deterministic);
         assert!(det.converged, "deterministic must converge");
 
         for &t in &[1_usize, 2, 4] {
-            let par = solve_cg(&k, &f, opts.clone(), SolverMode::Parallel { threads: t });
+            let par = solve_cg(&k, &f, opts, SolverMode::Parallel { threads: t });
             assert!(par.converged, "Parallel {{ threads: {t} }} must converge");
             assert_eq!(
                 par.iterations, det.iterations,
@@ -2105,7 +2119,7 @@ mod tests {
         };
 
         // Cold solve K·u = f1.
-        let cold_baseline = solve_cg(&k, &f1, opts.clone(), SolverMode::Deterministic);
+        let cold_baseline = solve_cg(&k, &f1, opts, SolverMode::Deterministic);
         assert!(cold_baseline.converged, "cold baseline must converge");
         let u1 = cold_baseline.u.clone();
 
@@ -2115,7 +2129,7 @@ mod tests {
         f2[7] += 1e-3;
 
         // Cold solve K·u = f2.
-        let cold_perturbed = solve_cg(&k, &f2, opts.clone(), SolverMode::Deterministic);
+        let cold_perturbed = solve_cg(&k, &f2, opts, SolverMode::Deterministic);
         assert!(cold_perturbed.converged, "cold perturbed must converge");
 
         // Warm solve K·u = f2 with u1 as initial guess.
@@ -2180,7 +2194,7 @@ mod tests {
         };
 
         // Cold-solve to obtain u_exact.
-        let cold = solve_cg(&k, &f, opts.clone(), SolverMode::Deterministic);
+        let cold = solve_cg(&k, &f, opts, SolverMode::Deterministic);
         assert!(cold.converged, "cold solve must converge to obtain u_exact");
         let u_exact = cold.u.clone();
 
@@ -2295,8 +2309,8 @@ mod tests {
         };
 
         // Deterministic mode.
-        let det_cold = solve_cg(&k, &f, opts.clone(), SolverMode::Deterministic);
-        let det_warm_none = solve_cg_warm(&k, &f, None, opts.clone(), SolverMode::Deterministic);
+        let det_cold = solve_cg(&k, &f, opts, SolverMode::Deterministic);
+        let det_warm_none = solve_cg_warm(&k, &f, None, opts, SolverMode::Deterministic);
         assert_eq!(
             det_cold.iterations, det_warm_none.iterations,
             "Deterministic: solve_cg_warm(None) iterations must match solve_cg"
@@ -2321,12 +2335,12 @@ mod tests {
         }
 
         // Parallel { threads: 4 } mode.
-        let par_cold = solve_cg(&k, &f, opts.clone(), SolverMode::Parallel { threads: 4 });
+        let par_cold = solve_cg(&k, &f, opts, SolverMode::Parallel { threads: 4 });
         let par_warm_none = solve_cg_warm(
             &k,
             &f,
             None,
-            opts.clone(),
+            opts,
             SolverMode::Parallel { threads: 4 },
         );
         assert_eq!(
