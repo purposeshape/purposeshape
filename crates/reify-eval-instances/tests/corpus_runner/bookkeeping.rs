@@ -211,6 +211,33 @@ pub fn unbuilt_by_owner<'n>(
     unbuilt
 }
 
+/// The entries a scenario over the whole corpus compiles, ready or not:
+/// every entry `disputed` does not list. A disputed entry runs in no run,
+/// and its source is one a leaf believes the catalogue wrong about, so it
+/// is no whole-corpus scenario's subject either (C1, C2, C3 and C6).
+pub fn scenario_entries(entries: Vec<LoadedEntry>, disputed: &Disputed) -> Vec<LoadedEntry> {
+    entries
+        .into_iter()
+        .filter(|entry| !disputed.lists(&entry.id))
+        .collect()
+}
+
+/// The corpus's entries that `disputed.toml` does not list, and every
+/// problem met loading the corpus and that file.
+pub fn undisputed_corpus() -> (Vec<LoadedEntry>, Vec<Problem>) {
+    let root = corpus_tree::corpus_root();
+    let mut problems = Vec::new();
+    let (disputed, found) = Disputed::parse(&corpus_tree::bookkeeping_text(
+        &root,
+        corpus_tree::DISPUTED,
+        &mut problems,
+    ));
+    problems.extend(found);
+    let (entries, found) = corpus_tree::load_corpus(&root);
+    problems.extend(found);
+    (scenario_entries(entries, &disputed), problems)
+}
+
 /// The waiting entries per owner: an entry counts once under every owner
 /// of a word it needs that is not built, whether or not it is disputed, so
 /// the counts depend on needs and built words alone. That is the two-run
@@ -253,7 +280,10 @@ rests_on = "the catalogue's Parse line"
 escalation = "esc-11834-1"
 "#,
     );
-    assert!(problems.is_empty(), "disputed.toml text parses: {problems:?}");
+    assert!(
+        problems.is_empty(),
+        "disputed.toml text parses: {problems:?}"
+    );
     let kept: Vec<String> = scenario_entries(entries, &disputed)
         .iter()
         .map(|entry| entry.id.to_string())

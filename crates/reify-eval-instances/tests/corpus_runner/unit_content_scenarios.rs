@@ -1,6 +1,7 @@
 //! Scenarios C1 to C3 (docs/prds/instances-on-the-core.md section 10): a
 //! unit's content is what it means. Each runs over every corpus source that
-//! parses, except a runnable rejection, and checks that the units the
+//! parses, except a runnable rejection and a disputed entry
+//! (bookkeeping.rs::scenario_entries), and checks that the units the
 //! second output builds are there with the syntax tree as the oracle.
 
 use std::collections::HashSet;
@@ -12,6 +13,7 @@ use reify_eval_source::{
     compile_entry,
 };
 
+use crate::bookkeeping::undisputed_corpus;
 use crate::compile_step::entry_file;
 use crate::corpus_tree::{self, LoadedEntry, Problem};
 use crate::expectation::Form;
@@ -33,7 +35,7 @@ fn scenario_sources() -> (Vec<LoadedEntry>, Vec<Problem>) {
         .map(|ready| ready.entry.id.clone())
         .collect();
     // ready_entries loads the same corpus and has reported its problems.
-    let (entries, _) = corpus_tree::load_corpus(&corpus_tree::corpus_root());
+    let (entries, _) = undisputed_corpus();
     let sources = entries
         .into_iter()
         .filter(|entry| {
