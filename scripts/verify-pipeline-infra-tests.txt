@@ -1404,6 +1404,7 @@ scripts/reap-orphaned-test-binaries.sh    tests/infra/test_proc_reaper.sh
 scripts/lock-charter-guard.sh    tests/infra/test_lock_charter_*.sh
 # Task 9403: the harness-layout engine, the five consolidatable crates' [[test]] lists and nextest's config select its member.
 scripts/harness_layout.py                tests/infra/test_harness_layout.sh
+tests/infra/harness-layout-lib.sh        tests/infra/test_harness_layout.sh
 crates/reify-cli/Cargo.toml              tests/infra/test_harness_layout.sh
 crates/reify-compiler/Cargo.toml         tests/infra/test_harness_layout.sh
 crates/reify-eval/Cargo.toml             tests/infra/test_harness_layout.sh

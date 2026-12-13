@@ -5,8 +5,10 @@
 # walk. Readers: tests/infra/test_harness_kloc_cap.sh (task 5265), the
 # whole-tree kLOC-cap and undeclared-member scans; and
 # scripts/reify_verify/selection.py's KLOC_CRATES, the task-tier selector's
-# crate set. Which test files are cargo targets, and that the standalone set
-# never grows, is scripts/harness_layout.py's, not this lib's.
+# crate set; and scripts/harness_layout.py's `check`, which reds a crate on
+# which this set and `autotests = false` disagree. Which test files are cargo
+# targets, and that the standalone set never grows, is scripts/harness_layout.py's,
+# not this lib's.
 #
 # Designed to be sourced, not executed directly:
 #   source "$(dirname "${BASH_SOURCE[0]}")/harness-layout-lib.sh"

@@ -62,21 +62,32 @@ def package_manifest(name: str, *, autotests: bool = True, tests=(), tail: str =
     return "\n".join(lines) + "\n" + tail
 
 
+CRATE_SET_LIB = "tests/infra/harness-layout-lib.sh"
+
+
+def crate_set_lib(crates) -> str:
+    """A harness-layout-lib.sh whose harness_layout_consolidatable_crates prints `crates`."""
+    return f"harness_layout_consolidatable_crates() {{\n    printf '%s\\n' {' '.join(crates)}\n}}\n"
+
+
 def entry(name: str, path: str | None) -> dict[str, str]:
     return {"name": name} if path is None else {"name": name, "path": path}
 
 
 class FixtureRepo:
-    """A cargo workspace committed on branch main of a fresh git repo."""
+    """A cargo workspace committed on branch main of a fresh git repo, with its consolidatable-crate lib."""
 
     def __init__(self, root: Path):
         self.root = root
 
     @classmethod
-    def create(cls, root: Path, manifests: dict[str, str], files=(), branch="main") -> "FixtureRepo":
+    def create(
+        cls, root: Path, manifests: dict[str, str], files=(), branch="main", consolidatable=("consol",)
+    ) -> "FixtureRepo":
         repo = cls(root)
         members = ", ".join(f'"{name}"' for name in manifests)
         repo.write("Cargo.toml", f'[workspace]\nresolver = "2"\nmembers = [{members}]\n')
+        repo.write(CRATE_SET_LIB, crate_set_lib(consolidatable))
         for name, manifest in manifests.items():
             repo.write(f"{name}/Cargo.toml", manifest)
             repo.write(f"{name}/lib.rs")
@@ -182,6 +193,41 @@ class TestRegistered(EngineCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assert_grammar(result)
         self.assertEqual(self.fail_lines(result), [])
+
+    def crate_set_check(self, consolidatable) -> subprocess.CompletedProcess:
+        repo = FixtureRepo.create(
+            self.scratch,
+            {
+                "consol": package_manifest("consol", autotests=False, tests=CONSOL_ENTRIES),
+                "plain": package_manifest("plain"),
+            },
+            CONSOL_FILES,
+            consolidatable=consolidatable,
+        )
+        result = repo.engine("check")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assert_grammar(result)
+        return result
+
+    def test_a_listed_crate_without_autotests_false_disagrees(self):
+        result = self.crate_set_check(("consol", "plain"))
+        self.assertEqual(
+            self.fail_lines(result),
+            [
+                f"HARNESS_LAYOUT FAIL crate=plain unit=- file={CRATE_SET_LIB} "
+                "reason=crate-set-disagrees detail=listed-not-explicit"
+            ],
+        )
+
+    def test_an_autotests_false_crate_missing_from_the_set_disagrees(self):
+        result = self.crate_set_check(())
+        self.assertEqual(
+            self.fail_lines(result),
+            [
+                f"HARNESS_LAYOUT FAIL crate=consol unit=- file={CRATE_SET_LIB} "
+                "reason=crate-set-disagrees detail=explicit-not-listed"
+            ],
+        )
 
     def test_an_entry_naming_an_untracked_file_is_an_orphan(self):
         repo = self.fixture((*CONSOL_ENTRIES, entry("ghost", "tests/ghost.rs")))
@@ -550,6 +596,12 @@ class TestUnreadableInputs(EngineCase):
         repo.write("consol/Cargo.toml", "[package\n")
         self.assert_unavailable(repo.engine("check"))
         self.assert_unavailable(repo.engine("check-registration"), "consol/Cargo.toml")
+
+    def test_a_missing_crate_set_lib_is_unreadable(self):
+        repo = self.fixture()
+        repo.git("rm", "-q", "--", CRATE_SET_LIB)
+        repo.commit("no crate-set lib")
+        self.assert_unavailable(repo.engine("check"), CRATE_SET_LIB)
 
     def test_a_git_that_cannot_run_is_unreadable(self):
         repo = self.fixture()

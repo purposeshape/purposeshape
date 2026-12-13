@@ -4,7 +4,10 @@
 `check` reads cargo metadata, git's index and each package's Cargo.toml, and
 reports every tracked integration-test file that is not a cargo test target,
 every explicit test target whose file is not tracked, and every explicit
-[[test]] entry off the layout's shape.
+[[test]] entry off the layout's shape. It also reports every crate on which the
+consolidatable-crate set, harness_layout_consolidatable_crates in
+tests/infra/harness-layout-lib.sh, and the packages with `autotests = false`
+disagree.
 
 `check-registration` compares each package's standalone test targets at a
 base revision with the working tree, reading only Cargo.toml files and git,
@@ -35,6 +38,7 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
 DEFAULT_ROOT = Path(__file__).resolve().parents[1]
+CRATE_SET_LIB = "tests/infra/harness-layout-lib.sh"
 PREFIX = "HARNESS_LAYOUT"
 ABSENT = "-"
 EXIT_CLEAN = 0
@@ -49,6 +53,7 @@ class Reason(enum.Enum):
     STANDALONE_ADDED = "standalone-added"
     CANNOT_DERIVE_DIFF = "cannot-derive-diff"
     METADATA_UNAVAILABLE = "metadata-unavailable"
+    CRATE_SET_DISAGREES = "crate-set-disagrees"
 
 
 HINTS = {
@@ -77,6 +82,10 @@ HINTS = {
     Reason.METADATA_UNAVAILABLE: (
         "an input the engine reads could not be read, so nothing was checked: fix the named input"
     ),
+    Reason.CRATE_SET_DISAGREES: (
+        "harness_layout_consolidatable_crates (_HL_CRATES in tests/infra/harness-layout-lib.sh) names "
+        "exactly the packages with autotests = false: change both in the same diff"
+    ),
 }
 
 
@@ -88,6 +97,13 @@ class Shape(enum.Enum):
     NAME_MISMATCH = "name-mismatch"
     UNIT_NOT_HARNESS = "unit-not-harness"
     SCOPE_DISAGREES = "scope-disagrees"
+
+
+class Membership(enum.Enum):
+    """Which side of the crate-set agreement a crate is missing from (the `detail=` value)."""
+
+    EXPLICIT_NOT_LISTED = "explicit-not-listed"
+    LISTED_NOT_EXPLICIT = "listed-not-explicit"
 
 
 @dataclass(frozen=True)
@@ -220,6 +236,19 @@ def read_manifests(root: Path, packages: tuple[Package, ...]) -> dict[Package, d
     return {package: read_manifest(root, package.manifest_path) for package in packages}
 
 
+def read_consolidatable(root: Path) -> frozenset[str]:
+    """The consolidatable-crate set, as its owner's harness_layout_consolidatable_crates prints it."""
+    script = 'source "$1" && harness_layout_consolidatable_crates'
+    argv = ["bash", "-c", script, "bash", str(root / CRATE_SET_LIB)]
+    try:
+        result = subprocess.run(argv, capture_output=True, text=True, check=False)
+    except OSError as error:
+        raise InputError(CRATE_SET_LIB, str(error)) from error
+    if result.returncode != 0:
+        raise InputError(CRATE_SET_LIB, f"exited {result.returncode}: {result.stderr}")
+    return frozenset(result.stdout.split())
+
+
 def is_explicit(manifest: dict) -> bool:
     """True when the package lists its test targets itself (`autotests = false`)."""
     return manifest.get("package", {}).get("autotests", True) is False
@@ -332,6 +361,19 @@ def entry_shape_violations(manifests: dict[Package, dict]) -> tuple[Violation, .
     return tuple(violation for violation in violations if violation is not None)
 
 
+def crate_set_violations(
+    manifests: dict[Package, dict], consolidatable: frozenset[str]
+) -> tuple[Violation, ...]:
+    """Every crate the consolidatable set and the autotests = false packages do not agree on."""
+    explicit = frozenset(package.name for package, manifest in manifests.items() if is_explicit(manifest))
+    missing = [(crate, Membership.EXPLICIT_NOT_LISTED) for crate in explicit - consolidatable]
+    missing += [(crate, Membership.LISTED_NOT_EXPLICIT) for crate in consolidatable - explicit]
+    return tuple(
+        Violation(crate, ABSENT, CRATE_SET_LIB, Reason.CRATE_SET_DISAGREES, (("detail", membership.value),))
+        for crate, membership in sorted(missing, key=lambda pair: pair[0])
+    )
+
+
 def _value(text: str) -> str:
     """One field value as one shell word, so every line splits with shlex.split."""
     return shlex.quote(" ".join(text.split()))
@@ -371,8 +413,11 @@ def check(root: Path) -> Report:
     packages = read_metadata(root)
     manifests = read_manifests(root, packages)
     tracked = tracked_files(root)
+    consolidatable = read_consolidatable(root)
     return Report(
-        registered_violations(packages, tracked, manifests) + entry_shape_violations(manifests),
+        registered_violations(packages, tracked, manifests)
+        + entry_shape_violations(manifests)
+        + crate_set_violations(manifests, consolidatable),
         units=sum(
             is_harness_unit(package.dir, target.src_path)
             for package in packages
