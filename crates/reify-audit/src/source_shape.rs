@@ -779,6 +779,11 @@ fn is_ident_start(c: char) -> bool {
     c.is_ascii_alphabetic() || c == '_'
 }
 
+/// `true` when `path` is a test file.
+pub fn is_test_path(_path: &str) -> bool {
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1488,6 +1493,33 @@ struct FooBar;
             "Widget.free",
         ] {
             assert!(!declares_item(ITEMS, item), "{item} is not declared");
+        }
+    }
+    // -- is_test_path -------------------------------------------------------
+
+    /// Rows from both of the rules the union replaces: lib.rs's path rule and
+    /// PDIAG's sweep gate 4 (a `tests` stem or a `*_tests` stem).
+    #[test]
+    fn is_test_path_is_the_union_of_both_rules() {
+        for path in [
+            "tests/foo.rs",
+            "crates/x/tests/a.rs",
+            "crates/x/src/a_test.rs",
+            "gui/src/__tests__/a.ts",
+            "gui/src/a.test.ts",
+            "gui/src/a.spec.tsx",
+            "crates/reify-eval/src/engine_build/tests.rs",
+            "crates/reify-cli/src/check_verdict/check_fails_tests.rs",
+        ] {
+            assert!(is_test_path(path), "{path} is a test path");
+        }
+        for path in [
+            "crates/x/src/testing.rs",
+            "crates/x/src/latest.rs",
+            "crates/x/src/tests_support.rs",
+            "crates/x/build.rs",
+        ] {
+            assert!(!is_test_path(path), "{path} is not a test path");
         }
     }
 }
