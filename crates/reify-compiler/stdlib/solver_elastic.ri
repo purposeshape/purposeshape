@@ -150,7 +150,7 @@ enum QoIDescriptor {}
 // All sixteen params have sensible defaults so a bare `ElasticOptions()`
 // instantiation compiles and yields the standard solver setup; callers
 // override individual fields at construction (e.g.,
-// `ElasticOptions(element_order: ElementOrder.P2, max_iter: 5000)`).
+// `ElasticOptions(element_order: ElementOrder.P2, cg_tolerance: 0.00000001)`).
 //
 // Param semantics:
 //   element_order          — P1 (linear) vs P2 (quadratic) tetrahedral elements.
@@ -177,15 +177,33 @@ enum QoIDescriptor {}
 //                            explicit `some(<L>)` value pins the mesh density
 //                            (use for refinement studies or reproducing a
 //                            specific run).
-//   max_iter               — upper bound on conjugate-gradient iterations.
-//                            Default 1000 covers typical small-to-medium
-//                            problems; the cap exists so a pathologically
-//                            conditioned problem fails loudly rather than
-//                            running forever.
-//   cg_tolerance           — relative residual norm at which CG declares
-//                            convergence. Default `0.000001` (= 1e-6) is a
-//                            standard FEA accuracy target; tighten for
-//                            high-precision work, loosen for exploration.
+//   max_iter               — the conjugate-gradient iteration cap, on every
+//                            elastic_static route (tet and shell). Exhausting
+//                            it FAILS the solve with E_FEA_CG_CAP_EXHAUSTED:
+//                            the unconverged iterate is never returned as a
+//                            result. Default 20000, from the measured
+//                            Jacobi-PCG needs at cg_tolerance 1e-6:
+//                              1000×100×100 mm cantilever, 2,562 DOFs: 718;
+//                              its 120×2×12 uniform refinement,
+//                                14,157 DOFs: 1,506;
+//                              800×500×12 mm plate, 5,082 DOFs: 6,188;
+//                              1000×1000×10 mm thin plate, 5,082 DOFs: 10,640;
+//                              realized plate-with-hole, 91k–229k DOFs:
+//                                4,330–8,319.
+//                            20000 is ≥1.9× the worst of these; a cap of 1000
+//                            or 2000 fails the thin plates. The cap is fixed
+//                            rather than scaled with the DOF count: the two
+//                            5,082-DOF plates need 6,188 and 10,640 because
+//                            element aspect ratio, not DOF count, drives the
+//                            iteration count, so a sqrt(DOF) rule fitted to
+//                            the realized meshes fails the thin plates. A cap
+//                            costs nothing on a converging solve; it bounds
+//                            only the time to failure.
+//   cg_tolerance           — the relative recurrence-residual stop: CG
+//                            converges when ‖r‖/‖f‖ < cg_tolerance. Default
+//                            `0.000001` (= 1e-6) is a standard FEA accuracy
+//                            target; tighten for high-precision work, loosen
+//                            for exploration. Honoured on every route.
 //   threads                — number of solver worker threads. `none` (default)
 //                            lets the solver pick (typically num-cpus or a
 //                            tiny-problem single-thread fallback); `some(n)`
@@ -293,7 +311,7 @@ enum QoIDescriptor {}
 structure def ElasticOptions {
     param element_order : ElementOrder = ElementOrder.P1
     param mesh_size : Option<Length> = none
-    param max_iter : Int = 1000
+    param max_iter : Int = 20000
     param cg_tolerance : Real = 0.000001 // dimensionless
     param threads : Option<Int> = none
     param shell_threshold : Real = 0.2 // dimensionless

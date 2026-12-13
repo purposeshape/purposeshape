@@ -2531,7 +2531,7 @@ enum QoIDescriptor {}                 // empty stub — accepted and ignored
 structure def ElasticOptions {
     param element_order : ElementOrder = ElementOrder.P1
     param mesh_size : Option<Length> = none
-    param max_iter : Int = 1000
+    param max_iter : Int = 20000
     param cg_tolerance : Real = 0.000001         // = 1e-6, dimensionless
     param threads : Option<Int> = none
     param shell_threshold : Real = 0.2           // dimensionless
