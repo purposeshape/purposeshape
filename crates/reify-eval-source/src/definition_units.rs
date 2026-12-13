@@ -229,20 +229,14 @@ fn finished<'m>(
                 frame.instance.name().as_str()
             )
         });
-    let walked = unit_content::content(
-        &compiled.expr,
-        &references,
-        &roots,
-        text,
-        index.modules,
-        functions,
-    );
-    walked_functions.private_lets(&walked.reached, index.modules, index, span);
     let sites = ConstructorSites::new(&compiled.expr, &compiled.instance_requests, constructs);
+    let tree = sites.named_in(compiled.expr);
+    let walked = unit_content::content(&tree, &references, &roots, text, index.modules, functions);
+    walked_functions.private_lets(&walked.reached, index.modules, index, span);
     Unit {
         content: walked.content,
         references,
-        tree: sites.named_in(compiled.expr),
+        tree,
         sites,
         functions: reached.of_unit(&walked.reached),
         unresolved_call: walked.unresolved_call,
