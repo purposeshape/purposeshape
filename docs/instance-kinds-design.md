@@ -777,12 +777,21 @@ The entries that decide it:
 
 `paths/constraint-identity-is-its-position` also first runs at ξ, since it needs `roots`, but it tests a constraint's identity and decides no clause of this rule.
 
-**E. One name declared under several guards.**
+**E. One name declared under several guards.** **Built 2026-12-13** by leaf θ₂ (#10648), as the PRD's sections 5.2 and 5.4 record.
 
-- It is present, with the declaration whose guard is true, only when every other guard is false.
-- If two are true it is a failure that names them. If none is true and all are false it is absent. Otherwise its presence is undetermined.
-- The declarations must give the same kind of node: a collection and a single sub under one name is a compile error.
-- Reading a member that only some arms' definitions have is governed by the spec's narrowing (6.4) at compile time and gives undefined at run time.
+- A name is one member and one node however many declarations it has. This holds in a definition's table and in a sub's braces alike.
+- A declaration is under every guard of the groups it is written in, outermost first, and then under its own. A `where` block's then-branch is under its guard being true, and its `else` branch under its guard being false. A `match` arm is under the match's discriminant being one of the arm's variants.
+- An unguarded declaration is read as one whose guard is always true (task note item 3; entry `unguarded-and-guarded-declaration-of-one-name`).
+- Two declarations of one name in the same context are a compile error, `OneNameDeclaredTwiceInOneContext` (Leo, 2026-12-01, esc-10648-3). The same context is one block, or guards whose conditions are the same expression once compiled (the whole chain, for nested guards), or no guard. This holds in a port's body too. Declarations under different conditions compile, whether or not the compiler can prove the conditions exclusive, and this rule answers them at run time.
+- The declarations must give one kind of member, else the compile error `OneNameDifferentMemberKinds`. So a collection and a single sub under one name are an error, and so are a `let` and a `sub`.
+- At run time the node reads each declaration's guards outermost first, one depth per request, and stops each declaration at its first guard that does not hold.
+- A guard that failed blocks the name (D13 item 17), even when two other guards are true. That is question Q-I5: Leo stated no preference and does not object to this reading (esc-10648-3).
+- Two or more declarations whose guards all hold are the failure `ambiguous-declaration`. It names them by their positions among the name's declarations and by the guards they read holding.
+- The name is present, as that declaration, when exactly one declaration holds and every other does not. When none holds it is absent. Otherwise its presence is undetermined, of class partial only when every undefined guard is partial.
+- A read of a member that only some arms' definitions have compiles (D13 item 7). At run time it is undefined where the chosen declaration's definition lacks the member.
+- Not built: several declarations of a collection, an unknown, a port or a geometry member; of a sub written with `at`, whose placement cell answers the same; and declarations that write an `auto`. Each answers `no-kind-supplied`.
+
+The entries that decide it: the ten original entries of `one-name-several-guards`, and the four compile-error entries the ruling added (`one-name-twice-under-one-guard-rejected`, `one-name-twice-in-one-block-rejected`, `one-name-twice-unguarded-rejected` and `one-name-under-one-guard-chain-rejected`). All fourteen pass at θ₂ (#10648), and those with run-time rows pass in both orders of request and at a second place.
 
 **F. The kinds of step in a path, and their text.** **Settled 2026-11-27, by building.**
 
