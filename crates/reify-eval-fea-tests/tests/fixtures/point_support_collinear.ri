@@ -1,0 +1,27 @@
+// PointSupport failure fixture (task 7189): an under-restrained point set.
+//
+// Two points on one line (the y = 0 neutral axis of the point_support_beam
+// beam) leave the rigid rotation about that line free, and self-weight acting
+// at y = W/2 has a moment about it. With no face support the stiffness is
+// singular, so the solve must fail with FeaPointSupportsUnderRestrained naming
+// the unrestrained mode count rather than reach the linear solver.
+
+import std.fea.multi_case
+import std.materials.fea
+import std.si_units
+import std.solver.elastic
+
+structure PointSupportCollinear {
+    param length : Length = 200mm
+    let width  = 20mm
+    let height = 10mm
+
+    let supports = [
+        PointSupport(at: point3(10mm, 0mm, 5mm)),
+        PointSupport(at: point3(190mm, 0mm, 5mm))
+    ]
+
+    let result = solve_elastic_static(
+        Steel_AISI_1045(), length, width, height, [Gravity()], supports, ElasticOptions()
+    )
+}

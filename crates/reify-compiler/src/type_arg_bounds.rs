@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use reify_core::{Diagnostic, DiagnosticLabel, SourceSpan, Type};
 
-use crate::entity::satisfies_trait_bound;
+use crate::trait_bounds::satisfies_trait_bound;
 use crate::types::{CompiledTrait, TopologyTemplate};
 
 /// Where a type argument's `Type` came from.

@@ -597,18 +597,19 @@ const SOLVE_LOAD_CASES_SOURCE: &str = r#"
 structure def SolveLoadCasesFixture {
     let lc1       = LoadCase(
         name:     "operating",
-        loads:    [PointLoad(point: "tip", force: 1000.0)],
-        supports: [FixedSupport(target: "root")],
+        loads:    [PointLoad(point: vertex(body, "tip"), force: 1000.0N)],
+        supports: [FixedSupport(target: face(body, "root"))],
     )
     let lc2       = LoadCase(
         name:     "overload",
-        loads:    [PointLoad(point: "tip", force: 2000.0)],
-        supports: [FixedSupport(target: "root")],
+        loads:    [PointLoad(point: vertex(body, "tip"), force: 2000.0N)],
+        supports: [FixedSupport(target: face(body, "root"))],
     )
     let result        = solve_load_cases(Steel_AISI_1045(), 1000mm, 100mm, 100mm, [lc1, lc2], ElasticOptions())
     let case_list     = case_names(result)
     let op_case       = result_for(result, "operating")
     let missing_case  = result_for(result, "missing")
+    let body = box(1000mm, 100mm, 100mm)
 }
 "#;
 
@@ -739,7 +740,7 @@ fn solve_load_cases_two_cases_returns_mcr_shape() {
 /// Reify source exercising per-case `ElasticOptions` resolution.
 ///
 /// Case A (`"high_res"`) has an explicit `options: some(ElasticOptions(...))` with a
-/// non-default `max_iter` value. Case B (`"low_res"`) omits `options`, defaulting to
+/// non-default `deterministic` value. Case B (`"low_res"`) omits `options`, defaulting to
 /// `none`, so it should inherit the shared `ElasticOptions()` passed to
 /// `solve_load_cases`.
 ///
@@ -763,7 +764,7 @@ fn solve_load_cases_two_cases_returns_mcr_shape() {
 /// reads each case's own `options` field.
 ///
 /// Bindings:
-///   `lc_high`  = `LoadCase(name: "high_res", ..., options: some(ElasticOptions(max_iter: 500)))`
+///   `lc_high`  = `LoadCase(name: "high_res", ..., options: some(ElasticOptions(deterministic: true)))`
 ///   `lc_low`   = `LoadCase(name: "low_res", ...)` (options: none, defaults to shared)
 ///   `result`   = `solve_load_cases(Steel_AISI_1045(), ..., [lc_high, lc_low], ElasticOptions())`
 ///   `case_list` = `case_names(result)` → `["high_res", "low_res"]`
@@ -771,17 +772,18 @@ const PER_CASE_OPTIONS_SOURCE: &str = r#"
 structure def PerCaseOptionsFixture {
     let lc_high  = LoadCase(
         name:     "high_res",
-        loads:    [PointLoad(point: "tip", force: 1000.0)],
-        supports: [FixedSupport(target: "root")],
-        options:  some(ElasticOptions(max_iter: 500)),
+        loads:    [PointLoad(point: vertex(body, "tip"), force: 1000.0N)],
+        supports: [FixedSupport(target: face(body, "root"))],
+        options:  some(ElasticOptions(deterministic: true)),
     )
     let lc_low   = LoadCase(
         name:     "low_res",
-        loads:    [PointLoad(point: "tip", force: 1000.0)],
-        supports: [FixedSupport(target: "root")],
+        loads:    [PointLoad(point: vertex(body, "tip"), force: 1000.0N)],
+        supports: [FixedSupport(target: face(body, "root"))],
     )
     let result     = solve_load_cases(Steel_AISI_1045(), 1000mm, 100mm, 100mm, [lc_high, lc_low], ElasticOptions())
     let case_list  = case_names(result)
+    let body = box(1000mm, 100mm, 100mm)
 }
 "#;
 
@@ -793,7 +795,7 @@ fn get_pcof_value<'a>(values: &'a ValueMap, name: &str) -> &'a Value {
 }
 
 /// step-3: `solve_load_cases` with two cases — one with per-case
-/// `options: some(ElasticOptions(max_iter: 500))` and one with default `options: none` —
+/// `options: some(ElasticOptions(deterministic: true))` and one with default `options: none` —
 /// returns a `MultiCaseResult`-shaped map with exactly two keys.
 ///
 /// Verifies:
@@ -901,10 +903,11 @@ const SINGLE_CASE_SOURCE: &str = r#"
 structure def SingleCaseFixture {
     let lc1  = LoadCase(
         name:     "only",
-        loads:    [PointLoad(point: "tip", force: 1000.0)],
-        supports: [FixedSupport(target: "root")],
+        loads:    [PointLoad(point: vertex(body, "tip"), force: 1000.0N)],
+        supports: [FixedSupport(target: face(body, "root"))],
     )
     let result   = solve_load_cases(Steel_AISI_1045(), 1000mm, 100mm, 100mm, [lc1], ElasticOptions())
+    let body = box(1000mm, 100mm, 100mm)
 }
 "#;
 
@@ -918,15 +921,16 @@ const TWO_CASE_SHARED_MESH_SOURCE: &str = r#"
 structure def TwoCaseSharedMeshFixture {
     let lc1  = LoadCase(
         name:     "light",
-        loads:    [PointLoad(point: "tip", force: 1000.0)],
-        supports: [FixedSupport(target: "root")],
+        loads:    [PointLoad(point: vertex(body, "tip"), force: 1000.0N)],
+        supports: [FixedSupport(target: face(body, "root"))],
     )
     let lc2  = LoadCase(
         name:     "heavy",
-        loads:    [PointLoad(point: "tip", force: 5000.0)],
-        supports: [FixedSupport(target: "root")],
+        loads:    [PointLoad(point: vertex(body, "tip"), force: 5000.0N)],
+        supports: [FixedSupport(target: face(body, "root"))],
     )
     let result   = solve_load_cases(Steel_AISI_1045(), 1000mm, 100mm, 100mm, [lc1, lc2], ElasticOptions())
+    let body = box(1000mm, 100mm, 100mm)
 }
 "#;
 

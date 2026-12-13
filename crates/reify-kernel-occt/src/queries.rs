@@ -3,18 +3,18 @@
 //! This module provides `pub(crate)` wrappers that call into the cxx-bridge
 //! and map FFI errors to [`reify_types::QueryError`].
 //!
-//! Compiled only when `has_occt` is set (the C++ FFI exists).
 //! The public API surface exposed to integration tests is the handle-based
 //! [`crate::OcctKernel`] methods that call these helpers.
 //!
 //! **Scope**: PRD kinematic-constraints §6.2 + §9.2, task 3841.
 
 use crate::ffi::ffi::{OcctShape, Transform3Props};
+use crate::ffi_fault::FfiFault;
 use crate::Transform3;
 use reify_ir::QueryError;
 
 /// Conversion from `Transform3` (always-compiled public type) to the cxx-bridge
-/// `Transform3Props` POD (available only under `has_occt`).
+/// `Transform3Props` POD.
 ///
 /// Both structs have identical field order `{ qw, qx, qy, qz, tx, ty, tz }`, so
 /// this `From` impl is the single enforced coupling point — any future field addition
@@ -42,8 +42,10 @@ pub(crate) fn distance_with_transform(
     b: &OcctShape,
     t: &Transform3,
 ) -> Result<f64, QueryError> {
-    crate::ffi::ffi::distance_with_transform(a, b, &Transform3Props::from(t))
-        .map_err(|e| QueryError::QueryFailed(e.to_string()))
+    Ok(
+        crate::ffi::ffi::distance_with_transform(a, b, &Transform3Props::from(t))
+            .map_err(FfiFault::from)?,
+    )
 }
 
 /// Probe whether `a` and `b` interfere after pre-composing `t_rel` into the
@@ -57,6 +59,8 @@ pub(crate) fn interferes_with_transform(
     b: &OcctShape,
     t: &Transform3,
 ) -> Result<bool, QueryError> {
-    crate::ffi::ffi::interferes_with_transform(a, b, &Transform3Props::from(t))
-        .map_err(|e| QueryError::QueryFailed(e.to_string()))
+    Ok(
+        crate::ffi::ffi::interferes_with_transform(a, b, &Transform3Props::from(t))
+            .map_err(FfiFault::from)?,
+    )
 }

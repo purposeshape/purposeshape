@@ -1,0 +1,11 @@
+module chooser
+
+pub trait Chooser {
+    param width : Length
+    fn choice(self) -> Real {
+        match Pick.Left {
+            Left => 1.0,
+            Right => 2.0
+        }
+    }
+}

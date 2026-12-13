@@ -3,15 +3,10 @@
 //! PRD reference: `docs/prds/v0_3/hex-wedge-meshing.md` task #6.
 //!
 //! These tests round-trip a polygonal `ProfileBoundary` through the
-//! orchestrator into a typed `Mesh2dReport`. They gate the libgmsh-
-//! dependent assertions at runtime on `reify_kernel_gmsh::GMSH_AVAILABLE`
-//! — the orchestrator itself isn't `cfg(has_gmsh)`-aware (and we don't
-//! plumb a build.rs cfg through the crate per the task plan), so a stub
-//! build simply asserts the `GmshUnavailable` error path.
+//! orchestrator into a typed `Mesh2dReport`.
 
-use reify_kernel_gmsh::GMSH_AVAILABLE;
 use reify_solver_elastic::mesher::{
-    Mesh2d, Mesh2dError, Mesh2dOptions, ProfileBoundary, SweepElementTarget, mesh_swept_profile_2d,
+    Mesh2d, Mesh2dOptions, ProfileBoundary, SweepElementTarget, mesh_swept_profile_2d,
     recombine_quality_ok,
 };
 
@@ -41,17 +36,6 @@ fn mesh_swept_profile_2d_wedge_target_unit_square_returns_triangles() {
     };
 
     let result = mesh_swept_profile_2d(&boundary, SweepElementTarget::WedgeOnly, &options);
-
-    if !GMSH_AVAILABLE {
-        // Stub build: the underlying mesh_plane_2d returns
-        // GeometryError::OperationFailed("Gmsh not available"), which the
-        // orchestrator maps to Mesh2dError::GmshUnavailable.
-        match result {
-            Err(Mesh2dError::GmshUnavailable) => {}
-            other => panic!("stub build: expected Err(GmshUnavailable), got {other:?}",),
-        }
-        return;
-    }
 
     let report = result.expect("WedgeOnly mesh_swept_profile_2d failed");
 
@@ -123,14 +107,6 @@ fn mesh_swept_profile_2d_hex_preferred_unit_square_recombines_cleanly() {
     };
 
     let result = mesh_swept_profile_2d(&boundary, SweepElementTarget::HexPreferred, &options);
-
-    if !GMSH_AVAILABLE {
-        match result {
-            Err(Mesh2dError::GmshUnavailable) => {}
-            other => panic!("stub build: expected Err(GmshUnavailable), got {other:?}",),
-        }
-        return;
-    }
 
     let report = result.expect("HexPreferred mesh_swept_profile_2d failed on unit square");
 
@@ -237,14 +213,6 @@ fn mesh_swept_profile_2d_hex_preferred_pointy_triangle_falls_back_to_triangles()
 
     let result = mesh_swept_profile_2d(&boundary, SweepElementTarget::HexPreferred, &options);
 
-    if !GMSH_AVAILABLE {
-        match result {
-            Err(Mesh2dError::GmshUnavailable) => {}
-            other => panic!("stub build: expected Err(GmshUnavailable), got {other:?}",),
-        }
-        return;
-    }
-
     let report = result.expect("HexPreferred mesh_swept_profile_2d should fall back, not error");
     assert_triangle_fallback(report, "pointy triangle");
 }
@@ -263,14 +231,6 @@ fn mesh_swept_profile_2d_hex_preferred_tight_threshold_falls_back_to_triangles()
     };
 
     let result = mesh_swept_profile_2d(&boundary, SweepElementTarget::HexPreferred, &options);
-
-    if !GMSH_AVAILABLE {
-        match result {
-            Err(Mesh2dError::GmshUnavailable) => {}
-            other => panic!("stub build: expected Err(GmshUnavailable), got {other:?}",),
-        }
-        return;
-    }
 
     let report = result.expect("HexPreferred mesh_swept_profile_2d should fall back, not error");
     assert_triangle_fallback(report, "tight threshold");

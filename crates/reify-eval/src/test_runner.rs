@@ -1,5 +1,5 @@
 use reify_compiler::{CompiledModule, TopologyTemplate};
-use reify_core::Diagnostic;
+use reify_core::{Diagnostic, Severity};
 use reify_ir::{ConstraintChecker, Satisfaction};
 
 use crate::{ConstraintCheckEntry, Engine};
@@ -12,13 +12,18 @@ pub enum TestStatus {
     Indeterminate,
 }
 
-/// Compute the overall test status from per-constraint satisfaction entries.
+/// Compute the overall test status from per-constraint satisfaction entries
+/// and the diagnostics the test run emitted.
 ///
-/// - Empty → `Pass` (vacuously satisfied).
-/// - Any `Violated` → `Fail` (violations dominate).
+/// - Any `Error`-severity diagnostic → `Fail`, whatever the constraints say
+///   (INV-SF-2: an Error never reads as a pass).
+/// - Else any `Violated` → `Fail` (violations dominate).
 /// - Else any `Indeterminate` → `Indeterminate`.
-/// - Else → `Pass`.
-fn compute_status(results: &[ConstraintCheckEntry]) -> TestStatus {
+/// - Else → `Pass` (including no entries: vacuously satisfied).
+fn compute_status(results: &[ConstraintCheckEntry], diagnostics: &[Diagnostic]) -> TestStatus {
+    if diagnostics.iter().any(|d| d.severity == Severity::Error) {
+        return TestStatus::Fail;
+    }
     let mut has_indeterminate = false;
     for entry in results {
         match entry.satisfaction {
@@ -73,13 +78,31 @@ pub struct TestResult {
     pub name: String,
     /// Overall test status: Pass/Fail/Indeterminate.
     pub status: TestStatus,
+    /// Whether the test template carries `@allow_indeterminate`.
+    pub allows_indeterminate: bool,
     /// Diagnostics emitted by constraint checking during the test run.
     pub diagnostics: Vec<Diagnostic>,
     /// Per-constraint satisfaction entries from the test template.
     pub constraint_results: Vec<ConstraintCheckEntry>,
 }
 
-/// Build a per-test [`Engine`] with all compute trampolines registered.
+impl TestResult {
+    /// Whether this result fails the test run: a `Fail` always does, and an
+    /// `Indeterminate` does unless the test carries `@allow_indeterminate`.
+    ///
+    /// The annotation never excuses an Error-severity diagnostic: that already
+    /// makes the status `Fail` (see `compute_status`).
+    pub fn fails_run(&self) -> bool {
+        match self.status {
+            TestStatus::Pass => false,
+            TestStatus::Fail => true,
+            TestStatus::Indeterminate => !self.allows_indeterminate,
+        }
+    }
+}
+
+/// Build a per-test [`Engine`] that resolves autos under the fresh profile and
+/// has all compute trampolines registered.
 ///
 /// # What this fixes
 ///
@@ -102,17 +125,12 @@ pub struct TestResult {
 /// `reify-eval`, so a normal dep back would cycle) while `build_test_engine`
 /// is regular non-`#[cfg(test)]` library code reached from production
 /// `run_tests`, so it may not name `reify_mesh_morph::*` at all.
-///
-/// # No `SolverRegistry`
-///
-/// Unlike `configured_eval_engine`, this helper deliberately omits
-/// `.with_solver(Box::new(reify_constraints::SolverRegistry::production()))`.
-/// `reify-constraints` is a **dev-only** dependency of `reify-eval`; promoting
-/// it to a runtime dep would (a) break the crate's dependency boundary and
-/// (b) violate the `run_tests_with_auto_param_returns_indeterminate` contract —
-/// auto-params must remain `Indeterminate` when no solver is wired.
 fn build_test_engine(checker: Box<dyn ConstraintChecker>) -> Engine {
-    let mut engine = Engine::new(checker, None);
+    let mut engine = Engine::new(
+        crate::SolverPosture::Solve(reify_ir::ResolutionProfile::FRESH),
+        checker,
+        None,
+    );
     engine.register_production_compute_fns(crate::compute_targets::MorphRegistration::Unavailable {
         reason: "reify-mesh-morph is a dev-only dep of reify-eval (task 4744) — a normal dep back would cycle (reify-mesh-morph normal-deps reify-eval)",
     });
@@ -125,7 +143,8 @@ fn build_test_engine(checker: Box<dyn ConstraintChecker>) -> Engine {
 /// Each test is evaluated in an isolated `Engine` instance (no state leaks
 /// between tests) against a `CompiledModule` that contains the target test
 /// template plus non-test templates (with their constraints stripped so only
-/// the test's own constraints fire).
+/// the test's own constraints fire). Each test's engine resolves `auto`
+/// parameters, so a constraint reading an auto gets a real verdict.
 ///
 /// # Checker lifecycle
 ///
@@ -150,19 +169,6 @@ fn build_test_engine(checker: Box<dyn ConstraintChecker>) -> Engine {
 /// });
 /// ```
 ///
-/// # No pre-baked wrapper
-///
-/// `reify-eval` is intentionally decoupled from any concrete `ConstraintChecker`
-/// implementation — the trait lives in `reify-types`, not `reify-constraints`.
-/// A `run_tests_simple` shortcut would promote `reify-constraints` (and its
-/// `argmin` / `ndarray` transitive deps) from a dev-dependency to a runtime
-/// dependency, forcing all consumers to pay that cost.  Callers can define a
-/// local helper instead:
-///
-/// ```ignore
-/// fn simple() -> Box<dyn ConstraintChecker> { Box::new(SimpleConstraintChecker) }
-/// ```
-///
 /// # See also
 ///
 /// - `reify_types::ConstraintChecker` — the trait all checkers implement
@@ -176,9 +182,13 @@ where
         let isolated = build_isolated_module(module, test_template);
         let mut engine = build_test_engine(make_checker());
         let check_result = engine.check(&isolated);
+        let status = compute_status(&check_result.constraint_results, &check_result.diagnostics);
         results.push(TestResult {
             name: test_template.name.clone(),
-            status: compute_status(&check_result.constraint_results),
+            status,
+            allows_indeterminate: reify_ir::annotation::has_allow_indeterminate_annotation(
+                &test_template.annotations,
+            ),
             diagnostics: check_result.diagnostics,
             constraint_results: check_result.constraint_results,
         });
@@ -201,7 +211,7 @@ mod tests {
     #[test]
     fn compute_status_empty_returns_pass() {
         use super::compute_status;
-        assert_eq!(compute_status(&[]), super::TestStatus::Pass);
+        assert_eq!(compute_status(&[], &[]), super::TestStatus::Pass);
     }
 
     #[test]
@@ -212,7 +222,7 @@ mod tests {
             entry(Satisfaction::Satisfied),
             entry(Satisfaction::Satisfied),
         ];
-        assert_eq!(compute_status(&entries), super::TestStatus::Pass);
+        assert_eq!(compute_status(&entries, &[]), super::TestStatus::Pass);
     }
 
     #[test]
@@ -223,7 +233,7 @@ mod tests {
             entry(Satisfaction::Satisfied),
             entry(Satisfaction::Violated),
         ];
-        assert_eq!(compute_status(&entries), super::TestStatus::Fail);
+        assert_eq!(compute_status(&entries, &[]), super::TestStatus::Fail);
     }
 
     #[test]
@@ -231,7 +241,10 @@ mod tests {
         use super::compute_status;
         use reify_ir::Satisfaction;
         let entries = vec![entry(Satisfaction::Indeterminate)];
-        assert_eq!(compute_status(&entries), super::TestStatus::Indeterminate);
+        assert_eq!(
+            compute_status(&entries, &[]),
+            super::TestStatus::Indeterminate
+        );
     }
 
     #[test]
@@ -242,7 +255,10 @@ mod tests {
             entry(Satisfaction::Satisfied),
             entry(Satisfaction::Indeterminate),
         ];
-        assert_eq!(compute_status(&entries), super::TestStatus::Indeterminate);
+        assert_eq!(
+            compute_status(&entries, &[]),
+            super::TestStatus::Indeterminate
+        );
     }
 
     #[test]
@@ -253,7 +269,7 @@ mod tests {
             entry(Satisfaction::Indeterminate),
             entry(Satisfaction::Violated),
         ];
-        assert_eq!(compute_status(&entries), super::TestStatus::Fail);
+        assert_eq!(compute_status(&entries, &[]), super::TestStatus::Fail);
     }
 
     #[test]
@@ -265,7 +281,31 @@ mod tests {
             entry(Satisfaction::Indeterminate),
             entry(Satisfaction::Violated),
         ];
-        assert_eq!(compute_status(&entries), super::TestStatus::Fail);
+        assert_eq!(compute_status(&entries, &[]), super::TestStatus::Fail);
+    }
+
+    #[test]
+    fn compute_status_error_diagnostic_beside_all_satisfied_returns_fail() {
+        use super::compute_status;
+        use reify_ir::Satisfaction;
+        let entries = vec![entry(Satisfaction::Satisfied)];
+        let diagnostics = vec![reify_core::Diagnostic::error("boom")];
+        assert_eq!(
+            compute_status(&entries, &diagnostics),
+            super::TestStatus::Fail
+        );
+    }
+
+    #[test]
+    fn compute_status_warning_diagnostic_beside_all_satisfied_returns_pass() {
+        use super::compute_status;
+        use reify_ir::Satisfaction;
+        let entries = vec![entry(Satisfaction::Satisfied)];
+        let diagnostics = vec![reify_core::Diagnostic::warning("heads up")];
+        assert_eq!(
+            compute_status(&entries, &diagnostics),
+            super::TestStatus::Pass
+        );
     }
 
     fn parse_and_compile_inline(source: &str) -> reify_compiler::CompiledModule {
@@ -511,6 +551,7 @@ constraint def Positive {
         let tr = TestResult {
             name: "TestFoo".to_string(),
             status: TestStatus::Pass,
+            allows_indeterminate: false,
             diagnostics: Vec::new(),
             constraint_results: Vec::new(),
         };

@@ -23,36 +23,17 @@
 //! exactly one entry:
 //! - `(Convert { from: Mesh }, VolumeMesh)`
 //!
-//! # `cfg(any(has_gmsh, feature = "stub_register"))` gate on `inventory::submit!`
+//! # Unconditional registration
 //!
-//! The registration is gated on `cfg(any(has_gmsh, feature = "stub_register"))`
-//! so that:
-//!
-//! - When `/opt/reify-deps` is present (`cfg(has_gmsh)`), the real FFI-backed
-//!   kernel is registered and the dispatcher can route
-//!   `(Convert{from: Mesh}, VolumeMesh)`.
-//! - When the `stub_register` Cargo feature is on, the stub kernel is
-//!   registered so this crate's own integration tests
-//!   (`tests/dispatcher_integration.rs`, `tests/inventory_registration.rs`)
-//!   can exercise the inventory-submit → registry-materialise →
-//!   dispatcher-select pipeline in stub-only `cargo test` runs. The
-//!   `stub_register` feature is activated for ALL test binaries via the
-//!   self-dev-dep in `Cargo.toml` — `cfg(test)` alone cannot do this because
-//!   integration tests in `tests/` are separate compilation units that link
-//!   the library built WITHOUT the parent crate's `cfg(test)` flag.
-//! - In production stub builds (no `/opt/reify-deps`, no `stub_register`)
-//!   the registration is OMITTED entirely — preventing the stub from winning
-//!   the `(Convert{from: Mesh}, VolumeMesh)` routing it cannot actually
-//!   execute. Downstream consumers get a clean "no kernel available"
-//!   dispatcher error rather than a confusing stub `OperationFailed`.
-//!
-//! This mirrors the pattern in `crates/reify-kernel-openvdb/src/register.rs`
-//! (`feature = "stub_register"` + self-dev-dep activation).
+//! `build.rs` fails the build when libgmsh is absent (kernel-interface PRD
+//! R5), so the FFI-backed kernel always exists and `inventory::submit!`
+//! registers it unconditionally. Every binary that links this crate,
+//! including its own integration tests, sees `"gmsh"` in the registry.
 //!
 //! # Design template
 //!
 //! `crates/reify-kernel-openvdb/src/register.rs` — the closest design
-//! template (cfg-gated `inventory::submit!`, single coherent op surface).
+//! template (unconditional `inventory::submit!`, single coherent op surface).
 //! Only the kernel name, the supports table content
 //! (`(Convert{from: Mesh}, VolumeMesh)` instead of three Voxel Booleans),
 //! and the doc-comment references differ.
@@ -112,38 +93,13 @@ pub fn gmsh_capability_descriptor() -> CapabilityDescriptor {
     CapabilityDescriptor { supports }
 }
 
-/// Factory invoked by the engine once at startup, returning a `GmshKernel`.
-///
-/// When `cfg(has_gmsh)` is set, this creates the real FFI-backed kernel
-/// (`kernel_real::GmshKernel`). Otherwise it creates the stub kernel
-/// (`kernel::GmshKernel`). The single `crate::GmshKernel` ident resolves to
-/// the correct type in both cases via the `pub use` cfg-gate in `lib.rs`.
-///
-/// Gated on `cfg(any(has_gmsh, feature = "stub_register"))` together with
-/// the `inventory::submit!` below — the factory is only called from the
-/// submit, so leaving it ungated in production stub builds (no
-/// `stub_register`, no `has_gmsh`) would emit a dead-code warning.
-#[cfg(any(has_gmsh, feature = "stub_register"))]
+/// Factory invoked by the engine once at startup, returning the FFI-backed
+/// `GmshKernel`.
 fn gmsh_factory() -> Box<dyn GeometryKernel> {
     Box::new(crate::GmshKernel::new())
 }
 
-// Gate on `cfg(any(has_gmsh, feature = "stub_register"))`:
-// - has_gmsh: real FFI kernel is available; register it.
-// - stub_register: activated by the self-dev-dep in `Cargo.toml` for ALL of
-//   this crate's integration test binaries (separate compilation units that
-//   do NOT inherit `cfg(test)` from the parent crate). Without the feature,
-//   `tests/dispatcher_integration.rs` and `tests/inventory_registration.rs`
-//   would link a stub-mode lib with no `inventory::submit!` and the registry
-//   would not contain `"gmsh"`.
-//
-// In production stub builds (no `has_gmsh`, no `stub_register`) the submit
-// is OMITTED — preventing the stub from silently winning the
-// `(Convert{from: Mesh}, VolumeMesh)` routing it cannot actually execute.
-//
-// See module-level doc for full rationale; mirrors the pattern in
-// `crates/reify-kernel-openvdb/src/register.rs:142`.
-#[cfg(any(has_gmsh, feature = "stub_register"))]
+// Registered unconditionally: see the module-level doc.
 inventory::submit! {
     KernelRegistration {
         name: GMSH_KERNEL_NAME,

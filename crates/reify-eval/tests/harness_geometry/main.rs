@@ -1,0 +1,36 @@
+//! Harness layout, membership and placement: docs/contributor/harness-layout-contract.md.
+
+mod box_positional_axes_e2e;
+mod dimensionless_sub_pose_diagnostic_e2e;
+mod direction_pattern_primitive_forms_e2e;
+mod direction_typing_boundary_e2e;
+mod edge_class_selector_eval;
+mod edge_class_selectors;
+mod edge_class_selectors_e2e;
+mod empty_boolean_result_diagnostic_e2e;
+mod euler_convention_surface;
+mod geometry_conditional_e2e;
+mod geometry_dispatch_registry_guard;
+mod geometry_error_handling;
+mod geometry_handle_freshness;
+mod geometry_handle_persistent_cache_round_trip;
+mod geometry_handle_value_cell_e2e;
+mod geometry_length_args_units_e2e;
+mod geometry_let_value_cell_gamma;
+mod geometry_query_kernel_dispatch;
+mod geometry_sub_ref_e2e;
+mod guarded_sub_override_build_e2e;
+mod modify_sweep_length_units_e2e;
+mod nested_selector_ctor_eval;
+mod offset_surface_e2e;
+mod primitive_profile_length_units_e2e;
+mod rounded_corner_runtime_constraint;
+mod sweep_direction_forms_e2e;
+mod symbolic_geometry_eval;
+mod symbolic_selector_composition_eval;
+mod symbolic_selector_eval;
+mod transform_translation_length_units_e2e;
+mod trait_assoc_fn_cylinder;
+mod trait_assoc_fn_static_e2e;
+mod trait_merge_eval;
+mod units_length_closure_guard;

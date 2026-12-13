@@ -29,12 +29,8 @@
 //! - `crates/reify-compiler/src/module_dag.rs`: `with_cfg`,
 //!   `compile_project_with_entry_source_cfg`
 //! - `crates/reify-runtime/src/commitment.rs`: `default_overrides`
-//! - `crates/reify-stdlib/src/trajectory/trampoline.rs`:
-//!   `value_to_multijoint_spline`, `value_to_modal_model`,
-//!   `value_to_mechanism_model`
 //! - `crates/reify-lsp/src/analysis.rs`: `count_members_recursive`
 //! - `crates/reify-lsp/src/completion.rs`: `determine_context`
-//! - `crates/reify-lsp/src/references.rs`: `collect_references`
 //!
 //! ## Re-export alias (false positive)
 //!
@@ -56,7 +52,7 @@
 //! - `crates/reify-lsp/src/goto_def.rs`: `compute_goto_definition`,
 //!   `compute_goto_definition_cross_file`
 //! - `crates/reify-lsp/src/hover.rs`: `compute_hover`
-//! - `crates/reify-lsp/src/analysis.rs`: `compute_document_symbols`
+//! - `crates/reify-lsp/src/symbols.rs`: `compute_document_symbols`
 //!
 //! ## Test-support
 //!
@@ -67,7 +63,7 @@
 //! Public API producers landed ahead of their consumer; no in-tree caller
 //! exists yet but the function is intentionally exposed as a library surface.
 //!
-//! - `crates/reify-ir/src/geometry.rs`: `write_stl_ascii`
+//! - `crates/reify-ir/src/geometry/export.rs`: `write_stl_ascii`
 //! - `crates/reify-eval/src/engine_admin.rs`: `shell_gui_mesh_data`
 //! - `crates/reify-mesh-morph/src/diagnostics.rs`: `reset` — asserted at the
 //!   NARROW `crates/reify-mesh-morph/src` scope, not the wide one; see
@@ -142,49 +138,17 @@
 //! `crates/reify-audit/src`, and both `crates/reify-mesh-morph/tests/*_g_allow.rs`
 //! already use `crates/reify-mesh-morph/src`.
 //!
-//! # Graceful skip / authoritative lane
+//! # Graceful skip
 //!
-//! If `python3`, `git`, or the audit script are absent from PATH/disk the test
-//! prints a note to stderr and returns without failing.  The authoritative CI
-//! lane that owns this check MUST set `REIFY_REQUIRE_ORPHAN_AUDIT=1`, which
-//! promotes that skip to a hard failure so a dropped `// G-allow:` marker
-//! cannot hide on a minimal image.
+//! The skip policy (and its failure under `REIFY_REQUIRE_ORPHAN_AUDIT`, which
+//! verify sets) is `reify_test_support::run_orphan_audit`'s.
 
 use std::sync::OnceLock;
 
-use reify_test_support::run_orphan_audit;
+use reify_test_support::{run_orphan_audit, wide_orphan_audit};
 
-/// The wide-scope orphan audit, run **once** per test binary and shared across
-/// every per-file pin `#[test]`.
-///
-/// # Why cache
-///
-/// Every pin test interrogates the same single fact — the current
-/// orphan/allowed classification of `crates/reify-*/src`. Calling
-/// `run_orphan_audit` once per `#[test]` would re-scan the entire corpus
-/// multiple times for one logical query. A process-wide `OnceLock` pays that
-/// cost a single time; Rust's parallel test runner blocks the other test
-/// threads inside `get_or_init` until the first finishes, then they all read
-/// the cached envelope.
-///
-/// # Authoritative-lane enforcement (`REIFY_REQUIRE_ORPHAN_AUDIT`)
-///
-/// `run_orphan_audit` returns `None` — a graceful skip — when `python3`, `git`,
-/// or the audit script are absent. That keeps the suite green on minimal images
-/// but means a dropped `// G-allow:` marker would go UNDETECTED there, with
-/// only an easily-lost stderr note. The canonical CI lane that owns this check
-/// MUST set `REIFY_REQUIRE_ORPHAN_AUDIT` (to any non-empty value other than
-/// `0`); under that flag a missing-tooling skip is promoted to a hard panic so
-/// the regression cannot hide.
-fn cached_audit() -> Option<&'static serde_json::Value> {
-    static AUDIT: OnceLock<Option<serde_json::Value>> = OnceLock::new();
-    let audit = AUDIT.get_or_init(|| run_orphan_audit("crates/reify-*/src"));
-    enforce_require_flag(audit.is_none());
-    audit.as_ref()
-}
-
-/// The same audit scoped to `crates/reify-mesh-morph/src`, cached once per test
-/// binary exactly like [`cached_audit`].
+/// The orphan audit scoped to `crates/reify-mesh-morph/src`, cached once per
+/// test binary exactly like [`wide_orphan_audit`].
 ///
 /// Used only by [`mesh_morph_diagnostics_reset_is_g_allow_marked`]. `reset` is a
 /// common enough name that unrelated `fn reset` / `.reset()` tokens elsewhere in
@@ -200,28 +164,9 @@ fn cached_audit() -> Option<&'static serde_json::Value> {
 /// (2688 scanned) — measured on this box, 2026-08-29.
 fn cached_mesh_morph_audit() -> Option<&'static serde_json::Value> {
     static AUDIT: OnceLock<Option<serde_json::Value>> = OnceLock::new();
-    let audit = AUDIT.get_or_init(|| run_orphan_audit("crates/reify-mesh-morph/src"));
-    enforce_require_flag(audit.is_none());
-    audit.as_ref()
-}
-
-/// Shared `REIFY_REQUIRE_ORPHAN_AUDIT` enforcement for both cached audits: a
-/// missing-tooling graceful skip is promoted to a hard panic when the flag is
-/// set to any non-empty value other than `0`.
-fn enforce_require_flag(audit_missing: bool) {
-    if !audit_missing {
-        return;
-    }
-    let required = std::env::var("REIFY_REQUIRE_ORPHAN_AUDIT")
-        .map(|v| !v.is_empty() && v != "0")
-        .unwrap_or(false);
-    assert!(
-        !required,
-        "REIFY_REQUIRE_ORPHAN_AUDIT is set but the orphan audit could not run \
-         (python3, git, or scripts/audit-orphan-producers.sh missing). This is \
-         the authoritative G-allow-pin lane and must not skip silently — install \
-         the tooling or unset the flag."
-    );
+    AUDIT
+        .get_or_init(|| run_orphan_audit("crates/reify-mesh-morph/src"))
+        .as_ref()
 }
 
 /// Shared assertion body for one slice of `(file_suffix, fn_name)` pins.
@@ -314,11 +259,10 @@ fn assert_pins_are_g_allow_marked(result: &serde_json::Value, pins: &[(&str, &st
 /// references; these functions have a genuine same-file caller but no external
 /// caller, so the tool misclassifies them as orphans.
 ///
-/// Covers 12 functions across 9 files (module_dag.rs hosts 2 pins,
-/// trampoline.rs hosts 3).
+/// Covers 8 functions across 7 files (module_dag.rs hosts 2 pins).
 #[test]
 fn same_file_caller_false_positives_are_g_allow_marked() {
-    let Some(result) = cached_audit() else {
+    let Some(result) = wide_orphan_audit() else {
         return;
     };
     const PINS: &[(&str, &str)] = &[
@@ -352,19 +296,6 @@ fn same_file_caller_false_positives_are_g_allow_marked() {
             "crates/reify-runtime/src/commitment.rs",
             "default_overrides",
         ),
-        // stdlib trampoline: all three called within trampoline.rs
-        (
-            "crates/reify-stdlib/src/trajectory/trampoline.rs",
-            "value_to_multijoint_spline",
-        ),
-        (
-            "crates/reify-stdlib/src/trajectory/trampoline.rs",
-            "value_to_modal_model",
-        ),
-        (
-            "crates/reify-stdlib/src/trajectory/trampoline.rs",
-            "value_to_mechanism_model",
-        ),
         // lsp: count_members_recursive called within analysis.rs
         (
             "crates/reify-lsp/src/analysis.rs",
@@ -374,11 +305,6 @@ fn same_file_caller_false_positives_are_g_allow_marked() {
         (
             "crates/reify-lsp/src/completion.rs",
             "determine_context",
-        ),
-        // lsp: collect_references called within references.rs
-        (
-            "crates/reify-lsp/src/references.rs",
-            "collect_references",
         ),
     ];
     assert_pins_are_g_allow_marked(result, PINS);
@@ -390,7 +316,7 @@ fn same_file_caller_false_positives_are_g_allow_marked() {
 /// Covers 2 functions.
 #[test]
 fn reexport_alias_false_positives_are_g_allow_marked() {
-    let Some(result) = cached_audit() else {
+    let Some(result) = wide_orphan_audit() else {
         return;
     };
     const PINS: &[(&str, &str)] = &[
@@ -418,7 +344,7 @@ fn reexport_alias_false_positives_are_g_allow_marked() {
 /// Covers 5 functions.
 #[test]
 fn lsp_public_api_shims_are_g_allow_marked() {
-    let Some(result) = cached_audit() else {
+    let Some(result) = wide_orphan_audit() else {
         return;
     };
     const PINS: &[(&str, &str)] = &[
@@ -439,7 +365,7 @@ fn lsp_public_api_shims_are_g_allow_marked() {
             "compute_hover",
         ),
         (
-            "crates/reify-lsp/src/analysis.rs",
+            "crates/reify-lsp/src/symbols.rs",
             "compute_document_symbols",
         ),
     ];
@@ -462,13 +388,13 @@ fn lsp_public_api_shims_are_g_allow_marked() {
 /// Covers 3 functions.
 #[test]
 fn library_api_and_test_support_are_g_allow_marked() {
-    let Some(result) = cached_audit() else {
+    let Some(result) = wide_orphan_audit() else {
         return;
     };
     const PINS: &[(&str, &str)] = &[
         // library API: STL ASCII export, no CLI/GUI consumer wired yet
         (
-            "crates/reify-ir/src/geometry.rs",
+            "crates/reify-ir/src/geometry/export.rs",
             "write_stl_ascii",
         ),
         // library API: shell-extract GUI bridge pending

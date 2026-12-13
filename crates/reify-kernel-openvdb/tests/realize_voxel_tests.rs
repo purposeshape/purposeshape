@@ -1,51 +1,16 @@
 //! Tests for the OpenVDB mesh-to-volume realization and SDF sampling.
 //!
-//! All `cfg(has_openvdb)` tests exercise the real FFI; companion
-//! `cfg(not(has_openvdb))` skip-stubs keep the test count stable.
+//! All tests exercise the real FFI.
 
 // ---------------------------------------------------------------------------
 // Shared mesh fixtures
 // ---------------------------------------------------------------------------
 
-/// Build a 10mm × 10mm × 1mm thin-slab mesh: 8 corner vertices, 12 triangles
-/// closing the box. Faces are wound consistently (outward normals).
-///
-/// Used by `realize_voxel_from_thin_slab_mesh_returns_handle_with_expected_active_count`.
-#[cfg(has_openvdb)]
+/// A 10mm × 10mm × 1mm closed, outward-wound thin slab, as the vertex and
+/// triangle slices `realize_voxel_from_mesh` takes.
 fn thin_slab_mesh() -> (Vec<[f32; 3]>, Vec<[u32; 3]>) {
-    // 8 corners of a 10×10×1 box (mm units).
-    let verts: Vec<[f32; 3]> = vec![
-        [0.0, 0.0, 0.0],   // 0 bottom face
-        [10.0, 0.0, 0.0],  // 1
-        [10.0, 10.0, 0.0], // 2
-        [0.0, 10.0, 0.0],  // 3
-        [0.0, 0.0, 1.0],   // 4 top face
-        [10.0, 0.0, 1.0],  // 5
-        [10.0, 10.0, 1.0], // 6
-        [0.0, 10.0, 1.0],  // 7
-    ];
-    // 12 triangles (2 per face × 6 faces). Outward-normal convention.
-    let tris: Vec<[u32; 3]> = vec![
-        // Bottom face (z=0, normal -Z)
-        [0, 2, 1],
-        [0, 3, 2],
-        // Top face (z=1, normal +Z)
-        [4, 5, 6],
-        [4, 6, 7],
-        // Front face (y=0, normal -Y)
-        [0, 1, 5],
-        [0, 5, 4],
-        // Back face (y=10, normal +Y)
-        [2, 3, 7],
-        [2, 7, 6],
-        // Left face (x=0, normal -X)
-        [0, 4, 7],
-        [0, 7, 3],
-        // Right face (x=10, normal +X)
-        [1, 2, 6],
-        [1, 6, 5],
-    ];
-    (verts, tris)
+    use reify_kernel_openvdb::test_fixtures::{axis_aligned_box, vertex_and_triangle_arrays};
+    vertex_and_triangle_arrays(&axis_aligned_box([0.0; 3], [10.0, 10.0, 1.0]))
 }
 
 /// Build a unit-sphere mesh as a regular octahedron (8 triangles, 6 vertices).
@@ -53,7 +18,6 @@ fn thin_slab_mesh() -> (Vec<[f32; 3]>, Vec<[u32; 3]>) {
 /// The octahedron is a crude approximation but sufficient for testing that
 /// the interior is negative and the exterior is positive after SDF realization.
 /// Vertices are at (±1, 0, 0), (0, ±1, 0), (0, 0, ±1).
-#[cfg(has_openvdb)]
 fn unit_sphere_octahedron() -> (Vec<[f32; 3]>, Vec<[u32; 3]>) {
     let verts: Vec<[f32; 3]> = vec![
         [1.0, 0.0, 0.0],  // 0 +X
@@ -91,7 +55,6 @@ fn unit_sphere_octahedron() -> (Vec<[f32; 3]>, Vec<[u32; 3]>) {
 ///
 /// RED: fails to compile because `realize_voxel_from_mesh` and
 /// `active_voxel_count` don't exist on `OpenVdbKernel` yet.
-#[cfg(has_openvdb)]
 #[test]
 fn realize_voxel_from_thin_slab_mesh_returns_handle_with_expected_active_count() {
     use reify_kernel_openvdb::OpenVdbKernel;
@@ -140,14 +103,6 @@ fn realize_voxel_from_thin_slab_mesh_returns_handle_with_expected_active_count()
     );
 }
 
-/// `cfg(not(has_openvdb))` skip-stub.
-#[cfg(not(has_openvdb))]
-#[test]
-fn realize_voxel_skipped_without_cfg() {
-    println!("realize_voxel_tests: has_openvdb cfg not set, skip");
-    assert!(true);
-}
-
 // ---------------------------------------------------------------------------
 // sample_sdf_at tests (step-5 RED arm)
 // ---------------------------------------------------------------------------
@@ -159,7 +114,6 @@ fn realize_voxel_skipped_without_cfg() {
 /// - On-surface (1,0,0): near zero (within ±voxel_size).
 ///
 /// RED: fails to compile because `sample_sdf_at` doesn't exist yet.
-#[cfg(has_openvdb)]
 #[test]
 fn sample_sdf_at_returns_signed_distance_for_realized_grid() {
     use reify_kernel_openvdb::OpenVdbKernel;
@@ -208,20 +162,11 @@ fn sample_sdf_at_returns_signed_distance_for_realized_grid() {
     );
 }
 
-/// `cfg(not(has_openvdb))` skip-stub for the SDF test.
-#[cfg(not(has_openvdb))]
-#[test]
-fn sample_sdf_at_skipped_without_cfg() {
-    println!("sample_sdf_at_returns_signed_distance: has_openvdb cfg not set, skip");
-    assert!(true);
-}
-
 // ---------------------------------------------------------------------------
 // realize_voxel_from_mesh_with_options tests (task η wrapper)
 // ---------------------------------------------------------------------------
 
 /// Build a flat Mesh from the thin-slab triplets for use in the options-wrapper test.
-#[cfg(has_openvdb)]
 fn thin_slab_flat_mesh() -> reify_ir::Mesh {
     let (verts, tris) = thin_slab_mesh();
     reify_ir::Mesh {
@@ -234,7 +179,6 @@ fn thin_slab_flat_mesh() -> reify_ir::Mesh {
 /// Verify that `realize_voxel_from_mesh_with_options` produces active voxels
 /// and returns a count consistent with a direct `realize_voxel_from_mesh` call
 /// on the same geometry (same FFI path, deterministic).
-#[cfg(has_openvdb)]
 #[test]
 fn realize_voxel_from_mesh_with_options_produces_active_voxels() {
     use reify_kernel_openvdb::{MeshToVoxelOptions, OpenVdbKernel};
@@ -280,28 +224,15 @@ fn realize_voxel_from_mesh_with_options_produces_active_voxels() {
     );
 }
 
-/// `cfg(not(has_openvdb))` skip-stub for the options-wrapper test.
-#[cfg(not(has_openvdb))]
-#[test]
-fn realize_voxel_from_mesh_with_options_skipped_without_cfg() {
-    println!("realize_voxel_from_mesh_with_options: has_openvdb cfg not set, skip");
-    assert!(true);
-}
-
 // ---------------------------------------------------------------------------
 // realize_voxel_from_mesh_with_options — pre-FFI validation tests
 // ---------------------------------------------------------------------------
 //
 // The validation in `realize_voxel_from_mesh_with_options` (malformed buffers,
-// non-positive/non-finite opts) runs before any FFI call, so it is logically
-// cfg-independent. However the method only exists on the real kernel
-// (`kernel_real.rs`, `cfg(has_openvdb)`); making these tests unconditionally
-// available would require adding `realize_voxel_from_mesh_with_options` to the
-// stub kernel (`kernel.rs`) — outside this task's scope. They are therefore
-// gated `cfg(has_openvdb)` with a single companion skip-stub below.
+// non-positive/non-finite opts) runs before any FFI call. The method lives on
+// the real kernel (`kernel_real.rs`).
 
 /// `vertices.len()` not divisible by 3 must return `OperationFailed`.
-#[cfg(has_openvdb)]
 #[test]
 fn realize_voxel_with_options_rejects_malformed_vertex_buffer() {
     use reify_ir::{GeometryError, Mesh};
@@ -322,7 +253,6 @@ fn realize_voxel_with_options_rejects_malformed_vertex_buffer() {
 }
 
 /// `indices.len()` not divisible by 3 must return `OperationFailed`.
-#[cfg(has_openvdb)]
 #[test]
 fn realize_voxel_with_options_rejects_malformed_index_buffer() {
     use reify_ir::{GeometryError, Mesh};
@@ -343,7 +273,6 @@ fn realize_voxel_with_options_rejects_malformed_index_buffer() {
 }
 
 /// `opts.voxel_size == 0.0` (not positive) must return `OperationFailed`.
-#[cfg(has_openvdb)]
 #[test]
 fn realize_voxel_with_options_rejects_zero_voxel_size() {
     use reify_ir::{GeometryError, Mesh};
@@ -364,7 +293,6 @@ fn realize_voxel_with_options_rejects_zero_voxel_size() {
 }
 
 /// `opts.voxel_size < 0.0` (negative) must return `OperationFailed`.
-#[cfg(has_openvdb)]
 #[test]
 fn realize_voxel_with_options_rejects_negative_voxel_size() {
     use reify_ir::{GeometryError, Mesh};
@@ -385,7 +313,6 @@ fn realize_voxel_with_options_rejects_negative_voxel_size() {
 }
 
 /// `opts.narrow_band == f64::NAN` must return `OperationFailed`.
-#[cfg(has_openvdb)]
 #[test]
 fn realize_voxel_with_options_rejects_nan_narrow_band() {
     use reify_ir::{GeometryError, Mesh};
@@ -405,12 +332,3 @@ fn realize_voxel_with_options_rejects_nan_narrow_band() {
     );
 }
 
-/// `cfg(not(has_openvdb))` skip-stub for the pre-FFI validation tests above.
-#[cfg(not(has_openvdb))]
-#[test]
-fn realize_voxel_with_options_validation_skipped_without_cfg() {
-    println!(
-        "realize_voxel_with_options validation tests: has_openvdb cfg not set, skip"
-    );
-    assert!(true);
-}

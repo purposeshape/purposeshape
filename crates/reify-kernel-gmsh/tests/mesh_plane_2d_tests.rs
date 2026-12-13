@@ -2,31 +2,22 @@
 //!
 //! PRD reference: `docs/prds/v0_3/hex-wedge-meshing.md` task #6.
 //!
-//! Two parallel test surfaces:
-//! - `#[cfg(has_gmsh)]` — real FFI smoke tests asserting the meshed unit
-//!   square produces a triangle (or quad-recombined) buffer with the
-//!   expected stride and in-bounds indices.
-//! - `#[cfg(not(has_gmsh))]` — the stub arm returns
-//!   `GeometryError::OperationFailed` with "Gmsh not available" in the
-//!   message.
-//!
-//! These run via `cargo test -p reify-kernel-gmsh --test mesh_plane_2d_tests`
-//! in both build modes; the cfg gates pick the right arm.
+//! Real FFI smoke tests asserting the meshed unit square produces a triangle
+//! (or quad-recombined) buffer with the expected stride and in-bounds
+//! indices. Run via `cargo test -p reify-kernel-gmsh --test mesh_plane_2d_tests`.
 
 // The serialising mutex and the defaults-relying probe are shared verbatim
 // with this crate's other process-global mesh-size guards. Declared by
 // `#[path]`; see `common/clamp_probe.rs` for why, and why one copy matters.
-#[cfg(has_gmsh)]
 #[path = "common/clamp_probe.rs"]
 mod clamp_probe;
 
-#[cfg(has_gmsh)]
 use clamp_probe::{
     CLAMP_TEST_ORDER, assert_all_size_options_at_gmsh_defaults, poison_all_size_options,
     poison_for, set_all_size_options_to_defaults, write_size_options,
 };
-#[cfg(has_gmsh)]
 use reify_kernel_gmsh::mesh_size_scope::GMSH_SIZE_OPTION_DEFAULTS;
+use reify_kernel_gmsh::{ffi, init};
 use reify_kernel_gmsh::mesh_profile_2d::mesh_plane_2d;
 
 /// Triangle path: `recombine=false` on a unit square produces a triangle
@@ -35,10 +26,9 @@ use reify_kernel_gmsh::mesh_profile_2d::mesh_plane_2d;
 ///
 /// `mesh_plane_2d` acquires `init::GMSH_LOCK` internally — tests must NOT
 /// hold the lock externally or the inner acquisition would deadlock.
-#[cfg(has_gmsh)]
 #[test]
 fn mesh_plane_2d_triangle_path_unit_square_round_trip() {
-    // Taken by every has_gmsh test in this binary, not only by the guard that
+    // Taken by every gmsh-driving test in this binary, not only by the guard that
     // needs it: a mutex one participant skips provides no exclusion, and this
     // test writes the process-global Mesh.MeshSizeMin/Max that
     // `mesh_plane_2d_leaves_every_size_option_at_gmsh_defaults` measures.
@@ -91,10 +81,9 @@ fn mesh_plane_2d_triangle_path_unit_square_round_trip() {
 /// dominating), and every quad's max corner skew ≤ π/4 (the threshold
 /// `reify_solver_elastic::mesher::recombine_quality_ok` enforces; logic
 /// inlined here to avoid a dev-deps cycle).
-#[cfg(has_gmsh)]
 #[test]
 fn mesh_plane_2d_quad_path_unit_square_recombines_cleanly() {
-    // Taken by every has_gmsh test in this binary, not only by the guard that
+    // Taken by every gmsh-driving test in this binary, not only by the guard that
     // needs it: a mutex one participant skips provides no exclusion, and this
     // test writes the process-global Mesh.MeshSizeMin/Max that
     // `mesh_plane_2d_leaves_every_size_option_at_gmsh_defaults` measures.
@@ -196,10 +185,9 @@ fn mesh_plane_2d_quad_path_unit_square_recombines_cleanly() {
 /// Hole handling: a 10x10 outer square with a small 2x2 hole in the
 /// middle produces a mesh that avoids the hole interior — no element
 /// centroid and no vertex falls strictly inside the hole rect.
-#[cfg(has_gmsh)]
 #[test]
 fn mesh_plane_2d_with_hole_avoids_hole_interior() {
-    // Taken by every has_gmsh test in this binary, not only by the guard that
+    // Taken by every gmsh-driving test in this binary, not only by the guard that
     // needs it: a mutex one participant skips provides no exclusion, and this
     // test writes the process-global Mesh.MeshSizeMin/Max that
     // `mesh_plane_2d_leaves_every_size_option_at_gmsh_defaults` measures.
@@ -259,29 +247,76 @@ fn mesh_plane_2d_with_hole_avoids_hole_interior() {
     }
 }
 
-/// Stub-build companion: the cfg(not(has_gmsh)) arm of `mesh_plane_2d`
-/// returns `GeometryError::OperationFailed("…Gmsh not available…")`
-/// regardless of input — pinning the documented stub-mode behaviour.
-#[cfg(not(has_gmsh))]
+/// A degenerate outline's rejection carries gmsh's captured log, folded in
+/// exactly once, and leaves the capture stopped and drained.
+///
+/// MEASURED: three collinear points enclose no area, yet
+/// `gmshModelMeshGenerate(2)` reports success with zero elements, so the call
+/// fails in the READBACK (`verify_plane_readback`), not at the mesher. That
+/// rejection's own message never contains an `Info:` or `Warning:` line, so
+/// either can arrive only through the capture. gmsh's decisive diagnosis here
+/// is a `Warning:` ("No elements in surface ..."); its exact phrasing and the
+/// line count are version-sensitive and deliberately not pinned.
 #[test]
-fn mesh_plane_2d_returns_gmsh_not_available_in_stub_build() {
-    use reify_ir::GeometryError;
+fn a_degenerate_outline_reports_gmshs_captured_log_not_just_the_empty_readback() {
+    let _order = CLAMP_TEST_ORDER.lock().unwrap_or_else(|e| e.into_inner());
 
-    let outer: Vec<[f64; 2]> = vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
-    let holes: Vec<Vec<[f64; 2]>> = vec![];
+    const COLLINEAR: [[f64; 2]; 3] = [[0.0, 0.0], [1.0, 0.0], [2.0, 0.0]];
+    let err = mesh_plane_2d(&COLLINEAR, &[], None, false, true)
+        .expect_err("three collinear points bound no area and must be rejected");
+    let msg = format!("{err}");
 
-    let err = mesh_plane_2d(&outer, &holes, Some(0.5), false, true)
-        .expect_err("mesh_plane_2d must return Err in stub builds");
+    assert!(
+        msg.contains("neither triangles nor quads"),
+        "the empty-readback rejection must stay the message's prefix; got: {msg}"
+    );
+    assert_eq!(
+        msg.matches("gmsh log (").count(),
+        1,
+        "gmsh's captured log must be folded into the error exactly ONCE; got: {msg}"
+    );
+    assert!(
+        msg.contains("Info:"),
+        "an Info: line can only arrive through the capture; got: {msg}"
+    );
+    assert!(
+        msg.contains("Warning:"),
+        "gmsh's diagnosis of an empty surface is a Warning: line; got: {msg}"
+    );
 
-    match err {
-        GeometryError::OperationFailed(msg) => {
-            assert!(
-                msg.contains("Gmsh not available"),
-                "stub error message must mention 'Gmsh not available', got: {msg}",
-            );
-        }
-        other => panic!("expected OperationFailed, got {other:?}"),
-    }
+    assert_capture_left_stopped_and_drained("a rejected mesh_plane_2d");
+}
+
+/// The success-path half of "stop the capture on EVERY exit path", for
+/// `mesh_plane_2d`'s `LogCapture`; the failure half is the test above.
+///
+/// MEASURED: with the capture leaked on this path, the unit square below left
+/// 15 lines buffered for the next caller in this process to report as its own,
+/// and this read found them. Mirrors
+/// `mesh_to_volume_tests::mesh_to_volume_leaves_the_gmsh_logger_stopped`.
+#[test]
+fn mesh_plane_2d_leaves_the_gmsh_logger_stopped() {
+    let _order = CLAMP_TEST_ORDER.lock().unwrap_or_else(|e| e.into_inner());
+
+    const UNIT_SQUARE: [[f64; 2]; 4] = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+    mesh_plane_2d(&UNIT_SQUARE, &[], Some(0.5), false, true)
+        .expect("mesh_plane_2d must mesh a unit square");
+
+    assert_capture_left_stopped_and_drained("a successful mesh_plane_2d");
+}
+
+/// Require gmsh's capture to be stopped and drained once `mesh_plane_2d` has
+/// returned. Takes `GMSH_LOCK` itself: the call released it on return, so this
+/// read cannot race a mesher mid-flight.
+#[track_caller]
+fn assert_capture_left_stopped_and_drained(after: &str) {
+    let _guard = init::GMSH_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let leftover = ffi::logger_get().expect("ffi::logger_get failed");
+    assert!(
+        leftover.is_empty(),
+        "{after} must leave gmsh's capture stopped and drained; {} lines left: {leftover:?}",
+        leftover.len(),
+    );
 }
 
 /// `mesh_plane_2d` neither inherits nor leaks a mesh-size process-global.
@@ -344,7 +379,6 @@ fn mesh_plane_2d_returns_gmsh_not_available_in_stub_build() {
 /// The 48 is the same number this crate's hermeticity binary has already
 /// reported from an unlucky thread interleaving — a leak observed in the wild
 /// before it was explained.
-#[cfg(has_gmsh)]
 #[test]
 fn mesh_plane_2d_leaves_every_size_option_at_gmsh_defaults() {
     let _order = CLAMP_TEST_ORDER.lock().unwrap_or_else(|e| e.into_inner());

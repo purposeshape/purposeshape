@@ -14,21 +14,17 @@
 # dark-factory wires the invocation"). verify.sh must:
 #   - accept --test-threads=N in both the '=N' and space-separated forms,
 #   - validate N as a positive integer (reject 0/negative/non-numeric/float),
-#   - thread N into the emitted cargo nextest / cargo test plan, while leaving
+#   - thread N into the emitted cargo nextest plan, while leaving
 #     the no-flag DEFAULT plan byte-for-byte unchanged,
 #   - document --test-threads in `--help`.
 #
 # Hermetic: drives ONLY `verify.sh --print-plan` and `run-offline-deep.sh
 # --print-plan` (verify.sh builds the plan and exits 0 — no cargo build, no
-# tests executed). Nextest-vs-fallback command-shape assertions are guarded on
-# a NEXTEST_AVAILABLE probe of the plan header's `nextest=` token, the sibling
-# idiom from test_run_offline_deep.sh / test_verify_offline_partition.sh; the
-# host-independent invariants (accept/exit-0, validation/exit-64,
-# default-has-no-flag) are asserted unconditionally.
+# tests executed).
 #
 # Mirrors:
-#   - tests/infra/test_run_offline_deep.sh — --print-plan oracle + NEXTEST
-#     availability probe idiom, wrapper-drift structure.
+#   - tests/infra/test_run_offline_deep.sh — --print-plan oracle, wrapper-drift
+#     structure.
 
 set -euo pipefail
 
@@ -37,13 +33,8 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 
 [ -f "$SCRIPT_DIR/test_helpers.sh" ] || { echo "ERROR: test_helpers.sh not found at $SCRIPT_DIR/test_helpers.sh"; exit 1; }
 source "$SCRIPT_DIR/test_helpers.sh"
-
-# For nextest_available_in_plan (the plan-header availability probe below).
-# Sourcing the lib installs no trap and builds no environment — only
-# nextest_absent_init does that, and this suite deliberately never calls it.
-[ -f "$SCRIPT_DIR/nextest_absent_lib.sh" ] || {
-    echo "ERROR: nextest_absent_lib.sh not found at $SCRIPT_DIR/nextest_absent_lib.sh"; exit 1; }
-source "$SCRIPT_DIR/nextest_absent_lib.sh"
+[ -f "$SCRIPT_DIR/plan_capture_lib.sh" ] || { echo "ERROR: plan_capture_lib.sh not found at $SCRIPT_DIR/plan_capture_lib.sh"; exit 1; }
+source "$SCRIPT_DIR/plan_capture_lib.sh"
 
 VERIFY="$REPO_ROOT/scripts/verify.sh"
 RUN_OFFLINE_DEEP="$REPO_ROOT/scripts/run-offline-deep.sh"
@@ -74,9 +65,7 @@ assert "verify.sh test --print-plan --test-threads 4 (space form) exits 0" \
 # ---------------------------------------------------------------------------
 # Test 2: THREADING + DEFAULT-INVARIANT. --test-threads=N must reach the
 # emitted cargo command; the no-flag default plan must stay byte-identical to
-# today. The command shape depends on whether nextest is installed on this
-# host, so those assertions are guarded on a NEXTEST_AVAILABLE probe of the
-# plan header's `nextest=` token (sibling idiom, test_run_offline_deep.sh).
+# today.
 # RED (step-2 only parses): emit_nextest_pass does not yet thread the value,
 # so the '=4 reaches the plan' assertion fails; the default-invariant
 # assertion is already green (it guards step-4 against regressing the default).
@@ -84,61 +73,28 @@ assert "verify.sh test --print-plan --test-threads 4 (space form) exits 0" \
 echo ""
 echo "--- Test 2: --test-threads=N threads into the plan; default plan unchanged ---"
 
-PLAN_TT4="$(bash "$VERIFY" test --scope all --print-plan --test-threads=4 2>/dev/null)" || true
-PLAN_DEFAULT="$(bash "$VERIFY" test --scope all --print-plan 2>/dev/null)" || true
+PLAN_TT4=""
+capture_print_plan PLAN_TT4 "${REIFY_PLAN_CAPTURE_RETRIES:-3}" \
+    bash "$VERIFY" test --scope all --print-plan --test-threads=4 2>/dev/null || true
+assert "PLAN_TT4: plan capture is complete" plan_capture_complete "$PLAN_TT4"
+PLAN_DEFAULT=""
+capture_print_plan PLAN_DEFAULT "${REIFY_PLAN_CAPTURE_RETRIES:-3}" \
+    bash "$VERIFY" test --scope all --print-plan 2>/dev/null || true
+assert "PLAN_DEFAULT: plan capture is complete" plan_capture_complete "$PLAN_DEFAULT"
 
-# nextest availability probe — read back OUT of the PLAN_DEFAULT capture above
-# via the shared detector in tests/infra/nextest_absent_lib.sh (task 5644), not
-# by running --print-plan a third time. PLAN_DEFAULT stays: the default-invariant
-# asserts below read it too.
-#
-# The empty-plan (RED) guard the local `|| true` used to provide is preserved:
-# nextest_available_in_plan routes through _nextest_absent_header_of, which is
-# itself `|| true`-guarded and returns non-zero (=> NEXTEST_AVAILABLE=0) on an
-# empty plan instead of aborting under pipefail. That CONVERTS the failure mode
-# rather than removing it — an abort becomes a quiet "unavailable" — so it is
-# not a robustness win on its own.
-#
-# What makes it safe is the else arm below, which is all POSITIVE asserts on the
-# fallback shape ("fallback: --test-threads=4 threads into the cargo test line"
-# and the two after it, all grepping `cargo test `). A false "unavailable" on a
-# nextest-present host routes into that arm and fails loudly against a plan that
-# emits `cargo nextest run` instead. Do not weaken those to absence checks — the
-# positive form is what keeps a wrong availability answer from going green.
-NEXTEST_AVAILABLE=0
-if nextest_available_in_plan "$PLAN_DEFAULT"; then
-    NEXTEST_AVAILABLE=1
-fi
-echo "(nextest available on this host: $NEXTEST_AVAILABLE)"
+assert "nextest: --test-threads=4 threads into the cargo nextest run line" \
+    bash -c 'printf "%s\n" "$1" | grep -E "(^| )cargo nextest run " | grep -qF -- "--test-threads=4"' \
+    _ "$PLAN_TT4"
 
-if [ "$NEXTEST_AVAILABLE" -eq 1 ]; then
-    assert "nextest: --test-threads=4 threads into the cargo nextest run line" \
-        bash -c 'printf "%s\n" "$1" | grep -E "(^| )cargo nextest run " | grep -qF -- "--test-threads=4"' \
-        _ "$PLAN_TT4"
-
-    assert "nextest: DEFAULT plan (no flag) has NO --test-threads= token on any cargo line (byte-identical default)" \
-        bash -c '! printf "%s\n" "$1" | grep -E "(^| )cargo " | grep -qF -- "--test-threads="' \
-        _ "$PLAN_DEFAULT"
-else
-    assert "fallback: --test-threads=4 threads into the cargo test line" \
-        bash -c 'printf "%s\n" "$1" | grep -E "(^| )cargo test " | grep -qF -- "--test-threads=4"' \
-        _ "$PLAN_TT4"
-
-    assert "fallback: --test-threads=4 replaces the default (no residual --test-threads=1 on the cargo test line)" \
-        bash -c '! printf "%s\n" "$1" | grep -E "(^| )cargo test " | grep -qF -- "--test-threads=1"' \
-        _ "$PLAN_TT4"
-
-    assert "fallback: DEFAULT plan (no flag) still carries -- --test-threads=1 (byte-identical default)" \
-        bash -c 'printf "%s\n" "$1" | grep -E "(^| )cargo test " | grep -qF -- "-- --test-threads=1"' \
-        _ "$PLAN_DEFAULT"
-fi
+assert "nextest: DEFAULT plan (no flag) has NO --test-threads= token on any cargo line (byte-identical default)" \
+    bash -c '! printf "%s\n" "$1" | grep -E "(^| )cargo " | grep -qF -- "--test-threads="' \
+    _ "$PLAN_DEFAULT"
 
 # ---------------------------------------------------------------------------
 # Test 3: E2E — faithful β3 repro through the run-offline-deep.sh wrapper,
 # which forwards args verbatim to `verify.sh test`. The forwarded
-# --test-threads=2 must reach the offline plan's cargo line. Host-independent
-# (nextest -> `cargo nextest run … --test-threads=2 …`; fallback ->
-# `cargo test … -- --test-threads=2`), so asserted unconditionally.
+# --test-threads=2 must reach the offline plan's cargo line
+# (`cargo nextest run … --test-threads=2 …`).
 # RED (step-2 only parses): the value is accepted (exit 0) but not threaded,
 # so the 'carries --test-threads=2' assertion fails.
 # ---------------------------------------------------------------------------
@@ -146,7 +102,10 @@ echo ""
 echo "--- Test 3: E2E run-offline-deep.sh --test-threads=2 --print-plan (β3 repro) ---"
 
 E2E_RC=0
-PLAN_E2E="$(bash "$RUN_OFFLINE_DEEP" --test-threads=2 --print-plan 2>/dev/null)" || E2E_RC=$?
+PLAN_E2E=""
+capture_print_plan PLAN_E2E "${REIFY_PLAN_CAPTURE_RETRIES:-3}" \
+    bash "$RUN_OFFLINE_DEEP" --test-threads=2 --print-plan 2>/dev/null || E2E_RC=$?
+assert "PLAN_E2E: plan capture is complete" plan_capture_complete "$PLAN_E2E"
 
 assert "run-offline-deep.sh --test-threads=2 --print-plan exits 0" \
     test "$E2E_RC" -eq 0
@@ -201,11 +160,11 @@ assert "verify.sh -h stdout documents the --test-threads flag" \
 # pool.
 #
 # THE HAZARD, concretely.  verify.sh forwards TEST_THREADS into the emitted
-# nextest line at two sites — emit_nextest_pass (~2278) and the gui-feature
-# pass (~2750).  nextest's CLI --test-threads OUTRANKS --config-file, so a
+# nextest line at two sites — emit_nextest_pass() and the gui-feature
+# pass inside add_test_passes().  nextest's CLI --test-threads OUTRANKS --config-file, so a
 # forwarded value silently REPLACES the [profile.default] test-threads pool that
 # scripts/gen-nextest-config.sh derived.  The env route is already closed
-# (verify.sh unconditionally clears TEST_THREADS at ~600), so the CLI flag is the
+# (verify.sh unconditionally initialises TEST_THREADS="" in its argument-parsing block), so the CLI flag is the
 # only way a value reaches the pool — and the EXCEEDS case is unreachable by any
 # caller today (dark-factory's offline lane passes 1 or 2).  This is therefore
 # inert-by-default hardening: it enforces the invariant rather than merely
@@ -227,8 +186,11 @@ assert "verify.sh -h stdout documents the --test-threads flag" \
 # "Hermetic" here is enforced, not merely claimed: `_gen` scrubs the two inherited
 # pool knobs with `env -u`, and 6e is the tripwire that reds if that scrub is ever
 # removed.  It has to be enforced, because this suite is run as a CHILD of
-# verify.sh — and verify.sh handles the knob (6d pins the shape: a per-invocation
-# prefix at each generation site, never a process-global export).
+# verify — and verify handles the knob.  How it does is pinned by
+# tests/infra/test_verify_plan_structure.py: TestStepEnvironment's
+# test_no_step_inherits_the_cli_test_threads_knob (the value reaches the
+# generator alone, never a step's env) and TestNextestConfigRefusal (a refusal
+# ends the run with the generator's status, before any pass).
 # ---------------------------------------------------------------------------
 GEN="$REPO_ROOT/scripts/gen-nextest-config.sh"
 
@@ -244,8 +206,10 @@ _TT=8
 # Omitting an assignment prefix does not unset anything, and this suite runs as a
 # child of verify.sh (verify-pipeline-infra-tests.txt:44), which an earlier draft
 # of the wiring exported REIFY_NEXTEST_CLI_TEST_THREADS process-globally into —
-# so an inherited value walked straight in.  That route is closed at source now (a
-# per-invocation prefix; 6d), but the scrub is what makes the exact-integer
+# so an inherited value walked straight in.  That route is closed at source now (the
+# generator alone sees the value; TestStepEnvironment
+# .test_no_step_inherits_the_cli_test_threads_knob in
+# tests/infra/test_verify_plan_structure.py), but the scrub is what makes the exact-integer
 # expectations true under any OTHER caller too, a developer's interactive shell
 # included.  REIFY_NEXTEST_TEST_THREADS is scrubbed for the same
 # reason and a quieter one: it REPLACES `tt` wholesale
@@ -342,63 +306,6 @@ _check_6c() {
     [ "$ok" -eq 1 ]
 }
 
-# 6d: EVERY generator invocation in verify.sh carries BOTH halves of the seam —
-# the per-invocation CLI knob and the _die_nextest_config handler — and the
-# handler is defined exactly once.
-#
-# WHY THE INVOCATIONS AND NOT THE KNOB'S DELIVERY MECHANISM.  An earlier form
-# here asserted a single `export REIFY_NEXTEST_CLI_TEST_THREADS=` line.  That
-# pinned the weakest part of the wiring and actively cemented the wrong design:
-# an export is process-global for the whole verify.sh run and inherited by every
-# child, the infra suites verify.sh itself executes among them (measured:
-# `REIFY_NEXTEST_CLI_TEST_THREADS=2 bash tests/infra/test_occt_gated_scope.sh`
-# goes from 61/0 to 59 passed / 2 FAILED, because Tests 17g/17j pin a pool of 1
-# and an inherited 2 then trips the exceeds branch).  The knob is now a
-# per-invocation prefix, which the old assert would have RED.
-#
-# Meanwhile the half that matters carried no coverage at all: dropping
-# `|| _die_nextest_config "$?"` from a call site silently restores the
-# unattributed `set -e` abort the handler exists to prevent.  Both halves live on
-# the invocation, so one assert over the invocations covers the whole seam.
-#
-# WHY THIS ONE IS A SOURCE-TEXT ASSERT, not a behavioural one.  The generator is
-# invoked only in EXECUTE mode — --print-plan deliberately never spawns it, which
-# is what keeps the plan a pure, hermetic oracle — and this whole suite IS a
-# --print-plan oracle.  There is therefore no behavioural reach from here to the
-# wiring, and the static assert is a considered choice rather than a shortcut.
-#
-# NOTE ON SHAPE: the file is read ONCE into an array and examined in the shell,
-# with no pipeline anywhere.  `... | grep -q` under `set -o pipefail` is a
-# load-dependent flake: `grep -q` exits at its first match and SIGPIPEs the
-# upstream producer, so the PIPELINE reports 141 even though the match succeeded
-# — and whether upstream had already finished writing depends on host load.  It
-# passed on an idle host and failed under a concurrent gate.  Reading the array
-# also gives the next line, which is where the `||` handler sits.
-#
-# `invocations >= 1` is the anti-vacuity guard: a rename that stopped matching
-# would otherwise make this assert pass by examining nothing.
-_check_6d() {
-    local -a src=()
-    mapfile -t src <"$VERIFY" || return 1
-    local i line defs=0 invocations=0
-    for ((i = 0; i < ${#src[@]}; i++)); do
-        line="${src[i]}"
-        [[ "$line" =~ ^[[:space:]]*# ]] && continue
-        [[ "$line" =~ ^[[:space:]]*_die_nextest_config\(\) ]] && defs=$((defs + 1))
-        [[ "$line" == *gen-nextest-config.sh* ]] || continue
-        # A non-comment mention of the generator is either the handler's own
-        # stderr diagnostic, which names it, or a real invocation — and in this
-        # script every invocation is a command substitution.  Any third shape is
-        # one this assert cannot reason about, so it reds rather than guesses.
-        [[ "$line" == *'>&2'* ]] && continue
-        [[ "$line" == *'$('* ]] || return 1
-        invocations=$((invocations + 1))
-        [[ "$line" =~ REIFY_NEXTEST_CLI_TEST_THREADS=\"?\$\{?TEST_THREADS ]] || return 1
-        [[ "$line" == *_die_nextest_config* || "${src[i + 1]-}" == *_die_nextest_config* ]] || return 1
-    done
-    [ "$defs" -eq 1 ] && [ "$invocations" -ge 1 ]
-}
-
 # 6e: THE ENV-LEAK TRIPWIRE — the executable proof of this block's HERMETIC
 # claim, which is otherwise an advertisement rather than a guarantee.
 #
@@ -411,8 +318,10 @@ _check_6d() {
 # the generator.  Measured against the omit-only form: rc=64 and the ERROR
 # diagnostic, i.e. 6a red for a reason that had nothing to do with what 6a tests.
 #
-# THAT ROUTE IS NOW CLOSED AT SOURCE — the knob is a per-invocation prefix at the
-# two generation sites (6d pins that), so no child of verify.sh inherits it.  The
+# THAT ROUTE IS NOW CLOSED AT SOURCE — the knob reaches the generator alone
+# (tests/infra/test_verify_plan_structure.py's TestStepEnvironment
+# .test_no_step_inherits_the_cli_test_threads_knob pins that), so no child of
+# verify inherits it.  The
 # scrub and this tripwire stay anyway, and are not belt-and-braces: `env -u` is
 # what makes 6b and 6c's exact-integer expectations true under ANY caller,
 # including a developer with either knob exported in their interactive shell, and
@@ -453,9 +362,6 @@ assert "6b: REIFY_NEXTEST_CLI_TEST_THREADS=4 (<= derived pool 8) -> exit 0, path
 
 assert "6c: REIFY_NEXTEST_CLI_TEST_THREADS=64 (> derived pool 8) -> exit EXACTLY 64 (the usage-error code verify.sh propagates), NO path on stdout, stderr names BOTH 64 and 8 (a CLI value may not RAISE the pool above the derivation)" \
     _check_6c
-
-assert "6d: every non-comment gen-nextest-config.sh invocation in verify.sh carries BOTH the per-invocation REIFY_NEXTEST_CLI_TEST_THREADS=\$TEST_THREADS prefix and the _die_nextest_config handler, and the handler is defined exactly once" \
-    _check_6d
 
 assert "6e: an INHERITED REIFY_NEXTEST_CLI_TEST_THREADS/REIFY_NEXTEST_TEST_THREADS must not reach the generator — the unset path stays rc 0, path on stdout, empty stderr even when both knobs are exported (this suite runs as a child of verify.sh, and an earlier draft of the wiring exported the first process-globally)" \
     _check_6e

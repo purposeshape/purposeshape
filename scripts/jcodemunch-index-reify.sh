@@ -172,7 +172,10 @@ case "$PROJECT_ROOT" in
     "~")   PROJECT_ROOT="$HOME" ;;
     "~/"*) PROJECT_ROOT="$HOME/${PROJECT_ROOT#\~/}" ;;
 esac
-PROJECT_ROOT="$(readlink -f -- "$PROJECT_ROOT")" \
+# readlink -f refuses a path whose PARENT is missing (a host without the
+# default checkout); there, like jcodemunch_index.rs::normalize_project_root,
+# the identity is the absolute path left unresolved.
+PROJECT_ROOT="$(readlink -f -- "$PROJECT_ROOT" 2>/dev/null || realpath --no-symlinks --canonicalize-missing -- "$PROJECT_ROOT")" \
     || die "could not resolve --project-root to an absolute path"
 
 # ── One derivation, not two (task #6459) ─────────────────────────────────────

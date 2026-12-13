@@ -1,19 +1,17 @@
-//! Datum-projection result-type resolver (geometric-relations β).
+//! The compiler's typing view of the one datum-projection table,
+//! `reify_ir::datum_projection`, which is the single source of truth.
 //!
-//! Member-access projections on datum receivers (Axis/Plane/Frame/Direction)
-//! resolve "downward" to a member's codomain type: e.g. `axis.dir : Direction`,
-//! `plane.origin : Point3<Length>`. The rule is *implicit projection iff unique* —
-//! a projection that does not exist on the receiver is a typed rejection
-//! (`E_DATUM_PROJECTION_UNAVAILABLE`), and a bare projection that could mean
-//! several members (`frame.dir`) is ambiguous (`E_DATUM_PROJECTION_AMBIGUOUS`).
-//!
-//! This module is the single source of truth for the projection table; the
-//! `MemberAccess` arm in `expr.rs` consults [`datum_projection_result_type`] to
-//! type-check and lower projections, and downstream γ/η extend the table here.
+//! The rule is *implicit projection iff unique*: a projection the receiver does
+//! not have is a typed rejection (`E_DATUM_PROJECTION_UNAVAILABLE`), and a bare
+//! projection that could mean several members (`frame.dir`) is ambiguous
+//! (`E_DATUM_PROJECTION_AMBIGUOUS`). The `MemberAccess` arm in `expr.rs`
+//! consults [`datum_projection_result_type`] to type-check and lower
+//! projections.
 //!
 //! See `docs/prds/v0_6/geometric-relations.md` §9 β.
 
-use super::*;
+use reify_core::Type;
+use reify_ir::datum_projection::{DatumMember, Disposition, ReceiverKind, disposition};
 
 /// Outcome of resolving a datum-projection member access `receiver.member`.
 #[derive(Debug, Clone, PartialEq)]
@@ -29,154 +27,46 @@ pub(crate) enum DatumProjectionResolution {
     Ambiguous { suggestions: Vec<&'static str> },
 }
 
-/// The recognized datum-projection member names, in one place so the
-/// `MemberAccess` gate in `expr.rs` can cheaply decide whether a member access
-/// is a datum projection (and therefore route to [`datum_projection_result_type`])
-/// before falling through to the generic "member access not yet supported" path.
-///
-/// This is the *union* of every member the table below recognizes on any datum
-/// receiver — a member in this set on a datum receiver is resolved by the table
-/// (possibly to `Unavailable`/`Ambiguous`); a member outside this set is not a
-/// datum projection at all.
-///
-/// The trailing `axis`/`plane`/`point` members are the geometric-relations ε
-/// *feature→datum* projections (`feature.axis : Axis`, `feature.plane : Plane`,
-/// `feature.point : Point3<Length>`; `dir` — already present for β — doubles as
-/// the feature `→Direction` projection). They only resolve on the ε *feature*
-/// receivers (`Type::Geometry`/`Type::Selector(_)`); on a β datum receiver they
-/// resolve to `Unavailable` (a datum is not a feature, so it has no `.axis`).
-/// Note the `expr.rs` gate admits *any* non-aggregation member on a feature
-/// receiver, so this set is consulted only for the β datum-receiver branch — but
-/// keeping the ε members here preserves the const's "union of every recognized
-/// member" contract.
-///
-/// The `frame`/`yz_plane`/`zx_plane` members are the geometric-relations η
-/// additions: `frame` is the `self`→`Frame(3)` intrinsic datum and the two new
-/// principal planes extend both the `self` (`Type::StructureRef`) anchor and the
-/// `Frame(_)` arm (additive to the β `xy_plane`).
-pub(crate) const DATUM_PROJECTION_MEMBERS: &[&str] = &[
-    "dir", "normal", "origin", "x", "y", "z", "frame", "xy_plane", "yz_plane", "zx_plane", "axis",
-    "plane", "point",
-];
-
-/// Resolve the result type of a datum-projection member access `receiver.member`.
-///
-/// Implements the geometric-relations β projection table ("implicit projection
-/// iff unique", `docs/prds/v0_6/geometric-relations.md` §9):
-///
-/// - `Axis`      → `.dir`: [`Type::Direction`], `.origin`: `Point3<Length>`
-/// - `Plane`     → `.normal`: [`Type::Direction`], `.origin`: `Point3<Length>`
-///   (`.dir` is *Unavailable* — callers must write `.normal`)
-/// - `Frame(_)`  → `.x`/`.y`/`.z`: [`Type::Direction`], `.origin`: `Point3<Length>`,
-///   `.xy_plane`: [`Type::Plane`]; `.dir`/`.normal` are *Ambiguous* (any of the
-///   three basis directions could be meant — suggest `.x`/`.y`/`.z`)
-/// - `Direction` → `.x`/`.y`/`.z`: `Real` (dimensionless components)
-///
-/// The geometric-relations ε *feature→datum* projections extend the table
-/// **downward to feature receivers** — a realized feature (`Type::Geometry`) or
-/// a topology selection (`Type::Selector(_)`/`Type::AnySelector`) projects to
-/// the datum its analytic/construction-history trait bundle carries
-/// (design §2.2):
-///
-/// - `Geometry`/`Selector` → `.axis`: [`Type::Axis`], `.plane`: [`Type::Plane`],
-///   `.point`: `Point3<Length>`, `.dir`: [`Type::Direction`]
-///
-/// These type *statically* as the datum codomain (the unambiguous arm of the
-/// `Axis | Axis?` refinement); the resolve-time ambiguity (`plate.axis` → several
-/// non-coaxial candidates) is a runtime select-a-subfeature diagnostic, not a
-/// static type. The eval is **kernel-backed** (`reify-eval` geometry_ops),
-/// distinct from β's pure `eval_datum_projection` — see `expr.rs`.
-///
-/// Any other receiver (including `Point { .. }`) or any unrecognized member on a
-/// datum receiver resolves to [`DatumProjectionResolution::Unavailable`] — the
-/// locked nonsense-filter (covers `point.dir`). γ/η extend this table here.
+/// The result type of `receiver.member` per the table. A name outside the
+/// table's member vocabulary is `Unavailable`, so `feature.foo` stays a typed
+/// rejection.
 pub(crate) fn datum_projection_result_type(
     receiver: &Type,
     member: &str,
 ) -> DatumProjectionResolution {
-    use DatumProjectionResolution::*;
-    match receiver {
-        // ── geometric-relations ε: feature→datum projections ──────────────
-        // A realized feature (Geometry) or a topology selection (Selector)
-        // projects to the datum its trait bundle carries. Unknown members are a
-        // typed rejection (`feature.foo` → Unavailable → DatumProjectionUnavailable).
-        Type::Geometry | Type::Selector(_) | Type::AnySelector => match member {
-            "axis" => Resolved(Type::Axis),
-            "plane" => Resolved(Type::Plane),
-            "point" => Resolved(Type::point3(Type::length())),
-            "dir" => Resolved(Type::Direction),
-            _ => Unavailable,
+    let Some(member) = DatumMember::from_name(member) else {
+        return DatumProjectionResolution::Unavailable;
+    };
+    match disposition(ReceiverKind::of_type(receiver), member) {
+        Disposition::Resolved(row) => DatumProjectionResolution::Resolved(row.codomain.ty()),
+        Disposition::Ambiguous { suggestions } => DatumProjectionResolution::Ambiguous {
+            suggestions: suggestions.iter().map(|m| m.as_str()).collect(),
         },
-        Type::Axis => match member {
-            "dir" => Resolved(Type::Direction),
-            "origin" => Resolved(Type::point3(Type::length())),
-            _ => Unavailable,
-        },
-        Type::Plane => match member {
-            "normal" => Resolved(Type::Direction),
-            "origin" => Resolved(Type::point3(Type::length())),
-            // `.dir` on a plane is Unavailable — the unique direction is the normal.
-            _ => Unavailable,
-        },
-        Type::Frame(_) => match member {
-            "x" | "y" | "z" => Resolved(Type::Direction),
-            // The RULING #6089 type, not an incidental choice; narrowing the
-            // eval-side `frame3` constructor to it is task #7625.
-            "origin" => Resolved(Type::point3(Type::length())),
-            // A frame's three principal planes (η adds yz_plane/zx_plane).
-            "xy_plane" | "yz_plane" | "zx_plane" => Resolved(Type::Plane),
-            // A bare directional projection on a frame is ambiguous: it could be
-            // any of the three basis directions. Suggest the disambiguating names.
-            "dir" | "normal" => Ambiguous {
-                suggestions: vec!["x", "y", "z"],
-            },
-            _ => Unavailable,
-        },
-        Type::Direction => match member {
-            // Dimensionless unit-vector components ("Real").
-            "x" | "y" | "z" => Resolved(Type::dimensionless_scalar()),
-            _ => Unavailable,
-        },
-        // ── geometric-relations η: self (StructureRef) intrinsic datums ──
-        // The `self` anchor projects to the structure's own (identity) frame's
-        // intrinsic datums (design §6): origin/frame, the three basis directions,
-        // and the three principal planes. User-declared members shadow these — the
-        // expr.rs self-datum arm consults this table only AFTER `scope.resolve`
-        // misses — so the table is the intrinsic fallback, not an override.
-        Type::StructureRef(_) => match member {
-            "origin" => Resolved(Type::point3(Type::length())),
-            "frame" => Resolved(Type::Frame(3)),
-            "x" | "y" | "z" => Resolved(Type::Direction),
-            "xy_plane" | "yz_plane" | "zx_plane" => Resolved(Type::Plane),
-            _ => Unavailable,
-        },
-        // Non-datum receivers (incl. Point { .. }) have no datum projections.
-        _ => Unavailable,
+        Disposition::Unavailable { .. } => DatumProjectionResolution::Unavailable,
     }
 }
 
-/// For an *Unavailable* datum projection, an optional redirect hint naming the
-/// member the author most likely meant. `plane.dir` is unavailable because a
-/// plane's unique direction is its `.normal`, so this returns `Some(".normal")`;
-/// the `MemberAccess` arm in `expr.rs` appends the hint to the
-/// `DatumProjectionUnavailable` message (`"Plane has no projection '.dir'; use
-/// .normal"`), matching the documented canonical form. Returns `None` when no
-/// single obvious redirect exists (e.g. `point.dir`). γ/η extend this alongside
-/// the projection table above.
+/// For an *Unavailable* datum projection, the member the author most likely
+/// meant (`plane.dir` → `.normal`), or `None` when no single redirect is obvious
+/// (`point.dir`).
 pub(crate) fn datum_projection_unavailable_hint(
     receiver: &Type,
     member: &str,
-) -> Option<&'static str> {
-    match (receiver, member) {
-        // A plane's unique direction is its normal — redirect `.dir` to `.normal`.
-        (Type::Plane, "dir") => Some(".normal"),
-        _ => None,
+) -> Option<DatumMember> {
+    match disposition(
+        ReceiverKind::of_type(receiver),
+        DatumMember::from_name(member)?,
+    ) {
+        Disposition::Unavailable { hint } => hint,
+        Disposition::Resolved(_) | Disposition::Ambiguous { .. } => None,
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use reify_core::ty::TypeDiscriminants;
+    use strum::IntoEnumIterator;
 
     /// `Point3<Length>` codomain shorthand used by the `.origin` projections.
     fn point3_length() -> Type {
@@ -269,7 +159,7 @@ mod tests {
     fn datum_projection_unavailable_hint_redirects_plane_dir_to_normal() {
         assert_eq!(
             datum_projection_unavailable_hint(&Type::Plane, "dir"),
-            Some(".normal"),
+            Some(DatumMember::Normal),
             "plane.dir should redirect to .normal"
         );
         assert_eq!(
@@ -339,16 +229,122 @@ mod tests {
         }
     }
 
-    /// DATUM_PROJECTION_MEMBERS gains "frame", "yz_plane", "zx_plane" (η self-datum +
-    /// frame principal-plane members) so the expr.rs gate routes them to the table.
-    /// RED until step 6 extends the const.
+    // ── every `Type` variant is classified against the table ──
+
+    /// Whether the table gives a receiver type datum projections.
+    enum Receiver {
+        /// A type the table resolves at least one member on.
+        Datum(Type),
+        /// A type the table resolves no member on.
+        NonDatum(Type),
+    }
+
+    /// One receiver per `Type` variant. EXHAUSTIVE, with NO `_` arm: a new
+    /// `Type` variant does not compile until it is classified here.
+    fn receiver(d: TypeDiscriminants) -> Receiver {
+        use Receiver::{Datum, NonDatum};
+        use TypeDiscriminants as D;
+        match d {
+            D::Axis => Datum(Type::Axis),
+            D::Plane => Datum(Type::Plane),
+            D::Direction => Datum(Type::Direction),
+            D::Frame => Datum(Type::Frame(3)),
+            D::StructureRef => Datum(Type::StructureRef("S".to_string())),
+            D::Geometry => Datum(Type::Geometry),
+            D::Selector => Datum(Type::Selector(reify_core::ty::SelectorKind::Face)),
+            D::AnySelector => Datum(Type::AnySelector),
+            D::Bool => NonDatum(Type::Bool),
+            D::Int => NonDatum(Type::Int),
+            D::String => NonDatum(Type::String),
+            D::Scalar => NonDatum(Type::length()),
+            D::Enum => NonDatum(Type::Enum("E".to_string())),
+            D::List => NonDatum(Type::List(Box::new(Type::Axis))),
+            D::Set => NonDatum(Type::Set(Box::new(Type::Axis))),
+            D::Map => NonDatum(Type::Map(Box::new(Type::String), Box::new(Type::Axis))),
+            D::Keyed => NonDatum(Type::Keyed(Box::new(Type::Axis))),
+            D::Option => NonDatum(Type::Option(Box::new(Type::Axis))),
+            D::Function => NonDatum(Type::Function {
+                params: vec![],
+                return_type: Box::new(Type::Axis),
+            }),
+            D::TypeParam => NonDatum(Type::TypeParam("T".to_string())),
+            D::TraitObject => NonDatum(Type::TraitObject("Tr".to_string())),
+            D::Field => NonDatum(Type::Field {
+                domain: Box::new(point3_length()),
+                codomain: Box::new(Type::length()),
+            }),
+            D::Feature => NonDatum(Type::Feature),
+            D::Point => NonDatum(point3_length()),
+            D::Vector => NonDatum(Type::Vector {
+                n: 3,
+                quantity: Box::new(Type::length()),
+            }),
+            D::Tensor => NonDatum(Type::Tensor {
+                rank: 2,
+                n: 3,
+                quantity: Box::new(Type::dimensionless_scalar()),
+            }),
+            D::Complex => NonDatum(Type::Complex(Box::new(Type::dimensionless_scalar()))),
+            D::Orientation => NonDatum(Type::Orientation(3)),
+            D::Transform => NonDatum(Type::Transform(3)),
+            D::AffineMap => NonDatum(Type::AffineMap(3)),
+            D::Range => NonDatum(Type::Range(Box::new(Type::length()))),
+            D::BoundingBox => NonDatum(Type::BoundingBox),
+            D::ScalarParam => NonDatum(Type::ScalarParam("Q".to_string())),
+            D::Matrix => NonDatum(Type::Matrix {
+                m: 3,
+                n: 3,
+                quantity: Box::new(Type::dimensionless_scalar()),
+            }),
+            D::Error => NonDatum(Type::Error),
+            D::Union => NonDatum(Type::Union(vec![
+                Type::StructureRef("A".to_string()),
+                Type::StructureRef("B".to_string()),
+            ])),
+            D::Relation => NonDatum(Type::Relation),
+            D::Applied => NonDatum(Type::Applied {
+                name: "C".to_string(),
+                args: vec![Type::Axis],
+            }),
+            D::Projection => NonDatum(Type::Projection {
+                base: Box::new(Type::TypeParam("T".to_string())),
+                member: "M".to_string(),
+            }),
+        }
+    }
+
+    /// Every `Type` variant is classified as a datum receiver or not, and the
+    /// typing agrees: a datum receiver resolves some member and any other type
+    /// resolves none, so a type the table starts projecting on cannot slip in
+    /// unclassified. Evaluating each resolved row is reify-eval's C3 parity
+    /// test, `every_resolved_datum_projection_row_evaluates_to_its_codomain_kind`.
     #[test]
-    fn datum_projection_members_contains_eta_additions() {
-        for m in ["frame", "yz_plane", "zx_plane"] {
-            assert!(
-                DATUM_PROJECTION_MEMBERS.contains(&m),
-                "DATUM_PROJECTION_MEMBERS should contain {m:?}"
-            );
+    fn every_type_variant_is_classified_as_a_datum_receiver_or_not() {
+        for d in TypeDiscriminants::iter() {
+            let (receiver_ty, is_datum) = match receiver(d) {
+                Receiver::Datum(ty) => (ty, true),
+                Receiver::NonDatum(ty) => (ty, false),
+            };
+            let resolved: Vec<&str> = DatumMember::iter()
+                .map(DatumMember::as_str)
+                .filter(|member| {
+                    matches!(
+                        datum_projection_result_type(&receiver_ty, member),
+                        DatumProjectionResolution::Resolved(_)
+                    )
+                })
+                .collect();
+            if is_datum {
+                assert!(
+                    !resolved.is_empty(),
+                    "{receiver_ty} is classified Datum but resolves no projection"
+                );
+            } else {
+                assert!(
+                    resolved.is_empty(),
+                    "{receiver_ty} resolves {resolved:?}; classify {d:?} as Datum"
+                );
+            }
         }
     }
 }

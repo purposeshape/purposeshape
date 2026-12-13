@@ -1,0 +1,10 @@
+tests = "an application naming a parameter its purpose does not declare is a compile error."
+rule = "PRD decision D2; PRD D10(e); readings E33 (arguments as in a constructor call); PRD section 5.7."
+provenance = "task 10657 (instances-on-the-core ν), rejection added by the leaf that builds it; PRD D10(e); readings E33."
+needs = ["compile-error", "purpose", "grammar-purpose"]
+answer_basis = "stated (PRD 5.7 lists an unknown parameter as a compile error; `thin` declares only `subject`)."
+note = "the member line `purpose thin(subject: self.b, limit: 4mm)` needs grammar-purpose (readings E33)."
+
+[[expect]]
+compile_error = "purpose `thin` has no parameter `limit`"
+code = "PurposeArgumentUnknown"

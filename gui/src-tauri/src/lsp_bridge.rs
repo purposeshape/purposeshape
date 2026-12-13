@@ -4,10 +4,12 @@
 //! that can be used by Tauri command handlers without requiring the Tauri
 //! runtime (for testability).
 
+use std::str::FromStr;
 use std::sync::Arc;
 
 use reify_lsp::blocking_work::BlockingWorkPlacement;
 use reify_lsp::bridge::InProcessLsp;
+use reify_lsp::lsp_method::{LspConcurrency, LspMethod};
 use reify_lsp::server::{NoOpSink, NotificationSink};
 
 /// Tauri-side wrapper around the in-process LSP server.
@@ -25,7 +27,7 @@ use reify_lsp::server::{NoOpSink, NotificationSink};
 /// `initialize` with `rootUri` (see `lspClient.initialize`) activates the
 /// multi-document workspace view — the open-document set scanned for importers
 /// plus on-disk resolution of imported targets. Without a `rootUri`, the server
-/// has no `workspace_root` and these handlers fall back to single-file behavior
+/// holds no workspace roots and these handlers fall back to single-file behavior
 /// (cross-module symbols remain refused). No per-method dispatch arm is required
 /// for cross-file: the substrate rides entirely on the forwarded `rootUri`.
 ///
@@ -34,12 +36,12 @@ use reify_lsp::server::{NoOpSink, NotificationSink};
 /// Every `lsp_request` is dispatched on a large-stack lane
 /// ([`lsp_request_on_worker`]), so the thread polling `handle_request` IS the
 /// stack the parser and compiler need. The bridge therefore builds its server
-/// with [`BlockingWorkPlacement::CallingThread`], giving `definition`,
-/// `prepareRename`, `rename` and `references` the lane's stack too, instead of
-/// a ~2 MiB blocking-pool thread. The one cost: in the degraded no-lane arm
-/// (`dispatch_async(None, ..)` awaits in place), those four now run inline on a
-/// Tauri tokio worker and occupy it for the request — as `didOpen` /
-/// `didChange`'s compile always has there.
+/// with [`BlockingWorkPlacement::CallingThread`], giving every query's
+/// parse/compile work the lane's stack too, instead of a ~2 MiB blocking-pool
+/// thread. The one cost: in the degraded no-lane arm
+/// (`dispatch_async(None, ..)` awaits in place), every query's parse/compile
+/// work runs inline on a Tauri tokio worker and occupies it for the request —
+/// as `didOpen` / `didChange`'s compile always has there.
 pub struct LspBridge {
     lsp: InProcessLsp,
 }
@@ -89,82 +91,78 @@ pub async fn lsp_request_impl(
     serde_json::to_string(&result).map_err(|e| format!("serialize error: {e}"))
 }
 
-/// [`lsp_request_impl`], dispatched on the persistent LARGE-STACK LSP lane
-/// instead of on the awaiting tokio worker (task 5772).
+/// [`lsp_request_impl`], dispatched on a persistent LARGE-STACK lane chosen by
+/// [`lane_for_method`] instead of on the awaiting tokio worker.
 ///
-/// `lsp_request` fires on effectively every keystroke and cursor move, and the
-/// work it reaches is compiler-adjacent: `reify-syntax`'s CST-to-AST walk (which
-/// has neither a `stacker` guard nor a depth cap) and `reify-compiler`'s
-/// recursive compile. A tokio worker gives that the default ~2 MiB stack; the
-/// lane gives it [`crate::large_stack::COMPILE_STACK_SIZE`] (256 MiB), amortised
-/// over one thread for the process lifetime rather than a fresh 256 MiB mapping
-/// per keystroke. That covers every `handle_request` arm, the four blocking-work
-/// arms included (see [`LspBridge`]'s "Where blocking work runs").
+/// `lsp_request` fires on effectively every keystroke, and the work it reaches
+/// is compiler-adjacent: `reify-syntax`'s CST-to-AST walk (no `stacker` guard,
+/// no depth cap) and `reify-compiler`'s recursive compile. A tokio worker gives
+/// that ~2 MiB of stack; a lane gives it
+/// [`crate::large_stack::COMPILE_STACK_SIZE`], on threads that live for the
+/// process. That covers every `handle_request` arm, those whose
+/// [`LspMethod::runs_blocking_work`] holds included (see [`LspBridge`]'s "Where
+/// blocking work runs").
 ///
-/// # What this hands the lane, and what the lane does with it
+/// The lane is handed a FUTURE; choosing its driver is
+/// [`crate::large_stack::dispatch_async`]'s job.
 ///
-/// A FUTURE, not a closure. The lane thread has no ambient runtime, so the
-/// future does need a driver, but choosing it is
-/// [`crate::large_stack::dispatch_async`]'s job, not this function's.
-/// Pre-baking a [`tokio::runtime::Handle::block_on`] here would break the lane's
-/// degraded arms, which run in the submitting async frame where `block_on`
-/// panics "Cannot start a runtime from within a runtime"; see
-/// [`crate::large_stack::dispatch_async`]'s degradation policy.
+/// # An abandoned request still runs
 ///
-/// # What this COSTS: the request is no longer DROP-CANCELLABLE
+/// Dropping this future does not cancel the work: it runs to completion on its
+/// lane and its answer is discarded (see [`crate::large_stack::dispatch_async`]'s
+/// "Abandonment"). An abandoned query occupies one of
+/// [`crate::large_stack::LSP_POOL_SIZE`] consumers for its duration, not the only
+/// LSP consumer in the process.
 ///
-/// Stated because it is a behaviour change this routing INTRODUCES.
-///
-/// Before task 5772 the body ran inside the Tauri command's own future, so a
-/// frontend `invoke` that was abandoned — window closed, pane navigated away,
-/// a keystroke's request superseded by the next one — dropped that future and
-/// the LSP work stopped at its next `.await` point. Now the future is MOVED
-/// into a lane job and driven by [`tokio::runtime::Handle::block_on`] on a
-/// thread that has no cancellation point at all. Dropping the awaiting side
-/// only drops the `oneshot` receiver; `reply_tx.send` then fails silently
-/// (`let _ = ...`) while the work runs to completion regardless.
-///
-/// That compounds with the single-consumer serialization documented on
-/// [`crate::large_stack::Lane`]: an abandoned request still occupies the lane
-/// for its full duration, so it delays the LIVE requests queued behind it.
-/// Bounding it means threading a cancellation token into the job and checking
-/// it at the lane before driving the future, so an abandoned request is dropped
-/// from the queue instead of executed — same lane, same shape, but a different
-/// job contract than this task specified. Tracked with the serialization it
-/// compounds, on task #6517.
-///
-/// Not a correctness bug in either direction: the work is idempotent
-/// request-handling against the bridge's own state, and every arm still
-/// RESOLVES. It is a wasted-work and latency cost, and the honest statement of
-/// it is this paragraph rather than silence.
-///
-/// # Why this composition lives here, not inline in `main.rs`
-///
-/// `main.rs` is the `--features gui` bin and has no test module, so a wrapper
-/// written there would be untestable. Keeping it in the lib is what lets
-/// `lsp_bridge_tests.rs` prove result parity against a direct
-/// [`lsp_request_impl`] call.
+/// It lives in the lib rather than in `main.rs`, the `--features gui` bin with
+/// no test module, so `lsp_bridge_tests.rs` can prove result parity against a
+/// direct [`lsp_request_impl`] call.
 pub async fn lsp_request_on_worker(
     bridge: Arc<LspBridge>,
     method: String,
     params: String,
 ) -> Result<String, String> {
-    crate::large_stack::run_on_lsp_worker(lsp_request_future(bridge, method, params)).await
+    lsp_request_on_lane(lane_for_method(&method), bridge, method, params).await
 }
 
-/// The ONE future both LSP entry points submit: `lsp_request_impl`, owned and
-/// `'static` so a lane can take it.
+/// Which large-stack lane an LSP method travels: the size-1 ORDERED lane
+/// [`crate::large_stack::LSP_LANE`], or the QUERY POOL
+/// [`crate::large_stack::LSP_POOL`].
 ///
-/// Factored out so [`lsp_request_on_worker`] (production) and
-/// `lsp_request_on_lane` (the lane-parameterised test seam) submit the SAME
-/// body rather than two independently-written `async move` blocks. Two spellings
-/// of the composition is precisely the divergence hazard the seam exists to
-/// avoid: the tested one could keep resolving while the production one acquired
-/// a defect. With one body, the only thing the seam varies is which lane the
-/// work travels — which is the variable the tests actually mean to control.
-/// Every argument is OWNED, so the returned future is `Send + 'static` — the
-/// bound a lane requires — without spelling either out (clippy rejects the
-/// explicit `-> impl Future` form here as `manual_async_fn`).
+/// [`LspMethod::concurrency`] is the one classification; this maps its class to
+/// a lane through [`lane_for_concurrency`]. A name that is not an [`LspMethod`]
+/// takes the ordered lane, so a method nobody classified never acquires
+/// concurrency; `handle_request` rejects it there.
+///
+/// The ordering given up is query-versus-notification: a query may read text
+/// older than a concurrently-processing `didChange` — staleness, never
+/// corruption. What the shipped frontend does with a stale answer is on
+/// [`crate::large_stack::Lane`].
+pub(crate) fn lane_for_method(method: &str) -> Option<&'static crate::large_stack::JobSender> {
+    let concurrency = LspMethod::from_str(method)
+        .map(LspMethod::concurrency)
+        .unwrap_or(LspConcurrency::Ordered);
+    lane_for_concurrency(concurrency)
+}
+
+/// The lane a concurrency class travels. Every query carries blocking work it
+/// computes on the thread that drives it, so queries stay on a large-stack
+/// lane too; the pool bounds their occupancy.
+pub(crate) fn lane_for_concurrency(
+    concurrency: LspConcurrency,
+) -> Option<&'static crate::large_stack::JobSender> {
+    match concurrency {
+        LspConcurrency::Ordered => crate::large_stack::LSP_LANE.sender(),
+        LspConcurrency::ConcurrentQuery => crate::large_stack::LSP_POOL.sender(),
+    }
+}
+
+/// The ONE future both LSP entry points submit: [`lsp_request_impl`] with owned
+/// arguments, so it is `Send + 'static` as a lane requires.
+///
+/// [`lsp_request_on_worker`] and [`lsp_request_on_lane`] share this body, so a
+/// test of the seam cannot pass while the production composition diverges.
+/// (clippy rejects the explicit `-> impl Future` spelling as `manual_async_fn`.)
 async fn lsp_request_future(
     bridge: Arc<LspBridge>,
     method: String,
@@ -173,35 +171,13 @@ async fn lsp_request_future(
     lsp_request_impl(&bridge, &method, params).await
 }
 
-/// [`lsp_request_on_worker`] with its "is there a lane?" question turned into a
-/// PARAMETER — the one body both the lane path and the degraded path run.
+/// [`lsp_request_on_worker`] with the lane as a PARAMETER, so a test can reach
+/// the degraded `None` arm through the real composition rather than through a
+/// copy of it.
 ///
-/// The lane a request travels is a parameter for the same reason
-/// [`crate::large_stack::dispatch_async`]'s is: it makes the DEGRADED arm
-/// reachable from a test. Provoking a real `pthread_create` failure from a unit
-/// test is not possible, so passing `None` here tests the seam instead of the
-/// OS — and it tests it through the REAL composition. A test that rebuilt the
-/// `dispatch_async(None, async { lsp_request_impl(..) })` composition itself
-/// would only prove that its own copy resolves; the production body could
-/// diverge and stay green. That is exactly how the earlier generic guard went
-/// vacuous: its closure contained no `block_on`, so it could not see that the
-/// real one panicked.
-///
-/// # Relationship to [`lsp_request_on_worker`]
-///
-/// `lsp_request_on_lane(LSP_LANE.sender(), ..)` IS `lsp_request_on_worker`, by
-/// construction rather than by resemblance: both submit
-/// [`lsp_request_future`]'s single body, and
-/// [`crate::large_stack::run_on_lsp_worker`] — which production goes through —
-/// is defined as `dispatch_async(LSP_LANE.sender(), fut)`. So a lane-path test
-/// written against this seam exercises the production path, and the only
-/// difference either side can develop is the lane argument itself.
-///
-/// `#[cfg(test)] pub(crate)` — production reaches the lane through
-/// [`lsp_request_on_worker`], so this seam exists only to vary the lane
-/// argument from a test. Gating it to test builds keeps that honest and adds no
-/// public API surface; `main.rs` is unaffected.
-#[cfg(test)]
+/// This is the ONE production body: [`lsp_request_on_worker`] is
+/// `lsp_request_on_lane(lane_for_method(&method), ..)`, so a test written
+/// against this seam exercises the production path and can vary only the lane.
 pub(crate) async fn lsp_request_on_lane(
     sender: Option<&crate::large_stack::JobSender>,
     bridge: Arc<LspBridge>,
@@ -220,10 +196,11 @@ mod tests {
     /// Tauri command seam [`lsp_request_impl`] — the "wire the workspace document
     /// set through lsp_bridge.rs" gate.
     ///
-    /// Proves the multi-document workspace substrate (workspace_root + the open-doc
-    /// set) is held by the in-process LSP and reachable through the bridge: an
-    /// `initialize` carrying `rootUri` activates cross-file resolution, and a
-    /// subsequent `rename`/`references` on an imported symbol spans BOTH files.
+    /// Proves the multi-document workspace substrate (the workspace roots + the
+    /// open-doc set) is held by the in-process LSP and reachable through the
+    /// bridge: an `initialize` carrying `rootUri` activates cross-file
+    /// resolution, and a subsequent `rename`/`references` on an imported symbol
+    /// spans BOTH files.
     /// `lsp_request_impl` forwards `initialize` params verbatim, so no dispatch arm
     /// is needed — this test pins that the result flows through unbroken.
     #[tokio::test]

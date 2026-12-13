@@ -45,8 +45,8 @@ use crate::math::{MIN_JACOBIAN_DET, inverse_transpose_3x3};
 /// 2. Compute `J⁻ᵀ` via [`crate::math::inverse_transpose_3x3`].
 /// 3. Push reference gradients to physical: `∇x N_i = J⁻ᵀ · ∇ξ N_i`.
 /// 4. Build the 6×12 strain-displacement matrix `B` with the same
-///    engineering-shear Voigt convention as
-///    `assembly/tet.rs:208-222`.
+///    engineering-shear Voigt convention as the B-matrix column fill in
+///    `element_stiffness_generic_with_d_global` (`assembly/tet.rs`).
 /// 5. Compute `ε_voigt = B · u_e` (engineering strain, length 6).
 /// 6. Compute `σ_voigt = D · ε_voigt` via
 ///    [`IsotropicElastic::d_matrix`].
@@ -89,15 +89,15 @@ pub fn element_stress_p1(
     let det = j_mat[0][0] * (j_mat[1][1] * j_mat[2][2] - j_mat[1][2] * j_mat[2][1])
         - j_mat[0][1] * (j_mat[1][0] * j_mat[2][2] - j_mat[1][2] * j_mat[2][0])
         + j_mat[0][2] * (j_mat[1][0] * j_mat[2][1] - j_mat[1][1] * j_mat[2][0]);
-    // Degenerate-element guard (debug-only). Mirrors the convention used
-    // by `assembly/tet.rs:182` for the same primitive: `det.is_normal()`
-    // catches ±0, ±∞, NaN, and subnormals; the absolute-value floor
-    // catches the merely-tiny case where dividing by `det` in
-    // `inverse_transpose_3x3` would inflate FP error into `σ_e`.
+    // Degenerate-element guard (debug-only). Same guard as
+    // `element_stiffness_generic_with_d_global` in `assembly/tet.rs`:
+    // `det.is_normal()` catches ±0, ±∞, NaN, and subnormals; the
+    // absolute-value floor catches the merely-tiny case where dividing by
+    // `det` in `inverse_transpose_3x3` would inflate FP error into `σ_e`.
     debug_assert!(
         det.is_normal() && det.abs() > MIN_JACOBIAN_DET,
         "degenerate tet in element_stress_p1: |det J| = {} (must be > {} \
-         and finite — see PRD task #21 for the future diagnostic path)",
+         and finite)",
         det.abs(),
         MIN_JACOBIAN_DET,
     );
@@ -116,7 +116,8 @@ pub fn element_stress_p1(
     }
 
     // Build B and compute ε_voigt = B · u_e in one fused loop.
-    // B is 6×12; row layout matches `assembly/tet.rs:208-222`:
+    // B is 6×12; row layout matches the B-matrix column fill in
+    // `element_stiffness_generic_with_d_global`:
     //   row 0 ε_xx ← ∂N/∂x for u_x
     //   row 1 ε_yy ← ∂N/∂y for u_y
     //   row 2 ε_zz ← ∂N/∂z for u_z
@@ -172,7 +173,8 @@ pub fn element_stress_p1(
 ///    from all 10 nodes.
 /// 3. Push reference gradients to physical: `∇x N_i = J⁻ᵀ · ∇ξ N_i`.
 /// 4. Build the 6×30 strain-displacement matrix `B` with the same
-///    engineering-shear Voigt convention as `assembly/tet.rs:208-222`.
+///    engineering-shear Voigt convention as the B-matrix column fill in
+///    `element_stiffness_generic_with_d_global`.
 /// 5. Compute `ε_voigt = B · u_e` (engineering strain, length 6).
 /// 6. Compute `σ_voigt = D · ε_voigt` via [`IsotropicElastic::d_matrix`].
 /// 7. Unpack to the symmetric 3×3 tensor.
@@ -233,8 +235,9 @@ pub fn element_stress_p2(
     }
 
     // Build B (6×30) and compute ε_voigt = B · u_e in one fused loop.
-    // Same engineering-shear Voigt row layout as element_stress_p1 / assembly/tet.rs:208-222,
-    // generalised to N_NODES nodes (30 DOFs instead of 12).
+    // Same engineering-shear Voigt row layout as element_stress_p1 and the B-matrix
+    // column fill in element_stiffness_generic_with_d_global, generalised to N_NODES
+    // nodes (30 DOFs instead of 12).
     let mut eps = [0.0_f64; 6];
     for i in 0..N_NODES {
         let (gx, gy, gz) = (grads_phys[i][0], grads_phys[i][1], grads_phys[i][2]);
@@ -307,7 +310,7 @@ pub fn element_gradient_p1(phys_nodes: &[[f64; 3]; 4], u_e: &[f64; 12]) -> [[f64
     debug_assert!(
         det.is_normal() && det.abs() > MIN_JACOBIAN_DET,
         "degenerate tet in element_gradient_p1: |det J| = {} (must be > {} \
-         and finite — see PRD task #21 for the future diagnostic path)",
+         and finite)",
         det.abs(),
         MIN_JACOBIAN_DET,
     );
@@ -342,16 +345,16 @@ pub fn element_gradient_p1(phys_nodes: &[[f64; 3]; 4], u_e: &[f64; 12]) -> [[f64
 /// `M = [v_1 − v_0 | v_2 − v_0 | v_3 − v_0]` is the 3×3 Jacobian of the
 /// reference→physical affine map.
 ///
-/// The `.abs()` choice mirrors `crate::assembly::tet`'s `det.abs()`
-/// usage (see `assembly/tet.rs:244`): a left-handed (mirror-flipped)
-/// node ordering yields `det J < 0` but the same physical volume, so
-/// taking `|det J|` keeps `V > 0` for any valid (non-degenerate) tet.
+/// The `.abs()` choice mirrors the `det.abs() * q.weight` volume factor
+/// of `element_stiffness_generic_with_d_global`: a left-handed
+/// (mirror-flipped) node ordering yields `det J < 0` but the same physical
+/// volume, so taking `|det J|` keeps `V > 0` for any valid tet.
 ///
 /// # Preconditions
 ///
 /// The tet must be non-degenerate. A degenerate (zero-volume) tet
-/// returns exactly `0.0`; diagnosing that condition is PRD task #21's
-/// job.
+/// returns exactly `0.0`; [`crate::diagnostics::find_degenerate_tet`] is
+/// the check that rejects one.
 pub fn tet_volume_p1(phys_nodes: &[[f64; 3]; 4]) -> f64 {
     tet_signed_volume_p1(phys_nodes).abs()
 }
@@ -404,7 +407,7 @@ pub struct StressElement<'a> {
 ///
 /// where the sum runs over every element whose connectivity includes
 /// `n`. Nodes incident to no element yield the zero tensor (the only
-/// reasonable default; flagging this as an error is PRD task #21's job).
+/// reasonable default; this function does not report orphan nodes).
 ///
 /// # Algorithm choice
 ///
@@ -442,8 +445,7 @@ pub fn recover_nodal_stress_p1(
             // Bounds guard (debug-only): turn a generic Rust slice OOB
             // into a domain-specific panic message. Release builds rely
             // on the `accum[node]` indexing below to enforce the same
-            // invariant; PRD task #21 (diagnostics) will own the
-            // production-ready validation path.
+            // invariant.
             debug_assert!(
                 node < n_nodes,
                 "connectivity index {node} >= n_nodes {n_nodes} in recover_nodal_stress_p1",

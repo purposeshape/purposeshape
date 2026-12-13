@@ -21,15 +21,8 @@
 //! (parse-is-value-faithful) checkable rather than inferred from
 //! compile-cleanliness — the insufficiency recorded as decompose-addendum D2.
 //!
-//! ## Why this module lives under `harness_engine/`
-//!
-//! reify-eval is one of the crates in `harness_layout_consolidatable_crates`
-//! (tests/infra/harness-layout-lib.sh), so a NEW top-level
-//! `crates/reify-eval/tests/*.rs` binary would be an anti-re-accretion violation
-//! (scripts/check-harness-baseline-registration.sh, task #5300) unless
-//! grandfathered into the shrinking baseline ratchet — and growing that ratchet
-//! works against the C1 consolidation direction. Tasks #5056, #5196, #5045 and
-//! #5360 made exactly this choice for exactly this reason.
+//! Placement: `harness_engine`'s row of the WHICH HARNESS table in
+//! `docs/contributor/harness-layout-contract.md`.
 
 use reify_core::{DimensionVector, Severity, ValueCellId};
 use reify_ir::{StructureInstanceData, Value};
@@ -37,18 +30,16 @@ use reify_test_support::{assert_dimensioned, make_simple_engine, parse_and_compi
 
 // ── Path constants ────────────────────────────────────────────────────────────
 //
-// Same `CARGO_MANIFEST_DIR`-relative resolution as
-// `printer_print_envelope_e2e.rs:55`.
+// Resolved at run time from the workspace root, as in
+// `printer_print_envelope_e2e.rs`.
 
-const GUI_LARGE_ASSEMBLY_FIXTURE: &str = concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/../../gui/test/fixtures/large_assembly.ri"
-);
+fn gui_large_assembly_fixture() -> std::path::PathBuf {
+    reify_test_support::workspace_root::workspace_root().join("gui/test/fixtures/large_assembly.ri")
+}
 
-const TOTS_OPTIMAL_PTP_EXAMPLE: &str = concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/../../examples/trajectory/tots_optimal_ptp.ri"
-);
+fn tots_optimal_ptp_example() -> std::path::PathBuf {
+    reify_test_support::examples_corpus::examples_dir().join("trajectory/tots_optimal_ptp.ri")
+}
 
 // ── Shared helpers ────────────────────────────────────────────────────────────
 
@@ -166,7 +157,7 @@ fn assert_compile_clean(compiled: &reify_compiler::CompiledModule, what: &str) {
 /// loudly if the migration changes a number.
 #[test]
 fn gui_large_assembly_fixture_materials_are_dimensioned() {
-    let source = std::fs::read_to_string(GUI_LARGE_ASSEMBLY_FIXTURE)
+    let source = std::fs::read_to_string(gui_large_assembly_fixture())
         .expect("gui/test/fixtures/large_assembly.ri should exist");
 
     let compiled = parse_and_compile_with_stdlib(&source);
@@ -255,7 +246,7 @@ fn gui_large_assembly_fixture_materials_are_dimensioned() {
 #[cfg_attr(debug_assertions, ignore = "heavy TOTS SQP solve; release-only")]
 #[test]
 fn tots_optimal_ptp_example_trajectory_limits_are_dimensioned() {
-    let source = std::fs::read_to_string(TOTS_OPTIMAL_PTP_EXAMPLE)
+    let source = std::fs::read_to_string(tots_optimal_ptp_example())
         .expect("examples/trajectory/tots_optimal_ptp.ri should exist");
 
     let compiled = parse_and_compile_with_stdlib(&source);

@@ -2,13 +2,10 @@
 //! `let_tracing_transitive_e2e` and `instance_path_underdetermined_e2e` — and
 //! for task #5469's (PRD2 γ) `discrete_default_on_e2e`.
 //!
-//! Registered from `harness_engine.rs` with an explicit `#[path]`, like every
-//! other module in this binary — see the anti-re-accretion rationale there.
-//!
 //! # Why this exists (review suggestion 5)
 //!
-//! Both e2e modules landed in the same change, both are `#[path]`-registered
-//! into the SAME test binary, and both carried byte-identical copies of these
+//! Both e2e modules landed in the same change, both are declared in the SAME
+//! test binary, and both carried byte-identical copies of these
 //! three helpers — roughly seventy lines of copy-paste inside ONE compilation
 //! unit, not across a crate boundary. Two forks of one file drift: a fix to the
 //! production-registry wiring, or to what counts as a `Severity::Error`, would
@@ -25,20 +22,17 @@
 
 use reify_core::{Severity, ValueCellId};
 use reify_eval::{Engine, EvalResult};
-use reify_test_support::{MockConstraintChecker, collect_errors, compile_source_with_stdlib};
+use reify_test_support::{
+    MockConstraintChecker, collect_errors, compile_source_with_stdlib, panic_message_of,
+};
 
-/// Workspace root, two levels above `crates/reify-eval` — where the modules
-/// that read a PRD fixture from disk resolve its repo-relative path.
-pub fn workspace_root() -> std::path::PathBuf {
-    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .ancestors()
-        .nth(2)
-        .expect("workspace root is two levels above crates/reify-eval")
-        .to_path_buf()
-}
+/// Workspace root — where the modules that read a PRD fixture from disk resolve
+/// its repo-relative path.
+pub use reify_test_support::workspace_root::workspace_root;
 
-/// Compile + eval `src` through the REAL `SolverRegistry::production()`, and
-/// assert the eval produced zero `Severity::Error` diagnostics.
+/// Compile + eval `src` through the REAL `SolverRegistry::production()` (what a
+/// `SolverPosture::Solve` engine wires), and assert the eval produced zero
+/// `Severity::Error` diagnostics.
 ///
 /// LOAD-BEARING — the solver MUST be `SolverRegistry::production()`, never a
 /// bare `DimensionalSolver`. `decompose_into_components` is reached ONLY from
@@ -60,8 +54,7 @@ pub fn eval_through_production_registry(src: &str, what: &str) -> EvalResult {
         "the {what} source must compile without errors; got {errors:#?}",
     );
 
-    let mut engine = Engine::new(Box::new(MockConstraintChecker::new()), None)
-        .with_solver(Box::new(reify_constraints::SolverRegistry::production()));
+    let mut engine = Engine::new(reify_eval::SolverPosture::Solve(reify_ir::ResolutionProfile::FRESH), Box::new(MockConstraintChecker::new()), None);
     let result = engine.eval(&compiled);
 
     let eval_errors: Vec<_> = result
@@ -136,15 +129,6 @@ pub fn underdetermined(result: &EvalResult) -> Vec<&reify_core::Diagnostic> {
     reify_test_support::underdetermined_diags(&result.diagnostics)
 }
 
-/// Run `f` and return the message it panicked with. `#[should_panic]` matches
-/// ONE substring, and the test below asserts several per panic.
-fn panic_message(f: impl FnOnce()) -> String {
-    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
-        Ok(()) => panic!("expected a panic, but the call returned normally"),
-        Err(payload) => reify_core::panic_payload_to_string(payload.as_ref()),
-    }
-}
-
 /// `scalar_si`'s two failure modes stay distinguishable, and BOTH name the
 /// cell.
 ///
@@ -171,7 +155,7 @@ structure Probe {
     // are those cells' and not an empty map's.
     let _ = scalar_si(&result, &ValueCellId::new("Probe", "bore"), "probe");
 
-    let absent = panic_message(|| {
+    let absent = panic_message_of(|| {
         scalar_si(&result, &ValueCellId::new("Probe", "typo"), "probe");
     });
     assert!(absent.contains("typo"), "must name the cell: {absent}");
@@ -181,7 +165,7 @@ structure Probe {
          unsolved one: {absent}",
     );
 
-    let unresolved = panic_message(|| {
+    let unresolved = panic_message_of(|| {
         scalar_si(&result, &ValueCellId::new("Probe", "gap"), "probe");
     });
     assert!(

@@ -1,0 +1,9 @@
+tests = "an `auto` written in a purpose's body is a compile error at the purpose's declaration."
+rule = "PRD D13 item 22."
+provenance = "task 10657 (instances-on-the-core ν), rejection added by the leaf that builds it; PRD D13 item 22."
+needs = ["compile-error", "purpose"]
+answer_basis = "stated (PRD D13 item 22: a purpose only checks, so nothing in it is an unknown; PRD 5.7 lists an `auto` in a purpose as a compile error). The declaration alone raises it: nothing applies the purpose."
+
+[[expect]]
+compile_error = "an `auto` inside purpose `snug`; a purpose only checks, so it decides no unknown"
+code = "AutoInPurpose"

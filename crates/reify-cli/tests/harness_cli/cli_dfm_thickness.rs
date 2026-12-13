@@ -14,9 +14,6 @@
 //! - `#[cfg(has_openvdb)]` + `!OCCT_AVAILABLE` (runtime): graceful
 //!   degradation — no thickness diagnostics, exit 0 (C1/D5).
 //!
-//! - `#[cfg(not(has_openvdb))]`: stub-mode — no thickness diagnostics,
-//!   exit 0 (C1/D5 graceful degradation, `ensure_openvdb_kernel` returns false).
-//!
 //! These mirror `cli_dfm_overhang.rs` (the sibling DFM routing harness).
 
 use crate::common;
@@ -185,57 +182,3 @@ fn check_dfm_thickness_error_emits_e_dfm_min_wall_and_feature_under_openvdb_and_
     );
 }
 
-/// `cfg(not(has_openvdb))` stub: `reify check fixtures/dfm_thickness.ri` exits
-/// 0 and emits no thickness diagnostics when OpenVDB is absent from the build
-/// (C1/D5 graceful degradation — `ensure_openvdb_kernel` returns false).
-#[cfg(not(has_openvdb))]
-#[test]
-fn check_dfm_thickness_no_openvdb_no_thickness_diag() {
-    let path = common::fixture_path("dfm_thickness.ri");
-    let (status, _stdout, stderr) = common::run_subcommand("check", &path);
-
-    eprintln!(
-        "has_openvdb not set — stub-mode: ensure_openvdb_kernel no-ops → \
-         Indeterminate → no thickness diagnostic (C1/D5)"
-    );
-    assert!(
-        status.success(),
-        "stub mode (no has_openvdb): reify check dfm_thickness.ri should exit 0 \
-         (C1/D5 graceful degradation — thickness Indeterminate).\nstderr: {stderr}"
-    );
-    assert!(
-        !stderr.contains("W_DFM_MIN_WALL"),
-        "stub mode (no has_openvdb): stderr must not contain 'W_DFM_MIN_WALL'.\nstderr: {stderr}"
-    );
-    assert!(
-        !stderr.contains("W_DFM_MIN_FEATURE"),
-        "stub mode (no has_openvdb): stderr must not contain 'W_DFM_MIN_FEATURE'.\nstderr: {stderr}"
-    );
-}
-
-/// `cfg(not(has_openvdb))` stub: `reify check fixtures/dfm_thickness_error.ri`
-/// exits 0 and emits no thickness diagnostics when OpenVDB is absent (C1/D5).
-#[cfg(not(has_openvdb))]
-#[test]
-fn check_dfm_thickness_error_no_openvdb_no_thickness_diag() {
-    let path = common::fixture_path("dfm_thickness_error.ri");
-    let (status, _stdout, stderr) = common::run_subcommand("check", &path);
-
-    eprintln!(
-        "has_openvdb not set — stub-mode: ensure_openvdb_kernel no-ops → \
-         Indeterminate → no thickness diagnostic, exit 0 (C1/D5)"
-    );
-    assert!(
-        status.success(),
-        "stub mode (no has_openvdb): reify check dfm_thickness_error.ri should exit 0 \
-         (C1/D5 graceful degradation — thickness Indeterminate).\nstderr: {stderr}"
-    );
-    assert!(
-        !stderr.contains("E_DFM_MIN_WALL"),
-        "stub mode (no has_openvdb): stderr must not contain 'E_DFM_MIN_WALL'.\nstderr: {stderr}"
-    );
-    assert!(
-        !stderr.contains("E_DFM_MIN_FEATURE"),
-        "stub mode (no has_openvdb): stderr must not contain 'E_DFM_MIN_FEATURE'.\nstderr: {stderr}"
-    );
-}

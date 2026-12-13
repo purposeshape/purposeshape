@@ -25,17 +25,13 @@ use reify_kernel_occt::{OCCT_AVAILABLE, OcctKernelHandle};
 /// dimensions (converted to SI metres at the kernel boundary so length
 /// filters operate in m and area filters in m²), and return the handle +
 /// its box id.
-fn box_handle(
-    width_mm: f64,
-    height_mm: f64,
-    depth_mm: f64,
-) -> (OcctKernelHandle, GeometryHandleId) {
+fn box_handle(x_mm: f64, y_mm: f64, z_mm: f64) -> (OcctKernelHandle, GeometryHandleId) {
     let kernel = OcctKernelHandle::spawn();
     let h = kernel
         .execute(&GeometryOp::Box {
-            width: Value::Real(width_mm * 1e-3),
-            height: Value::Real(height_mm * 1e-3),
-            depth: Value::Real(depth_mm * 1e-3),
+            size_x: Value::Real(x_mm * 1e-3),
+            size_y: Value::Real(y_mm * 1e-3),
+            size_z: Value::Real(z_mm * 1e-3),
         })
         .expect("Box creation should succeed");
     (kernel, h.id)
@@ -88,8 +84,8 @@ fn edges_at_height_box_top_z_5mm_returns_four() {
     // four vertical edges spanning [-5e-3, +5e-3]. Filtering by
     // z = +5e-3 must select exactly those top four.
     //
-    // Tolerance is 1e-6 m (1 µm): the kernel's `BoundingBox` query is
-    // built on OCCT's `BRepBndLib::Add`, which enlarges the box by the
+    // Tolerance is 1e-6 m (1 µm): the selector's `ConservativeBoundingBox`
+    // query is built on OCCT's `BRepBndLib::Add`, which enlarges the box by the
     // shape's geometric tolerance (typically ~1e-7 for freshly-built
     // primitives — see also `query_edge_tangent_returns_unit_vector_along_axis`
     // in `topology_extract_integration.rs` which uses extent_tol=1e-6

@@ -389,6 +389,119 @@ times. The `(18 slow)` / `(11 slow)` counts are `SLOW [>Ns]` progress markers,
 not failures or kills. No heavy member came close to the 3240 s ceiling in force
 at the time of measurement; the largest was 545.2 s.
 
+## Offline debug heavy pass — task 10837
+
+Task 10837 added a debug heavy pass to the offline lane, run before the release
+pass. This section records what that pass costs, measured once. As above, these
+are observations only; the ceiling stays in DA6.
+
+### What was run
+
+The offline lane's debug pass as
+`DF_VERIFY_ROLE=offline ./scripts/verify.sh test --print-plan` renders it, minus
+the confirm recorder wrapper and the 13h `timeout`, at dark-factory's detect
+setting `--test-threads=6` (`git.offline_lane_test_threads`; a confirm run uses 1):
+
+```
+nice -n 19 ionice -c3 cargo nextest run --workspace \
+  -E "(<REIFY_HEAVY_NEXTEST_FILTER>)" --no-fail-fast --test-threads=6 \
+  --config-file <gen-nextest-config.sh output>
+```
+
+No `--release` and no `--run-ignored`. Environment as the plan renders it:
+`RUSTC_WRAPPER=sccache`, `CARGO_INCREMENTAL=0`,
+`LD_LIBRARY_PATH=/opt/reify-deps/lib`, `CARGO_MAKEFLAGS` unset. It ran under
+`/usr/bin/time -v`, with output to a log file. Start offsets are read from the
+per-testcase `timestamp` in nextest's JUnit report, measured from the instant
+`cargo nextest run` was launched.
+
+- **HEAD:** task/10837 at its step-8 commit, `feat(verify): the offline lane
+  runs the heavy set in debug and release, each under the role's 13h wall`.
+- **`target/` state:** a warm lane, seeded from a base before this branch's last
+  rebase. 24 crates recompiled. A short wait on cargo's shared package-cache lock
+  is inside the build figure.
+- **Host:** 32 cores, not quiesced. `/proc/loadavg` was 106.72 125.79 153.30
+  at start and 150.34 155.81 166.78 at end. Sampled every 60 s (n = 22), the
+  1-minute load ranged from 106.7 to 344.1, with a mean of 181.3 and a median
+  of 157.2.
+
+### Results
+
+| quantity | value |
+|---|---|
+| exit code | 0 |
+| tests | `39 tests run: 39 passed (4 slow), 886 skipped`, no FAIL, no TIMEOUT |
+| build (``Finished `test` profile``) | 9m 32s (572 s) |
+| first test start (build plus listing) | +588.2 s |
+| nextest Summary wall | 703.4 s |
+| elapsed (`time -v`) | 21:31.98 (1292.0 s) |
+| max RSS (largest single process) | 3 494 396 kB (3.33 GiB) |
+| CPU | 1849 s user, 536 s system, 184% |
+
+**39 tests, not the 43 that task 7552 counted.** Two atoms run nothing in debug,
+because this pass has no `--run-ignored`. `modal_benchmarks` is
+`cfg_attr(debug_assertions, ignore)`. All 18 `store_validity_wider` tests are
+`#[ignore]`. Both run only in the release pass.
+
+Per-atom first start, seconds after launch:
+
+| heavy atom | first start | tests |
+|---|---:|---:|
+| `reify-eval::tensegrity_t0a` | +588.3 | 13 |
+| `reify-eval-fea-tests::fea_diagnostics_e2e` | +589.1 | 5 |
+| `reify-solver-elastic::analytical_validation` | +589.6 | 13 |
+| `reify-solver-elastic::determinism` | +594.4 | 5 |
+| `reify-eval::harness_fea_solver_e2e [fea_bracket_minimize_mass_e2e::*]` | +612.3 | 1 |
+| `reify-eval::harness_fea_solver_e2e [fea_in_the_loop_producer::*]` | +647.2 | 1 |
+| `reify-eval-fea-tests::buckling_smoke` | +648.0 | 1 |
+
+**Latest test start offset: +648.0 s** (`buckling_smoke
+register_compute_fns_installs_solver_buckling`). The last test ended at
++1291.6 s.
+
+Slowest tests:
+
+| test | duration (s) |
+|---|---:|
+| `harness_fea_solver_e2e fea_in_the_loop_producer::solve_elastic_static_dispatches_real_result_inside_minimize_where_loop` | **644.4** |
+| `determinism default_parallel_tolerance_equivalent_across_repeated_runs` | 381.2 |
+| `determinism default_parallel_tolerance_equivalent_across_thread_counts` | 307.1 |
+| `harness_fea_solver_e2e fea_bracket_minimize_mass_e2e::fea_bracket_minimize_mass_example_converges_to_an_interior_thickness` | 158.6 |
+| `analytical_validation cantilever_beam_p2_tip_deflection_slender_within_1pct_of_timoshenko` | 56.6 |
+
+**The slowest test ran longer than task 7552's worst.** It is the same test, but
+it took 644.4 s, where task 7552 recorded a debug maximum of 545.2 s. The host
+was loaded throughout (a mean 1-minute load of 181 on 32 cores). 2160 s is 3.35
+times 644.4 s, still above the 3x false-kill floor (1933.2 s). This is one more
+sample, not a distribution. It narrows the margin the DA6 floor argument rests
+on, but does not breach it.
+
+### What it adds to a detect run, and the bounds it runs under
+
+The release-only detect runs it adds to were measured from dark-factory's
+offline-lane records (`data/orchestrator/offline-lane/legacy_numeric/*/record.json`
+and `detect.log` in the reify project root). On 2026-12-08 there were 30
+exit-0 detect runs, all release-only, each `66 tests run: 66 passed`:
+
+- whole-run wall: 473 s to 4310 s, median 1031 s;
+- nextest Summary: 231 s to 783 s, median 419 s;
+- for example, pass `20261208T175532-8db7cc`: a 896.8 s run with a 637.2 s Summary.
+
+The whole-run figure covers every step of the offline plan, not only the
+heavy pass. A debug pass like the one measured here adds about 1292 s to it.
+
+Against the bounds:
+
+- **dark-factory's `git.offline_lane_run_timeout_secs`** (default 28800 s, 8h;
+  reify's yaml does not set it) bounds the whole detect run. The slowest
+  release-only run that day (4310 s) plus this pass (1292 s) is about 5600 s,
+  under a fifth of it.
+- **The 13h wall against the 2160 s ceiling.** The offline role gives the debug
+  pass the 13h wall (46800 s). A test starting by 46800 − 2160 = 44640 s is
+  reached by its per-test ceiling before the wall fires. The latest test here
+  started at +648.0 s, so the latest start plus 2160 s is 2808 s, about 6% of
+  the wall.
+
 ## Where the derived figure lives
 
 The ceiling derived from this measurement, the four constraints it was checked

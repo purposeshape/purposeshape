@@ -6,8 +6,6 @@
 //! a planar face) and lands at the expected +Z offset, and rejects a
 //! zero-distance offset.
 
-#![cfg(has_occt)]
-
 use reify_ir::{BRepKind, GeometryOp, GeometryQuery, Value};
 use reify_kernel_occt::OcctKernel;
 

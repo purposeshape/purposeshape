@@ -1,0 +1,8 @@
+module main
+import libb
+structure def Inner { param k : Real = 1000.0
+  let tag = 2.0 }
+structure def Entry {
+    sub b = Box<ORing>()
+    let got = b.got
+}

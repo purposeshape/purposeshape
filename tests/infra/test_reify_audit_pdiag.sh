@@ -72,10 +72,8 @@
 # because a detector whose own gate seeds its corpus is one scope change away
 # from ratcheting against itself.
 #
-# No sqlite3 is used here: PDIAG is a purely STRUCTURAL lane (git ls-files plus
-# working-tree reads, no task DB, no jcodemunch), so the esc-4581-87
-# LD_LIBRARY_PATH="" sqlite3 routing that scenarios (d)/(e) of the PTODO gate
-# need has no analogue.
+# PDIAG is a purely STRUCTURAL lane (git ls-files plus working-tree reads, no
+# task statuses, no jcodemunch), so its runs need no --statuses-file.
 #
 # Auto-discovered by tests/infra/run_all.sh via the test_*.sh glob; bucketed in
 # tests/infra/run-all-classification.manifest as intra-run-serial (the freshness
@@ -256,8 +254,7 @@ run_audit() {
     local _attempt rc=0 _retried=0
     for _attempt in 1 2 3; do
         rc=0
-        env -u REIFY_PTODO_TASKS_DB \
-            "$REIFY_AUDIT_BIN" "$@" >/dev/null 2>"$_err_tmp" || rc=$?
+        "$REIFY_AUDIT_BIN" "$@" >/dev/null 2>"$_err_tmp" || rc=$?
         if [ "$rc" -le 1 ]; then
             break
         fi

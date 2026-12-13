@@ -1,0 +1,14 @@
+pub trait Sized {
+    param w : Real
+    let doubled = w * 2.0
+    let undeclared_let = extra * 3.0
+}
+structure def Pad : Sized {
+    param w : Real = 5.0
+    param extra : Real = 7.0
+}
+structure def Entry {
+    sub p : Pad
+    let a = p.doubled
+    let b = p.undeclared_let
+}

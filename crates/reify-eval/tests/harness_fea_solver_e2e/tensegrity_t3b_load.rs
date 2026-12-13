@@ -6,7 +6,7 @@
 //! compile pipeline), so they exercise the Value-cracking + result-building seam
 //! in isolation from the lowering machinery.
 //!
-//! # Trampoline input contract (the future `tensegrity_load` stdlib signature)
+//! # Trampoline input contract (the declared `std.tensegrity` `tensegrity_load` signature)
 //!
 //! ```text
 //! [0] structure       : Tensegrity              (Value::StructureInstance)
@@ -23,6 +23,7 @@
 //! `member_force_deltas : List<Force>`, `slack : List<Bool>`, and
 //! `converged : Bool`.
 
+use crate::failed_diagnostics::{assert_mentions, joined_failure_messages, joined_messages};
 use reify_core::DimensionVector;
 use reify_eval::{CancellationHandle, ComputeOutcome, RealizationReadHandle};
 use reify_ir::{OpaqueState, Value};
@@ -30,8 +31,11 @@ use reify_ir::{OpaqueState, Value};
 // `StructureInstance` header and the nodes/struts/cables field map — has ONE
 // definition, in `reify_test_support::tensegrity_fixtures`. The two fixtures
 // below are not the triplex, but they are that same structure shape.
+use reify_test_support::result_parity::key_set_parity;
 use reify_test_support::tensegrity_fixtures::tensegrity;
-use reify_test_support::{make_simple_engine, meters, point3};
+use reify_test_support::{
+    make_simple_engine, meters, point3, read_real_or_scalar, read_real_or_scalar3,
+};
 
 // ── Value crafting helpers ───────────────────────────────────────────────────
 
@@ -95,26 +99,32 @@ fn call_tensegrity_load(value_inputs: &[Value]) -> ComputeOutcome {
     )
 }
 
-/// Extract an f64 from a Scalar (any dimension) or a bare Real.
-fn coord(v: &Value) -> f64 {
-    match v {
-        Value::Scalar { si_value, .. } => *si_value,
-        Value::Real(r) => *r,
-        other => panic!("expected a Scalar/Real component, got {other:?}"),
-    }
-}
-
-/// Crack a 3-component displacement `Value::Vector` into `[f64; 3]`.
-fn vec3(v: &Value) -> [f64; 3] {
-    match v {
-        Value::Vector(c) | Value::Point(c) if c.len() == 3 => {
-            [coord(&c[0]), coord(&c[1]), coord(&c[2])]
-        }
-        other => panic!("expected a 3-component Vector, got {other:?}"),
-    }
-}
-
 // ── step-9: happy path (no-slack transverse load) ────────────────────────────
+
+/// Span `L` of each cable in the no-slack transverse-load string.
+const NO_SLACK_L: f64 = 2.0;
+/// Cable prestress `N0`.
+const NO_SLACK_N0: f64 = 5_000.0;
+/// Transverse tip load `P_t` on the free node.
+const NO_SLACK_P_T: f64 = 50.0;
+
+/// The six trampoline inputs of the no-slack transverse-load string: the
+/// two-cable string, prestress `N0` per cable, `E` = 200 GPa, `A` = 1 cm², a
+/// transverse `P_t` on the free node, and both ends supported.
+fn no_slack_transverse_load_inputs() -> Vec<Value> {
+    vec![
+        two_cable_string(NO_SLACK_L),
+        Value::List(vec![force(NO_SLACK_N0), force(NO_SLACK_N0)]),
+        pressure(200.0e9),
+        area(1.0e-4),
+        Value::List(vec![
+            force_vec(0.0, 0.0, 0.0),          // node 0 (anchor) — no load
+            force_vec(0.0, NO_SLACK_P_T, 0.0), // node 1 — transverse tip load
+            force_vec(0.0, 0.0, 0.0),          // node 2 (anchor) — no load
+        ]),
+        Value::List(vec![Value::Int(0), Value::Int(2)]),
+    ]
+}
 
 /// Happy path: the trampoline cracks the Tensegrity / prestress / section /
 /// loads / supports Values, calls the kernel, and returns `Completed` with a
@@ -128,26 +138,9 @@ fn vec3(v: &Value) -> [f64; 3] {
 /// by `P_t·L/(2·N0)` with both member forces unchanged (`≈ N0`) and no slack.
 #[test]
 fn trampoline_no_slack_transverse_load_solves() {
-    let l = 2.0_f64;
-    let e = 200.0e9_f64;
-    let a = 1.0e-4_f64;
-    let n0 = 5_000.0_f64;
-    let p_t = 50.0_f64;
+    let (l, n0, p_t) = (NO_SLACK_L, NO_SLACK_N0, NO_SLACK_P_T);
 
-    let value_inputs = vec![
-        two_cable_string(l),
-        Value::List(vec![force(n0), force(n0)]), // prestress per cable
-        pressure(e),
-        area(a),
-        Value::List(vec![
-            force_vec(0.0, 0.0, 0.0), // node 0 (anchor) — no load
-            force_vec(0.0, p_t, 0.0), // node 1 — transverse tip load
-            force_vec(0.0, 0.0, 0.0), // node 2 (anchor) — no load
-        ]),
-        Value::List(vec![Value::Int(0), Value::Int(2)]), // supports
-    ];
-
-    let fields = match call_tensegrity_load(&value_inputs) {
+    let fields = match call_tensegrity_load(&no_slack_transverse_load_inputs()) {
         ComputeOutcome::Completed { result, .. } => match result {
             Value::StructureInstance(d) => {
                 assert_eq!(
@@ -170,7 +163,7 @@ fn trampoline_no_slack_transverse_load_solves() {
     assert_eq!(displacements.len(), 3, "expected 3 nodal displacements");
 
     // The user-observable signal: u_y[1] = P_t·L / (2·N0).
-    let u1 = vec3(&displacements[1]);
+    let u1 = read_real_or_scalar3(&displacements[1], "displacements[1]");
     let uy_expected = p_t * l / (2.0 * n0); // 0.01
     assert!(
         (u1[1] - uy_expected).abs() < 1e-9,
@@ -181,7 +174,7 @@ fn trampoline_no_slack_transverse_load_solves() {
     assert!((u1[2]).abs() < 1e-9, "u_z[1] = {} expected 0", u1[2]);
     // Anchored nodes do not move.
     for (i, n) in [0usize, 2].iter().enumerate() {
-        let u = vec3(&displacements[*n]);
+        let u = read_real_or_scalar3(&displacements[*n], &format!("displacements[{n}]"));
         assert!(
             u.iter().all(|c| c.abs() < 1e-9),
             "anchor node {n} (idx {i}) must not move, got {u:?}",
@@ -196,10 +189,10 @@ fn trampoline_no_slack_transverse_load_solves() {
     };
     assert_eq!(member_forces.len(), 2, "expected 2 member forces");
     for (i, f) in member_forces.iter().enumerate() {
+        let force = read_real_or_scalar(f, &format!("member_forces[{i}]"));
         assert!(
-            (coord(f) - n0).abs() < 1e-9,
-            "member_forces[{i}] = {} expected ≈ N0 = {n0}",
-            coord(f),
+            (force - n0).abs() < 1e-9,
+            "member_forces[{i}] = {force} expected ≈ N0 = {n0}",
         );
     }
 
@@ -210,10 +203,10 @@ fn trampoline_no_slack_transverse_load_solves() {
     };
     assert_eq!(deltas.len(), 2, "expected 2 member-force deltas");
     for (i, d) in deltas.iter().enumerate() {
+        let delta = read_real_or_scalar(d, &format!("member_force_deltas[{i}]"));
         assert!(
-            coord(d).abs() < 1e-9,
-            "member_force_deltas[{i}] = {} expected ≈ 0",
-            coord(d),
+            delta.abs() < 1e-9,
+            "member_force_deltas[{i}] = {delta} expected ≈ 0",
         );
     }
 
@@ -230,6 +223,20 @@ fn trampoline_no_slack_transverse_load_solves() {
         Some(&Value::Bool(true)),
         "a well-posed solve must report converged == true",
     );
+}
+
+/// PRD `trampoline-decode-and-result-build.md` §4 C4: the
+/// `TensegrityLoadResult` the trampoline returns writes exactly the fields
+/// `std.tensegrity` declares, the layout read from the Engine's structure
+/// registry.
+#[test]
+fn tensegrity_load_result_written_equals_declared() {
+    let result = match call_tensegrity_load(&no_slack_transverse_load_inputs()) {
+        ComputeOutcome::Completed { result, .. } => result,
+        other => panic!("expected ComputeOutcome::Completed, got {other:?}"),
+    };
+    let engine = reify_test_support::make_engine();
+    assert_eq!(key_set_parity(engine.structure_registry(), &result), Ok(()));
 }
 
 // ── step-11: slack-mask encoding + failure-path coverage ─────────────────────
@@ -253,36 +260,16 @@ fn assert_failed_infeasible(outcome: ComputeOutcome, needle: &str) {
 ///
 /// Every needle is checked against ONE flattened diagnostic set, so a caller
 /// invokes the trampoline once and the assertions provably describe the same
-/// message rather than several independently-produced ones. It is also the
-/// single site where a `Failed` outcome's diagnostics are flattened; the
-/// single-needle form above delegates here rather than re-spelling that.
+/// message rather than several independently-produced ones. The flattening and
+/// the needle checks live in `tests/common/failed_diagnostics.rs`; the
+/// single-needle form above delegates here.
 fn assert_failed_infeasible_needles(outcome: ComputeOutcome, must: &[&str], must_not: &[&str]) {
-    match outcome {
-        ComputeOutcome::Failed { diagnostics, .. } => {
-            let joined = diagnostics
-                .iter()
-                .map(|d| d.message.as_str())
-                .collect::<Vec<_>>()
-                .join(" | ");
-            assert!(
-                joined.contains("E_TensegrityLoadInfeasible"),
-                "expected an E_TensegrityLoadInfeasible diagnostic, got: {joined}"
-            );
-            for &needle in must {
-                assert!(
-                    joined.contains(needle),
-                    "expected the diagnostic to mention {needle:?}, got: {joined}"
-                );
-            }
-            for &needle in must_not {
-                assert!(
-                    !joined.contains(needle),
-                    "expected the diagnostic NOT to mention {needle:?}, got: {joined}"
-                );
-            }
-        }
-        other => panic!("expected ComputeOutcome::Failed, got {other:?}"),
-    }
+    let joined = joined_failure_messages(outcome);
+    assert!(
+        joined.contains("E_TensegrityLoadInfeasible"),
+        "expected an E_TensegrityLoadInfeasible diagnostic, got: {joined}"
+    );
+    assert_mentions(&joined, must, must_not);
 }
 
 /// (a) Slackening axial load: an axial tip load `P = 3·N0` drives cable `(1,2)`
@@ -332,16 +319,16 @@ fn trampoline_slackening_axial_load_flags_slack() {
         Some(Value::List(fs)) => fs,
         other => panic!("member_forces must be a List, got {other:?}"),
     };
+    let slack_force = read_real_or_scalar(&member_forces[1], "member_forces[1]");
     assert!(
-        coord(&member_forces[1]).abs() < 1e-6,
-        "slack cable (1,2) must report zero force, got {}",
-        coord(&member_forces[1]),
+        slack_force.abs() < 1e-6,
+        "slack cable (1,2) must report zero force, got {slack_force}",
     );
+    let taut_force = read_real_or_scalar(&member_forces[0], "member_forces[0]");
     assert!(
-        (coord(&member_forces[0]) - (n0 + p)).abs() < 1e-6,
-        "taut cable (0,1) must carry N0 + P = {}, got {}",
+        (taut_force - (n0 + p)).abs() < 1e-6,
+        "taut cable (0,1) must carry N0 + P = {}, got {taut_force}",
         n0 + p,
-        coord(&member_forces[0]),
     );
 
     // Reduced single-cable deflection u_x[1] = P·L/(E·A), NOT P·L/(2EA).
@@ -349,7 +336,7 @@ fn trampoline_slackening_axial_load_flags_slack() {
         Some(Value::List(ds)) => ds,
         other => panic!("displacements must be a List, got {other:?}"),
     };
-    let ux1 = vec3(&displacements[1])[0];
+    let ux1 = read_real_or_scalar3(&displacements[1], "displacements[1]")[0];
     let ux_expected = p * l / (e * a); // 0.0015
     assert!(
         (ux1 - ux_expected).abs() < 1e-9,
@@ -542,11 +529,7 @@ fn solver_tensegrity_load_target_is_registered() {
             }
         },
         Err(diags) => {
-            let joined = diags
-                .iter()
-                .map(|d| d.message.as_str())
-                .collect::<Vec<_>>()
-                .join(" | ");
+            let joined = joined_messages(&diags);
             panic!(
                 "solver::tensegrity_load must be a registered ComputeNode target, but \
                  dispatch returned the unregistered-target Err: {joined}"

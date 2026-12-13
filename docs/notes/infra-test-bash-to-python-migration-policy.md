@@ -25,58 +25,28 @@ lines, and a migration run at that scale would itself be the largest source of
 gate churn on the repo. Coupling the port cadence to the flake cadence moves
 the files that actually cost the gate and leaves the quiet ones alone.
 
-This arm was deferred until **task #7626**, because porting a member used to
-remove it *silently* from a load-bearing guard. `test_slot_timeout_marker.sh`
-derives which suites are deadline-capable, and whether each such site leaks
-stderr, by reading the **text of sibling `.sh` files**, and its
-invocation-edge grammar admitted only the verbs `bash`, `sh` and `source`.
-#7626 taught Section F a **text-attribution** rule and a Python edge dialect,
-and Section G a Python diversion dialect, so a ported member now **stays** in
-F's derived roster with its real route and **stays** inside G's non-vacuity
-check. A `.py` is still never a node: the roster, `D_ROSTER`, the `G0` slice,
-the manifest row and every doc reference stay keyed on the `.sh` basename.
+This arm waited for **task #7626**, because porting a member used to remove
+it *silently* from a load-bearing guard: `test_slot_timeout_marker.sh`'s leak
+analyzer derived which suites were deadline-capable, and whether each such
+site leaked stderr, by reading the **text of sibling files**. #8694 deleted
+that analyzer once dark-factory classifies slot timeouts from the verify event
+channel, so no guard imposes an invocation or stderr-diversion dialect on a
+port's text any more. `tests/infra/skip_closures_guard.py` still reads a rowed
+member's tracked same-stem `.py` sibling for its DIRECT tokens, which is one
+more reason the sibling keeps the wrapper's stem.
 
 `test_verify_env_ambient_isolation` is the landed proof, and it lives in the
 tree now rather than in a branch-local commit —
 `tests/infra/test_verify_env_ambient_isolation.py` (27/27, a real suite and
 not a stub) behind the thin `tests/infra/test_verify_env_ambient_isolation.sh`
-wrapper. `FC6b`
-pins its derived route as `via:test_occt_flock_gate.sh` — *not*
-`via:run_all.sh`, which is what a grammar loose enough to read docstring prose
-as an invocation would have derived — and `G3`/`G1` read that file's single
-spawn, the `subprocess.Popen` in `run_under_ambient`, for 1 site / 0
-unredirected. Cited by SYMBOL, not by line: nothing asserts on a line number,
-so a stale one is silent.
+wrapper.
 
-### The Python dialect a port must emit
+### The one shape a port must keep
 
-Sections F and G read a port's **text**, so the shapes below are a
-**contract**, not a free choice. A port that spells its invocation another way
-runs correctly and still drops out of one or both guards.
-
-1. **The wrapper must really run the sibling.** Attribution is gated on an
-   anchored `python3`/`python` invocation of a same-stem `.py`, never on the
-   sibling merely existing — a stray unrun `.py` stays inert here for the same
-   reason `run_all.sh`'s `test_*.sh` glob makes it inert there.
-2. **The nested invocation must be an argv list headed by a QUOTED exec
-   verb** — `["bash", str(NESTED)]`. The target is either bound by a real
-   assignment (`NESTED = SCRIPT_DIR / "test_x.sh"`, `str()` and `os.fspath()`
-   both fine) or written as a string literal inside that same list. A list
-   headed by a bare name (`[sys.executable, ...]`) is deliberately not an
-   invocation for this purpose, and neither is a **docstring** naming the
-   suite in prose — `#`-stripping is shared with Python but does not remove a
-   docstring, so prose is rejected by rule rather than by luck.
-3. **The spawn must divert stderr** — `stderr=subprocess.PIPE`,
-   `stderr=subprocess.DEVNULL`, `capture_output=True`, or
-   `stderr=subprocess.STDOUT` **paired with a diverted stdout**. Unlike bash,
-   the merge branch takes no order test: Python kwargs carry no ordering, so
-   `stdout=..., stderr=...` and the reverse are the same call.
-4. **Write a multi-line spawn with its closing paren on its own line**, or
-   keep the whole call on one line. Section G stamps a multi-line spawn from
-   its body at a line beginning `)`; a call whose closing paren trails the
-   last kwarg is never seen to close, and the fail-safe counts an unclosed
-   spawn as NOT captured. That direction is deliberate — it costs a false RED,
-   never a false green — but it is still a RED you do not want.
+One rule, and it is `run_all.sh` discovery's, not a guard's: **the `.sh`
+wrapper must really invoke its same-stem `.py`**, as the README snippet does.
+A wrapper that does not run the sibling is discovered, takes its manifest row
+and passes, while none of the sibling's assertions ever run.
 
 ### What a port is
 
@@ -86,6 +56,15 @@ proves nothing about it — establish non-vacuity by **mutating the
 implementation** and confirming the port catches each mutant. In the one port
 done so far, one of five mutants was *missed* on the first pass and the
 assertion had to be strengthened. That is the entire argument for doing this.
+
+### Partition satellites are moves, not authorship
+
+A satellite that *receives* existing bash blocks from an h14 partition stays
+bash: relocating a block is behaviour-preserving, not new authorship, so Arm 1
+does not apply to it and no scheduled mass migration follows from it. Only new
+assertions are Python. Source: PRD
+`docs/prds/v0_6/run-all-runner-infra-harness.md` §3 D7, confirmed by lead
+ruling R-3 (§9).
 
 ---
 
@@ -167,6 +146,39 @@ five was fixed by porting it.** Ranks #1–#3 were closed by a library fix in
 bash, and #4/#5 are bash fixes too. The migration is a maintainability policy,
 not the flake remedy.
 
+### Deferred port: `test_cpu_load_governance.sh`
+
+Flake fixes #9698 and #10023 and the latent ROW2_3 window fix in #10025 landed
+in bash without the Arm 2 port. The member is 4,174 lines (1,613 code lines,
+165 `assert` sites) on main `48f6c7710b`. The port is a follow-up filed from
+#10025, ticket `tkt_0RX3200X6BDCWCTZS2F97VFF4J`. It must keep:
+
+- **Node id and class.** `test_cpu_load_governance.sh` stays the node: a thin
+  wrapper running the same-stem `.py`, manifest row `host-exclusive`. Its
+  CLASSIFY cycle takes its name from `$BASH_SOURCE`; key it on the wrapper.
+- **The shape** in "The one shape a port must keep" above.
+- **Stdout other suites grep.** `test_cpu_load_governance_deflake.sh` drives
+  it under `REIFY_CPU_GOV_TEST_GATES_ONLY` (armed by
+  `REIFY_GOVTEST_TEST_MODE`) under a 120 s output-silence stall guard
+  (`_run_with_stall_guard "$_SUT_STALL_S"`) and greps the six
+  `SKIP <NAME>: host does not support cgroup governance` lines (FIXTURE-6,
+  ROW1-2, ROW1-1, ROW2_3, CONFINE-APPLIED, ROW4), `GATES_ONLY=1 IGNORED` and
+  `Cycle SELF`. It needs no `Results:` line on the seam path.
+  `test_govtest_slice_reaper.sh` Block F drives it under
+  `REIFY_CPU_GOV_TEST_LIFECYCLE_ONLY` (armed by `REIFY_GOVTEST_TEST_MODE`) and
+  greps `LIFECYCLE_ONLY=1 IGNORED` and `Cycle SELF`. It also needs no
+  `Results:` line on the seam path and unit names derived from one pid (F3).
+- **Teardown on SIGTERM, SIGINT and SIGHUP**, as the EXIT trap gives today:
+  only SIGKILL may strand units.
+- **Its bash libraries:** `load_tolerance_lib.sh` (`quiet_box_met`),
+  `govtest_slice_reaper_lib.sh` (also used by
+  `test_cpu_governed_exec_hostexcl.sh`), `lib_cgroup.sh`,
+  `run-all-classification-lib.sh`, `test_helpers.sh`.
+- **FIXTURE-3's `timeout 10` bound** is a wall-clock upper bound: wait for
+  #7445 Part B (cost 2 below), or keep that cycle in a `.sh` member.
+- **The checks:** cost 4's `requires-full-gate` on every new file, and
+  mutation validation ("What a port is" above).
+
 ---
 
 ## Mechanics
@@ -217,12 +229,14 @@ it is wrapped: wrapping it while red would land a red gate member.
 ### `run_all.sh` discovery is deliberately unchanged — and what that costs
 
 Teaching discovery to glob `test_*.py` was considered and rejected **for task
-7430 only**: it means editing a predicate duplicated at `run_all.sh:1347`,
-`:1456` and `:2013` plus `classification_discovered_set`
-(`run-all-classification-lib.sh:177`), changing the manifest grammar, and
-re-satisfying four bidirectional asserts in `test_run_all_classification.sh` —
-a large blast radius on load-bearing verify-pipeline artifacts, inside a task
-whose purpose was *reducing* infra-gate reds.
+7430 only**: it meant editing a discovery predicate then duplicated across
+`run_all.sh`'s branches, changing the manifest grammar, and re-satisfying four
+bidirectional asserts in `test_run_all_classification.sh` — a large blast
+radius on load-bearing verify-pipeline artifacts, inside a task whose purpose
+was *reducing* infra-gate reds. Since task #8678 the predicate has ONE home,
+`classification_discovered_set` in `run-all-classification-lib.sh`, consumed by
+every `run_all.sh` branch, so #7445's discovery half is a one-function change
+plus the manifest grammar and those classification asserts.
 
 That deferral has four measured costs. All are real; none is hidden — though
 cost 4 below *was*, and how it stayed off this list is part of its entry:
@@ -251,13 +265,13 @@ cost 4 below *was*, and how it stayed off this list is part of its entry:
    population the policy now sends through it. A bound you cannot avoid belongs
    in a `.sh` member until the grammar can see it.
 3. **The deadline-capable-suite derivation did not see Python. CLOSED by
-   #7626.** This was the cost that deferred Arm 2 outright. It was not fixed
-   by widening the node set — a `.py` is still not a node — but by giving
+   #7626, and moot since #8694 deleted the derivation.** This was the cost
+   that deferred Arm 2 outright. It was not fixed by widening the node set —
+   a `.py` was never a node — but by giving
    `_f_strip_node` a text-attribution rule that reads a delegating wrapper
    together with its sibling, plus a separately-named Python edge dialect and,
    in Section G, a Python diversion dialect selected from the scan target's
-   extension. See "The Python dialect a port must emit" above for the shapes a
-   port must now write.
+   extension.
 4. **The merge gate's full-gate admission oracle did not see Python.
    IDENTIFIED AND CLOSED by #7626 — and it had never been on this list.**
    Measured before that task: this document contained zero matches for

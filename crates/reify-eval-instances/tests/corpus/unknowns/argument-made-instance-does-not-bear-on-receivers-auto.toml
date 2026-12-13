@@ -1,0 +1,43 @@
+tests = "an instance an argument's expression makes belongs to the instance that wrote the argument, so its constraints do not bear on the receiving instance's own unknowns; giving the argument a name first changes nothing."
+rule = "Leo's ruling of 2026-12-01 (Q-I3, \"the writer's\"); Part 6.1 (\"It makes no difference how the instance holding the constraint came to exist\"); contract section 8 (\"What counts as inside an instance\")."
+provenance = "sheet 5 of the model-checking catalogue, question Q-I3, put to Leo on 2026-12-01; the model is the one the ruling was given on."
+needs = ["instance", "value", "made", "constraint", "summary", "roots", "braces", "unknown", "solve-forced"]
+answer_basis = "stated: Leo's ruling of 2026-12-01 (Q-I3). In `RigA` the bare `shaft_d` is the motor's own. No constraint of `Motor` reads `mount`, and the flange the argument makes is the writer's, not inside the motor, so `Motor` decides `shaft_d` alone: 4 mm. The flange's constraint is a verdict against the result: violated. `RigB` names the argument first, which changes nothing. Summary of each rig: violated 1."
+
+[candidates]
+note = "5 mm meets the flange's bound and breaks Motor's `shaft_d <= 4mm`. A reading in which the made flange is inside the motor rejects 4 mm as well and takes nothing."
+
+[[candidates.unknown]]
+path = "RigA.m.shaft_d"
+values = ["5mm", "4mm"]
+
+[[candidates.unknown]]
+path = "RigB.m.shaft_d"
+values = ["5mm", "4mm"]
+
+[[expect]]
+roots = ["RigA", "RigB"]
+
+[[expect]]
+path = "RigA.m.shaft_d"
+value = "4 mm"
+
+[[expect]]
+path = "RigA.m.mount/made[0]/constraint[0]"
+verdict = "violated"
+
+[[expect]]
+path = "RigA/summary"
+summary = { violated = 1, undetermined = 0, failed = 0 }
+
+[[expect]]
+path = "RigB.m.shaft_d"
+value = "4 mm"
+
+[[expect]]
+path = "RigB.f/made[0]/constraint[0]"
+verdict = "violated"
+
+[[expect]]
+path = "RigB/summary"
+summary = { violated = 1, undetermined = 0, failed = 0 }

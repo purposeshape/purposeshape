@@ -1,0 +1,7 @@
+import libq
+
+fn pick(x: Fq) -> Real { 1.0 }
+
+structure def S {
+    let one = 1.0
+}

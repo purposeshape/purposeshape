@@ -1,0 +1,3 @@
+module nmod
+fn helper(x: Real) -> Real { x * 10.0 }
+pub fn helper(x: Int) -> Real { 7.0 }

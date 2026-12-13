@@ -9,10 +9,10 @@ gates (G3+G6 mechanized). Machine-readable twin:
 
 **Probe provenance.** Baseline probes executed this session with the
 2026-07-24 debug binary (`target/debug/reify`, built 14:59) on main
-`ef6863e770`; committed probe fixtures at `fixtures/placement_b3_operand_type.ri`,
-`fixtures/placement_b5_world_frame.ri`, `fixtures/placement_b8_min_clearance_structs.ri`,
-`fixtures/placement_b9_no_undeclared.ri` (captured outputs quoted per leaf below).
-Grammar gate: `fixtures/placement_relations_surfaces.ri` exercises every new
+`ef6863e770`; committed probe fixtures at `tests/prd-gate/fixtures/placement_b3_operand_type.ri`,
+`tests/prd-gate/fixtures/placement_b5_world_frame.ri`, `tests/prd-gate/fixtures/placement_b8_min_clearance_structs.ri`,
+`tests/prd-gate/fixtures/placement_b9_no_undeclared.ri` (captured outputs quoted per leaf below).
+Grammar gate: `tests/prd-gate/fixtures/placement_relations_surfaces.ri` exercises every new
 surface (`at auto`+relate, `.world_frame`, `in_frame`, `min_clearance` scalar+list
 forms, `self_clearance`, `self_interferes`, `no_undeclared_interference`, `wire`,
 `BeltPath`) — `tree-sitter parse --quiet` exit 0, zero ERROR nodes.
@@ -95,6 +95,13 @@ belt degenerate-input errors) is instructed to carry a `DiagnosticCode`.
   (`crates/reify-eval/src/engine_eval.rs:1553`, #5188 done — same evidence
   DIC's manifest binds); §7.1.3's cycle check extends this graph with
   `pose(s) → .world_frame(s)` edges.
+- `carried-frame-cross-sub-geometry-read` (§7.1.5; ported #6583 acceptance (a)) → PASS,
+  producer-self. `delivered_check`: `distance\(` present in
+  `crates/reify-eval/tests/harness_engine/cross_sub_posed_geometry_reads.rs` (β's declared test
+  file; absent on main, so the gate is not vacuous). Guards P2 ο #6683, which depends on β for
+  posed operands. *Added 2026-10-11*: the check previously lived only in #5436's task metadata as a
+  bare `cross_sub` grep that already matched on main. Accepted gap: proves the acceptance test
+  exists and exercises `distance`, not the composed value — the test's own assertion is the cover.
 - `pose-cycle-rejection` (G6 branch 4, B5) → PASS, producer-self:
   `E_POSE_CYCLE` is β's own deliverable; β's boundary test observes the
   diagnostic fire and nonzero exit. Compile-phase Error-severity already
@@ -228,8 +235,10 @@ belt degenerate-input errors) is instructed to carry a `DiagnosticCode`.
   uses); OCCT tolerance is the contiguity oracle — non-contiguity ⇒ typed
   error (G6 branch 4, producer-self: κ's test observes it).
 - `sweep-consumer` → PASS. `Sweep`/`SweepGuided` exist
-  (reify-ir/src/geometry.rs:883–933) — B11's sweep-along-wire consumer is
-  landed substrate.
+  (`reify_ir::geometry::GeometryOp::{Sweep, SweepGuided}`) — B11's
+  sweep-along-wire consumer is landed substrate. Check: none. #11674
+  (esc-11674-1) dropped the `SweepGuided` grep as a vacuous live gate, because
+  the substrate was already on main and the check could only pass.
 
 ## λ — `belt_path` stdlib (§7.4, §8)
 
@@ -307,3 +316,11 @@ belt degenerate-input errors) is instructed to carry a `DiagnosticCode`.
   (intent queries → new idioms surfaced) runs against ν/ξ's landed content
   (hard edges ν→ο, ξ→ο). Committed transcript is the deliverable —
   producer-self.
+
+## Delivered-check path correction (2026-10-12, review-all S13 pass 2)
+
+PRD `docs/prds/v0_6/selector-resolution-factoring.md` splits `crates/reify-eval/src/geometry_ops.rs` into child modules under `crates/reify-eval/src/geometry_ops/` and moves `nodes_for_faces` onto `CarriedTopology` (`compute_targets/result_topology.rs`). The checks below had `paths` pinned to the pre-split file, so their match would leave the scanned path. Each `paths` list was widened in the `.yaml` twin and in the producer task's `metadata.delivered_checks` (the three writes). Every verdict at main `54222c4dcd` is unchanged.
+
+| leaf | check | path change |
+|---|---|---|
+| γ #5439 | `snapshot-substrate` (`fn try_eval_kinematic_query`, present) | + `crates/reify-eval/src/geometry_ops/` |

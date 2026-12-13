@@ -10,46 +10,9 @@
 use std::collections::BTreeMap;
 
 use crate::cross_refs::CrossRefs;
-use crate::model::{AnnotationDoc, ConstraintDoc, DocModel, ItemDoc, ItemKind, ParamDoc, PortDoc};
-
-/// A `CrossRefs` plus a precomputed *inverse* map from conformer name to the
-/// list of traits the conformer implements.
-///
-/// `CrossRefs::trait_to_conformers` answers "for trait T, which items conform?";
-/// the inverse `conformer_to_traits` answers "for item N, which traits does it
-/// conform to?".  Building the inverse once at the entry point of
-/// [`render_single`] / [`render_split`] turns the per-item "Conforms to" lookup
-/// from an O(traits × avg_conformers) scan into a single O(log N) BTreeMap
-/// lookup.  See suggestion #3 in the reviewer's amendment notes.
-struct CrossRefIndex<'a> {
-    cross_refs: &'a CrossRefs,
-    /// Inverse of `cross_refs.trait_to_conformers`.  Each value list is
-    /// sorted and deduplicated so the rendered `### Conforms to` bullet list
-    /// is deterministic without per-item resorting.
-    conformer_to_traits: BTreeMap<&'a str, Vec<&'a str>>,
-}
-
-impl<'a> CrossRefIndex<'a> {
-    fn new(cross_refs: &'a CrossRefs) -> Self {
-        let mut conformer_to_traits: BTreeMap<&'a str, Vec<&'a str>> = BTreeMap::new();
-        for (trait_name, conformers) in &cross_refs.trait_to_conformers {
-            for conformer in conformers {
-                conformer_to_traits
-                    .entry(conformer.as_str())
-                    .or_default()
-                    .push(trait_name.as_str());
-            }
-        }
-        for v in conformer_to_traits.values_mut() {
-            v.sort();
-            v.dedup();
-        }
-        Self {
-            cross_refs,
-            conformer_to_traits,
-        }
-    }
-}
+use crate::expr_text::ExprText;
+use crate::model::{ConstraintDoc, DocModel, ItemDoc, ItemKind};
+use crate::view::{self, Cell, CrossRefIndex, Table};
 
 /// A precomputed name-to-kind-and-module index used by cross-reference link
 /// resolvers in split-mode rendering.
@@ -169,7 +132,7 @@ fn render_single(model: &DocModel, xrefs: Option<&CrossRefIndex<'_>>) -> String 
         let (non_tests, tests): (Vec<&ItemDoc>, Vec<&ItemDoc>) = module
             .items
             .iter()
-            .partition(|i| find_annotation(i.annotations(), "test").is_none());
+            .partition(|i| !view::is_test(i));
         // Table of contents — sits between the H1/doc and the first item H2.
         // Single-file mode: all items live in the same document so fragment
         // links (`#Name`) are correct and stable.
@@ -197,9 +160,9 @@ fn render_single(model: &DocModel, xrefs: Option<&CrossRefIndex<'_>>) -> String 
 
 /// Render only the `### {Kind}` groups with their bullet link lists.
 ///
-/// Emits one H3 per non-empty group with alphabetically-sorted items inside.
-/// Empty groups are omitted.  Each bullet calls `resolve_link(item)` to
-/// obtain the link target string, so callers control whether that is a
+/// Emits one H3 per group of [`view::toc_groups`].  Each bullet calls
+/// `resolve_link(item)` to obtain the link target string, so callers control
+/// whether that is a
 /// fragment (`#Name`), a sibling filename (`kind-Name.md`), or a
 /// module-qualified path (`module/kind-Name.md`).
 ///
@@ -216,21 +179,7 @@ fn render_toc_groups(
     items: &[&ItemDoc],
     resolve_link: &dyn Fn(&ItemDoc) -> String,
 ) {
-    // Fixed group order matching the PRD spec.
-    const GROUPS: &[&str] = &[
-        "Traits",
-        "Structures",
-        "Occurrences",
-        "Enums",
-        "Functions",
-        "Constants",
-    ];
-    for &group in GROUPS {
-        let mut in_group: Vec<&&ItemDoc> = items.iter().filter(|i| i.group() == group).collect();
-        if in_group.is_empty() {
-            continue;
-        }
-        in_group.sort_by(|a, b| a.name().cmp(b.name()));
+    for (group, in_group) in view::toc_groups(items) {
         out.push_str("### ");
         out.push_str(group);
         out.push_str("\n\n");
@@ -278,12 +227,6 @@ fn emit_paragraphs(out: &mut String, doc: &str) {
     }
 }
 
-/// Find the first annotation matching `name` in `anns`. Returns `None` if no
-/// such annotation exists.
-fn find_annotation<'a>(anns: &'a [AnnotationDoc], name: &str) -> Option<&'a AnnotationDoc> {
-    anns.iter().find(|a| a.name == name)
-}
-
 /// Render a single `ItemDoc` to `out`.
 ///
 /// Emits the H2 heading with explicit anchor, optional annotation callouts,
@@ -324,12 +267,7 @@ fn render_item(
     // doc-comment paragraphs so the most operationally significant tags appear
     // first to the reader.
     let anns = item.annotations();
-    if let Some(dep) = find_annotation(anns, "deprecated") {
-        let msg = dep
-            .args
-            .first()
-            .map(|s| crate::util::unquote(s))
-            .unwrap_or("");
+    if let Some(msg) = view::deprecation(anns) {
         out.push_str("> **Deprecated:**");
         if !msg.is_empty() {
             out.push(' ');
@@ -337,12 +275,7 @@ fn render_item(
         }
         out.push_str("\n\n");
     }
-    if let Some(opt) = find_annotation(anns, "optimized") {
-        let target = opt
-            .args
-            .first()
-            .map(|s| crate::util::unquote(s))
-            .unwrap_or("");
+    if let Some(target) = view::optimized_target(anns) {
         out.push_str("*Optimized: `");
         out.push_str(target);
         out.push_str("`*\n\n");
@@ -370,8 +303,12 @@ fn render_item(
             meta,
             ..
         } => {
-            render_params_table(out, params);
-            render_ports_table(out, ports);
+            if let Some(table) = view::params_table(params) {
+                emit_table(out, &table);
+            }
+            if let Some(table) = view::ports_table(ports) {
+                emit_table(out, &table);
+            }
             render_constraints(out, constraints);
             render_meta(out, meta);
         }
@@ -388,7 +325,7 @@ fn render_item(
             type_repr,
             default_repr,
         } => {
-            render_field_body(out, type_repr, default_repr.as_deref());
+            render_field_body(out, type_repr, default_repr.as_ref());
         }
         ItemKind::Purpose {
             direction,
@@ -419,10 +356,6 @@ fn render_item(
 /// `resolve_link` maps a referenced item name to the link target string
 /// (between `](` and `)`) — callers supply a fragment resolver for single-file
 /// mode or a filename resolver for split-mode per-item files.
-///
-/// "Conforms to" reads from `xrefs.conformer_to_traits` — the precomputed
-/// inverse of `trait_to_conformers` — so each lookup is O(log N) instead of
-/// the O(traits × avg_conformers) scan a naive renderer would perform.
 fn render_cross_refs(
     out: &mut String,
     name: &str,
@@ -432,11 +365,8 @@ fn render_cross_refs(
     let Some(xrefs) = xrefs else {
         return;
     };
-    // Conforms to: direct lookup in the precomputed inverse index. The list is
-    // already sorted + deduplicated when CrossRefIndex was built.
-    if let Some(traits) = xrefs.conformer_to_traits.get(name)
-        && !traits.is_empty()
-    {
+    let traits = xrefs.conforms_to(name);
+    if !traits.is_empty() {
         out.push_str("### Conforms to\n\n");
         for t in traits {
             out.push_str("- [`");
@@ -448,15 +378,10 @@ fn render_cross_refs(
         out.push('\n');
     }
 
-    // Used by: direct lookup in entity_to_containers.
-    if let Some(containers) = xrefs.cross_refs.entity_to_containers.get(name)
-        && !containers.is_empty()
-    {
-        let mut sorted: Vec<&str> = containers.iter().map(|s| s.as_str()).collect();
-        sorted.sort();
-        sorted.dedup();
+    let containers = xrefs.used_by(name);
+    if !containers.is_empty() {
         out.push_str("### Used by\n\n");
-        for c in sorted {
+        for c in containers {
             out.push_str("- [`");
             out.push_str(c);
             out.push_str("`](");
@@ -533,24 +458,24 @@ fn render_enum_variants(out: &mut String, variants: &[String]) {
 }
 
 /// Render the `**Type:**` (and optional `**Default:**`) lines for a `Field`.
-fn render_field_body(out: &mut String, type_repr: &str, default_repr: Option<&str>) {
+fn render_field_body(out: &mut String, type_repr: &str, default_repr: Option<&ExprText>) {
     out.push_str("**Type:** ");
     out.push_str(&md_inline_code(type_repr));
     out.push_str("\n\n");
     if let Some(d) = default_repr {
         out.push_str("**Default:** ");
-        out.push_str(&md_inline_code(d));
+        out.push_str(&md_expr_text(d));
         out.push_str("\n\n");
     }
 }
 
 /// Render the `**Direction:**` and `**Expression:**` lines for a `Purpose`.
-fn render_purpose_body(out: &mut String, direction: &str, expr_repr: &str) {
+fn render_purpose_body(out: &mut String, direction: &str, expr_repr: &ExprText) {
     out.push_str("**Direction:** ");
     out.push_str(direction);
     out.push_str("\n\n");
     out.push_str("**Expression:** ");
-    out.push_str(&md_inline_code(expr_repr));
+    out.push_str(&md_expr_text(expr_repr));
     out.push_str("\n\n");
 }
 
@@ -571,10 +496,28 @@ fn render_type_alias_body(out: &mut String, type_repr: &str) {
     out.push_str("\n\n");
 }
 
-/// Render the `\`{expr_repr}\`` line for a `ConstraintDef`.
-fn render_constraint_def_body(out: &mut String, expr_repr: &str) {
-    out.push_str(&md_inline_code(expr_repr));
+/// Render the expression line for a `ConstraintDef`.
+fn render_constraint_def_body(out: &mut String, expr_repr: &ExprText) {
+    out.push_str(&md_expr_text(expr_repr));
     out.push_str("\n\n");
+}
+
+/// Render an expression: source text as an inline-code span, and a missing
+/// source as `ExprText`'s placeholder in emphasis, so it can never pass for a
+/// value.
+fn md_expr_text(expr: &ExprText) -> String {
+    match expr {
+        ExprText::Source(text) => md_inline_code(text),
+        ExprText::Unavailable(_) => format!("*{expr}*"),
+    }
+}
+
+/// [`md_expr_text`] for a GFM table cell: pipes and newlines are escaped.
+fn md_expr_text_cell(expr: &ExprText) -> String {
+    match expr {
+        ExprText::Source(text) => md_inline_code_cell(text),
+        ExprText::Unavailable(_) => format!("*{}*", md_cell_escape(&expr.to_string())),
+    }
 }
 
 /// Wrap `s` in a Markdown inline-code span, picking a backtick fence longer
@@ -613,55 +556,56 @@ fn md_inline_code_cell(s: &str) -> String {
     md_inline_code(&md_cell_escape(s))
 }
 
-/// Render the `### Parameters` GFM table.  No-op when `params` is empty.
-fn render_params_table(out: &mut String, params: &[ParamDoc]) {
-    if params.is_empty() {
-        return;
-    }
-    out.push_str("### Parameters\n\n");
-    out.push_str("| Name | Type | Dimension | Default | Description |\n");
-    out.push_str("| --- | --- | --- | --- | --- |\n");
-    for p in params {
-        let default_cell = match p.default_repr.as_deref() {
-            Some(d) => md_inline_code_cell(d),
-            None => "—".to_string(),
-        };
-        // Description = doc text + optional `*hint: <solver_hint arg>*` suffix.
-        let mut description = p.doc.as_deref().unwrap_or("").trim().to_string();
-        if let Some(hint) = find_annotation(&p.annotations, "solver_hint") {
-            let hint_arg = hint
-                .args
-                .first()
-                .map(|s| crate::util::unquote(s))
-                .unwrap_or("");
-            if !description.is_empty() {
-                description.push(' ');
-            }
-            description.push_str("*hint: ");
-            description.push_str(hint_arg);
-            description.push('*');
-        }
-        out.push_str("| ");
-        out.push_str(&md_inline_code_cell(&p.name));
-        out.push_str(" | ");
-        out.push_str(&md_inline_code_cell(&p.type_repr));
-        out.push_str(" | ");
-        // Dimension is not exposed on ParamDoc today; emit em-dash placeholder.
-        out.push('—');
-        out.push_str(" | ");
-        out.push_str(&default_cell);
-        out.push_str(" | ");
-        out.push_str(&md_cell_escape(&description));
-        out.push_str(" |\n");
+/// Render a [`Table`] as an `### {title}` heading and a GFM table.
+fn emit_table<const N: usize>(out: &mut String, table: &Table<'_, N>) {
+    out.push_str("### ");
+    out.push_str(table.title);
+    out.push_str("\n\n");
+    emit_table_row(out, table.columns.iter().map(|c| c.to_string()));
+    emit_table_row(out, table.columns.iter().map(|_| "---".to_string()));
+    for row in &table.rows {
+        emit_table_row(out, row.iter().map(md_cell));
     }
     out.push('\n');
 }
 
+fn emit_table_row(out: &mut String, cells: impl Iterator<Item = String>) {
+    out.push('|');
+    for cell in cells {
+        out.push(' ');
+        out.push_str(&cell);
+        out.push_str(" |");
+    }
+    out.push('\n');
+}
+
+/// One table cell's Markdown, escaped so it cannot break the row.
+fn md_cell(cell: &Cell<'_>) -> String {
+    match cell {
+        Cell::Code(s) => md_inline_code_cell(s),
+        Cell::Text(s) => md_cell_escape(s),
+        Cell::Expr(expr) => md_expr_text_cell(expr),
+        Cell::Described { text, note } => {
+            let mut out = md_cell_escape(text);
+            if let Some(note) = note {
+                if !text.is_empty() {
+                    out.push(' ');
+                }
+                out.push('*');
+                out.push_str(&md_cell_escape(note));
+                out.push('*');
+            }
+            out
+        }
+        Cell::Missing => view::MISSING.to_string(),
+    }
+}
+
 /// Render the `### Constraints` bullet list.  No-op when `cs` is empty.
 ///
-/// Each entry is one of three shapes:
-/// - `- `{expr}`` — no label
-/// - `- {label}: `{expr}`` — labeled
+/// Each entry is one of three shapes, `{expr}` rendered by [`md_expr_text`]:
+/// - `- {expr}` — no label
+/// - `- {label}: {expr}` — labeled
 /// - either of the above with a trailing ` *(line N)*` when `line.is_some()`.
 fn render_constraints(out: &mut String, cs: &[ConstraintDoc]) {
     if cs.is_empty() {
@@ -674,7 +618,7 @@ fn render_constraints(out: &mut String, cs: &[ConstraintDoc]) {
             out.push_str(label);
             out.push_str(": ");
         }
-        out.push_str(&md_inline_code(&c.expr_repr));
+        out.push_str(&md_expr_text(&c.expr_repr));
         if let Some(line) = c.line {
             out.push_str(" *(line ");
             out.push_str(&line.to_string());
@@ -700,37 +644,6 @@ fn render_meta(out: &mut String, meta: &[(String, String)]) {
         out.push_str("**: ");
         out.push_str(v);
         out.push('\n');
-    }
-    out.push('\n');
-}
-
-/// Render the `### Ports` GFM table.  No-op when `ports` is empty.
-fn render_ports_table(out: &mut String, ports: &[PortDoc]) {
-    if ports.is_empty() {
-        return;
-    }
-    out.push_str("### Ports\n\n");
-    out.push_str("| Name | Kind | Role | Type | Description |\n");
-    out.push_str("| --- | --- | --- | --- | --- |\n");
-    for p in ports {
-        // Kind column has no PortDoc field today; emit em-dash placeholder.
-        out.push_str("| ");
-        out.push_str(&md_inline_code_cell(&p.name));
-        out.push_str(" | ");
-        out.push('—');
-        out.push_str(" | ");
-        out.push_str(&md_cell_escape(&p.direction));
-        out.push_str(" | ");
-        out.push_str(&md_inline_code_cell(&p.type_name));
-        out.push_str(" | ");
-        // Description: derived from members list, if present.
-        if p.members.is_empty() {
-            out.push('—');
-        } else {
-            let joined = p.members.join(", ");
-            out.push_str(&md_cell_escape(&joined));
-        }
-        out.push_str(" |\n");
     }
     out.push('\n');
 }
@@ -785,7 +698,7 @@ fn render_split(model: &DocModel, xrefs: Option<&CrossRefIndex<'_>>) -> Vec<(Str
         let items_for_toc: Vec<&ItemDoc> = module
             .items
             .iter()
-            .filter(|i| find_annotation(i.annotations(), "test").is_none())
+            .filter(|i| !view::is_test(i))
             .collect();
         if multi_module {
             // H2 per module — reader sees the module path as the section
@@ -988,9 +901,9 @@ mod tests {
     /// escape-aware `crate::util::unquote` returns the arg unchanged so the
     /// cell reads `*hint: "first" + "second"*`.
     ///
-    /// Guards the solver_hint call site at `fmt_markdown.rs:610` inside
-    /// `render_params_table` against a future revert to a naïve local unquote;
-    /// parallels the html test at `tests/fmt_html_tests.rs:543`.
+    /// Guards the Parameters table's hint note against a future revert to a
+    /// naïve local unquote; parallels
+    /// `fmt_html_tests::solver_hint_annotation_pathological_concat_arg_renders_unchanged`.
     #[test]
     fn solver_hint_annotation_pathological_concat_arg_renders_unchanged() {
         let item = make_structure(
@@ -1000,6 +913,7 @@ mod tests {
                 name: "strategy".into(),
                 doc: Some("Solver strategy.".into()),
                 type_repr: "String".into(),
+                dimension: None,
                 default_repr: None,
                 annotations: vec![AnnotationDoc {
                     name: "solver_hint".into(),

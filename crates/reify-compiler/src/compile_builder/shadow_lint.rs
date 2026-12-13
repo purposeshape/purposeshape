@@ -6,55 +6,41 @@
 //!
 //! # Scope model
 //!
-//! For every top-level declaration that introduces a body scope (structure,
-//! occurrence, trait, fn, constraint def, field, purpose) we build an initial
-//! frame containing the body's locally-declared names (params, lets, ports,
-//! subs, guarded-group members) along with the source span of the declaring
-//! site. The frame stack is then threaded through the expression walker as a
-//! [`FrameStack`] linked list (one node per scope, each living on the call
-//! stack); entering a `Lambda` or `Quantifier` constructs a new node referencing
-//! the binder names with `parent` set to the current stack, recursing into the
-//! body sees both frames, and the new node drops automatically when the match
-//! arm exits.
+//! A structure, occurrence or trait body is a root frame of the names its own
+//! members declare. A structure nested in a purpose is walked exactly like a
+//! top-level one, with no purpose-param parent frame: it is compiled like one,
+//! so purpose params are not visible inside it. Fn and purpose bodies are child
+//! scopes of their params, so a body declaration reusing a param name shadows
+//! it.
 //!
-//! Function and purpose bodies are treated as a CHILD scope of their params:
-//! a body let-binding (or sub/port/etc.) that re-uses a param name shadows the
-//! param and emits a Warning. (Inside a structure or trait body, params and
-//! lets are siblings in the same scope — collisions belong to the duplicate-
-//! decl error path, not this lint.)
+//! Each member list [`MemberDecl::child_scopes`] yields is scoped by
+//! [`opens_sibling_scopes`]:
+//! - guarded `where`/`else` branches and match arms are SIBLINGS of the
+//!   enclosing scope (spec §6.4): their names fold first-seen into the
+//!   enclosing frame, so they shadow neither each other nor it;
+//! - every other list — a sub's specialization body or keyed entry, a derived
+//!   body, a port or sketch body, and any future kind — is a CHILD frame, whose
+//!   own declarations shadow the names visible from its parents.
 //!
-//! Port-internal members are treated as a CHILD scope of the enclosing entity
-//! body: lambda params inside a port's `let f = …` see the port's own param
-//! and let names as a parent scope. (Without this, a `port p { param q ; let f
-//! = |q| q }` would not detect the lambda's `q` shadow.)
+//! Lambda params and quantifier / `forall` variables open a child frame over
+//! the expression they bind in. Frames form a [`FrameStack`], one node per
+//! scope on the call stack.
 //!
-//! # Exclusion rules (spec §6.4, §8.8, §8.11)
+//! # Exclusion rules (spec §8.8, §8.11)
 //!
-//! - **Imports do not enter any frame.** `Declaration::Import(_)` is matched
-//!   explicitly and passes through without contributing to upward visibility.
-//! - **Trait-merged members are not visited.** The lint walks ONLY the
-//!   structure's own member list — trait member sets are never folded in,
-//!   so a structure that declares one `param mass` to satisfy two traits
-//!   has exactly one `mass` entry in its frame and produces no shadow.
-//! - **GuardedGroup members are siblings, not children.** `where { … } else
-//!   { … }` registers all branch members into the SAME parent frame
-//!   (mutually-exclusive siblings per match-arm desugaring), not as a child
-//!   scope. Same-name entries across the two branches use first-seen semantics:
-//!   the THEN-branch occurrence wins; the ELSE-branch entry is a no-op.
+//! - **Imports do not enter any frame.**
+//! - **Trait-merged members are not visited.** A body's frame is built from its
+//!   own member list only, so a structure that declares one `param mass` to
+//!   satisfy two traits has exactly one `mass` entry and produces no shadow.
 
 use std::collections::HashMap;
 
-use reify_ast::{Expr, ExprKind, ParsedModule};
+use reify_ast::{
+    Expr, ExprKind, FnDef, ForallConnectDecl, ForallConstraintDecl, MemberDecl, ParsedModule,
+};
 use reify_core::{Diagnostic, DiagnosticCode, DiagnosticLabel, SourceSpan};
 
-/// Stack-safety bound on the structural recursion in [`walk_expr_depth`].
-///
-/// Mirrors the convention in `dot_chain_lint.rs`: 256 is generous (typical
-/// hand-written code never exceeds ~20). Exceeding the bound is treated as a
-/// "should never happen" invariant violation; debug builds panic for fuzzer
-/// visibility, release builds silently truncate so end-users never see an
-/// unactionable diagnostic.
-const MAX_EXPR_DEPTH: usize = 256;
+use crate::recursion_guard::MAX_COMPILE_RECURSION_DEPTH;
 
 /// A single lexical scope frame: names declared in this scope mapped to their
 /// declaration spans.
@@ -106,30 +92,8 @@ pub(crate) fn lint_module(parsed: &ParsedModule, diagnostics: &mut Vec<Diagnosti
 fn walk_declaration(decl: &reify_ast::Declaration, diagnostics: &mut Vec<Diagnostic>) {
     use reify_ast::Declaration;
     match decl {
-        Declaration::Structure(s) => {
-            // Spec §8.8 trait-merge exclusion: walk ONLY the structure's own
-            // `s.members`. Trait member sets are never injected into the frame,
-            // so a structure that declares one member to satisfy multiple
-            // trait requirements has exactly one entry in its frame — no
-            // false-positive shadow. Exclusion is automatic by single-source
-            // iteration; no explicit filter is required.
-            let frame = collect_body_frame(&s.members);
-            let stack = FrameStack {
-                frame: &frame,
-                parent: None,
-            };
-            walk_members(&s.members, Some(&stack), diagnostics);
-        }
-        Declaration::Occurrence(o) => {
-            // Same single-source-iteration rule as Structure (§8.8): we never
-            // visit trait member sets, only the occurrence's own members.
-            let frame = collect_body_frame(&o.members);
-            let stack = FrameStack {
-                frame: &frame,
-                parent: None,
-            };
-            walk_members(&o.members, Some(&stack), diagnostics);
-        }
+        Declaration::Structure(s) => walk_entity_body(&s.members, diagnostics),
+        Declaration::Occurrence(o) => walk_entity_body(&o.members, diagnostics),
         // Imports do NOT participate in upward visibility per spec §8.11.
         // Match the variant explicitly and pass through: no frame is built,
         // no module-scope frame aggregates imports, and `walk_declaration`
@@ -138,29 +102,7 @@ fn walk_declaration(decl: &reify_ast::Declaration, diagnostics: &mut Vec<Diagnos
         // be flagged as shadowing the import — the import simply does not
         // exist as far as this lint is concerned.
         Declaration::Import(_) => {}
-        Declaration::Function(f) => {
-            // The fn body is a CHILD scope of the params: a body `let` whose
-            // name matches a fn-param is a shadow per spec §8.5. Delegate
-            // the params/body-frame scaffolding to `walk_child_scope_body`.
-            // Top-level fns always have Some body; bodyless trait fns (None)
-            // are deferred to task δ and have nothing to shadow-check.
-            if let Some(body) = &f.body {
-                walk_child_scope_body(
-                    f.params.iter().map(|p| (p.name.clone(), p.span)),
-                    body.let_bindings.iter().map(|l| (l.name.clone(), l.span)),
-                    |body_stack, diagnostics| {
-                        for l in &body.let_bindings {
-                            walk_expr(&l.value, Some(body_stack), diagnostics);
-                            if let Some(wc) = &l.where_clause {
-                                walk_expr(&wc.condition, Some(body_stack), diagnostics);
-                            }
-                        }
-                        walk_expr(&body.result_expr, Some(body_stack), diagnostics);
-                    },
-                    diagnostics,
-                );
-            }
-        }
+        Declaration::Function(f) => walk_fn(f, diagnostics),
         Declaration::Constraint(cd) => {
             // Build a frame from the constraint def's params and walk every
             // predicate expression and every param default against it. The
@@ -186,24 +128,10 @@ fn walk_declaration(decl: &reify_ast::Declaration, diagnostics: &mut Vec<Diagnos
                 walk_expr(predicate, Some(&stack), diagnostics);
             }
         }
-        Declaration::Trait(t) => {
-            // Build the trait's body frame from its `members` (params, lets,
-            // sub-decls, ports, guarded-group members; same shape as the
-            // entity body via `collect_body_frame`) and walk every embedded
-            // expression (param defaults, let values, constraint expressions,
-            // etc.) against that frame.
-            //
-            // The trait's `refinements` (super-traits) are NOT folded in —
-            // upstream trait member sets do not contribute to this trait's
-            // own lexical scope. This mirrors the structure-side §8.8
-            // single-source iteration rule applied to trait merging.
-            let frame = collect_body_frame(&t.members);
-            let stack = FrameStack {
-                frame: &frame,
-                parent: None,
-            };
-            walk_members(&t.members, Some(&stack), diagnostics);
-        }
+        // The trait's `refinements` (super-traits) are NOT folded in: upstream
+        // trait member sets do not contribute to this trait's own lexical
+        // scope (§8.8).
+        Declaration::Trait(t) => walk_entity_body(&t.members, diagnostics),
         Declaration::Field(f) => {
             // Fields have no body params at the top level — the lambda
             // inside `analytical { |p| … }` (or `composed { … }`) introduces
@@ -233,13 +161,6 @@ fn walk_declaration(decl: &reify_ast::Declaration, diagnostics: &mut Vec<Diagnos
             }
         }
         Declaration::Purpose(p) => {
-            // The purpose body is a CHILD scope of the params: a body decl
-            // whose name matches a purpose-param is a shadow per spec §8.5.
-            // Delegate the params/body-frame scaffolding to
-            // `walk_child_scope_body`. The HashMap iterator from
-            // `collect_body_frame` is forwarded directly — iteration order is
-            // already nondeterministic in the original code (design decision
-            // #3, task 2499), so no sort is introduced here.
             walk_child_scope_body(
                 p.params.iter().map(|pp| (pp.name.clone(), pp.span)),
                 collect_body_frame(&p.members),
@@ -248,6 +169,9 @@ fn walk_declaration(decl: &reify_ast::Declaration, diagnostics: &mut Vec<Diagnos
                 },
                 diagnostics,
             );
+            for s in &p.structures {
+                walk_entity_body(&s.members, diagnostics);
+            }
         }
         // The remaining declaration arms (Enum, Unit, TypeAlias) do not
         // introduce expression-bearing scopes that the lint needs to walk;
@@ -256,29 +180,64 @@ fn walk_declaration(decl: &reify_ast::Declaration, diagnostics: &mut Vec<Diagnos
     }
 }
 
-/// Build a frame from a member list: params, lets, ports (by port name),
-/// subs, and guarded-group members (siblings) all merge into the SAME frame.
-///
-/// Spec §6.4: `where { … } else { … }` branches register members into the
-/// same parent scope as siblings under mutually-exclusive guards — they are
-/// NOT a child scope and MUST NOT shadow each other. We therefore fold both
-/// branches into the same frame using first-seen semantics (`entry().or_insert`):
-/// the THEN-branch occurrence wins; the ELSE-branch entry is a no-op for any
-/// name already present. Duplicate-decl detection remains the existing
-/// duplicate-decl error path's responsibility, not this lint's.
-///
-/// Spec §8.8 (trait-merge exclusion): we walk ONLY the supplied `members`
-/// list; trait member sets are never injected here, so a structure that
-/// declares one member satisfying two traits has a single frame entry —
-/// no false-positive shadow.
-fn collect_body_frame(members: &[reify_ast::MemberDecl]) -> Frame {
+/// Walk a structure, occurrence or trait body: a root frame of the names its
+/// own members declare, with no parent.
+fn walk_entity_body(members: &[MemberDecl], diagnostics: &mut Vec<Diagnostic>) {
+    let frame = collect_body_frame(members);
+    let stack = FrameStack {
+        frame: &frame,
+        parent: None,
+    };
+    walk_members(members, Some(&stack), diagnostics);
+}
+
+/// Walk a fn — top-level or a trait's associated fn — whose body is a child
+/// scope of its params: a body `let` reusing a param name shadows it, and a
+/// lambda or quantifier in the body sees the params (the `self` receiver
+/// included) as a parent scope. The params see no enclosing scope, and their
+/// defaults are not walked. A bodyless required trait fn has nothing to walk.
+fn walk_fn(f: &FnDef, diagnostics: &mut Vec<Diagnostic>) {
+    let Some(body) = &f.body else {
+        return;
+    };
+    walk_child_scope_body(
+        f.params.iter().map(|p| (p.name.clone(), p.span)),
+        body.let_bindings.iter().map(|l| (l.name.clone(), l.span)),
+        |body_stack, diagnostics| {
+            for l in &body.let_bindings {
+                walk_expr(&l.value, Some(body_stack), diagnostics);
+                if let Some(wc) = &l.where_clause {
+                    walk_expr(&wc.condition, Some(body_stack), diagnostics);
+                }
+            }
+            walk_expr(&body.result_expr, Some(body_stack), diagnostics);
+        },
+        diagnostics,
+    );
+}
+
+/// Whether the member lists `member` opens are SIBLINGS of the enclosing scope
+/// rather than child scopes: guarded `where`/`else` branches and match arms,
+/// which spec §6.4 desugars to mutually-exclusive same-name guarded decls.
+fn opens_sibling_scopes(member: &MemberDecl) -> bool {
+    matches!(
+        member,
+        MemberDecl::GuardedGroup(_) | MemberDecl::MatchArmDeclGroup(_)
+    )
+}
+
+/// Build a frame from a member list: the names its params, lets, ports and
+/// subs declare, plus those of its sibling scopes ([`opens_sibling_scopes`]),
+/// folded first-seen (`entry().or_insert`) so a `where` branch's declaration
+/// wins over an `else` branch's of the same name. Duplicate-decl detection is
+/// the duplicate-decl error path's job, not this lint's.
+fn collect_body_frame(members: &[MemberDecl]) -> Frame {
     let mut frame: Frame = HashMap::new();
     collect_body_frame_into(members, &mut frame, 0);
     frame
 }
 
-fn collect_body_frame_into(members: &[reify_ast::MemberDecl], frame: &mut Frame, depth: usize) {
-    use reify_ast::MemberDecl;
+fn collect_body_frame_into(members: &[MemberDecl], frame: &mut Frame, depth: usize) {
     if depth > reify_ast::MAX_MEMBER_NESTING_DEPTH {
         return;
     }
@@ -289,9 +248,8 @@ fn collect_body_frame_into(members: &[reify_ast::MemberDecl], frame: &mut Frame,
             // A sketch block contributes NO binder to the enclosing frame
             // (constrained-2d-sketch α, task 5506). Its body's `let`s are
             // sketch-local — "not visible outside the block in v1" (PRD
-            // docs/prds/v0_6/constrained-2d-sketch.md §7 C1) — so they must not
-            // be folded in here, exactly as `walk_members`' non-descent in
-            // reify-ast decides.
+            // docs/prds/v0_6/constrained-2d-sketch.md §7 C1) — so they are a
+            // child frame, never folded in here.
             //
             // Whether the sketch's OWN name binds in the enclosing scope (the
             // fixture's `extrude(profile, length)` reads as if it does) is a
@@ -310,57 +268,42 @@ fn collect_body_frame_into(members: &[reify_ast::MemberDecl], frame: &mut Frame,
             MemberDecl::Sub(s) => {
                 frame.entry(s.name.clone()).or_insert(s.span);
             }
+            // The port's members are its own child scope, not folded upward.
             MemberDecl::Port(p) => {
                 frame.entry(p.name.clone()).or_insert(p.span);
-                // Port-internal members live in the port's own scope, not the
-                // enclosing entity's scope, so we do NOT fold them upward.
-                // The `walk_members_depth` arm for Port pushes a port-internal
-                // frame onto the stack before recursing, so lambda params
-                // inside a port member still see port-internal binders as a
-                // parent scope.
-            }
-            MemberDecl::GuardedGroup(g) => {
-                // Both branches register into the SAME parent frame as
-                // siblings (spec §6.4 — match-arm-style guarded decls
-                // are mutually-exclusive siblings, NOT a child scope).
-                // First-seen semantics (`entry().or_insert`) ensure the
-                // THEN-branch occurrence wins: the ELSE-branch recursive
-                // call is a no-op for any name already present in the
-                // frame. We do NOT flag intra-frame duplicates here —
-                // those belong to the existing duplicate-decl error path.
-                // Recurse so nested groups also fold into the same parent
-                // frame.
-                collect_body_frame_into(&g.members, frame, depth + 1);
-                collect_body_frame_into(&g.else_members, frame, depth + 1);
             }
             // The remaining variants do not contribute named binders to the
             // enclosing body's name-resolution scope.
             //
+            // A guarded group or match-arm group binds no name of its own;
+            // its sibling scopes fold in below.
+            //
             // For `ForallConnect`/`ForallConstraint`, the bound variable IS a
             // binder — but it is scoped to the forall body ONLY (a child frame
-            // built at the walk site in `walk_members_depth`), so it must NOT
-            // leak into this parent frame. They are folded into this group
-            // because the parent-frame contribution is identical (none); the
-            // child-frame construction lives in `walk_members_depth`.
-            //
-            // A future refactor that mistakenly inserts the forall variable
-            // into the parent frame here would silently broaden its lexical
-            // visibility — any maintainer touching this match must preserve
-            // the no-op behavior.
+            // built by `walk_forall_binder`), so it must NOT leak into this
+            // parent frame: inserting it here would silently broaden its
+            // lexical visibility.
             MemberDecl::Constraint(_)
             | MemberDecl::ConstraintInst(_)
+            | MemberDecl::PurposeApplication(_)
             | MemberDecl::Minimize(_)
             | MemberDecl::Maximize(_)
             | MemberDecl::AssociatedType(_)
             // Trait fn members do not contribute named binders to the enclosing
-            // body scope.  Fn compilation is deferred to task δ/ζ.
+            // body scope.
             | MemberDecl::Fn(_)
             | MemberDecl::Connect(_)
             | MemberDecl::Chain(_)
             | MemberDecl::MetaBlock(_)
             | MemberDecl::ForallConnect(_)
             | MemberDecl::ForallConstraint(_)
+            | MemberDecl::GuardedGroup(_)
             | MemberDecl::MatchArmDeclGroup(_) => {}
+        }
+        if opens_sibling_scopes(member) {
+            for scope in member.child_scopes() {
+                collect_body_frame_into(scope, frame, depth + 1);
+            }
         }
     }
 }
@@ -368,7 +311,7 @@ fn collect_body_frame_into(members: &[reify_ast::MemberDecl], frame: &mut Frame,
 /// Recurse through a member list, walking every expression-bearing position
 /// against the supplied frame stack.
 fn walk_members(
-    members: &[reify_ast::MemberDecl],
+    members: &[MemberDecl],
     frames: Option<&FrameStack>,
     diagnostics: &mut Vec<Diagnostic>,
 ) {
@@ -376,189 +319,80 @@ fn walk_members(
 }
 
 fn walk_members_depth(
-    members: &[reify_ast::MemberDecl],
+    members: &[MemberDecl],
     frames: Option<&FrameStack>,
     diagnostics: &mut Vec<Diagnostic>,
     depth: usize,
 ) {
-    use reify_ast::MemberDecl;
     if depth > reify_ast::MAX_MEMBER_NESTING_DEPTH {
         return;
     }
     for member in members {
-        match member {
-            // Walk the sketch body so shadow lints see its `let` values and
-            // bare relation expressions (constrained-2d-sketch α, task 5506).
-            // No frame is pushed: `collect_body_frame_into` deliberately
-            // contributes no binders for a sketch, so there is no sketch-local
-            // frame to push — a lambda param inside a sketch member is still
-            // checked against the ENCLOSING scopes, which is the conservative
-            // reading until γ defines sketch-local scoping.
-            MemberDecl::Sketch(s) => {
-                walk_members_depth(&s.members, frames, diagnostics, depth + 1);
+        walk_member_own_exprs(member, frames, diagnostics);
+        for scope in member.child_scopes() {
+            if opens_sibling_scopes(member) {
+                walk_members_depth(scope, frames, diagnostics, depth + 1);
+            } else {
+                walk_child_member_scope(scope, frames, diagnostics, depth + 1);
             }
-            // Walk relate-block relations so shadow lints see them (task δ 4384).
-            MemberDecl::Relate(r) => {
-                for rel in &r.relations {
-                    walk_expr(rel, frames, diagnostics);
-                }
-            }
-            MemberDecl::Param(p) => {
-                if let Some(default) = &p.default {
-                    walk_expr(default, frames, diagnostics);
-                }
-                if let Some(wc) = &p.where_clause {
-                    walk_expr(&wc.condition, frames, diagnostics);
-                }
-            }
-            MemberDecl::Let(l) => {
-                walk_expr(&l.value, frames, diagnostics);
-                if let Some(wc) = &l.where_clause {
-                    walk_expr(&wc.condition, frames, diagnostics);
-                }
-            }
-            MemberDecl::Constraint(c) => {
-                walk_expr(&c.expr, frames, diagnostics);
-                if let Some(wc) = &c.where_clause {
-                    walk_expr(&wc.condition, frames, diagnostics);
-                }
-            }
-            MemberDecl::ConstraintInst(c) => {
-                for (_arg_name, expr) in &c.args {
-                    // _arg_name belongs to the callee's parameter scope (the
-                    // referenced constraint def's param list); it is NOT a
-                    // binder in this scope. The argument expression IS
-                    // evaluated in this scope and must be walked.
-                    walk_expr(expr, frames, diagnostics);
-                }
-                if let Some(wc) = &c.where_clause {
-                    walk_expr(&wc.condition, frames, diagnostics);
-                }
-            }
-            MemberDecl::Sub(s) => {
-                for (_arg_name, expr) in &s.args {
-                    // _arg_name belongs to the callee's parameter scope (the
-                    // referenced structure's param list); it is NOT a binder
-                    // in this scope.
-                    walk_expr(expr, frames, diagnostics);
-                }
-                if let Some(wc) = &s.where_clause {
-                    walk_expr(&wc.condition, frames, diagnostics);
-                }
-            }
-            MemberDecl::Minimize(m) => {
-                walk_expr(&m.expr, frames, diagnostics);
-                if let Some(wc) = &m.where_clause {
-                    walk_expr(&wc.condition, frames, diagnostics);
-                }
-            }
-            MemberDecl::Maximize(m) => {
-                walk_expr(&m.expr, frames, diagnostics);
-                if let Some(wc) = &m.where_clause {
-                    walk_expr(&wc.condition, frames, diagnostics);
-                }
-            }
-            MemberDecl::GuardedGroup(g) => {
-                walk_expr(&g.condition, frames, diagnostics);
-                walk_members_depth(&g.members, frames, diagnostics, depth + 1);
-                walk_members_depth(&g.else_members, frames, diagnostics, depth + 1);
-            }
-            MemberDecl::Port(p) => {
-                if let Some(frame_expr) = &p.frame_expr {
-                    walk_expr(frame_expr, frames, diagnostics);
-                }
-                // Port has its own scope — build a port-internal frame from
-                // the port's own members and push it onto the stack before
-                // recursing, so lambda params inside a port member see the
-                // port-internal binders as a parent scope. (Without this,
-                // `port p { param q ; let f = |q| q }` would not detect the
-                // inner-lambda shadow.)
-                let port_frame = collect_body_frame(&p.members);
-                let port_stack = FrameStack {
-                    frame: &port_frame,
-                    parent: frames,
-                };
-                walk_members_depth(&p.members, Some(&port_stack), diagnostics, depth + 1);
-            }
-            MemberDecl::Connect(c) => {
-                walk_expr(&c.left.expr, frames, diagnostics);
-                walk_expr(&c.right.expr, frames, diagnostics);
-                for (_arg_name, expr) in &c.params {
-                    // _arg_name belongs to the callee's parameter scope; no
-                    // binding is introduced here.
-                    walk_expr(expr, frames, diagnostics);
-                }
-            }
-            MemberDecl::Chain(c) => {
-                for elem in &c.elements {
-                    walk_expr(elem, frames, diagnostics);
-                }
-            }
-            MemberDecl::ForallConnect(f) => {
-                walk_forall_binder(
-                    &f.variable,
-                    f.span,
-                    &f.collection,
-                    frames,
-                    diagnostics,
-                    |frames, diagnostics| {
-                        super::forall_walk::walk_forall_connect_body(&f.body, |expr| {
-                            walk_expr(expr, frames, diagnostics);
-                        });
-                    },
-                );
-            }
-            MemberDecl::ForallConstraint(f) => {
-                walk_forall_binder(
-                    &f.variable,
-                    f.span,
-                    &f.collection,
-                    frames,
-                    diagnostics,
-                    |frames, diagnostics| {
-                        super::forall_walk::walk_forall_constraint_body(&f.body, |expr| {
-                            walk_expr(expr, frames, diagnostics);
-                        });
-                    },
-                );
-            }
-            // Trait associated-fn bodies (task ζ 3941). ζ makes trait-fn bodies
-            // live (the dispatch path now compiles them), so the shadow lint
-            // walks each fn body as a CHILD scope of its params — mirroring the
-            // top-level `Declaration::Function` arm: a body let-binding that
-            // re-uses a param name shadows the param, and a lambda / quantifier
-            // inside the body sees the params (incl. the `self` receiver) as a
-            // parent scope. Param defaults are NOT walked (neutral-scope rule,
-            // consistent with the `Declaration::Function` arm). A bodyless
-            // required trait fn (`body: None`) has nothing to walk.
-            //
-            // NOTE: this `MemberDecl` match runs in parallel with the one in
-            // `dot_chain_lint.rs::walk_members`; a newly added expression-bearing
-            // member kind must be handled in both. Unifying the two walkers is a
-            // larger refactor (the two carry different scope-frame state) and is
-            // intentionally out of scope here.
-            MemberDecl::Fn(f) => {
-                if let Some(body) = &f.body {
-                    walk_child_scope_body(
-                        f.params.iter().map(|p| (p.name.clone(), p.span)),
-                        body.let_bindings.iter().map(|l| (l.name.clone(), l.span)),
-                        |body_stack, diagnostics| {
-                            for l in &body.let_bindings {
-                                walk_expr(&l.value, Some(body_stack), diagnostics);
-                                if let Some(wc) = &l.where_clause {
-                                    walk_expr(&wc.condition, Some(body_stack), diagnostics);
-                                }
-                            }
-                            walk_expr(&body.result_expr, Some(body_stack), diagnostics);
-                        },
-                        diagnostics,
-                    );
-                }
-            }
-            MemberDecl::AssociatedType(_)
-            | MemberDecl::MetaBlock(_)
-            | MemberDecl::MatchArmDeclGroup(_) => {}
         }
+    }
+}
+
+/// Walk a member list that is a CHILD scope of `frames`: its own declarations
+/// shadow the names visible from its parents (spec §8.5), and its expressions
+/// see it as the innermost frame.
+fn walk_child_member_scope(
+    scope: &[MemberDecl],
+    frames: Option<&FrameStack>,
+    diagnostics: &mut Vec<Diagnostic>,
+    depth: usize,
+) {
+    let frame = child_scope_frame(collect_body_frame(scope), frames, diagnostics);
+    let stack = FrameStack {
+        frame: &frame,
+        parent: frames,
+    };
+    walk_members_depth(scope, Some(&stack), diagnostics, depth);
+}
+
+/// Walk the expressions `member` carries itself, which
+/// [`MemberDecl::for_each_direct_expr`] enumerates, except that a `forall`
+/// statement binds its variable over everything but its collection and a fn
+/// opens its own parameter scope.
+fn walk_member_own_exprs(
+    member: &MemberDecl,
+    frames: Option<&FrameStack>,
+    diagnostics: &mut Vec<Diagnostic>,
+) {
+    match member {
+        MemberDecl::ForallConnect(ForallConnectDecl {
+            variable,
+            collection,
+            span,
+            ..
+        })
+        | MemberDecl::ForallConstraint(ForallConstraintDecl {
+            variable,
+            collection,
+            span,
+            ..
+        }) => walk_forall_binder(
+            variable,
+            *span,
+            collection,
+            frames,
+            diagnostics,
+            |frames, diagnostics| {
+                member.for_each_direct_expr(&mut |expr| {
+                    if !std::ptr::eq(expr, collection) {
+                        walk_expr(expr, frames, diagnostics);
+                    }
+                });
+            },
+        ),
+        MemberDecl::Fn(f) => walk_fn(f, diagnostics),
+        _ => member.for_each_direct_expr(&mut |expr| walk_expr(expr, frames, diagnostics)),
     }
 }
 
@@ -573,14 +407,9 @@ fn walk_expr_depth(
     diagnostics: &mut Vec<Diagnostic>,
     depth: usize,
 ) {
-    if depth > MAX_EXPR_DEPTH {
-        debug_assert!(
-            false,
-            "shadow_lint walk_expr_depth exceeded MAX_EXPR_DEPTH = {} (depth = {}); \
-             shadow lint coverage truncated at this subtree — likely upstream parser \
-             bug or fuzzer input producing pathologically deep AST",
-            MAX_EXPR_DEPTH, depth
-        );
+    // Past the shared cap the lint stops silently; for compiled expressions the
+    // compiler's guard reports E_EXPR_NESTING_TOO_DEEP.
+    if depth > MAX_COMPILE_RECURSION_DEPTH {
         return;
     }
     let next = depth + 1;
@@ -624,169 +453,55 @@ fn walk_expr_depth(
             };
             walk_expr_depth(predicate, Some(&new_stack), diagnostics, next);
         }
-        ExprKind::BinOp { left, right, .. } => {
-            walk_expr_depth(left, frames, diagnostics, next);
-            walk_expr_depth(right, frames, diagnostics, next);
-        }
-        ExprKind::UnOp { operand, .. } => walk_expr_depth(operand, frames, diagnostics, next),
-        ExprKind::FunctionCall { args, .. } => {
-            for a in args {
-                walk_expr_depth(a, frames, diagnostics, next);
-            }
-        }
-        ExprKind::MemberAccess { object, .. } => {
-            walk_expr_depth(object, frames, diagnostics, next);
-        }
-        ExprKind::Conditional {
-            condition,
-            then_branch,
-            else_branch,
-        } => {
-            walk_expr_depth(condition, frames, diagnostics, next);
-            walk_expr_depth(then_branch, frames, diagnostics, next);
-            walk_expr_depth(else_branch, frames, diagnostics, next);
-        }
-        ExprKind::ListLiteral(elems) | ExprKind::SetLiteral(elems) => {
-            for e in elems {
-                walk_expr_depth(e, frames, diagnostics, next);
-            }
-        }
-        ExprKind::MapLiteral(entries) => {
-            for (k, v) in entries {
-                walk_expr_depth(k, frames, diagnostics, next);
-                walk_expr_depth(v, frames, diagnostics, next);
-            }
-        }
-        ExprKind::IndexAccess { object, index } => {
-            walk_expr_depth(object, frames, diagnostics, next);
-            walk_expr_depth(index, frames, diagnostics, next);
-        }
-        ExprKind::Match { discriminant, arms } => {
-            walk_expr_depth(discriminant, frames, diagnostics, next);
-            for arm in arms {
-                walk_expr_depth(&arm.body, frames, diagnostics, next);
-            }
-        }
-        ExprKind::AdHocSelector { base, args, .. } => {
-            walk_expr_depth(base, frames, diagnostics, next);
-            for a in args {
-                walk_expr_depth(a, frames, diagnostics, next);
-            }
-        }
-        ExprKind::QualifiedAccess { qualifier, .. } => {
-            walk_expr_depth(qualifier, frames, diagnostics, next);
-        }
-        ExprKind::InstanceQualifiedAccess { object, qualified } => {
-            walk_expr_depth(object, frames, diagnostics, next);
-            walk_expr_depth(qualified, frames, diagnostics, next);
-        }
-        ExprKind::Range { lower, upper, .. } => {
-            if let Some(l) = lower {
-                walk_expr_depth(l, frames, diagnostics, next);
-            }
-            if let Some(u) = upper {
-                walk_expr_depth(u, frames, diagnostics, next);
-            }
-        }
-        ExprKind::TraitMethodCall { object, args, .. } => {
-            walk_expr_depth(object, frames, diagnostics, next);
-            for a in args {
-                walk_expr_depth(a, frames, diagnostics, next);
-            }
-        }
-        ExprKind::TraitStaticCall { args, .. } => {
-            for a in args {
-                walk_expr_depth(a, frames, diagnostics, next);
-            }
-        }
-        // VariantConstruct — recurse into field value exprs.
-        // α binds no new names (no binders), so no shadow-frame is opened.
-        ExprKind::VariantConstruct { fields, .. } => {
-            for (_, v) in fields {
-                walk_expr_depth(v, frames, diagnostics, next);
-            }
-        }
-        // InterpolatedString — recurse into each Hole expr; Literal parts are leaves.
-        ExprKind::InterpolatedString(parts) => {
-            for part in parts {
-                if let reify_ast::StringPart::Hole(e) = part {
-                    walk_expr_depth(e, frames, diagnostics, next);
-                }
-            }
-        }
-        // `auto(seed = …, …)` params carry value expressions; recurse into each
-        // under the current frames so a shadowing ident used inside a param value
-        // is still checked against enclosing scopes (geometric-relations δ, 4384).
-        // α binds no new names, so no shadow-frame is opened.
-        ExprKind::Auto { params, .. } => {
-            for (_, v) in params {
-                walk_expr_depth(v, frames, diagnostics, next);
-            }
-        }
-        // Leaf expressions — no children.
-        ExprKind::NumberLiteral { .. }
-        | ExprKind::QuantityLiteral { .. }
-        | ExprKind::StringLiteral(_)
-        | ExprKind::BoolLiteral(_)
-        | ExprKind::Ident(_)
-        | ExprKind::EnumAccess { .. }
-        | ExprKind::Undef => {}
+        // Every other expression binds no name, so its children are walked
+        // under the current frames. A match arm's variant-bind pattern is not
+        // modelled as a binder.
+        _ => expr.for_each_child(&mut |child| walk_expr_depth(child, frames, diagnostics, next)),
     }
 }
 
-/// Common scope-management for the `Declaration::Function` and
-/// `Declaration::Purpose` arms of [`walk_declaration`] (spec §8.5):
-///
-/// 1. Build a **params frame** from `params` and wrap it in a [`FrameStack`]
-///    with no parent.
-/// 2. Iterate `body_names`; for each `(name, span)` that collides with a name
-///    visible from `params_stack`, emit a [`push_shadow_diagnostic`] warning
-///    and insert the name into the **body frame** (so later body names can
-///    shadow each other, but not the param they just shadowed — that first
-///    shadow is already recorded).
-/// 3. Build a `body_stack` with `parent = Some(&params_stack)` and invoke
-///    `walk_body` with it so all expressions inside the body are walked under
-///    both scopes.
-///
-/// Both iterators are generic (`impl IntoIterator`) so the Function call site
-/// can forward its native `Vec`-backed `.iter().map(…)` and the Purpose call
-/// site can forward the `HashMap`'s `.into_iter()` — no intermediate
-/// allocations, and each arm's native iteration order is preserved (spec §8.5,
-/// design decision #3 in task 2499).
-///
-/// Extracted to consolidate the duplicated fn/purpose-body scaffolding in a
-/// single edit site, mirroring the [`walk_forall_binder`] pattern for
-/// `ForallConnect`/`ForallConstraint`.
+/// Common scope-management for fn and purpose bodies (spec §8.5): build a
+/// params frame with no parent, build the body frame from `body_names` as a
+/// child scope of it (see [`child_scope_frame`]), and invoke `walk_body` under
+/// both.
 fn walk_child_scope_body(
     params: impl IntoIterator<Item = (String, SourceSpan)>,
     body_names: impl IntoIterator<Item = (String, SourceSpan)>,
     walk_body: impl FnOnce(&FrameStack, &mut Vec<Diagnostic>),
     diagnostics: &mut Vec<Diagnostic>,
 ) {
-    // Build params scope.
-    let mut params_frame: Frame = HashMap::new();
-    for (name, span) in params {
-        params_frame.insert(name, span);
-    }
+    let params_frame: Frame = params.into_iter().collect();
     let params_stack = FrameStack {
         frame: &params_frame,
         parent: None,
     };
-
-    // Build body scope, emitting a Shadowing warning for each param collision.
-    let mut body_frame: Frame = HashMap::new();
-    for (name, span) in body_names {
-        if let Some(parent_span) = params_stack.lookup(&name) {
-            push_shadow_diagnostic(diagnostics, &name, span, parent_span);
-        }
-        body_frame.insert(name, span);
-    }
+    let body_frame = child_scope_frame(body_names, Some(&params_stack), diagnostics);
     let body_stack = FrameStack {
         frame: &body_frame,
         parent: Some(&params_stack),
     };
-
     walk_body(&body_stack, diagnostics);
+}
+
+/// The frame of a child scope declaring `names`, after emitting a Shadowing
+/// warning for each of them already visible from `parents` (spec §8.5), in
+/// source order so the diagnostics are deterministic. A name declared twice
+/// keeps its later span.
+fn child_scope_frame(
+    names: impl IntoIterator<Item = (String, SourceSpan)>,
+    parents: Option<&FrameStack>,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> Frame {
+    let mut names: Vec<_> = names.into_iter().collect();
+    names.sort_by_key(|(_, span)| span.start);
+    let mut frame: Frame = HashMap::new();
+    for (name, span) in names {
+        if let Some(parent_span) = parents.and_then(|p| p.lookup(&name)) {
+            push_shadow_diagnostic(diagnostics, &name, span, parent_span);
+        }
+        frame.insert(name, span);
+    }
+    frame
 }
 
 /// Common scope-management for both `MemberDecl::ForallConnect` and
@@ -872,4 +587,74 @@ fn push_shadow_diagnostic(
             "originally declared here",
         )),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::recursion_guard::MAX_COMPILE_RECURSION_DEPTH as CAP;
+    use crate::recursion_guard::test_support::{NestingArm, on_tokio_worker_stack};
+
+    /// Every recursion arm of `walk_expr_depth` forwards both `depth + 1` and the
+    /// enclosing frames, and the lint covers nesting up to the shared compile cap
+    /// and stops silently past it: a lambda shadowing an enclosing lambda's `x`,
+    /// nested so it sits AT the cap, is reported; one level deeper it is
+    /// skipped. Runs on a 2 MiB stack, the GUI's compile stack.
+    #[test]
+    fn shadowing_lambda_is_linted_at_the_nesting_cap_and_skipped_past_it_for_every_arm() {
+        fn lambda_over_x(body: Expr) -> Expr {
+            let span = body.span;
+            Expr {
+                kind: ExprKind::Lambda {
+                    params: vec![reify_ast::LambdaParam {
+                        name: "x".into(),
+                        type_expr: None,
+                        span,
+                    }],
+                    body: Box::new(body),
+                },
+                span,
+            }
+        }
+
+        /// `|x| <layers of arm> (|x| x)`: the outer lambda is the root at depth 0,
+        /// so the layers start at depth 1 and the shadowing lambda sits at `depth`.
+        fn shadow_count(arm: NestingArm, depth: usize) -> usize {
+            let shadowing = lambda_over_x(Expr {
+                kind: ExprKind::Ident("x".into()),
+                span: SourceSpan::empty(0),
+            });
+            let root = lambda_over_x(arm.nest_at_depth(shadowing, depth - 1));
+            let mut diagnostics: Vec<Diagnostic> = Vec::new();
+            walk_expr(&root, None, &mut diagnostics);
+            assert!(
+                diagnostics
+                    .iter()
+                    .all(|d| d.code == Some(DiagnosticCode::Shadowing)),
+                "arm {arm:?} with the shadowing lambda at depth {depth} emitted a \
+                 non-Shadowing diagnostic: {diagnostics:?}"
+            );
+            diagnostics.len()
+        }
+
+        on_tokio_worker_stack(|| {
+            for &arm in NestingArm::ALL {
+                assert_eq!(
+                    shadow_count(arm, CAP),
+                    1,
+                    "arm {arm:?}: a shadowing lambda at depth {CAP} sits at the cap and \
+                     must be linted — zero means this arm lost the enclosing frames or \
+                     over-counted depth"
+                );
+                assert_eq!(
+                    shadow_count(arm, CAP + 1),
+                    0,
+                    "arm {arm:?}: a shadowing lambda at depth {} sits past the cap and \
+                     must be skipped — a non-zero count means this arm did not forward \
+                     depth + 1",
+                    CAP + 1
+                );
+            }
+        });
+    }
 }

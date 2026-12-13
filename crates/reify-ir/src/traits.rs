@@ -79,8 +79,13 @@ pub struct EnumDef {
     /// Empty for non-generic enums (INV-6); reuses the IR [`TypeParam`] struct
     /// (the identical type that [`TraitDef::type_params`] uses — INV-1, no
     /// enum-specific type).  Lowered from [`reify_ast::TypeParamDecl`] via
-    /// `convert_type_params` in `pre_pass.rs`.
+    /// `convert_type_params`: seeded in `pre_pass.rs` and re-lowered under the
+    /// module's local-enum shadow in `enums_phase.rs`.
     pub type_params: Vec<TypeParam>,
+    /// The declaration's `pub` marker. The resolution environment's import
+    /// surface reads it: a direct import exposes only its `pub` enums (PRD
+    /// resolution-unification D-5). Synthetic and builtin enums are `true`.
+    pub is_pub: bool,
 }
 
 /// A reference to a trait, optionally with type arguments.

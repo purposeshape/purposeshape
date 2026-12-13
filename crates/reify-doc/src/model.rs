@@ -2,9 +2,12 @@
 //!
 //! All types here are serde-serializable value objects with no dependency on
 //! `reify-compiler`, `reify-syntax`, or `reify-types`. String fields carry
-//! rendered/printable representations rather than typed AST nodes.
+//! rendered/printable representations rather than typed AST nodes; fields
+//! holding an expression carry an [`ExprText`].
 
 use serde::{Deserialize, Serialize};
+
+use crate::expr_text::ExprText;
 
 /// Root documentation model for a set of compiled Reify modules.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -27,8 +30,10 @@ pub struct ModuleDoc {
     pub annotations: Vec<AnnotationDoc>,
     /// Module-level pragmas.
     pub pragmas: Vec<PragmaDoc>,
-    /// Cross-reference data for this module (referenced modules / items / traits).
-    /// Populated by the lowering slice; absent in serialized JSON from earlier slices.
+    /// Reserved per-module cross-reference slot. `build_doc_model` never
+    /// populates it (always `ModuleCrossRefs::default()`); the formatters'
+    /// cross-reference data is [`crate::cross_refs::CrossRefs`], built by
+    /// `reify_doc_build::cross_refs::build_cross_refs`.
     pub cross_refs: ModuleCrossRefs,
 }
 
@@ -60,9 +65,9 @@ pub struct PragmaDoc {
 
 /// Documentation for a parameter declaration on a structure or occurrence.
 ///
-/// Field values are rendered/printable strings — `type_repr` holds a textual
-/// rendering of the parameter's type (e.g. `"Length"`), and `default_repr`
-/// holds a rendering of the default expression if present.
+/// `type_repr` holds a textual rendering of the parameter's type (e.g.
+/// `"Length"`), `dimension` the base dimensions of the single quantity that
+/// type carries, and `default_repr` the default expression's text if present.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ParamDoc {
@@ -72,8 +77,12 @@ pub struct ParamDoc {
     pub doc: Option<String>,
     /// Rendered type of the parameter (e.g. `"Length"`, `"Voltage"`).
     pub type_repr: String,
-    /// Rendered default value expression, if any.
-    pub default_repr: Option<String>,
+    /// The base dimensions of the single quantity the parameter's type
+    /// carries, in words (e.g. `"length · mass / time^2"`); `None` when it
+    /// carries none.  reify-doc-build's `dimension_of` decides per type.
+    pub dimension: Option<String>,
+    /// The default value expression, if the parameter declares one.
+    pub default_repr: Option<ExprText>,
     /// Annotations attached to this parameter declaration.
     pub annotations: Vec<AnnotationDoc>,
 }
@@ -84,6 +93,11 @@ pub struct ParamDoc {
 pub struct PortDoc {
     /// Port name.
     pub name: String,
+    /// The port's domain (e.g. `"mechanical"`): the std.ports domain trait(s)
+    /// its type refines; `None` when it refines no domain trait, or when its
+    /// trait is not visible to the doc build (a trait from an imported non-std
+    /// module).
+    pub kind: Option<String>,
     /// Direction of the port (e.g. `"in"`, `"out"`, `"inout"`).
     pub direction: String,
     /// Rendered type name for the port interface (e.g. `"Power"`, `"Signal"`).
@@ -98,8 +112,8 @@ pub struct PortDoc {
 pub struct ConstraintDoc {
     /// Optional user-given label for the constraint.
     pub label: Option<String>,
-    /// Rendered constraint expression (e.g. `"voltage >= 3.0 V && voltage <= 5.5 V"`).
-    pub expr_repr: String,
+    /// The constraint expression (e.g. `voltage >= 3.0 V && voltage <= 5.5 V`).
+    pub expr_repr: ExprText,
     /// Annotations attached to this constraint.
     pub annotations: Vec<AnnotationDoc>,
     /// 1-indexed source line number of the constraint, if known.
@@ -118,31 +132,37 @@ pub struct SubComponentDoc {
     pub name: String,
     /// Name of the structure or occurrence being instantiated.
     pub structure_name: String,
-    /// Rendered argument expressions passed to the sub-component (e.g. `["flash = 512 kB"]`).
-    pub args: Vec<String>,
+    /// Arguments passed to the sub-component, in source order.
+    pub args: Vec<SubComponentArgDoc>,
     /// Annotations attached to this sub-component instantiation.
     pub annotations: Vec<AnnotationDoc>,
 }
 
-/// Documentation for a realization block on a topology template.
-///
-/// A realization describes how abstract topology maps to a concrete view
-/// (e.g. schematic placement, layout, simulation). `op_summaries` holds
-/// one rendered string per operation inside the realization body.
+/// One named argument of a sub-component instantiation (e.g. `flash: 512 kB`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SubComponentArgDoc {
+    /// The argument's parameter name.
+    pub name: String,
+    /// The argument's value expression.
+    pub value: ExprText,
+}
+
+/// Documentation for a geometry realization on a topology template.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct RealizationDoc {
-    /// Realization name (e.g. `"SchematicView"`, `"PCBLayout"`).
+    /// Realization name: the `let` or `param` binding it was lowered from.
     pub name: String,
-    /// Rendered summaries of each operation in the realization body.
-    pub op_summaries: Vec<String>,
+    /// The value text of the declaration the realization was lowered from.
+    pub value: ExprText,
 }
 
-/// Cross-reference information gathered for a module or item.
+/// Reserved schema for per-module cross-reference information.
 ///
-/// Populated by later slices (the lowering pass from `CompiledModule`).
-/// In slice 1 the type exists solely so downstream crates can take a
-/// dependency on the schema without needing to wait for the lowering pass.
+/// Nothing populates it: `build_doc_model` always leaves
+/// `ModuleDoc.cross_refs` at its default. The cross-reference data the
+/// formatters render is [`crate::cross_refs::CrossRefs`].
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ModuleCrossRefs {
@@ -246,13 +266,13 @@ pub enum ItemKind {
     Field {
         /// Rendered field type (e.g. `"Voltage"`).
         type_repr: String,
-        /// Rendered default value expression, if any.
-        default_repr: Option<String>,
+        /// The default value expression, if any.
+        default_repr: Option<ExprText>,
     },
     /// A `purpose` (objective/optimization) declaration.
     Purpose {
-        /// Rendered objective expression.
-        expr_repr: String,
+        /// The objective expression.
+        expr_repr: ExprText,
         /// Optimization direction, e.g. `"minimize"` or `"maximize"`.
         direction: String,
     },
@@ -298,8 +318,8 @@ pub enum ItemKind {
     },
     /// A named constraint definition.
     ConstraintDef {
-        /// Rendered constraint expression.
-        expr_repr: String,
+        /// The constraint expression.
+        expr_repr: ExprText,
     },
 }
 
@@ -491,37 +511,99 @@ mod tests {
             name: "width".to_string(),
             doc: Some("Width of the component.".to_string()),
             type_repr: "Length".to_string(),
-            default_repr: Some("100 mm".to_string()),
+            dimension: Some("length".to_string()),
+            default_repr: Some(ExprText::Source("100 mm".into())),
             annotations: vec![AnnotationDoc {
                 name: "units".to_string(),
                 args: vec!["mm".to_string()],
             }],
         };
         let json = serde_json::to_string(&param).expect("serialize");
+        assert!(json.contains(r#""dimension":"length""#), "dimension in JSON: {json}");
         let back: ParamDoc = serde_json::from_str(&json).expect("deserialize");
         assert_eq!(param, back);
         assert_eq!(back.annotations.len(), 1);
+    }
+
+    /// A quantity-free parameter still carries the key, as `null`: the crate
+    /// never skips a field, so the JSON shape stays uniform.
+    #[test]
+    fn param_doc_serde_round_trip_without_dimension() {
+        let param = ParamDoc {
+            name: "on".to_string(),
+            doc: None,
+            type_repr: "Bool".to_string(),
+            dimension: None,
+            default_repr: None,
+            annotations: vec![],
+        };
+        let json = serde_json::to_string(&param).expect("serialize");
+        assert!(json.contains(r#""dimension":null"#), "null dimension in JSON: {json}");
+        let back: ParamDoc = serde_json::from_str(&json).expect("deserialize");
+        assert_eq!(param, back);
+    }
+
+    /// Forward-compat guard: JSON written before `dimension` existed decodes
+    /// with `dimension == None`.
+    #[test]
+    fn param_doc_deserializes_without_dimension() {
+        let legacy_json = r#"{"name":"width","doc":null,"type_repr":"Length","default_repr":"100 mm","annotations":[]}"#;
+        let p: ParamDoc = serde_json::from_str(legacy_json).expect("deserialize legacy");
+        assert_eq!(p.name, "width");
+        assert_eq!(p.type_repr, "Length");
+        assert_eq!(p.default_repr, Some(ExprText::Source("100 mm".into())));
+        assert_eq!(p.dimension, None);
     }
 
     #[test]
     fn port_doc_serde_round_trip() {
         let port = PortDoc {
             name: "power_in".to_string(),
+            kind: Some("mechanical".to_string()),
             direction: "in".to_string(),
             type_name: "Power".to_string(),
             members: vec!["voltage".to_string(), "current".to_string()],
         };
         let json = serde_json::to_string(&port).expect("serialize");
+        assert!(json.contains(r#""kind":"mechanical""#), "kind in JSON: {json}");
         let back: PortDoc = serde_json::from_str(&json).expect("deserialize");
         assert_eq!(port, back);
         assert_eq!(back.members.len(), 2);
+    }
+
+    /// A port of no known domain still carries the key, as `null`.
+    #[test]
+    fn port_doc_serde_round_trip_without_kind() {
+        let port = PortDoc {
+            name: "frame".to_string(),
+            kind: None,
+            direction: "".to_string(),
+            type_name: "LocatedPort".to_string(),
+            members: vec![],
+        };
+        let json = serde_json::to_string(&port).expect("serialize");
+        assert!(json.contains(r#""kind":null"#), "null kind in JSON: {json}");
+        let back: PortDoc = serde_json::from_str(&json).expect("deserialize");
+        assert_eq!(port, back);
+    }
+
+    /// Forward-compat guard: JSON written before `kind` existed decodes with
+    /// `kind == None`.
+    #[test]
+    fn port_doc_deserializes_without_kind() {
+        let legacy_json = r#"{"name":"power_in","direction":"in","type_name":"Power","members":["voltage"]}"#;
+        let p: PortDoc = serde_json::from_str(legacy_json).expect("deserialize legacy");
+        assert_eq!(p.name, "power_in");
+        assert_eq!(p.direction, "in");
+        assert_eq!(p.members, vec!["voltage".to_string()]);
+        assert_eq!(p.kind, None);
     }
 
     #[test]
     fn constraint_doc_serde_round_trip() {
         let constraint = ConstraintDoc {
             label: Some("voltage_range".to_string()),
-            expr_repr: "voltage >= 3.0 V && voltage <= 5.5 V".to_string(),
+            expr_repr: ExprText::Source("voltage >= 3.0 V && voltage <= 5.5 V".into()),
             annotations: vec![],
             line: None,
         };
@@ -536,7 +618,7 @@ mod tests {
     fn constraint_doc_serde_round_trip_with_line() {
         let constraint = ConstraintDoc {
             label: Some("len_ge_diam".to_string()),
-            expr_repr: "length >= diameter".to_string(),
+            expr_repr: ExprText::Source("length >= diameter".into()),
             annotations: vec![],
             line: Some(42),
         };
@@ -549,13 +631,14 @@ mod tests {
 
     /// Forward-compat guard: legacy JSON without the `line` field must still
     /// deserialize, with `line` defaulting to `None` via the struct-level
-    /// `#[serde(default)]`.
+    /// `#[serde(default)]`, and its string-form `expr_repr` decodes as
+    /// source text.
     #[test]
     fn constraint_doc_deserializes_without_line() {
         let legacy_json = r#"{"label":"voltage_range","expr_repr":"v <= 5.5 V","annotations":[]}"#;
         let c: ConstraintDoc = serde_json::from_str(legacy_json).expect("deserialize legacy");
         assert_eq!(c.label.as_deref(), Some("voltage_range"));
-        assert_eq!(c.expr_repr, "v <= 5.5 V");
+        assert_eq!(c.expr_repr, ExprText::Source("v <= 5.5 V".into()));
         assert!(c.annotations.is_empty());
         assert_eq!(c.line, None);
     }
@@ -565,7 +648,10 @@ mod tests {
         let sub = SubComponentDoc {
             name: "cpu".to_string(),
             structure_name: "MCU".to_string(),
-            args: vec!["flash = 512 kB".to_string()],
+            args: vec![SubComponentArgDoc {
+                name: "flash".to_string(),
+                value: ExprText::Source("512 kB".into()),
+            }],
             annotations: vec![AnnotationDoc {
                 name: "supplier".to_string(),
                 args: vec!["\"STMicro\"".to_string()],
@@ -580,16 +666,12 @@ mod tests {
     #[test]
     fn realization_doc_serde_round_trip() {
         let real = RealizationDoc {
-            name: "SchematicView".to_string(),
-            op_summaries: vec![
-                "place cpu at (10, 20)".to_string(),
-                "route power_in -> cpu.vcc".to_string(),
-            ],
+            name: "body".to_string(),
+            value: ExprText::Source("cylinder(r, h)".into()),
         };
         let json = serde_json::to_string(&real).expect("serialize");
         let back: RealizationDoc = serde_json::from_str(&json).expect("deserialize");
         assert_eq!(real, back);
-        assert_eq!(back.op_summaries.len(), 2);
     }
 
     #[test]
@@ -614,18 +696,20 @@ mod tests {
                     name: "width".to_string(),
                     doc: None,
                     type_repr: "Length".to_string(),
-                    default_repr: Some("100 mm".to_string()),
+                    dimension: Some("length".to_string()),
+                    default_repr: Some(ExprText::Source("100 mm".into())),
                     annotations: vec![],
                 }],
                 ports: vec![PortDoc {
                     name: "pwr".to_string(),
+                    kind: Some("electrical".to_string()),
                     direction: "in".to_string(),
                     type_name: "Power".to_string(),
                     members: vec![],
                 }],
                 constraints: vec![ConstraintDoc {
                     label: None,
-                    expr_repr: "width > 0 mm".to_string(),
+                    expr_repr: ExprText::Source("width > 0 mm".into()),
                     annotations: vec![],
                     line: None,
                 }],
@@ -636,8 +720,8 @@ mod tests {
                     annotations: vec![],
                 }],
                 realizations: vec![RealizationDoc {
-                    name: "Schematic".to_string(),
-                    op_summaries: vec!["place cpu".to_string()],
+                    name: "body".to_string(),
+                    value: ExprText::Source("box(1mm, 2mm, 3mm)".into()),
                 }],
                 meta: vec![("version".to_string(), "1.0".to_string())],
             },
@@ -767,7 +851,7 @@ mod tests {
                 ItemDoc {
                     header: hdr("minimize_area", false),
                     kind: ItemKind::Purpose {
-                        expr_repr: "total_area".to_string(),
+                        expr_repr: ExprText::Source("total_area".into()),
                         direction: "minimize".to_string(),
                     },
                 },
@@ -781,7 +865,7 @@ mod tests {
                 ItemDoc {
                     header: hdr("voltage_safe", true),
                     kind: ItemKind::ConstraintDef {
-                        expr_repr: "v <= 5.5 V".to_string(),
+                        expr_repr: ExprText::Source("v <= 5.5 V".into()),
                     },
                 },
             ],
@@ -886,7 +970,7 @@ mod tests {
                 ItemDoc {
                     header: hdr("P"),
                     kind: ItemKind::Purpose {
-                        expr_repr: "cost".into(),
+                        expr_repr: ExprText::Source("cost".into()),
                         direction: "minimize".into(),
                     },
                 },
@@ -923,7 +1007,7 @@ mod tests {
                 ItemDoc {
                     header: hdr("C"),
                     kind: ItemKind::ConstraintDef {
-                        expr_repr: "x > 0".into(),
+                        expr_repr: ExprText::Source("x > 0".into()),
                     },
                 },
                 "constraint_def",
@@ -1107,7 +1191,7 @@ mod tests {
             ItemDoc {
                 header: hdr("P"),
                 kind: ItemKind::Purpose {
-                    expr_repr: "cost".into(),
+                    expr_repr: ExprText::Source("cost".into()),
                     direction: "minimize".into(),
                 },
             },
@@ -1132,7 +1216,7 @@ mod tests {
             ItemDoc {
                 header: hdr("C"),
                 kind: ItemKind::ConstraintDef {
-                    expr_repr: "x > 0".into(),
+                    expr_repr: ExprText::Source("x > 0".into()),
                 },
             },
         ]

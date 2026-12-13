@@ -1,0 +1,5 @@
+module main
+import liba
+fn helper(x: Real) -> Real { x * 1000.0 }
+@test_eval(helper(3.0)) structure def Mine { param d : Real = 0 }
+structure def H { sub m = Mine() }

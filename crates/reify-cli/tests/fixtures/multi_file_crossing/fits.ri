@@ -1,0 +1,3 @@
+module fits
+
+pub enum FitClass { Clearance, Transition, Interference }

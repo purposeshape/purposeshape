@@ -1,4 +1,4 @@
-use crate::git_env::sanitize;
+use reify_git_env::sanitize;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -20,14 +20,15 @@ fn build_audit_command(script: &Path, scope: &str, repo_root: &Path) -> Command 
 /// scope.
 ///
 /// [`run_orphan_audit`]'s `Option<serde_json::Value>` return collapses
-/// `ExcludedScope` and `EnvUnavailable` to `None`, so every existing call
-/// site's `let Some(..) else { return; }`/`else { return; }` shape keeps
-/// compiling and behaving identically.
+/// `ExcludedScope`, and `EnvUnavailable` unless [`REQUIRE_ORPHAN_AUDIT_VAR`] is
+/// set, to `None`, so every existing call site's
+/// `let Some(..) else { return; }`/`else { return; }` shape keeps compiling.
 ///
 /// Deliberately module-private rather than re-exported: as of task 5698 no
 /// caller needs to discriminate a legitimate skip from a hard failure — all
 /// 9 existing external call sites use [`run_orphan_audit`] and tolerate both
-/// as `None` — so this finer-grained outcome type stays private (reachable
+/// as `None` (`EnvUnavailable` only while [`REQUIRE_ORPHAN_AUDIT_VAR`] is
+/// unset) — so this finer-grained outcome type stays private (reachable
 /// from this module's own tests via `use super::*`) until a real external
 /// consumer appears. Promote it and `run_orphan_audit_detailed` back to
 /// `pub` at that point rather than speculatively ahead of one.
@@ -40,8 +41,8 @@ enum OrphanAudit {
     /// empty stdout. Carries the [`SkipNote`] [`run_orphan_audit`] prints.
     ExcludedScope(SkipNote),
     /// The environment cannot satisfy the script's prerequisites (missing
-    /// `python3`/`git`, the script itself absent, or `repo_root` not inside a
-    /// git work tree). Carries the [`SkipNote`] [`run_orphan_audit`] prints.
+    /// `python3`/`git`, or `repo_root` not inside a git work tree). Carries
+    /// the [`SkipNote`] [`run_orphan_audit`] prints.
     EnvUnavailable(SkipNote),
 }
 
@@ -50,6 +51,22 @@ enum OrphanAudit {
 /// process's stderr to such a skip matches the string this module actually
 /// produces, not a copy of it.
 pub const ORPHAN_AUDIT_SKIP_MARKER: &str = "skipping orphan audit";
+
+/// The environment variable that makes an environment skip a failure: when it
+/// is set (non-empty and not `0`), [`run_orphan_audit`] panics where it would
+/// otherwise skip because the environment cannot run the audit.
+/// `scripts/reify_verify/environment.py` exports it for every verify role.
+pub const REQUIRE_ORPHAN_AUDIT_VAR: &str = "REIFY_REQUIRE_ORPHAN_AUDIT";
+
+fn orphan_audit_required() -> bool {
+    required_from(std::env::var(REQUIRE_ORPHAN_AUDIT_VAR).ok().as_deref())
+}
+
+/// Whether a [`REQUIRE_ORPHAN_AUDIT_VAR`] value requires the audit: set,
+/// non-empty and not `0`.
+fn required_from(value: Option<&str>) -> bool {
+    value.is_some_and(|v| !v.is_empty() && v != "0")
+}
 
 /// Why [`run_orphan_audit`] declined to return an envelope for `scope`,
 /// rendered as the one stderr line it prints — so every skip, whichever
@@ -89,7 +106,12 @@ impl std::fmt::Display for SkipNote {
 /// reaches for whenever a value genuinely cannot be single-sourced across a
 /// language boundary — and it is the last resort, not the default: where a
 /// value CAN be single-sourced it should be, as [`sanitize`]'s own move into
-/// `crate::git_env` did.
+/// [`reify_git_env`] did.
+///
+/// The exclusion's premise — an excluded crate's publics are reached only from
+/// test code — is kept true by the `reify-test-support-is-dev-only` crate rule
+/// in `scripts/crate-strata.json`; `exclude_crates_are_dev_only_under_a_crate_strata_rule`
+/// ties every entry here to such a rule.
 const EXCLUDE_CRATES: &[&str] = &["reify-test-support"];
 
 /// True when `scope`'s crate segment (the path component immediately after
@@ -121,9 +143,9 @@ fn scope_is_excluded_crate(scope: &str) -> bool {
 /// [`sanitize`] is supposed to establish: that the child resolves the SAME
 /// repository the caller asked it to scan. That is why the probe still has
 /// teeth despite reusing the spawn's own sanitizer: it independently catches
-/// an incomplete [`crate::git_env::REPO_REDIRECT_VARS`] list, a `.git` file
+/// an incomplete [`reify_git_env::REPO_REDIRECT_VARS`] list, a `.git` file
 /// pointing at another checkout, a symlinked or embedded checkout, or a
-/// `CARGO_MANIFEST_DIR` `.parent()` walk that lands on the wrong level — any
+/// workspace-root resolution that lands on the wrong level — any
 /// of which would make the real script silently scan a different tree than
 /// the one the caller specified.
 ///
@@ -220,15 +242,13 @@ enum ChildRepoRootFailure {
 /// without touching the real repo or the real script location. Mirrors why
 /// [`build_audit_command`] was split out one layer down.
 fn run_orphan_audit_at(script: &Path, repo_root: &Path, scope: &str) -> OrphanAudit {
-    // Graceful skip: check the script itself exists. (Moved here from
-    // run_orphan_audit_detailed in task 5698 step 6 so this seam is
-    // self-contained when called directly with a script path that caller
-    // never probed — see missing_script_is_env_unavailable.)
+    // Hard failure, never a skip: see missing_script_panics_naming_the_path.
     if !script.exists() {
-        return OrphanAudit::EnvUnavailable(SkipNote::new(
-            scope,
-            format!("scripts/audit-orphan-producers.sh not found at {script:?}"),
-        ));
+        panic!(
+            "scripts/audit-orphan-producers.sh not found at {script:?} for scope {scope:?}. \
+             The script is tracked in the repo, so its absence means it was moved or \
+             renamed or the repo root resolved wrongly — never an environment condition."
+        );
     }
 
     // Repo-root premise probe (task 5698 step 6): assert that a child spawned
@@ -277,11 +297,11 @@ fn run_orphan_audit_at(script: &Path, repo_root: &Path, scope: &str) -> OrphanAu
     }
 
     // Sanitize repo-redirect git env vars before spawning (via
-    // build_audit_command -> crate::git_env::sanitize): the script's first
+    // build_audit_command -> reify_git_env::sanitize): the script's first
     // action is `REPO_ROOT="$(git rev-parse --show-toplevel)"`, so an ambient
     // redirect var, not this call's `repo_root`, would decide which checkout it
     // enumerates. Why such a var beats both cwd and an explicit `-C`, and what
-    // that costs: `crate::git_env`'s module doc, where the sanitizer is
+    // that costs: `reify_git_env`'s crate doc, where the sanitizer is
     // defined.
     let output = build_audit_command(script, scope, repo_root)
         .output()
@@ -333,60 +353,83 @@ fn run_orphan_audit_at(script: &Path, repo_root: &Path, scope: &str) -> OrphanAu
 ///
 /// A thin `Option`-collapsing wrapper over the private `run_orphan_audit_detailed`,
 /// kept with this exact signature so every existing call site's
-/// `else { return; }`/`let Some(..) else` shape keeps compiling and behaving
-/// identically. `run_orphan_audit_detailed` and the `OrphanAudit` enum it
+/// `else { return; }`/`let Some(..) else` shape keeps compiling; which outcomes
+/// collapse is the skip policy below. `run_orphan_audit_detailed` and the `OrphanAudit` enum it
 /// returns are deliberately NOT part of this crate's public surface — see
 /// `OrphanAudit`'s own doc for why — so this is currently the only way
 /// external code can reach this functionality.
 ///
-/// Collapses both the excluded-scope and environment-unavailable outcomes to
-/// `None`, after printing the outcome's note, which always carries
-/// [`ORPHAN_AUDIT_SKIP_MARKER`], to stderr. Returns `Some(json)` on a
-/// well-formed envelope. Panics exactly when `run_orphan_audit_detailed`
-/// would panic: empty output for a scope that is NOT excluded, or a resolved
-/// repo root that disagrees with what the audit child itself would compute.
+/// Returns `Some(json)` on a well-formed envelope.
+///
+/// This is the one home of the skip policy every caller inherits:
+/// - an excluded scope prints its note, which always carries
+///   [`ORPHAN_AUDIT_SKIP_MARKER`], to stderr and returns `None` whether or not
+///   [`REQUIRE_ORPHAN_AUDIT_VAR`] is set — it is a legitimate outcome;
+/// - an environment that cannot run the audit does the same, unless
+///   [`REQUIRE_ORPHAN_AUDIT_VAR`] is set (non-empty and not `0`), as verify
+///   sets it: then the skip panics, naming the variable and carrying the note.
+///
+/// Otherwise panics exactly when `run_orphan_audit_detailed` would panic: a
+/// missing audit script, empty output for a scope that is NOT excluded, or a
+/// resolved repo root that disagrees with what the audit child itself would
+/// compute.
 pub fn run_orphan_audit(scope: &str) -> Option<serde_json::Value> {
-    match run_orphan_audit_detailed(scope) {
+    settle(run_orphan_audit_detailed(scope), orphan_audit_required())
+}
+
+/// [`run_orphan_audit`]'s skip policy over an already-computed `outcome`, with
+/// whether the audit is `required` passed in rather than read from the
+/// environment.
+fn settle(outcome: OrphanAudit, required: bool) -> Option<serde_json::Value> {
+    match outcome {
         OrphanAudit::Envelope(v) => Some(v),
-        OrphanAudit::ExcludedScope(note) | OrphanAudit::EnvUnavailable(note) => {
+        OrphanAudit::ExcludedScope(note) => {
+            eprintln!("{note}");
+            None
+        }
+        OrphanAudit::EnvUnavailable(note) if required => panic!(
+            "{REQUIRE_ORPHAN_AUDIT_VAR} is set, so the orphan audit must run, but the \
+             environment cannot run it: {note}. Install the missing tooling, or unset \
+             {REQUIRE_ORPHAN_AUDIT_VAR} outside the gate."
+        ),
+        OrphanAudit::EnvUnavailable(note) => {
             eprintln!("{note}");
             None
         }
     }
 }
 
+/// [`run_orphan_audit`] over the wide `crates/reify-*/src` corpus, run once per
+/// test process and cached. Only that scope sees cross-crate callers. The skip
+/// policy is [`run_orphan_audit`]'s.
+pub fn wide_orphan_audit() -> Option<&'static serde_json::Value> {
+    static AUDIT: std::sync::OnceLock<Option<serde_json::Value>> = std::sync::OnceLock::new();
+    AUDIT
+        .get_or_init(|| run_orphan_audit("crates/reify-*/src"))
+        .as_ref()
+}
+
 /// Resolve the on-disk path to `scripts/audit-orphan-producers.sh` and the
-/// repo root it lives under, via two `.parent()` walks up from
-/// `CARGO_MANIFEST_DIR` evaluated inside **this** crate
-/// (`reify-test-support`), which always sits at
-/// `<repo>/crates/reify-test-support/` regardless of which downstream crate
-/// calls the public API.
+/// repo root it lives under. The root is resolved at run time by
+/// [`crate::workspace_root::workspace_root`], whichever downstream crate calls
+/// the public API.
 ///
 /// Single-sourced for [`run_orphan_audit_detailed`] and this module's own
 /// tests (which need the same two paths to construct decoy/mismatch
 /// scenarios), so the production and test-time resolution can never drift
 /// apart. Before the task 5698 amendment pass, the tests module carried an
-/// independent copy of this exact walk (`resolve_real_script_and_root`),
+/// independent copy of this resolution (`resolve_real_script_and_root`),
 /// which this replaces.
 fn resolve_script_and_root() -> (PathBuf, PathBuf) {
-    let manifest_dir = env!("CARGO_MANIFEST_DIR");
-    let script = Path::new(manifest_dir)
-        .parent()
-        .expect("crates/reify-test-support has a parent (crates/)")
-        .parent()
-        .expect("crates/ has a parent (repo root)")
-        .join("scripts/audit-orphan-producers.sh");
-    let repo_root = script
-        .parent()
-        .expect("scripts/ dir exists")
-        .parent()
-        .expect("repo root exists")
-        .to_path_buf();
-    (script, repo_root)
+    let repo_root = crate::workspace_root::workspace_root().to_path_buf();
+    (
+        repo_root.join("scripts/audit-orphan-producers.sh"),
+        repo_root,
+    )
 }
 
 /// The unexecuted [`Command`] [`run_orphan_audit`] spawns for `scope`:
-/// program, argv, `current_dir`, and [`crate::git_env::sanitize`] already
+/// program, argv, `current_dir`, and [`reify_git_env::sanitize`] already
 /// applied. Composes [`build_audit_command`] and [`resolve_script_and_root`]
 /// — no new resolution logic, no new argv — so it cannot fork from what
 /// production actually spawns.
@@ -401,16 +444,16 @@ fn resolve_script_and_root() -> (PathBuf, PathBuf) {
 /// # Composition contract
 ///
 /// The returned command is ALREADY sanitized. A caller that then adds
-/// `Command::env` for one of [`crate::git_env::REPO_REDIRECT_VARS`] is
+/// `Command::env` for one of [`reify_git_env::REPO_REDIRECT_VARS`] is
 /// deliberately re-poisoning a sanitized command — e.g. to demonstrate a
 /// hazard synthetically — not working around a missing sanitize. See
-/// [`crate::git_env`] for what sanitization is for and why.
+/// [`reify_git_env`] for what sanitization is for and why.
 ///
 /// # Not a substitute for [`run_orphan_audit`]
 ///
 /// Every REAL invocation of the audit goes through [`run_orphan_audit`],
 /// which wraps this same command with the graceful-skip protocol
-/// (`python3`/`git` presence, script-on-disk, `repo_root`-is-a-git-work-tree,
+/// (`python3`/`git` presence, `repo_root`-is-a-git-work-tree,
 /// `EXCLUDE_CRATES` membership), the repo-root premise probe, and the
 /// empty-stdout hard failure. Spawning this command directly buys none of
 /// those — it is for a caller that needs the command ITSELF, unexecuted, to
@@ -429,7 +472,6 @@ pub fn audit_command(scope: &str) -> Command {
 /// environment cannot satisfy the script's prerequisites:
 /// - `python3` is absent from `PATH`
 /// - `git` is absent from `PATH`
-/// - `scripts/audit-orphan-producers.sh` does not exist on disk
 /// - **As of task 5698**: the resolved `repo_root` is not inside a git work
 ///   tree at all (e.g. a source tarball with no `.git`) — genuinely
 ///   environmental, unlike the DIFFERENT-work-tree case below.
@@ -446,6 +488,9 @@ pub fn audit_command(scope: &str) -> Command {
 ///
 /// # Panics
 ///
+/// - When `scripts/audit-orphan-producers.sh` does not exist on disk. The
+///   script is tracked, so its absence is a move, a rename or a wrong root,
+///   never an environmental condition.
 /// - On a spawn error, or malformed JSON output — both always indicate a bug
 ///   in the audit script or its invocation, never an environmental
 ///   condition.
@@ -473,10 +518,9 @@ pub fn audit_command(scope: &str) -> Command {
 ///
 /// # Repo-root resolution
 ///
-/// The repo root is resolved at compile time via `env!("CARGO_MANIFEST_DIR")`
-/// evaluated inside **this** crate (`reify-test-support`), which always sits at
-/// `<repo>/crates/reify-test-support/`.  Two `.parent()` walks reach the repo
-/// root regardless of which downstream crate calls this function.
+/// The repo root is resolved at run time by
+/// [`crate::workspace_root::workspace_root`], whichever downstream crate calls
+/// this function.
 fn run_orphan_audit_detailed(scope: &str) -> OrphanAudit {
     let (script, repo_root) = resolve_script_and_root();
 
@@ -501,15 +545,16 @@ fn run_orphan_audit_detailed(scope: &str) -> OrphanAudit {
         Err(e) => panic!("unexpected error probing git: {e}"),
     }
 
-    // The script-existence check now lives in run_orphan_audit_at itself
-    // (task 5698 step 6), so that seam is self-contained when called
-    // directly — see missing_script_is_env_unavailable.
+    // The script-existence check lives in run_orphan_audit_at itself, so that
+    // seam is self-contained when called directly — see
+    // missing_script_panics_naming_the_path.
     run_orphan_audit_at(&script, &repo_root, scope)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::panic_capture::panic_message_of;
 
     /// RED premise (task 5698 step 1): at this branch base,
     /// `run_orphan_audit_at`'s empty-stdout branch does not yet distinguish
@@ -526,10 +571,10 @@ mod tests {
     /// test asserts on OUR panic message ONLY, never on the script's stderr
     /// text (which stays unchanged and ambiguous by design).
     ///
-    /// Uses `catch_unwind` rather than `#[should_panic]`: the latter has no
-    /// runtime skip, and this test must skip gracefully (not fail) on a
-    /// git-less image, matching the convention every other test in this
-    /// module already follows.
+    /// Captures the panic with [`panic_message_of`] rather than
+    /// `#[should_panic]`: the latter has no runtime skip, and this test must
+    /// skip gracefully (not fail) on a git-less image, matching the
+    /// convention every other test in this module already follows.
     #[test]
     fn wrong_tree_with_real_scope_panics() {
         // Graceful-skip convention used throughout this module: `git init`
@@ -559,20 +604,9 @@ mod tests {
         );
 
         let (script, _real_root) = resolve_script_and_root();
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let message = panic_message_of(|| {
             run_orphan_audit_at(&script, decoy.path(), "crates/reify-audit/src")
-        }));
-
-        let payload = match result {
-            Ok(audit) => panic!(
-                "expected run_orphan_audit_at to panic for scope \
-                 \"crates/reify-audit/src\" scanned under a decoy tree with no \
-                 matching sources (empty stdout for a real, non-excluded scope must \
-                 never be silently accepted as a legitimate outcome) — got: {audit:?}"
-            ),
-            Err(payload) => payload,
-        };
-        let message = reify_core::panic_payload_to_string(payload.as_ref());
+        });
         // Assert on wording unique to the empty-stdout branch, not the
         // shared "never a legitimate outcome" phrase that ALSO appears in
         // the repo-root-mismatch panic below — a bare substring match on
@@ -609,8 +643,7 @@ mod tests {
     /// 5656's original one-line design unreachable. Passing a real
     /// subdirectory as `repo_root` creates a genuine expected-vs-resolved
     /// disagreement with no environment manipulation at all, and models a
-    /// real bug class: a `CARGO_MANIFEST_DIR` `.parent()` walk landing on the
-    /// wrong level.
+    /// real bug class: a workspace-root resolution landing on the wrong level.
     #[test]
     fn child_repo_root_mismatch_panics() {
         if Command::new("git").arg("--version").output().is_err() {
@@ -623,19 +656,9 @@ mod tests {
         let (script, repo_root) = resolve_script_and_root();
         let wrong_root = repo_root.join("crates");
 
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let message = panic_message_of(|| {
             run_orphan_audit_at(&script, &wrong_root, "crates/reify-audit/src")
-        }));
-
-        let payload = match result {
-            Ok(audit) => panic!(
-                "expected run_orphan_audit_at to panic when repo_root ({wrong_root:?}) \
-                 does not match what the child itself resolves via `git rev-parse \
-                 --show-toplevel` — got: {audit:?}"
-            ),
-            Err(payload) => payload,
-        };
-        let message = reify_core::panic_payload_to_string(payload.as_ref());
+        });
         assert!(
             message.contains("DIFFERENT repository than requested"),
             "panicked, but not with the expected repo-root-mismatch wording; \
@@ -647,11 +670,12 @@ mod tests {
     /// becoming a false positive under this project's warm-lane topology.
     ///
     /// Measured at this branch base: sanitized `git rev-parse
-    /// --show-toplevel` from the manifest-derived root returns EXACTLY that
-    /// root, even inside a linked git worktree whose `.git` is a gitdir FILE
-    /// (this project's normal topology, `worktrees/_lane-NN`) — so the probe
-    /// agrees with the `CARGO_MANIFEST_DIR` two-`.parent()` walk and this
-    /// call must NOT panic.
+    /// --show-toplevel` from the [`crate::workspace_root::workspace_root`]
+    /// root returns EXACTLY that root, even inside a linked git worktree whose
+    /// `.git` is a gitdir FILE (this project's normal topology,
+    /// `worktrees/_lane-NN`) — so git's view agrees with the filesystem-marker
+    /// resolver and this call must NOT panic. The cross-check has teeth only
+    /// because that resolver never consults git itself.
     ///
     /// Calls [`child_repo_root`] directly rather than going through
     /// [`run_orphan_audit_detailed`] (review finding #7, task 5698 amendment
@@ -665,11 +689,11 @@ mod tests {
     /// `EnvUnavailable`-shaped skip unreachable except on a genuinely
     /// git-less image (checked up front, same as every other test here).
     #[test]
-    fn child_repo_root_agrees_with_manifest_walk() {
+    fn child_repo_root_agrees_with_runtime_workspace_root() {
         if Command::new("git").arg("--version").output().is_err() {
             eprintln!(
-                "orphan_audit: skipping child_repo_root_agrees_with_manifest_walk — git \
-                 not available"
+                "orphan_audit: skipping child_repo_root_agrees_with_runtime_workspace_root \
+                 — git not available"
             );
             return;
         }
@@ -686,14 +710,14 @@ mod tests {
                 assert_eq!(
                     resolved_canon, repo_root_canon,
                     "child_repo_root({repo_root:?}) resolved {resolved:?}, which does \
-                     not canonicalize to the same path as the CARGO_MANIFEST_DIR walk \
+                     not canonicalize to the same path as workspace_root() \
                      — the mismatch probe in run_orphan_audit_at would incorrectly \
                      panic on every real invocation in this environment"
                 );
             }
             Err(ChildRepoRootFailure::NoRepository) => eprintln!(
-                "orphan_audit: skipping child_repo_root_agrees_with_manifest_walk — \
-                 repo root is not inside a git work tree"
+                "orphan_audit: skipping child_repo_root_agrees_with_runtime_workspace_root \
+                 — repo root is not inside a git work tree"
             ),
             Err(ChildRepoRootFailure::Other(detail)) => panic!(
                 "child_repo_root({repo_root:?}) failed for a reason other than \"no \
@@ -770,42 +794,31 @@ mod tests {
         );
     }
 
-    /// RED premise (task 5698 step 5): `run_orphan_audit_at` does not yet
-    /// check that `script` exists before spawning it — that check currently
-    /// lives only in [`run_orphan_audit_detailed`], one layer up. Calling the
-    /// seam directly with a nonexistent script hits the spawn's
-    /// `unwrap_or_else` panic ("failed to invoke") instead of gracefully
-    /// returning `EnvUnavailable`, so this test pins that the documented
-    /// graceful-skip protocol survives the move of that check down into the
-    /// seam (task 5698 step 6).
+    /// The audit script is tracked in the repo, so its absence is a moved or
+    /// renamed script or a wrongly resolved root — never an environment skip.
     #[test]
-    fn missing_script_is_env_unavailable() {
+    fn missing_script_panics_naming_the_path() {
         let (_script, repo_root) = resolve_script_and_root();
-        let result = run_orphan_audit_at(
-            Path::new("/nonexistent/audit-orphan-producers.sh"),
-            &repo_root,
-            "crates/reify-audit/src",
+        let message = panic_message_of(|| {
+            run_orphan_audit_at(
+                Path::new("/nonexistent/audit-orphan-producers.sh"),
+                &repo_root,
+                "crates/reify-audit/src",
+            )
+        });
+        assert!(
+            message.contains("/nonexistent/audit-orphan-producers.sh"),
+            "expected the panic to name the offending script path, got: {message:?}"
         );
-        match result {
-            OrphanAudit::EnvUnavailable(note) => {
-                let line = note.to_string();
-                assert!(
-                    line.contains(ORPHAN_AUDIT_SKIP_MARKER),
-                    "expected the skip note to carry ORPHAN_AUDIT_SKIP_MARKER, got: {line:?}"
-                );
-                assert!(
-                    line.contains("crates/reify-audit/src"),
-                    "expected the skip note to name its scope, got: {line:?}"
-                );
-                assert!(
-                    line.contains("/nonexistent/audit-orphan-producers.sh"),
-                    "expected the skip note to name the offending script path, got: {line:?}"
-                );
-            }
-            other => {
-                panic!("expected EnvUnavailable for a nonexistent script path, got: {other:?}")
-            }
-        }
+        assert!(
+            message.contains("crates/reify-audit/src"),
+            "expected the panic to name its scope, got: {message:?}"
+        );
+        assert!(
+            !message.contains(ORPHAN_AUDIT_SKIP_MARKER),
+            "a missing script is a hard failure, so its panic must not read as a skip \
+             (ORPHAN_AUDIT_SKIP_MARKER), got: {message:?}"
+        );
     }
 
     /// [`run_orphan_audit_at`]'s repo-root premise probe classifies a plain,
@@ -818,14 +831,10 @@ mod tests {
     #[test]
     fn repo_root_outside_any_git_work_tree_is_a_marked_env_unavailable_skip() {
         let (script, _) = resolve_script_and_root();
-        if !script.exists() {
-            eprintln!(
-                "orphan_audit: skipping \
-                 repo_root_outside_any_git_work_tree_is_a_marked_env_unavailable_skip \
-                 — resolved script {script:?} not found on disk"
-            );
-            return;
-        }
+        assert!(
+            script.exists(),
+            "resolved audit script {script:?} not found on disk"
+        );
 
         let dir = crate::temp_dirs::prefixed_tempdir("orphan-audit-no-git-root-");
         let result = run_orphan_audit_at(&script, dir.path(), "crates/reify-audit/src");
@@ -851,6 +860,66 @@ mod tests {
                 "expected EnvUnavailable for a repo_root outside any git work tree, \
                  got: {other:?}"
             ),
+        }
+    }
+
+    fn env_unavailable() -> OrphanAudit {
+        OrphanAudit::EnvUnavailable(SkipNote::new(
+            "crates/reify-audit/src",
+            "python3 not on PATH",
+        ))
+    }
+
+    #[test]
+    fn settle_returns_the_envelope_whether_or_not_required() {
+        let envelope = serde_json::json!({"orphan_count": 0});
+        for required in [false, true] {
+            assert_eq!(
+                settle(OrphanAudit::Envelope(envelope.clone()), required),
+                Some(envelope.clone()),
+                "required={required}"
+            );
+        }
+    }
+
+    #[test]
+    fn settle_skips_an_excluded_scope_even_when_required() {
+        let excluded = OrphanAudit::ExcludedScope(SkipNote::new(
+            "crates/reify-test-support/src",
+            "the scope is in EXCLUDE_CRATES",
+        ));
+        assert_eq!(settle(excluded, true), None);
+    }
+
+    #[test]
+    fn settle_skips_an_unavailable_environment_when_not_required() {
+        assert_eq!(settle(env_unavailable(), false), None);
+    }
+
+    #[test]
+    fn settle_panics_on_an_unavailable_environment_when_required() {
+        let message = panic_message_of(|| settle(env_unavailable(), true));
+        assert!(
+            message.contains(REQUIRE_ORPHAN_AUDIT_VAR),
+            "expected the panic to name {REQUIRE_ORPHAN_AUDIT_VAR}, got: {message:?}"
+        );
+        assert!(
+            message.contains(ORPHAN_AUDIT_SKIP_MARKER),
+            "expected the panic to carry the skip note, got: {message:?}"
+        );
+    }
+
+    #[test]
+    fn required_from_table() {
+        let cases: &[(Option<&str>, bool)] = &[
+            (None, false),
+            (Some(""), false),
+            (Some("0"), false),
+            (Some("1"), true),
+            (Some("yes"), true),
+        ];
+        for (value, expected) in cases {
+            assert_eq!(required_from(*value), *expected, "required_from({value:?})");
         }
     }
 
@@ -976,29 +1045,15 @@ mod tests {
     /// match above does not otherwise resolve on its own (a genuine
     /// duplicate or conditionally-redefined declaration).
     ///
-    /// Uses `catch_unwind` + `reify_core::panic_payload_to_string` — the
-    /// idiom already established by `wrong_tree_with_real_scope_panics`
-    /// above — rather than `#[should_panic]`, whose attribute-level
-    /// substring match cannot distinguish WHICH panic fired.
+    /// Captures the panic with [`panic_message_of`] rather than
+    /// `#[should_panic]`, whose attribute-level substring match cannot
+    /// distinguish WHICH panic fired.
     #[test]
     fn parse_exclude_crates_declaration_panics_on_multiple_declarations() {
         let source = "EXCLUDE_CRATES = {\"first-declaration\"}\nsome other line\nEXCLUDE_CRATES = {\"second-declaration\"}\n";
 
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            parse_exclude_crates_declaration(source, "a test fixture")
-        }));
-
-        let payload = match result {
-            Ok(value) => panic!(
-                "expected parse_exclude_crates_declaration to panic on two \
-                 non-comment EXCLUDE_CRATES declarations with different \
-                 contents — silently binding the first would permanently pin \
-                 the wrong text against the Rust EXCLUDE_CRATES const while \
-                 the parity assertion kept passing — got: {value:?}"
-            ),
-            Err(payload) => payload,
-        };
-        let message = reify_core::panic_payload_to_string(payload.as_ref());
+        let message =
+            panic_message_of(|| parse_exclude_crates_declaration(source, "a test fixture"));
         assert!(
             message.contains("found 2 occurrences"),
             "panicked, but the message doesn't report the observed count of \
@@ -1074,6 +1129,117 @@ mod tests {
         );
     }
 
+    /// Verify exports [`REQUIRE_ORPHAN_AUDIT_VAR`] with a value that requires
+    /// the audit. The name has a home on each side of the Rust/Python
+    /// boundary, and the Python-side tests only watch theirs, so this asks
+    /// verify's own export table for the Rust-side name — the same
+    /// duplication-pinning pattern as
+    /// `exclude_crates_const_matches_audit_script_declaration`.
+    #[test]
+    fn verify_exports_require_orphan_audit_var_as_required() {
+        let (_script, repo_root) = resolve_script_and_root();
+        let output = Command::new("python3")
+            .args([
+                "-I",
+                "-B",
+                "-c",
+                "import sys; sys.path.insert(0, sys.argv[1]); \
+                 from reify_verify.environment import UNCONDITIONAL_EXPORTS; \
+                 print(dict(UNCONDITIONAL_EXPORTS).get(sys.argv[2], ''), end='')",
+            ])
+            .arg(repo_root.join("scripts"))
+            .arg(REQUIRE_ORPHAN_AUDIT_VAR)
+            .output()
+            .unwrap_or_else(|e| panic!("failed to run python3: {e}"));
+        assert!(
+            output.status.success(),
+            "reading reify_verify.environment.UNCONDITIONAL_EXPORTS failed: {:?}\n{}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let exported = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            required_from(Some(&exported)),
+            "verify exports {REQUIRE_ORPHAN_AUDIT_VAR}={exported:?}, which run_orphan_audit \
+             does not treat as required: the gate's require-flag is disarmed. A rename on \
+             either side does this, so rename both together."
+        );
+    }
+
+    /// Ties [`EXCLUDE_CRATES`] to the gate that keeps its premise true: every
+    /// excluded crate must be named by a `scripts/crate-strata.json` crate rule
+    /// that forbids it from EVERY stratum, and no `exceptions[]` row may excuse
+    /// an edge into it (one row excuses every rule its edge breaks). Matched on
+    /// the rule's structure, not its name, so renaming the rule cannot silence
+    /// this. "Every stratum" is stated once, as `"from": {"every_stratum": true}`,
+    /// so a new stratum needs no rule edit.
+    #[test]
+    fn exclude_crates_are_dev_only_under_a_crate_strata_rule() {
+        use std::collections::BTreeSet;
+
+        let (_script, repo_root) = resolve_script_and_root();
+        let table_path = repo_root.join("scripts/crate-strata.json");
+        let table: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(&table_path)
+                .unwrap_or_else(|e| panic!("read {table_path:?}: {e}")),
+        )
+        .unwrap_or_else(|e| panic!("parse {table_path:?}: {e}"));
+
+        let names = |value: &serde_json::Value| -> BTreeSet<String> {
+            value
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|name| name.as_str().map(str::to_string))
+                .collect()
+        };
+        let all_strata: BTreeSet<String> = table["strata"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{table_path:?}: `strata` must be an array"))
+            .iter()
+            .filter_map(|stratum| stratum["name"].as_str().map(str::to_string))
+            .collect();
+        assert!(
+            !all_strata.is_empty(),
+            "{table_path:?} declares no strata — a vacuous `from` set would match"
+        );
+        let rules = table["crate_rules"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{table_path:?}: `crate_rules` must be an array"));
+        let exceptions = table["exceptions"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{table_path:?}: `exceptions` must be an array"));
+
+        let every_stratum = serde_json::json!({"every_stratum": true});
+
+        for crate_name in EXCLUDE_CRATES {
+            let gated = rules.iter().any(|rule| {
+                names(&rule["never"]["packages"]).contains(*crate_name)
+                    && rule["from"] == every_stratum
+            });
+            assert!(
+                gated,
+                "an EXCLUDE_CRATES crate's publics are reached only from test code, \
+                 so no stratum may take it as a normal/build dependency — but \
+                 {table_path:?} has no crate rule with `from` = {every_stratum} \
+                 (the declared strata are {all_strata:?}) and `never.packages` \
+                 naming `{crate_name}`. Rules seen: {rules:#?}"
+            );
+
+            let excused: Vec<&serde_json::Value> = exceptions
+                .iter()
+                .filter(|row| row["to"].as_str() == Some(*crate_name))
+                .collect();
+            assert!(
+                excused.is_empty(),
+                "{table_path:?} excepts a normal/build edge into EXCLUDE_CRATES crate \
+                 `{crate_name}`, which re-opens a production path the orphan sweep \
+                 cannot see. Drop the edge, or drop `{crate_name}` from EXCLUDE_CRATES. \
+                 Offending rows: {excused:#?}"
+            );
+        }
+    }
+
     /// Table-driven coverage of [`scope_is_excluded_crate`] (review finding
     /// #1, task 5698 amendment pass) — the single predicate that decides
     /// between a graceful [`OrphanAudit::ExcludedScope`] skip and a hard
@@ -1123,7 +1289,8 @@ mod tests {
     ///
     /// Post-5698 the four `None`-yielding branches no longer all converge on
     /// the same outcome: `ExcludedScope` and `EnvUnavailable` still both
-    /// collapse to `None` through [`run_orphan_audit`] (pinned by the second
+    /// collapse to `None` through [`run_orphan_audit`], `EnvUnavailable` only
+    /// while [`REQUIRE_ORPHAN_AUDIT_VAR`] is unset (pinned by the second
     /// assertion below, which is what all 9 existing call sites' `else {
     /// return; }`/`let Some(..) else` shape depends on) — but a wrong-tree or
     /// otherwise-empty result for a scope NOT in `EXCLUDE_CRATES` now panics
@@ -1149,10 +1316,9 @@ mod tests {
                     "expected the excluded-scope note to name its scope, got: {line:?}"
                 );
             }
-            // Graceful-skip convention: missing python3/git/script/repo-root
-            // is environmentally legitimate and indistinguishable here from
-            // the excluded-scope case once collapsed through
-            // `run_orphan_audit`; skip rather than fail.
+            // Graceful-skip convention: python3 / git / repo-root absent
+            // is environmentally legitimate, and without them this test
+            // cannot reach the excluded-scope branch; skip rather than fail.
             OrphanAudit::EnvUnavailable(note) => {
                 eprintln!(
                     "orphan_audit: skipping run_orphan_audit_on_excluded_crate_is_named_not_erased — {note}"
@@ -1202,7 +1368,7 @@ mod tests {
     #[test]
     fn run_orphan_audit_on_self_scope_returns_well_formed_envelope() {
         let Some(json) = run_orphan_audit("crates/reify-audit/src") else {
-            // python3 / git / script absent — skip gracefully
+            // python3 / git absent — skip gracefully
             return;
         };
 
@@ -1220,23 +1386,23 @@ mod tests {
 
     /// Asserts the constructed script-spawn `Command` records a removal
     /// (`env_remove` -> `(key, None)` in `get_envs()`) for every
-    /// [`crate::git_env::REPO_REDIRECT_VARS`] entry — i.e. that this crate's
+    /// [`reify_git_env::REPO_REDIRECT_VARS`] entry — i.e. that this crate's
     /// script spawn sanitizes from the SHARED definition, not from a
-    /// module-local copy. Uses [`crate::git_env::removed_vars`], the same
-    /// removal-collecting helper the definition site's own tests and
-    /// `reify_audit::git_env`'s tests use, so every assertion site in the
-    /// workspace reads the `(key, None)` encoding through one place.
+    /// module-local copy. Uses [`reify_git_env::removed_vars`], the same
+    /// removal-collecting helper the definition site's own tests use, so every
+    /// assertion site in the workspace reads the `(key, None)` encoding
+    /// through one place.
     ///
     /// This covers the WIRING only — that [`build_audit_command`] applies the
     /// sanitizer. That the sanitizer actually defeats an ambient redirect var
     /// against real git is proved once, at the definition site, by
-    /// `crate::git_env`'s `sanitize_makes_dash_c_authoritative_against_real_git`.
+    /// `reify_git_env`'s `sanitize_makes_dash_c_authoritative_against_real_git`.
     ///
     /// Unlike the two tests above, this one never spawns the script and needs
     /// neither `git` nor `python3` on `PATH` — it only inspects `Command`
     /// metadata, so the paths passed in are deliberately nonexistent. A
     /// regression that dropped [`sanitize`] from [`build_audit_command`], or
-    /// dropped an entry from [`crate::git_env::REPO_REDIRECT_VARS`], fails
+    /// dropped an entry from [`reify_git_env::REPO_REDIRECT_VARS`], fails
     /// this test even though the smoke tests above never poison the
     /// environment to notice.
     #[test]
@@ -1246,8 +1412,8 @@ mod tests {
             "crates/reify-audit/src",
             Path::new("/nonexistent/repo-root"),
         );
-        let removed = crate::git_env::removed_vars(&cmd);
-        for var in crate::git_env::REPO_REDIRECT_VARS {
+        let removed = reify_git_env::removed_vars(&cmd);
+        for var in reify_git_env::REPO_REDIRECT_VARS {
             assert!(
                 removed.iter().any(|r| r == var),
                 "build_audit_command must REMOVE `{var}` (env_remove -> \
@@ -1267,8 +1433,8 @@ mod tests {
     /// One substantive upgrade over the assertions this replaces: those could
     /// only RECONSTRUCT this crate's root from `reify-audit`'s own walk and
     /// compare, which does not distinguish this repo from a byte-identical
-    /// vendored copy laid out the same way. Here there is only ONE walk, so
-    /// that reconstruction — and its blind spot — is gone.
+    /// vendored copy laid out the same way. Here there is only ONE resolution,
+    /// so that reconstruction — and its blind spot — is gone.
     ///
     /// The `crates/reify-audit/Cargo.toml` check is kept anyway, even though
     /// nothing about THIS crate's own resolution needs it: it is what makes
@@ -1281,29 +1447,15 @@ mod tests {
     /// PASSES on arrival: this pins an existing property of
     /// [`resolve_script_and_root`] at its new home rather than driving new
     /// behaviour — the relocation is the point, not a fresh RED.
-    ///
-    /// The script's absence is a graceful skip, not a hard assertion: this
-    /// module treats "the script does not exist on disk" as environmentally
-    /// legitimate everywhere else (a packaged crate or a source tarball with
-    /// no `scripts/` tree) — see [`run_orphan_audit_at`]'s missing-script
-    /// `EnvUnavailable` branch and `missing_script_is_env_unavailable` above.
-    /// Hard-asserting here would turn that same environmental condition into
-    /// a red unit test instead. The hard assertions this test exists for —
-    /// that a root resolving an EXISTING script also holds both crates'
-    /// manifests — only make sense once the script is confirmed present.
     #[test]
     fn audit_command_names_an_existing_script_under_a_root_holding_both_crates() {
         let cmd = audit_command("crates/reify-audit/src");
 
         let script = Path::new(cmd.get_program());
-        if !script.exists() {
-            eprintln!(
-                "orphan_audit: skipping \
-                 audit_command_names_an_existing_script_under_a_root_holding_both_crates \
-                 — resolved script {script:?} not found on disk"
-            );
-            return;
-        }
+        assert!(
+            script.exists(),
+            "audit_command's resolved script {script:?} not found on disk"
+        );
 
         let root = cmd
             .get_current_dir()
@@ -1320,6 +1472,39 @@ mod tests {
              crates/reify-audit/Cargo.toml — audit_command's only external \
              consumer's crate is not reachable from the root this seam hands \
              back (a downward reference by path, not a dependency edge)"
+        );
+    }
+
+    #[test]
+    fn audit_command_follows_the_runtime_workspace_root_child() {
+        crate::workspace_root::reexec::in_child(|root| {
+            let cmd = audit_command("crates/reify-audit/src");
+            assert_eq!(
+                cmd.get_current_dir(),
+                Some(root),
+                "audit_command's current_dir is not the fixture root {root:?}"
+            );
+            let expected_script = root.join("scripts/audit-orphan-producers.sh");
+            assert_eq!(
+                Path::new(cmd.get_program()),
+                expected_script,
+                "audit_command's program is not the fixture's script {expected_script:?}"
+            );
+        });
+    }
+
+    /// Re-execs with the runtime `CARGO_MANIFEST_DIR` inside a fixture tree:
+    /// in a normal build the compile-time and runtime trees coincide, so only
+    /// a different runtime tree can tell them apart.
+    #[test]
+    fn audit_command_follows_the_runtime_workspace_root() {
+        use crate::workspace_root::reexec::{Launch, fixture_workspace, run_child};
+
+        let fixture = fixture_workspace("orphan-audit-runtime-root-");
+        run_child(
+            "orphan_audit::tests::audit_command_follows_the_runtime_workspace_root_child",
+            fixture.path(),
+            Launch::ManifestDirEnv,
         );
     }
 }

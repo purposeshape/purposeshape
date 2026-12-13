@@ -1,6 +1,31 @@
-use super::*;
+use std::collections::{HashMap, HashSet};
 
+use reify_core::{
+    ConstraintNodeId, Diagnostic, DiagnosticCode, DiagnosticLabel, SourceSpan, Type, ValueCellId,
+};
+use reify_ir::{
+    BinOp, CompiledExpr, CompiledFunction, ObjectiveCombination, ObjectiveSense, ObjectiveSet,
+    ObjectiveTerm, ReflectiveQueryKind, UnOp, Value,
+};
+use strum::IntoEnumIterator;
+
+use crate::annotations::{
+    deprecation_message, emit_deprecation_warning, lower_annotations, validate_annotations,
+    validate_pragmas,
+};
+use crate::expr::{compile_expr, determinacy_intrinsic_query};
 use crate::fn_return_check::require_bodyless_return_annotation;
+use crate::scope::CompilationScope;
+use crate::type_resolution::{
+    TypeAliasRegistry, convert_type_params, resolve_enum_type_with_args,
+    resolve_type_expr_with_aliases, unresolved_alias_body_name,
+};
+use crate::types::{
+    CompiledAssocFnSig, CompiledConstraint, CompiledPurpose, CompiledPurposeLet,
+    CompiledPurposeParam, CompiledTrait, DefaultKind, RequirementKind, ResolvedSchemaQuery,
+    TopologyTemplate, TraitDefault, TraitRequirement, reflective_query_admits,
+};
+use crate::units::UnitRegistry;
 
 /// Resolve a trait-member type annotation (`param x : T` or `let x : T = ...`).
 ///
@@ -375,7 +400,7 @@ pub(crate) fn compile_trait(
 /// Desugar a determinacy intrinsic call to its reflective `forall` form (task-4197 α).
 ///
 /// When a purpose-body constraint expression is a `FunctionCall` whose name is a
-/// recognized determinacy intrinsic (`determinacy_intrinsic_member(name).is_some()`)
+/// recognized determinacy intrinsic (`determinacy_intrinsic_query(name).is_some()`)
 /// AND the single argument is a bare `Ident` that resolves to a registered purpose
 /// parameter via `scope.purpose_param_root`, this function rewrites the call to the
 /// equivalent `forall __p in <param>.<member>: determined(__p)` AST.
@@ -404,7 +429,7 @@ fn try_desugar_determinacy_intrinsic(
     let reify_ast::ExprKind::FunctionCall { name, args, .. } = &expr.kind else {
         return None;
     };
-    let member = determinacy_intrinsic_member(name.as_str())?;
+    let query_kind = determinacy_intrinsic_query(name.as_str())?;
 
     // ── Arg/arity validation (step-8) ─────────────────────────────────────────
     // From here on the name is a recognized intrinsic. Any mismatch emits
@@ -459,7 +484,7 @@ fn try_desugar_determinacy_intrinsic(
                         kind: reify_ast::ExprKind::Ident(param_name.clone()),
                         span,
                     }),
-                    member: member.to_string(),
+                    member: query_kind.as_str().to_string(),
                 },
                 span,
             }),
@@ -566,6 +591,8 @@ pub(crate) fn compile_purpose(
             // here, with the user-facing wording supplied by
             // `unsupported_purpose_member_info` below (task α 5506).
             reify_ast::MemberDecl::Sketch(_) => {}
+            // Refused once per line by `compile_builder::purpose_application`.
+            reify_ast::MemberDecl::PurposeApplication(_) => {}
             reify_ast::MemberDecl::Constraint(constraint) => {
                 // Desugar determinacy intrinsics before compiling (task-4197 α).
                 // If the constraint is AllParamsDetermined(X) or AllGeometryDetermined(X)
@@ -741,6 +768,9 @@ pub(crate) fn compile_purpose(
                                 });
                                 scope.register(&let_decl.name, expr.result_type);
                             }
+                            // Refused once per line by `compile_builder::purpose_application`,
+                            // so it gets no "not supported in purpose" message here.
+                            reify_ast::MemberDecl::PurposeApplication(_) => {}
                             unsupported => {
                                 // Any member kind that is not Constraint or Let is unsupported
                                 // inside a purpose guarded block; emit the same pattern used by
@@ -898,62 +928,7 @@ pub(crate) fn compile_purpose(
         })
         .collect();
 
-    // Resolve reflective schema queries for each purpose param.
-    // Look up the bound entity's TopologyTemplate and extract relevant ValueCellIds.
-    // task-4137: emit "params" first (preserves [0]-positional readers), then
-    // also emit "geometric_params" and "material_params" when non-empty.
-    let mut resolved_queries = Vec::new();
-    for param in &params {
-        if let Some(template) = template_registry.get(&param.entity_kind) {
-            let param_auto_cells: Vec<_> = template
-                .value_cells
-                .iter()
-                .filter(|vc| matches!(vc.kind, ValueCellKind::Param | ValueCellKind::Auto { .. }))
-                .collect();
-
-            // Resolve "params" query: all Param and Auto value cells (pushed first,
-            // preserving [0]-positional readers that pre-date task-4137).
-            let param_ids: Vec<ValueCellId> =
-                param_auto_cells.iter().map(|vc| vc.id.clone()).collect();
-            if !param_ids.is_empty() {
-                resolved_queries.push(ResolvedSchemaQuery {
-                    param_name: param.name.clone(),
-                    query_kind: "params".to_string(),
-                    resolved_ids: param_ids,
-                });
-            }
-
-            // Resolve "geometric_params" query: Param/Auto cells with a nonzero
-            // Length (slot 0) or Angle (slot 7) dimension exponent (task-4137).
-            let geo_ids: Vec<ValueCellId> = param_auto_cells
-                .iter()
-                .filter(|vc| is_geometric_param_type(&vc.cell_type))
-                .map(|vc| vc.id.clone())
-                .collect();
-            if !geo_ids.is_empty() {
-                resolved_queries.push(ResolvedSchemaQuery {
-                    param_name: param.name.clone(),
-                    query_kind: "geometric_params".to_string(),
-                    resolved_ids: geo_ids,
-                });
-            }
-
-            // Resolve "material_params" query: Param/Auto cells typed as
-            // StructureRef("Material") or TraitObject("Material") (task-4137).
-            let mat_ids: Vec<ValueCellId> = param_auto_cells
-                .iter()
-                .filter(|vc| is_material_param_type(&vc.cell_type))
-                .map(|vc| vc.id.clone())
-                .collect();
-            if !mat_ids.is_empty() {
-                resolved_queries.push(ResolvedSchemaQuery {
-                    param_name: param.name.clone(),
-                    query_kind: "material_params".to_string(),
-                    resolved_ids: mat_ids,
-                });
-            }
-        }
-    }
+    let resolved_queries = resolve_schema_queries(&params, template_registry);
 
     let annotations = lower_annotations(&purpose_def.annotations, diagnostics);
     validate_annotations(&annotations, "purpose", diagnostics);
@@ -984,12 +959,47 @@ pub(crate) fn compile_purpose(
     }
 }
 
+/// Resolve each purpose param's reflective schema queries against its bound
+/// entity's `TopologyTemplate`, omitting a query that admits no value cell.
+/// Per param the queries follow `ReflectiveQueryKind` order, so `params`
+/// stays first for `[0]`-positional readers (task-4137). A param whose entity
+/// has no template (the `subject : Structure` wildcard) gets none; activation
+/// resolves those against the bound entity instead.
+fn resolve_schema_queries(
+    params: &[CompiledPurposeParam],
+    template_registry: &HashMap<String, &TopologyTemplate>,
+) -> Vec<ResolvedSchemaQuery> {
+    let mut resolved_queries = Vec::new();
+    for param in params {
+        let Some(template) = template_registry.get(&param.entity_kind) else {
+            continue;
+        };
+        for query_kind in ReflectiveQueryKind::iter() {
+            let resolved_ids: Vec<ValueCellId> = template
+                .value_cells
+                .iter()
+                .filter(|vc| reflective_query_admits(query_kind, &vc.kind, &vc.cell_type))
+                .map(|vc| vc.id.clone())
+                .collect();
+            if !resolved_ids.is_empty() {
+                resolved_queries.push(ResolvedSchemaQuery {
+                    param_name: param.name.clone(),
+                    query_kind,
+                    resolved_ids,
+                });
+            }
+        }
+    }
+    resolved_queries
+}
+
 /// Return `(diagnostic_message, span)` for an unsupported [`reify_ast::MemberDecl`] found
 /// inside a purpose-body guarded block (task ε).  Mirrors the wording used by the top-level
 /// reject arms in `compile_purpose` so all "not supported in purpose" errors look identical.
 ///
-/// Panics (unreachable!) for `Constraint` and `Let` — those are the two supported kinds that
-/// callers must have already handled before reaching this helper.
+/// Panics (unreachable!) for `Constraint` and `Let` — the two supported kinds — and for a
+/// purpose application, which `compile_builder::purpose_application` reports; callers handle
+/// all three before reaching this helper.
 fn unsupported_purpose_member_info(m: &reify_ast::MemberDecl) -> (String, SourceSpan) {
     use reify_ast::MemberDecl;
     match m {
@@ -1063,10 +1073,10 @@ fn unsupported_purpose_member_info(m: &reify_ast::MemberDecl) -> (String, Source
             "fn declarations in purpose bodies are not supported".to_string(),
             f.span,
         ),
-        MemberDecl::Constraint(_) | MemberDecl::Let(_) => {
+        MemberDecl::Constraint(_) | MemberDecl::Let(_) | MemberDecl::PurposeApplication(_) => {
             unreachable!(
-                "unsupported_purpose_member_info called with a Constraint or Let — \
-                 these are supported and must be handled by the caller"
+                "unsupported_purpose_member_info called with a Constraint, Let or purpose \
+                 application — the caller handles these"
             )
         }
     }
@@ -1151,14 +1161,22 @@ mod tests {
 
     /// Run `compile_trait` with empty enum/alias/name registries.
     fn run(decl: &reify_ast::TraitDecl) -> (CompiledTrait, Vec<Diagnostic>) {
-        let enums: Vec<reify_ir::EnumDef> = vec![];
+        run_with_enums(decl, &[])
+    }
+
+    /// Run `compile_trait` with `enums` as its enum table and empty
+    /// alias/name registries.
+    fn run_with_enums(
+        decl: &reify_ast::TraitDecl,
+        enums: &[reify_ir::EnumDef],
+    ) -> (CompiledTrait, Vec<Diagnostic>) {
         let alias_registry = TypeAliasRegistry::new();
         let structure_names = HashSet::new();
         let trait_names = HashSet::new();
         let mut diagnostics = Vec::new();
         let compiled = compile_trait(
             decl,
-            &enums,
+            enums,
             &alias_registry,
             &structure_names,
             &trait_names,
@@ -1413,5 +1431,57 @@ mod tests {
                 other => panic!("expected RequirementKind::Param, got: {:?}", other),
             }
         }
+    }
+
+    // ── λ (task #5525): a trait's member types honour its module's hide set. ──
+    //
+    // `compile_trait` compiles the module's OWN traits, so a member type sees
+    // the module's names: a direct import's non-pub enum is hidden from it
+    // (resolution-unification D-5). An imported trait's member types were
+    // resolved in its defining module, so esc-5525-9's reveal never reaches here.
+
+    /// The enum table holding one non-pub enum `Pick`, as a direct import
+    /// declares it.
+    fn non_pub_pick() -> Vec<reify_ir::EnumDef> {
+        vec![reify_ir::EnumDef {
+            name: "Pick".to_string(),
+            variants: vec!["Left".into(), "Right".into()],
+            doc: None,
+            type_params: vec![],
+            is_pub: false,
+        }]
+    }
+
+    fn required_param_type(compiled: &CompiledTrait) -> Type {
+        match &compiled.required_members[0].kind {
+            RequirementKind::Param(ty) => ty.clone(),
+            other => panic!("expected RequirementKind::Param, got: {:?}", other),
+        }
+    }
+
+    #[test]
+    fn a_trait_member_type_cannot_spell_an_enum_its_module_hides() {
+        let decl = trait_decl(vec![ds_param_member(named_type("Pick"))]);
+
+        let (compiled, diags) = run_with_enums(&decl, &non_pub_pick());
+        assert_eq!(
+            required_param_type(&compiled),
+            Type::Enum("Pick".to_string())
+        );
+        assert!(
+            diags.is_empty(),
+            "an unhidden enum resolves cleanly, got: {diags:?}"
+        );
+
+        let _hidden =
+            crate::type_resolution::HiddenEnumNameScope::new(HashSet::from(["Pick".to_string()]));
+        let (compiled, diags) = run_with_enums(&decl, &non_pub_pick());
+        assert!(required_param_type(&compiled).is_error());
+        assert!(
+            diags
+                .iter()
+                .any(|d| d.message == "unresolved type in trait 'T': Pick"),
+            "a hidden enum must not type a trait member, got: {diags:?}"
+        );
     }
 }

@@ -41,14 +41,26 @@ data/queue/*.db*
 data/review-checkpoints/
 data/orchestrator/
 data/audit-runs/
+# verify instrumentation ledger + flaky ledger (machine-written; docs/notes/verify-instrumentation-ledger.md)
+data/verify-logs/
+# Orchestrator runtime state: harness digests, and the retired closure-staleness sweep's consumed/
+# archive (docs/notes/deterministic-gate-closure-staleness-sweep.md). Ignored only by the machine-local
+# .git/info/exclude, or not at all, they surfaced as untracked on other checkouts and broke the land.sh
+# clean-tree gate (same failure mode as .worktrees above). (task 6867)
+data/digests/
+data/redispatch-requests/
 gui/src-tauri/gen/
 orchestrator.log*
-review/reports/
+# /review's pre-contract report files carry no as_of_sha and are not reports (dark-factory skills/review/SKILL.md §Report home);
+# the contract-shaped review-<run_id>.{json,md} records are tracked.
+review/reports/phase[12]-*.json
+review/reports/summary-*.md
 
 # Tree-sitter generated (regenerate via scripts/tree-sitter-generate.sh)
 tree-sitter-reify/src/parser.c
 tree-sitter-reify/src/grammar.json
 tree-sitter-reify/src/node-types.json
+tree-sitter-reify/src/tree_sitter/
 tree-sitter-reify/src/.grammar_hash.stamp
 tree-sitter-reify/src/.generated_outputs.stamp
 tree-sitter-reify/src/.tmp-*

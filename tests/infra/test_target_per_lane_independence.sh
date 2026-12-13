@@ -3,10 +3,10 @@
 # Drift-guard for task #4948: makes EXECUTABLE the invariant the run_all
 # host-infra partition (H1 #4921) silently rests on -- each concurrent
 # warm-lane has an INDEPENDENT build-artifact target/, so target/-mutating
-# intra-run-serial tests (test_reify_audit_ptodo.sh, test_tree_sitter_pipeline.sh)
-# never propagate writes to the base or a sibling lane. If target/ ever became
-# a symlink to a SHARED location, that classification would be invalid and
-# those tests would need host-exclusive reclassification.
+# intra-run-serial tests (test_reify_audit_ptodo.sh) never propagate writes to
+# the base or a sibling lane. If target/ ever became a symlink to a SHARED
+# location, that classification would be invalid and those tests would need
+# host-exclusive reclassification.
 #
 # Three assertion groups, each carrying a non-vacuity self-check where
 # applicable. Execution order matters: BEHAVIORAL is substrate-gated and

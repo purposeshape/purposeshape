@@ -1,6 +1,5 @@
-//! Where the language server runs the blocking work of its definition,
-//! prepareRename, rename and references handlers: parsing, compiling and
-//! reading imported files.
+//! Where the language server runs the blocking work of every query handler:
+//! parsing, compiling and reading imported files.
 //!
 //! The embedder chooses the placement. The stdio server keeps
 //! [`BlockingWorkPlacement::BlockingPool`], so that work never occupies an
@@ -11,6 +10,8 @@
 //!
 //! Both placements share one failure contract: a panic in the work is logged
 //! once and resolves `None`; it never unwinds the awaiting request.
+
+use crate::lsp_method::LspMethod;
 
 /// Where [`ReifyLanguageServer`](crate::server::ReifyLanguageServer) runs its
 /// handlers' blocking work.
@@ -25,10 +26,10 @@ pub enum BlockingWorkPlacement {
 
 impl BlockingWorkPlacement {
     /// Run `work` per this placement. `None` means the work panicked; the
-    /// panic is logged under `label`.
+    /// panic is logged under `method`.
     pub(crate) async fn run<T: Send + 'static>(
         self,
-        label: &'static str,
+        method: LspMethod,
         work: impl FnOnce() -> T + Send + 'static,
     ) -> Option<T> {
         let outcome = match self {
@@ -39,14 +40,16 @@ impl BlockingWorkPlacement {
                 .map_err(|payload| reify_core::panic_payload_to_string(payload.as_ref())),
         };
         outcome
-            .inspect_err(|reason| tracing::error!("{label} blocking work failed: {reason}"))
+            .inspect_err(|reason| tracing::error!("{method} blocking work failed: {reason}"))
             .ok()
     }
 }
 
 /// Test fixtures that tell the two placements apart without reaching into
 /// the server: a runtime whose blocking pool cannot run anything, and the
-/// requests whose handlers run blocking work.
+/// method set split by [`LspMethod::runs_blocking_work`] — requests for the
+/// methods whose handlers run blocking work, and the methods whose handlers
+/// run inline.
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support {
     use std::cell::Cell;
@@ -57,6 +60,8 @@ pub mod test_support {
     use std::time::Duration;
 
     use serde_json::{Value, json};
+
+    use crate::lsp_method::LspMethod;
 
     /// A current-thread tokio runtime whose only blocking thread is occupied
     /// until [`SaturatedBlockingPool::release`] (or drop).
@@ -130,40 +135,93 @@ pub mod test_support {
     /// this long.
     pub const IDLE_POOL_WOULD_HAVE_RUN_IT_BY: Duration = Duration::from_millis(500);
 
-    /// The definition, prepareRename, rename and references requests for the
-    /// document at `uri`, each at a position that resolves when that document
-    /// holds `reify_test_support::bracket_source()`, so a panic swallowed into
+    /// A request for each method whose handler runs blocking work (per
+    /// [`LspMethod::runs_blocking_work`]), for the document at `uri`, each at a
+    /// position that resolves when that document holds
+    /// `reify_test_support::bracket_source()`, so a panic swallowed into
     /// `None` shows as a null answer.
-    pub fn blocking_work_requests(uri: &str) -> [(&'static str, Value); 4] {
+    pub fn blocking_work_requests(uri: &str) -> Vec<(LspMethod, Value)> {
+        LspMethod::ALL
+            .into_iter()
+            .filter(|method| method.runs_blocking_work())
+            .map(|method| {
+                let params = query_params(method, uri).unwrap_or_else(|| {
+                    panic!("{method} runs blocking work but query_params gives it no request")
+                });
+                (method, params)
+            })
+            .collect()
+    }
+
+    /// The methods whose handlers run no blocking work (per
+    /// [`LspMethod::runs_blocking_work`]), in declaration order.
+    pub fn inline_work_methods() -> Vec<LspMethod> {
+        LspMethod::ALL
+            .into_iter()
+            .filter(|method| !method.runs_blocking_work())
+            .collect()
+    }
+
+    fn query_params(method: LspMethod, uri: &str) -> Option<Value> {
         let at = |line: u32, character: u32| {
             json!({
                 "textDocument": { "uri": uri },
                 "position": { "line": line, "character": character }
             })
         };
-        let mut rename = at(7, 17);
-        rename["newName"] = json!("girth");
-        let mut references = at(1, 10);
-        references["context"] = json!({ "includeDeclaration": true });
-        [
-            ("textDocument/definition", at(9, 15)),
-            ("textDocument/prepareRename", at(7, 17)),
-            ("textDocument/rename", rename),
-            ("textDocument/references", references),
-        ]
+        match method {
+            LspMethod::Definition => Some(at(9, 15)),
+            LspMethod::PrepareRename
+            | LspMethod::Hover
+            | LspMethod::Completion
+            | LspMethod::DocumentHighlight => Some(at(7, 17)),
+            LspMethod::Rename => {
+                let mut rename = at(7, 17);
+                rename["newName"] = json!("girth");
+                Some(rename)
+            }
+            LspMethod::References => {
+                let mut references = at(1, 10);
+                references["context"] = json!({ "includeDeclaration": true });
+                Some(references)
+            }
+            LspMethod::DocumentSymbol => Some(json!({ "textDocument": { "uri": uri } })),
+            LspMethod::Initialize
+            | LspMethod::Initialized
+            | LspMethod::DidOpen
+            | LspMethod::DidChange
+            | LspMethod::DidClose
+            | LspMethod::Shutdown => None,
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::BlockingWorkPlacement;
-    use super::test_support::{IDLE_POOL_WOULD_HAVE_RUN_IT_BY, SaturatedBlockingPool, poll_once};
+    use super::test_support::{
+        IDLE_POOL_WOULD_HAVE_RUN_IT_BY, SaturatedBlockingPool, blocking_work_requests, poll_once,
+    };
+    use crate::lsp_method::LspMethod;
+
+    #[test]
+    fn every_blocking_work_request_addresses_the_given_document() {
+        const URI: &str = "file:///addressed.ri";
+        let requests = blocking_work_requests(URI);
+        assert!(
+            !requests.is_empty(),
+            "non-vacuity: some method must run blocking work"
+        );
+        for (method, params) in requests {
+            assert_eq!(params["textDocument"]["uri"], URI, "{method}");
+        }
+    }
 
     #[tokio::test]
     async fn calling_thread_runs_the_work_on_the_polling_thread() {
         let caller = std::thread::current().id();
         let ran_on = BlockingWorkPlacement::CallingThread
-            .run("probe", || std::thread::current().id())
+            .run(LspMethod::Definition, || std::thread::current().id())
             .await;
         assert_eq!(ran_on, Some(caller));
     }
@@ -172,7 +230,7 @@ mod tests {
     async fn blocking_pool_runs_the_work_off_the_polling_thread() {
         let caller = std::thread::current().id();
         let ran_on = BlockingWorkPlacement::BlockingPool
-            .run("probe", || std::thread::current().id())
+            .run(LspMethod::Definition, || std::thread::current().id())
             .await
             .expect("the probe work does not panic");
         assert_ne!(ran_on, caller);
@@ -185,7 +243,7 @@ mod tests {
             BlockingWorkPlacement::CallingThread,
         ] {
             let outcome = placement
-                .run("probe", || -> u32 {
+                .run(LspMethod::Definition, || -> u32 {
                     panic!("simulated panic in blocking work (expected by this test)")
                 })
                 .await;

@@ -48,10 +48,10 @@
 # argv built programmatically — and the ONE real caller in this repo is exactly
 # that second shape: scripts/prd-capability-check.py's build_command() emits
 # [ts_bin, "parse", "--quiet", fixture] with ts_bin from
-# _resolve_tree_sitter_bin(), so the literal string never appears anywhere.
+# ProbeContext.tree_sitter_bin, so the literal string never appears anywhere.
 # Text alone would therefore be false confidence about the very caller this task
 # exists to fix. Block D is the structural half that covers it, paired with the
-# behavioural half in scripts/test_prd_capability_check.py
+# behavioural half in scripts/test_pcc_grammar_cache.py
 # (TestGrammarCacheIsolation / TestGrammarCacheHome), which runs a real probe
 # against a stub that echoes the XDG_CACHE_HOME the CHILD was handed.
 #
@@ -110,17 +110,31 @@ _tracked_in_scope() {
 
 # _scan_unguarded — print `path:line:text` for every command-position
 # `tree-sitter parse` inside SCOPE that carries no XDG_CACHE_HOME on its line.
-# Exits 0 regardless of whether anything matched; callers inspect the output.
+# Exits 0 whether or not anything matched (non-zero only if git grep itself fails).
+#
+# One `git grep` over every tracked in-scope file (a per-file grep loop forks
+# ~3 processes per file and cost minutes per run). `-I` skips binary files, as
+# the previous per-file grep did by sending its "binary file matches" notice to
+# stderr. git grep exits 1 for "no match" and >=2 for a real error; only the
+# latter fails the scan. git grep does not follow symlinks, which the per-file
+# grep did, so tracked symlinks (none today) get their own grep to keep the
+# flagged set identical.
 _scan_unguarded() {
-    local f
-    while IFS= read -r f; do
-        [ -n "$f" ] || continue
-        [ -f "$REPO_ROOT/$f" ] || continue
-        grep -HnE "$PAT_TS_PARSE" "$REPO_ROOT/$f" 2>/dev/null \
-            | grep -vE "$PAT_GUARDED" \
-            | sed "s|^$REPO_ROOT/||" || true
-    done < <(_tracked_in_scope)
+    local raw rc=0 link links
+    raw="$(git -C "$REPO_ROOT" grep -InE "$PAT_TS_PARSE" -- "${SCOPE[@]}")" || rc=$?
+    [ "$rc" -le 1 ] || return "$rc"
+    while IFS= read -r link; do
+        [ -f "$REPO_ROOT/$link" ] || continue
+        links="$(cd "$REPO_ROOT" && grep -HnE "$PAT_TS_PARSE" -- "$link" 2>/dev/null)" || true
+        [ -z "$links" ] || raw="${raw:+$raw$'\n'}$links"
+    done < <(git -C "$REPO_ROOT" ls-files -s -- "${SCOPE[@]}" | awk -F'\t' '$1 ~ /^120000/ {print $2}')
+    [ -n "$raw" ] || return 0
+    printf '%s\n' "$raw" | grep -vE "$PAT_GUARDED" || true
 }
+
+# The scan runs ONCE; Blocks A and B read this result.
+SCAN_RC=0
+UNGUARDED_HITS="$(_scan_unguarded)" || SCAN_RC=$?
 
 # ==============================================================================
 # Block A: the enumeration and the scan pipeline are live
@@ -142,7 +156,7 @@ assert "git ls-files over the in-scope pathspec yields at least one file" \
 # pass. Running the scan and requiring a clean exit separates "found nothing"
 # from "never looked".
 _scan_pipeline_runs() {
-    _scan_unguarded >/dev/null
+    [ "$SCAN_RC" -eq 0 ]
 }
 
 assert "the unguarded-invocation scan completes cleanly over the in-scope files" \
@@ -155,8 +169,7 @@ echo ""
 echo "--- Block B: no unguarded command-position \`tree-sitter parse\` in scope ---"
 
 _no_unguarded_invocation() {
-    local hits
-    hits="$(_scan_unguarded)"
+    local hits="$UNGUARDED_HITS"
     [ -z "$hits" ] || {
         echo "VIOLATION: command-position \`tree-sitter parse\` with no XDG_CACHE_HOME on the line:"
         printf '%s\n' "$hits" | sed 's/^/  /'
@@ -226,7 +239,11 @@ assert "the XDG_CACHE_HOME filter suppresses the guarded line and only that one"
 # through _run_bounded()'s Popen, so the FIRST real `tree-sitter parse` any gate
 # runs takes the arm a naive fix would miss. Both are asserted here so a later
 # refactor that drops env= from one, or adds a third launch site, reds at the
-# merge gate rather than as a silent false PASS.
+# merge gate rather than as a silent false PASS. The subprocess.run check covers
+# a second, non-probe site too — ProbeContext.from_environment()'s consult of
+# scripts/reify-bin-freshness.sh (_resolve_reify_bin), which passes env= so the
+# trust home sees the caller's environment — and holds every real site to the
+# same rule.
 # ==============================================================================
 echo ""
 echo "--- Block D: both launch sites in $PCC pass env= ---"
@@ -294,7 +311,7 @@ _popen_arm_passes_env() {
              return 1; }
 }
 
-assert "the UNBOUNDED launch (subprocess.run in run_probe) passes env=" \
+assert "every subprocess.run site (run_probe's unbounded launch, from_environment's trust-home consult) passes env=" \
     _run_arm_passes_env
 
 assert "the BOUNDED launch (subprocess.Popen in _run_bounded) passes env=" \

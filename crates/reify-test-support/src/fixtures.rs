@@ -28,6 +28,19 @@ pub fn bracket_source() -> &'static str {
 }"#
 }
 
+/// A source whose ONLY compile-layer Error is the bare-length
+/// `ArgTypeMismatch`: the shape
+/// [`compile_expecting_only_arg_type_mismatch`](crate::compile_expecting_only_arg_type_mismatch)
+/// exists to accept. Measured: exactly one Error diagnostic, code
+/// `Some(DiagnosticCode::ArgTypeMismatch)`.
+pub fn bare_fillet_source() -> &'static str {
+    r#"
+        structure def BareFillet {
+            let body = fillet(box(10mm, 10mm, 10mm), 1)
+        }
+        "#
+}
+
 /// Return the bracket source with the default width replaced by `width_str`.
 ///
 /// E.g. `bracket_source_with_width("120mm")` gives `param width: Length = 120mm`.
@@ -458,9 +471,9 @@ pub fn bracket_compiled_module() -> CompiledModule {
             vec![CompiledGeometryOp::Primitive {
                 kind: PrimitiveKind::Box,
                 args: vec![
-                    ("width".to_string(), width_ref()),
-                    ("height".to_string(), height_ref()),
-                    ("depth".to_string(), thickness_ref()),
+                    ("size_x".to_string(), width_ref()),
+                    ("size_y".to_string(), height_ref()),
+                    ("size_z".to_string(), thickness_ref()),
                 ],
             }],
         )
@@ -504,7 +517,7 @@ pub fn bracket_compiled_module() -> CompiledModule {
 /// realizations are still distinct, separately-registerable mesh keys
 /// (`TwoBody#realization[0]` vs `[1]`), which is exactly what the harness needs.
 pub fn two_body_module() -> CompiledModule {
-    crate::compile_source(
+    crate::compile::compile_source(
         r#"structure TwoBody {
     param drive: Length = 10mm
     let body_a = box(drive, drive, drive)
@@ -1240,7 +1253,7 @@ pub fn sorted_values(r: &reify_eval::EvalResult) -> Vec<(String, Value)> {
 pub fn bracket_engine() -> reify_eval::Engine {
     let module = bracket_compiled_module();
     let checker = crate::mocks::MockConstraintChecker::new();
-    let mut engine = reify_eval::Engine::new(Box::new(checker), None);
+    let mut engine = reify_eval::Engine::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), None);
     engine.eval(&module);
     engine
 }
@@ -1250,7 +1263,7 @@ pub fn bracket_engine() -> reify_eval::Engine {
 pub fn two_body_engine() -> reify_eval::Engine {
     let module = two_body_module();
     let checker = crate::mocks::MockConstraintChecker::new();
-    let mut engine = reify_eval::Engine::new(Box::new(checker), None);
+    let mut engine = reify_eval::Engine::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), None);
     engine.eval(&module);
     engine
 }

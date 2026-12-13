@@ -29,18 +29,21 @@ fn enum_names_iterates_in_resolution_enums_order() {
         variants: vec!["A1".into(), "A2".into()],
         doc: None,
         type_params: vec![],
+        is_pub: true,
     };
     let enum_b = EnumDef {
         name: "EnumB".to_string(),
         variants: vec!["B1".into()],
         doc: None,
         type_params: vec![],
+        is_pub: true,
     };
     let enum_c = EnumDef {
         name: "EnumC".to_string(),
         variants: vec!["C1".into(), "C2".into(), "C3".into()],
         doc: None,
         type_params: vec![],
+        is_pub: true,
     };
 
     let m1 = CompiledModuleBuilder::new(ModulePath::single("enum_names_m1"))
@@ -125,12 +128,26 @@ structure def TitaniumImplant : Biocompatible + CorrosionResistant {
     // duplicate emission (e.g. the parser emitting CorrosionClass.C5 twice)
     // is still caught — a duplicate would make the Vec longer than expected
     // and fail the assert_eq.
-    let mut enum_accesses: Vec<(String, String)> = Vec::new();
-    reify_syntax::visit_structure_member_root_exprs(&parsed, |expr| {
-        if let ExprKind::EnumAccess { type_name, variant } = &expr.kind {
-            enum_accesses.push((type_name.clone(), variant.clone()));
-        }
-    });
+    let mut enum_accesses: Vec<(String, String)> = parsed
+        .declarations
+        .iter()
+        .filter_map(|decl| match decl {
+            reify_ast::Declaration::Structure(s) => Some(&s.members),
+            _ => None,
+        })
+        .flatten()
+        .filter_map(|member| match member {
+            reify_ast::MemberDecl::Param(p) => p.default.as_ref(),
+            reify_ast::MemberDecl::Let(l) => Some(&l.value),
+            _ => None,
+        })
+        .filter_map(|expr| match &expr.kind {
+            ExprKind::EnumAccess { type_name, variant } => {
+                Some((type_name.clone(), variant.clone()))
+            }
+            _ => None,
+        })
+        .collect();
     enum_accesses.sort();
     let mut expected: Vec<(String, String)> = vec![
         (

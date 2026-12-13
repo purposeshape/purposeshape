@@ -103,7 +103,7 @@ The realization result records a **measured achieved representation tolerance** 
 
 ### 4.3 `RepresentationWithin` assertion evaluation (task γ)
 
-`RepresentationWithin(subject, bound)` becomes a real assertion **without breaking the existing budget extractor** (`tolerance_combine::extract_output_tolerance_bound` stays — it still drives the deflection).
+`RepresentationWithin(subject, bound)` becomes a real assertion **without breaking budget extraction**. A realization's deflection is driven by `tolerance_combine::extract_own_representation_bound`, which counts a bound only when it is **declared on T and about T** (subject `self`, or any subject typed T; task 6189; rule: `docs/prds/v0_2/per-purpose-tolerance.md` → "Entity-level bound"). `tolerance_combine::extract_output_tolerance_bound` stays, unchanged, as the Output-occurrence extractor.
 
 - At constraint-eval time, recognize the `UserFunctionCall("RepresentationWithin", [subject_ref, bound_lit])` (same recognition gates as the extractor: arg0 `ValueRef:StructureRef`, arg1 `Literal Scalar LENGTH finite≥0`).
 - Resolve `subject` → occurrence name → the achieved-repr-tol recorded in §4.2.
@@ -112,7 +112,7 @@ The realization result records a **measured achieved representation tolerance** 
 | # | Invariant |
 |---|-----------|
 | C1 | **Ordering:** the achieved-tol for `subject` is recorded (realization run) **before** the `RepresentationWithin` constraint is evaluated; if realization has not run for `subject`, the constraint is **Indeterminate**, not Violated. |
-| C2 | The budget-extractor path (`extract_output_tolerance_bound` → deflection) is **unchanged** — the same constraint both *drives* the budget and *asserts* the result (regression-locked against the existing `tolerance_scope` / `tolerance_combine` tests). |
+| C2 | Budget extraction is **unchanged** by the assertion. The realization budget is read by `extract_own_representation_bound` ("declared on T and about T", since task 6189); `extract_output_tolerance_bound` remains the Output-occurrence extractor. For the self-subject layout `RepresentationWithin(self, B)` the same constraint both *drives* the budget and *asserts* the result. For the sibling-checker idiom the bundled `.ri` fixtures use (e.g. `examples/representation_within.ri`'s `CurvedBallCheck`) the checker's bound only *asserts*: it never drove a budget cell, because the declarant owns no geometry realization. Regression-locked by the `tolerance_scope` / `tolerance_combine` suites, the C2 regression in `crates/reify-eval/tests/representation_within_assertion.rs` (Output extractor), and `crates/reify-eval/tests/harness_tolerance/tolerance_attribution.rs` (realization budget). |
 | C3 | Coarse-realization curved subject ⇒ Violated (non-zero `reify check` exit); fine-realization ⇒ Satisfied (zero exit). |
 | C4 | A `bound = 0.0` ("exact") on a curved subject ⇒ Violated (no triangulation is exact); on a planar subject ⇒ Satisfied. |
 

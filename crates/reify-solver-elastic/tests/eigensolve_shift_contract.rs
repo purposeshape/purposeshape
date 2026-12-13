@@ -17,11 +17,12 @@
 //! agreement, C3 order, C5 provenance). Adding β's σ≠0 coverage is a one-line
 //! instantiation of the latter, not a new harness.
 //!
-//! BT2 has no test of its own in leaf α. Its definition is "dense and Lanczos at
-//! the same σ≠0 return the same eigenvalue multiset", and α cannot instantiate
-//! that — the Lanczos path does not honor σ until β. Its σ=0 arm therefore runs
+//! BT2 had no test of its own in leaf α. Its definition is "dense and Lanczos at
+//! the same σ≠0 return the same eigenvalue multiset", and α could not instantiate
+//! that — the Lanczos path did not honor σ until β. Its σ=0 arm therefore runs
 //! inside BT1, on the two results BT1 has already solved, rather than under a
-//! name that promises a shift it does not apply.
+//! name that promises a shift it does not apply. β's σ≠0 arm is
+//! `dense_and_lanczos_agree_at_nonzero_sigma`.
 //!
 //! # Which solver path each fixture exercises (PRD §5.5 trap)
 //!
@@ -81,26 +82,27 @@
 //! It needs no `.config/nextest.toml` override, and that is MEASURED rather
 //! than assumed — re-measured after each batch of new arms, rather than
 //! presumed to survive on an earlier margin. Under the repo nextest config, after
-//! #7602's six non-identity-B arms, the slowest single test is **6.415 s debug**
-//! (`dense_and_lanczos_agree_on_a_non_identity_b`, four 80-DOF solves), whole
-//! binary **6.434 s over 21 tests**, against the `[profile.default]` per-test
+//! #7761's route table, the slowest single test is **4.466 s debug**
+//! (`every_solver_route_reports_the_requested_shift`, fifteen solves), whole
+//! binary **4.505 s over 22 tests**, against the `[profile.default]` per-test
 //! ceiling of `slow-timeout = { period = "120s", terminate-after = 10 }` =
 //! 1200 s. No `[[profile.default.overrides]]` block matches
 //! `binary(eigensolve_shift_contract)`, so that default ceiling is what applies,
-//! leaving a **~187x margin** on the debug figure — taken under heavy host
-//! contention (load average ≈ 93 on 32 cores), and ample against the worst
+//! leaving a **~269x margin** on the debug figure — taken under heavy host
+//! contention (load average ≈ 159 on 32 cores), and ample against the worst
 //! contention multiplier this repo has recorded. No override is added.
 //!
 //! (Earlier figures, ordinary lane contention: α 1.495 s slowest / 1.513 s over
-//! 10 tests; β 2.449 s / 2.461 s over 15 tests.)
+//! 10 tests; β 2.449 s / 2.461 s over 15 tests. Under load ≈ 93 on 32 cores,
+//! #7602: 6.415 s slowest, `dense_and_lanczos_agree_on_a_non_identity_b` /
+//! 6.434 s over 21 tests.)
 
-use faer::Side;
 use faer::Mat;
 use faer::sparse::{SparseRowMat, Triplet};
 use reify_solver_elastic::SplitCholesky;
 use reify_solver_elastic::eigensolve::test_support::{
     graded_diagonal_b_pencil, identity, indefinite_b_pencil, laplacian_lambda, laplacian_lambdas,
-    laplacian_pencil,
+    laplacian_pencil, neumann_laplacian,
 };
 use reify_solver_elastic::eigensolve::{
     EigenSolverOptions, EigenSolverResult, LanczosMetric, ShiftInvertFailure, SparseFactorRef,
@@ -193,23 +195,13 @@ fn fixture_d_spectrum() -> [f64; 5] {
 /// positive semi-definite, so no closed form is claimed for the pencil and none
 /// is needed: this fixture's only job is the pattern difference.
 fn fixture_e() -> (SparseRowMat<usize, f64>, SparseRowMat<usize, f64>) {
-    let n = 80usize;
-    let mut k_trips = Vec::with_capacity(3 * n - 2);
-    for i in 0..n {
-        k_trips.push(Triplet::new(i, i, 2.0));
-        if i > 0 {
-            k_trips.push(Triplet::new(i, i - 1, -1.0));
-        }
-        if i + 1 < n {
-            k_trips.push(Triplet::new(i, i + 1, -1.0));
-        }
-    }
+    let (k, _) = fixture_c();
+    let n = k.nrows();
     let mut b_trips: Vec<Triplet<usize, usize, f64>> =
         (0..n).map(|i| Triplet::new(i, i, 1.0)).collect();
     // The two off-pattern entries: present in B, absent from K.
     b_trips.push(Triplet::new(0, n - 1, 1.0));
     b_trips.push(Triplet::new(n - 1, 0, 1.0));
-    let k = SparseRowMat::try_new_from_triplets(n, n, &k_trips).unwrap();
     let b = SparseRowMat::try_new_from_triplets(n, n, &b_trips).unwrap();
     (k, b)
 }
@@ -423,17 +415,13 @@ fn sigma_zero_is_the_identity_on_both_implementations() {
 
     // BT2 at σ=0, on the two results already in hand.
     //
-    // BT2 proper is "dense and Lanczos at the same σ≠0 return the same
-    // eigenvalue multiset", and no σ≠0 arm can exist in leaf α: the Lanczos path
-    // does not honor σ until β (#7259) lands the `K − σB` assembly and the
-    // Cholesky-then-LU dispatch. Its σ=0 arm belongs here rather than in a test
-    // of its own named for a shift it does not apply — and re-solving this
-    // 80-DOF pencil both ways a second time to assert a strict superset of what
-    // is already asserted above would be pure gate cost.
-    //
-    // β adds the real BT2 by calling `assert_implementations_agree` with a
-    // non-zero σ. The acceptance criterion is that function, not a new one
-    // written there. The 1e-8 tolerance is the one the landed
+    // BT2 proper ("dense and Lanczos at the same σ≠0 return the same
+    // eigenvalue multiset") is `dense_and_lanczos_agree_at_nonzero_sigma`, added
+    // by #7259 with the `K − σB` assembly and the Cholesky-then-LU dispatch. Its
+    // σ=0 arm belongs here rather than in a test of its own named for a shift it
+    // does not apply — and re-solving this 80-DOF pencil both ways a second time
+    // to assert a strict superset of what is already asserted above would be pure
+    // gate cost. The 1e-8 tolerance is the one the landed
     // `shift_invert_and_dense_agree_on_80dof_synthetic_pair` already measures
     // for this exact pair.
     assert_implementations_agree(&dense_c, &lanczos_c, 1e-8, "BT2 fixture C at σ=0");
@@ -1496,6 +1484,160 @@ fn lanczos_reports_a_singular_shift_as_a_typed_failure() {
 }
 
 // ---------------------------------------------------------------------------
+// C5 — the reported shift is the requested σ, on every dispatch route
+// ---------------------------------------------------------------------------
+
+/// **C5, every route.** Each public entry point reports exactly the σ it was
+/// asked for (`shift.to_bits() == σ.to_bits()`), on every arm the dispatch can
+/// take — dense, Lanczos on a Cholesky factor, Lanczos on an LU — for both the
+/// Euclidean (B = I) and the symmetrized (B ≠ cI) operator.
+///
+/// Each row declares its arm and the arm is checked from the result, so a
+/// fixture that drifts onto another arm fails here rather than leaving that
+/// arm silently unguarded (the PRD §5.5 trap).
+#[test]
+fn every_solver_route_reports_the_requested_shift() {
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum SolverArm {
+        Dense,
+        LanczosCholesky,
+        LanczosLu,
+    }
+    impl SolverArm {
+        const ALL: [SolverArm; 3] = [
+            SolverArm::Dense,
+            SolverArm::LanczosCholesky,
+            SolverArm::LanczosLu,
+        ];
+    }
+
+    // Dense always reports `n_converged == 0`; on the dispatch's Lanczos arms
+    // `with_provenance` sets `shift_skipped_modes = σ ≠ 0 && !cholesky_succeeded`.
+    fn observed_arm(r: &EigenSolverResult) -> SolverArm {
+        if r.n_converged == 0 {
+            SolverArm::Dense
+        } else if r.shift_skipped_modes {
+            SolverArm::LanczosLu
+        } else {
+            SolverArm::LanczosCholesky
+        }
+    }
+
+    type Pencil = (SparseRowMat<usize, f64>, SparseRowMat<usize, f64>);
+    type EntryPoint = fn(
+        &SparseRowMat<usize, f64>,
+        &SparseRowMat<usize, f64>,
+        EigenSolverOptions,
+    ) -> EigenSolverResult;
+
+    struct Row<'a> {
+        label: &'static str,
+        pencil: &'a Pencil,
+        sigma: f64,
+        entry: EntryPoint,
+        arm: SolverArm,
+    }
+
+    let dense: EntryPoint = solve_eigen_dense;
+    let try_dispatch: EntryPoint = |k, b, opts| {
+        try_solve_eigen_shift_invert(k, b, opts)
+            .unwrap_or_else(|e| panic!("try_solve_eigen_shift_invert returned Err({e:?})"))
+    };
+    let panicking_dispatch: EntryPoint = solve_eigen_shift_invert;
+
+    let c = fixture_c();
+    let small = laplacian_pencil(40);
+    let graded = graded_diagonal_b_pencil(80);
+
+    let mut rows = Vec::new();
+    for sigma in [0.0, -0.5, sigma_between_lambda_9_and_10()] {
+        rows.push(Row {
+            label: "solve_eigen_dense, fixture C (B = I)",
+            pencil: &c,
+            sigma,
+            entry: dense,
+            arm: SolverArm::Dense,
+        });
+    }
+    for sigma in [0.0, -0.5, 0.3] {
+        rows.push(Row {
+            label: "try_solve_eigen_shift_invert, Laplacian n = 40 (B = I, dense fallback)",
+            pencil: &small,
+            sigma,
+            entry: try_dispatch,
+            arm: SolverArm::Dense,
+        });
+    }
+    for (sigma, arm) in [
+        (0.0, SolverArm::LanczosCholesky),
+        (-0.5, SolverArm::LanczosCholesky),
+        (sigma_below_lambda_1(), SolverArm::LanczosCholesky),
+        (sigma_between_lambda_9_and_10(), SolverArm::LanczosLu),
+    ] {
+        rows.push(Row {
+            label: "try_solve_eigen_shift_invert, fixture C, Euclidean (B = I)",
+            pencil: &c,
+            sigma,
+            entry: try_dispatch,
+            arm,
+        });
+    }
+    for (sigma, arm) in [
+        (0.0, SolverArm::LanczosCholesky),
+        (-0.5, SolverArm::LanczosCholesky),
+        (5e-4, SolverArm::LanczosCholesky),
+        (0.5, SolverArm::LanczosLu),
+    ] {
+        rows.push(Row {
+            label: "try_solve_eigen_shift_invert, graded n = 80, symmetrized (B ≠ cI)",
+            pencil: &graded,
+            sigma,
+            entry: try_dispatch,
+            arm,
+        });
+    }
+    rows.push(Row {
+        label: "solve_eigen_shift_invert, fixture C, Euclidean (B = I)",
+        pencil: &c,
+        sigma: sigma_between_lambda_9_and_10(),
+        entry: panicking_dispatch,
+        arm: SolverArm::LanczosLu,
+    });
+
+    for arm in SolverArm::ALL {
+        assert!(
+            rows.iter().any(|row| row.arm == arm),
+            "no row declares {arm:?}, so that arm's reported shift is unguarded",
+        );
+    }
+
+    let mut mismatches = Vec::new();
+    for row in &rows {
+        let (k, b) = row.pencil;
+        let got = (row.entry)(k, b, non_identity_opts(2, row.sigma));
+        let arm = observed_arm(&got);
+        if arm != row.arm {
+            mismatches.push(format!(
+                "{} at σ = {}: declared {:?}, ran {arm:?}",
+                row.label, row.sigma, row.arm,
+            ));
+        }
+        if got.shift.to_bits() != row.sigma.to_bits() {
+            mismatches.push(format!(
+                "{} at σ = {}: reported shift {:e}, requested {:e}",
+                row.label, row.sigma, got.shift, row.sigma,
+            ));
+        }
+    }
+    assert!(
+        mismatches.is_empty(),
+        "{} route mismatch(es):\n{}",
+        mismatches.len(),
+        mismatches.join("\n"),
+    );
+}
+
+// ---------------------------------------------------------------------------
 // PRD §5.3 PART A, pinned separately from part B
 // ---------------------------------------------------------------------------
 
@@ -1642,7 +1784,7 @@ fn scalar_identity_b_keeps_the_euclidean_operator() {
             "{label}: must exercise Lanczos (n_converged > 0)",
         );
 
-        let llt = k.sp_cholesky(Side::Lower).expect("K is SPD");
+        let llt = SplitCholesky::try_new(&k).expect("K is SPD");
         let reference = lanczos_shift_invert(
             &SparseStiffnessOp {
                 factor: SparseFactorRef::Cholesky(&llt),
@@ -1736,24 +1878,6 @@ fn lanczos_provenance_below_the_first_mode_on_non_identity_b() {
             unshifted.eigenvalues[0],
         );
     }
-}
-
-/// The 1-D Neumann Laplacian: diagonal 1 at both ends and 2 inside, off-diagonal
-/// −1. SINGULAR — its null vector is the constant, so λ = 0 is an exact
-/// eigenvalue of any pencil it heads.
-fn neumann_laplacian(n: usize) -> SparseRowMat<usize, f64> {
-    let mut trips = Vec::with_capacity(3 * n - 2);
-    for i in 0..n {
-        let diagonal = if i == 0 || i + 1 == n { 1.0 } else { 2.0 };
-        trips.push(Triplet::new(i, i, diagonal));
-        if i > 0 {
-            trips.push(Triplet::new(i, i - 1, -1.0));
-        }
-        if i + 1 < n {
-            trips.push(Triplet::new(i, i + 1, -1.0));
-        }
-    }
-    SparseRowMat::try_new_from_triplets(n, n, &trips).unwrap()
 }
 
 /// A shift below every mode makes `K − σB` SPD, and that arm needs NO factor of

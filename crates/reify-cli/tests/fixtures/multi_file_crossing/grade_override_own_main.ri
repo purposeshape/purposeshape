@@ -1,0 +1,18 @@
+module grade_override_own_main
+
+import grade_fns
+
+structure def Pad : Graded {
+    param thickness : Length = 2mm
+    fn grade(self) -> Real {
+        match Grade.Soft {
+            Soft => 1.0,
+            Hard => 2.0
+        }
+    }
+}
+
+structure def Entry {
+    sub pad : Pad
+    let v = pad.(Graded::grade)()
+}

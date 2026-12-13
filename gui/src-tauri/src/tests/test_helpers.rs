@@ -71,6 +71,7 @@ pub(crate) fn rigid_mass_props_session() -> crate::engine::EngineSession {
     use reify_constraints::SimpleConstraintChecker;
 
     crate::engine::EngineSession::new(
+        reify_eval::SolverPosture::SolverFree,
         Box::new(SimpleConstraintChecker),
         Some(Box::new(seeded_rigid_mass_props_kernel(1..=16))),
     )
@@ -131,7 +132,7 @@ fn seeded_rigid_mass_props_kernel(
 /// Reviewer suggestion 4 on task #5338 (escalation `agent-followup-5338`,
 /// `suggestion_hash 5338-mock-kernel-query-failure-seeding`); implemented as
 /// task #6471 because the knob lives in `crates/reify-test-support`, outside
-/// #5338's locked scope. Filed under ticket `tkt_0RSRP1HKTPG0E9XB0YWQVC0RT0`.
+/// #5338's locked scope.
 ///
 /// Returns the session alongside the mock's shared operation log
 /// (`MockGeometryKernel::operations_ref`), fetched BEFORE the kernel is boxed
@@ -151,20 +152,14 @@ pub(crate) fn rigid_mass_props_session_seeded_then_failing(
     let ceiling = *good_ids.end();
     let kernel = seeded_rigid_mass_props_kernel(good_ids).fail_after_n_dispatches(ceiling);
     let dispatch_log = kernel.operations_ref();
-    let session = crate::engine::EngineSession::new(Box::new(checker), Some(Box::new(kernel)));
+    let session = crate::engine::EngineSession::new(reify_eval::SolverPosture::SolverFree, Box::new(checker), Some(Box::new(kernel)));
     (session, dispatch_log)
 }
 
 /// Absolute path to the committed `examples/rigid_mass_props_smoke.ri` fixture,
-/// resolved from this crate's manifest dir (two levels up → workspace root),
-/// mirroring `load_file_returns_gui_state`.
+/// resolved at run time, mirroring `load_file_returns_gui_state`.
 pub(crate) fn rigid_mass_props_fixture_path() -> std::path::PathBuf {
-    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .join("examples/rigid_mass_props_smoke.ri")
+    reify_test_support::examples_corpus::examples_dir().join("rigid_mass_props_smoke.ri")
 }
 
 /// Locate the `moi_principal[0] > 0` positive-definiteness constraint injected by
@@ -605,6 +600,36 @@ impl ManualExecutor {
 /// test binary.
 pub(crate) const ANTI_WEDGE: std::time::Duration = std::time::Duration::from_secs(60);
 
+/// Post `probe` to `sender`'s lane and wait, bounded by [`ANTI_WEDGE`], for the
+/// value it returns — the synchronous probe for a LANE property (its thread,
+/// name, stack, concurrency), observable through any submission seam.
+///
+/// It goes through [`crate::large_stack::post`] and inherits that seam's arms
+/// exactly. It never re-raises a probe's panic: `post` contains and logs it, so
+/// the reply channel disconnects and this fails loudly instead. Panic
+/// PROPAGATION and the reentrancy guard belong to the one WAITING seam,
+/// `dispatch_async`, and a test pinning either goes through that.
+pub(crate) fn post_and_wait<T: Send + 'static>(
+    sender: Option<&crate::large_stack::JobSender>,
+    probe: impl FnOnce() -> T + Send + 'static,
+) -> T {
+    let (tx, rx) = std::sync::mpsc::channel();
+    crate::large_stack::post(
+        sender,
+        Box::new(move || {
+            let _ = tx.send(probe());
+        }),
+    )
+    .expect("posting a probe must succeed: no thread could be spawned to run it");
+    rx.recv_timeout(ANTI_WEDGE).unwrap_or_else(|e| {
+        panic!(
+            "the posted probe never reported ({e}): either the probe panicked \
+             (post contains and logs it), or it timed out after {ANTI_WEDGE:?} \
+             on a wedged lane"
+        )
+    })
+}
+
 /// A recursive frame that pins ~8 KiB of live stack per call and USES the
 /// recursive result (non-tail), defeating tail-call optimization and dead-frame
 /// elision. `#[inline(never)]` keeps each level a real call frame; the
@@ -663,6 +688,118 @@ pub(crate) fn deep_recurse_if_on_thread(
     }
     Ok(deep_recurse(depth))
 }
+
+// ── LSP bridge fixture, shared by the bridge and lane-routing tests ─────────
+
+/// Drive a bridge to an initialized session with one open document:
+/// `initialize`, `initialized`, and a `didOpen` of the shared bracket fixture
+/// at `uri`.
+pub(crate) async fn init_and_open(bridge: &crate::lsp_bridge::LspBridge, uri: &str) {
+    crate::lsp_bridge::lsp_request_impl(
+        bridge,
+        "initialize",
+        reify_test_support::MINIMAL_INIT_PARAMS_JSON.to_string(),
+    )
+    .await
+    .expect("initialize");
+    crate::lsp_bridge::lsp_request_impl(bridge, "initialized", "{}".to_string())
+        .await
+        .expect("initialized");
+    crate::lsp_bridge::lsp_request_impl(
+        bridge,
+        "textDocument/didOpen",
+        serde_json::json!({
+            "textDocument": {
+                "uri": uri,
+                "languageId": "reify",
+                "version": 1,
+                "text": reify_test_support::bracket_source()
+            }
+        })
+        .to_string(),
+    )
+    .await
+    .expect("didOpen");
+}
+
+// ── update_source multi-file fixture, shared by the commands and engine tests ─
+
+/// Multi-file project fixture used by `update_source` regression tests.
+///
+/// Creates a [`tempfile::TempDir`] containing:
+/// - `helper.ri`: `pub structure Helper { param x: Length = 10mm }`
+/// - `main.ri`: `import helper\nstructure Top { sub h = Helper() }`
+///
+/// Calls `load_file` on `main.ri`, asserts the baseline `Helper.x` value cell
+/// is present, and returns `(dir, session, main_path, main_content)` so the
+/// caller can proceed directly to the scenario under test without
+/// copy-pasting the scaffold.
+///
+/// The fourth field `main_content` is the exact string written to `main.ri`,
+/// so callers that pass it to `update_source` (e.g. for a round-trip or
+/// rollback-recovery call) are guaranteed to use the same literal the helper
+/// wrote to disk — preventing silent divergence if either copy is edited
+/// without updating the other.
+///
+/// The [`TempDir`](tempfile::TempDir) is returned to keep the temporary
+/// directory alive for the duration of the test; dropping it early would
+/// delete the files before any follow-up `update_source` calls that re-read
+/// from disk.
+pub(crate) fn loaded_helper_session() -> (
+    tempfile::TempDir,
+    crate::engine::EngineSession,
+    std::path::PathBuf,
+    String,
+) {
+    let checker = reify_constraints::SimpleConstraintChecker;
+    let kernel = reify_test_support::MockGeometryKernel::new();
+    let mut session = crate::engine::EngineSession::new(
+        reify_eval::SolverPosture::SolverFree,
+        Box::new(checker),
+        Some(Box::new(kernel)),
+    );
+
+    let dir = tempfile::tempdir().expect("tempdir should be created");
+
+    std::fs::write(
+        dir.path().join("helper.ri"),
+        "pub structure Helper { param x: Length = 10mm }\n",
+    )
+    .expect("write helper.ri");
+
+    let main_content = "import helper\nstructure Top { sub h = Helper() }\n";
+    std::fs::write(dir.path().join("main.ri"), main_content).expect("write main.ri");
+
+    let main_path = dir.path().join("main.ri");
+    let load_state = session
+        .load_file(&main_path)
+        .expect("load_file should succeed with resolved import");
+    assert!(
+        load_state
+            .values
+            .iter()
+            .any(|v| v.name == "x" && v.entity_path == "Helper"),
+        "loaded_helper_session: load_file should produce Helper.x value cell (baseline)"
+    );
+
+    (dir, session, main_path, main_content.to_string())
+}
+
+// ── File-watcher resource exhaustion, shared by the watcher and debug tests ──
+
+/// Whether a `FileWatcher` construction error means the host ran out of
+/// inotify instances or watches. Tests skip rather than fail on such an error.
+pub(crate) fn is_watch_resource_exhaustion(error: &str) -> bool {
+    error.contains("Too many open files")
+        || error.contains("OS file watch limit reached")
+        || error.contains("watch limit reached")
+        || error.contains("No space left on device")
+}
+
+// ── Unparseable source, shared by the commands and engine tests ──────────────
+
+/// A source that fails to parse.
+pub(crate) const UNPARSEABLE_SRC: &str = "this is not valid {{{}}}";
 
 // ── Task 6190: η RepresentationWithin export-refusal fixture ─────────────────
 

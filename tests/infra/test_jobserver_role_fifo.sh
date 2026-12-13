@@ -25,6 +25,11 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
     exit 1
 }
 source "$SCRIPT_DIR/test_helpers.sh"
+[ -f "$SCRIPT_DIR/plan_capture_lib.sh" ] || {
+    echo "ERROR: plan_capture_lib.sh not found at $SCRIPT_DIR/plan_capture_lib.sh"
+    exit 1
+}
+source "$SCRIPT_DIR/plan_capture_lib.sh"
 
 VERIFY="$REPO_ROOT/scripts/verify.sh"
 
@@ -59,8 +64,11 @@ export MERGE_FIFO TASK_FIFO ABSENT_PATH
 # ---------------------------------------------------------------------------
 echo ""
 echo "--- (a) merge role + merge FIFO present → env exports merge fifo path ---"
-_PLAN_A="$(DF_VERIFY_ROLE=merge REIFY_JOBSERVER_MERGE_FIFO="$MERGE_FIFO" \
-    bash "$VERIFY" test --print-plan 2>/dev/null || true)"
+_PLAN_A=""
+capture_print_plan _PLAN_A "${REIFY_PLAN_CAPTURE_RETRIES:-3}" \
+    env DF_VERIFY_ROLE=merge REIFY_JOBSERVER_MERGE_FIFO="$MERGE_FIFO" \
+    bash "$VERIFY" test --print-plan 2>/dev/null || true
+assert "(a) plan capture is complete" plan_capture_complete "$_PLAN_A"
 export _PLAN_A
 
 assert "(a) merge role + merge FIFO present: exports --jobserver-auth=fifo:<merge-tmp>" \
@@ -74,8 +82,11 @@ assert "(a) merge role + merge FIFO present: does NOT mention task FIFO path in 
 # ---------------------------------------------------------------------------
 echo ""
 echo "--- (b) task role + task FIFO present → env exports task fifo path ---"
-_PLAN_B="$(DF_VERIFY_ROLE=task REIFY_JOBSERVER_TASK_FIFO="$TASK_FIFO" \
-    bash "$VERIFY" test --print-plan 2>/dev/null || true)"
+_PLAN_B=""
+capture_print_plan _PLAN_B "${REIFY_PLAN_CAPTURE_RETRIES:-3}" \
+    env DF_VERIFY_ROLE=task REIFY_JOBSERVER_TASK_FIFO="$TASK_FIFO" \
+    bash "$VERIFY" test --print-plan 2>/dev/null || true
+assert "(b) plan capture is complete" plan_capture_complete "$_PLAN_B"
 export _PLAN_B
 
 assert "(b) task role + task FIFO present: exports --jobserver-auth=fifo:<task-tmp>" \
@@ -89,8 +100,11 @@ assert "(b) task role + task FIFO present: does NOT mention merge FIFO path in C
 # ---------------------------------------------------------------------------
 echo ""
 echo "--- (c) merge role + merge FIFO absent → CARGO_MAKEFLAGS left unset ---"
-_PLAN_C="$(DF_VERIFY_ROLE=merge REIFY_JOBSERVER_MERGE_FIFO="$ABSENT_PATH" \
-    bash "$VERIFY" test --print-plan 2>/dev/null || true)"
+_PLAN_C=""
+capture_print_plan _PLAN_C "${REIFY_PLAN_CAPTURE_RETRIES:-3}" \
+    env DF_VERIFY_ROLE=merge REIFY_JOBSERVER_MERGE_FIFO="$ABSENT_PATH" \
+    bash "$VERIFY" test --print-plan 2>/dev/null || true
+assert "(c) plan capture is complete" plan_capture_complete "$_PLAN_C"
 export _PLAN_C
 
 assert "(c) merge role + merge FIFO absent: 'CARGO_MAKEFLAGS left unset' comment present" \
@@ -105,10 +119,13 @@ assert "(c) merge role + merge FIFO absent: no active 'export CARGO_MAKEFLAGS' l
 # ---------------------------------------------------------------------------
 echo ""
 echo "--- (d) isolation: merge role + only task FIFO present → unset (role guard checks own FIFO) ---"
-_PLAN_D="$(DF_VERIFY_ROLE=merge \
+_PLAN_D=""
+capture_print_plan _PLAN_D "${REIFY_PLAN_CAPTURE_RETRIES:-3}" \
+    env DF_VERIFY_ROLE=merge \
     REIFY_JOBSERVER_MERGE_FIFO="$ABSENT_PATH" \
     REIFY_JOBSERVER_TASK_FIFO="$TASK_FIFO" \
-    bash "$VERIFY" test --print-plan 2>/dev/null || true)"
+    bash "$VERIFY" test --print-plan 2>/dev/null || true
+assert "(d) plan capture is complete" plan_capture_complete "$_PLAN_D"
 export _PLAN_D
 
 assert "(d) isolation: merge role + only task FIFO present: 'CARGO_MAKEFLAGS left unset'" \
@@ -148,7 +165,10 @@ echo "--- (f) task role + REIFY_JOBSERVER_TASK_FIFO unset → default path /tmp/
 # (jobserver-acceptance.py) legitimately exports REIFY_JOBSERVER_TASK_FIFO
 # around its baseline verifies, and without isolation this case inherits it
 # and fails the whole infra step of any baseline campaign run.
-_PLAN_F="$(env -u REIFY_JOBSERVER_TASK_FIFO DF_VERIFY_ROLE=task bash "$VERIFY" test --print-plan 2>/dev/null || true)"
+_PLAN_F=""
+capture_print_plan _PLAN_F "${REIFY_PLAN_CAPTURE_RETRIES:-3}" \
+    env -u REIFY_JOBSERVER_TASK_FIFO DF_VERIFY_ROLE=task bash "$VERIFY" test --print-plan 2>/dev/null || true
+assert "(f) plan capture is complete" plan_capture_complete "$_PLAN_F"
 export _PLAN_F
 
 assert "(f) default path: CARGO_MAKEFLAGS output line references /tmp/reify-jobserver-task" \
@@ -183,8 +203,11 @@ echo "--- (g) STALE: dead pid + host boot_id → CARGO_MAKEFLAGS left unset + WA
 printf '%s %s\n' "$DEAD_PID" "$HOST_BOOT_ID" > "${TASK_FIFO}.owner"
 
 _G_STDERR="$(mktemp)"
-_PLAN_G="$(DF_VERIFY_ROLE=task REIFY_JOBSERVER_TASK_FIFO="$TASK_FIFO" \
-    bash "$VERIFY" test --print-plan 2>"$_G_STDERR" || true)"
+_PLAN_G=""
+capture_print_plan _PLAN_G "${REIFY_PLAN_CAPTURE_RETRIES:-3}" \
+    env DF_VERIFY_ROLE=task REIFY_JOBSERVER_TASK_FIFO="$TASK_FIFO" \
+    bash "$VERIFY" test --print-plan 2>"$_G_STDERR" || true
+assert "(g) plan capture is complete" plan_capture_complete "$_PLAN_G"
 export _PLAN_G
 
 assert "(g) STALE dead-pid: no active 'export CARGO_MAKEFLAGS' line" \
@@ -225,8 +248,11 @@ if [ -z "$HOST_BOOT_ID" ]; then
 else
 printf '%s %s\n' "$LIVE_PID" "$WRONG_BOOT_ID" > "${TASK_FIFO}.owner"
 
-_PLAN_H="$(DF_VERIFY_ROLE=task REIFY_JOBSERVER_TASK_FIFO="$TASK_FIFO" \
-    bash "$VERIFY" test --print-plan 2>/dev/null || true)"
+_PLAN_H=""
+capture_print_plan _PLAN_H "${REIFY_PLAN_CAPTURE_RETRIES:-3}" \
+    env DF_VERIFY_ROLE=task REIFY_JOBSERVER_TASK_FIFO="$TASK_FIFO" \
+    bash "$VERIFY" test --print-plan 2>/dev/null || true
+assert "(h) plan capture is complete" plan_capture_complete "$_PLAN_H"
 export _PLAN_H
 
 assert "(h) BOOT-MISMATCH: no active 'export CARGO_MAKEFLAGS' line" \
@@ -245,8 +271,11 @@ echo ""
 echo "--- (i) LIVE: live pid + host boot_id → exports --jobserver-auth=fifo:<task-tmp> ---"
 printf '%s %s\n' "$LIVE_PID" "$HOST_BOOT_ID" > "${TASK_FIFO}.owner"
 
-_PLAN_I="$(DF_VERIFY_ROLE=task REIFY_JOBSERVER_TASK_FIFO="$TASK_FIFO" \
-    bash "$VERIFY" test --print-plan 2>/dev/null || true)"
+_PLAN_I=""
+capture_print_plan _PLAN_I "${REIFY_PLAN_CAPTURE_RETRIES:-3}" \
+    env DF_VERIFY_ROLE=task REIFY_JOBSERVER_TASK_FIFO="$TASK_FIFO" \
+    bash "$VERIFY" test --print-plan 2>/dev/null || true
+assert "(i) plan capture is complete" plan_capture_complete "$_PLAN_I"
 export _PLAN_I
 
 assert "(i) LIVE: exports --jobserver-auth=fifo:<task-tmp>" \
@@ -262,8 +291,11 @@ echo ""
 echo "--- (j) NO-STAMP: FIFO present, no .owner → exports (backward-compat, UNKNOWN) ---"
 rm -f "${TASK_FIFO}.owner"   # ensure absent
 
-_PLAN_J="$(DF_VERIFY_ROLE=task REIFY_JOBSERVER_TASK_FIFO="$TASK_FIFO" \
-    bash "$VERIFY" test --print-plan 2>/dev/null || true)"
+_PLAN_J=""
+capture_print_plan _PLAN_J "${REIFY_PLAN_CAPTURE_RETRIES:-3}" \
+    env DF_VERIFY_ROLE=task REIFY_JOBSERVER_TASK_FIFO="$TASK_FIFO" \
+    bash "$VERIFY" test --print-plan 2>/dev/null || true
+assert "(j) plan capture is complete" plan_capture_complete "$_PLAN_J"
 export _PLAN_J
 
 assert "(j) NO-STAMP: exports --jobserver-auth=fifo:<task-tmp> (backward-compat)" \
@@ -277,8 +309,11 @@ echo ""
 echo "--- (k) MALFORMED: owner stamp with empty first field → exports (UNKNOWN, not stale) ---"
 printf '   \n' > "${TASK_FIFO}.owner"   # whitespace-only line: read -r pid boot → both empty
 
-_PLAN_K="$(DF_VERIFY_ROLE=task REIFY_JOBSERVER_TASK_FIFO="$TASK_FIFO" \
-    bash "$VERIFY" test --print-plan 2>/dev/null || true)"
+_PLAN_K=""
+capture_print_plan _PLAN_K "${REIFY_PLAN_CAPTURE_RETRIES:-3}" \
+    env DF_VERIFY_ROLE=task REIFY_JOBSERVER_TASK_FIFO="$TASK_FIFO" \
+    bash "$VERIFY" test --print-plan 2>/dev/null || true
+assert "(k) plan capture is complete" plan_capture_complete "$_PLAN_K"
 export _PLAN_K
 
 assert "(k) MALFORMED: exports --jobserver-auth=fifo:<task-tmp> (UNKNOWN, not stale)" \
@@ -294,9 +329,12 @@ echo ""
 echo "--- (l) BREAK-GLASS: dead-pid stamp + REIFY_JOBSERVER_SKIP_LIVENESS_PROBE=1 → exports ---"
 printf '%s %s\n' "$DEAD_PID" "$HOST_BOOT_ID" > "${TASK_FIFO}.owner"
 
-_PLAN_L="$(DF_VERIFY_ROLE=task REIFY_JOBSERVER_TASK_FIFO="$TASK_FIFO" \
+_PLAN_L=""
+capture_print_plan _PLAN_L "${REIFY_PLAN_CAPTURE_RETRIES:-3}" \
+    env DF_VERIFY_ROLE=task REIFY_JOBSERVER_TASK_FIFO="$TASK_FIFO" \
     REIFY_JOBSERVER_SKIP_LIVENESS_PROBE=1 \
-    bash "$VERIFY" test --print-plan 2>/dev/null || true)"
+    bash "$VERIFY" test --print-plan 2>/dev/null || true
+assert "(l) plan capture is complete" plan_capture_complete "$_PLAN_L"
 export _PLAN_L
 
 assert "(l) BREAK-GLASS: exports --jobserver-auth=fifo:<task-tmp> despite stale stamp" \
@@ -320,8 +358,11 @@ echo ""
 echo "--- (m) BOOT-INFO-UNAVAILABLE: live pid + '-' boot field → exports (pid-only LIVE) ---"
 printf '%s -\n' "$LIVE_PID" > "${TASK_FIFO}.owner"
 
-_PLAN_M="$(DF_VERIFY_ROLE=task REIFY_JOBSERVER_TASK_FIFO="$TASK_FIFO" \
-    bash "$VERIFY" test --print-plan 2>/dev/null || true)"
+_PLAN_M=""
+capture_print_plan _PLAN_M "${REIFY_PLAN_CAPTURE_RETRIES:-3}" \
+    env DF_VERIFY_ROLE=task REIFY_JOBSERVER_TASK_FIFO="$TASK_FIFO" \
+    bash "$VERIFY" test --print-plan 2>/dev/null || true
+assert "(m) plan capture is complete" plan_capture_complete "$_PLAN_M"
 export _PLAN_M
 
 assert "(m) BOOT-INFO-UNAVAILABLE: exports --jobserver-auth=fifo:<task-tmp> (pid-only LIVE)" \
@@ -385,8 +426,11 @@ N_BALANCER_PID=""
 sleep 0.2   # let the kernel settle the reap before probing
 
 _N_STDERR="$(mktemp)"
-_PLAN_N="$(DF_VERIFY_ROLE=task REIFY_JOBSERVER_TASK_FIFO="$N_TASK_FIFO" \
-    bash "$VERIFY" test --print-plan 2>"$_N_STDERR" || true)"
+_PLAN_N=""
+capture_print_plan _PLAN_N "${REIFY_PLAN_CAPTURE_RETRIES:-3}" \
+    env DF_VERIFY_ROLE=task REIFY_JOBSERVER_TASK_FIFO="$N_TASK_FIFO" \
+    bash "$VERIFY" test --print-plan 2>"$_N_STDERR" || true
+assert "(n) plan capture is complete" plan_capture_complete "$_PLAN_N"
 export _PLAN_N
 
 assert "(n) INTEGRATION: no active 'export CARGO_MAKEFLAGS' line (genuine dead-pid stamp)" \

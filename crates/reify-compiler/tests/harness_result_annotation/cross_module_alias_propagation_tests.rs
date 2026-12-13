@@ -23,6 +23,7 @@ fn make_pub_alias(name: &str, resolved_type: Type) -> CompiledTypeAlias {
         resolved_type: Some(resolved_type),
         type_params: vec![],
         type_expr: None,
+        body_scope: None,
         is_pub: true,
         span: SourceSpan::new(0, 0),
         content_hash: ContentHash::of_str(name),
@@ -43,6 +44,7 @@ fn make_alias_with_pub(name: &str, resolved_type: Type, is_pub: bool) -> Compile
         resolved_type: Some(resolved_type),
         type_params: vec![],
         type_expr: None,
+        body_scope: None,
         is_pub,
         span: SourceSpan::new(0, 0),
         content_hash: ContentHash::of_str(name),
@@ -302,6 +304,7 @@ fn non_pub_prelude_alias_invisible_in_user_module() {
         }),
         type_params: vec![],
         type_expr: None,
+        body_scope: None,
         is_pub: false, // NOT exported
         span: SourceSpan::new(0, 0),
         content_hash: ContentHash::of_str("Bar"),
@@ -393,6 +396,7 @@ fn parametric_pub_prelude_alias_resolves_via_body_no_panic() {
             },
             span: SourceSpan::new(0, 0),
         }),
+        body_scope: None,
         is_pub: true,
         span: SourceSpan::new(0, 0),
         content_hash: ContentHash::of_str("Vec_T"),
@@ -452,9 +456,8 @@ fn parametric_pub_prelude_alias_resolves_via_body_no_panic() {
 /// `Rate<Length>` → body `Q / Time` with Q=Length → LENGTH / TIME = VELOCITY.
 ///
 /// This is the precise, harness-free counterpart to the committed .ri signal
-/// (S7/S8); it also guards that adding `Rate` to units.ri keeps the stdlib
-/// build clean (the `signal_2_real_stdlib_compiles_clean_and_order_is_stable`
-/// test in stdlib_topo.rs auto-covers that).
+/// (S7/S8). That adding `Rate` to units.ri keeps the stdlib build clean is
+/// enforced by `load_stdlib`'s NS-M2 panic on any Error diagnostic.
 ///
 /// RED on base: `Rate` is not yet declared in units.ri → unresolved-type Error.
 #[test]
@@ -621,8 +624,9 @@ fn prelude_alias_not_re_exported_in_user_module_type_aliases() {
 ///
 /// `Vec3<Pressure>` → body `Vector3<Q>` with Q=Pressure → Type::vec3(Type::Scalar{PRESSURE}).
 ///
-/// RED on base: trajectory.ri:102 declares `pub type Vec3 = Vector3<Length>` (0-param),
-/// so `Vec3<Pressure>` is an arity error (1 arg vs 0 params).
+/// RED on base: `trajectory.ri :: Vec3` was then declared
+/// `pub type Vec3 = Vector3<Length>` (0-param), so `Vec3<Pressure>` was an
+/// arity error (1 arg vs 0 params).
 #[test]
 fn vec3_alias_resolves_via_real_stdlib_prelude() {
     let source = "structure def S { param p : Vec3<Pressure> }";
@@ -807,6 +811,7 @@ fn parametric_prelude_dimensional_alias_resolves_cross_module() {
             },
             span,
         }),
+        body_scope: None,
         is_pub: true,
         span,
         content_hash: ContentHash::of_str("Rate"),
@@ -893,6 +898,7 @@ fn make_parametric_pub_alias(name: &str, param_name: &str) -> CompiledTypeAlias 
             },
             span: SourceSpan::new(0, 0),
         }),
+        body_scope: None,
         is_pub: true,
         span: SourceSpan::new(0, 0),
         content_hash: ContentHash::of_str(&format!("{}_{}", name, param_name)),
@@ -1193,7 +1199,7 @@ fn error_messages(module: &reify_compiler::CompiledModule) -> Vec<&str> {
 /// downstream user module, identically to spelling the enum directly.
 #[test]
 fn pub_prelude_alias_to_prelude_enum_resolves_in_user_module() {
-    let prelude_src = "enum Zq { Close, Medium }\npub type Fq = Zq\n";
+    let prelude_src = "pub enum Zq { Close, Medium }\npub type Fq = Zq\n";
     let prelude_parsed = reify_syntax::parse(
         prelude_src,
         ModulePath::single("entity_alias_prelude"),
@@ -1280,6 +1286,7 @@ fn seeded_unresolved_non_parametric_alias_retains_its_body() {
             },
             span: SourceSpan::new(0, 0),
         }),
+        body_scope: None,
         is_pub: true,
         span: SourceSpan::new(0, 0),
         content_hash: ContentHash::of_str("Gq"),
@@ -1384,7 +1391,7 @@ fn param_type_against_prelude(
     entity_param_type(&compiled, "D", "p")
 }
 
-/// End-to-end headline case: a prelude declaring `enum Zq` plus
+/// End-to-end headline case: a prelude declaring `pub enum Zq` plus
 /// `pub type Gq<T> = Option<Zq>` must make `param p : Gq<Real>` resolve in a
 /// downstream user module, identically to spelling `Option<Zq>` directly.
 ///
@@ -1392,7 +1399,7 @@ fn param_type_against_prelude(
 #[test]
 fn pub_prelude_parametric_alias_to_prelude_enum_resolves_in_user_module() {
     let prelude_m = compile_prelude(
-        "enum Zq { Close, Medium }\npub type Gq<T> = Option<Zq>\n",
+        "pub enum Zq { Close, Medium }\npub type Gq<T> = Option<Zq>\n",
         "parametric_entity_alias_prelude",
     );
 
@@ -1431,7 +1438,7 @@ fn pub_prelude_parametric_alias_to_prelude_enum_resolves_in_user_module() {
 #[test]
 fn pub_prelude_parametric_alias_using_its_param_and_a_prelude_enum_resolves() {
     let prelude_m = compile_prelude(
-        "enum Zq { Close, Medium }\npub type Iq<T> = Map<T, Zq>\n",
+        "pub enum Zq { Close, Medium }\npub type Iq<T> = Map<T, Zq>\n",
         "param_using_entity_alias_prelude",
     );
 
@@ -1498,6 +1505,7 @@ fn seeded_parametric_entity_bodied_alias_retains_its_body() {
             default: None,
         }],
         type_expr: Some(option_of_zq),
+        body_scope: None,
         is_pub: true,
         span: SourceSpan::new(0, 0),
         content_hash: ContentHash::of_str("Gq"),
@@ -1554,6 +1562,9 @@ fn seeded_parametric_entity_bodied_alias_retains_its_body() {
 /// through the identical path the direct spelling takes, at the same use site,
 /// including under shadowing — so binding to the consumer's declaration is the
 /// INTENDED semantics here, and a snapshot is exactly what would break it.
+/// That decision covers ENTITY names such as `Zq`. ALIAS names in an imported
+/// parametric body do bind in the defining module (#10297): see
+/// `user_module_alias_import_tests`.
 ///
 /// Asserts PARITY rather than a literal `Type` variant, for the reason #6259
 /// gave: `enum-shadow-coherence` leaf α is chartered to revisit the precedence,
@@ -1603,10 +1614,11 @@ fn shadowed_prelude_parametric_alias_body_binds_as_the_direct_spelling_does() {
 /// `Diagnostic`/`DiagnosticLabel` carry no module identity, so a label built
 /// from a prelude alias BODY's span is a raw byte offset into a file the
 /// consumer's reader never opened — and for a short consumer it lands past the
-/// end of the source it will be rendered against. `reify-cli`'s `mcp_context`
-/// feeds the first label's span straight to `byte_offset_to_line_col`, whose
-/// `debug_assert!(offset <= source.len())` then trips in debug builds and
-/// reports a silently wrong line/col in release.
+/// end of the source it will be rendered against. A consumer that feeds the
+/// first label's span straight to `byte_offset_to_line_col` (as reify-cli's
+/// since-deleted `mcp_context` did, #6665) trips its
+/// `debug_assert!(offset <= source.len())` in debug builds and reports a
+/// silently wrong line/col in release.
 ///
 /// MEASURED on this tip with the span threading reverted: this consumer's
 /// single Error carried `labels=[SourceSpan { start: 50, end: 55 }]` against a

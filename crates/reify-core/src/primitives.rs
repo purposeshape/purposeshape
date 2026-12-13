@@ -46,6 +46,11 @@ impl std::fmt::Display for PortDirection {
 /// name as a single source of truth across crates.
 pub const TEST_ANNOTATION: &str = "test";
 
+/// Canonical lowercase spelling of the `@allow_indeterminate` annotation name.
+///
+/// A `@test` carrying it does not fail `reify test` on an Indeterminate verdict.
+pub const ALLOW_INDETERMINATE_ANNOTATION: &str = "allow_indeterminate";
+
 /// Canonical lowercase spelling of the `@deprecated` annotation name.
 ///
 /// Use this constant instead of hard-coding `"deprecated"` to keep the

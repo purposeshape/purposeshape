@@ -3,7 +3,7 @@
  *
  * Per `docs/gui-event-channels/solver-progress.md` and PRD §2.2 task ζ.
  * Exercises the `onSolverProgress` inline shape-guard idiom in bridge.ts:
- * two happy-path cases (eta_ms present / absent) + three malformed-payload cases.
+ * one happy-path case + three malformed-payload cases.
  */
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
@@ -24,33 +24,18 @@ describe('solver-progress bridge (GR-016 ζ)', () => {
     vi.clearAllMocks();
   });
 
-  it('(a) happy-path: full payload with eta_ms — callback fires once with exact object', async () => {
+  it('(a) happy-path: full payload — callback fires once with exact object', async () => {
     const handle = mockTauriEvent<SolverProgress>('solver-progress');
     const cb = vi.fn();
 
     await onSolverProgress(cb);
-    handle.emit({ solver_kind: 'cg', iter: 5, residual: 1.2e-6, eta_ms: 1500 });
+    handle.emit({ solver_kind: 'cg', iter: 5, residual: 1.2e-6 });
 
     expect(cb).toHaveBeenCalledOnce();
-    expect(cb).toHaveBeenCalledWith({ solver_kind: 'cg', iter: 5, residual: 1.2e-6, eta_ms: 1500 });
+    expect(cb).toHaveBeenCalledWith({ solver_kind: 'cg', iter: 5, residual: 1.2e-6 });
   });
 
-  it('(b) happy-path: eta_ms omitted — callback fires once, payload.eta_ms is undefined', async () => {
-    const handle = mockTauriEvent<Omit<SolverProgress, 'eta_ms'>>('solver-progress');
-    const cb = vi.fn();
-
-    await onSolverProgress(cb);
-    handle.emit({ solver_kind: 'cg', iter: 3, residual: 4.5e-5 });
-
-    expect(cb).toHaveBeenCalledOnce();
-    const received = cb.mock.calls[0]?.[0] as SolverProgress;
-    expect(received.solver_kind).toBe('cg');
-    expect(received.iter).toBe(3);
-    expect(received.residual).toBe(4.5e-5);
-    expect(received.eta_ms).toBeUndefined();
-  });
-
-  it('(c) malformed: iter is not a number — callback NOT invoked, console.warn mentions solver-progress', async () => {
+  it('(b) malformed: iter is not a number — callback NOT invoked, console.warn mentions solver-progress', async () => {
     const handle = mockTauriEvent<unknown>('solver-progress');
     const cb = vi.fn();
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
@@ -63,7 +48,7 @@ describe('solver-progress bridge (GR-016 ζ)', () => {
     expect(warnSpy.mock.calls[0]?.[0]).toContain('solver-progress');
   });
 
-  it('(d) malformed: residual missing — callback NOT invoked, console.warn fires', async () => {
+  it('(c) malformed: residual missing — callback NOT invoked, console.warn fires', async () => {
     const handle = mockTauriEvent<unknown>('solver-progress');
     const cb = vi.fn();
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
@@ -76,7 +61,7 @@ describe('solver-progress bridge (GR-016 ζ)', () => {
     expect(warnSpy.mock.calls[0]?.[0]).toContain('solver-progress');
   });
 
-  it('(e) malformed: solver_kind is not a string — callback NOT invoked, console.warn fires', async () => {
+  it('(d) malformed: solver_kind is not a string — callback NOT invoked, console.warn fires', async () => {
     const handle = mockTauriEvent<unknown>('solver-progress');
     const cb = vi.fn();
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});

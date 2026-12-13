@@ -2,8 +2,7 @@
 //! submission of `WarmStartableRegistration { kind: NodeKind::Realization }`
 //! is visible to downstream binaries through the `inventory` crate.
 //!
-//! Runs in both `cfg(has_occt)` and `cfg(not(has_occt))` (stub) builds — both
-//! variants of `OcctKernel`/`OcctKernelHandle` impl `WarmStartable`, so the
+//! `OcctKernel`/`OcctKernelHandle` impl `WarmStartable`, and the
 //! registration is unconditional. Mirrors the unconditional submission
 //! pattern used by `reify-kernel-manifold`.
 

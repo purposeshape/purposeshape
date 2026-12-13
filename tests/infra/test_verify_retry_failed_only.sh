@@ -43,11 +43,7 @@
 # is a faithful oracle under --print-plan AND lands on STDOUT in a real DF
 # retry (D5 captures it). Temp sidecar / filter fixtures are pointed at via the
 # REIFY_VERIFY_ATTEMPT_SIDECAR / REIFY_VERIFY_RETRY_NEXTEST_FILTER_FILE
-# testability envs so nothing touches real repo state. Command-shape assertions
-# that depend on cargo-nextest being installed are guarded on a NEXTEST_AVAILABLE
-# probe of the plan header's `nextest=` token (α idiom); host-independent
-# invariants (run_all/gui counts, marker suppression, byte-identical default)
-# are asserted unconditionally.
+# testability envs so nothing touches real repo state.
 #
 # Auto-discovered by tests/infra/run_all.sh via the test_*.sh glob; classified
 # `pool` (hermetic) in tests/infra/run-all-classification.manifest.
@@ -59,13 +55,8 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 
 [ -f "$SCRIPT_DIR/test_helpers.sh" ] || { echo "ERROR: test_helpers.sh not found at $SCRIPT_DIR/test_helpers.sh"; exit 1; }
 source "$SCRIPT_DIR/test_helpers.sh"
-
-# For nextest_available_in_plan (the plan-header availability probe below).
-# Sourcing the lib installs no trap and builds no environment — only
-# nextest_absent_init does that, and this suite deliberately never calls it.
-[ -f "$SCRIPT_DIR/nextest_absent_lib.sh" ] || {
-    echo "ERROR: nextest_absent_lib.sh not found at $SCRIPT_DIR/nextest_absent_lib.sh"; exit 1; }
-source "$SCRIPT_DIR/nextest_absent_lib.sh"
+[ -f "$SCRIPT_DIR/plan_capture_lib.sh" ] || { echo "ERROR: plan_capture_lib.sh not found at $SCRIPT_DIR/plan_capture_lib.sh"; exit 1; }
+source "$SCRIPT_DIR/plan_capture_lib.sh"
 
 VERIFY="$REPO_ROOT/scripts/verify.sh"
 
@@ -102,39 +93,14 @@ SELF_BASENAME="$(basename "${BASH_SOURCE[0]}")"
 RAMEMBER1="$SELF_BASENAME"
 RAMEMBER2="test_verify_retry_subset.sh"
 
-# --- nextest availability probe (off the byte-identical default plan) --------
+# --- the byte-identical default plan ------------------------------------------
 #
-# ONE capture serves both readers. PLAN_DEFAULT stays — the byte-identical-
-# default assert below reads it too — and the availability answer is read back
-# OUT of it via nextest_available_in_plan (tests/infra/nextest_absent_lib.sh,
-# task 5644, the shared detector seven suites had each open-coded) rather than
-# by running --print-plan a second time.
-#
-# That second run would not have been free, which is why the in_plan form exists
-# and the ambient one is wrong here: verify.sh cannot emit the `nextest=` header
-# without genuinely probing, and the worst case — cargo-nextest present but every
-# probe failing — forks cargo up to 4x plus two sleeps before hard-failing
-# (the rationale is recorded on nextest_available_in_plan itself). Reading the
-# captured plan is what is free.
-#
-# The `|| true` on the capture still guards a RED-phase empty plan under
-# pipefail, and _nextest_absent_header_of is itself `|| true`-guarded, so an
-# empty plan reports unavailable rather than aborting. Note what that converts
-# rather than removes: an unavailable answer SKIPS the nextest arm instead of
-# failing it, so the guard moves the failure toward vacuous green. And the
-# byte-identical-default assert below does NOT catch that — it is an ABSENCE
-# check (`! grep -qF "$MARKER"`), which an empty PLAN_DEFAULT satisfies
-# vacuously. What still fails loudly is this suite's unconditional POSITIVE
-# asserts, which make their own verify.sh captures: "count (b) ... ⇒ marker
-# carries run_all=2" and "B2 tree-drift: STDERR carries the loud 'retry
-# refused: tree drift' line". A verify.sh broken enough to empty PLAN_DEFAULT
-# cannot leave this suite green through those.
-PLAN_DEFAULT="$(bash "$VERIFY" test --scope all --print-plan 2>/dev/null)" || true
-NEXTEST_AVAILABLE=0
-if nextest_available_in_plan "$PLAN_DEFAULT"; then
-    NEXTEST_AVAILABLE=1
-fi
-echo "(nextest available on this host: $NEXTEST_AVAILABLE)"
+# Read by the byte-identical-default assert below. Certified complete before it
+# is read, so an empty or truncated plan fails that assert.
+PLAN_DEFAULT=""
+capture_print_plan PLAN_DEFAULT "${REIFY_PLAN_CAPTURE_RETRIES:-3}" \
+    bash "$VERIFY" test --scope all --print-plan 2>/dev/null || true
+assert "PLAN_DEFAULT: plan capture is complete" plan_capture_complete "$PLAN_DEFAULT"
 
 # The single marker token δ owns (PRD §4.4). Assembled so the greps below pin
 # the exact stdout substring without over-constraining the surrounding prose.
@@ -145,36 +111,34 @@ MARKER="@@REIFY_RETRY_SCOPE=failed_only@@"
 # eligible config (matching sidecar tree_oid + a within-ceiling 2-id filter) —
 # must emit the @@REIFY_RETRY_SCOPE=failed_only@@ honest marker on STDOUT at
 # plan-BUILD time, so a real DF retry (which runs build_plan in execute mode)
-# and this --print-plan oracle both surface it. NEXTEST-guarded: the narrowing
-# here is the nextest subset, which only applies when cargo-nextest is on PATH
-# (else the marker legitimately suppresses — asserted host-independently via the
-# run_all/gui arms in the count section below).
+# and this --print-plan oracle both surface it.
 # RED at base: verify.sh emits no marker yet (greened by step-2).
 # ---------------------------------------------------------------------------
 echo ""
 echo "--- B6: a narrowed nextest failed_only retry emits the honest marker on STDOUT ---"
 
-PLAN_MARK="$(REIFY_VERIFY_RETRY_SCOPE=failed_only \
+PLAN_MARK=""
+capture_print_plan PLAN_MARK "${REIFY_PLAN_CAPTURE_RETRIES:-3}" \
+    env REIFY_VERIFY_RETRY_SCOPE=failed_only \
     REIFY_VERIFY_RETRY_TREE_OID=deadbeef \
     REIFY_VERIFY_ATTEMPT_SIDECAR="$SIDECAR" \
     REIFY_VERIFY_RETRY_NEXTEST_FILTER_FILE="$FILTER" \
-    bash "$VERIFY" test --scope all --print-plan 2>/dev/null)" || true
+    bash "$VERIFY" test --scope all --print-plan 2>/dev/null || true
+assert "PLAN_MARK: plan capture is complete" plan_capture_complete "$PLAN_MARK"
 
-if [ "$NEXTEST_AVAILABLE" -eq 1 ]; then
-    assert "narrowed nextest retry: STDOUT carries the $MARKER honest marker" \
-        bash -c 'printf "%s\n" "$1" | grep -qF -- "$2"' \
-        _ "$PLAN_MARK" "$MARKER"
-fi
+assert "narrowed nextest retry: STDOUT carries the $MARKER honest marker" \
+    bash -c 'printf "%s\n" "$1" | grep -qF -- "$2"' \
+    _ "$PLAN_MARK" "$MARKER"
 
 # ---------------------------------------------------------------------------
 # B6 per-suite COUNTS (+ the B4/B5 count integration). The marker is a single
 # line carrying the APPLIED subset size for each suite, sourced from the SAME
 # construction sites the suites narrow at (INV-5 no re-derivation):
 #   (a) nextest — a 2-id filter ⇒ nextest_debug=2 (default profile=debug, so
-#       nextest_release=0). NEXTEST-guarded (the count is the applied subset).
+#       nextest_release=0).
 #   (b) run_all — REIFY_RUN_ALL_MEMBER_SUBSET with 2 members ⇒ run_all=2
-#       (verify.sh COUNTS only; run_all.sh owns the member-skip). Host-indep.
-#   (c) gui     — REIFY_GUI_RETRY_SPECS with 2 validated specs ⇒ gui=2. Host-indep.
+#       (verify.sh COUNTS only; run_all.sh owns the member-skip).
+#   (c) gui     — REIFY_GUI_RETRY_SPECS with 2 validated specs ⇒ gui=2.
 # Each case layers its suite subset on top of an otherwise-eligible nextest
 # retry (matching sidecar + 2-id filter) so the marker fires (step-2 gate) and
 # the four keys are all present on the ONE marker line.
@@ -187,29 +151,33 @@ echo "--- B6 counts: marker carries per-suite applied subset sizes (nextest / ru
 PLAN_CA="$PLAN_MARK"   # identical config to the B6-presence capture above
 
 # (b) + a 2-member run_all subset.
-PLAN_CB="$(REIFY_VERIFY_RETRY_SCOPE=failed_only \
+PLAN_CB=""
+capture_print_plan PLAN_CB "${REIFY_PLAN_CAPTURE_RETRIES:-3}" \
+    env REIFY_VERIFY_RETRY_SCOPE=failed_only \
     REIFY_VERIFY_RETRY_TREE_OID=deadbeef \
     REIFY_VERIFY_ATTEMPT_SIDECAR="$SIDECAR" \
     REIFY_VERIFY_RETRY_NEXTEST_FILTER_FILE="$FILTER" \
     REIFY_RUN_ALL_MEMBER_SUBSET="$RAMEMBER1 $RAMEMBER2" \
-    bash "$VERIFY" test --scope all --print-plan 2>/dev/null)" || true
+    bash "$VERIFY" test --scope all --print-plan 2>/dev/null || true
+assert "PLAN_CB: plan capture is complete" plan_capture_complete "$PLAN_CB"
 
 # (c) + a 2-spec gui subset.
-PLAN_CC="$(REIFY_VERIFY_RETRY_SCOPE=failed_only \
+PLAN_CC=""
+capture_print_plan PLAN_CC "${REIFY_PLAN_CAPTURE_RETRIES:-3}" \
+    env REIFY_VERIFY_RETRY_SCOPE=failed_only \
     REIFY_VERIFY_RETRY_TREE_OID=deadbeef \
     REIFY_VERIFY_ATTEMPT_SIDECAR="$SIDECAR" \
     REIFY_VERIFY_RETRY_NEXTEST_FILTER_FILE="$FILTER" \
     REIFY_GUI_RETRY_SPECS="$GSPEC1 $GSPEC2" \
-    bash "$VERIFY" test --scope all --print-plan 2>/dev/null)" || true
+    bash "$VERIFY" test --scope all --print-plan 2>/dev/null || true
+assert "PLAN_CC: plan capture is complete" plan_capture_complete "$PLAN_CC"
 
-if [ "$NEXTEST_AVAILABLE" -eq 1 ]; then
-    assert "count (a): marker carries nextest_debug=2 (the applied 2-id subset)" \
-        bash -c 'printf "%s\n" "$1" | grep -F -- "$2" | grep -qF -- "nextest_debug=2"' \
-        _ "$PLAN_CA" "$MARKER"
-    assert "count (a): marker carries nextest_release=0 (no release pass on profile=debug)" \
-        bash -c 'printf "%s\n" "$1" | grep -F -- "$2" | grep -qF -- "nextest_release=0"' \
-        _ "$PLAN_CA" "$MARKER"
-fi
+assert "count (a): marker carries nextest_debug=2 (the applied 2-id subset)" \
+    bash -c 'printf "%s\n" "$1" | grep -F -- "$2" | grep -qF -- "nextest_debug=2"' \
+    _ "$PLAN_CA" "$MARKER"
+assert "count (a): marker carries nextest_release=0 (no release pass on profile=debug)" \
+    bash -c 'printf "%s\n" "$1" | grep -F -- "$2" | grep -qF -- "nextest_release=0"' \
+    _ "$PLAN_CA" "$MARKER"
 
 assert "count (b): REIFY_RUN_ALL_MEMBER_SUBSET (2 members) ⇒ marker carries run_all=2" \
     bash -c 'printf "%s\n" "$1" | grep -F -- "$2" | grep -qF -- "run_all=2"' \
@@ -219,8 +187,7 @@ assert "count (c): REIFY_GUI_RETRY_SPECS (2 specs) ⇒ marker carries gui=2" \
     bash -c 'printf "%s\n" "$1" | grep -F -- "$2" | grep -qF -- "gui=2"' \
     _ "$PLAN_CC" "$MARKER"
 
-# All four keys present on the single marker line (asserted host-independently
-# on the run_all arm, whose marker fires regardless of nextest availability).
+# All four keys present on the single marker line (asserted on the run_all arm).
 assert "count: all four keys (nextest_debug/nextest_release/run_all/gui) present on the marker line" \
     bash -c '
         L=$(printf "%s\n" "$1" | grep -F -- "$2")
@@ -250,18 +217,17 @@ echo ""
 echo "--- B2/B3: marker SUPPRESSED on every full-fallback / refusal path (INV-6) ---"
 
 # (a) B2 tree-drift: mismatched sidecar tree_oid, no run_all/gui subset.
-DRIFT_OUT="$(env -u REIFY_RUN_ALL_MEMBER_SUBSET -u REIFY_GUI_RETRY_SPECS \
+DRIFT_ERR_FILE="$_TMP/drift-err.txt"
+DRIFT_OUT=""
+capture_print_plan DRIFT_OUT "${REIFY_PLAN_CAPTURE_RETRIES:-3}" \
+    env -u REIFY_RUN_ALL_MEMBER_SUBSET -u REIFY_GUI_RETRY_SPECS \
     REIFY_VERIFY_RETRY_SCOPE=failed_only \
     REIFY_VERIFY_RETRY_TREE_OID=cafef00d \
     REIFY_VERIFY_ATTEMPT_SIDECAR="$SIDECAR" \
     REIFY_VERIFY_RETRY_NEXTEST_FILTER_FILE="$FILTER" \
-    bash "$VERIFY" test --scope all --print-plan 2>/dev/null)" || true
-DRIFT_ERR="$(env -u REIFY_RUN_ALL_MEMBER_SUBSET -u REIFY_GUI_RETRY_SPECS \
-    REIFY_VERIFY_RETRY_SCOPE=failed_only \
-    REIFY_VERIFY_RETRY_TREE_OID=cafef00d \
-    REIFY_VERIFY_ATTEMPT_SIDECAR="$SIDECAR" \
-    REIFY_VERIFY_RETRY_NEXTEST_FILTER_FILE="$FILTER" \
-    bash "$VERIFY" test --scope all --print-plan 2>&1 >/dev/null)" || true
+    bash "$VERIFY" test --scope all --print-plan 2>"$DRIFT_ERR_FILE" || true
+assert "DRIFT_OUT: plan capture is complete" plan_capture_complete "$DRIFT_OUT"
+DRIFT_ERR="$(cat "$DRIFT_ERR_FILE")"
 
 assert "B2 tree-drift: STDOUT carries NO $MARKER marker (full fallback, INV-6)" \
     bash -c '! printf "%s\n" "$1" | grep -qF -- "$2"' \
@@ -273,41 +239,28 @@ assert "B2 tree-drift: STDERR carries the loud 'retry refused: tree drift' line 
 # (b) B3 no-subset: matching sidecar (eligible) but an absent filter file, no
 # run_all/gui subset. The per-profile filter vars are cleared too so the base
 # path fully resolves to the nonexistent file.
-NOSUB_OUT="$(env -u REIFY_RUN_ALL_MEMBER_SUBSET -u REIFY_GUI_RETRY_SPECS \
+NOSUB_ERR_FILE="$_TMP/nosub-err.txt"
+NOSUB_OUT=""
+capture_print_plan NOSUB_OUT "${REIFY_PLAN_CAPTURE_RETRIES:-3}" \
+    env -u REIFY_RUN_ALL_MEMBER_SUBSET -u REIFY_GUI_RETRY_SPECS \
     -u REIFY_VERIFY_RETRY_NEXTEST_FILTER_FILE_DEBUG \
     -u REIFY_VERIFY_RETRY_NEXTEST_FILTER_FILE_RELEASE \
     REIFY_VERIFY_RETRY_SCOPE=failed_only \
     REIFY_VERIFY_RETRY_TREE_OID=deadbeef \
     REIFY_VERIFY_ATTEMPT_SIDECAR="$SIDECAR" \
     REIFY_VERIFY_RETRY_NEXTEST_FILTER_FILE="$_TMP/nonexistent-filter.txt" \
-    bash "$VERIFY" test --scope all --print-plan 2>/dev/null)" || true
+    bash "$VERIFY" test --scope all --print-plan 2>"$NOSUB_ERR_FILE" || true
+assert "NOSUB_OUT: plan capture is complete" plan_capture_complete "$NOSUB_OUT"
 assert "B3 no-subset: STDOUT carries NO $MARKER marker (eligible but nothing narrowed, INV-6)" \
     bash -c '! printf "%s\n" "$1" | grep -qF -- "$2"' \
     _ "$NOSUB_OUT" "$MARKER"
-# The loud STDERR refusal line is nextest-dependent: on a nextest host the
-# eligible-but-no-subset path emits 'retry refused: no subset' (verify.sh's
-# NEXTEST=1 block, verify.sh:1411); on a host WITHOUT cargo-nextest the same
-# eligible path instead emits 'retry refused: no nextest' (verify.sh:1486), so
-# this exact-line assertion — and its NOSUB_ERR capture — is NEXTEST-guarded to
-# keep the pool suite host-independent (matches the B6/count/B1 guarding). The
-# STDOUT marker-suppression assertion above stays UNGUARDED: the marker is
-# correctly absent on BOTH host states.
-if [ "$NEXTEST_AVAILABLE" -eq 1 ]; then
-    NOSUB_ERR="$(env -u REIFY_RUN_ALL_MEMBER_SUBSET -u REIFY_GUI_RETRY_SPECS \
-        -u REIFY_VERIFY_RETRY_NEXTEST_FILTER_FILE_DEBUG \
-        -u REIFY_VERIFY_RETRY_NEXTEST_FILTER_FILE_RELEASE \
-        REIFY_VERIFY_RETRY_SCOPE=failed_only \
-        REIFY_VERIFY_RETRY_TREE_OID=deadbeef \
-        REIFY_VERIFY_ATTEMPT_SIDECAR="$SIDECAR" \
-        REIFY_VERIFY_RETRY_NEXTEST_FILTER_FILE="$_TMP/nonexistent-filter.txt" \
-        bash "$VERIFY" test --scope all --print-plan 2>&1 >/dev/null)" || true
-    assert "B3 no-subset: STDERR carries the loud 'retry refused: no subset' line (α)" \
-        bash -c 'printf "%s\n" "$1" | grep -qF -- "retry refused: no subset"' \
-        _ "$NOSUB_ERR"
-fi
+NOSUB_ERR="$(cat "$NOSUB_ERR_FILE")"
+assert "B3 no-subset: STDERR carries the loud 'retry refused: no subset' line (α)" \
+    bash -c 'printf "%s\n" "$1" | grep -qF -- "retry refused: no subset"' \
+    _ "$NOSUB_ERR"
 
-# (c) byte-identical DEFAULT (no REIFY_VERIFY_RETRY_* envs) — captured off the
-# nextest-probe plan above — carries no marker (permanent non-retry lock).
+# (c) byte-identical DEFAULT (no REIFY_VERIFY_RETRY_* envs) — captured at the
+# top of this file — carries no marker (permanent non-retry lock).
 assert "default: byte-identical plan carries NO $MARKER marker (non-retry)" \
     bash -c '! printf "%s\n" "$1" | grep -qF -- "$2"' \
     _ "$PLAN_DEFAULT" "$MARKER"
@@ -329,20 +282,18 @@ echo "--- B1/B4/B5: α/β/γ command-line shapes cohere with the δ marker (inte
 # B1 (locks α): under the narrowed nextest retry (PLAN_MARK) the debug
 # `cargo nextest run` line carries the exact-match subset for BOTH filter ids —
 # the α primitive the marker's nextest_debug count is derived from. The debug
-# pass is the nextest line WITHOUT ` --release`. NEXTEST-guarded (command shape).
-if [ "$NEXTEST_AVAILABLE" -eq 1 ]; then
-    assert "B1: debug nextest line carries the exact-match subset test(=$ID1) AND test(=$ID2) (locks α)" \
-        bash -c '
-            L=$(printf "%s\n" "$1" | grep -E "(^| )cargo nextest run " | grep -v -- " --release" | head -1)
-            printf "%s\n" "$L" | grep -qF -- "test(=$2)" && \
-            printf "%s\n" "$L" | grep -qF -- "test(=$3)"
-        ' _ "$PLAN_MARK" "$ID1" "$ID2"
-fi
+# pass is the nextest line WITHOUT ` --release`.
+assert "B1: debug nextest line carries the exact-match subset test(=$ID1) AND test(=$ID2) (locks α)" \
+    bash -c '
+        L=$(printf "%s\n" "$1" | grep -E "(^| )cargo nextest run " | grep -v -- " --release" | head -1)
+        printf "%s\n" "$L" | grep -qF -- "test(=$2)" && \
+        printf "%s\n" "$L" | grep -qF -- "test(=$3)"
+    ' _ "$PLAN_MARK" "$ID1" "$ID2"
 
 # B5 (locks γ): with REIFY_GUI_RETRY_SPECS set (PLAN_CC) the gui plan line
 # forwards `../scripts/gui-vitest-run.sh <specs>` (the runner forwards them on to
 # `npm test -- <specs>` == vitest run <specs>) rather than a bare, unfiltered
-# runner invocation — visible in --print-plan, host-independent.
+# runner invocation — visible in --print-plan.
 assert "B5: gui plan line forwards '../scripts/gui-vitest-run.sh $GSPEC1 $GSPEC2' (locks γ, not a bare runner)" \
     bash -c 'printf "%s\n" "$1" | grep -qF -- "../scripts/gui-vitest-run.sh $2 $3"' \
     _ "$PLAN_CC" "$GSPEC1" "$GSPEC2"
@@ -361,19 +312,21 @@ assert "B4: marker run_all=$_B4_N equals the REIFY_RUN_ALL_MEMBER_SUBSET member 
 # a raw word-count of REIFY_RUN_ALL_MEMBER_SUBSET. A subset naming one PRESENT
 # member ($SELF_BASENAME) + one guaranteed-ABSENT basename must therefore report
 # run_all=1 — the absent name is dropped exactly as run_all.sh would drop it
-# (loud WARNING, never run) — NOT the over-reported run_all=2. Host-independent:
-# the run_all arm's marker fires regardless of nextest availability. This is the
+# (loud WARNING, never run) — NOT the over-reported run_all=2. This is the
 # honesty gap task 5373 closes.
 # RED at base: verify.sh still word-counts, so it emits run_all=2.
 echo ""
 echo "--- B4-honesty: one present + one absent run_all member ⇒ marker carries run_all=1 (not word-count 2) ---"
 
-PLAN_HONEST="$(REIFY_VERIFY_RETRY_SCOPE=failed_only \
+PLAN_HONEST=""
+capture_print_plan PLAN_HONEST "${REIFY_PLAN_CAPTURE_RETRIES:-3}" \
+    env REIFY_VERIFY_RETRY_SCOPE=failed_only \
     REIFY_VERIFY_RETRY_TREE_OID=deadbeef \
     REIFY_VERIFY_ATTEMPT_SIDECAR="$SIDECAR" \
     REIFY_VERIFY_RETRY_NEXTEST_FILTER_FILE="$FILTER" \
     REIFY_RUN_ALL_MEMBER_SUBSET="$SELF_BASENAME test_bogus_nonexistent_zzz.sh" \
-    bash "$VERIFY" test --scope all --print-plan 2>/dev/null)" || true
+    bash "$VERIFY" test --scope all --print-plan 2>/dev/null || true
+assert "PLAN_HONEST: plan capture is complete" plan_capture_complete "$PLAN_HONEST"
 
 assert "B4-honesty: one present + one absent run_all member ⇒ marker carries run_all=1 (post-validation count)" \
     bash -c 'printf "%s\n" "$1" | grep -F -- "$2" | grep -qF -- "run_all=1"' \

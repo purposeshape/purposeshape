@@ -273,10 +273,11 @@ fn handle_parse_errors_gracefully() {
             pragmas: vec![],
             annotations: vec![],
         })],
-        errors: vec![ParseError {
-            message: "unexpected token".into(),
-            span: SourceSpan::new(40, 45),
-        }],
+        errors: vec![ParseError::new(
+            ParseErrorKind::Syntax,
+            "unexpected token",
+            SourceSpan::new(40, 45),
+        )],
         content_hash: ContentHash::of_str("partial module"),
         pragmas: vec![],
         declared_module_path: None,

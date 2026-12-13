@@ -14,15 +14,11 @@ import { getConsoleErrors, clearConsoleErrors } from './consoleErrors';
 import { toPng } from 'html-to-image';
 import { createLspClient, extractHoverMarkdown } from '../editor/lspClient';
 import { pathToUri } from '../utils/pathUtils';
-import {
-  DEFAULT_EDITOR_WIDTH,
-  DEFAULT_SIDE_WIDTH,
-  DEFAULT_DESIGN_TREE_HEIGHT,
-  DEFAULT_PROPERTY_HEIGHT,
-  DEFAULT_CONSTRAINT_HEIGHT,
-} from '../stores/layoutStore';
+import { LAYOUT_DIMENSIONS } from '../stores/layoutStore';
+import { isDocumentLoaded } from '../stores/launcherStore';
 import { syncOrbitUpAxis } from '../viewport/controls';
 import { driveFormControl, RANGE_INPUT, TEXT_INPUT } from './formControl';
+import { describePlacement } from './elementPlacement';
 
 // Reject oversize payloads before they hit the Tauri IPC channel.
 // 16 MB ceiling is empirical: html-to-image silently truncates output above the
@@ -30,6 +26,10 @@ import { driveFormControl, RANGE_INPUT, TEXT_INPUT } from './formControl';
 // the Tauri WebView IPC channel (observed in task-3634 / commit 412aa4b8bd).
 // ascii base64 data URLs are 1 char ≈ 1 byte, so string length is a valid proxy.
 const MAX_SCREENSHOT_CHARS = 16 * 1024 * 1024;
+
+// resize_panes sets exactly the layout's px rows.
+const PX_LAYOUT_DIMENSIONS = LAYOUT_DIMENSIONS.filter((d) => d.kind === 'px');
+type PxLayoutKey = (typeof PX_LAYOUT_DIMENSIONS)[number]['key'];
 
 // Default curated CSS property subset for get_computed_style (step-8 GREEN).
 // PRD §4 resolved decision #2: avoid dumping all ~400 computed properties.
@@ -176,6 +176,14 @@ export const TYPE_GUARDED_RESOLVER_TOOLS = [
 ] as const;
 
 type CommandHandler = (params: Record<string, unknown>) => unknown | Promise<unknown>;
+
+/** The launcher's two roots, shared by store_state and wait_for so they cannot disagree. */
+function launcherRoots({ editor, launcher }: DebugStores) {
+  return {
+    document: { loaded: isDocumentLoaded(editor.state), ...launcher.state.document },
+    mode: { ...launcher.state.mode },
+  };
+}
 
 /** Returns true iff v is a 3-element array of finite numbers. */
 function validVec3(v: unknown): v is [number, number, number] {
@@ -489,16 +497,13 @@ function paneDiagnostics(
 }
 
 // Shared element descriptor used by query_selector and query_selector_all.
-// Mirrors the bounds + visible formula from dom_query for cross-tool consistency.
+// The bounds/visible/hitTestable trio comes from describePlacement.
 function describeElement(el: HTMLElement) {
-  const rect = el.getBoundingClientRect();
-  const style = window.getComputedStyle(el);
   return {
     tagName: el.tagName.toLowerCase(),
     testId: el.getAttribute('data-testid'),
     text: el.innerText?.slice(0, 500) ?? '',
-    bounds: { x: rect.x, y: rect.y, width: rect.width, height: rect.height },
-    visible: style.display !== 'none' && style.visibility !== 'hidden' && rect.width > 0,
+    ...describePlacement(el),
   };
 }
 
@@ -534,9 +539,10 @@ function shapeDiagnostic(d: DiagnosticInfo) {
 
 /**
  * Returns true iff the element is visible in the render tree.
- * Reuses the existing isEffectivelyHidden() ancestor walk (so collapsed/hidden
- * panels count as not-visible) plus the rect.width>0 convention shared with
- * describeElement/dom_query/list_elements.
+ * Walks ancestors via isEffectivelyHidden(), so an element inside a collapsed
+ * panel is NOT visible here. This intentionally differs from describePlacement's
+ * `visible`, which reads only the element's own display/visibility (the R1
+ * payload meaning, contract §3); only the rect.width>0 test is shared.
  */
 function isElementVisible(el: Element): boolean {
   return !isEffectivelyHidden(el) && (el as HTMLElement).getBoundingClientRect().width > 0;
@@ -722,7 +728,7 @@ export function buildHandlers(ctx: ReifyDebugContext): Record<string, CommandHan
     // --- Read commands (frontend-mediated) ---
 
     store_state: () => {
-      const { engine, editor, selection, claude } = ctx.stores;
+      const { engine, editor, selection, claude, viewportDisplay } = ctx.stores;
 
       // Build the viewports map from ctx.viewports (the DebugViewport map populated by
       // each <Viewport> on mount, keyed by viewportId — same map pickViewport reads).
@@ -774,6 +780,10 @@ export function buildHandlers(ctx: ReifyDebugContext): Record<string, CommandHan
           currentMessageId: claude.state.currentMessageId,
         },
         viewports,
+        // Singular: the global display state (PRD B6), every field of its store, as
+        // wait_for's `viewport` root addresses it; plural above: per-viewport mesh counts.
+        viewport: { ...viewportDisplay.state },
+        ...launcherRoots(ctx.stores),
       };
     },
 
@@ -963,14 +973,11 @@ export function buildHandlers(ctx: ReifyDebugContext): Record<string, CommandHan
       }
 
       const el = r.el as HTMLElement;
-      const rect = el.getBoundingClientRect();
-      const style = window.getComputedStyle(el);
       return {
         exists: true,
-        visible: style.display !== 'none' && style.visibility !== 'hidden' && rect.width > 0,
         text: el.innerText?.slice(0, 500) ?? '',
         tagName: el.tagName.toLowerCase(),
-        bounds: { x: rect.x, y: rect.y, width: rect.width, height: rect.height },
+        ...describePlacement(el),
         ...paneDiagnostics(r),
       };
     },
@@ -979,13 +986,10 @@ export function buildHandlers(ctx: ReifyDebugContext): Record<string, CommandHan
       const elements = document.querySelectorAll('[data-testid]');
       const result: Array<Record<string, unknown>> = [];
       elements.forEach((el) => {
-        const rect = (el as HTMLElement).getBoundingClientRect();
-        const style = window.getComputedStyle(el);
         result.push({
           testId: el.getAttribute('data-testid'),
           tagName: el.tagName.toLowerCase(),
-          visible: style.display !== 'none' && style.visibility !== 'hidden' && rect.width > 0,
-          bounds: { x: rect.x, y: rect.y, width: rect.width, height: rect.height },
+          ...describePlacement(el),
         });
       });
       return { elements: result };
@@ -1023,10 +1027,9 @@ export function buildHandlers(ctx: ReifyDebugContext): Record<string, CommandHan
       if ('error' in r) return { error: r.error };
       if (!r.el) return { exists: false };
       const h = r.el as HTMLElement;
-      const rect = h.getBoundingClientRect();
       return {
         exists: true,
-        bounds: { x: rect.x, y: rect.y, width: rect.width, height: rect.height },
+        ...describePlacement(h),
         scroll: { top: h.scrollTop, left: h.scrollLeft, width: h.scrollWidth, height: h.scrollHeight },
         client: { width: h.clientWidth, height: h.clientHeight },
         overflow: {
@@ -1293,10 +1296,11 @@ export function buildHandlers(ctx: ReifyDebugContext): Record<string, CommandHan
 
     // --- I1: Synthetic pointer/scroll/focus tools (task-4299) ---
     // NOTE (contract §4 fidelity): these tools fire JS handlers (onClick,
-    // onPointerDown, etc.) but do NOT apply CSS :hover/:active pseudo-classes
-    // and do NOT trigger native OS hit-testing. document.elementFromPoint is
-    // used for target resolution. See docs/debug-mcp-contract.md §4 for the
-    // full fidelity-gaps table.
+    // onPointerDown, etc.) but do NOT apply CSS :hover/:active pseudo-classes.
+    // The coordinate tools resolve their target with the webview's own
+    // document.elementFromPoint and dispatch on it, skipping native OS input
+    // delivery. See docs/debug-mcp-contract.md §4 for the full fidelity-gaps
+    // table.
 
     click_at: (params) => {
       if (!validXY(params)) return { error: 'x and y must be finite numbers' };
@@ -1667,17 +1671,26 @@ export function buildHandlers(ctx: ReifyDebugContext): Record<string, CommandHan
         if (equals === undefined) {
           return { error: 'predicate.equals is required for store kind' };
         }
+        // The snapshot is the single source of the addressable roots, re-read on
+        // each poll tick. viewState has no .state, so it is not addressable.
+        const storeSnapshot = (): Record<string, unknown> => ({
+          engine: ctx.stores.engine.state,
+          editor: ctx.stores.editor.state,
+          selection: ctx.stores.selection.state,
+          claude: ctx.stores.claude.state,
+          layout: ctx.stores.layout.state,
+          viewport: ctx.stores.viewportDisplay.state,
+          ...launcherRoots(ctx.stores),
+        });
         // Guard against unknown roots so a typo'd path surfaces a clear error
-        // instead of silently timing out. layout.state is included; viewState has no .state.
-        const knownStoreRoots = new Set(['engine', 'editor', 'selection', 'claude', 'layout']);
+        // instead of silently timing out.
+        const knownStoreRoots = Object.keys(storeSnapshot());
         const rootKey = path.split('.')[0];
-        if (!knownStoreRoots.has(rootKey)) {
+        if (!knownStoreRoots.includes(rootKey)) {
           return {
-            error: `unknown store root '${rootKey}'; addressable roots: engine, editor, selection, claude, layout`,
+            error: `unknown store root '${rootKey}'; addressable roots: ${knownStoreRoots.join(', ')}`,
           };
         }
-        // Build a snapshot object and walk a dotted path against it.
-        // Snapshot is re-evaluated each poll tick via closure.
         const getByPath = (root: Record<string, unknown>, dotted: string): unknown => {
           return dotted.split('.').reduce<unknown>((acc, key) => {
             if (acc !== null && typeof acc === 'object') {
@@ -1686,16 +1699,7 @@ export function buildHandlers(ctx: ReifyDebugContext): Record<string, CommandHan
             return undefined;
           }, root);
         };
-        return pollUntil(() => {
-          const snapshot: Record<string, unknown> = {
-            engine: ctx.stores.engine.state,
-            editor: ctx.stores.editor.state,
-            selection: ctx.stores.selection.state,
-            claude: ctx.stores.claude.state,
-            layout: ctx.stores.layout.state,
-          };
-          return Object.is(getByPath(snapshot, path), equals);
-        }, timeoutMs);
+        return pollUntil(() => Object.is(getByPath(storeSnapshot(), path), equals), timeoutMs);
       }
 
       return { error: `unknown predicate kind: ${String(kind)}` };
@@ -1743,26 +1747,17 @@ export function buildHandlers(ctx: ReifyDebugContext): Record<string, CommandHan
     // --- C2: layout-control tools (task-4302) ---
 
     resize_panes: (params) => {
-      const DIMS = [
-        ['editorWidth',      'setEditorWidth'],
-        ['sideWidth',        'setSideWidth'],
-        ['designTreeHeight', 'setDesignTreeHeight'],
-        ['propertyHeight',   'setPropertyHeight'],
-        ['constraintHeight', 'setConstraintHeight'],
-        ['problemsHeight',   'setProblemsHeight'],
-      ] as const;
-
       // Validate first pass — reject any invalid value before applying anything.
-      let anyProvided = false;
-      for (const [dim] of DIMS) {
-        const raw = params[dim];
+      const resizes: { key: PxLayoutKey; value: number }[] = [];
+      for (const { key } of PX_LAYOUT_DIMENSIONS) {
+        const raw = params[key];
         if (raw === undefined) continue;
-        anyProvided = true;
         if (typeof raw !== 'number' || !Number.isFinite(raw) || raw < 0) {
-          return { error: `${dim} must be a non-negative finite number` };
+          return { error: `${key} must be a non-negative finite number` };
         }
+        resizes.push({ key, value: raw });
       }
-      if (!anyProvided) return { error: 'no pane dimensions provided' };
+      if (resizes.length === 0) return { error: 'no pane dimensions provided' };
 
       // Apply pass — all values validated.
       // NOTE: Values are applied as-is without clamping to the interactive splitter
@@ -1771,12 +1766,8 @@ export function buildHandlers(ctx: ReifyDebugContext): Record<string, CommandHan
       // the caller full programmatic control; the caller is responsible for staying in a
       // valid range. Setting a dimension to 0 is allowed (e.g. to collapse a pane
       // programmatically) even though the splitter UI prevents this interactively.
-      const layout = ctx.stores.layout;
-      for (const [dim, setter] of DIMS) {
-        const raw = params[dim];
-        if (raw !== undefined) {
-          (layout[setter] as (v: number) => void)(raw as number);
-        }
+      for (const { key, value } of resizes) {
+        ctx.stores.layout.set(key, value);
       }
 
       return { ok: true, layout: { ...ctx.stores.layout.state } };
@@ -2094,7 +2085,7 @@ export function buildHandlers(ctx: ReifyDebugContext): Record<string, CommandHan
     },
 
     reset_app_state: () => {
-      const { engine, editor, selection, viewState, layout } = ctx.stores;
+      const { engine, editor, selection, viewState, layout, viewportDisplay, launcher } = ctx.stores;
 
       // Snapshot open file paths BEFORE closing (closeFile mutates openFiles).
       const paths = editor.state.openFiles.map((f) => f.path);
@@ -2107,11 +2098,9 @@ export function buildHandlers(ctx: ReifyDebugContext): Record<string, CommandHan
       engine.setCompileDiagnostics([]);
       engine.setTessellationDiagnostics([]);
 
-      layout.setEditorWidth(DEFAULT_EDITOR_WIDTH);
-      layout.setSideWidth(DEFAULT_SIDE_WIDTH);
-      layout.setDesignTreeHeight(DEFAULT_DESIGN_TREE_HEIGHT);
-      layout.setPropertyHeight(DEFAULT_PROPERTY_HEIGHT);
-      layout.setConstraintHeight(DEFAULT_CONSTRAINT_HEIGHT);
+      layout.reset();
+      viewportDisplay.reset();
+      launcher.reset();
 
       return { ok: true };
     },

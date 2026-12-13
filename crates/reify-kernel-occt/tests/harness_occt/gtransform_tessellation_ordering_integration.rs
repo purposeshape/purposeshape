@@ -29,8 +29,6 @@
 //! load-bearing. Without it the validity test would pass vacuously, with no
 //! assertion failing.
 
-#![cfg(has_occt)]
-
 use reify_ir::{GeometryHandleId, GeometryOp, GeometryQuery, Mesh, Value};
 use reify_kernel_occt::OcctKernel;
 

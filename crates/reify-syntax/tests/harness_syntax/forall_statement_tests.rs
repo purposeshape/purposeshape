@@ -335,8 +335,8 @@ structure S {
 
 /// step-9b: `forall_statement` nested inside a guarded block must be emitted
 /// as `MemberDecl::ForallConnect`, not silently dropped.  Pins that
-/// `lower_member` is correctly dispatched from within `lower_members` which is
-/// called by `lower_guarded_block`.
+/// `lower_member` is correctly dispatched from within `lower_member_list`,
+/// which `lower_guarded_block` calls for each of its bodies.
 #[test]
 fn parse_forall_inside_guarded_block() {
     let source = r#"

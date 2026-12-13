@@ -1,0 +1,10 @@
+tests = "an application that gives no argument for one of its purpose's parameters is a compile error."
+rule = "PRD decision D2; PRD D10(e); readings E33 (arguments as in a constructor call); PRD section 5.7."
+provenance = "task 10657 (instances-on-the-core ν), rejection added by the leaf that builds it; PRD D10(e); readings E33."
+needs = ["compile-error", "purpose", "grammar-purpose"]
+answer_basis = "stated (PRD 5.7 lists a missing parameter as a compile error; `limit` has no default and the line gives it no argument)."
+note = "the member line `purpose thin_below(self.b)` needs grammar-purpose (readings E33)."
+
+[[expect]]
+compile_error = "purpose `thin_below` needs an argument for `limit`"
+code = "PurposeArgumentMissing"

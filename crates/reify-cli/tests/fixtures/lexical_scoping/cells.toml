@@ -1,0 +1,1364 @@
+# The cells of the cross-module lexical-scoping catalogue
+# (docs/prds/v0_6/cross-module-lexical-scoping.md §7), run by
+# crates/reify-cli/tests/harness_cli/cli_lexical_scoping_cells.rs.
+#
+# One [cells."<ID>"] entry per cell. `dir` is relative to this file, and the
+# cell runs `reify <args>` with that directory as its cwd. `expect` is the
+# cell's expectation. `observed` is the excerpt the catalogue
+# (docs/prds/v0_6/cross-module-lexical-scoping.cells.md) records from its dated
+# 2026-12-06 run; only the self-test reads it, and no run is compared with it.
+# `passed` records whether that observation met the cell's Required.
+
+[cells."A-01"]
+dir = "A-01"
+args = ["check", "main.ri"]
+
+[cells."A-01".expect]
+exit = 0
+forbid = ["error:"]
+
+[cells."A-01".observed]
+exit = 1
+passed = false
+output = '''
+error: unresolved type: Fq
+'''
+
+[cells."A-02"]
+dir = "A-02"
+args = ["eval", "main.ri"]
+
+[cells."A-02".expect]
+exit = 0
+forbid = ["error:"]
+
+[cells."A-02".observed]
+exit = 1
+passed = false
+output = '''
+error: unresolved type: Sq
+'''
+
+[cells."A-03"]
+dir = "A-03"
+args = ["eval", "main.ri"]
+
+[cells."A-03".expect]
+exit = 0
+forbid = ["error:"]
+
+[cells."A-03".observed]
+exit = 1
+passed = false
+output = '''
+error: unresolved type: Gs<Int>
+'''
+
+[cells."A-04"]
+dir = "A-04"
+args = ["check", "main.ri"]
+
+[cells."A-04".expect]
+exit = 1
+contains = ["main::Zq", "libq::Zq"]
+
+[cells."A-04".observed]
+exit = 0
+passed = false
+output = '''
+All constraints satisfied.
+'''
+
+[cells."A-05"]
+dir = "A-05"
+args = ["check", "main.ri"]
+
+[cells."A-05".expect]
+exit = 1
+contains = ["main::Zq", "libq::Zq"]
+forbid = ["non-exhaustive match"]
+
+[cells."A-05".observed]
+exit = 1
+passed = false
+output = '''
+error: non-exhaustive match on 'Zq': missing variant(s) Xray, Yank
+'''
+
+[cells."A-06"]
+dir = "A-06"
+args = ["check", "main.ri"]
+
+[cells."A-06".expect]
+exit = 1
+contains = ["libs::Plate", "has no member 'u'"]
+
+[cells."A-06".observed]
+exit = 0
+passed = false
+output = '''
+All constraints satisfied.
+'''
+
+[cells."A-07"]
+dir = "A-07"
+args = ["check", "main.ri"]
+
+[cells."A-07".expect]
+exit = 1
+contains = ["libp::Plate", "has no member 'u'"]
+
+[cells."A-07".observed]
+exit = 0
+passed = false
+output = '''
+All constraints satisfied.
+'''
+
+[cells."A-08"]
+dir = "A-08"
+args = ["check", "main.ri"]
+
+[cells."A-08".expect]
+exit = 0
+forbid = ["error:"]
+
+[cells."A-08".observed]
+exit = 1
+passed = false
+output = '''
+error: non-exhaustive match on 'Zq': missing variant(s) Xray, Yank
+'''
+
+[cells."A-09"]
+dir = "A-09"
+args = ["eval", "main.ri"]
+control = true
+
+[cells."A-09".expect]
+exit = 0
+lines = ["S.v = 0.004 m"]
+
+[cells."A-09".observed]
+exit = 0
+passed = true
+output = '''
+S.v = 0.004 m
+warning: type alias 'In2' declared in both 'main' and 'liba'; first-wins: 'main' binds
+'''
+
+[cells."A-10"]
+dir = "A-10"
+args = ["eval", "a.ri"]
+
+[cells."A-10".expect]
+exit = 0
+lines = ["S.g = Zq::Beta", "S.k = 2", "S.hk = 1"]
+
+[cells."A-10".observed]
+exit = 0
+passed = true
+output = '''
+S.g = Zq::Beta
+S.hk = 1
+S.k = 2
+'''
+
+[cells."A-11"]
+dir = "A-11"
+args = ["eval", "b.ri"]
+control = true
+
+[cells."A-11".expect]
+exit = 1
+contains = ["unresolved name: Fq"]
+
+[cells."A-11".observed]
+exit = 1
+passed = true
+output = '''
+error: unresolved name: Fq
+'''
+
+[cells."A-12"]
+dir = "A-12"
+args = ["eval", "c.ri"]
+
+[cells."A-12".expect]
+exit = 1
+contains = ["non-exhaustive match on 'Zq': missing variant(s) Beta"]
+
+[cells."A-12".observed]
+exit = 1
+passed = true
+output = '''
+error: non-exhaustive match on 'Zq': missing variant(s) Beta
+'''
+
+[cells."D-01"]
+dir = "D-01"
+args = ["check", "main.ri"]
+
+[cells."D-01".expect]
+exit = 0
+lines = ["All constraints satisfied."]
+
+[cells."D-01".observed]
+exit = 1
+passed = false
+output = '''
+error: unresolved return type: Score
+'''
+
+[cells."D-02"]
+dir = "D-02"
+args = ["eval", "main.ri"]
+
+[cells."D-02".expect]
+exit = 0
+lines = ["Entry.fg = 0.004 m"]
+
+[cells."D-02".observed]
+exit = 1
+passed = false
+output = '''
+error: unresolved type: Score
+error: no associated function overload of 'Scored::g' matches argument types (Scalar[m])
+'''
+
+[cells."D-03"]
+dir = "D-03"
+args = ["check", "main.ri"]
+
+[cells."D-03".expect]
+exit = 0
+forbid = ["error:", "declares return type"]
+
+[cells."D-03".observed]
+exit = 1
+passed = false
+output = '''
+warning: associated function 'g' declares return type `Scalar[m]` but its body produces `Real`
+error: no associated function overload of 'Scored::g' matches argument types (Scalar[m])
+'''
+
+[cells."D-04"]
+dir = "D-04"
+args = ["check", "main.ri"]
+
+[cells."D-04".expect]
+exit = 0
+forbid = ["error:"]
+
+[cells."D-04".observed]
+exit = 1
+passed = false
+output = '''
+error: unresolved type: Grade
+'''
+
+[cells."D-05"]
+dir = "D-05"
+args = ["check", "main.ri"]
+
+[cells."D-05".expect]
+exit = 0
+forbid = ["error:"]
+
+[cells."D-05".observed]
+exit = 1
+passed = false
+output = '''
+error: unknown unit: fortnight
+error: type mismatch for trait let 'la': annotation expects Scalar[s], expression evaluates to Real
+error: dimension mismatch in comparison: Real vs Scalar[s]
+error: structure 'Pad' has no member 'lu'
+error: argument 'pt' has type 'Real' but param 'pt' requires type 'Scalar[s]'; pass a dimensioned Time literal such as `1s`
+'''
+
+[cells."D-06"]
+dir = "D-06"
+args = ["eval", "main.ri"]
+
+[cells."D-06".expect]
+exit = 0
+lines = ["Pad.lu = 2419200 s", "Pad.la = 2419200 s", "Pad.pt = 2419200 s"]
+
+[cells."D-06".observed]
+exit = 0
+passed = false
+output = '''
+Pad.la = 2 s
+Pad.lu = 2 s
+Pad.pt = 2 s
+'''
+
+[cells."D-07"]
+dir = "D-07"
+args = ["check", "main.ri"]
+
+[cells."D-07".expect]
+exit = 0
+forbid = ["error:"]
+
+[cells."D-07".observed]
+exit = 1
+passed = false
+output = '''
+error: unknown unit: fortnight
+error: structure 'Pad' has no member 'lu'
+error: argument 'pt' has type 'Real' but param 'pt' requires type 'Scalar[s]'; pass a dimensioned Time literal such as `1s`
+'''
+
+[cells."D-08"]
+dir = "D-08"
+args = ["check", "main.ri"]
+
+[cells."D-08".expect]
+exit = 0
+forbid = ["error:"]
+
+[cells."D-08".observed]
+exit = 1
+passed = false
+output = '''
+error: non-exhaustive match on 'Grade': missing variant(s) Medium
+error: structure 'Pad' has no member 'code'
+'''
+
+[cells."D-09"]
+dir = "D-09"
+args = ["check", "main.ri"]
+
+[cells."D-09".expect]
+exit = 0
+forbid = ["error:"]
+
+[cells."D-09".observed]
+exit = 1
+passed = false
+output = '''
+error: unresolved name: Grade
+error: structure 'Pad' has no member 'code'
+'''
+
+[cells."D-10"]
+dir = "D-10"
+args = ["check", "main.ri"]
+
+[cells."D-10".expect]
+exit = 0
+forbid = ["error:"]
+
+[cells."D-10".observed]
+exit = 1
+passed = false
+output = '''
+error: unknown variant 'Hard' on enum 'Grade'
+error: non-exhaustive match on 'Grade': missing variant(s) Low, High
+error: structure 'Pad' has no member 'g'
+'''
+
+[cells."D-11"]
+dir = "D-11"
+args = ["eval", "main_cap.ri"]
+
+[cells."D-11".expect]
+exit = 0
+lines = ["Entry.fq = Inner { a: 7 }"]
+
+[cells."D-11".observed]
+exit = 0
+passed = false
+output = '''
+Entry.fq = Inner { a: 9 }
+'''
+
+[cells."D-12"]
+dir = "D-12"
+args = ["eval", "main.ri"]
+
+[cells."D-12".expect]
+exit = 0
+lines = ["Entry.fq = Inner { a: 7 }"]
+forbid = ["unresolved function: Inner"]
+
+[cells."D-12".observed]
+exit = 0
+passed = false
+output = '''
+Entry.fq = undef
+warning: unresolved function: Inner
+'''
+
+[cells."D-13"]
+dir = "D-13"
+args = ["eval", "main.ri"]
+
+[cells."D-13".expect]
+exit = 0
+lines = ["Entry.ff = 30", "Pad.p = 30", "Pad.lu = 30", "Pad.la = 30"]
+
+[cells."D-13".observed]
+exit = 0
+passed = false
+output = '''
+Entry.ff = 3000
+Pad.la = 3000
+Pad.lu = 3000
+Pad.p = 3000
+'''
+
+[cells."D-14"]
+dir = "D-14"
+args = ["eval", "main.ri"]
+
+[cells."D-14".expect]
+exit = 0
+lines = ["Entry.ff = 30", "Pad.p = 30", "Pad.lu = 30"]
+
+[cells."D-14".observed]
+exit = 0
+passed = false
+output = '''
+Entry.ff = undef
+Pad.lu = undef
+Pad.p = undef
+'''
+
+[cells."D-15"]
+dir = "D-15"
+args = ["eval", "main.ri"]
+
+[cells."D-15".expect]
+exit = 0
+lines = ["Entry.ff = 30"]
+forbid = ["unresolved function: ph"]
+
+[cells."D-15".observed]
+exit = 0
+passed = false
+output = '''
+Entry.ff = undef
+warning: unresolved function: ph
+note: Entry.ff is undef (because: op contract failed (OpContractViolation))
+'''
+
+[cells."D-16"]
+dir = "D-16"
+args = ["check", "main.ri"]
+
+[cells."D-16".expect]
+exit = 0
+forbid = ["error:"]
+
+[cells."D-16".observed]
+exit = 1
+passed = false
+output = '''
+error: unresolved name: fl
+'''
+
+[cells."D-17"]
+dir = "D-17"
+args = ["eval", "grade_main.ri"]
+control = true
+
+[cells."D-17".expect]
+exit = 0
+lines = ["Entry.v = 2"]
+
+[cells."D-17".observed]
+exit = 0
+passed = true
+output = '''
+Entry.v = 2
+'''
+
+[cells."D-18"]
+dir = "D-18"
+args = ["eval", "tparam_main.ri"]
+control = true
+
+[cells."D-18".expect]
+exit = 0
+lines = ["Entry.c = 2"]
+
+[cells."D-18".observed]
+exit = 0
+passed = true
+output = '''
+Entry.c = 2
+'''
+
+[cells."D-19"]
+dir = "D-19"
+args = ["eval", "duck.ri"]
+
+[cells."D-19".expect]
+exit = 1
+contains = ["extra", "Sized"]
+
+[cells."D-19".observed]
+exit = 0
+passed = false
+output = '''
+Entry.a = 10
+Entry.b = 21
+'''
+
+[cells."D-20"]
+dir = "D-20"
+args = ["check", "missing.ri"]
+
+[cells."D-20".expect]
+exit = 1
+contains = ["extra", "Sized"]
+forbid = ["has no member"]
+
+[cells."D-20".observed]
+exit = 1
+passed = false
+output = '''
+error: unresolved name: extra
+error: structure 'Pad' has no member 'derived'
+'''
+
+[cells."D-21"]
+dir = "D-21"
+args = ["eval", "poly.ri"]
+
+[cells."D-21".expect]
+exit = 1
+contains = ["Boxy"]
+
+[cells."D-21".observed]
+exit = 0
+passed = false
+output = '''
+Entry.x = 6 m^2
+Entry.y = 6 s
+'''
+
+[cells."D-22"]
+dir = "D-22"
+args = ["eval", "privlet.ri"]
+
+[cells."D-22".expect]
+exit = 1
+contains = ["secret", "Reader"]
+
+[cells."D-22".observed]
+exit = 0
+passed = false
+output = '''
+Entry.d = 42
+'''
+
+[cells."D-23"]
+dir = "D-23"
+args = ["eval", "override.ri"]
+control = true
+
+[cells."D-23".expect]
+exit = 0
+lines = ["Entry.b = 99"]
+
+[cells."D-23".observed]
+exit = 0
+passed = true
+output = '''
+Entry.b = 99
+'''
+
+[cells."D-24"]
+dir = "D-24"
+args = ["eval", "main.ri"]
+
+[cells."D-24".expect]
+exit = 0
+lines = ["Entry.pad.ff = Field<Real, Real>(Analytical)", "Entry.v = Field<Real, Real>(Analytical)"]
+
+[cells."D-24".observed]
+exit = 0
+passed = false
+output = '''
+Entry.pad.ff = 5
+Entry.v = 5
+'''
+
+[cells."D-25"]
+dir = "D-25"
+args = ["eval", "main.ri"]
+
+[cells."D-25".expect]
+exit = 0
+lines = ["Entry.t = 2419200 s"]
+
+[cells."D-25".observed]
+exit = 1
+passed = false
+output = '''
+error: unresolved trait: 'Timed'
+error: structure 'Pad' has no member 'lu'
+'''
+
+[cells."D-26"]
+dir = "D-26"
+args = ["eval", "main.ri"]
+
+[cells."D-26".expect]
+exit = 0
+lines = ["Entry.t = 2419200 s"]
+
+[cells."D-26".observed]
+exit = 0
+passed = false
+output = '''
+Entry.t = 2 s
+'''
+
+[cells."F-01"]
+dir = "F-01"
+args = ["eval", "main_hidden.ri"]
+
+[cells."F-01".expect]
+exit = 0
+lines = ["Entry.a = 10", "S.v = 10"]
+
+[cells."F-01".observed]
+exit = 0
+passed = false
+output = '''
+Entry.a = undef
+S.v = undef
+'''
+
+[cells."F-02"]
+dir = "F-02"
+args = ["eval", "main.ri"]
+
+[cells."F-02".expect]
+exit = 0
+lines = ["Entry.a = 10", "S.v = 10"]
+
+[cells."F-02".observed]
+exit = 0
+passed = false
+output = '''
+Entry.a = 1000
+S.v = 1000
+'''
+
+[cells."F-03"]
+dir = "F-03"
+args = ["eval", "main.ri"]
+
+[cells."F-03".expect]
+exit = 0
+lines = ["Entry.a = 7", "S.v = 7"]
+
+[cells."F-03".observed]
+exit = 0
+passed = false
+output = '''
+Entry.a = undef
+S.v = undef
+'''
+
+[cells."F-04"]
+dir = "F-04"
+args = ["eval", "main.ri"]
+
+[cells."F-04".expect]
+exit = 0
+lines = ["Entry.a = 10", "S.v = 10"]
+
+[cells."F-04".observed]
+exit = 0
+passed = false
+output = '''
+Entry.a = 1000000
+S.v = 1000000
+'''
+
+[cells."F-05"]
+dir = "F-05"
+args = ["eval", "main.ri"]
+
+[cells."F-05".expect]
+exit = 0
+lines = ["Entry.u.v = 7", "Entry.w = 7"]
+
+[cells."F-05".observed]
+exit = 0
+passed = false
+output = '''
+Entry.u.v = undef
+Entry.w = undef
+'''
+
+[cells."F-06"]
+dir = "F-06"
+args = ["eval", "main.ri"]
+
+[cells."F-06".expect]
+exit = 0
+lines = ["S.kk = 30"]
+
+[cells."F-06".observed]
+exit = 0
+passed = false
+output = '''
+S.kk = 3000
+'''
+
+[cells."F-07"]
+dir = "F-07"
+args = ["eval", "main.ri"]
+
+[cells."F-07".expect]
+exit = 0
+lines = ["S.ww = 30"]
+
+[cells."F-07".observed]
+exit = 0
+passed = false
+output = '''
+S.ww = 3000
+'''
+
+[cells."F-08"]
+dir = "F-08"
+args = ["eval", "main.ri"]
+
+[cells."F-08".expect]
+exit = 0
+lines = ["S.a = 30", "S.b = 30"]
+
+[cells."F-08".observed]
+exit = 0
+passed = false
+output = '''
+S.a = 3000
+S.b = 3000
+'''
+
+[cells."F-09"]
+dir = "F-09"
+args = ["eval", "main.ri"]
+
+[cells."F-09".expect]
+exit = 0
+lines = ["Entry.a = 10"]
+contains = ["warning: function 'helper' declared in both 'main' and 'nmod'"]
+
+[cells."F-09".observed]
+exit = 0
+passed = false
+output = '''
+Entry.a = 1000
+warning: function 'helper' declared in both 'main' and 'nmod'; first-wins: 'main' binds
+'''
+
+[cells."F-10"]
+dir = "F-10"
+args = ["eval", "main.ri"]
+
+[cells."F-10".expect]
+exit = 0
+lines = ["Entry.a = 30"]
+
+[cells."F-10".observed]
+exit = 0
+passed = false
+output = '''
+Entry.a = undef
+'''
+
+[cells."F-11"]
+dir = "F-11"
+args = ["eval", "main.ri"]
+
+[cells."F-11".expect]
+exit = 0
+lines = ["Entry.a = 30"]
+
+[cells."F-11".observed]
+exit = 0
+passed = false
+output = '''
+Entry.a = 3000
+'''
+
+[cells."F-12"]
+dir = "F-12"
+args = ["eval", "main.ri"]
+control = true
+
+[cells."F-12".expect]
+exit = 0
+lines = ["H.m = Mine { d: 0 }"]
+
+[cells."F-12".observed]
+exit = 0
+passed = true
+output = '''
+H.m = Mine { d: 0 }
+'''
+
+[cells."K-01"]
+dir = "K-01"
+args = ["check", "main.ri"]
+
+[cells."K-01".expect]
+exit = 0
+lines = ["OK Big#0[0]"]
+
+[cells."K-01".observed]
+exit = 0
+passed = false
+output = '''
+  INDETERMINATE Big#0[0]: operator undefined for these operand kinds: Scalar<m>
+No constraints violated (1 indeterminate).
+warning: constraint Big#0[0] indeterminate: operator undefined for these operand kinds: Scalar<m>
+'''
+
+[cells."K-02"]
+dir = "K-02"
+args = ["check", "main.ri"]
+
+[cells."K-02".expect]
+exit = 0
+lines = ["OK Big#0[0]"]
+
+[cells."K-02".observed]
+exit = 1
+passed = false
+output = '''
+  VIOLATED Big#0[0]
+Some constraints violated.
+error: constraint Big#0[0] violated
+'''
+
+[cells."K-03"]
+dir = "K-03"
+args = ["check", "main.ri"]
+
+[cells."K-03".expect]
+exit = 0
+lines = ["OK Big#0[0]"]
+forbid = ["unresolved function: limit"]
+
+[cells."K-03".observed]
+exit = 0
+passed = false
+output = '''
+  INDETERMINATE Big#0[0]: operator undefined for these operand kinds: Scalar<m>
+No constraints violated (1 indeterminate).
+warning: unresolved function: limit
+warning: constraint Big#0[0] indeterminate: operator undefined for these operand kinds: Scalar<m>
+'''
+
+[cells."K-04"]
+dir = "K-04"
+args = ["check", "main.ri"]
+
+[cells."K-04".expect]
+exit = 0
+lines = ["OK BigU#0[0]"]
+
+[cells."K-04".observed]
+exit = 1
+passed = false
+output = '''
+error: unknown unit: blip
+error: dimension mismatch in comparison: Scalar[m] vs Real
+'''
+
+[cells."K-05"]
+dir = "K-05"
+args = ["check", "main.ri"]
+
+[cells."K-05".expect]
+exit = 0
+lines = ["OK BigU#0[0]"]
+
+[cells."K-05".observed]
+exit = 1
+passed = false
+output = '''
+  VIOLATED BigU#0[0]
+Some constraints violated.
+error: constraint BigU#0[0] violated
+'''
+
+[cells."K-06"]
+dir = "K-06"
+args = ["check", "main.ri"]
+
+[cells."K-06".expect]
+exit = 0
+lines = ["OK BigE#0[0]"]
+
+[cells."K-06".observed]
+exit = 1
+passed = false
+output = '''
+error: non-exhaustive match on 'Mode': missing variant(s) Mid
+'''
+
+[cells."K-07"]
+dir = "K-07"
+args = ["check", "libc.ri"]
+
+[cells."K-07".expect]
+exit = 1
+contains = ["error: unknown unit: nosuchunit", "warning: unresolved function: nosuchfn"]
+
+[cells."K-07".observed]
+exit = 0
+passed = false
+output = '''
+All constraints satisfied.
+'''
+
+[cells."K-08"]
+dir = "K-08"
+args = ["check", "main.ri"]
+
+[cells."K-08".expect]
+exit = 0
+lines = ["OK Big2#0[0]"]
+
+[cells."K-08".observed]
+exit = 1
+passed = false
+output = '''
+error: unresolved name: lo
+'''
+
+[cells."K-09"]
+dir = "K-09"
+args = ["check", "main.ri"]
+
+[cells."K-09".expect]
+exit = 0
+lines = ["OK Big3#0[0]"]
+
+[cells."K-09".observed]
+exit = 1
+passed = false
+output = '''
+error: unresolved name: lo
+'''
+
+[cells."K-10"]
+dir = "K-10"
+args = ["check", "cdef.ri"]
+
+[cells."K-10".expect]
+exit = 1
+contains = ["extra", "Big"]
+
+[cells."K-10".observed]
+exit = 1
+passed = false
+output = '''
+  VIOLATED Big#0[0]
+Some constraints violated.
+error: constraint Big#0[0] violated
+'''
+
+[cells."N-01"]
+dir = "N-01"
+args = ["eval", "ctl.ri"]
+
+[cells."N-01".expect]
+exit = 0
+lines = ["H.f = Foo { dummy: 0 }"]
+
+[cells."N-01".observed]
+exit = 1
+passed = false
+output = '''
+H.f = undef
+error: annotation @test_eval arg 'value' on 'H.f': materialization-time evaluation failed (eval returned Undef)
+error: annotation @test_eval arg 'value' on 'H.f.__self': materialization-time evaluation failed (eval returned Undef)
+'''
+
+[cells."N-02"]
+dir = "N-02"
+args = ["eval", "main.ri"]
+
+[cells."N-02".expect]
+exit = 0
+lines = ["H.f = Foo { dummy: 0 }"]
+
+[cells."N-02".observed]
+exit = 1
+passed = false
+output = '''
+H.f = undef
+error: annotation @test_eval arg 'value' on 'H.f.__self': materialization-time evaluation failed (eval returned Undef)
+error: annotation @test_eval arg 'value' on 'H.f': materialization-time evaluation failed (eval returned Undef)
+'''
+
+[cells."P-01"]
+dir = "P-01"
+args = ["check", "main.ri"]
+
+[cells."P-01".expect]
+exit = 1
+contains = ["Plate", "private", "libs"]
+forbid = ["has no member"]
+
+[cells."P-01".observed]
+exit = 1
+passed = false
+output = '''
+error: structure 'Plate' has no member 'nosuchfield'
+'''
+
+[cells."P-02"]
+dir = "P-02"
+args = ["check", "main.ri"]
+
+[cells."P-02".expect]
+exit = 1
+contains = ["helper", "private", "nmod"]
+
+[cells."P-02".observed]
+exit = 0
+passed = false
+output = '''
+All constraints satisfied.
+'''
+
+[cells."P-03"]
+dir = "P-03"
+args = ["eval", "sub_main.ri"]
+
+[cells."P-03".expect]
+exit = 1
+contains = ["InternalJig", "private", "lib"]
+forbid = ["unknown structure"]
+
+[cells."P-03".observed]
+exit = 1
+passed = false
+output = '''
+error: sub-component "j" references unknown structure "InternalJig"
+'''
+
+[cells."P-04"]
+dir = "P-04"
+args = ["eval", "trait_main.ri"]
+
+[cells."P-04".expect]
+exit = 1
+contains = ["Hidden", "private", "lib"]
+
+[cells."P-04".observed]
+exit = 0
+passed = false
+output = '''
+Entry.h = 3
+'''
+
+[cells."P-05"]
+dir = "P-05"
+args = ["eval", "main.ri"]
+
+[cells."P-05".expect]
+exit = 1
+contains = ["helper", "private", "nmod"]
+
+[cells."P-05".observed]
+exit = 0
+passed = false
+output = '''
+Entry.a = undef
+Entry.b = 7
+'''
+
+[cells."S-01"]
+dir = "S-01"
+args = ["eval", "main.ri"]
+
+[cells."S-01".expect]
+exit = 1
+contains = ["nmod::Inner", "main::Inner"]
+
+[cells."S-01".observed]
+exit = 0
+passed = false
+output = '''
+Entry.got = 2
+Entry.o.i = Inner { k: 1000, tag: 2 }
+'''
+
+[cells."S-02"]
+dir = "S-02"
+args = ["eval", "main_hidden.ri"]
+
+[cells."S-02".expect]
+exit = 0
+lines = ["Entry.got = 1"]
+
+[cells."S-02".observed]
+exit = 1
+passed = false
+output = '''
+Entry.got = undef
+error: sub-component "i" references unknown structure "Inner"
+error: unresolvable nested sub-component read: let "Entry.o.got" is undefined because it reads "Entry.o.i.__self" (target structure not found in this module or the stdlib prelude), which structure "Outer" does not elaborate at instance scope
+'''
+
+[cells."S-03"]
+dir = "S-03"
+args = ["eval", "main.ri"]
+
+[cells."S-03".expect]
+exit = 0
+lines = ["Entry.got = 1"]
+
+[cells."S-03".observed]
+exit = 1
+passed = false
+output = '''
+Entry.got = undef
+error: sub-component "i" references unknown structure "Inner"
+error: unresolvable nested sub-component read: let "Entry.o.got" is undefined because it reads "Entry.o.i.__self" (target structure not found in this module or the stdlib prelude), which structure "Outer" does not elaborate at instance scope
+'''
+
+[cells."S-04"]
+dir = "S-04"
+args = ["eval", "main.ri"]
+control = true
+
+[cells."S-04".expect]
+exit = 0
+lines = ["Entry.got = 11"]
+
+[cells."S-04".observed]
+exit = 0
+passed = true
+output = '''
+Entry.got = 11
+'''
+
+[cells."S-05"]
+dir = "S-05"
+args = ["eval", "main.ri"]
+
+[cells."S-05".expect]
+exit = 1
+contains = ["libb::Inner", "main::Inner"]
+
+[cells."S-05".observed]
+exit = 0
+passed = false
+output = '''
+Entry.b.i = Inner { k: 1000, tag: 2 }
+Entry.got = 2
+'''
+
+[cells."T-01"]
+dir = "T-01"
+args = ["check", "main.ri"]
+
+[cells."T-01".expect]
+exit = 1
+contains = ["nmod::Grade", "main::Grade"]
+
+[cells."T-01".observed]
+exit = 0
+passed = false
+output = '''
+All constraints satisfied.
+'''
+
+[cells."T-02"]
+dir = "T-02"
+args = ["check", "main.ri"]
+
+[cells."T-02".expect]
+exit = 1
+contains = ["main::Grade", "lib::Grade"]
+
+[cells."T-02".observed]
+exit = 0
+passed = false
+output = '''
+All constraints satisfied.
+'''
+
+[cells."T-03"]
+dir = "T-03"
+args = ["check", "main.ri"]
+
+[cells."T-03".expect]
+exit = 1
+contains = ["main::Inner", "nmod::Inner"]
+
+[cells."T-03".observed]
+exit = 0
+passed = false
+output = '''
+All constraints satisfied.
+'''
+
+[cells."T-04"]
+dir = "T-04"
+args = ["check", "main.ri"]
+
+[cells."T-04".expect]
+exit = 1
+contains = ["Pad", "nmod::Tr"]
+
+[cells."T-04".observed]
+exit = 0
+passed = false
+output = '''
+All constraints satisfied.
+'''
+
+[cells."T-05"]
+dir = "T-05"
+args = ["check", "main.ri"]
+
+[cells."T-05".expect]
+exit = 1
+contains = ["Mine", "libb::Seal", "Box"]
+
+[cells."T-05".observed]
+exit = 0
+passed = false
+output = '''
+All constraints satisfied.
+warning: trait 'Seal' declared in both 'main' and 'libb'; first-wins: 'main' binds
+'''
+
+[cells."T-06"]
+dir = "T-06"
+args = ["eval", "main.ri"]
+
+[cells."T-06".expect]
+exit = 1
+contains = ["Mine", "libf::Seal", "pick"]
+
+[cells."T-06".observed]
+exit = 0
+passed = false
+output = '''
+S.r = 1
+warning: trait 'Seal' declared in both 'main' and 'libf'; first-wins: 'main' binds
+'''
+
+[cells."T-07"]
+dir = "T-07"
+args = ["check", "main_cap.ri"]
+
+[cells."T-07".expect]
+exit = 1
+contains = ["lib::Rigid", "Container"]
+
+[cells."T-07".observed]
+exit = 0
+passed = false
+output = '''
+All constraints satisfied.
+'''
+
+[cells."T-08"]
+dir = "T-08"
+args = ["eval", "main_cap.ri"]
+
+[cells."T-08".expect]
+exit = 1
+contains = ["lib::Hole"]
+
+[cells."T-08".observed]
+exit = 0
+passed = false
+output = '''
+S.h = Hole { d: 2 }
+warning: structure 'Hole' declared in both 'main_cap' and 'lib'; first-wins: 'main_cap' binds
+'''
+
+[cells."T-09"]
+dir = "T-09"
+args = ["eval", "main_cap.ri"]
+
+[cells."T-09".expect]
+exit = 0
+lines = ["Entry.fk = 1"]
+
+[cells."T-09".observed]
+exit = 0
+passed = false
+output = '''
+Entry.fk = 2
+'''
+
+[cells."T-10"]
+dir = "T-10"
+args = ["eval", "main.ri"]
+
+[cells."T-10".expect]
+exit = 0
+lines = ["Entry.fk = 1"]
+
+[cells."T-10".observed]
+exit = 1
+passed = false
+output = '''
+error: unresolved trait: 'Base'
+error: structure 'S' has no member 'k'
+'''
+
+[cells."T-11"]
+dir = "T-11"
+args = ["eval", "main.ri"]
+
+[cells."T-11".expect]
+exit = 1
+contains = ["nmod::Grade", "main::Grade"]
+
+[cells."T-11".observed]
+exit = 0
+passed = false
+output = '''
+Entry.same = true
+'''
+
+[cells."T-12"]
+dir = "T-12"
+args = ["check", "main.ri"]
+
+[cells."T-12".expect]
+exit = 1
+contains = ["Grade", "Other"]
+
+[cells."T-12".observed]
+exit = 0
+passed = false
+output = '''
+All constraints satisfied.
+'''
+
+[cells."T-13"]
+dir = "T-13"
+args = ["check", "main.ri"]
+
+[cells."T-13".expect]
+exit = 1
+contains = ["non-exhaustive match on 'E': missing variant(s) B, C"]
+
+[cells."T-13".observed]
+exit = 0
+passed = false
+output = '''
+All constraints satisfied.
+'''

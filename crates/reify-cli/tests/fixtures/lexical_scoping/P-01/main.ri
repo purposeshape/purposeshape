@@ -1,0 +1,7 @@
+import libs
+
+fn thick(x: Plate) -> Length { x.nosuchfield }
+
+structure def S {
+    let one = 1.0
+}

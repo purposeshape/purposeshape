@@ -21,7 +21,6 @@
 #   REIFY_REAPER_COMMS         space-separated comm names of orphan-parent procs
 #                              (default: systemd init)
 #   REIFY_REAPER_UID           UID to filter by (default: current user)
-#   REIFY_PROC_REAPER_DISABLE  set to 1 to disable (break-glass)
 #
 # Cross-repo seam: dark-factory should wire this script (or the lib's
 # reap-orphans subcommand) as a periodic cron/post-cancel sweep to catch

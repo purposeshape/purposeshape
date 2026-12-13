@@ -6,6 +6,7 @@ import { SystemMessage } from './chat/SystemMessage';
 import { ContextPicker, type ContextType } from './chat/ContextPicker';
 import { ContextChip } from './chat/ContextChip';
 import { PermissionPrompt } from './chat/PermissionPrompt';
+import type { ConstraintData } from '../types';
 import styles from './ChatPanel.module.css';
 
 export interface AttachedContext {
@@ -23,10 +24,12 @@ export interface ChatPanelProps {
     };
     sendMessage: (text: string, context: MessageContext) => void;
     claudeAbort: () => void;
+    clearSession: () => void;
+    canClearSession: () => boolean;
     decidePermission: (requestId: string, decision: PermissionDecision) => void;
   };
   selectedEntity?: string;
-  engineConstraints?: Array<{ expression?: string; status?: string }>;
+  engineConstraints?: readonly Pick<ConstraintData, 'expression' | 'status'>[];
   diagnostics?: string[];
   activeFile?: string;
 }
@@ -94,9 +97,7 @@ export const ChatPanel: Component<ChatPanelProps> = (props) => {
           break;
         case 'constraints':
           if (props.engineConstraints) {
-            ctx.constraints = props.engineConstraints.map(
-              (c) => c.expression ?? 'unknown'
-            );
+            ctx.constraints = props.engineConstraints.map((c) => c.expression);
           }
           break;
         case 'file':
@@ -135,7 +136,20 @@ export const ChatPanel: Component<ChatPanelProps> = (props) => {
 
   return (
     <div data-testid="chat-panel" class={styles.panel}>
-      <div class="panel-title" data-testid="panel-title-assistant">Assistant</div>
+      <div class="panel-title" data-testid="panel-title-assistant">
+        Assistant
+        <button
+          type="button"
+          data-testid="new-conversation-button"
+          class={styles.newConversationButton}
+          aria-label="New conversation"
+          title="New conversation"
+          disabled={!props.store.canClearSession()}
+          onClick={() => props.store.clearSession()}
+        >
+          New
+        </button>
+      </div>
       <div ref={messageListRef} class={styles.messageList}>
         <Show when={props.store.state.messages.length === 0}>
           <div class={styles.emptyState}>Start a conversation</div>

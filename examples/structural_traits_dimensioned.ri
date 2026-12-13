@@ -9,12 +9,16 @@
 // Value literals mirror the forms used in drivebelt_trait_bounds.ri and the
 // structural_physical_tests.rs fixtures (box(...), Material(...), W/(m*K), etc.).
 
+import std.materials.mechanical
+import std.si_units
+import std.structural.physical
+
 // ── (1) Rigid : Physical ─────────────────────────────────────────────────────
 //
 // task 4229 (Option A): moment_of_inertia is now auto-derived from geometry as
 // a Tensor<2,3,MomentOfInertia> — no longer a user scalar param.
 // Rigid injects: let body_density; let moment_of_inertia; let moi_principal.
-// Constraint from Rigid:   moi_principal[0] > 0.0 * 1kg * 1m * 1m (PD)
+// Constraint from Rigid:   moi_principal[0] > 0kg*m^2/rad^2 (PD)
 // Constraint from Physical: material.density > 0kg/m^3
 structure def RigidPost : Rigid {
     param geometry : Solid = box(100mm, 100mm, 300mm)

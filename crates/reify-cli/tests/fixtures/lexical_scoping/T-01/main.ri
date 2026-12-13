@@ -1,0 +1,10 @@
+import nmod
+
+enum Grade { Hard, Brittle }
+
+structure def Entry {
+    sub s : S
+    let n = s.n
+    let same = s.g == Grade.Hard
+    let m = match s.g { Hard => 10.0, Brittle => 20.0 }
+}

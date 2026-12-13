@@ -41,7 +41,7 @@ export function getByPath(obj: unknown, dotted: string): unknown {
  * `path.join(REPO_ROOT, rel)` plumbing resolves both visual and value fixtures.
  *
  * COUPLING: kept in sync with `fixture_relpath()` in
- * gui/src-tauri/src/debug_server.rs. Add new fixtures to BOTH sides; an
+ * gui/src-tauri/src/debug_protocol.rs. Add new fixtures to BOTH sides; an
  * "unknown fixture" runtime error from load_fixture is the only gap-detector
  * (no compile-time cross-check exists).
  */
@@ -155,6 +155,32 @@ export const VALUE_SCENARIOS: ValueScenario[] = [
     assertions: [
       { path: "exists", op: "equals", expected: true },
       { path: "overflow.horizontal", op: "equals", expected: true },
+    ],
+  },
+  // Real-WebKit check of the centre hit-test behind `hitTestable` (#7770); live-only via npm run test:e2e.
+  {
+    name: "get_layout_metrics_hit_testable_app_layout",
+    fixture: "small_cube",
+    tool: "get_layout_metrics",
+    args: { selector: '[data-testid="app-layout"]' },
+    assertions: [
+      { path: "exists", op: "equals", expected: true },
+      { path: "visible", op: "equals", expected: true },
+      { path: "hitTestable", op: "equals", expected: true },
+    ],
+  },
+  // The false branch. overflow.ri's 528-char line does not wrap, so `.cm-content` is
+  // thousands of px wide and its centre lies past `.cm-scroller`'s clip (and past the
+  // 1400px default window): `visible` stays true while the centre resolves elsewhere.
+  {
+    name: "get_layout_metrics_hit_testable_clipped_cm_content",
+    fixture: "overflow",
+    tool: "get_layout_metrics",
+    args: { selector: ".cm-content" },
+    assertions: [
+      { path: "exists", op: "equals", expected: true },
+      { path: "visible", op: "equals", expected: true },
+      { path: "hitTestable", op: "equals", expected: false },
     ],
   },
   // task-4297 step-8 GREEN: R2 e2e signal scenarios (live signal via npm run test:e2e)
@@ -640,7 +666,7 @@ export async function runValueScenario(
  *
  * Mirrors the handler keys registered by `buildHandlers()` in
  * gui/src/debug/bridge.ts (frontend-mediated tools) and `tool_defs()` in
- * gui/src-tauri/src/debug_server.rs (Rust-dispatched tools). The tool_defs()
+ * gui/src-tauri/src/debug_protocol.rs (Rust-dispatched tools). The tool_defs()
  * half of that invariant (KNOWN_DEBUG_TOOL_NAMES ⊇ tool_defs()) is
  * mechanically checked by the parity test in assertions.test.ts (task-5934).
  *
@@ -653,13 +679,12 @@ export async function runValueScenario(
  */
 export const KNOWN_DEBUG_TOOL_NAMES: ReadonlySet<string> = new Set([
   // Rust-dispatched tools (debug_server.rs dispatch_tool, incl. its
-  // dispatch_stateless_tool delegate for morph_stats/mesh_morph_stats)
+  // debug_protocol.rs dispatch_stateless_tool delegate for mesh_morph_stats)
   "health",
   "engine_status",
   "engine_state",
   "demand_dispatch",
   "mesh_stats",
-  "morph_stats",
   "mesh_morph_stats",
   "load_fixture",
   "set_fea_case",

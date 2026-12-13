@@ -1,10 +1,7 @@
 //! Integration tests for the OCCT v0.2 multi-kernel adapter registration.
 //!
 //! Pins the OCCT [`CapabilityDescriptor`] (step 5) and the `inventory::submit!`
-//! plumbing (step 7). Both tests are gated on [`reify_kernel_occt::OCCT_AVAILABLE`]
-//! so stub-mode CI builds (where OCCT C++ libs are absent) compile and pass
-//! the test binary as no-ops — matching the `cfg(has_occt)` gate on the OCCT
-//! kernel itself in `crates/reify-kernel-occt/src/lib.rs:22-83`.
+//! plumbing (step 7).
 
 use reify_kernel_occt::register::OCCT_KERNEL_NAME;
 use reify_ir::{GeometryKernel, KernelRegistration, Operation, ReprKind};
@@ -16,14 +13,6 @@ use reify_ir::{GeometryKernel, KernelRegistration, Operation, ReprKind};
 /// produce mesh-family booleans (that's the v0.3 manifold story).
 #[test]
 fn occt_capability_descriptor_lists_brep_primitives_and_booleans() {
-    if !reify_kernel_occt::OCCT_AVAILABLE {
-        eprintln!(
-            "skipping occt_capability_descriptor_lists_brep_primitives_and_booleans: \
-             OCCT unavailable (cfg(has_occt) not set — stub-mode build)"
-        );
-        return;
-    }
-
     let descriptor = reify_kernel_occt::register::occt_capability_descriptor();
 
     // Primitives ×5
@@ -108,14 +97,6 @@ fn occt_capability_descriptor_lists_brep_primitives_and_booleans() {
 /// this entry was planned from the start; this test pins that it landed.
 #[test]
 fn occt_capability_descriptor_declares_brep_to_mesh_tessellation_convert_edge() {
-    if !reify_kernel_occt::OCCT_AVAILABLE {
-        eprintln!(
-            "skipping occt_capability_descriptor_declares_brep_to_mesh_tessellation_convert_edge: \
-             OCCT unavailable (cfg(has_occt) not set — stub-mode build)"
-        );
-        return;
-    }
-
     let descriptor = reify_kernel_occt::register::occt_capability_descriptor();
 
     assert!(
@@ -142,14 +123,6 @@ fn occt_capability_descriptor_declares_brep_to_mesh_tessellation_convert_edge() 
 ///   neither the `name` nor `descriptor` pins would catch that divergence).
 #[test]
 fn occt_kernel_registration_appears_in_inventory_iter() {
-    if !reify_kernel_occt::OCCT_AVAILABLE {
-        eprintln!(
-            "skipping occt_kernel_registration_appears_in_inventory_iter: \
-             OCCT unavailable (cfg(has_occt) not set — stub-mode build)"
-        );
-        return;
-    }
-
     let occt_entries: Vec<&KernelRegistration> = inventory::iter::<KernelRegistration>()
         .filter(|reg| reg.name == OCCT_KERNEL_NAME)
         .collect();

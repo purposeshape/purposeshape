@@ -89,6 +89,17 @@ tasks:
       paths:
       - crates/reify-eval/src/unfold.rs
       expect: present
+  - name: typed-geometry-alias-kind
+    binding: 'producer-self (added 2026-10-20, retro-critic sitting follow-up; R4 B3) — the geometry-typed-alias
+      rule is implemented as S9 β #8731''s named post-pass-2 refinement writing a MemberKinds variant TypedGeometryAlias;
+      red at main. elaboration-producer-wired above is a substrate check (green by design) and was the only check.'
+    verdict: PASS
+    delivered_check:
+      kind: grep
+      pattern: TypedGeometryAlias
+      paths:
+      - crates/reify-compiler/src
+      expect: present
   - name: volume-bound-achievable
     binding: numeric floor — 1% bound vs OCCT boolean volume accuracy on prism∖cylinder
       (task-325 closed-form precedent); bound ≫ floor
@@ -215,14 +226,16 @@ tasks:
   capabilities:
   - name: fixtures-committed-and-probed
     binding: grammar-fixture + probes — all nine member_*.ri fixtures committed beside
-      the PRD; §2 probe corpus
+      the PRD; §2 probe corpus. 2026-12-09, task 8092 — the fixtures now live at
+      tests/prd-gate/fixtures/member_*.ri (moved by task 6431); this is a decompose-time
+      premise, true on main before ι lands, so it carries no mechanical check
     verdict: PASS
     delivered_check:
-      kind: grep
-      pattern: member_geom_let_instance
-      paths:
-      - docs/prds/v0_6/fixtures
-      expect: present
+      kind: manual
+      reason: decompose-time premise already true on main (fixtures committed 2026-07-24),
+        so any grep or path check passes before ι lands and gates nothing; the retired
+        filename grep could never match file content (task 8092). The 12-row suite is
+        the mechanical check once landed
   - name: negative-rows-mechanism-backed
     binding: 'rejection-check — rows 7/10/11 diagnostics: E_PRIV_MEMBER_ACCESS live
       today; rows 10/11 diagnostics delivered by upstream in-batch α/β (DAG-direction

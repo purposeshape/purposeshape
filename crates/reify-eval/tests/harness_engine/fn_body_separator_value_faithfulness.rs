@@ -5,7 +5,7 @@
 //! the enforcement vehicle for the fn-body seam.
 //!
 //! The syntax half (a fault is diagnosed, and its span points at the ABSORBING `let` line)
-//! lives in `crates/reify-syntax/tests/harness_syntax/fn_body_separator_ambiguity_tests.rs`.
+//! lives in `crates/reify-syntax/tests/harness_syntax_grammar/fn_body_separator_ambiguity_tests.rs`.
 //! This module pins the half that actually matters to a user: for every way the token after a
 //! separator-less `let` can begin, the outcome must be EITHER a hard error diagnostic OR the
 //! same value the separated twin computes. "Clean compile, different number" is the failure
@@ -18,7 +18,7 @@
 use reify_core::ValueCellId;
 use reify_ir::Value;
 use reify_test_support::{
-    cell_value, compile_source_with_stdlib_allow_parse_errors, error_diags, eval_source,
+    cell_value, collect_errors, compile_source_with_stdlib_allow_parse_errors, eval_source,
     make_engine,
 };
 
@@ -211,7 +211,7 @@ fn adjacent_token_variation_cannot_silently_change_a_value() {
 
         // A hard error is a CONFORMING outcome — "a parse error at the ambiguity site" is
         // precisely the acceptance criterion's second arm.
-        if !error_diags(&diagnostics).is_empty() {
+        if !collect_errors(&diagnostics).is_empty() {
             refused += 1;
             continue;
         }
@@ -271,7 +271,7 @@ fn adjacent_token_variation_cannot_silently_change_a_value() {
 fn separated_twins_are_all_clean() {
     for v in VARIANTS {
         let compiled = compile_source_with_stdlib_allow_parse_errors(v.intended);
-        let errors = error_diags(&compiled.diagnostics);
+        let errors = collect_errors(&compiled.diagnostics);
         assert!(
             errors.is_empty(),
             "{}: the well-separated twin must compile cleanly — the fix may not start \
@@ -313,23 +313,21 @@ fn separated_twins_are_all_clean() {
 /// still accepts a user fn" to "the value it computes is still there".
 #[test]
 fn a_design_calling_a_user_fn_still_evaluates_its_cell() {
-    const PATH: &str = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../examples/m5_user_function.ri"
-    );
+    let path = reify_test_support::examples_corpus::examples_dir().join("m5_user_function.ri");
 
     let source =
-        std::fs::read_to_string(PATH).unwrap_or_else(|e| panic!("{PATH} should exist: {e}"));
+        std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{} should exist: {e}", path.display()));
 
     // `compile_source_with_stdlib` panics on any parse error, which is itself half the guard:
     // this example must continue to parse cleanly.
     let compiled = reify_test_support::compile_source_with_stdlib(&source);
-    let errors = error_diags(&compiled.diagnostics);
+    let errors = collect_errors(&compiled.diagnostics);
     assert!(
         errors.is_empty(),
-        "{PATH}: a checked-in example stopped compiling. Promoting parse errors to ERROR \
+        "{}: a checked-in example stopped compiling. Promoting parse errors to ERROR \
          severity may not break real designs.\n\
          errors: {errors:?}",
+        path.display()
     );
 
     // `Panel.surface_area = area(width, height)` with `width = 200`, `height = 100`. Both
@@ -338,8 +336,9 @@ fn a_design_calling_a_user_fn_still_evaluates_its_cell() {
     let value = cell_value(&eval_source(&source), "Panel", "surface_area");
     assert!(
         values_agree(&value, &Value::Int(20_000)),
-        "{PATH}: `Panel.surface_area` is computed by the user fn `area`, so a fn-body \
+        "{}: `Panel.surface_area` is computed by the user fn `area`, so a fn-body \
          regression shows up here as a changed or undefined value rather than as a \
          diagnostic. got: {value:?}",
+        path.display()
     );
 }
