@@ -11,9 +11,12 @@
 //! body of a function written in source is compiled by the existing compile,
 //! not as part of the unit; each function some unit reaches is walked once
 //! per lowering ([`WalkedFunctions`]), its reads reported naming the
-//! function, at the expression of the first unit that reaches it. A
-//! structure's own instance associated function, its `fn` or a trait default
-//! given to it, is its text, so it may read the structure's private `let`s.
+//! function, at the expression of the first unit that reaches it. A call's
+//! arguments that the existing compile padded from the callee's parameter
+//! defaults (`crate::padded_defaults`) are the function's text, walked with
+//! the function, not the tree's. A structure's own instance associated
+//! function, its `fn` or a trait default given to it, is its text, so it may
+//! read the structure's private `let`s.
 //!
 //! The definition a read's object is a value of is found as the reference
 //! walk finds it, through the member tables, wherever the object starts at a
@@ -35,20 +38,24 @@ use reify_ir::{CompiledExpr, CompiledExprKind, CompiledFunction, Value};
 
 use crate::inherited_members::conformed_traits;
 use crate::module_context::{InstanceFunction, ModuleContext, ModuleSet};
+use crate::padded_defaults::written_arguments;
 use crate::reached_functions::Reached;
 use crate::reference_table::{EndStandings, ForbiddenReads, Roots, Standing, Tables};
 
 /// Report to `reports` each member read of the unit's `tree` that reads a
 /// `let` that is not `pub`, once per read. `standings` holds what each of
-/// the unit's references stands at.
-pub(crate) fn private_lets(
+/// the unit's references stands at; the tree's calls bind in `text`, the
+/// module whose text the unit is.
+pub(crate) fn private_lets<'m>(
     tree: &CompiledExpr,
     standings: &EndStandings,
     roots: &Roots<'_>,
+    text: &ModuleContext<'m>,
+    modules: &ModuleSet<'_, 'm>,
     tables: &impl Tables,
     reports: &mut ForbiddenReads<'_>,
 ) {
-    let mut values = Values::new(standings, roots.text, tables);
+    let mut values = Values::new(standings, roots.text, text, modules, tables);
     values.read_members(tree, &mut |member, definition| {
         reports.private_let(member, definition)
     });
@@ -99,7 +106,7 @@ impl WalkedFunctions {
                 read_in: None,
                 diagnostics: &mut self.reports,
             };
-            let mut values = Values::new(&references, text.name(), tables);
+            let mut values = Values::new(&references, text.name(), declaring, modules, tables);
             let mut report = |member: &str, definition: &DefinitionName| {
                 if owner.as_ref() != Some(definition) {
                     reports.private_let(member, definition);
@@ -152,21 +159,32 @@ fn body(function: &CompiledFunction) -> impl Iterator<Item = &CompiledExpr> {
 }
 
 /// What the objects of a tree stand at: a tree whose references stand at
-/// `references`, written in the module `text`, and the quantifier variables
-/// bound where the walk is.
-struct Values<'v, T> {
+/// `references`, written in the module `text`, whose calls bind in
+/// `calls_in`, one of `modules`, and the quantifier variables bound where
+/// the walk is.
+struct Values<'v, 'm, T> {
     references: &'v EndStandings,
     binders: HashMap<ValueCellId, Standing>,
     text: Option<&'v ModuleName>,
+    calls_in: &'v ModuleContext<'m>,
+    modules: &'v ModuleSet<'v, 'm>,
     tables: &'v T,
 }
 
-impl<'v, T: Tables> Values<'v, T> {
-    fn new(references: &'v EndStandings, text: Option<&'v ModuleName>, tables: &'v T) -> Self {
+impl<'v, 'm, T: Tables> Values<'v, 'm, T> {
+    fn new(
+        references: &'v EndStandings,
+        text: Option<&'v ModuleName>,
+        calls_in: &'v ModuleContext<'m>,
+        modules: &'v ModuleSet<'v, 'm>,
+        tables: &'v T,
+    ) -> Self {
         Self {
             references,
             binders: HashMap::new(),
             text,
+            calls_in,
+            modules,
             tables,
         }
     }
@@ -202,6 +220,16 @@ impl<'v, T: Tables> Values<'v, T> {
                 let shadowed = self.bind(variable_id, element);
                 self.read_members(predicate, report);
                 self.bind(variable_id, shadowed);
+            }
+            CompiledExprKind::UserFunctionCall {
+                function_name,
+                args,
+            } => {
+                let callees = self.modules.functions_called(self.calls_in, function_name);
+                let callees = callees.iter().map(|&(function, _)| function);
+                for argument in written_arguments(args, callees) {
+                    self.read_members(argument, report);
+                }
             }
             _ => node.for_each_child(&mut |child| self.read_members(child, report)),
         }

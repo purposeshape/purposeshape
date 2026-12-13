@@ -219,7 +219,6 @@ fn finished<'m>(
     let (references, standings) =
         reference_table::typed(&compiled.references, &roots, index, &mut reports);
     reference_table::missing_reads(&compiled.missing_members, &roots, index, &mut reports);
-    value_member_reads::private_lets(&compiled.expr, &standings, &roots, index, &mut reports);
     let text = index
         .modules
         .module(frame.text.as_ref())
@@ -229,6 +228,15 @@ fn finished<'m>(
                 frame.instance.name().as_str()
             )
         });
+    value_member_reads::private_lets(
+        &compiled.expr,
+        &standings,
+        &roots,
+        text,
+        index.modules,
+        index,
+        &mut reports,
+    );
     let sites = ConstructorSites::new(&compiled.expr, &compiled.instance_requests, constructs);
     let tree = sites.named_in(compiled.expr);
     let walked = unit_content::content(&tree, &references, &roots, text, index.modules, functions);
