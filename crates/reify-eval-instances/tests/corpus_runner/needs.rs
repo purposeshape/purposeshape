@@ -121,3 +121,77 @@ impl TryFrom<String> for Need {
             })
     }
 }
+
+/// The words of docs/prds/solve-on-the-core.md section 12.2, each with the
+/// task its leaf's label names, and the two words that wait outside it.
+const SOLVE_PLAN_WORDS: &[(&str, u32)] = &[
+    ("counts", 11836),
+    ("gap-origins", 11837),
+    ("groups", 11839),
+    ("measure", 11838),
+    ("reference", 11840),
+    ("objective", 11842),
+    ("solve-report", 11843),
+    ("settings", 11845),
+    ("discrete-search", 11847),
+    ("real-search", 11848),
+    ("default-search", 11849),
+    ("cost-forms", 11850),
+    ("mixed-search", 11851),
+    ("nested-point", 11857),
+    ("result-in-solve", 11859),
+    ("opening-decided-values", 11465),
+];
+
+#[test]
+fn each_word_of_the_solve_plan_is_owned_by_its_leaf() {
+    for &(word, owner) in SOLVE_PLAN_WORDS {
+        let need = Need::try_from(word.to_string())
+            .unwrap_or_else(|error| panic!("`{word}` must be a word: {error}"));
+        assert_eq!(need.owner(), Owner(owner), "the owner of `{word}`");
+    }
+}
+
+#[test]
+fn the_retired_word_solve_real_is_refused_by_name() {
+    match Need::try_from("solve-real".to_string()) {
+        Ok(need) => panic!("`solve-real` is retired, yet it read as {need:?}"),
+        Err(error) => assert!(
+            error.contains("`solve-real`"),
+            "the refusal must name the word: {error}"
+        ),
+    }
+}
+
+#[test]
+fn the_search_words_are_exactly_the_six_searches() {
+    let searches: Vec<&str> = Need::ALL
+        .iter()
+        .filter(|need| need.is_search())
+        .map(|need| need.word())
+        .collect();
+    assert_eq!(
+        searches,
+        [
+            "discrete-search",
+            "real-search",
+            "default-search",
+            "cost-forms",
+            "mixed-search",
+            "nested-point",
+        ]
+    );
+}
+
+#[test]
+fn no_word_of_the_solve_plan_is_owned_by_the_instance_plan() {
+    for &(word, _) in SOLVE_PLAN_WORDS {
+        let need = Need::try_from(word.to_string()).expect("a word of the solve plan");
+        assert!(
+            !need.owned_by_instance_plan(),
+            "`{word}` is not a word of the instance plan"
+        );
+    }
+    let instance = Need::try_from("instance".to_string()).expect("a word of the instance plan");
+    assert!(instance.owned_by_instance_plan());
+}
