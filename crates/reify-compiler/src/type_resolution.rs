@@ -7400,7 +7400,8 @@ mod tests {
     // `resolve_type_expr_with_aliases_kinded`:
     //   builtin → type-param → alias → [shadowing local enum] → structure → trait,
     // and that it is inert for the applied `N<Args>` form and for every
-    // non-`StructureRef` result. They are RED until `EnumShadowScope` exists
+    // non-`StructureRef` result. They are RED until `LocalEnumShadowScope` (since
+    // renamed `EnumShadowScope`, #5969) exists
     // (the type does not compile today — that is the RED signal).
 
     /// Build a `HashSet<String>` from string literals — used for the shadow set,

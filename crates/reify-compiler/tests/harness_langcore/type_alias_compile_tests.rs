@@ -2164,8 +2164,9 @@ mod alias_to_entity_type_private_enum_namespaces {
 // tracks α automatically.
 //
 // α HAS SINCE LANDED, AND THE DECISION SURVIVED IT — measured, not predicted.
-// `EnumShadowScope` does not exist on this branch's base (`1f9731ad7d`;
-// grepped: zero hits workspace-wide), but it DOES exist on `main`
+// `LocalEnumShadowScope` (since renamed `EnumShadowScope`, #5969) does not
+// exist on this branch's base (`1f9731ad7d`; grepped: zero hits
+// workspace-wide), but it DOES exist on `main`
 // @ `fee75336ca`, which advanced 20 commits while this task was in flight.
 //
 // Two MEASUREMENTS, both first-hand:
