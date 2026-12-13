@@ -268,6 +268,33 @@ mod tests {
         mx
     }
 
+    /// CG limits every fixture here converges well within.
+    fn converging_cg() -> CgSolverOptions {
+        CgSolverOptions {
+            tolerance: 1e-6,
+            max_iter: 20_000,
+        }
+    }
+
+    /// task 8244: a cap the solve exhausts fails it; the unconverged iterate
+    /// is not returned.
+    #[test]
+    fn an_exhausted_cg_cap_fails_the_flat_plate_shell_solve() {
+        let material = IsotropicElastic {
+            youngs_modulus: 205e9,
+            poisson_ratio: 0.29,
+        };
+        let one_iteration = CgSolverOptions {
+            tolerance: 1e-6,
+            max_iter: 1,
+        };
+        match solve_flat_plate_shell(0.05, 0.01, 0.001, &material, 10.0, one_iteration) {
+            Err(crate::diagnostics::FeaFailure::CgCapExhausted { max_iter: 1, .. }) => {}
+            Err(other) => panic!("expected CgCapExhausted at the cap of 1, got {other:?}"),
+            Ok(_) => panic!("a one-iteration cap cannot solve the flat plate"),
+        }
+    }
+
     /// Max top-layer von Mises over the elements of a driver solve.
     fn max_top_von_mises(solve: &FlatPlateShellSolve) -> f64 {
         solve
@@ -295,7 +322,9 @@ mod tests {
         };
         let tip_force = 10.0_f64;
 
-        let solve = solve_flat_plate_shell(length, width, thickness, &material, tip_force);
+        let solve =
+            solve_flat_plate_shell(length, width, thickness, &material, tip_force, converging_cg())
+                .expect("the flat plate converges well within the cap");
 
         assert!(solve.converged, "flat-plate shell CG must converge");
         assert!(
@@ -361,7 +390,9 @@ mod tests {
         };
         let tip_force = 1000.0_f64;
 
-        let solve = solve_flat_plate_shell(length, width, thickness, &material, tip_force);
+        let solve =
+            solve_flat_plate_shell(length, width, thickness, &material, tip_force, converging_cg())
+                .expect("the flat plate converges well within the cap");
         assert!(solve.converged, "dogfood panel CG must converge");
 
         let sigma_ref = 6.0 * tip_force * length / (width * thickness.powi(2));

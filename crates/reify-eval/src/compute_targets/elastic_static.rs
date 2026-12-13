@@ -14016,6 +14016,41 @@ mod tests {
         );
     }
 
+    /// The shell route honours the CG cap: exhausting it fails the solve, and
+    /// the declared default still solves the shell-routed thin flexure.
+    #[test]
+    fn the_shell_route_fails_on_an_exhausted_cg_cap_and_solves_under_the_default() {
+        let shell_solve = |overrides: &[(&str, Value)]| {
+            let mut all = vec![("shell_force", Value::enum_unit("ShellForce", "On"))];
+            all.extend_from_slice(overrides);
+            let mut value_inputs = shell_routed_inputs(Vec::new());
+            value_inputs[5] = shell9_make_supports();
+            value_inputs[6] = elastic_options_with(&all);
+            solve_elastic_static_trampoline(
+                &value_inputs,
+                &[],
+                &Value::Undef,
+                None,
+                &CancellationHandle::new(),
+            )
+        };
+        assert_cg_cap_exhausted(&shell_solve(&[("max_iter", Value::Int(1))]), 1);
+        match shell_solve(&[]) {
+            ComputeOutcome::Completed {
+                result: Value::StructureInstance(d),
+                ..
+            } => {
+                assert!(
+                    matches!(d.fields.get("shell_channels"), Some(v) if !matches!(v, Value::Undef)),
+                    "the shell route populates shell_channels, got {:?}",
+                    d.fields.get("shell_channels")
+                );
+                assert_eq!(d.fields.get("converged"), Some(&Value::Bool(true)));
+            }
+            other => panic!("ElasticOptions() must solve the shell plate, got {other:?}"),
+        }
+    }
+
     // ── ruling #6164: the `rotation` derivative channel ───────────────────────
     //
     // `rotation` = ∇×u / 2 is the DESIGNATED CROSSING where the radian enters
