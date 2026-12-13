@@ -322,7 +322,9 @@ mod tests {
 
     use reify_eval_core::{Builder, Cx, Kind, KindId, Outcome, Produced};
 
-    use super::{Depth, Walk, by_depth, sessions, walk, walk_judging_runs, walk_on};
+    use super::{
+        Depth, Merging, StatesSeen, Walk, by_depth, sessions, walk, walk_judging_runs, walk_on,
+    };
     use crate::sequences::seen::Seen;
     use crate::snapshot_function::driver::Driver;
     use crate::snapshot_function::families::{two_cells_apart, two_cells_one_reading_the_other};
@@ -389,6 +391,7 @@ mod tests {
             family,
             setup: named[..1].to_vec(),
             longest: 2,
+            merging: Merging::States,
         };
         assert!(walk.enumerates(&named));
         assert!(!walk.enumerates(&named[1..]), "no setup");
@@ -419,6 +422,7 @@ mod tests {
             alphabet,
             setup: Vec::new(),
             longest: 1,
+            merging: Merging::States,
         };
         let first = walk.offered_after_setup();
         assert_eq!(
@@ -444,6 +448,7 @@ mod tests {
             family,
             setup: Vec::new(),
             longest,
+            merging: Merging::States,
         }
     }
 
@@ -505,8 +510,37 @@ mod tests {
     }
 
     #[test]
+    fn a_state_seen_with_as_many_moves_left_is_not_walked_on_and_one_seen_with_more_is() {
+        let mut seen = StatesSeen::default();
+        assert!(seen.walks_on(7, 2), "a state not seen");
+        assert!(!seen.walks_on(7, 2), "as many moves left");
+        assert!(!seen.walks_on(7, 1), "fewer");
+        assert!(seen.walks_on(7, 3), "more");
+        assert!(!seen.walks_on(7, 3), "the record raised");
+        assert!(seen.walks_on(8, 0), "another state");
+    }
+
+    #[test]
+    fn a_merged_walk_plays_fewer_sessions_and_reaches_every_count_the_unmerged_walk_does() {
+        let merged = walk(&two_cells_as_a_chain(3)).expect("the walk passes");
+        let never = Walk {
+            merging: Merging::Never,
+            ..two_cells_as_a_chain(3)
+        };
+        let never = walk(&never).expect("the walk passes");
+        assert!(merged.of(Count::Sessions) < never.of(Count::Sessions));
+        assert!(merged.of(Count::StatesMerged) > 0);
+        assert_eq!(never.of(Count::StatesMerged), 0);
+        for count in Count::ALL.into_iter().filter(|count| never.of(*count) > 0) {
+            assert!(merged.of(count) > 0, "{count:?}");
+        }
+    }
+
+    /// A session merged is played and judged, but neither closed nor walked
+    /// on: the run checks judge R1 at each session closed.
+    #[test]
     fn a_walk_whose_runs_are_judged_one_move_shorter_judges_them_in_the_shorter_walk_s_sessions() {
-        let longest = 2;
+        let longest = 3;
         let walked = |longest| walk(&two_cells_as_a_chain(longest)).expect("the walk passes");
         let (whole, shorter) = (walked(longest), walked(longest - 1));
         let judged_shorter = walk_judging_runs(&two_cells_as_a_chain(longest), longest - 1);
@@ -514,7 +548,10 @@ mod tests {
         let sessions = Count::Sessions;
         assert!(shorter.of(sessions) < whole.of(sessions));
         assert_eq!(judged_shorter.of(sessions), whole.of(sessions));
-        assert_eq!(judged_shorter.times_judged(Rule::R1), shorter.of(sessions));
+        let merged = shorter.of(Count::StatesMerged);
+        assert!(merged > 0, "the shorter walk merges");
+        let closed = shorter.of(sessions) - merged;
+        assert_eq!(judged_shorter.times_judged(Rule::R1), closed);
         for rule in Rule::ALL {
             let times = judged_shorter.times_judged(rule);
             assert_eq!(times, shorter.times_judged(rule), "{rule:?}");
@@ -551,6 +588,7 @@ mod tests {
             family,
             setup: Vec::new(),
             longest: 2,
+            merging: Merging::States,
         };
         let mismatch = walk_on(&walk, with_one_more_cell).expect_err("the cell is caught");
         println!("{mismatch}");
@@ -570,6 +608,39 @@ mod tests {
         );
     }
 
+    /// The two walks below, on which a cell one more than its sum is
+    /// caught, merging as `merging` says.
+    fn walks_catching_one_more(merging: Merging) -> [Walk; 2] {
+        let family = two_cells_one_reading_the_other;
+        let y = Move::Open {
+            on: On::Held(SnapshotNo(0)),
+            demand: DemandId(1),
+            budget: None,
+        };
+        let walk = |setup: Vec<Move>, longest| Walk {
+            alphabet: Alphabet::chain(&family()),
+            family: family(),
+            setup,
+            longest,
+            merging,
+        };
+        [walk(Vec::new(), 2), walk(vec![y, Move::Run], 1)]
+    }
+
+    #[test]
+    fn a_cell_one_more_than_its_sum_is_caught_alike_by_a_merged_walk() {
+        let pairs = walks_catching_one_more(Merging::States)
+            .into_iter()
+            .zip(walks_catching_one_more(Merging::Never));
+        for (merged, never) in pairs {
+            let caught = |walk: &Walk| {
+                let mismatch = walk_on(walk, with_one_more_cell).expect_err("the cell is caught");
+                (mismatch.check(), mismatch.fault().clone(), mismatch.at())
+            };
+            assert_eq!(caught(&merged), caught(&never));
+        }
+    }
+
     #[test]
     fn a_cell_one_more_than_its_sum_fails_at_the_move_that_tells_it() {
         let family = two_cells_one_reading_the_other();
@@ -583,6 +654,7 @@ mod tests {
             family,
             setup: vec![y, Move::Run],
             longest: 1,
+            merging: Merging::States,
         };
         let mismatch = walk_on(&walk, with_one_more_cell).expect_err("the cell is caught");
         println!("{mismatch}");

@@ -364,7 +364,7 @@ mod tests {
     use crate::snapshot_function::gate_walk::{FIRST, GateWalk, demands, open};
     use crate::snapshot_function::family::SnapshotNo;
     use crate::snapshot_function::moves::{Alphabet, Ends, Move, On, RequestNo};
-    use crate::snapshot_function::sessions::Walk;
+    use crate::snapshot_function::sessions::{Merging, Walk};
 
     /// `walk` with sessions of at most `longest` moves after its setup.
     fn at_most(walk: GateWalk, longest: usize) -> Walk {
@@ -450,6 +450,7 @@ mod tests {
             alphabet,
             setup: vec![first_with_two],
             longest: 3,
+            merging: Merging::States,
         };
         let family = gate_runs::a_trial_that_makes_a_box_as_a_chain().walk.family;
         let b = family.demand_labelled("[b]");
@@ -463,6 +464,7 @@ mod tests {
             alphabet,
             setup: vec![open(On::Held(FIRST), b)],
             longest: 4,
+            merging: Merging::States,
         };
         let mut confirming = gate::two_cells_one_reading_the_other_branching().walk;
         let x = confirming.family.demand_labelled("[x]");

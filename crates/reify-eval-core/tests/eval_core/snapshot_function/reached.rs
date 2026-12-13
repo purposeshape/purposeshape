@@ -840,7 +840,7 @@ mod tests {
     use crate::snapshot_function::gate::a_measure_over_a_shape_as_requests;
     use crate::snapshot_function::gate_walk::{FIRST, open};
     use crate::snapshot_function::moves::{Alphabet, Move, On, RequestNo};
-    use crate::snapshot_function::sessions::{Walk, walk};
+    use crate::snapshot_function::sessions::{Merging, Walk, walk};
 
     /// The runs in flight joined in the session `open [m]; paced; open [m]
     /// on second; last` of the measure family, closing probe included;
@@ -859,6 +859,7 @@ mod tests {
             family,
             setup,
             longest: 0,
+            merging: Merging::States,
         };
         joins_counted(&walk_of)
     }

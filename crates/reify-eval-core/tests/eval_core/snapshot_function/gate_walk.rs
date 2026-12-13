@@ -171,12 +171,14 @@ impl GateWalk {
             alphabet,
             setup,
             longest,
+            merging: Merging::States,
         } = &self.walk;
         let walk = Walk {
             family: family.clone(),
             alphabet: alphabet.clone(),
             setup: [setup.as_slice(), &[first]].concat(),
             longest: longest - 1,
+            merging: Merging::States,
         };
         GateWalk {
             walk,
@@ -220,6 +222,7 @@ impl GateWalk {
             alphabet,
             setup,
             longest,
+            merging: Merging::States,
         } = &self.walk;
         let mut label = format!("{}, {}", family.name, alphabet.name);
         if !setup.is_empty() {
@@ -259,7 +262,7 @@ mod tests {
     use crate::snapshot_function::family::Rule;
     use crate::snapshot_function::moves::{Alphabet, On};
     use crate::snapshot_function::reached::{Count, Reached};
-    use crate::snapshot_function::sessions::{Walk, walk, walk_judging_runs};
+    use crate::snapshot_function::sessions::{Merging, Walk, walk, walk_judging_runs};
 
     /// The demands the first move of `two_cells_apart_with_budgets` opens.
     const BUDGETS_OPENED_FIRST: [&str; 3] = ["[x]", "[y]", "[x, y]"];
@@ -277,6 +280,7 @@ mod tests {
             alphabet,
             setup: Vec::new(),
             longest,
+            merging: Merging::Never,
         }
     }
 
