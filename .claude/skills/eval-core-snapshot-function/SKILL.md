@@ -37,6 +37,29 @@ Task 11502 ran the eighteen wider tests there were then in one release nextest r
 
 On 2026-12-13, all 31 wider tests passed in one release nextest run, at a load average of 174.5 before and 148.8 after. Nextest's run took 415.7 s; with cargo, 420 s and 533 CPU-seconds, about 1.3 cores. The four requests tests walk 35,098 sessions each, a quarter of the walk's 140,393. The three budgets tests walk 38,007, 38,007 and 38,727 sessions (the last opening [x, y]), 0.331 to 0.338 of the walk's 114,742. Each of the seven took 243 to 245 s. The slowest tests in that run were two walks one move longer that are not split: two cells one reading the other as a chain (415.7 s) and a ring that an input opens as requests (402.4 s). How these times stand against the heavy tier's ceiling is in DA6.
 
+### What merging can save
+
+Before the core had a fingerprint, task 11516 measured the most that merging sessions which reach one state could save. `sessions::by_depth` plays every session of a walk with no merging, judging each move as the walk does but closing none, and counts at each number of moves after the setup the sessions played and their distinct accounts (`account.rs`: what a later verdict or the moves offered next read of a session, named canonically; a session with no account counts as one of its own). Sessions per account at a depth is how many sessions a merge could stand in for there; the saving over a whole walk is larger, since a merged session's longer continuations are skipped too. Run it by hand, in release:
+
+```
+cargo test --release -p reify-eval-core --test eval_core what_merging_can_save -- --ignored --nocapture
+```
+
+Measured on 2026-12-13 on task 11516's branch, based on main at 8891483d19, at a load average of 44 rising past 180:
+
+| Moves | Two cells, chain (gate 5): sessions | accounts | per account | Two cells, requests (gate 4): sessions | accounts | per account |
+|---|---|---|---|---|---|---|
+| 0 | 1 | 1 | 1.0 | 1 | 1 | 1.0 |
+| 1 | 3 | 3 | 1.0 | 4 | 4 | 1.0 |
+| 2 | 33 | 31 | 1.1 | 52 | 41 | 1.3 |
+| 3 | 330 | 289 | 1.1 | 720 | 362 | 2.0 |
+| 4 | 1,539 | 890 | 1.7 | 9,740 | 1,968 | 4.9 |
+| 5 | 9,504 | 2,597 | 3.7 | 129,876 | 10,422 | 12.5 |
+| 6 | 47,385 | 10,971 | 4.3 | 1,719,296 | 44,910 | 38.3 |
+| 7 | 251,856 | 21,616 | 11.7 | | | |
+
+At two moves past the gate's length, the chain reaches 11.7 sessions per account and the requests walk 38.3, both past the tenfold the task set as the bar for building the fingerprint. The third walk measured, two cells apart with budgets (gate 3), was stopped twice by the end of its session, at load averages of 180 to 470, before it printed a row; the decision did not depend on it.
+
 ## What it does
 
 Code: `crates/reify-eval-core/tests/eval_core/snapshot_function/`.
