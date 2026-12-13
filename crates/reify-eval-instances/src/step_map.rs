@@ -600,6 +600,7 @@ pub(crate) fn typed(step: &Step) -> Vec<PathStep> {
 #[cfg(test)]
 mod tests {
     use reify_eval_core::{Link, Space, StepKey};
+    use reify_eval_source::InstanceQuery;
 
     use reify_core::{
         AutoAnchor, AutoSite, AutoSiteSegment, CallChain, DefinitionName, InstancePath, ModuleName,
@@ -612,8 +613,8 @@ mod tests {
         braces_member, braces_member_name, connect, connect_index, constrained, constrained_name,
         constraint, constraint_index, core_steps, count, count_name, definition, definition_name,
         defs, element, element_of, guard, guard_index, made, made_by, made_list, member,
-        member_name, open, open_chain, problem, purpose, purpose_index, root, solves, summary,
-        typed,
+        member_name, open, open_chain, problem, purpose, purpose_index, root, solves,
+        structural_query, structural_query_of, structural_query_steps, summary, typed,
     };
 
     fn name(text: &str) -> PathName {
@@ -703,6 +704,30 @@ mod tests {
             assert_eq!(count_name(&step), None, "{n:?}");
             assert_eq!(constrained_name(&member(&n)), None, "{n:?}");
             assert_eq!(constrained_name(&count(&n)), None, "{n:?}");
+        }
+    }
+
+    #[test]
+    fn a_structural_query_step_reads_back_as_its_query_in_a_space_of_its_own() {
+        use InstanceQuery::{Children, Descendants, Members};
+        for q in [Children, Members, Descendants] {
+            assert_eq!(structural_query_of(&structural_query(q)), Some(q), "{q:?}");
+        }
+        assert_eq!(
+            structural_query_steps(),
+            [
+                structural_query(Children),
+                structural_query(Members),
+                structural_query(Descendants)
+            ]
+        );
+        for n in ["children", "members", "descendants"].map(name) {
+            for step in [member(&n), braces_member(&n), constrained(&n), count(&n)] {
+                assert_eq!(structural_query_of(&step), None, "{step:?}");
+            }
+        }
+        for step in [defs(), summary(), as_value(), problem(), solves()] {
+            assert_eq!(structural_query_of(&step), None, "{step:?}");
         }
     }
 

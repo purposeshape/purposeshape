@@ -246,6 +246,12 @@ mod tests {
                 below(at(2))
             ])))
         );
+        for query in [InstanceQuery::Children, InstanceQuery::Members] {
+            assert!(
+                CollectionKind::declares(&elements, &step_map::structural_query(query)).is_none(),
+                "{query:?}"
+            );
+        }
     }
 
     #[test]
