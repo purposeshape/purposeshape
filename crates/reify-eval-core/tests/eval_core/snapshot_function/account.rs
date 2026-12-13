@@ -8,6 +8,136 @@
 //! accounts are equal show alike under every continuation, with requests
 //! and snapshots named alike.
 
+use std::collections::BTreeMap;
+use std::hash::{Hash, Hasher};
+
+use reify_eval_core::Hash128;
+
+use super::driver::{Driver, DriverAccount, kinds_counted};
+use super::family::SnapshotNo;
+use super::moves::RequestNo;
+use super::runs::{RunsAccount, RunsCheck};
+use super::work::{WorkAccount, WorkCheck};
+use crate::toy;
+
+/// What a later verdict, or the moves offered next, read of a session.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Account {
+    driver: DriverAccount,
+    work: WorkAccount,
+    runs: Option<RunsAccount>,
+}
+
+impl Account {
+    /// The account of the session `driver` plays, judged by `work` and
+    /// `runs`; none while a section may be running on a plain design, whose
+    /// boxes the checks read: which of them the kernel has made by then is
+    /// how far its thread has got, not the session's history.
+    pub fn of(driver: &Driver, work: &WorkCheck, runs: &RunsCheck) -> Option<Self> {
+        if driver.family().design.is_plain() && driver.sections_may_run() {
+            return None;
+        }
+        let names = Names::of(driver);
+        Some(Self {
+            driver: driver.account(&names),
+            work: work.account(driver, &names),
+            runs: runs.account(driver, &names),
+        })
+    }
+
+    /// The account in 16 bytes, as a record of states seen keeps it.
+    pub fn digest(&self) -> u128 {
+        let mut written = Written::default();
+        self.hash(&mut written);
+        Hash128::of_bytes(&written.0).as_u128()
+    }
+}
+
+/// A snapshot as an account names it: by the place of its inputs among
+/// those of every snapshot the session made, in their order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct SnapshotName(usize);
+
+/// A request as an account names it: by its place, in the order opened,
+/// among the requests the host has not ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct RequestName(usize);
+
+/// The canonical names of one session's snapshots and of the requests its
+/// host has not ended.
+pub struct Names {
+    snapshots: Vec<SnapshotName>,
+    requests: BTreeMap<RequestNo, RequestName>,
+}
+
+impl Names {
+    pub fn of(driver: &Driver) -> Self {
+        let made = driver.made();
+        let mut in_order: Vec<SnapshotNo> = (0..made.count()).map(SnapshotNo).collect();
+        in_order.sort_by_key(|snapshot| made.inputs(*snapshot));
+        let mut snapshots = vec![SnapshotName(0); made.count()];
+        for (place, snapshot) in in_order.into_iter().enumerate() {
+            snapshots[snapshot.0] = SnapshotName(place);
+        }
+        let unended = driver.unended().into_iter().enumerate();
+        let requests = unended.map(|(place, request)| (request, RequestName(place)));
+        Self {
+            snapshots,
+            requests: requests.collect(),
+        }
+    }
+
+    pub fn snapshot(&self, snapshot: SnapshotNo) -> SnapshotName {
+        self.snapshots[snapshot.0]
+    }
+
+    /// # Panics
+    ///
+    /// If the host has ended `request`: an account names none such.
+    pub fn request(&self, request: RequestNo) -> RequestName {
+        let named = self.requests.get(&request).copied();
+        named.unwrap_or_else(|| panic!("{request} is ended, and an account names it"))
+    }
+}
+
+/// The work a core did since a reading of its work, as an account holds
+/// it: the body runs of each kind counted, in the order `kinds_counted`
+/// gives them, the store lookups and the paths resolved. The index
+/// entries touched are left out: only a measure reads them.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Spent {
+    runs: Vec<u64>,
+    lookups: u64,
+    resolved: u64,
+}
+
+impl Spent {
+    /// What `driver`'s core did since `before`.
+    pub fn since(driver: &Driver, before: &toy::Work) -> Self {
+        let spent = driver.counts().work.since(before);
+        let runs = kinds_counted().into_iter().map(|kind| spent.runs_of(kind));
+        Self {
+            runs: runs.collect(),
+            lookups: spent.lookups,
+            resolved: spent.resolved,
+        }
+    }
+}
+
+/// The bytes a value writes through `Hash`, kept to be hashed whole.
+#[derive(Default)]
+struct Written(Vec<u8>);
+
+impl Hasher for Written {
+    fn write(&mut self, bytes: &[u8]) {
+        self.0.extend_from_slice(bytes);
+    }
+
+    fn finish(&self) -> u64 {
+        let whole = Hash128::of_bytes(&self.0).as_u128();
+        u64::try_from(whole >> 64).expect("the upper half of 128 bits fits 64")
+    }
+}
 
 mod tests {
     use super::Account;
@@ -40,7 +170,8 @@ mod tests {
             let ran = runs.step(&played, &driver, &mut meaning, &mut reached, &steps);
             ran.expect(passes);
         }
-        Account::of(&driver, &work, &runs)
+        let at_rest = "no section is running after the last move";
+        Account::of(&driver, &work, &runs).expect(at_rest)
     }
 
     /// The open of a request for the demand under `label` on `on`, with
@@ -144,15 +275,28 @@ mod tests {
         assert_eq!(ended.driver, none_ended.driver);
     }
 
+    #[test]
+    fn while_a_section_may_be_running_on_a_plain_design_there_is_no_account() {
+        let family = a_measure_over_a_shape();
+        let mut driver = Driver::logged(&family);
+        let (work, runs) = (WorkCheck::default(), RunsCheck::default());
+        driver.play(Step::Move(open(&family, "[m]")));
+        assert!(Account::of(&driver, &work, &runs).is_some());
+        driver.play(Step::Move(Move::Turn));
+        assert!(driver.sections_may_run());
+        assert!(Account::of(&driver, &work, &runs).is_none());
+    }
+
     /// A box is made only over a turn, a wait or a run at which a demand
     /// that needs it is held, so no two sessions that pass differ in the
-    /// boxes made alone: these differ in the turn too, and the boxes are
-    /// what tells their work checks' accounts apart.
+    /// boxes made alone: these differ in the run too, and the boxes are
+    /// what tells their work checks' accounts apart. After a turn alone the
+    /// sections that make the boxes are running, and there is no account.
     #[test]
     fn a_session_whose_kernel_made_a_box_has_another_account_than_one_whose_made_none() {
         let family = a_measure_over_a_shape();
         let m = open(&family, "[m]");
-        let [made, none_made] = assert_two_accounts(&family, &[m, Move::Turn], &[m]);
+        let [made, none_made] = assert_two_accounts(&family, &[m, Move::Run], &[m]);
         assert_ne!(made.work, none_made.work);
     }
 }

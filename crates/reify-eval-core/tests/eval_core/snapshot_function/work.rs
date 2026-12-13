@@ -27,6 +27,7 @@
 
 use std::collections::BTreeSet;
 
+use super::account::{Names, RequestName, SnapshotName, Spent};
 use super::driver::{Driver, HeldDemand, Played};
 use super::family::{Asks, Design, SnapshotNo, shown};
 use super::judge::Fault;
@@ -98,6 +99,25 @@ impl WorkCheck {
         judged
     }
 
+    /// What a later verdict reads of the work checks, named by `names`:
+    /// on a design whose work is judged (`Design::Plain`), whether the core
+    /// was settled, the inheriting `Open` P8 judges at the next run, with
+    /// the work done since just before it, and the volume of each box the
+    /// kernel made, which P7 reads. The inheriting `Open`s of the session
+    /// are left out: only a count reads them.
+    pub fn account(&self, driver: &Driver, names: &Names) -> WorkAccount {
+        if driver.family().design != Design::Plain {
+            return WorkAccount::default();
+        }
+        let opened_settled = self.opened_settled.as_ref();
+        let sides = driver.watch().sides_in_order().into_iter();
+        WorkAccount {
+            settled: self.settled,
+            opened_settled: opened_settled.map(|opened| opened.account(driver, names)),
+            volumes_made: sides.map(|side| side.pow(3)).collect(),
+        }
+    }
+
     /// At the rest that opens the closing probe, on `driver`: P7 where the
     /// family's walks are judged, and the boxes no demand needed counted
     /// where they are not.
@@ -138,6 +158,48 @@ impl WorkCheck {
             None => Ok(()),
         }
     }
+}
+
+impl Inherited {
+    /// The `Open` as an account holds it, its work before it as the work
+    /// done since.
+    fn account(&self, driver: &Driver, names: &Names) -> InheritedAccount {
+        let Inherited {
+            request,
+            asks,
+            on,
+            from,
+            kept_by,
+            before,
+        } = self;
+        InheritedAccount {
+            request: names.request(*request),
+            asks: *asks,
+            on: names.snapshot(*on),
+            from: names.snapshot(*from),
+            kept_by: kept_by.clone(),
+            spent: Spent::since(driver, before),
+        }
+    }
+}
+
+/// What a later verdict reads of the work checks: `WorkCheck::account`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+pub struct WorkAccount {
+    settled: bool,
+    opened_settled: Option<InheritedAccount>,
+    volumes_made: BTreeSet<i64>,
+}
+
+/// An inheriting `Open` as an account holds it.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct InheritedAccount {
+    request: RequestName,
+    asks: Asks,
+    on: SnapshotName,
+    from: SnapshotName,
+    kept_by: BTreeSet<ModelPath>,
+    spent: Spent,
 }
 
 /// The `Open` `played` made, if it inherited.

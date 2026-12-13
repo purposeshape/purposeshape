@@ -12,6 +12,7 @@ use reify_eval_core::{
     Store, Turn,
 };
 
+use super::account::{Names, RequestName, SnapshotName};
 use super::family::{Asks, DemandId, EditId, Family, Made, SnapshotNo};
 use super::moves::{Alphabet, Ends, Move, On, RequestNo, Step, Which};
 use crate::logged::{Logging, Runs, start_log};
@@ -201,6 +202,72 @@ impl Requested {
     fn is_live(&self) -> bool {
         self.handle.is_some() && !self.ended_by_core
     }
+
+    /// The request as an account holds it, one the host has not ended.
+    fn account(&self, names: &Names) -> RequestAccount {
+        if !self.is_live() {
+            return RequestAccount::EndedByTheCore;
+        }
+        let Live {
+            request: _,
+            on,
+            asks,
+            budget,
+            replaced,
+            told,
+        } = &self.live;
+        RequestAccount::Live {
+            on: names.snapshot(*on),
+            asks: *asks,
+            budget: *budget,
+            replaced: *replaced,
+            told: told.clone(),
+        }
+    }
+}
+
+/// What a later verdict, or the moves offered next, read of a host's
+/// account, each snapshot and request named as `Names` names it. An index
+/// the next call that prunes drops is taken as dropped, since every reading
+/// of the account comes after that call.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct DriverAccount {
+    /// The inputs of each snapshot made, in the order of their names: they
+    /// bound the edits offered.
+    made: Vec<Inputs>,
+    /// Each snapshot the host holds a value of; for one with no open index,
+    /// the snapshot an edit made its value from, which a new index on it
+    /// may inherit from (`Executor::inheriting`).
+    held: BTreeMap<SnapshotName, Option<SnapshotName>>,
+    /// Each snapshot whose index is open, and whether that index inherited.
+    open: BTreeMap<SnapshotName, bool>,
+    /// Each request the host has not ended, in the order opened.
+    requests: Vec<RequestAccount>,
+    /// The session's first request, where it is live with a budget: the
+    /// only case in which P4 reads which request is the first.
+    first_with_a_budget: Option<RequestName>,
+    latest: SnapshotName,
+    known_idle: bool,
+    /// Whether the last step was a `Turn` or a `Wait`, where that decides
+    /// whether a `Turn` is offered: while the core is not known idle.
+    just_turned: bool,
+    sections_running: bool,
+    logs_runs: bool,
+    held_demands: Vec<(SnapshotName, Asks)>,
+    probing: bool,
+}
+
+/// A request the host has not ended, as an account holds it.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum RequestAccount {
+    Live {
+        on: SnapshotName,
+        asks: Asks,
+        budget: Option<u64>,
+        replaced: bool,
+        told: BTreeSet<ModelPath>,
+    },
+    EndedByTheCore,
 }
 
 /// What the host knows of the core's turns.
@@ -243,6 +310,8 @@ pub struct Driver<'f> {
     made: Made,
     /// The host's value of each snapshot it holds.
     values: BTreeMap<SnapshotNo, Snapshot>,
+    /// The snapshot each value an edit made was edited from.
+    edited_from: BTreeMap<SnapshotNo, SnapshotNo>,
     /// Each snapshot's index that is not `Index::Never`.
     indexes: BTreeMap<SnapshotNo, Index>,
     /// What each snapshot's index inherited from, where it did.
@@ -291,6 +360,7 @@ impl<'f> Driver<'f> {
             watch,
             made,
             values: BTreeMap::from([(SnapshotNo(0), initial)]),
+            edited_from: BTreeMap::new(),
             indexes: BTreeMap::new(),
             inherited: BTreeMap::new(),
             requests: Vec::new(),
@@ -403,6 +473,67 @@ impl<'f> Driver<'f> {
         self.known_idle() && live.all(|live| self.answered_in_full(live.request))
     }
 
+    /// The snapshots the session made.
+    pub fn made(&self) -> &Made {
+        &self.made
+    }
+
+    /// What a later verdict, or the moves offered next, read of the
+    /// host's account, named by `names`.
+    pub fn account(&self, names: &Names) -> DriverAccount {
+        let made = (0..self.made.count()).map(SnapshotNo);
+        let mut made: Vec<(SnapshotName, &Inputs)> = made
+            .map(|snapshot| (names.snapshot(snapshot), self.made.inputs(snapshot)))
+            .collect();
+        made.sort();
+        let held = self.values.keys().map(|snapshot| {
+            let edited_from = self
+                .edited_from
+                .get(snapshot)
+                .filter(|_| !self.kept_open(*snapshot));
+            (
+                names.snapshot(*snapshot),
+                edited_from.map(|from| names.snapshot(*from)),
+            )
+        });
+        let indexed = self
+            .indexes
+            .keys()
+            .filter(|snapshot| self.kept_open(**snapshot));
+        let open = indexed.map(|snapshot| {
+            let inherited = self.inherited.contains_key(snapshot);
+            (names.snapshot(*snapshot), inherited)
+        });
+        let unended = self
+            .requests
+            .iter()
+            .filter(|requested| requested.handle.is_some());
+        let first = self.requests.first().filter(|first| first.is_live());
+        let first_with_a_budget = first.filter(|first| first.live.budget.is_some());
+        let Pace {
+            known_idle,
+            just_turned,
+            sections_running,
+        } = self.pace;
+        let held_demands = self.held_demands.iter();
+        DriverAccount {
+            made: made.into_iter().map(|(_, inputs)| inputs.clone()).collect(),
+            held: held.collect(),
+            open: open.collect(),
+            requests: unended.map(|requested| requested.account(names)).collect(),
+            first_with_a_budget: first_with_a_budget.map(|first| names.request(first.live.request)),
+            latest: names.snapshot(self.latest),
+            known_idle,
+            just_turned: just_turned && !known_idle,
+            sections_running,
+            logs_runs: self.logs_runs,
+            held_demands: held_demands
+                .map(|held| (names.snapshot(held.on), held.asks))
+                .collect(),
+            probing: self.probing,
+        }
+    }
+
     /// Makes `step` and records what it showed.
     pub fn play(&mut self, step: Step) -> Played {
         let before = self.counts();
@@ -461,6 +592,7 @@ impl<'f> Driver<'f> {
             Step::Move(Move::Replace { request, demand }) => self.replace(request, demand),
             Step::Move(Move::Forget { snapshot }) => {
                 self.values.remove(&snapshot);
+                self.edited_from.remove(&snapshot);
             }
         }
         (opened, turned)
@@ -542,6 +674,7 @@ impl<'f> Driver<'f> {
         let value = source.edit(changes);
         let made = self.made.edited(self.family, from, edit);
         self.values.insert(made, value);
+        self.edited_from.insert(made, from);
         self.latest = made;
         made
     }
@@ -553,19 +686,26 @@ impl<'f> Driver<'f> {
     /// turns; every reading of the account comes after the next pruning
     /// call, so the account need not follow those.
     fn prune(&mut self) {
-        let unkept: Vec<SnapshotNo> = self
-            .indexes
-            .iter()
-            .filter(|(snapshot, index)| {
-                **index == Index::Open
-                    && !self.values.contains_key(snapshot)
-                    && !self.has_live_on(**snapshot)
-            })
-            .map(|(snapshot, _)| *snapshot)
-            .collect();
+        let indexed = self.indexes.keys().copied();
+        let unkept: Vec<SnapshotNo> = indexed.filter(|snapshot| self.unkept(*snapshot)).collect();
         for snapshot in unkept {
             self.indexes.insert(snapshot, Index::Dropped);
         }
+    }
+
+    /// Whether the next call that prunes drops `snapshot`'s index: it is
+    /// open, the host holds no value of the snapshot and no live request
+    /// is on it.
+    fn unkept(&self, snapshot: SnapshotNo) -> bool {
+        self.index(snapshot) == Index::Open
+            && !self.values.contains_key(&snapshot)
+            && !self.has_live_on(snapshot)
+    }
+
+    /// Whether `snapshot`'s index is open, and stays open at the next call
+    /// that prunes, which comes before the account is read again.
+    pub fn kept_open(&self, snapshot: SnapshotNo) -> bool {
+        self.index(snapshot) == Index::Open && !self.unkept(snapshot)
     }
 
     fn end(&mut self, request: RequestNo) {
