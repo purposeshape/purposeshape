@@ -361,7 +361,9 @@ mod tests {
     use super::{Key, held};
     use crate::snapshot_function::gate::{self, two_cells_one_reading_the_other_as_a_chain};
     use crate::snapshot_function::gate_runs;
-    use crate::snapshot_function::gate_walk::GateWalk;
+    use crate::snapshot_function::gate_walk::{FIRST, GateWalk, demands, open};
+    use crate::snapshot_function::family::SnapshotNo;
+    use crate::snapshot_function::moves::{Alphabet, Ends, Move, On, RequestNo};
     use crate::snapshot_function::sessions::Walk;
 
     /// `walk` with sessions of at most `longest` moves after its setup.
@@ -390,11 +392,16 @@ mod tests {
     }
 
     /// Every gate walk, its sessions of at most the moves listed after its
-    /// setup, each continued by up to two moves and closed.
+    /// setup, and the narrowed walks below, each session continued by up to
+    /// two moves and closed. The lengths keep the test to a small share of
+    /// the gate's time: those of the costliest walks are shorter than the
+    /// gate's, and a walk too short to merge any two sessions is listed all
+    /// the same, so that a walk lengthened later is held here too.
     #[test]
     fn merging_is_sound_over_every_gate_walk() {
-        for (walk, longest) in every_gate_walk() {
-            let walk = at_most(walk, longest);
+        let gate = every_gate_walk().into_iter();
+        let gate = gate.map(|(walk, longest)| at_most(walk, longest));
+        for walk in gate.chain(narrowed()) {
             let started = std::time::Instant::now();
             let held = held(&walk, Key::StateAndAccount, 2);
             let name = walk.family.name;
@@ -403,19 +410,71 @@ mod tests {
         }
     }
 
-    #[test]
-    #[ignore]
-    fn scratch_soundness() {
-        let env = |name: &str| std::env::var(name).ok().map(|value| value.parse::<usize>().unwrap());
-        let (walk, _) = every_gate_walk().swap_remove(env("SW").unwrap());
-        let mut walk = at_most(walk, env("SL").unwrap());
-        if let Some(first) = env("SF") {
-            let next = walk.offered_after_setup()[first];
-            walk.setup.push(next);
-        }
-        let held = held(&walk, Key::StateAndAccount, env("SK").unwrap_or(2));
-        println!("{}, {}: {held}", walk.family.name, walk.alphabet.name);
-        assert!(held.unsound.is_none(), "{held}");
+    /// Walks narrowed to reach, in few moves, two sessions whose cores
+    /// differ in one part of the fingerprint alone, so that the test fails
+    /// where that part is left out. Each pair is the first the test found
+    /// with that part left out:
+    /// - what is left of a budget: [x] and [x] again, each with a budget of
+    ///   2, the first ended; against [x] with a budget of 2, ended, run,
+    ///   then [x] with a budget of 2. The second request spent two paths in
+    ///   the one and none in the other, which its demand replaced by [x, y]
+    ///   shows: its budget ends it in the one alone;
+    /// - a section in flight whose body was dropped: [b] and [b] again, the
+    ///   first ended, a turn; against [b], a turn, the first ended, [b], a
+    ///   turn. The first request's section is still in flight in the other
+    ///   alone, which ending the second and waiting shows;
+    /// - a confirmation under way: on two cells, the branches walk's setup,
+    ///   [x] on its edit by u := 1, the second request ended, then [x] on
+    ///   a = 1 and u = 1, edited from the first snapshot by u := 1 or from
+    ///   the third by a := 1. One index, two confirmations: the one walks
+    ///   from u, the other from a too, which the close shows.
+    fn narrowed() -> Vec<Walk> {
+        let budgets = gate::two_cells_apart_with_budgets().walk;
+        let family = budgets.family;
+        let x = family.demand_labelled("[x]");
+        let alphabet = Alphabet {
+            demands: demands(&family, &["[x]", "[x, y]"]),
+            edits: Vec::new(),
+            budgets: vec![Some(2)],
+            ends: Ends::Oldest,
+            most_live: 2,
+            ..budgets.alphabet
+        };
+        let first_with_two = Move::Open {
+            on: On::Held(FIRST),
+            demand: x,
+            budget: Some(2),
+        };
+        let budgets = Walk {
+            family,
+            alphabet,
+            setup: vec![first_with_two],
+            longest: 3,
+        };
+        let family = gate_runs::a_trial_that_makes_a_box_as_a_chain().walk.family;
+        let b = family.demand_labelled("[b]");
+        let alphabet = Alphabet {
+            demands: vec![b],
+            most_live: 2,
+            ..Alphabet::chain(&family)
+        };
+        let in_flight = Walk {
+            family,
+            alphabet,
+            setup: vec![open(On::Held(FIRST), b)],
+            longest: 4,
+        };
+        let mut confirming = gate::two_cells_one_reading_the_other_branching().walk;
+        let x = confirming.family.demand_labelled("[x]");
+        let on_u = On::Edited {
+            from: SnapshotNo(1),
+            edit: confirming.family.edit_labelled("u := 1"),
+        };
+        let second = RequestNo(1);
+        let more = [open(on_u, x), Move::End { request: second }];
+        confirming.setup.extend(more);
+        confirming.longest = 1;
+        vec![budgets, in_flight, confirming]
     }
 
     fn every_gate_walk() -> Vec<(GateWalk, usize)> {
@@ -424,22 +483,22 @@ mod tests {
             (gate::two_cells_one_reading_the_other_four_snapshots_deep(), 2),
             (gate::two_cells_one_reading_the_other_as_requests(), 2),
             (gate::two_cells_apart_with_budgets(), 1),
-            (gate::a_picker_leaving_a_costly_arm_as_a_chain(), 3),
+            (gate::a_picker_leaving_a_costly_arm_as_a_chain(), 2),
             (gate::a_picker_leaving_an_arm_over_a_shape_as_a_chain(), 3),
-            (gate::a_picker_beside_a_held_shape_after_a_held_edit(), 2),
-            (gate::two_cells_one_reading_the_other_branching(), 2),
+            (gate::a_picker_beside_a_held_shape_after_a_held_edit(), 1),
+            (gate::two_cells_one_reading_the_other_branching(), 1),
             (gate::a_reader_deferred_behind_an_earlier_read_as_a_chain(), 3),
             (gate::a_measure_over_a_shape_as_a_chain(), 3),
             (gate::a_measure_over_a_shape_as_requests(), 2),
             (gate::a_measure_over_a_shape_joined(), 2),
             (gate::a_cell_past_a_depth_setting_as_a_chain(), 3),
             (gate::a_cell_an_edit_leaves_as_it_was_as_a_chain(), 3),
-            (gate::a_call_declaring_its_child_as_a_chain(), 3),
+            (gate::a_call_declaring_its_child_as_a_chain(), 2),
             (gate::a_solve_its_solved_part_and_a_probe_as_a_chain(), 3),
             (gate::a_ring_that_an_input_opens_as_a_chain(), 3),
             (gate::a_ring_that_an_input_opens_as_requests(), 2),
-            (gate_runs::two_shapes_of_one_side_as_a_chain(), 3),
-            (gate_runs::two_shapes_of_one_side_as_requests(), 2),
+            (gate_runs::two_shapes_of_one_side_as_a_chain(), 2),
+            (gate_runs::two_shapes_of_one_side_as_requests(), 1),
             (gate_runs::a_sibling_no_demand_reaches_as_a_chain(), 2),
             (gate_runs::twins_asked_reader_first_as_a_chain(), 3),
             (gate_runs::a_solve_beside_a_cell_an_edit_leaves_as_it_was_as_a_chain(), 2),
