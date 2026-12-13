@@ -13,6 +13,8 @@
 use std::borrow::Cow;
 use std::ops::Range;
 
+use crate::comment_lex::{BlockDepth, lex_line, literal_len};
+
 /// What a line's leading `cfg` attribute says about the test build.
 ///
 /// Produced by [`CfgGate::classify`]; consumed through a [`TestRegionPolicy`],
@@ -82,7 +84,10 @@ fn cfg_predicate(trimmed: &str) -> Option<&str> {
             _ if in_string => {}
             b'(' => depth += 1,
             b')' if depth == 0 => {
-                return rest[i + 1..].trim_start().starts_with(']').then(|| &rest[..i]);
+                return rest[i + 1..]
+                    .trim_start()
+                    .starts_with(']')
+                    .then(|| &rest[..i]);
             }
             b')' => depth -= 1,
             _ => {}
@@ -186,27 +191,94 @@ pub const TEST_OR_TEST_FEATURE: TestRegionPolicy = TestRegionPolicy {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CommentSyntax {
     /// `//` line comments and nesting `/* */` blocks: Rust, Reify `.ri`, TS.
+    /// Lexed by [`comment_lex::lex_line`], so every view built on it agrees
+    /// with PDIAG's comment mask on where literals and blocks end.
     Slash,
-    /// `#` line comments, no blocks: shell, Python, TOML, YAML.
+    /// `#` line comments and no blocks: shell, Python, TOML, YAML. A `#`
+    /// starts a comment at the line start or after whitespace, outside a
+    /// `'…'` / `"…"` string; `${#arr[@]}`, `"a#b"` and `$#` stay code.
     Hash,
 }
 
 impl CommentSyntax {
-    /// The syntax `path`'s extension is written in, or `None` when unknown.
-    pub fn for_path(_path: &str) -> Option<CommentSyntax> {
-        None
+    /// The syntax `path`'s extension is written in, or `None` for an
+    /// extension neither grammar covers.
+    pub fn for_path(path: &str) -> Option<CommentSyntax> {
+        let file = path.rsplit('/').next().unwrap_or(path);
+        match file.rsplit_once('.')?.1 {
+            "rs" | "ri" | "ts" | "tsx" => Some(CommentSyntax::Slash),
+            "sh" | "py" | "toml" | "yaml" | "yml" => Some(CommentSyntax::Hash),
+            _ => None,
+        }
+    }
+
+    /// Byte length of the literal starting at `bytes[at]` under this syntax,
+    /// or `None` when none starts there.
+    fn literal_len(self, bytes: &[u8], at: usize) -> Option<usize> {
+        match self {
+            CommentSyntax::Slash => literal_len(bytes, at),
+            CommentSyntax::Hash => hash_literal_len(bytes, at),
+        }
     }
 }
 
-/// A file split into per-line code and comment views.
+/// Byte length of the quoted string starting at `bytes[at]` in a `#`-comment
+/// language, closing quote included. A backslash escapes the next byte only
+/// inside `"…"`. A string the line does not close runs to the line end, so no
+/// string state carries across lines.
+fn hash_literal_len(bytes: &[u8], at: usize) -> Option<usize> {
+    let quote = *bytes.get(at).filter(|b| matches!(b, b'"' | b'\''))?;
+    let mut i = at + 1;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\\' if quote == b'"' => i += 2,
+            b if b == quote => return Some(i + 1 - at),
+            _ => i += 1,
+        }
+    }
+    Some(bytes.len() - at)
+}
+
+/// A file split into per-line code and comment views, one [`CodeLine`] per
+/// line of the content in order.
 pub struct CodeView<'a> {
     lines: Vec<CodeLine<'a>>,
 }
 
 impl<'a> CodeView<'a> {
-    /// Lex `content` under `syntax`.
-    pub fn new(_content: &'a str, _syntax: CommentSyntax) -> CodeView<'a> {
-        CodeView { lines: Vec::new() }
+    /// Lex `content` under `syntax`. Block-comment depth carries across lines;
+    /// string state never does.
+    pub fn new(content: &'a str, syntax: CommentSyntax) -> CodeView<'a> {
+        let lines = match syntax {
+            CommentSyntax::Slash => {
+                let mut depth = BlockDepth::default();
+                content
+                    .lines()
+                    .map(|line| {
+                        let mut split = SplitLine::default();
+                        let mut code_end = 0;
+                        depth = lex_line(line, depth, |code| {
+                            split.comment_span(&line[code_end..code.start]);
+                            code_end = code.end;
+                            split.code_span(&line[code]);
+                        });
+                        split.comment_span(&line[code_end..]);
+                        split.finish(line, syntax)
+                    })
+                    .collect()
+            }
+            CommentSyntax::Hash => content
+                .lines()
+                .map(|line| {
+                    let at = hash_comment_start(line).unwrap_or(line.len());
+                    let mut split = SplitLine::default();
+                    split.code_span(&line[..at]);
+                    split.comment_span(&line[at..]);
+                    split.finish(line, syntax)
+                })
+                .collect(),
+        };
+        CodeView { lines }
     }
 
     /// One [`CodeLine`] per line of the content.
@@ -215,41 +287,178 @@ impl<'a> CodeView<'a> {
     }
 }
 
+/// Byte offset of the `#` that starts `line`'s comment, if any.
+fn hash_comment_start(line: &str) -> Option<usize> {
+    let bytes = line.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if let Some(len) = hash_literal_len(bytes, i) {
+            i += len;
+        } else if bytes[i] == b'#' && (i == 0 || bytes[i - 1].is_ascii_whitespace()) {
+            return Some(i);
+        } else {
+            i += 1;
+        }
+    }
+    None
+}
+
+/// The code and comment spans of one line, accumulated in order.
+#[derive(Default)]
+struct SplitLine<'a> {
+    code: Option<Cow<'a, str>>,
+    comment: Option<Cow<'a, str>>,
+}
+
+impl<'a> SplitLine<'a> {
+    fn code_span(&mut self, text: &'a str) {
+        join(&mut self.code, text);
+    }
+
+    fn comment_span(&mut self, text: &'a str) {
+        join(&mut self.comment, text);
+    }
+
+    /// The [`CodeLine`] for `line`, whose spans were accumulated; an absent
+    /// view is the empty slice at the line's own start.
+    fn finish(self, line: &'a str, syntax: CommentSyntax) -> CodeLine<'a> {
+        CodeLine {
+            code: self.code.unwrap_or(Cow::Borrowed(&line[..0])),
+            comment: self.comment.unwrap_or(Cow::Borrowed(&line[..0])),
+            syntax,
+        }
+    }
+}
+
+/// Append `text` to `acc`, joining with one space; a single span stays
+/// borrowed, so only a line with two or more spans allocates.
+fn join<'a>(acc: &mut Option<Cow<'a, str>>, text: &'a str) {
+    if text.is_empty() {
+        return;
+    }
+    *acc = Some(match acc.take() {
+        None => Cow::Borrowed(text),
+        Some(joined) => Cow::Owned(joined.into_owned() + " " + text),
+    });
+}
+
 /// One line of a [`CodeView`].
 pub struct CodeLine<'a> {
     code: Cow<'a, str>,
     comment: Cow<'a, str>,
+    syntax: CommentSyntax,
 }
 
 impl<'a> CodeLine<'a> {
-    /// The line's code.
+    /// The line's code: every comment span removed and the remaining spans
+    /// joined by one space. Literal CONTENTS are kept, because a consumer
+    /// harvesting quoted names needs them. Borrowed when the line has at most
+    /// one code span.
     pub fn code(&self) -> &str {
         &self.code
     }
 
-    /// The line's comment text.
+    /// The line's comment text: the non-code spans, delimiters included,
+    /// joined by one space; empty when the line has none.
     pub fn comment(&self) -> &str {
         &self.comment
     }
 
-    /// The line's code with literals blanked.
+    /// [`CodeLine::code`] with every string and char literal replaced by
+    /// spaces, byte offsets preserved, so a `{` inside `"unknown: {}"` cannot
+    /// move a brace count. Borrowed when the code holds no literal.
     pub fn blanked(&self) -> Cow<'_, str> {
-        Cow::Borrowed(&self.code)
+        let code: &str = &self.code;
+        if !code.contains(['"', '\'']) {
+            return Cow::Borrowed(code);
+        }
+        let bytes = code.as_bytes();
+        let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
+        let mut i = 0;
+        while i < bytes.len() {
+            match self.syntax.literal_len(bytes, i) {
+                Some(len) => {
+                    out.resize(out.len() + len, b' ');
+                    i += len;
+                }
+                None => {
+                    out.push(bytes[i]);
+                    i += 1;
+                }
+            }
+        }
+        Cow::Owned(String::from_utf8_lossy(&out).into_owned())
     }
 }
 
-/// Which text of a line [`test_regions`] counts braces and `;` on.
+/// Which text of a line [`test_regions`] counts `{`, `}` and `;` on. This is
+/// the one axis the region trackers differ on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BraceMode {
-    /// The raw line.
+    /// The raw line: a brace in a literal or a trailing comment counts.
+    /// PDIAG's long-standing behaviour.
     LineGranular,
-    /// The line's code with literals blanked.
+    /// [`CodeLine::blanked`]: comments removed and literals blanked.
     LiteralAware,
 }
 
-/// The line ranges of `content` that lie in test-only items under `policy`.
-pub fn test_regions(_content: &str, _policy: TestRegionPolicy, _mode: BraceMode) -> Vec<Range<usize>> {
-    Vec::new()
+/// The half-open, 0-based line ranges of the Rust `content` that lie inside
+/// a test-only item under `policy`, each running from the line that opens the
+/// item's block to the line that closes it, both included.
+///
+/// One tracker:
+/// - A line whose [`CodeLine::code`] is blank (a comment or empty line) is
+///   invisible to it, so `#[cfg(test)]` / `// note` / `mod tests {` still
+///   arms correctly.
+/// - An attribute `policy` admits arms a PENDING region, but only while no
+///   region is active.
+/// - The first counted line, the attribute's own included, holding a `{`
+///   enters the region at the depth before that line; one holding a `;` and
+///   no `{` first cancels it, because a blockless item (`#[cfg(test)] use
+///   x;`) would otherwise capture the next unrelated brace below it.
+/// - Depth saturates at zero; the region ends on the line where depth returns
+///   to the depth it entered at, and a file that never balances runs it to
+///   EOF, the terminating direction.
+pub fn test_regions(content: &str, policy: TestRegionPolicy, mode: BraceMode) -> Vec<Range<usize>> {
+    let view = CodeView::new(content, CommentSyntax::Slash);
+    let mut regions = Vec::new();
+    let mut depth = 0usize;
+    // `(depth the region entered at, its first line)` while one is active.
+    let mut active: Option<(usize, usize)> = None;
+    let mut pending = false;
+    for (i, (raw, line)) in content.lines().zip(view.lines()).enumerate() {
+        if line.code().trim().is_empty() {
+            continue;
+        }
+        let counted = match mode {
+            BraceMode::LineGranular => Cow::Borrowed(raw),
+            BraceMode::LiteralAware => line.blanked(),
+        };
+        if active.is_none() && !pending && policy.admits(CfgGate::classify(line.code())) {
+            pending = true;
+        }
+        if pending {
+            if counted.contains('{') {
+                active = Some((depth, i));
+                pending = false;
+            } else if counted.contains(';') {
+                pending = false;
+            }
+        }
+        let opens = counted.bytes().filter(|&b| b == b'{').count();
+        let closes = counted.bytes().filter(|&b| b == b'}').count();
+        depth = depth.saturating_add(opens).saturating_sub(closes);
+        if let Some((base, start)) = active
+            && depth <= base
+        {
+            regions.push(start..i + 1);
+            active = None;
+        }
+    }
+    if let Some((_, start)) = active {
+        regions.push(start..view.lines().len());
+    }
+    regions
 }
 
 #[cfg(test)]
@@ -262,7 +471,10 @@ mod tests {
         ("#[cfg(test)]", CfgGate::Test),
         ("#![cfg(test)]", CfgGate::Test),
         ("#[cfg( test )]", CfgGate::Test),
-        ("#[cfg(any(test, feature = \"test-support\"))]", CfgGate::AnyWithTest),
+        (
+            "#[cfg(any(test, feature = \"test-support\"))]",
+            CfgGate::AnyWithTest,
+        ),
         ("#[cfg(any(debug_assertions, test))]", CfgGate::AnyWithTest),
         ("#[cfg(all(test, unix))]", CfgGate::AllWithTest),
         ("#[cfg(feature = \"test-fixtures\")]", CfgGate::TestFeature),
@@ -356,11 +568,30 @@ mod tests {
 
     #[test]
     fn comment_syntax_follows_the_extension() {
-        for path in ["crates/x/src/a.rs", "lib/a.ri", "gui/src/a.ts", "gui/src/A.tsx"] {
-            assert_eq!(CommentSyntax::for_path(path), Some(CommentSyntax::Slash), "{path}");
+        for path in [
+            "crates/x/src/a.rs",
+            "lib/a.ri",
+            "gui/src/a.ts",
+            "gui/src/A.tsx",
+        ] {
+            assert_eq!(
+                CommentSyntax::for_path(path),
+                Some(CommentSyntax::Slash),
+                "{path}"
+            );
         }
-        for path in ["scripts/a.sh", "scripts/a.py", "Cargo.toml", "a/b.yaml", "c.yml"] {
-            assert_eq!(CommentSyntax::for_path(path), Some(CommentSyntax::Hash), "{path}");
+        for path in [
+            "scripts/a.sh",
+            "scripts/a.py",
+            "Cargo.toml",
+            "a/b.yaml",
+            "c.yml",
+        ] {
+            assert_eq!(
+                CommentSyntax::for_path(path),
+                Some(CommentSyntax::Hash),
+                "{path}"
+            );
         }
         assert_eq!(CommentSyntax::for_path("docs/a.md"), None);
         assert_eq!(CommentSyntax::for_path("Makefile"), None);
@@ -372,7 +603,11 @@ mod tests {
     /// the view has exactly one entry per line.
     fn views(content: &str, syntax: CommentSyntax) -> Vec<(String, String)> {
         let view = CodeView::new(content, syntax);
-        assert_eq!(view.lines().len(), content.lines().count(), "one entry per line");
+        assert_eq!(
+            view.lines().len(),
+            content.lines().count(),
+            "one entry per line"
+        );
         view.lines()
             .iter()
             .map(|l| (l.code().to_string(), l.comment().to_string()))
@@ -431,7 +666,10 @@ mod tests {
     #[test]
     fn slash_code_carries_an_open_block_across_lines() {
         assert_eq!(
-            views("/* opened\nstill inside the comment\nx */ y", CommentSyntax::Slash),
+            views(
+                "/* opened\nstill inside the comment\nx */ y",
+                CommentSyntax::Slash
+            ),
             vec![
                 pair("", "/* opened"),
                 pair("", "still inside the comment"),
@@ -445,11 +683,17 @@ mod tests {
     #[test]
     fn slash_code_is_char_literal_aware() {
         assert_eq!(
-            views("let q = '\"'; /* \"phantom\" */ \"b\",", CommentSyntax::Slash),
+            views(
+                "let q = '\"'; /* \"phantom\" */ \"b\",",
+                CommentSyntax::Slash
+            ),
             vec![pair("let q = '\"';   \"b\",", "/* \"phantom\" */")]
         );
         assert_eq!(
-            views("    '\"' => \"x\", // renamed from \"y\"", CommentSyntax::Slash),
+            views(
+                "    '\"' => \"x\", // renamed from \"y\"",
+                CommentSyntax::Slash
+            ),
             vec![pair("    '\"' => \"x\", ", "// renamed from \"y\"")]
         );
     }
@@ -463,10 +707,18 @@ mod tests {
         let blanked = view.lines()[0].blanked();
         assert_eq!(blanked.len(), line.len());
         assert_eq!(blanked, "let msg =              ; let c =    ; x");
-        assert_eq!(view.lines()[0].code(), line, "the code view keeps literal contents");
+        assert_eq!(
+            view.lines()[0].code(),
+            line,
+            "the code view keeps literal contents"
+        );
         let lifetime = "fn f<'a>(x: &'a str) { y }";
         let view = CodeView::new(lifetime, CommentSyntax::Slash);
-        assert_eq!(view.lines()[0].blanked(), lifetime, "a lifetime is no literal");
+        assert_eq!(
+            view.lines()[0].blanked(),
+            lifetime,
+            "a lifetime is no literal"
+        );
     }
 
     #[test]
@@ -488,7 +740,11 @@ mod tests {
     #[test]
     fn hash_inside_a_string_or_a_word_is_code() {
         for line in ["echo \"a#b\"", "n=${#arr[@]}", "echo \"a # b\""] {
-            assert_eq!(views(line, CommentSyntax::Hash), vec![pair(line, "")], "{line:?}");
+            assert_eq!(
+                views(line, CommentSyntax::Hash),
+                vec![pair(line, "")],
+                "{line:?}"
+            );
         }
     }
 
@@ -512,7 +768,13 @@ mod tests {
 
     #[test]
     fn a_region_spans_the_block_from_its_open_line_to_its_close_line() {
-        let src = ["#[cfg(test)]", "mod tests {", "    fn t() {}", "}", "fn prod() {}"];
+        let src = [
+            "#[cfg(test)]",
+            "mod tests {",
+            "    fn t() {}",
+            "}",
+            "fn prod() {}",
+        ];
         assert_eq!(regions(&src, TEST_ONLY_STRICT), vec![1..4]);
     }
 
@@ -543,19 +805,39 @@ mod tests {
 
     #[test]
     fn a_comment_line_keeps_the_region_pending() {
-        let src = ["#[cfg(test)]", "// note { ; }", "/* c; { */", "mod t {", "}"];
+        let src = [
+            "#[cfg(test)]",
+            "// note { ; }",
+            "/* c; { */",
+            "mod t {",
+            "}",
+        ];
         assert_eq!(regions(&src, TEST_ONLY_STRICT), vec![3..5]);
     }
 
     #[test]
     fn a_multi_line_signature_stays_pending_until_its_brace() {
-        let src = ["#[cfg(test)]", "fn helper(", "    a: u32,", ") -> u32 {", "    a", "}"];
+        let src = [
+            "#[cfg(test)]",
+            "fn helper(",
+            "    a: u32,",
+            ") -> u32 {",
+            "    a",
+            "}",
+        ];
         assert_eq!(regions(&src, TEST_ONLY_STRICT), vec![3..6]);
     }
 
     #[test]
     fn an_allman_brace_opens_the_region() {
-        let src = ["#[cfg(test)]", "mod m", "{", "    fn t() {}", "}", "fn prod() {}"];
+        let src = [
+            "#[cfg(test)]",
+            "mod m",
+            "{",
+            "    fn t() {}",
+            "}",
+            "fn prod() {}",
+        ];
         assert_eq!(regions(&src, TEST_ONLY_STRICT), vec![2..5]);
     }
 
@@ -579,7 +861,11 @@ mod tests {
         let src = ["#[cfg(test)]", "mod tests {", "    fn t() {"];
         assert_eq!(regions(&src, TEST_ONLY_STRICT), vec![1..3]);
         let stray = ["}", "}", "#[cfg(test)]", "mod t {", "}", "fn prod() {}"];
-        assert_eq!(regions(&stray, TEST_ONLY_STRICT), vec![3..5], "depth floors at zero");
+        assert_eq!(
+            regions(&stray, TEST_ONLY_STRICT),
+            vec![3..5],
+            "depth floors at zero"
+        );
     }
 
     #[test]
