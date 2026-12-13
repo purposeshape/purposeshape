@@ -45,16 +45,16 @@ fn a_placement_is_its_pose_s_unit_or_an_unknown_and_none_without_at() {
         .iter()
         .find(|member| !member.branches.is_empty())
         .expect("the `where` block");
-    assert!(
-        matches!(member(&group.branches[0], "d").at, Some(At::Pose(Some(_)))),
-        "a then-branch is no alternative: {:?}",
-        member(&group.branches[0], "d").at
-    );
-    assert_eq!(
-        member(&group.branches[1], "e").at,
-        Some(At::Pose(None)),
-        "no unit is built in an alternative"
-    );
+    for (branch, sub) in [(0, "d"), (1, "e")] {
+        assert!(
+            matches!(
+                member(&group.branches[branch], sub).at,
+                Some(At::Pose(Some(_)))
+            ),
+            "a pose has its unit in either branch: `{sub}` is {:?}",
+            member(&group.branches[branch], sub).at
+        );
+    }
     assert_eq!(table.reads().unlisted, []);
 }
 

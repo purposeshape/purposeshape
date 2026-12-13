@@ -26,7 +26,7 @@ use crate::constructor_auto::ConstructorAuto;
 use crate::count_constraint;
 use crate::definition_scope::{DefinitionNames, template_cell_type};
 use crate::forall_range::{self, ForallOver, Ranged};
-use crate::group::{self, held_branches};
+use crate::group::{BranchCondition, conditioned_branches, held_branches};
 use crate::guard::{self, BracesGuards, Guard};
 use crate::inherited_members::{inherited_members, trait_cell_type};
 use crate::local_scope::LocalScope;
@@ -37,6 +37,7 @@ use crate::port_body;
 use crate::purpose_application::{self, Application, AppliedPurpose};
 use crate::purpose_body;
 use crate::recursion::SubEdge;
+use crate::repeated_names::{Context, Namespace, RepeatedNames};
 use crate::specialisation::Substitution;
 use crate::sub_placement::{self, At};
 use crate::subject_path::InstanceOf;
@@ -105,9 +106,12 @@ pub struct Member {
     pub port: Option<PortBody>,
     /// The members a guarded group holds (its then-members, then its
     /// else-members) or a match group holds (one branch per arm); empty for
-    /// every other kind. Which are alternatives,
-    /// [`Member::branch_is_alternative`] says.
+    /// every other kind.
     pub branches: Vec<MemberTable>,
+    /// What each of `branches` is written under, one per branch, read
+    /// against the group's guard; empty for every other kind.
+    /// [`Member::branch_condition`] reads one.
+    pub branch_conditions: Vec<BranchCondition>,
     /// The members a single sub's braces write besides its assignments,
     /// which are its arguments, lowered as a definition's members are; `None`
     /// for a sub with no braces and for every other form.
@@ -121,13 +125,22 @@ pub struct Member {
 }
 
 impl Member {
-    /// Whether the members of this group's branch `branch` are written in
-    /// an alternative: a `where` block's else branch, or any arm of a
-    /// match, which θ₂ (#10648) builds. Such members, and their guards,
-    /// have no units. A `where` block's then-branch is written under the
-    /// block's guard alone.
-    pub fn branch_is_alternative(&self, branch: usize) -> bool {
-        group::is_alternative(self.kind, branch)
+    /// What the members of this group's branch `branch` are written under:
+    /// a `where` block's guard true or false, or a match's discriminant
+    /// being one of an arm's variants. Panics when this member is no group
+    /// or holds no such branch: a group has one condition per branch.
+    pub fn branch_condition(&self, branch: usize) -> BranchCondition {
+        self.branch_conditions
+            .get(branch)
+            .cloned()
+            .unwrap_or_else(|| {
+                panic!(
+                    "a group has one condition per branch: no branch {branch} of {:?} `{:?}`, which has {}",
+                    self.kind,
+                    self.name,
+                    self.branch_conditions.len()
+                )
+            })
     }
 
     /// The connector a typed connect makes; `None` for every other member.
@@ -364,6 +377,9 @@ pub(crate) struct LoweredTable {
     /// The subjects typed `Structure` or a trait of the purposes it
     /// applies, which are checked once every unit is typed.
     pub(crate) subject_checks: Vec<SubjectCheck>,
+    /// Its own named members' declarations, which rule E checks once every
+    /// unit has its content.
+    pub(crate) repeated_names: RepeatedNames,
 }
 
 /// The table of `definition`, declared in `module`, whose existing-compile
@@ -422,6 +438,7 @@ pub(crate) fn lower_definition<'p, 'm>(
         sub_edges: Vec::new(),
         specialisations: Vec::new(),
         subject_checks: Vec::new(),
+        repeated_names: RepeatedNames::default(),
         diagnostics,
     };
     let own_names: Vec<&str> = definition.members.iter().filter_map(member_name).collect();
@@ -433,8 +450,8 @@ pub(crate) fn lower_definition<'p, 'm>(
                 origin: MemberOrigin::Inherited(member.from.clone()),
                 names: member.declared_in,
                 trait_declaration: Some(member.declared_by),
-                under_guard: false,
-                in_alternative: false,
+                guards: Vec::new(),
+                namespace: Namespace::OWN,
                 braces: None,
                 port: None,
                 held_by_rejected: false,
@@ -497,6 +514,7 @@ pub(crate) fn lower_purpose<'p, 'm>(
         sub_edges: Vec::new(),
         specialisations: Vec::new(),
         subject_checks: Vec::new(),
+        repeated_names: RepeatedNames::default(),
         diagnostics,
     };
     let mut members: Vec<Member> = purpose
@@ -533,6 +551,7 @@ fn value_parameter(name: &PathName, ty: &Type) -> Member {
         at: None,
         port: None,
         branches: Vec::new(),
+        branch_conditions: Vec::new(),
         braces: None,
         rejected: false,
     }
@@ -546,19 +565,18 @@ struct WrittenIn<'l, 'm> {
     /// The trait whose body declares the members; `None` for the
     /// definition's own.
     trait_declaration: Option<&'m CompiledTrait>,
-    /// Whether the members are written in a group's branch, which a guard or
-    /// a match holds.
-    under_guard: bool,
-    /// Whether the members are at or below an else branch or a match arm,
-    /// which θ₂ (#10648) builds: such a member has no units, nor has its
-    /// guard.
-    in_alternative: bool,
+    /// The groups the members are written in, outermost first: each one's
+    /// guard and what the branch holding the members is written under. Empty
+    /// for members written in no group.
+    guards: Context,
+    /// The text whose names the members declare: the table's own, or the
+    /// braces'.
+    namespace: Namespace,
     /// The braces the members are written in, a sub's or a keyed entry's;
     /// `None` for a definition's own members.
     braces: Option<&'l BracesIn<'l, 'm>>,
     /// The port whose body the members are written in; `None` outside a
-    /// port's body. There `under_guard` says whether a group of the body
-    /// holds them.
+    /// port's body. There `guards` holds only the body's own groups.
     port: Option<&'l str>,
     /// Whether the braces reject a member that holds the members: they are
     /// rejected with it, and judged no further.
@@ -573,27 +591,43 @@ impl<'l, 'm> WrittenIn<'l, 'm> {
             origin: MemberOrigin::Own,
             names: module,
             trait_declaration: None,
-            under_guard: false,
-            in_alternative: false,
+            guards: Vec::new(),
+            namespace: Namespace::OWN,
             braces: None,
             port: None,
             held_by_rejected: false,
         }
     }
 
-    /// Where the members of a group's branch written here are written: an
-    /// `alternative` is an else branch or a match arm.
-    fn in_branch(&self, alternative: bool) -> Self {
+    /// Where the members of a group's branch written here are written: under
+    /// the group's guard `guard`, read as `condition`.
+    fn in_branch(&self, guard: Guard, condition: BranchCondition) -> Self {
+        let mut guards = self.guards.clone();
+        guards.push((guard, condition));
         Self {
             origin: self.origin.clone(),
             names: self.names,
             trait_declaration: self.trait_declaration,
-            under_guard: true,
-            in_alternative: self.in_alternative || alternative,
+            guards,
+            namespace: self.namespace,
             braces: self.braces,
             port: self.port,
             held_by_rejected: self.held_by_rejected,
         }
+    }
+
+    /// Whether the members are written in a group's branch, which a guard
+    /// holds.
+    fn under_guard(&self) -> bool {
+        !self.guards.is_empty()
+    }
+
+    /// The guards a member written here with `guard` of its own is under:
+    /// those of the groups it is written in, then its own, read true.
+    fn context(&self, guard: Option<Guard>) -> Context {
+        let mut context = self.guards.clone();
+        context.extend(guard.map(|guard| (guard, BranchCondition::GuardTrue)));
+        context
     }
 
     /// Where the members held by a member the braces reject, written here,
@@ -603,8 +637,8 @@ impl<'l, 'm> WrittenIn<'l, 'm> {
             origin: self.origin.clone(),
             names: self.names,
             trait_declaration: self.trait_declaration,
-            under_guard: self.under_guard,
-            in_alternative: self.in_alternative,
+            guards: self.guards.clone(),
+            namespace: self.namespace,
             braces: self.braces,
             port: self.port,
             held_by_rejected: true,
@@ -612,8 +646,8 @@ impl<'l, 'm> WrittenIn<'l, 'm> {
     }
 
     /// Where the members of the braces `braces`, of a sub or a keyed entry
-    /// written here, are written.
-    fn in_braces<'b>(&self, braces: &'b BracesIn<'b, 'm>) -> WrittenIn<'b, 'm>
+    /// written here, are written: names of their own, `namespace`.
+    fn in_braces<'b>(&self, braces: &'b BracesIn<'b, 'm>, namespace: Namespace) -> WrittenIn<'b, 'm>
     where
         'l: 'b,
     {
@@ -621,8 +655,8 @@ impl<'l, 'm> WrittenIn<'l, 'm> {
             origin: self.origin.clone(),
             names: self.names,
             trait_declaration: self.trait_declaration,
-            under_guard: self.under_guard,
-            in_alternative: self.in_alternative,
+            guards: self.guards.clone(),
+            namespace,
             braces: Some(braces),
             port: self.port,
             held_by_rejected: false,
@@ -630,8 +664,8 @@ impl<'l, 'm> WrittenIn<'l, 'm> {
     }
 
     /// Where the members of the body of the port `port`, written here, are
-    /// written.
-    fn in_port<'b>(&self, port: &'b str) -> WrittenIn<'b, 'm>
+    /// written: names of their own, `namespace`, in no group of the body.
+    fn in_port<'b>(&self, port: &'b str, namespace: Namespace) -> WrittenIn<'b, 'm>
     where
         'l: 'b,
     {
@@ -639,8 +673,8 @@ impl<'l, 'm> WrittenIn<'l, 'm> {
             origin: self.origin.clone(),
             names: self.names,
             trait_declaration: self.trait_declaration,
-            under_guard: false,
-            in_alternative: self.in_alternative,
+            guards: Vec::new(),
+            namespace,
             braces: self.braces,
             port: Some(port),
             held_by_rejected: self.held_by_rejected,
@@ -686,6 +720,7 @@ struct WrittenMember {
     declared_type: DeclaredType,
     unit: OwnUnit,
     branches: Vec<MemberTable>,
+    branch_conditions: Vec<BranchCondition>,
 }
 
 /// What a member's own unit is, where its units compile.
@@ -706,16 +741,18 @@ impl WrittenMember {
             declared_type,
             unit: OwnUnit::OfItsForm,
             branches: Vec::new(),
+            branch_conditions: Vec::new(),
         }
     }
 
-    /// A guarded or match group, which holds its members in `branches`.
-    fn group(branches: Vec<MemberTable>) -> Self {
-        Self::new(DeclaredType::None).with_branches(branches)
-    }
-
-    fn with_branches(self, branches: Vec<MemberTable>) -> Self {
-        Self { branches, ..self }
+    /// A guarded or match group, which holds its members in `branches`, each
+    /// written under its one of `branch_conditions`.
+    fn group(branches: Vec<MemberTable>, branch_conditions: Vec<BranchCondition>) -> Self {
+        Self {
+            branches,
+            branch_conditions,
+            ..Self::new(DeclaredType::None)
+        }
     }
 
     fn with_unit(self, unit: OwnUnit) -> Self {
@@ -755,6 +792,7 @@ struct Lowering<'l> {
     sub_edges: Vec<SubEdge>,
     specialisations: Vec<DefinitionName>,
     subject_checks: Vec<SubjectCheck>,
+    repeated_names: RepeatedNames,
     diagnostics: &'l mut Vec<Diagnostic>,
 }
 
@@ -788,6 +826,7 @@ impl<'l> Lowering<'l> {
             sub_edges: self.sub_edges,
             specialisations: self.specialisations,
             subject_checks: self.subject_checks,
+            repeated_names: self.repeated_names,
         }
     }
 
@@ -831,13 +870,13 @@ impl<'l> Lowering<'l> {
             Some(braces) => braces.scope,
             None => Some(&definition_scope),
         }
-        .filter(|_| !written.in_alternative && !rejected)
-        .filter(|_| written.port.is_none() || port_body::has_units(decl, written.under_guard));
+        .filter(|_| !rejected)
+        .filter(|_| written.port.is_none() || port_body::has_units(decl, written.under_guard()));
         let guard = self.guard(decl, own, written.braces);
         let form = if rejected {
-            self.rejected_member(decl, written)
+            self.rejected_member(decl, guard, written)
         } else {
-            self.written_member(decl, applied_constraint.as_ref(), written)
+            self.written_member(decl, applied_constraint.as_ref(), guard, written)
         };
         let table_type = match &form.declared_type {
             DeclaredType::Value(ty) => Some(ty),
@@ -852,6 +891,11 @@ impl<'l> Lowering<'l> {
             (None, Some(_)) => MemberKind::AppliedConstraintDefinition,
             (None, None) => member_kind::kind(decl, table_type.into_iter().chain(existing_type)),
         };
+        if let Some(name) = name.filter(|_| !rejected && written.origin == MemberOrigin::Own) {
+            let context = written.context(guard);
+            self.repeated_names
+                .record(written.namespace, name, decl, kind, context);
+        }
         let expected_type = match decl {
             MemberDecl::Let(binding) if binding.type_expr.is_none() => None,
             _ => table_type.filter(|ty| **ty != Type::Error).cloned(),
@@ -906,7 +950,8 @@ impl<'l> Lowering<'l> {
             MemberDecl::Port(port) if !rejected => {
                 let numbered = (self.next_guard, self.next_connect);
                 (self.next_guard, self.next_connect) = (0, 0);
-                let cells = self.table(&port.members, &written.in_port(&port.name));
+                let namespace = self.repeated_names.open();
+                let cells = self.table(&port.members, &written.in_port(&port.name, namespace));
                 (self.next_guard, self.next_connect) = numbered;
                 Some(PortBody {
                     direction: port.direction,
@@ -938,7 +983,7 @@ impl<'l> Lowering<'l> {
             self.sub_edges.push(SubEdge {
                 declarer: self.definition.clone(),
                 target: target.clone(),
-                guarded: guard.is_some() || written.under_guard,
+                guarded: guard.is_some() || written.under_guard(),
                 name: sub.name.clone(),
                 span: sub.span,
             });
@@ -962,6 +1007,7 @@ impl<'l> Lowering<'l> {
             at,
             port,
             branches: form.branches,
+            branch_conditions: form.branch_conditions,
             braces,
             rejected,
         }
@@ -1127,7 +1173,8 @@ impl<'l> Lowering<'l> {
 
     /// The guard `decl` writes: numbered next among the definition's guards,
     /// or for a member written in `braces`, numbered among theirs. Its
-    /// condition, a `Bool`, compiles in `own` when the member's units do; one
+    /// condition compiles in `own` when the member's units do, a `where`'s
+    /// expected `Bool` and a match's discriminant with no expected type; one
     /// that reads a member it guards is reported.
     fn guard(
         &mut self,
@@ -1146,9 +1193,13 @@ impl<'l> Lowering<'l> {
         let Some(own) = own else {
             return Some(Guard { index, unit: None });
         };
+        let expected = match decl {
+            MemberDecl::MatchArmDeclGroup(_) => None,
+            _ => Some(&Type::Bool),
+        };
         let unit = own.unit(
             condition,
-            Some(&Type::Bool),
+            expected,
             guard_reader(decl, braces.map(|braces| braces.sub)),
             self.diagnostics,
             &mut self.units,
@@ -1331,8 +1382,9 @@ impl<'l> Lowering<'l> {
                 lets,
                 let_names: &let_names,
             };
+            let namespace = self.repeated_names.open();
             let outer_connects = std::mem::replace(&mut self.next_connect, 0);
-            let table = self.table(members, &written.in_braces(&braces));
+            let table = self.table(members, &written.in_braces(&braces, namespace));
             self.next_connect = outer_connects;
             table
         });
@@ -1385,43 +1437,52 @@ impl<'l> Lowering<'l> {
         }
     }
 
-    /// The group `decl`, of kind `kind`, written here: each branch it holds
-    /// lowered where it is written, in an alternative or not.
+    /// The group `decl` written here, whose guard is `guard`: each branch it
+    /// holds lowered under that guard, read as the branch's condition.
     fn group(
         &mut self,
         decl: &MemberDecl,
-        kind: MemberKind,
+        guard: Option<Guard>,
         written: &WrittenIn<'_, '_>,
     ) -> WrittenMember {
-        let branches = held_branches(decl)
+        let guard =
+            guard.expect("a group writes its own guard: guard::condition gives every group one");
+        let (branches, conditions) = conditioned_branches(decl)
             .into_iter()
-            .enumerate()
-            .map(|(at, members)| {
-                let inside = written.in_branch(group::is_alternative(kind, at));
-                self.table(members, &inside)
+            .map(|(condition, members)| {
+                let inside = written.in_branch(guard, condition.clone());
+                (self.table(members, &inside), condition)
             })
-            .collect();
-        WrittenMember::group(branches)
+            .unzip();
+        WrittenMember::group(branches, conditions)
     }
 
     /// What a member the braces reject writes: the branches it holds, each
     /// member of them rejected with it, and no declared type.
-    fn rejected_member(&mut self, decl: &MemberDecl, written: &WrittenIn<'_, '_>) -> WrittenMember {
+    fn rejected_member(
+        &mut self,
+        decl: &MemberDecl,
+        guard: Option<Guard>,
+        written: &WrittenIn<'_, '_>,
+    ) -> WrittenMember {
         let held = written.in_rejected_member();
         match decl {
-            MemberDecl::GuardedGroup(_) => self.group(decl, MemberKind::GuardedGroup, &held),
-            MemberDecl::MatchArmDeclGroup(_) => self.group(decl, MemberKind::MatchGroup, &held),
+            MemberDecl::GuardedGroup(_) | MemberDecl::MatchArmDeclGroup(_) => {
+                self.group(decl, guard, &held)
+            }
             _ => WrittenMember::new(DeclaredType::None),
         }
     }
 
     /// What the form `decl` writes, lowered; `applied` is the constraint
-    /// definition it applies. A `let` written in a sub's braces is typed as
-    /// the braces type it.
+    /// definition it applies, and `guard` its own guard, which a group's
+    /// branches are written under. A `let` written in a sub's braces is typed
+    /// as the braces type it.
     fn written_member(
         &mut self,
         decl: &MemberDecl,
         applied: Option<&AppliedConstraint<'_>>,
+        guard: Option<Guard>,
         written: &WrittenIn<'_, '_>,
     ) -> WrittenMember {
         match decl {
@@ -1457,8 +1518,9 @@ impl<'l> Lowering<'l> {
                 }
                 WrittenMember::new(self.sub_definition(sub, written.names))
             }
-            MemberDecl::GuardedGroup(_) => self.group(decl, MemberKind::GuardedGroup, written),
-            MemberDecl::MatchArmDeclGroup(_) => self.group(decl, MemberKind::MatchGroup, written),
+            MemberDecl::GuardedGroup(_) | MemberDecl::MatchArmDeclGroup(_) => {
+                self.group(decl, guard, written)
+            }
             MemberDecl::Port(port) => {
                 WrittenMember::new(DeclaredType::Written(identifier(&port.type_name)))
             }

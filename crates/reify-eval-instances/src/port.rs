@@ -1,7 +1,9 @@
 //! The port kind (PRD 5.2 and 5.4, design 15.2): a port,
-//! `port p : in T { .. }`, is a named group of cells. It reads its guards
-//! first ([`guards::hold`]), then what its body writes, and answers which
-//! members it declares and how; it computes nothing of its own.
+//! `port p : in T { .. }`, is a named group of cells. It chooses its
+//! declaration by its guards first, by rule E
+//! ([`declaration_choice::choose`]), then reads what its body writes, and
+//! answers which members it declares and how; it computes nothing of its
+//! own.
 //!
 //! It declares each member of its body that has a unit, which only an
 //! unguarded `param` or `let` has, as a cell at its name, running a unit of
@@ -23,9 +25,9 @@ use reify_eval_source::Member;
 
 use crate::content::content_of;
 use crate::core_seam;
+use crate::declaration_choice;
 use crate::declarations::{self, CellSource, PORT, SummaryReads, UnitPlace};
 use crate::failure::InstanceFailure;
-use crate::guards;
 use crate::kind_ids;
 use crate::port_members::{each_written, no_kind_supplied};
 use crate::step_map;
@@ -62,10 +64,10 @@ enum PortEvaluation {
 impl Kind for PortKind {
     type Out = PortGroup;
     const ID: KindId = kind_ids::PORT;
-    const VERSION: u32 = 1;
+    const VERSION: u32 = 2;
 
     async fn run(cx: &Cx) -> Produced<PortGroup> {
-        if let Err(answered) = guards::hold(cx, Self::ID).await {
+        if let Err(answered) = declaration_choice::choose(cx, Self::ID).await {
             return answered;
         }
         let subjects =

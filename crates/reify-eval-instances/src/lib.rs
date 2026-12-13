@@ -2,6 +2,7 @@
 //! are built under: docs/prds/instances-on-the-core.md section 5.1.
 
 mod adapter;
+mod ambiguous_declaration;
 mod applied_purpose;
 mod argument_unknowns;
 mod arguments_verdict;
@@ -19,6 +20,7 @@ mod constraint_form;
 mod content;
 mod core_seam;
 mod decision;
+mod declaration_choice;
 mod declarations;
 mod definition_table;
 mod elements;
@@ -32,10 +34,12 @@ mod instance;
 mod kind_ids;
 mod made_arguments;
 mod made_list;
+mod member_evaluation;
 mod member_kinds;
 mod member_lists;
 mod member_table;
 mod member_values;
+mod name_declarations;
 mod placement;
 mod port;
 mod port_members;

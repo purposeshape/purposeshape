@@ -1,6 +1,7 @@
 //! What this crate's unit tests share: a source compiled by the second
-//! output, and the kind contract's rule for `steps`, that a result's steps
-//! are exactly those `declares` gives a declaration for, each once.
+//! output, the sources the tests of more than one module compile, and the
+//! kind contract's rule for `steps`, that a result's steps are exactly those
+//! `declares` gives a declaration for, each once.
 
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -12,6 +13,13 @@ use reify_eval_source::{Argument, DefinitionList, Member, MemberKind, Unit, comp
 use crate::step_map;
 use crate::written_arguments::{WrittenArguments, WrittenFor};
 use crate::written_braces::WrittenBraces;
+
+/// A definition with an unknown of its own, `t`, and subs that write
+/// `auto` for `len` in either form, a value for `len`, and a value for `t`.
+pub(crate) const UNKNOWNS: &str = "structure def Beam { param len : Length = 1mm  param t : Length \
+                                   = auto }\nstructure def Asm { sub a : Beam { len = auto }  sub \
+                                   b = Beam(len: auto)  sub c : Beam { len = 4mm }  sub d : Beam \
+                                   { t = 3mm } }\n";
 
 /// The definition list of `source`, compiled as an entry file.
 pub(crate) fn compiled(source: &str) -> DefinitionList {

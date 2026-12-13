@@ -39,6 +39,7 @@ use reify_eval_core::{
     Kind, KindId, Outcome, Path, Snapshot,
 };
 
+use crate::ambiguous_declaration::AmbiguousDeclaration;
 use crate::arguments_verdict::ArgumentsVerdictKind;
 use crate::as_value::AsValueKind;
 use crate::cell::CellKind;
@@ -226,6 +227,14 @@ fn answer_failure(failure: Failure) -> AnswerFailure {
                 AnswerFailure::Instance(instance.clone())
             } else if let Some(undetermined) = description.read::<PresenceUndetermined>() {
                 AnswerFailure::PresenceUndetermined(undetermined.class)
+            } else if let Some(ambiguous) = description.read::<AmbiguousDeclaration>() {
+                AnswerFailure::AmbiguousDeclaration {
+                    positions: ambiguous
+                        .colliding
+                        .iter()
+                        .map(|collided| collided.position)
+                        .collect(),
+                }
             } else {
                 AnswerFailure::Fault(format!("{failure:?}"))
             }

@@ -2,7 +2,7 @@
 //! or a list of values gives one verdict per value, each its own constraint,
 //! about that value, at the value's position below the block, and declares
 //! its `summary`, which reads them as constraints. A guarded block reads its
-//! guards first ([`guards::hold`]). It then evaluates the unit of what it
+//! guards first ([`declaration_choice::choose`]). It then evaluates the unit of what it
 //! ranges over in rounds, as the constraint kind evaluates its unit: an
 //! undefined range leaves the block's presence undetermined, naming that
 //! unit, and a failed read blocks it. A range is held by its two ends, never
@@ -21,9 +21,9 @@ use crate::cause::Undefined;
 use crate::cell_result::CellResult;
 use crate::content::content_of;
 use crate::core_seam;
+use crate::declaration_choice;
 use crate::declarations::{self, SummaryReads, VALUES};
 use crate::failure::InstanceFailure;
-use crate::guards;
 use crate::kind_ids;
 use crate::presence::PresenceUndetermined;
 use crate::step_map;
@@ -132,10 +132,10 @@ impl Values {
 impl Kind for ForallValuesKind {
     type Out = BlockValues;
     const ID: KindId = kind_ids::FORALL_VALUES;
-    const VERSION: u32 = 5;
+    const VERSION: u32 = 6;
 
     async fn run(cx: &Cx) -> Produced<BlockValues> {
-        if let Err(answered) = guards::hold(cx, Self::ID).await {
+        if let Err(answered) = declaration_choice::choose(cx, Self::ID).await {
             return answered;
         }
         let subjects =

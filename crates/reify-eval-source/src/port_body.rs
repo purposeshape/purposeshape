@@ -4,8 +4,7 @@
 //! compile compiles it, and is typed as that compile typed the cell
 //! `p.name`. Only an unguarded `param` or `let` is built: a guard written
 //! in the body takes no `k` of its declarer's sequence, and that guard,
-//! what it holds and every other form are lowered with no units, as members
-//! at or below an alternative are.
+//! what it holds and every other form are lowered with no units.
 
 use reify_ast::MemberDecl;
 

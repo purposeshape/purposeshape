@@ -7,21 +7,25 @@
 //! value, or in a sub's call-form argument (reify-eval-source's
 //! `auto_anchors`). Each is an unknown of the instance whose text wrote it,
 //! a cell at `/auto[site]` below that instance ([`crate::auto_sites`]),
-//! present under the guards of the member it is written in or for, and an
-//! argument written in braces under its own braces guard too, a cell of the
-//! instance it is written for.
+//! present under the guard tests of the member it is written in or for, an
+//! else branch's or a match arm's included, and an argument written in
+//! braces under its own braces guard too, a cell of the instance it is
+//! written for.
 //!
 //! This is the one enumeration of them: the instance declares a cell for
 //! each, and its problem lists each, so the two agree by construction, as
-//! [`crate::placement`] makes them agree on guards. A member at or below an
-//! alternative writes none here: the instance answers it no-kind-supplied
-//! and its problem is refused.
+//! [`crate::placement`] makes them agree on guards. The autos of a name
+//! whose several declarations are not built
+//! ([`crate::name_declarations::unbuilt_names`]) are left out: the instance
+//! answers the name not built, and its problem is refused.
 
 use reify_core::{AutoSite, PathElement};
 use reify_eval_core::Step;
 use reify_eval_source::{Argument, At, CollectionMember, Member, MemberKind, MemberTable};
 
 use crate::auto_sites::AutosAt;
+use crate::guards::GuardTest;
+use crate::name_declarations;
 use crate::placement::{Placement, each_member};
 use crate::step_map;
 use crate::table_site::TableSite;
@@ -33,7 +37,7 @@ pub(crate) struct ArgumentUnknown {
     pub(crate) site: AutoSite,
     /// The guard cells of the member it is written in or for, of the
     /// instance that wrote it, outermost first.
-    pub(crate) guards: Vec<Step>,
+    pub(crate) guards: Vec<GuardTest>,
     /// The steps, below the instance that wrote it, of the braces guard
     /// cell it is written under, a cell of the instance it is written for,
     /// where it has one.
@@ -41,15 +45,22 @@ pub(crate) struct ArgumentUnknown {
 }
 
 /// Each `auto` the members of `table`, written at `site`, write as
-/// arguments, in table order.
+/// arguments, in table order, but those of a name of
+/// [`name_declarations::unbuilt_names`], which the instance answers are not
+/// built, and whose problem it refuses.
 pub(crate) fn of_table(table: &MemberTable, site: TableSite<'_>) -> Vec<ArgumentUnknown> {
+    let unbuilt = name_declarations::unbuilt_names(table, site);
     let mut unknowns = Vec::new();
     each_member(
         table,
         site,
         &Placement::default(),
         &mut |member, placement| {
-            if !placement.in_alternative {
+            if member
+                .name
+                .as_ref()
+                .is_none_or(|name| !unbuilt.contains(name))
+            {
                 unknowns.extend(of_member(member, placement, site));
             }
         },
@@ -146,8 +157,10 @@ pub(crate) fn of_member(
 #[cfg(test)]
 mod tests {
     use reify_core::{AutoAnchor, AutoSite, AutoSiteSegment, CallChain, PathKey, PathName};
+    use reify_eval_source::BranchCondition;
 
     use super::of_table;
+    use crate::guards::GuardTest;
     use crate::step_map;
     use crate::table_site::TableSite;
     use crate::test_support::{compiled, in_entry};
@@ -167,6 +180,14 @@ mod tests {
 
     fn name(text: &str) -> PathName {
         PathName::new(text).expect("an identifier")
+    }
+
+    /// The test that the guard `k` of the definition is false.
+    fn else_of(k: u64) -> GuardTest {
+        GuardTest {
+            guard: step_map::guard(k),
+            condition: BranchCondition::GuardFalse,
+        }
     }
 
     #[test]
@@ -199,16 +220,17 @@ mod tests {
                 (site_of(&name("b"), None, &len), vec![], None),
                 (
                     site_of(&name("c"), None, &len),
-                    vec![step_map::guard(0)],
+                    vec![GuardTest::holding(step_map::guard(0))],
                     None
                 ),
+                (site_of(&name("d"), None, &len), vec![else_of(0)], None),
                 (
                     site_of(&name("vents"), Some(&PathKey::new("k")), &len),
                     vec![],
                     None
                 ),
             ],
-            "`d`, in an else branch, writes none"
+            "`d`, in an else branch, writes one under its guard false"
         );
     }
 
@@ -255,12 +277,17 @@ mod tests {
                 (constructor_site("d", None), vec![], None),
                 (
                     constructor_site("w", Some("p")),
-                    vec![step_map::guard(0)],
+                    vec![GuardTest::holding(step_map::guard(0))],
                     None
                 ),
-                (constructor_site("x", None), vec![step_map::guard(1)], None),
+                (
+                    constructor_site("x", None),
+                    vec![GuardTest::holding(step_map::guard(1))],
+                    None
+                ),
+                (constructor_site("y", None), vec![else_of(1)], None),
             ],
-            "`y`, in an else branch, writes none"
+            "`y`, in an else branch, writes one under its guard false"
         );
     }
 }

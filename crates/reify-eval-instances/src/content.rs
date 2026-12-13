@@ -74,6 +74,7 @@ fn hash_member<H: Hasher>(member: &Member, state: &mut H) {
         at,
         port,
         branches,
+        branch_conditions,
         braces,
         rejected,
     } = member;
@@ -98,6 +99,7 @@ fn hash_member<H: Hasher>(member: &Member, state: &mut H) {
     for branch in branches {
         hash_table(branch, state);
     }
+    branch_conditions.hash(state);
     hash_braces(braces.as_ref(), state);
     rejected.hash(state);
 }

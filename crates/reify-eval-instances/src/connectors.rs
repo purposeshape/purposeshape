@@ -5,18 +5,20 @@
 //! with no type declares nothing there.
 //!
 //! A connector is the instance kind over its definition's table, a sub of
-//! the instance whose table holds the connect, declared under the guards
-//! the connect is written under. Its declarer writes its arguments in call
+//! the instance whose table holds the connect, declared under the guard
+//! tests the connect is written under, an else branch's or a match arm's
+//! included. Its declarer writes its arguments in call
 //! form, and an `auto` among them is an unknown of the declarer at
 //! `/auto[connect[k].parameter]` ([`crate::argument_unknowns`]). It answers
-//! no-kind-supplied instead at or below an alternative (θ₂, #10648), and
-//! where the `sub` row of the table of member kinds is empty.
+//! no-kind-supplied instead where the `sub` row of the table of member
+//! kinds is empty.
 
 use reify_eval_core::{Declaration, Step};
 use reify_eval_source::{Connection, Connector, MemberKind, MemberTable};
 
 use crate::declarations::{self, Instantiation};
 use crate::failure::InstanceFailure;
+use crate::guards::GuardTest;
 use crate::kind_ids;
 use crate::member_kinds::MemberKinds;
 use crate::placement::{Placement, each_member};
@@ -24,12 +26,12 @@ use crate::table_site::TableSite;
 use crate::written_arguments::{WrittenArguments, WrittenFor};
 
 /// A connector, the `k` of its connect, how it is evaluated, and the guard
-/// cells it is declared under, outermost first.
+/// tests it is declared under, outermost first.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct DeclaredConnector {
     k: u64,
     evaluated_by: ConnectorEvaluation,
-    guards: Vec<Step>,
+    guards: Vec<GuardTest>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -61,7 +63,7 @@ pub(crate) fn declared(
             };
             connectors.push(DeclaredConnector {
                 k: connection.index,
-                evaluated_by: evaluation(connection, connector, placement, member_kinds, site),
+                evaluated_by: evaluation(connection, connector, member_kinds, site),
                 guards: placement.under(site, member.guard),
             });
         },
@@ -70,26 +72,19 @@ pub(crate) fn declared(
     connectors
 }
 
-/// How the connector `connector` of `connection`, written at `site` and
-/// `placement`, is evaluated.
+/// How the connector `connector` of `connection`, written at `site`, is
+/// evaluated.
 fn evaluation(
     connection: &Connection,
     connector: &Connector,
-    placement: &Placement,
     member_kinds: &MemberKinds,
     site: TableSite<'_>,
 ) -> ConnectorEvaluation {
-    let no_kind_supplied = |under_guard| {
-        ConnectorEvaluation::Failure(InstanceFailure::NoKindSupplied {
-            member: MemberKind::Sub,
-            under_guard,
-        })
-    };
-    if placement.in_alternative {
-        return no_kind_supplied(true);
-    }
     if member_kinds.recipe(MemberKind::Sub) != Some(kind_ids::INSTANCE) {
-        return no_kind_supplied(false);
+        return ConnectorEvaluation::Failure(InstanceFailure::NoKindSupplied {
+            member: MemberKind::Sub,
+            under_guard: false,
+        });
     }
     ConnectorEvaluation::Instance(Box::new(Instantiation {
         definition: connector.definition.clone(),
@@ -120,10 +115,15 @@ pub(crate) fn declaration(
 ) -> Option<Declaration> {
     let connector = connectors.iter().find(|connector| connector.k == k)?;
     let declaration = match &connector.evaluated_by {
-        ConnectorEvaluation::Instance(instantiation) => {
-            declarations::member(kind_ids::INSTANCE, Some(instantiation), at_root)
-        }
+        ConnectorEvaluation::Instance(instantiation) => declarations::member(
+            kind_ids::INSTANCE,
+            std::slice::from_ref(instantiation),
+            at_root,
+        ),
         ConnectorEvaluation::Failure(failure) => declarations::unsupplied(failure),
     };
-    Some(declarations::under_guards(declaration, &connector.guards))
+    Some(declarations::under_choice(
+        declaration,
+        std::slice::from_ref(&connector.guards),
+    ))
 }
