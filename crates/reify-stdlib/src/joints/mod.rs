@@ -8,6 +8,8 @@ use crate::dynamics::spatial::SpatialVector6;
 use crate::helpers::trig_input;
 use crate::orientation::normalize_quaternion;
 
+mod joint;
+
 /// Evaluate a joints stdlib function by name.
 ///
 /// Returns `Some(Value)` for known function names (including
