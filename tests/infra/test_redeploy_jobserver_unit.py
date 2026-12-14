@@ -8,7 +8,7 @@ corroborates the LIVE unit plus the balancer's published PSI path.
 
 Hermetic by construction: every run gets a scratch HOME, a recording stub for
 systemctl (and for every installer a sourced setup-dev.sh could reach) first on
-PATH, a scratch REIFY_JOBSERVER_HELD_BACK_FILE, REIFY_MAIN_CHECKOUT naming a
+PATH, a scratch REIFY_REDEPLOY_PUBLISHED_PSI_PATH, REIFY_MAIN_CHECKOUT naming a
 scratch main checkout whose two jobserver scripts are executable stubs, and no
 GIT_* variable. Nothing here reaches the user manager or the real
 ~/.config/systemd/user.
@@ -36,15 +36,15 @@ CANARY_UNITS = ("reify-jobserver-canary.service", "reify-jobserver-canary.timer"
 
 # One stub for every program: log the call, and for systemctl answer
 # `--user show reify-jobserver.service -p <Prop> --value` from $STUB_ANSWERS/<Prop>.
-# A restart publishes $STUB_ANSWERS/published as the balancer's PSI path, the
-# way the real daemon does at startup.
+# A restart publishes $STUB_ANSWERS/published as the live balancer's PSI path,
+# the way the real daemon does at startup.
 STUB = """#!/usr/bin/env bash
 printf '%s\\n' "${0##*/} $*" >> "$STUB_LOG"
 [ "${0##*/}" = systemctl ] || exit 0
 if [ "$1 $2 $3 $4 $6" = "--user show reify-jobserver.service -p --value" ]; then
     cat "$STUB_ANSWERS/$5"
 elif [ "$1 $2" = "--user restart" ] && [ -f "$STUB_ANSWERS/published" ]; then
-    cp "$STUB_ANSWERS/published" "$REIFY_JOBSERVER_HELD_BACK_FILE.psi-path"
+    cp "$STUB_ANSWERS/published" "$REIFY_REDEPLOY_PUBLISHED_PSI_PATH"
 fi
 exit 0
 """
@@ -90,7 +90,7 @@ class Fixture:
         self.stubs = self.root / "stubs"
         self.answers = self.root / "answers"
         self.log = self.root / "calls.log"
-        self.held_back = self.root / "held-back"
+        self.published = self.root / "held-back.psi-path"
         self.main = self.root / "main"
         for directory in (self.home, self.stubs, self.answers, self.main / "scripts"):
             directory.mkdir(parents=True)
@@ -124,7 +124,7 @@ class Fixture:
             PATH=f"{self.stubs}:{os.environ['PATH']}",
             STUB_LOG=str(self.log),
             STUB_ANSWERS=str(self.answers),
-            REIFY_JOBSERVER_HELD_BACK_FILE=str(self.held_back),
+            REIFY_REDEPLOY_PUBLISHED_PSI_PATH=str(self.published),
             REIFY_MAIN_CHECKOUT=str(self.main),
         )
         env.update(extra)
@@ -247,6 +247,18 @@ class TestRedeploy(unittest.TestCase):
         fixture = Fixture(self.addCleanup)
         fixture.unpublish()
         outcome = fixture.redeploy(REIFY_REDEPLOY_PUBLISH_WAIT_SECS="0")
+        self.assert_mismatch(outcome, f"/{SLICE}/cpu.pressure", "<absent>")
+
+    def test_the_callers_held_back_file_does_not_move_the_oracle(self):
+        # The live daemon's held-back path comes from the unit, not this shell:
+        # a stale publication beside an inherited one must not vouch for it.
+        fixture = Fixture(self.addCleanup)
+        fixture.unpublish()
+        inherited = fixture.root / "inherited-held-back"
+        Path(f"{inherited}.psi-path").write_text(LIVE_SLICE_PRESSURE)
+        outcome = fixture.redeploy(
+            REIFY_JOBSERVER_HELD_BACK_FILE=str(inherited), REIFY_REDEPLOY_PUBLISH_WAIT_SECS="0"
+        )
         self.assert_mismatch(outcome, f"/{SLICE}/cpu.pressure", "<absent>")
 
 
