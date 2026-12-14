@@ -400,3 +400,68 @@ fn a_result_only_a_dropped_snapshot_reached_is_trimmed_and_its_box_released() {
     assert_eq!(watch.live_boxes(), 0);
     assert!(toy::disagreements(&core.take_events()).is_empty());
 }
+
+thread_local! {
+    /// How many times a `Serial` body has run on this thread.
+    static SERIALS: std::cell::Cell<i64> = const { std::cell::Cell::new(0) };
+}
+
+/// Reads the i64 at "x" and answers the number of its run on this thread,
+/// 1 for the first: a value no run gives again, so it says honestly that
+/// it is not deterministic.
+struct Serial;
+
+impl Kind for Serial {
+    type Out = i64;
+    const ID: KindId = KindId("trim.serial");
+    const VERSION: u32 = 1;
+
+    async fn run(cx: &Cx) -> Produced<i64> {
+        let _ = cx.read::<i64>(&Ref::binding("x")).await;
+        let serial = SERIALS.with(|runs| {
+            runs.set(runs.get() + 1);
+            runs.get()
+        });
+        Produced::NotDeterministic(Outcome::of(serial))
+    }
+}
+
+/// Q-C8 (catalogue section 6), put to Leo by leaf ρ and not ruled: is a
+/// final answer its snapshot's for good across a snapshot made again with
+/// the same inputs? This pins what is built. A `Serial` node n over x = 1:
+/// a snapshot answers 1, and the host lets it go. A snapshot made again
+/// with the same inputs answers 1 too, since the store finds the first
+/// result. Let go again and trimmed, nothing holds that result, so a
+/// snapshot made again after the trim runs n's body again and answers 2.
+#[test]
+fn q_c8_a_snapshot_made_again_after_a_trim_answers_a_remade_nondeterministic_result() {
+    let mut core = toy::with_cell()
+        .kind::<Serial>()
+        .expect("trim.serial is not a toy kind id")
+        .build();
+    let n = toy::at("n");
+    let inputs = || {
+        vec![
+            toy::root("n", Declaration::new(Serial::ID).bind("x", toy::input("x"))),
+            toy::named("x", 1_i64),
+        ]
+    };
+    let first = told_and_let_go(&mut core, inputs(), &n);
+    let again = told_and_let_go(&mut core, inputs(), &n);
+    assert_eq!(
+        [first, again],
+        [1, 1],
+        "without a trim, a snapshot made again finds the first result"
+    );
+    let trimmed = core.counters().results_trimmed();
+
+    core.trim();
+
+    assert!(core.counters().results_trimmed() > trimmed);
+    assert_eq!(
+        told_and_let_go(&mut core, inputs(), &n),
+        2,
+        "after the trim, the same inputs answer a remade result"
+    );
+    assert_eq!(core.counters().body_runs(Serial::ID), 2);
+}

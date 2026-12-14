@@ -1,7 +1,9 @@
 //! The models on which Leo ruled questions Q-C12 and Q-C13 of
 //! docs/prds/evaluation-core.md on 2026-12-13 (esc-10572-4; contract 5.6,
 //! 5.7 and Part C), and the tests that ruling asked for. Each test pins the
-//! ruled answer, and its doc names the option Leo picked.
+//! ruled answer, and its doc names the option Leo picked. Two are not
+//! ruled: Q-C13 (c), reported for information, and the trimming model leaf
+//! ρ (#10573) put to Leo, which asserts the property it asks about.
 
 use reify_eval_core::{
     Builder, Cx, Declaration, Failure, Hash128, Input, InputKey, Kind, KindId, Outcome, Path,
@@ -413,8 +415,9 @@ fn q_c13b_a_node_under_a_view_is_handed_nothing_and_its_solve_keeps_its_claim() 
 /// 4, within 1 of 3, and returned it again; so 3 with no run shows the
 /// lookup found the trial's result. Where a trial's result was never filed,
 /// or is trimmed, a run after the commit is handed the path's last snapshot
-/// answer and can differ from what the trial saw: that belongs to leaf ρ
-/// (task #10573).
+/// answer and can differ from what the trial saw:
+/// `a_solve_s_answer_still_holds_after_the_trial_result_it_accepted_is_trimmed`
+/// is that case without a commit.
 #[test]
 fn q_c13c_after_a_commit_the_inner_warm_result_is_found_as_its_trial_saw_it() {
     let mut core = builder().build();
@@ -459,5 +462,70 @@ fn q_c13c_after_a_commit_the_inner_warm_result_is_found_as_its_trial_saw_it() {
         core.counters().body_runs(Warm::ID) - before,
         0,
         "w is found in the store as its trial saw it"
+    );
+}
+
+/// The trimming case inherited from esc-10572-4, put to Leo under PRD
+/// section 6 by leaf ρ and not ruled; it asserts what contract 11 (G0)
+/// requires. S1: the solve over u = 3, 4, 5 with offset -4 answers u = 4,
+/// and w, outside any view, is 4, its last answer. S2: offset -5, and only
+/// s demanded. The trials are cold (Q-C13 (b) as ruled), the trial at 5
+/// computes w = 5 and k = 0, and s answers u = 5. That w result is reached
+/// only from a trial, and nothing live holds it, so a trim, with S2 held and
+/// its request live, removes it. Then w and k are asked at their own paths
+/// on S2. The solve's stored answer says k >= 0 holds at u = 5, so k must
+/// be at least 0, and a fresh core handed the session's non-deterministic
+/// results must answer s with the same candidate.
+///
+/// As built, w's run at its own path is handed its last answer, 4, within 1
+/// of 5, and returns it again, so k = -1; and the fresh core, which finds
+/// that 4 at the trial's key, finds no candidate.
+#[test]
+fn a_solve_s_answer_still_holds_after_the_trial_result_it_accepted_is_trimmed() {
+    let mut core = builder().build();
+    let s1 = core.snapshot(solve_over_warm(&[3, 4, 5], -4));
+    assert_eq!(
+        told(&mut core, &s1, &[&r("s"), &r("u"), &r("w")]),
+        [Got::solution(4), Got::Int(4), Got::Int(4)]
+    );
+    let s2 = toy::edited(&s1, [toy::named("offset", -5_i64)]);
+    let (solving, events) = toy::evaluate_to_idle(&mut core, &s2, &[&r("s")]);
+    assert_eq!(
+        toy::got(toy::answer_at(&events, &solving, &r("s"))),
+        Got::solution(5),
+        "the trials are cold, w = u"
+    );
+    let trimmed = core.counters().results_trimmed();
+
+    core.trim();
+
+    let trimmed = core.counters().results_trimmed() - trimmed;
+    assert!(
+        trimmed > 0,
+        "w's result for u = 5, reached only from a trial"
+    );
+    let warm_runs = core.counters().body_runs(Warm::ID);
+    let (reading, events) = toy::evaluate_to_idle(&mut core, &s2, &[&r("w"), &r("k")]);
+    let [w, k] = [r("w"), r("k")].map(|path| toy::got(toy::answer_at(&events, &reading, &path)));
+    let warm_runs = core.counters().body_runs(Warm::ID) - warm_runs;
+    core.end(reading);
+    core.end(solving);
+    let handed = core.selected_store(|result| !result.deterministic());
+    let mut fresh = builder().on_store(handed).build();
+    let s2_fresh = fresh.snapshot(solve_over_warm(&[3, 4, 5], -5));
+    let fresh_s = told(&mut fresh, &s2_fresh, &[&r("s")]);
+    let Got::Int(k) = k else {
+        panic!("k at its own path is an int, not {k:?}");
+    };
+    assert!(
+        k >= 0,
+        "s answers u = 5, whose trial had k >= 0, but k = {k} with w = {w:?} \
+         ({trimmed} results trimmed, {warm_runs} warm body runs after the trim); \
+         a fresh core on the session's non-deterministic results answers s = {fresh_s:?}"
+    );
+    assert_eq!(
+        fresh_s,
+        [Got::solution(5)],
+        "a fresh core handed w = {w:?} answers s with the same candidate"
     );
 }
