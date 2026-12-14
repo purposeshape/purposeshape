@@ -312,10 +312,12 @@ def rows(root):
                 construct=INLINE_FAILED,
                 view=rcr.View.CODE,
                 paths=STDLIB_INPUTS_CONSUMERS,
-                baseline=9, target=9,
+                baseline=10, target=10,
                 lowered_by="hold: non-decode outcomes, S16 trampoline factoring; "
                            "ζ₀ #9287 raised it by modal_failure, modal_ops.rs's "
-                           "single modal non-decode Failed point"),
+                           "single modal non-decode Failed point; "
+                           "γ #7260 raised it by eigensolve_failure_outcome, "
+                           "buckling.rs's single buckling non-decode Failed point"),
         rcr.Row(row_id="inline-failed-shell-extract",
                 construct=INLINE_FAILED,
                 view=rcr.View.CODE,
