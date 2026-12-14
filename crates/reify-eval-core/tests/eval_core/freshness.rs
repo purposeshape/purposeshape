@@ -7,7 +7,7 @@ use reify_eval_core::{
 };
 
 use crate::slow::{self, ITERATIONS, SPENT, Slow};
-use crate::toy::{self, Cell, Contented, Filed, Measure, Shape, Watch};
+use crate::toy::{self, Cell, Contented, Filed, Got, Measure, Shape, ToyKernel, Watch};
 
 /// The bound the toy constraint of these tests holds its value below.
 const BOUND: i64 = 400;
@@ -282,4 +282,219 @@ fn a_body_s_progress_reaches_a_request_that_demands_only_a_reader_of_its_node() 
     core.run();
     core.end(reading);
     core.end(other);
+}
+
+/// Works in one section on the toy kernel: three times, reads `cancelled`,
+/// reports i and emits 10 i; then waits at the kernel's gate, reads
+/// `cancelled` again and answers 40. Nothing in the section waits on the
+/// core.
+struct Looping;
+
+impl Kind for Looping {
+    type Out = i64;
+    const ID: KindId = KindId("freshness.looping");
+    const VERSION: u32 = 1;
+
+    async fn run(cx: &Cx) -> Produced<i64> {
+        let last = cx
+            .exclusive(|kernel: &mut ToyKernel, section| {
+                for i in 1..=3_i64 {
+                    kernel.cancelled(section);
+                    section.progress(i);
+                    section.emit(10 * i);
+                }
+                kernel.pass_gate();
+                kernel.cancelled(section);
+                40_i64
+            })
+            .await;
+        Produced::Deterministic(Outcome::of(last))
+    }
+
+    fn content(out: &i64) -> Option<Hash128> {
+        Some(out.content())
+    }
+}
+
+/// The i64 of each intermediate answer among `events` that went to
+/// `request`, with its path.
+fn shown_i64(events: &[Event], request: &Request) -> Vec<(Path, Outcome<i64>)> {
+    toy::intermediates(events, request.id())
+        .into_iter()
+        .map(|(path, outcome)| (path, outcome.downcast()))
+        .collect()
+}
+
+#[test]
+fn exclusive_section_handle_offers_cancelled_progress_emit_without_waiting() {
+    for end_the_request in [true, false] {
+        let watch = Watch::default();
+        let builder = Builder::new()
+            .kind::<Looping>()
+            .expect("a fresh builder has no kinds");
+        let (mut core, keeper) = toy::gated(builder, &watch);
+        let snapshot = core.snapshot([toy::root("loop", Declaration::new(Looping::ID))]);
+        let at = toy::at("loop");
+        let request = core.evaluate(&snapshot, toy::roots(&["loop"]), Budget::unlimited());
+        assert_eq!(core.turn(), Turn::SectionsRunning(1));
+        keeper.entered();
+        assert_eq!(core.turn(), Turn::SectionsRunning(1));
+
+        let events = core.take_events();
+        let noted: Vec<_> = toy::notes(&events, request.id())
+            .into_iter()
+            .map(|(path, note)| (path, note.downcast_ref::<i64>().copied()))
+            .collect();
+        let each_turn = (1..=3).map(|i| (at.clone(), Some(i))).collect::<Vec<_>>();
+        assert_eq!(noted, each_turn);
+        let partials = [10, 20, 30].map(|partial| (at.clone(), Outcome::of(partial)));
+        assert_eq!(shown_i64(&events, &request), partials.to_vec());
+        assert!(
+            toy::answers(&events, request.id()).is_empty(),
+            "the section still runs"
+        );
+
+        if end_the_request {
+            core.end(request);
+            keeper.open();
+            core.drain();
+            assert!(watch.saw_cancelled());
+            assert_eq!(Filed::in_store(&core).of(Looping::ID), 0);
+        } else {
+            keeper.open();
+            core.run();
+            let events = core.take_events();
+            let told = toy::the_answer(&events, &request, &at).downcast::<i64>();
+            assert_eq!(told, Answer::Final(Outcome::of(40)));
+            assert!(toy::intermediates(&events, request.id()).is_empty());
+            assert_eq!(Filed::in_store(&core).of(Looping::ID), 1);
+            core.end(request);
+        }
+    }
+}
+
+#[test]
+fn a_body_s_partial_is_told_as_intermediate_then_final() {
+    let (mut core, keeper) = toy::gated(builder(), &Watch::default());
+    let f = of_r("f");
+    let s = core.snapshot(model(420));
+    let first = core.evaluate(&s, toy::demand([&f]), Budget::unlimited());
+    assert_eq!(core.turn(), Turn::SectionsRunning(1));
+    let events = core.take_events();
+    let partial = (f.clone(), Outcome::of(slow::estimate(420)));
+    assert_eq!(shown_i64(&events, &first), vec![partial.clone()]);
+    assert!(toy::answers(&events, first.id()).is_empty());
+
+    let second = core.evaluate(&s, toy::demand([&f]), Budget::unlimited());
+    assert_eq!(core.turn(), Turn::SectionsRunning(1));
+    let events = core.take_events();
+    assert_eq!(shown_i64(&events, &second), vec![partial]);
+
+    keeper.let_one_through();
+    core.run();
+    let events = core.take_events();
+    for request in [&first, &second] {
+        let told = toy::the_answer(&events, request, &f).downcast::<i64>();
+        assert_eq!(told, Answer::Final(Outcome::of(420)));
+        assert!(toy::intermediates(&events, request.id()).is_empty());
+    }
+    core.end(first);
+    core.end(second);
+}
+
+/// Emits a bool, which is not its result's type, then reads the i64 at
+/// "n" and answers it.
+struct EmitsAnotherType;
+
+impl Kind for EmitsAnotherType {
+    type Out = i64;
+    const ID: KindId = KindId("freshness.emits_another_type");
+    const VERSION: u32 = 1;
+
+    async fn run(cx: &Cx) -> Produced<i64> {
+        cx.emit(true);
+        toy::produced_int(toy::read_int(cx, "n").await)
+    }
+}
+
+#[test]
+fn a_partial_of_another_type_than_the_kind_s_result_ends_the_run_naming_both_types() {
+    let mut core = Builder::new()
+        .kind::<EmitsAnotherType>()
+        .expect("a fresh builder has no kinds")
+        .build();
+    let snapshot = core.snapshot([
+        toy::named("n", 1_i64),
+        toy::root(
+            "e",
+            Declaration::new(EmitsAnotherType::ID).bind("n", toy::input("n")),
+        ),
+    ]);
+    let at = toy::at("e");
+    let (request, events) = toy::evaluate_to_idle(&mut core, &snapshot, &[&at]);
+    assert!(toy::intermediates(&events, request.id()).is_empty());
+    let wrong = Failure::WrongType {
+        expected: std::any::type_name::<i64>(),
+        found: std::any::type_name::<bool>(),
+    };
+    assert_eq!(toy::failed(toy::the_answer(&events, &request, &at)), wrong);
+    core.end(request);
+}
+
+/// Root scope R of a solve `s` over the unknown `x`, whose one constraint
+/// `c` reads `f`, a slow node over `x`, less 300: the first of the
+/// candidates 100 and 400 under which `f` is at least 300 is the solution.
+fn solve_over_slow() -> Vec<(InputKey, Input)> {
+    let mut inputs = vec![
+        toy::named("x0", 0_i64),
+        toy::named("problem", toy::ints([100, 400], 1)),
+    ];
+    inputs.extend(toy::root_scope(
+        "R",
+        toy::members([
+            ("x", toy::cell(&["x0"])),
+            ("f", slow::slow(toy::sibling(&["x"]))),
+            (
+                "c",
+                toy::cell_over([toy::sibling(&["f"]), toy::constant(-300)]),
+            ),
+            ("s", toy::solve_over(&["x"], &[&["c"]])),
+        ]),
+    ));
+    inputs
+}
+
+#[test]
+fn a_partial_published_under_a_view_is_told_to_nobody() {
+    let builder = || slow::with_slow(toy::with_solve());
+    let solved = of_r("s");
+    let mut core = toy::ungated(builder(), &Watch::default());
+    let snapshot = core.snapshot(solve_over_slow());
+    let request = core.evaluate(&snapshot, toy::demand([&solved]), Budget::unlimited());
+    core.run();
+    let events = core.take_events();
+    let shown = events
+        .iter()
+        .filter(|event| {
+            matches!(
+                event,
+                Event::Answered {
+                    answer: Answer::Intermediate(_),
+                    ..
+                }
+            )
+        })
+        .count();
+    assert_eq!(shown, 0);
+    let told = toy::got(toy::the_answer(&events, &request, &solved));
+    assert_eq!(told, Got::solution(400));
+    core.end(request);
+
+    let mut fresh = toy::ungated(builder(), &Watch::default());
+    let snapshot = fresh.snapshot(solve_over_slow());
+    let request = fresh.evaluate(&snapshot, toy::demand([&solved]), Budget::unlimited());
+    fresh.run();
+    let fresh_told = toy::got(toy::the_answer(&fresh.take_events(), &request, &solved));
+    assert_eq!(told, fresh_told);
+    fresh.end(request);
 }

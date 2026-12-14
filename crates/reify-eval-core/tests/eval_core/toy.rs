@@ -1958,6 +1958,23 @@ pub fn answers(events: &[Event], request: RequestId) -> Vec<(Path, Answer<Erased
         .collect()
 }
 
+/// Every intermediate answer among `events` that went to `request`, in the
+/// order given, with the outcome it showed.
+pub fn intermediates(events: &[Event], request: RequestId) -> Vec<(Path, Outcome<Erased>)> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            Event::Answered {
+                request: to,
+                path,
+                answer: Answer::Intermediate(outcome),
+                ..
+            } if *to == request => Some((path.clone(), outcome.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
 /// Every progress note among `events` that went to `request`, in order.
 pub fn notes(events: &[Event], request: RequestId) -> Vec<(Path, Arc<dyn Any + Send + Sync>)> {
     events
