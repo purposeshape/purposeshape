@@ -23,7 +23,7 @@ use crate::reference_table::{self, ForbiddenReads, MemberView, Roots, Standing, 
 use crate::specialisation_reports::report_unrepeated;
 use crate::structure_names::StructureNames;
 use crate::subject_reads::{self, SubjectCheck};
-use crate::unit::{PendingUnit, Reader, Unit, Units};
+use crate::unit::{self, PendingUnit, Reader, Unit, Units};
 use crate::unit_content::{self, FunctionContents};
 use crate::uses;
 use crate::value_member_reads::{self, WalkedFunctions};
@@ -233,10 +233,12 @@ fn finished<'m>(
     let tree = sites.named_in(compiled.expr);
     let walked = unit_content::content(&tree, &references, &roots, text, index.modules, functions);
     walked_functions.private_lets(&walked.reached, index.modules, index, span);
+    let read_references = unit::references_read(&tree);
     Unit {
         content: walked.content,
         references,
         tree,
+        read_references,
         sites,
         functions: reached.of_unit(&walked.reached),
         unresolved_call: walked.unresolved_call,

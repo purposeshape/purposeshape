@@ -2,7 +2,7 @@
 //! compiles on its own, kept beside the member table, which names each unit
 //! by its id; and how the table lowering compiles a member's units.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
 use reify_ast::{Expr, KeyedSubMemberEntry, MemberDecl, SubDecl, WhereClause};
@@ -11,7 +11,7 @@ use reify_core::{
     DefinitionName, Diagnostic, DiagnosticCode, DiagnosticLabel, ModuleName, PathName, SourceSpan,
     Type, ValueCellId,
 };
-use reify_ir::{CompiledExpr, CompiledExprKind, CompiledFunction, DeterminacyPredicateKind};
+use reify_ir::{CellDependency, CompiledExpr, CompiledFunction, DeterminacyPredicateKind};
 
 use crate::constructor_auto::ConstructorAuto;
 use crate::constructor_sites::ConstructorSites;
@@ -46,6 +46,8 @@ pub struct Unit {
     pub(crate) indistinguishable_functions: Option<String>,
     /// The unit's expression, where a report about what it reads points.
     pub(crate) span: SourceSpan,
+    /// The references `tree` reads, by `references_read`'s rule.
+    pub(crate) read_references: HashSet<ValueCellId>,
 }
 
 impl PartialEq for Unit {
@@ -89,22 +91,7 @@ impl Unit {
     /// of a `constrained` predicate, which reads the guards of the
     /// constraints that can read its subject and never the subject itself.
     pub(crate) fn reads(&self, id: &ValueCellId) -> bool {
-        let mut reads = false;
-        self.tree.walk(&mut |node| {
-            reads = reads
-                || match &node.kind {
-                    CompiledExprKind::DeterminacyPredicate {
-                        kind: DeterminacyPredicateKind::Constrained,
-                        ..
-                    } => false,
-                    CompiledExprKind::DeterminacyPredicate { cell, .. }
-                    | CompiledExprKind::ValueRef(cell)
-                    | CompiledExprKind::CrossSubGeometryRef(cell) => cell == id,
-                    CompiledExprKind::Lambda { captures, .. } => captures.contains(id),
-                    _ => false,
-                };
-        });
-        reads
+        self.read_references.contains(id)
     }
 
     /// The name of a call in the tree or in a reached function's body that
@@ -122,6 +109,19 @@ impl Unit {
     pub fn indistinguishable_functions(&self) -> Option<&str> {
         self.indistinguishable_functions.as_deref()
     }
+}
+
+/// The references `tree` reads other than as the subject of a `constrained`
+/// predicate. A reference also read any other way is read.
+pub(crate) fn references_read(tree: &CompiledExpr) -> HashSet<ValueCellId> {
+    let subject_of_constrained = CellDependency::Determinacy(DeterminacyPredicateKind::Constrained);
+    let mut read = HashSet::new();
+    tree.for_each_dependency(|id, dependency| {
+        if dependency != subject_of_constrained {
+            read.insert(id.clone());
+        }
+    });
+    read
 }
 
 /// A definition's units, in id order.
