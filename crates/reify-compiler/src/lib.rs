@@ -565,10 +565,13 @@ pub fn merge_prelude_purposes(
 /// stub. External callers that need to inject a real checker use
 /// [`compile_with_prelude_context_checked`] directly.
 ///
-/// This is also the single phase-orchestration body shared with
-/// [`compile_with_prelude_refs`] (which builds an ad-hoc [`PreludeContext`]
-/// and delegates here). Keeping a single orchestrator guarantees the two
-/// paths stay in sync across future phase additions.
+/// The phase orchestration itself lives in the private `compile_module_body`.
+/// This chain reaches it through
+/// [`compile_with_prelude_context_checked_with_config`], and
+/// [`compile_with_prelude_refs_checked`] (which builds an ad-hoc
+/// [`PreludeContext`] and is the file-backed loaders' route) calls it
+/// directly. Keeping a single orchestrator guarantees the paths stay in sync
+/// across future phase additions.
 ///
 /// For the stdlib hot-path, prefer [`compile_with_stdlib`] which already
 /// delegates to a `&'static PreludeContext` after the refactor in step-9.

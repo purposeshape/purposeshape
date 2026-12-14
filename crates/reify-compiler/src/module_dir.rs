@@ -12,7 +12,10 @@ pub(crate) struct ModuleDir(PathBuf);
 impl ModuleDir {
     /// The directory holding `module_file`, canonicalized when it exists and
     /// made absolute against the working directory otherwise. A bare file name
-    /// lives in `.`. `None` when no absolute UTF-8 directory can be formed.
+    /// lives in `.`. `None` when no absolute UTF-8 directory can be formed: a
+    /// non-UTF-8 directory, or a working directory that no longer exists. The
+    /// module then compiles as a fileless one does, deliberately without a
+    /// diagnostic, so its relative imported-field paths stay as written.
     pub(crate) fn of_file(module_file: &Path) -> Option<ModuleDir> {
         let dir = module_file
             .parent()
