@@ -1,0 +1,20 @@
+module s8_curvature_face_selector_by_type
+
+// S8 PRD: docs/prds/v0_6/builtin-registry-migration-and-interception-classifier.md
+// Leaf: rho (#8905, section 5 row 16).
+// Pins: curvature over an indexed Face-kind selector that is not in the old
+// name list (extremal_by_bbox) types as Matrix<2, 2, Curvature>. The
+// Matrix-typed `expect_matrix_curvature` consumer makes that typing visible
+// to `reify check`: a Scalar<Curvature> `k` fails overload resolution on it.
+
+fn expect_matrix_curvature(m: Matrix<2, 2, Curvature>) -> Matrix<2, 2, Curvature> = m
+
+structure def S8CurvatureFaceSelectorByType {
+    let b = box(10mm, 20mm, 30mm)
+    let p = point3(5mm, 10mm, 30mm)
+    let ax = "Z"
+    let sense = "Max"
+    let etol = 0.001mm
+    let k = curvature(extremal_by_bbox(b, ax, sense, etol)[0], p)
+    let km = expect_matrix_curvature(k)
+}

@@ -1113,21 +1113,14 @@ fn topology_selector_result_type_v2_edge_leaf_ctors_are_edge_selector() {
 }
 
 // -----------------------------------------------------------------------
-// Task 4315 — geometry_query_arg_aware_result_type unit tests (step-1 RED)
+// Task 4315 / S8 ρ (#8905) — geometry_query_arg_aware_result_type
 // -----------------------------------------------------------------------
 //
-// Tests for geometry_query_arg_aware_result_type(name, first_arg):
-//   curvature + inline faces(...)[i] → Some(Matrix{2,2,Curvature})
-//   curvature + edges / ValueRef / bare-faces / None → None
-//   non-curvature name → None
-//   regression: geometry_query_result_type("curvature") unchanged
-//
-// Fixtures are hand-built CompiledExprs (mirroring math_signatures tests).
-// These tests FAIL TO COMPILE until step-2 adds the function — that is the
-// expected RED signal.
+// Args are built in the shape the compiler emits: a selector call typed as
+// the registry (`topology_selector_result_type`) types it, indexed through
+// the same `coerce_selector_arg` call expr.rs's IndexAccess arm makes.
 
-/// Build a bare FunctionCall CompiledExpr for `selector_name` with no args.
-/// Represents the `faces(solid)` / `edges(solid)` / ... call before indexing.
+/// A no-arg call to `selector_name`, typed as the registry types it.
 fn make_selector_call(selector_name: &str) -> reify_ir::CompiledExpr {
     use reify_core::hash::ContentHash;
     use reify_ir::{CompiledExpr, CompiledExprKind, ResolvedFunction};
@@ -1139,71 +1132,146 @@ fn make_selector_call(selector_name: &str) -> reify_ir::CompiledExpr {
             },
             args: vec![],
         },
-        result_type: reify_core::Type::List(Box::new(reify_core::Type::Geometry)),
+        result_type: topology_selector_result_type(selector_name)
+            .unwrap_or_else(|| panic!("{selector_name:?} has no registry result type")),
         content_hash: ContentHash::of(selector_name.as_bytes()),
     }
 }
 
-/// Wrap `object` in `IndexAccess { object, index: Literal(Int(0)) }`.
-/// Result type is `Type::Geometry` (element of the selector's List<Geometry>).
+/// Wrap `object` in `IndexAccess { object, index: Literal(Int(0)) }` typed `Geometry`.
 fn index_0(object: reify_ir::CompiledExpr) -> reify_ir::CompiledExpr {
     use reify_ir::{CompiledExpr, Value};
     let idx = CompiledExpr::literal(Value::Int(0), reify_core::Type::Int);
     CompiledExpr::index_access(object, idx, reify_core::Type::Geometry)
 }
 
-/// (a) curvature with inline faces(...)[0] → Some(Matrix{2,2,Curvature})
-#[test]
-fn curvature_faces_index_returns_matrix_2x2_curvature() {
-    use reify_core::{DimensionVector, Type};
-    let surface_arg = index_0(make_selector_call("faces"));
-    let expected = Type::Matrix {
-        m: 2,
-        n: 2,
-        quantity: Box::new(Type::Scalar {
-            dimension: DimensionVector::CURVATURE,
-        }),
-    };
-    assert_eq!(
-        geometry_query_arg_aware_result_type("curvature", Some(&surface_arg)),
-        Some(expected),
-        "curvature(faces(...)[i], pt) must compile-type as Matrix{{2,2,Curvature}}"
-    );
+/// `object[0]` as expr.rs's IndexAccess arm compiles it: a Selector-typed
+/// object is wrapped in `ResolveSelector`, a List-typed one stays bare.
+fn indexed(object: reify_ir::CompiledExpr) -> reify_ir::CompiledExpr {
+    index_0(crate::coerce::coerce_selector_arg(
+        object,
+        &reify_core::Type::List(Box::new(reify_core::Type::Geometry)),
+    ))
 }
 
-/// (a-ext) Other face-producing selectors: faces_by_area, faces_by_normal, adjacent_faces
-#[test]
-fn curvature_other_face_selectors_return_matrix_2x2_curvature() {
+fn matrix_2x2_curvature() -> reify_core::Type {
     use reify_core::{DimensionVector, Type};
-    let expected = Type::Matrix {
+    Type::Matrix {
         m: 2,
         n: 2,
         quantity: Box::new(Type::Scalar {
             dimension: DimensionVector::CURVATURE,
         }),
-    };
-    for sel in ["faces_by_area", "faces_by_normal", "adjacent_faces"] {
-        let surface_arg = index_0(make_selector_call(sel));
+    }
+}
+
+/// The registered topology selectors whose registry result type satisfies `keep`.
+fn selector_names_typed(keep: impl Fn(&reify_core::Type) -> bool) -> Vec<&'static str> {
+    GEOMETRY_TOPOLOGY_SELECTOR_NAMES
+        .iter()
+        .copied()
+        .filter(|name| topology_selector_result_type(name).is_some_and(|ty| keep(&ty)))
+        .collect()
+}
+
+/// Every Face-kind selector, indexed, is a surface: the kind is read from
+/// the type, so a new Face ctor needs no edit here.
+#[test]
+fn curvature_over_every_indexed_face_kind_selector_types_matrix() {
+    use reify_core::Type;
+    use reify_core::ty::SelectorKind;
+    let face_kind = selector_names_typed(|ty| *ty == Type::Selector(SelectorKind::Face));
+    for name in ["extremal_by_bbox", "mid_surface"] {
+        assert!(
+            face_kind.contains(&name),
+            "{name:?} must be a registered Selector(Face) selector, got {face_kind:?}"
+        );
+    }
+    for name in face_kind {
         assert_eq!(
-            geometry_query_arg_aware_result_type("curvature", Some(&surface_arg)),
-            Some(expected.clone()),
-            "curvature({sel}(...)[i], pt) must compile-type as Matrix{{2,2,Curvature}}"
+            geometry_query_arg_aware_result_type(
+                "curvature",
+                Some(&indexed(make_selector_call(name)))
+            ),
+            Some(matrix_2x2_curvature()),
+            "curvature({name}(...)[i], pt) must compile-type as Matrix{{2,2,Curvature}}"
         );
     }
 }
 
-/// (b) curvature with edges(...)[0] → None (curve selector, not surface)
+/// Edge-, Vertex- and Body-kind selectors, indexed, are not surfaces.
 #[test]
-fn curvature_edges_index_returns_none() {
-    let edge_arg = index_0(make_selector_call("edges"));
+fn curvature_over_indexed_non_face_kind_selectors_returns_none() {
+    use reify_core::Type;
+    use reify_core::ty::SelectorKind;
+    let other_kinds = selector_names_typed(
+        |ty| matches!(ty, Type::Selector(kind) if *kind != SelectorKind::Face),
+    );
+    for name in ["edges", "vertices", "solid_body"] {
+        assert!(
+            other_kinds.contains(&name),
+            "{name:?} must be a registered non-Face Selector selector, got {other_kinds:?}"
+        );
+    }
+    for name in other_kinds {
+        assert_eq!(
+            geometry_query_arg_aware_result_type(
+                "curvature",
+                Some(&indexed(make_selector_call(name)))
+            ),
+            None,
+            "curvature({name}(...)[i], pt) must return None (falls through to Scalar default)"
+        );
+    }
+}
+
+/// `adjacent_faces` is List-typed, so it is indexed bare and classified by name.
+#[test]
+fn curvature_over_indexed_adjacent_faces_types_matrix() {
     assert_eq!(
-        geometry_query_arg_aware_result_type("curvature", Some(&edge_arg)),
-        None,
-        "curvature(edges(...)[i], pt) must return None (falls through to Scalar default)"
+        geometry_query_arg_aware_result_type(
+            "curvature",
+            Some(&indexed(make_selector_call("adjacent_faces")))
+        ),
+        Some(matrix_2x2_curvature()),
+        "curvature(adjacent_faces(...)[i], pt) must compile-type as Matrix{{2,2,Curvature}}"
     );
 }
 
-/// (c) curvature with a let-bound ValueRef arg → None
+/// `shared_edges` is List-typed like `adjacent_faces` but yields edges.
+#[test]
+fn curvature_over_indexed_shared_edges_returns_none() {
+    assert_eq!(
+        geometry_query_arg_aware_result_type(
+            "curvature",
+            Some(&indexed(make_selector_call("shared_edges")))
+        ),
+        None,
+        "curvature(shared_edges(...)[i], pt) must return None (falls through to Scalar default)"
+    );
+}
+
+/// An indexed let-bound selector carries its kind in its type, not a call name.
+#[test]
+fn curvature_over_indexed_let_bound_selector_classifies_by_kind() {
+    use reify_core::Type;
+    use reify_core::identity::ValueCellId;
+    use reify_core::ty::SelectorKind;
+    use reify_ir::CompiledExpr;
+    let fs = |kind| CompiledExpr::value_ref(ValueCellId::new("S", "fs"), Type::Selector(kind));
+    assert_eq!(
+        geometry_query_arg_aware_result_type("curvature", Some(&indexed(fs(SelectorKind::Face)))),
+        Some(matrix_2x2_curvature()),
+        "curvature(fs[i], pt) with fs: Selector(Face) must compile-type as Matrix{{2,2,Curvature}}"
+    );
+    assert_eq!(
+        geometry_query_arg_aware_result_type("curvature", Some(&indexed(fs(SelectorKind::Edge)))),
+        None,
+        "curvature(fs[i], pt) with fs: Selector(Edge) must return None"
+    );
+}
+
+/// curvature with a let-bound Geometry handle (`let f = faces(b)[0]`) → None
 #[test]
 fn curvature_value_ref_arg_returns_none() {
     use reify_core::identity::ValueCellId;
@@ -1215,11 +1283,11 @@ fn curvature_value_ref_arg_returns_none() {
     assert_eq!(
         geometry_query_arg_aware_result_type("curvature", Some(&solid_arg)),
         None,
-        "curvature(let_bound_solid, pt) must return None (structural detector sees no inline faces(...)[i])"
+        "curvature(let_bound_handle, pt) must return None (an un-indexed Geometry handle carries no kind)"
     );
 }
 
-/// (d) curvature with a bare faces() FunctionCall (not wrapped in IndexAccess) → None
+/// curvature with a bare faces() call (not wrapped in IndexAccess) → None
 #[test]
 fn curvature_bare_faces_call_returns_none() {
     let bare_faces = make_selector_call("faces");
@@ -1230,10 +1298,10 @@ fn curvature_bare_faces_call_returns_none() {
     );
 }
 
-/// (e) Non-curvature name with an inline surface arg → None
+/// Non-curvature name with an indexed face selector arg → None
 #[test]
 fn non_curvature_name_with_surface_arg_returns_none() {
-    let surface_arg = index_0(make_selector_call("faces"));
+    let surface_arg = indexed(make_selector_call("faces"));
     assert_eq!(
         geometry_query_arg_aware_result_type("area", Some(&surface_arg)),
         None,
@@ -1241,7 +1309,7 @@ fn non_curvature_name_with_surface_arg_returns_none() {
     );
 }
 
-/// (f) curvature with no first arg → None
+/// curvature with no first arg → None
 #[test]
 fn curvature_no_arg_returns_none() {
     use reify_ir::CompiledExpr;
@@ -1253,7 +1321,7 @@ fn curvature_no_arg_returns_none() {
 }
 
 /// Regression pin: geometry_query_result_type("curvature") stays Scalar<Curvature>
-/// (the arg-aware fn overrides it only for the inline-surface form; the table default
+/// (the arg-aware fn overrides it only for an indexed face selector; the table default
 /// must remain unchanged so the .or_else fallthrough keeps working).
 #[test]
 fn geometry_query_result_type_curvature_unchanged() {
@@ -1267,52 +1335,19 @@ fn geometry_query_result_type_curvature_unchanged() {
     );
 }
 
-/// Wrap `selector_call` in `ResolveSelector` then `IndexAccess[0]` — the
-/// NEW shape produced after task 4118 step-12 inserts the coercion node
-/// between the `IndexAccess` object and the selector `FunctionCall`:
-/// `IndexAccess{ object: ResolveSelector{ FunctionCall }, .. }`.
-fn index_0_resolve_selector(selector_call: reify_ir::CompiledExpr) -> reify_ir::CompiledExpr {
-    index_0(reify_ir::CompiledExpr::resolve_selector(selector_call))
-}
-
-/// task 4118 step-13/14 — the detector must see THROUGH a `ResolveSelector`
-/// wrapper. After step-12, inline `faces(s)[0]` lowers to
-/// `IndexAccess{ object: ResolveSelector{ FunctionCall{faces} } }`;
-/// `is_surface_producing_arg` must still return true for the face-producing
-/// selectors and false for the curve selector `edges` wrapped the same way.
-///
-/// RED until step-14 unwraps the `ResolveSelector` between the `IndexAccess`
-/// object and the selector `FunctionCall`.
+/// A Selector-typed name in FACE_PRODUCING_SELECTOR_NAMES would be dead: its
+/// indexed form is always ResolveSelector-wrapped and classified by type.
 #[test]
-fn is_surface_producing_arg_sees_through_resolve_selector_wrapper() {
-    for sel in ["faces", "faces_by_area", "faces_by_normal"] {
-        let wrapped = index_0_resolve_selector(make_selector_call(sel));
-        assert!(
-            is_surface_producing_arg(&wrapped),
-            "is_surface_producing_arg must see through ResolveSelector to the \
-             face-producing selector {sel:?}"
+fn face_producing_selector_names_are_list_typed() {
+    use reify_core::Type;
+    for name in FACE_PRODUCING_SELECTOR_NAMES {
+        assert_eq!(
+            topology_selector_result_type(name),
+            Some(Type::List(Box::new(Type::Geometry))),
+            "FACE_PRODUCING_SELECTOR_NAMES entry {name:?} must be List<Geometry>-typed; \
+             a Selector(Face)-typed selector is classified by its type"
         );
     }
-    let wrapped_edges = index_0_resolve_selector(make_selector_call("edges"));
-    assert!(
-        !is_surface_producing_arg(&wrapped_edges),
-        "is_surface_producing_arg must return false for a ResolveSelector-wrapped \
-         curve selector (edges)"
-    );
-}
-
-/// Regression pin: the bare (un-wrapped) `IndexAccess{ FunctionCall }` shape
-/// must STILL be recognized — `adjacent_faces` stays `List<Geometry>` (no
-/// `ResolveSelector` wrapper), and the hand-built fixtures above depend on
-/// the bare-FunctionCall fallback. (Green before AND after step-14.)
-#[test]
-fn is_surface_producing_arg_still_recognizes_bare_function_call() {
-    let bare = index_0(make_selector_call("adjacent_faces"));
-    assert!(
-        is_surface_producing_arg(&bare),
-        "is_surface_producing_arg must still match the bare \
-         IndexAccess{{FunctionCall}} shape (adjacent_faces stays List<Geometry>)"
-    );
 }
 
 /// Structural invariant: every name in FACE_PRODUCING_SELECTOR_NAMES must
