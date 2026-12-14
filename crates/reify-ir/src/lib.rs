@@ -140,6 +140,7 @@ pub use kernel_validation::{
     LengthTripwireAssertGuard, arm_length_tripwire_assert, length_tripwire_assert_armed,
 };
 pub use node_traits::{HasNodeKind, NodeKind, NodeTraits, NodeTraitsMap};
+pub use op_control::{CancellationHandle, OpControl, OpProgress, OpProgressCell};
 pub use persistent::PersistentMap;
 pub use product_tree::{
     Component, Placement, ProductAddressError, ProductAddressFault, ProductKind, ProductNode,

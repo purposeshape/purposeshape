@@ -1,3 +1,136 @@
+//! Per-evaluation control of a long geometry operation: a cancel latch and
+//! a progress cell.
+//!
+//! An [`OpControl`] is minted once per evaluation and never reused across
+//! evaluations; a fresh control (with a fresh [`CancellationHandle`]) is the
+//! only reset. A kernel that can interrupt a long op polls
+//! [`OpControl::cancel`] and publishes [`OpProgress`] snapshots into
+//! [`OpControl::progress`].
+//!
+//! A `fraction` of 1.0 is not a completion signal: OCCT's progress-scope
+//! destructors drive the fraction to 1.0 while a cancelled build unwinds.
+//! Completion is the op's return value.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+
+/// Cooperative-cancellation handle for an in-flight ComputeNode dispatch or
+/// geometry operation.
+///
+/// A thin wrapper around `Arc<AtomicBool>`. Cloning shares the same
+/// underlying flag, so cancelling via any clone propagates to all holders
+/// (including graph snapshots taken mid-dispatch). See
+/// `docs/prds/v0_3/compute-node-contract.md` §2 for the full contract.
+///
+/// Both `cancel()` and `is_cancelled()` use `Ordering::Relaxed`: the flag is
+/// a one-shot monotonic signal (false → true; never resets within a handle's
+/// lifetime). There is no other memory operation whose ordering needs to be
+/// enforced relative to this flag, so stronger orderings buy nothing.
+///
+/// There is no way to clear the flag: a fresh handle per evaluation is the
+/// reset.
+#[derive(Debug, Clone)]
+pub struct CancellationHandle {
+    inner: Arc<AtomicBool>,
+}
+
+#[allow(clippy::new_without_default)] // Default intentionally omitted: keeps API minimal and leaves room to swap inner to a non-Default-able primitive (e.g. tokio_util::sync::CancellationToken) — see compute-node-contract.md §2
+impl CancellationHandle {
+    /// Create a new, non-cancelled handle.
+    pub fn new() -> Self {
+        Self {
+            inner: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    /// Signal cancellation. All clones of this handle will observe the change.
+    pub fn cancel(&self) {
+        self.inner.store(true, Ordering::Relaxed);
+    }
+
+    /// Returns `true` if `cancel()` has been called on this handle or any clone.
+    pub fn is_cancelled(&self) -> bool {
+        self.inner.load(Ordering::Relaxed)
+    }
+}
+
+/// One frozen progress snapshot of a running op.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OpProgress {
+    /// The innermost named phase the op is in (e.g. an OCCT scope name).
+    pub phase: String,
+    /// Position within `phase`.
+    pub step: f64,
+    /// The extent of `phase`.
+    pub step_max: f64,
+    /// Overall position in `[0, 1]`; 1.0 does not mean completed.
+    pub fraction: f64,
+    /// Time since the op started.
+    pub elapsed: Duration,
+}
+
+/// The newest [`OpProgress`] of an op, with a sequence number that grows by
+/// one per publication.
+#[derive(Debug, Default)]
+pub struct OpProgressCell {
+    latest: Mutex<Option<(u64, OpProgress)>>,
+}
+
+impl OpProgressCell {
+    /// Store `progress` as the newest snapshot.
+    ///
+    /// Never panics on a poisoned lock: publishers include C++ callbacks
+    /// across cxx, where a panic aborts the process.
+    pub fn publish(&self, progress: OpProgress) {
+        let mut latest = self.latest.lock().unwrap_or_else(PoisonError::into_inner);
+        let sequence = latest.as_ref().map_or(1, |(previous, _)| previous + 1);
+        *latest = Some((sequence, progress));
+    }
+
+    /// The newest snapshot and its sequence number, or `None` before the
+    /// first publication.
+    pub fn latest(&self) -> Option<(u64, OpProgress)> {
+        self.latest
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+}
+
+/// The control of one evaluation's geometry ops. Clones share the cancel
+/// latch and the progress cell.
+#[derive(Debug, Clone)]
+pub struct OpControl {
+    pub cancel: CancellationHandle,
+    pub progress: Arc<OpProgressCell>,
+}
+
+impl OpControl {
+    /// A live control with its own cancel latch and an empty progress cell.
+    pub fn new() -> Self {
+        Self::with_cancel(CancellationHandle::new())
+    }
+
+    /// A live control sharing `cancel` with its other holders.
+    pub fn with_cancel(cancel: CancellationHandle) -> Self {
+        Self {
+            cancel,
+            progress: Arc::new(OpProgressCell::default()),
+        }
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.cancel.is_cancelled()
+    }
+}
+
+impl Default for OpControl {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::time::Duration;
