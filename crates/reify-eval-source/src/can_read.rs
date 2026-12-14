@@ -959,3 +959,6 @@ fn reachable<'d>(
     }
     order
 }
+
+#[cfg(test)]
+mod tests;
