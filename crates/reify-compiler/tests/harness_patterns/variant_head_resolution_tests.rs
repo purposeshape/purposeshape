@@ -211,7 +211,7 @@ fn unannotated_same_tier_collision_keeps_first_declared_enum() {
 /// Panics listing every error when there are none or more than one.
 fn the_only_error(module: &CompiledModule) -> &Diagnostic {
     match errors_only(module).as_slice() {
-        [only] => *only,
+        [only] => only,
         errors => panic!("expected exactly one Error diagnostic, got {errors:#?}"),
     }
 }

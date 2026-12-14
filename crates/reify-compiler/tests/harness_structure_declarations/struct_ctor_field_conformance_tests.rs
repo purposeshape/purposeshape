@@ -2205,7 +2205,8 @@ enum Outline {
     Square { side: Length },
 }
 structure def Root {
-    param c : Hue = Round { radius: 5mm }
+    param o : Outline = Round { radius: 5mm }
+    param c : Hue = o
 }
 "#;
 
@@ -2213,12 +2214,17 @@ structure def Root {
 /// erasure gap (same base name), and still rejects a genuine cross-enum
 /// mismatch.
 ///
-/// A `Hue` param defaulted to a constructed `Outline::Round { .. }` variant
-/// gives declared `Type::Enum("Hue")` vs supplied `Type::Enum("Outline")` —
+/// A `Hue` param defaulted to an `Outline`-typed sibling param gives declared
+/// `Type::Enum("Hue")` vs supplied `Type::Enum("Outline")` —
 /// different base names, so `enum_types_compatible` returns false and the
 /// general concrete-leaf arm's `type_compatible` gate rejects. Without this
 /// probe the short-circuit could be widened into a blanket enum bypass without
 /// any test noticing.
+///
+/// The `Outline` value must not be a brace construction written directly as
+/// `c`'s default: under a `Hue` annotation that head is rejected at the
+/// construction as `VariantNotInAnnotatedEnum` and poisoned (#8879), so it
+/// never reaches this pass.
 #[test]
 fn enum_param_given_wrong_enum_errors_arg_type_mismatch() {
     assert_single_arg_type_mismatch_error(SRC_ENUM_CROSS_ENUM_MISMATCH, "c", "Hue ← Outline");
