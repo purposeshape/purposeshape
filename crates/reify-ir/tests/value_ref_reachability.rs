@@ -2,6 +2,8 @@
 //! depend on a cell satisfying `f`?" with exactly the dependency semantics of
 //! `collect_value_refs` — which is NOT what a `walk` over `ValueRef` nodes
 //! would say — while short-circuiting and allocating nothing.
+//! `CompiledExpr::for_each_dependency` reports the same cells, each with how
+//! the expression depends on it.
 //!
 //! This file is its own test binary, which is what lets it install a counting
 //! `#[global_allocator]` without affecting any other test.
@@ -13,7 +15,7 @@ use std::collections::BTreeSet;
 use reify_ast::QuantifierKind;
 use reify_core::{ContentHash, Type, ValueCellId};
 use reify_ir::{
-    BinOp, CompiledExpr, CompiledExprKind, CompiledMatchArm, CompiledPattern,
+    BinOp, CellDependency, CompiledExpr, CompiledExprKind, CompiledMatchArm, CompiledPattern,
     DeterminacyPredicateKind, ReflectiveQueryKind, ResolvedFunction, SelectorKind, StructureTypeId,
     UnOp, Value,
 };
@@ -563,5 +565,80 @@ fn answering_allocates_nothing() {
         allocations_on_this_thread() > before,
         "the counting allocator must observe collect_value_refs' Vec ({} refs)",
         collected.len()
+    );
+}
+
+fn dependencies(expr: &CompiledExpr) -> Vec<(ValueCellId, CellDependency)> {
+    let mut reported = Vec::new();
+    expr.for_each_dependency(|id, dependency| reported.push((id.clone(), dependency)));
+    reported
+}
+
+fn asks(kind: DeterminacyPredicateKind, member: &str) -> CompiledExpr {
+    CompiledExpr::determinacy_predicate(kind, cell(member))
+}
+
+#[test]
+fn for_each_dependency_reports_the_cells_collect_value_refs_reports() {
+    for Case { name, expr, .. } in corpus() {
+        let reported: Vec<ValueCellId> =
+            dependencies(&expr).into_iter().map(|(id, _)| id).collect();
+        assert_eq!(reported, expr.collect_value_refs(), "{name}");
+    }
+}
+
+#[test]
+fn a_determinacy_predicate_reports_its_own_kind_for_its_cell() {
+    let expr = list(vec![
+        asks(DeterminacyPredicateKind::Constrained, "d"),
+        asks(DeterminacyPredicateKind::PartiallyDetermined, "e"),
+        r("d"),
+    ]);
+    assert_eq!(
+        dependencies(&expr),
+        vec![
+            (
+                cell("d"),
+                CellDependency::Determinacy(DeterminacyPredicateKind::Constrained)
+            ),
+            (
+                cell("e"),
+                CellDependency::Determinacy(DeterminacyPredicateKind::PartiallyDetermined)
+            ),
+            (cell("d"), CellDependency::Value),
+        ],
+        "one cell asked `constrained` of and read is reported both ways"
+    );
+}
+
+#[test]
+fn a_quantifier_hides_its_bound_variable_from_the_kinded_walk() {
+    let expr = forall(
+        "v",
+        r("c"),
+        list(vec![
+            asks(DeterminacyPredicateKind::Constrained, "v"),
+            r("v"),
+            asks(DeterminacyPredicateKind::Constrained, "f"),
+        ]),
+    );
+    assert_eq!(
+        dependencies(&expr),
+        vec![
+            (cell("c"), CellDependency::Value),
+            (
+                cell("f"),
+                CellDependency::Determinacy(DeterminacyPredicateKind::Constrained)
+            ),
+        ]
+    );
+}
+
+#[test]
+fn a_lambda_reports_its_captures_as_values_whatever_its_body_asks() {
+    let expr = lambda(asks(DeterminacyPredicateKind::Constrained, "a"), &["a"]);
+    assert_eq!(
+        dependencies(&expr),
+        vec![(cell("a"), CellDependency::Value)]
     );
 }
