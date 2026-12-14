@@ -12908,6 +12908,34 @@ mod tests {
         ])
     }
 
+    /// [`adaptive_options_with_iterations`] with `max_iter` set to `cap`;
+    /// `None` keeps the declared default.
+    fn adaptive_options_with_cap(max_refinement_iterations: i64, cap: Option<usize>) -> Value {
+        let options = adaptive_options_with_iterations(max_refinement_iterations);
+        match cap {
+            Some(cap) => reify_test_support::stdlib_defaults::with_fields(
+                options,
+                &[(
+                    "max_iter",
+                    Value::Int(i64::try_from(cap).expect("a small cap")),
+                )],
+            ),
+            None => options,
+        }
+    }
+
+    /// The midpoint CG cap between an adaptive lane's seed solve and its
+    /// refined solve: the seed converges under it and the refined solve
+    /// exhausts it. Asserts the fixture premise that refining costs iterations.
+    fn cap_between_seed_and_refined(seed_iterations: usize, refined_iterations: usize) -> usize {
+        assert!(
+            refined_iterations > seed_iterations,
+            "fixture: the refined solve must need more CG iterations than the seed, got \
+             {refined_iterations} vs {seed_iterations}"
+        );
+        (seed_iterations + refined_iterations) / 2
+    }
+
     /// Drive the trampoline on the dims layout with `adaptive: true` and the
     /// given realization inputs, returning `(fields, diagnostics)`.
     fn run_adaptive_trampoline(
@@ -13954,32 +13982,18 @@ mod tests {
     #[test]
     fn the_uniform_adaptive_lane_fails_on_a_cg_cap_its_refined_solve_exhausts() {
         const DIMS: [f64; 3] = [1.0, 0.1, 0.1];
-        let options_with = |refinements: i64, cap: Option<usize>| {
-            let options = adaptive_options_with_iterations(refinements);
-            match cap {
-                Some(cap) => reify_test_support::stdlib_defaults::with_fields(
-                    options,
-                    &[("max_iter", Value::Int(i64::try_from(cap).expect("a small cap")))],
-                ),
-                None => options,
-            }
-        };
-        let (seed, _) = run_adaptive_trampoline_on(DIMS, &[], options_with(0, None));
-        let (refined, _) = run_adaptive_trampoline_on(DIMS, &[], options_with(1, None));
-        let (seed_iterations, refined_iterations) =
-            (result_iterations(&seed), result_iterations(&refined));
-        assert!(
-            refined_iterations > seed_iterations,
-            "fixture: the refined grid must need more CG iterations than the seed, got \
-             {refined_iterations} vs {seed_iterations}"
-        );
-        let cap = (seed_iterations + refined_iterations) / 2;
+        let (seed, _) = run_adaptive_trampoline_on(DIMS, &[], adaptive_options_with_cap(0, None));
+        let (refined, _) =
+            run_adaptive_trampoline_on(DIMS, &[], adaptive_options_with_cap(1, None));
+        let cap =
+            cap_between_seed_and_refined(result_iterations(&seed), result_iterations(&refined));
 
         assert_cg_cap_exhausted(
-            &run_adaptive_trampoline_outcome_on(DIMS, &[], options_with(1, Some(cap))),
+            &run_adaptive_trampoline_outcome_on(DIMS, &[], adaptive_options_with_cap(1, Some(cap))),
             cap,
         );
-        let (seed_under_cap, _) = run_adaptive_trampoline_on(DIMS, &[], options_with(0, Some(cap)));
+        let (seed_under_cap, _) =
+            run_adaptive_trampoline_on(DIMS, &[], adaptive_options_with_cap(0, Some(cap)));
         assert_eq!(seed_under_cap.get("converged"), Some(&Value::Bool(true)));
     }
 
@@ -13995,21 +14009,11 @@ mod tests {
         }
         const DIMS: [f64; 3] = [1.0, 0.1, 0.1];
         let vm = make_box_tet_volume_mesh(DIMS, [6, 1, 1]);
-        let options_with = |refinements: i64, cap: Option<usize>| {
-            let options = adaptive_options_with_iterations(refinements);
-            match cap {
-                Some(cap) => reify_test_support::stdlib_defaults::with_fields(
-                    options,
-                    &[("max_iter", Value::Int(i64::try_from(cap).expect("a small cap")))],
-                ),
-                None => options,
-            }
-        };
         let run = |refinements, cap| {
             run_adaptive_trampoline_outcome_on(
                 DIMS,
                 &[vm_read_handle(vm.clone())],
-                options_with(refinements, cap),
+                adaptive_options_with_cap(refinements, cap),
             )
         };
         let completed_iterations = |outcome: ComputeOutcome| match outcome {
@@ -14019,14 +14023,10 @@ mod tests {
             } => result_iterations(&d.fields),
             other => panic!("expected a Completed ElasticResult, got {other:?}"),
         };
-        let seed_iterations = completed_iterations(run(0, None));
-        let remeshed_iterations = completed_iterations(run(1, None));
-        assert!(
-            remeshed_iterations > seed_iterations,
-            "fixture: the remeshed solve must need more CG iterations than the seed, got \
-             {remeshed_iterations} vs {seed_iterations}"
+        let cap = cap_between_seed_and_refined(
+            completed_iterations(run(0, None)),
+            completed_iterations(run(1, None)),
         );
-        let cap = (seed_iterations + remeshed_iterations) / 2;
 
         let outcome = run(1, Some(cap));
         let diagnostics = assert_cg_cap_exhausted(&outcome, cap);
