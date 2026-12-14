@@ -13,17 +13,20 @@
 //! Pinned: every `reify` sample passes `reify check`; the rule sample lowers its
 //! member to the local enum; the collision sample draws exactly the
 //! `ShadowedNameTraitObligation` Error whose message the section quotes; every
-//! row of the name table really collides through the trait and member it names;
-//! and the generic paragraph's two quoted Errors and its rename remedy, checked
-//! by probes with the stdlib structure imported. NOT pinned: the prose wording, the table's "If omitted" column, and
+//! row of the name table really collides through the trait and member it names,
+//! with the member omitted, so the "If omitted" column's "the same Error" is
+//! pinned too; and the generic paragraph's two quoted Errors and its rename
+//! remedy, checked by probes with the stdlib structure imported. NOT pinned: the
+//! prose wording, the "If omitted" column's defaulted/required annotation, and
 //! the table's COMPLETENESS — a new stdlib obligation can go undocumented here
 //! without anything going red.
 
 use std::path::Path;
 
 use reify_compiler::CompiledModule;
-use reify_core::{Diagnostic, DiagnosticCode, Severity, Type};
+use reify_core::{DiagnosticCode, Type};
 use reify_test_support::strict_compile::compile_entry_source;
+use reify_test_support::{diags_with_code, errors_only, get_value_cell_in};
 
 use crate::chunk_io::{ENUMS_CHUNK_PATH, read_chunk};
 use crate::chunk_markdown::{section_body, table_rows, tagged_fence_bodies};
@@ -87,51 +90,6 @@ fn reify_check(stem: &str, source: &str) -> CompiledModule {
         .into_entry()
 }
 
-fn errors(module: &CompiledModule) -> Vec<&Diagnostic> {
-    module
-        .diagnostics
-        .iter()
-        .filter(|d| d.severity == Severity::Error)
-        .collect()
-}
-
-fn obligation_diagnostics(module: &CompiledModule) -> Vec<&Diagnostic> {
-    module
-        .diagnostics
-        .iter()
-        .filter(|d| d.code == Some(DiagnosticCode::ShadowedNameTraitObligation))
-        .collect()
-}
-
-/// The lowered type of `<template>.<member>`, or a panic naming what is there,
-/// so a renamed sample fails loudly instead of vacuously.
-fn member_cell_type(module: &CompiledModule, template: &str, member: &str) -> Type {
-    let tpl = module
-        .templates
-        .iter()
-        .find(|t| t.name == template)
-        .unwrap_or_else(|| {
-            panic!(
-                "template {template:?} not found; available: {:?}",
-                module.templates.iter().map(|t| &t.name).collect::<Vec<_>>()
-            )
-        });
-    tpl.value_cells
-        .iter()
-        .find(|vc| vc.id.member == member)
-        .unwrap_or_else(|| {
-            panic!(
-                "{template}.{member} not found; available: {:?}",
-                tpl.value_cells
-                    .iter()
-                    .map(|vc| &vc.id.member)
-                    .collect::<Vec<_>>()
-            )
-        })
-        .cell_type
-        .clone()
-}
-
 /// Every `reify` sample is a program `reify check` accepts: zero Errors under
 /// the strict compile, which the fence gate's ambient compile does not run.
 #[test]
@@ -145,7 +103,7 @@ fn every_reify_sample_in_the_section_passes_reify_check() {
     );
     for (index, sample) in samples.iter().enumerate() {
         let module = reify_check(&format!("shadowing_sample_{index}"), sample);
-        let errors = errors(&module);
+        let errors = errors_only(&module);
         assert!(
             errors.is_empty(),
             "`reify` sample #{index} of the {SECTION_TITLE} section must pass `reify check`; \
@@ -163,7 +121,9 @@ fn the_rule_sample_binds_the_local_enum() {
         panic!("the {SECTION_TITLE} section has no `reify` fence to carry the rule sample")
     });
     let module = reify_check("shadowing_rule", rule);
-    let lowered = member_cell_type(&module, RULE_TEMPLATE, RULE_MEMBER);
+    let lowered = get_value_cell_in(&module, RULE_TEMPLATE, RULE_MEMBER)
+        .cell_type
+        .clone();
     assert_eq!(
         lowered,
         Type::Enum(RULE_ENUM.to_string()),
@@ -191,7 +151,7 @@ fn the_collision_sample_reports_the_quoted_diagnostic() {
     );
 
     let module = reify_check("shadowing_collision", &invalid[0]);
-    let errors = errors(&module);
+    let errors = errors_only(&module);
     assert_eq!(
         errors.len(),
         1,
@@ -234,7 +194,10 @@ fn every_documented_obligation_name_collides() {
             "import {module_path}\n\nenum {name} {{ A, B }}\n\nstructure def Probe : {trait_name} {{\n}}\n"
         );
         let module = reify_check("shadowing_probe", &probe);
-        let obligations = obligation_diagnostics(&module);
+        let obligations = diags_with_code(
+            &module.diagnostics,
+            DiagnosticCode::ShadowedNameTraitObligation,
+        );
         assert_eq!(
             obligations.len(),
             1,
@@ -267,7 +230,7 @@ fn collapse_whitespace(text: &str) -> String {
 #[test]
 fn the_generic_enum_paragraph_matches_reify_check() {
     let bare = reify_check("shadowing_generic_bare", GENERIC_BARE_PROBE);
-    let bare_errors = errors(&bare);
+    let bare_errors = errors_only(&bare);
     assert_eq!(
         bare_errors.len(),
         1,
@@ -283,7 +246,7 @@ fn the_generic_enum_paragraph_matches_reify_check() {
     );
 
     let applied = reify_check("shadowing_generic_applied", GENERIC_APPLIED_PROBE);
-    let applied_errors = errors(&applied);
+    let applied_errors = errors_only(&applied);
     assert!(
         !applied_errors.is_empty(),
         "`Fit<Length>` naming a generic local enum now passes `reify check`: #11977 appears \
@@ -306,7 +269,7 @@ fn the_generic_enum_paragraph_matches_reify_check() {
     );
 
     let renamed = reify_check("shadowing_generic_renamed", GENERIC_RENAMED_PROBE);
-    let renamed_errors = errors(&renamed);
+    let renamed_errors = errors_only(&renamed);
     assert!(
         renamed_errors.is_empty(),
         "the renamed generic enum must pass `reify check`; got: {renamed_errors:?}\n\
