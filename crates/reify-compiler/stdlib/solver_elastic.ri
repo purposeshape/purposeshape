@@ -150,7 +150,7 @@ enum QoIDescriptor {}
 // All sixteen params have sensible defaults so a bare `ElasticOptions()`
 // instantiation compiles and yields the standard solver setup; callers
 // override individual fields at construction (e.g.,
-// `ElasticOptions(element_order: ElementOrder.P2, cg_tolerance: 0.00000001)`).
+// `ElasticOptions(cg_tolerance: 0.00000001, max_iter: 50000)`).
 //
 // Param semantics:
 //   element_order          — P1 (linear) vs P2 (quadratic) tetrahedral elements.

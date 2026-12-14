@@ -1408,7 +1408,13 @@ pub fn solve_elastic_static_trampoline(
             //
             // It refines the dims box. On a REALIZED seed that box is not the
             // body (#8248 removes this fallback), so its iterate is never
-            // reported in place of the realized seed's fields.
+            // reported in place of the realized seed's fields. Its failure
+            // still fails the solve: a cap the box exhausts refuses a realized
+            // solve whose seed converged under that same cap, and the Error's
+            // iteration counts are the box's. That refusal is intended until
+            // #8248 removes the fallback. #8248's ruling makes every fallback
+            // trigger a coded Error, and rules out declining the lane with a
+            // Warning over a default `Converged` estimate.
             let uniform_lane_solves_the_seed_geometry = realized_handle.is_none();
             let run_uniform_lane = || -> Result<AdaptiveLaneOutcome, FeaFailure> {
                 let mut problem = CantileverAdaptiveProblem::new(
@@ -3286,17 +3292,17 @@ pub(crate) fn solve_cantilever_fea(
     //   - Cooperative cancel at iter == max_iter → converged = false,
     //                                              iterations == max_iter (predicate false)
     //
-    // The predicate is true for the overwhelmingly common cancel case.  A cancel
+    // The predicate is true for the overwhelmingly common cancel case. A cancel
     // firing on the exact final iteration (iter + 1 == max_iter) makes
-    // iterations == max_iter so the predicate is false — stress recovery runs
-    // on partial displacements, but the §6b post-solve cancel check in
-    // `solve_elastic_static_trampoline` still returns ComputeOutcome::Cancelled so
-    // correctness is preserved.  The wasted stress-recovery work is accepted for
-    // this rare edge case; it does not affect the common-case latency improvement.
+    // iterations == max_iter, so the predicate is false and `cg_cap_failure`
+    // below classifies the run as a cap exhaustion: no stress is recovered.
+    // Every caller checks cancel before mapping that `Err` (the trampoline's
+    // seed solve, and its handling of both adaptive lanes' failures), so the
+    // solve still ends `ComputeOutcome::Cancelled`, not Failed.
     //
     // The no-callback entry point (solve_cg_with_warm_state) can never cancel,
-    // so it only reaches non-converged at iterations == max_iter — predicate
-    // stays false there too, leaving the existing callers completely unaffected.
+    // so it only reaches non-converged at iterations == max_iter: always the
+    // cap exhaustion below, never this short-circuit.
     //
     // On the cancelled path the §6b post-solve cancel check in
     // `solve_elastic_static_trampoline` returns ComputeOutcome::Cancelled and
