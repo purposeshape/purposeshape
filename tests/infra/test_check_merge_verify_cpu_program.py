@@ -73,10 +73,13 @@ class ProjectFixture:
         self._db.close()
 
     def event(self, event_type, data, age_days=1.0):
+        self.raw_event(event_type, json.dumps(data), age_days)
+
+    def raw_event(self, event_type, raw_data, age_days=1.0):
         timestamp = (NOW - timedelta(days=age_days)).isoformat()
         self._db.execute(
             "INSERT INTO events (timestamp, event_type, data) VALUES (?, ?, ?)",
-            (timestamp, event_type, json.dumps(data)),
+            (timestamp, event_type, raw_data),
         )
 
     def gate(self, minutes, passed=True, age_days=1.0, runner=BASELINE_RUNNER):
@@ -169,6 +172,10 @@ class PredicateCase(unittest.TestCase):
             f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}",
         )
 
+    def assertUnreadable(self, result):
+        self.assertExit(result, 2)
+        self.assertEqual(result.verdict["verdict"], "unreadable")
+
 
 class TestSavings(PredicateCase):
 
@@ -187,6 +194,13 @@ class TestSavings(PredicateCase):
         self.assertEqual(result.verdict["verdict"], "regression")
         self.assertIn("passing_gate_median", result.verdict["failed"])
 
+    def test_median_exactly_at_the_limit_passes(self):
+        limit = float(THRESHOLD_ARGS["--max-passing-median-min"])
+        self.project.healthy(passing_minutes=limit)
+        result = self.run_cli()
+        self.assertExit(result, 0)
+        self.assertEqual(result.verdict["passing_median_min"], {"local": limit})
+
     def test_too_many_gates_per_landing_fail_the_ratio(self):
         self.project.healthy(failed=20)
         result = self.run_cli()
@@ -200,6 +214,12 @@ class TestSavings(PredicateCase):
             self.project.gate(120.0, age_days=15)
         for _ in range(30):
             self.project.gate(30.0, passed=False, age_days=20)
+        self.assertExit(self.run_cli(), 0)
+
+    def test_events_after_now_do_not_count(self):
+        self.project.healthy()
+        for _ in range(30):
+            self.project.gate(120.0, age_days=-1)
         self.assertExit(self.run_cli(), 0)
 
     def test_zero_landings_is_an_insufficient_sample_not_a_pass(self):
@@ -228,22 +248,41 @@ class TestSavings(PredicateCase):
     def test_missing_runs_db_is_unreadable(self):
         self.project.healthy()
         self.project.runs_db.unlink()
-        result = self.run_cli()
-        self.assertExit(result, 2)
-        self.assertEqual(result.verdict["verdict"], "unreadable")
+        self.assertUnreadable(self.run_cli())
 
     def test_malformed_gate_event_is_unreadable_never_dropped(self):
         self.project.healthy()
         self.project.event("merge_verify", {"passed": True, "runner": "laptop"})
-        result = self.run_cli()
-        self.assertExit(result, 2)
-        self.assertEqual(result.verdict["verdict"], "unreadable")
+        self.assertUnreadable(self.run_cli())
 
-    def test_thresholds_have_no_defaults(self):
+    def test_gate_event_with_a_boolean_duration_is_unreadable(self):
         self.project.healthy()
-        result = self.run_cli(self.project.args(omit=("--max-gates-per-landed",)))
-        self.assertExit(result, 2)
-        self.assertIn("--max-gates-per-landed", result.stderr)
+        self.project.event(
+            "merge_verify", {"passed": True, "duration_ms": True, "runner": "local"})
+        self.assertUnreadable(self.run_cli())
+
+    def test_landing_event_without_a_state_is_unreadable(self):
+        self.project.healthy()
+        self.project.event("merge_finalized", {"task_id": 5254})
+        self.assertUnreadable(self.run_cli())
+
+    def test_event_data_that_is_not_json_is_unreadable(self):
+        self.project.healthy()
+        self.project.raw_event("merge_finalized", "{ not json")
+        self.assertUnreadable(self.run_cli())
+
+    def test_event_data_that_is_not_an_object_is_unreadable(self):
+        self.project.healthy()
+        self.project.event("merge_finalized", ["done"])
+        self.assertUnreadable(self.run_cli())
+
+    def test_required_args_have_no_defaults(self):
+        self.project.healthy()
+        for flag in (*THRESHOLD_ARGS, "--runner"):
+            with self.subTest(flag=flag):
+                result = self.run_cli(self.project.args(omit=(flag,)))
+                self.assertExit(result, 2)
+                self.assertIn(flag, result.stderr.strip().splitlines()[-1])
 
 
 class TestCoverage(PredicateCase):
@@ -305,6 +344,16 @@ class TestCoverage(PredicateCase):
             "legacy_infra", {"detect": {"ended_by": "exit", "ended_at": "yesterday"}})
         self.assertExit(self.run_cli(), 0)
 
+    def test_completion_time_without_an_offset_is_skipped_not_trusted(self):
+        self.project.healthy(legs=("legacy_infra",))
+        self.project.offline_record(
+            "legacy_numeric",
+            {"detect": {"ended_by": "exit", "ended_at": "2026-12-01T12:00:00"}})
+        self.project.offline_pass("legacy_numeric", age_days=8)
+        result = self.run_cli()
+        self.assertExit(result, 1)
+        self.assertEqual(result.verdict["failed"], ["heavy_and_ignored"])
+
     def test_healthy_verdict_reports_both_lanes_within_the_note_cap(self):
         self.project.healthy()
         result = self.run_cli()
@@ -354,6 +403,13 @@ class TestRunnerAxis(PredicateCase):
         self.assertEqual(
             result.verdict["passing_median_min"], {"local": 40.0, "laptop": 60.0})
 
+    def test_named_runner_exactly_at_the_sample_floor_is_judged(self):
+        floor = int(THRESHOLD_ARGS["--min-runner-sample"])
+        self.project.healthy(passing=floor)
+        result = self.run_cli()
+        self.assertExit(result, 0)
+        self.assertEqual(result.verdict["passing_gates"], {"local": floor})
+
     def test_named_runner_under_the_sample_floor_is_insufficient(self):
         self.project.healthy(passing=3, landings=20)
         self.add_gates("verify-trial", 20.0, 30)
@@ -373,17 +429,7 @@ class TestRunnerAxis(PredicateCase):
     def test_gate_event_without_a_runner_is_unreadable(self):
         self.project.healthy()
         self.project.event("merge_verify", {"passed": True, "duration_ms": 60_000})
-        result = self.run_cli()
-        self.assertExit(result, 2)
-        self.assertEqual(result.verdict["verdict"], "unreadable")
-
-    def test_runner_axis_args_have_no_defaults(self):
-        self.project.healthy()
-        for flag in ("--runner", "--min-runner-sample"):
-            with self.subTest(flag=flag):
-                result = self.run_cli(self.project.args(omit=(flag,)))
-                self.assertExit(result, 2)
-                self.assertIn(flag, result.stderr)
+        self.assertUnreadable(self.run_cli())
 
 
 if __name__ == "__main__":
