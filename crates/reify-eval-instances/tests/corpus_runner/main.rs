@@ -23,6 +23,7 @@ mod needs;
 mod ordered_answers;
 mod parse_check;
 mod path_text;
+mod plan;
 mod placement_scenarios;
 mod port_scenarios;
 mod problem_scenarios;

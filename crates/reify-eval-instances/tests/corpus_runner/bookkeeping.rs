@@ -10,6 +10,7 @@ use serde::Deserialize;
 
 use crate::corpus_tree::{self, EntryId, LoadedEntry, Problem};
 use crate::needs::{Need, Owner};
+use crate::plan::Plan;
 
 /// `built.toml`: the words built so far, listed sorted and once each.
 pub struct Built(BTreeSet<Need>);
@@ -130,6 +131,7 @@ struct DisputedFile {
 #[serde(deny_unknown_fields)]
 struct DisputedEntry {
     entry: EntryId,
+    plan: Plan,
     path: String,
     catalogue_answer: String,
     believed_answer: String,
