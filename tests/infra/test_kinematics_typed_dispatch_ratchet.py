@@ -621,7 +621,7 @@ ROWS = (
         exempt=("crates/reify-ir/src/joint_kind.rs", f"{STDLIB}/joints/joint.rs"),
         view=View.PRODUCTION,
         pattern=joint_kind_dispatch_items,
-        baseline=19,
+        baseline=18,
         target=0,
         lowered_by="β#8829 δ#8831 ι#8836 λ₀#8838 μ#8840 ο#8843 σ#8847 ψ₁#8852",
     ),

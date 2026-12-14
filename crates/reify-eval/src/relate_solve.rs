@@ -35,8 +35,8 @@ use reify_constraints::scaling::{RelateTolerance, ResidualUnit, SolveScaling};
 use reify_constraints::trust_region::SolveBudget;
 use reify_core::{Diagnostic, DiagnosticCode, Type, ValueCellId};
 use reify_ir::{
-    CompiledExpr, CompiledExprKind, ExportFormat, InfeasibilityCertificate, NonFiniteEvaluation,
-    ResidualSource, SolveFailureCause, Value, ValueMap,
+    CompiledExpr, CompiledExprKind, ExportFormat, InfeasibilityCertificate, JointKind,
+    NonFiniteEvaluation, ResidualSource, SolveFailureCause, Value, ValueMap,
 };
 
 use crate::Engine;
@@ -397,9 +397,10 @@ pub fn auto_pose_cell(scope: &str, sub: &str) -> reify_core::ValueCellId {
 ///
 /// Resolves the joint cell associated with the relate-scope mount for `sub` by
 /// scanning the `scope` template's `value_cells` for a motion-joint constructor
-/// (Revolute / Prismatic / Cylindrical / Planar / Spherical / Fixed) whose
-/// `default_expr` FunctionCall args include an operand that `decode_operand`
-/// decodes to an [`OperandRef`] with `sub == <target sub>`.
+/// (a joint kind that [`JointKind::accepts_relate_mount`], see
+/// `is_motion_joint_cell_type`) whose `default_expr` FunctionCall args include
+/// an operand that `decode_operand` decodes to an [`OperandRef`] with
+/// `sub == <target sub>`.
 ///
 /// **First-match semantics**: returns the first matching cell in declaration
 /// order.  If two joint cells reference the same mounted sub, only the first
@@ -470,33 +471,16 @@ pub fn mounted_joint_cell(
     matches.into_iter().next()
 }
 
-/// Returns `true` if `ty` is a motion joint [`Type::StructureRef`] — one of the
-/// driving joint kinds (Revolute, Prismatic, Cylindrical, Planar, Spherical) or
-/// Fixed — the cell types produced by joint-constructor builtins. These are the
-/// only cells whose `default_expr` args can reference a sub datum and thus be
-/// associated with a relate-scope mount (DD1).
-///
-/// **Coupling concern**: the six tags here mirror the driving-joint
-/// `Type::StructureRef` results of `joint_ctor_result_type` in
-/// `crates/reify-compiler/src/joint_signatures.rs` (5 driving constructors:
-/// revolute / prismatic / cylindrical / planar / spherical, plus fixed).
-/// If a new driving joint kind is added to `joint_ctor_result_type` there,
-/// this match arm MUST also be updated — otherwise the new kind's relate-mount
-/// origin would never be written (silent drift, no compile error).
-/// **Coupling guard**: the test
-/// `tests_mounted_joint_cell::is_motion_joint_cell_type_covers_all_expected_kinds`
-/// hardcodes the same six tags (tautological against this function), but
-/// `tests_mounted_joint_cell::mounted_joint_cell_matches_each_driving_joint_kind`
-/// provides a behavioral supplement — it compiles a `.ri` fixture for each
-/// driving joint kind and asserts `mounted_joint_cell` returns `Some(...)`,
-/// so a kind missed in this list AND covered by that test WOULD produce a failure.
+/// Returns `true` if `ty` is the [`Type::StructureRef`] of a joint kind that
+/// [`JointKind::accepts_relate_mount`] — the cell types produced by the
+/// joint-constructor builtins whose `default_expr` args can reference a sub datum
+/// and thus be associated with a relate-scope mount (DD1). A coupling never
+/// matches: its constructor takes a parent joint, not a body datum.
 fn is_motion_joint_cell_type(ty: &Type) -> bool {
     matches!(
         ty,
-        Type::StructureRef(name) if matches!(
-            name.as_str(),
-            "Revolute" | "Prismatic" | "Cylindrical" | "Planar" | "Spherical" | "Fixed"
-        )
+        Type::StructureRef(name)
+            if JointKind::from_nominal_type_name(name).is_some_and(JointKind::accepts_relate_mount)
     )
 }
 
@@ -2062,58 +2046,6 @@ structure Mech2 {
         );
     }
 
-    /// `is_motion_joint_cell_type` recognises every driving-joint StructureRef
-    /// kind and rejects non-motion kinds.
-    ///
-    /// **Note — tautological coupling**: both this test and `is_motion_joint_cell_type`
-    /// hardcode the same six tags.  A new driving-joint kind added to
-    /// `joint_ctor_result_type` in `reify-compiler` would be missed by BOTH
-    /// (no test failure on its own).  The companion behavioral test
-    /// `mounted_joint_cell_matches_each_driving_joint_kind` provides an
-    /// independent guard: it compiles a real fixture per kind and asserts
-    /// `mounted_joint_cell` returns `Some(...)`, catching any drift between the
-    /// compiler's type assignment and this function's match arms once the
-    /// new-kind fixture is added there.
-    #[test]
-    fn is_motion_joint_cell_type_covers_all_expected_kinds() {
-        use reify_core::Type;
-
-        use super::is_motion_joint_cell_type;
-
-        // Driving-joint StructureRef tags — all must match.
-        for tag in &["Revolute", "Prismatic", "Cylindrical", "Planar", "Spherical", "Fixed"] {
-            assert!(
-                is_motion_joint_cell_type(&Type::StructureRef((*tag).to_string())),
-                "is_motion_joint_cell_type must return true for StructureRef({tag:?})"
-            );
-        }
-        // Non-motion StructureRef tags — none must match.
-        // `JacobianColumn` is the joint_jacobian result tag since task 6102;
-        // `Twist` stays — it is still the transform_log / transform_exp tag.
-        // Both must be non-motion: a Jacobian column and a spatial velocity are
-        // neither of them a joint kind.
-        for tag in &[
-            "Coupling",
-            "Mechanism",
-            "Snapshot",
-            "JointBinding",
-            "BodyId",
-            "SweepDim",
-            "Twist",
-            "JacobianColumn",
-        ] {
-            assert!(
-                !is_motion_joint_cell_type(&Type::StructureRef((*tag).to_string())),
-                "is_motion_joint_cell_type must return false for StructureRef({tag:?})"
-            );
-        }
-        // Non-StructureRef types must not match.
-        assert!(
-            !is_motion_joint_cell_type(&Type::dimensionless_scalar()),
-            "is_motion_joint_cell_type must return false for a non-StructureRef type"
-        );
-    }
-
     /// (c) Unknown sub → None.
     #[test]
     fn mounted_joint_cell_returns_none_for_unknown_sub() {
@@ -2139,14 +2071,11 @@ structure Mech2 {
     /// Behavioral coverage: `mounted_joint_cell` matches a sub-datum-referencing
     /// joint cell for EACH driving-joint kind, not just revolute.
     ///
-    /// This is the independent complement to
-    /// `is_motion_joint_cell_type_covers_all_expected_kinds` (which is tautological:
-    /// it hardcodes the same tags as `is_motion_joint_cell_type` itself).  Here the
-    /// expected result is derived from the COMPILER's type assignment: each fixture
-    /// uses a real joint-constructor call that the compiler resolves to
-    /// `Type::StructureRef("<Kind>")`, so a kind present in `joint_ctor_result_type`
-    /// but absent from `is_motion_joint_cell_type` WOULD produce a failure once a
-    /// fixture for the new kind is added here.
+    /// The expected result is derived from the COMPILER's type assignment: each
+    /// fixture uses a real joint-constructor call that the compiler resolves to
+    /// `Type::StructureRef("<Kind>")`, so a kind the compiler types that way but
+    /// `is_motion_joint_cell_type` rejects WOULD produce a failure once a fixture
+    /// for the kind is added here.
     ///
     /// **`fixed` is excluded**: `fixed()` takes no args and cannot reference a sub
     /// datum by construction; `mounted_joint_cell` always returns `None` for fixed
