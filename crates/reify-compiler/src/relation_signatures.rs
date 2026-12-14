@@ -218,7 +218,8 @@ pub(crate) fn relation_fn_result_type(name: &str, args: &[CompiledExpr]) -> Opti
 /// The ΔDOF (degrees of freedom removed) a relation publishes — the exact
 /// codimension of its constraint manifold, NOT a tolerance (design §3.1/§3.4;
 /// PRD §12 confirms the G6 numeric-floor branch does not fire). Returns `None`
-/// for names/operand shapes outside the curated vocabulary.
+/// for a call that is no relation at its argument count ([`relation_call`]) and
+/// for operand shapes outside the curated vocabulary.
 ///
 /// The integers are first-principles codimension counts:
 /// - `coincident(D, D)` removes `codim(D)`: a `Direction` pins 2 angular DOF; a
@@ -227,7 +228,7 @@ pub(crate) fn relation_fn_result_type(name: &str, args: &[CompiledExpr]) -> Opti
 /// - `on(Point, host)` removes `3 − dim(host)` (the point keeps `dim(host)`
 ///   freedoms sliding within the host): `Plane`(dim 2)→1, `Axis`(dim 1)→2,
 ///   `Point`(dim 0)→3.
-/// - Metric primitives `angle`/`distance` (arity-3 DRIVE form) each pin 1 scalar.
+/// - Metric primitives `angle`/`distance` each pin 1 scalar.
 /// - Orientation primitives: `parallel`/`antiparallel` pin 2 angular DOF;
 ///   `perpendicular` pins 1.
 /// - Named compounds publish their summed-body nominal codim: `concentric` = a
@@ -249,9 +250,9 @@ pub(crate) fn relation_fn_result_type(name: &str, args: &[CompiledExpr]) -> Opti
 ///   was right for cylinder/plane alone.
 pub(crate) fn relation_delta_dof(name: &str, args: &[CompiledExpr]) -> Option<u32> {
     let arg_ty = |i: usize| args.get(i).map(|a: &CompiledExpr| &a.result_type);
-    match name {
+    match relation_call(name, args)? {
         // coincident(D, D): codim of the datum kind D.
-        "coincident" => match arg_ty(0)? {
+        RelationKind::Coincident => match arg_ty(0)? {
             Type::Direction => Some(2),
             Type::Point { .. } => Some(3),
             Type::Plane => Some(3),
@@ -260,42 +261,30 @@ pub(crate) fn relation_delta_dof(name: &str, args: &[CompiledExpr]) -> Option<u3
             _ => None,
         },
         // on(Point, host) = 3 − dim(host).
-        "on" => match arg_ty(1)? {
+        RelationKind::On => match arg_ty(1)? {
             Type::Plane => Some(1),
             Type::Axis => Some(2),
             Type::Point { .. } => Some(3),
             _ => None,
         },
-        // Metric primitives — only the arity-3 DRIVE form removes a DOF.
-        "angle" | "distance" => {
-            if args.len() == 3 {
-                Some(1)
-            } else {
-                None
-            }
-        }
+        // Metric primitives (the DRIVE forms).
+        RelationKind::Angle | RelationKind::Distance => Some(1),
         // Orientation primitives.
-        "parallel" | "antiparallel" => Some(2),
-        "perpendicular" => Some(1),
+        RelationKind::Parallel | RelationKind::Antiparallel => Some(2),
+        RelationKind::Perpendicular => Some(1),
         // Named compounds (nominal summed-body codim).
-        "concentric" => Some(4),
-        "flush" => Some(3),
-        // `offset` is arity-gated (geometric-relations η, task 4387): only the
-        // arity-3 DRIVE form is the relation (codim 3); the arity-2
-        // `offset(Plane, Length)` is η's construction-datum constructor and
-        // removes no DOF. Mirrors the `relation_fn_result_type` /
-        // `relation_operand_datum` arity gates so all four offset arms agree.
-        "offset" => (args.len() == 3).then_some(3),
+        RelationKind::Concentric => Some(4),
+        RelationKind::Flush => Some(3),
+        RelationKind::Offset => Some(3),
         // `tangent` dispatches on the operand type PAIR (task 5540). Reads only
         // slots 0 and 1; the trailing radius slots are policed separately in
         // `check_relation_arg_types`.
-        "tangent" => Some(tangent_combo(arg_ty(0)?, arg_ty(1)?)?.delta_dof()),
+        RelationKind::Tangent => Some(tangent_combo(arg_ty(0)?, arg_ty(1)?)?.delta_dof()),
         // fasten = coincident over Frame: locks all 6 DOF (η, task 4387).
-        "fasten" => match arg_ty(0)? {
+        RelationKind::Fasten => match arg_ty(0)? {
             Type::Frame(_) => Some(6),
             _ => None,
         },
-        _ => None,
     }
 }
 
@@ -407,7 +396,7 @@ pub(crate) fn tangent_combo(a: &Type, b: &Type) -> Option<TangentCombo> {
 /// The rotational/translational split of the ΔDOF a relation removes — the
 /// companion to [`relation_delta_dof`] that publishes WHICH KIND of freedom each
 /// removed codimension is (design §3.4; PRD §7.1.3). Returns `(rot, trans)`, or
-/// `None` for names/operand shapes outside the curated vocabulary — and for
+/// `None` where [`relation_delta_dof`] is `None` — and for
 /// `tangent`, whose split is surface-conditional and nominally undecidable, so
 /// the joint self-check skips it under gradualism rather than guessing.
 ///
@@ -418,7 +407,7 @@ pub(crate) fn tangent_combo(a: &Type, b: &Type) -> Option<TangentCombo> {
 /// - `on(Point, host)` removes only translational sliding freedoms:
 ///   `Plane`→(0,1), `Axis`→(0,2), `Point`→(0,3).
 /// - Orientation primitives are purely rotational: `parallel`/`antiparallel`
-///   →(2,0), `perpendicular`→(1,0). The arity-3 metric DRIVE forms split by
+///   →(2,0), `perpendicular`→(1,0). The metric primitives split by
 ///   dimension: `angle`→(1,0) rotational, `distance`→(0,1) translational.
 /// - Named compounds: `concentric` = a coincident axis = (2,2); `flush` = a
 ///   coincident plane = (2,1); `offset` = parallel (2,0) + on (0,1) = (2,1).
@@ -429,9 +418,9 @@ pub(crate) fn tangent_combo(a: &Type, b: &Type) -> Option<TangentCombo> {
 /// and the kind table cannot drift apart.
 pub(crate) fn relation_delta_dof_kinds(name: &str, args: &[CompiledExpr]) -> Option<(u32, u32)> {
     let arg_ty = |i: usize| args.get(i).map(|a: &CompiledExpr| &a.result_type);
-    match name {
+    match relation_call(name, args)? {
         // coincident(D, D): (rot, trans) split of codim(D) by datum kind.
-        "coincident" => match arg_ty(0)? {
+        RelationKind::Coincident => match arg_ty(0)? {
             Type::Direction => Some((2, 0)),
             Type::Point { .. } => Some((0, 3)),
             Type::Plane => Some((2, 1)),
@@ -440,33 +429,31 @@ pub(crate) fn relation_delta_dof_kinds(name: &str, args: &[CompiledExpr]) -> Opt
             _ => None,
         },
         // on(Point, host): entirely translational (the sliding freedoms removed).
-        "on" => match arg_ty(1)? {
+        RelationKind::On => match arg_ty(1)? {
             Type::Plane => Some((0, 1)),
             Type::Axis => Some((0, 2)),
             Type::Point { .. } => Some((0, 3)),
             _ => None,
         },
-        // Metric DRIVE primitives — only the arity-3 form removes a DOF; the
-        // angle pins a rotational freedom, the distance a translational one.
-        "angle" => (args.len() == 3).then_some((1, 0)),
-        "distance" => (args.len() == 3).then_some((0, 1)),
+        // Metric DRIVE primitives: the angle pins a rotational freedom, the
+        // distance a translational one.
+        RelationKind::Angle => Some((1, 0)),
+        RelationKind::Distance => Some((0, 1)),
         // Orientation primitives — purely rotational.
-        "parallel" | "antiparallel" => Some((2, 0)),
-        "perpendicular" => Some((1, 0)),
+        RelationKind::Parallel | RelationKind::Antiparallel => Some((2, 0)),
+        RelationKind::Perpendicular => Some((1, 0)),
         // Named compounds (summed-body kind split).
-        "concentric" => Some((2, 2)),
-        "flush" => Some((2, 1)),
-        // `offset` arity-gated (η, task 4387): arity-3 DRIVE form only — see
-        // `relation_delta_dof`. The arity-2 construction-datum form removes no DOF.
-        "offset" => (args.len() == 3).then_some((2, 1)),
+        RelationKind::Concentric => Some((2, 2)),
+        RelationKind::Flush => Some((2, 1)),
+        RelationKind::Offset => Some((2, 1)),
         // fasten = coincident over Frame: all 6 DOF, 3 rotational + 3 translational.
-        "fasten" => match arg_ty(0)? {
+        RelationKind::Fasten => match arg_ty(0)? {
             Type::Frame(_) => Some((3, 3)),
             _ => None,
         },
-        // `tangent` (surface-conditional → undecidable nominal split) and every
-        // uncurated name/operand shape fall through to `None` (gradualism).
-        _ => None,
+        // tangent's split is surface-conditional, so nominally undecidable
+        // (gradualism).
+        RelationKind::Tangent => None,
     }
 }
 

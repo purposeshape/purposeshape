@@ -263,18 +263,18 @@ const SEED_STRING_DISPATCH_LEDGER: &[LedgerEntry] = &[
     // The compiler's relation vocabulary: the name slice, the arity-gated resolver and
     // the per-name operand and ΔDOF tables. S9 λ retires them by reading every relation
     // signature off its row.
-    ledgered(RELATION_SIGNATURES, "coincident", 3, WHY_RELATION_VOCABULARY),
-    ledgered(RELATION_SIGNATURES, "on", 3, WHY_RELATION_VOCABULARY),
-    ledgered(RELATION_SIGNATURES, "parallel", 4, WHY_RELATION_VOCABULARY),
-    ledgered(RELATION_SIGNATURES, "antiparallel", 4, WHY_RELATION_VOCABULARY),
-    ledgered(RELATION_SIGNATURES, "perpendicular", 4, WHY_RELATION_VOCABULARY),
-    ledgered(RELATION_SIGNATURES, "concentric", 4, WHY_RELATION_VOCABULARY),
-    ledgered(RELATION_SIGNATURES, "flush", 4, WHY_RELATION_VOCABULARY),
-    ledgered(RELATION_SIGNATURES, "offset", 6, WHY_RELATION_VOCABULARY),
-    ledgered(RELATION_SIGNATURES, "tangent", 3, WHY_RELATION_VOCABULARY),
-    ledgered(RELATION_SIGNATURES, "fasten", 3, WHY_RELATION_VOCABULARY),
-    ledgered(RELATION_SIGNATURES, "angle", 4, WHY_RELATION_VOCABULARY),
-    ledgered(RELATION_SIGNATURES, "distance", 5, WHY_RELATION_VOCABULARY),
+    ledgered(RELATION_SIGNATURES, "coincident", 1, WHY_RELATION_VOCABULARY),
+    ledgered(RELATION_SIGNATURES, "on", 1, WHY_RELATION_VOCABULARY),
+    ledgered(RELATION_SIGNATURES, "parallel", 2, WHY_RELATION_VOCABULARY),
+    ledgered(RELATION_SIGNATURES, "antiparallel", 2, WHY_RELATION_VOCABULARY),
+    ledgered(RELATION_SIGNATURES, "perpendicular", 2, WHY_RELATION_VOCABULARY),
+    ledgered(RELATION_SIGNATURES, "concentric", 2, WHY_RELATION_VOCABULARY),
+    ledgered(RELATION_SIGNATURES, "flush", 2, WHY_RELATION_VOCABULARY),
+    ledgered(RELATION_SIGNATURES, "offset", 4, WHY_RELATION_VOCABULARY),
+    ledgered(RELATION_SIGNATURES, "tangent", 2, WHY_RELATION_VOCABULARY),
+    ledgered(RELATION_SIGNATURES, "fasten", 1, WHY_RELATION_VOCABULARY),
+    ledgered(RELATION_SIGNATURES, "angle", 2, WHY_RELATION_VOCABULARY),
+    ledgered(RELATION_SIGNATURES, "distance", 3, WHY_RELATION_VOCABULARY),
     //
     // Different builtins that merely share a relation name: the arity-2 geometry
     // queries `angle` / `distance` and the arity-2 construction datum `offset`. They
