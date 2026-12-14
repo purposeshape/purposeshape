@@ -9,6 +9,7 @@ mod children_limit;
 mod compile_step;
 mod connection_scenarios;
 mod corpus_tree;
+mod debug_mode;
 mod declared_roots;
 mod edit_sequence;
 mod entry;
