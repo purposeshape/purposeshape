@@ -8411,6 +8411,29 @@
         }
     }
 
+    /// A bare angle beside a non-Plane `plane`: the angle rejection arrives as
+    /// a diagnostic and the plane's failure, which pushes none, as the Err.
+    #[test]
+    fn compile_geometry_op_draft_bad_angle_and_bad_plane_are_both_reported() {
+        let (result, diagnostics) = compile_draft(
+            &[GeometryHandleId(10)],
+            vec![
+                ("angle".into(), literal_f64(0.1)),
+                ("plane".into(), literal_length(0.0)),
+            ],
+        );
+        let err = result.expect_err("a bare angle and a Length plane must drop the op");
+        assert!(
+            err.starts_with("draft: expected a Plane value"),
+            "the plane's failure must be the Err; got {err:?}"
+        );
+        assert_eq!(
+            angle_rejections(&diagnostics).len(),
+            1,
+            "the angle's rejection must be a diagnostic; got: {diagnostics:?}"
+        );
+    }
+
     #[test]
     fn compile_geometry_op_transform_pattern_sweep_present_args_emit_no_diagnostics() {
         let step_handles = vec![GeometryHandleId(1)];

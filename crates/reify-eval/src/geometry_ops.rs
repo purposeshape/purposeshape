@@ -2690,7 +2690,6 @@ fn prim_half_space(
 
 // ── Modify fns ────────────────────────────────────────────────────────────────
 
-#[allow(clippy::too_many_arguments)]
 fn modify_fillet(
     kind: &reify_compiler::ModifyKind,
     target_id: GeometryHandleId,
@@ -2732,7 +2731,6 @@ fn modify_fillet(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn modify_chamfer(
     kind: &reify_compiler::ModifyKind,
     target_id: GeometryHandleId,
@@ -2773,7 +2771,6 @@ fn modify_chamfer(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn modify_chamfer_asymmetric(
     kind: &reify_compiler::ModifyKind,
     target_id: GeometryHandleId,
@@ -2816,7 +2813,6 @@ fn modify_chamfer_asymmetric(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn modify_shell(
     kind: &reify_compiler::ModifyKind,
     target_id: GeometryHandleId,
@@ -2962,7 +2958,9 @@ fn modify_draft(
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Result<reify_ir::GeometryOp, String> {
     // One angle read covers both arities. Both reads come before either `?`,
-    // so a bad angle and a bad plane are reported in one build.
+    // and the plane is unwrapped first: every angle failure but Undef pushes
+    // its own diagnostic, while an Undef, non-Plane or non-Direction plane is
+    // reported only through the returned Err.
     let angle = required_angle_value(
         "angle",
         kind,
@@ -2972,8 +2970,8 @@ fn modify_draft(
     );
     let plane = required_resolved_arg("plane", kind, args, env, diagnostics)
         .and_then(|plane_val| decode_plane(&plane_val, kind, diagnostics));
-    let angle = angle?;
     let (plane_origin, plane_normal) = plane?;
+    let angle = angle?;
     let faces_expr = args.iter().find(|(n, _)| n == "faces").map(|(_, e)| e);
     match faces_expr {
         None => Ok(reify_ir::GeometryOp::Draft {
@@ -3055,7 +3053,6 @@ fn modify_draft(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn modify_thicken(
     kind: &reify_compiler::ModifyKind,
     target_id: GeometryHandleId,
@@ -3077,7 +3074,6 @@ fn modify_thicken(
     })
 }
 
-#[allow(clippy::too_many_arguments)]
 fn modify_zone_slab(
     kind: &reify_compiler::ModifyKind,
     target_id: GeometryHandleId,
@@ -3124,7 +3120,6 @@ fn modify_offset_distance(
     Ok(build(target_id, distance))
 }
 
-#[allow(clippy::too_many_arguments)]
 fn modify_offset_solid(
     kind: &reify_compiler::ModifyKind,
     target_id: GeometryHandleId,
@@ -3138,7 +3133,6 @@ fn modify_offset_solid(
     )
 }
 
-#[allow(clippy::too_many_arguments)]
 fn modify_offset_surface(
     kind: &reify_compiler::ModifyKind,
     target_id: GeometryHandleId,
@@ -3152,7 +3146,6 @@ fn modify_offset_surface(
     )
 }
 
-#[allow(clippy::too_many_arguments)]
 fn modify_offset_curve(
     kind: &reify_compiler::ModifyKind,
     target_id: GeometryHandleId,
@@ -3627,8 +3620,8 @@ fn pattern_mirror(
             plane_normal,
         })
     } else {
-        // Both are read before either `?`, so a bad normal and a bare origin
-        // are reported in one build.
+        // Both are read before either `?`, so each pushes its own diagnostic,
+        // if it has one, in one build; the origin's Err is the one returned.
         let plane_origin = required_length_point3_arg(
             "origin",
             ["origin.x", "origin.y", "origin.z"],
