@@ -249,7 +249,8 @@ fn linked_elements(collection: &Value) -> Vec<(ChainLink, &Value)> {
 /// # Panics
 ///
 /// When two members share a link: an element link names one member of its
-/// set, or two instances would have one name.
+/// set, or two instances would have one name. Only what
+/// `Value::exact_content_hash` names as its exceptions can bring that about.
 fn in_link_order(members: &BTreeSet<Value>) -> Vec<(ChainLink, &Value)> {
     let mut linked: Vec<(ChainLink, &Value)> = members
         .iter()

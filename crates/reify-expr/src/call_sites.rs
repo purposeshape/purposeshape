@@ -35,7 +35,7 @@
 //! numbers its applications in turn whatever its arguments hold. A
 //! constructor call's chain is that, then the call's own number; a member
 //! read's is that, then the read's own number. A constructor or a member
-//! read reached through a link with no number has no chain ([`MadeAt`]),
+//! read reached through a link with no name has no chain ([`MadeAt`]),
 //! and so makes or opens nothing.
 //! A constructor's, a user function's and a built-in's arguments are
 //! evaluated outside their sites, so of a tree's own nodes only a
@@ -47,7 +47,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::ops::ControlFlow;
 use std::rc::Rc;
 
-use reify_core::{CallChain, ChainLink, ElementKey, Type};
+use reify_core::{CallChain, ChainLink, Type};
 use reify_ir::{CompiledExpr, CompiledExprKind, CompiledFunction, Value};
 
 /// The number of each site and of each member read of one tree, found by
@@ -175,14 +175,12 @@ pub enum MadeAt {
     Unnumbered,
 }
 
-/// The link an element of an iteration over a set stands at: its key, the
-/// element's content hash with NaN payloads kept
-/// ([`Value::exact_content_hash`]), which depends on the element alone and
-/// tells apart every two members a set keeps. The one link of a set's
-/// element: a quantifier's (`crate::making`), and a built-in's that applies
-/// a lambda to a set's elements (#11769).
+/// The link an element of an iteration over a set stands at: its key
+/// ([`Value::element_key`]), which depends on the element alone. The one
+/// link of a set's element: a quantifier's (`crate::making`), and a
+/// built-in's that applies a lambda to a set's elements (#11769).
 pub(crate) fn element_link(element: &Value) -> ChainLink {
-    ChainLink::Element(ElementKey::new(element.exact_content_hash().0))
+    ChainLink::Element(element.element_key())
 }
 
 /// An iterating site's iteration: the index of its next application, and
@@ -198,8 +196,8 @@ enum Bodies {
     /// In the numbering the site took of the body of each lambda it was
     /// given, found by the body's address, or in a fresh one for any other.
     Numbered(Vec<(*const CompiledExpr, Rc<TreeNumbers>)>),
-    /// In none: the site, or a link before it, has no number, so every
-    /// chain below it is unnumbered and reads no number.
+    /// In none: the site, or a link before it, has no name, so every chain
+    /// below it is unnumbered and reads no number.
     Unread,
 }
 

@@ -124,7 +124,8 @@ pub enum PathElement {
 }
 
 /// The key of a set's element in an iteration over the set: a function of
-/// the element's content alone, distinct for every two members of one set.
+/// the element's content alone, made by `reify_ir::Value::element_key`,
+/// which tells two members of one set apart as far as its hash does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ElementKey(u128);
 

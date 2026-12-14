@@ -383,9 +383,11 @@ fn needed(missing: Vec<(ValueCellId, Ref)>) -> Vec<Needed> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
     use reify_core::{
-        AutoAnchor, AutoSite, AutoSiteSegment, CallChain, ChainLink, DimensionVector, ElementKey,
-        PathElement, PathName,
+        AutoAnchor, AutoSite, AutoSiteSegment, CallChain, ChainLink, DimensionVector, PathElement,
+        PathName,
     };
     use reify_eval_core::Ref;
     use reify_eval_source::{InstanceQuery, Unit};
@@ -475,47 +477,77 @@ mod tests {
             .count()
     }
 
+    /// A plate of thickness `millimetres`.
+    fn plate(millimetres: f64) -> Value {
+        let t = PathName::new("t").expect("an identifier");
+        StructureValue::new(in_entry("Plate"))
+            .with_field(t, length(millimetres))
+            .into_value()
+    }
+
+    /// The chain of the call or member read numbered `own` in the predicate
+    /// of the quantifier numbered 0, at the set's element `element`.
+    fn at_element(element: &Value, own: u64) -> CallChain {
+        CallChain::of_links(vec![
+            ChainLink::Number(0),
+            ChainLink::Element(element.element_key()),
+            ChainLink::Number(own),
+        ])
+        .expect("three links")
+    }
+
     /// An instance made in an iteration over a set is named by its element
     /// (contract 7.1): two calls in the predicate, over two elements, are
     /// four makes in one need, each at a chain through its element, so the
-    /// two calls `Plate(t: 1mm)` made with equal arguments are two makes;
-    /// the rounds finish once they are answered.
+    /// two calls `Plate(t: 1mm)` made with equal arguments are two makes.
+    /// Each make is answered with the plate its own call makes, and the
+    /// predicate holds for both elements only if each answer reaches the
+    /// call it was made for.
     #[test]
     fn a_make_in_an_iteration_over_a_set_is_named_by_its_element() {
         let definitions = compiled(
             "structure def Plate { param t : Length }\n\
-             structure def S { let m = exists e in set{1, 2}: Plate(t: e * 1mm) == Plate(t: 1mm) }\n",
+             structure def S { let m = forall e in set{1, 2}: \
+             Plate(t: e * 1mm).t > e * Plate(t: 1mm).t - 0.5mm }\n",
         );
+        // The quantifier is site 0 and its predicate's two calls sites 1
+        // and 2.
+        let made_at: Vec<(CallChain, Value)> = [1, 2]
+            .into_iter()
+            .flat_map(|e| {
+                let element = Value::Int(e);
+                [
+                    (at_element(&element, 1), plate(e as f64)),
+                    (at_element(&element, 2), plate(1.0)),
+                ]
+            })
+            .collect();
         let mut rounds = Rounds::new(member_unit(&definitions, "S", "m"), None);
         let Next::Need(need) = rounds.next() else {
             panic!("the rounds ask for the makes");
         };
         assert!(need.reads.is_empty() && need.opens.is_empty());
         let chains: Vec<&CallChain> = need.makes.iter().map(|make| &make.chain).collect();
-        assert_eq!(chains.len(), 4, "{chains:?}");
-        assert!(
-            chains.iter().all(|chain| element_links(chain) == 1),
-            "{chains:?}"
-        );
+        let asked: BTreeSet<&CallChain> = chains.iter().copied().collect();
+        let expected: BTreeSet<&CallChain> = made_at.iter().map(|(at, _)| at).collect();
         assert_eq!(
-            chains
-                .iter()
-                .collect::<std::collections::BTreeSet<_>>()
-                .len(),
-            4,
-            "{chains:?}"
+            asked, expected,
+            "each make at its own chain through its element: {chains:?}"
         );
-        let plate = StructureValue::new(in_entry("Plate")).into_value();
+        assert_eq!(chains.len(), 4, "four makes, none asked twice: {chains:?}");
         let made = need
             .makes
             .iter()
-            .map(|_| Answered::Value(plate.clone(), None))
+            .map(|make| {
+                let (_, value) = made_at
+                    .iter()
+                    .find(|(at, _)| *at == make.chain)
+                    .unwrap_or_else(|| panic!("a make at {:?}", make.chain));
+                Answered::Value(value.clone(), None)
+            })
             .collect();
         rounds.answer(Vec::new(), made);
-        // `==` of two structure values has no value in the evaluator, so
-        // the unit finishes undefined: what is pinned is that it finishes.
-        let end = rounds.next();
-        assert!(matches!(end, Next::Finished(_)), "{end:?}");
+        assert_eq!(finished(rounds.next()), Value::Bool(true));
     }
 
     /// A constructor reached through an evaluation no call site numbers (a
@@ -541,12 +573,6 @@ mod tests {
         assert_eq!(unsupplied(end), Unbuilt::UnnumberedMake);
     }
 
-    /// The link the walk gives `element` of an iteration over a set: its
-    /// content hash with NaN payloads kept.
-    fn element_link(element: &Value) -> ChainLink {
-        ChainLink::Element(ElementKey::new(element.exact_content_hash().0))
-    }
-
     /// A member read that opens a value in an iteration over a set opens it
     /// at a chain through its element: one open per element, each read
     /// below its own instance.
@@ -557,24 +583,11 @@ mod tests {
              structure def S { let m = exists p in set{Plate(t: 1mm), Plate(t: 2mm)}: \
              p.w > 1mm }\n",
         );
-        let t = PathName::new("t").expect("an identifier");
-        let plate = |millimetres| {
-            StructureValue::new(in_entry("Plate"))
-                .with_field(t.clone(), length(millimetres))
-                .into_value()
-        };
         // The quantifier is site 0, the set's two calls sites 1 and 2, and
         // `p.w` the tree's member read 0.
         let made_at = [(chain(&[1]), plate(1.0)), (chain(&[2]), plate(2.0))];
-        let opened_at = [(plate(1.0), length(2.0)), (plate(2.0), length(4.0))].map(|(p, w)| {
-            let at = CallChain::of_links(vec![
-                ChainLink::Number(0),
-                element_link(&p),
-                ChainLink::Number(0),
-            ])
-            .expect("three links");
-            (at, w)
-        });
+        let opened_at = [(plate(1.0), length(2.0)), (plate(2.0), length(4.0))]
+            .map(|(p, w)| (at_element(&p, 0), w));
         let mut rounds = Rounds::new(member_unit(&definitions, "S", "m"), None);
         let mut opens = Vec::new();
         let end = loop {

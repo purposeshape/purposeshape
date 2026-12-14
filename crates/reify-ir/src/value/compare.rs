@@ -1,5 +1,6 @@
-//! `Value`'s equality, total order and content hashes: one contract, `a == b` ⇔ `a.cmp(&b) == Equal`, which `content_hash` follows bar NaN payloads and `exact_content_hash` follows in full.
+//! `Value`'s equality, total order and content hashes: one contract, `a == b` ⇔ `a.cmp(&b) == Equal`, which `content_hash` follows bar NaN payloads and `exact_content_hash` follows bar the printed forms its doc names; the order, too, reads a `Field`'s types by their printed form where `==` compares them as types.
 
+use reify_core::ElementKey;
 use reify_core::hash::ContentHash;
 use reify_core::identity::ValueCellId;
 
@@ -75,11 +76,24 @@ impl Value {
         self.hash_with(NanPayloads::Merged)
     }
 
-    /// The content hash with every NaN payload kept: distinct wherever `==`
-    /// tells two values apart, bar a 128-bit collision, so it keys a set's
-    /// members. A NaN-free value hashes as under `content_hash`.
+    /// The content hash with every NaN payload kept, which keys a set's
+    /// members ([`Value::element_key`]). It tells apart two values `==`
+    /// tells apart, bar a 128-bit collision and two printed forms that are
+    /// not one to one, where `==` compares what they print: a `Field`'s
+    /// types, which a structure, a type parameter and a trait object of one
+    /// name print alike, and a lambda's parameter and capture cells, which
+    /// print as `entity.member` and so alike for two cells whose names hold
+    /// a `.`. A NaN-free value hashes as under `content_hash`.
     pub fn exact_content_hash(&self) -> ContentHash {
         self.hash_with(NanPayloads::Kept)
+    }
+
+    /// The key this value stands at as an element of a set in a call chain:
+    /// its `exact_content_hash`, a function of the value alone and the same
+    /// in every run, which tells two members of one set apart as far as that
+    /// hash does. The one place the key is made.
+    pub fn element_key(&self) -> ElementKey {
+        ElementKey::new(self.exact_content_hash().0)
     }
 
     fn hash_with(&self, nan: NanPayloads) -> ContentHash {
