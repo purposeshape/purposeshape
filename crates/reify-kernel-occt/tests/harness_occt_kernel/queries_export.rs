@@ -370,6 +370,76 @@ fn stl_export_honours_the_documented_0_1mm_chord_deviation() {
     );
 }
 
+/// The phrase a mesh export's refusal of a triangle-free tessellation carries.
+const ZERO_TRIANGLES_REFUSAL: &str = "zero triangles";
+
+/// A mesh export (STL, 3MF) of a shape that tessellates to no triangles is
+/// refused as a `ContractViolation` naming zero triangles and the format, and
+/// writes nothing, through both export entry points.
+///
+/// A line segment has topology, so the empty-shape guard passes it, but no
+/// face, so its tessellation carries no triangle. On `Ok`, the panic REPORTS
+/// the phantom artifact's size, so the unguarded behaviour is measured rather
+/// than asserted from memory. `new_ops_export_stl` and `new_ops_export_3mf`
+/// are the non-empty controls.
+#[test]
+fn mesh_exports_of_a_triangle_free_shape_are_refused_and_write_nothing() {
+    let mut kernel = OcctKernel::new();
+    let wire = kernel
+        .execute(&GeometryOp::LineSegment {
+            x1: 0.0,
+            y1: 0.0,
+            z1: 0.0,
+            x2: 0.0,
+            y2: 0.0,
+            z2: 0.05,
+        })
+        .expect("LineSegment should build")
+        .id;
+
+    for format in [ExportFormat::Stl, ExportFormat::ThreeMF] {
+        let mut buf = Vec::new();
+        let result = kernel.export(wire, format, &mut buf);
+        assert_refused_for_zero_triangles(result, &buf, format, "export");
+
+        let mut buf = Vec::new();
+        let result = kernel.export_with_options(wire, format, &ExportOptions::default(), &mut buf);
+        assert_refused_for_zero_triangles(result, &buf, format, "export_with_options");
+    }
+}
+
+#[track_caller]
+fn assert_refused_for_zero_triangles<T>(
+    result: Result<T, ExportError>,
+    buf: &[u8],
+    format: ExportFormat,
+    entry_point: &str,
+) {
+    let what = format!("{entry_point} as {format:?}");
+    match result {
+        Err(ExportError::Kernel(KernelFault::ContractViolation { detail })) => {
+            assert!(
+                detail.contains(ZERO_TRIANGLES_REFUSAL),
+                "{what}: expected a detail containing {ZERO_TRIANGLES_REFUSAL:?}, got: {detail}"
+            );
+            assert!(
+                detail.contains(&format!("{format:?}")),
+                "{what}: expected a detail naming the format, got: {detail}"
+            );
+            assert!(
+                buf.is_empty(),
+                "{what}: a refused export must write no bytes, but {} were written",
+                buf.len()
+            );
+        }
+        Ok(_) => panic!(
+            "{what}: expected Kernel(ContractViolation), got Ok — {} bytes written",
+            buf.len()
+        ),
+        Err(other) => panic!("{what}: expected Kernel(ContractViolation), got {other:?}"),
+    }
+}
+
 /// Degenerate input: CircleProfile with negative radius returns GeometryError::OperationFailed.
 ///
 /// Export a 10×10×10 box to 3MF via the OCCT kernel and assert valid OPC
