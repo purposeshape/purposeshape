@@ -98,7 +98,7 @@ The rules never bound starts by "one per computation" in a session with a cause:
 
 ## Families, and what each is judged for
 
-Each family is one design (`families.rs`) with what it says of its work (`family.rs`): its one-computation groups, the rules asserted on it, and, with a solve, R7's number per edit. "Exempt" is the kind of a group that may run together. The first eighteen are the families of `eval-core-snapshot-function`, whose table has their designs and what else they are for; the last six were added for this property.
+Each family is one design (`families.rs`) with what it says of its work (`family.rs`): its one-computation groups, the rules asserted on it, and, with a solve, R7's number per edit. "Exempt" is the kind of a group that may run together. The first nineteen are the families of `eval-core-snapshot-function`, whose table has their designs and what else they are for; the last six were added for this property.
 
 | Family | One computation | Asserted | Counted, and why |
 |---|---|---|---|
@@ -120,6 +120,7 @@ Each family is one design (`families.rs`) with what it says of its work (`family
 | a member reading through its scope's binding | none | R0 to R5 | |
 | a solve whose trials read a member past a depth setting | none | R1, R5 | R0 on all 12 held demands it judged: the reference works every path of a trial out afresh, as in "a solve, its solved part, and a probe". R2 and R4 in 2 sessions each: not read |
 | two solves on a ring while g is present | none | R1, R5 | R0 on all 12 held demands it judged: the reference works every path of a trial out afresh, as in "a solve, its solved part, and a probe". R3 on 1,370 steps, R4 in 256 sessions: not read; their first failing sessions are on snapshot 1, where g is absent and the solves are no ring |
+| a slow node read by a cell | none | R1, R5, R6 | R0, R2, R3, R4: display runs of a reader of a partial (contract 9: answered again from the start), body runs of the reader's kind that complete or give up and file nothing. At the gate: R0 failed 4 of 4 held demands, R2 166 of 176 sessions, R4 96 of 97, R3 none of 960 steps |
 | two shapes of one side | `[s1, s2]`, joining | R0 to R6 | |
 | a sibling no demand reaches | none | R0 to R5 | |
 | twins asked reader first | `[q0, q]`, twins. Exempt: cell | R0 to R5 | cells' duplicate completions: 116 sessions, REQUIRED above zero |

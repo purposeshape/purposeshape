@@ -74,6 +74,7 @@ One sequence of host calls is one schedule: `Executor::turn` runs every ready bo
 | `a_member_over_a_cell_over_an_input` | k, read only by the cell m, which the solve's member c1 reads; an input nothing reads | an inherited solve confirmed although something its views read outside them changed, here an input only a member's cone reads (contract 4.4, 6) |
 | `a_solve_under_a_scope_whose_run_declares_the_child_its_trials_read` | u, read only by the scope e above the solve (`toy::ScopeDeclaringByRun`, which the gate's cores register), whose run declares the cell c = 2u unless u is zero while its answer, its members, stays the same; an input nothing reads | an inherited solve confirmed although a node above it answered alike under its views while the children its run declared, which its trials read, were declared otherwise, newly or no longer (contract 4.4, 7.1; the store-validity review's counter-case of esc-10566-3) |
 | `an_opaque_view_opener_telling_whether_its_read_depended` | whether what the probe (`tests/eval_core/probe.rs`), an opaque view-opener, reads through its view depended on it: seen is a cell over u, which the view supposes, or over an input, reading 0 either way; an input nothing reads | a by-value reader of an opaque view-opener found where the opener read the same contents through its view but depended on it otherwise: a key past a read through a view without each item's dependence flag (contract 5.3, 2.3) |
+| `a_cell_over_a_slow_node` | n, which the slow node p reads and publishes an estimate of before its last step; an input nothing reads | a reader's result computed from a partial (contract 9) filed, and found where a fresh run gives another |
 | `a_solve_over_its_unknown_through_a_cell_or_directly` (version-bump walk only) | whether the solve's constraint is the cell c = u - 2, which runs under every trial, or u itself, which the trial supposes so no kind runs; an input nothing reads | a record applied by a core that registers another version of a kind that ran under its trials (contract 6, "What else the step holds"): the cell variant solves at 2 under the toy cell and at 1 under the negated one, and the direct variant's stored solve is found across the bump |
 
 ## Coverage record
@@ -120,6 +121,7 @@ Each of these was applied to the source as a scratch change, the command above w
 
 | Broken variant | Caught by |
 |---|---|
+| `Executor::show` ends each reader a display run showed with that outcome, filing it at the key its reads had reached (applied by #10574 on 2026-12-14 at its commit "feat: lookups joined to a run show its partial (10574 step-10)") | slow-node family: asked root/r on [n = 420], a core on that store answers root/r = 350 on [n = 300], where a core on an empty store answers 250 |
 | `Executor::withdraw` does not call `recorder::dropped` (what the fix of task 10879, `733c26f4be`, added: a node dropped after it depended counts as answered for its opener's record) | call's-child family, in one ask |
 | `step_check`: a member's content is not compared with the recorded one | call's-child and plain-cells families; at #10570's step-7 commit also the opaque view-opener, member-over-a-cell and run-declaring-scope families |
 | `step_check`: a declaration member is not compared | sibling-instances, roots and slots families |
@@ -216,7 +218,7 @@ Real fault or fault in the check:
 - **What a snapshot inherits, or how it is confirmed**: the inheriting walk's count must stay above zero in every family. A new reason to re-check or leave out an entry needs a family in which that reason changes between two snapshots.
 - **Cost**: each walk grows with the cube of a family's number of snapshots at N = 2, and the inheriting walk makes each session again for every snapshot, so it costs about as much as two settings of the store walk. Prefer a new family of four to eight snapshots over another varied input in an old one. Keep the gate run near its present time, and keep each wider test well under the heavy ceiling. One-ask sessions in the inheriting walk cost about a tenth as much, but leave seven of the nine families with nothing told purely from what was inherited.
 - **A new family** gets a test in `gate.rs` and one in `store_validity_wider.rs`, each calling `walked` with its extent, or `walked_across_a_version_bump` for a family about kind versions.
-- **A family with a toy shape** needs the toy kernel on the core (`toy::ungated`), which `gate.rs::toy_core` leaves out. `Session::store` already keeps shapes out of the store handed over, because a shape holds a thing inside the first core's resource.
+- **Every core of the walk is on the toy kernel** (`toy::ungated` in `gate.rs::core_with`, since #10574), which slow's last step needs; a family with a toy shape would need nothing more there. `Session::store` already keeps shapes out of the store handed over, because a shape holds a thing inside the first core's resource.
 
 ## Not covered
 
