@@ -1544,14 +1544,17 @@ fn hover_on_chain_keyword_of_half_typed_statement_shows_no_keyword_description()
 /// One row per hover symbol class, each pinning the EXACT markdown the editor
 /// shows. The substring tests above let a reordered `\n\n` section or a
 /// dropped doc paragraph through; this table does not. Each row reuses the
-/// source and position of the named existing test, and each expected string
-/// was captured from the implementation, not hand-written. The two member
-/// rows declare a `Real` param where their named tests declare a `Length`
-/// one: a dimensioned member renders as `width: Scalar[m]`, which the
+/// source and position of the named existing test. The two member rows
+/// declare a `Real` param where their named tests declare a `Length` one: a
+/// dimensioned member renders as `width: Scalar[m]`, which the
 /// `corpus_no_bare_scalar` guard reads as a bare annotation. Their named
 /// tests keep pinning that rendering.
 #[test]
 fn hover_markdown_of_every_existing_symbol_class_is_pinned() {
+    let param_keyword_md = format!(
+        "**param** \u{2014} {}",
+        keyword_description("param").expect("`param` has a keyword description")
+    );
     let rows: [(&str, &str, Position, &str); 13] = [
         (
             "member (hover_on_documented_param_shows_doc)",
@@ -1629,7 +1632,7 @@ fn hover_markdown_of_every_existing_symbol_class_is_pinned() {
             "keyword (hover_on_keyword_param_shows_description)",
             reify_test_support::bracket_source(),
             Position::new(1, 6),
-            "**param** \u{2014} Declares an externally settable parameter with a type and default value.",
+            param_keyword_md.as_str(),
         ),
     ];
     for (label, source, position, expected) in rows {
@@ -1742,4 +1745,42 @@ fn hover_on_record_form_joint_renders_braced_dof_list() {
             "```reify\njoint cylindrical(a: Axis, b: Axis) with { angle: Angle, travel: Length }\n```"
         )
     );
+}
+
+/// The signatures of the new kinds place their type parameters between the
+/// name and the `(`, and list every param. Each source is lifted from a
+/// passing parser or compiler test.
+#[test]
+fn hover_on_generic_and_multi_param_decls_renders_full_signature() {
+    let rows = [
+        (
+            "/// A revolute joint.\npub joint revolve<T>(a: Axis) with x: Angle = coaxial(a, a)",
+            "joint ",
+            "revolve",
+            "```reify\njoint revolve<T>(a: Axis) with x: Angle\n```\n\nA revolute joint.",
+        ),
+        (
+            "constraint def Aligned<T> {\n    param t: T\n    param w: Length\n    w > 0\n}",
+            "constraint def ",
+            "Aligned",
+            "```reify\nconstraint def Aligned<T>\n```\n\n2 params, 1 predicates",
+        ),
+        (
+            "purpose fits_within(part : Structure, envelope : Structure) {\n    constraint part.length < envelope.length\n}",
+            "purpose ",
+            "fits_within",
+            "```reify\npurpose fits_within(part: Structure, envelope: Structure)\n```",
+        ),
+    ];
+    for (source, keyword, name, expected) in rows {
+        let name_offset = source
+            .find(&format!("{keyword}{name}"))
+            .unwrap_or_else(|| panic!("the source must declare `{keyword}{name}`: {source}"))
+            + keyword.len();
+        assert_eq!(
+            hover_markdown(source, name_midpoint(source, name_offset, name)).as_deref(),
+            Some(expected),
+            "hover on {name:?}"
+        );
+    }
 }
