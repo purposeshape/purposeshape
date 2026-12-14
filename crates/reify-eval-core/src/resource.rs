@@ -76,7 +76,8 @@ impl Resources {
     /// made in `R` goes back to the thread that made it. The
     /// thread is marked with this core and `reach`, and so is each thing a
     /// section holds in `R`, so that a held thing read on a resource of
-    /// type `R` outside `reach` is refused there.
+    /// type `R` outside `reach` is refused there. The thread is named with
+    /// its core and `R`'s type name.
     ///
     /// # Panics
     ///
@@ -96,10 +97,13 @@ impl Resources {
         let reports = self.reports_in.clone();
         let mark = ResourceMark::new(self.core, *reach);
         let made = Arc::<ThingsMade>::default();
-        let thread = thread::spawn({
-            let made = Arc::clone(&made);
-            move || serve(mark, make, queued, reports, &made)
-        });
+        let thread = thread::Builder::new()
+            .name(format!("{} {}", self.core, type_name::<R>()))
+            .spawn({
+                let made = Arc::clone(&made);
+                move || serve(mark, make, queued, reports, &made)
+            })
+            .expect("failed to spawn thread");
         slot.insert(ResourceThread {
             jobs,
             thread,
