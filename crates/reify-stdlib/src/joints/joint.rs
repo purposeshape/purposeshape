@@ -166,7 +166,7 @@ pub(crate) enum JointParseError {
     AxesNotPerpendicular {
         dot: f64,
     },
-    ParentNotSingleDof {
+    ParentNotPrismaticOrRevolute {
         parent: JointKind,
     },
     Parent(Box<JointParseError>),
@@ -231,7 +231,7 @@ impl fmt::Display for JointParseError {
                 f,
                 "planar joint `axis_x` and `axis_y` must be perpendicular, got dot product {dot}"
             ),
-            JointParseError::ParentNotSingleDof { parent } => write!(
+            JointParseError::ParentNotPrismaticOrRevolute { parent } => write!(
                 f,
                 "coupling joint `parent` must be prismatic or revolute, got {}",
                 parent.as_str()
@@ -301,7 +301,11 @@ impl Joint {
                 let motion_dimension = match parent.kind() {
                     JointKind::Prismatic => DimensionVector::LENGTH,
                     JointKind::Revolute => DimensionVector::ANGLE,
-                    other => return Err(JointParseError::ParentNotSingleDof { parent: other }),
+                    other => {
+                        return Err(JointParseError::ParentNotPrismaticOrRevolute {
+                            parent: other,
+                        });
+                    }
                 };
                 Joint::Coupling {
                     parent: Box::new(parent),

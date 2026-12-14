@@ -572,13 +572,13 @@ fn a_coupling_parent_must_be_a_well_formed_prismatic_or_revolute() {
     let cases = [
         (
             coupling_over_prismatic(),
-            JointParseError::ParentNotSingleDof {
+            JointParseError::ParentNotPrismaticOrRevolute {
                 parent: JointKind::Coupling,
             },
         ),
         (
             fixed(),
-            JointParseError::ParentNotSingleDof {
+            JointParseError::ParentNotPrismaticOrRevolute {
                 parent: JointKind::Fixed,
             },
         ),
@@ -689,7 +689,7 @@ fn every_parse_error_names_its_kind_or_field_when_displayed() {
             ["axis", "Vector"],
         ),
         (
-            JointParseError::ParentNotSingleDof {
+            JointParseError::ParentNotPrismaticOrRevolute {
                 parent: JointKind::Fixed,
             },
             ["parent", "fixed"],
