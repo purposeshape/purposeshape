@@ -666,6 +666,188 @@ class TestLiveCheckout(EngineCase):
             self.assertGreaterEqual(counts[key], floor, f"{key} below its floor: {result.stdout}")
 
 
+SECOND_NS = 10**9
+SOURCE_NS = 1_700_000_000 * SECOND_NS
+FRESH_NS = SOURCE_NS + 10 * SECOND_NS
+LATER_NS = SOURCE_NS + 20 * SECOND_NS
+UNIT_DIR = "consol/tests/harness_a"
+UNIT_MAIN = f"{UNIT_DIR}/main.rs"
+UNIT_MEMBER = f"{UNIT_DIR}/m.rs"
+UNIT_SOURCES = (UNIT_MAIN, UNIT_MEMBER)
+
+
+def set_mtime(path: Path, ns: int) -> None:
+    os.utime(path, ns=(ns, ns))
+
+
+def write_dep_info(
+    target: Path, unit: str, prerequisites, *, digest="0000000000000001", mtime_ns=FRESH_NS, closed=None
+) -> Path:
+    """A rustc-shaped <target>/debug/deps/<unit>-<digest>.d: the .d's own rule, the output's mirror rule,
+    one empty rule per prerequisite (only the first `closed` of them, as a mid-write file is cut), then an
+    env-dep comment; its mtime set to mtime_ns."""
+    deps = target / "debug" / "deps"
+    deps.mkdir(parents=True, exist_ok=True)
+    dep_info = deps / f"{unit}-{digest}.d"
+    listed = " ".join(prerequisites)
+    closing = prerequisites if closed is None else prerequisites[:closed]
+    lines = [f"{dep_info}: {listed}", "", f"{deps / f'{unit}-{digest}'}: {listed}", ""]
+    lines += [f"{prerequisite}:" for prerequisite in closing]
+    if closed is None:
+        lines += ["", "# env-dep:CARGO_PKG_NAME=consol"]
+    dep_info.write_text("\n".join(lines) + "\n")
+    set_mtime(dep_info, mtime_ns)
+    return dep_info
+
+
+def dep_info_fail(reason: str, file: str, unit: str = "harness_a", dep_info: str | None = None) -> str:
+    detail = "" if dep_info is None else f" dep_info={dep_info}"
+    return f"HARNESS_LAYOUT FAIL crate=consol unit={unit} file={file} reason={reason}{detail}"
+
+
+class DepInfoCase(EngineCase):
+    """A one-unit `consol` workspace whose sources are all stamped SOURCE_NS, with an ignored target/."""
+
+    def fixture(self, files=()) -> FixtureRepo:
+        repo = FixtureRepo.create(
+            self.scratch.resolve(),
+            {"consol": package_manifest("consol", autotests=False, tests=CONSOL_ENTRIES)},
+            (*CONSOL_FILES, UNIT_MEMBER),
+        )
+        repo.write(UNIT_MAIN, "mod m;\n")
+        repo.write(".gitignore", "/target\n")
+        for path, text in files:
+            repo.write(path, text)
+        repo.commit("unit sources")
+        for path in (repo.root / "consol").rglob("*"):
+            if path.is_file():
+                set_mtime(path, SOURCE_NS)
+        return repo
+
+    def target(self, repo: FixtureRepo) -> Path:
+        return repo.root / "target"
+
+    def layout(self, repo: FixtureRepo, subcommand: str = "check-dep-info") -> subprocess.CompletedProcess:
+        result = repo.engine(subcommand, "--target-dir", self.target(repo))
+        self.assert_grammar(result)
+        return result
+
+    def dep_info_rel(self, dep_info: Path, repo: FixtureRepo) -> str:
+        return dep_info.relative_to(repo.root).as_posix()
+
+    def assert_clean(self, result: subprocess.CompletedProcess) -> None:
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.fail_lines(result), [])
+        self.assertEqual(summary_counts(result.stdout)["violations"], 0, result.stdout)
+
+
+class TestDepInfo(DepInfoCase):
+    """BT7-BT9: check-dep-info locates each harness unit's newest complete dep-info and proves it fresh."""
+
+    def test_a_fresh_dep_info_listing_every_member_passes(self):
+        repo = self.fixture()
+        write_dep_info(self.target(repo), "harness_a", UNIT_SOURCES)
+        result = self.layout(repo)
+        self.assert_clean(result)
+        counts = summary_counts(result.stdout)
+        self.assertEqual((counts["units"], counts["measured"]), (1, 1), result.stdout)
+
+    def assert_missing(self, result: subprocess.CompletedProcess) -> None:
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertEqual(self.fail_lines(result), [dep_info_fail("dep-info-missing", UNIT_MAIN)])
+        self.assertNotIn("HARNESS_LAYOUT PASS ", result.stdout)
+        self.assertNotIn("SKIP", result.stdout + result.stderr)
+        hints = [line for line in result.stderr.splitlines() if line.startswith("[hint] dep-info-missing:")]
+        self.assertEqual(len(hints), 1, result.stderr)
+        self.assertIn("cargo nextest run --no-run -p", hints[0])
+        self.assertEqual(summary_counts(result.stdout)["measured"], 0, result.stdout)
+
+    def test_bt9_an_absent_target_dir_is_dep_info_missing(self):
+        self.assert_missing(self.layout(self.fixture()))
+
+    def test_bt9_an_empty_target_dir_is_dep_info_missing(self):
+        repo = self.fixture()
+        (self.target(repo) / "debug" / "deps").mkdir(parents=True)
+        self.assert_missing(self.layout(repo))
+
+    def test_a_newer_dep_info_of_another_root_is_not_the_units(self):
+        repo = self.fixture()
+        write_dep_info(self.target(repo), "harness_a", UNIT_SOURCES, digest="0000000000000001")
+        write_dep_info(
+            self.target(repo), "harness_a", ("consol/tests/harness_a.rs",), digest="0000000000000002",
+            mtime_ns=LATER_NS,
+        )
+        self.assert_clean(self.layout(repo))
+
+    def test_a_newer_incomplete_dep_info_is_skipped(self):
+        repo = self.fixture()
+        write_dep_info(self.target(repo), "harness_a", UNIT_SOURCES, digest="0000000000000001")
+        write_dep_info(
+            self.target(repo), "harness_a", (*UNIT_SOURCES, f"{UNIT_DIR}/gone.rs"),
+            digest="0000000000000002", mtime_ns=LATER_NS, closed=1,
+        )
+        self.assert_clean(self.layout(repo))
+
+    def test_relative_and_absolute_in_root_prerequisites_are_normalised(self):
+        common = "consol/tests/common/x.rs"
+        repo = self.fixture(files=((UNIT_MAIN, 'mod m;\n#[path = "../common/x.rs"]\nmod x;\n'), (common, "")))
+        write_dep_info(
+            self.target(repo), "harness_a",
+            (UNIT_MAIN, f"{repo.root}/{UNIT_MEMBER}", f"{UNIT_DIR}/../common/x.rs"),
+        )
+        self.assert_clean(self.layout(repo))
+
+    def test_a_listed_file_that_does_not_exist_is_dep_info_missing_file(self):
+        repo = self.fixture()
+        gone = f"{UNIT_DIR}/gone.rs"
+        dep_info = write_dep_info(self.target(repo), "harness_a", (*UNIT_SOURCES, gone))
+        result = self.layout(repo)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertEqual(
+            self.fail_lines(result),
+            [dep_info_fail("dep-info-missing-file", gone, dep_info=self.dep_info_rel(dep_info, repo))],
+        )
+
+    def test_bt7_stale_beats_undeclared(self):
+        repo = self.fixture(files=((f"{UNIT_DIR}/extra.rs", ""),))
+        dep_info = write_dep_info(self.target(repo), "harness_a", UNIT_SOURCES)
+        set_mtime(repo.root / UNIT_MEMBER, LATER_NS)
+        result = self.layout(repo)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertEqual(
+            self.fail_lines(result),
+            [dep_info_fail("dep-info-stale", UNIT_MEMBER, dep_info=self.dep_info_rel(dep_info, repo))],
+        )
+        self.assertNotIn("undeclared-member", result.stdout)
+
+    def test_a_newer_data_prerequisite_is_not_stale(self):
+        data = f"{UNIT_DIR}/data.ri"
+        repo = self.fixture(files=((data, "part p {}\n"),))
+        write_dep_info(self.target(repo), "harness_a", (*UNIT_SOURCES, data))
+        set_mtime(repo.root / data, LATER_NS)
+        self.assert_clean(self.layout(repo))
+
+    def test_bt8_each_tracked_member_absent_from_dep_info_is_undeclared(self):
+        orphan, gated = f"{UNIT_DIR}/orphan.rs", f"{UNIT_DIR}/gated.rs"
+        repo = self.fixture(files=((UNIT_MAIN, "mod m;\n#[cfg(any())]\nmod gated;\n"), (orphan, ""), (gated, "")))
+        write_dep_info(self.target(repo), "harness_a", UNIT_SOURCES)
+        result = self.layout(repo)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertEqual(
+            sorted(self.fail_lines(result)),
+            sorted(dep_info_fail("undeclared-member", path) for path in (orphan, gated)),
+        )
+        hints = [line for line in result.stderr.splitlines() if line.startswith("[hint] undeclared-member:")]
+        self.assertEqual(len(hints), 1, result.stderr)
+        self.assertIn("#![cfg(", hints[0])
+
+    def test_an_untracked_file_under_the_unit_dir_is_not_a_member(self):
+        repo = self.fixture()
+        repo.write(f"{UNIT_DIR}/scratch.rs", "")
+        write_dep_info(self.target(repo), "harness_a", UNIT_SOURCES)
+        self.assert_clean(self.layout(repo))
+
+
 PLANNER = ("/usr/bin/python3", "-I", "-B", "scripts/verify.py")
 PLANNED_ROLES = {"task", "merge", "background", "offline"}
 ENGINE_PATH = "scripts/harness_layout.py"
