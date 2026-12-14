@@ -83,10 +83,6 @@ pub fn trait_registry<'p>(env: &DefEnv<'p>) -> TraitRegistry<'p> {
 }
 
 impl<'p> TraitRegistry<'p> {
-    pub fn by_name(&self) -> &HashMap<String, &'p CompiledTrait> {
-        &self.by_name
-    }
-
     pub fn into_by_name(self) -> HashMap<String, &'p CompiledTrait> {
         self.by_name
     }

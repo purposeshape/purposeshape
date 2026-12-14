@@ -167,15 +167,16 @@ fn stdlib_identity_survives_the_import_tier_copy() {
         }
     }
     let env = DefEnv::from_program(&program);
+    let bound_by_name = trait_registry(&env).into_by_name();
     for target in StdlibTrait::ALL {
         let prelude_instance = load_stdlib()
             .iter()
             .find(|m| m.path.to_dotted() == target.declaring_module())
             .and_then(|m| m.trait_defs.iter().find(|t| t.name == target.name()))
             .unwrap_or_else(|| panic!("precondition: the prelude declares {target:?}"));
-        let bound = env
-            .traits()
-            .find(|t| t.name == target.name())
+        let bound = bound_by_name
+            .get(target.name())
+            .copied()
             .unwrap_or_else(|| panic!("precondition: {target:?} is bound"));
         assert!(
             !std::ptr::eq(bound, prelude_instance),
@@ -274,7 +275,7 @@ fn refinement_cycle_terminates() {
         "an A⇄B cycle that never reaches Output must return false"
     );
     assert!(
-        satisfies_trait_bound(&bounds(&["A"]), "B", registry.by_name()),
+        satisfies_trait_bound(&bounds(&["A"]), "B", &registry.into_by_name()),
         "the cycle member B is reachable from A"
     );
 

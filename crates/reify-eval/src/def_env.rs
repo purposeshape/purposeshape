@@ -84,17 +84,9 @@ impl<'p> DefEnv<'p> {
         self.root.entry().templates.iter().chain(imported)
     }
 
-    /// The bound traits, in precedence order: the trait lattice every
-    /// conformance check walks.
-    pub fn traits(&self) -> impl Iterator<Item = &'p CompiledTrait> {
-        self.traits_with_declaring_module()
-            .into_iter()
-            .map(|(definition, _)| definition)
-    }
-
     /// Each bound trait with the path of the module declaring it, in
     /// precedence order. The entry's own traits are declared by the entry.
-    pub fn traits_with_declaring_module(&self) -> Vec<(&'p CompiledTrait, &'p ModulePath)> {
+    pub(crate) fn traits_with_declaring_module(&self) -> Vec<(&'p CompiledTrait, &'p ModulePath)> {
         let entry = &self.root.entry().path;
         program_scope::bind_program::<CompiledTrait>(self.root, self.prelude)
             .winning_candidates()

@@ -8752,7 +8752,7 @@ impl Engine {
             let governance = governing_objective(&module.templates, &containment);
             // α (task #5188): objective/constraint-position structural-query
             // expansion registry — built identically to eval()'s
-            // `sq_trait_registry` (`DefEnv::traits`) so both paths hand the
+            // `sq_trait_registry` (`crate::trait_registry`) so both paths hand the
             // solver byte-identical expanded exprs. Borrows only &'static
             // prelude + &module, never self, so it lives across
             // the &mut self resolution loop below without a borrow clash.
