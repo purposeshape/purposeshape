@@ -244,6 +244,7 @@ scripts/drop-canon-invocation-files.py  tests/infra/test_hooks_armed_guard.sh
 # Task 11508: scripts/seed_timing_record.py, the codec of the REIFY_SEED_TIMING
 # record seed-warm-lane.sh writes on stderr at the end of every successful seed,
 # pinned by a .py suite behind a thin .sh wrapper.
+scripts/seed_timing_record.py    tests/infra/test_seed_timing_record.sh
 tests/infra/test_seed_timing_record.py    tests/infra/test_seed_timing_record.sh
 # Task 11573: canon_cache_fixture.py's shared helpers (process_gone's reap
 # race), pinned by a .py suite behind a thin .sh wrapper. An edit to the fixture
