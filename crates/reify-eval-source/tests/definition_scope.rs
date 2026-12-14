@@ -504,3 +504,25 @@ fn a_trait_defaults_self_stands_at_the_structure_it_is_given_to() {
         errors(&output)
     );
 }
+
+#[test]
+fn a_defaulted_call_reads_the_default_in_the_module_that_wrote_the_function() {
+    let main = "module main\n\
+                import lib\n\
+                structure def Foo { let area = 1mm * 1mm }\n\
+                structure def Asm {\n    \
+                    let x = total()\n    \
+                    let y = total(3mm * 3mm)\n\
+                }\n";
+    let lib = "module lib\n\
+               pub structure def Foo { pub let area = 2mm * 2mm }\n\
+               pub fn total(a : Area = Foo().area) -> Area { a }\n";
+    let (_dir, entry) = two_files(main, lib);
+    let output = lowered(&entry, main);
+    assert!(
+        errors(&output).is_empty(),
+        "`total`'s default is lib's text, where `Foo` is lib's, whose `area` is a `pub let`; \
+         it is not `x`'s text: {:#?}",
+        errors(&output)
+    );
+}

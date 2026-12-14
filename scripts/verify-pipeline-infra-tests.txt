@@ -241,6 +241,23 @@ scripts/drop-canon-invocation-files.py  tests/infra/test_target_per_lane_indepen
 scripts/drop-canon-invocation-files.py  tests/infra/test_tree_sitter_stale_run_eviction.sh
 scripts/drop-canon-invocation-files.py  tests/infra/test_verify_ledger_lane_seed.sh
 scripts/drop-canon-invocation-files.py  tests/infra/test_hooks_armed_guard.sh
+# Task 11508: scripts/seed_timing_record.py, the codec of the REIFY_SEED_TIMING
+# record seed-warm-lane.sh writes on stderr at the end of every successful seed,
+# pinned by a .py suite behind a thin .sh wrapper. Its SeedEmitsOneRecord class
+# runs the REAL seed (and so the dropper after its clone) through the shared
+# seed harness, and joins each record to the lane seed stamp verify-ledger.py
+# writes. The pool's build root differs from each lane, so that real seed also
+# runs the dep-info relocation (relocate-depinfo-paths.py, and the codec it
+# imports) after its clone, fail-closed.
+scripts/seed_timing_record.py    tests/infra/test_seed_timing_record.sh
+tests/infra/test_seed_timing_record.py    tests/infra/test_seed_timing_record.sh
+scripts/seed-warm-lane.sh    tests/infra/test_seed_timing_record.sh
+tests/infra/seed_warm_lane_harness.py    tests/infra/test_seed_timing_record.sh
+tests/infra/refresh_warm_base_harness.py    tests/infra/test_seed_timing_record.sh
+scripts/drop-canon-invocation-files.py    tests/infra/test_seed_timing_record.sh
+scripts/verify-ledger.py    tests/infra/test_seed_timing_record.sh
+scripts/relocate-depinfo-paths.py    tests/infra/test_seed_timing_record.sh
+scripts/cargo_depinfo.py    tests/infra/test_seed_timing_record.sh
 # Task 11573: canon_cache_fixture.py's shared helpers (process_gone's reap
 # race), pinned by a .py suite behind a thin .sh wrapper. An edit to the fixture
 # also selects every suite that imports it.
@@ -752,6 +769,8 @@ crates/reify-build-utils/native-deps.toml  tests/infra/test_verify_ld_library_pa
 # resolver-only edit is the other half of the same contract (Part A).
 scripts/setup-dev.sh                    tests/infra/test_host_global_unit_pinning.sh
 scripts/lib_main_checkout.sh            tests/infra/test_host_global_unit_pinning.sh
+# Task 9318: the resolver strips the scrub lib's set, so a change to that set changes what Part A's A7 sweeps.
+scripts/lib_git_env_scrub.sh            tests/infra/test_host_global_unit_pinning.sh
 
 # Task 6864: the SECOND host-global unit generator, install_boot_unit() in
 # scripts/setup-agent-cache-redirect.sh, migrated onto the same shared resolver.
@@ -1246,15 +1265,14 @@ tests/infra/cargo_metadata_replay.py    tests/infra/test_verify_executor_contrac
 tests/infra/cargo_metadata_replay.py    tests/infra/test_verify_plan_structure.sh
 
 # S18 ζ (#9112; PRD verify-structured-plan-and-role-table D8, D13): the plan-cases member, which
-# holds the premises the retired plan-parity members (#9098, #9099) checked. Its own .py, the
-# helpers it imports and the ledger whose classify it reads select its wrapper; scripts/verify.sh,
+# holds the premises the retired plan-parity members (#9098, #9099) checked. Its own .py and the
+# helpers it imports select its wrapper; scripts/verify.sh,
 # scripts/verify.py and the package modules select it through their tests/infra/test_verify_*.sh rows.
 tests/infra/test_verify_plan_cases.py    tests/infra/test_verify_plan_cases.sh
 tests/infra/verify_scenarios.py    tests/infra/test_verify_plan_cases.sh
 tests/infra/scope_record_harness.py    tests/infra/test_verify_plan_cases.sh
 tests/infra/tree_under_test.py    tests/infra/test_verify_plan_cases.sh
 tests/infra/verify_ledger_env.py    tests/infra/test_verify_plan_cases.sh
-scripts/verify-ledger.py    tests/infra/test_verify_plan_cases.sh
 # The plan-model unit member: its own .py and the helpers it imports, the clone harness included,
 # select its wrapper; the package modules select it through their tests/infra/test_verify_*.sh rows.
 tests/infra/test_verify_plan_model.py    tests/infra/test_verify_plan_model.sh
@@ -1263,6 +1281,8 @@ tests/infra/tree_under_test.py    tests/infra/test_verify_plan_model.sh
 tests/infra/verify_ledger_env.py    tests/infra/test_verify_plan_model.sh
 scripts/reify_verify/plan.py    tests/infra/test_verify_*.sh
 scripts/reify_verify/plan.py    tests/infra/test_verify_policy.sh
+scripts/reify_verify/phase.py    tests/infra/test_verify_*.sh
+scripts/reify_verify/phase.py    tests/infra/test_verify_policy.sh
 scripts/reify_verify/render.py    tests/infra/test_verify_*.sh
 scripts/reify_verify/render.py    tests/infra/test_verify_policy.sh
 scripts/reify_verify/build.py    tests/infra/test_verify_*.sh
@@ -1326,6 +1346,8 @@ scripts/reify_verify/sweep.py    tests/infra/test_verify_*.sh
 scripts/reify_verify/sweep.py    tests/infra/test_verify_policy.sh
 scripts/reify_verify/journal.py    tests/infra/test_verify_*.sh
 scripts/reify_verify/journal.py    tests/infra/test_verify_policy.sh
+scripts/reify_verify/journalplan.py    tests/infra/test_verify_*.sh
+scripts/reify_verify/journalplan.py    tests/infra/test_verify_policy.sh
 scripts/reify_verify/confirm.py    tests/infra/test_verify_*.sh
 scripts/reify_verify/confirm.py    tests/infra/test_verify_policy.sh
 # B5's semaphore half (test_verify_policy.py's TestSemaphoreExemption) pins the lib's role contract
@@ -1371,6 +1393,8 @@ tests/infra/test_verify_sandbox_inventory.py    tests/infra/test_verify_sandbox_
 tests/infra/verify_ledger_env.py    tests/infra/test_verify_sandbox_inventory.sh
 tests/infra/copy_list_preflight_lib.sh    tests/infra/test_verify_sandbox_inventory.sh
 tests/infra/copy_list_preflight_lib.sh    tests/infra/test_copy_list_preflight.sh
+# Task 9318: the pinning suite's _copy_resolver derives the resolver's Part B/C copy set from that lib's derive_source_closure.
+tests/infra/copy_list_preflight_lib.sh    tests/infra/test_host_global_unit_pinning.sh
 # It holds every sandbox inventory path to the guard's full gate, so the guard and its manifest select it.
 scripts/verify-pipeline-guard.sh     tests/infra/test_verify_sandbox_inventory.sh
 scripts/verify-pipeline-paths.txt    tests/infra/test_verify_sandbox_inventory.sh
@@ -1423,3 +1447,7 @@ scripts/lock-charter-guard.sh    tests/infra/test_lock_charter_*.sh
 scripts/harness_layout.py                tests/infra/test_harness_layout.sh
 tests/infra/harness-layout-lib.sh        tests/infra/test_harness_layout.sh
 .config/nextest.toml                     tests/infra/test_harness_layout.sh
+# Task 7335: reify-jobserver.service's one rendering site is setup-dev.sh's library block, which the redeploy script sources and test_redeploy_jobserver_unit.py pins.
+scripts/redeploy-jobserver-unit.sh            tests/infra/test_redeploy_jobserver_unit.sh
+scripts/setup-dev.sh                          tests/infra/test_redeploy_jobserver_unit.sh
+tests/infra/test_redeploy_jobserver_unit.py   tests/infra/test_redeploy_jobserver_unit.sh

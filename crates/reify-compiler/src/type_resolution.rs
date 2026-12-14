@@ -255,6 +255,14 @@ impl Drop for EnumShadowScope {
     }
 }
 
+/// Whether a user enum (local or imported) shadows `name` in the
+/// [`EnumShadowScope`] installed now; `false` outside one. The one reader of
+/// [`RESOLUTION_SHADOWING_ENUM_NAMES`]: the resolver override and conformance's
+/// shadowed-obligation check ask through here, so both see the same set.
+pub(crate) fn is_shadowing_enum_name(name: &str) -> bool {
+    RESOLUTION_SHADOWING_ENUM_NAMES.with(|s| s.borrow().contains(name))
+}
+
 thread_local! {
     /// Alias registry entries currently being re-resolved by the DEFERRED
     /// use-site arm of [`resolve_type_expr_with_aliases_kinded`] (task 6259).
@@ -2154,7 +2162,7 @@ pub(crate) fn resolve_type_expr_with_aliases(
 /// the membership half of step 4 of [`resolve_entity_name_with_shadowing`],
 /// whose doc says why each conjunct exists.
 fn names_shadowing_enum(name: &str, type_args: &[reify_ast::TypeExpr]) -> bool {
-    type_args.is_empty() && RESOLUTION_SHADOWING_ENUM_NAMES.with(|s| s.borrow().contains(name))
+    type_args.is_empty() && is_shadowing_enum_name(name)
 }
 
 /// Resolve a type NAME against all four entity namespaces, applying the
@@ -7520,9 +7528,9 @@ mod tests {
             &HashSet::new(),
         );
         assert!(
-            !matches!(result, Some(Type::Enum(_))),
-            "an applied `Result<Length>` must NOT short-circuit to Type::Enum — the \
-             generic-enum Applied path depends on this staying unresolved here; got {result:?}"
+            result.is_none(),
+            "an applied `Result<Length>` must stay unresolved here — the generic-enum \
+             Applied path in entity.rs depends on it; got {result:?}"
         );
 
         // (b) structure-with-args shape: the existing Applied arm still wins.

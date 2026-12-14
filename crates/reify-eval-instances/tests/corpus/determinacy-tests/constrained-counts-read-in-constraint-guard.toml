@@ -1,0 +1,10 @@
+tests = "a parameter read only in a constraint's guard is constrained where that guard holds: the guard is part of what the constraint can read."
+rule = "PRD D3, with Leo's ruling of 2026-12-13 (esc-11507-2): a constraint's guard is part of what it can read, its own guard's reads and those of the groups enclosing it included; readings B7."
+provenance = "esc-11507-2, the model the ruling was given on. The question was raised by the architect of #10661 ρ (esc-10661-1), whose built relation already counted a guard's reads."
+needs = ["instance", "guard", "state-tests"]
+answer_basis = "stated: PRD D3 with the ruling of 2026-12-13 (readings B7). `p` is 5 mm, so the guard `p > 0mm` holds and the constraint is present. Its expression reads only `w`, but its guard reads `p`, so it can read `p`, and `constrained(p)` is true. A reading in which a guard's read did not count would give false, since no other constraint reads `p`. A guarded constraint is an implication that truly restricts `p`: with `w` = 1 mm it holds only for `p <= 0mm`."
+today = "read in code, not run: the old engine's `constrained(x)` is true only for a cell that is `auto` or provisional (`DeterminacyPredicateKind::Constrained` in `crates/reify-expr/src/lib.rs`), so `Bracket.c` is false today."
+
+[[expect]]
+path = "Bracket.c"
+value = "true"

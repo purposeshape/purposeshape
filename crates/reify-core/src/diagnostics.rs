@@ -195,6 +195,27 @@ pub enum DiagnosticCode {
     /// Origin: `crates/reify-compiler/src/conformance` (forward-completeness; not yet wired).
     /// Reserved for the conformance-checker producer that emits "type mismatch for trait member …".
     TypeMismatchForTraitMember,
+    /// Origin: `crates/reify-compiler/src/conformance/shadowed_obligation.rs`.
+    ///
+    /// Canonical message form:
+    /// `"structure '<S>' cannot conform to trait '<T>': member '<m>' must have
+    /// structure type '<N>' from module '<M>', but enum '<N>' declared in this
+    /// module shadows that name; rename the local enum"`. When no prelude module
+    /// declares `<N>`, the `from module '<M>'` clause reads `declared outside
+    /// this module`.
+    ///
+    /// Emitted as a `Severity::Error` when conformance checks a value-bearing
+    /// trait obligation (requirement or default, param or let) whose declared
+    /// type is structure `<N>`, and a module-local enum `<N>` shadows that name,
+    /// so no conformer can meet it without renaming the enum (PRD
+    /// `docs/prds/v0_6/enum-shadow-coherence.md` §5 C2). It REPLACES
+    /// `TypeMismatchForTraitMember` / `MissingRequiredMember` for that
+    /// obligation: one Error per (structure, member). The primary label sits at
+    /// the conforming structure; a secondary label marks the local enum
+    /// declaration when this module declares it.
+    ///
+    /// The PRD-prose mnemonic for this code is `E_SHADOWED_NAME_TRAIT_OBLIGATION`.
+    ShadowedNameTraitObligation,
     /// Origin: `crates/reify-compiler/src/conformance` (forward-completeness; not yet wired).
     /// Reserved for the conformance-checker producer that emits "type does not conform to trait …".
     TypeNotConformingToTrait,
@@ -715,6 +736,21 @@ pub enum DiagnosticCode {
     ///
     /// The PRD-prose mnemonic for this code is `W_DEFINITION_COLLISION`.
     DefinitionCollision,
+    /// Origin: `crates/reify-compiler/src/program.rs` (`CompiledProgram`'s
+    /// field-name check).
+    /// Emitted as an `Error` when two modules of a program's evaluated field
+    /// set (the entry and every import-tier unit) declare a field of one name:
+    /// evaluation keys a field by its bare name, so the program cannot hold
+    /// both.
+    ///
+    /// Canonical message form:
+    /// `"field '<name>' is declared in both '<first module>' and '<second module>'; a program's fields share one namespace when it is evaluated, so rename one of them"`.
+    ///
+    /// One label: the prelude sentinel span (`"duplicate program field"`),
+    /// since a compiled field carries no span.
+    ///
+    /// The PRD-prose mnemonic for this code is `E_DUPLICATE_PROGRAM_FIELD`.
+    DuplicateProgramField,
     /// Origin: `crates/reify-compiler/src/entity.rs` (trait_bound iteration).
     /// Canonical message form:
     /// `"geometry trait '<TraitName>' on '<EntityName>' is treated as a user assertion; runtime conformance check is suppressed"`.
@@ -4860,6 +4896,26 @@ pub enum DiagnosticCode {
     /// (illustrative, per `docs/prds/v0_6/data-carrying-enums.md` §11 Q1 —
     /// codes are tactical; this one is additive to the three illustrative codes).
     VariantDuplicateField,
+    /// Origin: `crates/reify-compiler/src/variant_construct.rs` — brace-form
+    ///          variant-head resolution under a binding annotation (task #8879).
+    /// Severity: `Error` (set at the construction site in the variant checker).
+    ///
+    /// Emitted when a brace-form variant construction `Variant { ... }` is the
+    /// value of a binding whose annotation names an enum that does not declare
+    /// the variant, e.g. `let p : A = W { x: 1mm }` where only `B` declares
+    /// `W`. The annotation decides the enum, so the construction is rejected
+    /// rather than silently building a different enum that happens to declare
+    /// the variant. The construction is poisoned, so the binding site reports
+    /// no second type mismatch.
+    /// Canonical message form:
+    /// `"variant '<variant>' is not declared by enum '<enum>', the binding's annotated type"`.
+    ///
+    /// See also: `VariantMissingField`, `VariantUnknownField`,
+    /// `VariantPayloadType`, and `VariantDuplicateField` (the construction
+    /// field-set / type checks, which run once the head has resolved).
+    ///
+    /// The PRD-prose mnemonic for this code is `E_VARIANT_NOT_IN_ANNOTATED_ENUM`.
+    VariantNotInAnnotatedEnum,
     /// Origin: `crates/reify-compiler/src/expr.rs` — named-field enum-variant
     ///          match pattern field-set check (task ε #3944).
     /// Severity: `Error` (set at the match-arm site in the pattern compiler).

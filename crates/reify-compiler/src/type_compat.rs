@@ -1,7 +1,10 @@
 //! Implicit-conversion predicates deciding whether a type is accepted where another is declared.
 
 use reify_core::Type;
-use reify_core::overload::{type_carries_trait_object, type_carries_type_param};
+use reify_core::overload::{
+    eq_modulo_placeholders, slot_matches_exact_tier, type_carries_trait_object,
+    type_carries_type_param,
+};
 use reify_ir::EnumDef;
 
 use crate::operator_typing::is_orderable_scalar;
@@ -79,8 +82,11 @@ pub fn implicitly_converts_to(from: &Type, to: &Type) -> bool {
         return true;
     }
 
-    // Identity: same type always converts to itself.
-    if from == to {
+    // Identity: same type always converts to itself. An R1 placeholder slot
+    // is an unknown, so it matches any type there: `eq_modulo_placeholders` is
+    // the placeholder-aware identity relation (PRD §4 step 5), not a ladder
+    // tier.
+    if eq_modulo_placeholders(from, to) {
         return true;
     }
 
@@ -188,7 +194,8 @@ pub fn implicitly_converts_to(from: &Type, to: &Type) -> bool {
 ///
 /// Returns `true` when `arg_ty` can be used where `param_ty` is declared, under
 /// any of the following rules:
-/// - **Identity**: `param_ty == arg_ty` (delegated to `implicitly_converts_to`).
+/// - **Identity**: placeholder-aware equality, `eq_modulo_placeholders`
+///   (delegated to `implicitly_converts_to`).
 /// - **Int→Real widening**: whole-number literals parse as `Int` and must be
 ///   accepted where `Real` is annotated (e.g. `let x : Real = 42` at
 ///   `conformance.rs:591`).
@@ -274,7 +281,7 @@ pub fn type_compatible(param_ty: &Type, arg_ty: &Type) -> bool {
     // would violate the one-directional PRD D3 requirement.
     //
     // Identity (AnySelector vs AnySelector) is already covered by
-    // `implicitly_converts_to`'s `from == to` short-circuit below.
+    // `implicitly_converts_to`'s `eq_modulo_placeholders` short-circuit below.
     if matches!((param_ty, arg_ty), (Type::AnySelector, Type::Selector(_))) {
         return true;
     }
@@ -285,65 +292,81 @@ pub fn type_compatible(param_ty: &Type, arg_ty: &Type) -> bool {
     false
 }
 
-/// Enum-base compatibility for a (already type-arg-substituted) generic-enum
-/// payload field type against a supplied, D1/F-Mono-erased enum value type
-/// (task γ #4031, PRD §5 D3 conservative-skip / recursive-field tolerance).
+/// Whether a value of enum type `supplied` is accepted where the enum type `declared` is
+/// expected (PRD docs/prds/v0_6/generic-enum-type-arg-retention.md §7 C-2). Callers are
+/// the variant-payload check in `variant_construct.rs` and the ctor-conformance enum arm
+/// in `type_acceptance.rs`.
 ///
-/// Under erasure (§7.1: "resolved args live only in the per-site substitution
-/// map, never on the persisted `Type` or `Value`"), a constructed
-/// enum-variant value's `result_type` is ALWAYS the bare `Type::Enum(name)` —
-/// it never carries type args, even when the enum is generic. So a
-/// recursive/applied payload field — e.g. `left: Tree<T>`, declared
-/// `Type::Applied { name: "Tree", args: [TypeParam("T")] }` and substituted to
-/// a CONCRETE `Type::Applied { "Tree", [Length] }` by a pinned annotation —
-/// supplied a constructed `Leaf { .. }` child (`result_type = Type::Enum("Tree")`)
-/// would spuriously fail raw [`type_compatible`], which has no Applied-vs-Enum
-/// rule.
+/// Both sides must denote the same declared enum ([`base_enum_name`]). A type that
+/// denotes no enum makes the answer `false`; callers keep their own fallbacks for it.
 ///
-/// Returns `true` when `declared` is enum-shaped (`Type::Enum(n)` or
-/// `Type::Applied { name: n, .. }` where `n` names a declared enum in
-/// `enum_defs`) and `supplied` is `Type::Enum(n)` of the SAME base name `n`.
-/// A differing base name (a genuine cross-enum mismatch) returns `false`,
-/// unchanged from today. Type-ARG agreement for enum-typed payload fields is
-/// the job of the inference/pin passes in `compile_variant_construct`, not
-/// this predicate — it only tolerates the erasure gap, it does not re-check
-/// args.
+/// When both sides spell their generic arguments (`Type::Applied`), the arities must
+/// agree and every argument pair must be compatible. A pair is compatible when:
+/// - either side is `Type::Error` (anti-cascade);
+/// - either side carries a type parameter: an R1 unbound placeholder
+///   ([`Type::unbound_placeholder`]) or a user `T` is unknown here, never a mismatch;
+/// - the pair is itself enum-compatible under this predicate, so the bare-name
+///   tolerance below holds at any depth;
+/// - or it passes [`type_compatible`].
 ///
-/// Bare `Type::Enum(n)` vs `Type::Enum(n)` (a non-generic recursive enum) is
-/// already handled by `type_compatible`'s identity short-circuit; this helper
-/// only changes behavior for the `Type::Applied` case, which `type_compatible`
-/// cannot otherwise satisfy.
-///
-/// **Why the `enum_defs` membership check.** `Type::Applied { name, .. }` is
-/// not enum-exclusive — a generic user-defined structure reference (e.g.
-/// `Coupling<T>`) is represented the same way (see
-/// `type_arg_applied_resolution_tests.rs`). Without confirming `name` is
-/// actually a declared enum, a substituted generic-STRUCT-typed payload field
-/// sharing a base name with an unrelated enum (a narrow name-collision edge
-/// case) would be spuriously accepted against a supplied `Type::Enum` value
-/// of that name. Gating on `enum_defs` membership closes that gap; a struct
-/// value's own `result_type` is a `StructureRef`/`Applied`, never
-/// `Type::Enum`, so this only ever matters for the declared (LHS) side.
-pub(crate) fn enum_payload_compatible(
+/// **D-3 tolerance.** A bare `Type::Enum(n)` on either side matches any
+/// `Type::Applied { name: n, .. }` by name alone. It is retained for S2-era runtime
+/// inference and for any residual producer of the bare spelling.
+pub(crate) fn enum_types_compatible(
     declared: &Type,
     supplied: &Type,
     enum_defs: &[EnumDef],
 ) -> bool {
-    match (base_enum_name(declared, enum_defs), supplied) {
-        (Some(dn), Type::Enum(sn)) => dn == sn,
+    let same_enum = match (
+        base_enum_name(declared, enum_defs),
+        base_enum_name(supplied, enum_defs),
+    ) {
+        (Some(declared_enum), Some(supplied_enum)) => declared_enum == supplied_enum,
         _ => false,
+    };
+    if !same_enum {
+        return false;
     }
+    match (declared, supplied) {
+        (
+            Type::Applied {
+                args: declared_args,
+                ..
+            },
+            Type::Applied {
+                args: supplied_args,
+                ..
+            },
+        ) => {
+            declared_args.len() == supplied_args.len()
+                && declared_args
+                    .iter()
+                    .zip(supplied_args)
+                    .all(|(d, s)| enum_type_arg_compatible(d, s, enum_defs))
+        }
+        _ => true,
+    }
+}
+
+/// [`enum_types_compatible`]'s rule for one pair of spelled generic arguments.
+fn enum_type_arg_compatible(declared: &Type, supplied: &Type, enum_defs: &[EnumDef]) -> bool {
+    declared.is_error()
+        || supplied.is_error()
+        || type_carries_type_param(declared)
+        || type_carries_type_param(supplied)
+        || enum_types_compatible(declared, supplied, enum_defs)
+        || type_compatible(declared, supplied)
 }
 
 /// The base enum name `ty` denotes, if it denotes one at all: `Some(n)` for a
 /// bare `Type::Enum(n)` and for a `Type::Applied { name: n, .. }` whose `n`
 /// names a declared enum in `enum_defs`; `None` otherwise.
 ///
-/// This is the SINGLE oracle for "which enum is this type, ignoring the
-/// D1/F-Mono erasure gap between the bare and applied spellings". Both
-/// [`enum_payload_compatible`] (the payload-field / declared-side guard) and the
-/// ctor-conformance relation's enum arm in `type_acceptance.rs` route through
-/// it, so the two cannot disagree about what counts as an applied enum.
+/// This is the identity primitive, "which declared enum is this type", across the
+/// bare and applied spellings. It answers identity, not compatibility: the
+/// compatibility oracle [`enum_types_compatible`], the ctor-conformance relation's
+/// family dispatch in `type_acceptance.rs` and entity.rs's declaration-form match all
+/// route through it, so they cannot disagree about what counts as an applied enum.
 ///
 /// **Why the `enum_defs` membership check.** `Type::Applied { name, .. }` is not
 /// enum-exclusive — a generic user-defined structure reference (e.g.
@@ -364,19 +387,22 @@ pub(crate) fn base_enum_name<'t>(ty: &'t Type, enum_defs: &[EnumDef]) -> Option<
 /// Check that a function-param default expression's type is compatible with the
 /// declared parameter type.
 ///
-/// **Policy: strict equality, not bidirectional `type_compatible`.**
+/// **Policy: the call-site exact tier, not bidirectional `type_compatible`.**
 ///
 /// The definition-site default-expression check must be at least as strict as
 /// the call-site check so that a default cannot synthesize an argument that an
-/// explicit call would refuse, creating a type-system inconsistency.  Strict
-/// equality is correct here because a struct-ctor default (e.g. `ElasticOptions()`)
-/// already produces exactly the param's `StructureRef` type — so the check
-/// passes without any relaxation.
+/// explicit call would refuse, creating a type-system inconsistency. It is the
+/// call-site exact tier, `slot_matches_exact_tier`, applied as for a
+/// non-generic candidate, so at a generic fn's type-param params it is stricter
+/// than the call site, never looser. That is correct here
+/// because a struct-ctor default (e.g. `ElasticOptions()`) already produces
+/// exactly the param's `StructureRef` type — so the check passes without any
+/// relaxation.
 ///
 /// Note: `try_default_padding`'s PREFIX check (whether the provided args match
 /// the leading params) uses the same trait/type-param wildcard predicate as
-/// `resolve_function_overload` — it is NOT strict equality.  Only this
-/// definition-site default-expression-vs-param-type check is strict.
+/// `resolve_function_overload` — it is NOT the exact tier.  Only this
+/// definition-site default-expression-vs-param-type check is.
 ///
 /// **Anti-cascade guard.** If either type is `Type::Error` (poison sentinel from
 /// a failed `compile_expr`), silently accept — the root-cause diagnostic was
@@ -391,7 +417,7 @@ pub(crate) fn fn_param_default_compatible(param_ty: &Type, default_ty: &Type) ->
     if param_ty.is_error() || default_ty.is_error() {
         return true;
     }
-    param_ty == default_ty
+    slot_matches_exact_tier(param_ty, default_ty, false)
 }
 
 // --- Constraint-instantiation arg type conformance ---
@@ -414,7 +440,7 @@ pub(crate) fn fn_param_default_compatible(param_ty: &Type, default_ty: &Type) ->
 ///   separate trait-checking machinery, not here.
 /// - **Same-type non-numeric params** (e.g. `param actual : Geometry` with a
 ///   `Geometry`-typed arg) exit at Rule 3 via `type_compatible`'s identity
-///   short-circuit (`from == to`).
+///   short-circuit (`eq_modulo_placeholders`).
 /// - For a non-numeric param, Rule 5 therefore fires only for genuinely
 ///   cross-category pairs such as `Bool` or `String` passed where a
 ///   `Geometry`/struct param is declared — those are real errors and correctly

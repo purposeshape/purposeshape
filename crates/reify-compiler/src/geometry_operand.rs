@@ -17,11 +17,11 @@ use std::collections::HashMap;
 use reify_core::{Diagnostic, DiagnosticCode, DiagnosticLabel, SourceSpan, Type};
 use reify_ir::CompiledFunction;
 
+use crate::builtin_families::is_geometry_function;
 use crate::expr::compile_expr;
 use crate::member_path::{self, MemberPathError, Receiver, Resolved, TerminalKind};
 use crate::scope::CompilationScope;
 use crate::types::{GeomRef, InstanceMemberRef};
-use crate::units::is_geometry_function;
 
 /// How an operand in a geometry position is accepted, and how it lowers.
 #[derive(Debug, Clone, PartialEq)]

@@ -3,6 +3,7 @@
 use reify_core::{Diagnostic, DiagnosticCode, DiagnosticLabel, Severity, SourceSpan, Type};
 use reify_ir::CompiledExpr;
 
+use crate::builtin_families::is_geometry_function;
 use crate::conformance::call_promotion::{
     extract_function_call_name, promote_function_call_to_structure_ref,
 };
@@ -12,7 +13,6 @@ use crate::conformance::walk_ctx::{
 use crate::conformance::walker::{emit_structure_ref_mismatch, walk_param_against_arg};
 use crate::rejected_param_defaults::RejectedParamDefaults;
 use crate::types::{TopologyTemplate, ValueCellDecl, ValueCellKind};
-use crate::units::is_geometry_function;
 
 /// Verify that a compiled arg value's type conforms to the declared param type
 /// in the target structure when the declared type is `Type::TraitObject(trait_name)`

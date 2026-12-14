@@ -1,10 +1,11 @@
 //! Compiler signatures for the §13 mechanism/joint **constructor** builtins
 //! (mechanism β, task 4311) — the frozen §13 constructor contract.
 //!
-//! Holds the single source of truth for the joint-constructor builtin name
-//! family ([`JOINT_TYPED_FN_NAMES`]), the name-only classification predicate
-//! ([`is_joint_typed_fn`]), and the name→nominal-type resolver
-//! ([`joint_ctor_result_type`]).
+//! Holds the joint-constructor builtin name family ([`JOINT_TYPED_FN_NAMES`]),
+//! the name-only classification predicate ([`is_joint_typed_fn`]), and the
+//! name→nominal-type resolver ([`joint_ctor_result_type`]). The joint
+//! constructor names and their nominal types are not listed here: both come
+//! from [`JointKind`] (`ctor_names`, `nominal_type_name`).
 //!
 //! Unlike the math-linalg family, joint constructors all map to a FIXED nominal
 //! `Type::StructureRef(...)` independent of their arguments — the §13 tags are
@@ -38,68 +39,77 @@
 //! from all sibling families by the `units.rs` disjointness test.
 
 use reify_core::Type;
-use reify_ir::CompiledExpr;
+use reify_ir::{CompiledExpr, JointKind};
+
+/// The builtins typed here that build or query a mechanism rather than a joint.
+const MECHANISM_TYPED_FN_NAMES: [&str; 8] = [
+    "mechanism",
+    "body",
+    "world",
+    "snapshot",
+    "body_id_of",
+    "dim",
+    "bind",
+    "joint_jacobian",
+];
+
+const JOINT_CTOR_NAME_COUNT: usize = {
+    let mut count = 0;
+    let mut kind = 0;
+    while kind < JointKind::ALL.len() {
+        count += JointKind::ALL[kind].ctor_names().len();
+        kind += 1;
+    }
+    count
+};
+
+const JOINT_TYPED_FN_NAME_TABLE: [&str; JOINT_CTOR_NAME_COUNT + MECHANISM_TYPED_FN_NAMES.len()] = {
+    let mut table = [""; JOINT_CTOR_NAME_COUNT + MECHANISM_TYPED_FN_NAMES.len()];
+    let mut next = 0;
+    let mut kind = 0;
+    while kind < JointKind::ALL.len() {
+        let names = JointKind::ALL[kind].ctor_names();
+        let mut i = 0;
+        while i < names.len() {
+            table[next] = names[i];
+            next += 1;
+            i += 1;
+        }
+        kind += 1;
+    }
+    let mut i = 0;
+    while i < MECHANISM_TYPED_FN_NAMES.len() {
+        table[next] = MECHANISM_TYPED_FN_NAMES[i];
+        next += 1;
+        i += 1;
+    }
+    table
+};
 
 /// The complete set of §13 mechanism/joint constructor builtin names recognised
-/// by the compiler. Single source of truth — imported into the `units.rs` test
-/// module to pin disjointness from all sibling families.
+/// by the compiler — imported into the `units.rs` test module to pin
+/// disjointness from all sibling families.
 ///
-/// **18 names** grouped by target nominal type:
-/// - **Driving joint kinds** (5): `prismatic`, `revolute`, `cylindrical`,
-///   `planar`, `spherical` → `Prismatic`/`Revolute`/`Cylindrical`/`Planar`/
-///   `Spherical`.
-/// - **Coupling** (4): `couple`, `gear`, `screw`, `rack_and_pinion` → `Coupling`.
-/// - **Fixed** (1): `fixed` → `Fixed`.
-/// - **Mechanism/body** (2): `mechanism`, `body` → `Mechanism`.
-/// - **World sentinel** (1): `world` → `World`.
-/// - **Snapshot** (1): `snapshot` → `Snapshot`.
-/// - **BodyId** (1): `body_id_of` → `BodyId`.
-/// - **SweepDim** (1): `dim` → `SweepDim`.
-/// - **JointBinding** (1): `bind` → `JointBinding`.
-/// - **JacobianColumn** (1): `joint_jacobian` → `JacobianColumn`.
+/// Every [`JointKind`]'s `ctor_names`, in variant order, then the mechanism
+/// builtins, each with its target nominal type:
+/// - **Mechanism/body**: `mechanism`, `body` → `Mechanism`.
+/// - **World sentinel**: `world` → `World`.
+/// - **Snapshot**: `snapshot` → `Snapshot`.
+/// - **BodyId**: `body_id_of` → `BodyId`.
+/// - **SweepDim**: `dim` → `SweepDim`.
+/// - **JointBinding**: `bind` → `JointBinding`.
+/// - **JacobianColumn**: `joint_jacobian` → `JacobianColumn`.
 ///
 /// NOTE: `sweep` is deliberately EXCLUDED — it has a geometry (arity-2 CSG)
 /// overload that must keep its geometry result type; γ (task 4310) already
 /// handles sweep's arity-4 kinematic conformance check separately.
 ///
 /// Case-sensitive: Reify function names are snake_case.
-///
-/// Single source of truth — imported into the `units.rs` test module to pin
-/// disjointness from all sibling families (mirrors `MATH_CONSTRUCTION_NAMES`).
-pub const JOINT_TYPED_FN_NAMES: &[&str] = &[
-    // Driving joint kind constructors (5): → Prismatic/Revolute/Cylindrical/Planar/Spherical
-    "prismatic",
-    "revolute",
-    "cylindrical",
-    "planar",
-    "spherical",
-    // Coupling constructors (4): couple/gear/screw/rack_and_pinion → Coupling
-    "couple",
-    "gear",
-    "screw",
-    "rack_and_pinion",
-    // Fixed joint (1): → Fixed
-    "fixed",
-    // Mechanism/body constructors (2): mechanism/body → Mechanism
-    "mechanism",
-    "body",
-    // World sentinel (1): → World
-    "world",
-    // Snapshot constructor (1): → Snapshot
-    "snapshot",
-    // Body-ID accessor (1): → BodyId
-    "body_id_of",
-    // Sweep dimension (1): → SweepDim
-    "dim",
-    // Joint binding (1): → JointBinding
-    "bind",
-    // Joint Jacobian column (1): → JacobianColumn
-    "joint_jacobian",
-];
+pub const JOINT_TYPED_FN_NAMES: &[&str] = &JOINT_TYPED_FN_NAME_TABLE;
 
 /// Is `name` a §13 joint-constructor builtin the compiler types via
 /// [`joint_ctor_result_type`]? Name-only classification — a `.contains` over
-/// the single-source-of-truth slice [`JOINT_TYPED_FN_NAMES`]. Case-sensitive.
+/// the family slice [`JOINT_TYPED_FN_NAMES`]. Case-sensitive.
 pub(crate) fn is_joint_typed_fn(name: &str) -> bool {
     JOINT_TYPED_FN_NAMES.contains(&name)
 }
@@ -107,20 +117,11 @@ pub(crate) fn is_joint_typed_fn(name: &str) -> bool {
 /// Result type for a §13 joint-constructor builtin — a nominal type keyed on
 /// `name` and (for the coupling family) on `args[0].result_type`.
 ///
-/// **Coupling family is args-aware** (task #4605 ε): `couple` / `gear` / `screw`
-/// / `rack_and_pinion` return `Type::applied("Coupling", [args[0].result_type])`
-/// when `args` is non-empty, giving the result type the parent joint's nominal
-/// type as a phantom type argument. This enables `Coupling<Prismatic>::MotionValue`
-/// projection reduction via the δ reducer. When `args` is empty (e.g. in
-/// name-only unit tests), the fallback `Type::StructureRef("Coupling")` is
-/// returned for backward compatibility.
-///
-/// All other families remain argument-agnostic (name-only dispatch).
-///
-/// The nominal tags match the PascalCase structure definitions in
-/// `crates/reify-compiler/stdlib/kinematic.ri` (task 3845 + task 4310/γ):
-/// `Prismatic`/`Revolute`/`Cylindrical`/`Planar`/`Spherical`/`Coupling`/
-/// `Fixed`/`Mechanism`/`World`/`Snapshot`/`BodyId`/`SweepDim`/`JointBinding`/
+/// A joint constructor resolves through [`JointKind::from_ctor_name`] to its
+/// kind's `nominal_type_name` (see `joint_kind_result_type`); every other
+/// name is matched here, argument-agnostic. The mechanism tags match the
+/// PascalCase structure definitions in `crates/reify-compiler/stdlib/kinematic.ri`:
+/// `Mechanism`/`World`/`Snapshot`/`BodyId`/`SweepDim`/`JointBinding`/
 /// `JacobianColumn`.
 ///
 /// Note: runtime values stay `Value::Map`/`Int`/`List` (esc-3845-91); the
@@ -130,43 +131,10 @@ pub(crate) fn is_joint_typed_fn(name: &str) -> bool {
 /// [`is_joint_typed_fn`]); the `_` arm is therefore unreachable in practice
 /// and returns a harmless `Type::dimensionless_scalar()`.
 pub(crate) fn joint_ctor_result_type(name: &str, args: &[CompiledExpr]) -> Type {
+    if let Some(kind) = JointKind::from_ctor_name(name) {
+        return joint_kind_result_type(kind, args.first());
+    }
     match name {
-        // ── Driving joint kind constructors (5) ──────────────────────────────
-        // Each driving-joint kind maps to its own nominal structure type.
-        // Runtime: joints.rs emits Value::Map; cell TYPE is the nominal tag.
-        "prismatic" => Type::StructureRef("Prismatic".to_string()),
-        "revolute" => Type::StructureRef("Revolute".to_string()),
-        "cylindrical" => Type::StructureRef("Cylindrical".to_string()),
-        "planar" => Type::StructureRef("Planar".to_string()),
-        "spherical" => Type::StructureRef("Spherical".to_string()),
-
-        // ── Coupling constructors (4) ─────────────────────────────────────────
-        // couple / gear / screw / rack_and_pinion all produce a Coupling value.
-        //
-        // Args-aware (task #4605 ε): when args is non-empty, args[0] is the
-        // parent driving joint whose nominal type parameterises Coupling. This
-        // lets the δ reducer resolve `Coupling<Prismatic>::MotionValue ⇒ Length`
-        // etc. for let-bound couplings (`let c = couple(j, ratio)`).
-        // Empty-args fallback: `Type::StructureRef("Coupling")` — preserves
-        // name-only unit tests and any call site that hasn't threaded args yet.
-        //
-        // B8 boundary (geometric-joints γ, task 4397): `Type::applied("Coupling",[…])`
-        // / `Type::StructureRef("Coupling")` ≠ `Type::Relation` — both forms
-        // make `check_relate_relations` (entity.rs) reject couplings in a
-        // `relate { }` body with `DiagnosticCode::RelateExpectsRelation`.
-        // Couplings are algebraic scalar-side ratios, NOT SE(3) coincidence relations.
-        // Cross-reference: `crates/reify-compiler/stdlib/joints.ri` B8 section.
-        "couple" | "gear" | "screw" | "rack_and_pinion" => {
-            if let Some(parent) = args.first() {
-                Type::applied("Coupling", vec![parent.result_type.clone()])
-            } else {
-                Type::StructureRef("Coupling".to_string())
-            }
-        }
-
-        // ── Fixed joint (1) ──────────────────────────────────────────────────
-        "fixed" => Type::StructureRef("Fixed".to_string()),
-
         // ── Mechanism / body constructors (2) ────────────────────────────────
         // Both `mechanism` (the top-level builder) and `body` (the body-within-
         // mechanism builder) produce a Mechanism value.
@@ -205,6 +173,30 @@ pub(crate) fn joint_ctor_result_type(name: &str, args: &[CompiledExpr]) -> Type 
 
         // Unreachable in practice — the caller gates on is_joint_typed_fn.
         _ => Type::dimensionless_scalar(),
+    }
+}
+
+/// The nominal type a constructor of `kind` returns. Runtime: joints.rs emits
+/// `Value::Map`; the cell TYPE is the nominal tag.
+///
+/// **Coupling is args-aware** (task #4605 ε): with a `parent` (the coupling
+/// constructor's first argument, the parent driving joint) it returns
+/// `Type::applied("Coupling", [parent.result_type])`, so the δ reducer resolves
+/// `Coupling<Prismatic>::MotionValue ⇒ Length` etc. for let-bound couplings
+/// (`let c = couple(j, ratio)`). Without one (e.g. name-only unit tests) it
+/// falls back to `Type::StructureRef("Coupling")`.
+///
+/// B8 boundary (geometric-joints γ, task 4397): both coupling forms differ
+/// from `Type::Relation`, so `check_relate_relations` (entity.rs) rejects
+/// couplings in a `relate { }` body with `DiagnosticCode::RelateExpectsRelation`.
+/// Couplings are algebraic scalar-side ratios, NOT SE(3) coincidence relations.
+/// Cross-reference: `crates/reify-compiler/stdlib/joints.ri` B8 section.
+fn joint_kind_result_type(kind: JointKind, parent: Option<&CompiledExpr>) -> Type {
+    match (kind, parent) {
+        (JointKind::Coupling, Some(parent)) => {
+            Type::applied(kind.nominal_type_name(), vec![parent.result_type.clone()])
+        }
+        _ => Type::StructureRef(kind.nominal_type_name().to_string()),
     }
 }
 

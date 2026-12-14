@@ -160,7 +160,7 @@ finding. Copies (`C` status) are not resolved — only `-M` is passed. See §17.
 
 **Deprecated directories (2026-12-10, task #6933).** A never-existed path still passes as
 to-be-created UNLESS its directory is on the deprecated-locations list
-(`DEPRECATED_DIRS` in `crates/reify-audit/src/ptodo/deprecated_dir.rs`; today one entry,
+(`DEPRECATED_DIRS` in `crates/reify-audit/src/ptodo/inverse/deprecated_dir.rs`; today one entry,
 `docs/prds/**/fixtures/`). A cite under a deprecated directory is reported as
 `task-cites-deprecated-dir` whatever its git history: the check runs first, reads no git,
 and the path is then not considered for the renamed or deleted kinds. See §22.
@@ -668,7 +668,7 @@ cite_grammar.rs`'s `prd_relative_cite` rustdoc points here rather than restating
 | `orphaned` | cited task status ∈ {done, cancelled} — reported with cited id + status | liveness |
 | `task-cites-deleted-path` | non-terminal task `metadata.files` path absent from tracked set but present in git history | inverse |
 | `task-cites-renamed-path` | non-terminal task `metadata.files` path absent from tracked set, whose last-touching commit renamed it to a path still tracked at HEAD — reported with both paths + the commit | inverse |
-| `task-cites-deprecated-dir` | non-terminal task `metadata.files` entry whose directory is on the deprecated-locations list (`crates/reify-audit/src/ptodo/deprecated_dir.rs` `DEPRECATED_DIRS`; seed `docs/prds/**/fixtures/`), whatever its git history — reported with the path, the matching glob, the standard that deprecated it and, as `File` evidence, the sanctioned directory that replaces it. DB-dependent, so the §19(b) cadenced sweep (dark-factory 5796) reports it and it never enters the §6.6 baseline (§22) | inverse |
+| `task-cites-deprecated-dir` | non-terminal task `metadata.files` entry whose directory is on the deprecated-locations list (`crates/reify-audit/src/ptodo/inverse/deprecated_dir.rs` `DEPRECATED_DIRS`; seed `docs/prds/**/fixtures/`), whatever its git history — reported with the path, the matching glob, the standard that deprecated it and, as `File` evidence, the sanctioned directory that replaces it. DB-dependent, so the §19(b) cadenced sweep (dark-factory 5796) reports it and it never enters the §6.6 baseline (§22) | inverse |
 | `parked-on-anchor` | cited task is non-terminal but `metadata.do_not_complete == true` (a permanently-parked / never-completing anchor) and no other cite on the marker is genuinely live | liveness |
 
 **`#[ignore]` reason policy:** reasons containing a cite → liveness-checked; reasons
@@ -1806,7 +1806,7 @@ is prospective FP control. Widening the reach falls under the "Any widening" rul
 **DECISION: the ζ inverse lane reports a non-terminal task's `metadata.files` entry that lies
 under a deprecated directory as its own kind, `task-cites-deprecated-dir`, whatever the path's
 git history. The deprecated directories are one named list, `DEPRECATED_DIRS` in
-`crates/reify-audit/src/ptodo/deprecated_dir.rs`, seeded with `docs/prds/**/fixtures/`.**
+`crates/reify-audit/src/ptodo/inverse/deprecated_dir.rs`, seeded with `docs/prds/**/fixtures/`.**
 
 **(a) Motivating evidence.** Before this amendment the lane could not see a cite in the wrong
 directory: a path that never existed is presumed to-be-created and passes (§6.3). Found

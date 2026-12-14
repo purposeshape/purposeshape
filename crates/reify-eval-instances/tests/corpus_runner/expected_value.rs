@@ -1,8 +1,11 @@
 //! An expected value in the catalogue's answer notation (`8 mm`, `120 mm^2`,
-//! `true`, `undefined`, `Plate{t: 3 mm}`, `[...]`), parsed when an entry
-//! loads into a type of the runner's own: no engine type appears in an
-//! expectation (docs/prds/instances-on-the-core.md sections 5.8 and 15).
-//! How a value is compared with an answer is the first comparing leaf's.
+//! `220/3 mm`, `true`, `undefined`, `"acme"`, `Plate{t: 3 mm}`, `[...]`),
+//! parsed when an entry loads into a type of the runner's own: no engine
+//! type appears in an expectation (docs/prds/instances-on-the-core.md
+//! sections 5.8 and 15). A magnitude written as a quotient of digits is the
+//! quotient, so an answer the catalogue states exactly is not rounded in the
+//! entry; a text runs to the next double quote and holds no escapes. How a
+//! value is compared with an answer is the first comparing leaf's.
 
 use serde::Deserialize;
 
@@ -11,6 +14,7 @@ use serde::Deserialize;
 pub enum ExpectedValue {
     Undefined,
     Bool(bool),
+    Text(String),
     Number {
         magnitude: f64,
         unit: Option<String>,
@@ -20,6 +24,20 @@ pub enum ExpectedValue {
         type_name: String,
         fields: Vec<(String, ExpectedValue)>,
     },
+}
+
+impl ExpectedValue {
+    /// Whether the value is a number, or a list or structure holding one.
+    pub fn holds_a_number(&self) -> bool {
+        match self {
+            ExpectedValue::Number { .. } => true,
+            ExpectedValue::List(items) => items.iter().any(ExpectedValue::holds_a_number),
+            ExpectedValue::Structure { fields, .. } => {
+                fields.iter().any(|(_, value)| value.holds_a_number())
+            }
+            ExpectedValue::Undefined | ExpectedValue::Bool(_) | ExpectedValue::Text(_) => false,
+        }
+    }
 }
 
 impl TryFrom<String> for ExpectedValue {
@@ -91,6 +109,7 @@ impl Cursor<'_> {
         self.skip_spaces();
         match self.peek() {
             Some('[') => self.list(),
+            Some('"') => self.text_value(),
             Some(c) if c == '-' || c.is_ascii_digit() => self.number(),
             Some(c) if c.is_ascii_alphabetic() => self.word_led(),
             _ => Err(self.fault("expected a value")),
@@ -136,8 +155,37 @@ impl Cursor<'_> {
         let magnitude: f64 = self.text[start..self.at]
             .parse()
             .map_err(|_| self.fault("not a number"))?;
+        let magnitude = magnitude / self.denominator()?;
         let unit = self.unit()?;
         Ok(ExpectedValue::Number { magnitude, unit })
+    }
+
+    /// The digits after a `/` that ends a magnitude, or 1 where there is no
+    /// `/`.
+    fn denominator(&mut self) -> Result<f64, String> {
+        if self.peek() != Some('/') {
+            return Ok(1.0);
+        }
+        self.at += 1;
+        let digits = self.take_while(|c| c.is_ascii_digit());
+        if digits.is_empty() {
+            return Err(self.fault("expected digits after `/`"));
+        }
+        let denominator: f64 = digits.parse().map_err(|_| self.fault("not a number"))?;
+        if denominator == 0.0 {
+            return Err(self.fault("a zero denominator"));
+        }
+        Ok(denominator)
+    }
+
+    fn text_value(&mut self) -> Result<ExpectedValue, String> {
+        self.eat('"')?;
+        let Some(length) = self.rest().find('"') else {
+            return Err(self.fault("an unterminated text"));
+        };
+        let text = self.rest()[..length].to_string();
+        self.at += length + 1;
+        Ok(ExpectedValue::Text(text))
     }
 
     fn unit(&mut self) -> Result<Option<String>, String> {
@@ -211,6 +259,9 @@ fn a_malformed_value_is_refused_naming_its_text() {
         ("-", "expected digits"),
         ("1.", "expected digits after `.`"),
         ("", "expected a value"),
+        ("3/ mm", "expected digits after `/`"),
+        ("3/0 mm", "a zero denominator"),
+        ("\"acme", "an unterminated text"),
     ];
     for (text, what) in refusals {
         match parse(text) {
@@ -221,4 +272,26 @@ fn a_malformed_value_is_refused_naming_its_text() {
             ),
         }
     }
+}
+
+#[test]
+fn a_rational_magnitude_is_the_quotient_exactly_as_written() {
+    for (text, numerator, denominator) in [("220/3 mm", 220.0, 3.0), ("200/3 mm", 200.0, 3.0)] {
+        assert_eq!(
+            parse(text),
+            Ok(ExpectedValue::Number {
+                magnitude: numerator / denominator,
+                unit: Some("mm".to_string()),
+            }),
+            "`{text}`"
+        );
+    }
+}
+
+#[test]
+fn a_quoted_text_is_a_text_value() {
+    assert_eq!(
+        parse("\"acme\""),
+        Ok(ExpectedValue::Text("acme".to_string()))
+    );
 }

@@ -182,4 +182,12 @@ pub enum Unbuilt {
     /// call of the function itself or of one declared after it, which the
     /// compile does not resolve and the evaluator answers undefined (#7686).
     UnresolvedCall,
+    /// Two functions written in source that the unit reaches, with one name
+    /// and the same parameter types, declared by different modules (two
+    /// library modules' private `helper`s, say). The evaluator looks a call
+    /// up by name and argument types, so it would call one of them for both.
+    /// The second output finds them
+    /// ([`reify_eval_source::Unit::indistinguishable_functions`]), and no
+    /// leaf of the PRD builds it.
+    IndistinguishableFunctions,
 }

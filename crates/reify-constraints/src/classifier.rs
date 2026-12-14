@@ -3,8 +3,11 @@
 //! Walks a `CompiledExpr` tree and determines which `ConstraintDomain`
 //! applies, based on the leaf value types and operators encountered.
 
+use reify_builtins::RelationKind;
 use reify_core::Type;
 use reify_ir::{CompiledExpr, CompiledExprKind, ConstraintDomain};
+
+use crate::relation_verb::relation_verb;
 
 /// Internal flags collected during expression tree traversal.
 #[derive(Default)]
@@ -37,31 +40,38 @@ impl DomainFlags {
     }
 }
 
-/// Whether a call routes its constraint to the geometric solver. Entries are the
-/// compiler's emitted `std::<name>`:
-/// - `std::distance`, the arity-2 query, is the one a compile-clean `constraint` reaches;
-/// - every name in the compiler's `RELATION_FN_NAMES` is present (held by
-///   `relation_vocabulary_classifies_geometric`), although the compiler refuses a
-///   relation in `constraint` position.
-///
-/// `std::angle` is deliberately absent: SolveSpace's angle pattern needs segment
-/// operands, while the compiler's `angle` takes Directions (held by
-/// `compiled_angle_query_does_not_classify_geometric`).
+/// Whether a call routes its constraint to the geometric solver: its compiler-
+/// emitted `std::<name>` resolves to a relation verb ([`relation_verb`]) that
+/// [`routes_to_geometric_solver`]. The arity-2 `std::distance` query is the one
+/// such call a compile-clean `constraint` reaches; the compiler refuses a
+/// relation in `constraint` position.
 fn is_geometry_qualified_name(qualified_name: &str) -> bool {
-    matches!(
-        qualified_name,
-        "std::distance"
-            | "std::parallel"
-            | "std::tangent"
-            | "std::concentric"
-            | "std::flush"
-            | "std::offset"
-            | "std::coincident"
-            | "std::perpendicular"
-            | "std::antiparallel"
-            | "std::on"
-            | "std::fasten"
-    )
+    relation_verb(qualified_name).is_some_and(routes_to_geometric_solver)
+}
+
+/// Whether a relation verb routes Geometric. Exhaustive, so a new Relation row
+/// does not compile until it is routed (held by
+/// `every_relation_row_but_angle_classifies_geometric`).
+fn routes_to_geometric_solver(kind: RelationKind) -> bool {
+    match kind {
+        // SolveSpace's angle pattern needs segment operands, while the compiler's
+        // `angle` query takes Directions (held by
+        // `compiled_angle_query_does_not_classify_geometric`).
+        RelationKind::Angle => false,
+        // Every other verb is a geometric directive. `fasten` included (PRD §12.6,
+        // #9227's consistency rule).
+        RelationKind::Distance
+        | RelationKind::Parallel
+        | RelationKind::Tangent
+        | RelationKind::Concentric
+        | RelationKind::Flush
+        | RelationKind::Offset
+        | RelationKind::Coincident
+        | RelationKind::Perpendicular
+        | RelationKind::Antiparallel
+        | RelationKind::On
+        | RelationKind::Fasten => true,
+    }
 }
 
 /// Classifies constraint expressions into their constraint domain.

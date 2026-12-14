@@ -4,20 +4,30 @@
 //! file and `core_seam` only.
 //!
 //! What each helper promises:
-//! - `new`: a core built with every kind of this crate;
+//! - `new`: a core built with every kind of this crate, in plain mode;
 //! - `with_kind`, in tests only: a core built with every kind `new`
 //!   registers, plus one kind a test defines, counted as they are (first
 //!   used by scenario G3, #10652);
-//! - `with_test_solver`, under the `test-solver` feature: a core built with
-//!   every kind `new` registers, plus the test solver's three kinds
-//!   (decision D8), each added through `Registered::kind`, so `body_runs`
-//!   and `stored_results` count them (first used by μ₁, #10655);
+//! - `debugging`: a core built with every kind `new` registers, in the
+//!   core's debug mode (contract 4.4), set through the one builder step
+//!   `Registered::debugging`; `new` stays in plain mode (first used by φ,
+//!   #10665);
+//! - `debugging_with_test_solver`, under the `test-solver` feature: a core
+//!   built with every kind `new` registers, plus the test solver's three
+//!   kinds (decision D8), each added through `Registered::kind`, so
+//!   `body_runs` and `stored_results` count them (first used by μ₁, #10655),
+//!   in the debug mode as `debugging` sets it (φ, #10665);
 //! - `snapshot`: the snapshot of the inputs given;
 //! - `edit`: the snapshot made from `previous` by `changes` (contract 2.4),
 //!   each `Some` set and each `None` removed; it is of `previous`'s core,
 //!   and `previous` is unchanged and still answers;
 //! - `answer`: the answer at one path, in a request of its own, run to idle
-//!   and ended;
+//!   and ended; every `Disagreed` and `ClaimFailed` the core tells meanwhile,
+//!   while it runs or as the request ends, of this request or of any run, is
+//!   kept as a `CoreReport` (φ, #10665);
+//! - `take_reports`: every report kept since they were last taken, in the
+//!   order the core told them; none is kept after, so a long-lived host
+//!   whose reader takes them holds none it has read;
 //! - `body_runs`: the core's count of body runs so far of each kind `new`
 //!   registers, through the one `Registered::kind` call that adds it; a
 //!   later kind leaf adds its kind with one more
@@ -53,6 +63,7 @@ use crate::forall_values::ForallValuesKind;
 use crate::host::answer::{self, AnswerFailure, HostAnswer};
 use crate::host::body_runs::BodyRuns;
 use crate::host::core_counts::CoreCounts;
+use crate::host::core_report::CoreReport;
 use crate::host::stored_results::StoredResults;
 use crate::instance::InstanceKind;
 use crate::made_list::MadeListKind;
@@ -69,6 +80,10 @@ pub(crate) struct OnCore {
     core: Core,
     /// The kinds the core was built with.
     kinds: Vec<KindId>,
+    /// What the core has reported of itself since it was last taken, which
+    /// outlives the call it was told in: a false claim concerns a run, not a
+    /// request.
+    reports: Vec<CoreReport>,
 }
 
 /// A core's builder and the id of each kind added to it, so a kind
@@ -87,6 +102,24 @@ impl Registered {
             builder: self.builder.kind::<K>()?,
             kinds,
         })
+    }
+
+    /// The same kinds, the core built in its debug mode.
+    fn debugging(self) -> Self {
+        Self {
+            builder: self.builder.debug_mode(),
+            kinds: self.kinds,
+        }
+    }
+
+    /// The same kinds, the core built in its debug mode set to run again
+    /// every body that claims its result deterministic (contract 5.6).
+    #[cfg(test)]
+    fn rerunning_every_claim(self) -> Self {
+        Self {
+            builder: self.builder.rerun_claims(std::num::NonZeroU64::MIN),
+            kinds: self.kinds,
+        }
     }
 }
 
@@ -118,6 +151,11 @@ impl OnCore {
         Self::built(this_crates_kinds().expect("this crate's kind ids are distinct"))
     }
 
+    pub(crate) fn debugging() -> Self {
+        let registered = this_crates_kinds().map(Registered::debugging);
+        Self::built(registered.expect("this crate's kind ids are distinct"))
+    }
+
     #[cfg(test)]
     pub(crate) fn with_kind<K: Kind>() -> Self {
         let registered = this_crates_kinds().and_then(Registered::kind::<K>);
@@ -125,12 +163,13 @@ impl OnCore {
     }
 
     #[cfg(any(test, feature = "test-solver"))]
-    pub(crate) fn with_test_solver() -> Self {
+    pub(crate) fn debugging_with_test_solver() -> Self {
         use crate::test_solver::{CandidatesKind, DecisionKind, TestSolveKind};
         let registered = this_crates_kinds()
             .and_then(Registered::kind::<CandidatesKind>)
             .and_then(Registered::kind::<DecisionKind>)
-            .and_then(Registered::kind::<TestSolveKind>);
+            .and_then(Registered::kind::<TestSolveKind>)
+            .map(Registered::debugging);
         Self::built(registered.expect("the test solver's kind ids are distinct from this crate's"))
     }
 
@@ -138,6 +177,7 @@ impl OnCore {
         Self {
             core: registered.builder.build(),
             kinds: registered.kinds,
+            reports: Vec::new(),
         }
     }
 
@@ -184,23 +224,54 @@ impl OnCore {
         let request = self
             .core
             .evaluate(snapshot, Demand::of([path.clone()]), Budget::unlimited());
+        let id = request.id();
         self.core.run();
-        let answer = self
-            .core
-            .take_events()
-            .into_iter()
-            .find_map(|event| match event {
+        let mut answer = None;
+        for event in self.core.take_events() {
+            match event {
                 Event::Answered {
                     request: to,
                     path: at,
-                    answer,
+                    answer: told,
                     ..
-                } if to == request.id() && at == path => Some(answer),
-                _ => None,
-            });
+                } if to == id && at == path && answer.is_none() => answer = Some(told),
+                other => self.keep_report(other),
+            }
+        }
         self.core.end(request);
+        for event in self.core.take_events() {
+            self.keep_report(event);
+        }
         let answer = answer.unwrap_or_else(|| panic!("the idle core gave no answer at {path:?}"));
         host_answer(answer)
+    }
+
+    pub(crate) fn take_reports(&mut self) -> Vec<CoreReport> {
+        std::mem::take(&mut self.reports)
+    }
+
+    /// Keeps `event` where it is a report of the core on itself.
+    fn keep_report(&mut self, event: Event) {
+        let report = match event {
+            Event::Disagreed {
+                path, rederived, ..
+            } => CoreReport::Disagreed {
+                path: format!("{path:?}"),
+                rederived: format!("{rederived:?}"),
+            },
+            Event::ClaimFailed {
+                path,
+                kind,
+                failure,
+                ..
+            } => CoreReport::ClaimFailed {
+                path: format!("{path:?}"),
+                kind: kind.0,
+                failure: format!("{failure:?}"),
+            },
+            Event::Answered { .. } | Event::Progress { .. } | Event::Ended { .. } => return,
+        };
+        self.reports.push(report);
     }
 }
 
@@ -245,5 +316,92 @@ fn answer_failure(failure: Failure) -> AnswerFailure {
         | Failure::ConflictingChild { .. }
         | Failure::NotSupposable { .. }
         | Failure::ReadOutsideView => AnswerFailure::Fault(format!("{failure:?}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::str::FromStr;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use reify_core::{DimensionVector, InstancePath};
+    use reify_eval_core::{ClaimFailure, Cx, Hash128, Kind, KindId, Produced};
+    use reify_eval_source::MemberKind;
+    use reify_ir::Value;
+
+    use super::{OnCore, Registered, this_crates_kinds};
+    use crate::cell_result::CellResult;
+    use crate::core_seam;
+    use crate::host::core_report::CoreReport;
+    use crate::host::{Settings, demand, load};
+    use crate::member_kinds::MemberKinds;
+    use crate::test_support::{compiled, in_entry};
+
+    /// How many runs of `DishonestGeometryKind` have started.
+    static DISHONEST_RUNS: AtomicU64 = AtomicU64::new(0);
+
+    /// A geometry member's kind that reads nothing and answers the number of
+    /// its run in millimetres, claiming that deterministic: the claim is
+    /// false on purpose, so its re-run answers otherwise.
+    struct DishonestGeometryKind;
+
+    impl Kind for DishonestGeometryKind {
+        type Out = CellResult;
+        const ID: KindId = KindId("instances.test.dishonest-geometry");
+        const VERSION: u32 = 1;
+
+        async fn run(_cx: &Cx) -> Produced<CellResult> {
+            let run = DISHONEST_RUNS.fetch_add(1, Ordering::Relaxed) + 1;
+            let millimetres = Value::Scalar {
+                si_value: run as f64 / 1000.0,
+                dimension: DimensionVector::LENGTH,
+            };
+            core_seam::value(CellResult::new(millimetres, None, &[]))
+        }
+
+        fn content(out: &CellResult) -> Option<Hash128> {
+            Some(out.content())
+        }
+    }
+
+    const SOURCE: &str = "structure def Tool { param r : Length = 2mm  let body = box(r, r, r) }\n";
+
+    /// A false claim of determinism the core tells while a path is answered
+    /// is kept as a report naming that path and the kind, and taking the
+    /// reports leaves none.
+    #[test]
+    fn a_false_claim_the_core_tells_is_kept_as_a_report() {
+        let registered = this_crates_kinds()
+            .and_then(Registered::kind::<DishonestGeometryKind>)
+            .map(Registered::rerunning_every_claim)
+            .expect("a test's kind id is distinct from this crate's");
+        let mut on_core = OnCore::built(registered);
+        let member_kinds =
+            MemberKinds::built().with_row(MemberKind::GeometryMember, DishonestGeometryKind::ID);
+        let inputs = load::inputs(
+            &compiled(SOURCE),
+            &member_kinds,
+            &[in_entry("Tool")],
+            &Settings::default(),
+        );
+        let snapshot = on_core.snapshot(inputs.into_iter().collect());
+        let body =
+            demand::core_path(&InstancePath::from_str("Tool.body").expect("a test path parses"))
+                .expect("`Tool.body` can be asked");
+
+        let _answer = on_core.answer(&snapshot, body.clone());
+
+        assert_eq!(
+            on_core.take_reports(),
+            [CoreReport::ClaimFailed {
+                path: format!("{body:?}"),
+                kind: DishonestGeometryKind::ID.0,
+                failure: format!("{:?}", ClaimFailure::OtherContent),
+            }]
+        );
+        assert!(
+            on_core.take_reports().is_empty(),
+            "taken, no report is kept"
+        );
     }
 }

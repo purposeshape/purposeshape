@@ -395,6 +395,8 @@ verify_env:
   # path would pin every host to one directory (task 11421). Guards:
   # tests/infra/test_run_all_content_skip.sh Sections 8-9.
   REIFY_RUN_ALL_LEDGERS_IN_MAIN_CHECKOUT: "1"
+  # Keep scripts/lib_native_ld_path.sh from loading FreeCAD-snap OCCT on a verify host (esc-8638-3, Leo 2026-12-13).
+  REIFY_NATIVE_LD_SNAP_DIR: /nonexistent
   # Sweep-gated delta-conditional release-pass skip (merge-gate-riders ζ / task
   # 5280, PRD docs/prds/merge-gate-riders.md §5). When DF_VERIFY_ROLE=merge and
   # the merge delta's reverse compile closure does not intersect
@@ -491,11 +493,17 @@ verify_env:
   # exit-75 (which the clock-stop seam has already made unreachable here).
   # Nothing pins this value: every semaphore test (test_test_run_semaphore.sh,
   # test_verify_semaphore_e2e.sh) sets its own N explicitly rather than reading it.
-  # PARITY REQUIREMENT (task 6393) — these three rows MUST equal the owning
-  # script's :- fallback default, and tests/infra/test_verify_admission_knob_
-  # parity.sh fails if they drift. Retune BOTH sides together, never one alone.
-  #   REIFY_TEST_SEMAPHORE_CONCURRENCY / _WAIT -> scripts/lib_test_semaphore.sh
-  #   REIFY_PSI_GATE_MAX_WAIT                  -> scripts/verify.sh psi_gate()
+  # PARITY REQUIREMENT (task 6393) — these rows MUST equal the in-repo default
+  # of the knob they set. Retune BOTH sides together, never one alone.
+  #   REIFY_TEST_SEMAPHORE_CONCURRENCY / _WAIT -> scripts/lib_test_semaphore.sh's :-
+  #     fallback; tests/infra/test_verify_admission_knob_parity.sh fails on drift.
+  #   REIFY_PSI_GATE_MAX_WAIT, REIFY_PSI_GATE_PROC_PATH, REIFY_COMPILE_GATE_PROC_PATH
+  #     -> scripts/reify_verify/knobs.py; tests/infra/test_verify_plan_structure.py
+  #     TestAdmissionGateKnobParity fails on drift, or on an unquoted "@" value (a bare
+  #     @ is a YAML ScannerError, and this whole file would fail to load).
+  # "@own-slice" is host-portable: verify_env ships to every remote verify host (the
+  # task-11421 note above), and each host resolves it to its own df-reify.slice
+  # cpu.pressure, or to its own /proc/pressure/cpu plus one WARNING.
   # WHY: this block is injected ONLY by the orchestrator, into the verify
   # subprocesses IT spawns. A manual `verify.sh` run (the /unblock full gate,
   # a hand-run gate, a fixture) sees NONE of it and falls back to the in-repo
@@ -513,6 +521,8 @@ verify_env:
   REIFY_TEST_SEMAPHORE_CONCURRENCY: "1"
   REIFY_TEST_SEMAPHORE_WAIT: "unlimited"
   REIFY_PSI_GATE_MAX_WAIT: "unlimited"
+  REIFY_PSI_GATE_PROC_PATH: "@own-slice"
+  REIFY_COMPILE_GATE_PROC_PATH: "@own-slice"
 
 # Agent inner-loop jobserver wiring (dark_factory:1745). Injects CARGO_MAKEFLAGS
 # into architect/implementer/debugger subprocesses so the cargo build/test/metadata
@@ -1040,6 +1050,17 @@ verify_task_remote_cross_check_every_n: 10
 # instead of being cleared as disjoint unverified. Restart-only (not in
 # RELOADABLE_FIELDS); live from the next orchestrator restart.
 merge_verify_breadth: "full"
+
+# Verify-result cache in log mode (Leo, 2026-12-13, esc-7700-1, reify task 11878): every
+# unit still runs, a key matching a recorded green is stamped would_hit, and nothing is
+# replayed. The remote modes are set too because most reify merges verify remotely, and a
+# remote verify runs under most_conservative(role mode, remote mode). Green tier; rollback
+# is `off` plus mcp__escalation__reload_config. Keys: dark-factory OPERATIONS.md "verify_cache".
+verify_cache:
+  task_mode: log
+  merge_mode: log
+  remote_task_mode: log
+  remote_merge_mode: log
 
 # Main-tip sweep cold control: off (Leo, 2026-11-23, reify task 10425). The sweep builds
 # warm (CoW-seeded from the warm-lane base); dark-factory forces one sweep cold per this

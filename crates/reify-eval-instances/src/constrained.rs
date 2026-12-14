@@ -225,15 +225,10 @@ impl Found {
                 Answered::Failed => Err(core_seam::blocked_by(at)),
                 other => panic!("the instance at {at:?} is no cell, but it answered {other:?}"),
             },
-            Counted::Below(at) => match guards::read(cx, &at).await {
-                Answered::Value(Value::Bool(holds), _) => Ok(holds),
-                Answered::Absent => Ok(false),
-                Answered::Undefined(undefined) => Ok(self.undetermined(at, undefined.class())),
-                Answered::PresenceUndetermined(class) => Ok(self.undetermined(at, class)),
-                Answered::Failed => Err(core_seam::blocked_by(at)),
-                other => {
-                    panic!("the node at {at:?} answers a Bool cell, but it answered {other:?}")
-                }
+            Counted::Below(at) => match node_answer(&guards::read(cx, &at).await) {
+                NodeAnswer::Known(holds) => Ok(holds),
+                NodeAnswer::Undetermined(class) => Ok(self.undetermined(at, class)),
+                NodeAnswer::Failed => Err(core_seam::blocked_by(at)),
             },
         }
     }
@@ -281,4 +276,86 @@ impl Found {
 
 fn boolean(holds: bool) -> CellResult {
     CellResult::new(Value::Bool(holds), None, &[])
+}
+
+/// What a read of a `constrained` node means.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NodeAnswer {
+    /// Whether a present constraint can read the member.
+    Known(bool),
+    /// No constraint is known present, and one's presence is undetermined,
+    /// of this class.
+    Undetermined(Class),
+    /// The read failed, which blocks the reader.
+    Failed,
+}
+
+/// What `answered`, a read of a `constrained` node, means: its `Bool` as
+/// is; false where the holder is absent, since no constraint of an absent
+/// instance is present; undetermined of the class of its cause, or of the
+/// guard leaving the holder's presence undetermined.
+///
+/// # Panics
+///
+/// On any other answer: the node answers a `Bool` cell or fails.
+pub(crate) fn node_answer(answered: &Answered) -> NodeAnswer {
+    match answered {
+        Answered::Value(Value::Bool(holds), _) => NodeAnswer::Known(*holds),
+        Answered::Absent => NodeAnswer::Known(false),
+        Answered::Undefined(undefined) => NodeAnswer::Undetermined(undefined.class()),
+        Answered::PresenceUndetermined(class) => NodeAnswer::Undetermined(*class),
+        Answered::Failed => NodeAnswer::Failed,
+        Answered::Value(..) | Answered::NotACell => {
+            panic!("a `constrained` node answers a Bool cell or fails, not {answered:?}")
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use reify_ir::Value;
+
+    use super::{NodeAnswer, node_answer};
+    use crate::cause::{Class, Undefined};
+    use crate::core_seam::Answered;
+
+    #[test]
+    fn a_read_of_the_node_means_its_bool_its_undetermined_class_or_a_failure() {
+        assert_eq!(
+            node_answer(&Answered::Value(Value::Bool(true), None)),
+            NodeAnswer::Known(true)
+        );
+        assert_eq!(
+            node_answer(&Answered::Value(Value::Bool(false), None)),
+            NodeAnswer::Known(false)
+        );
+        assert_eq!(
+            node_answer(&Answered::Absent),
+            NodeAnswer::Known(false),
+            "no constraint of an absent instance is present"
+        );
+        assert_eq!(
+            node_answer(&Answered::Undefined(Undefined::argument(Class::Other))),
+            NodeAnswer::Undetermined(Class::Other),
+            "undetermined of the class of its cause"
+        );
+        assert_eq!(
+            node_answer(&Answered::PresenceUndetermined(Class::Partial)),
+            NodeAnswer::Undetermined(Class::Partial),
+            "undetermined of the class of the guard leaving the holder's presence undetermined"
+        );
+        assert_eq!(node_answer(&Answered::Failed), NodeAnswer::Failed);
+    }
+
+    #[test]
+    #[should_panic(expected = "a `constrained` node answers a Bool cell or fails, not Value(Undef")]
+    fn an_undefined_value_with_no_cause_is_no_answer_of_the_node() {
+        node_answer(&Answered::Value(Value::Undef, None));
+    }
+
+    #[test]
+    #[should_panic(expected = "a `constrained` node answers a Bool cell or fails, not NotACell")]
+    fn a_read_of_no_cell_is_no_answer_of_the_node() {
+        node_answer(&Answered::NotACell);
+    }
 }

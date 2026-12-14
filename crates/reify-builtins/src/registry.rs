@@ -7,9 +7,10 @@
 //!
 //! # EvalBuiltin rows and their legacy anchors
 //!
-//! Every EvalBuiltin result type reproduces the legacy value VERBATIM. α makes
-//! zero corrections (PRD §7.3(6)) — the seed migration's job is to move the
-//! source of truth, not to change any answer. Each row's `//` comment names
+//! α reproduced every EvalBuiltin result type's legacy value VERBATIM and made
+//! zero corrections (PRD §7.3(6)) — the seed migration's job was to move the
+//! source of truth, not to change any answer. The one later correction is
+//! `ParseLengthR` (#8021), named on its row. Each row's `//` comment names
 //! where its type came from, with a `file.rs:LINE` anchor and the originating
 //! task, in the multi-row ledger dialect of
 //! `crates/reify-eval/src/registry_drift_tests.rs:239-274`.
@@ -60,17 +61,17 @@ crate::macros::registry! {
             basis: Ruling("#4535")
         },
 
-        // parse_length_r -> the PRELUDE Result<T,E> of dependency task #4035,
-        // registered as Type::Enum("Result") so the eval-time
-        // value_type_kind_matches guard passes against the
-        // Value::Enum{type_name:"Result", ..} that eval_parse constructs.
+        // parse_length_r -> Result<Length, String>: the PRELUDE Result<T,E> of
+        // dependency task #4035, with its args spelled. The legacy
+        // registration was headless (no type args); #8021 corrected it (PRD
+        // docs/prds/v0_6/generic-enum-type-arg-retention.md η).
         // Legacy: crates/reify-compiler/src/parse_signatures.rs:52.
         ParseLengthR {
             name: "parse_length_r",
             family: Parse,
             arity: Exact(1),
             arg_slots: [Any],
-            result: Const(Type::Enum("Result".to_string())),
+            result: Const(Type::applied("Result", vec![Type::length(), Type::String])),
             basis: Ruling("#4535")
         },
 
@@ -190,8 +191,9 @@ crate::macros::registry! {
     // constructor and the geometry queries, which are NOT these rows), and
     // `TangentCombo::arity` for tangent's two datums plus one radius per
     // curved surface. Compiler typing of these names stays in
-    // relation_signatures until S9 λ #8741 rewires it onto these rows, and the
-    // owning exhaustive binding of `RelationKind` (I-REG-2) is S6 γ #8830's.
+    // relation_signatures until S9 λ #8741 rewires it onto these rows. The
+    // owning exhaustive binding of `RelationKind` (I-REG-2) is reify-constraints'
+    // `relate_solve::residual_dispatch` (bound by S6 γ #8830).
     // Every arg slot is `Any`: operand policy is not encoded in the row.
     //
     // tangent is ARTIFACT: the design doc rules only the 2-operand
@@ -621,7 +623,7 @@ mod tests {
         assert_eq!(lookup("tangent", 4), Some(BuiltinId::Tangent));
     }
 
-    // ── result types: every one reproduces today's legacy value verbatim ─────
+    // ── result types: each reproduces the legacy value, except parse_length_r's ─
 
     /// `parse_length -> Option<Length>` (task #4535).
     #[test]
@@ -632,13 +634,13 @@ mod tests {
         );
     }
 
-    /// `parse_length_r -> Result` — the PRELUDE `Result<T,E>` of task #4035,
-    /// registered as `Type::Enum("Result")`.
+    /// `parse_length_r -> Result<Length, String>` — the PRELUDE `Result<T,E>`
+    /// of task #4035 with its args spelled (#8021).
     #[test]
-    fn parse_length_r_resolves_to_enum_result() {
+    fn parse_length_r_resolves_to_result_of_length_and_string() {
         assert_eq!(
             resolve("parse_length_r", &[Type::String]),
-            Some(Type::Enum("Result".to_string()))
+            Some(Type::applied("Result", vec![Type::length(), Type::String]))
         );
     }
 

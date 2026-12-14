@@ -75,15 +75,13 @@ pub(crate) struct Scope<'s> {
 
 /// A named member, how it is evaluated, the guard tests of each
 /// declaration of its name, in table order, each outermost first, and its
-/// role: whether its instance's value reads it as a parameter, and whether
-/// its instance's member lists list it as a sub or a collection.
+/// name's role in its instance's value and member lists.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct DeclaredMember {
     name: PathName,
     evaluated_by: Evaluation,
     guards: Vec<Vec<GuardTest>>,
-    parameter: bool,
-    contained: Option<Contained>,
+    role: Role,
 }
 
 impl DeclaredMember {
@@ -93,12 +91,12 @@ impl DeclaredMember {
 
     /// Whether its instance's value reads the member as a parameter.
     pub(crate) fn is_parameter(&self) -> bool {
-        self.parameter
+        self.role.parameter
     }
 
     /// What its instance's member lists list the member as, if anything.
     pub(crate) fn contained(&self) -> Option<Contained> {
-        self.contained
+        self.role.contained
     }
 
     /// Whether the member declares a `summary`: an instance, made by the
@@ -182,11 +180,10 @@ pub(crate) fn declared_members(
             let (evaluated_by, guards, role) =
                 evaluation(&written.name, &written.declarations, member_kinds, scope);
             DeclaredMember {
-                parameter: role.parameter,
-                contained: role.contained,
                 name: written.name,
                 evaluated_by,
                 guards,
+                role,
             }
         })
         .collect()
@@ -195,7 +192,7 @@ pub(crate) fn declared_members(
 /// What a name is to its instance's value and member lists: whether the
 /// value reads it as a parameter, and whether the lists list it as a sub or
 /// a collection.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct Role {
     parameter: bool,
     contained: Option<Contained>,

@@ -92,6 +92,16 @@ Payloads shipped in v0.6; these bounds apply to the current surface.
   may not be qualified — `Shape.Circle { radius: 2mm }` fails to parse
   (`Parse error: invalid param: ...`). Write `Circle { radius: 2mm }`. Match *patterns* are
   likewise always unqualified (see Match Expressions above).
+- **An unqualified variant resolves to the most local declaration.** A variant of an enum
+  declared in your own module wins over a same-named variant of a prelude enum, so with
+  `enum Mine { Ok { value: Length }, Other }` in scope, `Ok { value: 3mm }` builds a `Mine`,
+  not the prelude `Result`. A type annotation on the binding picks the enum explicitly:
+  `param r : Result<Length, String> = Ok { value: 3mm }` builds the prelude `Result` even
+  with `Mine` in scope. Between two of your own enums that share a variant name, the first
+  declared wins unless an annotation names the other. An annotation that names an enum
+  without that variant is a compile error naming the variant and the annotated enum: with
+  `enum A { V { x: Length } }` and `enum B { W { x: Length } }`, `let p : A = W { x: 1mm }`
+  is rejected, naming `W` and `A`, rather than building a `B`.
 - **Empty-brace construction does not parse.** `Point {}` reports
   `Parse error: syntax error in structure body` — write the bare variant as `Point`.
   This is a grammar-level restriction rather than a PRD-deferred item.

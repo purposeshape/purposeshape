@@ -1,0 +1,54 @@
+tests = '''the relation "can affect" is precise to a member of a child: an owner's constraint that reads a member of the child the unknown cannot reach does not count for the unknown, beside one that reads a member it can reach, in the sub form and the value form alike.'''
+rule = '''PROPOSED. Q1, 2026-12-08, "By source, per constraint (Recommended)" ("A constraint counts if the source lets the unknown affect it") says what counts; how precise the source relation is, member or whole instance, is the plan's 5.3 and is settled by building ("The exact pass is settled by building it under the models").'''
+provenance = '''solve catalogue (docs/prds/solve-on-the-core.corpus.md), `owner-constraint-reads-child-member-the-unknown-cannot-affect`, from the plan's 5.3 ("It is precise to a member of a written instance, so that `self.d.w` and `self.d.t` differ"). The source is the pair of `unknown-decided-beside-part-broken-whatever-it-is` with the owner's constraint `self.d.w >= 2mm` added. Turned into this file by the solve plan's leaf α (#11834).'''
+needs = ["counts", "measure", "reference", "real-search"]
+answer_basis = '''PROPOSED.'''
+note = '''Existing entry: none.'''
+options_not_picked = '''Under a relation precise only to a whole instance: `self.d.w >= 2mm` would count, being violated at every candidate it would turn every candidate down, and `u` would have no value fits in both forms, the report naming it. That is the difference the entry exists to catch.'''
+candidates_line = { holds = "yes", text = '''yes. `AsmS.u`: 10mm, 20mm. `AsmV.u`: 10mm, 20mm.''' }
+
+[[candidates.unknown]]
+path = "AsmS.u"
+values = ["10mm", "20mm"]
+
+[[candidates.unknown]]
+path = "AsmV.u"
+values = ["10mm", "20mm"]
+
+[[expect]]
+path = "AsmS.u"
+counts = { constraints = ["AsmS/constraint[0]", "AsmS/constraint[1]"], not = ["AsmS/constraint[2]", "AsmS.d/constraint[0]"] }
+
+[[expect]]
+path = "AsmS.u"
+decision = { word = "decided", value = "20 mm" }
+as_written = '''20 mm (decided); with the searches, within the tolerance the search states'''
+
+[[expect]]
+path = "AsmS/constraint[2]"
+verdict = "violated"
+
+[[expect]]
+path = "AsmS.d/constraint[0]"
+verdict = "violated"
+
+[[expect]]
+path = "AsmS/summary"
+summary = { violated = 2, undetermined = 0, failed = 0 }
+
+[[expect]]
+path = "AsmV.u"
+counts = { constraints = ["AsmV/constraint[0]", "AsmV/constraint[1]"], not = ["AsmV/constraint[2]", "AsmV.d/made[0]/constraint[0]"] }
+
+[[expect]]
+path = "AsmV.u"
+decision = { word = "decided", value = "20 mm" }
+as_written = '''20 mm (decided); with the searches, within the tolerance the search states'''
+
+[[expect]]
+path = "AsmV/constraint[2]"
+verdict = "violated"
+
+[[expect]]
+path = "AsmV/summary"
+summary = { violated = 2, undetermined = 0, failed = 0 }

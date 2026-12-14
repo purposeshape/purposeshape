@@ -1,0 +1,12 @@
+module discrete_mixed_money
+
+import std.units
+
+structure DCM4Money {
+    param up : Bool = auto
+    param t : Real = auto
+    param unit_cost : Money = 5USD
+    constraint t >= (if up then 3.0 else 5.0)
+    constraint t <= 10.0
+    minimize unit_cost * t
+}

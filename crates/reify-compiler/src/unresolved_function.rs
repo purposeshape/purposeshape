@@ -68,7 +68,7 @@
 //! more the same way, and #6014 finishes the job.
 //!
 //! So the maintenance contract on a slice (`FIELD_OP_NAMES` and the four
-//! resolver-only slices in [`crate::units`] carry the canonical shape: keep
+//! resolver-only slices in [`crate::builtin_families`] carry the canonical shape: keep
 //! the slice and its resolver in lockstep, pinned by a test) is a contract
 //! with an expiry. The migration that discharges it is a DELETION here —
 //! drop the slice's arm, and the registry arm already covers its names. No
@@ -76,6 +76,13 @@
 //! disjointness test treats the registry as a family precisely so a
 //! half-finished migration fails loudly instead of leaving two owners.
 
+use crate::builtin_families::{
+    AFFINE_ALGEBRA_NAMES, AFFINE_MAP_CONSTRUCTOR_NAMES, DATUM_CONSTRUCTOR_NAMES,
+    DYNAMICS_CONSTRUCTOR_NAMES, DYNAMICS_QUERY_NAMES, FEA_ENVELOPE_NAMES, FIELD_OP_NAMES,
+    GEOMETRY_FUNCTION_NAMES, GEOMETRY_KINEMATIC_QUERY_NAMES, GEOMETRY_QUERY_HELPER_NAMES,
+    GEOMETRY_QUERY_NAMES, GEOMETRY_TOPOLOGY_SELECTOR_NAMES, SELECTOR_COMPOSITION_NAMES,
+    TOLERANCING_MARKER_NAMES,
+};
 use crate::builtin_registry::registry_knows_name;
 use crate::expr::DETERMINACY_PREDICATE_NAMES;
 use crate::flexure_signatures::FLEXURE_CTOR_FN_NAMES;
@@ -87,13 +94,6 @@ use crate::math_signatures::{
 use crate::orientation_signatures::{ORIENTATION_DECOMPOSER_FN_NAMES, ORIENTATION_TYPED_FN_NAMES};
 use crate::relation_signatures::{RELATION_FN_NAMES, is_relation_shared_verb};
 use crate::trajectory_signatures::TRAJECTORY_SCALAR_INTRINSIC_NAMES;
-use crate::units::{
-    AFFINE_ALGEBRA_NAMES, AFFINE_MAP_CONSTRUCTOR_NAMES, DATUM_CONSTRUCTOR_NAMES,
-    DYNAMICS_CONSTRUCTOR_NAMES, DYNAMICS_QUERY_NAMES, FEA_ENVELOPE_NAMES, FIELD_OP_NAMES,
-    GEOMETRY_FUNCTION_NAMES, GEOMETRY_KINEMATIC_QUERY_NAMES, GEOMETRY_QUERY_HELPER_NAMES,
-    GEOMETRY_QUERY_NAMES, GEOMETRY_TOPOLOGY_SELECTOR_NAMES, SELECTOR_COMPOSITION_NAMES,
-    TOLERANCING_MARKER_NAMES,
-};
 
 /// Builtins for which the terminal first-arg fallback's typing is **verified
 /// correct** — named rather than left open-world.
@@ -494,8 +494,8 @@ pub(crate) fn arg_shape_expectation(name: &str) -> Option<&'static str> {
     // name cannot acquire an expectation string without also being a member of
     // the family whose resolver declined it.
     if !(crate::list_helpers::is_list_helper(name)
-        || crate::units::is_affine_map_algebra_name(name)
-        || crate::units::is_field_op(name))
+        || crate::builtin_families::is_affine_map_algebra_name(name)
+        || crate::builtin_families::is_field_op(name))
     {
         return None;
     }
@@ -504,14 +504,14 @@ pub(crate) fn arg_shape_expectation(name: &str) -> Option<&'static str> {
         "single" => "(List<T>)",
         "flat_map" => "(List<A>, (A) -> List<B>)",
         "generate" => "(Int, (Int) -> B)",
-        // field-op — units.rs, PRD §5.1 signature table
+        // field-op — builtin_families.rs, PRD §5.1 signature table
         "fn_field" => "((D) -> C)",
         "from_samples" => "(List<D>, List<C>, method)",
         "restrict" => "(Field<D, C>, Geometry)",
         "compose" => "(Field<B, C>, Field<A, B>)",
         "sample" => "(Field<D, C>, D)",
         "gradient" | "divergence" | "curl" | "laplacian" => "(Field<D, C>)",
-        // affine-algebra — units.rs (unreachable today; see the note above)
+        // affine-algebra — builtin_families.rs (unreachable today; see the note above)
         "affine_compose" => "(AffineMap(3), AffineMap(3))",
         "affine_inverse" | "determinant" => "(AffineMap(3))",
         "affine_apply" => "(AffineMap(3), Point3<Q>)",
@@ -592,7 +592,7 @@ mod tests {
     ///
     /// * `offset` — arity-2 construction datum vs arity-3 relation; each
     ///   resolver claims only its own arity, pinned by
-    ///   `units::tests::datum_constructor_vocabulary_survives_the_neighbour_extension`.
+    ///   `builtin_families::tests::datum_constructor_vocabulary_survives_the_neighbour_extension`.
     /// * `determinant` — the affine arm fires only for an `AffineMap` first
     ///   argument; any other falls through to the math arm.
     /// * `union` / `difference` — CSG constructors (geometry functions) vs
@@ -880,7 +880,7 @@ mod tests {
     /// cannot linger after the resolver arm is removed.
     ///
     /// The premise-guard idiom is copied from
-    /// `units::tests::datum_constructor_slice_is_claimed_by_the_datum_resolver`,
+    /// `builtin_families::tests::datum_constructor_slice_is_claimed_by_the_datum_resolver`,
     /// which asserts `datum_constructor_result_type(name, &[]).is_some()` for
     /// every arity-blind datum name.
     #[test]
@@ -895,25 +895,25 @@ mod tests {
 
         // ---- Construction-datum constructors -----------------------------
         //
-        // Arity 2 satisfies `offset`'s arity gate (units.rs); the other ten
+        // Arity 2 satisfies `offset`'s arity gate (builtin_families.rs); the other ten
         // members are arity-blind, so one arg vector serves all eleven.
         let datum_args = vec![arg(Type::Plane), arg(Type::length())];
         for name in DATUM_CONSTRUCTOR_NAMES {
             assert!(
-                crate::units::datum_constructor_result_type(name, &datum_args).is_some(),
+                crate::builtin_families::datum_constructor_result_type(name, &datum_args).is_some(),
                 "DATUM_CONSTRUCTOR_NAMES entry {name:?} is not claimed by \
                  datum_constructor_result_type at arity 2"
             );
         }
         assert_eq!(
-            crate::units::datum_constructor_result_type("not_a_datum_ctor", &datum_args),
+            crate::builtin_families::datum_constructor_result_type("not_a_datum_ctor", &datum_args),
             None,
             "converse: a non-member must not be claimed"
         );
         // `offset` really is the arity-gated member — pin the gate so the
         // arity-2 fixture above is not silently testing an arity-blind name.
         assert_eq!(
-            crate::units::datum_constructor_result_type("offset", &[]),
+            crate::builtin_families::datum_constructor_result_type("offset", &[]),
             None,
             "offset is a construction datum at arity 2 ONLY (arity 3 is a relation)"
         );
@@ -930,13 +930,14 @@ mod tests {
                 Type::AffineMap(3)
             };
             assert!(
-                crate::units::affine_map_algebra_result_type(name, Some(&first_arg)).is_some(),
+                crate::builtin_families::affine_map_algebra_result_type(name, Some(&first_arg))
+                    .is_some(),
                 "AFFINE_ALGEBRA_NAMES entry {name:?} is not claimed by \
                  affine_map_algebra_result_type for a well-shaped first arg"
             );
         }
         assert_eq!(
-            crate::units::affine_map_algebra_result_type(
+            crate::builtin_families::affine_map_algebra_result_type(
                 "not_an_affine_op",
                 Some(&Type::AffineMap(3))
             ),
@@ -990,7 +991,7 @@ mod tests {
         ];
         for name in SELECTOR_COMPOSITION_NAMES {
             let mut diags = Vec::new();
-            let resolved = crate::units::selector_composition_result_type(
+            let resolved = crate::builtin_families::selector_composition_result_type(
                 name,
                 &selector_args,
                 reify_core::SourceSpan::new(0, 0),
@@ -1008,7 +1009,7 @@ mod tests {
         }
         let mut diags = Vec::new();
         assert_eq!(
-            crate::units::selector_composition_result_type(
+            crate::builtin_families::selector_composition_result_type(
                 "not_a_selector_op",
                 &selector_args,
                 reify_core::SourceSpan::new(0, 0),

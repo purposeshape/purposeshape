@@ -1,15 +1,15 @@
 //! The corpus's three bookkeeping files (docs/prds/instances-on-the-core.md
 //! section 5.8): the words built so far, the committed count of waiting
-//! entries per owner, and the disputed entries; and what they make of an
-//! entry's state.
+//! entries per owner, and the disputed entries. Which of an entry's runs
+//! they make ready is runs.rs's.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt;
 
 use serde::Deserialize;
 
 use crate::corpus_tree::{self, EntryId, LoadedEntry, Problem};
 use crate::needs::{Need, Owner};
+use crate::plan::Plan;
 
 /// `built.toml`: the words built so far, listed sorted and once each.
 pub struct Built(BTreeSet<Need>);
@@ -130,6 +130,7 @@ struct DisputedFile {
 #[serde(deny_unknown_fields)]
 struct DisputedEntry {
     entry: EntryId,
+    plan: Plan,
     path: String,
     catalogue_answer: String,
     believed_answer: String,
@@ -185,6 +186,15 @@ impl Disputed {
         self.0.iter().any(|row| row.entry == *id)
     }
 
+    /// Each entry `plan` disputes, with the escalation that asks for its
+    /// ruling.
+    pub fn rows_of(&self, plan: Plan) -> impl Iterator<Item = (&EntryId, &str)> {
+        self.0
+            .iter()
+            .filter(move |row| row.plan == plan)
+            .map(|row| (&row.entry, row.escalation.as_str()))
+    }
+
     /// A problem for each row whose entry is not one of `ids`.
     pub fn unknown_entries(&self, ids: &BTreeSet<EntryId>) -> Vec<Problem> {
         self.0
@@ -200,63 +210,51 @@ impl Disputed {
     }
 }
 
-/// Whether an entry runs.
-pub enum EntryState {
-    Ready,
-    Disputed,
-    /// The words it needs that are not built, by owner.
-    Waiting(BTreeMap<Owner, Vec<Need>>),
-}
-
-impl EntryState {
-    pub fn of(needs: &[Need], built: &Built, disputed: bool) -> EntryState {
-        if disputed {
-            return EntryState::Disputed;
-        }
-        let unbuilt = unbuilt_by_owner(needs, built);
-        if unbuilt.is_empty() {
-            EntryState::Ready
-        } else {
-            EntryState::Waiting(unbuilt)
-        }
-    }
-
-    pub fn label(&self) -> &'static str {
-        match self {
-            EntryState::Ready => "ready",
-            EntryState::Disputed => "disputed",
-            EntryState::Waiting(_) => "waiting",
-        }
-    }
-}
-
-impl fmt::Display for EntryState {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let EntryState::Waiting(unbuilt) = self else {
-            return Ok(());
-        };
-        let owners: Vec<String> = unbuilt
-            .iter()
-            .map(|(owner, needs)| {
-                let words: Vec<&str> = needs.iter().map(|need| need.word()).collect();
-                format!("{owner} ({})", words.join(", "))
-            })
-            .collect();
-        write!(f, "on {}", owners.join(", "))
-    }
-}
-
-fn unbuilt_by_owner(needs: &[Need], built: &Built) -> BTreeMap<Owner, Vec<Need>> {
+/// The words of `needs` that are not built, by owner.
+pub fn unbuilt_by_owner<'n>(
+    needs: impl IntoIterator<Item = &'n Need>,
+    built: &Built,
+) -> BTreeMap<Owner, Vec<Need>> {
     let mut unbuilt: BTreeMap<Owner, Vec<Need>> = BTreeMap::new();
-    for &need in needs.iter().filter(|&&need| !built.contains(need)) {
+    for &need in needs.into_iter().filter(|&&need| !built.contains(need)) {
         unbuilt.entry(need.owner()).or_default().push(need);
     }
     unbuilt
 }
 
+/// The entries a scenario over the whole corpus compiles, ready or not:
+/// every entry `disputed` does not list. A disputed entry runs in no run,
+/// and its source is one a leaf believes the catalogue wrong about, so it
+/// is no whole-corpus scenario's subject either (C1, C2, C3 and C6).
+pub fn scenario_entries(entries: Vec<LoadedEntry>, disputed: &Disputed) -> Vec<LoadedEntry> {
+    entries
+        .into_iter()
+        .filter(|entry| !disputed.lists(&entry.id))
+        .collect()
+}
+
+/// The corpus's entries that `disputed.toml` does not list, and every
+/// problem met loading the corpus and that file.
+pub fn undisputed_corpus() -> (Vec<LoadedEntry>, Vec<Problem>) {
+    let root = corpus_tree::corpus_root();
+    let mut problems = Vec::new();
+    let (disputed, found) = Disputed::parse(&corpus_tree::bookkeeping_text(
+        &root,
+        corpus_tree::DISPUTED,
+        &mut problems,
+    ));
+    problems.extend(found);
+    let (entries, found) = corpus_tree::load_corpus(&root);
+    problems.extend(found);
+    (scenario_entries(entries, &disputed), problems)
+}
+
 /// The waiting entries per owner: an entry counts once under every owner
 /// of a word it needs that is not built, whether or not it is disputed, so
-/// the counts depend on needs and built words alone.
+/// the counts depend on needs and built words alone. That is the two-run
+/// rule's count (docs/prds/solve-on-the-core.md section 12.5): an entry
+/// whose reference run is ready has only search words unbuilt, so it is
+/// counted under their owners alone.
 pub fn waiting_counts(entries: &[LoadedEntry], built: &Built) -> BTreeMap<Owner, usize> {
     let mut counts = BTreeMap::new();
     for entry in entries {
@@ -265,4 +263,87 @@ pub fn waiting_counts(entries: &[LoadedEntry], built: &Built) -> BTreeMap<Owner,
         }
     }
     counts
+}
+
+#[test]
+fn a_whole_corpus_scenario_leaves_out_a_disputed_entry_and_keeps_the_rest() {
+    let expectations = r#"tests = "t"
+rule = "r"
+provenance = "p"
+needs = ["instance"]
+answer_basis = "stated"
+
+[[expect]]
+compile = "ok"
+"#;
+    let source = "structure def Asm { param t : Length = 3mm }\n";
+    let entries = vec![
+        crate::seeded::seeded("refused-source", expectations, source),
+        crate::seeded::seeded("accepted-source", expectations, source),
+    ];
+    let (disputed, problems) = Disputed::parse(
+        r#"[[disputed]]
+entry = "other/refused-source"
+plan = "solve-on-the-core"
+path = "(source)"
+catalogue_answer = "compiles"
+believed_answer = "refused"
+rests_on = "the catalogue's Parse line"
+escalation = "esc-11834-1"
+"#,
+    );
+    assert!(
+        problems.is_empty(),
+        "disputed.toml text parses: {problems:?}"
+    );
+    let kept: Vec<String> = scenario_entries(entries, &disputed)
+        .iter()
+        .map(|entry| entry.id.to_string())
+        .collect();
+    assert_eq!(kept, ["other/accepted-source"]);
+}
+
+#[test]
+fn a_disputed_row_names_one_of_the_plans_sharing_the_corpus() {
+    let row = |plan_line: &str| {
+        format!(
+            "[[disputed]]\n\
+             entry = \"other/seeded-dispute\"\n\
+             {plan_line}\
+             path = \"x\"\n\
+             catalogue_answer = \"1\"\n\
+             believed_answer = \"2\"\n\
+             rests_on = \"a reading of section 6\"\n\
+             escalation = \"esc-1-1\"\n"
+        )
+    };
+    let problems_of = |plan_line: &str| -> Vec<String> {
+        let (_, problems) = Disputed::parse(&row(plan_line));
+        problems.iter().map(ToString::to_string).collect()
+    };
+
+    for plan in ["solve-on-the-core", "instances-on-the-core"] {
+        let problems = problems_of(&format!("plan = \"{plan}\"\n"));
+        assert!(
+            problems.is_empty(),
+            "a row naming `{plan}` parses, got:\n{}",
+            problems.join("\n")
+        );
+    }
+
+    let missing = problems_of("");
+    assert!(
+        missing.iter().any(|problem| problem.contains("`plan`")),
+        "a row naming no plan is refused naming the field `plan`, got:\n{}",
+        missing.join("\n")
+    );
+
+    let unknown = problems_of("plan = \"geometry\"\n");
+    assert!(
+        unknown.iter().any(|problem| problem.contains("geometry")
+            && problem.contains("instances-on-the-core")
+            && problem.contains("solve-on-the-core")),
+        "a row naming another plan is refused naming it and both accepted plans, got:\n{}",
+        unknown.join("\n")
+    );
 }

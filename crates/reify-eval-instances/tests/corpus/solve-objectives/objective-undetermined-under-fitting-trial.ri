@@ -1,0 +1,7 @@
+structure def Bracket {
+    param load : Force
+    param t : Length = auto
+    constraint t >= 3mm
+    constraint t <= 12mm
+    minimize t * load
+}

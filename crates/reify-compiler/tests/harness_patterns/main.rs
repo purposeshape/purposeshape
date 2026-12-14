@@ -13,3 +13,4 @@ mod match_arm_decl_group_typing_tests;
 mod match_block_decl_lowering_tests;
 mod match_compile_tests;
 mod variant_construction_check_tests;
+mod variant_head_resolution_tests;

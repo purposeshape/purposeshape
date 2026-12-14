@@ -21,8 +21,8 @@ use reify_core::{Diagnostic, DiagnosticCode, DiagnosticLabel, ModulePath, Source
 use reify_ir::{CompiledFunction, EnumDef};
 
 use crate::types::{
-    CompiledConstraintDef, CompiledModule, CompiledPurpose, CompiledTrait, CompiledTypeAlias,
-    CompiledUnit, EntityKind, TopologyTemplate, Visibility,
+    CompiledConstraintDef, CompiledField, CompiledModule, CompiledPurpose, CompiledTrait,
+    CompiledTypeAlias, CompiledUnit, EntityKind, TopologyTemplate, Visibility,
 };
 
 /// Precedence tiers, highest first.
@@ -324,6 +324,30 @@ impl Definition for CompiledUnit {
 
     fn exported_by(module: &CompiledModule) -> impl Iterator<Item = &Self> {
         module.units.iter().filter(|u| u.is_pub)
+    }
+}
+
+impl Definition for CompiledField {
+    type Key<'k> = &'k str;
+
+    fn key(&self) -> &str {
+        &self.name
+    }
+
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn kind_word(&self) -> &'static str {
+        "field"
+    }
+
+    fn is_pub(&self) -> bool {
+        self.is_pub
+    }
+
+    fn exported_by(module: &CompiledModule) -> impl Iterator<Item = &Self> {
+        module.fields.iter().filter(|f| f.is_pub)
     }
 }
 

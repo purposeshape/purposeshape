@@ -22,9 +22,8 @@
 //! navigation.
 //!
 //! Layers — every import points downward:
-//! - `walk` — the entity member body every single-entity (value-member)
-//!   reference walk starts from (leaf).
-//! - `local` — value-member reference resolution within one entity body; on `walk`.
+//! - `local` — value-member reference resolution within one entity body; on
+//!   decl_oracle's member-scope helper.
 //! - `rename` — single-file rename and occurrence highlight; on `local`.
 //! - `decl_uses` — every use site of a declaration name in one document; on
 //!   reify-ast's child enumeration.
@@ -39,7 +38,6 @@ mod local;
 mod rename;
 #[cfg(test)]
 mod test_support;
-mod walk;
 
 pub use cross_file::{
     compute_references_cross_file, compute_rename_cross_file, prepare_rename_cross_file,

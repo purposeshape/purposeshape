@@ -63,7 +63,8 @@ pub(crate) fn resolution_context<'a>(
     // default does not lower to the shadowing enum (#6399; see
     // `type_resolution::RESOLUTION_GENERIC_SHADOWING_ENUM_NAMES`). Both sets derive from
     // ONE call to the name-environment policy point, `name_env::enums_shadowing_templates`
-    // (same PRD §3 D8, §5 C4).
+    // (same PRD §3 D8, §5 C4). Whether a local structure outranks a local enum belongs
+    // to #5920.
     //
     // Bound to a NAME, never `let _ = …` (which would drop the guard immediately
     // and make the scope a silent no-op), and returned in the context: it drops

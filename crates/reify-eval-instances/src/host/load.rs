@@ -131,15 +131,18 @@ pub(crate) fn changes(previous: &Inputs, next: &Inputs) -> Vec<(InputKey, Option
 #[cfg(test)]
 mod tests {
     use std::collections::{BTreeMap, HashMap};
+    use std::str::FromStr;
 
+    use reify_core::InstancePath;
     use reify_eval_core::{Input, InputKey};
     use reify_eval_source::{DefinitionList, MemberTable};
 
     use super::{Inputs, changes, inputs, insert_once};
     use crate::Settings;
     use crate::content::{content_of, member_table_content};
+    use crate::host::{Host, HostAnswer, Loaded};
     use crate::member_kinds::MemberKinds;
-    use crate::test_support::{compiled, in_entry, member_of};
+    use crate::test_support::{compiled, compiled_with_imports, in_entry, member_of};
     use crate::{declarations, unit_key};
 
     fn loaded(source: &str) -> (DefinitionList, HashMap<InputKey, Input>) {
@@ -275,6 +278,99 @@ mod tests {
                 (peg_table.clone(), Some(let_removed[&peg_table].clone())),
                 (unit_key::of(&peg, unit_of("Peg", "area")), None),
             ])
+        );
+    }
+
+    const LIB: &str = "module lib\npub structure def Plate { param t : Length = 1mm }\n";
+    const LIB2: &str = "module lib2\npub structure def Plate { param t : Length = 2mm }\n";
+
+    /// The program of `entry`, compiled beside both libraries, so only what
+    /// the entry imports differs between two of them.
+    fn beside_both_libraries(entry: &str) -> DefinitionList {
+        compiled_with_imports(entry, &[("lib.ri", LIB), ("lib2.ri", LIB2)])
+    }
+
+    /// The answer at `Root.p` of the program `loaded`, which `host` loaded.
+    fn root_p(host: &mut Host, loaded: &Loaded) -> HostAnswer {
+        let path = InstancePath::from_str("Root.p").expect("a test path parses");
+        host.answer(loaded, &path)
+            .unwrap_or_else(|error| panic!("`Root.p` can be asked: {error}"))
+    }
+
+    /// Asserts that editing the program `before` into `after`, two entries
+    /// whose `Root` is the same text but whose written names bind other
+    /// definitions, resets `Root.p`'s unit input, and that `Root.p` then
+    /// answers what a fresh load of `after` answers.
+    fn assert_a_rebinding_edit_answers_as_a_fresh_load(before: &str, after: &str) {
+        let (before, after) = (beside_both_libraries(before), beside_both_libraries(after));
+        let roots = [in_entry("Root")];
+        let program = |definitions: &DefinitionList| {
+            inputs(
+                definitions,
+                &MemberKinds::built(),
+                &roots,
+                &Settings::default(),
+            )
+        };
+        let p = unit_key::of(
+            &in_entry("Root"),
+            member_of(&before, "Root", "p")
+                .unit
+                .expect("`p` has a unit"),
+        );
+        assert!(
+            changed(&program(&before), &program(&after)).contains_key(&p),
+            "`Root.p`'s text is unchanged, but the definition its constructor makes is \
+             another: its unit input is set"
+        );
+
+        let fresh = |definitions: &DefinitionList| {
+            let mut host = Host::new();
+            let loaded = host.load(
+                definitions,
+                &MemberKinds::built(),
+                &roots,
+                &Settings::default(),
+            );
+            root_p(&mut host, &loaded)
+        };
+        let (fresh_before, fresh_after) = (fresh(&before), fresh(&after));
+        assert_ne!(
+            fresh_before, fresh_after,
+            "the premise: the two programs answer `Root.p` differently"
+        );
+
+        let mut host = Host::new();
+        let loaded = host.load(&before, &MemberKinds::built(), &roots, &Settings::default());
+        assert_eq!(root_p(&mut host, &loaded), fresh_before);
+        let edited = loaded.edit(&after, &MemberKinds::built(), &roots, &Settings::default());
+        assert_eq!(
+            root_p(&mut host, &edited),
+            fresh_after,
+            "the edited program answers as a fresh load of it"
+        );
+    }
+
+    /// Reproduces defect `followup:10651:s2-content-omits-resolved-definition`:
+    /// an edit that rebinds a constructor's written name, leaving its unit's
+    /// text unchanged, kept the unit's old input, so the edited program made
+    /// an instance of the old definition.
+    #[test]
+    fn an_edit_that_rebinds_a_constructor_resets_its_unit_and_answers_as_a_fresh_load() {
+        let entry = "module main\nimport lib\nstructure def Root { let p = Plate().t }\n";
+        assert_a_rebinding_edit_answers_as_a_fresh_load(
+            entry,
+            &entry.replacen("import lib", "import lib2", 1),
+        );
+    }
+
+    #[test]
+    fn an_edit_that_rebinds_a_constructor_in_a_reached_function_answers_as_a_fresh_load() {
+        let entry = "module main\nimport lib\nfn mk() -> Length { Plate().t }\n\
+                     structure def Root { let p = mk() }\n";
+        assert_a_rebinding_edit_answers_as_a_fresh_load(
+            entry,
+            &entry.replacen("import lib", "import lib2", 1),
         );
     }
 

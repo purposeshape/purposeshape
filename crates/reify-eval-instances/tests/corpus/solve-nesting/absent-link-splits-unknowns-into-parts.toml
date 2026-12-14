@@ -1,0 +1,52 @@
+tests = '''an unknown with no value that fits does not take the value of another unknown linked to it only by an absent constraint; planning still puts both in one group.'''
+rule = '''Part 3's smaller points, dialog of 2026-12-10: Leo: "2-4 LGTM." Point 2 as put: "One failed part does not take the others with it: a solve leaves out what is absent, solves each part that is then independent on its own, and gives each unknown its own decision (the old engine does the opposite)." Point 4: "Planning adds, per instance, a node that splits its unknowns into groups from declarations alone, and one solve per group." The guard `link` reads a root parameter with a value that no unknown can affect, so the constraint is absent before the first trial, which is when specification 1, "Link", judges absence (PROPOSED there; this model needs no more than the ruled split, since no candidate can change the guard). The group is formed from declarations alone, with every guard taken as "present if" (the plan's 5.3).'''
+provenance = '''solve catalogue (docs/prds/solve-on-the-core.corpus.md), `absent-link-splits-unknowns-into-parts`, from design draft, table row "`a` with no value that fits, `b == 7mm`, linked only by a constraint under a false guard"; sitting Part 3 smaller point 2; specification 1, "Group", "Link" and "Part". The source is the models seat's: the design draft describes the model and gives no source. Turned into this file by the solve plan's leaf α (#11834).'''
+needs = ["counts", "groups", "measure", "reference", "solve-report", "real-search"]
+answer_basis = '''FOLLOWS.'''
+today = '''the old engine does the opposite (sitting Part 3 point 2, run).'''
+note = '''Existing entry: related, `unknowns/absent-sub-unknown-left-out-of-solve`.'''
+options_not_picked = '''a group that fails as a whole (the old engine): `b` no value too.'''
+candidates_line = { holds = "yes", text = '''yes. `S.a`: 2mm, 4mm, 6mm; `S.b`: 6mm, 7mm.''' }
+
+[[candidates.unknown]]
+path = "S.a"
+values = ["2mm", "4mm", "6mm"]
+
+[[candidates.unknown]]
+path = "S.b"
+values = ["6mm", "7mm"]
+
+[[expect]]
+path = "S/solves"
+groups = [["S.a", "S.b"]]
+as_written = '''one group, `a` and `b`'''
+
+[[expect]]
+path = "S.b"
+decision = { word = "decided", value = "7 mm" }
+as_written = '''7 mm (decided); with the searches, within the tolerance the search states'''
+
+[[expect]]
+path = "S.a"
+decision = { word = "no-value-fits", named = ["S/constraint[0]", "S/constraint[1]"] }
+as_written = '''value undefined (no value fits: `a >= 5mm` and `a <= 3mm`)'''
+
+[[expect]]
+path = "S/constraint[2]"
+verdict = "satisfied"
+
+[[expect]]
+path = "S/constraint[3]"
+presence = "absent"
+
+[[expect]]
+path = "S/constraint[0]"
+verdict = "undetermined"
+
+[[expect]]
+path = "S/constraint[1]"
+verdict = "undetermined"
+
+[[expect]]
+path = "S/summary"
+summary = { violated = 0, undetermined = 2, failed = 0 }

@@ -91,25 +91,47 @@ impl Recorded {
 ///
 /// # Panics
 ///
-/// Where `table`'s reads list a written instance per member another way,
-/// which the pass that records them never does.
+/// Where `table`'s reads list a written instance per member another way, or
+/// pair one instance with another's place in the walk, which the pass that
+/// records them never does.
 pub fn written_with_braces(table: &MemberTable) -> Vec<(&WrittenReads, Option<&MemberTable>)> {
-    let mut braces = Vec::new();
+    let mut walked = Vec::new();
     walk(table, &mut Vec::new(), &mut |member, _| {
-        braces.extend(
+        walked.extend(
             written_instances(member)
                 .into_iter()
-                .map(|written| written.braces),
+                .map(|written| (written.holder, written.braces)),
         );
     });
     let written = &table.reads().written;
     assert!(
-        written.is_empty() || written.len() == braces.len(),
+        written.is_empty() || written.len() == walked.len(),
         "a table's reads list each instance it writes once: {} of {}",
         written.len(),
-        braces.len()
+        walked.len()
     );
-    written.iter().zip(braces).collect()
+    written
+        .iter()
+        .zip(walked)
+        .map(|(recorded, (holder, braces))| {
+            assert!(
+                recorded.sub == holder.sub && recorded.key == holder.key,
+                "a table's reads list the instances it writes in the order it writes them: \
+                 `{}` is recorded where the table writes `{}`",
+                instance_words(&recorded.sub, recorded.key.as_ref()),
+                instance_words(&holder.sub, holder.key.as_ref()),
+            );
+            (recorded, braces)
+        })
+        .collect()
+}
+
+/// An instance as written: its sub, or its keyed collection and its key.
+fn instance_words(sub: &PathName, key: Option<&PathKey>) -> String {
+    match key {
+        Some(key) => format!("{}[\"{}\"]", sub.as_str(), key.as_str()),
+        None => sub.as_str().to_string(),
+    }
 }
 
 /// Where an instance's sub, or one entry of its keyed collection, is
@@ -354,6 +376,9 @@ impl<'d> Pass<'d> {
             .map(|definition| (&definition.name, definition))
             .collect();
         let order = reachable(program, &definitions);
+        for definition in &order {
+            definition.units.debug_assert_reads_current();
+        }
         let mut pass = Pass {
             definitions,
             closures: HashMap::new(),
@@ -959,3 +984,6 @@ fn reachable<'d>(
     }
     order
 }
+
+#[cfg(test)]
+mod tests;

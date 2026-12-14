@@ -38,6 +38,10 @@ fn why_missed(expected: &ExpectedValue, answered: &Value) -> Option<String> {
             Value::Bool(got) if got == want => None,
             _ => Some("not that bool".to_string()),
         },
+        ExpectedValue::Text(want) => match answered {
+            Value::String(got) if got == want => None,
+            _ => Some("not that text".to_string()),
+        },
         ExpectedValue::Number { magnitude, unit } => {
             number_missed(*magnitude, unit.as_deref(), answered)
         }
@@ -170,6 +174,7 @@ fn notation(expected: &ExpectedValue) -> String {
     match expected {
         ExpectedValue::Undefined => "undefined".to_string(),
         ExpectedValue::Bool(value) => value.to_string(),
+        ExpectedValue::Text(text) => format!("\"{text}\""),
         ExpectedValue::Number {
             magnitude,
             unit: Some(unit),
@@ -262,6 +267,17 @@ mod tests {
         missed("undefined", &Value::Bool(false));
         missed("5 mm", &Value::Undef);
         missed("true", &Value::Undef);
+    }
+
+    #[test]
+    fn a_text_meets_its_string_and_names_both_sides_otherwise() {
+        met("\"acme\"", &Value::String("acme".to_string()));
+        let mismatch = missed("\"acme\"", &Value::String("other".to_string()));
+        assert!(
+            mismatch.contains("\"acme\"") && mismatch.contains("other"),
+            "the mismatch must name the expectation and the answer: {mismatch}"
+        );
+        missed("\"acme\"", &Value::Undef);
     }
 
     #[test]

@@ -25,6 +25,7 @@ pub mod ast;
 pub mod decl;
 pub mod import_kind;
 mod member_exprs;
+mod member_scopes;
 pub mod parse_error;
 pub mod type_param_syntax;
 
@@ -60,6 +61,8 @@ pub use decl::{
 };
 
 pub use import_kind::{EntityBinding, ImportBinding, ImportKind};
+
+pub use member_scopes::{MemberScope, ScopeOrigin};
 
 pub use parse_error::{ParseError, ParseErrorKind};
 

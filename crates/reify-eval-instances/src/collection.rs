@@ -56,17 +56,18 @@ impl Kind for CollectionKind {
                 ..SummaryReads::default()
             }));
         }
-        let listed = if *step == step_map::as_value() {
-            InstanceQuery::Children
-        } else if *step == step_map::structural_query(InstanceQuery::Descendants) {
-            InstanceQuery::Descendants
-        } else {
-            return out.declaration(step);
-        };
-        Some(declarations::member_values(&member_lists::of_elements(
-            listed,
-            out.steps(),
-        )))
+        if *step == step_map::as_value() {
+            return Some(declarations::member_values(
+                &member_lists::collection_value(out.steps()),
+            ));
+        }
+        match step_map::structural_query_of(step) {
+            Some(InstanceQuery::Descendants) => Some(declarations::member_values(
+                &member_lists::collection_descendants(out.steps()),
+            )),
+            Some(InstanceQuery::Children | InstanceQuery::Members) => None,
+            None => out.declaration(step),
+        }
     }
 
     fn steps(out: &Elements) -> impl Iterator<Item = Step> {
@@ -182,6 +183,19 @@ mod tests {
         }
     }
 
+    /// The value of the element at `e`, read as one element.
+    fn value(e: Step) -> Listed {
+        Listed::Value(vec![e, step_map::as_value()])
+    }
+
+    /// The descendants of the element at `e`, spliced in.
+    fn below(e: Step) -> Listed {
+        Listed::Splice(vec![
+            e,
+            step_map::structural_query(InstanceQuery::Descendants),
+        ])
+    }
+
     fn summary_of(elements: Vec<Step>) -> SummaryReads {
         SummaryReads {
             instances: elements,
@@ -217,13 +231,6 @@ mod tests {
                 at(2)
             ])))
         );
-        let value = |e: Step| Listed::Value(vec![e, step_map::as_value()]);
-        let below = |e: Step| {
-            Listed::Splice(vec![
-                e,
-                step_map::structural_query(InstanceQuery::Descendants),
-            ])
-        };
         assert_eq!(
             CollectionKind::declares(&elements, &step_map::as_value()),
             Some(declarations::member_values(&MemberValues(vec![
@@ -246,6 +253,12 @@ mod tests {
                 below(at(2))
             ])))
         );
+        for query in [InstanceQuery::Children, InstanceQuery::Members] {
+            assert!(
+                CollectionKind::declares(&elements, &step_map::structural_query(query)).is_none(),
+                "{query:?}"
+            );
+        }
     }
 
     #[test]
@@ -278,6 +291,25 @@ mod tests {
             Some(declarations::summary(&summary_of(vec![
                 keyed("intake"),
                 keyed("exhaust")
+            ])))
+        );
+        assert_eq!(
+            CollectionKind::declares(&elements, &step_map::as_value()),
+            Some(declarations::member_values(&MemberValues(vec![
+                value(keyed("intake")),
+                value(keyed("exhaust"))
+            ])))
+        );
+        assert_eq!(
+            CollectionKind::declares(
+                &elements,
+                &step_map::structural_query(InstanceQuery::Descendants)
+            ),
+            Some(declarations::member_values(&MemberValues(vec![
+                value(keyed("intake")),
+                below(keyed("intake")),
+                value(keyed("exhaust")),
+                below(keyed("exhaust"))
             ])))
         );
     }

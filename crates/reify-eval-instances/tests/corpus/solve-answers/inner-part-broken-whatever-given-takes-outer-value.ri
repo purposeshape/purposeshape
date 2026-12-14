@@ -1,0 +1,2 @@
+structure def Inner { param a : Length   param k : Length = auto   constraint k >= 5mm   constraint k <= 3mm   constraint k <= a }
+structure def Outer { let x : Length = auto   constraint x >= 1mm   constraint x <= 9mm   sub i : Inner { a = x } }

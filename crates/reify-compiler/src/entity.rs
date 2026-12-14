@@ -511,7 +511,7 @@ pub(crate) fn compile_entity(
     trait_registry: &HashMap<String, &CompiledTrait>,
     structure_names: &HashSet<String>,
     trait_names: &HashSet<String>,
-    field_registry: &HashMap<String, &CompiledField>,
+    field_registry: &HashMap<&str, &CompiledField>,
     constraint_def_registry: &HashMap<String, &CompiledConstraintDef>,
     unit_registry: &UnitRegistry,
     alias_registry: &TypeAliasRegistry,
@@ -688,14 +688,14 @@ pub(crate) fn compile_entity(
     // Register field names into the scope so expressions can reference fields
     // (e.g., `sample(my_field, point)`). Fields use the FIELD_ENTITY_PREFIX.
     for (field_name, field) in field_registry {
-        let field_id = ValueCellId::new(FIELD_ENTITY_PREFIX, field_name);
+        let field_id = ValueCellId::new(FIELD_ENTITY_PREFIX, *field_name);
         let field_type = Type::Field {
             domain: Box::new(field.domain_type.clone()),
             codomain: Box::new(field.codomain_type.clone()),
         };
         scope
             .names
-            .insert(field_name.clone(), (field_id, field_type, None));
+            .insert(field_name.to_string(), (field_id, field_type, None));
     }
 
     // First pass: register all param and let names (and ports, subs, guarded
@@ -1609,6 +1609,7 @@ pub(crate) fn compile_entity(
             // for innermost-wins resolution (task 4639).
             ambient,
             purpose,
+            prelude.obligation_provenance,
             diagnostics,
             &mut structure_assoc_fns,
             &mut structure_assoc_types,
@@ -4287,19 +4288,10 @@ fn port_direction_map_from_template(
 /// types are deliberately excluded: they are not value-bearing members a connect
 /// endpoint can denote.
 fn declared_member_names_from_template(tmpl: &TopologyTemplate) -> BTreeSet<String> {
-    let guarded_cells = tmpl
-        .guarded_groups
-        .iter()
-        .flat_map(|g| g.members.iter().chain(&g.else_members));
     tmpl.ports
         .iter()
         .map(|p| p.name.as_str())
-        .chain(
-            tmpl.value_cells
-                .iter()
-                .chain(guarded_cells)
-                .map(|vc| vc.id.member.as_str()),
-        )
+        .chain(tmpl.all_value_cells().map(|vc| vc.id.member.as_str()))
         .chain(tmpl.realizations.iter().filter_map(|r| r.name.as_deref()))
         .chain(tmpl.sub_components.iter().map(|s| s.name.as_str()))
         .chain(tmpl.match_arm_groups.iter().map(|g| g.name.as_str()))
@@ -5289,17 +5281,6 @@ struct GeometryRealizationSink<'a> {
     /// only `scope` / `enum_defs` / `functions` / `known_geometry_lets` /
     /// `geometry_lets`, so the two borrows are disjoint.
     guarded_groups: &'a mut Vec<CompiledGuardedGroup>,
-}
-
-/// Which arm of a `where`/`else` group a member was declared in.
-///
-/// Only the POLARITY travels with the recursion — the guard CELL is looked up
-/// per-member via `CompilationScope::resolve_guard`, which already yields the
-/// innermost group a member belongs to.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum GuardArm {
-    Where,
-    Else,
 }
 
 /// Recursively emit `RealizationDecl`s for Solid-typed geometry params inside

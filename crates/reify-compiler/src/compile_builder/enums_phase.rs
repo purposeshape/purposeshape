@@ -352,6 +352,13 @@ pub(crate) fn bind_resolution_enums(ctx: &mut CompilationCtx, prelude: &[&Compil
 /// members, which a type-parameter default does not lower to the bare enum
 /// (#6399; see [`EnumShadowScope::with_generic_enums`]).
 ///
+/// **Generic enums are shadow-set members.** A bare generic name shadows like a
+/// plain one and takes the arity check in
+/// `type_resolution::resolve_ambient_bare_enum` (spec §3.9.2, ruling
+/// esc-6955-5). Oracles:
+/// `enum_ctor_param_binding_tests::generic_local_enum_shadows_prelude_structure`
+/// and #8013's binder row.
+///
 /// **Every input is final from `pre_pass::collect_decl_refs` onward**, so the
 /// caller may install the scope at ANY point after that phase and get the same
 /// sets: `collect_decl_refs` seeds both `ctx.enum_defs` and
@@ -389,6 +396,12 @@ pub(crate) fn build_enum_shadow_set(
         .collect()
 }
 
+/// The local template names come from `CompilationCtx::local_template_name_iter`
+/// (introduced by #10070), never `ctx.resolution_structure_names`: that set
+/// also holds the prelude's template names, which
+/// [`name_env::enums_shadowing_templates`] ranks by tier itself. Passed as local,
+/// they would outrank every enum and empty the shadow set for exactly the
+/// motivating cases (`Fit`, `Appearance`), silently undoing #5429.
 fn enums_shadowing<'a>(
     ctx: &'a CompilationCtx,
     prelude: &[&'a CompiledModule],

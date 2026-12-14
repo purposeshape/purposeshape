@@ -64,7 +64,7 @@ const PINS: &[(&str, &str)] = &[
         "prune_orphan_engine_version_dirs",
     ),
     (
-        "crates/reify-kernel-occt/src/lib.rs",
+        "crates/reify-kernel-occt/src/fixtures.rs",
         "store_vertex_at_for_test",
     ),
     (
@@ -100,8 +100,9 @@ fn new_orphans_2026_05_16_are_g_allow_marked() {
         assert!(
             !in_orphans,
             "`{fn_name}` in {file_suffix} is still listed as an orphan — \
-             the `// G-allow:` marker may be missing or misplaced (must be \
-             on the line immediately above `pub fn`, with no blank line).\n\
+             the `// G-allow:` marker may be missing or misplaced (it must be \
+             a whole comment line in the attribute and comment block directly \
+             above `pub fn`, with no blank or code line between).\n\
              Full orphans list:\n{:#}",
             result["orphans"]
         );
