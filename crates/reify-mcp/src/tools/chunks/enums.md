@@ -99,9 +99,9 @@ Payloads shipped in v0.6; these bounds apply to the current surface.
   `param r : Result<Length, String> = Ok { value: 3mm }` builds the prelude `Result` even
   with `Mine` in scope. Between two of your own enums that share a variant name, the first
   declared wins unless an annotation names the other. An annotation that names an enum
-  without that variant is a compile error naming both: with `enum A { V { x: Length } }` and
-  `enum B { W { x: Length } }`, `let p : A = W { x: 1mm }` is rejected rather than building
-  a `B`.
+  without that variant is a compile error naming the variant and the annotated enum: with
+  `enum A { V { x: Length } }` and `enum B { W { x: Length } }`, `let p : A = W { x: 1mm }`
+  is rejected, naming `W` and `A`, rather than building a `B`.
 - **Empty-brace construction does not parse.** `Point {}` reports
   `Parse error: syntax error in structure body` — write the bare variant as `Point`.
   This is a grammar-level restriction rather than a PRD-deferred item.

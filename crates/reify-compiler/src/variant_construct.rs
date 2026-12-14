@@ -20,7 +20,7 @@
 //!    `enum_defs` arrives in NS-P1 order (see
 //!    `enums_phase::bind_resolution_enums`), so a module-local variant
 //!    shadows a same-named prelude one, and within one tier the
-//!    first-declared enum wins (§11 Q3).
+//!    first-declared enum wins.
 //!
 //! # Checks
 //!
