@@ -674,6 +674,7 @@ UNIT_DIR = "consol/tests/harness_a"
 UNIT_MAIN = f"{UNIT_DIR}/main.rs"
 UNIT_MEMBER = f"{UNIT_DIR}/m.rs"
 UNIT_SOURCES = (UNIT_MAIN, UNIT_MEMBER)
+UNIT_FILES = ((UNIT_MAIN, "mod m;\n"), (UNIT_MEMBER, ""))
 
 
 def set_mtime(path: Path, ns: int) -> None:
@@ -708,15 +709,14 @@ def dep_info_fail(reason: str, file: str, unit: str = "harness_a", dep_info: str
 class DepInfoCase(EngineCase):
     """A one-unit `consol` workspace whose sources are all stamped SOURCE_NS, with an ignored target/."""
 
-    def fixture(self, files=()) -> FixtureRepo:
+    def fixture(self, files=(), entries=CONSOL_ENTRIES, unit_files=UNIT_FILES) -> FixtureRepo:
         repo = FixtureRepo.create(
             self.scratch.resolve(),
-            {"consol": package_manifest("consol", autotests=False, tests=CONSOL_ENTRIES)},
-            (*CONSOL_FILES, UNIT_MEMBER),
+            {"consol": package_manifest("consol", autotests=False, tests=entries)},
+            CONSOL_FILES,
         )
-        repo.write(UNIT_MAIN, "mod m;\n")
         repo.write(".gitignore", "/target\n")
-        for path, text in files:
+        for path, text in (*unit_files, *files):
             repo.write(path, text)
         repo.commit("unit sources")
         for path in (repo.root / "consol").rglob("*"):
@@ -846,6 +846,138 @@ class TestDepInfo(DepInfoCase):
         repo.write(f"{UNIT_DIR}/scratch.rs", "")
         write_dep_info(self.target(repo), "harness_a", UNIT_SOURCES)
         self.assert_clean(self.layout(repo))
+
+
+CAP = 12000
+CODE_LINE = "const _: u8 = 0;"
+
+
+def unit_entry(name: str) -> dict[str, str]:
+    return entry(name, f"tests/{name}/main.rs")
+
+
+def lines(*blocks) -> str:
+    return "".join(f"{line}\n" for block in blocks for line in block)
+
+
+def over_cap_files(unit: str) -> tuple[tuple[str, str], ...]:
+    """main.rs (`mod big;`) and big.rs: 12,001 code lines, comment- and blank-padded to 20,000 raw."""
+    big = lines([CODE_LINE] * 12000, ["// padding"] * 4000, [""] * 3999)
+    return ((f"consol/tests/{unit}/main.rs", "mod big;\n"), (f"consol/tests/{unit}/big.rs", big))
+
+
+def near_cap_files(unit: str) -> tuple[tuple[str, str], ...]:
+    """main.rs (`mod big;`) and big.rs: 11,999 code lines and 30,000 raw, 18,001 of them comments and
+    the interior of a raw string literal."""
+    big = lines(
+        ['const S: &str = r#"'], ["interior of a raw string"] * 6001, ['"#;'],
+        ["// comment", "/// doc comment", CODE_LINE] * 6000, [CODE_LINE] * 5996,
+    )
+    return ((f"consol/tests/{unit}/main.rs", "mod big;\n"), (f"consol/tests/{unit}/big.rs", big))
+
+
+def sources_of(files) -> tuple[str, ...]:
+    return tuple(path for path, _ in files)
+
+
+def verdicts(result: subprocess.CompletedProcess, verdict: str) -> list[str]:
+    return [line for line in result.stdout.splitlines() if line.startswith(f"HARNESS_LAYOUT {verdict} ")]
+
+
+class TestCap(DepInfoCase):
+    """BT10: the cap counts lexed code lines; comments, blank lines and string interiors are not code."""
+
+    def test_bt10_over_the_cap_fails_and_just_under_it_warns(self):
+        over, near = over_cap_files("harness_a"), near_cap_files("harness_b")
+        repo = self.fixture(
+            files=near, entries=(*CONSOL_ENTRIES, unit_entry("harness_b")), unit_files=over
+        )
+        for (path, _), raw in ((over[1], 19999), (near[1], 29999)):
+            self.assertEqual(len((repo.root / path).read_text().splitlines()), raw, path)
+        write_dep_info(self.target(repo), "harness_a", sources_of(over))
+        write_dep_info(self.target(repo), "harness_b", sources_of(near))
+        result = self.layout(repo)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertEqual(
+            self.fail_lines(result),
+            [
+                f"HARNESS_LAYOUT FAIL crate=consol unit=harness_a file={UNIT_MAIN} reason=exceeds-cap "
+                f"code_lines=12001 cap={CAP} root_lines=1 module_lines=12000 module_files=1 "
+                "external_lines=0 external_files=0 data_files=0"
+            ],
+        )
+        self.assertEqual(
+            verdicts(result, "WARN"),
+            [f"HARNESS_LAYOUT WARN crate=consol unit=harness_b reason=approaching-cap code_lines=11999 cap={CAP}"],
+        )
+        self.assertEqual(summary_counts(result.stdout)["warnings"], 1, result.stdout)
+        self.assertIn("[hint] exceeds-cap:", result.stderr)
+
+    def test_a_warning_never_gates(self):
+        near = near_cap_files("harness_a")
+        repo = self.fixture(unit_files=near)
+        write_dep_info(self.target(repo), "harness_a", sources_of(near))
+        result = self.layout(repo)
+        self.assert_clean(result)
+        self.assertEqual(len(verdicts(result, "WARN")), 1, result.stdout)
+        self.assertEqual(summary_counts(result.stdout)["warnings"], 1, result.stdout)
+
+
+COMMON = "consol/tests/common/x.rs"
+FIXTURE_DATA = "consol/tests/harness_c/fixture.ri"
+
+
+def includer_main(unit: str) -> tuple[str, str]:
+    return (f"consol/tests/{unit}/main.rs", '#[path = "../common/x.rs"]\nmod x;\n')
+
+
+def pass_line(unit: str, code: int, root: int, external: int = 0, external_files: int = 0, data: int = 0) -> str:
+    return (
+        f"HARNESS_LAYOUT PASS crate=consol unit={unit} code_lines={code} cap={CAP} root_lines={root} "
+        f"module_lines=0 module_files=0 external_lines={external} external_files={external_files} "
+        f"data_files={data} headroom={CAP - code}"
+    )
+
+
+class TestMeasure(DepInfoCase):
+    """BT11: a shared external .rs counts once per including unit; include_str! data is not code."""
+
+    def fixture_with_shared_external(self) -> FixtureRepo:
+        repo = self.fixture(
+            files=(
+                includer_main("harness_b"),
+                (COMMON, lines([CODE_LINE] * 500, ["// shared helper"] * 20)),
+                ("consol/tests/harness_c/main.rs", 'const FIXTURE: &str = include_str!("fixture.ri");\n'),
+                (FIXTURE_DATA, lines(["part p {}"] * 5000)),
+            ),
+            entries=(*CONSOL_ENTRIES, unit_entry("harness_b"), unit_entry("harness_c")),
+            unit_files=(includer_main("harness_a"),),
+        )
+        for unit in ("harness_a", "harness_b"):
+            write_dep_info(
+                self.target(repo), unit, (f"consol/tests/{unit}/main.rs", f"consol/tests/{unit}/../common/x.rs")
+            )
+        write_dep_info(self.target(repo), "harness_c", ("consol/tests/harness_c/main.rs", FIXTURE_DATA))
+        return repo
+
+    def test_bt11_measure_attributes_externals_per_unit_and_excludes_data(self):
+        result = self.layout(self.fixture_with_shared_external(), "measure")
+        self.assert_clean(result)
+        self.assertEqual(
+            verdicts(result, "PASS"),
+            [
+                pass_line("harness_a", 502, 2, external=500, external_files=1),
+                pass_line("harness_b", 502, 2, external=500, external_files=1),
+                pass_line("harness_c", 1, 1, data=1),
+            ],
+        )
+        counts = summary_counts(result.stdout)
+        self.assertEqual((counts["measured"], counts["externals"]), (3, 2), result.stdout)
+
+    def test_check_dep_info_prints_no_pass_line(self):
+        result = self.layout(self.fixture_with_shared_external())
+        self.assert_clean(result)
+        self.assertEqual(verdicts(result, "PASS"), [])
 
 
 PLANNER = ("/usr/bin/python3", "-I", "-B", "scripts/verify.py")
