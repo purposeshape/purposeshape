@@ -81,7 +81,7 @@ chmod +x "$STUB_BIN/cargo"
 # cannot red the run, and `ensure` never bumps the lane's tracked tree-sitter
 # mtimes. Precedent: apply_hermetic_env in test_verify_semaphore_e2e.sh; the
 # no-op contract is pinned by test_freshness_target_dir_override_is_a_clean_noop
-# in test_tree_sitter_pipeline.sh.
+# in test_tree_sitter_freshness.sh.
 # `timeout` guards every run: this suite's whole premise is that the run
 # COMPLETES, so a stall is a failure to report, not a suite to hang.
 run_hermetic_typecheck() {
@@ -206,7 +206,8 @@ assert "B3: its exit_code is the run's OWN observed exit code" \
 # B4 asserts only that the run FAILED, not a specific number: B3 above is the
 # assertion that matters here — whatever the process exited with, that is what
 # the record says. The executor's own status propagation is pinned elsewhere
-# (test_proc_reaper.sh Test 3a-rc, test_verify_ledger_e2e.py).
+# (tests/infra/test_verify_executor_contract.py TestExecutorCore,
+# test_verify_ledger_e2e.py).
 assert "B4: and the run really did fail, so B3 is not comparing two zeros" \
     test "$RUN_RC" -ne 0
 

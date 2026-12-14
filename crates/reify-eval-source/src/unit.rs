@@ -43,6 +43,7 @@ pub struct Unit {
     /// through one that does.
     pub functions: Arc<[CompiledFunction]>,
     pub(crate) unresolved_call: Option<String>,
+    pub(crate) indistinguishable_functions: Option<String>,
     /// The unit's expression, where a report about what it reads points.
     pub(crate) span: SourceSpan,
 }
@@ -112,6 +113,14 @@ impl Unit {
     /// in source of that name. Evaluated, it would answer undefined.
     pub fn unresolved_call(&self) -> Option<&str> {
         self.unresolved_call.as_deref()
+    }
+
+    /// The name two functions written in source that the tree reaches
+    /// share, with the same parameter types, declared by different modules.
+    /// reify-expr looks a call up by name and argument types, so it would
+    /// call one of them for both.
+    pub fn indistinguishable_functions(&self) -> Option<&str> {
+        self.indistinguishable_functions.as_deref()
     }
 }
 
@@ -214,6 +223,8 @@ pub(crate) enum Reader {
     Count(String),
     /// What a forall block ranges over, a range or a list of values.
     ForallRange,
+    /// The placement of the sub of this name.
+    Placement(String),
     /// The condition of a guard: of the member or argument this reader names,
     /// or of a form that names nothing, a `where` block say, when `None`.
     Guard(Option<Box<Reader>>),
@@ -234,6 +245,7 @@ impl Reader {
                 "what a forall block of `{}` ranges over",
                 instance.name().as_str()
             ),
+            Reader::Placement(sub) => format!("the placement of `{sub}`"),
             Reader::Guard(Some(guarded)) => format!("the guard of {}", guarded.words(instance)),
             Reader::Guard(None) => format!("a guard of `{}`", instance.name().as_str()),
             Reader::InBraces { sub, reader } => match &**reader {
@@ -455,6 +467,8 @@ pub(crate) struct WrittenInstance<'d> {
     pub(crate) of: &'d str,
     /// The name the instance's definition is written with.
     pub(crate) definition: &'d str,
+    /// Where that sub, or that collection, is written.
+    pub(crate) span: SourceSpan,
     /// The arguments written in the call's parentheses, each
     /// `(parameter, value)`; a keyed entry writes none.
     pub(crate) call: &'d [(String, Expr)],
@@ -471,6 +485,7 @@ impl<'d> WrittenInstance<'d> {
         Self {
             of: &sub.name,
             definition: &sub.structure_name,
+            span: sub.span,
             call: &sub.args,
             assignments: sub.guarded_spec_param_overrides().collect(),
             members: sub.body.as_deref(),
@@ -482,6 +497,7 @@ impl<'d> WrittenInstance<'d> {
         Self {
             of: &collection.name,
             definition: element_written(collection),
+            span: collection.span,
             call: &[],
             assignments: entry.guarded_param_overrides().collect(),
             members: Some(&entry.overrides),

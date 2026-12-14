@@ -145,7 +145,6 @@ impl Expr {
 
     /// The mutable mirror of [`Expr::for_each_child`]: the same children, in
     /// the same order, with every variant and field named the same way.
-    // G-allow: consumer #7860 (reify-compiler's hand-rolled for_each_child_mut copies move onto it) — see compiler-declaration-passes.md D12 R5
     pub fn for_each_child_mut(&mut self, f: &mut dyn FnMut(&mut Expr)) {
         match &mut self.kind {
             ExprKind::MemberAccess { object, member: _ } => f(object),

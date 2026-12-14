@@ -1,0 +1,9 @@
+module main
+enum Grade { Soft, Hard }
+enum Other { Hard, Brittle }
+structure def S { let g = Grade.Hard }
+structure def Entry {
+    sub s : S
+    let same = s.g == Other.Hard
+    let same2 = Grade.Hard == Other.Hard
+}

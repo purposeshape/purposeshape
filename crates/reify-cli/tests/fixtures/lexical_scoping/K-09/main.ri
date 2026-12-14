@@ -1,0 +1,8 @@
+import libc
+
+fn limit(x: Length) -> Length { x * 1000.0 }
+
+structure def S {
+    param w : Length = 50mm
+    constraint Big3(v: w)
+}

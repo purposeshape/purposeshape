@@ -240,7 +240,7 @@
 #   REIFY_TS_FRESHNESS_TS_DIR      Point at a copy of tree-sitter-reify/ instead
 #                                  of the real one.  Exists solely so the
 #                                  hermetic fixtures in
-#                                  tests/infra/test_tree_sitter_pipeline.sh can
+#                                  tests/infra/test_tree_sitter_freshness.sh can
 #                                  exercise the repair path without mutating the
 #                                  worktree.  Never set in production.
 #   REIFY_TS_FRESHNESS_TARGET_DIR  Point at a fake cargo build tree instead of

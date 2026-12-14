@@ -184,7 +184,8 @@ pub fn braces_members(decl: &MemberDecl) -> Option<&[MemberDecl]> {
 }
 
 /// The condition of the guard the member `decl` writes: its trailing
-/// `where`'s, or its `where` block's.
+/// `where`'s, its `where` block's, or its declaration-level match's
+/// discriminant.
 fn guard_condition(decl: &MemberDecl) -> Option<&Expr> {
     let trailing = match decl {
         MemberDecl::Param(param) => param.where_clause.as_ref(),
@@ -197,6 +198,7 @@ fn guard_condition(decl: &MemberDecl) -> Option<&Expr> {
         MemberDecl::Maximize(objective) => objective.where_clause.as_ref(),
         MemberDecl::Port(port) => port.where_clause.as_ref(),
         MemberDecl::GuardedGroup(group) => return Some(&group.condition),
+        MemberDecl::MatchArmDeclGroup(group) => return Some(&group.discriminant),
         _ => None,
     };
     trailing.map(|clause| &clause.condition)

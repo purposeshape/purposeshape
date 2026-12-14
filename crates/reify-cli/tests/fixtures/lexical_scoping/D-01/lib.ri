@@ -1,0 +1,15 @@
+module lib
+
+type Score = Length
+
+pub trait Scored {
+    param s : Score = 1mm
+    let la : Score = 2mm
+    fn f(self) -> Score { 3mm }
+}
+
+structure def Local : Scored { }
+structure def LocalEntry {
+    sub l = Local()
+    let lf = l.(Scored::f)()
+}

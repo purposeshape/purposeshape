@@ -2425,9 +2425,10 @@ fn interp_render(value: &Value) -> String {
 /// mass, ISO tolerancing, the orientation builtins (`orient_exp`'s
 /// rotation-vector dimension gate, #6080, and a non-Direction at
 /// `orient_axis_angle` / `orient_look_at` / `orient_basis`'s Direction
-/// positions), the `dir` direction constructor (`direction_diagnose`), and the
-/// joint LENGTH positions (`joints_diagnose`) — for a builtin call whose
-/// `result` is `Value::Undef`.
+/// positions), a non-Direction `dir` at `rotation_about` / `c2_about`
+/// (`axis_line_rotation_diagnose`), the `dir` direction constructor
+/// (`direction_diagnose`), and the joint LENGTH positions (`joints_diagnose`) —
+/// for a builtin call whose `result` is `Value::Undef`.
 ///
 /// Extracted from `eval_expr`'s `FunctionCall` arm — and marked
 /// `#[inline(never)]` — for the same stack-frame-shrinking reason as
@@ -2441,7 +2442,8 @@ fn interp_render(value: &Value) -> String {
 /// The classifiers' name families (stackup math builtins / `"linear_combine"` /
 /// the geometry-builtin family (`geometry_diagnose`) / dynamics /
 /// `"iso_it_tolerance"` / `"orient_exp"`, `"orient_axis_angle"`,
-/// `"orient_look_at"`, `"orient_basis"` / `"dir"` / `"transform_at"`,
+/// `"orient_look_at"`, `"orient_basis"` / `"rotation_about"`, `"c2_about"` /
+/// `"dir"` / `"transform_at"`,
 /// `"couple"`, `"screw"`, `"rack_and_pinion"`) are disjoint, so at most
 /// one classifier returns `Some` for any single `Undef`; each returns `None`
 /// for every other name or for valid input, making this a cheap no-op for
@@ -2483,6 +2485,9 @@ fn emit_undef_builtin_diagnostics(name: &str, args: &[Value], result: &Value, ct
         // orient_look_at / orient_basis's Direction positions at eval ->
         // ArgTypeMismatch.
         reify_stdlib::orientation_diagnose(name, args),
+        // A non-Direction `dir` that reaches rotation_about / c2_about at eval
+        // -> ArgTypeMismatch, worded as orient_axis_angle's.
+        reify_stdlib::axis_line_rotation_diagnose(name, args),
         // `dir`: dimensioned component -> DimensionedArgRejected; zero or
         // non-finite vector -> E_DegenerateDirection.
         reify_stdlib::direction_diagnose(name, args),

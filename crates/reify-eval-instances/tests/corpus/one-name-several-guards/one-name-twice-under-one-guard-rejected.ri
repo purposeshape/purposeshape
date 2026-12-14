@@ -1,0 +1,19 @@
+structure def P {
+    param v : Length = 1mm
+}
+structure def Asm {
+    param yes : Bool = true
+    param no : Bool = false
+    sub c : P where yes {
+        v = 1mm
+    }
+    sub c : P where yes {
+        v = 2mm
+    }
+    sub d : P where no {
+        v = 1mm
+    }
+    sub d : P where no {
+        v = 2mm
+    }
+}

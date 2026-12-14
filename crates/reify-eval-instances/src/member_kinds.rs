@@ -5,15 +5,17 @@
 //! `built()` holds the rows this crate builds: `sub`, to the instance kind,
 //! so one kind makes every instance, a root or a sub; an applied purpose,
 //! to the instance kind too, which makes the purpose instance over the
-//! purpose's table; `cell`, to the cell
-//! kind; `constraint` and an applied constraint definition, whose unit is
-//! its definition's predicates with its arguments substituted, to the
-//! constraint kind; `collection`, to the collection kind; a forall block,
-//! to the forall-block kind (the instance declares a block over a range or
-//! a list of values with the forall-values kind instead); and a count
-//! constraint, to the cell kind, since it gives its collection's count cell.
-//! Every other row is empty, the geometry rows included, and a member whose
-//! row is empty answers `no-kind-supplied`.
+//! purpose's table; `cell`, to the cell kind; `constraint`, an applied
+//! constraint definition, whose unit is its definition's predicates with
+//! its arguments substituted, and a `connect`, whose unit is the `Bool`
+//! literal of its ends' direction compatibility, to the constraint kind;
+//! `collection`, to the collection kind; a forall block, to the
+//! forall-block kind (the instance declares a block over a range or a list
+//! of values with the forall-values kind instead); a count constraint,
+//! to the cell kind, since it gives its collection's count cell; and a
+//! `port`, to the port kind, a group of the cells its body writes.
+//! Every other row is empty, the geometry rows, `chain` and a forall-connect
+//! included, and a member whose row is empty answers `no-kind-supplied`.
 //!
 //! The `solves` row is apart from the rows keyed by `MemberKind`, since
 //! `solves` is no member: it is the kind of every instance's `/solves`, the
@@ -33,26 +35,37 @@ pub struct MemberKinds {
     solves: Option<KindId>,
 }
 
+/// The rows this crate builds.
+const BUILT: [(MemberKind, KindId); 10] = [
+    (MemberKind::Sub, kind_ids::INSTANCE),
+    (MemberKind::AppliedPurpose, kind_ids::INSTANCE),
+    (MemberKind::Cell, kind_ids::CELL),
+    (MemberKind::Constraint, kind_ids::CONSTRAINT),
+    (
+        MemberKind::AppliedConstraintDefinition,
+        kind_ids::CONSTRAINT,
+    ),
+    (MemberKind::Connect, kind_ids::CONSTRAINT),
+    (MemberKind::Collection, kind_ids::COLLECTION),
+    (MemberKind::ForallConstraint, kind_ids::FORALL_BLOCK),
+    (MemberKind::CountConstraint, kind_ids::CELL),
+    (MemberKind::Port, kind_ids::PORT),
+];
+
 impl MemberKinds {
     /// The rows this crate builds.
     // G-allow: the table Host::load is given; the session layer (#10551) loads it in production, and the corpus runner does until then
     pub fn built() -> Self {
         Self {
-            rows: vec![
-                (MemberKind::Sub, kind_ids::INSTANCE),
-                (MemberKind::AppliedPurpose, kind_ids::INSTANCE),
-                (MemberKind::Cell, kind_ids::CELL),
-                (MemberKind::Constraint, kind_ids::CONSTRAINT),
-                (
-                    MemberKind::AppliedConstraintDefinition,
-                    kind_ids::CONSTRAINT,
-                ),
-                (MemberKind::Collection, kind_ids::COLLECTION),
-                (MemberKind::ForallConstraint, kind_ids::FORALL_BLOCK),
-                (MemberKind::CountConstraint, kind_ids::CELL),
-            ],
+            rows: BUILT.to_vec(),
             solves: None,
         }
+    }
+
+    /// Whether `kind` is one a row of [`MemberKinds::built`] names, a kind
+    /// of this crate's; any other a row names is supplied from outside it.
+    pub(crate) fn builds(kind: KindId) -> bool {
+        BUILT.iter().any(|(_, built)| *built == kind)
     }
 
     /// No row filled: no member is evaluated.

@@ -213,12 +213,11 @@ fn the_header_mismatch_fixture_reports_a_coded_error_on_its_module_line() {
     let stem = ModulePath::single("driver_contract_header_mismatch");
     let parsed = reify_compiler::parse_with_stdlib(&source, stem);
     assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
-    let parent = path.parent().unwrap();
     let program = reify_compiler::program::compile_program_with_parsed_entry(
         path,
         &source,
         &parsed,
-        &ModuleResolver::new(parent, parent.join("crates/reify-compiler/stdlib")),
+        &reify_compiler::program::entry_dir_resolver(path),
         &CfgSet::default(),
         &MockConstraintChecker::new().with_default(Satisfaction::Indeterminate),
     );

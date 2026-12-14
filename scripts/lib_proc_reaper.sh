@@ -1,29 +1,12 @@
 #!/usr/bin/env bash
-# scripts/lib_proc_reaper.sh — Process-group teardown + host-wide orphan reaper.
+# scripts/lib_proc_reaper.sh — host-wide orphaned test-binary reaper (Layer B).
 #
-# Designed to be sourced by callers (e.g. verify.sh) that need to run cargo
-# test/compile passes in dedicated process groups AND directly executable for
-# the host-wide orphan sweep (the main-guard at the end enables direct exec).
+# Run directly; `reap-orphans` is its only entry point. Invoked by
+# scripts/reap-orphaned-test-binaries.sh and by tests/infra/test_proc_reaper.sh.
 #
-# FUNCTIONS (defined when sourced):
-#   reaper_kill_pgroup <pgid>
-#       Send SIGTERM to process group <pgid>, wait GRACE_SECS, escalate to
-#       SIGKILL.  ESRCH-safe: a stale/nonexistent PGID returns 0.
-#
-#   reaper_run_in_pgroup <cmd-string>
-#       Run <cmd-string> in its own process group
-#       (set -m; { set +e; eval; } & ; $!-as-PGID).
-#       Tracks the PGID in _REIFY_REAP_PGIDS for reaper_teardown.
-#       <cmd-string> runs with errexit off, as one line whose own operators
-#       decide; returns <cmd-string>'s own exit status (set -e safe).
-#
-#   reaper_teardown
-#       Kill all PGIDs tracked by reaper_run_in_pgroup (TERM->grace->KILL).
-#       Idempotent: no-op when no PGIDs are tracked; safe to call multiple times.
-#
-# KNOBS (environment variables):
-#   REIFY_REAPER_GRACE_SECS    seconds between SIGTERM and SIGKILL (default 10)
-#   REIFY_PROC_REAPER_DISABLE  set to 1 to disable teardown (break-glass)
+# Layer A, the in-process teardown of a verify run, is the Python executor's
+# (scripts/reify_verify/teardown.py::tear_down). Both layers:
+# docs/notes/orphaned-test-binary-reaper.md.
 #
 # KNOBS for reap-orphans subcommand:
 #   REIFY_REAPER_DEPS_GLOB        glob for candidate exe paths
@@ -54,92 +37,6 @@ if [ "${_REIFY_LIB_PROC_REAPER_SH_SOURCED:-}" = "1" ]; then
     return 0 2>/dev/null || true
 fi
 _REIFY_LIB_PROC_REAPER_SH_SOURCED=1
-
-# Array tracking PGIDs of in-flight reaper_run_in_pgroup passes.
-_REIFY_REAP_PGIDS=()
-
-# ---------------------------------------------------------------------------
-# reaper_kill_pgroup <pgid>
-#   TERM -> sleep GRACE -> KILL the entire process group.
-#   All kill errors are swallowed (ESRCH-safe) so a stale PGID returns 0.
-# ---------------------------------------------------------------------------
-reaper_kill_pgroup() {
-    local _pgid="$1"
-    local _grace="${REIFY_REAPER_GRACE_SECS:-10}"
-    kill -TERM -- -${_pgid} 2>/dev/null || true
-    sleep "${_grace}" 2>/dev/null || true
-    kill -KILL -- -${_pgid} 2>/dev/null || true
-    return 0
-}
-
-# ---------------------------------------------------------------------------
-# reaper_run_in_pgroup <cmd-string>
-#   Run cmd-string in its own process group; track the PGID for teardown.
-#   Uses the set -m + background + $!-as-PGID idiom from lib_portable.sh
-#   portable_timeout(), with its PID-reuse-safe PGID tracking. Unlike
-#   portable_timeout's simple `"$@" &`, an async `eval` under the caller's
-#   set -e exits 1 for any failing command, hence the `set +e` below.
-# ---------------------------------------------------------------------------
-reaper_run_in_pgroup() {
-    local _cmd="$1"
-    local _rc=0
-
-    if [ "${REIFY_PROC_REAPER_DISABLE:-}" = "1" ]; then
-        eval "$_cmd" || _rc=$?
-        return "$_rc"
-    fi
-
-    # Save and restore caller's monitor-mode state (mirrors portable_timeout).
-    local _had_monitor=0
-    case $- in *m*) _had_monitor=1 ;; esac
-
-    set -m 2>/dev/null || true
-    local _monitor_active=0
-    case $- in *m*) _monitor_active=1 ;; esac
-    if [ "$_monitor_active" -eq 0 ]; then
-        # Monitor mode unavailable: the child shares the caller's process group.
-        # reaper_teardown's kill -- -<pgid> will target a foreign group, so
-        # teardown of this pass will be a no-op rather than a full group kill.
-        echo "lib_proc_reaper.sh: WARNING: set -m unavailable; pgroup teardown degraded for: ${_cmd:0:80}" >&2
-    fi
-    # Errexit off inside the line, whatever the caller's context: the line
-    # returns its own status (docs/notes/orphaned-test-binary-reaper.md,
-    # Layer A).
-    { set +e; eval "$_cmd"; } &
-    local _pid=$!
-    if [ "$_had_monitor" -eq 0 ]; then set +m 2>/dev/null || true; fi
-
-    # Track the PGID (== _pid under monitor mode) for teardown.
-    _REIFY_REAP_PGIDS+=("$_pid")
-
-    # Wait for the command; propagate exit code under set -e.
-    wait "$_pid" 2>/dev/null || _rc=$?
-
-    # Remove from tracking array (command completed; PID-reuse-safe).
-    local _new=()
-    local _p
-    for _p in "${_REIFY_REAP_PGIDS[@]+${_REIFY_REAP_PGIDS[@]}}"; do
-        [ "$_p" = "$_pid" ] || _new+=("$_p")
-    done
-    _REIFY_REAP_PGIDS=("${_new[@]+${_new[@]}}")
-
-    return "$_rc"
-}
-
-# ---------------------------------------------------------------------------
-# reaper_teardown
-#   Kill all tracked PGIDs (TERM->grace->KILL). Idempotent.
-# ---------------------------------------------------------------------------
-reaper_teardown() {
-    if [ "${REIFY_PROC_REAPER_DISABLE:-}" = "1" ]; then
-        return 0
-    fi
-    local _p
-    for _p in "${_REIFY_REAP_PGIDS[@]+${_REIFY_REAP_PGIDS[@]}}"; do
-        reaper_kill_pgroup "$_p" || true
-    done
-    _REIFY_REAP_PGIDS=()
-}
 
 # ---------------------------------------------------------------------------
 # _reaper_bounded_ps <secs> <ps-args...>

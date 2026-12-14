@@ -5,8 +5,9 @@
  * The live half of that gate (`./smoke_rail_lengthening_e2e.mjs`) needs a real
  * webview, a real OCCT and a real `reify_set_parameter` round trip, so it can
  * never run in CI. This suite pins the part that can actually regress — the
- * decision function that turns four debug-MCP payloads into a pass/fail
- * verdict — as pure data, with no RPC and no GUI.
+ * decision function that turns three debug-MCP payloads and the subject's
+ * on-disk source into a pass/fail verdict — as pure data, with no RPC and no
+ * GUI.
  *
  * THE SCENARIO, as measured on printer.ri (the truth table `RAIL_GATE_PHASES`
  * encodes; the reading was taken with `reify check`, and the same three states
@@ -64,6 +65,7 @@ import {
   STATUS_SATISFIED,
   STATUS_VIOLATED,
   SUBJECT_BASENAME,
+  SUBJECT_SOURCE_ON_DISK,
   TOOL_DOCK_PIN,
   TRAVEL_AVAIL_CELL,
   X_RAIL_LEN_CELL,
@@ -589,7 +591,9 @@ function payloadsFor(
       constraints: constraintsFor(railSpanStatus, toolDockStatus),
     },
     storeState: { editor: { activeFile: SUBJECT_PATH, dirtyFiles: [], openFiles: [] } },
-    openFile: { success: true, source: "param y_rail_len : Length = 800mm\n" },
+    // A plain string: the driver reads the subject's source off the copy it
+    // owns, on disk, rather than through an engine-side tool envelope.
+    source: "param y_rail_len : Length = 800mm\n",
     demandDispatch: {
       dispatch_by_realization: Object.fromEntries(
         new Array(40).fill(0).map((_, i) => [`Printer#realization[${i}]`, 1]),
@@ -674,14 +678,23 @@ describe("extractGateInputs — (h) folding live payloads into flat scalars", ()
       phase: "baseline",
       engineState: null,
       storeState: 42,
-      openFile: [],
+      source: [],
       demandDispatch: "nope",
     }) as Extraction;
     expect(forGate(failures, "shape").map((f) => f.tool)).toEqual([
       "engine_state",
       "store_state",
-      "reify_open_file",
+      SUBJECT_SOURCE_ON_DISK,
       "demand_dispatch",
+    ]);
+    expect(failures.filter((f) => f.tool === SUBJECT_SOURCE_ON_DISK)).toEqual([
+      {
+        gate: "shape",
+        tool: SUBJECT_SOURCE_ON_DISK,
+        field: "source",
+        observed: [],
+        expected: "non-empty-string",
+      },
     ]);
   });
 
@@ -698,14 +711,50 @@ describe("extractGateInputs — (h) folding live payloads into flat scalars", ()
     ]);
   });
 
-  it("flags a missing reify_open_file source", () => {
+  it.each([
+    ["absent", undefined],
+    ["not text", 42],
+  ])("flags a source read from disk that is %s", (_name, source) => {
     const payloads = payloadsFor("baseline", 800, 800, 510, STATUS_SATISFIED, STATUS_SATISFIED);
-    const { failures } = extractGateInputs({
-      ...payloads,
-      openFile: { success: true },
-    }) as Extraction;
+    const { failures } = extractGateInputs({ ...payloads, source }) as Extraction;
     expect(forGate(failures, "shape").map((f) => [f.tool, f.field, f.expected])).toEqual([
-      ["reify_open_file", "source", "non-empty-string"],
+      [SUBJECT_SOURCE_ON_DISK, "source", "non-empty-string"],
+    ]);
+  });
+
+  it("passes an EMPTY source through: it is what is on disk, and the verdict grades it", () => {
+    // A plain file read that returns "" is an OBSERVATION — the file is empty —
+    // not a read that failed. Faulting it here made the driver abort the phase
+    // as an unusable read, filing the worst B2/B7 regression under no row.
+    const payloads = payloadsFor("baseline", 800, 800, 510, STATUS_SATISFIED, STATUS_SATISFIED);
+    const { inputs, failures } = extractGateInputs({ ...payloads, source: "" }) as Extraction;
+    expect(failures).toEqual([]);
+    expect(inputs.source).toBe("");
+  });
+
+  it("the verdict grades an EMPTY source as `canonical`: the file on disk is empty", () => {
+    const { failures } = checkRailLengtheningGate({ ...BASELINE, source: "" }) as Verdict;
+    expect(forField(failures, "source")).toEqual([
+      {
+        gate: "canonical",
+        tool: SUBJECT_SOURCE_ON_DISK,
+        field: "source",
+        observed: "",
+        expected: "non-empty-string",
+      },
+    ]);
+  });
+
+  it("the verdict names the same disk reader when a caller hands it no source", () => {
+    const { failures } = checkRailLengtheningGate({ ...BASELINE, source: undefined }) as Verdict;
+    expect(forField(failures, "source")).toEqual([
+      {
+        gate: "shape",
+        tool: SUBJECT_SOURCE_ON_DISK,
+        field: "source",
+        observed: undefined,
+        expected: "non-empty-string",
+      },
     ]);
   });
 
@@ -847,6 +896,14 @@ describe("formatFailures — the single site where a record becomes English", ()
     ] as Failure[])[0]!;
     expect(line).not.toContain("native code");
     expect(line).toContain("constructor");
+  });
+
+  it("explains an EMPTY source as the empty file, never with the raw shape token", () => {
+    const { failures } = checkRailLengtheningGate({ ...BASELINE, source: "" }) as Verdict;
+    const line = formatFailures(forField(failures, "source"))[0]!;
+    expect(line).toContain(`${SUBJECT_SOURCE_ON_DISK}.source`);
+    expect(line).toContain('""');
+    expect(line).not.toContain("non-empty-string");
   });
 
   it("degrades a malformed record to a dump rather than throwing", () => {
@@ -1143,7 +1200,7 @@ describe("checkSourceCanonical — (k) B2, the edit is canonical ON DISK", () =>
     expect(forGate(failures, "canonical")).toHaveLength(1);
     expect(failures[0]).toMatchObject({
       gate: "canonical",
-      tool: "reify_open_file",
+      tool: SUBJECT_SOURCE_ON_DISK,
       field: `source[${Y_RAIL_LEN_CELL}]`,
       observed: "800mm",
       expected: "1100mm",
@@ -1174,6 +1231,62 @@ describe("checkSourceCanonical — (k) B2, the edit is canonical ON DISK", () =>
       field: `source[${X_RAIL_LEN_CELL}]`,
       observed: "let",
     });
+  });
+
+  it("faults a source that was never read off disk, naming the disk reader", () => {
+    const failures = checkSourceCanonical({
+      source: undefined,
+      expected: EDITED_LITERALS,
+      saveFile: { success: true },
+      sourceAfterSave: EDITED_SOURCE,
+    }) as Failure[];
+    expect(forGate(failures, "shape")).toEqual([
+      {
+        gate: "shape",
+        tool: SUBJECT_SOURCE_ON_DISK,
+        field: "source",
+        observed: undefined,
+        expected: "non-empty-string",
+      },
+    ]);
+  });
+
+  it("grades an EMPTY source as ONE `canonical` record naming the empty file", () => {
+    // One cause, reported once: every expected literal is also absent from an
+    // empty file, and listing each would bury the reason under its symptoms.
+    const failures = checkSourceCanonical({
+      source: "",
+      expected: EDITED_LITERALS,
+      saveFile: { success: true },
+      sourceAfterSave: "",
+    }) as Failure[];
+    expect(failures).toEqual([
+      {
+        gate: "canonical",
+        tool: SUBJECT_SOURCE_ON_DISK,
+        field: "source",
+        observed: "",
+        expected: "non-empty-string",
+      },
+    ]);
+  });
+
+  it("faults a save that EMPTIED the file — B2's no-op half, at its worst", () => {
+    const failures = checkSourceCanonical({
+      source: EDITED_SOURCE,
+      expected: EDITED_LITERALS,
+      saveFile: { success: true },
+      sourceAfterSave: "",
+    }) as Failure[];
+    expect(failures).toEqual([
+      {
+        gate: "canonical",
+        tool: "reify_save_file",
+        field: "source-after-save",
+        observed: "",
+        expected: EDITED_SOURCE,
+      },
+    ]);
   });
 
   it("faults a save that CHANGED the source — B2's no-op half", () => {
@@ -1425,11 +1538,11 @@ describe("checkRejectionAtomicity — (n) B7, a refused write mutates nothing", 
     ["neither side", { sourceBefore: undefined, sourceAfter: undefined }],
     ["the before side", { sourceBefore: undefined, sourceAfter: SRC }],
     ["the after side", { sourceBefore: SRC, sourceAfter: undefined }],
-    ["either side, when the file read back empty", { sourceBefore: "", sourceAfter: "" }],
+    ["either side, when neither read was text", { sourceBefore: 42, sourceAfter: null }],
   ])("faults a reading that observed the source on %s", (_name, sources) => {
-    // `undefined !== undefined` is false, so a well-shaped `reify_open_file`
-    // answer carrying no `source` string graded a full "the refused write
-    // mutated nothing" pass having looked at the file on neither side. Every
+    // `undefined !== undefined` is false, so a disk read that came back with no
+    // `source` string graded a full "the refused write mutated nothing" pass
+    // having looked at the file on neither side. Every
     // sibling predicate here faults a non-string source by name; this one did
     // not, which made the omission inconsistent as well as vacuous.
     const failures = checkRejectionAtomicity({
@@ -1441,6 +1554,39 @@ describe("checkRejectionAtomicity — (n) B7, a refused write mutates nothing", 
     expect(failures.every((f) => f.gate === "shape" && f.expected === "non-empty-string")).toBe(
       true,
     );
+  });
+
+  it.each([
+    ["after", { sourceBefore: SRC, sourceAfter: "" }],
+    ["before", { sourceBefore: "", sourceAfter: SRC }],
+  ])("faults a source EMPTY on the %s side as a moved source — `rejection`, not `shape`", (_side, sources) => {
+    // An empty file is a reading of what is on disk. A refused write that
+    // truncated the design is the most severe B7 violation there is.
+    const failures = checkRejectionAtomicity({
+      tool: "reify_set_parameter",
+      error: { error: "no default literal" },
+      ...sources,
+    }) as Failure[];
+    expect(failures).toEqual([
+      {
+        gate: "rejection",
+        tool: "reify_set_parameter",
+        field: "source",
+        observed: sources.sourceAfter,
+        expected: sources.sourceBefore,
+      },
+    ]);
+  });
+
+  it("passes a file EMPTY on both sides: the refusal moved nothing, and gate 4 reports the empty file", () => {
+    expect(
+      checkRejectionAtomicity({
+        tool: "reify_set_parameter",
+        error: { error: "no default literal" },
+        sourceBefore: "",
+        sourceAfter: "",
+      }),
+    ).toEqual([]);
   });
 
   it("reports BOTH a wrong verdict and a moved source in one call", () => {
@@ -1679,16 +1825,39 @@ describe("observeThenExtras — (p) the READ ORDER contract the driver cannot st
     });
   });
 
-  it("surfaces a REJECTING thunk as a record, not as an exception", async () => {
-    const out = await observeThenExtras(
-      async () => AFTER_RAIL_SPAN,
-      async () => {
-        throw new Error("store_state went away");
-      },
-    );
-    const verdict = checkRailLengtheningGate(out) as Verdict;
-    expect(forGate(verdict.failures, "read-order")).toHaveLength(1);
-    expect(forGate(verdict.failures, "read-order")[0]!.field).toBe("extras");
+  // A thunk that ran and failed is a failed READ, not a read-order problem: the
+  // seam hands its own error back to the caller, who decides what it means.
+  class ReadFailed extends Error {}
+
+  it("rejects with a REJECTING `observe`'s own error, and never gathers the extras", async () => {
+    trace.length = 0;
+    const err = new ReadFailed("engine_state went away");
+    await expect(
+      observeThenExtras(async () => {
+        throw err;
+      }, recorded("extras", {})),
+    ).rejects.toBe(err);
+    // The extras include B2's disk-writing save: a failed observation must
+    // never be followed by them.
+    expect(trace).not.toContain("extras:start");
+  });
+
+  it("rejects with a REJECTING extras thunk's own error", async () => {
+    const err = new ReadFailed("store_state went away");
+    await expect(
+      observeThenExtras(async () => BASELINE, async () => {
+        throw err;
+      }),
+    ).rejects.toBe(err);
+  });
+
+  it("rejects with a SYNCHRONOUSLY throwing `observe`'s own error", async () => {
+    const err = new ReadFailed("transport dropped");
+    await expect(
+      observeThenExtras(() => {
+        throw err;
+      }),
+    ).rejects.toBe(err);
   });
 
   it("surfaces a non-thunk `observe` as a record naming THAT argument", async () => {
@@ -1697,7 +1866,7 @@ describe("observeThenExtras — (p) the READ ORDER contract the driver cannot st
     expect(forGate(verdict.failures, "read-order")[0]!.field).toBe("observe");
   });
 
-  it("never rejects, for ANY pair of arguments", async () => {
+  it("never rejects for any NON-THUNK argument", async () => {
     const hostile = [null, undefined, 0, "", [], {}, { error: "boom" }, Symbol("x")];
     for (const observe of hostile) {
       for (const extras of hostile) {

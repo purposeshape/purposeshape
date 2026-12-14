@@ -5,7 +5,7 @@
 
 use std::path::Path;
 
-use reify_core::{DiagnosticCode, Severity};
+use reify_core::{Diagnostic, DiagnosticCode, Severity};
 use reify_eval_source::SourceOutput;
 
 mod common;
@@ -15,12 +15,19 @@ fn lowered(source: &str) -> SourceOutput {
     accepted(Path::new("private_let.ri"), source)
 }
 
-/// The message of every error in `output`, each a private-let read.
-fn error_messages(output: &SourceOutput) -> Vec<String> {
+/// Every error in `output`.
+fn errors(output: &SourceOutput) -> Vec<&Diagnostic> {
     output
         .diagnostics
         .iter()
         .filter(|d| d.severity == Severity::Error)
+        .collect()
+}
+
+/// The message of every error in `output`, each a private-let read.
+fn error_messages(output: &SourceOutput) -> Vec<String> {
+    errors(output)
+        .into_iter()
         .map(|d| {
             assert_eq!(
                 d.code,
@@ -30,6 +37,16 @@ fn error_messages(output: &SourceOutput) -> Vec<String> {
             d.message.clone()
         })
         .collect()
+}
+
+/// The text of `source` that `diagnostic`'s first label marks.
+fn marked<'s>(source: &'s str, diagnostic: &Diagnostic) -> &'s str {
+    let span = diagnostic
+        .labels
+        .first()
+        .unwrap_or_else(|| panic!("the diagnostic marks a site: {diagnostic:#?}"))
+        .span;
+    &source[span.start as usize..span.end as usize]
 }
 
 /// The names of `Asm`'s members that have a unit.
@@ -47,6 +64,10 @@ fn asm_members_with_units(output: &SourceOutput) -> Vec<String> {
 
 fn private_read(reader: &str) -> String {
     format!("`{reader}` reads `area`, a `let` of `Plate` that is not `pub`")
+}
+
+fn function_read(function: &str) -> String {
+    format!("the function `{function}` reads `area`, a `let` of `Plate` that is not `pub`")
 }
 
 const PLATE: &str = "structure def Plate {\n    \
@@ -113,5 +134,148 @@ fn a_read_through_a_value_made_in_the_expression_is_one_error() {
         vec![private_read("made")],
         "`made` reads it through a value the expression makes; `wide` reads a \
          `pub let`"
+    );
+}
+
+#[test]
+fn a_function_body_that_reads_a_private_let_is_one_error_naming_the_function() {
+    let source = format!(
+        "{PLATE}\
+         fn f(p : Plate) -> Area {{ p.area }}\n\
+         fn g(p : Plate) -> Length {{ p.width }}\n\
+         structure def Asm {{\n    \
+             let x = f(Plate(t: 1mm))\n    \
+             let y = f(Plate(t: 2mm))\n    \
+             let w = g(Plate(t: 1mm))\n\
+         }}\n"
+    );
+    let output = lowered(&source);
+    assert_eq!(
+        error_messages(&output),
+        vec![function_read("f")],
+        "`f` reads it once in its text, however many units reach it; `g` reads a \
+         `pub let`"
+    );
+    assert_eq!(
+        errors(&output)
+            .iter()
+            .map(|d| marked(&source, d))
+            .collect::<Vec<_>>(),
+        ["f(Plate(t: 1mm))"],
+        "the read is reported at `x`'s expression, the first unit that reaches `f`"
+    );
+    assert_eq!(
+        asm_members_with_units(&output),
+        ["x", "y", "w"],
+        "a member whose unit reaches a function reading a private `let` keeps its unit"
+    );
+}
+
+#[test]
+fn a_read_in_a_function_bodys_let_is_one_error_naming_the_function() {
+    let source = format!(
+        "{PLATE}\
+         fn f(p : Plate) -> Area {{ let a = p.area; a }}\n\
+         structure def Asm {{\n    \
+             let x = f(Plate(t: 1mm))\n\
+         }}\n"
+    );
+    assert_eq!(
+        error_messages(&lowered(&source)),
+        vec![function_read("f")],
+        "`f`'s `let` is its text"
+    );
+}
+
+#[test]
+fn a_read_in_a_function_parameters_default_is_one_error_naming_the_function() {
+    let source = format!(
+        "{PLATE}\
+         fn f(a : Area = Plate(t: 1mm).area) -> Area {{ a }}\n\
+         structure def Asm {{\n    \
+             let x = f(1mm * 1mm)\n\
+         }}\n"
+    );
+    assert_eq!(
+        error_messages(&lowered(&source)),
+        vec![function_read("f")],
+        "`f`'s parameter's default is its text, walked though the call passes the argument"
+    );
+}
+
+#[test]
+fn a_specialisations_read_and_a_read_in_a_function_it_reaches_at_one_site_are_two_errors() {
+    let source = format!(
+        "{PLATE}\
+         fn f(p : Plate) -> Area {{ p.area }}\n\
+         trait Seal {{}}\n\
+         structure def GasketSeal : Seal {{ param thickness : Real = 2.0 }}\n\
+         structure def Gen<S: Seal> {{\n    \
+             param s : S\n    \
+             let x = f(Plate(t: 1mm)) + Plate(t: 2mm).area\n\
+         }}\n\
+         structure def Asm {{\n    \
+             sub g : Gen<GasketSeal>\n\
+         }}\n"
+    );
+    let output = lowered(&source);
+    assert_eq!(
+        error_messages(&output),
+        vec![private_read("x"), function_read("f")],
+        "`x` reads it through a value and `f` in its text; a specialisation's reports \
+         are kept once per site, and `f`'s is not `x`'s"
+    );
+    assert_eq!(
+        errors(&output)
+            .iter()
+            .map(|d| marked(&source, d))
+            .collect::<Vec<_>>(),
+        ["f(Plate(t: 1mm)) + Plate(t: 2mm).area"; 2],
+        "both are reported at `x`'s expression"
+    );
+}
+
+#[test]
+fn a_read_in_a_function_reached_through_another_names_the_function_that_reads() {
+    let source = format!(
+        "{PLATE}\
+         fn inner(p : Plate) -> Area {{ p.area }}\n\
+         fn outer(p : Plate) -> Area {{ inner(p) }}\n\
+         structure def Asm {{\n    \
+             let x = outer(Plate(t: 1mm))\n\
+         }}\n"
+    );
+    assert_eq!(
+        error_messages(&lowered(&source)),
+        vec![function_read("inner")],
+        "`inner` reads it; `outer` only calls `inner`"
+    );
+}
+
+#[test]
+fn a_structures_own_associated_function_reads_its_private_let_and_another_structures_does_not() {
+    let source = "trait Sized {\n    \
+                      fn size(self, other : Plate) -> Area\n\
+                  }\n\
+                  structure def Plate : Sized {\n    \
+                      param t : Length = 3mm\n    \
+                      let area = t * 40mm\n    \
+                      fn size(self, other : Plate) -> Area { self.area }\n\
+                  }\n\
+                  structure def Sheet : Sized {\n    \
+                      param t : Length = 1mm\n    \
+                      fn size(self, other : Plate) -> Area { other.area }\n\
+                  }\n\
+                  structure def Asm {\n    \
+                      sub p : Plate\n    \
+                      sub q : Sheet\n    \
+                      let s = p.(Sized::size)(Plate(t: 1mm))\n    \
+                      let r = q.(Sized::size)(Plate(t: 2mm))\n\
+                  }\n";
+    assert_eq!(
+        error_messages(&lowered(source)),
+        vec![function_read("Sheet::Sized::size")],
+        "`Plate`'s own `size` is `Plate`'s text and may read its `let`; `Sheet`'s `size` \
+         is another definition's text"
     );
 }

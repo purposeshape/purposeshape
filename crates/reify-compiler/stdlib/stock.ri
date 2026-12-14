@@ -1,0 +1,31 @@
+// Stdlib: sheet-stock vocabulary for M-WASTE (PRD docs/prds/v0_6/material-waste-cost-minimisation.md
+// §4.5). No price list ships (§3 decision 13).
+
+module std.stock.sheet
+
+import std.structural.physical
+
+// A priced sheet. `material` matches `Material.name`.
+structure def SheetStock {
+    param material : String
+    param thickness : Length
+    param width : Length
+    param length : Length
+    param price : Money
+}
+
+// A Physical part cut from stock: its extents, blank volume and offcut, in the part's own frame.
+// Every let carries its own geometry leaf: a chained child let does not fold at a scoped id,
+// and a fn taking a Solid never folds (PRD §2.6).
+trait Stocked : Physical {
+    pub let extent_x : Length = dot(bbox_size(bounding_box(geometry)), vec3(1, 0, 0))
+    pub let extent_y : Length = dot(bbox_size(bounding_box(geometry)), vec3(0, 1, 0))
+    pub let extent_z : Length = dot(bbox_size(bounding_box(geometry)), vec3(0, 0, 1))
+    pub let blank_volume : Volume = dot(bbox_size(bounding_box(geometry)), vec3(1, 0, 0)) * dot(bbox_size(bounding_box(geometry)), vec3(0, 1, 0)) * dot(bbox_size(bounding_box(geometry)), vec3(0, 0, 1))
+    pub let offcut_volume : Volume = dot(bbox_size(bounding_box(geometry)), vec3(1, 0, 0)) * dot(bbox_size(bounding_box(geometry)), vec3(0, 1, 0)) * dot(bbox_size(bounding_box(geometry)), vec3(0, 0, 1)) - volume(geometry)
+}
+
+// A flat part nested from sheet stock.
+trait SheetPart : Stocked {
+    param quantity : Int = 1
+}

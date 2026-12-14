@@ -1,0 +1,5 @@
+module lib
+
+trait Rigid { param mass : Real }
+
+pub trait Container<T: Rigid> { }

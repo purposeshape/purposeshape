@@ -1,0 +1,6 @@
+import nmod
+
+structure def Entry {
+    sub o : Outer
+    let got = o.got
+}

@@ -18,7 +18,7 @@
 // interior mutability that does NOT participate in `PartialEq`/`Ord`/`Hash`/
 // `content_hash`. `BTreeMap<Value, _>` (notably `Value::Map`) therefore preserves
 // its ordering invariants, but `clippy::mutable_key_type` still fires. See
-// `value.rs::SampledField` for the full rationale.
+// `value/sampled_field.rs::SampledField` for the full rationale.
 #![allow(clippy::mutable_key_type)]
 
 pub mod annotation;
@@ -34,6 +34,7 @@ pub mod direction_decode;
 pub mod expr;
 pub mod geometry;
 mod geometry_id;
+pub mod honored_set;
 pub mod indeterminate;
 pub mod kernel_validation;
 pub mod node_traits;
@@ -112,6 +113,10 @@ pub use geometry::{
     BRepProbe, BatchQuery, KernelCapability, MeshIngest, MultiBody, OpHistory, OptionedExport,
     ShapeRelease, TopologyExtraction, TopologyTessellation, VolumeMeshing, VoxelSurfacing,
     Voxelization, has_capability, unsupported_attributed_volume_meshing,
+};
+pub use honored_set::{
+    HonoredSetDeclaration, HonoredSetPartitionError, IgnoredParam, InapplicableParam,
+    ParamNotApplicable, ParamNotHonored,
 };
 pub use indeterminate::{
     ComputeFailureKind, IndeterminateReason, RefusedOperation, StructuralReason, TransientReason,

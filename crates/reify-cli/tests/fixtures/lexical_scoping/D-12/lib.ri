@@ -1,0 +1,6 @@
+module lib
+import p
+
+pub trait Holder {
+    let q = Inner()
+}

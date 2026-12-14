@@ -256,10 +256,10 @@ fn query_edge_tangent_returns_unit_vector_along_axis() {
         .extract_edges(box_id)
         .expect("extract_edges on a valid box should succeed");
 
-    // Tolerances: bbox extent has OCCT's geometric tolerance margin baked in
-    // (BRepBndLib enlarges the box by the shape's stored tolerance, typically
-    // ~1e-7), so the extent comparison must accommodate that. The tangent
-    // direction is computed analytically and is tight to ~1e-9.
+    // Tolerances: a bbox extent is exact on a box's straight edges, and 1e-6
+    // also absorbs the ~1e-7 m residual the bounding-box query keeps on
+    // B-spline geometry. The tangent direction is computed analytically and
+    // is tight to ~1e-9.
     let extent_tol = 1e-6;
     let dir_tol = 1e-9;
 

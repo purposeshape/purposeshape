@@ -1,0 +1,7 @@
+structure def Asm {
+    param g : Bool = true
+    where g {
+        let k : Length = 1mm
+        let k : Length = 2mm
+    }
+}

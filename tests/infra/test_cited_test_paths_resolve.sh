@@ -56,9 +56,10 @@ source "$SCRIPT_DIR/test_helpers.sh"
 # than the top-level source below. That is deliberate and survives the lib
 # landing: those sections pin the lib's own INTERFACE, so each must fail on
 # its own when a function is missing or renamed, rather than aborting the
-# whole file under `set -e` (the test_harness_baseline_registration_gate.sh
-# idiom). The top-level source exists for the gate's OWN checkers, which are
-# ordinary functions in this file and call the lib directly.
+# whole file under `set -e` (an idiom from the harness-layout baseline gate's
+# test, since retired). The top-level source exists for the gate's OWN
+# checkers, which are ordinary functions in this file and call the lib
+# directly.
 LIB="$SCRIPT_DIR/cited-test-path-lib.sh"
 [ -f "$LIB" ] || { echo "ERROR: cited-test-path-lib.sh not found at $LIB" >&2; exit 1; }
 # shellcheck source=tests/infra/cited-test-path-lib.sh
@@ -259,7 +260,7 @@ _ratchet_check_subset() {
     # human. Keeping them on separate streams means a reader piping stdout to
     # a file still SEES the hint, and a consumer parsing stdout is never
     # handed prose mixed into its data (the stream separation task #5381
-    # established for check-harness-baseline-registration.sh).
+    # established for the harness-layout baseline gate, since retired).
     #
     # BOTH fixes are named because they are genuinely different decisions,
     # and naming only one would silently steer every author toward it.
@@ -1362,12 +1363,11 @@ assert "K: the fixture's HEAD is a genuine git rename, not a delete+add" \
 # ===========================================================================
 # Section L: the REMEDIATION CONTRACT — stream separation.
 #
-# Mirrors what tests/infra/test_harness_baseline_registration_gate.sh Sections
-# P/P2 guard for scripts/check-harness-baseline-registration.sh (task #5381):
-# the FINDINGS are the machine-readable product and belong on stdout, while
-# the human-facing remediation hint belongs on stderr — so a reader piping
-# stdout into a file still SEES the hint, and a script consuming stdout is not
-# forced to parse prose out of its data.
+# Mirrors the contract task #5381 established for the harness-layout baseline
+# gate, since retired: the FINDINGS are the machine-readable product and
+# belong on stdout, while the human-facing remediation hint belongs on stderr
+# — so a reader piping stdout into a file still SEES the hint, and a script
+# consuming stdout is not forced to parse prose out of its data.
 #
 # The hint must name BOTH available fixes, because they are genuinely
 # different decisions: repoint the citation (the move was incidental), or

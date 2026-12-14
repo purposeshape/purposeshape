@@ -233,6 +233,10 @@ fn geometry_query_kind_name_returns_stable_token_per_variant() {
             GeometryQuery::BoundingBox(GeometryHandleId(1)),
         ),
         (
+            "ConservativeBoundingBox",
+            GeometryQuery::ConservativeBoundingBox(GeometryHandleId(1)),
+        ),
+        (
             "Distance",
             GeometryQuery::Distance {
                 from: GeometryHandleId(1),
@@ -647,6 +651,7 @@ fn primary_handle_names_the_subject_handle_of_every_variant() {
         (GeometryQuery::FaceAnalyticDatum(h(33)), h(33)),
         (GeometryQuery::EdgeAnalyticDatum(h(34)), h(34)),
         (GeometryQuery::ShapeLocalTolerance(h(35)), h(35)),
+        (GeometryQuery::ConservativeBoundingBox(h(36)), h(36)),
     ];
 
     let kinds: std::collections::BTreeSet<&str> =

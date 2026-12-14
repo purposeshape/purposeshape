@@ -184,13 +184,13 @@ Each such `auto` is one unknown per instance of the declaration, and it belongs 
 Two more placements are compile errors:
 
 - An `auto` at any binding site in a purpose's body, because a purpose decides nothing (§4.4).
-- In a sub's braces, `let x : T = auto`, and an `auto` as a constructor argument inside a member written there. The `auto` would be in the parent's text while the member is the sub's, so it would have no single owner. Write the `let` in the parent and pass it in. An assignment `bore = auto` in the braces stays valid: it is an argument written by the parent (§8.7).
+- In a sub's braces, `let x : T = auto`, and an `auto` as a constructor argument inside a member written there. For the `let`, the `auto` would be in the parent's text while the member is the sub's, so it would have no single owner: write the `let` in the parent and pass it in. The constructor argument is not accepted yet. An assignment `bore = auto` in the braces stays valid: it is an argument written by the parent (§8.7).
 
 `auto` is **not** a general expression operand. It may not appear as a function-call argument, inside an arithmetic or logical expression, in a `constraint`/`minimize`/`maximize` body, in a field `source`, or in a collection literal. These are parse errors, except a named function-call argument (`clamp(x: auto)`), which parses and is a compile error (`E_AUTO_NOT_AT_BINDING_SITE`). To bound a solver-delegated value, attach a constraint to the binding rather than embedding `auto` in an expression: write `length = auto, length > 2mm`, not `length = auto + 2mm`. (Reconciled 2026-05-26 with the grammar, which admits `auto` only at binding sites; see `docs/prds/auto-binding-site-positions.md`. The prior "anywhere a value expression is expected" wording over-promised relative to the parser.)
 
 **`auto` modes:**
 
-- **Strict `auto` (default):** Resolution requires the resolved value is well-determined -- either uniquely determined by constraints or uniquely optimal under the applicable objective. If the system cannot determine a unique best resolution, strict `auto` is an error.
+- **Strict `auto` (default):** Resolution requires the resolved value is well-determined -- either uniquely determined by constraints or uniquely optimal under the applicable objective. If several values are equally good, a strict `auto` has no value, and two of them are reported.
 - **Free `auto`:** Explicit opt-in for exploration. Returns a feasible solution and triggers a warning that the result is not uniquely determined.
 
 ```
@@ -848,6 +848,8 @@ constraint def Coaxial {
 ```
 
 Bare expressions in a constraint body are assertions (predicate lines). Default connective between predicate lines is `and` (conjunction). Constraints are first-class entities: named, parameterized, composed, inherited, collected into libraries.
+
+Applying a definition (`constraint Name(param: value, ...)`) substitutes each argument for its parameter in the definition's predicates. The substitution is capture-avoiding: a name in an argument keeps referring to the applying scope even when the definition's body binds the same name with a `forall`/`exists` variable, a lambda parameter or a match-arm binder. The body's binder is renamed; the application is not rejected. For example, a definition `AllAbove` whose body is `forall x in xs: x > limit`, applied with `limit: x`, compares each element with the applying structure's own `x`.
 
 #### 4.1.4 Field Declarations
 
@@ -1876,7 +1878,7 @@ sub head : SocketHead where head_type == HeadType.Socket { ... }
 // ...
 ```
 
-**Same-name guarded declarations:** The desugaring produces multiple declarations with the same name (`head`) but different types. The declarations are treated as a single logical entity -- external references use the shared name (`self.head`), and the type at any reference site is the union of the possible types, narrowed by the active guard. This exception to the normal "one name per scope" rule does not depend on the guards being provably exclusive (an exhaustive `match` guarantees it, but nothing requires it): one name may be declared under guards the compiler cannot prove exclusive, and it compiles. At run time the name is present, as the declaration whose guard is true, when every other guard is false. Two present at once is a failure that names both. If all are false it is absent. An undefined guard leaves its presence undetermined.
+**Same-name guarded declarations:** The desugaring produces multiple declarations with the same name (`head`) but different types. The declarations are treated as a single logical entity -- external references use the shared name (`self.head`), and the type at any reference site is the union of the possible types, narrowed by the active guard. This exception to the normal "one name per scope" rule does not depend on the guards being provably exclusive (an exhaustive `match` guarantees it, but nothing requires it): one name may be declared under guards the compiler cannot prove exclusive, and it compiles. Two declarations of one name in the same context are a compile error (`OneNameDeclaredTwiceInOneContext`): in one guarded block, under guards whose conditions are the same expression once compiled (for nested guards, the whole chain of guards), or both with no guard. An unguarded declaration beside a guarded one is not in the same context, and two traits' declarations of one cell are governed by §8.8. At run time the name is present, as the declaration whose guard is true, when every other guard is false. Two present at once is a failure that names both. If all are false it is absent. An undefined guard leaves its presence undetermined.
 
 Two declarations of one name that give different kinds of member (a collection and a single sub) are a compile error. A read of a member that only some arms' definitions have compiles, and gives `undef` where the chosen arm lacks it (§6.3).
 
@@ -2204,13 +2206,13 @@ structure def TreeBracket {
 
 **`undef` is NOT a valid termination mechanism.** `undef` means "not yet decided," not "structurally absent."
 
-**Resolution order:** Resolution does not cross recursive instance boundaries. Each instance resolves its own `auto` parameters independently. The evaluation graph resolves in dependency order (typically leaves first).
+**Resolution order:** Each instance resolves its own `auto` parameters independently. The evaluation graph resolves in dependency order (typically leaves first).
 
 **Candidate evaluation errors for `auto` resolution (three-category taxonomy):**
 
-1. **Candidate violates a constraint:** Normal solver operation. The candidate is pruned silently.
-2. **All candidates exhausted / no feasible region:** Resolution failure. Propagates as indeterminate with a diagnostic explaining which constraints could not be jointly satisfied.
-3. **Candidate triggers structural or type error:** Propagates as an error. This is a definition error, not a bad candidate -- it indicates a problem in the design itself rather than an infeasible parameter value.
+1. **Candidate violates a constraint:** Normal solver operation. A candidate that violates a constraint that counts is turned down, and a constraint the unknown cannot affect is checked against the result and reported.
+2. **All candidates exhausted / no feasible region:** The unknown has no value, with the constraints that stopped it named.
+3. **Candidate triggers structural or type error:** Propagates as an error. This is a definition error, not a bad candidate -- it indicates a problem in the design itself rather than an infeasible parameter value. A candidate whose trial runs into the limit on the depth of a path is turned down.
 
 ### 8.10 Guarded Declaration Reference Safety
 
@@ -2448,16 +2450,16 @@ This is a tooling/implementation concern, not a language semantics concern: the 
 ### 9.3 `auto` Resolution
 
 - A decision, not an absence.
-- **Strict `auto` (default):** Resolved value must be uniquely determined or uniquely optimal. If not, resolution failure with diagnostic.
+- **Strict `auto` (default):** Resolved value must be uniquely determined or uniquely optimal. If not, the unknown has no value and the report says why.
 - **Free `auto`:** Returns a feasible solution, warns about non-uniqueness.
 
-**Which commands resolve `auto`:** every CLI subcommand that evaluates a model (`reify check` with or without `--strict`, `test`, `build`, `eval` / `run`, `report` and `explain`) and the GUI viewport; the other drivers are covered in §10.2. A driver that does not resolve shows the value as `undef` (`AwaitingSolve`, §9.2.9). A strict `auto` that its constraints bound on one side only is a compile-time error naming the missing bound (e.g. ``no constraint bounds `Flange.radius` above``): the solve could only return the edge of the solver's internal default domain.
+**Which commands resolve `auto`:** every CLI subcommand that evaluates a model (`reify check` with or without `--strict`, `test`, `build`, `eval` / `run`, `report` and `explain`) and the GUI viewport; the other drivers are covered in §10.2. A driver that does not resolve shows the value as `undef` (`AwaitingSolve`, §9.2.9). A strict `auto` that its constraints bound on one side only is a compile-time error naming the missing bound (e.g. ``no constraint bounds `Flange.radius` above``): the solve could only return the edge of the solver's internal default domain. An objective that presses on a strict bound gives a value just inside it. An objective that runs to a side no constraint bounds gives no value.
 
 **`auto` for type parameters:** Valid -- means "pick a type that satisfies the bounds." See §3.9 and `docs/auto-type-param-resolution.md` for the resolution algorithm (per-parameter BFS, cap of 10, lexicographic tiebreak by FQN).
 
 **Interaction with `undef`:** If some parameters are `undef` (not `auto`), the optimizer's result for `auto` parameters is conditional on the `undef` parameters. When `undef` parameters later become determined, dependent `auto` resolutions are invalidated and re-resolved.
 
-**Tiebreaking rule:** When multiple values are equally optimal, a deterministic tiebreaking rule applies (e.g., lexicographic ordering, closest to conventional default). The specific rule matters less than it being deterministic and documented.
+**Tiebreaking rule:** For `auto(free)`, when several values are equally good, one of them is taken and a warning says so. A strict `auto` takes none (§2.9).
 
 ### 9.4 Determinacy Predicates
 
@@ -2590,11 +2592,11 @@ structure def System {
 Default resolution strategy:
 
 1. Resolve `auto` parameters in leaf scopes using local objectives.
-2. Treat resolved leaf scopes as fixed.
+2. An inner instance decides its own unknowns from what it is given, afresh under each value an outer instance tries.
 3. Resolve `auto` parameters in parent scopes using parent's objectives.
 4. Continue upward to root.
 
-Bottom-up is an approximation when scopes are coupled. Implementation should detect coupling and surface diagnostics.
+That nesting is the meaning, not an approximation. Implementation should detect coupling and surface diagnostics.
 
 ### 10.7 Default Objectives
 
@@ -2624,6 +2626,8 @@ minimize price_per_kg * density * volume_expr(self.thickness)
 A scope that is itself `Costed` (the BOM cost-rollup trait -- see `docs/prds/v0_6/io-lifecycle-bom-cost.md`) may instead write `minimize self.line_cost` whenever `line_cost` is closed-form in the scope's own auto parameters. See `examples/continuous_cost_min.ri` for a runnable end-to-end example.
 
 **Subtree / whole-model cost.** A parent's `minimize cost(self.descendants)`, written INLINED in the `minimize` -- never behind a `let` -- forms a merged solve cluster spanning parent and child, so the child's `auto` parameters are jointly resolved under the parent's cost objective rather than treated as frozen constants read bottom-up (M-WHOLE β/δ + the joint-drive seam). See `docs/prds/v0_6/whole-model-objective-coupling.md` (M-WHOLE) and `docs/prds/v0_6/whole-model-joint-drive-seam.md` for the coupling mechanism. Worked example: `examples/whole_model_joint_drive.ri`, asserted end-to-end by `crates/reify-eval/tests/joint_drive_expansion_boundary.rs::bt5_parent_objective_drives_child_auto_strictly_below_the_frozen_cascade` (the child auto resolves strictly below its frozen-cascade freeze; the merged whole-assembly cost strictly below the frozen baseline). This is a v1 slice with real boundaries, not an aspirational note: the aggregate must stay inlined in the `minimize` to couple -- an unexpanded `let subtree = cost(...)` followed by `minimize subtree` forms no cluster at all (the example file's header works this boundary case in detail); only depth-1 `Costed` descendants participate (as above); the coupled structure must be reachable by exactly one non-collection instance path for the parent-side surfacing to resolve; and a cluster wider than a fixed auto-dimension cap degrades to the ordinary bottom-up frozen-approximate solve plus a `W_COUPLING_APPROXIMATED` diagnostic instead of failing outright.
+
+**On the new evaluation engine**, a parent's objective over a child's own unknown is refused until the objectives design (task #11678) rules, and the fixed cap on a merged problem has no successor: nothing is simplified.
 
 **The robustness floor.** When a scope's resolved objective is `Money`-dimensioned and the scope has at least one inequality constraint, the solver synthesizes a **robustness floor**: every inequality's signed slack must be at least a margin `m` (`slack_i >= m`), and cost is minimized subject to that floor. This holds the resolved value strictly off the binding constraint -- pure cost-minimization would otherwise park the value exactly on the boundary, a fragile, zero-margin design. Non-`Money` objectives are unchanged by this default: the dimension trigger confines the new behavior to cost objectives, so existing objectives (e.g. a mass/stiffness weighted sum) produce byte-for-byte the same problem as before.
 

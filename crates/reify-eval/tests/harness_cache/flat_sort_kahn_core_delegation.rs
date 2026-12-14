@@ -201,8 +201,8 @@ fn compute_eval_set_is_the_kahn_core() {
 // rather than caused. The response is to escalate `design_concern` naming the
 // divergent cell, never to weaken the assertion.
 //
-// The shared differential harness is `#[path]`-included once at the
-// `harness_cache.rs` unit root (`common/differential.rs` deliberately is NOT
+// The shared differential harness is included once, by `#[path]`, at the
+// `harness_cache` unit root (`common/differential.rs` deliberately is NOT
 // re-exported through `common/mod.rs`), so this submodule reaches it through the
 // crate root — the same way the `unified_dag_*` and `selective_demand_*`
 // submodules do.

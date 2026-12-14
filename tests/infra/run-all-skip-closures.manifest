@@ -168,7 +168,7 @@ test_review_readme.sh scripts tests/infra hooks .config .cargo Cargo.toml Cargo.
 test_run_all_classification.sh scripts tests/infra hooks .config .cargo Cargo.toml Cargo.lock rust-toolchain.toml dark-factory-orchestrator.yaml .gitignore
 test_seed_warm_base_initial.sh scripts tests/infra hooks .config .cargo Cargo.toml Cargo.lock rust-toolchain.toml dark-factory-orchestrator.yaml .gitignore
 test_seed_warm_lane.sh scripts tests/infra hooks .config .cargo Cargo.toml Cargo.lock rust-toolchain.toml dark-factory-orchestrator.yaml .gitignore crates/foo crates/cxx/build.rs crates/k/cpp/wrapper.cpp data/OUT_DIR tests/bin_probe_hyphen.rs tests/bin_probe_underscore.rs tests/comment_only.rs tests/concat_continuation.rs tests/env_probe.rs tests/plain.rs tests/trailing_comment.rs
-test_test_helpers.sh scripts tests/infra hooks .config .cargo Cargo.toml Cargo.lock rust-toolchain.toml dark-factory-orchestrator.yaml .gitignore crates/reify-expr/src crates/reify-stdlib/src tests/sync_comments_test.sh gui/sidecar/build-sidecar.sh
+test_test_helpers.sh scripts tests/infra hooks .config .cargo Cargo.toml Cargo.lock rust-toolchain.toml dark-factory-orchestrator.yaml .gitignore gui/sidecar/build-sidecar.sh
 test_verify_pipeline_guard.sh scripts tests/infra hooks .config .cargo Cargo.toml Cargo.lock rust-toolchain.toml dark-factory-orchestrator.yaml .gitignore gui/sidecar/build-sidecar.sh tests/sync_comments_test.sh
 test_verify_role_policy.sh scripts tests/infra hooks .config .cargo Cargo.toml Cargo.lock rust-toolchain.toml dark-factory-orchestrator.yaml .gitignore nextest.toml
 test_warm_lane_audit.sh scripts tests/infra hooks .config .cargo Cargo.toml Cargo.lock rust-toolchain.toml dark-factory-orchestrator.yaml .gitignore data/other data/queue
@@ -190,6 +190,7 @@ test_warm_lane_source_integrity.sh scripts tests/infra hooks .config .cargo Carg
 # AUDITED-NO-ROW test_find_uses_smoke_runner.sh E2 executes the host curl against a localhost MCP port (gui/test/visual/lib_e2e_smoke.sh e2e_smoke_run, its HEALTH_URL poll)
 # AUDITED-NO-ROW test_gui_vitest_rpc_hardening.sh E2 executes the host node (test_gui_vitest_rpc_hardening.sh Phase 1, a `node -e` JSON read)
 # AUDITED-NO-ROW test_harness_kloc_cap.sh E4 scans the real repo (test_harness_kloc_cap.sh, Section 5c's `_s5bc_scan "$REPO_ROOT"`), walking crates/<crate>/tests (_s5bc_scan)
+# AUDITED-NO-ROW test_harness_layout.sh E4 runs the engine's live check on the real repo (test_harness_layout.py TestLiveCheckout), which sweeps a whole-index `git ls-files` and runs `cargo metadata` over the real workspace (scripts/harness_layout.py tracked_files, read_metadata)
 # AUDITED-NO-ROW test_infra_git_env_isolation.sh E2 runs verify.sh --print-plan under the caller's PATH (test_infra_git_env_isolation.sh, block E), whose planner executes the host `cargo nextest --version` (scripts/reify_verify/environment.py nextest_probe)
 # AUDITED-NO-ROW test_lib_task_citation.sh E3 its E7 sweep `find scripts hooks -type f` also reads ignored lane files such as __pycache__/*.pyc (test_lib_task_citation.sh _no_other_carriers)
 # AUDITED-NO-ROW test_live_refs_namespace.sh E2 runs its holder under the host bwrap and SKIPs without a mount namespace (test_live_refs_namespace.py setUp)
@@ -209,13 +210,15 @@ test_warm_lane_source_integrity.sh scripts tests/infra hooks .config .cargo Carg
 # AUDITED-NO-ROW test_run_all_ambient_isolation.sh E2 runs the real verify.sh --print-plan (test_run_all_ambient_isolation.sh, "Derivation (1/4)"), whose planner executes the host `cargo nextest --version` (scripts/reify_verify/environment.py nextest_probe)
 # AUDITED-NO-ROW test_run_all_member_lifetime.sh E2 scans every process's /proc/<pid>/cmdline (test_run_all_member_lifetime.py _strays)
 # AUDITED-NO-ROW test_run_gui_scripts.sh E1 runs `cargo fetch --locked` against the real CARGO_HOME (test_run_gui_scripts.sh _rgs_fetch_cargo_inputs, the "Cargo inputs" block)
-# AUDITED-NO-ROW test_slot_timeout_marker.sh E2 runs test_test_run_semaphore.sh (test_slot_timeout_marker.sh D_MEMBERS), whose HG-2 contends the REAL host-global test semaphore (test_slot_timeout_marker.sh D_ALWAYS_DEADLINES)
 # AUDITED-NO-ROW test_task_branch_contamination_sweep.sh E2 executes the host sqlite3 CLI (test_task_branch_contamination_sweep.sh _sq)
 # AUDITED-NO-ROW test_thin_warm_lane.sh E2 branches on a reflink-capability probe of REIFY_WARM_LANE_MOUNT (test_thin_warm_lane.sh _thin_detect_private_mount); thin's live_ref_present walks every process's /proc (scripts/thin-warm-lane.sh, its live_ref_present refusal)
 # AUDITED-NO-ROW test_trampoline_decode_ratchet.sh E4 sweeps crates/*/src/**/*.rs (test_trampoline_decode_ratchet.py RUST_SOURCES)
 # AUDITED-NO-ROW test_tree_sitter_abi_pin.sh E2 branches on the host tree-sitter CLI (test_tree_sitter_abi_pin.py setUpClass, `shutil.which("tree-sitter")`)
+# AUDITED-NO-ROW test_tree_sitter_build_rs.sh E1 runs `cargo fetch --locked` on the real Cargo.toml against the real CARGO_HOME (test_tree_sitter_build_rs.sh, its top assert_infra_input) and cargo-builds fixture crates offline against it (ts_cargo_build_fixture)
+# AUDITED-NO-ROW test_tree_sitter_freshness.sh E3 reads the lane's untracked target/.tree-sitter-freshness.epoch (test_tree_sitter_freshness.sh test_freshness_target_dir_override_is_a_clean_noop) and copies the lane's ignored src/parser.c when present (provision_fixture_parser_c)
+# AUDITED-NO-ROW test_tree_sitter_generate_stamp.sh E2 branches on the host tree-sitter CLI (tree_sitter_test_lib.sh require_tree_sitter_cli)
 # AUDITED-NO-ROW test_tree_sitter_parse_isolation.sh E4 git-greps a scope that includes crates/ and gui/ (test_tree_sitter_parse_isolation.sh SCOPE)
-# AUDITED-NO-ROW test_tree_sitter_pipeline.sh E1 runs `cargo fetch --locked` on the real Cargo.toml against the real CARGO_HOME (test_tree_sitter_pipeline.sh ts_require_cargo_inputs)
+# AUDITED-NO-ROW test_tree_sitter_pipeline.sh E2 runs the real verify.sh --print-plan (test_tree_sitter_pipeline.sh test_orchestrator_includes_generation), whose planner executes the host `cargo nextest --version` (scripts/reify_verify/environment.py nextest_probe)
 # AUDITED-NO-ROW test_verify_background_sweep_ledger.sh E2 runs the real verify.sh in the lane (test_verify_background_sweep_ledger.sh run_hermetic_typecheck), which adopts the live host jobserver FIFO by its owner pid's /proc entry (scripts/reify_verify/environment.py _jobserver)
 # AUDITED-NO-ROW test_verify_env_ambient_isolation.sh E2 its nested suite is the real test_occt_flock_gate.sh (test_verify_env_ambient_isolation.py NESTED_SUITE), itself E2
 # AUDITED-NO-ROW test_verify_events.sh E2 branches on the host strace's presence and usability (test_verify_events.py strace_usable)

@@ -92,15 +92,18 @@ fn a_member_of_an_absent_holder_is_not_constrained() {
     assert_eq!(k(&source), boolean(false));
 }
 
-/// A member at or below an alternative is θ₂'s (#10648): a constraint, an
-/// instance written there and a unit that may make one are each refused,
-/// and so blocking, unless another counting constraint is present.
+/// A member written in an else branch is there while its block's guard is
+/// false: with `c` false each form there that can read `t` makes it
+/// constrained, a constraint, an instance written there and its braces
+/// alike; with `c` true none is there. A unit that may make an instance
+/// stays refused wherever it is written (#11501), and so blocks, unless
+/// another counting constraint is present.
 #[test]
-fn a_member_below_an_alternative_is_refused_unless_another_counts() {
-    let source = |member: &str, more: &str| {
+fn a_member_in_an_else_branch_counts_where_its_guard_is_false() {
+    let source = |c: bool, member: &str, more: &str| {
         format!(
             "{P}structure def Q {{ param x : Length = 1mm }}\n\
-             structure def A {{ param t : Length = 1mm  param c : Bool = false  \
+             structure def A {{ param t : Length = 1mm  param c : Bool = {c}  \
              where c {{ let w = 1mm }} else {{ {member} }}  {more}  \
              let k = constrained(t) }}\n"
         )
@@ -110,30 +113,28 @@ fn a_member_below_an_alternative_is_refused_unless_another_counts() {
         "sub a = P(x: t)",
         "sub b : Q { constraint self.t >= 1mm }",
         "sub ks : Keyed<P> { \"k\" => { x = self.t } }",
-        "let m = P(x: t)",
     ] {
-        assert_eq!(
-            k(&source(member, "")),
-            failed(AnswerFailure::Blocked),
-            "{member}"
-        );
-        assert_eq!(
-            k(&source(member, "constraint t >= 0mm")),
-            boolean(true),
-            "{member}"
-        );
+        assert_eq!(k(&source(false, member, "")), boolean(true), "{member}");
+        assert_eq!(k(&source(true, member, "")), boolean(false), "{member}");
     }
+    let made = "let m = P(x: t)";
+    assert_eq!(k(&source(false, made, "")), failed(AnswerFailure::Blocked));
+    assert_eq!(
+        k(&source(false, made, "constraint t >= 0mm")),
+        boolean(true)
+    );
 }
 
 /// A node below that refuses is read as failed, so it blocks the holder at
 /// once, before a candidate after it: which of blocked and true the holder
-/// answers turns on the order its subs are declared in.
+/// answers turns on the order its subs are declared in. `R`'s `constrained`
+/// node of `x` refuses, since a unit of `R` that may make an instance reads
+/// `x` (#11501).
 #[test]
 fn a_refusal_below_blocks_the_holder_before_a_later_candidate() {
     let source = |subs: &str| {
         format!(
-            "structure def R {{ param x : Length = 1mm  param c : Bool = false  \
-             where c {{ let w = 1mm }} else {{ constraint x >= 1mm }} }}\n\
+            "{P}structure def R {{ param x : Length = 1mm  let m = P(x: x) }}\n\
              structure def Q {{ param y : Length = 1mm  constraint y >= 1mm }}\n\
              structure def A {{ param t : Length = 1mm  {subs}  let k = constrained(t) }}\n"
         )
