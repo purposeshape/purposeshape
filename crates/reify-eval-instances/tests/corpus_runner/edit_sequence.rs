@@ -403,6 +403,65 @@ fn every_entry_with_edits_answers_its_rows_after_each_edit() {
     );
 }
 
+/// Editing a default re-runs only the cells that read it (PRD 12.2 φ, the
+/// edit check), on the entry `edits/argument-and-default-edits-match-fresh-
+/// evaluation`, in both sessions. The core counts body runs by kind, not by
+/// path, so each edit's runs are asserted per kind. Each of `Pair.b.w` and
+/// `Pair.b.area` must run after each edit, since its answer changes (12 mm
+/// and 144 mm² after edit 1, 22 mm and 484 mm² after edit 2): so exactly
+/// two cell runs leaves none for `Pair.a`'s cells, and after edit 2 exactly
+/// two instance runs, `Pair`, whose body declares its children again, and
+/// `Pair.b`, whose declaration changed, leaves none for `Pair.a`. Edit 1
+/// changes a literal, which leaves every member table alone (C3); edit 2
+/// changes `Pair`'s member table.
+#[test]
+fn an_edited_default_re_runs_only_the_cells_that_read_it() {
+    const ENTRY: &str = "argument-and-default-edits-match-fresh-evaluation";
+    const CELL: &str = "instances.cell";
+    const MEMBER_TABLE: &str = "instances.member-table";
+    const INSTANCE: &str = "instances.instance";
+    let expected: [&[(&str, u64)]; 2] = [
+        &[(CELL, 2), (MEMBER_TABLE, 0)],
+        &[(CELL, 2), (MEMBER_TABLE, 1), (INSTANCE, 2)],
+    ];
+
+    let (ready, _) = ready_entries();
+    let entry = ready
+        .iter()
+        .find(|entry| entry.id.theme == "edits" && entry.id.name == ENTRY)
+        .unwrap_or_else(|| panic!("`edits/{ENTRY}` is a ready entry of the corpus"));
+    let sequence = edit_sequence(entry).unwrap_or_else(|problem| panic!("{problem}"));
+    assert_eq!(
+        sequence.steps.len(),
+        expected.len(),
+        "`{}` makes {} edits",
+        entry.id,
+        expected.len()
+    );
+
+    let mut problems = Vec::new();
+    for (step, kinds) in sequence.steps.iter().zip(expected) {
+        for (order, runs) in ORDERS.iter().zip(&step.runs) {
+            for &(kind, count) in kinds {
+                let ran = runs.of_kind(kind);
+                if ran != count {
+                    problems.push(format!(
+                        "after edit {}, asked in {order}: `{kind}` ran {ran} bodies, not \
+                         {count}; the edit's runs: {runs:?}",
+                        step.edit
+                    ));
+                }
+            }
+        }
+    }
+    assert!(
+        problems.is_empty(),
+        "`{}` re-ran other than the cells that read its edits:\n{}",
+        entry.id,
+        problems.join("\n")
+    );
+}
+
 /// Scenario H5 (PRD section 10): an edited session equals a fresh one.
 /// After each edit of each entry with edits, every answer equals a fresh
 /// evaluation's of the same text, in both orders of request.
