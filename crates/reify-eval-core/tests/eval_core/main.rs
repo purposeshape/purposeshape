@@ -58,6 +58,7 @@ mod snapshot_function;
 mod snapshot_function_wider;
 mod snapshots;
 mod store;
+mod store_budget;
 mod store_validity;
 mod store_validity_wider;
 mod structure;

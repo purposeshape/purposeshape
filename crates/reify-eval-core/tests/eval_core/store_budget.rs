@@ -1,0 +1,547 @@
+//! A request's store memory budget (contract 5.5, 7.6): the whole store
+//! counts against it, in units of each kind's size, whichever request
+//! filed what. It is met at each filing and when a request opens by
+//! trimming what nothing live holds; a request whose budget is still
+//! exceeded ends, the tightest first, and every other request goes on.
+
+use reify_eval_core::{
+    Answer, Budget, Builder, Core, Cx, Declaration, Erased, Event, Failure, Hash128, Input,
+    InputKey, Kind, KindId, Outcome, Path, Produced, RequestError, RequestId, Turn,
+};
+
+use crate::toy::{self, BoxShape, Cell, Contented, Measure, Shape, Watch, Work};
+use crate::trim_kinds;
+use crate::warm::{self, Warm};
+
+/// A budget bounding only the store, at `units`.
+fn store_budget(units: u64) -> Budget {
+    Budget::unlimited().with_store_memory(units)
+}
+
+/// Roots "c0", "c1", …, `count` of them, each a cell over the input "x0",
+/// "x1", … set to `base`, `base + 1`, …; and the paths of the roots, in
+/// that order.
+fn cells(count: usize, base: i64) -> (Vec<(InputKey, Input)>, Vec<Path>) {
+    let mut inputs = Vec::new();
+    let mut paths = Vec::new();
+    for (index, value) in (0..count).zip(base..) {
+        let (root, input) = (format!("c{index}"), format!("x{index}"));
+        inputs.push(toy::named(&input, value));
+        inputs.push(toy::root(&root, toy::cell(&[&input])));
+        paths.push(toy::at(&root));
+    }
+    (inputs, paths)
+}
+
+/// The i64s at `paths` a request with no budget on a new snapshot of
+/// `inputs` is told; the request is then ended and the snapshot and what
+/// was told dropped, so that what it filed is left unkept.
+fn filed_and_let_go(core: &mut Core, inputs: Vec<(InputKey, Input)>, paths: &[Path]) -> Vec<i64> {
+    let snapshot = core.snapshot(inputs);
+    let request = core.evaluate(&snapshot, toy::demand(paths), Budget::unlimited());
+    core.run();
+    let told = toy::told_i64(&core.take_events(), &request, paths);
+    core.end(request);
+    told
+}
+
+/// Each request the core ended among `events`, in order, with the store
+/// budget that ended it; an ending for another cause fails the test.
+fn store_endings(events: &[Event]) -> Vec<(RequestId, u64)> {
+    let ended = events.iter().filter_map(|event| match event {
+        Event::Ended { request, error, .. } => Some((request, error)),
+        _ => None,
+    });
+    ended
+        .map(|(request, error)| match error {
+            RequestError::StoreBudgetExhausted { budget } => (*request, *budget),
+            other => panic!("only a store budget ends a request here, not {other:?}"),
+        })
+        .collect()
+}
+
+#[test]
+fn a_request_whose_filings_pass_its_store_budget_trims_older_unkept_results_and_goes_on() {
+    let mut core = toy::with_cell().build();
+    let (old, old_paths) = cells(3, 100);
+    filed_and_let_go(&mut core, old, &old_paths);
+    assert_eq!(trim_kinds::units(&core, &[]), 3);
+
+    for base in [0, 10, 20] {
+        let (inputs, paths) = cells(4, base);
+        let snapshot = core.snapshot(inputs);
+        let request = core.evaluate(&snapshot, toy::demand(&paths), store_budget(4));
+        assert_eq!(
+            trim_kinds::units(&core, &[]),
+            if base == 0 { 3 } else { 4 },
+            "at opening the store is within the budget, and nothing is trimmed"
+        );
+        assert_eq!(core.turn(), Turn::Idle);
+        let events = core.take_events();
+        assert_eq!(
+            toy::told_i64(&events, &request, &paths),
+            Vec::from_iter(base..base + 4)
+        );
+        assert_eq!(store_endings(&events), []);
+        assert_eq!(
+            trim_kinds::units(&core, &[]),
+            4,
+            "the request's own four results; every older one was trimmed as it filed"
+        );
+        core.end(request);
+    }
+}
+
+#[test]
+fn a_request_whose_own_kept_results_exceed_its_store_budget_ends_once_and_a_shared_request_goes_on()
+{
+    let mut core = toy::with_cell().build();
+    let (inputs, paths) = cells(5, 0);
+    let snapshot = core.snapshot(inputs);
+    let bounded = core.evaluate(&snapshot, toy::demand(&paths), store_budget(3));
+    let unbounded = core.evaluate(&snapshot, toy::demand(&paths), Budget::unlimited());
+    assert_eq!(core.turn(), Turn::Idle);
+    let events = core.take_events();
+
+    assert_eq!(store_endings(&events), [(bounded.id(), 3)]);
+    let ended_at = events
+        .iter()
+        .position(|event| matches!(event, Event::Ended { .. }))
+        .expect("the bounded request is ended");
+    let told_bounded = toy::answers(&events, bounded.id());
+    assert!(
+        told_bounded.len() < paths.len(),
+        "ended before every answer"
+    );
+    assert_eq!(
+        toy::answers(&events[..ended_at], bounded.id()).len(),
+        told_bounded.len(),
+        "nothing is told to the request after it is ended"
+    );
+    for (path, answer) in told_bounded {
+        let at = paths
+            .iter()
+            .position(|demanded| *demanded == path)
+            .expect("a demanded path");
+        assert_eq!(
+            toy::value_of::<i64>(answer),
+            i64::try_from(at).expect("few paths"),
+            "an answer told before the ending stays final"
+        );
+    }
+    assert_eq!(
+        toy::told_i64(&events, &unbounded, &paths),
+        [0, 1, 2, 3, 4],
+        "the request with no store budget is answered in full"
+    );
+}
+
+#[test]
+fn a_request_opened_under_a_store_budget_the_store_exceeds_trims_at_opening_or_is_ended() {
+    let mut core = toy::with_cell().build();
+    let (old, old_paths) = cells(5, 100);
+    filed_and_let_go(&mut core, old, &old_paths);
+    let (inputs, paths) = cells(2, 0);
+    let snapshot = core.snapshot(inputs);
+    let request = core.evaluate(&snapshot, toy::demand(&paths), store_budget(2));
+    assert!(
+        trim_kinds::units(&core, &[]) <= 2,
+        "the whole store counts: trimmed at opening, before any filing"
+    );
+    assert_eq!(core.turn(), Turn::Idle);
+    let events = core.take_events();
+    assert_eq!(store_endings(&events), []);
+    assert_eq!(toy::told_i64(&events, &request, &paths), [0, 1]);
+    assert_eq!(trim_kinds::units(&core, &[]), 2);
+
+    let (kept, kept_paths) = cells(5, 200);
+    let keeping = core.snapshot(kept);
+    let (_keeper, _) =
+        toy::evaluate_to_idle(&mut core, &keeping, &kept_paths.iter().collect::<Vec<_>>());
+    let (inputs, paths) = cells(1, 300);
+    let snapshot = core.snapshot(inputs);
+    let unmet = core.evaluate(&snapshot, toy::demand(&paths), store_budget(2));
+    assert_eq!(
+        store_endings(&core.take_events()),
+        [(unmet.id(), 2)],
+        "ended at opening: what live requests keep cannot be trimmed"
+    );
+    let runs = core.counters().body_runs(Cell::ID);
+    assert_eq!(core.turn(), Turn::Idle);
+    assert!(toy::answers(&core.take_events(), unmet.id()).is_empty());
+    assert_eq!(
+        core.counters().body_runs(Cell::ID),
+        runs,
+        "nothing is run for it"
+    );
+}
+
+/// What a value of `Big` costs the store.
+const BIG_SIZE: u64 = 10;
+
+/// The code of `Big`'s failure where it reads zero.
+const ZERO: &str = "zero";
+
+/// Reads the i64 at "n": its value is n, its own failure `ZERO` where n is
+/// zero. Each of its values costs the store `BIG_SIZE` units.
+struct Big;
+
+impl Kind for Big {
+    type Out = i64;
+    const ID: KindId = KindId("budget.big");
+    const VERSION: u32 = 1;
+
+    async fn run(cx: &Cx) -> Produced<i64> {
+        Produced::Deterministic(match toy::read_int(cx, "n").await {
+            Ok(Some(0)) => Outcome::Failure(Failure::OfKind {
+                kind: Self::ID,
+                code: ZERO,
+            }),
+            Ok(Some(n)) => Outcome::of(n),
+            Ok(None) => Outcome::Absent,
+            Err(failure) => Outcome::Failure(failure),
+        })
+    }
+
+    fn content(out: &i64) -> Option<Hash128> {
+        Some(out.content())
+    }
+
+    fn size(_out: &i64) -> u64 {
+        BIG_SIZE
+    }
+}
+
+/// A `Big` over the host-named input `n`.
+fn big(n: &str) -> Declaration {
+    Declaration::new(Big::ID).bind("n", toy::input(n))
+}
+
+fn with_big() -> Builder {
+    toy::with_cell().kind::<Big>().expect("distinct kinds")
+}
+
+#[test]
+fn a_kind_s_size_is_what_its_result_costs_the_store_and_a_failure_costs_one_unit() {
+    let mut core = with_big().build();
+    let at_big = [toy::at("big")];
+    let dropped = vec![toy::named("one", 1_i64), toy::root("big", big("one"))];
+    assert_eq!(filed_and_let_go(&mut core, dropped.clone(), &at_big), [1]);
+    let held = core.snapshot([toy::named("two", 2_i64), toy::root("big", big("two"))]);
+    let (_keeper, _) = toy::evaluate_to_idle(&mut core, &held, &[&at_big[0]]);
+    assert_eq!(
+        trim_kinds::units(&core, &[(Big::ID, BIG_SIZE)]),
+        2 * BIG_SIZE
+    );
+    let trimmed = core.counters().results_trimmed();
+
+    let (failing, c) = (toy::at("failing"), toy::at("c"));
+    let snapshot = core.snapshot([
+        toy::named("zero", 0_i64),
+        toy::named("x", 5_i64),
+        toy::root("failing", big("zero")),
+        toy::root("c", toy::cell(&["x"])),
+    ]);
+    let (request, events) =
+        toy::evaluate_within(&mut core, &snapshot, &[&failing, &c], store_budget(12));
+
+    assert_eq!(
+        store_endings(&events),
+        [],
+        "the kept value's ten units, the failure's one and the cell's one fit twelve"
+    );
+    assert_eq!(
+        toy::failed(toy::answer_at(&events, &request, &failing)),
+        Failure::OfKind {
+            kind: Big::ID,
+            code: ZERO
+        }
+    );
+    assert_eq!(toy::told_i64(&events, &request, &[c]), [5]);
+    assert_eq!(
+        core.counters().results_trimmed() - trimmed,
+        1,
+        "the unkept value of ten units is trimmed at opening"
+    );
+    let filed = toy::Filed::in_store(&core);
+    assert_eq!((filed.of(Big::ID), filed.of(Cell::ID)), (2, 1));
+    let runs = core.counters().body_runs(Big::ID);
+    assert_eq!(filed_and_let_go(&mut core, dropped, &at_big), [1]);
+    assert_eq!(
+        core.counters().body_runs(Big::ID),
+        runs + 1,
+        "trimmed, so run again"
+    );
+}
+
+#[test]
+fn two_requests_whose_store_budgets_one_filing_passes_end_the_tighter_first() {
+    let mut core = with_big().build();
+    let at_big = toy::at("big");
+    let snapshot = core.snapshot([toy::named("n", 4_i64), toy::root("big", big("n"))]);
+    let looser = core.evaluate(&snapshot, toy::demand([&at_big]), store_budget(5));
+    let tighter = core.evaluate(&snapshot, toy::demand([&at_big]), store_budget(3));
+    let roomy = core.evaluate(&snapshot, toy::demand([&at_big]), store_budget(BIG_SIZE));
+    assert_eq!(core.turn(), Turn::Idle);
+    let events = core.take_events();
+
+    assert_eq!(
+        store_endings(&events),
+        [(tighter.id(), 3), (looser.id(), 5)],
+        "nothing is trimmable, so each budget the kept ten units exceed ends its request, the \
+         tightest first"
+    );
+    assert_eq!(toy::told_i64(&events, &roomy, &[at_big]), [4]);
+}
+
+/// The store-budget endings of B, which has a budget of 5 on SB: A, with
+/// a budget of 3 on SA, demands four cells and is ended by its budget,
+/// while B demands one cell; then, the host still holding SA or not as
+/// `hold` says, B demands four cells.
+fn looser_after_tighter(hold: bool) -> Vec<(RequestId, u64)> {
+    let mut core = toy::with_cell().build();
+    let (a_inputs, a_paths) = cells(4, 0);
+    let (b_inputs, b_paths) = cells(4, 100);
+    let sa = core.snapshot(a_inputs);
+    let a = core.evaluate(&sa, toy::demand(&a_paths), store_budget(3));
+    let _sa = hold.then_some(sa);
+    let sb = core.snapshot(b_inputs);
+    let b = core.evaluate(&sb, toy::demand(&b_paths[..1]), store_budget(5));
+    assert_eq!(core.turn(), Turn::Idle);
+    assert_eq!(store_endings(&core.take_events()), [(a.id(), 3)]);
+
+    core.replace_demand(&b, toy::demand(&b_paths));
+    assert_eq!(core.turn(), Turn::Idle);
+    let events = core.take_events();
+    let endings = store_endings(&events);
+    if endings.is_empty() {
+        assert_eq!(toy::answers(&events, b.id()).len(), 3);
+    }
+    endings
+}
+
+#[test]
+fn the_looser_of_two_store_budgets_is_not_ended_once_the_tighter_s_snapshot_stops_keeping_its_results()
+ {
+    assert_eq!(
+        looser_after_tighter(false),
+        [],
+        "SA is gone with A, so its results are trimmed to fit B"
+    );
+    assert_eq!(
+        looser_after_tighter(true).len(),
+        1,
+        "while the host holds SA, A's results are kept and B's budget cannot be met"
+    );
+}
+
+/// Root scope "root": x, a warm node over the input "target" with
+/// tolerance 2; s, a toy shape whose side is x; m, a measure of s; and v,
+/// a verdict cell over m, then x.
+fn pinned(target: i64) -> Vec<(InputKey, Input)> {
+    let mut inputs = vec![toy::named("target", target)];
+    inputs.extend(toy::root_scope(
+        "root",
+        toy::members([
+            ("x", warm::warm(toy::input("target"), 2)),
+            (
+                "s",
+                Declaration::new(Shape::ID).bind("side", toy::sibling(&["x"])),
+            ),
+            ("m", toy::measure(toy::sibling(&["s"]))),
+            (
+                "v",
+                toy::cell_over([toy::sibling(&["m"]), toy::sibling(&["x"])]),
+            ),
+        ]),
+    ));
+    inputs
+}
+
+/// What a core in the debug mode or not, as `debug` says, tells of x, m
+/// and v on a snapshot with target 21 under a store budget one unit above
+/// what the store holds once a snapshot with target 10 was answered and
+/// dropped; with how many times x's body ran for it, whether its results
+/// were trimmed, and whether any answer was disagreed with.
+fn pinned_answers(debug: bool) -> (Vec<i64>, u64, bool, bool) {
+    let builder = warm::with_warm()
+        .kind::<Shape>()
+        .and_then(|builder| builder.kind::<Measure>())
+        .expect("distinct kinds");
+    let builder = if debug { builder.debug_mode() } else { builder };
+    let mut core = toy::ungated(builder, &Watch::default());
+    let paths = ["x", "m", "v"].map(toy::member);
+    assert_eq!(
+        filed_and_let_go(&mut core, pinned(10), &paths),
+        [10, 1000, 1010]
+    );
+    let budget = trim_kinds::units(&core, &[]) + 1;
+    let (trimmed, before) = (
+        core.counters().results_trimmed(),
+        Work::of(&core, &[Warm::ID]),
+    );
+
+    let snapshot = core.snapshot(pinned(21));
+    let request = core.evaluate(&snapshot, toy::demand(&paths), store_budget(budget));
+    core.run();
+    let events = core.take_events();
+    assert_eq!(store_endings(&events), []);
+    (
+        toy::told_i64(&events, &request, &paths),
+        Work::of(&core, &[Warm::ID]).since(&before).runs(),
+        core.counters().results_trimmed() > trimmed,
+        !toy::disagreements(&events).is_empty(),
+    )
+}
+
+#[test]
+fn a_nondeterministic_answer_is_pinned_for_every_reader_in_its_snapshot() {
+    for debug in [false, true] {
+        let (told, runs, trimmed, disagreed) = pinned_answers(debug);
+        assert_eq!(
+            told,
+            [20, 8000, 8020],
+            "x is last time's 10 carried into [19, 23] (not its cold 21), and the shape and \
+             the verdict both read that x, though trimming ran between their reads"
+        );
+        assert_eq!((runs, trimmed, disagreed), (1, true, false));
+    }
+}
+
+/// A cut of the box at "shape": a box of side one more than its volume
+/// modulo 7, claimed deterministic.
+struct Cut;
+
+impl Kind for Cut {
+    type Out = BoxShape;
+    const ID: KindId = KindId("budget.cut");
+    const VERSION: u32 = 1;
+
+    async fn run(cx: &Cx) -> Produced<BoxShape> {
+        trim_kinds::box_from(cx, |volume| 1 + volume % 7).await
+    }
+}
+
+/// A fillet of the box at "shape": a box of side one more than its volume
+/// modulo 5, claimed deterministic.
+struct Fillet;
+
+impl Kind for Fillet {
+    type Out = BoxShape;
+    const ID: KindId = KindId("budget.fillet");
+    const VERSION: u32 = 1;
+
+    async fn run(cx: &Cx) -> Produced<BoxShape> {
+        trim_kinds::box_from(cx, |volume| 1 + volume % 5).await
+    }
+}
+
+/// The volume of `answer`, a final shape.
+fn volume_of(answer: Answer<Erased>) -> i64 {
+    match answer.downcast::<BoxShape>() {
+        Answer::Final(Outcome::Value(shape)) => shape.volume,
+        other => panic!("expected a final shape, got {other:?}"),
+    }
+}
+
+/// The shape kinds of the slider session.
+const STAGES: [KindId; 3] = [Shape::ID, Cut::ID, Fillet::ID];
+
+/// What the slider session's request may hold in the store.
+const SLIDER_BUDGET: u64 = 8;
+
+/// Two roots, "r1" and "r2", each a scope of the same members: box, a toy
+/// shape of side "w"; cut, a cut of box; fillet, a fillet of cut.
+fn slider(w: i64) -> Vec<(InputKey, Input)> {
+    let stages = toy::members([
+        ("box", toy::shape("w")),
+        (
+            "cut",
+            Declaration::new(Cut::ID).bind("shape", toy::sibling(&["box"])),
+        ),
+        (
+            "fillet",
+            Declaration::new(Fillet::ID).bind("shape", toy::sibling(&["cut"])),
+        ),
+    ]);
+    vec![
+        toy::named("w", w),
+        toy::named("stages", stages),
+        toy::root("r1", toy::scope("stages")),
+        toy::root("r2", toy::scope("stages")),
+    ]
+}
+
+#[test]
+fn trimmed_shapes_released_once_and_slider_session_stays_bounded() {
+    let watch = Watch::default();
+    let builder = toy::with_toys()
+        .kind::<toy::Scope>()
+        .and_then(|builder| builder.kind::<Cut>())
+        .and_then(|builder| builder.kind::<Fillet>())
+        .expect("distinct kinds");
+    let mut core = toy::ungated(builder, &watch);
+    let fillets = [toy::below("r1", &["fillet"]), toy::below("r2", &["fillet"])];
+    let mut snapshot = core.snapshot(slider(1));
+    let mut request = core.evaluate(
+        &snapshot,
+        toy::demand(&fillets),
+        store_budget(SLIDER_BUDGET),
+    );
+    let mut volume = 0;
+    for w in 1..=300_i64 {
+        if w > 1 {
+            let next = toy::edited(&snapshot, [toy::named("w", w)]);
+            let next_request =
+                core.evaluate(&next, toy::demand(&fillets), store_budget(SLIDER_BUDGET));
+            core.end(std::mem::replace(&mut request, next_request));
+            snapshot = next;
+        }
+        core.run();
+        core.drain();
+        let events = core.take_events();
+        assert_eq!(store_endings(&events), [], "at w = {w}");
+        let told: Vec<_> = toy::answers(&events, request.id())
+            .into_iter()
+            .map(|(_, answer)| volume_of(answer))
+            .collect();
+        assert_eq!(told.len(), 2, "both fillets told at w = {w}");
+        volume = told[0];
+        assert_eq!(told[1], volume, "one shared box at each stage");
+        trim_kinds::assert_kernel_holds_what_is_stored(&core, &watch, &STAGES);
+        assert!(
+            trim_kinds::units(&core, &[]) <= SLIDER_BUDGET,
+            "the store stays within the budget at w = {w}"
+        );
+    }
+
+    core.end(request);
+    drop(snapshot);
+    core.trim();
+    core.drain();
+    assert_eq!(watch.live_boxes(), 0, "the kernel holds nothing");
+    let before = Work::of(&core, &STAGES);
+    let again = core.snapshot(slider(300));
+    let request = core.evaluate(&again, toy::demand(&fillets), Budget::unlimited());
+    core.run();
+    let events = core.take_events();
+    assert_eq!(
+        volume_of(toy::answer_at(&events, &request, &fillets[0])),
+        volume
+    );
+    assert_eq!(
+        STAGES.map(|kind| Work::of(&core, &STAGES).since(&before).runs_of(kind)),
+        [1, 1, 1]
+    );
+    let mut deterministic_fillets = 0;
+    let _ = core.selected_store(|result| {
+        if result.kind() == Fillet::ID && result.deterministic() {
+            deterministic_fillets += 1;
+        }
+        false
+    });
+    assert_eq!(
+        deterministic_fillets, 1,
+        "the remade fillet is claimed deterministic"
+    );
+}
