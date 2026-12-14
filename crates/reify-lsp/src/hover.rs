@@ -152,10 +152,10 @@ fn render_declaration(ctx: &AnalysisContext, decl: &Declaration) -> Option<Strin
         Declaration::Enum(e) => Some(render_enum(e)),
         Declaration::TypeAlias(t) => Some(render_type_alias(ctx, t)),
         Declaration::Unit(u) => Some(render_unit(ctx, u)),
-        Declaration::Field(_)
-        | Declaration::Purpose(_)
-        | Declaration::Constraint(_)
-        | Declaration::Joint(_) => None,
+        Declaration::Field(f) => Some(render_field(f)),
+        Declaration::Purpose(p) => Some(render_purpose(p)),
+        Declaration::Constraint(c) => Some(render_constraint_def(c)),
+        Declaration::Joint(j) => Some(render_joint(j)),
         // They declare no name of their own (see `decl_name_and_span`).
         Declaration::Import(_) | Declaration::Module(_) | Declaration::Default(_) => None,
     }
@@ -243,6 +243,79 @@ fn render_unit(ctx: &AnalysisContext, u: &reify_ast::UnitDecl) -> String {
         && let Some(line) = format_si_conversion(unit)
     {
         push_section(&mut md, &line);
+    }
+    md
+}
+
+/// `field def name : Domain -> Codomain`. No doc section: `FieldDef` carries
+/// no doc comment.
+fn render_field(f: &reify_ast::FieldDef) -> String {
+    signature_block(&format!(
+        "field def {} : {} -> {}",
+        f.name, f.domain_type, f.codomain_type
+    ))
+}
+
+/// `purpose name<T>(subject: Structure, …)`. No doc section: `PurposeDef`
+/// carries no doc comment.
+fn render_purpose(p: &reify_ast::PurposeDef) -> String {
+    let params: Vec<String> = p
+        .params
+        .iter()
+        .map(|param| format!("{}: {}", param.name, param.entity_kind))
+        .collect();
+    signature_block(&format!(
+        "purpose {}{}({})",
+        p.name,
+        format_type_params(&p.type_params),
+        params.join(", ")
+    ))
+}
+
+/// `constraint def Name<T>`, then its param and predicate counts. Its params
+/// live in its body, not its signature, so they are counted the way
+/// [`hover_entity`] counts a structure's members. No doc section:
+/// `ConstraintDef` carries no doc comment.
+fn render_constraint_def(c: &reify_ast::ConstraintDef) -> String {
+    let mut md = signature_block(&format!(
+        "constraint def {}{}",
+        c.name,
+        format_type_params(&c.type_params)
+    ));
+    push_section(
+        &mut md,
+        &format!(
+            "{} params, {} predicates",
+            c.params.len(),
+            c.predicates.len()
+        ),
+    );
+    md
+}
+
+/// `joint name<T>(a: A, …) with dof: T`, then the doc comment. Several DOF
+/// fields render as a braced record, `with { a: A, b: B }`, as they are
+/// written. A DOF field's `in <range>` is omitted: it is an `Expr`, and
+/// reify-ast has no `Display` for `Expr`.
+fn render_joint(j: &reify_ast::JointDef) -> String {
+    let dof_fields: Vec<String> = j
+        .dof
+        .iter()
+        .map(|field| format!("{}: {}", field.name, field.type_expr))
+        .collect();
+    let dof = match dof_fields.as_slice() {
+        [] => String::new(),
+        [single] => format!(" with {single}"),
+        several => format!(" with {{ {} }}", several.join(", ")),
+    };
+    let mut md = signature_block(&format!(
+        "joint {}{}({}){dof}",
+        j.name,
+        format_type_params(&j.type_params),
+        format_fn_params(&j.params)
+    ));
+    if let Some(doc) = &j.doc {
+        push_section(&mut md, doc);
     }
     md
 }
