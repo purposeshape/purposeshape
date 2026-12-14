@@ -6,7 +6,6 @@
 use crate::bookkeeping::{Built, Disputed};
 use crate::corpus_tree::{self, Problem};
 use crate::needs::Need;
-use crate::ready::ready_entries;
 
 #[test]
 fn every_word_this_prd_builds_is_built() {
@@ -37,9 +36,6 @@ fn every_word_this_prd_builds_is_built() {
             _ => {}
         }
     }
-
-    let (ready, _) = ready_entries();
-    println!("{} ready entries", ready.len());
 
     let listed: Vec<String> = problems.iter().map(ToString::to_string).collect();
     assert!(
