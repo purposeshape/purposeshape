@@ -311,7 +311,7 @@ pub fn write_intermediate(&mut self, node_id: NodeId, value: Value, ...) {
 
 - I-1: For every `NodeId` in the eval set, `node_priorities.get(&id)` returns `Some(_)` after scheduler init (either explicit or derived).
 - I-2: For every `NodeId` whose effective `Priority` is `P0Interactive` or `P1Fast`, `should_continue` returns `true` regardless of dirty-cone state. (B4)
-- I-3: For every `NodeKind` whose `default_traits` contains `WARM_STARTABLE`, `WarmStartableRegistry::contains_kind` returns `true` (debug builds, B5).
+- I-3: For every `NodeKind` whose `default_traits` contains `WARM_STARTABLE`, `WarmStartableRegistry::contains_kind` returns `true` (debug builds, B5). **[Retired by #9270; see §5 B5.]**
 - I-4: For every cache write of `Freshness::Intermediate`, the target node's effective `NodeTraits` contains `PROGRESSIVE` (debug builds, B6).
 - I-5 (existing, preserved): per-instance override > per-type override > default in both `NodePolicyOverrides` and `NodeTraitsMap`.
 
@@ -324,7 +324,7 @@ pub fn write_intermediate(&mut self, node_id: NodeId, value: Value, ...) {
 | `docs/prds/node-trait-composition.md` | supersedes | acceptance criteria #1 (trait→priority), #3 (config-file ingestion partial), #5 (IMMEDIATE never-cancel) | this PRD | wired (companion task ι annotates parent with supersession header) |
 | `docs/prds/v0_3/compute-node-contract.md` | references | `NodeKind::Compute` is in the merged enum; ComputeNode's default_traits = `WARM_STARTABLE \| COMMITTABLE` | this PRD | wired (no edit needed in compute-node-contract) |
 | `docs/prds/v0_3/freshness-4-variant.md` | references | B6 PROGRESSIVE guard rides on `Freshness::Intermediate` emission semantics | freshness-4-variant | wired (consume only) |
-| `docs/prds/v0_3/engine-integration-norm.md` | informs | future realization-kind dispatchers introducing new `NodeId` variants must declare the kind's `default_traits` and (if WARM_STARTABLE) register an impl | engine-integration-norm | informational (norm checklist absorbs this rule once landed) |
+| `docs/prds/v0_3/engine-integration-norm.md` | informs | future realization-kind dispatchers introducing new `NodeId` variants must declare the kind's `default_traits` and (if WARM_STARTABLE) register an impl (the registry was retired by #9270; see §5 B5) | engine-integration-norm | informational (norm checklist absorbs this rule once landed) |
 | GR-007 ticket `tkt_0RNVQ0MQMVRKAA3PB6W8TP2324` | composes-above | reify.toml `[node_overrides]` is precedence level 3 (between type-override and kind-derived default) | ticket | queued (real `add_dependency` edge from this PRD's δ at decompose time) |
 | `docs/prds/v0_3/structure-instance-runtime.md` | sibling new-pattern-B | informs shape; no direct seam | none | informational (different problem, different shape — see §2) |
 
@@ -350,7 +350,7 @@ Single test crate location: `crates/reify-eval/tests/node_traits_boundary.rs` (n
 | T2 | `default_overrides(kind, default_traits(kind))` matches §7.3 documented kind defaults | reify-runtime | B3 wired | `Compute/Realization/Resolution → CommitIfSlow`; `Constraint` (if traits empty) → `AlwaysCancelWhenStale`; `Value → CommitIfSlow` (IMMEDIATE has COMMITTABLE-absence implication TBD via §12 Q-3) |
 | T3 | Scheduler integration: a NodeId with no explicit priority gets the kind-derived priority | reify-runtime | B1+B2 wired | A `NodeId::Compute(...)` with no `node_priorities` entry runs at `P1Slow`; assertion via `concurrent_eval`-style fixture inspecting actual schedule order |
 | T4 | Precedence chain holds in both surfaces | both | both maps populated with mixed instance/type entries | `node_traits.resolve(n)` and `node_overrides.resolve(n)` both return per-instance > per-type > default in synchronized fashion |
-| T5 | `WARM_STARTABLE` ↔ registry coextension | reify-runtime | B5 wired | (a) building a fixture `NodeKind` declaring `WARM_STARTABLE` without registry impl panics at scheduler init in debug; (b) registry entry without trait declaration also panics; (c) release builds skip the assertion (no panic) |
+| T5 | `WARM_STARTABLE` ↔ registry coextension **[retired by #9270; see §5 B5]** | reify-runtime | B5 wired | (a) building a fixture `NodeKind` declaring `WARM_STARTABLE` without registry impl panics at scheduler init in debug; (b) registry entry without trait declaration also panics; (c) release builds skip the assertion (no panic) |
 | T6 | IMMEDIATE → never-cancelled at scheduler | reify-runtime | B2+B4 wired | A `NodeId::Value(...)` placed in dirty cone with `should_continue` invoked returns `true` (not cancelled); contrast: same fixture with priority `P1Slow` returns `false` |
 | T7 | PROGRESSIVE invariant guard | reify-eval (cache) | B1+B6 wired | A non-`PROGRESSIVE` node calling the cache `write_intermediate` path triggers `debug_assert` panic in debug; emits `W_PROGRESSIVE_INVARIANT_VIOLATED` in release; PROGRESSIVE-tagged node writes succeed silently |
 
