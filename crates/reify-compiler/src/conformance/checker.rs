@@ -1402,7 +1402,8 @@ pub(super) fn check_phase_check_members_against_requirements(
         let obligation_error = |shadowed: &str| {
             provenance.obligation_error(
                 structure,
-                ctx.requirement_trait(&req.name).unwrap_or("<trait>"),
+                ctx.requirement_trait(&req.name)
+                    .expect("every merged Param/Let requirement records its declaring trait"),
                 &req.name,
                 shadowed,
             )
@@ -1568,11 +1569,13 @@ pub(super) fn check_phase_check_members_against_requirements(
                 continue;
             }
             (None, None) => continue,
+            // Only an ambient-synthesized default lacks a declaring trait, and ambient
+            // defaults exist only for required names, which this loop skips.
             (_, Some(shadowed)) => provenance.obligation_error(
                 structure,
                 ctx.default_trait_by_idx
                     .get(&default_idx)
-                    .map_or("<trait>", String::as_str),
+                    .expect("every default reaching the collision loop was merged from a trait"),
                 name,
                 shadowed,
             ),

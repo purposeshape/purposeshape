@@ -97,6 +97,13 @@ impl<'a> ObligationProvenance<'a> {
     }
 
     /// The dotted path of the prelude module whose template wins `name`.
+    ///
+    /// This is the winner in THIS module's prelude, not the structure the trait
+    /// froze in its own compile: when an imported user module and std both
+    /// declare `structure def N`, the Import tier outranks Stdlib, and a std
+    /// trait's obligation is reported as coming from the import. Resolving `N`
+    /// from the declaring trait's home module fixes that, and belongs to the
+    /// `name_env` fold the module doc names.
     fn declaring_module(&self, name: &str) -> Option<String> {
         name_env::bind::<TopologyTemplate, _>(&[], self.prelude.iter().copied())
             .winning_candidates()
@@ -104,5 +111,137 @@ impl<'a> ObligationProvenance<'a> {
             .find(|candidate| candidate.definition.name == name)
             .and_then(|candidate| candidate.origin.module())
             .map(|path| path.to_dotted())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+
+    use reify_core::ModulePath;
+
+    use super::*;
+    use crate::type_resolution::LocalEnumShadowScope;
+
+    fn shadowing(names: &[&str]) -> LocalEnumShadowScope {
+        LocalEnumShadowScope::new(
+            names
+                .iter()
+                .map(|n| (*n).to_string())
+                .collect::<HashSet<_>>(),
+        )
+    }
+
+    fn structure_ref(name: &str) -> Type {
+        Type::StructureRef(name.to_string())
+    }
+
+    fn conformer(span: SourceSpan) -> EntityDefRef<'static> {
+        EntityDefRef {
+            name: "S",
+            doc: None,
+            is_pub: false,
+            type_params: &[],
+            trait_bounds: &[],
+            members: &[],
+            annotations: &[],
+            pragmas: &[],
+            span,
+        }
+    }
+
+    fn parsed(path: &str, source: &str) -> reify_ast::ParsedModule {
+        let parsed = reify_syntax::parse(source, ModulePath::single(path));
+        assert!(
+            parsed.errors.is_empty(),
+            "fixture must parse: {:?}",
+            parsed.errors
+        );
+        parsed
+    }
+
+    #[test]
+    fn only_a_top_level_structure_ref_to_a_shadowed_name_is_an_obligation_collision() {
+        let _shadow = shadowing(&["N"]);
+        assert_eq!(shadowed_structure_name(&structure_ref("N")), Some("N"));
+        for not_a_collision in [
+            structure_ref("M"),
+            Type::Enum("N".to_string()),
+            Type::Applied {
+                name: "N".to_string(),
+                args: vec![Type::length()],
+            },
+        ] {
+            assert_eq!(
+                shadowed_structure_name(&not_a_collision),
+                None,
+                "{not_a_collision:?} must not be an obligation collision"
+            );
+        }
+    }
+
+    #[test]
+    fn no_structure_ref_is_a_collision_outside_a_shadow_scope() {
+        assert_eq!(shadowed_structure_name(&structure_ref("N")), None);
+    }
+
+    /// No prelude declares `N` and no local enum is found (an enum the shadow set
+    /// holds from outside this module's declarations): the message says where `N`
+    /// is not, and the one label marks the conformer.
+    #[test]
+    fn unknown_provenance_names_no_module_and_labels_only_the_conformer() {
+        let conformer_span = SourceSpan::new(3, 9);
+        let error = ObligationProvenance::new(&[], &[]).obligation_error(
+            &conformer(conformer_span),
+            "Tr",
+            "m",
+            "N",
+        );
+        assert_eq!(
+            error.code,
+            Some(DiagnosticCode::ShadowedNameTraitObligation)
+        );
+        assert!(
+            error
+                .message
+                .contains("structure type 'N' declared outside this module"),
+            "got: {}",
+            error.message
+        );
+        assert_eq!(error.labels.len(), 1, "got: {:?}", error.labels);
+        assert_eq!(error.labels[0].span, conformer_span);
+    }
+
+    #[test]
+    fn known_provenance_names_the_prelude_module_and_labels_the_enum() {
+        let lib = crate::compile_with_prelude(
+            &parsed(
+                "parts",
+                "pub structure def N {\n    param d : Real = 1.0\n}\n",
+            ),
+            &[],
+        );
+        const CONSUMER: &str = "enum N { A }\n";
+        let consumer = parsed("consumer", CONSUMER);
+        let prelude = [&lib];
+        let error = ObligationProvenance::new(&consumer.declarations, &prelude).obligation_error(
+            &conformer(SourceSpan::new(0, 1)),
+            "Tr",
+            "m",
+            "N",
+        );
+        assert!(
+            error
+                .message
+                .contains("structure type 'N' from module 'parts'"),
+            "got: {}",
+            error.message
+        );
+        assert_eq!(error.labels.len(), 2, "got: {:?}", error.labels);
+        let marked = &error.labels[1].span;
+        assert!(
+            CONSUMER[marked.start as usize..marked.end as usize].starts_with("enum N"),
+            "the second label must mark the local enum; got {marked:?}"
+        );
     }
 }
