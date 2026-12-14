@@ -30,7 +30,7 @@
 use std::sync::atomic::AtomicBool;
 
 use reify_ir::{InterpolationKind, SampledField, SampledGridKind, Value};
-use reify_solver_elastic::IsotropicElastic;
+use reify_solver_elastic::{CgSolverOptions, FeaFailure, IsotropicElastic};
 
 use super::sampled_stress_field;
 use reify_compute_contract::ShellChannels;
@@ -357,7 +357,9 @@ fn von_mises_3x3(t: &[[f64; 3]; 3]) -> f64 {
 ///   plate the peak rides on the top/bottom fibres; the mid layer is near the
 ///   neutral plane, but folding it in costs nothing and avoids a route-dependent
 ///   summary.
-/// - `converged` / `iterations` — CG solve status.
+/// - `converged` / `iterations` — CG solve status; `converged` is always
+///   `true`, since a solve that exhausts `cg.max_iter` is the `Err`
+///   [`FeaFailure::CgCapExhausted`].
 //
 // `#[allow(dead_code)]`: wired into the FEA trampoline's shell branch by step-10
 // (`compute_targets/elastic_static.rs`). Marking this live root also keeps its
@@ -370,9 +372,11 @@ pub(crate) fn solve_shell_static(
     height: f64,
     material: &IsotropicElastic,
     tip_force: f64,
-) -> (ShellChannels, Value, f64, bool, u32) {
-    let solve =
-        reify_solver_elastic::solve_flat_plate_shell(length, width, height, material, tip_force);
+    cg: CgSolverOptions,
+) -> Result<(ShellChannels, Value, f64, bool, u32), FeaFailure> {
+    let solve = reify_solver_elastic::solve_flat_plate_shell(
+        length, width, height, material, tip_force, cg,
+    )?;
 
     // True peak von Mises over ALL THREE through-thickness channels
     // (top/mid/bottom), so `result.max_von_mises` is the body's actual peak
@@ -396,13 +400,13 @@ pub(crate) fn solve_shell_static(
     let channels = build_shell_channels(top, bottom, frame);
     let mid_field = build_mid_stress_field(mid);
 
-    (
+    Ok((
         channels,
         mid_field,
         max_von_mises,
         solve.converged,
         solve.iterations as u32,
-    )
+    ))
 }
 
 #[cfg(test)]

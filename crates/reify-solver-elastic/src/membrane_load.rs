@@ -530,7 +530,7 @@ fn solve_active_pass(
     }
     apply_dirichlet_row_elimination(&mut k_global, &mut f, &bcs);
 
-    let result = solve_cg(&k_global, &f, options.cg.clone(), SolverMode::Deterministic);
+    let result = solve_cg(&k_global, &f, options.cg, SolverMode::Deterministic);
 
     // Scatter the flat displacement vector into per-node [x, y, z].
     let u = result.u();
