@@ -12,9 +12,10 @@
 //!
 //! Pinned: every `reify` sample passes `reify check`; the rule sample lowers its
 //! member to the local enum; the collision sample draws exactly the
-//! `ShadowedNameTraitObligation` Error whose message the section quotes; and
-//! every row of the name table really collides through the trait and member it
-//! names. NOT pinned: the prose wording, the table's "If omitted" column, and
+//! `ShadowedNameTraitObligation` Error whose message the section quotes; every
+//! row of the name table really collides through the trait and member it names;
+//! and the generic paragraph's two quoted Errors and its rename remedy, checked
+//! by probes with the stdlib structure imported. NOT pinned: the prose wording, the table's "If omitted" column, and
 //! the table's COMPLETENESS — a new stdlib obligation can go undocumented here
 //! without anything going red.
 
@@ -42,6 +43,25 @@ const RULE_ENUM: &str = "Fit";
 
 /// The name table's columns: name, trait, import module, member, omission note.
 const TABLE_COLUMNS: usize = 5;
+
+/// A generic local enum shadowing the stdlib `Fit` structure, written bare.
+const GENERIC_BARE_PROBE: &str = "import std.tolerancing\n\n\
+    enum Fit<T> { A { v: T }, B }\n\n\
+    structure def Hole {\n    param fit : Fit\n}\n";
+
+/// The same enum written in its applied form.
+const GENERIC_APPLIED_PROBE: &str = "import std.tolerancing\n\n\
+    enum Fit<T> { A { v: T }, B }\n\n\
+    structure def Hole {\n    param fit : Fit<Length>\n}\n";
+
+/// The rename remedy the section names; `HoleFit` is declared nowhere in the
+/// stdlib.
+const GENERIC_RENAMED_PROBE: &str = "import std.tolerancing\n\n\
+    enum HoleFit<T> { A { v: T }, B }\n\n\
+    structure def Hole {\n    param fit : HoleFit<Length>\n}\n";
+
+/// The remedy span the section must name, so it is the one compiled above.
+const GENERIC_REMEDY_SPAN: &str = "`HoleFit<Length>`";
 
 fn section() -> String {
     section_body(
@@ -231,4 +251,82 @@ fn every_documented_obligation_name_collides() {
             );
         }
     }
+}
+
+/// `text` with every whitespace run collapsed to one space, so the chunk's line
+/// wrapping cannot break a `contains` match.
+fn collapse_whitespace(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// The generic paragraph states what `reify check` does with the stdlib `Fit`
+/// structure imported, the case the section covers: bare `Fit` is the arity
+/// Error, the applied form `Fit<Length>` is rejected too (the known defect
+/// #11977), and renaming the enum is the working fix. The section quotes both
+/// Errors and names the renamed form this test compiles.
+#[test]
+fn the_generic_enum_paragraph_matches_reify_check() {
+    let bare = reify_check("shadowing_generic_bare", GENERIC_BARE_PROBE);
+    let bare_errors = errors(&bare);
+    assert_eq!(
+        bare_errors.len(),
+        1,
+        "bare `Fit` naming a generic local enum must draw exactly one Error; got: \
+         {bare_errors:?}\n--- probe ---\n{GENERIC_BARE_PROBE}"
+    );
+    assert!(
+        bare_errors[0]
+            .message
+            .contains("enum `Fit` expects 1 type argument, found 0"),
+        "bare `Fit` must be the spec §3.9.2 arity Error; got: {:?}",
+        bare_errors[0]
+    );
+
+    let applied = reify_check("shadowing_generic_applied", GENERIC_APPLIED_PROBE);
+    let applied_errors = errors(&applied);
+    assert!(
+        !applied_errors.is_empty(),
+        "`Fit<Length>` naming a generic local enum now passes `reify check`: #11977 appears \
+         to have landed. Rewrite the generic paragraph of the enums chunk's {SECTION_TITLE} \
+         section to say `Fit<Length>` works, then update this test.\n--- probe ---\n\
+         {GENERIC_APPLIED_PROBE}"
+    );
+    assert_eq!(
+        applied_errors.len(),
+        1,
+        "`Fit<Length>` must draw exactly one Error; got: {applied_errors:?}\n--- probe ---\n\
+         {GENERIC_APPLIED_PROBE}"
+    );
+    assert_eq!(
+        applied_errors[0].code,
+        Some(DiagnosticCode::TypeArgArity),
+        "`Fit<Length>`'s Error must be the type-argument arity Error against the stdlib \
+         structure; got: {:?}",
+        applied_errors[0]
+    );
+
+    let renamed = reify_check("shadowing_generic_renamed", GENERIC_RENAMED_PROBE);
+    let renamed_errors = errors(&renamed);
+    assert!(
+        renamed_errors.is_empty(),
+        "the renamed generic enum must pass `reify check`; got: {renamed_errors:?}\n\
+         --- probe ---\n{GENERIC_RENAMED_PROBE}"
+    );
+
+    let section = collapse_whitespace(&section());
+    for (probe, message) in [
+        ("bare", &bare_errors[0].message),
+        ("applied", &applied_errors[0].message),
+    ] {
+        let quoted = collapse_whitespace(message);
+        assert!(
+            section.contains(&quoted),
+            "the {SECTION_TITLE} section must quote the {probe} generic probe's Error \
+             verbatim: {quoted:?}"
+        );
+    }
+    assert!(
+        section.contains(GENERIC_REMEDY_SPAN),
+        "the {SECTION_TITLE} section must name the rename remedy {GENERIC_REMEDY_SPAN}"
+    );
 }
