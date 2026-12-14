@@ -1334,10 +1334,17 @@ impl OcctKernel {
         Ok(shape)
     }
 
-    /// The mesh behind `handle` that a mesh export writes, tessellated at
-    /// [`Self::DEFAULT_STL_TESSELLATION_TOLERANCE`].
-    fn exportable_mesh(&self, handle: GeometryHandleId) -> Result<Mesh, ExportError> {
-        Ok(self.tessellate(handle, Self::DEFAULT_STL_TESSELLATION_TOLERANCE)?)
+    /// The mesh behind `handle` that a `format` export writes, tessellated at
+    /// [`Self::DEFAULT_STL_TESSELLATION_TOLERANCE`] and refused if it carries
+    /// no triangle, before any writer runs.
+    fn exportable_mesh(
+        &self,
+        handle: GeometryHandleId,
+        format: ExportFormat,
+    ) -> Result<Mesh, ExportError> {
+        let mesh = self.tessellate(handle, Self::DEFAULT_STL_TESSELLATION_TOLERANCE)?;
+        reify_ir::require_triangles_for_export(&mesh, format)?;
+        Ok(mesh)
     }
 
     pub fn export(
@@ -1360,12 +1367,12 @@ impl OcctKernel {
                 Ok(())
             }
             ExportFormat::Stl => {
-                let mesh = self.exportable_mesh(handle)?;
+                let mesh = self.exportable_mesh(handle, format)?;
                 write_stl_binary(&mesh, writer)?;
                 Ok(())
             }
             ExportFormat::ThreeMF => {
-                let mesh = self.exportable_mesh(handle)?;
+                let mesh = self.exportable_mesh(handle, format)?;
                 // default() → include_materials/include_colors both false → no warnings.
                 // Warnings are intentionally discarded: export() has no warning channel.
                 // Task δ wires include_materials/include_colors via occurrence params
@@ -1410,7 +1417,7 @@ impl OcctKernel {
             // Tessellate via the same tolerance as export(), call write_3mf with the
             // full options, and map ThreeMfWarning::NoMaterials→ExportWarning::ThreeMfNoMaterials.
             ExportFormat::ThreeMF => {
-                let mesh = self.exportable_mesh(handle)?;
+                let mesh = self.exportable_mesh(handle, format)?;
                 let thr_warnings = write_3mf(
                     &mesh,
                     ThreeMfOptions {
