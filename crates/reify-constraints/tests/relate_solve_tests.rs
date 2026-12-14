@@ -1026,11 +1026,11 @@ fn fasten_solve_grounds_sub_to_identity() {
 
 // ── task 5540 step-5 RED: tangent residuals + rank ───────────────────────────
 //
-// `tangent` is the one curated relation `residual_dispatch` has no arm for: it
-// falls through the catch-all and contributes ZERO rows. That is not a loud gap
-// but a SILENT one — no rows ⇒ `partition_driving_set` files the relation as
-// redundant with `rank_contribution: 0`, and `max_relation_residual` reads 0.0,
-// so a tangency request is wholly ignored yet reported satisfied. These units pin
+// `tangent` was the one curated relation `residual_dispatch` had no arm for: it
+// fell through the catch-all and contributed ZERO rows. That was not a loud gap
+// but a SILENT one — no rows ⇒ `partition_driving_set` filed the relation as
+// redundant with `rank_contribution: 0`, and `max_relation_residual` read 0.0,
+// so a tangency request was wholly ignored yet reported satisfied. These units pin
 // the four residual forms and their exact codimensions so the gap cannot reopen.
 //
 // Radii travel as trailing `Length` scalar operands (`tangent(a, b, r)` /
@@ -1610,7 +1610,7 @@ fn tangent_measured_rank_matches_the_published_delta_dof_table() {
 // ## Why the return type is a row VECTOR, not a collapsed `f64`
 //
 // (d) is the reason. An EMPTY row vector ("no residual model for this
-// name/operand-kind combination") and an all-zero row vector ("measured, and
+// operand-kind combination") and an all-zero row vector ("measured, and
 // satisfied") are different facts, and the caller must be able to tell them
 // apart: the first is UNVERIFIABLE and must be said out loud, the second is
 // silent. A `-> f64` signature can only render both as 0.0, which would trade the
@@ -1772,8 +1772,9 @@ fn static_residuals_do_not_self_compare_antiparallel_directions() {
     );
 }
 
-/// (d2) UNVERIFIABLE, source 2: an operand that did not realize to a datum
-/// (`Value::Undef`) leaves the relation with fewer than two datums to compare.
+/// (d) UNVERIFIABLE, the second of `static_relation_residuals`' two (iii)
+/// sources: an operand that did not realize to a datum (`Value::Undef`) leaves
+/// the relation with fewer than two datums to compare.
 ///
 /// This case is sharper than it looks, and is why the implementation cannot
 /// simply nominate a witness and call through. With ONE datum operand surviving,
