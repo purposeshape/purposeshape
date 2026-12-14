@@ -45,8 +45,8 @@
 //!   implementation: a PRELUDE enum must not shadow a LOCAL structure, the stdlib
 //!   `Fit` structure must stay reachable from a module with no local `enum Fit`,
 //!   and a same-module `structure def N` must still beat a same-module `enum N`.
-//!   [`generic_local_enum_does_not_shadow_prelude_structure`] (RED before the shadow
-//!   set filtered out generic enums) adds that a GENERIC local enum stays out of it.
+//!   [`generic_local_enum_shadows_prelude_structure`] pins that a GENERIC local
+//!   enum shadows the same way, and a bare use is the §3.9.2 arity error.
 //! * **Payload-axis no-overreach guards (green on main AND after, #6394)** —
 //!   [`prelude_enum_does_not_shadow_local_structure_in_payload`],
 //!   [`payload_field_of_prelude_structure_name_unaffected_without_local_enum`] and
@@ -440,46 +440,65 @@ structure def Consumer {
     );
 }
 
-/// A GENERIC local enum never enters the shadow set (PRD
-/// `docs/prds/v0_6/enum-shadow-coherence.md` boundary row 7). The override
-/// collapses a bare name to the arity-erased `Type::Enum(N)`, which is wrong
-/// for a generic enum: its bare `Fit` must fall to the prelude
-/// `std.tolerancing` structure, and its applied `Fit<Length>` must keep its
-/// args as `Type::Applied`.
+/// A GENERIC local enum is in the shadow set like a plain one (ruling
+/// esc-6955-5; PRD `docs/prds/v0_6/enum-shadow-coherence.md` boundary row 7 as
+/// amended). Its bare `Fit` is the local enum, not the prelude
+/// `std.tolerancing` structure, and takes the spec §3.9.2 arity check; its
+/// applied `Fit<Length>` keeps its args as `Type::Applied`.
+///
+/// The applied form compiles in a module of its own: the exact diagnostic
+/// count belongs to the bare use, which is what the ruling decides.
 #[test]
-fn generic_local_enum_does_not_shadow_prelude_structure() {
-    const SOURCE: &str = r#"
+fn generic_local_enum_shadows_prelude_structure() {
+    const BARE: &str = r#"
 module test.generic_enum_vs_prelude_structure
 
 enum Fit<T> { A { v: T }, B }
 
 structure def Consumer {
     param f: Fit
+}
+"#;
+    const APPLIED: &str = r#"
+module test.generic_enum_vs_prelude_structure
+
+enum Fit<T> { A { v: T }, B }
+
+structure def Consumer {
     param g: Fit<Length>
 }
 "#;
-    let module = compile_source_with_stdlib(SOURCE);
+    const ARITY: &str = "enum `Fit` expects 1 type argument, found 0";
 
-    let f = param_cell_type(&module, "Consumer", "f");
+    let bare = compile_source_with_stdlib(BARE);
+    assert_eq!(
+        bare.diagnostics.len(),
+        1,
+        "a bare use of a shadowing generic enum is exactly one diagnostic, the \
+         §3.9.2 arity error; got: {:?}",
+        bare.diagnostics
+    );
+    let arity = &bare.diagnostics[0];
+    assert_eq!(
+        arity.severity,
+        Severity::Error,
+        "the arity diagnostic must be an Error; got: {arity:?}"
+    );
+    assert!(
+        arity.message.contains(ARITY),
+        "the one diagnostic must be the §3.9.2 arity error; got: {arity:?}"
+    );
+    let f = param_cell_type(&bare, "Consumer", "f");
     assert_eq!(
         f,
-        Type::StructureRef("Fit".to_string()),
-        "the bare name of a GENERIC local `enum Fit<T>` must not be shadowed; \
-         `param f : Fit` must reach the prelude structure def; got {f:?}"
+        Type::Enum("Fit".to_string()),
+        "the bare name of a GENERIC local `enum Fit<T>` must be shadowed: \
+         `param f : Fit` names the local enum, not the prelude structure def; \
+         got {f:?}"
     );
 
-    let arity: Vec<_> = module
-        .diagnostics
-        .iter()
-        .filter(|d| d.message.contains("enum `Fit` expects"))
-        .collect();
-    assert!(
-        arity.is_empty(),
-        "a bare `Fit` must not be routed through the generic-enum arity check; \
-         got: {arity:?}"
-    );
-
-    let g = param_cell_type(&module, "Consumer", "g");
+    let applied = compile_source_with_stdlib(APPLIED);
+    let g = param_cell_type(&applied, "Consumer", "g");
     assert_eq!(
         g,
         Type::Applied {
@@ -487,6 +506,15 @@ structure def Consumer {
             args: vec![Type::length()],
         },
         "the applied `Fit<Length>` must keep its args as Type::Applied; got {g:?}"
+    );
+    let bare_arity: Vec<_> = applied
+        .diagnostics
+        .iter()
+        .filter(|d| d.message.contains(ARITY))
+        .collect();
+    assert!(
+        bare_arity.is_empty(),
+        "the applied form must not take the bare-name arity check; got: {bare_arity:?}"
     );
 }
 

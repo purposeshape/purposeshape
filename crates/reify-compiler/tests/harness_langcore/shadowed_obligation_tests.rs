@@ -9,13 +9,15 @@
 //! module and the remedy, and never the generic `TypeMismatchForTraitMember`
 //! beside it (C2, row 9), whether the member is written out or omitted (D3).
 //! The controls pin C3: shadowing alone and the renamed enum stay clean, and a
-//! `sub` obligation is not a collision.
+//! `sub` obligation is not a collision. A generic local enum shadows like a
+//! plain one (ruling esc-6955-5), so the same Error fires for it.
 //!
 //! The fixtures and the std-backed sources compile through
 //! `reify_test_support::strict_compile`, the NS-V1 compile `reify check` runs,
 //! so zero Errors here means exit 0 there (INV-SF-2). The sources that need a
 //! user library compile against it as their prelude.
 
+use std::collections::BTreeSet;
 use std::path::Path;
 
 use reify_compiler::CompiledModule;
@@ -72,12 +74,42 @@ fn sole_obligation_error(module: &CompiledModule) -> &Diagnostic {
     errors[0]
 }
 
+/// The module's single diagnostic carrying the obligation code; a panic
+/// naming every diagnostic otherwise.
+fn the_obligation_error(module: &CompiledModule) -> &Diagnostic {
+    let obligations = obligation_errors(&module.diagnostics);
+    assert_eq!(
+        obligations.len(),
+        1,
+        "exactly one obligation Error expected; got: {:?}",
+        module.diagnostics
+    );
+    obligations[0]
+}
+
+/// The module's single Error is the obligation Error, of the shared shape
+/// [`assert_obligation_error_shape`] checks.
+fn assert_obligation_shape(module: &CompiledModule, source: &str, words: &[&str], enum_decl: &str) {
+    assert_obligation_error_shape(
+        module,
+        sole_obligation_error(module),
+        source,
+        words,
+        enum_decl,
+    );
+}
+
 /// The obligation Error's shared shape: its message names every word in
 /// `words`, never prints the two bare types against each other (D5), and its
 /// second label marks the local `enum_decl` in `source`. No generic mismatch
 /// co-fires (row 9).
-fn assert_obligation_shape(module: &CompiledModule, source: &str, words: &[&str], enum_decl: &str) {
-    let error = sole_obligation_error(module);
+fn assert_obligation_error_shape(
+    module: &CompiledModule,
+    error: &Diagnostic,
+    source: &str,
+    words: &[&str],
+    enum_decl: &str,
+) {
     for word in words {
         assert!(
             error.message.contains(word),
@@ -367,4 +399,105 @@ fn requirement_filled_by_another_traits_default_is_clean_without_the_shadow() {
     let module = finish_consumer("Gloss");
     let errors = errors(&module.diagnostics);
     assert!(errors.is_empty(), "no Error expected; got: {errors:?}");
+}
+
+// ── Generic shadowing enums (ruling esc-6955-5) ──────────────────────────────
+
+/// A module `<stem>` importing std.materials.appearance, whose GENERIC local
+/// `enum Appearance<T>` shadows the prelude structure, and whose `Widget`
+/// conforms to `Visual` with `body` as its one member. Returns the source and
+/// its strict compile.
+fn generic_shadow(stem: &str, body: &str) -> (String, CompiledModule) {
+    let source = format!(
+        "module {stem}\n\n\
+         import std.materials.appearance\n\n\
+         enum Appearance<T> {{ Matte, Tinted {{ tint: T }} }}\n\n\
+         structure def Widget : Visual {{\n    {body}\n}}\n"
+    );
+    let module = strict(stem, &source);
+    (source, module)
+}
+
+/// The words every generic-shadowing obligation Error names.
+const VISUAL_OBLIGATION_WORDS: [&str; 5] = [
+    "'Visual'",
+    "'appearance'",
+    "'Appearance'",
+    "'std.materials.appearance'",
+    "rename",
+];
+
+/// An OMITTED obligation under a generic shadowing enum draws the obligation
+/// Error, labelled at the generic enum.
+#[test]
+fn generic_shadowing_enum_omitted_obligation_emits_the_obligation_error() {
+    let (source, module) = generic_shadow("shadow_generic_omitted", "param w : Real = 1.0");
+    assert_obligation_shape(
+        &module,
+        &source,
+        &VISUAL_OBLIGATION_WORDS,
+        "enum Appearance",
+    );
+}
+
+/// An APPLIED explicit member, `Appearance<Length>`, lowers to `Type::Applied`,
+/// which never meets a structure obligation, so it draws the obligation Error
+/// and is not routed to the bare-name arity check.
+#[test]
+fn generic_shadowing_enum_applied_member_emits_the_obligation_error() {
+    let (source, module) = generic_shadow(
+        "shadow_generic_applied",
+        "param appearance : Appearance<Length>",
+    );
+    assert_obligation_error_shape(
+        &module,
+        the_obligation_error(&module),
+        &source,
+        &VISUAL_OBLIGATION_WORDS,
+        "enum Appearance",
+    );
+    let bare_arity: Vec<_> = module
+        .diagnostics
+        .iter()
+        .filter(|d| d.message.contains("enum `Appearance` expects"))
+        .collect();
+    assert!(
+        bare_arity.is_empty(),
+        "the applied form must not take the bare-name arity check; got: {bare_arity:?}"
+    );
+}
+
+/// A BARE explicit member, `Appearance`, draws two distinct Errors: the
+/// annotation's own §3.9.2 arity Error and the conformance obligation Error.
+/// Both are true, and renaming the enum fixes both. Errors are counted by
+/// message, since conformance re-resolves a member's annotation and repeats
+/// that annotation's arity Error.
+#[test]
+fn generic_shadowing_enum_bare_member_reports_arity_and_obligation() {
+    let (_, module) = generic_shadow("shadow_generic_bare", "param appearance : Appearance");
+    let errors = errors(&module.diagnostics);
+    let distinct: BTreeSet<&str> = errors.iter().map(|d| d.message.as_str()).collect();
+    assert_eq!(
+        distinct.len(),
+        2,
+        "the arity Error and the obligation Error expected; got: {errors:?}"
+    );
+    let arity: Vec<_> = distinct
+        .iter()
+        .filter(|m| m.contains("enum `Appearance` expects 1 type argument, found 0"))
+        .collect();
+    assert_eq!(
+        arity.len(),
+        1,
+        "exactly one §3.9.2 arity Error expected; got: {errors:?}"
+    );
+    the_obligation_error(&module);
+    let mismatches = with_code(
+        &module.diagnostics,
+        DiagnosticCode::TypeMismatchForTraitMember,
+    );
+    assert!(
+        mismatches.is_empty(),
+        "the generic mismatch must not co-fire; got: {mismatches:?}"
+    );
 }
