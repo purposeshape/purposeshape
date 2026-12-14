@@ -1,9 +1,10 @@
 use reify_core::DimensionVector;
-use reify_ir::{JointKind, Value};
+use reify_ir::{JointKind, StructureInstanceData, Value};
 use reify_test_support::direction_val;
 
-use super::{FieldShape, Joint, JointField, JointParseError};
+use super::{FieldShape, Joint, JointError, JointField, JointOperation, JointParseError};
 use crate::eval_builtin;
+use crate::loop_closure_value::JointValue;
 use crate::test_fixtures::{
     angle_range_0_to_pi, axis_x_unit, axis_y_unit, axis_z_unit, cylindrical_z_joint,
     length_range_0_to_1m, offset_prismatic_x, planar_xy_joint, spherical_joint, translation_bits,
@@ -730,5 +731,118 @@ fn basis_direction_axes_give_bitwise_identical_transforms() {
         **rotation,
         super::axis_angle_quaternion(0.0, 0.0, 1.0, half_pi),
         "a signed-basis Direction feeds the rotation unchanged"
+    );
+}
+
+// ── midpoint: the cold Newton seed ──────────────────────────────────────────
+
+#[test]
+fn midpoint_is_each_range_midpoint_in_si() {
+    let half_pi = std::f64::consts::FRAC_PI_2;
+    let cases = [
+        (prismatic_x(), Some(JointValue::Scalar(-0.125))),
+        (revolute_z(), Some(JointValue::Scalar(0.5))),
+        (fixed(), None),
+        (planar_xy_joint(), Some(JointValue::Planar([0.5, 0.5, half_pi]))),
+        (cylindrical_z_joint(), Some(JointValue::Cyl([0.5, half_pi]))),
+        (spherical_joint(), Some(JointValue::Sphere([1.0, 0.0, 0.0, 0.0]))),
+    ];
+    for (value, want) in cases {
+        assert_eq!(parse(&value).midpoint(), want, "{value:?}");
+    }
+}
+
+#[test]
+fn a_coupling_midpoint_is_its_parents_unscaled() {
+    let coupling = couple(&[prismatic_x(), Value::Real(2.0), Value::length(0.01)]);
+    assert_eq!(parse(&coupling).midpoint(), Some(JointValue::Scalar(-0.125)));
+}
+
+#[test]
+fn a_range_with_a_non_finite_bound_has_no_midpoint() {
+    let open_ended = with_field(&prismatic_x(), "range", length_range(0.0, f64::INFINITY));
+    assert_eq!(parse(&open_ended).midpoint(), None);
+}
+
+// ── force_value: τ reshaped into the kind's JointForceValue ─────────────────
+
+fn instance<'a>(value: &'a Value, type_name: &str) -> &'a StructureInstanceData {
+    match value {
+        Value::StructureInstance(data) if data.type_name == type_name => data,
+        other => panic!("expected a {type_name} instance, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_single_dof_force_value_is_a_dimensioned_magnitude() {
+    for (joint, type_name, dimension) in [
+        (revolute_z(), "ScalarTorque", DimensionVector::TORQUE),
+        (prismatic_x(), "ScalarForce", DimensionVector::FORCE),
+    ] {
+        let value = parse(&joint).force_value(&[0.4905]).expect("one τ per DOF");
+        assert_eq!(
+            instance(&value, type_name).fields.get("magnitude"),
+            Some(&Value::Scalar {
+                si_value: 0.4905,
+                dimension,
+            }),
+            "{type_name}"
+        );
+    }
+}
+
+#[test]
+fn a_multi_dof_force_value_lists_one_component_per_dof() {
+    for (joint, type_name) in [
+        (cylindrical_z_joint(), "CylForce"),
+        (planar_xy_joint(), "PlanarForce"),
+        (spherical_joint(), "SphereForce"),
+    ] {
+        let joint = parse(&joint);
+        let dof = joint.kind().motion_dof();
+        let tau: Vec<f64> = (0..dof).map(|i| 1.0 + i as f64).collect();
+        let value = joint.force_value(&tau).expect("one τ per DOF");
+        assert_eq!(
+            instance(&value, type_name).fields.get("components"),
+            Some(&Value::List(tau.iter().map(|&t| Value::Real(t)).collect())),
+            "{type_name}"
+        );
+    }
+}
+
+#[test]
+fn a_fixed_force_value_with_no_tau_is_zero_force() {
+    let value = parse(&fixed()).force_value(&[]).expect("a fixed joint has no τ");
+    assert!(instance(&value, "ZeroForce").fields.is_empty());
+}
+
+#[test]
+fn a_force_value_needs_one_tau_per_dof() {
+    let cases = [
+        (revolute_z(), vec![1.0, 2.0], JointKind::Revolute, 1),
+        (planar_xy_joint(), vec![1.0], JointKind::Planar, 3),
+        (fixed(), vec![1.0], JointKind::Fixed, 0),
+    ];
+    for (joint, tau, kind, expected) in cases {
+        assert_eq!(
+            parse(&joint).force_value(&tau).err(),
+            Some(JointError::TauArity {
+                kind,
+                expected,
+                got: tau.len(),
+            })
+        );
+    }
+}
+
+#[test]
+fn a_coupling_has_no_force_value() {
+    let coupling = couple(&[prismatic_x(), Value::Real(2.0)]);
+    assert_eq!(
+        parse(&coupling).force_value(&[1.0]).err(),
+        Some(JointError::Unsupported {
+            kind: JointKind::Coupling,
+            operation: JointOperation::ForceValue,
+        })
     );
 }
