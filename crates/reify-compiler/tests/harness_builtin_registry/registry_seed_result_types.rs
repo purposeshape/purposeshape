@@ -129,15 +129,15 @@ fn parse_length_cell_type_is_option_length() {
     );
 }
 
-/// `parse_length_r(...)` types as the PRELUDE `Result<T,E>` (task #4035),
-/// registered as `Type::Enum("Result")`.
+/// `parse_length_r(...)` types as the PRELUDE `Result<T,E>` (task #4035) with
+/// its args spelled: `Result<Length, String>` (#8021).
 #[test]
-fn parse_length_r_cell_type_is_enum_result() {
+fn parse_length_r_cell_type_is_result_of_length_and_string() {
     let module = compile_fixture();
     assert_eq!(
         cell_type(&module, "plr"),
-        Type::Enum("Result".to_string()),
-        "parse_length_r(...) must compile as Type::Enum(\"Result\")"
+        Type::applied("Result", vec![Type::length(), Type::String]),
+        "parse_length_r(...) must compile as Result<Length, String>"
     );
 }
 
@@ -192,7 +192,8 @@ fn stress_invariants_cell_type_is_structure_ref() {
 // ── (b) the registry path — the RED signal ───────────────────────────────────
 
 /// Every α seed name resolves through `registry_result_type` at its real
-/// arity, to exactly the type the legacy arms produced.
+/// arity, to the type the legacy arms produced — except `parse_length_r`,
+/// whose headless legacy type #8021 corrected to `Result<Length, String>`.
 #[test]
 fn registry_result_type_answers_every_seed_at_its_real_arity() {
     let t = pressure_tensor();
@@ -203,7 +204,7 @@ fn registry_result_type_answers_every_seed_at_its_real_arity() {
     );
     assert_eq!(
         registry_result_type("parse_length_r", &[Type::String]),
-        Some(Type::Enum("Result".to_string()))
+        Some(Type::applied("Result", vec![Type::length(), Type::String]))
     );
     assert_eq!(
         registry_result_type("von_mises", std::slice::from_ref(&t)),

@@ -1,12 +1,13 @@
 //! Compiler typing tests for the fallible parse builtins (task #4535):
 //! `parse_length` / `parse_length_r` must resolve their call-site cell types
-//! to `Option<Length>` / `Type::Enum("Result")` rather than falling through
-//! the `NoUserFunctions` result-type ladder's first-arg (`String`) fallback.
+//! to `Option<Length>` / `Result<Length, String>` (args spelled since #8021)
+//! rather than falling through the `NoUserFunctions` result-type ladder's
+//! first-arg (`String`) fallback.
 //!
 //! Uses `reify_test_support::compile_source_with_stdlib` (NOT the bare
 //! `compile_source`) because `parse_length_r`'s result type is the PRELUDE
-//! `Result<T,E>` (dependency task #4035, `stdlib/result.ri`) — a plain
-//! `compile_source` leaves `Type::Enum("Result")` unresolved and errors.
+//! `Result<T,E>` (dependency task #4035, `stdlib/result.ri`), so the PRELUDE
+//! Result enum must be in scope.
 //!
 //! Typing source, since registry α (task #6001): the `NoUserFunctions` ladder
 //! consults `crates/reify-compiler/src/builtin_registry.rs`
@@ -60,7 +61,7 @@ fn parse_length_types_as_option_length() {
 }
 
 #[test]
-fn parse_length_r_types_as_enum_result() {
+fn parse_length_r_types_as_result_of_length_and_string() {
     let source = r#"
         structure Widget {
             let b = parse_length_r("12mm")
@@ -69,8 +70,8 @@ fn parse_length_r_types_as_enum_result() {
     let ty = find_cell_type(source, "Widget", "b");
     assert_eq!(
         ty,
-        Type::Enum("Result".to_string()),
-        "parse_length_r(...) must type as Type::Enum(\"Result\"), got {:?}",
+        Type::applied("Result", vec![Type::length(), Type::String]),
+        "parse_length_r(...) must type as Result<Length, String>, got {:?}",
         ty
     );
 }
@@ -95,7 +96,7 @@ fn parse_fns_do_not_collide_with_math_family_in_the_same_module() {
     );
     assert_eq!(
         find_cell_type(source, "Widget", "b"),
-        Type::Enum("Result".to_string())
+        Type::applied("Result", vec![Type::length(), Type::String])
     );
     assert_eq!(
         find_cell_type(source, "Widget", "c"),

@@ -633,13 +633,13 @@ mod tests {
         );
     }
 
-    /// `parse_length_r -> Result` — the PRELUDE `Result<T,E>` of task #4035,
-    /// registered as `Type::Enum("Result")`.
+    /// `parse_length_r -> Result<Length, String>` — the PRELUDE `Result<T,E>`
+    /// of task #4035 with its args spelled (#8021).
     #[test]
-    fn parse_length_r_resolves_to_enum_result() {
+    fn parse_length_r_resolves_to_result_of_length_and_string() {
         assert_eq!(
             resolve("parse_length_r", &[Type::String]),
-            Some(Type::Enum("Result".to_string()))
+            Some(Type::applied("Result", vec![Type::length(), Type::String]))
         );
     }
 
