@@ -15,17 +15,21 @@
 //! inert). The entry holds only its own declarations; an import's definitions
 //! stay in its unit, and `program_scope` binds them.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use reify_core::{Diagnostic, ModulePath, Severity, SourceSpan, byte_offset_to_line_col};
+use reify_core::{
+    Diagnostic, DiagnosticCode, DiagnosticLabel, ModulePath, Severity, SourceSpan,
+    byte_offset_to_line_col,
+};
 use reify_ir::ConstraintChecker;
 
-use crate::CompiledModule;
 use crate::cfg::CfgSet;
 use crate::compile_builder::pre_pass::{ExpectedPathOrigin, attach_module_path_diag};
 use crate::module_dag::{
     ModuleDag, ModuleResolver, ModuleSource, entry_module_name, is_std_import_path,
 };
+use crate::{CompiledField, CompiledModule};
 
 /// One module of a program entry's import tier, compiled.
 #[derive(Debug, Clone)]
@@ -149,6 +153,59 @@ impl CompiledProgram {
             .iter()
             .chain(&diagnostics[range.end..])
     }
+
+    /// Every field the program evaluates, pub and private: each import unit's,
+    /// dependencies first, then the entry's, in declaration order within a
+    /// module.
+    pub fn evaluated_fields(&self) -> Vec<&CompiledField> {
+        self.fields_by_module().map(|(_, field)| field).collect()
+    }
+
+    /// [`Self::evaluated_fields`], each with the path of its module. Std units
+    /// (absent from `sources`) come first in tier order, then user units in
+    /// `sources` order, then the entry.
+    fn fields_by_module(&self) -> impl Iterator<Item = (&ModulePath, &CompiledField)> {
+        let source_rank = |unit: &&CompiledImportUnit| {
+            self.sources
+                .iter()
+                .position(|source| source.module_key == unit.import_path)
+        };
+        let mut units: Vec<&CompiledImportUnit> = self.imports.iter().collect();
+        units.sort_by_key(source_rank);
+        units
+            .into_iter()
+            .map(|unit| &unit.module)
+            .chain(std::iter::once(&self.entry))
+            .flat_map(|module| module.fields.iter().map(move |field| (&module.path, field)))
+    }
+
+    /// One Error per evaluated field whose name an earlier module of the set
+    /// already declares.
+    fn duplicate_field_errors(&self) -> Vec<Diagnostic> {
+        let mut first_module: HashMap<&str, &ModulePath> = HashMap::new();
+        let mut errors = Vec::new();
+        for (module, field) in self.fields_by_module() {
+            let first = *first_module.entry(field.name.as_str()).or_insert(module);
+            if first != module {
+                errors.push(duplicate_field_error(&field.name, first, module));
+            }
+        }
+        errors
+    }
+}
+
+fn duplicate_field_error(name: &str, first: &ModulePath, repeat: &ModulePath) -> Diagnostic {
+    Diagnostic::error(format!(
+        "field '{name}' is declared in both '{first}' and '{repeat}'; a program's fields share \
+         one namespace when it is evaluated, so rename one of them",
+        first = first.to_dotted(),
+        repeat = repeat.to_dotted(),
+    ))
+    .with_code(DiagnosticCode::DuplicateProgramField)
+    .with_label(DiagnosticLabel::new(
+        SourceSpan::prelude(),
+        "duplicate program field",
+    ))
 }
 
 /// Compile the program rooted at `entry_path`, taking the entry's text from
@@ -173,9 +230,10 @@ impl CompiledProgram {
 /// module's diagnostics are never the user's, so none is re-homed;
 /// [`CompiledProgram::rehomed_from`] and
 /// [`CompiledProgram::entry_own_diagnostics`] tell those copies apart from the
-/// entry's own diagnostics. After the copies comes the program's definition
-/// collision report ([`crate::program_scope::collision_warnings`]), which is
-/// entry-own too.
+/// entry's own diagnostics. After the copies come the program's definition
+/// collision report ([`crate::program_scope::collision_warnings`]) and its
+/// field-name clash Errors (see [`CompiledProgram::evaluated_fields`]), which
+/// are entry-own too.
 ///
 /// **Entry/import checker asymmetry.** Only the entry's compile receives
 /// `checker`; import units are compiled with the compile-time stub checker,
@@ -368,6 +426,8 @@ fn compile_entry(
     let mut program = CompiledProgram::new(entry, imports, sources, rehomed);
     let collisions = crate::program_scope::collision_warnings(&program);
     program.entry.diagnostics.extend(collisions);
+    let duplicate_fields = program.duplicate_field_errors();
+    program.entry.diagnostics.extend(duplicate_fields);
     program
 }
 

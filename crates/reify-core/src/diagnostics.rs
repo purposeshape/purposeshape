@@ -715,6 +715,21 @@ pub enum DiagnosticCode {
     ///
     /// The PRD-prose mnemonic for this code is `W_DEFINITION_COLLISION`.
     DefinitionCollision,
+    /// Origin: `crates/reify-compiler/src/program.rs` (`CompiledProgram`'s
+    /// field-name check).
+    /// Emitted as an `Error` when two modules of a program's evaluated field
+    /// set (the entry and every import-tier unit) declare a field of one name:
+    /// evaluation keys a field by its bare name, so the program cannot hold
+    /// both.
+    ///
+    /// Canonical message form:
+    /// `"field '<name>' is declared in both '<first module>' and '<second module>'; a program's fields share one namespace when it is evaluated, so rename one of them"`.
+    ///
+    /// One label: the prelude sentinel span (`"duplicate program field"`),
+    /// since a compiled field carries no span.
+    ///
+    /// The PRD-prose mnemonic for this code is `E_DUPLICATE_PROGRAM_FIELD`.
+    DuplicateProgramField,
     /// Origin: `crates/reify-compiler/src/entity.rs` (trait_bound iteration).
     /// Canonical message form:
     /// `"geometry trait '<TraitName>' on '<EntityName>' is treated as a user assertion; runtime conformance check is suppressed"`.
