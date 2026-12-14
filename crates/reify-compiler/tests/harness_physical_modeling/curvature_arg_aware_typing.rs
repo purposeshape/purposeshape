@@ -147,3 +147,72 @@ fn curvature_inline_curve_arg_types_as_scalar_curvature() {
         k_curve_cell.cell_type
     );
 }
+
+fn matrix_2x2_curvature() -> Type {
+    Type::Matrix {
+        m: 2,
+        n: 2,
+        quantity: Box::new(Type::Scalar {
+            dimension: DimensionVector::CURVATURE,
+        }),
+    }
+}
+
+fn value_cell_type<'a>(compiled: &'a reify_compiler::CompiledModule, member: &str) -> &'a Type {
+    &compiled
+        .templates
+        .iter()
+        .flat_map(|template| template.value_cells.iter())
+        .find(|vc| vc.id.member == member)
+        .unwrap_or_else(|| panic!("expected a '{member}' value cell"))
+        .cell_type
+}
+
+/// S8 ρ's fixture: `curvature` over an indexed `extremal_by_bbox` face, a
+/// Face-kind selector outside the old name list. Its `principal` consumer
+/// takes only `Matrix<2,2,Curvature>`, so a Scalar-typed `k` is an error.
+#[test]
+fn s8_rho_fixture_types_curvature_over_indexed_extremal_face_as_matrix() {
+    let path = reify_test_support::workspace_root::workspace_root()
+        .join("tests/prd-gate/fixtures/s8_curvature_face_selector_by_type.ri");
+    let source = std::fs::read_to_string(&path)
+        .unwrap_or_else(|e| panic!("could not read {}: {e}", path.display()));
+    let compiled = compile_source_with_stdlib(&source);
+    let errors = errors_only(&compiled);
+    assert!(
+        errors.is_empty(),
+        "expected no error-severity diagnostics, got: {errors:#?}"
+    );
+    assert_eq!(
+        value_cell_type(&compiled, "k"),
+        &matrix_2x2_curvature(),
+        "`curvature(extremal_by_bbox(...)[i], pt)` must compile-type as Matrix{{2,2,Curvature}}"
+    );
+}
+
+const SOURCE_LET_BOUND_SELECTOR: &str = r#"
+structure def CurvatureTypingLetBoundSelector {
+    let b = box(10mm, 20mm, 30mm)
+    let p = point3(5mm, 10mm, 30mm)
+    let fs = faces(b)
+    let k_let = curvature(fs[0], p)
+}
+"#;
+
+/// An indexed let-bound Face selector compiles as
+/// `IndexAccess{ResolveSelector{ValueRef fs}}`: the selector's kind is in
+/// its type, not in a call name.
+#[test]
+fn curvature_over_indexed_let_bound_face_selector_types_as_matrix() {
+    let compiled = compile_source_with_stdlib(SOURCE_LET_BOUND_SELECTOR);
+    let errors = errors_only(&compiled);
+    assert!(
+        errors.is_empty(),
+        "expected no error-severity diagnostics, got: {errors:#?}"
+    );
+    assert_eq!(
+        value_cell_type(&compiled, "k_let"),
+        &matrix_2x2_curvature(),
+        "`curvature(fs[i], pt)` with `let fs = faces(b)` must compile-type as Matrix{{2,2,Curvature}}"
+    );
+}
