@@ -11,7 +11,7 @@ use crate::cursor::{CursorTarget, ValueBinding, resolve_cursor};
 
 /// The kind of symbol a [`ReferenceSet`] resolves to.
 ///
-/// Two families, and which one a symbol falls in decides which rename path can
+/// Three families, and which one a symbol falls in decides which rename path can
 /// reach it:
 /// - DECLARATION NAMES — one variant per NAMED top-level `Declaration` kind
 ///   (all eleven), plus `Variant` for an enum's variants. Never single-file

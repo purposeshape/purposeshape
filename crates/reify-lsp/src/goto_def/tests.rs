@@ -1367,9 +1367,9 @@ fn cross_file_single_file_behavior_unchanged_with_resolver() {
 
 // --- innermost_member_scope_at integration regression tests ---
 //
-// goto_def's scoped phase reads `innermost_member_scope_at`; these pin the
-// scope it hands that phase, and the all-scopes fallback when it hands none
-// or the member is not in it.
+// The cursor's binding model reads `innermost_member_scope_at` to pick the
+// member list a value use resolves in; these pin the scope it picks, and that
+// goto-def never leaves it for another declaration's members.
 
 #[test]
 fn innermost_member_scope_at_integration_scoped_member_in_second_decl() {

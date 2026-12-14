@@ -2,9 +2,7 @@ use reify_ast::{ExprKind, ParsedModule};
 use reify_core::{ModulePath, SourceSpan};
 
 use super::bindings::{Binding, BindingKind};
-use super::{
-    CursorTarget, DeclOrigin, Trivia, ValueBinding, resolve_cursor, typing_anchor, word_at,
-};
+use super::{CursorTarget, DeclOrigin, Trivia, ValueBinding, resolve_cursor, typing_anchor};
 use crate::decl_oracle::{decl_name_and_span, name_token_span};
 use crate::test_fixtures::{
     NAMED_DECL_SNIPPETS, PURPOSE_NESTED_MEMBERS, occurrences, span_of, word_occurrences,
@@ -572,65 +570,60 @@ trait Shape {
     assert_module_level(source, &parsed, side[1], "side");
 }
 
-// --- word_at: the word under the cursor ---
+// --- The word under the cursor ---
 
-#[test]
-fn find_word_middle_of_source() {
-    let source = "let volume = width * height";
-    // "volume" starts at 4
-    let result = word_at(source, 6); // 'l' in volume
-    assert_eq!(result, Some((4, "volume")));
+const WORD_FIXTURE: &str = "\
+structure S {
+    param width : Length = 80mm
+    let fillet_radius = width * 2
+    constraint fillet_radius > width
+}";
+
+/// The token of the value use the cursor at `offset` is on.
+fn value_use_token(source: &str, parsed: &ParsedModule, offset: usize) -> SourceSpan {
+    match resolve_cursor(parsed, source, offset) {
+        CursorTarget::ValueUse { binding: _, token } => token,
+        other => panic!("expected a value use at {offset}, got {other:?}"),
+    }
 }
 
 #[test]
-fn find_word_at_non_ident_returns_none() {
-    let source = "a > b";
-    // offset 2 is '>'
-    assert_eq!(word_at(source, 2), None);
-    // offset 1 is ' '
-    assert_eq!(word_at(source, 1), None);
+fn every_byte_of_an_identifier_names_its_whole_token() {
+    let parsed = parse_clean(WORD_FIXTURE);
+    for start in word_occurrences(WORD_FIXTURE, "fillet_radius") {
+        let token = span_of(start, "fillet_radius");
+        let last = start + "fillet_radius".len() - 1;
+        for offset in [start, start + "fillet".len(), last] {
+            assert_eq!(
+                value_use_token(WORD_FIXTURE, &parsed, offset),
+                token,
+                "token at {offset}"
+            );
+        }
+    }
 }
 
 #[test]
-fn find_word_at_start_of_word() {
-    let source = "hello world";
-    let result = word_at(source, 0);
-    assert_eq!(result, Some((0, "hello")));
+fn every_byte_of_a_keyword_names_the_keyword() {
+    let parsed = parse_clean(WORD_FIXTURE);
+    let start = WORD_FIXTURE.find("param").unwrap();
+    for offset in [start, start + 2, start + "param".len() - 1] {
+        match resolve_cursor(&parsed, WORD_FIXTURE, offset) {
+            CursorTarget::Keyword { word } => assert_eq!(word, "param"),
+            other => panic!("expected the keyword `param` at {offset}, got {other:?}"),
+        }
+    }
 }
 
 #[test]
-fn find_word_at_end_of_word() {
-    let source = "hello world";
-    // offset 4 is 'o' in hello (last char)
-    let result = word_at(source, 4);
-    assert_eq!(result, Some((0, "hello")));
-}
-
-#[test]
-fn find_word_keyword_param() {
-    let source = "param width: Length = 80mm";
-    let result = word_at(source, 2); // 'r' in param
-    assert_eq!(result, Some((0, "param")));
-}
-
-#[test]
-fn find_word_underscore_ident() {
-    let source = "let fillet_radius = 3mm";
-    let result = word_at(source, 8); // 'l' in fillet_radius
-    assert_eq!(result, Some((4, "fillet_radius")));
-}
-
-#[test]
-fn find_word_at_quantity_digits() {
-    // '80mm' — digits and letters are identifier chars, so this finds '80mm' as a word
-    let source = "= 80mm";
-    let result = word_at(source, 2); // '8' in 80mm
-    assert_eq!(result, Some((2, "80mm")));
-}
-
-#[test]
-fn find_word_past_end() {
-    let source = "abc";
-    assert_eq!(word_at(source, 3), None);
-    assert_eq!(word_at(source, 100), None);
+fn bytes_outside_every_identifier_name_nothing() {
+    let parsed = parse_clean(WORD_FIXTURE);
+    let space = WORD_FIXTURE.find(" > ").unwrap();
+    assert_none("the space before `>`", WORD_FIXTURE, &parsed, space);
+    assert_none("the `>` operator", WORD_FIXTURE, &parsed, space + 1);
+    let quantity = WORD_FIXTURE.find("80mm").unwrap();
+    assert_none("the digits of `80mm`", WORD_FIXTURE, &parsed, quantity);
+    let end = WORD_FIXTURE.len();
+    assert_none("the end of the file", WORD_FIXTURE, &parsed, end);
+    assert_none("past the end of the file", WORD_FIXTURE, &parsed, end + 100);
 }

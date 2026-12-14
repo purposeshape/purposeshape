@@ -362,7 +362,7 @@ impl<'a> BindingUnit<'a> {
 /// with the member nesting depth it is written at, depth-bounded like the
 /// binding model. Associated functions are not entered: they are units of
 /// their own.
-pub(crate) fn for_each_member_expr<'a>(
+fn for_each_member_expr<'a>(
     members: &'a [MemberDecl],
     depth: usize,
     visit: &mut dyn FnMut(usize, &'a Expr),
@@ -511,7 +511,7 @@ fn opened_binders<'a>(expr: &'a Expr, source: &str) -> Vec<OpenedBinder<'a>> {
 /// [`collect_uses`] descends into (both read `MemberDecl::child_scopes`), so a
 /// nested redeclaration is never invisible to resolution while its uses are
 /// collected.
-pub(crate) fn collect_bindings<'a>(
+pub(super) fn collect_bindings<'a>(
     members: &'a [MemberDecl],
     owner: &'a str,
     name: &str,
@@ -700,12 +700,7 @@ pub(crate) fn resolve_use(offset: usize, bindings: &[Binding<'_>]) -> Option<usi
 ///
 /// Associated functions (`MemberDecl::Fn`) are not walked: their params open a
 /// scope of their own.
-pub(crate) fn collect_uses(
-    members: &[MemberDecl],
-    name: &str,
-    depth: usize,
-    out: &mut Vec<SourceSpan>,
-) {
+fn collect_uses(members: &[MemberDecl], name: &str, depth: usize, out: &mut Vec<SourceSpan>) {
     if depth > MAX_MEMBER_NESTING_DEPTH {
         return;
     }

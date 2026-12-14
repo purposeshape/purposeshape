@@ -46,9 +46,6 @@ pub(crate) fn enclosing_decl_at(
             Declaration::TypeAlias(t) => t.span,
             Declaration::Default(d) => d.span,
             Declaration::Module(m) => m.span,
-            // Grammar producer only (task α 4395). Joint bodies are not
-            // navigable by the LSP yet; included here so the exhaustive match
-            // stays complete. Semantics deferred to task β.
             Declaration::Joint(j) => j.span,
         };
         if span_contains(decl_span, offset) {
@@ -64,7 +61,7 @@ pub(crate) fn enclosing_decl_at(
 /// `None` outside every declaration, or inside one that owns no member list.
 ///
 /// The crate's one answer to "which member list is the cursor in". Consumers:
-/// `goto_def`, `analysis` and `references::local`.
+/// `cursor::bindings` and `analysis`.
 pub(crate) fn innermost_member_scope_at(
     declarations: &[Declaration],
     offset: usize,

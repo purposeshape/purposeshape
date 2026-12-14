@@ -77,8 +77,10 @@ pub(crate) enum DeclOrigin<'a> {
 #[derive(Debug)]
 pub(crate) enum ValueBinding<'a> {
     Local(Binding<'a>),
-    /// No local binding captures the name; it can only name a module-level
-    /// declaration (or nothing).
+    /// No local binding captures the name, so it is read as a module-level
+    /// name. The binding model does not hold the members a conforming
+    /// structure inherits from a trait, so a use of one of those lands here
+    /// as well.
     ModuleLevel {
         name: &'a str,
     },
