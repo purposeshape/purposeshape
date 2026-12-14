@@ -34,20 +34,25 @@ pub(crate) fn unkept(store: &mut Store, keepers: &Keepers) -> u64 {
 
 /// Removes results that are not kept, in trim order, with what leads only
 /// to them, until `store` costs at most `budget` units or none is left;
-/// returns how many it removed. Which are kept is decided before any is
-/// removed.
+/// returns how many it removed. The trim order: results never reached
+/// outside views first, then those least recently reached, ties by key
+/// (contract 5.5, 6). Which are kept is decided before any is removed.
 pub(crate) fn within(store: &mut Store, keepers: &Keepers, budget: u64) -> u64 {
     let holders = store_holders(store);
+    let mut unkept: Vec<_> = store
+        .results()
+        .filter(|(_, result, _)| !is_kept(result, &holders, keepers))
+        .map(|(key, result, reach)| (reach, key, result.size))
+        .collect();
+    unkept.sort_unstable();
     let mut over = store.size().saturating_sub(budget);
     let mut gone = Vec::new();
-    for (key, result) in store.results() {
+    for (_, key, size) in unkept {
         if over == 0 {
             break;
         }
-        if !is_kept(result, &holders, keepers) {
-            over = over.saturating_sub(result.size);
-            gone.push(key);
-        }
+        over = over.saturating_sub(size);
+        gone.push(key);
     }
     store.remove_results(gone)
 }
@@ -68,7 +73,7 @@ fn is_kept(result: &StoredResult, holders: &BTreeMap<*const (), usize>, keepers:
 /// first (contract 5.6).
 fn store_holders(store: &Store) -> BTreeMap<*const (), usize> {
     let mut holders = BTreeMap::new();
-    for (_, result) in store.results() {
+    for (_, result, _) in store.results() {
         if let Outcome::Value(value) = &result.outcome {
             *holders.entry(allocation(value)).or_default() += 1;
         }

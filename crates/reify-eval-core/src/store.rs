@@ -70,6 +70,20 @@ pub struct Store {
     tree: BTreeMap<Key, Entry>,
     /// What the results filed cost, summed.
     size: u64,
+    /// Where each result filed has been reached.
+    reaches: BTreeMap<Key, Reach>,
+    /// How many times a result has been reached: the store's own clock.
+    reached: u64,
+}
+
+/// Where a stored result has been reached, by the run that filed it or by
+/// a lookup that took it (contract 5.5, 6): whether ever outside every
+/// view, and when last, by the store's count of reaches. Ordered as the
+/// store trims: never reached outside views first, then least recently.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct Reach {
+    outside_views: bool,
+    last: u64,
 }
 
 impl Store {
@@ -87,10 +101,15 @@ impl Store {
     /// per key is live). What is already filed at a key stays: the first
     /// result filed there wins, and is returned; where what is filed there
     /// is no result, `result` is returned unfiled.
-    pub(crate) fn file(&mut self, chain: Chain, result: StoredResult) -> StoredResult {
+    pub(crate) fn file(
+        &mut self,
+        chain: Chain,
+        result: StoredResult,
+        outside_views: bool,
+    ) -> StoredResult {
         let (passed, end) = chain.into_parts();
         let parent = self.file_passed(passed);
-        self.file_result(end, parent, result)
+        self.file_result(end, parent, result, outside_views)
     }
 
     /// Files `result`, which a view-opener's run produced, after `rested_on`,
@@ -108,6 +127,7 @@ impl Store {
         rested_on: RestedOn,
         result: StoredResult,
         alternatives: Option<usize>,
+        outside_views: bool,
     ) -> Option<StoredResult> {
         if alternatives == Some(0) {
             return None;
@@ -134,14 +154,21 @@ impl Store {
         for record in displaced {
             self.remove_result(record.key_after(viewed_at));
         }
-        Some(self.file_result(after, Some(viewed_at), result))
+        Some(self.file_result(after, Some(viewed_at), result, outside_views))
     }
 
     /// Files `result` at `key` unless something is filed there, and
     /// returns the result kept there: the first filed, or `result` where
-    /// what is filed there is no result.
-    fn file_result(&mut self, key: Key, parent: Option<Key>, result: StoredResult) -> StoredResult {
-        match self.tree.entry(key) {
+    /// what is filed there is no result. The result kept is reached by the
+    /// filing run, outside views or not as `outside_views` says.
+    fn file_result(
+        &mut self,
+        key: Key,
+        parent: Option<Key>,
+        result: StoredResult,
+        outside_views: bool,
+    ) -> StoredResult {
+        let kept = match self.tree.entry(key) {
             btree_map::Entry::Vacant(vacant) => {
                 self.size += result.size;
                 vacant.insert(Entry {
@@ -152,9 +179,29 @@ impl Store {
             }
             btree_map::Entry::Occupied(filed) => match &filed.get().stored {
                 Stored::Result(kept) => kept.clone(),
-                Stored::Next(_) | Stored::RestedOn(_) => result,
+                Stored::Next(_) | Stored::RestedOn(_) => return result,
             },
+        };
+        self.mark_reached(key, outside_views);
+        kept
+    }
+
+    /// Notes that a lookup took the result at `key`, outside views or not
+    /// as `outside_views` says.
+    pub(crate) fn reached(&mut self, key: Key, outside_views: bool) {
+        if let Some(Stored::Result(_)) = self.probe(key) {
+            self.mark_reached(key, outside_views);
         }
+    }
+
+    fn mark_reached(&mut self, key: Key, outside_views: bool) {
+        self.reached += 1;
+        let reach = self.reaches.entry(key).or_insert(Reach {
+            outside_views,
+            last: 0,
+        });
+        reach.outside_views |= outside_views;
+        reach.last = self.reached;
     }
 
     /// Removes the result at `key`, if one is filed there, and gives its
@@ -168,6 +215,7 @@ impl Store {
             return None;
         };
         self.size -= result.size;
+        self.reaches.remove(&key);
         Some(parent)
     }
 
@@ -185,14 +233,16 @@ impl Store {
     pub(crate) fn clear(&mut self) {
         self.tree.clear();
         self.size = 0;
+        self.reaches.clear();
     }
 
-    /// Each result filed, with its key, in key order.
-    pub(crate) fn results(&self) -> impl Iterator<Item = (Key, &StoredResult)> {
+    /// Each result filed, with its key and where it has been reached, in
+    /// key order.
+    pub(crate) fn results(&self) -> impl Iterator<Item = (Key, &StoredResult, Reach)> {
         self.tree
             .iter()
             .filter_map(|(key, entry)| match &entry.stored {
-                Stored::Result(result) => Some((*key, result)),
+                Stored::Result(result) => Some((*key, result, self.reaches[key])),
                 Stored::Next(_) | Stored::RestedOn(_) => None,
             })
     }
@@ -259,7 +309,10 @@ impl Store {
     /// request on the chain that leads to it, found by following parent
     /// keys up to its recipe's key. Outcomes are shared, not copied.
     pub(crate) fn selected(&self, mut keep: impl FnMut(&StoredResult) -> bool) -> Store {
-        let mut selected = Store::default();
+        let mut selected = Store {
+            reached: self.reached,
+            ..Store::default()
+        };
         for (key, entry) in &self.tree {
             let Stored::Result(result) = &entry.stored else {
                 continue;
@@ -268,6 +321,7 @@ impl Store {
                 continue;
             }
             selected.size += result.size;
+            selected.reaches.insert(*key, self.reaches[key]);
             selected.tree.insert(*key, entry.clone());
             let mut parent = entry.parent;
             while let Some(at) = parent.filter(|at| !selected.tree.contains_key(at)) {

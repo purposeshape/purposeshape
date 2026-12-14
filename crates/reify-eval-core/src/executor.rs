@@ -1660,6 +1660,7 @@ impl Executor {
                 }
                 Some(Stored::Result(result)) => {
                     let result = result.clone();
+                    self.store.reached(lookup.key(), key.state.view.is_none());
                     return self.found(key, result);
                 }
                 None => match self.in_progress.asked(lookup.key()) {
@@ -1758,6 +1759,7 @@ impl Executor {
                         return self.miss(key);
                     };
                     let result = result.clone();
+                    self.store.reached(after, key.state.view.is_none());
                     return self.found(key, result);
                 }
                 CheckStep::Open(record) => {
@@ -1938,6 +1940,7 @@ impl Executor {
             path: key.path,
             paths: &self.paths,
             limits: self.indexes.of(key.state).limits(),
+            outside_views: key.state.view.is_none(),
             alternatives: self.rested_on_alternatives,
         };
         let finished = task.finish();

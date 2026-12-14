@@ -23,12 +23,14 @@ use crate::task::Finished;
 use crate::waits::Waits;
 
 /// Where a finished body's node is: its path, among the core's paths, in
-/// a state with these limit settings; and how many records of what a
-/// view-opener's trials rested on the store keeps per prefix.
+/// a state with these limit settings, outside every view or not; and how
+/// many records of what a view-opener's trials rested on the store keeps
+/// per prefix.
 pub(crate) struct Place<'a> {
     pub path: PathId,
     pub paths: &'a PathTable,
     pub limits: &'a Limits,
+    pub outside_views: bool,
     pub alternatives: Option<usize>,
 }
 
@@ -113,14 +115,18 @@ pub(crate) fn filed(
         size,
     };
     let (views, kept) = if !opened_view {
-        (Views::NoneOpened, Some(store.file(chain, result)))
+        (
+            Views::NoneOpened,
+            Some(store.file(chain, result, place.outside_views)),
+        )
     } else if chain.has_read_through_view() {
         let declared = declaration.content();
         let recorded = recording.finish(place.path, declared, place.limits, place.paths, kinds);
         match recorded {
             Some((rested_on, outside)) => {
-                let alternatives = place.alternatives;
-                let kept = store.file_rested_on(chain, rested_on, result, alternatives);
+                let (alternatives, outside_views) = (place.alternatives, place.outside_views);
+                let kept =
+                    store.file_rested_on(chain, rested_on, result, alternatives, outside_views);
                 (Views::Opened(Some(outside)), kept)
             }
             None => (Views::Opened(None), None),
