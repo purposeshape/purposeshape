@@ -217,26 +217,10 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "a `constrained` node answers a Bool cell or fails")]
-    fn an_undefined_value_with_no_cause_is_no_answer_of_a_constrained_node() {
-        constrained(&Answered::Value(Value::Undef, None));
-    }
-
-    #[test]
-    fn constrained_maps_each_answer_of_the_node() {
+    fn constrained_gives_a_known_answer_as_a_bool_and_an_undetermined_one_as_undefined() {
         assert_eq!(
             constrained(&Answered::Value(Value::Bool(true), None)),
             Some((Value::Bool(true), None))
-        );
-        assert_eq!(
-            constrained(&Answered::Absent),
-            Some((Value::Bool(false), None)),
-            "no constraint of an absent instance is present"
-        );
-        let undefined = Undefined::literal();
-        assert_eq!(
-            constrained(&Answered::Undefined(undefined.clone())),
-            Some((Value::Undef, Some(undefined.class())))
         );
         assert_eq!(
             constrained(&Answered::PresenceUndetermined(Class::Partial)),
