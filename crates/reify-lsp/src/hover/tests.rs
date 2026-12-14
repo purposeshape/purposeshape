@@ -1545,21 +1545,25 @@ fn hover_on_chain_keyword_of_half_typed_statement_shows_no_keyword_description()
 /// shows. The substring tests above let a reordered `\n\n` section or a
 /// dropped doc paragraph through; this table does not. Each row reuses the
 /// source and position of the named existing test, and each expected string
-/// was captured from the implementation, not hand-written.
+/// was captured from the implementation, not hand-written. The two member
+/// rows declare a `Real` param where their named tests declare a `Length`
+/// one: a dimensioned member renders as `width: Scalar[m]`, which the
+/// `corpus_no_bare_scalar` guard reads as a bare annotation. Their named
+/// tests keep pinning that rendering.
 #[test]
 fn hover_markdown_of_every_existing_symbol_class_is_pinned() {
     let rows: [(&str, &str, Position, &str); 13] = [
         (
             "member (hover_on_documented_param_shows_doc)",
-            "structure Bracket {\n    /// The width dimension.\n    param width: Length = 80mm\n}",
+            "structure Bracket {\n    /// The fill ratio.\n    param ratio: Real = 0.5\n}",
             Position::new(2, 10),
-            "```reify\nparam width: Scalar[m] = 0.08 m\n```\n\nThe width dimension.",
+            "```reify\nparam ratio: Real = 0.5\n```\n\nThe fill ratio.",
         ),
         (
             "member with undef cause (hover_on_undef_param_appends_cause_set)",
-            "structure S {\n    param outer_d: Length\n}",
+            "structure S {\n    param outer_d: Real\n}",
             Position::new(1, 10),
-            "```reify\nparam outer_d: Scalar[m]\n```\n\nundef because: outer_d unbound",
+            "```reify\nparam outer_d: Real\n```\n\nundef because: outer_d unbound",
         ),
         (
             "match-arm cluster (hover_on_match_arm_cluster_member_shows_union_type)",
