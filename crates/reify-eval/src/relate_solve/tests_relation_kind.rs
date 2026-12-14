@@ -15,7 +15,8 @@ use strum::IntoEnumIterator;
 
 use super::test_fixtures::{axis_v, frame_v, plane_v, realized, relate_scope};
 use super::{
-    RealizedDatums, RelateScope, describe_demand, solve_relate_scope, verify_static_scope,
+    RealizedDatums, RelateScope, StaticRelateFacts, describe_demand, solve_relate_scope,
+    verify_static_scope,
 };
 
 const SOURCE: &str = r#"
@@ -43,6 +44,16 @@ structure MateScope {
     }
 }
 
+structure FixedMateScope {
+    sub peg : Peg
+    sub block : Block
+
+    relate {
+        flush(peg.seat_plane, block.top_plane)
+        concentric(peg.rod_axis, block.rail_axis)
+    }
+}
+
 structure FastenedScope {
     sub bush : Peg
     sub plate : Block
@@ -53,8 +64,9 @@ structure FastenedScope {
 }
 "#;
 
-/// `MateScope`'s datums, seating the peg at identity: both planes face +z
-/// through the origin, and both axes run along +z through it.
+/// The datums of `MateScope` and `FixedMateScope`, seating the peg at
+/// identity: both planes face +z through the origin, and both axes run along +z
+/// through it.
 fn seated_datums() -> RealizedDatums {
     let origin = (0.0, 0.0, 0.0);
     let z = (0.0, 0.0, 1.0);
@@ -66,46 +78,77 @@ fn seated_datums() -> RealizedDatums {
     ])
 }
 
-/// `MateScope` with its second member, the `concentric` call, rewritten by
-/// `mutate`. The member stays a `Type::Relation` `FunctionCall`.
-fn scope_with_second_member(mutate: impl FnOnce(&mut CompiledExpr)) -> RelateScope {
-    let mut scope = relate_scope(SOURCE, "MateScope");
+/// `structure` (`MateScope` or `FixedMateScope`) with its second member, the
+/// `concentric` call, rewritten by `mutate`. The member stays a
+/// `Type::Relation` `FunctionCall`.
+fn scope_with_second_member(structure: &str, mutate: fn(&mut CompiledExpr)) -> RelateScope {
+    let mut scope = relate_scope(SOURCE, structure);
     let member = &mut scope.relations[1];
     assert!(
         matches!(member.kind, CompiledExprKind::FunctionCall { .. }),
-        "MateScope's second member must compile to a FunctionCall"
+        "{structure}'s second member must compile to a FunctionCall"
     );
     mutate(member);
     assert_eq!(member.result_type, Type::Relation);
     scope
 }
 
+/// Renames the `concentric` call to a name no Relation row carries.
+fn rename_to_an_unregistered_name(member: &mut CompiledExpr) {
+    let CompiledExprKind::FunctionCall { function, .. } = &mut member.kind else {
+        unreachable!("checked by scope_with_second_member");
+    };
+    function.name = "wibbly".to_string();
+    function.qualified_name = "std::wibbly".to_string();
+}
+
+/// Gives the `concentric` call a third argument. The compiler accepts
+/// `concentric(peg.rod_axis, block.rail_axis, 5mm)`, so this shape is
+/// reachable from `.ri` source.
+fn add_a_third_argument(member: &mut CompiledExpr) {
+    let CompiledExprKind::FunctionCall { args, .. } = &mut member.kind else {
+        unreachable!("checked by scope_with_second_member");
+    };
+    args.push(CompiledExpr::literal(Value::length(0.005), Type::length()));
+}
+
+/// One way a relation-typed member misses its Relation row, and the cause each
+/// seam's diagnostic must name for it.
+struct RowMiss {
+    case: &'static str,
+    mutate: fn(&mut CompiledExpr),
+    /// The cause the auto-ful seam's `RelateExpectsRelation` Error names.
+    solve_cause: &'static str,
+    /// The cause the zero-auto seam's `RelateStaticUnverifiable` Warning names.
+    static_cause: &'static str,
+}
+
+const ROW_MISSES: [RowMiss; 2] = [
+    RowMiss {
+        case: "an unregistered name",
+        mutate: rename_to_an_unregistered_name,
+        solve_cause: "is not a direct call to a geometric relation",
+        static_cause: "`wibbly` on peg.rod_axis and block.rail_axis could not be checked: \
+                       this relate member is not a relation call",
+    },
+    RowMiss {
+        case: "a registered relation at an arity its row does not admit",
+        mutate: add_a_third_argument,
+        solve_cause: "`concentric` expects 2 arguments, got 3",
+        static_cause: "`concentric` on peg.rod_axis and block.rail_axis could not be checked: \
+                       `concentric` expects 2 arguments, got 3",
+    },
+];
+
 /// C2: an unknown relation stops being silent. A relation-typed call whose
 /// `(name, argc)` resolves to no Relation row is not consumed as a relation
-/// with no residual rows: it takes the skipped-member path and its diagnostic.
+/// with no residual rows: it takes the skipped-member path and its diagnostic,
+/// which names why the member missed.
 #[test]
 fn a_relation_typed_call_with_no_relation_row_is_skipped_and_diagnosed() {
-    let unregistered_name = scope_with_second_member(|member| {
-        let CompiledExprKind::FunctionCall { function, .. } = &mut member.kind else {
-            unreachable!("checked by scope_with_second_member");
-        };
-        function.name = "wibbly".to_string();
-        function.qualified_name = "std::wibbly".to_string();
-    });
-    let unadmitted_arity = scope_with_second_member(|member| {
-        let CompiledExprKind::FunctionCall { args, .. } = &mut member.kind else {
-            unreachable!("checked by scope_with_second_member");
-        };
-        args.push(CompiledExpr::literal(Value::length(0.005), Type::length()));
-    });
-
-    for (case, scope) in [
-        ("an unregistered name", unregistered_name),
-        (
-            "a registered relation at an arity its row does not admit",
-            unadmitted_arity,
-        ),
-    ] {
+    for miss in ROW_MISSES {
+        let case = miss.case;
+        let scope = scope_with_second_member("MateScope", miss.mutate);
         let solution = solve_relate_scope(&scope, &seated_datums());
 
         let skipped: Vec<&str> = solution
@@ -125,12 +168,64 @@ fn a_relation_typed_call_with_no_relation_row_is_skipped_and_diagnosed() {
             "{case}: the diagnostic names the member's position: {}",
             skipped[0]
         );
+        assert!(
+            skipped[0].contains(miss.solve_cause),
+            "{case}: the diagnostic names the cause {:?}: {}",
+            miss.solve_cause,
+            skipped[0]
+        );
         assert_eq!(
             solution.driving + solution.redundant,
             1,
             "{case}: only the flush relation is consumed, got {} driving + {} redundant",
             solution.driving,
             solution.redundant
+        );
+    }
+}
+
+/// The zero-auto seam: a relation-typed call with no Relation row is still
+/// COUNTED by the static verifier, never dropped, and reported as unverifiable
+/// with the cause of its miss. The satisfied `flush` beside it stays verified.
+#[test]
+fn a_static_relation_typed_call_with_no_relation_row_is_counted_unverifiable() {
+    for miss in ROW_MISSES {
+        let case = miss.case;
+        let scope = scope_with_second_member("FixedMateScope", miss.mutate);
+        assert!(
+            scope.auto_unknowns.is_empty(),
+            "FixedMateScope must have no `at auto` sub"
+        );
+        let solution = verify_static_scope(&scope, &seated_datums());
+
+        assert_eq!(
+            solution.static_facts,
+            Some(StaticRelateFacts {
+                verified: 1,
+                violated: 0,
+                unverifiable: 1,
+            }),
+            "{case}: both members are counted, the missed one as unverifiable; \
+             diagnostics {:?}",
+            solution.diagnostics
+        );
+        let unverifiable: Vec<&str> = solution
+            .diagnostics
+            .iter()
+            .filter(|d| d.code == Some(DiagnosticCode::RelateStaticUnverifiable))
+            .map(|d| d.message.as_str())
+            .collect();
+        assert_eq!(
+            unverifiable.len(),
+            1,
+            "{case}: exactly one RelateStaticUnverifiable diagnostic, got {:?}",
+            solution.diagnostics
+        );
+        assert!(
+            unverifiable[0].contains(miss.static_cause),
+            "{case}: the warning names the member and the cause {:?}: {}",
+            miss.static_cause,
+            unverifiable[0]
         );
     }
 }
