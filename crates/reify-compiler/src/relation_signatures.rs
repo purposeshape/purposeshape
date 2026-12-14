@@ -926,25 +926,6 @@ mod tests {
     use reify_ir::{CompiledExpr, Value};
     use strum::IntoEnumIterator;
 
-    /// Independent fixture — the 10 pure relation names. Deliberately does NOT
-    /// reference [`RELATION_FN_NAMES`] so a drift in that slice is caught against
-    /// this independent list (mirrors `joint_signatures::tests::EXPECTED_NAMES`).
-    const EXPECTED_NAMES: [&str; 10] = [
-        // Primitive relations.
-        "coincident",
-        "on",
-        "parallel",
-        "antiparallel",
-        "perpendicular",
-        // Named compounds.
-        "concentric",
-        "flush",
-        "offset",
-        "tangent",
-        // Frame fastener (geometric-relations η, task 4387): coincident over Frame.
-        "fasten",
-    ];
-
     /// Build a typed argument placeholder. Only `result_type` matters for the
     /// signature checks; the value is `Value::Undef` (relations stay Undef in γ).
     fn arg(ty: Type) -> CompiledExpr {
@@ -1048,22 +1029,36 @@ mod tests {
         }
     }
 
-    // ── Name-family contract (step-3 RED / step-4 GREEN) ─────────────────────
+    // ── Name-family contract ─────────────────────────────────────────────────
 
-    /// `is_relation_typed_fn` recognises every pure relation name.
+    /// Every name a Relation row bears is a relation name, `angle` and
+    /// `distance` included.
     #[test]
-    fn is_relation_typed_fn_recognises_all_pure_names() {
-        for name in EXPECTED_NAMES {
-            assert!(
-                is_relation_typed_fn(name),
-                "is_relation_typed_fn({name:?}) must be true (pure relation family)"
+    fn is_relation_typed_fn_holds_for_every_relation_row_name() {
+        for k in RelationKind::iter() {
+            let name = reify_builtins::row_for(k.into()).name;
+            assert!(is_relation_typed_fn(name), "is_relation_typed_fn({name:?})");
+        }
+    }
+
+    /// A shared verb is a relation name that some non-Relation row also bears.
+    #[test]
+    fn is_relation_shared_verb_is_a_relation_name_that_also_has_a_non_relation_row() {
+        for row in reify_builtins::rows() {
+            let group = reify_builtins::name_group(row.name);
+            let expected = group.iter().any(|id| id.as_relation().is_some())
+                && group.iter().any(|id| id.as_relation().is_none());
+            assert_eq!(
+                is_relation_shared_verb(row.name),
+                expected,
+                "is_relation_shared_verb({:?})",
+                row.name
             );
         }
     }
 
     /// `is_relation_typed_fn` rejects sibling-family names, the empty name, and
-    /// unknown names. `angle`/`distance` are deliberately NOT pure relation names
-    /// (they are arity-gated shared verbs), so they too must be rejected here.
+    /// unknown names.
     #[test]
     fn is_relation_typed_fn_rejects_other_family_and_unknown_names() {
         // Geometry-query family.
@@ -1081,15 +1076,6 @@ mod tests {
             !is_relation_typed_fn("prismatic"),
             "must reject joint 'prismatic'"
         );
-        // Shared-verb names are NOT pure relation names.
-        assert!(
-            !is_relation_typed_fn("angle"),
-            "must reject shared-verb 'angle'"
-        );
-        assert!(
-            !is_relation_typed_fn("distance"),
-            "must reject shared-verb 'distance'"
-        );
         // Empty / unknown.
         assert!(!is_relation_typed_fn(""), "must reject empty name");
         assert!(
@@ -1102,68 +1088,10 @@ mod tests {
     /// PascalCase forms must not match.
     #[test]
     fn is_relation_typed_fn_is_case_sensitive() {
-        assert!(
-            !is_relation_typed_fn("Coincident"),
-            "PascalCase must not match"
-        );
-        assert!(!is_relation_typed_fn("Offset"), "PascalCase must not match");
-        assert!(
-            !is_relation_typed_fn("Concentric"),
-            "PascalCase must not match"
-        );
-    }
-
-    /// `is_relation_shared_verb` recognises exactly the two arity-gated shared
-    /// verbs (`angle`/`distance`) and nothing else — it is disjoint from the pure
-    /// relation family and rejects unknown names. This is the predicate the hover
-    /// gate ORs with `is_relation_typed_fn` to reach the arity-3 DRIVE forms.
-    #[test]
-    fn is_relation_shared_verb_is_exactly_angle_and_distance() {
-        assert!(is_relation_shared_verb("angle"), "angle is a shared verb");
-        assert!(
-            is_relation_shared_verb("distance"),
-            "distance is a shared verb"
-        );
-        // Disjoint from the pure relation family.
-        for name in EXPECTED_NAMES {
+        for name in ["Coincident", "Offset", "Concentric", "Angle", "Distance"] {
             assert!(
-                !is_relation_shared_verb(name),
-                "{name:?} is a pure relation name, not a shared verb"
-            );
-        }
-        // Unknown / empty / case-variant.
-        assert!(
-            !is_relation_shared_verb("volume"),
-            "must reject unrelated name"
-        );
-        assert!(
-            !is_relation_shared_verb("Angle"),
-            "case-sensitive: PascalCase must not match"
-        );
-        assert!(!is_relation_shared_verb(""), "must reject empty name");
-    }
-
-    /// `RELATION_FN_NAMES` is exactly the 10 expected names: correct count, every
-    /// expected name present, and no extra entry.
-    #[test]
-    fn relation_fn_names_are_exactly_the_ten() {
-        assert_eq!(
-            RELATION_FN_NAMES.len(),
-            EXPECTED_NAMES.len(),
-            "RELATION_FN_NAMES must hold exactly {} names, got {:?}",
-            EXPECTED_NAMES.len(),
-            RELATION_FN_NAMES
-        );
-        for name in EXPECTED_NAMES {
-            assert!(
-                RELATION_FN_NAMES.contains(&name),
-                "RELATION_FN_NAMES must contain {name:?}"
-            );
-        }
-        for name in RELATION_FN_NAMES {
-            assert!(
-                EXPECTED_NAMES.contains(name),
-                "RELATION_FN_NAMES has unexpected entry {name:?} not in the fixture"
+                !is_relation_typed_fn(name),
+                "PascalCase {name:?} must not match"
             );
         }
     }

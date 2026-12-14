@@ -710,28 +710,21 @@ mod tests {
             .expect("every family slice is a BUILTIN_NAME_FAMILIES row")
     }
 
-    /// The two vocabularies that are not slices — the builtin-signature
-    /// registry rows and the arity-gated relation shared verbs — claim no
-    /// CALL any family claims. The registry leg is (name, argc)-keyed: a family
-    /// name with a registry row must be a declared
-    /// [`REGISTRY_ROW_FAMILY_SHARES`] entry, and no row may answer the argc
-    /// that family takes. `RELATION_FN_NAMES` is skipped because it is the
-    /// Relation rows' own transitional mirror, pinned both ways by
-    /// `relation_rows_are_exactly_the_compiler_relation_vocabulary`. The
-    /// registry list is derived from `reify_builtins::rows()`, so every later
-    /// τ migration is covered the moment its rows land. The shared verbs
-    /// `angle`/`distance` live in `GEOMETRY_QUERY_NAMES` by design (their
-    /// arity-3 forms are relations), so that one family is exempt from the
-    /// shared-verb leg.
+    /// The builtin-signature registry rows, which are not a slice, claim no
+    /// CALL any family claims. The check is (name, argc)-keyed: a family name
+    /// with a registry row must be a declared [`REGISTRY_ROW_FAMILY_SHARES`]
+    /// entry, and no row may answer the argc that family takes. The registry
+    /// list is derived from `reify_builtins::rows()`, so every later τ
+    /// migration, and every relation row, is covered the moment its rows land.
     #[test]
-    fn registry_rows_and_shared_verbs_are_disjoint_from_every_family() {
+    fn registry_rows_are_disjoint_from_every_family() {
         assert!(
             !reify_builtins::rows().is_empty(),
             "premise guard: the registry holds no rows, so the sweep asserts nothing"
         );
         for &(family, slice) in BUILTIN_NAME_FAMILIES {
             for name in slice {
-                if slice != RELATION_FN_NAMES && !reify_builtins::name_group(name).is_empty() {
+                if !reify_builtins::name_group(name).is_empty() {
                     let argc = registry_row_family_share_argc(name, slice).unwrap_or_else(|| {
                         panic!(
                             "{name:?} in {family} is also a builtin-signature-registry \
@@ -745,10 +738,6 @@ mod tests {
                          answers lookup({name:?}, {argc}) — both would claim the same call"
                     );
                 }
-                assert!(
-                    slice == GEOMETRY_QUERY_NAMES || !is_relation_shared_verb(name),
-                    "{name:?} in {family} is also an arity-gated relation shared verb"
-                );
             }
         }
     }
@@ -767,38 +756,6 @@ mod tests {
         }
     }
 
-    /// The Relation rows are exactly the compiler's relation vocabulary:
-    /// `RELATION_FN_NAMES` plus the arity-gated shared verbs, both ways.
-    ///
-    /// Transitional: S9 λ #8741 derives `RELATION_FN_NAMES` from the rows and
-    /// deletes this test together with the slice.
-    #[test]
-    fn relation_rows_are_exactly_the_compiler_relation_vocabulary() {
-        use std::collections::BTreeSet;
-
-        for name in ["angle", "distance"] {
-            assert!(
-                is_relation_shared_verb(name),
-                "premise guard: {name:?} is no longer a relation shared verb"
-            );
-        }
-        let rows: BTreeSet<&str> = reify_builtins::rows()
-            .iter()
-            .filter(|r| r.binding == reify_builtins::BindingKind::Relation)
-            .map(|r| r.name)
-            .collect();
-        let vocabulary: BTreeSet<&str> = RELATION_FN_NAMES
-            .iter()
-            .copied()
-            .chain(["angle", "distance"])
-            .collect();
-        assert_eq!(
-            rows, vocabulary,
-            "the Relation-bound registry rows must be exactly RELATION_FN_NAMES \
-             plus the shared verbs angle/distance"
-        );
-    }
-
     /// `is_known_builtin` must accept EVERY member of EVERY classification
     /// family the `expr.rs` ladder consults — not a spot-check per family.
     ///
@@ -809,9 +766,9 @@ mod tests {
     /// Three sources, none of them hand-copied: the registered family slices,
     /// the four **resolver-only** families #5371 promoted to slices, and the
     /// builtin-signature registry (#6001 α), whose rows replaced the departed
-    /// `ANALYSIS_FN_NAMES` / `PARSE_FN_NAMES` slices. The vocabularies with no
-    /// list anywhere — the arity-gated relation verbs and the determinacy
-    /// predicates — are named explicitly below, each behind a premise guard.
+    /// `ANALYSIS_FN_NAMES` / `PARSE_FN_NAMES` slices, the Relation rows among
+    /// them. The one vocabulary with no list anywhere — the determinacy
+    /// predicates — is named explicitly below.
     #[test]
     fn is_known_builtin_recognises_every_compiler_family() {
         for (family, slice) in BUILTIN_NAME_FAMILIES {
@@ -840,20 +797,6 @@ mod tests {
                 is_known_builtin(name),
                 "{name:?} is a builtin-signature-registry row name but \
                  is_known_builtin rejects it"
-            );
-        }
-
-        // Arity-gated shared verbs — deliberately absent from RELATION_FN_NAMES
-        // (their arity-2 DERIVE forms are geometry queries), so the slice loop
-        // above does not reach them via that family.
-        for name in ["angle", "distance"] {
-            assert!(
-                crate::relation_signatures::is_relation_shared_verb(name),
-                "premise guard: {name:?} is no longer a relation shared verb"
-            );
-            assert!(
-                is_known_builtin(name),
-                "{name:?} is a relation shared verb but is_known_builtin rejects it"
             );
         }
 
@@ -1151,10 +1094,6 @@ mod tests {
             // manifests make DIFFERENT claims about the same fallback (one
             // says its typing is verified right, the other says it is simply
             // unexamined), so a name in both would assert two things at once.
-            assert!(
-                !crate::relation_signatures::is_relation_shared_verb(name),
-                "{name:?} is an arity-gated relation shared verb"
-            );
         }
     }
 
