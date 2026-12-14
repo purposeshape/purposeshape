@@ -19,4 +19,10 @@ pub struct CoreCounts {
     /// How many final answers the debug mode re-derived and gave a verdict
     /// on; none with it off.
     pub answers_rederived: u64,
+    /// How many runs that claimed their result deterministic the debug mode
+    /// ran again to check the claim; none unless the core re-runs claims.
+    pub determinism_reruns: u64,
+    /// How many of those re-runs compared requests alone, their kind not
+    /// hashing its value by value.
+    pub reruns_not_compared_by_bits: u64,
 }
