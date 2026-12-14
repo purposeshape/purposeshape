@@ -363,7 +363,7 @@ pub(crate) fn find_declaration_name_span(source: &str, name: &str) -> Option<Sou
 /// WHY `Unit` IS REFUSED — not an oversight, and not "not yet done". A unit's
 /// only use site is a suffixed literal (`5meter`), which is unreachable from
 /// both ends: `ExprKind::QuantityLiteral`'s `UnitExpr::Unit(String)` carries no
-/// span, so no collector can push it, and `find_word_at_offset` fuses `5meter`
+/// span, so no collector can push it, and the cursor's word scan fuses `5meter`
 /// into one word, so the user cannot place a cursor that resolves to `meter`.
 /// Admitting `Unit` would hand the rename producer a reference set holding the
 /// declaration token ALONE and silently leave every suffixed literal stale.

@@ -643,7 +643,7 @@ fn member_access_field_segment_refusal_descends_into_port_body() {
     // Complements `member_access_field_segment_refusal_descends_into_nested_scopes`,
     // which only exercises the GuardedGroup (`where`) descent.  This fixture
     // places `h.diameter` inside a Port body, the child scope
-    // `MemberDecl::child_scopes` yields for a port to `cursor_on_member_segment`.
+    // `MemberDecl::child_scopes` yields for a port to the cursor's expression walk.
     // A regression that dropped port bodies while keeping guarded branches
     // would pass the existing nested-scope test but fail here.
     //

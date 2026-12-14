@@ -68,7 +68,7 @@ pub(super) fn is_renameable(kind: RefSymbolKind) -> bool {
 ///
 /// Grammar: a non-empty token whose first byte is ASCII alphabetic or `_` and
 /// whose remaining bytes are ASCII alphanumeric or `_` (mirroring
-/// `convert::is_ident_byte`, which defines what `find_word_at_offset` treats as an
+/// `convert::is_ident_byte`, which defines what the cursor treats as an
 /// identifier), and which is not a rename-refused row of [`reify_syntax::KEYWORDS`]
 /// (PRD D15): every `Reserved` word plus the `Contextual` rows marked
 /// `rename: Refused`.

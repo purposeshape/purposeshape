@@ -2,7 +2,9 @@ use reify_ast::{ExprKind, ParsedModule};
 use reify_core::{ModulePath, SourceSpan};
 
 use super::bindings::{Binding, BindingKind};
-use super::{CursorTarget, DeclOrigin, Trivia, ValueBinding, resolve_cursor, typing_anchor};
+use super::{
+    CursorTarget, DeclOrigin, Trivia, ValueBinding, resolve_cursor, typing_anchor, word_at,
+};
 use crate::decl_oracle::{decl_name_and_span, name_token_span};
 use crate::test_fixtures::{
     NAMED_DECL_SNIPPETS, PURPOSE_NESTED_MEMBERS, occurrences, span_of, word_occurrences,
@@ -568,4 +570,67 @@ trait Shape {
     assert_local(source, &parsed, k[1], "k", BindingKind::FnParam, k[0]);
     let side = word_occurrences(source, "side");
     assert_module_level(source, &parsed, side[1], "side");
+}
+
+// --- word_at: the word under the cursor ---
+
+#[test]
+fn find_word_middle_of_source() {
+    let source = "let volume = width * height";
+    // "volume" starts at 4
+    let result = word_at(source, 6); // 'l' in volume
+    assert_eq!(result, Some((4, "volume")));
+}
+
+#[test]
+fn find_word_at_non_ident_returns_none() {
+    let source = "a > b";
+    // offset 2 is '>'
+    assert_eq!(word_at(source, 2), None);
+    // offset 1 is ' '
+    assert_eq!(word_at(source, 1), None);
+}
+
+#[test]
+fn find_word_at_start_of_word() {
+    let source = "hello world";
+    let result = word_at(source, 0);
+    assert_eq!(result, Some((0, "hello")));
+}
+
+#[test]
+fn find_word_at_end_of_word() {
+    let source = "hello world";
+    // offset 4 is 'o' in hello (last char)
+    let result = word_at(source, 4);
+    assert_eq!(result, Some((0, "hello")));
+}
+
+#[test]
+fn find_word_keyword_param() {
+    let source = "param width: Length = 80mm";
+    let result = word_at(source, 2); // 'r' in param
+    assert_eq!(result, Some((0, "param")));
+}
+
+#[test]
+fn find_word_underscore_ident() {
+    let source = "let fillet_radius = 3mm";
+    let result = word_at(source, 8); // 'l' in fillet_radius
+    assert_eq!(result, Some((4, "fillet_radius")));
+}
+
+#[test]
+fn find_word_at_quantity_digits() {
+    // '80mm' — digits and letters are identifier chars, so this finds '80mm' as a word
+    let source = "= 80mm";
+    let result = word_at(source, 2); // '8' in 80mm
+    assert_eq!(result, Some((2, "80mm")));
+}
+
+#[test]
+fn find_word_past_end() {
+    let source = "abc";
+    assert_eq!(word_at(source, 3), None);
+    assert_eq!(word_at(source, 100), None);
 }

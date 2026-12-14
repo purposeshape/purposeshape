@@ -273,8 +273,8 @@ fn collect_references_reaches_inline_relate_block_use() {
     // above, but for `SubDecl::relate_relations` instead of
     // `index_domain` — this is the positive reachability counterpart to
     // `member_access_field_segment_refuses_in_inline_relate_block`, which
-    // only exercises the separate `cursor_on_member_segment` refusal
-    // guard and would stay green even if the sub's direct expressions, as
+    // only exercises the separate member-segment refusal and would stay
+    // green even if the sub's direct expressions, as
     // `MemberDecl::for_each_direct_expr` yields them, dropped
     // `relate_relations`.
     let source = "\
@@ -472,7 +472,7 @@ fn collect_references_reaches_sub_keyed_param_override_use() {
     // from `collect_references_reaches_sub_spec_param_override_use` above,
     // which covers the sub-level `spec_param_overrides` of a plain
     // (non-keyed) specialization body. Before this fix, neither
-    // the sub use-walk nor `cursor_on_member_segment`'s
+    // the sub use-walk nor the member-segment refusal's
     // `MemberDecl::Sub` arm walked any keyed entry's `param_overrides` —
     // the identical silent find-references/rename miss this task closes
     // for `index_domain`, just one level deeper (inside `keyed_members`).

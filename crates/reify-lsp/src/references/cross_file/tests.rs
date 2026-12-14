@@ -638,8 +638,8 @@ fn cross_file_declaration_kind_admission_tracks_use_site_coverage() {
     //     That is a LEAF to `collect_idents_in_expr`, and its
     //     `UnitExpr::Unit(String)` (ast.rs:196) carries NO span, so there is
     //     nothing in the AST for any collector to push.
-    //   - Even a spanned suffix would not help the user: `find_word_at_offset`
-    //     FUSES `5meter` into the single word `"5meter"`, pinned by
+    //   - Even a spanned suffix would not help the user: the cursor's word
+    //     scan FUSES `5meter` into the single word `"5meter"`, pinned by
     //     `goto_def::tests::
     //     goto_def_unit_suffixed_literal_does_not_resolve_to_its_unit_declaration`,
     //     so goto-def and rename cannot be INVOKED from that position at all.

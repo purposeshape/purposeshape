@@ -438,7 +438,7 @@ fn goto_def_cursor_on_declaration_name_resolves_for_every_kind() {
         let name_offset = source
             .find(name)
             .unwrap_or_else(|| panic!("snippet must contain {name:?}: {source}"));
-        // A byte INSIDE the name token, so `find_word_at_offset` yields it.
+        // A byte INSIDE the name token, so the cursor reads it as the name.
         // The midpoint rather than `name_offset + 1`: the latter overshoots
         // a ONE-character name (e.g. `structure S`, where the token is
         // `[10, 11)` and offset 11 is already the following space).
@@ -491,8 +491,8 @@ fn goto_def_unnamed_declaration_kinds_return_none() {
             .find(word)
             .unwrap_or_else(|| panic!("snippet must contain {word:?}: {source}"));
         // Midpoint, not `offset + 1`: the latter overshoots a ONE-character
-        // word such as `module a`, landing past the end of the source where
-        // `find_word_at_offset` returns None and the assertion goes vacuous.
+        // word such as `module a`, landing past the end of the source, where
+        // the cursor reads no word and the assertion goes vacuous.
         let position = crate::convert::offset_to_position(source, (offset + word.len() / 2) as u32);
         assert!(
             compute_goto_definition(source, &test_uri(), position).is_none(),
@@ -562,12 +562,12 @@ fn goto_def_cursor_on_declaration_name_beats_same_named_member() {
 
 #[test]
 fn goto_def_member_use_wins_over_same_named_top_level_declaration() {
-    // ORDERING PIN for Phase C's placement AFTER both member phases — the
-    // "every pre-existing member resolution stays byte-identical" claim.
+    // ORDERING PIN: a local binding captures a use before any module-level
+    // name can.
     //
     // A top-level `fn width` shares its name with `S`'s `param width`. A use
-    // of the member must still resolve to the MEMBER statement span; hoisting
-    // Phase C above the member phases would jump to the fn's name token.
+    // of the member must resolve to the MEMBER statement span, never to the
+    // fn's name token.
     let source = "fn width(x: Length) -> Length { x }\nstructure S {\n    param width : Length = 5mm\n    let v = width\n}";
     let parsed = parse_clean(source);
 
@@ -644,8 +644,7 @@ fn goto_def_resolves_a_purpose_nested_structure_file_wide() {
     //
     // A module-level name is file-wide navigable, so goto-def resolves it
     // from anywhere in the file — and navigation is read-only, where a
-    // slightly generous jump costs precision, not correctness (the same
-    // trade #6388's Phase C already made).
+    // slightly generous jump costs precision, not correctness.
     let source = "purpose Exploration() {\n    \
                       structure def InPurpose {\n        \
                       param x : Length = 5mm\n    \
@@ -933,9 +932,9 @@ fn goto_def_use_site_resolves_to_top_level_declaration_name_token() {
 fn goto_def_local_declaration_wins_over_same_named_import() {
     // Precedence pin: a LOCAL top-level declaration beats an import of the
     // same name. This is the one ordering decision task 6388 makes that a
-    // later refactor could silently invert — same-file Phase C runs inside
-    // the single-file core, which the cross-file entry point delegates to at
-    // its Phase 1 slot, so it necessarily precedes cross-file Phase 2.
+    // later refactor could silently invert — the same-file declaration
+    // lookup runs inside the single-file core, which the cross-file entry
+    // point consults before it looks a name up through an import.
     let source = "import parts.Hole\nstructure Hole {\n    param d : Length = 1mm\n}\nstructure Asm {\n    sub h = Hole()\n}";
     let target_source = "structure Hole {\n    param diameter: Length = 10mm\n}";
     let target_uri = parts_uri();

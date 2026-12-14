@@ -15,7 +15,7 @@ use reify_core::SourceSpan;
 use reify_syntax::{LexicalContext, lexical_context_at};
 
 use self::bindings::{Binding, BindingUnit, collect_bindings, contains, resolve_use, unit_at};
-use crate::convert::{find_word_at_offset, is_ident_byte};
+use crate::convert::is_ident_byte;
 use crate::decl_name_uses::collect_decl_name_uses_in_decl;
 use crate::decl_oracle::{
     decl_name_and_span, decl_name_token, name_token_span, purpose_nested_decl_names,
@@ -108,7 +108,7 @@ pub(crate) fn resolve_cursor<'a>(
     if let Some(trivia) = trivia_of(lexical) {
         return CursorTarget::Trivia(trivia);
     }
-    let Some((start, word)) = find_word_at_offset(source, offset) else {
+    let Some((start, word)) = word_at(source, offset) else {
         return recovery_tail(parsed, lexical, "", SourceSpan::empty(offset as u32));
     };
     let token = SourceSpan::new(start as u32, (start + word.len()) as u32);
@@ -183,6 +183,22 @@ pub(crate) fn typing_anchor(source: &str, caret: usize) -> usize {
         start -= 1;
     }
     start
+}
+
+/// The identifier word containing byte `offset`: its start and its text, or
+/// `None` when the byte there is not an identifier byte. The scan is
+/// byte-based, so a number and its unit suffix are one word (`5meter`).
+fn word_at(source: &str, offset: usize) -> Option<(usize, &str)> {
+    let bytes = source.as_bytes();
+    if !bytes.get(offset).is_some_and(|byte| is_ident_byte(*byte)) {
+        return None;
+    }
+    let start = typing_anchor(source, offset);
+    let end = bytes[offset..]
+        .iter()
+        .position(|byte| !is_ident_byte(*byte))
+        .map_or(bytes.len(), |len| offset + len);
+    Some((start, &source[start..end]))
 }
 
 fn trivia_of(lexical: LexicalContext) -> Option<Trivia> {
