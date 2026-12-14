@@ -532,8 +532,9 @@ std::unique_ptr<OcctShape> make_half_space(double px, double py, double pz,
 // pass rather than K−1.  It is a TEST-OBSERVABILITY hook, NOT a progress-
 // reporting one: production callers drive OCCT through OcctKernelHandle's
 // dedicated worker thread, so a reporter on any other thread reads a permanent
-// 0.  A cross-thread progress signal would need its own process-global
-// aggregate, deliberately not added here because nothing consumes one today.
+// 0.  Progress and cancel are per evaluation, through the reify_ir::OpControl
+// passed to GeometryKernel::execute_with_history_controlled; see
+// src/boolean_progress.rs.
 //
 // Per-thread rather than process-global because task #5277 folded all
 // reify-kernel-occt integration tests into ONE `harness_occt` binary: a
@@ -1042,7 +1043,9 @@ TopTools_ListOfShape operand_pair(const TopoDS_Shape& left, const TopoDS_Shape& 
 namespace {
 
 // The policy point: every BOP algorithm in this file (booleans, fuse_shape_list,
-// Splitter) is Build()-ed here, in the calling thread's parallelism mode.
+// Splitter) is Build()-ed here, in the calling thread's parallelism mode, and
+// every Build carries a BooleanBuildProgress. In parallel mode OCCT polls its
+// UserBreak from worker threads, unlocked.
 void build_bop_algorithm(BRepAlgoAPI_BuilderAlgo& op, const char* failure_message,
                          BooleanBuildProgress& progress) {
     op.SetRunParallel(t_boolean_run_parallel);

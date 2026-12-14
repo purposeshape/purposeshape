@@ -55,9 +55,10 @@ pub use ffi::ffi::TopologyCacheBuildCounts;
 /// This is a TEST-OBSERVABILITY hook, not a progress-reporting one.  Do not
 /// plumb it into GUI/CLI progress reporting: those paths drive OCCT through
 /// [`OcctKernelHandle`]'s dedicated worker thread (see the per-thread scope
-/// below), so a reporter on any other thread reads a permanent 0.  A
-/// cross-thread progress signal would need a separate process-global
-/// aggregate, deliberately not added here because nothing consumes one today.
+/// below), so a reporter on any other thread reads a permanent 0.  Progress
+/// and cancel are per evaluation, through the `reify_ir::OpControl` passed to
+/// `GeometryKernel::execute_with_history_controlled`; see
+/// `src/boolean_progress.rs`.
 ///
 /// The counter is PER-THREAD: each thread has its own count, so a
 /// reset→operate→read window on one thread needs no serialization against
