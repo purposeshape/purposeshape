@@ -260,15 +260,6 @@ use reify_ir::{OpaqueState, WarmStartable};
 // ── warm (module-path form) ──────────────────────────────────────────────────
 use reify_ir::warm::{OpaqueState as OpaqueStateMod, WarmStartable as WarmStartableMod};
 
-// ── warm_registry (flat form) ────────────────────────────────────────────────
-use reify_ir::{WarmStartableRegistration, WarmStartableRegistry};
-
-// ── warm_registry (module-path form) ─────────────────────────────────────────
-use reify_ir::warm_registry::{
-    WarmStartableRegistration as WarmStartableRegistrationMod,
-    WarmStartableRegistry as WarmStartableRegistryMod,
-};
-
 // ── ranked (flat form) ───────────────────────────────────────────────────────
 use reify_ir::{BestFoundReason, OptimalityStatus, RankedCandidate, RankedSolveResult};
 
@@ -777,14 +768,6 @@ fn warm_types_in_scope() {
     let _: fn() -> Option<Box<dyn WarmStartable>> = || None;
     let _: fn() -> Option<OpaqueStateMod> = || None;
     let _: fn() -> Option<Box<dyn WarmStartableMod>> = || None;
-}
-
-#[test]
-fn warm_registry_types_in_scope() {
-    let _: fn() -> Option<WarmStartableRegistry> = || None;
-    let _: fn() -> Option<WarmStartableRegistration> = || None;
-    let _: fn() -> Option<WarmStartableRegistryMod> = || None;
-    let _: fn() -> Option<WarmStartableRegistrationMod> = || None;
 }
 
 #[test]

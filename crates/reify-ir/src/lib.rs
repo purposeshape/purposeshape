@@ -59,7 +59,6 @@ pub mod unsupported_variant;
 pub mod value;
 mod value_deep;
 pub mod warm;
-pub mod warm_registry;
 
 // ── flat root re-exports ─────────────────────────────────────────────────────
 // Mirrors the flat surface previously at the reify-types lib root for these 15
@@ -166,4 +165,3 @@ pub use value::{
     quaternion_is_finite,
 };
 pub use warm::{OpaqueState, WarmStartable};
-pub use warm_registry::{WarmStartableRegistration, WarmStartableRegistry};

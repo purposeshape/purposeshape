@@ -105,14 +105,12 @@ reify-geometry.workspace = true
 # integration tests here — e.g. task 3843 (KCC-γ) tests in
 # `kinematic_loop_closure_machinery.rs` call
 # `reify_stdlib::loop_closure::{chain_transform, loop_residual_twist}`.
-# Task 3579 (PRD §5 B5 / I-3): T5 boundary tests in
-# `tests/node_traits_boundary.rs` need `reify_runtime::concurrent::{
-# SchedulerConfig, ConcurrentScheduler}` plus a tokio runtime. This is the
+# The NodeTraitsMap boundary tests in `tests/node_traits_boundary.rs` use
+# `reify_runtime::commitment` and `reify_runtime::Priority`. This is the
 # usual cyclic-dev-dep pattern cargo permits — reify-runtime has reify-eval
 # as a normal dep, and a dev-dep back from reify-eval applies only to
 # reify-eval's own test binaries.
 reify-runtime.workspace = true
-tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
 # Task 3035 (T22): shell↔tet MPC validation — dense LU solve requires faer;
 # MPC row-elimination produces a NON-symmetric reduced matrix so CG (SPD-only)
 # is wrong. faer is a workspace dep; reify-eval currently lacks it.

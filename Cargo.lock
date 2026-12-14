@@ -4524,7 +4524,6 @@ dependencies = [
  "serde_json",
  "strum 0.26.3",
  "tempfile",
- "tokio",
  "tracing",
  "workspace-feature-union",
  "xxhash-rust",
@@ -4916,7 +4915,6 @@ name = "reify-solver-elastic"
 version = "0.1.0"
 dependencies = [
  "faer",
- "inventory",
  "reify-build-utils",
  "reify-core",
  "reify-ir",
