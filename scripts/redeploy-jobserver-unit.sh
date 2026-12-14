@@ -17,10 +17,15 @@
 # `MISMATCH <what>: expected <x>, got <y>` line per failed check on stderr.
 #
 # Knobs:
-#   REIFY_REDEPLOY_PUBLISH_WAIT_SECS  whole seconds to wait for the balancer's
-#                                      published PSI path (default 10)
-#   REIFY_JOBSERVER_HELD_BACK_FILE    the balancer's held-back file; the PSI
-#                                      path is published beside it as .psi-path
+#   REIFY_REDEPLOY_PUBLISH_WAIT_SECS   whole seconds to wait for the balancer's
+#                                       published PSI path (default 10)
+#   REIFY_REDEPLOY_PUBLISHED_PSI_PATH  where the LIVE balancer publishes its PSI
+#                                       path (default the rendered unit's
+#                                       /tmp/reify-jobserver-held-back.psi-path).
+#                                       The caller's REIFY_JOBSERVER_HELD_BACK_FILE
+#                                       is deliberately ignored: the daemon's
+#                                       held-back file comes from the unit, not
+#                                       from this shell.
 set -euo pipefail
 
 repo_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -29,7 +34,7 @@ source "$repo_dir/scripts/setup-dev.sh"
 
 unit="reify-jobserver.service"
 unit_dir="$HOME/.config/systemd/user"
-published_file="${REIFY_JOBSERVER_HELD_BACK_FILE:-/tmp/reify-jobserver-held-back}.psi-path"
+published_file="${REIFY_REDEPLOY_PUBLISHED_PSI_PATH:-/tmp/reify-jobserver-held-back.psi-path}"
 wait_secs="${REIFY_REDEPLOY_PUBLISH_WAIT_SECS:-10}"
 case "$wait_secs" in
     ''|*[!0-9]*)
