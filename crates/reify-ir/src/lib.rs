@@ -39,6 +39,7 @@ pub mod indeterminate;
 pub mod joint_kind;
 pub mod kernel_validation;
 pub mod node_traits;
+mod op_control;
 pub mod persistent;
 pub mod product_tree;
 pub mod provenance;
