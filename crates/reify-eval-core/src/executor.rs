@@ -43,6 +43,7 @@ use crate::nonce::Nonces;
 use crate::outcome::{Erased, Outcome};
 use crate::path_table::{PathId, PathTable};
 use crate::produced::Claim;
+use crate::reach::ResourceReach;
 use crate::ready::ReadyQueue;
 use crate::recipe::Recipe;
 use crate::record::{Answers, Reading};
@@ -180,12 +181,16 @@ impl Executor {
             counters: Counters::default(),
             events: Vec::new(),
             in_flight: InFlight::default(),
-            resources: Resources::new(),
+            resources: Resources::new(core),
         }
     }
 
-    pub fn add_resource<R: 'static>(&mut self, make: impl FnOnce() -> R + Send + 'static) {
-        self.resources.add(make);
+    pub fn add_resource<R: 'static>(
+        &mut self,
+        reach: &ResourceReach,
+        make: impl FnOnce() -> R + Send + 'static,
+    ) {
+        self.resources.add(reach, make);
     }
 
     pub fn snapshot(&mut self, inputs: impl IntoIterator<Item = (InputKey, Input)>) -> Snapshot {
@@ -1057,7 +1062,8 @@ impl Executor {
             .expect("a lookup is made only for a kind the core was built with");
         self.counters.count_body_run(kind_id);
         self.in_progress.stands(key, reached);
-        let task = Task::start(kind, declared, self.reruns.sample());
+        let previous = self.indexes.previous(key);
+        let task = Task::start(kind, declared, previous, self.reruns.sample());
         self.tasks.insert(key, task);
         self.queue(key);
     }
@@ -1867,9 +1873,10 @@ impl Executor {
     }
 
     /// Ends a node whose body produced `outcome` with `claim`, filing it in
-    /// the store. An ending the core imposes makes no claim, which is the
-    /// default. A run sampled to check its claim of determinism that makes
-    /// one is re-run first (`Reruns::rerun`).
+    /// the store with the claim its run stands by (`finish::stood_by`). An
+    /// ending the core imposes makes no claim, which is the default. A run
+    /// sampled to check its claim of determinism that stands by one is
+    /// re-run first (`Reruns::rerun`).
     fn finish(&mut self, key: NodeKey, outcome: Outcome<Erased>, claim: Claim) {
         let Some(mut task) = self.remove_reader(key) else {
             return;
@@ -1882,6 +1889,7 @@ impl Executor {
             alternatives: self.rested_on_alternatives,
         };
         let finished = task.finish();
+        let claim = finish::stood_by(claim, finished.used_previous);
         let kind = finished.declaration.kind();
         let first = First {
             node: key,

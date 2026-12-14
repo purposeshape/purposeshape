@@ -1,0 +1,16 @@
+module lib
+
+unit fortnight : Time = 1209600.0
+
+pub trait Timed {
+    param pt : Time = 2fortnight
+    let lu = 2fortnight
+    let la : Time = 2fortnight
+    constraint 2fortnight > 1s
+}
+
+structure def Local : Timed { }
+structure def LocalEntry {
+    sub l = Local()
+    let lu2 = l.lu
+}

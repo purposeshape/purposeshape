@@ -1,0 +1,11 @@
+module override
+pub trait Sized {
+    param w : Real
+    let twice = w * 2.0
+}
+structure def Pad : Sized {
+    param w : Real = 5.0
+    let twice = 99.0
+}
+structure def Entry { sub p : Pad
+  let b = p.twice }

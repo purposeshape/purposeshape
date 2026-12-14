@@ -253,7 +253,7 @@ impl CarriedTopology {
         // ── part ─────────────────────────────────────────────────────────────
         let part = {
             let part_val = data.fields.get("part")?;
-            GeometryHandleRef::from_geometry_handle(part_val)?
+            part_val.as_geometry_handle_ref()?
         };
 
         // ── node_coords ───────────────────────────────────────────────────────

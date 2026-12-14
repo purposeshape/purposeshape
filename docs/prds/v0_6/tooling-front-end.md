@@ -551,6 +551,13 @@ Labels are Greek; task ids filed 2026-10-12 (pass 2). φ #8776 and λ #8777 are 
   label; if ι labels runs from `LspMethod`, it re-anchors that check in three writes (yaml,
   md twin, task metadata) before landing, or keeps the literal label. The blocking-work set is
   derived in `blocking_work`, not in server.rs. Keys: fk-1a772d160168. medium.
+  **[Amended 2026-12-10, ι #8774]** hover/completion placement and the analysis.rs Send note
+  landed with #7272, and the derivation of `blocking_work_requests` from
+  `LspMethod::runs_blocking_work` landed with κ #8760. ι labels placement runs with `LspMethod`
+  (`BlockingWorkPlacement::run` and `ReifyLanguageServer::on_document` take the method, not a
+  free string), and so re-anchors hover-placed on `\.on_document\(&uri, LspMethod::Hover` in
+  three writes. ι also derives the inline side of the split (`inline_work_methods`) beside
+  `blocking_work_requests`. didOpen/didChange are resolved per §12 Q2.
 - **μ #8769 — One import resolver; stdlib root resolved once** (§4.7). Subsumes #8557 (cancel
   with reason "subsumed by μ"). The CLI's literal in
   `crates/reify-cli/src/main.rs::parse_and_compile_program` moves to `dev_stdlib_root`
@@ -648,6 +655,21 @@ the diff of the leaf adding the test (α's pragma or manifest row; any new nexte
    `std::sync::Mutex`. Suggested: move them into the blocking pool too, awaiting the work so
    the handler's ordering is unchanged; decide in ι after reading tower-lsp's notification
    ordering.
+   **[Resolved 2026-12-10, ι #8774]** didOpen/didChange stay on the serve task, and
+   `LspMethod::runs_blocking_work()` stays false for them. tower-lsp 0.20's `Server::serve`
+   (`transport.rs`) drives every request and notification handler through
+   `buffer_unordered(4)` inside one joined serve future, and today's arrival order rests on an
+   edit computing synchronously within one poll. A handler that awaits the pool returns
+   Pending, so the next edit notification runs and queues its own eval; the evals then race on
+   `eval_state`'s `std::sync::Mutex`, which is not FIFO, so stale diagnostics can be published
+   last and a closed document can get a ghost publish. The suggested "awaiting the work keeps
+   the ordering unchanged" therefore does not hold. Moving them needs an arrival-order
+   mechanism (a FIFO edit lock, or a publish-time staleness check) and a rework of the
+   placement rigs that treat `runs_blocking_work` as a ConcurrentQuery with a non-null answer;
+   follow-up #11686, filed from ι, owns it. The accepted cost: while an edit's eval runs, the
+   stdio serve task reads and answers nothing. Guard: lib.rs
+   `stdio_server_runs_the_methods_without_blocking_work_on_the_polling_task`, the complement of
+   `stdio_server_queues_its_blocking_work_behind_the_pool`.
 3. **`inspect-node`'s legacy `Kind(inner)` grammar (σ).** Suggested: accept only the
    `Display` form and rewrite `cli_inspect_node.rs`; keep an alias only if a script uses the
    old form (none found by `git grep inspect-node`).

@@ -30,6 +30,7 @@ pub const OCCT_AVAILABLE: bool = true;
 // Placed next to OCCT_AVAILABLE for discoverability.
 pub use register::OCCT_KERNEL_VERSION;
 
+mod boolean_progress;
 #[allow(dead_code)]
 mod ffi;
 #[cfg(test)]
@@ -54,9 +55,10 @@ pub use ffi::ffi::TopologyCacheBuildCounts;
 /// This is a TEST-OBSERVABILITY hook, not a progress-reporting one.  Do not
 /// plumb it into GUI/CLI progress reporting: those paths drive OCCT through
 /// [`OcctKernelHandle`]'s dedicated worker thread (see the per-thread scope
-/// below), so a reporter on any other thread reads a permanent 0.  A
-/// cross-thread progress signal would need a separate process-global
-/// aggregate, deliberately not added here because nothing consumes one today.
+/// below), so a reporter on any other thread reads a permanent 0.  Progress
+/// and cancel are per evaluation, through the `reify_ir::OpControl` passed to
+/// `GeometryKernel::execute_with_history_controlled`; see
+/// `src/boolean_progress.rs`.
 ///
 /// The counter is PER-THREAD: each thread has its own count, so a
 /// reset→operate→read window on one thread needs no serialization against
@@ -102,6 +104,9 @@ mod boolean_operand_preservation;
 pub use boolean_operand_preservation::{
     OperandPreservation, operand_preservation, with_operand_preservation,
 };
+#[cfg(feature = "test-fixtures")]
+#[doc(hidden)]
+pub use boolean_progress::BreakProbe;
 mod step_document;
 mod topological_weld;
 #[cfg(feature = "test-fixtures")]
@@ -171,6 +176,7 @@ mod fixtures;
 mod handle;
 pub use handle::{ActorState, ChannelDied, OcctKernelHandle};
 mod shape_store;
+use boolean_progress::BooleanProgressPort;
 use ffi_fault::FfiFault;
 use shape_store::{ReprPolicy, ShapeStore, SubShapeKind};
 mod sweep_pose;
@@ -181,12 +187,8 @@ mod sweep_pose;
 mod projector_impl;
 #[cfg(feature = "mesh-morph")]
 pub use projector_impl::OcctProjector;
-use floor_constants::{CPP_LINE_WIRE_MIN_LENGTH_SQ, RUST_LINE_WIRE_MIN_LENGTH_SQ};
-/// Compile-time invariant: the Rust primary floor must stay strictly below the C++ floor.
-/// Changing either constant in `src/floor_constants.rs` re-evaluates this at `cargo check`.
-const _: () = assert!(RUST_LINE_WIRE_MIN_LENGTH_SQ < CPP_LINE_WIRE_MIN_LENGTH_SQ);
 
-use reify_ir::{BRepKind, ExportError, ExportFormat, ExportOptions, ExportWarning, GeometryError, GeometryHandle, GeometryHandleId, GeometryOp, GeometryQuery, Mesh, OpaqueState, QueryError, StepSchema, TessError, ThreeMfOptions, Value, WarmStartable, write_3mf, write_stl_binary};
+use reify_ir::{BRepKind, ExportError, ExportFormat, ExportOptions, ExportWarning, GeometryError, GeometryHandle, GeometryHandleId, GeometryOp, GeometryQuery, Mesh, OpControl, OpaqueState, QueryError, StepSchema, TessError, ThreeMfOptions, Value, WarmStartable, write_3mf, write_stl_binary};
 
 // --- BRepAlgoAPI history records (v0.2 persistent-naming-v2, task 2590) ---
 //
@@ -343,7 +345,7 @@ impl OcctKernel {
         &mut self,
         op: &reify_ir::GeometryOp,
     ) -> Result<Vec<GeometryHandleId>, GeometryError> {
-        execute::execute_split(&mut self.store, op)
+        execute::execute_split(&mut self.store, op, &BooleanProgressPort::uncontrolled())
     }
 
     /// Assemble N placed product solids into a single `TopoDS_Compound` handle
@@ -390,7 +392,7 @@ impl OcctKernel {
         &mut self,
         handles: &[GeometryHandleId],
     ) -> Result<GeometryHandle, GeometryError> {
-        execute::fuse_all(&mut self.store, handles)
+        execute::fuse_all(&mut self.store, handles, &BooleanProgressPort::uncontrolled())
     }
 
     /// Test whether two shapes are intersecting (non-positive minimum distance).
@@ -828,7 +830,12 @@ impl OcctKernel {
         left: GeometryHandleId,
         right: GeometryHandleId,
     ) -> Result<(GeometryHandle, BooleanOpHistoryRecords), GeometryError> {
-        history::boolean_fuse_with_history(&mut self.store, left, right)
+        history::boolean_fuse_with_history(
+            &mut self.store,
+            left,
+            right,
+            &BooleanProgressPort::uncontrolled(),
+        )
     }
 
     /// Run `BRepAlgoAPI_Cut` on `left` and `right` (left − right), capturing
@@ -849,7 +856,12 @@ impl OcctKernel {
         left: GeometryHandleId,
         right: GeometryHandleId,
     ) -> Result<(GeometryHandle, BooleanOpHistoryRecords), GeometryError> {
-        history::boolean_cut_with_history(&mut self.store, left, right)
+        history::boolean_cut_with_history(
+            &mut self.store,
+            left,
+            right,
+            &BooleanProgressPort::uncontrolled(),
+        )
     }
 
     /// Run `BRepAlgoAPI_Common` on `left` and `right` (A ∩ B), capturing
@@ -870,7 +882,12 @@ impl OcctKernel {
         left: GeometryHandleId,
         right: GeometryHandleId,
     ) -> Result<(GeometryHandle, BooleanOpHistoryRecords), GeometryError> {
-        history::boolean_common_with_history(&mut self.store, left, right)
+        history::boolean_common_with_history(
+            &mut self.store,
+            left,
+            right,
+            &BooleanProgressPort::uncontrolled(),
+        )
     }
 
     /// Apply `BRepFilletAPI_MakeFillet` to every edge of `shape_id` with the
@@ -919,7 +936,9 @@ impl OcctKernel {
     }
 
     /// Apply `BRepOffsetAPI_DraftAngle` to a curated subset of faces of
-    /// `target` at `angle_rad` radians, using `plane` as the neutral plane.
+    /// `target` at `angle_rad` radians, about the neutral plane through
+    /// `plane_origin` with unit normal `plane_normal` (also the pull
+    /// direction), as in [`reify_ir::GeometryOp::Draft`].
     ///
     /// `faces` must be non-empty (defense-in-depth; the all-faces path is
     /// the `GeometryOp::Draft { faces: vec![], .. }` execute arm which calls
@@ -933,10 +952,18 @@ impl OcctKernel {
         &mut self,
         target: GeometryHandleId,
         angle_rad: f64,
-        plane: GeometryHandleId,
+        plane_origin: [f64; 3],
+        plane_normal: [f64; 3],
         faces: &[GeometryHandleId],
     ) -> Result<GeometryHandle, GeometryError> {
-        execute::draft_faces(&mut self.store, target, angle_rad, plane, faces)
+        execute::draft_faces(
+            &mut self.store,
+            target,
+            angle_rad,
+            plane_origin,
+            plane_normal,
+            faces,
+        )
     }
 
     /// Apply `BRepOffsetAPI_MakeThickSolid` to the curated face subset
@@ -1060,7 +1087,7 @@ impl OcctKernel {
     ///
     /// Mirrors the call convention of the `GeometryOp::Revolve` arm of
     /// [`OcctKernel::execute`]: same finite/non-zero/non-degenerate
-    /// validation thresholds (AXIS_MAG_SQ_MIN, ANGLE_ABS_MIN).
+    /// validation thresholds (RUST_AXIS_MAG_SQ_MIN, RUST_ANGLE_ABS_MIN).
     ///
     /// Cap behavior:
     /// - PARTIAL revolution (angle_rad mod 2π ∈ (0, 2π)) →
@@ -1169,7 +1196,7 @@ impl Default for OcctKernel {
 
 impl OcctKernel {
     pub fn execute(&mut self, op: &GeometryOp) -> Result<GeometryHandle, GeometryError> {
-        execute::execute(&mut self.store, op)
+        execute::execute(&mut self.store, op, &BooleanProgressPort::uncontrolled())
     }
 
     /// The one op-to-history lowering: execute `op` and return the attribute
@@ -1186,7 +1213,61 @@ impl OcctKernel {
         &mut self,
         op: &GeometryOp,
     ) -> Result<(GeometryHandle, AttributeHistory), GeometryError> {
-        execute::execute_with_history(&mut self.store, op)
+        let port = BooleanProgressPort::uncontrolled();
+        execute::execute_with_history(&mut self.store, op, &port)
+    }
+
+    /// [`Self::execute_with_history`] under a per-evaluation `control`: every
+    /// boolean Build the op runs polls `control.cancel` and publishes its
+    /// progress into `control.progress`.
+    ///
+    /// An already-cancelled control is refused before any work. A control
+    /// cancelled by the time the op returns discards its result, even one whose
+    /// Build completed, and answers [`GeometryError::Cancelled`]: the latched
+    /// control, never the failure's text, is what says the op was cancelled.
+    pub fn execute_with_history_controlled(
+        &mut self,
+        op: &GeometryOp,
+        control: &OpControl,
+    ) -> Result<(GeometryHandle, AttributeHistory), GeometryError> {
+        self.execute_with_history_through(op, &BooleanProgressPort::for_control(control.clone()))
+    }
+
+    /// [`Self::execute_with_history_controlled`] with its cancel polls counted
+    /// and, per `probe`, one of them cancelling `control`: a deterministic
+    /// mid-Build cancel. Returns the outcome and how many times its Builds
+    /// polled for a cancel, counting the polls made after a break latched.
+    #[cfg(feature = "test-fixtures")]
+    #[doc(hidden)]
+    pub fn execute_with_history_probed(
+        &mut self,
+        op: &GeometryOp,
+        control: &OpControl,
+        probe: BreakProbe,
+    ) -> (Result<(GeometryHandle, AttributeHistory), GeometryError>, u64) {
+        let port = BooleanProgressPort::probed(control.clone(), probe);
+        let outcome = self.execute_with_history_through(op, &port);
+        (outcome, port.polls())
+    }
+
+    /// Runs `op` over `port`; the control `port` polls is the one that refuses
+    /// the op and discards its result.
+    fn execute_with_history_through(
+        &mut self,
+        op: &GeometryOp,
+        port: &BooleanProgressPort,
+    ) -> Result<(GeometryHandle, AttributeHistory), GeometryError> {
+        if port.is_cancelled() {
+            return Err(GeometryError::Cancelled);
+        }
+        let outcome = execute::execute_with_history(&mut self.store, op, port);
+        if !port.is_cancelled() {
+            return outcome;
+        }
+        if let Ok((discarded, _)) = outcome {
+            self.store.release(discarded.id)?;
+        }
+        Err(GeometryError::Cancelled)
     }
 
     /// A shape's volume together with which arm produced it.
@@ -1568,9 +1649,9 @@ mod tests {
         // See `floor_constants::tests::below_floor_rejects` and
         //   `tests/curve_constructors_integration.rs::line_segment_coincident_points_returns_error`
         //   for the below-floor complements.
-        let above_dx = (1.1 * crate::RUST_LINE_WIRE_MIN_LENGTH_SQ).sqrt();
+        let above_dx = (1.1 * crate::floor_constants::RUST_LINE_WIRE_MIN_LENGTH_SQ).sqrt();
         debug_assert!(
-            above_dx * above_dx > crate::RUST_LINE_WIRE_MIN_LENGTH_SQ,
+            above_dx * above_dx > crate::floor_constants::RUST_LINE_WIRE_MIN_LENGTH_SQ,
             "above_dx² must be strictly > RUST_LINE_WIRE_MIN_LENGTH_SQ after fp round-trip"
         );
         let mut kernel = OcctKernel::new();

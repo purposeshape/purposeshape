@@ -1,14 +1,20 @@
 #!/usr/bin/env bash
-# Meta-test: verify the fn-existence grep pattern in sync_comments_test.sh is
-# POSIX-portable (no \b word-boundary, no grep -P) and correctly anchors the
-# function name with [[:space:](<] instead.
+# Meta-test of the two scripts behind the SYNC-comment check: the fn-existence
+# regex in tests/infra/sync_ref_helpers.sh (assert_sync_ref_exists), which must
+# be POSIX-portable (no \b word-boundary, no grep -P) and anchor the function
+# name with [[:space:](<] instead, and tests/sync_comments_test.sh itself.
 #
-# Section 1 — fixture assertions — exercise the expected regex literal against
-#   synthetic strings and pass on any version of sync_comments_test.sh.
-# Section 2 — source-file consistency assertions — grep sync_comments_test.sh
-#   for the new pattern and the absence of \b; these originally served as the
-#   TDD red→green driver for the task 1309 impl step and now act as regression
-#   guards.
+# Section 1 — fixture assertions — extract that regex from sync_ref_helpers.sh
+#   and exercise it against synthetic fn-declaration strings.
+# Section 2 — source-file consistency assertions — grep sync_ref_helpers.sh for
+#   the [[:space:](<] class, and both sync_ref_helpers.sh and
+#   sync_comments_test.sh for the absence of \b and grep -P in their grep calls;
+#   these originally served as the TDD red→green driver for the task 1309 impl
+#   step and now act as regression guards.
+# Section 3 — extract_fn assertions — source sync_comments_test.sh and check
+#   which fixture fn declarations its extract_fn extracts.
+# Section 4 — end-to-end runs — run a copy of sync_comments_test.sh as a script
+#   in fixture trees and assert on its guards' exit status and output.
 
 set -euo pipefail
 
@@ -34,7 +40,7 @@ echo "=== sync_comments grep pattern meta-test ==="
 echo ""
 echo "--- Section 1: fixture accept/reject assertions (regex correctness) ---"
 
-# Extract the fn-existence regex from sync_comments_test.sh at runtime so
+# Extract the fn-existence regex from sync_ref_helpers.sh at runtime so
 # the meta-test stays coupled to the real test.  Pipeline:
 #   1. find the grep -qE invocation line that contains [[:space:](<]
 #   2. strip the leading 'grep -qE '' prefix
@@ -54,7 +60,7 @@ if [ -z "$PATTERN" ]; then
     exit 1
 fi
 export PATTERN
-assert "pattern extraction from sync_comments_test.sh succeeded" \
+assert "pattern extraction from sync_ref_helpers.sh succeeded" \
     test -n "$PATTERN"
 
 assert "extracted pattern contains expected fn name" \
@@ -345,7 +351,7 @@ assert "rejects: fn sanitize_value_raw<T>( (suffixed name that is also generic)"
 unset PATTERN
 
 echo ""
-echo "--- Section 2: sync_comments_test.sh source-file consistency ---"
+echo "--- Section 2: sync_ref_helpers.sh and sync_comments_test.sh source-file consistency ---"
 
 assert 'PATTERN is unset at start of Section 2 (S4: scoping regression guard)' \
     bash -c '[ -z "${PATTERN+x}" ]'
@@ -400,8 +406,7 @@ echo ""
 echo "--- Section 3: extract_fn fixture accept/reject (regex anchoring) ---"
 
 # extract_fn is defined in sync_comments_test.sh. We source it in a subshell
-# with test_summary stubbed to no-op, following the established behavioral-test
-# pattern from test_test_helpers.sh lines 301-312.
+# with test_summary stubbed to no-op.
 #
 # _SECT3_HELPER is exported so the single-quoted `bash -c '...'` subshells
 # below read it from their own environment (matching the Section 1 hardening
@@ -531,6 +536,21 @@ assert "extract_fn: 'let y = fn foo(x);' NOT extracted for fn_name=foo (embedded
         source "$SYNC_TEST" || true; set +eo pipefail
         PASS=0; FAIL=0
         out=$(extract_fn foo "$tmp")
+        rm -f "$tmp"
+        [ -z "$out" ]
+    '
+
+# reject: a renamed or missing fn — extract_fn yields nothing, which is what
+# sync_comments_test.sh's non-empty guards rely on to fire
+assert "extract_fn: a name absent from the file yields empty output" \
+    bash -c '
+        tmp=$(mktemp)
+        printf "fn sanitize_value(\n    v: i32,\n) -> i32 {\n    v\n}\n" > "$tmp"
+        source "$_SECT3_HELPER"
+        test_summary() { :; }
+        source "$SYNC_TEST" || true; set +eo pipefail
+        PASS=0; FAIL=0
+        out=$(extract_fn nonexistent_fn_xyz "$tmp")
         rm -f "$tmp"
         [ -z "$out" ]
     '
@@ -692,5 +712,77 @@ _test_selftest_helpers_are_fork_free() {
 }
 assert 'six self-test helpers are fork-free: no mktemp/grep/cat in bodies (static) + correct verdicts (behavioral)' \
     _test_selftest_helpers_are_fork_free
+
+echo ""
+echo "--- Section 4: sync_comments_test.sh run end-to-end on fixture trees ---"
+
+# Each case runs a copy of sync_comments_test.sh as a script inside a
+# repo-shaped fixture tree. The copy derives REPO_ROOT from its own path, so it
+# sees only the crate files the case writes into that tree.
+_SECT4_DIR=$(mktemp -d)
+_sect4_cleanup() { rm -rf "$_SECT4_DIR"; }
+trap _sect4_cleanup EXIT
+
+# _sect4_tree <name>: creates a fixture tree with the copy at
+# tests/sync_comments_test.sh and the two libraries it sources beside it in
+# tests/infra/, and no crates/; prints the tree's path.
+_sect4_tree() {
+    local tree="$_SECT4_DIR/$1"
+    mkdir -p "$tree/tests/infra"
+    cp "$SYNC_TEST" "$tree/tests/sync_comments_test.sh"
+    cp "$SCRIPT_DIR/test_helpers.sh" "$SYNC_REF_HELPERS" "$tree/tests/infra/"
+    printf '%s\n' "$tree"
+}
+
+# _sect4_run <tree>: runs the tree's copy; sets _SECT4_RC and _SECT4_OUT.
+_sect4_run() {
+    _SECT4_RC=0
+    _SECT4_OUT=$(bash "$1/tests/sync_comments_test.sh" 2>&1) || _SECT4_RC=$?
+}
+_sect4_failed() { [ "$_SECT4_RC" -ne 0 ]; }
+_sect4_out_has() { [[ "$_SECT4_OUT" == *"$1"* ]]; }
+
+# The expr_body guard fired AND ended the run: its FAIL is the last assert line.
+# A guard that recorded its FAIL and fell through would leave a later line last:
+# the reify-stdlib guard's FAIL, or a spurious "body is identical" PASS from
+# diffing two empty bodies.
+_sect4_stops_at_expr_guard() {
+    local line last=''
+    while IFS= read -r line; do
+        case "$line" in '  PASS: '*|'  FAIL: '*) last=$line ;; esac
+    done <<<"$_SECT4_OUT"
+    [ "$last" = '  FAIL: extract_fn sanitize_value found in reify-expr' ]
+}
+
+_tree=$(_sect4_tree short-circuit)
+mkdir -p "$_tree/crates/reify-expr/src" "$_tree/crates/reify-stdlib/src"
+printf '// SYNC: reify-stdlib::sanitize_value\nfn renamed_function(v: i32) -> i32 {\n    v\n}\n' \
+    > "$_tree/crates/reify-expr/src/sanitize.rs"
+printf '// SYNC: reify-expr::sanitize_value\nfn renamed_function(v: i32) -> i32 {\n    v\n}\n' \
+    > "$_tree/crates/reify-stdlib/src/helpers.rs"
+_sect4_run "$_tree"
+assert "sanitize_value renamed in both crates: the expr_body guard FAILs and ends the run before any later assert (no spurious 'body is identical' PASS)" \
+    _sect4_stops_at_expr_guard
+
+_tree=$(_sect4_tree no-crates)
+_sect4_run "$_tree"
+assert "EXPR_FILE guard: exits non-zero when reify-expr source file absent" \
+    _sect4_failed
+assert "EXPR_FILE guard: output contains ERROR:" \
+    _sect4_out_has 'ERROR:'
+assert "EXPR_FILE guard: error message names reify-expr path" \
+    _sect4_out_has 'reify-expr'
+
+_tree=$(_sect4_tree expr-only)
+mkdir -p "$_tree/crates/reify-expr/src"
+printf '// SYNC: reify-stdlib::sanitize_value\nfn stub() {}\n' \
+    > "$_tree/crates/reify-expr/src/sanitize.rs"
+_sect4_run "$_tree"
+assert "STDLIB_FILE guard: exits non-zero when reify-stdlib source file absent" \
+    _sect4_failed
+assert "STDLIB_FILE guard: output contains ERROR:" \
+    _sect4_out_has 'ERROR:'
+assert "STDLIB_FILE guard: error message names reify-stdlib path" \
+    _sect4_out_has 'reify-stdlib'
 
 test_summary

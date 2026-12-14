@@ -71,7 +71,7 @@ _BGPIDS=()
 # ACTIVE definitions still come from the library, so a reintroduced local copy
 # cannot silently shadow them.
 #
-# _note_real_lane: structural companion to the R1 behavioural detector —
+# _note_real_lane: structural companion to the R1 shared-trash detector —
 # logs EVERY run_helper_real lane arg ($2) to _REAL_LANES_FILE (defined below
 # near _LANE_ROOT), regardless of whether THIS run actually triggered a
 # rename-to-trash (defence-in-depth for lanes that don't reach that path
@@ -79,8 +79,8 @@ _BGPIDS=()
 # end-to-end coverage signal). Every run_helper_real call site passes
 # <base_dir> <lane_dir> [flags...] positionally, so $2 is always the lane.
 # The bare-/tmp filtering itself is deliberately NOT done here — it moves into
-# the _assert_no_bare_tmp_lanes checker in Block R, which runs in the main
-# shell (via `assert`'s no-subshell "$@" invocation) and so can safely
+# the _assert_no_bare_tmp_lanes checker below _note_helper_lane, which runs in
+# the main shell (via `assert`'s no-subshell "$@" invocation) and so can safely
 # aggregate into a local array. _note_helper_lane below is the analogous
 # recorder for plain run_helper (task 5609): unlike run_helper_real, whose
 # every call site passes <base> <lane> positionally with no exception,
@@ -153,6 +153,35 @@ _note_helper_lane() {
     return 0
 }
 
+# _assert_no_bare_tmp_lanes <log-file> <label>: the CHECKER both recorders above
+# feed. It fails naming every logged lane whose parent is bare /tmp; <label>
+# names the call convention in that message. It runs in the main shell (via
+# assert's no-subshell "$@"), so a local array is safe here even though the
+# recorders cannot use one. The two no-arg forms below are what this suite
+# registers as end-of-suite finalizers (R3 for run_helper_real, R6 for
+# run_helper).
+_assert_no_bare_tmp_lanes() {
+    local log="$1" label="$2"
+    local lane
+    local offenders=()
+    while IFS= read -r lane; do
+        [ -n "$lane" ] || continue
+        case "$lane" in
+            /*) [ "$(dirname "$lane")" = "/tmp" ] && offenders+=("$lane") ;;
+        esac
+    done < "$log"
+    [ "${#offenders[@]}" -eq 0 ] && return 0
+    printf '%s lane dir was bare /tmp (no private parent): %s\n' \
+        "$label" "${offenders[@]}"
+    return 1
+}
+_assert_no_bare_tmp_run_helper_real_lanes() {
+    _assert_no_bare_tmp_lanes "$_REAL_LANES_FILE" run_helper_real
+}
+_assert_no_bare_tmp_run_helper_lanes() {
+    _assert_no_bare_tmp_lanes "$_HELPER_LANES_FILE" run_helper
+}
+
 cleanup() {
     for pid in "${_BGPIDS[@]+${_BGPIDS[@]}}"; do
         kill "$pid" 2>/dev/null || true
@@ -203,6 +232,13 @@ _REAL_LANES_FILE="$_LANE_ROOT/.real-lanes"
 _HELPER_LANES_FILE="$_LANE_ROOT/.helper-lanes"
 : > "$_REAL_LANES_FILE"
 : > "$_HELPER_LANES_FILE"
+
+# The suite-wide detectors run as end-of-suite finalizers (test_helpers.sh's
+# test_register_finalizer), so they observe every block wherever it sits:
+# R1, the shared-trash detector, then R3 and R6, the bare-/tmp lane checkers.
+test_register_finalizer _assert_no_shared_trash_use
+test_register_finalizer _assert_no_bare_tmp_run_helper_real_lanes
+test_register_finalizer _assert_no_bare_tmp_run_helper_lanes
 
 # _REAL_STUB_ROOT: a single per-run parent for every per-invocation PATH stub
 # dir run_helper_real mints (task #5633). WHY a per-run root registered here,
@@ -510,39 +546,13 @@ reset_calls() {
     > "$CALLS_FILE"
 }
 
-# _wait_for_reader_lock <ready-marker> <deadline-seconds>
-# Causal ordering (technique R, docs/prds/infra-test-wallclock-deflake.md,
-# task #4847): polls for the READY marker file in 0.05s ticks instead of a
-# fixed sleep, so a background flock holder's acquisition is causally
-# guaranteed complete before the caller's next statement runs -- a fixed
-# sleep races the holder under CPU/IO load. Mirrors
-# tests/infra/test_thin_warm_lane.sh's and tests/infra/test_warm_lane_gc.sh's
-# identically-named helper.
-_wait_for_reader_lock() {
-    local ready_marker="$1"
-    local deadline_s="$2"
-    local max_ticks=$(( deadline_s * 20 ))
-    local tick=0
-    while [ "$tick" -lt "$max_ticks" ]; do
-        [ -f "$ready_marker" ] && return 0
-        sleep 0.05
-        tick=$(( tick + 1 ))
-    done
-    return 1
-}
-
 # _wait_until <deadline-seconds> <predicate-cmd...> (task #5633 code review)
 # Generic bounded causal poll (technique R, docs/prds/infra-test-wallclock-deflake.md):
 # runs "$@" every 0.05s until it exits 0 or <deadline-seconds> elapses,
-# returning 0 the instant the predicate first succeeds and 1 on timeout. Same
-# tick cadence and deadline arithmetic as _wait_for_reader_lock above,
-# factored out so every OTHER bounded wait in this file shares one skeleton
-# instead of hand-copying it (this file's third and fourth near-identical
-# copies of that skeleton, pre-refactor). _wait_for_reader_lock itself is
-# deliberately NOT rebased onto this helper: its own docstring documents an
-# intentional identical-shape mirror with tests/infra/test_thin_warm_lane.sh
-# and tests/infra/test_warm_lane_gc.sh, and this task holds no lock on either
-# sibling file to keep them in sync with a rebase made only here.
+# returning 0 the instant the predicate first succeeds and 1 on timeout, so
+# every bounded predicate wait in this file shares one skeleton instead of
+# hand-copying it. A wait for a marker FILE uses slot_holder_handshake_lib.sh's
+# holder_wait_for_marker instead.
 _wait_until() {
     local deadline_s="$1"
     shift
@@ -621,16 +631,11 @@ echo ""
 echo "--- Block B: RUSTFLAGS guard (B5) ---"
 
 # Fixture: a base dir with a sidecar recording RUSTFLAGS
-B_BASE_PARENT="$(mktemp -d /tmp/test-seed-B-parent-XXXXXX)"
+# Write sidecar with recorded RUSTFLAGS=old-flags
+B_BASE_PARENT="$(_make_base B RUSTFLAGS=old-flags INVOCATION=)"
 B_BASE="$B_BASE_PARENT/target"
 B_LANE="$(make_isolated_lane B-lane)"
-_TMPDIRS+=("$B_BASE_PARENT")
 mkdir -p "$B_BASE"
-# Write sidecar with recorded RUSTFLAGS=old-flags
-cat > "$B_BASE_PARENT/.warm-base-meta" <<'SIDECAR_EOF'
-RUSTFLAGS=old-flags
-INVOCATION=
-SIDECAR_EOF
 
 # B1: RUSTFLAGS mismatch → non-zero exit
 reset_calls
@@ -658,10 +663,9 @@ assert "B5: matching RUSTFLAGS passes guard → cp invoked" \
     bash -c 'grep -q "^cp" "$1"' _ "$CALLS_FILE"
 
 # B6: also test: no sidecar → recorded RUSTFLAGS defaults to "" → empty-env RUSTFLAGS matches
-B_BASE2_PARENT="$(mktemp -d /tmp/test-seed-B2-parent-XXXXXX)"
+B_BASE2_PARENT="$(_make_base B2 --no-sidecar)"
 B_BASE2="$B_BASE2_PARENT/target"
 B_LANE3="$(make_isolated_lane B-lane3)"
-_TMPDIRS+=("$B_BASE2_PARENT")
 mkdir -p "$B_BASE2"
 # No sidecar: recorded defaults to ""
 reset_calls
@@ -677,11 +681,9 @@ echo ""
 echo "--- Block C: reflink clone + fail-closed (S2) ---"
 
 # Shared fixture: a base dir (with empty sidecar → guards pass) + a fresh lane dir
-C_BASE_PARENT="$(mktemp -d /tmp/test-seed-C-parent-XXXXXX)"
+C_BASE_PARENT="$(_make_base C)"
 C_BASE="$C_BASE_PARENT/target"
-_TMPDIRS+=("$C_BASE_PARENT")
 mkdir -p "$C_BASE"
-printf 'RUSTFLAGS=\nINVOCATION=\n' > "$C_BASE_PARENT/.warm-base-meta"
 
 # C1: cp invoked with --reflink=always and destination <lane_dir>/target
 C_LANE1="$(make_isolated_lane C-lane1)"
@@ -741,17 +743,15 @@ echo "--- Block D: fresh-checkout mtime (D5) ---"
 EPOCH_2020=1577836800
 
 # Fixture: a base_target_dir + a lane_dir with real source files and target/ + .git/
-D_BASE_PARENT="$(mktemp -d /tmp/test-seed-D-parent-XXXXXX)"
+# Sidecar: no RUSTFLAGS/INVOCATION recorded (defaults "")
+D_BASE_PARENT="$(_make_base D)"
 D_BASE="$D_BASE_PARENT/target"
 D_LANE="$(make_isolated_lane D-lane)"
-_TMPDIRS+=("$D_BASE_PARENT")
 mkdir -p "$D_BASE"
 # Seed a build artifact so run_helper_real's /bin/cp -a propagates it to
 # $D_LANE/target; allows D4 to assert that target/ files keep their mtime.
 mkdir -p "$D_BASE/debug"
 echo "artifact" > "$D_BASE/debug/artifact.a"
-# Sidecar: no RUSTFLAGS/INVOCATION recorded (defaults "")
-printf 'RUSTFLAGS=\nINVOCATION=\n' > "$D_BASE_PARENT/.warm-base-meta"
 # Source files in lane_dir (these should be stamped to 2020-01-01)
 mkdir -p "$D_LANE/src"
 echo 'fn main() {}' > "$D_LANE/src/main.rs"
@@ -894,12 +894,10 @@ echo ""
 echo "--- Block E: reset-in-place (no bulk stamp) ---"
 
 # Fixture: a fresh base (sidecar with no RUSTFLAGS/INVOCATION) + a lane dir
-E_BASE_PARENT="$(mktemp -d /tmp/test-seed-E-parent-XXXXXX)"
+E_BASE_PARENT="$(_make_base E)"
 E_BASE="$E_BASE_PARENT/target"
 E_LANE="$(make_isolated_lane E-lane)"
-_TMPDIRS+=("$E_BASE_PARENT")
 mkdir -p "$E_BASE"
-printf 'RUSTFLAGS=\nINVOCATION=\n' > "$E_BASE_PARENT/.warm-base-meta"
 mkdir -p "$E_LANE/src"
 echo 'fn main() {}' > "$E_LANE/src/main.rs"
 
@@ -926,14 +924,9 @@ echo ""
 echo "--- Block F: invocation fingerprint guard (S1) ---"
 
 # Fixture: base with sidecar recording a specific invocation fingerprint
-F_BASE_PARENT="$(mktemp -d /tmp/test-seed-F-parent-XXXXXX)"
+F_BASE_PARENT="$(_make_base F RUSTFLAGS= INVOCATION=my-invocation-fingerprint)"
 F_BASE="$F_BASE_PARENT/target"
-_TMPDIRS+=("$F_BASE_PARENT")
 mkdir -p "$F_BASE"
-cat > "$F_BASE_PARENT/.warm-base-meta" <<'SIDECAR_EOF'
-RUSTFLAGS=
-INVOCATION=my-invocation-fingerprint
-SIDECAR_EOF
 
 # F1: invocation mismatch → non-zero exit
 F_LANE1="$(make_isolated_lane F-lane1)"
@@ -963,10 +956,9 @@ assert "F5: matching invocation passes guard → cp invoked" \
     bash -c 'grep -q "^cp" "$1"' _ "$CALLS_FILE"
 
 # F6: no sidecar recorded invocation → defaults "" → empty env matches
-F_BASE2_PARENT="$(mktemp -d /tmp/test-seed-F2-parent-XXXXXX)"
+F_BASE2_PARENT="$(_make_base F2 --no-sidecar)"
 F_BASE2="$F_BASE2_PARENT/target"
 F_LANE3="$(make_isolated_lane F-lane3)"
-_TMPDIRS+=("$F_BASE2_PARENT")
 mkdir -p "$F_BASE2"
 # No sidecar → recorded invocation defaults to ""
 reset_calls
@@ -982,9 +974,8 @@ echo ""
 echo "--- Block G: --record-base writer ---"
 
 # Fixture: a base_target_dir to record provenance for
-G_BASE_PARENT="$(mktemp -d /tmp/test-seed-G-parent-XXXXXX)"
+G_BASE_PARENT="$(_make_base G --no-sidecar)"
 G_BASE="$G_BASE_PARENT/target"
-_TMPDIRS+=("$G_BASE_PARENT")
 mkdir -p "$G_BASE"
 
 EXPECTED_SIDECAR="$G_BASE_PARENT/.warm-base-meta"
@@ -1036,11 +1027,9 @@ echo "--- Block H: build-script output-dir invalidation (tauri-* + reify-gui-*) 
 
 # Fixture: a base target/ with build dirs under debug/build and release/build.
 # The sidecar has empty RUSTFLAGS/INVOCATION so guards pass.
-H_BASE_PARENT="$(mktemp -d /tmp/test-seed-H-parent-XXXXXX)"
+H_BASE_PARENT="$(_make_base H)"
 H_BASE="$H_BASE_PARENT/target"
 H_LANE="$(make_isolated_lane H-lane)"
-_TMPDIRS+=("$H_BASE_PARENT")
-printf 'RUSTFLAGS=\nINVOCATION=\n' > "$H_BASE_PARENT/.warm-base-meta"
 
 # Build dirs under two profiles:
 #   debug/build:   tauri-AAAA, tauri-plugin-fs-BBBB, reify-gui-CCCC, serde-DDDD
@@ -1097,11 +1086,9 @@ assert "H1d: info line reports Invalidated 4 non-relocatable dirs (matcher fired
 
 # ── H3a: --reset-in-place does NOT invalidate (scope guard) ──────────────────
 # The invalidation block must live entirely inside `if [ -n "$FRESH_CHECKOUT" ]`.
-H3a_BASE_PARENT="$(mktemp -d /tmp/test-seed-H3a-parent-XXXXXX)"
+H3a_BASE_PARENT="$(_make_base H3a)"
 H3a_BASE="$H3a_BASE_PARENT/target"
 H3a_LANE="$(make_isolated_lane H3a-lane)"
-_TMPDIRS+=("$H3a_BASE_PARENT")
-printf 'RUSTFLAGS=\nINVOCATION=\n' > "$H3a_BASE_PARENT/.warm-base-meta"
 mkdir -p "$H3a_BASE/debug/build/tauri-XXXX"
 echo "out" > "$H3a_BASE/debug/build/tauri-XXXX/output"
 
@@ -1114,11 +1101,9 @@ assert "H3a: debug/build/tauri-XXXX PRESERVED under --reset-in-place (scope guar
 
 # ── H3b: clean no-op when nothing matches (set -euo pipefail safe) ───────────
 # Case 1: build/ exists but contains only unlisted dirs (serde-YYYY)
-H3b1_BASE_PARENT="$(mktemp -d /tmp/test-seed-H3b1-parent-XXXXXX)"
+H3b1_BASE_PARENT="$(_make_base H3b1)"
 H3b1_BASE="$H3b1_BASE_PARENT/target"
 H3b1_LANE="$(make_isolated_lane H3b1-lane)"
-_TMPDIRS+=("$H3b1_BASE_PARENT")
-printf 'RUSTFLAGS=\nINVOCATION=\n' > "$H3b1_BASE_PARENT/.warm-base-meta"
 mkdir -p "$H3b1_BASE/debug/build/serde-YYYY"
 echo "out" > "$H3b1_BASE/debug/build/serde-YYYY/output"
 
@@ -1130,11 +1115,9 @@ assert "H3b: no-match: STDOUT is exactly <lane>/target" \
     bash -c '[ "$1" = "'"$H3b1_LANE/target"'" ]' _ "$OUT"
 
 # Case 2: target/ has NO build/ dir at all
-H3b2_BASE_PARENT="$(mktemp -d /tmp/test-seed-H3b2-parent-XXXXXX)"
+H3b2_BASE_PARENT="$(_make_base H3b2)"
 H3b2_BASE="$H3b2_BASE_PARENT/target"
 H3b2_LANE="$(make_isolated_lane H3b2-lane)"
-_TMPDIRS+=("$H3b2_BASE_PARENT")
-printf 'RUSTFLAGS=\nINVOCATION=\n' > "$H3b2_BASE_PARENT/.warm-base-meta"
 # Only a deps/ dir — no build/ dir at all
 mkdir -p "$H3b2_BASE/debug/deps"
 echo "libserde.rlib" > "$H3b2_BASE/debug/deps/libserde.rlib"
@@ -1147,11 +1130,9 @@ assert "H3b: no-build-dir: STDOUT is exactly <lane>/target" \
     bash -c '[ "$1" = "'"$H3b2_LANE/target"'" ]' _ "$OUT"
 
 # ── H3c: sibling non-build dirs untouched (deps/, .fingerprint/ preserved) ───
-H3c_BASE_PARENT="$(mktemp -d /tmp/test-seed-H3c-parent-XXXXXX)"
+H3c_BASE_PARENT="$(_make_base H3c)"
 H3c_BASE="$H3c_BASE_PARENT/target"
 H3c_LANE="$(make_isolated_lane H3c-lane)"
-_TMPDIRS+=("$H3c_BASE_PARENT")
-printf 'RUSTFLAGS=\nINVOCATION=\n' > "$H3c_BASE_PARENT/.warm-base-meta"
 mkdir -p "$H3c_BASE/debug/build/tauri-ZZZZ"
 mkdir -p "$H3c_BASE/debug/deps"
 mkdir -p "$H3c_BASE/debug/.fingerprint"
@@ -1185,11 +1166,9 @@ assert "H3c: debug/build/tauri-ZZZZ GONE (allow-listed)" \
 # Protects the -maxdepth 3 boundary in the find command.  Build dirs at depth 4+
 # from LANE_TARGET are nested inside build-script out/ subdirs, not cargo profile
 # build dirs; they must NOT be invalidated (false-invalidation risk).
-H3d_BASE_PARENT="$(mktemp -d /tmp/test-seed-H3d-parent-XXXXXX)"
+H3d_BASE_PARENT="$(_make_base H3d)"
 H3d_BASE="$H3d_BASE_PARENT/target"
 H3d_LANE="$(make_isolated_lane H3d-lane)"
-_TMPDIRS+=("$H3d_BASE_PARENT")
-printf 'RUSTFLAGS=\nINVOCATION=\n' > "$H3d_BASE_PARENT/.warm-base-meta"
 # Depth-2 profile build dir: target/debug/build/tauri-OUTER — should be invalidated
 mkdir -p "$H3d_BASE/debug/build/tauri-OUTER"
 echo "out" > "$H3d_BASE/debug/build/tauri-OUTER/output"
@@ -1224,11 +1203,9 @@ echo ""
 echo "--- Block I: replace-existing reset (--fresh-checkout) ---"
 
 # Shared base fixture: base with empty sidecar so RUSTFLAGS+invocation guards pass.
-I_BASE_PARENT="$(mktemp -d /tmp/test-seed-I-parent-XXXXXX)"
+I_BASE_PARENT="$(_make_base I)"
 I_BASE="$I_BASE_PARENT/target"
-_TMPDIRS+=("$I_BASE_PARENT")
 mkdir -p "$I_BASE"
-printf 'RUSTFLAGS=\nINVOCATION=\n' > "$I_BASE_PARENT/.warm-base-meta"
 
 # ── I1-I3: hermetic replace assertions (stub cp, REIFY_TEST_REFLINK_OK=1) ────
 # Lane has a pre-existing NON-EMPTY target (stale content from prior lane use).
@@ -1275,18 +1252,16 @@ assert "I3b: async-branch: cp invoked with --reflink=always (async path reached 
 # run_helper_real: real find/touch + physically-copying cp stub.
 # REIFY_WARM_LANE_RESEED_TRASH_SYNC=1: force synchronous trash removal so the
 # no-trash-leak assertion is race-free (no background rm -rf &).
-I_BASE_REAL_PARENT="$(mktemp -d /tmp/test-seed-I-real-parent-XXXXXX)"
+I_BASE_REAL_PARENT="$(_make_base I-real)"
 I_BASE_REAL="$I_BASE_REAL_PARENT/target"
 # I_LANE_REAL is created via make_isolated_lane (task 5590), NOT bare /tmp
 # (task 5384 amendment; same rationale as I14 below): I7b's sibling-trash
 # assertion resolves dirname(I_LANE_REAL)/.reseed-trash, so a bare-/tmp lane
 # would put it at the machine-shared /tmp/.reseed-trash.
 I_LANE_REAL="$(make_isolated_lane I-real-lane)"
-_TMPDIRS+=("$I_BASE_REAL_PARENT")
 # Seed base with a known artifact so we can verify it appears after the clone.
 mkdir -p "$I_BASE_REAL/debug"
 echo "base artifact" > "$I_BASE_REAL/debug/base_artifact.a"
-printf 'RUSTFLAGS=\nINVOCATION=\n' > "$I_BASE_REAL_PARENT/.warm-base-meta"
 # Seed the lane with a non-empty target containing divergent content.
 mkdir -p "$I_LANE_REAL/target/debug"
 echo "stale content" > "$I_LANE_REAL/target/OLD_DIVERGENT.txt"
@@ -1328,12 +1303,10 @@ _TMPDIRS+=("$I_MOUNT")
 
 # I8-I10b: OUTSIDE-MOUNT — REIFY_WARM_LANE_MOUNT set, LANE_DIR NOT under it.
 # Empty target: no rename-to-trash fires, so only the mount check can refuse.
-I_OUTSIDE_BASE_PARENT="$(mktemp -d /tmp/test-seed-I-out-parent-XXXXXX)"
+I_OUTSIDE_BASE_PARENT="$(_make_base I-out)"
 I_OUTSIDE_BASE="$I_OUTSIDE_BASE_PARENT/target"
 I_OUTSIDE_LANE="$(make_isolated_lane I-out-lane)"
-_TMPDIRS+=("$I_OUTSIDE_BASE_PARENT")
 mkdir -p "$I_OUTSIDE_BASE"
-printf 'RUSTFLAGS=\nINVOCATION=\n' > "$I_OUTSIDE_BASE_PARENT/.warm-base-meta"
 # I_OUTSIDE_LANE is a make_isolated_lane tmpdir, NOT under I_MOUNT (a
 # different /tmp tmpdir) — that's the only property this fixture needs.
 reset_calls
@@ -1425,7 +1398,7 @@ assert "I13b: positive-control-under-mount: cp IS invoked" \
 # dirname(LANE_DIR)/.reseed-trash, so a bare-/tmp lane would put I14_SIBLING_TRASH_DIR
 # at the machine-shared /tmp/.reseed-trash — vulnerable to a flaky I14g on hosts running
 # many concurrent agents/test runs. Same pattern I13 already uses for I_MOUNT above.
-I14_BASE_PARENT="$(mktemp -d /tmp/test-seed-I14-parent-XXXXXX)"
+I14_BASE_PARENT="$(_make_base I14)"
 I14_BASE="$I14_BASE_PARENT/target"
 I14_LANE="$(make_isolated_lane I14-lane)"
 # Set I14_SIBLING_TRASH_DIR early so the I14g assertion below references the
@@ -1433,10 +1406,8 @@ I14_LANE="$(make_isolated_lane I14-lane)"
 # per-run mktemp'd dir, this sibling trash dir is private to this run and is
 # guaranteed not to exist yet, so no pre-clean of stale entries is needed.
 I14_SIBLING_TRASH_DIR="$(dirname "$I14_LANE")/.reseed-trash"
-_TMPDIRS+=("$I14_BASE_PARENT")
 mkdir -p "$I14_BASE/debug"
 echo "base artifact" > "$I14_BASE/debug/base_artifact.a"
-printf 'RUSTFLAGS=\nINVOCATION=\n' > "$I14_BASE_PARENT/.warm-base-meta"
 # Source file so find has real work to stamp (confirms find actually ran)
 mkdir -p "$I14_LANE/src"
 echo "fn main() {}" > "$I14_LANE/src/main.rs"
@@ -1501,17 +1472,15 @@ assert "I14g: relocation: trash IS under pool-level sibling .reseed-trash/ for t
 # Smoke test: with trash relocated outside the lane (#4896), no race between the seed's
 # find walk and the background rm is possible (trash is structurally invisible to the lane-
 # rooted walker).  Confirms exit 0 and correct cloning under real async conditions.
-I15_BASE_PARENT="$(mktemp -d /tmp/test-seed-I15-parent-XXXXXX)"
+I15_BASE_PARENT="$(_make_base I15)"
 I15_BASE="$I15_BASE_PARENT/target"
 # I15_LANE is created via make_isolated_lane (task 5590), NOT bare /tmp (task
 # 5384 amendment; same rationale as I14 above): the script under test
 # mkdir -p's dirname(LANE_DIR)/.reseed-trash for trash relocation, so a bare-/tmp
 # lane would write into the machine-shared /tmp/.reseed-trash.
 I15_LANE="$(make_isolated_lane I15-lane)"
-_TMPDIRS+=("$I15_BASE_PARENT")
 mkdir -p "$I15_BASE/debug"
 echo "base artifact" > "$I15_BASE/debug/base_artifact.a"
-printf 'RUSTFLAGS=\nINVOCATION=\n' > "$I15_BASE_PARENT/.warm-base-meta"
 # Source file so find has real work that overlaps with the background rm
 mkdir -p "$I15_LANE/src"
 echo "fn main() {}" > "$I15_LANE/src/main.rs"
@@ -1569,12 +1538,10 @@ git -C "$M_LANE" add .gitignore
 git -C "$M_LANE" commit -q -m "init"
 
 # Base: real artifact so the cp stub has something to clone.
-M_BASE_PARENT="$(mktemp -d /tmp/test-seed-M-base-XXXXXX)"
+M_BASE_PARENT="$(_make_base M)"
 M_BASE="$M_BASE_PARENT/target"
-_TMPDIRS+=("$M_BASE_PARENT")
 mkdir -p "$M_BASE/debug"
 echo "base artifact" > "$M_BASE/debug/base_artifact.a"
-printf 'RUSTFLAGS=\nINVOCATION=\n' > "$M_BASE_PARENT/.warm-base-meta"
 
 # Pre-create a large non-empty target (300+ files) to trigger the rename-to-trash path.
 mkdir -p "$M_LANE/target"
@@ -1659,12 +1626,10 @@ echo 'fn main() {}' > "$J_LANE/src/diag.rs"
 
 # ── J1: .basecommit present, no .warm-base-meta BASE_COMMIT, no CLI --base-commit ──
 # seed must use .basecommit (shaAUTH) for the git diff call.
-J1_BASE_PARENT="$(mktemp -d /tmp/test-seed-J1-parent-XXXXXX)"
-J1_BASE="$J1_BASE_PARENT/target"
-_TMPDIRS+=("$J1_BASE_PARENT")
-mkdir -p "$J1_BASE"
 # Sidecar has no BASE_COMMIT entry (only guards)
-printf 'RUSTFLAGS=\nINVOCATION=\n' > "$J1_BASE_PARENT/.warm-base-meta"
+J1_BASE_PARENT="$(_make_base J1)"
+J1_BASE="$J1_BASE_PARENT/target"
+mkdir -p "$J1_BASE"
 # Authoritative .basecommit sibling of the resolved gen dir (BASE_TARGET_DIR)
 printf 'shaAUTH' > "${J1_BASE}.basecommit"
 
@@ -1678,13 +1643,11 @@ assert "J1: touch stub called for diff file (delta-touch ran)" \
     bash -c 'grep "^touch" "$1" | grep -q "src/diag.rs"' _ "$CALLS_FILE"
 
 # ── J2: PRIORITY — .basecommit=shaAUTH beats .warm-base-meta BASE_COMMIT=shaMETA ──
-J2_BASE_PARENT="$(mktemp -d /tmp/test-seed-J2-parent-XXXXXX)"
+# Sidecar records a DIVERGENT BASE_COMMIT=shaMETA (legacy, should lose priority)
+J2_BASE_PARENT="$(_make_base J2 RUSTFLAGS= INVOCATION= BASE_COMMIT=shaMETA)"
 J2_BASE="$J2_BASE_PARENT/target"
 J2_LANE="$(make_isolated_lane J2-lane)"
-_TMPDIRS+=("$J2_BASE_PARENT")
 mkdir -p "$J2_BASE"
-# Sidecar records a DIVERGENT BASE_COMMIT=shaMETA (legacy, should lose priority)
-printf 'RUSTFLAGS=\nINVOCATION=\nBASE_COMMIT=shaMETA\n' > "$J2_BASE_PARENT/.warm-base-meta"
 # Authoritative stamp: shaAUTH (must win)
 printf 'shaAUTH' > "${J2_BASE}.basecommit"
 
@@ -1698,12 +1661,10 @@ assert "J2: git diff did NOT use shaMETA (legacy sidecar ignored)" \
     bash -c '! grep "^git" "$1" | grep "diff" | grep -q "shaMETA"' _ "$CALLS_FILE"
 
 # ── J3: CLI --base-commit shaCLI beats .basecommit (highest priority) ──
-J3_BASE_PARENT="$(mktemp -d /tmp/test-seed-J3-parent-XXXXXX)"
+J3_BASE_PARENT="$(_make_base J3)"
 J3_BASE="$J3_BASE_PARENT/target"
 J3_LANE="$(make_isolated_lane J3-lane)"
-_TMPDIRS+=("$J3_BASE_PARENT")
 mkdir -p "$J3_BASE"
-printf 'RUSTFLAGS=\nINVOCATION=\n' > "$J3_BASE_PARENT/.warm-base-meta"
 # .basecommit present but CLI wins
 printf 'shaAUTH' > "${J3_BASE}.basecommit"
 
@@ -1717,12 +1678,10 @@ assert "J3: git diff did NOT use shaAUTH (CLI beats .basecommit)" \
     bash -c '! grep "^git" "$1" | grep "diff" | grep -q "shaAUTH"' _ "$CALLS_FILE"
 
 # ── J4: legacy fallback — no .basecommit, .warm-base-meta has BASE_COMMIT=shaLEGACY ──
-J4_BASE_PARENT="$(mktemp -d /tmp/test-seed-J4-parent-XXXXXX)"
+J4_BASE_PARENT="$(_make_base J4 RUSTFLAGS= INVOCATION= BASE_COMMIT=shaLEGACY)"
 J4_BASE="$J4_BASE_PARENT/target"
 J4_LANE="$(make_isolated_lane J4-lane)"
-_TMPDIRS+=("$J4_BASE_PARENT")
 mkdir -p "$J4_BASE"
-printf 'RUSTFLAGS=\nINVOCATION=\nBASE_COMMIT=shaLEGACY\n' > "$J4_BASE_PARENT/.warm-base-meta"
 # No .basecommit file: fallback to .warm-base-meta
 
 reset_calls
@@ -1738,17 +1697,15 @@ assert "J4: git diff used shaLEGACY (legacy .warm-base-meta fallback)" \
 # file is beside the CONCRETE gen dir (not beside the symlink), so it is NOT
 # found.  Seed silently falls back to legacy sidecar and emits a diagnosable
 # warn — the exact signal that surfaced a mis-wired D8 caller produces.
-J5_PARENT="$(mktemp -d /tmp/test-seed-J5-parent-XXXXXX)"
+# Legacy sidecar beside the symlink's parent (dirname J5_SYMLINK = J5_PARENT)
+J5_PARENT="$(_make_base J5 RUSTFLAGS= INVOCATION= BASE_COMMIT=shaLEGACY)"
 J5_GEN="$J5_PARENT/target.gen.1"
 J5_SYMLINK="$J5_PARENT/target"   # symlink → target.gen.1
 J5_LANE="$(make_isolated_lane J5-lane)"
-_TMPDIRS+=("$J5_PARENT")
 mkdir -p "$J5_GEN"
 ln -s target.gen.1 "$J5_SYMLINK"
 # Authoritative stamp is on the CONCRETE gen sibling — NOT reachable via symlink
 printf 'shaAUTH' > "${J5_GEN}.basecommit"
-# Legacy sidecar beside the symlink's parent (dirname J5_SYMLINK = J5_PARENT)
-printf 'RUSTFLAGS=\nINVOCATION=\nBASE_COMMIT=shaLEGACY\n' > "$J5_PARENT/.warm-base-meta"
 
 reset_calls
 RUSTFLAGS="" REIFY_TEST_REFLINK_OK=1 \
@@ -1772,11 +1729,9 @@ echo ""
 echo "--- Block K: fail-closed delta-touch ---"
 
 # Shared fixture: a base dir + lane for all K cases
-K_BASE_PARENT="$(mktemp -d /tmp/test-seed-K-parent-XXXXXX)"
+K_BASE_PARENT="$(_make_base K)"
 K_BASE="$K_BASE_PARENT/target"
-_TMPDIRS+=("$K_BASE_PARENT")
 mkdir -p "$K_BASE"
-printf 'RUSTFLAGS=\nINVOCATION=\n' > "$K_BASE_PARENT/.warm-base-meta"
 
 # ── K1: git diff fails → seed exits NON-ZERO, STDOUT EMPTY (fail-closed) ──
 K1_LANE="$(make_isolated_lane K1-lane)"
@@ -1819,11 +1774,9 @@ echo "--- Block L: seed-time stale-stamp post-condition ---"
 STALE_EPOCH="$(date -d '2020-01-01T00:00:00' +%s)"
 
 # Shared base fixture
-L_BASE_PARENT="$(mktemp -d /tmp/test-seed-L-parent-XXXXXX)"
+L_BASE_PARENT="$(_make_base L)"
 L_BASE="$L_BASE_PARENT/target"
-_TMPDIRS+=("$L_BASE_PARENT")
 mkdir -p "$L_BASE"
-printf 'RUSTFLAGS=\nINVOCATION=\n' > "$L_BASE_PARENT/.warm-base-meta"
 
 # ── L1: stubbed run_helper — touch no-ops → file stays at 2020 → RED ──────
 L1_LANE="$(make_isolated_lane L1-lane)"
@@ -1883,12 +1836,10 @@ echo "--- Block N: env!()-baked-path test relink on buildroot mismatch ---"
 
 # N: DIFFER fixture — recorded .buildroot points at a DIFFERENT worktree than
 # the consuming lane, so the relink must fire.
-N_BASE_PARENT="$(mktemp -d /tmp/test-seed-N-parent-XXXXXX)"
+N_BASE_PARENT="$(_make_base N)"
 N_BASE="$N_BASE_PARENT/target"
 N_LANE="$(make_isolated_lane N-lane)"
-_TMPDIRS+=("$N_BASE_PARENT")
 mkdir -p "$N_BASE"
-printf 'RUSTFLAGS=\nINVOCATION=\n' > "$N_BASE_PARENT/.warm-base-meta"
 # Recorded build-worktree is a DIFFERENT (nonexistent) path — the differ branch.
 printf '%s' "/nonexistent/other-build-worktree" > "${N_BASE}.buildroot"
 
@@ -2013,12 +1964,10 @@ assert "N12: tests/trailing_comment.rs mtime > 2020 epoch (code line with traili
 # N: EQUAL fixture — recorded .buildroot content == realpath(consuming lane),
 # so the relink must be SKIPPED (base was already built under this lane's own
 # worktree path — re-baking would be a no-op).
-N_EQ_BASE_PARENT="$(mktemp -d /tmp/test-seed-N-eq-parent-XXXXXX)"
+N_EQ_BASE_PARENT="$(_make_base N-eq)"
 N_EQ_BASE="$N_EQ_BASE_PARENT/target"
 N_EQ_LANE="$(make_isolated_lane N-eq-lane)"
-_TMPDIRS+=("$N_EQ_BASE_PARENT")
 mkdir -p "$N_EQ_BASE"
-printf 'RUSTFLAGS=\nINVOCATION=\n' > "$N_EQ_BASE_PARENT/.warm-base-meta"
 # Recorded build-worktree EQUALS the consuming lane's own realpath.
 printf '%s' "$(realpath -m "$N_EQ_LANE")" > "${N_EQ_BASE}.buildroot"
 
@@ -2047,12 +1996,10 @@ assert "N7: tests/env_probe.rs mtime == 2020 epoch (buildroot equal -> skip)" \
 # N: ABSENT fixture — NO .buildroot sidecar present at all (pre-stamp / initial
 # base). Fail-safe: relink still fires — uncertain provenance is treated the
 # same as a confirmed mismatch.
-N_ABS_BASE_PARENT="$(mktemp -d /tmp/test-seed-N-abs-parent-XXXXXX)"
+N_ABS_BASE_PARENT="$(_make_base N-abs)"
 N_ABS_BASE="$N_ABS_BASE_PARENT/target"
 N_ABS_LANE="$(make_isolated_lane N-abs-lane)"
-_TMPDIRS+=("$N_ABS_BASE_PARENT")
 mkdir -p "$N_ABS_BASE"
-printf 'RUSTFLAGS=\nINVOCATION=\n' > "$N_ABS_BASE_PARENT/.warm-base-meta"
 # No ${N_ABS_BASE}.buildroot written.
 
 mkdir -p "$N_ABS_LANE/crates/foo/tests"
@@ -2126,11 +2073,9 @@ echo ""
 echo "--- Block O: base-absent vs reflink-unsupported discrimination (task 4989) ---"
 
 # ── O1-O5: base target dir ABSENT (never created) ────────────────────────────
-O_BASE_PARENT="$(mktemp -d /tmp/test-seed-O-parent-XXXXXX)"
+O_BASE_PARENT="$(_make_base O)"
 O_BASE="$O_BASE_PARENT/target"     # NEVER created — absent base
 O_LANE="$(make_isolated_lane O-lane)"
-_TMPDIRS+=("$O_BASE_PARENT")
-printf 'RUSTFLAGS=\nINVOCATION=\n' > "$O_BASE_PARENT/.warm-base-meta"
 
 reset_calls
 RUSTFLAGS="" REIFY_WARM_LANE_INVOCATION="" \
@@ -2149,11 +2094,9 @@ assert "O5: base-absent: cp NEVER invoked (guard fires before clone)" \
     bash -c '! grep -q "^cp" "$1"' _ "$CALLS_FILE"
 
 # ── O6: base target dir is a BROKEN/DANGLING SYMLINK (removed-base scenario) ──
-O_BASE2_PARENT="$(mktemp -d /tmp/test-seed-O2-parent-XXXXXX)"
+O_BASE2_PARENT="$(_make_base O2)"
 O_BASE2="$O_BASE2_PARENT/target"
 O_LANE2="$(make_isolated_lane O-lane2)"
-_TMPDIRS+=("$O_BASE2_PARENT")
-printf 'RUSTFLAGS=\nINVOCATION=\n' > "$O_BASE2_PARENT/.warm-base-meta"
 ln -s /nonexistent/xyz "$O_BASE2"
 
 reset_calls
@@ -2166,12 +2109,10 @@ assert "O6: broken-symlink base exits 76 (same discrimination as absent dir)" \
 # Mirrors Block C's C4. Pins that a base which EXISTS but whose cp genuinely
 # fails the reflink capability check still yields the ORIGINAL "does not
 # support reflinks" message + exit 1 — the new guard must not shadow this path.
-O_BASE3_PARENT="$(mktemp -d /tmp/test-seed-O3-parent-XXXXXX)"
+O_BASE3_PARENT="$(_make_base O3)"
 O_BASE3="$O_BASE3_PARENT/target"
 O_LANE3="$(make_isolated_lane O-lane3)"
-_TMPDIRS+=("$O_BASE3_PARENT")
 mkdir -p "$O_BASE3"     # base PRESENT this time
-printf 'RUSTFLAGS=\nINVOCATION=\n' > "$O_BASE3_PARENT/.warm-base-meta"
 
 reset_calls
 RUSTFLAGS="" REIFY_WARM_LANE_INVOCATION="" REIFY_TEST_REFLINK_OK=0 \
@@ -2230,11 +2171,9 @@ echo "--- Block P: non-relocatable links-metadata path relocation (esc-5052) ---
 # touches them — relocation must rewrite the baked prefix in place instead.
 P_FOREIGN="/tmp/foreign-wt"
 
-P_BASE_PARENT="$(mktemp -d /tmp/test-seed-P-parent-XXXXXX)"
+P_BASE_PARENT="$(_make_base P)"
 P_BASE="$P_BASE_PARENT/target"
 P_LANE="$(make_isolated_lane P-lane)"
-_TMPDIRS+=("$P_BASE_PARENT")
-printf 'RUSTFLAGS=\nINVOCATION=\n' > "$P_BASE_PARENT/.warm-base-meta"
 printf '%s' "$P_FOREIGN" > "${P_BASE}.buildroot"
 
 mkdir -p "$P_BASE/debug/build/cxx-AAAA" "$P_BASE/debug/build/reify-kernel-occt-BBBB"
@@ -2287,11 +2226,9 @@ assert "P2: build/ahash-CCCC/root-output reads the lane's OUT_DIR (no FOREIGN su
 # relocation is a content rewrite: an unguarded/empty search prefix would match
 # every byte and corrupt the file, so the fail-safe direction is inverted here
 # — skip, and say so on stderr, rather than guess.
-P_ABS_BASE_PARENT="$(mktemp -d /tmp/test-seed-P-abs-parent-XXXXXX)"
+P_ABS_BASE_PARENT="$(_make_base P-abs)"
 P_ABS_BASE="$P_ABS_BASE_PARENT/target"
 P_ABS_LANE="$(make_isolated_lane P-abs-lane)"
-_TMPDIRS+=("$P_ABS_BASE_PARENT")
-printf 'RUSTFLAGS=\nINVOCATION=\n' > "$P_ABS_BASE_PARENT/.warm-base-meta"
 # Deliberately no ${P_ABS_BASE}.buildroot written.
 
 mkdir -p "$P_ABS_BASE/debug/build/cxx-AAAA"
@@ -2315,11 +2252,9 @@ assert "P-abs: stderr names the absent buildroot stamp (actionable warn)" \
 
 # P-eq: buildroot EQUALS the lane (genuine in-place build) — the baked path
 # already reflects the lane's own root, so relocation must be a pure no-op.
-P_EQ_BASE_PARENT="$(mktemp -d /tmp/test-seed-P-eq-parent-XXXXXX)"
+P_EQ_BASE_PARENT="$(_make_base P-eq)"
 P_EQ_BASE="$P_EQ_BASE_PARENT/target"
 P_EQ_LANE="$(make_isolated_lane P-eq-lane)"
-_TMPDIRS+=("$P_EQ_BASE_PARENT")
-printf 'RUSTFLAGS=\nINVOCATION=\n' > "$P_EQ_BASE_PARENT/.warm-base-meta"
 P_EQ_LANE_RP="$(realpath -m "$P_EQ_LANE")"
 printf '%s' "$P_EQ_LANE_RP" > "${P_EQ_BASE}.buildroot"
 
@@ -2349,11 +2284,9 @@ assert "P-eq: no relocation count > 0 reported on stderr" \
 # worktree root at build time). grep -qF then matches nothing on the only
 # candidate; the fix must warn instead of silently reporting a bare
 # "Relocated 0" so the drift is visible rather than reading as success.
-P_MISMATCH_BASE_PARENT="$(mktemp -d /tmp/test-seed-P-mismatch-parent-XXXXXX)"
+P_MISMATCH_BASE_PARENT="$(_make_base P-mismatch)"
 P_MISMATCH_BASE="$P_MISMATCH_BASE_PARENT/target"
 P_MISMATCH_LANE="$(make_isolated_lane P-mismatch-lane)"
-_TMPDIRS+=("$P_MISMATCH_BASE_PARENT")
-printf 'RUSTFLAGS=\nINVOCATION=\n' > "$P_MISMATCH_BASE_PARENT/.warm-base-meta"
 printf '%s' "$P_FOREIGN" > "${P_MISMATCH_BASE}.buildroot"
 
 mkdir -p "$P_MISMATCH_BASE/debug/build/cxx-AAAA"
@@ -2377,11 +2310,9 @@ assert "P-mismatch: stderr warns of the canonicalization-drift possibility (not 
 
 # P3a: --reset-in-place does NOT relocate (scope guard, mirrors Block H's H3a).
 # The relocation sweep must live entirely inside `if [ -n "$FRESH_CHECKOUT" ]`.
-P3A_BASE_PARENT="$(mktemp -d /tmp/test-seed-P3a-parent-XXXXXX)"
+P3A_BASE_PARENT="$(_make_base P3a)"
 P3A_BASE="$P3A_BASE_PARENT/target"
 P3A_LANE="$(make_isolated_lane P3a-lane)"
-_TMPDIRS+=("$P3A_BASE_PARENT")
-printf 'RUSTFLAGS=\nINVOCATION=\n' > "$P3A_BASE_PARENT/.warm-base-meta"
 printf '%s' "$P_FOREIGN" > "${P3A_BASE}.buildroot"
 
 mkdir -p "$P3A_BASE/debug/build/cxx-AAAA"
@@ -2407,13 +2338,12 @@ assert "P3a: build/cxx-AAAA/output UNCHANGED under --reset-in-place (scope guard
 #   P3c — only files NAMED output/root-output are rewritten: a `.d` depfile and
 #         a binary stub that ALSO contain the FOREIGN byte-string are left
 #         BYTE-UNCHANGED (filename-scoped match, not a content scan).
-P3BC_BASE_PARENT="$(mktemp -d /tmp/test-seed-P3bc-parent-XXXXXX)"
+P3BC_BASE_PARENT="$(_make_base P3bc)"
 P3BC_BASE="$P3BC_BASE_PARENT/target"
 P3BC_LANE="$(make_isolated_lane P3bc-lane)"
 P3BC_D_SNAPSHOT="$(mktemp /tmp/test-seed-P3bc-d-snapshot-XXXXXX)"
 P3BC_A_SNAPSHOT="$(mktemp /tmp/test-seed-P3bc-a-snapshot-XXXXXX)"
-_TMPDIRS+=("$P3BC_BASE_PARENT" "$P3BC_D_SNAPSHOT" "$P3BC_A_SNAPSHOT")
-printf 'RUSTFLAGS=\nINVOCATION=\n' > "$P3BC_BASE_PARENT/.warm-base-meta"
+_TMPDIRS+=("$P3BC_D_SNAPSHOT" "$P3BC_A_SNAPSHOT")
 printf '%s' "$P_FOREIGN" > "${P3BC_BASE}.buildroot"
 
 mkdir -p "$P3BC_BASE/debug/build/cxx-AAAA/out"
@@ -2468,10 +2398,10 @@ assert "P3c: build/cxx-AAAA/output WAS relocated in this same run (guards non-va
 #
 # Uses run_helper_real (real fixture: a non-empty <lane_dir>/target containing
 # a sentinel file) so the mv/clobber actually executes or is actually refused.
-# The held-lock scenarios use a BACKGROUNDED subshell lock-holder + the
-# _wait_for_reader_lock causal handshake (mirrors test_thin_warm_lane.sh B3),
-# not an fd inherited in this test shell, so contention is against a genuinely
-# separate process -- deterministic RED/GREEN, no fixed-sleep race.
+# The held-lock scenarios start a BACKGROUNDED subshell lock-holder through
+# _q_hold_lane_lock (below), not an fd inherited in this test shell, so
+# contention is against a genuinely separate process -- deterministic
+# RED/GREEN, no fixed-sleep race.
 #
 # Q1/Q2/Q3 (step-1/step-2). Q4 (step-3/step-4). Q5 (step-5/step-6).
 # Q5d, Q6a/Q6b (task #5223 amend, reviewer_comprehensive test-coverage
@@ -2516,30 +2446,47 @@ echo ""
 echo "--- Block Q: acquisition-time lane-lock exclusivity (--lane-lock) ---"
 
 # Shared base fixture: base with empty sidecar so RUSTFLAGS+invocation guards pass.
-Q_BASE_PARENT="$(mktemp -d /tmp/test-seed-Q-parent-XXXXXX)"
+Q_BASE_PARENT="$(_make_base Q)"
 Q_BASE="$Q_BASE_PARENT/target"
-_TMPDIRS+=("$Q_BASE_PARENT")
 mkdir -p "$Q_BASE/debug"
 echo "base artifact" > "$Q_BASE/debug/base_artifact.a"
-printf 'RUSTFLAGS=\nINVOCATION=\n' > "$Q_BASE_PARENT/.warm-base-meta"
+
+# _q_sentinel_lane <tag> — mint an isolated lane whose target/ holds a
+# sentinel file, and echo it. Subshell-safe: it registers nothing.
+_q_sentinel_lane() {
+    local lane
+    lane="$(make_isolated_lane "Q-lane-$1")" || return 1
+    mkdir -p "$lane/target"
+    echo "sentinel content" > "$lane/target/SENTINEL.txt"
+    printf '%s\n' "$lane"
+}
+
+# _q_hold_lane_lock <lane> — start a BACKGROUNDED flock -x holder on
+# ${lane}.lock and wait for its ready marker, which the holder touches only
+# after acquiring, so the lock is provably held by a separate process when this
+# returns (a fixed sleep would race the holder under load). Every Block Q holder
+# starts here, so none can drop that wait. Sets Q_HELD_LOCK (the held lock
+# file) and Q_HELD_LOCK_PID; release with _q_release_lane_lock.
+_q_hold_lane_lock() {
+    local lane="$1"
+    Q_HELD_LOCK="${lane}.lock"
+    local ready="${Q_HELD_LOCK}.ready-marker"
+    _TMPDIRS+=("$Q_HELD_LOCK" "$ready")
+    touch "$Q_HELD_LOCK"
+    ( flock -x 9 && touch "$ready" && sleep 300 ) 9>"$Q_HELD_LOCK" &
+    Q_HELD_LOCK_PID=$!
+    _BGPIDS+=("$Q_HELD_LOCK_PID")
+    holder_wait_for_marker "$ready" 150
+}
+_q_release_lane_lock() {
+    kill "$Q_HELD_LOCK_PID" 2>/dev/null || true
+    wait "$Q_HELD_LOCK_PID" 2>/dev/null || true
+}
 
 # ── Q1: lock HELD by a live consumer → --lane-lock refuses (EX_TEMPFAIL 75),
 # does NOT clobber the lane (sentinel survives), cp never invoked. ───────────
-Q_LANE1="$(make_isolated_lane Q-lane1)"
-mkdir -p "$Q_LANE1/target"
-echo "sentinel content" > "$Q_LANE1/target/SENTINEL.txt"
-
-Q_LOCK1="${Q_LANE1}.lock"
-_TMPDIRS+=("$Q_LOCK1")
-Q_READY1="${Q_LOCK1}.ready-marker"
-_TMPDIRS+=("$Q_READY1")
-touch "$Q_LOCK1"
-# Causal handshake: the subshell touches Q_READY1 AFTER acquiring flock -x, so
-# the run below only fires once the lock is provably held by this OTHER process.
-( flock -x 9 && touch "$Q_READY1" && sleep 300 ) 9>"$Q_LOCK1" &
-Q_LOCK1_PID=$!
-_BGPIDS+=("$Q_LOCK1_PID")
-_wait_for_reader_lock "$Q_READY1" 30
+Q_LANE1="$(_q_sentinel_lane 1)"
+_q_hold_lane_lock "$Q_LANE1"
 
 reset_calls
 RUSTFLAGS="" REIFY_TEST_REFLINK_OK=1 \
@@ -2555,8 +2502,7 @@ assert "Q1: sentinel file in <lane>/target still present (lane NOT clobbered)" \
 assert "Q1: cp NEVER invoked (refused before clone)" \
     bash -c '! grep -q "^cp" "$1"' _ "$CALLS_FILE"
 
-kill "$Q_LOCK1_PID" 2>/dev/null || true
-wait "$Q_LOCK1_PID" 2>/dev/null || true
+_q_release_lane_lock
 
 # ── Q2: lock FREE → --lane-lock succeeds (RC 0, stdout resolved <lane>/target,
 # target replaced from base). ─────────────────────────────────────────────────
@@ -2584,19 +2530,8 @@ assert "Q2: cp invoked with --reflink=always" \
 # task-required regression: the #5223 guard is no longer bypassable by a caller
 # that simply forgets --lane-lock (the exact esc-5214 acquire-path clobber).
 # Pairs with Q9 (queue instead of refuse under WAIT=unlimited). ───────────────
-Q_LANE3="$(make_isolated_lane Q-lane3)"
-mkdir -p "$Q_LANE3/target"
-echo "sentinel content" > "$Q_LANE3/target/SENTINEL.txt"
-
-Q_LOCK3="${Q_LANE3}.lock"
-_TMPDIRS+=("$Q_LOCK3")
-Q_READY3="${Q_LOCK3}.ready-marker"
-_TMPDIRS+=("$Q_READY3")
-touch "$Q_LOCK3"
-( flock -x 9 && touch "$Q_READY3" && sleep 300 ) 9>"$Q_LOCK3" &
-Q_LOCK3_PID=$!
-_BGPIDS+=("$Q_LOCK3_PID")
-_wait_for_reader_lock "$Q_READY3" 30
+Q_LANE3="$(_q_sentinel_lane 3)"
+_q_hold_lane_lock "$Q_LANE3"
 
 reset_calls
 RUSTFLAGS="" REIFY_TEST_REFLINK_OK=1 \
@@ -2614,8 +2549,7 @@ assert "Q3: fail-safe default: sentinel survives (lane NOT clobbered)" \
 assert "Q3: fail-safe default: cp NEVER invoked (refused before clone)" \
     bash -c '! grep -q "^cp" "$1"' _ "$CALLS_FILE"
 
-kill "$Q_LOCK3_PID" 2>/dev/null || true
-wait "$Q_LOCK3_PID" 2>/dev/null || true
+_q_release_lane_lock
 
 # ── Q4: FD-hygiene — a detached background trash-rm must NOT inherit the held
 # lane-lock FD 9, so the lock is fully released the instant seed itself exits
@@ -2781,26 +2715,15 @@ assert "Q4e: lane lock is re-acquirable immediately after the ABORTED seed exits
 # and the timeout code (124). See the --lane-lock note in
 # scripts/seed-warm-lane.sh's header.
 #
-# Q5a: lock HELD (same backgrounded flock -x holder + _wait_for_reader_lock
-# causal handshake as Q1) + WAIT=1 -> still refuses (75), but only AFTER the
-# bounded wait elapses -- i.e. it queued, it did not refuse at 0s like Q1.
+# Q5a: lock HELD (the _q_hold_lane_lock holder, as in Q1) + WAIT=1 -> still
+# refuses (75), but only AFTER the bounded wait elapses -- i.e. it queued, it
+# did not refuse at 0s like Q1.
 # SECONDS is a plain lower-bound check (-ge, not -le/-lt) so it cannot be a
 # flaky wall-clock UPPER bound (tests/infra/test_no_new_wallclock_upper_bounds.sh
 # only flags -le/-lt time comparisons; a slower CI host only ever makes an
 # elapsed-queued wait LONGER, never shorter, so -ge 1 cannot flake high).
-Q_LANE5="$(make_isolated_lane Q-lane5)"
-mkdir -p "$Q_LANE5/target"
-echo "sentinel content" > "$Q_LANE5/target/SENTINEL.txt"
-
-Q_LOCK5="${Q_LANE5}.lock"
-_TMPDIRS+=("$Q_LOCK5")
-Q_READY5="${Q_LOCK5}.ready-marker"
-_TMPDIRS+=("$Q_READY5")
-touch "$Q_LOCK5"
-( flock -x 9 && touch "$Q_READY5" && sleep 300 ) 9>"$Q_LOCK5" &
-Q_LOCK5_PID=$!
-_BGPIDS+=("$Q_LOCK5_PID")
-_wait_for_reader_lock "$Q_READY5" 30
+Q_LANE5="$(_q_sentinel_lane 5)"
+_q_hold_lane_lock "$Q_LANE5"
 
 reset_calls
 SECONDS=0
@@ -2817,8 +2740,7 @@ assert "Q5a: sentinel file in <lane>/target still present (lane NOT clobbered)" 
 assert "Q5a: cp NEVER invoked (refused before clone)" \
     bash -c '! grep -q "^cp" "$1"' _ "$CALLS_FILE"
 
-kill "$Q_LOCK5_PID" 2>/dev/null || true
-wait "$Q_LOCK5_PID" 2>/dev/null || true
+_q_release_lane_lock
 
 # Q5b: lock FREE + WAIT=1 -> succeeds exactly as Q2 (the knob only changes
 # behavior when the lock is contended; an uncontended flock -w N acquires on
@@ -2859,19 +2781,9 @@ assert "Q5c: cp NEVER invoked (rejected before any mutation)" \
 # never refuses. Exercises the bare blocking `flock 9` branch
 # (seed-warm-lane.sh's _llw_unlimited=1 path); same binding scope as Q5
 # above. Mixed-case "UnLiMiTeD" also covers the case-insensitive glob match. ──
-Q_LANE8="$(make_isolated_lane Q-lane8)"
-mkdir -p "$Q_LANE8/target"
-echo "sentinel content" > "$Q_LANE8/target/SENTINEL.txt"
-
-Q_LOCK8="${Q_LANE8}.lock"
-_TMPDIRS+=("$Q_LOCK8")
-Q_READY8="${Q_LOCK8}.ready-marker"
-_TMPDIRS+=("$Q_READY8")
-touch "$Q_LOCK8"
-( flock -x 9 && touch "$Q_READY8" && sleep 300 ) 9>"$Q_LOCK8" &
-Q_LOCK8_PID=$!
-_BGPIDS+=("$Q_LOCK8_PID")
-_wait_for_reader_lock "$Q_READY8" 30
+Q_LANE8="$(_q_sentinel_lane 8)"
+_q_hold_lane_lock "$Q_LANE8"
+Q_LOCK8="$Q_HELD_LOCK"
 
 # Run seed itself in the BACKGROUND -- with WAIT=unlimited it must block for
 # as long as the holder above lives. Completion signal is a done-marker file
@@ -2919,10 +2831,9 @@ assert "Q5d: sentinel file in <lane>/target still present while blocked (no clob
     test -f "$Q_LANE8/target/SENTINEL.txt"
 
 # Release the holder; the queued seed should now acquire the lock and run.
-kill "$Q_LOCK8_PID" 2>/dev/null || true
-wait "$Q_LOCK8_PID" 2>/dev/null || true
+_q_release_lane_lock
 
-_wait_for_reader_lock "$Q_DONE8" 30
+holder_wait_for_marker "$Q_DONE8" 150
 wait "$Q_SEED8_PID" 2>/dev/null || true
 
 Q5D_RC="$(cat "${Q_DONE8}.rc" 2>/dev/null || echo "unset")"
@@ -2948,19 +2859,8 @@ assert "Q5d: base_artifact.a IS present in <lane>/target (clone from base succee
 # (which --reset-in-place's OWN clobber guard would otherwise refuse with
 # exit 1) -> exit 75, not 1: proves the lock check runs and refuses BEFORE
 # the clobber guard gets a chance to run its own (different) refusal.
-Q_LANE9="$(make_isolated_lane Q-lane9)"
-mkdir -p "$Q_LANE9/target"
-echo "sentinel content" > "$Q_LANE9/target/SENTINEL.txt"
-
-Q_LOCK9="${Q_LANE9}.lock"
-_TMPDIRS+=("$Q_LOCK9")
-Q_READY9="${Q_LOCK9}.ready-marker"
-_TMPDIRS+=("$Q_READY9")
-touch "$Q_LOCK9"
-( flock -x 9 && touch "$Q_READY9" && sleep 300 ) 9>"$Q_LOCK9" &
-Q_LOCK9_PID=$!
-_BGPIDS+=("$Q_LOCK9_PID")
-_wait_for_reader_lock "$Q_READY9" 30
+Q_LANE9="$(_q_sentinel_lane 9)"
+_q_hold_lane_lock "$Q_LANE9"
 
 reset_calls
 RUSTFLAGS="" REIFY_TEST_REFLINK_OK=1 \
@@ -2975,8 +2875,7 @@ assert "Q6a: sentinel file in <lane>/target still present (lane NOT touched)" \
 assert "Q6a: cp NEVER invoked" \
     bash -c '! grep -q "^cp" "$1"' _ "$CALLS_FILE"
 
-kill "$Q_LOCK9_PID" 2>/dev/null || true
-wait "$Q_LOCK9_PID" 2>/dev/null || true
+_q_release_lane_lock
 
 # Q6b: lock FREE + --reset-in-place + --lane-lock, on an EMPTY lane (no
 # pre-existing target/ at all, mirroring Block E's E1 fixture) -> exit 0:
@@ -2998,24 +2897,13 @@ assert "Q6b: cp invoked with --reflink=always" \
 
 # ── Q7: --assume-lane-lock-held opt-out is HONORED — a caller that already holds
 # ${LANE_DIR}.lock passes --assume-lane-lock-held so seed SKIPS its own default
-# acquisition and does NOT self-refuse. The held-lock fixture (Q1's backgrounded
-# flock -x holder) simulates the caller's own hold; with the opt-out seed reseeds
+# acquisition and does NOT self-refuse. The held-lock fixture (_q_hold_lane_lock's
+# backgrounded flock -x holder) simulates the caller's own hold; with the opt-out seed reseeds
 # normally (RC 0, target replaced) instead of refusing (75). This is the
 # mechanism thin --reseed (FD 9) and gc reclaim (FD 8) rely on to avoid the
 # flock-non-reentrancy self-refuse under the fail-safe default. ───────────────
-Q_LANE12="$(make_isolated_lane Q-lane12)"
-mkdir -p "$Q_LANE12/target"
-echo "sentinel content" > "$Q_LANE12/target/SENTINEL.txt"
-
-Q_LOCK12="${Q_LANE12}.lock"
-_TMPDIRS+=("$Q_LOCK12")
-Q_READY12="${Q_LOCK12}.ready-marker"
-_TMPDIRS+=("$Q_READY12")
-touch "$Q_LOCK12"
-( flock -x 9 && touch "$Q_READY12" && sleep 300 ) 9>"$Q_LOCK12" &
-Q_LOCK12_PID=$!
-_BGPIDS+=("$Q_LOCK12_PID")
-_wait_for_reader_lock "$Q_READY12" 30
+Q_LANE12="$(_q_sentinel_lane 12)"
+_q_hold_lane_lock "$Q_LANE12"
 
 reset_calls
 RUSTFLAGS="" REIFY_TEST_REFLINK_OK=1 \
@@ -3032,8 +2920,7 @@ assert "Q7: base_artifact.a present in <lane>/target (clone from base succeeded)
 assert "Q7: cp invoked with --reflink=always" \
     bash -c 'grep "^cp" "$1" | grep -q -- "--reflink=always"' _ "$CALLS_FILE"
 
-kill "$Q_LOCK12_PID" 2>/dev/null || true
-wait "$Q_LOCK12_PID" 2>/dev/null || true
+_q_release_lane_lock
 
 # ── Q7b (task #5705): --assume-lane-lock-held must leave the CALLER's lock
 # ALONE. seed now drops its lane lock with an explicit `flock -u 9` before
@@ -3126,19 +3013,9 @@ assert "Q8: cp NEVER invoked (rejected before any mutation)" \
 # pin "refuse OR queue rather than clobber" for the no-`--lane-lock` acquire path
 # (the esc-5214 regression). Mirrors Q5d's backgrounded-seed + done-marker
 # pattern, but WITHOUT --lane-lock (the lock is now default-on). ──────────────
-Q_LANE11="$(make_isolated_lane Q-lane11)"
-mkdir -p "$Q_LANE11/target"
-echo "sentinel content" > "$Q_LANE11/target/SENTINEL.txt"
-
-Q_LOCK11="${Q_LANE11}.lock"
-_TMPDIRS+=("$Q_LOCK11")
-Q_READY11="${Q_LOCK11}.ready-marker"
-_TMPDIRS+=("$Q_READY11")
-touch "$Q_LOCK11"
-( flock -x 9 && touch "$Q_READY11" && sleep 300 ) 9>"$Q_LOCK11" &
-Q_LOCK11_PID=$!
-_BGPIDS+=("$Q_LOCK11_PID")
-_wait_for_reader_lock "$Q_READY11" 30
+Q_LANE11="$(_q_sentinel_lane 11)"
+_q_hold_lane_lock "$Q_LANE11"
+Q_LOCK11="$Q_HELD_LOCK"
 
 # Run seed in the BACKGROUND -- with WAIT=unlimited and the lock held it must
 # block until the holder below is killed. Completion signal is a done-marker
@@ -3173,10 +3050,9 @@ assert "Q9: sentinel survives while blocked (no clobber yet)" \
     test -f "$Q_LANE11/target/SENTINEL.txt"
 
 # Release the holder; the queued seed should now acquire the lock and reseed.
-kill "$Q_LOCK11_PID" 2>/dev/null || true
-wait "$Q_LOCK11_PID" 2>/dev/null || true
+_q_release_lane_lock
 
-_wait_for_reader_lock "$Q_DONE11" 30
+holder_wait_for_marker "$Q_DONE11" 150
 wait "$Q_SEED11_PID" 2>/dev/null || true
 
 Q9_RC="$(cat "${Q_DONE11}.rc" 2>/dev/null || echo "unset")"
@@ -3203,25 +3079,15 @@ assert "Q9: base_artifact.a present in <lane>/target (clone from base succeeded)
 # Q6a/Q6b exercise reset-in-place WITH --lane-lock, and
 # E1/H3a exercise reset-in-place with NO held lock — so a leak of the default-on
 # acquire into reset-in-place would silently pass every case above. Q10 pins it
-# directly: a live consumer HOLDS ${LANE}.lock (Q7's backgrounded flock -x holder
-# fixture) and seed runs --reset-in-place WITHOUT --lane-lock/--assume-lane-lock-held
+# directly: a live consumer HOLDS ${LANE}.lock (_q_hold_lane_lock's backgrounded
+# flock -x holder) and seed runs --reset-in-place WITHOUT --lane-lock/--assume-lane-lock-held
 # on an EMPTY lane (Q6b's success-path fixture — reset-in-place refuses a
 # non-empty target). Because reset-in-place does NOT default-acquire, the held
 # lock is simply ignored and seed proceeds (RC 0, cp ran); if the default acquire
 # leaked into reset-in-place this would instead refuse with exit 75. ───────────
 Q_LANE14="$(make_isolated_lane Q-lane14)"
 
-Q_LOCK14="${Q_LANE14}.lock"
-_TMPDIRS+=("$Q_LOCK14")
-Q_READY14="${Q_LOCK14}.ready-marker"
-_TMPDIRS+=("$Q_READY14")
-touch "$Q_LOCK14"
-# Same causal handshake as Q1/Q7: the holder touches Q_READY14 only AFTER
-# acquiring flock -x, so the run below fires with the lock provably held.
-( flock -x 9 && touch "$Q_READY14" && sleep 300 ) 9>"$Q_LOCK14" &
-Q_LOCK14_PID=$!
-_BGPIDS+=("$Q_LOCK14_PID")
-_wait_for_reader_lock "$Q_READY14" 30
+_q_hold_lane_lock "$Q_LANE14"
 
 reset_calls
 RUSTFLAGS="" REIFY_TEST_REFLINK_OK=1 \
@@ -3238,8 +3104,7 @@ assert "Q10: base_artifact.a present in <lane>/target (reset-in-place clone from
 assert "Q10: cp invoked with --reflink=always (reset-in-place proceeded, not refused)" \
     bash -c 'grep "^cp" "$1" | grep -q -- "--reflink=always"' _ "$CALLS_FILE"
 
-kill "$Q_LOCK14_PID" 2>/dev/null || true
-wait "$Q_LOCK14_PID" 2>/dev/null || true
+_q_release_lane_lock
 
 # ── Q11: --distinct-lock-refusal-rc — the lane-lock refusal gets its OWN exit
 # code, distinct from EX_TEMPFAIL 75 (task 5568). ───────────────────────────
@@ -3258,39 +3123,11 @@ Q11_FLAG="--distinct-lock-refusal-rc"
 # non-vacuity control (the token must be ABSENT on a success run).
 Q_CONTENDED_TOKEN="LANE_LOCK_CONTENDED"
 
-# _q_hold_lane_lock <tag> — mint an isolated lane carrying a sentinel file,
-# start a BACKGROUNDED flock -x holder on ${LANE}.lock, and block on the
-# _wait_for_reader_lock causal handshake so the lock is provably held before
-# returning (a fixed sleep would race the holder under load). Contention is
-# therefore against a genuinely separate process, as in Q1. Sets Q_HELD_LANE /
-# Q_HELD_LOCK_PID; release with _q_release_lane_lock.
-#
-# Factored because Q11/Q12/Q13 need EIGHT near-identical contended fixtures,
-# and hand-copying the holder block is exactly where a dropped
-# _wait_for_reader_lock turns into a flaky test.
-_q_hold_lane_lock() {
-    local tag="$1"
-    Q_HELD_LANE="$(make_isolated_lane "Q-lane-$tag")"
-    mkdir -p "$Q_HELD_LANE/target"
-    echo "sentinel content" > "$Q_HELD_LANE/target/SENTINEL.txt"
-    local lock="${Q_HELD_LANE}.lock"
-    local ready="${lock}.ready-marker"
-    _TMPDIRS+=("$lock" "$ready")
-    touch "$lock"
-    ( flock -x 9 && touch "$ready" && sleep 300 ) 9>"$lock" &
-    Q_HELD_LOCK_PID=$!
-    _BGPIDS+=("$Q_HELD_LOCK_PID")
-    _wait_for_reader_lock "$ready" 30
-}
-_q_release_lane_lock() {
-    kill "$Q_HELD_LOCK_PID" 2>/dev/null || true
-    wait "$Q_HELD_LOCK_PID" 2>/dev/null || true
-}
-
 # Q11a: lock HELD + the flag → 77, and the refusal is otherwise IDENTICAL to
 # Q1 (fail-closed stdout, lane not clobbered, no clone attempted). The flag
 # selects a code; it must not weaken the guard the code reports.
-_q_hold_lane_lock q11a
+Q_HELD_LANE="$(_q_sentinel_lane q11a)"
+_q_hold_lane_lock "$Q_HELD_LANE"
 reset_calls
 RUSTFLAGS="" REIFY_TEST_REFLINK_OK=1 \
     run_helper_real "$Q_BASE" "$Q_HELD_LANE" --fresh-checkout --lane-lock "$Q11_FLAG"
@@ -3311,7 +3148,8 @@ _q_release_lane_lock
 # what makes either landing order safe. Read as a differential against Q11a,
 # it also proves the flag is the SOLE cause of the rc change (nothing else in
 # this invocation differs).
-_q_hold_lane_lock q11b
+Q_HELD_LANE="$(_q_sentinel_lane q11b)"
+_q_hold_lane_lock "$Q_HELD_LANE"
 reset_calls
 RUSTFLAGS="" REIFY_TEST_REFLINK_OK=1 \
     run_helper_real "$Q_BASE" "$Q_HELD_LANE" --fresh-checkout --lane-lock
@@ -3364,7 +3202,8 @@ assert "Q11c: NON-VACUITY for Q13 — the $Q_CONTENDED_TOKEN token is ABSENT on 
 # NOT a usage error (exit 2) and NOT a refusal (75/77): exit 0. The holder is
 # BACKGROUNDED (Q7's shape), so seed does not inherit FD 9 — and
 # --assume-lane-lock-held makes seed skip its own acquire anyway.
-_q_hold_lane_lock q11d
+Q_HELD_LANE="$(_q_sentinel_lane q11d)"
+_q_hold_lane_lock "$Q_HELD_LANE"
 reset_calls
 RUSTFLAGS="" REIFY_TEST_REFLINK_OK=1 \
     run_helper_real "$Q_BASE" "$Q_HELD_LANE" --fresh-checkout --assume-lane-lock-held "$Q11_FLAG"
@@ -3381,8 +3220,7 @@ _q_release_lane_lock
 # positionals and the seed mode flags (exit 2). The riskiest of the inert
 # paths: a future "record-base mode: seed-only flags are invalid here"
 # tightening would convert an unconditional DF invocation into a hard fault.
-Q11E_PARENT="$(mktemp -d /tmp/test-seed-Q-q11e-XXXXXX)"
-_TMPDIRS+=("$Q11E_PARENT")
+Q11E_PARENT="$(_make_base Q-q11e --no-sidecar)"
 mkdir -p "$Q11E_PARENT/target"
 
 reset_calls
@@ -3420,7 +3258,8 @@ assert "Q11f: WAIT=unlimited + the flag → STDOUT is exactly <lane_dir>/target"
 # because a slower host only ever makes an elapsed queued wait LONGER.
 # (tests/infra/test_no_new_wallclock_upper_bounds.sh flags -le/-lt time
 # comparisons for exactly this reason — same idiom and rationale as Q5a.)
-_q_hold_lane_lock q12a
+Q_HELD_LANE="$(_q_sentinel_lane q12a)"
+_q_hold_lane_lock "$Q_HELD_LANE"
 reset_calls
 SECONDS=0
 RUSTFLAGS="" REIFY_TEST_REFLINK_OK=1 REIFY_WARM_LANE_LANE_LOCK_WAIT=1 \
@@ -3440,7 +3279,8 @@ _q_release_lane_lock
 # Q12b: COMPAT PIN for the queue arm — same fixture, same WAIT=1, flag ABSENT
 # → 75 unchanged. Q11b's guarantee, extended to the second refusal arm: both
 # arms must keep today's default so an unpatched dark-factory is unaffected.
-_q_hold_lane_lock q12b
+Q_HELD_LANE="$(_q_sentinel_lane q12b)"
+_q_hold_lane_lock "$Q_HELD_LANE"
 reset_calls
 RUSTFLAGS="" REIFY_TEST_REFLINK_OK=1 REIFY_WARM_LANE_LANE_LOCK_WAIT=1 \
     run_helper_real "$Q_BASE" "$Q_HELD_LANE" --fresh-checkout --lane-lock
@@ -3466,7 +3306,8 @@ _q_release_lane_lock
 # Q13a: flock -n refusal, flag ABSENT → the token is present. This is the case
 # that matters most: it is the UNPATCHED-FLEET configuration, where the rc is
 # still the ambiguous 75 and the token is the ONLY discriminant.
-_q_hold_lane_lock q13a
+Q_HELD_LANE="$(_q_sentinel_lane q13a)"
+_q_hold_lane_lock "$Q_HELD_LANE"
 reset_calls
 RUSTFLAGS="" REIFY_TEST_REFLINK_OK=1 \
     run_helper_real "$Q_BASE" "$Q_HELD_LANE" --fresh-checkout --lane-lock
@@ -3477,7 +3318,8 @@ _q_release_lane_lock
 
 # Q13b: flock -w timeout refusal, flag ABSENT → the SAME token, so one grep
 # catches both arms despite their divergent prose.
-_q_hold_lane_lock q13b
+Q_HELD_LANE="$(_q_sentinel_lane q13b)"
+_q_hold_lane_lock "$Q_HELD_LANE"
 reset_calls
 RUSTFLAGS="" REIFY_TEST_REFLINK_OK=1 REIFY_WARM_LANE_LANE_LOCK_WAIT=1 \
     run_helper_real "$Q_BASE" "$Q_HELD_LANE" --fresh-checkout --lane-lock
@@ -3489,7 +3331,8 @@ _q_release_lane_lock
 # Q13c: both arms WITH the flag → the token is STILL present, i.e. it is
 # unconditional rather than an artifact of the new code path. (The rc under
 # the flag is Q11a's/Q12a's contract, not re-asserted here.)
-_q_hold_lane_lock q13c1
+Q_HELD_LANE="$(_q_sentinel_lane q13c1)"
+_q_hold_lane_lock "$Q_HELD_LANE"
 reset_calls
 RUSTFLAGS="" REIFY_TEST_REFLINK_OK=1 \
     run_helper_real "$Q_BASE" "$Q_HELD_LANE" --fresh-checkout --lane-lock "$Q11_FLAG"
@@ -3498,7 +3341,8 @@ assert "Q13c: flock -n refusal WITH the flag → the $Q_CONTENDED_TOKEN token is
     bash -c 'printf "%s\n" "$2" | grep -q "$1"' _ "$Q_CONTENDED_TOKEN" "$ERR_OUT"
 _q_release_lane_lock
 
-_q_hold_lane_lock q13c2
+Q_HELD_LANE="$(_q_sentinel_lane q13c2)"
+_q_hold_lane_lock "$Q_HELD_LANE"
 reset_calls
 RUSTFLAGS="" REIFY_TEST_REFLINK_OK=1 REIFY_WARM_LANE_LANE_LOCK_WAIT=1 \
     run_helper_real "$Q_BASE" "$Q_HELD_LANE" --fresh-checkout --lane-lock "$Q11_FLAG"
@@ -3518,20 +3362,15 @@ _q_release_lane_lock
 # mtime. The normative statement, the measured cargo repro behind it, and the
 # operator remedy live in ONE place — docs/prds/warm-lane-pool-cow-seeding.md
 # §9.5 inv.12 — deliberately NOT restated here (G7 no-lockstep-duplication).
-#
-#   Placed BEFORE Block R deliberately: per Block R's ordering note, a block
-#   appended after R2/R5 gets no shared-trash-litter coverage from R1.
 # ─────────────────────────────────────────────────────────────────────────────
 echo ""
 echo "--- Block S: relocation sweep preserves build-script freshness refs (task 5630) ---"
 
 S_FOREIGN="/tmp/foreign-buildroot-S5630"
 
-S_BASE_PARENT="$(mktemp -d /tmp/test-seed-S-parent-XXXXXX)"
+S_BASE_PARENT="$(_make_base S)"
 S_BASE="$S_BASE_PARENT/target"
 S_LANE="$(make_isolated_lane S-lane)"
-_TMPDIRS+=("$S_BASE_PARENT")
-printf 'RUSTFLAGS=\nINVOCATION=\n' > "$S_BASE_PARENT/.warm-base-meta"
 printf '%s' "$S_FOREIGN" > "${S_BASE}.buildroot"
 
 # A `cc`/`cxx_build`-shaped build dir: `output` carries an OUT_DIR-absolute
@@ -3605,21 +3444,17 @@ assert "S1c: rewritten root-output KEEPS its pre-sed mtime to the NANOSECOND ($S
 _s_make_fixture() {
     # <prefix> <output_touch_stamp> — echoes "<base>|<lane>|<delta_path>".
     #
-    # The base parent is minted via make_isolated_lane (i.e. under $_LANE_ROOT),
-    # NOT bare /tmp, for the SUBSHELL reason documented above _LANE_ROOT: every
-    # call site reads this function's stdout via command substitution
+    # The base parent (_make_base) and the lane (make_isolated_lane) are both
+    # minted under $_LANE_ROOT, NOT bare /tmp: every call site reads this
+    # function's stdout via command substitution
     # (IFS='|' read ... <<< "$(_s_make_fixture ...)"), so a `_TMPDIRS+=(...)`
-    # here would be silently discarded when the subshell exits and every base
-    # parent would leak into bare /tmp — measured litter, the same hazard tasks
-    # 5590/5609 hardened the rest of this file against (and the same resolution
-    # I_SC_BASE_PARENT uses at ~L1140). Anchoring on $_LANE_ROOT, which is
-    # already ONE _TMPDIRS entry reclaimed by the cleanup() EXIT trap, needs no
-    # registration from inside the subshell at all.
+    # here would be silently discarded when the subshell exits. Both
+    # constructors register nothing; the root, one _TMPDIRS entry reclaimed by
+    # the cleanup() EXIT trap, reclaims them.
     local prefix="$1" stamp="$2" parent base lane delta
-    parent="$(make_isolated_lane "$prefix-base")"
+    parent="$(_make_base "$prefix")"
     base="$parent/target"
     lane="$(make_isolated_lane "$prefix-lane")"
-    printf 'RUSTFLAGS=\nINVOCATION=\n' > "$parent/.warm-base-meta"
     printf '%s' "$S_FOREIGN" > "${base}.buildroot"
     mkdir -p "$base/debug/build/fakecc-1111"
     cat > "$base/debug/build/fakecc-1111/output" <<EOF
@@ -3752,14 +3587,12 @@ assert "S2f: sub-second abort names BOTH the output and the delta path on [error
 # gate and keeps asserting the accept path unchanged. That makes S3a/S3b the
 # below-threshold CONTROL for Block U's U1; see Block U for the refusal arms.
 # ─────────────────────────────────────────────────────────────────────────────
-S3_BASE_PARENT="$(mktemp -d /tmp/test-seed-S3-parent-XXXXXX)"
-S3_BASE="$S3_BASE_PARENT/target"
-S3_LANE="$(make_isolated_lane S3-lane)"
-_TMPDIRS+=("$S3_BASE_PARENT")
 # Sidecar deliberately carries NO BASE_COMMIT line; no ${S3_BASE}.basecommit
 # stamp is written; and no --base-commit flag is passed below. All three tiers
 # resolve empty.
-printf 'RUSTFLAGS=\nINVOCATION=\n' > "$S3_BASE_PARENT/.warm-base-meta"
+S3_BASE_PARENT="$(_make_base S3)"
+S3_BASE="$S3_BASE_PARENT/target"
+S3_LANE="$(make_isolated_lane S3-lane)"
 mkdir -p "$S3_BASE/debug"
 echo "artifact" > "$S3_BASE/debug/artifact.a"
 mkdir -p "$S3_LANE/src"
@@ -3804,12 +3637,6 @@ assert "S3b: tracked source still carries the 2020-01-01 bulk stamp ($EPOCH_2020
 # intermittent I14g / M-setup failure mode (see the causal waits added ahead
 # of each, above, per the #5633 code review).
 #
-# Placement note: inserted AFTER Block S and BEFORE Block R (not appended at
-# EOF). Block R's own ordering note below states that a block appended AFTER
-# Block R gets no R1 shared-trash / R3 bare-/tmp detector coverage unless it
-# re-asserts them itself — inserting here keeps this block's run_helper_real
-# call inside the existing sweep, with no duplicated checker.
-#
 # T2 (code review amendment): an earlier revision of this block also carried
 # a "T2" assertion that reused this fixture to re-prove the same trash-
 # survives-the-detached-rm property, purely within Block T. Once I14g and
@@ -3826,12 +3653,10 @@ echo "--- Block T: run_helper_real stub-dir lifetime guard (task #5633) ---"
 # artifact + .warm-base-meta, and a lane with a NON-EMPTY target so seed
 # takes the rename-to-trash path and REIFY_TEST_PIN_RESEED_TRASH has
 # something to pin.
-T_BASE_PARENT="$(mktemp -d /tmp/test-seed-T-parent-XXXXXX)"
+T_BASE_PARENT="$(_make_base T)"
 T_BASE="$T_BASE_PARENT/target"
-_TMPDIRS+=("$T_BASE_PARENT")
 mkdir -p "$T_BASE/debug"
 echo "base artifact" > "$T_BASE/debug/base_artifact.a"
-printf 'RUSTFLAGS=\nINVOCATION=\n' > "$T_BASE_PARENT/.warm-base-meta"
 
 T_LANE="$(make_isolated_lane T-lane)"
 mkdir -p "$T_LANE/src"
@@ -4027,10 +3852,6 @@ assert "T4b: counterfactual control — the SAME detached grandchild whose stub 
 # knob's exact-"1" contract; U4/U4b/U4c straddle `absent` vs `present but
 # empty` in the refusal's per-tier attribution, with U4b/U4d straddling the
 # .basecommit trailing-whitespace trim that the same distinction rests on.
-#
-#   Placed AFTER the task-#5633 Block T and BEFORE Block R, for the same reason
-#   Block S is: per Block R's ordering note, a block appended after R2/R5 gets
-#   no shared-trash-litter coverage from R1.
 # ─────────────────────────────────────────────────────────────────────────────
 echo ""
 echo "--- Block U: no delta-touch base ⇒ seed refuses (task 5632) ---"
@@ -4039,9 +3860,9 @@ _u_make_fixture() {
     # <prefix> <with_fingerprint:0|1> [fingerprint_parent_relpath] —
     # echoes "<base>|<lane>".
     #
-    # Base parent and lane are BOTH minted via make_isolated_lane (i.e. under
-    # $_LANE_ROOT), NOT bare /tmp, for the SUBSHELL reason documented above
-    # _s_make_fixture and _LANE_ROOT: every call site reads this function's
+    # Base parent and lane are BOTH minted under $_LANE_ROOT (by _make_base and
+    # make_isolated_lane), NOT bare /tmp, for the SUBSHELL reason documented
+    # above _s_make_fixture: every call site reads this function's
     # stdout via command substitution, so a `_TMPDIRS+=(...)` here would be
     # silently discarded when the subshell exits and every base parent would
     # leak into bare /tmp.
@@ -4051,13 +3872,13 @@ _u_make_fixture() {
     # drive the guard's -maxdepth 3 bound from both sides; nothing else should
     # need it.
     local prefix="$1" with_fingerprint="$2" fp_parent="${3:-debug}" parent base lane
-    parent="$(make_isolated_lane "$prefix-base")"
+    # All three base-resolution tiers deliberately empty: _make_base's default
+    # sidecar carries NO BASE_COMMIT line, no ${base}.basecommit stamp is
+    # written, and no --base-commit flag is passed (except by U2, which is the
+    # discriminator).
+    parent="$(_make_base "$prefix")"
     base="$parent/target"
     lane="$(make_isolated_lane "$prefix-lane")"
-    # All three base-resolution tiers deliberately empty: the sidecar carries NO
-    # BASE_COMMIT line, no ${base}.basecommit stamp is written, and no
-    # --base-commit flag is passed (except by U2, which is the discriminator).
-    printf 'RUSTFLAGS=\nINVOCATION=\n' > "$parent/.warm-base-meta"
     mkdir -p "$base/debug"
     echo "artifact" > "$base/debug/artifact.a"
     # ORDERING WITNESS for the guard's documented call position (before the
@@ -4568,12 +4389,10 @@ echo "--- Block V: detached trash-rm holds no caller FD (task #6219) ---"
 # first invocation, target/ holds the freshly cloned base content, which is
 # itself non-empty, so the second invocation takes the same rename-to-trash
 # path again.
-V_BASE_PARENT="$(mktemp -d /tmp/test-seed-V-parent-XXXXXX)"
+V_BASE_PARENT="$(_make_base V)"
 V_BASE="$V_BASE_PARENT/target"
-_TMPDIRS+=("$V_BASE_PARENT")
 mkdir -p "$V_BASE/debug"
 echo "base artifact" > "$V_BASE/debug/base_artifact.a"
-printf 'RUSTFLAGS=\nINVOCATION=\n' > "$V_BASE_PARENT/.warm-base-meta"
 
 V_LANE="$(make_isolated_lane V-lane)"
 mkdir -p "$V_LANE/target"
@@ -5381,14 +5200,10 @@ assert "V18-sensitivity: the pre-amendment spelling still closed fd 7, so the tw
 # run on the host. R0 pins the contract of the `make_isolated_lane <prefix>`
 # helper introduced to fix this; later sub-blocks verify the fix itself.
 #
-# Ordering note (task 5590 amend): R1/R3/R4 assert ONCE, before R2/R5 run.
-# R2 and R5 both transiently mutate _SHARED_TRASH_DIR/_TRASH_HITS_FILE and
-# restore/clear them when done, so by the end of this block the detector
-# state is back to a clean slate — but R1 does NOT re-run against it. A new
-# block appended AFTER Block R that calls run_helper/run_helper_real gets no
-# shared-trash-litter coverage unless it is inserted BEFORE R2 (so the
-# existing R1 assert still covers it) or it re-asserts
-# _assert_no_shared_trash_use itself after R5.
+# The suite-wide detectors R1, R3 and R6 are end-of-suite finalizers,
+# registered right after the lane-log init near the top of this file, so block
+# placement cannot matter. The positive controls R2, R5 and R8 record into
+# private hit logs, and R9 proves the suite's own evidence survives them.
 # ─────────────────────────────────────────────────────────────────────────────
 echo ""
 echo "--- Block R: lane isolation guards ---"
@@ -5415,47 +5230,6 @@ assert "R0e: dirname(<lane>)/.reseed-trash does not already exist (run-private)"
 assert "R0f: returned path is nested under the per-run lane root (_LANE_ROOT), which the EXIT trap reclaims" \
     bash -c '[ -n "$1" ] && [ -n "$2" ] || exit 1; case "$1" in "$2"/*) exit 0 ;; *) exit 1 ;; esac' _ "$R0_LANE_A" "${_LANE_ROOT:-}"
 
-# ── R1: runtime detector — no seed invocation in this whole suite may write
-# into the machine-shared /tmp/.reseed-trash. Fed by _note_shared_trash_use,
-# called from inside run_helper/run_helper_real after every invocation
-# throughout the file, so this observes every prior Block's fixtures too.
-# State is file-backed (see _TRASH_HITS_FILE above) so appends made from
-# inside a backgrounded subshell (Q5d/Q9) are not silently discarded. The
-# checker itself is _assert_no_shared_trash_use, promoted into
-# tests/infra/test_helpers.sh (task 5612) and pinned to that home by R7. ────
-assert "R1: no seed invocation in this suite wrote into the machine-shared $_SHARED_TRASH_DIR" \
-    _assert_no_shared_trash_use
-
-# ── R3: structural guard — every run_helper_real lane dir had a private
-# parent, never bare /tmp. Fed by _note_real_lane, called at the top of
-# run_helper_real for every one of its call sites, which logs EVERY lane
-# unconditionally — the bare-/tmp filtering happens here, reading the
-# file-backed log line by line (this checker runs in the main shell via
-# `assert`'s no-subshell "$@" invocation, so a local array is safe here even
-# though the recorder itself cannot use one).
-#
-# _assert_no_bare_tmp_lanes <log-file> <label>: parameterized (task 5609) so
-# R6 below can share this ONE implementation for run_helper's lanes instead
-# of a near-duplicate checker — <label> names the call convention in the
-# offender message (e.g. "run_helper_real" here, "run_helper" for R6). ─────
-_assert_no_bare_tmp_lanes() {
-    local log="$1" label="$2"
-    local lane
-    local offenders=()
-    while IFS= read -r lane; do
-        [ -n "$lane" ] || continue
-        case "$lane" in
-            /*) [ "$(dirname "$lane")" = "/tmp" ] && offenders+=("$lane") ;;
-        esac
-    done < "$log"
-    [ "${#offenders[@]}" -eq 0 ] && return 0
-    printf '%s lane dir was bare /tmp (no private parent): %s\n' \
-        "$label" "${offenders[@]}"
-    return 1
-}
-assert "R3: every run_helper_real lane dir had a private parent (never bare /tmp)" \
-    _assert_no_bare_tmp_lanes "$_REAL_LANES_FILE" "run_helper_real"
-
 # ── R4: end-to-end coverage — the structural detector must have observed the
 # two run_helper_real invocations made from inside a backgrounded ( ... ) &
 # subshell: Q5d's Q_LANE8 and Q9's Q_LANE11. These are the ONLY two such
@@ -5474,20 +5248,8 @@ assert "R3: every run_helper_real lane dir had a private parent (never bare /tmp
 assert "R4: the structural detector observed the run_helper_real invocations made from inside a backgrounded subshell (Q5d/Q9)" \
     bash -c 'grep -Fxq -- "$2" "$1" && grep -Fxq -- "$3" "$1"' _ "${_REAL_LANES_FILE:-/nonexistent}" "$Q_LANE8" "$Q_LANE11"
 
-# ── R6: regression guard — no run_helper (as opposed to run_helper_real)
-# lane arg was bare /tmp either (task 5609). This pays off the follow-up the
-# _note_real_lane comment above used to defer: run_helper's call sites are
-# NOT uniformly <base> <lane> [flags...] (4 are flag-first with no lane arg
-# at all), so wiring this in safely required auditing every call site's
-# positional shape first — see _note_helper_lane's own comment for that
-# audit. Shares the SAME _assert_no_bare_tmp_lanes checker R3 uses above,
-# parameterized by <log-file, label> so R3 and R6 are one implementation,
-# two callers, rather than a near-duplicate checker. ────────────────────────
-assert "R6: no run_helper lane arg was bare /tmp" \
-    _assert_no_bare_tmp_lanes "${_HELPER_LANES_FILE:-/nonexistent}" "run_helper"
-
 # ── R6a: coverage signal for R6, mirroring R4's role for R3 — proves
-# _note_helper_lane is actually wired in and recording, so R6 above cannot
+# _note_helper_lane is actually wired in and recording, so the R6 finalizer cannot
 # pass vacuously forever against an empty log. Checks for I_SC_BASE_PARENT
 # specifically: task 5609's own I11-I12 fixture (the lane this whole task
 # migrated off bare /tmp), which is a plain run_helper call and so must have
@@ -5544,10 +5306,7 @@ assert "R6b: _assert_no_bare_tmp_lanes flags a bare-/tmp entry in a mixed log as
 # this reads the ACTIVE definition's provenance straight out of the shell.
 # A source-grep would go stale the moment the helper is mentioned in a comment
 # or a heredoc; this cannot. The prior extdebug setting is restored so no later
-# assert's behaviour changes.
-#
-# Placed here with the other structural guards, BEFORE R2/R5 mutate detector
-# state (see the ordering note at the head of Block R). ──────────────────────
+# assert's behaviour changes. ──────────────────────────────────────────────
 _assert_defined_in_test_helpers() {
     local fn="$1" src extdebug_was=off
     if shopt -q extdebug; then extdebug_was=on; fi
@@ -5563,21 +5322,47 @@ _assert_defined_in_test_helpers() {
         "$fn" "${src:-<undefined>}"
     return 1
 }
-for _r7_fn in make_isolated_lane _note_shared_trash_use _assert_no_shared_trash_use; do
+for _r7_fn in make_isolated_lane _make_base _note_shared_trash_use _assert_no_shared_trash_use; do
     assert "R7: the active $_r7_fn definition comes from tests/infra/test_helpers.sh (no local duplicate shadows the promoted helper)" \
         _assert_defined_in_test_helpers "$_r7_fn"
 done
 
-# ── R2: positive control for R1 — proves the detector actually fires on a
-# real rename, so R1 cannot silently pass forever if seed's rename message is
+# ── The positive controls R2, R5 and R8 record into a control-private hits log.
+# _redirect_trash_hits <file> empties <file> and points the shared-trash
+# recorder at it; _restore_trash_hits points the recorder back at the suite's
+# own log FROM THE SAVED COPY. The suite's log is never truncated, so the
+# end-of-suite detector still sees every block's evidence. Redirects do not
+# nest: a second redirect before the restore would lose the saved copy. ──────
+_redirect_trash_hits() {
+    if [ -n "${_TRASH_HITS_FILE_SAVED:-}" ]; then
+        echo "ERROR: _redirect_trash_hits: already redirected to $_TRASH_HITS_FILE" >&2
+        return 1
+    fi
+    : > "$1"
+    _TRASH_HITS_FILE_SAVED="$_TRASH_HITS_FILE"
+    _TRASH_HITS_FILE="$1"
+}
+_restore_trash_hits() {
+    _TRASH_HITS_FILE="${_TRASH_HITS_FILE_SAVED:?_restore_trash_hits: no redirect to restore}"
+    _TRASH_HITS_FILE_SAVED=""
+}
+
+# ── R9 setup: a record appended to the suite's own hits log BEFORE the R2/R5/R8
+# positive controls must survive them, or the shared-trash detector would see
+# nothing recorded by the blocks before Block R. Asserted after R8. ──────────
+printf '%s\n' "R9-preservation-probe" >> "$_TRASH_HITS_FILE"
+R9_HITS_FILE="$_TRASH_HITS_FILE"
+
+# ── R2: positive control for R1, the shared-trash finalizer — proves the
+# detector actually fires on a real rename, so R1 cannot silently pass forever
+# if seed's rename message is
 # ever reworded or moved. Redirects _SHARED_TRASH_DIR to an isolated lane's
 # OWN private sibling .reseed-trash for one real seed run (rather than
 # deliberately littering the real shared path once per suite run). ─────────
-R2_BASE_PARENT="$(make_isolated_lane R2-base)"
+R2_BASE_PARENT="$(_make_base R2)"
 R2_BASE="$R2_BASE_PARENT/target"
 mkdir -p "$R2_BASE/debug"
 echo "base artifact" > "$R2_BASE/debug/base_artifact.a"
-printf 'RUSTFLAGS=\nINVOCATION=\n' > "$R2_BASE_PARENT/.warm-base-meta"
 
 R2_LANE="$(make_isolated_lane R2-poscontrol)"
 mkdir -p "$R2_LANE/target"
@@ -5593,7 +5378,8 @@ echo "stale artifact" > "$R2_LANE/target/stale.a"
 # match against a path seed never actually produces.
 _SHARED_TRASH_DIR_SAVED="$_SHARED_TRASH_DIR"
 _SHARED_TRASH_DIR="$(dirname "$R2_LANE")/.reseed-trash"
-: > "$_TRASH_HITS_FILE"
+R2_HITS="$_LANE_ROOT/.r2-hits"
+_redirect_trash_hits "$R2_HITS"
 
 reset_calls
 RUSTFLAGS="" REIFY_TEST_REFLINK_OK=1 \
@@ -5602,13 +5388,12 @@ RUSTFLAGS="" REIFY_TEST_REFLINK_OK=1 \
 assert "R2: positive control: redirected-trash seed run exits 0" \
     test "$RC" -eq 0
 assert "R2: positive control: detector recorded exactly one hit against the redirected trash dir" \
-    test "$(wc -l < "$_TRASH_HITS_FILE")" -eq 1
+    test "$(wc -l < "$R2_HITS")" -eq 1
 
-# Restore the real shared-path target and clear the positive-control hit
-# before R1 (already asserted above) or any later block could see it. Restore
-# FROM THE SAVED COPY, not a re-typed literal — see the save above.
+# Restore the real shared-path target and the suite's own hits log FROM THE
+# SAVED COPIES, not re-typed literals — see the save above.
 _SHARED_TRASH_DIR="$_SHARED_TRASH_DIR_SAVED"
-: > "$_TRASH_HITS_FILE"
+_restore_trash_hits
 
 # ── R5: mechanism guard — a recorder append made from inside a backgrounded
 # ( ... ) & subshell must be visible to the parent shell. Drives the REAL
@@ -5619,8 +5404,10 @@ _SHARED_TRASH_DIR="$_SHARED_TRASH_DIR_SAVED"
 # storage survives a subshell. This is the durable companion to R4 — R4 could
 # go vacuous if Q5d/Q9 were ever un-backgrounded (it would then silently test
 # nothing while still passing), but R5 constructs its own subshell, so it
-# always exercises the subshell-visibility property directly. ──────────────
-: > "$_TRASH_HITS_FILE"
+# always exercises the subshell-visibility property directly. It records into
+# its own hits log. ─────────────────────────────────────────────────────────
+R5_HITS="$_LANE_ROOT/.r5-hits"
+_redirect_trash_hits "$R5_HITS"
 (
     ERR_OUT="Renaming non-empty /x/target → $_SHARED_TRASH_DIR before re-seed"
     _note_shared_trash_use R5-subshell-probe
@@ -5629,10 +5416,9 @@ R5_PID=$!
 wait "$R5_PID" 2>/dev/null || true
 
 assert "R5: a shared-trash-use append made inside a backgrounded subshell is visible to the parent shell" \
-    test "$(wc -l < "$_TRASH_HITS_FILE")" -eq 1
+    test "$(wc -l < "$R5_HITS")" -eq 1
 
-# Clear the probe's state so nothing leaks past test_summary.
-: > "$_TRASH_HITS_FILE"
+_restore_trash_hits
 
 # ── R8: real-seed end-to-end proof for the LITTER guard (task 5612) — the
 # filesystem-based companion to R2's ERR_OUT-based positive control.
@@ -5661,11 +5447,10 @@ assert "R5: a shared-trash-use append made inside a backgrounded subshell is vis
 # it and flake. Same technique I14 already uses to inspect the trash location.
 # ─────────────────────────────────────────────────────────────────────────────
 R8_STEM="$_LANE_LITTER_PREFIX"
-R8_BASE_PARENT="$(make_isolated_lane R8-base)"
+R8_BASE_PARENT="$(_make_base R8)"
 R8_BASE="$R8_BASE_PARENT/target"
 mkdir -p "$R8_BASE/debug"
 echo "base artifact" > "$R8_BASE/debug/base_artifact.a"
-printf 'RUSTFLAGS=\nINVOCATION=\n' > "$R8_BASE_PARENT/.warm-base-meta"
 
 R8_LANE="$(make_isolated_lane R8)"
 R8_PARENT="$(dirname "$R8_LANE")"
@@ -5680,7 +5465,8 @@ echo "stale" > "$R8_LANE/target/stale.a"
 # why re-typing would silently revert a future change to the canonical default.
 _SHARED_TRASH_DIR_SAVED_R8="$_SHARED_TRASH_DIR"
 _SHARED_TRASH_DIR="$R8_PARENT/.reseed-trash"
-: > "$_TRASH_HITS_FILE"
+R8_HITS="$_LANE_ROOT/.r8-hits"
+_redirect_trash_hits "$R8_HITS"
 
 # Snapshot BEFORE the run, exactly as init_isolated_lane_root does for a suite.
 R8_SNAP="$_LANE_ROOT/.r8-snapshot"
@@ -5710,10 +5496,23 @@ rm -rf "${_SHARED_TRASH_DIR:?}"
 assert "R8d: ... and PASSES once that entry is gone (a detector, not a constant failure)" \
     _assert_no_shared_trash_litter "$_SHARED_TRASH_DIR" "$R8_SNAP" "$R8_STEM"
 
-# Restore the real shared-path target and clear this control's hits, matching
-# R2's discipline, so nothing leaks past test_summary.
+# Restore the real shared-path target and the suite's own hits log FROM THE
+# SAVED COPIES, matching R2's discipline.
 _SHARED_TRASH_DIR="$_SHARED_TRASH_DIR_SAVED_R8"
-: > "$_TRASH_HITS_FILE"
+_restore_trash_hits
+
+# ── R9: the probe recorded before R2 survived R2, R5 and R8, and the recorder
+# points at the suite's own log again, so a dropped restore is named as one
+# rather than surfacing as a positive control's hit at end of suite. Then only
+# the probe line is removed, so the real evidence stays untouched and the probe
+# cannot trip the shared-trash detector. ─────────────────────────────────────
+assert "R9: shared-trash evidence recorded before the R2/R5/R8 positive controls survives them (so the end-of-suite detector sees Blocks A–V)" \
+    grep -Fxq -- R9-preservation-probe "$R9_HITS_FILE"
+assert "R9: after R2/R5/R8, \$_TRASH_HITS_FILE points back at the suite's own log (got: $_TRASH_HITS_FILE)" \
+    test "$_TRASH_HITS_FILE" = "$R9_HITS_FILE"
+R9_KEEP="$_LANE_ROOT/.r9-hits-keep"
+{ grep -vFx -- R9-preservation-probe "$R9_HITS_FILE" || true; } > "$R9_KEEP"
+mv "$R9_KEEP" "$R9_HITS_FILE"
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Block W — rerere disarm at lane cadence (task 6889, open item (c))
@@ -5751,11 +5550,9 @@ _SHARED_TRASH_DIR="$_SHARED_TRASH_DIR_SAVED_R8"
 echo ""
 echo "--- Block W: rerere disarm at lane cadence (task 6889) ---"
 
-W_BASE_PARENT="$(mktemp -d /tmp/test-seed-W-parent-XXXXXX)"
+W_BASE_PARENT="$(_make_base W)"
 W_BASE="$W_BASE_PARENT/target"
-_TMPDIRS+=("$W_BASE_PARENT")
 mkdir -p "$W_BASE"
-printf 'RUSTFLAGS=\nINVOCATION=\n' > "$W_BASE_PARENT/.warm-base-meta"
 
 # W1 (a): INVOKED on the --fresh-checkout path — the production ACQUIRE mode.
 W_LANE1="$(make_isolated_lane W-fresh)"
@@ -6038,12 +5835,10 @@ git -C "$X_LANE" add -A
 git -C "$X_LANE" commit -q -m "init"
 
 # Base: real artifact + sidecar so the cp stub has something to clone.
-X_BASE_PARENT="$(mktemp -d /tmp/test-seed-X-base-XXXXXX)"
+X_BASE_PARENT="$(_make_base X)"
 X_BASE="$X_BASE_PARENT/target"
-_TMPDIRS+=("$X_BASE_PARENT")
 mkdir -p "$X_BASE/debug"
 echo "base artifact" > "$X_BASE/debug/base_artifact.a"
-printf 'RUSTFLAGS=\nINVOCATION=\n' > "$X_BASE_PARENT/.warm-base-meta"
 
 # Non-empty pre-existing target/ → the replace path, not the create path.
 mkdir -p "$X_LANE/target/debug"

@@ -1,0 +1,8 @@
+import libb
+
+trait Seal { param color : Int }
+structure def Mine : Seal { param color : Int = 1 }
+
+structure def S {
+    sub b = Box<Mine>()
+}

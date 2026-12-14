@@ -503,7 +503,7 @@ pub enum GeometryOp {
         /// radians. `Value::angle(x)` and `Value::Real(x)` are therefore
         /// DELIBERATELY equivalent here, not accidentally so: pinned at the
         /// `Value` layer by `angle_and_real_agree_bit_exactly_under_as_f64`
-        /// (`reify-ir/src/value.rs`) and at real OCCT output by
+        /// (`reify-ir/src/value/value_type/tests.rs`) and at real OCCT output by
         /// `draft_angle_dimensioned_matches_bare_real_volume`
         /// (`crates/reify-kernel-occt/tests/harness_occt_kernel/modify_ops.rs`).
         ///
@@ -527,15 +527,19 @@ pub enum GeometryOp {
         /// **GATED at eval**, like [`GeometryOp::Arc`]'s two angles: a bare
         /// number is REJECTED, not read silently as radians. `modify_draft`
         /// (`reify-eval/src/geometry_ops.rs`) reads this slot through
-        /// `required_angle_value("angle", ..)`, above the plane resolution —
-        /// leaf δ's breadcrumb there records why that ONE read is the whole
-        /// gate, and that the `eval_arg` closure it replaced "died with the
-        /// change", so no ungated route from eval into this field survives.
+        /// `required_angle_value("angle", ..)` — ONE read covering both
+        /// arities, so no ungated route from eval into this field survives.
         /// Landed under #6924; chartered by #5780, leaf δ of
         /// `docs/prds/v0_6/angle-units-surface-convergence.md`, whose C1
         /// gated-position list carries this position and Arc's together.
         angle: Value,
-        plane: GeometryHandleId,
+        /// Neutral-plane origin in SI metres, from the `plane` argument (a
+        /// `Value::Plane` datum, never a step handle). Same contract as
+        /// [`GeometryOp::Mirror`]'s `plane_origin`.
+        plane_origin: [f64; 3],
+        /// Neutral-plane unit normal, which is also the pull direction. Same
+        /// contract as [`GeometryOp::Mirror`]'s `plane_normal`.
+        plane_normal: [f64; 3],
     },
     /// Thicken a shape by offset.
     Thicken {
@@ -789,7 +793,7 @@ impl GeometryOp {
     /// into the result, shaped by their [`ParentRole`].
     ///
     /// Routes (sweep and pipe paths), guides and sub-handle selections
-    /// (edges, faces, the draft plane, the offset reference, open faces) are
+    /// (edges, faces, the offset reference, open faces) are
     /// not parents. The projection is one exhaustive match, so a new variant
     /// does not compile until it is classified there.
     // G-allow: consumers are the realize kind of the new evaluation engine, designed under #10611, and the next GeometryOp variant with parents; the old engine's parent walk is held behind #10510

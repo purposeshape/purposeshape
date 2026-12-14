@@ -1,0 +1,8 @@
+module libc
+
+enum Mode { Lo, Hi }
+
+pub constraint def BigE {
+    param v: Length
+    v > match Mode.Hi { Lo => 1000mm, Hi => 10mm }
+}

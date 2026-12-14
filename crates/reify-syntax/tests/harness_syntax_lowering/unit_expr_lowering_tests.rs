@@ -659,7 +659,7 @@ fn param_default_and_sub_override_carry_the_same_hint() {
         (
             "structure Leaf { param k : TranslationalStiffness = 1.0N/m }\n\
              structure S { sub l : Leaf { k = 1000.0 N/m } }",
-            "syntax error in structure body",
+            "syntax error in specialization body",
         ),
     ] {
         let (_, _, errors) = parse_shape_spanned(source);

@@ -1,9 +1,8 @@
-use reify_ast::{ImportBinding, ImportKind};
+use reify_ast::{Declaration, ImportBinding, ImportKind, find_named_member_span};
 use reify_core::{ModulePath, SourceSpan};
 use tower_lsp::lsp_types::{Location, Position, Range, Url};
 
-use crate::analysis::find_named_member_span;
-use crate::decl_oracle::{enclosing_decl_at, module_name_from_uri, name_token_span};
+use crate::decl_oracle::{innermost_member_scope_at, module_name_from_uri, name_token_span};
 use crate::convert::{find_word_at_offset, position_to_offset, span_to_range};
 
 /// Compute go-to-definition for the symbol at the given position.
@@ -48,38 +47,26 @@ pub fn compute_goto_definition_with_parsed(
         return Some(loc);
     }
 
-    // Try to find the enclosing declaration by checking if the cursor offset
-    // falls within a declaration's span. If found, search only that declaration
-    // first for scoped resolution.
-    if let Some(enclosing) = enclosing_decl_at(&parsed.declarations, offset) {
-        let members: &[_] = match enclosing {
-            reify_ast::Declaration::Structure(s) => &s.members,
-            reify_ast::Declaration::Occurrence(o) => &o.members,
-            reify_ast::Declaration::Trait(t) => &t.members,
-            reify_ast::Declaration::Purpose(p) => &p.members,
-            _ => &[], // Variants without members (Import, Enum, Function, etc.)
-        };
-        if let Some(info) = find_named_member_span(members, word) {
-            return Some(Location {
-                uri: uri.clone(),
-                range: span_to_range(source, info.span),
-            });
-        }
-        // Member not found in enclosing declaration; fall through to
-        // the all-declarations search below.
+    // Search the innermost member scope containing the cursor first, for
+    // scoped resolution. A member not found there falls through to the
+    // all-scopes search below.
+    if let Some(scope) = innermost_member_scope_at(&parsed.declarations, offset)
+        && let Some(info) = find_named_member_span(scope.members, word)
+    {
+        return Some(Location {
+            uri: uri.clone(),
+            range: span_to_range(source, info.span),
+        });
     }
 
-    // Fallback: search all declarations (cursor outside any declaration,
-    // or enclosing declaration didn't contain the member).
-    for decl in &parsed.declarations {
-        let members = match decl {
-            reify_ast::Declaration::Structure(s) => &s.members,
-            reify_ast::Declaration::Occurrence(o) => &o.members,
-            reify_ast::Declaration::Trait(t) => &t.members,
-            reify_ast::Declaration::Purpose(p) => &p.members,
-            _ => continue,
-        };
-        if let Some(info) = find_named_member_span(members, word) {
+    // Fallback: search every member scope (cursor outside any declaration,
+    // or the innermost scope didn't contain the member).
+    for scope in parsed
+        .declarations
+        .iter()
+        .flat_map(Declaration::member_scopes)
+    {
+        if let Some(info) = find_named_member_span(scope.members, word) {
             return Some(Location {
                 uri: uri.clone(),
                 range: span_to_range(source, info.span),
@@ -1164,6 +1151,24 @@ mod tests {
     }
 
     #[test]
+    fn goto_def_on_a_purpose_nested_member_use_lands_on_its_param() {
+        use crate::test_fixtures::{PURPOSE_NESTED_MEMBERS, purpose_nested_members_uri};
+        let source = PURPOSE_NESTED_MEMBERS;
+        let uri = purpose_nested_members_uri();
+        let depth_use = source.find("depth * 2").unwrap();
+        let position = crate::convert::offset_to_position(source, depth_use as u32 + 1);
+        let loc = compute_goto_definition(source, &uri, position)
+            .expect("the `depth` use inside a purpose-nested structure resolves");
+        assert_eq!(loc.uri, uri);
+        let param_depth = source.find("param depth").unwrap();
+        assert_eq!(
+            loc.range.start,
+            crate::convert::offset_to_position(source, param_depth as u32),
+            "lands on the `param depth` statement"
+        );
+    }
+
+    #[test]
     fn goto_def_resolves_a_purpose_nested_structure_file_wide() {
         // THE VISIBILITY QUESTION, ANSWERED (#6534). A `structure def` written
         // directly inside a `purpose` body lands in `PurposeDef.structures`, not
@@ -1531,9 +1536,9 @@ mod tests {
     #[test]
     fn goto_def_cursor_inside_enum_decl_falls_through_to_global() {
         // Enum variant 'x' shares name with param x in structure S.
-        // Cursor on 'x' inside enum span → enclosing_decl_at returns Enum,
-        // _ => &[] gives empty members, falls through to phase-2 global search,
-        // which finds param x in S.
+        // Cursor on 'x' inside the enum span: an enum owns no member scope, so
+        // innermost_member_scope_at returns None and goto-def falls through to
+        // the all-scopes search, which finds param x in S.
         let source = "enum Foo { x }\nstructure S {\n    param x: Length = 5mm\n}";
         // Line 0: "enum Foo { x }"
         //                     ^ col 11 = 'x' variant
@@ -1940,76 +1945,71 @@ mod tests {
         assert_eq!(loc.range.start.line, 7);
     }
 
-    // --- enclosing_decl_at integration regression tests ---
+    // --- innermost_member_scope_at integration regression tests ---
+    //
+    // goto_def's scoped phase reads `innermost_member_scope_at`; these pin the
+    // scope it hands that phase, and the all-scopes fallback when it hands none
+    // or the member is not in it.
 
     #[test]
-    fn enclosing_decl_at_integration_scoped_member_in_second_decl() {
-        // Verify that using enclosing_decl_at from goto_def's context
-        // correctly identifies the enclosing declaration for scoped member resolution.
-        use crate::decl_oracle::enclosing_decl_at;
+    fn innermost_member_scope_at_integration_scoped_member_in_second_decl() {
+        use crate::decl_oracle::innermost_member_scope_at;
         let source = "structure A {\n    param x: Length = 5mm\n}\nstructure B {\n    param x: Bool = true\n    let y = x\n}";
         let uri = test_uri();
         let module_name = crate::decl_oracle::module_name_from_uri(&uri);
         let parsed = reify_syntax::parse(source, reify_core::ModulePath::single(module_name));
 
-        // Offset inside B's 'let y = x'
         let offset = source.find("let y").unwrap();
-        let decl = enclosing_decl_at(&parsed.declarations, offset);
-        assert!(decl.is_some(), "offset inside B should find enclosing decl");
-        match decl.unwrap() {
-            reify_ast::Declaration::Structure(s) => {
-                assert_eq!(s.name, "B", "enclosing decl should be B");
-                // Verify we can extract members from the returned declaration
-                assert!(!s.members.is_empty(), "B should have members");
-            }
-            other => panic!("expected Structure B, got {:?}", other),
-        }
+        let scope = innermost_member_scope_at(&parsed.declarations, offset)
+            .expect("offset inside B should find B's member scope");
+        assert_eq!(scope.owner, "B", "innermost scope should be B's body");
+        assert!(
+            !scope.members.is_empty(),
+            "B's scope should hold its members"
+        );
+
+        // goto-def on the `x` in `let y = x` resolves in B's scope, not A's.
+        let loc = compute_goto_definition(source, &test_uri(), Position::new(5, 12))
+            .expect("goto-def for x should resolve in B");
+        assert_eq!(loc.range.start.line, 4, "should point to B's param x");
     }
 
     #[test]
-    fn enclosing_decl_at_integration_cursor_outside_returns_none() {
-        // Cursor outside all declarations — enclosing_decl_at should return None,
-        // and goto_def should fall back to searching all declarations.
-        use crate::decl_oracle::enclosing_decl_at;
+    fn innermost_member_scope_at_integration_cursor_outside_returns_none() {
+        // Cursor outside all declarations: no innermost scope, so goto_def
+        // falls back to searching every member scope.
+        use crate::decl_oracle::innermost_member_scope_at;
         let source = "structure A {\n    param x: Length = 5mm\n}\nx\nstructure B {\n    param y: Length = 20mm\n}";
         let uri = test_uri();
         let module_name = crate::decl_oracle::module_name_from_uri(&uri);
         let parsed = reify_syntax::parse(source, reify_core::ModulePath::single(module_name));
 
-        // Offset on 'x' standalone between declarations
         let offset = source.find("\nx\n").unwrap() + 1;
-        let decl = enclosing_decl_at(&parsed.declarations, offset);
         assert!(
-            decl.is_none(),
-            "offset outside declarations should return None"
+            innermost_member_scope_at(&parsed.declarations, offset).is_none(),
+            "offset outside declarations should have no member scope"
         );
 
-        // But goto_def should still find 'x' via fallback (line 3 is the standalone 'x')
         let loc = compute_goto_definition(source, &test_uri(), Position::new(3, 0))
             .expect("goto-def should fall back to find x in A");
         assert_eq!(loc.range.start.line, 1, "should point to A's param x");
     }
 
     #[test]
-    fn enclosing_decl_at_integration_missing_member_falls_back() {
-        // Cursor in A on 'y', which doesn't exist in A but exists in B.
-        // enclosing_decl_at finds A, but member not found → falls back.
-        use crate::decl_oracle::enclosing_decl_at;
+    fn innermost_member_scope_at_integration_missing_member_falls_back() {
+        // Cursor in A on `y`, which A's scope lacks and B declares: the scoped
+        // phase misses, and the all-scopes fallback finds B's param.
+        use crate::decl_oracle::innermost_member_scope_at;
         let source = "structure A {\n    param x: Length = 5mm\n    let z = y\n}\nstructure B {\n    param y: Length = 20mm\n}";
         let uri = test_uri();
         let module_name = crate::decl_oracle::module_name_from_uri(&uri);
         let parsed = reify_syntax::parse(source, reify_core::ModulePath::single(module_name));
 
-        // Offset inside A
         let offset = source.find("let z").unwrap();
-        let decl = enclosing_decl_at(&parsed.declarations, offset);
-        assert!(decl.is_some());
-        match decl.unwrap() {
-            reify_ast::Declaration::Structure(s) => assert_eq!(s.name, "A"),
-            _ => panic!("expected A"),
-        }
+        let scope = innermost_member_scope_at(&parsed.declarations, offset)
+            .expect("offset inside A should find A's member scope");
+        assert_eq!(scope.owner, "A");
 
-        // goto_def should fall through and find y in B
         let loc = compute_goto_definition(source, &test_uri(), Position::new(2, 12))
             .expect("goto-def for y should fall back to B");
         assert_eq!(loc.range.start.line, 5, "should find y in B via fallback");

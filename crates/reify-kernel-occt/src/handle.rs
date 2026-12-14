@@ -27,7 +27,7 @@ use crate::{
     SweepOpHistoryRecords,
 };
 use reify_core::panic_payload_to_string;
-use reify_ir::{AttributeHistory, ExportError, ExportFormat, ExportOptions, ExportWarning, GeometryError, GeometryHandle, GeometryHandleId, GeometryKernel, GeometryOp, GeometryQuery, KernelFault, Mesh, OpaqueState, QueryError, TessError, TessellatedBody, Value, WarmStartable, debug_assert_query_many_invariant};
+use reify_ir::{AttributeHistory, ExportError, ExportFormat, ExportOptions, ExportWarning, GeometryError, GeometryHandle, GeometryHandleId, GeometryKernel, GeometryOp, GeometryQuery, KernelFault, Mesh, OpControl, OpaqueState, QueryError, TessError, TessellatedBody, Value, WarmStartable, debug_assert_query_many_invariant};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use tokio::sync::{mpsc, oneshot};
@@ -707,6 +707,29 @@ impl OcctKernelHandle {
         })?
     }
 
+    /// [`OcctKernelHandle::execute_with_history`] under `control`, on the
+    /// kernel thread: forwards to `OcctKernel::execute_with_history_controlled`.
+    ///
+    /// `control` is cloned onto the kernel thread, so its clones keep sharing
+    /// the cancel latch and progress cell: a cancel from any thread reaches
+    /// the running Build, and progress the kernel thread publishes is read on
+    /// the caller's.
+    ///
+    /// # Panics
+    ///
+    /// Panics if called from within a tokio async execution context.
+    pub fn execute_with_history_controlled(
+        &self,
+        op: &GeometryOp,
+        control: &OpControl,
+    ) -> Result<(GeometryHandle, AttributeHistory), GeometryError> {
+        let op = op.clone();
+        let control = control.clone();
+        self.call("execute_with_history_controlled", move |kernel| {
+            kernel.execute_with_history_controlled(&op, &control)
+        })?
+    }
+
     /// Reset the kernel thread's `OcctKernel`: evict every resident native
     /// shape and clear the derived caches while keeping `next_id` monotonic
     /// (see `OcctKernel::reset`), bounding OCCT native memory across GUI
@@ -1065,8 +1088,8 @@ impl OcctKernelHandle {
     /// (dimensionless direction); `angle_rad` is the revolve angle in
     /// radians. Validation thresholds match
     /// [`OcctKernel::revolve_with_history`] (axis must be finite +
-    /// magnitude > AXIS_MAG_SQ_MIN; angle must be finite + magnitude >
-    /// ANGLE_ABS_MIN).
+    /// magnitude > RUST_AXIS_MAG_SQ_MIN; angle must be finite + magnitude >
+    /// RUST_ANGLE_ABS_MIN).
     ///
     /// # Panics
     ///
@@ -1401,6 +1424,14 @@ impl GeometryKernel for OcctKernelHandle {
         <Self as reify_ir::OpHistory>::execute_with_history(self, op)
     }
 
+    fn execute_with_history_controlled(
+        &mut self,
+        op: &GeometryOp,
+        control: &OpControl,
+    ) -> Result<(GeometryHandle, AttributeHistory), GeometryError> {
+        <Self as reify_ir::OpHistory>::execute_with_history_controlled(self, op, control)
+    }
+
     fn measure_mesh_deviation(
         &self,
         handle: GeometryHandleId,
@@ -1500,6 +1531,16 @@ impl reify_ir::OpHistory for OcctKernelHandle {
         op: &GeometryOp,
     ) -> Result<(GeometryHandle, AttributeHistory), GeometryError> {
         OcctKernelHandle::execute_with_history(self, op)
+    }
+
+    /// Channel-routed; delegates to the inherent
+    /// `execute_with_history_controlled`.
+    fn execute_with_history_controlled(
+        &mut self,
+        op: &GeometryOp,
+        control: &OpControl,
+    ) -> Result<(GeometryHandle, AttributeHistory), GeometryError> {
+        OcctKernelHandle::execute_with_history_controlled(self, op, control)
     }
 }
 

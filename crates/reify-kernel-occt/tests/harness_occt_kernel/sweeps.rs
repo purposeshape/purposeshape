@@ -814,7 +814,7 @@ fn revolve_rect_face_torus_volume() {
 
 #[test]
 fn revolve_just_above_axis_threshold_accepted() {
-    // axis_dir=[0, 0, 1e-3] has mag_sq=1e-6, well above AXIS_MAG_SQ_MIN=1e-12.
+    // axis_dir=[0, 0, 1e-3] has mag_sq=1e-6, well above RUST_AXIS_MAG_SQ_MIN=1e-12.
     // Uses Z-direction so the torus profile (offset 20 along X) doesn't
     // intersect the revolve axis.
     let mut kernel = OcctKernel::new();
@@ -828,14 +828,14 @@ fn revolve_just_above_axis_threshold_accepted() {
     });
     assert!(
         result.is_ok(),
-        "axis mag_sq=1e-6 (above AXIS_MAG_SQ_MIN=1e-12) should be accepted, got {:?}",
+        "axis mag_sq=1e-6 (above RUST_AXIS_MAG_SQ_MIN=1e-12) should be accepted, got {:?}",
         result.err()
     );
 }
 
 #[test]
 fn revolve_just_above_angle_threshold_accepted() {
-    // angle_rad=1e-6 is far above ANGLE_ABS_MIN=1e-30 and also above
+    // angle_rad=1e-6 is far above RUST_ANGLE_ABS_MIN=1e-30 and also above
     // OCCT's internal Precision::Angular()≈1e-12, so both the Rust
     // validation and the OCCT operation succeed.
     let mut kernel = OcctKernel::new();
@@ -849,7 +849,7 @@ fn revolve_just_above_angle_threshold_accepted() {
     });
     assert!(
         result.is_ok(),
-        "angle 1e-6 (above ANGLE_ABS_MIN=1e-30) should be accepted, got {:?}",
+        "angle 1e-6 (above RUST_ANGLE_ABS_MIN=1e-30) should be accepted, got {:?}",
         result.err()
     );
 }

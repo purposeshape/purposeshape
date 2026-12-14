@@ -83,13 +83,13 @@
 //!
 //! # C7 drift-guard registrations — answered here, not deferred
 //!
-//! **`tests/infra/harness-layout-baseline.manifest`: nothing owed, because this
-//! file is not standalone.** A NEW top-level `crates/reify-eval/tests/*.rs`
-//! binary is a C1 layout violation, not a baseline candidate: the manifest is a
-//! shrinking ratchet, so `scripts/check-harness-baseline-registration.sh` routes
-//! a new test into the consolidated harness for its subsystem instead. This
+//! **Test-target registration: nothing owed, because this file is not
+//! standalone.** A NEW top-level `crates/reify-eval/tests/*.rs` binary is a C1
+//! layout violation: the standalone [[test]] set only shrinks, so the
+//! registration step (docs/contributor/harness-layout-contract.md) routes a
+//! new test into the consolidated harness for its subsystem instead. This
 //! guard therefore lives at `tests/harness_geometry/units_length_closure_guard.rs`,
-//! declared from `harness_geometry.rs` with the mandatory `#[path]`, alongside
+//! declared by a `mod` line in the `harness_geometry` root, alongside
 //! the Contract C length-units siblings (`geometry_length_args_units_e2e`,
 //! `primitive_profile_length_units_e2e`, `modify_sweep_length_units_e2e`,
 //! `transform_translation_length_units_e2e`) it generalizes. Consequences to

@@ -11,6 +11,8 @@
 //! Both placements share one failure contract: a panic in the work is logged
 //! once and resolves `None`; it never unwinds the awaiting request.
 
+use crate::lsp_method::LspMethod;
+
 /// Where [`ReifyLanguageServer`](crate::server::ReifyLanguageServer) runs its
 /// handlers' blocking work.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -24,10 +26,10 @@ pub enum BlockingWorkPlacement {
 
 impl BlockingWorkPlacement {
     /// Run `work` per this placement. `None` means the work panicked; the
-    /// panic is logged under `label`.
+    /// panic is logged under `method`.
     pub(crate) async fn run<T: Send + 'static>(
         self,
-        label: &'static str,
+        method: LspMethod,
         work: impl FnOnce() -> T + Send + 'static,
     ) -> Option<T> {
         let outcome = match self {
@@ -38,14 +40,16 @@ impl BlockingWorkPlacement {
                 .map_err(|payload| reify_core::panic_payload_to_string(payload.as_ref())),
         };
         outcome
-            .inspect_err(|reason| tracing::error!("{label} blocking work failed: {reason}"))
+            .inspect_err(|reason| tracing::error!("{method} blocking work failed: {reason}"))
             .ok()
     }
 }
 
 /// Test fixtures that tell the two placements apart without reaching into
 /// the server: a runtime whose blocking pool cannot run anything, and the
-/// requests whose handlers run blocking work.
+/// method set split by [`LspMethod::runs_blocking_work`] — requests for the
+/// methods whose handlers run blocking work, and the methods whose handlers
+/// run inline.
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support {
     use std::cell::Cell;
@@ -149,6 +153,15 @@ pub mod test_support {
             .collect()
     }
 
+    /// The methods whose handlers run no blocking work (per
+    /// [`LspMethod::runs_blocking_work`]), in declaration order.
+    pub fn inline_work_methods() -> Vec<LspMethod> {
+        LspMethod::ALL
+            .into_iter()
+            .filter(|method| !method.runs_blocking_work())
+            .collect()
+    }
+
     fn query_params(method: LspMethod, uri: &str) -> Option<Value> {
         let at = |line: u32, character: u32| {
             json!({
@@ -189,6 +202,7 @@ mod tests {
     use super::test_support::{
         IDLE_POOL_WOULD_HAVE_RUN_IT_BY, SaturatedBlockingPool, blocking_work_requests, poll_once,
     };
+    use crate::lsp_method::LspMethod;
 
     #[test]
     fn every_blocking_work_request_addresses_the_given_document() {
@@ -207,7 +221,7 @@ mod tests {
     async fn calling_thread_runs_the_work_on_the_polling_thread() {
         let caller = std::thread::current().id();
         let ran_on = BlockingWorkPlacement::CallingThread
-            .run("probe", || std::thread::current().id())
+            .run(LspMethod::Definition, || std::thread::current().id())
             .await;
         assert_eq!(ran_on, Some(caller));
     }
@@ -216,7 +230,7 @@ mod tests {
     async fn blocking_pool_runs_the_work_off_the_polling_thread() {
         let caller = std::thread::current().id();
         let ran_on = BlockingWorkPlacement::BlockingPool
-            .run("probe", || std::thread::current().id())
+            .run(LspMethod::Definition, || std::thread::current().id())
             .await
             .expect("the probe work does not panic");
         assert_ne!(ran_on, caller);
@@ -229,7 +243,7 @@ mod tests {
             BlockingWorkPlacement::CallingThread,
         ] {
             let outcome = placement
-                .run("probe", || -> u32 {
+                .run(LspMethod::Definition, || -> u32 {
                     panic!("simulated panic in blocking work (expected by this test)")
                 })
                 .await;

@@ -30,13 +30,13 @@ from reify_verify.nextest import (
     emit_pass,
     nextest_config_path,
 )
+from reify_verify.phase import Phase
 from reify_verify.plan import (
     CONFIRM_RECORDER,
     AttemptStamp,
     Guarded,
     Marker,
     Packages,
-    Phase,
     Refused,
     Script,
     Selector,

@@ -3,15 +3,16 @@
 # LD_LIBRARY_PATH, by consumer class. Designed to be sourced, not executed.
 #
 #   cargo-target   any binary cargo/nextest runs: the deps dir if it holds
-#                  libTKernel.so*, then the snap OCCT lib dir if present.
-#   workspace-bin  reify / reify-gui: the snap dir only, never the deps conda
-#                  prefix.
+#                  libTKernel.so*, then the snap OCCT lib dir if present and
+#                  no system OCCT dir holds libTKernel.so.
+#   workspace-bin  reify / reify-gui: the snap dir under that same condition,
+#                  never the deps conda prefix.
 #
 # Pure bash and table-free, because .cargo/run-with-occt.sh sources it for
-# every test process. Its two default dirs are RUNTIME loader facts, distinct
-# from the build-time discovery candidates in reify_build_utils. Sets NO shell
-# options. Knobs: REIFY_NATIVE_LD_SNAP_DIR, REIFY_NATIVE_LD_DEPS_DIR (read at
-# call time).
+# every test process; so the system-dir default and the libTKernel.so sentinel
+# are a copy of native-deps.toml's occt row. Sets NO shell options. Knobs:
+# REIFY_NATIVE_LD_SNAP_DIR, REIFY_NATIVE_LD_DEPS_DIR,
+# REIFY_NATIVE_LD_SYSTEM_OCCT_DIRS (colon-separated; all read at call time).
 #
 # Why: docs/notes/native-dep-loader-path.md
 
@@ -20,6 +21,23 @@ if [ "${_REIFY_LIB_NATIVE_LD_PATH_SH_SOURCED:-}" = "1" ]; then
     return 0 2>/dev/null || true
 fi
 _REIFY_LIB_NATIVE_LD_PATH_SH_SOURCED=1
+
+# _native_ld_path_system_occt_present
+#
+# True when a system OCCT lib dir holds the exact file libTKernel.so, the
+# build-time discovery sentinel.
+_native_ld_path_system_occt_present() {
+    local IFS=:
+    local -a system_dirs
+    read -r -a system_dirs <<< "${REIFY_NATIVE_LD_SYSTEM_OCCT_DIRS:-/usr/lib/x86_64-linux-gnu:/usr/lib:/usr/local/lib}"
+    local dir
+    for dir in ${system_dirs[@]+"${system_dirs[@]}"}; do
+        if [ -n "$dir" ] && [ -e "$dir/libTKernel.so" ]; then
+            return 0
+        fi
+    done
+    return 1
+}
 
 # _native_ld_path_collect <out-array-name> <class>
 #
@@ -44,7 +62,7 @@ _native_ld_path_collect() {
             _nlp_out+=("$deps")
         fi
     fi
-    if [ -d "$snap" ]; then
+    if [ -d "$snap" ] && ! _native_ld_path_system_occt_present; then
         _nlp_out+=("$snap")
     fi
 }

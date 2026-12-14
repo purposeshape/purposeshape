@@ -81,6 +81,15 @@ tests/infra/test_compiler_decl_pass_ratchets.py    tests/infra/test_compiler_dec
 tests/infra/rust_construct_ratchet.py    tests/infra/test_trampoline_decode_ratchet.sh
 tests/infra/rust_construct_ratchet_fixtures.py    tests/infra/test_trampoline_decode_ratchet.sh
 tests/infra/test_trampoline_decode_ratchet.py    tests/infra/test_trampoline_decode_ratchet.sh
+# Task 9015: the S12 check-surface member, its engine and fixtures select its wrapper.
+tests/infra/rust_construct_ratchet.py    tests/infra/test_check_surface_ratchets.sh
+tests/infra/rust_construct_ratchet_fixtures.py    tests/infra/test_check_surface_ratchets.sh
+tests/infra/test_check_surface_ratchets.py    tests/infra/test_check_surface_ratchets.sh
+# Task 8984: the S5 analysis-stratum ratchet suite (rows and baselines), its row
+# engine and the cfg(test)-child resolver the engine imports select its wrapper.
+tests/infra/test_analysis_stratum_ratchet.py    tests/infra/test_analysis_stratum_ratchet.sh
+tests/infra/analysis_stratum_ratchet_engine.py    tests/infra/test_analysis_stratum_ratchet.sh
+tests/infra/source_count_ratchet.py    tests/infra/test_analysis_stratum_ratchet.sh
 tests/infra/rust_construct_ratchet.py    tests/infra/test_tooling_front_end_ratchet.sh
 tests/infra/rust_construct_ratchet_fixtures.py    tests/infra/test_tooling_front_end_ratchet.sh
 tests/infra/test_tooling_front_end_ratchet.py    tests/infra/test_tooling_front_end_ratchet.sh
@@ -103,8 +112,8 @@ tests/infra/e3_analysis_fixtures.py    tests/infra/test_e3_analysis.sh
 scripts/provision-warm-lane-fs.sh    tests/infra/test_warm_lane_pool.sh
 scripts/seed-warm-lane.sh            tests/infra/test_warm_lane_pool.sh
 # Task #4948: guards the per-lane target/ independence premise that H1's
-# intra-run-serial classification of test_reify_audit_ptodo.sh /
-# test_tree_sitter_pipeline.sh silently rests on.
+# intra-run-serial classification of test_reify_audit_ptodo.sh silently
+# rests on.
 scripts/seed-warm-lane.sh            tests/infra/test_target_per_lane_independence.sh
 # Task 6889: the SUT's OWN suite. Measured gap — tests/infra/test_seed_warm_lane.sh
 # had no row anywhere in this map, so editing scripts/seed-warm-lane.sh selected
@@ -146,8 +155,9 @@ scripts/reify_verify/testregion.py   tests/infra/test_refresh_warm_base_built_tr
 scripts/reify_verify/render.py       tests/infra/test_refresh_warm_base_built_tree.sh
 scripts/reify_verify/policy.py       tests/infra/test_refresh_warm_base_built_tree.sh
 scripts/verify.sh                    tests/infra/test_refresh_warm_base_built_tree.sh
-# Task 10152: the promote-time eviction of build-script runs the build root's
-# cargo would rerun, pinned by a .py suite whose RefreshStep class also pins
+# Tasks 10152 and 9712: the promote-time eviction of build-script runs and
+# compile units the build root's cargo would rerun or rebuild, pinned by a .py
+# suite whose RefreshStep class also pins
 # refresh-warm-base.sh's Step 3c to that sibling (fail-closed when missing).
 scripts/evict-dirty-target-units.py  tests/infra/test_evict_dirty_target_units.sh
 tests/infra/test_evict_dirty_target_units.py  tests/infra/test_evict_dirty_target_units.sh
@@ -172,6 +182,21 @@ tests/infra/seed_warm_lane_harness.py  tests/infra/test_seed_depinfo_relocation.
 # That helper imports refresh_warm_base_harness.py's cp stub, so an edit there
 # selects the suite too.
 tests/infra/refresh_warm_base_harness.py  tests/infra/test_seed_depinfo_relocation.sh
+# Task 9712: cargo's dep-info codec, imported by the relocator and the evictor.
+# Its own suite, test_cargo_depinfo.py, runs under the evictor's wrapper. The
+# codec runs in place wherever either importer does, so its rows are the union
+# of their rows, plus the suite that stages it by name beside a copy of the seed.
+tests/infra/test_cargo_depinfo.py  tests/infra/test_evict_dirty_target_units.sh
+scripts/cargo_depinfo.py  tests/infra/test_seed_depinfo_relocation.sh
+scripts/cargo_depinfo.py  tests/infra/test_evict_dirty_target_units.sh
+scripts/cargo_depinfo.py  tests/infra/test_refresh_warm_base.sh
+scripts/cargo_depinfo.py  tests/infra/test_warm_base_coherence.sh
+scripts/cargo_depinfo.py  tests/infra/test_warm_lane_pool.sh
+scripts/cargo_depinfo.py  tests/infra/test_seed_warm_lane_canon_stamp.sh
+scripts/cargo_depinfo.py  tests/infra/test_drop_canon_invocation_files.sh
+# Their suites write synthetic dep-info records through one shared fixture writer.
+tests/infra/cargo_depinfo_fixture.py  tests/infra/test_seed_depinfo_relocation.sh
+tests/infra/cargo_depinfo_fixture.py  tests/infra/test_evict_dirty_target_units.sh
 # Task 10230: the seed honours the canonical-build-path stamp of a cloned base target.
 scripts/seed-warm-lane.sh    tests/infra/test_seed_warm_lane_canon_stamp.sh
 tests/infra/test_seed_warm_lane_canon_stamp.py    tests/infra/test_seed_warm_lane_canon_stamp.sh
@@ -216,6 +241,32 @@ scripts/drop-canon-invocation-files.py  tests/infra/test_target_per_lane_indepen
 scripts/drop-canon-invocation-files.py  tests/infra/test_tree_sitter_stale_run_eviction.sh
 scripts/drop-canon-invocation-files.py  tests/infra/test_verify_ledger_lane_seed.sh
 scripts/drop-canon-invocation-files.py  tests/infra/test_hooks_armed_guard.sh
+# Task 11508: scripts/seed_timing_record.py, the codec of the REIFY_SEED_TIMING
+# record seed-warm-lane.sh writes on stderr at the end of every successful seed,
+# pinned by a .py suite behind a thin .sh wrapper. Its SeedEmitsOneRecord class
+# runs the REAL seed (and so the dropper after its clone) through the shared
+# seed harness, and joins each record to the lane seed stamp verify-ledger.py
+# writes. The pool's build root differs from each lane, so that real seed also
+# runs the dep-info relocation (relocate-depinfo-paths.py, and the codec it
+# imports) after its clone, fail-closed.
+scripts/seed_timing_record.py    tests/infra/test_seed_timing_record.sh
+tests/infra/test_seed_timing_record.py    tests/infra/test_seed_timing_record.sh
+scripts/seed-warm-lane.sh    tests/infra/test_seed_timing_record.sh
+tests/infra/seed_warm_lane_harness.py    tests/infra/test_seed_timing_record.sh
+tests/infra/refresh_warm_base_harness.py    tests/infra/test_seed_timing_record.sh
+scripts/drop-canon-invocation-files.py    tests/infra/test_seed_timing_record.sh
+scripts/verify-ledger.py    tests/infra/test_seed_timing_record.sh
+scripts/relocate-depinfo-paths.py    tests/infra/test_seed_timing_record.sh
+scripts/cargo_depinfo.py    tests/infra/test_seed_timing_record.sh
+# Task 11573: canon_cache_fixture.py's shared helpers (process_gone's reap
+# race), pinned by a .py suite behind a thin .sh wrapper. An edit to the fixture
+# also selects every suite that imports it.
+tests/infra/canon_cache_fixture.py  tests/infra/test_canon_cache_fixture.sh
+tests/infra/canon_cache_fixture.py  tests/infra/test_canon_cache_units.sh
+tests/infra/canon_cache_fixture.py  tests/infra/test_canon_run_units.sh
+tests/infra/canon_cache_fixture.py  tests/infra/test_canon_run_host.sh
+tests/infra/canon_cache_fixture.py  tests/infra/test_canon_cache_host.sh
+tests/infra/test_canon_cache_fixture.py  tests/infra/test_canon_cache_fixture.sh
 # Task 10168: tree-sitter-freshness.sh evict-stale, the promote-time removal of
 # tree-sitter-reify build-script runs whose input stamp disagrees with the
 # promoted tree, pinned by a .py suite behind a thin .sh wrapper.
@@ -525,6 +576,23 @@ dark-factory-orchestrator.yaml       tests/infra/test_reference_transaction_gate
 hooks/main-gate-lib.sh               tests/infra/test_land_*.sh
 hooks/reference-transaction          tests/infra/test_land_*.sh
 hooks/pre-commit                     tests/infra/test_reference_transaction_gate.sh
+# Task 9195: test_land_script.sh and test_verify_semaphore_wiring.sh (Section 3b)
+# both run real copies of land.sh's runtime closure, installed by
+# tests/infra/land_fixture_lib.sh; land.sh arms through hooks-armed-guard.sh and
+# fails closed. An edit to any closure file, or to the lib, selects both suites.
+scripts/land.sh                               tests/infra/test_verify_semaphore_wiring.sh
+scripts/hooks-armed-guard.sh                  tests/infra/test_land_*.sh
+scripts/hooks-armed-guard.sh                  tests/infra/test_verify_semaphore_wiring.sh
+scripts/setup-main-gate-worktree-config.sh    tests/infra/test_land_*.sh
+scripts/setup-main-gate-worktree-config.sh    tests/infra/test_verify_semaphore_wiring.sh
+scripts/lib_worktree_hooks_pin.sh             tests/infra/test_land_*.sh
+scripts/lib_worktree_hooks_pin.sh             tests/infra/test_verify_semaphore_wiring.sh
+scripts/lib_git_env_scrub.sh                  tests/infra/test_land_*.sh
+scripts/lib_git_env_scrub.sh                  tests/infra/test_verify_semaphore_wiring.sh
+hooks/main-gate-lib.sh                        tests/infra/test_verify_semaphore_wiring.sh
+hooks/reference-transaction                   tests/infra/test_verify_semaphore_wiring.sh
+tests/infra/land_fixture_lib.sh               tests/infra/test_land_*.sh
+tests/infra/land_fixture_lib.sh               tests/infra/test_verify_semaphore_wiring.sh
 
 # Task 5259 (W4c): the ambient-isolation lib's hostile+baseline disambiguation
 # is guarded by BOTH the consumer (test_run_all_ambient_isolation.sh) and the
@@ -565,6 +633,7 @@ scripts/lib_rust_production_view.sh    tests/infra/test_rust_construct_ratchet.s
 scripts/lib_rust_production_view.sh    tests/infra/test_compiler_decl_pass_ratchets.sh
 scripts/lib_rust_production_view.sh    tests/infra/test_trampoline_decode_ratchet.sh
 scripts/lib_rust_production_view.sh    tests/infra/test_tooling_front_end_ratchet.sh
+scripts/lib_rust_production_view.sh    tests/infra/test_check_surface_ratchets.sh
 tests/infra/test_rust_production_view_lib.py    tests/infra/test_rust_production_view_lib.sh
 
 # Task 6107 (β): the single `watch --once` index primitive. Its guard is
@@ -669,8 +738,13 @@ scripts/native_deps_table.py            tests/infra/test_occt_deps_preflight.sh
 scripts/setup-dev.sh                    tests/infra/test_occt_deps_preflight.sh
 # Task 8654: the runtime loader-path helper. Its class outputs are pinned in the
 # ld-scope member; its launcher consumer (lib_gui_launch.sh) in run_gui_scripts.
+# Task 11727: canon_interactive copies the helper into its GUI tree and asserts
+# the launch loader path, and the ld-scope member's Section G holds the
+# helper's system-OCCT default to native-deps.toml's occt row.
 scripts/lib_native_ld_path.sh           tests/infra/test_verify_ld_library_path_scope.sh
 scripts/lib_native_ld_path.sh           tests/infra/test_run_gui_scripts.sh
+scripts/lib_native_ld_path.sh           tests/infra/test_canon_interactive.sh
+crates/reify-build-utils/native-deps.toml  tests/infra/test_verify_ld_library_path_scope.sh
 # The cargo runner's only behavioural guard is that member's Section H.
 .cargo/run-with-occt.sh                 tests/infra/test_verify_ld_library_path_scope.sh
 
@@ -695,6 +769,8 @@ scripts/lib_native_ld_path.sh           tests/infra/test_run_gui_scripts.sh
 # resolver-only edit is the other half of the same contract (Part A).
 scripts/setup-dev.sh                    tests/infra/test_host_global_unit_pinning.sh
 scripts/lib_main_checkout.sh            tests/infra/test_host_global_unit_pinning.sh
+# Task 9318: the resolver strips the scrub lib's set, so a change to that set changes what Part A's A7 sweeps.
+scripts/lib_git_env_scrub.sh            tests/infra/test_host_global_unit_pinning.sh
 
 # Task 6864: the SECOND host-global unit generator, install_boot_unit() in
 # scripts/setup-agent-cache-redirect.sh, migrated onto the same shared resolver.
@@ -825,25 +901,46 @@ scripts/setup-dev.sh           tests/infra/test_jcodemunch_index_units.sh
 # scanner.c is a compiled input, and the two scripts regenerate and then
 # force/assert freshness. An edit to any one of them can silently reintroduce
 # the defect this task fixed (a scanner.c change watched by nothing, hence
-# never recompiled and never under test), so each must pull in its own guard
-# on a task-scope verify. Four rows for one test because this file's header
-# notes the GLOB is self-maintaining for new TESTS, not for new ARTIFACTS —
-# same one-artifact-per-row pattern as scripts/seed-warm-lane.sh and
-# scripts/lib_live_refs.sh above.
-tree-sitter-reify/build.rs           tests/infra/test_tree_sitter_pipeline.sh
-tree-sitter-reify/src/scanner.c      tests/infra/test_tree_sitter_pipeline.sh
-scripts/tree-sitter-generate.sh      tests/infra/test_tree_sitter_pipeline.sh
+# never recompiled and never under test), so each must pull in the members
+# that exercise it on a task-scope verify (#8725's partition): build.rs ->
+# test_tree_sitter_build_rs.sh (the fixture-crate builds); scanner.c ->
+# test_tree_sitter_freshness.sh (its fingerprint input); tree-sitter-generate.sh
+# -> test_tree_sitter_generate_stamp.sh; tree-sitter-freshness.sh -> the
+# freshness member (its verdicts), the build_rs member (stale-archive repair
+# on a real build) and test_tree_sitter_pipeline.sh (its placement in
+# verify.sh's plan). One row per artifact and member because this file's
+# header notes the GLOB is self-maintaining for new TESTS, not for new
+# ARTIFACTS — same one-artifact-per-row pattern as scripts/seed-warm-lane.sh
+# and scripts/lib_live_refs.sh above.
+tree-sitter-reify/build.rs           tests/infra/test_tree_sitter_build_rs.sh
+scripts/tree-sitter-generate.sh      tests/infra/test_tree_sitter_generate_stamp.sh
 scripts/tree-sitter-freshness.sh     tests/infra/test_tree_sitter_pipeline.sh
+tree-sitter-reify/src/scanner.c      tests/infra/test_tree_sitter_freshness.sh
+scripts/tree-sitter-freshness.sh     tests/infra/test_tree_sitter_freshness.sh
+scripts/tree-sitter-freshness.sh     tests/infra/test_tree_sitter_build_rs.sh
+# The tree-sitter members' shared runner: an edit to it selects every member
+# that sources it, and its .py contract test (the .py-row precedent of
+# test_flake_density_report.py above). One row per member, not a
+# test_tree_sitter_*.sh glob: the glob also matches the tree-sitter members that
+# do not source the lib (abi_pin, generate_without_cli, parse_isolation,
+# stale_run_eviction), which an edit to it cannot affect.
+tests/infra/tree_sitter_test_lib.sh  tests/infra/test_tree_sitter_freshness.sh
+tests/infra/tree_sitter_test_lib.sh  tests/infra/test_tree_sitter_generate_stamp.sh
+tests/infra/tree_sitter_test_lib.sh  tests/infra/test_tree_sitter_build_rs.sh
+tests/infra/tree_sitter_test_lib.sh  tests/infra/test_tree_sitter_pipeline.sh
+tests/infra/tree_sitter_test_lib.sh  tests/infra/test_tree_sitter_test_lib.sh
+tests/infra/test_tree_sitter_test_lib.py    tests/infra/test_tree_sitter_test_lib.sh
 
 # Task 9727 (issue #1): both generators must pass `--abi 14`, held by one
 # behavioural suite. The .py row mirrors test_flake_density_report.py above:
 # a diff touching only the .py otherwise selects no infra test at all.
 # build_support.rs is build.rs's `include!`d half: it owns run_with_timeout,
 # which hands the CLI that argv, and the staleness predicates, so it routes to
-# both suites that drive the real build.rs (the Task 5629 block above lacks it).
+# both members that drive the real build.rs, this one and
+# test_tree_sitter_build_rs.sh (the Task 5629 block above lacks it).
 tree-sitter-reify/build.rs           tests/infra/test_tree_sitter_abi_pin.sh
 tree-sitter-reify/build_support.rs   tests/infra/test_tree_sitter_abi_pin.sh
-tree-sitter-reify/build_support.rs   tests/infra/test_tree_sitter_pipeline.sh
+tree-sitter-reify/build_support.rs   tests/infra/test_tree_sitter_build_rs.sh
 scripts/tree-sitter-generate.sh      tests/infra/test_tree_sitter_abi_pin.sh
 tests/infra/test_tree_sitter_abi_pin.py    tests/infra/test_tree_sitter_abi_pin.sh
 
@@ -1168,15 +1265,14 @@ tests/infra/cargo_metadata_replay.py    tests/infra/test_verify_executor_contrac
 tests/infra/cargo_metadata_replay.py    tests/infra/test_verify_plan_structure.sh
 
 # S18 ζ (#9112; PRD verify-structured-plan-and-role-table D8, D13): the plan-cases member, which
-# holds the premises the retired plan-parity members (#9098, #9099) checked. Its own .py, the
-# helpers it imports and the ledger whose classify it reads select its wrapper; scripts/verify.sh,
+# holds the premises the retired plan-parity members (#9098, #9099) checked. Its own .py and the
+# helpers it imports select its wrapper; scripts/verify.sh,
 # scripts/verify.py and the package modules select it through their tests/infra/test_verify_*.sh rows.
 tests/infra/test_verify_plan_cases.py    tests/infra/test_verify_plan_cases.sh
 tests/infra/verify_scenarios.py    tests/infra/test_verify_plan_cases.sh
 tests/infra/scope_record_harness.py    tests/infra/test_verify_plan_cases.sh
 tests/infra/tree_under_test.py    tests/infra/test_verify_plan_cases.sh
 tests/infra/verify_ledger_env.py    tests/infra/test_verify_plan_cases.sh
-scripts/verify-ledger.py    tests/infra/test_verify_plan_cases.sh
 # The plan-model unit member: its own .py and the helpers it imports, the clone harness included,
 # select its wrapper; the package modules select it through their tests/infra/test_verify_*.sh rows.
 tests/infra/test_verify_plan_model.py    tests/infra/test_verify_plan_model.sh
@@ -1185,6 +1281,8 @@ tests/infra/tree_under_test.py    tests/infra/test_verify_plan_model.sh
 tests/infra/verify_ledger_env.py    tests/infra/test_verify_plan_model.sh
 scripts/reify_verify/plan.py    tests/infra/test_verify_*.sh
 scripts/reify_verify/plan.py    tests/infra/test_verify_policy.sh
+scripts/reify_verify/phase.py    tests/infra/test_verify_*.sh
+scripts/reify_verify/phase.py    tests/infra/test_verify_policy.sh
 scripts/reify_verify/render.py    tests/infra/test_verify_*.sh
 scripts/reify_verify/render.py    tests/infra/test_verify_policy.sh
 scripts/reify_verify/build.py    tests/infra/test_verify_*.sh
@@ -1248,6 +1346,8 @@ scripts/reify_verify/sweep.py    tests/infra/test_verify_*.sh
 scripts/reify_verify/sweep.py    tests/infra/test_verify_policy.sh
 scripts/reify_verify/journal.py    tests/infra/test_verify_*.sh
 scripts/reify_verify/journal.py    tests/infra/test_verify_policy.sh
+scripts/reify_verify/journalplan.py    tests/infra/test_verify_*.sh
+scripts/reify_verify/journalplan.py    tests/infra/test_verify_policy.sh
 scripts/reify_verify/confirm.py    tests/infra/test_verify_*.sh
 scripts/reify_verify/confirm.py    tests/infra/test_verify_policy.sh
 # B5's semaphore half (test_verify_policy.py's TestSemaphoreExemption) pins the lib's role contract
@@ -1293,6 +1393,8 @@ tests/infra/test_verify_sandbox_inventory.py    tests/infra/test_verify_sandbox_
 tests/infra/verify_ledger_env.py    tests/infra/test_verify_sandbox_inventory.sh
 tests/infra/copy_list_preflight_lib.sh    tests/infra/test_verify_sandbox_inventory.sh
 tests/infra/copy_list_preflight_lib.sh    tests/infra/test_copy_list_preflight.sh
+# Task 9318: the pinning suite's _copy_resolver derives the resolver's Part B/C copy set from that lib's derive_source_closure.
+tests/infra/copy_list_preflight_lib.sh    tests/infra/test_host_global_unit_pinning.sh
 # It holds every sandbox inventory path to the guard's full gate, so the guard and its manifest select it.
 scripts/verify-pipeline-guard.sh     tests/infra/test_verify_sandbox_inventory.sh
 scripts/verify-pipeline-paths.txt    tests/infra/test_verify_sandbox_inventory.sh
@@ -1336,3 +1438,12 @@ scripts/test_prd_decompose_verify_bind.py    tests/infra/test_prd_capability_che
 scripts/test_prd_decompose_verify_mjs.py    tests/infra/test_prd_capability_check.sh
 scripts/test_prd_decompose_verify_schema.py    tests/infra/test_prd_capability_check.sh
 scripts/test_prd_decompose_verify_synthesize.py    tests/infra/test_prd_capability_check.sh
+# Task 9116: the reaper lib left the planner's --print-gates when bash Layer A was retired, so an edit to it or its wrapper selects its own suite here instead of routing to the full gate.
+scripts/lib_proc_reaper.sh    tests/infra/test_proc_reaper.sh
+scripts/reap-orphaned-test-binaries.sh    tests/infra/test_proc_reaper.sh
+# Task 9061: the verify planner runs this guard's `check` at plan time (selection.py::_lock_charter), so an edit to it selects the lock-charter tests (the guard, its lifecycle pins, the decompose guard) and catches an _EXTS edit made without its CANONICAL_EXTS / lcl_canonical_extensions pins (the esc-6067-3 shape) at task verify.
+scripts/lock-charter-guard.sh    tests/infra/test_lock_charter_*.sh
+# Task 9403: the harness-layout engine, the consolidatable-crate set's owner and nextest's config select its member. A consolidatable crate's Cargo.toml selects it through scripts/reify_verify/selection.py, which reads the crate set from that owner.
+scripts/harness_layout.py                tests/infra/test_harness_layout.sh
+tests/infra/harness-layout-lib.sh        tests/infra/test_harness_layout.sh
+.config/nextest.toml                     tests/infra/test_harness_layout.sh

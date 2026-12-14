@@ -1,0 +1,3 @@
+module nmod
+enum Grade { Soft, Hard }
+pub structure def S { let g = Grade.Hard }

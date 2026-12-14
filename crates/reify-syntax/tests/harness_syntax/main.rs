@@ -1,14 +1,8 @@
 //! Harness layout, membership and placement: docs/contributor/harness-layout-contract.md.
 
-#[path = "../common/mod.rs"]
-mod common;
-
 mod ad_hoc_selector_tests;
-mod affine_map_spec_example_parses;
 mod annotation_tests;
 mod assoc_type_consumption_tests;
-mod auto_binding_sites_grammar_tests;
-mod auto_type_arg_tests;
 mod boundary1_producer;
 mod cfg_import_attachment_tests;
 mod check_and_lower_fault_location_tests;
@@ -21,23 +15,16 @@ mod derived_sub_arm_parser_tests;
 mod edge_case_tests;
 mod field_tests;
 mod fn_body_expr_parser_tests;
-mod fn_body_separator_ambiguity_tests;
-mod fn_param_default_tests;
 mod forall_statement_tests;
 mod function_call_named_args_tests;
 mod guard_tests;
 mod import_tests;
-mod indexed_sub_instantiation_parser_tests;
 mod interpolated_string_tests;
-mod keyed_sub_member_block_parser_tests;
 mod lambda_tests;
-mod match_decl_block_parser_tests;
 mod match_decl_block_tests;
 mod match_tests;
-mod member_continuation_ambiguity_tests;
 mod member_span_tests;
 mod module_decl_tests;
-mod numeric_separators_grammar_tests;
 mod occurrence_tests;
 mod option_tests;
 mod parse_error_lookup;
@@ -47,15 +34,10 @@ mod priv_modifier_tests;
 mod purpose_tests;
 mod qualified_access_tests;
 mod quantifier_tests;
-mod radix_literals_grammar_tests;
 mod scientific_notation_tests;
-mod sub_decl_specialization_body_parser_tests;
 mod sub_decl_specialization_tests;
-mod sub_placement_spec_example_parses;
-mod tracked_ri_parse_guard;
 mod trait_tests;
 mod type_alias_tests;
 mod type_expr_kind_tests;
-mod undef_literal_tests;
 mod unit_decl_tests;
 mod visibility_tests;

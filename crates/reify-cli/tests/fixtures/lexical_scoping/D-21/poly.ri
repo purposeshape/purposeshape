@@ -1,0 +1,12 @@
+module poly
+pub trait Boxy {
+    let area = w * h
+}
+structure def Plate : Boxy { param w : Length = 2m
+  param h : Length = 3m }
+structure def Timeline : Boxy { param w : Time = 2s
+  param h : Real = 3.0 }
+structure def Entry { sub a : Plate
+  sub b : Timeline
+  let x = a.area
+  let y = b.area }

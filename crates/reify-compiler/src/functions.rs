@@ -383,10 +383,11 @@ pub(crate) fn compile_fn_param_defaults(
 
     // Type-check default expressions against their declared param types.
     //
-    // Uses strict equality (via `fn_param_default_compatible`). The definition-
-    // site default-expression-vs-param-type check is strict; `try_default_padding`'s
-    // PREFIX check (provided args vs leading params) uses the same trait/type-param
-    // wildcard predicate as `resolve_function_overload` and is NOT strict equality.
+    // Uses the call-site exact tier (via `fn_param_default_compatible`). The
+    // definition-site default-expression-vs-param-type check is exact;
+    // `try_default_padding`'s PREFIX check (provided args vs leading params) uses
+    // the same trait/type-param wildcard predicate as `resolve_function_overload`
+    // and is NOT the exact tier.
     // A default value is conceptually inserted at the padded call site, so the
     // definition-site check must be at least as strict as the call-site check.
     //

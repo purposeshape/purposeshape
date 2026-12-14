@@ -533,8 +533,8 @@ b2_lib_identity_env_is_a_two_element_array() {
 # MEASURED against the guard's own oracle, and narrow on purpose:
 # scripts/lib_portable.sh is registered nowhere and takes the fast path, so it
 # suffers exactly that gap. (lib_proc_reaper.sh and lib_clock_stop.sh do NOT —
-# is-registered exits 0 for both, the first auto-derived from verify.sh's
-# `source` line, the second by an explicit row in
+# is-registered exits 0 for both, the first by its own
+# scripts/verify-pipeline-infra-tests.txt row, the second by an explicit row in
 # scripts/verify-pipeline-paths.txt. Checked before citing: a confidently-wrong
 # pointer at a well-covered file invites a "fix" to a non-gap.)
 #

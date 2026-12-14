@@ -33,23 +33,30 @@ run daily at 03:00 by `legibility-trickle@reify.timer`. The chain is
 `project_root` comes from `docs/legibility/legibility.yaml`.
 
 **(b) Census η.** Dark-factory's `scripts/legibility/census.py` commits
-`plans/confusion-census-<date>.md`, the codebook and
-`docs/legibility/census-state.json`, plus `plans/confusion-census-<date>-payloads.json`
-on a dry run, through `census._build_default_commit` (`git commit --only`),
-best-effort. Precedent: 79be2e6606, the only census commit so far. Whether the
-2026-09-22 03:20 census trigger actually ran is #7789's question.
+through `census._build_default_commit` (`git commit --only`), best-effort.
+Every census commit since dd30fcd5af (2026-10-11) lands four paths:
+`plans/confusion-census-<date>.md`, the record `plans/confusion-census-<date>.json`,
+the codebook and `docs/legibility/census-state.json`; the latest is a015ee6ea1
+(2026-12-06). The earlier census commits (79be2e6606, d9da870e5a, 881529574b)
+carried no record JSON, and the first also landed a dry run's
+`plans/confusion-census-2026-08-02-payloads.json`.
 
 **(c) Landing path.** Both land through reify's hook-gated commit on `main`,
 never through the merge queue: `hooks/pre-commit` → `hooks/project-checks` →
 `scripts/verify.sh all --profile debug --scope staged --include-infra`.
-The planner's `decide_scope` (`scripts/reify_verify/scope.py`) treats
-`docs/**`, `*.md`, `*.yaml` and `*.yml` as inert (the `inert` fact of
-`scripts/reify_path_attribution.py::attribute`, from `_INERT_GLOBS`), so a
-codebook-only stage gets an empty plan: "nothing to verify", exit 0 (re-measured
-2026-09-22 with `--print-plan`). The merge tier's `tests/infra/run_all.sh` pool
-never runs against these commits before they are on `main`. A `plans/*.json`
-payloads file is not inert and takes `decide_scope`'s conservative catch-all
-arm.
+The planner's `decide_scope` (`scripts/reify_verify/scope.py`) plans no Rust,
+GUI or OCCT family for an inert path (the `inert` fact of
+`scripts/reify_path_attribution.py::attribute`; the class is that module's
+`_INERT_GLOBS`). Every path a trickle or census commit stages is inert, so its
+plan holds only the two whole-tree staged gate leaves (cited-test-path,
+canonical-config-path), which run for any non-empty staged change. A
+codebook-only stage planned nothing on 2026-09-22, before those leaves existed.
+Before task 11735 the census record JSON under `plans/` was not inert and took
+`decide_scope`'s conservative catch-all arm, so a census stage planned the full
+Rust and GUI families; on 2026-12-11 the census commit was refused when that
+run's 45m clippy wall expired (esc-legibility-census-reify-10). The merge
+tier's `tests/infra/run_all.sh` pool never runs against these commits before
+they are on `main`.
 
 **(d) Provenance.** `cause:`, `evidence_quote:`, sighting `note:` and `title:`
 are LLM-authored. `_build_sighting` copies them through unchecked, and

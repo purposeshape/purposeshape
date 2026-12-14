@@ -39,6 +39,7 @@ use reify_eval_core::{
     Kind, KindId, Outcome, Path, Snapshot,
 };
 
+use crate::ambiguous_declaration::AmbiguousDeclaration;
 use crate::arguments_verdict::ArgumentsVerdictKind;
 use crate::as_value::AsValueKind;
 use crate::cell::CellKind;
@@ -57,6 +58,7 @@ use crate::instance::InstanceKind;
 use crate::made_list::MadeListKind;
 use crate::member_table::MemberTableKind;
 use crate::member_values::MemberValuesKind;
+use crate::port::PortKind;
 use crate::presence::PresenceUndetermined;
 use crate::problem_node::ProblemKind;
 use crate::summary::SummaryKind;
@@ -104,6 +106,7 @@ fn this_crates_kinds() -> Result<Registered, DuplicateKind> {
         .and_then(Registered::kind::<MadeListKind>)
         .and_then(Registered::kind::<MemberTableKind>)
         .and_then(Registered::kind::<MemberValuesKind>)
+        .and_then(Registered::kind::<PortKind>)
         .and_then(Registered::kind::<ProblemKind>)
         .and_then(Registered::kind::<SummaryKind>)
         .and_then(Registered::kind::<UnknownKind>)
@@ -224,6 +227,14 @@ fn answer_failure(failure: Failure) -> AnswerFailure {
                 AnswerFailure::Instance(instance.clone())
             } else if let Some(undetermined) = description.read::<PresenceUndetermined>() {
                 AnswerFailure::PresenceUndetermined(undetermined.class)
+            } else if let Some(ambiguous) = description.read::<AmbiguousDeclaration>() {
+                AnswerFailure::AmbiguousDeclaration {
+                    positions: ambiguous
+                        .colliding
+                        .iter()
+                        .map(|collided| collided.position)
+                        .collect(),
+                }
             } else {
                 AnswerFailure::Fault(format!("{failure:?}"))
             }

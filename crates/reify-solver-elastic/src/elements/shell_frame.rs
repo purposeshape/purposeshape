@@ -293,6 +293,12 @@ pub(crate) mod test_support {
     /// **Single source of truth.** Every shell test module that needs a tilted
     /// frame imports this function, so an edit to the rotation here reaches all
     /// of them.
+    ///
+    /// It is `#[cfg(test)] pub(crate)`: only unit-test modules inside this
+    /// crate can import it. A `tests/` integration binary links the library
+    /// built without `cfg(test)` and cannot see it. To share it there, promote
+    /// it to a `#[doc(hidden)] pub` module like `crate::assembly::test_support`
+    /// instead of copying it.
     pub(crate) fn tilted_q_for_shell_tests() -> [[f64; 3]; 3] {
         let cos30 = (30.0_f64.to_radians()).cos();
         let sin30 = (30.0_f64.to_radians()).sin();

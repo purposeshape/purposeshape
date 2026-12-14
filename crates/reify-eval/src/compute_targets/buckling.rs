@@ -107,8 +107,8 @@ mod column;
 use self::column::{ColumnEnd, ColumnMesh};
 use super::elastic_result::{ElasticResultParts, build_elastic_result};
 use super::stdlib_inputs::{
-    BucklingMode, BucklingOptions, DecodeFailure, DecodeStdlibInput, DecodedLoads,
-    InputDecodeError, LoadPath, LoadSpec, decode_loads, read_positional,
+    BucklingOptions, DecodeFailure, DecodeStdlibInput, DecodedLoads, InputDecodeError, LoadPath,
+    LoadSpec, decode_loads, read_positional,
 };
 use crate::arg_acceptance::length_spec;
 use crate::{CancellationHandle, ComputeOutcome, RealizationReadHandle};
@@ -523,15 +523,13 @@ pub fn solve_buckling_trampoline(
 /// `BucklingOptions` param whose value differs from its declared default; the
 /// solve continues with the kernel's own strategy (advisory Warning only).
 ///
-/// The three params and the default each is compared with:
-///   - `mode`       — `"shift_invert"`; `"dense"` and `"lanczos_no_shift"` warn.
-///   - `sigma`      — `0.0`; any non-zero value warns.
-///   - `auto_dense` — `true`; `false` warns.
+/// The three params are `mode`, `sigma` and `auto_dense`, each compared with
+/// its declared default: the stdlib's zero-arg `BucklingOptions()`, evaluated
+/// (INV-PD-1 C3), so no `.ri` default is restated here.
 ///
 /// Firing on any non-default value, even a declared one such as
-/// `mode: "dense"`, is honest because the kernel honors none of them.
-/// The comparands restate the `.ri` defaults; #7079 C3 replaces them with the
-/// ctor-evaluated declared default, and #7179 / #7263 honor the params.
+/// `mode: "dense"`, is honest because the kernel honors none of them;
+/// #7179 / #7263 honor the params.
 fn buckling_unsupported_option_diagnostics(options: &BucklingOptions) -> Vec<Diagnostic> {
     /// Central template so the three call sites cannot drift apart. `path` is
     /// the param's `BucklingOptions.<param>` path.
@@ -549,32 +547,33 @@ fn buckling_unsupported_option_diagnostics(options: &BucklingOptions) -> Vec<Dia
         .with_code(DiagnosticCode::BucklingOptionUnsupported)
     }
 
+    let declared = BucklingOptions::declared_default();
     let mut diags = Vec::new();
 
-    if options.mode != BucklingMode::ShiftInvert {
+    if options.mode != declared.mode {
         diags.push(unsupported_diag(
             "BucklingOptions.mode",
             &format!("{:?}", options.mode.spelling()),
             "the buckling kernel has no mode-select input yet",
-            &format!("{:?}", BucklingMode::ShiftInvert.spelling()),
+            &format!("{:?}", declared.mode.spelling()),
         ));
     }
 
-    if options.sigma != 0.0 {
+    if options.sigma != declared.sigma {
         diags.push(unsupported_diag(
             "BucklingOptions.sigma",
             &options.sigma.to_string(),
             "the buckling kernel has no shift-origin input yet",
-            "0.0",
+            &format!("{:?}", declared.sigma),
         ));
     }
 
-    if !options.auto_dense {
+    if options.auto_dense != declared.auto_dense {
         diags.push(unsupported_diag(
             "BucklingOptions.auto_dense",
-            "false",
+            &options.auto_dense.to_string(),
             "the buckling kernel has no dense-fallback toggle yet",
-            "true",
+            &declared.auto_dense.to_string(),
         ));
     }
 
