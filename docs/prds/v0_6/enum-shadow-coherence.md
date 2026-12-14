@@ -210,12 +210,19 @@ names, whose subtraction would empty the shadow set for exactly the motivating c
   shared `CompilationCtx` helper for the local structure/occurrence name set (the
   local-only half; an explicit chained variant covers the three prelude-inclusive sites),
   documenting once why prelude template names must not be subtracted from the shadow set.
+  *As landed:* #10070 extracted that helper before β ran
+  (`CompilationCtx::local_template_name_iter`, read by `names_phase` and
+  `build_local_enum_shadow_set`); β kept only the documentation half.
 - **M3 — Obligation predicate substrate (`type_resolution`, `pre_pass`, conformance)**:
   a `pub(crate)` membership accessor for the shadow thread-local; enum-declaration spans
   recorded at `pre_pass` (the IR `EnumDef` carries no span — the AST does, exactly as
   `reserved_name_lint` consumes it) so the D2 secondary label can point at the enum;
   a name→declaring-prelude-module map derived from `prelude_refs` (the established
   `defs_phase`/`units_phase`/`prelude_context` idiom; foldable by α).
+  *As landed (OQ#3, OQ#4):* neither the span map nor the module map is precomputed, and
+  `pre_pass` is untouched. `conformance::shadowed_obligation::ObligationProvenance`
+  re-walks the module's declarations for the enum span, and binds the prelude through
+  `name_env` for the declaring module, only when an obligation Error is reported.
 - **M4 — The diagnostic (`conformance/checker.rs`)**: one shared predicate + emission
   helper applied at the three sites — requirements-loop mismatch arm, requirements-loop
   `available_defaults` fallback, collision-loop (both the mismatch arm and the omitted
@@ -259,7 +266,7 @@ new `DiagnosticCode` (INV-SF-2/-6). It fires for redeclared **and** omitted memb
 (D3), replacing — never duplicating — the generic mismatch diagnostic at those sites: for
 a given (structure, member) collision exactly **one** Error is emitted. The one-Error
 count is over conformance diagnostics; a bare generic member's annotation also carries
-its own §3.9.2 arity Error.
+its own §3.9.2 arity Error, which conformance currently repeats (owned by #11978).
 
 **C3 — Conservation.** Modules with no shadowed obligation name are byte-identical in
 diagnostics and lowering: no shadowing → unchanged; shadowing without conformance to an
@@ -282,7 +289,7 @@ not an excavation.
 | 4 | shadowing, no obligated conformance (`enum Appearance`, no `: Visual`) | γ | clean; `param x : Appearance` lowers `Enum` (C3) |
 | 5 | payload/binder coherence (`shadow_payload_binder.ri`) | α | `reify check` exits 0 (today: `no matching overload for use_fit(Fit)`); payload field lowers `Enum("Fit")` |
 | 6 | renamed enum + prelude-typed conformance | γ | clean — the documented remedy works |
-| 7 | generic local enum sharing a prelude structure name, bare type use | β | shadowed like a non-generic enum: bare `Fit` gives exactly one arity Error ("enum `Fit` expects 1 type argument, found 0", spec §3.9.2), and applied `Fit<Length>` lowers to `Type::Applied`. Pins: `generic_local_enum_shadows_prelude_structure` in crates/reify-compiler/tests/harness_langcore/enum_ctor_param_binding_tests.rs, and #8013's binder row in crates/reify-compiler/tests/harness_patterns/generic_enum_pattern_binder_tests.rs |
+| 7 | generic local enum sharing a prelude structure name, bare type use | β | shadowed like a non-generic enum: bare `Fit` gives exactly one arity Error ("enum `Fit` expects 1 type argument, found 0", spec §3.9.2), and applied `Fit<Length>` lowers to `Type::Applied`. The applied form is not clean today: it also draws a spurious TypeArgArity Error ("expected 0, got 1") checked against the prelude structure `Fit`, owned by #11977. Pins: `generic_local_enum_shadows_prelude_structure` in crates/reify-compiler/tests/harness_langcore/enum_ctor_param_binding_tests.rs, and #8013's binder row in crates/reify-compiler/tests/harness_patterns/generic_enum_pattern_binder_tests.rs |
 | 8 | `member_enum_ctor.ri` + existing conformance/cross-sub suites | α β γ | green, byte-identical diagnostics (C3 regression floor) |
 | 9 | one-Error property | γ | rows 1–3 emit exactly one Error each — the generic mismatch diagnostic does not co-fire (C2) |
 
@@ -291,7 +298,7 @@ not an excavation.
 | Other PRD / task | Direction | Seam mechanism | Owner | Status |
 |---|---|---|---|---|
 | `uniform-member-access.md` (parent, ζ = #5429 landed) | extends | D8's shadowing rule — its cross-unit/cross-phase residuals + the falsified "parallel-safe; type_resolution seam" premise | this PRD | D8/§7/§8ζ amendment lands in this PRD's commit |
-| `stdlib-namespace.md` | feeds / superseded-by | α #5493 absorbs `build_local_enum_shadow_set` + β's helper into the NS-P1/P3 policy point; κ #5503 supersedes the D2 Error post-N3 (D-2 stage 2); ν #5505 owns the de-shadowing surface (NS-Q); D7's value-namespace question resolves under NS-P3 | per-item as listed | their §6 row lands in this PRD's commit |
+| `stdlib-namespace.md` | feeds / superseded-by | α #5493 absorbs `build_local_enum_shadow_set` + β's helper into the NS-P1/P3 policy point (*as landed:* #5493's `name_env` binds same-kind collisions only, so this cross-kind instance stays in `enums_phase` and `conformance::shadowed_obligation`; folding it into `name_env` is owned by #5920 and #5969, not #5493); κ #5503 supersedes the D2 Error post-N3 (D-2 stage 2); ν #5505 owns the de-shadowing surface (NS-Q); D7's value-namespace question resolves under NS-P3 | per-item as listed | their §6 row lands in this PRD's commit |
 | `type-hygiene.md` η (#4487, done) | refines | the collision rule's diagnostic at the shadowed-name intersection is replaced by C2; D3 adds the omitted-member check η's collision-only scope deliberately excluded; all non-shadowed behavior unchanged | this PRD | no edit to their PRD needed |
 | **#6259** type-alias body gap | adjacent | eager alias DFS; D1's hoist means a future #6259 fix inherits shadow semantics in alias bodies | #6259 | ratchet note added to #6259 at decompose |
 | **#5969** extend-#5429 follow-up | re-scoped | two of its four surfaces already fixed on main (whole-sequence install); skeleton-pass surface dissolves at stdlib-namespace γ #5494; imported-user-module enums → α | #5969 (rewritten at decompose) | rewritten 2026-08-20; now gated on #5493 |
@@ -313,7 +320,7 @@ use existing syntax; validated against the checker 2026-08-20).
   helper** (M2). Intermediate → γ (γ's predicate consults the set β finalizes). Crates:
   reify-compiler. Signal: boundary row 7 pins (a generic local enum shadows like a
   plain one: bare use is the arity Error, applied use keeps `Type::Applied`; ruling 6); the four filter-idiom sites collapse onto the shared helper
-  (grep shows one definition). Deps: α (same-file adjacency; keeps locks serial).
+  (grep shows one definition; *as landed:* #10070 did this before β, see M2). Deps: α (same-file adjacency; keeps locks serial).
 - **γ — #6396 — Obligation-aware conformance diagnostics** (M3+M4, D2/D3).
   **LEAF — the headline.**
   Crates: reify-compiler, reify-core (`DiagnosticCode` variant). Signal: boundary rows
