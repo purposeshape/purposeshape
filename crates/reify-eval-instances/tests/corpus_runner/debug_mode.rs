@@ -2,8 +2,9 @@
 //! docs/prds/instances-on-the-core.md section 12.2 φ): every final answer
 //! is re-derived from its snapshot's index.
 
-use reify_eval_instances::{Host, HostAnswer, MemberKinds, Settings};
+use reify_eval_instances::{CoreReport, Host, HostAnswer, MemberKinds, Settings};
 
+use crate::corpus_tree::EntryId;
 use crate::scenario_builders::{compiled, in_entry, path};
 use crate::solving::{load, solving_host_and_kinds};
 
@@ -43,4 +44,57 @@ fn the_runners_cores_run_in_debug_mode() {
              debug mode does; it re-derived none"
         );
     }
+}
+
+/// A seeded failure of the runner (PRD 12.1 rule 10): each report the core
+/// tells is a problem naming the entry, the path and what the core found.
+#[test]
+fn a_report_of_the_debug_mode_is_a_problem_naming_the_entry() {
+    let entry = EntryId {
+        theme: "other".to_string(),
+        name: "seeded-debug-mode-reports".to_string(),
+    };
+    let reports = [
+        CoreReport::Disagreed {
+            path: "Pair.b.w".to_string(),
+            rederived: "NothingFiled".to_string(),
+        },
+        CoreReport::ClaimFailed {
+            path: "Pair.b.area".to_string(),
+            kind: "instances.cell",
+            failure: "OtherContentThanHeld".to_string(),
+        },
+    ];
+    let problems: Vec<String> = report_problems(&entry, &reports)
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    assert_eq!(
+        problems.len(),
+        2,
+        "one problem per report, got {problems:#?}"
+    );
+    let named = [
+        ("Pair.b.w", vec!["NothingFiled"]),
+        (
+            "Pair.b.area",
+            vec!["instances.cell", "OtherContentThanHeld"],
+        ),
+    ];
+    for (problem, (at, found)) in problems.iter().zip(named) {
+        assert!(
+            problem.starts_with("other/seeded-debug-mode-reports: "),
+            "the problem names the entry: {problem}"
+        );
+        for text in std::iter::once(at).chain(found) {
+            assert!(
+                problem.contains(text),
+                "the problem names `{text}`: {problem}"
+            );
+        }
+    }
+    assert!(
+        report_problems(&entry, &[]).is_empty(),
+        "no report is no problem"
+    );
 }
