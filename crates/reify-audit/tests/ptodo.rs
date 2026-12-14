@@ -1567,7 +1567,7 @@ mod field_reads {
 // §8.2/§8.3 liveness lane — resolve_liveness against a status census + corpus
 // -----------------------------------------------------------------------
 //
-// These tests drive `ptodo::resolve_liveness` directly against an in-memory
+// These tests drive `ptodo::liveness::resolve_liveness` directly against an in-memory
 // status census and task corpus (common::task_store), with NO filesystem.
 // They pin the §8.2 multi-cite rule and the §8.3 orphaned / unknown-id /
 // parked-on-anchor taxonomy.
@@ -2202,7 +2202,7 @@ mod liveness {
         let corpus = corpus([]);
 
         let cited = vec![marker("a.rs", 2, &[4444], "// TODO(#4444): x")];
-        let findings = reify_audit::ptodo::resolve_liveness(&statuses, &corpus, &cited);
+        let findings = reify_audit::ptodo::liveness::resolve_liveness(&statuses, &corpus, &cited);
 
         assert_eq!(findings.len(), 1, "one orphaned finding; got {findings:?}");
         let f = &findings[0];
@@ -2227,7 +2227,7 @@ mod liveness {
         let corpus = corpus([]);
 
         let cited = vec![marker("b.rs", 1, &[10], "// TODO(#10): y")];
-        let findings = reify_audit::ptodo::resolve_liveness(&statuses, &corpus, &cited);
+        let findings = reify_audit::ptodo::liveness::resolve_liveness(&statuses, &corpus, &cited);
 
         assert_eq!(findings.len(), 1, "got {findings:?}");
         assert_eq!(findings[0].severity(), Severity::High); // task η: orphaned → High
@@ -2245,7 +2245,7 @@ mod liveness {
             marker("p.rs", 1, &[1], "// TODO(#1): a"),
             marker("p.rs", 2, &[2], "// TODO(#2): b"),
         ];
-        let findings = reify_audit::ptodo::resolve_liveness(&statuses, &corpus, &cited);
+        let findings = reify_audit::ptodo::liveness::resolve_liveness(&statuses, &corpus, &cited);
 
         assert!(findings.is_empty(), "live cites must not orphan; got {findings:?}");
     }
@@ -2256,7 +2256,7 @@ mod liveness {
         let statuses = statuses(&[]);
         let corpus = corpus([]);
         let cited = vec![marker("c.rs", 5, &[999], "// TODO(#999): z")];
-        let findings = reify_audit::ptodo::resolve_liveness(&statuses, &corpus, &cited);
+        let findings = reify_audit::ptodo::liveness::resolve_liveness(&statuses, &corpus, &cited);
 
         assert_eq!(findings.len(), 1, "got {findings:?}");
         assert_eq!(findings[0].severity(), Severity::Medium); // task η: unknown-id stays Medium (DB-sync race must not hard-fail)
@@ -2276,7 +2276,7 @@ mod liveness {
         // A single marker citing one terminal (done) AND one live (pending) id
         // → tracked → NO finding (§8.2 "one live cite suffices").
         let cited = vec![marker("m.rs", 3, &[4444, 5555], "// TODO(#4444, #5555): x")];
-        let findings = reify_audit::ptodo::resolve_liveness(&statuses, &corpus, &cited);
+        let findings = reify_audit::ptodo::liveness::resolve_liveness(&statuses, &corpus, &cited);
 
         assert!(findings.is_empty(), "one live cite suffices; got {findings:?}");
     }
@@ -2291,7 +2291,7 @@ mod liveness {
         let corpus = corpus([task("7", "pending")]);
 
         let cited = vec![marker("t.rs", 1, &[7], "// TODO(#7): x")];
-        let findings = reify_audit::ptodo::resolve_liveness(&statuses, &corpus, &cited);
+        let findings = reify_audit::ptodo::liveness::resolve_liveness(&statuses, &corpus, &cited);
 
         assert_eq!(findings.len(), 1, "got {findings:?}");
         assert_eq!(findings[0].kind(), Kind::PTodo(PtodoKind::UnknownId));
@@ -2315,7 +2315,7 @@ mod liveness {
         let corpus = corpus([parked_task("42", "deferred")]);
 
         let cited = vec![marker("perf.rs", 5, &[42], "// TODO(#42): perf, see anchor")];
-        let findings = reify_audit::ptodo::resolve_liveness(&statuses, &corpus, &cited);
+        let findings = reify_audit::ptodo::liveness::resolve_liveness(&statuses, &corpus, &cited);
 
         assert_eq!(findings.len(), 1, "expected one parked-on-anchor finding; got {findings:?}");
         let f = &findings[0];
@@ -2350,7 +2350,7 @@ mod liveness {
         let corpus = corpus([]);
 
         let cited = vec![marker("p.rs", 1, &[42], "// TODO(#42): something")];
-        let findings = reify_audit::ptodo::resolve_liveness(&statuses, &corpus, &cited);
+        let findings = reify_audit::ptodo::liveness::resolve_liveness(&statuses, &corpus, &cited);
 
         assert!(
             findings.is_empty(),
@@ -2371,7 +2371,7 @@ mod liveness {
         let corpus = corpus([task("42", "deferred")]);
 
         let cited = vec![marker("q.rs", 2, &[42], "// TODO(#42): human-owned")];
-        let findings = reify_audit::ptodo::resolve_liveness(&statuses, &corpus, &cited);
+        let findings = reify_audit::ptodo::liveness::resolve_liveness(&statuses, &corpus, &cited);
 
         assert!(
             findings.is_empty(),
@@ -2392,7 +2392,7 @@ mod liveness {
         let corpus = corpus([parked_task("42", "deferred")]);
 
         let cited = vec![marker("m.rs", 3, &[42, 43], "// TODO(#42, #43): perf anchor + live")];
-        let findings = reify_audit::ptodo::resolve_liveness(&statuses, &corpus, &cited);
+        let findings = reify_audit::ptodo::liveness::resolve_liveness(&statuses, &corpus, &cited);
 
         assert!(
             findings.is_empty(),
