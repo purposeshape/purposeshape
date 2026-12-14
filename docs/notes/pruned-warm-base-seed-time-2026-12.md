@@ -509,6 +509,11 @@ REIFY_SEED_TIMING {"schema": "reify.seed-timing/1", "started_at": 1765764420.512
   (`script exited N (stderr='...')`). On rc=0 the stderr is dropped, and the acquire path logs only the `[warn]` and
   `[error]` lines of a successful seed. Records from those seeds reach the orchestrator journal once dark_factory
   task 7858 logs them; until then a re-run sees the timer arm's seeds and the seeds of failed orchestrator passes.
+  That repr'd block is ONE log line carrying the failed pass's whole stderr, a few KB per seed, and both log
+  transports on this host cap a line. rsyslog (8.2312, no `maxMessageSize` set, so its 8 KB default) truncates a
+  longer message, and every record after the cut is lost silently. journald (`LineMax` at its 48K default) splits a
+  longer line, and a record straddling the split is reported as malformed. So treat the orchestrator arm's
+  coverage as a lower bound until dark_factory task 7858 logs one record per line.
 
 **How to read it.**
 
@@ -521,13 +526,14 @@ journalctl --user -u reify-warm-lane-gc.service --since 2026-12-15 -o cat | pyth
 a record anywhere in a line, so the colour relay, rsyslog's escaping and a repr'd block are all read as they are;
 several records on one physical line are all found, which is the repr'd block's shape (one line holds every seed
 of a failed pass). A malformed record is reported on stderr as `<source>:<line>: <reason>`, and once every good
-record has been printed the exit is 1, so check the exit status before trusting a complete extract.
+record has been printed the exit is 1, so check the exit status before trusting a complete extract. A clean exit
+does not show that every record survived the log transport: see the orchestrator arm above.
 
 **Mapping to the seeds TSV columns of section 9.**
 
 | TSV column | From the record |
 |---|---|
-| `t_start` | `started_at` |
+| `t_start` | `started_at` (exact for `ledger` rows only; see below) |
 | `t_clone0` | `clone_started_at` |
 | `t_clone1` | `clone_started_at + clone_secs` |
 | `t_end` | `started_at + seed_secs` |
@@ -536,6 +542,14 @@ record has been printed the exit is 1, so check the exit status before trusting 
 | `post_s` | `t_end - t_clone1` |
 | `gen` | `base_gen` |
 | `entries` | not in the record: count the generation once, as section 2 did (`find <base gen> \| wc -l`) |
+
+`started_at` is the seed script's own first instant, at about the `seed-warm-lane.sh: base=` line that is
+`total_s`'s origin, so `seed_secs` and `total_s` measure the same span. A `ledger` row's `t_start` is the seed
+stamp's `started_at`, which is the record's exactly. A `gc-sweep` row's `t_start` is not: it is the
+`pinned base gen` line, which `warm-lane-gc.sh` writes before it runs the seed, or else the `Cloning` line, which
+comes after the seed's pre-clone guards, lane lock and rename-to-trash. So a comparison with `gc-sweep` rows that is
+anchored on `t_start` (windowing by start time, or `t_end - t_start`) is off by up to that pre-clone phase. `clone_s`,
+`post_s`, `total_s` and `gen` compare like for like.
 
 The record's durations are measured by the seed itself, from `EPOCHREALTIME` at microsecond resolution, around the
 clone and around the whole run. They no longer depend on syslog timestamps (whole seconds, stamped on receipt) or
