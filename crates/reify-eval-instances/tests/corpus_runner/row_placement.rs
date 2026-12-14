@@ -13,7 +13,11 @@
 //! once `nested-point` is built and an `"unbuilt"` row only until then.
 //! The single run compares every row but one marked for the searches. A
 //! row about no path (the compile outcome, the roots) is the entry's, and
-//! is compared in every run. A row is compared exactly in every run, but
+//! is compared once: in the reference where the entry has one, else in its
+//! one run. The run with the searches waits for every word the reference
+//! does, so it is never ready alone where the entry has a reference, and
+//! such a row is compared once whichever runs are ready. A row is compared
+//! exactly in every run, but
 //! for a number in the run with the searches of an entry needing a search
 //! that states a tolerance, which is compared within that tolerance.
 
@@ -74,7 +78,7 @@ pub fn compared_in(
     candidate_roots: &HashSet<DefinitionName>,
 ) -> bool {
     let Some(path) = &row.path else {
-        return true;
+        return ready.run != Run::Searches || candidate_roots.is_empty();
     };
     match ready.run {
         Run::Single => row.run != Some(RowRun::Searches),
@@ -242,6 +246,32 @@ nested_point = "built"
             nested_point_built: false,
         };
         assert_eq!(kept(&rows, run, &HashSet::new()), [0, 1, 2]);
+    }
+
+    #[test]
+    fn the_entrys_own_rows_are_compared_in_the_reference_where_it_has_one() {
+        let rows = rows("[[expect]]\nroots = [\"Asm\"]\n\n[[expect]]\ncompile = \"ok\"\n");
+        for nested_point_built in [false, true] {
+            let reference = ReadyRun {
+                run: Run::Reference,
+                nested_point_built,
+            };
+            let searches = ReadyRun {
+                run: Run::Searches,
+                nested_point_built,
+            };
+            assert_eq!(kept(&rows, reference, &asm_listed()), [0, 1]);
+            assert_eq!(
+                kept(&rows, searches, &asm_listed()),
+                Vec::<usize>::new(),
+                "beside a reference, the searches leave the entry's own rows to it"
+            );
+            assert_eq!(
+                kept(&rows, searches, &HashSet::new()),
+                [0, 1],
+                "with no candidates listed, the run with the searches is the entry's one run"
+            );
+        }
     }
 
     /// The form of one row about `Asm.x`.
