@@ -52,20 +52,33 @@ Every converted gate keeps one more route to Leo: a direct ruling Leo makes on t
 `data/orchestrator/runs.db` (opened `mode=ro`) and the offline-lane pass records under
 `data/orchestrator/offline-lane/`. Exit codes: `0` every check holds; `1` a savings or coverage check
 failed, or had no sample to judge; `2` unreadable input (a missing or unreadable `runs.db`, or a
-malformed `merge_verify`/`merge_finalized` event) or a usage error. It never exits `75`: 5254 declares
-no `recheck_secs`. Detail lines go to stderr, and the final stdout line is one compact JSON verdict of
-at most 400 chars (dark-factory `docs/task-authoring.md` §6).
+malformed `merge_verify`/`merge_finalized` event, including a `merge_verify` without a runner) or a
+usage error. It never exits `75`: 5254 declares no `recheck_secs`. Detail lines go to stderr, and the
+final stdout line is one compact JSON verdict of at most 400 chars (dark-factory
+`docs/task-authoring.md` §6).
 
 The record: `before_done` = `{"kind": "predicate", "script": "scripts/check-merge-verify-cpu-program.py",
-"args": ["--window-days", "14", "--max-passing-median-min", "49", "--max-gates-per-landed", "2.26",
-"--max-coverage-age-days", "7"], "timeout_secs": 300}`. The script has no defaults for these: the
-args are their one home.
+"args": ["--window-days", "14", "--runner", "local", "--min-runner-sample", "10",
+"--max-passing-median-min", "49", "--max-gates-per-landed", "2.26", "--max-coverage-age-days", "7"],
+"timeout_secs": 300}`. The script has no defaults for these: the args are their one home.
 
 Basis for each threshold:
 - `--window-days 14`, `--max-passing-median-min 49` and `--max-gates-per-landed 2.26` are the
   2026-07-19 baseline window and figures, from `docs/notes/merge-verify-cpu-survey-2026-07.md`
   §"Cost baseline" ("median ~44–49 min wall", "2.26 gates per landed merge (14d)"). 49 is the upper
   end of the median range.
+- `--runner local`: the 2026-07-19 baseline describes the `local` runner only. Measured read-only on
+  reify's `runs.db` over the 14 days 2026-07-05T00:00Z to 2026-07-19T00:00Z:
+  - `local` had 177 passing gates, median 39.0 min. Its 137 passing gates of at least 5 min have a
+    median of 46.3, inside the survey's "~44–49".
+  - `laptop`'s 59 passing gates have a median of 0.2 min. That runner then ran the narrower
+    `--scope branch` verify, per the survey's CORRECTION line (DF 2822).
+  - `verify-trial` did not exist; its first `merge_verify` is 2026-12-08.
+  - Passing `local` gates under 5 min all but stopped after August: 0–2 a month since September. So
+    the predicate counts every passing gate and needs no duration floor.
+- `--min-runner-sample 10` sits well under `local`'s observed counts: 59 passing gates in the 14 days
+  to 2026-12-14T14:25Z, and 177 in the baseline window. Only a runner the routing has nearly stopped
+  using falls under it, and above it no one or two outliers decide the median.
 - `--max-coverage-age-days 7` is the coverage age. Both offline legs complete several passes a day
   (each completed passes on 2026-12-09), so only a leg that has stopped running trips it.
 
@@ -88,16 +101,32 @@ Not checked: the baseline's "57.8% of failed gates in run_all infra self-tests".
 only as failure-reason prose, which a check could reach only through an ad-hoc parser. Its effect,
 re-run gates, already shows in gates per landed merge.
 
-Runners: every `merge_verify` runner counts (`laptop`, `local`, `verify-trial`); each is a real merge
-gate.
+Runners: the runner is an explicit axis. The passing median is taken per named runner (`--runner`)
+and never pooled, and the highest named-runner median is held to the limit. Unnamed runners
+(`laptop`, `verify-trial`, any future host) are reported on stderr but do not decide. Otherwise a
+faster host would pass the check on speed alone, and a slower one fail it on hardware alone.
+Re-basing on another runner is a change to `before_done.args` together with a basis recorded here,
+never a routing side-effect. Gates per landed merge stays pooled over every runner, because it counts
+gates rather than timing them.
 
-What still pages Leo: any non-zero exit (a savings or coverage regression, an insufficient sample, or
-unreadable input), and a runner timeout. A pass sets the gate done, with the JSON verdict in
-`done_provenance`.
+What still pages Leo:
+- any non-zero exit: a savings or coverage regression, an insufficient sample, or unreadable input;
+- a runner timeout;
+- the named runner falling under the sample floor. That insufficient sample means routing has moved
+  merges off the baseline runner, so the baseline needs a human re-basing.
 
-Observed, not forecast: over the 14 days to 2026-12-09 the passing median was 64.7 min (laptop 59.5,
-local 94.3, verify-trial 18.0) and the ratio 0.97 (353 gates for 363 landings). Had the gate fired that
-day, the median check would have paged.
+A pass sets the gate done, with the JSON verdict in `done_provenance`.
+
+Observed, not forecast: on 2026-12-14 (`--now 2026-12-14T14:25:00Z`, the record's args, read-only
+against the live stores), the predicate exited `1`:
+- `local`, the judged runner: median 98.5 min over 59 passing gates;
+- reported only: `laptop` 64.3 (120), `verify-trial` 20.7 (141);
+- the ratio was 0.94 (411 gates for 437 landings), and both offline legs had completed a pass 1.5 h
+  earlier.
+The earlier pooled check, run at the same instant, gave a pooled median of 44.2 and would have
+passed; the local-runner check pages. The earlier observation, over the 14 days to 2026-12-09: a
+pooled median of 64.7 min (laptop 59.5, local 94.3, verify-trial 18.0) and a ratio of 0.97 (353 gates
+for 363 landings).
 
 5254 still waits on FOLD gate 5286, which pages once on its own.
 
@@ -231,10 +260,9 @@ For each gate, in this order: 5254, 7087, 8500, 8519.
 3. Re-read it with `get_task` and confirm the metadata and the description's first paragraph.
 
 Metadata:
-- **5254**: `{"before_done": {"kind": "predicate", "script": "scripts/check-merge-verify-cpu-program.py",
-  "args": ["--window-days", "14", "--max-passing-median-min", "49", "--max-gates-per-landed", "2.26",
-  "--max-coverage-age-days", "7"], "timeout_secs": 300}, "always_escalates": false}`. First confirm
-  that `git -C /home/leo/src/reify ls-files -s scripts/check-merge-verify-cpu-program.py` shows mode
+- **5254**: `{"before_done": <the record in §"#5254: predicate", copied verbatim>,
+  "always_escalates": false}`. First confirm that
+  `git -C /home/leo/src/reify ls-files -s scripts/check-merge-verify-cpu-program.py` shows mode
   `100755` on main. `update_task` does not validate `before_done`, so check these fields against the
   record before writing.
 - **7087**, **8500**, **8519**: `{"x_preauthorised_spawn": {"ruled_by": "human", "ruled_on":
