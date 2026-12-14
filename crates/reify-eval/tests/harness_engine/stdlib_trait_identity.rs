@@ -16,11 +16,15 @@ use reify_compiler::module_dag::ModuleResolver;
 use reify_compiler::program::{CompiledProgram, compile_program};
 use reify_compiler::stdlib_loader::load_stdlib;
 use reify_compiler::{CompiledModule, CompiledTrait, satisfies_trait_bound};
-use reify_core::{ModulePath, Severity};
+use reify_core::{ModulePath, Severity, Type, ValueCellId};
 use reify_eval::{DefEnv, StdlibTrait, trait_registry};
-use reify_ir::Satisfaction;
+use reify_ir::{
+    PersistentMap, Satisfaction, StructureInstanceData, StructureTypeId, Value, ValueMap,
+};
 use reify_test_support::mocks::MockConstraintChecker;
-use reify_test_support::{CompiledModuleBuilder, TopologyTemplateBuilder, TraitDefBuilder};
+use reify_test_support::{
+    CompiledModuleBuilder, TopologyTemplateBuilder, TraitDefBuilder, make_simple_engine,
+};
 
 /// A trait named `name` refining `refinements`.
 fn trait_def(name: &str, refinements: &[&str]) -> CompiledTrait {
@@ -280,5 +284,111 @@ fn refinement_cycle_terminates() {
     assert!(
         registry.conforms(&bounds(&["A"]), StdlibTrait::Output),
         "a cycle that also refines Output (B : A + Output) must conform"
+    );
+}
+
+/// An evaluated instance of `type_name` with no fields.
+fn instance(type_name: &str) -> Value {
+    Value::StructureInstance(Box::new(StructureInstanceData {
+        type_id: StructureTypeId(0),
+        type_name: type_name.to_string(),
+        version: 0,
+        fields: PersistentMap::default(),
+    }))
+}
+
+/// `Widget` holding a `bolt : Bolt` sub, where `Bolt` is bounded by `Buy`;
+/// with `local_buy`, the module also declares its own `trait Buy`.
+fn widget_with_bolt(local_buy: bool) -> CompiledModule {
+    let builder = CompiledModuleBuilder::new(ModulePath::single("user"));
+    let builder = if local_buy {
+        builder.trait_def(trait_def("Buy", &[]))
+    } else {
+        builder
+    };
+    builder
+        .template(
+            TopologyTemplateBuilder::new("Bolt")
+                .trait_bound("Buy")
+                .build(),
+        )
+        .template(
+            TopologyTemplateBuilder::new("Widget")
+                .sub_component("bolt", "Bolt", Vec::new())
+                .build(),
+        )
+        .build()
+}
+
+/// B9 at the BOM: a sub bounded by a module-local `trait Buy` is not a
+/// purchased line.
+#[test]
+fn bom_does_not_buy_a_module_local_buy() {
+    let engine = make_simple_engine();
+    let mut values = ValueMap::new();
+    values.insert(ValueCellId::new("Widget", "bolt"), instance("Bolt"));
+
+    let shadowed = engine.build_bom_report(&widget_with_bolt(true), &values);
+    assert!(
+        shadowed.lines.is_empty(),
+        "a module-local `trait Buy` must not make a BOM line: {:?}",
+        shadowed.lines
+    );
+
+    let stdlib = engine.build_bom_report(&widget_with_bolt(false), &values);
+    assert_eq!(
+        stdlib.lines.len(),
+        1,
+        "control: a sub bounded by the stdlib Buy is one BOM line"
+    );
+    assert!(
+        stdlib.lines[0].undetermined,
+        "control: a fieldless Bolt's line has an undetermined cost"
+    );
+}
+
+/// `Part` with a `tol : MyTol` param, where `MyTol` is bounded by
+/// `GeometricTolerance`; with `local_tolerance`, the module also declares its
+/// own `trait GeometricTolerance`.
+fn part_with_tolerance(local_tolerance: bool) -> CompiledModule {
+    let builder = CompiledModuleBuilder::new(ModulePath::single("user"));
+    let builder = if local_tolerance {
+        builder.trait_def(trait_def("GeometricTolerance", &[]))
+    } else {
+        builder
+    };
+    builder
+        .template(
+            TopologyTemplateBuilder::new("MyTol")
+                .trait_bound("GeometricTolerance")
+                .build(),
+        )
+        .template(
+            TopologyTemplateBuilder::new("Part")
+                .param("Part", "tol", Type::StructureRef("MyTol".into()), None)
+                .build(),
+        )
+        .build()
+}
+
+/// B9 at GD&T enumeration: an instance bounded by a module-local
+/// `trait GeometricTolerance` is not a callout.
+#[test]
+fn gdt_enumeration_ignores_a_module_local_geometric_tolerance() {
+    let engine = make_simple_engine();
+    let mut values = ValueMap::new();
+    values.insert(ValueCellId::new("Part", "tol"), instance("MyTol"));
+
+    let shadowed = engine.enumerate_gdt_callouts(&part_with_tolerance(true), &values);
+    assert!(
+        shadowed.is_empty(),
+        "a module-local `trait GeometricTolerance` must not make a GD&T callout"
+    );
+
+    let stdlib = engine.enumerate_gdt_callouts(&part_with_tolerance(false), &values);
+    assert_eq!(
+        stdlib.len(),
+        1,
+        "control: an instance bounded by the stdlib GeometricTolerance is one callout"
     );
 }
