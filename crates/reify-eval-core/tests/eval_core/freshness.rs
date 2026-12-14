@@ -641,3 +641,104 @@ fn readers_that_read_each_other_through_a_partial_end_their_display() {
     assert_eq!(told, fresh_told);
     fresh.end(request);
 }
+
+/// What a body was given from last time at its path, as it reports it.
+#[derive(Debug, PartialEq)]
+struct Recalled(Option<i64>);
+
+/// Reports, as a note of progress, the i64 `cx.previous` gives it, then
+/// works as slow does.
+struct Recalling;
+
+impl Kind for Recalling {
+    type Out = i64;
+    const ID: KindId = KindId("freshness.recalling");
+    const VERSION: u32 = 1;
+
+    async fn run(cx: &Cx) -> Produced<i64> {
+        let given = cx.previous::<i64, ()>().map(|previous| previous.outcome);
+        let recalled = match given {
+            Some(Outcome::Value(value)) => Some(*value),
+            _ => None,
+        };
+        cx.progress(Recalled(recalled));
+        <Slow as Kind>::run(cx).await
+    }
+
+    fn content(out: &i64) -> Option<Hash128> {
+        Some(out.content())
+    }
+}
+
+#[test]
+fn intermediate_answer_becomes_final_in_its_snapshot_and_descendants() {
+    let builder = || {
+        builder()
+            .kind::<Recalling>()
+            .expect("the recalling kind's id is its own")
+    };
+    let inputs = |n: i64, unrelated: i64| {
+        let mut inputs = vec![toy::named("n", n), toy::named("unrelated", unrelated)];
+        inputs.extend(toy::root_scope(
+            "R",
+            toy::members([
+                (
+                    "x",
+                    Declaration::new(Recalling::ID).bind("n", toy::input("n")),
+                ),
+                ("r", toy::cell_over([toy::sibling(&["x"])])),
+            ]),
+        ));
+        inputs
+    };
+    let [x, r] = ["x", "r"].map(of_r);
+    let (mut core, keeper, faults) = toy::gated_with_faults(builder(), &Watch::default());
+    let s0 = core.snapshot(inputs(420, 1));
+    let a = core.evaluate(&s0, toy::demand([&r]), Budget::unlimited());
+    assert_eq!(core.turn(), Turn::SectionsRunning(1));
+    let partial = vec![(r.clone(), Outcome::of(slow::estimate(420)))];
+    assert_eq!(shown_i64(&core.take_events(), &a), partial);
+
+    let s1 = toy::edited(&s0, [toy::named("unrelated", 2_i64)]);
+    let b = core.evaluate(&s1, toy::demand([&r]), Budget::unlimited());
+    assert_eq!(core.turn(), Turn::SectionsRunning(1));
+    assert_eq!(shown_i64(&core.take_events(), &b), partial);
+
+    keeper.let_one_through();
+    core.run();
+    let events = core.take_events();
+    for (request, snapshot_inputs) in [(&a, inputs(420, 1)), (&b, inputs(420, 2))] {
+        let (fresh, _) = toy::fresh_on_kernel(builder(), snapshot_inputs, std::slice::from_ref(&r));
+        let told = toy::the_answer(&events, request, &r).downcast::<i64>();
+        assert_eq!(told, Answer::Final(Outcome::of(fresh[0])));
+    }
+    assert_eq!(core.counters().body_runs(Recalling::ID), 1, "one run of x");
+
+    let s2 = toy::edited(&s1, [toy::named("n", 300_i64)]);
+    faults.arm(1);
+    let c = core.evaluate(&s2, toy::demand([&r]), Budget::unlimited());
+    keeper.let_one_through();
+    core.run();
+    let events = core.take_events();
+    let told = toy::the_answer(&events, &c, &r).downcast::<i64>();
+    assert_eq!(
+        told,
+        spent(Some(Outcome::of(420))),
+        "the last final, never the partial"
+    );
+    let recalled: Vec<_> = toy::notes(&events, c.id())
+        .into_iter()
+        .filter_map(|(path, note)| {
+            let recalled = note.downcast_ref::<Recalled>()?;
+            Some((path, recalled.0))
+        })
+        .collect();
+    assert_eq!(
+        recalled,
+        vec![(x, Some(420))],
+        "previous gives the last final"
+    );
+    for request in [a, b, c] {
+        core.end(request);
+    }
+}

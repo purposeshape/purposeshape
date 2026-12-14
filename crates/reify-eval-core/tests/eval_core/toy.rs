@@ -1510,6 +1510,24 @@ pub fn ungated_with_faults(builder: Builder, watch: &Watch) -> (Core, Faults) {
     (core, faults)
 }
 
+/// As `gated`, with the switch of its kernel's transient faults, disarmed.
+/// The keeper and the switch come after the core, so they are dropped
+/// first.
+pub fn gated_with_faults(builder: Builder, watch: &Watch) -> (Core, GateKeeper, Faults) {
+    let (entry, entry_keeper) = point();
+    let gate = Gate {
+        entry,
+        after_progress: None,
+    };
+    let faults = Faults::default();
+    let core = with_kernel(builder, watch, &World::default(), Some(gate), &faults);
+    let keeper = GateKeeper {
+        entry: entry_keeper,
+        after_progress: None,
+    };
+    (core, keeper, faults)
+}
+
 /// A core whose toy kernel holds each section on entry. The keeper comes
 /// second so that, bound as `let (core, keeper)`, it is dropped first.
 pub fn gated(builder: Builder, watch: &Watch) -> (Core, GateKeeper) {
