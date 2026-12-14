@@ -638,10 +638,10 @@ ROWS = (
     Row(
         row_id="internal-eval-builtin",
         scope=tuple(f"{STDLIB}/{module}" for module in (
-            "joints.rs", "loop_closure.rs", "loop_closure_solver.rs", "snapshot.rs",
+            "joints/**/*.rs", "loop_closure.rs", "loop_closure_solver.rs", "snapshot.rs",
             "sweep.rs", "dynamics/eval.rs")),
         planned_scope=tuple(f"{STDLIB}/{module}" for module in (
-            "joints/**/*.rs", "loop_closure_record.rs", "newton.rs", "snapshot_queries.rs",
+            "loop_closure_record.rs", "newton.rs", "snapshot_queries.rs",
             "bindings.rs", "dynamics/tree.rs", "dynamics/com.rs")),
         exempt=(),
         view=View.PRODUCTION,
@@ -1128,7 +1128,7 @@ class SeededFixtures(unittest.TestCase):
         })
 
 
-EVAL_BUILTIN_LIVE_MODULES = ("joints.rs", "loop_closure.rs", "loop_closure_solver.rs",
+EVAL_BUILTIN_LIVE_MODULES = ("joints/mod.rs", "loop_closure.rs", "loop_closure_solver.rs",
                              "snapshot.rs", "sweep.rs", "dynamics/eval.rs")
 
 
