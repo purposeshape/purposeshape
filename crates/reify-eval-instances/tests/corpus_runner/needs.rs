@@ -344,3 +344,39 @@ fn no_word_of_the_solve_plan_is_owned_by_the_instance_plan() {
     let instance = Need::try_from("instance".to_string()).expect("a word of the instance plan");
     assert!(instance.owned_by_instance_plan());
 }
+
+#[test]
+fn the_words_of_the_solve_plan_name_it_and_the_task_word_names_no_plan() {
+    let solve_words: Vec<&str> = Need::ALL
+        .iter()
+        .filter(|need| need.owning_plan() == Some(Plan::Solve))
+        .map(|need| need.word())
+        .collect();
+    assert_eq!(
+        solve_words,
+        [
+            "counts",
+            "gap-origins",
+            "measure",
+            "groups",
+            "reference",
+            "objective",
+            "solve-report",
+            "settings",
+            "discrete-search",
+            "real-search",
+            "default-search",
+            "cost-forms",
+            "mixed-search",
+            "nested-point",
+            "result-in-solve",
+        ]
+    );
+    assert_eq!(
+        Need::OpeningDecidedValues.owning_plan(),
+        None,
+        "`opening-decided-values` belongs to task #11465, outside both plans; listing it \
+         in built.toml reds φ's `no_word_of_a_task_outside_the_plans_is_built` by #11959's \
+         decision"
+    );
+}
