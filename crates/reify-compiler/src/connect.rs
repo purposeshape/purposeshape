@@ -7,18 +7,13 @@ use reify_core::{
 use reify_ir::{CompiledExpr, CompiledFunction, StructuralReason, Value};
 
 use crate::expr::{compile_expr, extract_auto_free};
-use crate::port_path::PortPath;
+use crate::port_path::{Endpoint, EndpointTarget};
 use crate::scope::CompilationScope;
 use crate::trait_bounds::trait_satisfies;
 use crate::types::{
     CompiledConnection, CompiledConstraint, CompiledPort, CompiledTrait, GuardState,
     SubComponentDecl, ValueCellDecl, ValueCellKind, Visibility,
 };
-
-/// The flat port name of a connect endpoint outside any `forall` binding.
-pub(crate) fn resolve_port_name(expr: &reify_ast::Expr) -> Option<String> {
-    PortPath::parse(expr, None)?.port_name()
-}
 
 /// Check if an expression is an ad-hoc selector.
 fn is_ad_hoc_selector(expr: &reify_ast::Expr) -> bool {
@@ -29,9 +24,9 @@ fn is_ad_hoc_selector(expr: &reify_ast::Expr) -> bool {
 ///
 /// Conditions for auto-matching:
 /// 1. Both compiled ports must be `Some` (own-entity ports that exist in the context).
-///    The caller resolves them with `own_compiled_port`, which is `None` for a sub-member
-///    endpoint and for a port that was not found (undefined-port error will have been
-///    emitted by the caller).
+///    The caller resolves them with `own_compiled_port`, which is `None` for any endpoint
+///    that is not an own port and for an own port that was not found (undefined-port
+///    error will have been emitted by the caller).
 /// 2. Both ports must share the same `type_name` (same trait).
 /// 3. All Param/Auto members on both sides must match by name (all-or-nothing).
 ///
@@ -195,45 +190,19 @@ pub(crate) struct ConnectInput<'a> {
     pub(crate) span: SourceSpan,
 }
 
-/// The OWN-ENTITY port name a connect endpoint denotes, if it denotes one.
-///
-/// `p` and `self.p` are one port written two ways, so both resolve here; every
-/// other shape names something outside this entity (`sub.p`, `sub[k].p`) and
-/// yields `None`. Both the undefined-port diagnostic and `endpoint_direction`
-/// route through this single predicate, so the two can never disagree about
-/// which endpoints are the entity's own. The own-entity-only consumers in
-/// `compile_connection` (port-member auto-matching and the asymmetric-LocatedPort
-/// warning) resolve their `CompiledPort`s through it too, via
-/// `own_compiled_port`, so `self.p` is treated exactly as bare `p` by every one
-/// of them.
-///
-/// A bare name is returned verbatim even when it carries an indexer (`vents[0]`,
-/// the bare collection-sub reference `resolve_port_name` can produce): that
-/// shape has always been read as an own-port reference and diagnosed as
-/// undefined, and preserving it keeps this refactor behaviour-neutral there.
-fn own_port_name(port_ref: &str) -> Option<&str> {
-    match port_ref.strip_prefix("self.") {
-        Some(rest) => (!rest.contains('.') && !rest.contains('[')).then_some(rest),
-        None => (!port_ref.contains('.')).then_some(port_ref),
-    }
-}
-
 /// Resolve a connect endpoint to the DECLARED direction of the port it names.
 ///
-/// Accepted shapes:
-/// * `p` — a port on the entity being compiled; read from `ctx.ports`.
-/// * `self.p` — the same own port named the long way round; resolves identically
-///   to bare `p` (both through `own_compiled_port`), so writing the dot buys no
-///   escape from this check, nor from the undefined-port check in
-///   `report_undefined_endpoints`.
-/// * `sub.p` — a port on a sub-component; read from `scope.sub_port_directions`,
-///   which the entity Sub pre-pass populated from that sub's resolved child
-///   template.
-/// * `sub[<idx-or-key>].p` — one element of a collection or keyed sub
-///   (`vents[0].inlet`, `vents["intake"].inlet`, also what `forall` substitution
-///   produces). Every element shares the sub's child template, and the pre-pass
-///   keys on the SUB name, so the indexer suffix is stripped before the lookup
-///   (see `sub_member_endpoint`).
+/// By the endpoint's [`EndpointTarget`]:
+/// * `OwnPort` — `p`, or `self.p`, which names the same port; read from
+///   `ctx.ports`. Writing the dot buys no escape from this check, nor from the
+///   undefined-port check in `report_undefined_endpoints`.
+/// * `NamedMember` / `ElementMember` with one member — a port on a sub
+///   (`sub.p`) or on one element of a collection or keyed sub (`vents[0].inlet`,
+///   `vents["intake"].inlet`, the `forall` element). Read from
+///   `scope.sub_port_directions`, which the entity Sub pre-pass populated from
+///   the sub's resolved child template and keys on the SUB name: every element
+///   shares the sub's child template.
+/// * `Element`, which names no port, and any deeper member path — `None`.
 ///
 /// `None` means "this compile cannot see the port's declaration", NOT "the
 /// direction is Bidi". Callers must decline to check on `None`. Three cases
@@ -258,47 +227,46 @@ fn own_port_name(port_ref: &str) -> Option<&str> {
 ///     drops the contested port rather than answering with whichever arm
 ///     happened to compile last — see `cluster_port_directions` in
 ///     `entity.rs`. Arms that AGREE resolve normally and are checked.
-fn endpoint_direction(ctx: &ConnectContext, port_ref: &str) -> Option<reify_core::PortDirection> {
-    match sub_member_endpoint(port_ref) {
-        Some((sub, port)) => ctx.scope.sub_port_directions.get(sub)?.get(port).copied(),
-        None => own_compiled_port(ctx, port_ref).map(|p| p.direction),
+fn endpoint_direction(
+    ctx: &ConnectContext,
+    endpoint: &Endpoint,
+) -> Option<reify_core::PortDirection> {
+    match endpoint.target() {
+        EndpointTarget::OwnPort(port) => find_own_port(ctx, port).map(|p| p.direction),
+        EndpointTarget::NamedMember { root: sub, members }
+        | EndpointTarget::ElementMember { sub, members } => {
+            let [port] = members.as_slice() else {
+                return None;
+            };
+            ctx.scope.sub_port_directions.get(sub)?.get(port).copied()
+        }
+        EndpointTarget::Element => None,
     }
-}
-
-/// Split a sub-member endpoint (`sub.m`, `sub[<idx-or-key>].m`) into
-/// `(sub, member)`; `None` for an own-entity endpoint (see `own_port_name`).
-///
-/// Splits on the LAST dot rather than the first: a keyed segment may itself
-/// contain one (`vents["a.b"].inlet`), so `rsplit_once` is what isolates the
-/// member name in every shape `resolve_port_name` can produce. Symmetrically,
-/// the indexer is stripped at the FIRST `[`, so a key containing a bracket still
-/// leaves the bare sub name behind.
-fn sub_member_endpoint(port_ref: &str) -> Option<(&str, &str)> {
-    if own_port_name(port_ref).is_some() {
-        return None;
-    }
-    let (base, member) = port_ref.rsplit_once('.')?;
-    let sub = base.split_once('[').map_or(base, |(name, _)| name);
-    Some((sub, member))
 }
 
 /// Whether a connect endpoint names nothing that exists.
 ///
-/// Two arms: an own-entity endpoint (`p`, `self.p`) that is not one of this
-/// entity's ports, or a sub-member endpoint whose sub's resolved child declares
-/// no member of that name (#7880). A sub with no `sub_declared_member_names`
-/// entry is NOT a finding — per that map's absence contract its child is not
-/// resolvable here, so the endpoint is left unchecked.
-fn names_undefined_port(ctx: &ConnectContext, port_ref: &str) -> bool {
-    if let Some(own) = own_port_name(port_ref) {
-        return !is_own_port(ctx, own);
+/// * An own port (`p`, `self.p`) that is not one of this entity's ports.
+/// * An element with no port below it (`vents[0]`): it is not a port.
+/// * A member below a sub or a sub's element that the sub's resolved child does
+///   not declare (#7880). A sub with no `sub_declared_member_names` entry is
+///   NOT a finding — per that map's absence contract its child is not
+///   resolvable here, so the endpoint is left unchecked.
+fn names_undefined_port(ctx: &ConnectContext, endpoint: &Endpoint) -> bool {
+    match endpoint.target() {
+        EndpointTarget::OwnPort(port) => !is_own_port(ctx, port),
+        EndpointTarget::Element => true,
+        EndpointTarget::NamedMember { root: sub, members }
+        | EndpointTarget::ElementMember { sub, members } => {
+            let [member] = members.as_slice() else {
+                return false;
+            };
+            ctx.scope
+                .sub_declared_member_names
+                .get(sub)
+                .is_some_and(|declared| !declared.contains(member))
+        }
     }
-    sub_member_endpoint(port_ref).is_some_and(|(sub, member)| {
-        ctx.scope
-            .sub_declared_member_names
-            .get(sub)
-            .is_some_and(|declared| !declared.contains(member))
-    })
 }
 
 /// Desugar a `chain` statement's elements into one (source, destination)
@@ -365,10 +333,6 @@ enum ChainElementSub<'a> {
 /// Classify a chain element by the sub it names. Every other shape is `None`:
 /// a `MemberAccess` (`sub.port`, `vents[0].inlet`) has already named its port,
 /// and an `AdHocSelector` cannot be resolved by inference.
-///
-/// Dispatch reads `elem.kind`, never the serialized name, which cannot tell a
-/// keyed element from a dotted port reference (`vents["a.b"]` carries both a
-/// bracket and a dot).
 fn chain_element_sub(elem: &reify_ast::Expr) -> Option<ChainElementSub<'_>> {
     match &elem.kind {
         reify_ast::ExprKind::Ident(sub) => Some(ChainElementSub::Bare(sub)),
@@ -418,8 +382,8 @@ fn denotes_one_occurrence(
 /// Everything else is handed back verbatim for `compile_connection` to judge,
 /// so this function never duplicates a diagnostic that already has a home:
 ///
-/// * an element that already names its port, or that `resolve_port_name`
-///   cannot serialize (`compile_connection` owns "invalid port reference");
+/// * an element that already names its port, or that falls outside the
+///   endpoint grammar (`compile_connection` owns "invalid port reference");
 /// * an own port of the enclosing entity — own ports take precedence over a
 ///   same-named sub, since inferring would silently repoint an existing chain;
 /// * an indexer on a sub that is not a collection or keyed sub — `p1[0]` names
@@ -446,9 +410,10 @@ fn resolve_chain_endpoint(
     needed: reify_core::PortDirection,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Option<reify_ast::Expr> {
-    let Some(name) = resolve_port_name(elem) else {
+    let Some(endpoint) = Endpoint::written(elem) else {
         return Some(elem.clone());
     };
+    let name = endpoint.name();
     let sub = match chain_element_sub(elem) {
         Some(ChainElementSub::Bare(sub))
             if !is_own_port(ctx, sub) && !names_many_occurrences(ctx, sub) =>
@@ -523,16 +488,15 @@ fn is_own_port(ctx: &ConnectContext, name: &str) -> bool {
     find_own_port(ctx, name).is_some()
 }
 
-/// The `CompiledPort` a connect endpoint denotes on THIS entity: `p` and `self.p`
-/// both resolve; a sub-member endpoint, or an own name that is not one of the
-/// entity's ports, yields `None`.
-///
-/// The one endpoint-to-port resolution. Every consumer that needs the whole
-/// port (declared direction, member auto-matching, the asymmetric-LocatedPort
-/// check) reads it here, so none can disagree about which endpoints are the
-/// entity's own — see `own_port_name`.
-fn own_compiled_port<'c>(ctx: &'c ConnectContext, endpoint: &str) -> Option<&'c CompiledPort> {
-    find_own_port(ctx, own_port_name(endpoint)?)
+/// The `CompiledPort` an own-port endpoint (`p` or `self.p`) denotes on THIS
+/// entity; `None` for every other [`EndpointTarget`], and for an own name that
+/// is not one of the entity's ports. Member auto-matching and the
+/// asymmetric-LocatedPort check read the whole port here.
+fn own_compiled_port<'c>(ctx: &'c ConnectContext, endpoint: &Endpoint) -> Option<&'c CompiledPort> {
+    match endpoint.target() {
+        EndpointTarget::OwnPort(port) => find_own_port(ctx, port),
+        _ => None,
+    }
 }
 
 /// The endpoint checks every connect gets, wherever it is compiled: each
@@ -544,44 +508,35 @@ fn own_compiled_port<'c>(ctx: &'c ConnectContext, endpoint: &str) -> Option<&'c 
 /// `endpoint_direction`).
 pub(crate) fn check_connect_endpoints(
     ctx: &ConnectContext,
-    left_port: &str,
+    left: &Endpoint,
     operator: reify_ast::ConnectOp,
-    right_port: &str,
+    right: &Endpoint,
     span: SourceSpan,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> bool {
-    report_undefined_endpoints(ctx, left_port, right_port, span, diagnostics);
-    directions_compatible(ctx, left_port, operator, right_port, span, diagnostics)
+    report_undefined_endpoints(ctx, left, right, span, diagnostics);
+    directions_compatible(ctx, left, operator, right, span, diagnostics)
 }
 
-/// Report each endpoint that names nothing that exists: an own-entity endpoint
-/// (bare `p` or `self.p`) that is not one of THIS entity's ports, a sub-member
-/// endpoint that is not a member its sub's resolved child declares — see
+/// Report each endpoint, left then right, that names nothing that exists — see
 /// `names_undefined_port`.
 fn report_undefined_endpoints(
     ctx: &ConnectContext,
-    left_port: &str,
-    right_port: &str,
+    left: &Endpoint,
+    right: &Endpoint,
     span: SourceSpan,
     diagnostics: &mut Vec<Diagnostic>,
 ) {
-    if names_undefined_port(ctx, left_port) {
-        diagnostics.push(
-            Diagnostic::error(format!(
-                "undefined port '{}' in connect statement",
-                left_port
-            ))
-            .with_label(DiagnosticLabel::new(span, "undefined port")),
-        );
-    }
-    if names_undefined_port(ctx, right_port) {
-        diagnostics.push(
-            Diagnostic::error(format!(
-                "undefined port '{}' in connect statement",
-                right_port
-            ))
-            .with_label(DiagnosticLabel::new(span, "undefined port")),
-        );
+    for endpoint in [left, right] {
+        if names_undefined_port(ctx, endpoint) {
+            diagnostics.push(
+                Diagnostic::error(format!(
+                    "undefined port '{}' in connect statement",
+                    endpoint.name()
+                ))
+                .with_label(DiagnosticLabel::new(span, "undefined port")),
+            );
+        }
     }
 }
 
@@ -589,18 +544,18 @@ fn report_undefined_endpoints(
 /// mismatch when they do not.
 ///
 /// Directions are resolved more widely than the own-entity `CompiledPort`: a
-/// sub-member endpoint has no `CompiledPort` here, but its declared direction
-/// is still knowable.
+/// port on a sub or a sub's element has no `CompiledPort` here, but its
+/// declared direction is still knowable.
 fn directions_compatible(
     ctx: &ConnectContext,
-    left_port: &str,
+    left: &Endpoint,
     operator: reify_ast::ConnectOp,
-    right_port: &str,
+    right: &Endpoint,
     span: SourceSpan,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> bool {
-    let left_dir = endpoint_direction(ctx, left_port);
-    let right_dir = endpoint_direction(ctx, right_port);
+    let left_dir = endpoint_direction(ctx, left);
+    let right_dir = endpoint_direction(ctx, right);
     match operator {
         reify_ast::ConnectOp::Forward => {
             match (left_dir, right_dir) {
@@ -659,6 +614,19 @@ fn directions_compatible(
     }
 }
 
+/// A source-written connect endpoint, or `None` after reporting one outside
+/// the endpoint grammar.
+fn written_endpoint(expr: &reify_ast::Expr, diagnostics: &mut Vec<Diagnostic>) -> Option<Endpoint> {
+    let endpoint = Endpoint::written(expr);
+    if endpoint.is_none() {
+        diagnostics.push(
+            Diagnostic::error("invalid port reference in connect statement")
+                .with_label(DiagnosticLabel::new(expr.span, "unsupported expression")),
+        );
+    }
+    endpoint
+}
+
 /// Compile a single connection (from connect statement or chain desugaring).
 pub(crate) fn compile_connection(
     ctx: &ConnectContext,
@@ -666,44 +634,25 @@ pub(crate) fn compile_connection(
     diagnostics: &mut Vec<Diagnostic>,
     acc: &mut ConnectAccumulator,
 ) {
-    let left_expr = input.left_expr;
-    let right_expr = input.right_expr;
     let operator = input.operator;
     let span = input.span;
     let connector_type = input.connector_type;
     let params = input.params;
     let port_mappings = input.port_mappings;
-    let left_port = match resolve_port_name(left_expr) {
-        Some(name) => name,
-        None => {
-            diagnostics.push(
-                Diagnostic::error("invalid port reference in connect statement").with_label(
-                    DiagnosticLabel::new(left_expr.span, "unsupported expression"),
-                ),
-            );
-            return;
-        }
+    let Some(left) = written_endpoint(input.left_expr, diagnostics) else {
+        return;
     };
-    let right_port = match resolve_port_name(right_expr) {
-        Some(name) => name,
-        None => {
-            diagnostics.push(
-                Diagnostic::error("invalid port reference in connect statement").with_label(
-                    DiagnosticLabel::new(right_expr.span, "unsupported expression"),
-                ),
-            );
-            return;
-        }
+    let Some(right) = written_endpoint(input.right_expr, diagnostics) else {
+        return;
     };
 
     // Hoist the own-entity port lookups once — they feed `auto_match_port_members`
     // and the asymmetric-LocatedPort check, which need the whole `CompiledPort`
     // and are deliberately own-entity-only.
-    let left_compiled = own_compiled_port(ctx, &left_port);
-    let right_compiled = own_compiled_port(ctx, &right_port);
+    let left_compiled = own_compiled_port(ctx, &left);
+    let right_compiled = own_compiled_port(ctx, &right);
 
-    let compatible =
-        check_connect_endpoints(ctx, &left_port, operator, &right_port, span, diagnostics);
+    let compatible = check_connect_endpoints(ctx, &left, operator, &right, span, diagnostics);
 
     // Asymmetric LocatedPort check: warn when exactly one side of a connection
     // satisfies LocatedPort (directly or via refinement chain). Sub-component
@@ -736,9 +685,9 @@ pub(crate) fn compile_connection(
 
             if left_located != right_located {
                 let (located_port, located_type, unlocated_port, unlocated_type) = if left_located {
-                    (&left_port, lt, &right_port, rt)
+                    (left.name(), lt, right.name(), rt)
                 } else {
-                    (&right_port, rt, &left_port, lt)
+                    (right.name(), rt, left.name(), lt)
                 };
                 diagnostics.push(
                     Diagnostic::warning(format!(
@@ -757,7 +706,7 @@ pub(crate) fn compile_connection(
     let compat_expr = CompiledExpr::literal(Value::Bool(compatible), Type::Bool);
     acc.constraints.push(CompiledConstraint {
         id: compat_id.clone(),
-        label: Some(format!("connect_compat_{}_{}", left_port, right_port)),
+        label: Some(format!("connect_compat_{}_{}", left.name(), right.name())),
         expr: compat_expr,
         domain: None,
         optimized_target: None,
@@ -883,8 +832,8 @@ pub(crate) fn compile_connection(
 
         let mut conn_hash = ContentHash::of_str(conn_type)
             .combine(ContentHash::of(&[operator.as_u8()]))
-            .combine(ContentHash::of_str(&left_port))
-            .combine(ContentHash::of_str(&right_port));
+            .combine(ContentHash::of_str(left.name()))
+            .combine(ContentHash::of_str(right.name()));
         for (_, expr) in &compiled_args {
             conn_hash = conn_hash.combine(expr.content_hash);
         }
@@ -931,15 +880,15 @@ pub(crate) fn compile_connection(
 
     let frame_constraint =
         if is_ad_hoc_selector(input.left_expr) && is_ad_hoc_selector(input.right_expr) {
-            compile_frame_alignment(ctx, input, &left_port, &right_port, diagnostics, acc)
+            compile_frame_alignment(ctx, input, left.name(), right.name(), diagnostics, acc)
         } else {
             None
         };
 
     acc.connections.push(CompiledConnection {
-        left_port,
+        left_port: left.into_name(),
         operator,
-        right_port,
+        right_port: right.into_name(),
         connector_sub,
         compatibility_constraint: compat_id,
         port_mappings: effective_mappings,

@@ -85,7 +85,7 @@ use crate::connect::{
 use crate::entity::expand_constraint_inst;
 use crate::expr::compile_expr;
 use crate::guards::compile_per_decl_constraint_guard;
-use crate::port_path::PortPath;
+use crate::port_path::{Endpoint, PortPath};
 use crate::scope::CompilationScope;
 use crate::types::{
     CompiledConnection, CompiledConstraint, CompiledConstraintDef, CompiledForallBody,
@@ -985,9 +985,9 @@ fn capture_deferred_connect(
 
     let directions_compatible = check_connect_endpoints(
         ctx,
-        &left.at_bound_variable(&sub_name, &decl.variable),
+        &Endpoint::bound(&left, &sub_name, &decl.variable),
         cd.operator,
-        &right.at_bound_variable(&sub_name, &decl.variable),
+        &Endpoint::bound(&right, &sub_name, &decl.variable),
         decl.span,
         diagnostics,
     );
