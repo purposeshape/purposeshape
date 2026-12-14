@@ -124,7 +124,7 @@ fn a_compile_error_row_carries_a_real_code() {
 
 /// The words an entry of the solve plan needs for every form below to
 /// load.
-const EVERY_SOLVE_WORD: &str = r#""instance", "constraint", "unknown", "counts", "gap-origins", "groups", "measure", "reference", "objective", "solve-report", "settings", "real-search", "nested-point", "result-in-solve""#;
+const EVERY_SOLVE_WORD: &str = r#""instance", "constraint", "unknown", "counts", "gap-origins", "groups", "measure", "reference", "objective", "solve-report", "settings", "real-search", "cost-forms", "nested-point", "result-in-solve""#;
 
 /// An entry of the solve plan needing `needs`, with `head` after its prose
 /// keys and `rows` as its rows.
@@ -593,6 +593,101 @@ fn each_relation_measure_and_groups_form_needs_its_owners_word() {
             &single_row(row),
         );
         refused_naming(&format!("`{form}` without its word"), &text, &[form, word]);
+    }
+}
+
+#[test]
+fn each_report_failure_and_cost_form_needs_its_owners_word() {
+    for (key, row, word) in [
+        (
+            "check",
+            r#"check = "passes-with-partial-flag""#,
+            "`solve-report`",
+        ),
+        (
+            "counts_failure",
+            r#"counts_failure = "Asm/solves""#,
+            "`solve-report`",
+        ),
+        (
+            "blocked_by",
+            r#"failure = { code = "blocked", blocked_by = "Asm.blank" }"#,
+            "`solve-report`",
+        ),
+        (
+            "task",
+            r#"failure = { code = "not-built-yet", task = 11678 }"#,
+            "`groups`",
+        ),
+        (
+            "kind",
+            r#"failure = { code = "not-built-yet", kind = "objectives from two places on one solve" }"#,
+            "`groups`",
+        ),
+        (
+            "objectives",
+            r#"failure = { code = "not-built-yet", objectives = ["maximize y"] }"#,
+            "`objective`",
+        ),
+        ("not_failed", "not_failed = {}", "`objective`"),
+        (
+            "differs_from",
+            r#"differs_from = { path = "Asm.v", by_more_than = "1 mm" }"#,
+            "`cost-forms`",
+        ),
+        (
+            "near_path",
+            r#"near_path = { path = "Asm.w", within = "0.001 mm" }"#,
+            "`cost-forms`",
+        ),
+        (
+            "tolerance",
+            "value = \"3 mm\"\ntolerance = { of = \"Asm.x\", times = 0.25 }",
+            "`real-search`",
+        ),
+    ] {
+        let text = solve_entry(
+            r#""instance", "constraint", "unknown""#,
+            "",
+            &single_row(row),
+        );
+        refused_naming(&format!("`{key}` without its word"), &text, &[key, word]);
+    }
+
+    let objectives_and_task = solve_entry(
+        r#""instance", "constraint", "unknown", "objective""#,
+        "",
+        &single_row(
+            r#"failure = { code = "not-built-yet", task = 11678, objectives = ["maximize y"] }"#,
+        ),
+    );
+    refused_naming(
+        "a failure pinning `objectives` and `task`, needing only `objective`",
+        &objectives_and_task,
+        &["task", "`groups`"],
+    );
+}
+
+#[test]
+fn the_two_forms_compared_with_no_word_load_without_one() {
+    for (case, row) in [
+        (
+            "a bare `not-built-yet`, answered by leaf β, which owns no word",
+            r#"failure = "not-built-yet""#,
+        ),
+        (
+            "a bare decision, compared by ε₂, which precedes every leaf an entry can wait on",
+            r#"decision = { word = "decided", value = "3 mm" }"#,
+        ),
+    ] {
+        let text = solve_entry(
+            r#""instance", "constraint", "unknown""#,
+            "",
+            &single_row(row),
+        );
+        if let Err(error) = EntryRecord::from_toml(&text) {
+            panic!("{case} must load with no word of the solve plan: {error}");
+        }
     }
 }
 
