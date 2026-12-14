@@ -158,7 +158,7 @@ test_agent_cache_redirect.sh scripts tests/infra hooks .config .cargo Cargo.toml
 test_docs_truth_sweep.sh scripts tests/infra hooks .config .cargo Cargo.toml Cargo.lock rust-toolchain.toml dark-factory-orchestrator.yaml .gitignore docs/prds/a.md docs/prds/b.md docs/prds/c.md docs/prds/old.md docs/prds/x.capability-manifest.md
 test_git_rerere_guard.sh scripts tests/infra hooks .config .cargo Cargo.toml Cargo.lock rust-toolchain.toml dark-factory-orchestrator.yaml .gitignore gui/sidecar/build-sidecar.sh
 test_gui_dist_gitignored.sh scripts tests/infra hooks .config .cargo Cargo.toml Cargo.lock rust-toolchain.toml dark-factory-orchestrator.yaml .gitignore gui/dist
-test_jobserver_balancer.sh scripts tests/infra hooks .config .cargo Cargo.toml Cargo.lock rust-toolchain.toml dark-factory-orchestrator.yaml .gitignore
+test_jobserver_balancer.sh scripts tests/infra hooks .config .cargo Cargo.toml Cargo.lock rust-toolchain.toml dark-factory-orchestrator.yaml .gitignore docs/cgroup-slice-topology.md plans/load-throttle-harmonisation-prd.md
 test_no_bare_holder_sleep_grace.sh scripts tests/infra hooks .config .cargo Cargo.toml Cargo.lock rust-toolchain.toml dark-factory-orchestrator.yaml .gitignore
 test_portable_mtime.sh scripts tests/infra hooks .config .cargo Cargo.toml Cargo.lock rust-toolchain.toml dark-factory-orchestrator.yaml .gitignore
 test_portable_sha256.sh scripts tests/infra hooks .config .cargo Cargo.toml Cargo.lock rust-toolchain.toml dark-factory-orchestrator.yaml .gitignore

@@ -223,6 +223,7 @@ test_pycache_gitignored.sh pool
 test_queue_db_gitignored.sh pool
 test_reclaim_test_slice_dropins.sh pool
 test_reconciliation_db_gitignored.sh pool
+test_redeploy_jobserver_unit.sh pool
 test_reference_transaction_gate.sh pool
 test_refresh_warm_base.sh pool
 test_refresh_warm_base_built_tree.sh pool
