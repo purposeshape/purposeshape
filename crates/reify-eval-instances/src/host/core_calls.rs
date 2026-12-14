@@ -366,14 +366,15 @@ mod tests {
 
     const SOURCE: &str = "structure def Tool { param r : Length = 2mm  let body = box(r, r, r) }\n";
 
-    /// A false claim of determinism the core tells while a path is answered
-    /// is kept as a report naming that path and the kind, and taking the
-    /// reports leaves none.
+    /// A core built as the runner builds its cores re-runs a body that
+    /// claimed its result deterministic, and the `ClaimFailed` it tells
+    /// while a path is answered is kept as a report naming that path and the
+    /// kind; taking the reports leaves none.
     #[test]
-    fn a_false_claim_the_core_tells_is_kept_as_a_report() {
+    fn a_false_claim_on_a_core_the_runner_builds_is_caught_and_kept_as_a_report() {
         let registered = this_crates_kinds()
             .and_then(Registered::kind::<DishonestGeometryKind>)
-            .map(Registered::rerunning_every_claim)
+            .map(Registered::debugging)
             .expect("a test's kind id is distinct from this crate's");
         let mut on_core = OnCore::built(registered);
         let member_kinds =
