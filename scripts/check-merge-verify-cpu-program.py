@@ -131,7 +131,7 @@ def _positive(convert):
 
 
 def parse_args(argv: list[str] | None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description=__doc__.strip().splitlines()[0])
+    parser = argparse.ArgumentParser(description=__doc__.strip().split("\n\n")[0])
     parser.add_argument("--project-root", type=Path, default=Path("."))
     parser.add_argument("--runs-db", type=Path,
                         help=f"default: <project-root>/{RUNS_DB}")
