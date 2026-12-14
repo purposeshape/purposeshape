@@ -32,8 +32,99 @@
 //! sibling family (pinned by the `units.rs` disjointness test).
 
 use crate::datum_projection::DatumProjectionResolution;
+use reify_builtins::{BuiltinId, RelationKind};
 use reify_core::{Diagnostic, DiagnosticCode, DiagnosticLabel, DimensionVector, SourceSpan, Type};
 use reify_ir::{CompiledExpr, CompiledExprKind};
+
+/// A relation's semantics beyond its registry row: how its operands are policed
+/// and which slot, if any, carries a dimensioned metric.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct RelationSig {
+    pub(crate) operands: OperandPolicy,
+    pub(crate) metric_slot: Option<MetricSlot>,
+}
+
+/// How a relation's two operand slots are policed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum OperandPolicy {
+    /// The operands are kind-generic (`coincident`, `fasten`) or mix kinds by
+    /// design (`on`'s Point and host), so no single datum polices them.
+    Unpoliced,
+    /// Both operands must project to `datum`. A `Plane` operand is refused in
+    /// favour of `planes_redirect_to`, the relation that is well defined on planes.
+    Projected {
+        datum: ExpectedDatum,
+        planes_redirect_to: Option<RelationKind>,
+    },
+    /// Legality belongs to the operand pair, so [`check_tangent_operands`]
+    /// classifies both slots at once.
+    TangentPair,
+}
+
+/// The argument slot holding a relation's metric operand, and the dimension
+/// that operand must carry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct MetricSlot {
+    index: usize,
+    dimension: DimensionVector,
+    type_name: &'static str,
+}
+
+/// The policing semantics of every relation, one arm per [`RelationKind`].
+pub(crate) fn relation_sig(kind: RelationKind) -> RelationSig {
+    let projected = |datum, planes_redirect_to| OperandPolicy::Projected {
+        datum,
+        planes_redirect_to,
+    };
+    let length_metric = Some(MetricSlot {
+        index: 2,
+        dimension: DimensionVector::LENGTH,
+        type_name: "Length",
+    });
+    let (operands, metric_slot) = match kind {
+        RelationKind::Coincident | RelationKind::On | RelationKind::Fasten => {
+            (OperandPolicy::Unpoliced, None)
+        }
+        RelationKind::Parallel | RelationKind::Antiparallel | RelationKind::Perpendicular => {
+            (projected(ExpectedDatum::Direction, None), None)
+        }
+        RelationKind::Concentric => (projected(ExpectedDatum::Axis, None), None),
+        RelationKind::Flush => (projected(ExpectedDatum::Plane, None), None),
+        RelationKind::Offset => (projected(ExpectedDatum::Plane, None), length_metric),
+        RelationKind::Angle => (
+            projected(ExpectedDatum::Direction, None),
+            Some(MetricSlot {
+                index: 2,
+                dimension: DimensionVector::ANGLE,
+                type_name: "Angle",
+            }),
+        ),
+        RelationKind::Distance => (
+            projected(ExpectedDatum::Point, Some(RelationKind::Offset)),
+            length_metric,
+        ),
+        RelationKind::Tangent => (OperandPolicy::TangentPair, None),
+    };
+    RelationSig {
+        operands,
+        metric_slot,
+    }
+}
+
+/// The relation a call names, when a Relation row admits its argument count.
+/// The one name-to-relation parser, mirroring reify-eval's `relation_instance`.
+pub(crate) fn relation_call(name: &str, args: &[CompiledExpr]) -> Option<RelationKind> {
+    reify_builtins::lookup(name, args.len()).and_then(BuiltinId::as_relation)
+}
+
+/// The relation a name denotes, whatever the argument count. Its one use is a
+/// relation-name call that no family claimed at its argc, mirroring reify-eval's
+/// `RelationMiss::of_unresolved_call`.
+pub(crate) fn relation_named(name: &str) -> Option<RelationKind> {
+    reify_builtins::name_group(name)
+        .iter()
+        .find_map(|id| id.as_relation())
+}
 
 /// The complete set of **pure** geometric-relation builtin names recognised by
 /// the compiler. Single source of truth — imported into the `units.rs` test
@@ -483,7 +574,7 @@ pub fn relation_contract_for_call(
 
 /// The datum kind a relation's operands must project to (the §3.3 lift target).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ExpectedDatum {
+pub(crate) enum ExpectedDatum {
     Direction,
     Axis,
     Plane,
