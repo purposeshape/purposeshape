@@ -1,16 +1,16 @@
-use reify_ast::{Declaration, ImportBinding, ImportKind, find_named_member_span};
+use reify_ast::{ImportBinding, ImportKind};
 use reify_core::{ModulePath, SourceSpan};
 use tower_lsp::lsp_types::{Location, Position, Range, Url};
 
-use crate::decl_oracle::{decl_name_token, innermost_member_scope_at, module_name_from_uri};
-use crate::convert::{find_word_at_offset, position_to_offset, span_to_range};
+use crate::convert::{position_to_offset, span_to_range};
+use crate::cursor::{CursorTarget, ValueBinding, resolve_cursor, resolve_member_segment};
+use crate::decl_oracle::{decl_name_token, module_name_from_uri};
 
 /// Compute go-to-definition for the symbol at the given position.
 ///
 /// Returns the `Location` of the symbol's declaration, or `None` if the
-/// position is not on a navigable identifier. A top-level declaration NAME
-/// resolves to its own name token (task 6388); keywords, and words matching
-/// neither a member nor a top-level declaration, return `None`.
+/// position is not on a navigable identifier; the dispatch is described on
+/// [`compute_goto_definition_with_parsed`].
 // G-allow: LSP public API entry point; production caller uses the _in_context/_with_parsed/_from_parsed variant
 pub fn compute_goto_definition(source: &str, uri: &Url, position: Position) -> Option<Location> {
     // Only needs ParsedModule for declaration spans (compiler discards them).
@@ -27,6 +27,22 @@ pub fn compute_goto_definition(source: &str, uri: &Url, position: Position) -> O
 /// [`compute_goto_definition`] (which parses internally) and the server's
 /// cache-fed path (which supplies the per-document cached parse — one parse
 /// per edit). Only declaration spans are needed, so no compile/check runs.
+///
+/// The jump is decided by what [`resolve_cursor`] classifies the cursor as:
+/// - a declaration's own name token lands on itself;
+/// - a local binding (an entity member, a function / constraint / purpose /
+///   joint param, a function-body let, a lambda param, a quantifier variable,
+///   a match binder) lands on its site: the whole member statement for an
+///   entity member, the binder token otherwise;
+/// - a value name no local binding captures, and a declaration-namespace use
+///   site, land on the NAME TOKEN of the module-level declaration of that
+///   name ([`resolve_decl_name`]);
+/// - a member segment lands on the member of the structure its `sub` base
+///   instantiates;
+/// - a keyword, a comment, a string literal or nothing resolves to `None`.
+///
+/// A name is never resolved to a member of another entity: cross-entity
+/// member references are not valid Reify.
 pub fn compute_goto_definition_with_parsed(
     parsed: &reify_ast::ParsedModule,
     source: &str,
@@ -34,94 +50,49 @@ pub fn compute_goto_definition_with_parsed(
     position: Position,
 ) -> Option<Location> {
     let offset = position_to_offset(source, position);
-    let (_word_start, word) = find_word_at_offset(source, offset)?;
-
-    // Phase A (task 6388): the cursor is ON a top-level declaration's OWN name
-    // token. Resolved FIRST because a declaration's own name token can never be
-    // a reference to a member, so answering it here removes any chance that a
-    // pathologically same-named member shadows the definition — and returning
-    // the definition when the cursor is already on it is standard LSP
-    // behaviour. Pinned by
-    // `goto_def_cursor_on_declaration_name_beats_same_named_member`.
-    if let Some(loc) = resolve_decl_name(parsed, source, uri, word, Some(offset)) {
-        return Some(loc);
-    }
-
-    // Search the innermost member scope containing the cursor first, for
-    // scoped resolution. A member not found there falls through to the
-    // all-scopes search below.
-    if let Some(scope) = innermost_member_scope_at(&parsed.declarations, offset)
-        && let Some(info) = find_named_member_span(scope.members, word)
-    {
-        return Some(Location {
-            uri: uri.clone(),
-            range: span_to_range(source, info.span),
-        });
-    }
-
-    // Fallback: search every member scope (cursor outside any declaration,
-    // or the innermost scope didn't contain the member).
-    for scope in parsed
-        .declarations
-        .iter()
-        .flat_map(Declaration::member_scopes)
-    {
-        if let Some(info) = find_named_member_span(scope.members, word) {
-            return Some(Location {
-                uri: uri.clone(),
-                range: span_to_range(source, info.span),
-            });
-        }
-    }
-
-    // Phase C (task 6388): the word NAMES a top-level declaration — a use site
-    // such as `sub b = Bracket()`, `let v = area(2mm)` or `param p : Pressure`.
-    //
-    // Ordering is load-bearing:
-    // - AFTER both member phases, so every pre-existing member resolution keeps
-    //   byte-identical behaviour and a member never loses to a same-named
-    //   declaration. Pinned by
-    //   `goto_def_member_use_wins_over_same_named_top_level_declaration`.
-    // - BEFORE cross-file Phase 2. `compute_goto_definition_cross_file_with_parsed`
-    //   delegates to this core at its Phase 1 slot, so placing Phase C here
-    //   makes a LOCAL declaration win over an IMPORT of the same name — pinned
-    //   by `goto_def_local_declaration_wins_over_same_named_import`.
-    // - Cross-file Phase 0 (cursor inside an `import` span) still runs first, so
-    //   the cursor-on-import contract is untouched.
-    //
-    // The returned range is the NAME TOKEN — deliberately the same shape the
-    // cross-file path returns via `decl_name_span_in`; closing that
-    // asymmetry is why task 6388 exists. Member resolution above keeps returning
-    // the full member statement span, unchanged.
-    //
-    // KNOWN IMPRECISION, measured and pinned rather than left latent: the match
-    // is purely lexical — no reference-position check, no binding-scope check —
-    // so a word shadowed by a function or lambda parameter, or sitting inside a
-    // comment or a string literal, resolves to the declaration anyway, where it
-    // used to resolve to nothing. Pinned row by row in
-    // `goto_def_phase_c_matches_lexically_ignoring_scope_and_comments`; owned
-    // by #7607.
-    resolve_decl_name(parsed, source, uri, word, None)
+    let target = resolve_cursor(parsed, source, offset);
+    let span = definition_of(parsed, source, &target)?;
+    Some(Location {
+        uri: uri.clone(),
+        range: span_to_range(source, span),
+    })
 }
 
-/// Resolve `word` to the NAME TOKEN of the top-level declaration it names.
+/// The span go-to-definition lands on for `target`, within this document.
+fn definition_of(
+    parsed: &reify_ast::ParsedModule,
+    source: &str,
+    target: &CursorTarget<'_>,
+) -> Option<SourceSpan> {
+    match target {
+        CursorTarget::DeclName { decl } => Some(decl.token),
+        CursorTarget::ValueUse {
+            binding: ValueBinding::Local(binding),
+            token: _,
+        } => Some(binding.site),
+        CursorTarget::ValueUse {
+            binding: ValueBinding::ModuleLevel { name },
+            token: _,
+        }
+        | CursorTarget::TypeUse { name, token: _ } => resolve_decl_name(parsed, source, name),
+        CursorTarget::MemberSegment {
+            base: Some(base),
+            token,
+        } => {
+            let member = &source[token.start as usize..token.end as usize];
+            resolve_member_segment(parsed, source, base, member).map(|binding| binding.site)
+        }
+        CursorTarget::MemberSegment { base: None, .. }
+        | CursorTarget::Keyword { .. }
+        | CursorTarget::Trivia(_)
+        | CursorTarget::None => None,
+    }
+}
+
+/// The NAME TOKEN of the module-level declaration named `word`, file-wide.
 ///
-/// The single body behind task 6388's two same-file phases; `cursor` is what
-/// distinguishes them:
-/// - `Some(offset)` — Phase A, the cursor sits ON a declaration's own name
-///   token: the match must additionally CONTAIN `offset`.
-/// - `None` — Phase C, `word` merely NAMES a declaration from a use site
-///   anywhere in the file: no containment filter.
-///
-/// Where the two calls sit relative to the member phases is the load-bearing
-/// decision, and it lives at the call sites rather than here.
-///
-/// CHEAP DISCRIMINATORS FIRST: name equality, then (Phase A only) cursor
-/// containment in the declaration's statement span — both O(1)-ish — before
-/// paying for [`decl_name_token`], a bounded scan over the declaration's text.
-/// Pre-filtering on the statement span cannot change which declaration matches:
-/// `name_token_span` returns a sub-span of the span it is given, so `offset`
-/// inside the name token always implies `offset` inside the statement span.
+/// CHEAP DISCRIMINATOR FIRST: name equality before paying for
+/// [`decl_name_token`], a bounded scan over the declaration's text.
 ///
 /// When two declarations share a name (already a semantic error) the FIRST in
 /// source order wins.
@@ -142,57 +113,27 @@ pub fn compute_goto_definition_with_parsed(
 fn resolve_decl_name(
     parsed: &reify_ast::ParsedModule,
     source: &str,
-    uri: &Url,
     word: &str,
-    cursor: Option<usize>,
-) -> Option<Location> {
+) -> Option<SourceSpan> {
     // Top-level declarations FIRST, purpose-nested structures after, so a
-    // genuine top-level declaration wins a name clash. That is not a new rule:
-    // it is the same first-in-source-order tie-break the scan already used, and
-    // the clash is a real possibility because the compiler registers a
-    // purpose-nested structure in the MODULE-LEVEL namespace, where it collides
-    // with a same-named top-level `structure`.
-    //
-    // One chained scan rather than two loops: every candidate then goes through
-    // the same name check, cursor-containment filter and `decl_name_token`
-    // narrowing, so the purpose-nested path cannot acquire subtly different
-    // matching or refusal behaviour.
-    let candidates = parsed
+    // genuine top-level declaration wins a name clash: the compiler registers
+    // a purpose-nested structure in the MODULE-LEVEL namespace, where it
+    // collides with a same-named top-level `structure`.
+    parsed
         .declarations
         .iter()
         .filter_map(crate::decl_oracle::decl_name_and_span)
-        .chain(crate::decl_oracle::purpose_nested_decl_names(parsed));
-
-    for (name, span) in candidates {
-        if name != word {
-            continue;
-        }
-        if let Some(offset) = cursor
-            && (offset < span.start as usize || offset >= span.end as usize)
-        {
-            continue;
-        }
-        let Some(tok) = decl_name_token(source, name, span) else {
-            continue;
-        };
-        if let Some(offset) = cursor
-            && (offset < tok.start as usize || offset >= tok.end as usize)
-        {
-            continue;
-        }
-        return Some(Location {
-            uri: uri.clone(),
-            range: span_to_range(source, tok),
-        });
-    }
-    None
+        .chain(crate::decl_oracle::purpose_nested_decl_names(parsed))
+        .filter(|(name, _)| *name == word)
+        .find_map(|(name, span)| decl_name_token(source, name, span))
 }
 
 /// Compute go-to-definition with cross-file import resolution.
 ///
-/// First tries single-file resolution (same logic as [`compute_goto_definition`]).
-/// On failure, checks if the word matches an imported name and resolves it to
-/// the target file using the provided resolver closure.
+/// First tries the cursor inside an `import` (navigate to its target), then
+/// single-file resolution (the same dispatch as [`compute_goto_definition`]),
+/// then a module-level name bound by an import, resolved in the target file
+/// through the provided resolver closure.
 ///
 /// `resolve_import` maps an import dot-path (e.g., "parts") to
 /// `(target_uri, target_source_text)`, or returns `None` if the module can't be found.
@@ -226,7 +167,27 @@ pub fn compute_goto_definition_cross_file_with_parsed(
     resolve_import: &dyn Fn(&str) -> Option<(Url, String)>,
 ) -> Option<Location> {
     let offset = position_to_offset(source, position);
-    let (_word_start, word) = find_word_at_offset(source, offset)?;
+    let target = resolve_cursor(parsed, source, offset);
+    if matches!(target, CursorTarget::Trivia(_)) {
+        return None;
+    }
+    // The module-level name under the cursor, when it is one.
+    let module_level_name = match &target {
+        CursorTarget::ValueUse {
+            binding: ValueBinding::ModuleLevel { name },
+            token: _,
+        }
+        | CursorTarget::TypeUse { name, token: _ } => Some(*name),
+        CursorTarget::DeclName { .. }
+        | CursorTarget::ValueUse {
+            binding: ValueBinding::Local(_),
+            token: _,
+        }
+        | CursorTarget::MemberSegment { .. }
+        | CursorTarget::Keyword { .. }
+        | CursorTarget::Trivia(_)
+        | CursorTarget::None => None,
+    };
 
     let offset_u32 = offset as u32;
 
@@ -244,13 +205,10 @@ pub fn compute_goto_definition_cross_file_with_parsed(
             let entity_name = match &import.kind {
                 ImportKind::Entity(name) => Some(name.as_str()),
                 ImportKind::EntityAliased { entity, .. } => Some(entity.as_str()),
-                ImportKind::Destructured(names) => {
-                    // Find which name the cursor is on
-                    names
-                        .iter()
-                        .find(|n| n.as_str() == word)
-                        .map(|n| n.as_str())
-                }
+                ImportKind::Destructured(names) => names
+                    .iter()
+                    .find(|n| Some(n.as_str()) == module_level_name)
+                    .map(|n| n.as_str()),
                 ImportKind::Module | ImportKind::Aliased { .. } => None,
             };
 
@@ -267,15 +225,18 @@ pub fn compute_goto_definition_cross_file_with_parsed(
         }
     }
 
-    // Phase 1 + 1b: Single-file resolution (delegate to the single-file core
-    // with the SAME parse — avoids re-parsing the primary document, which the
-    // previous `compute_goto_definition` call did).
-    if let Some(loc) = compute_goto_definition_with_parsed(parsed, source, uri, position) {
-        return Some(loc);
+    // Phase 1: this document, from the same parse and the same cursor target.
+    if let Some(span) = definition_of(parsed, source, &target) {
+        return Some(Location {
+            uri: uri.clone(),
+            range: span_to_range(source, span),
+        });
     }
 
-    // Phase 2: Cross-file import resolution.
-    // Check if the word matches an imported name.
+    // Phase 2: a module-level name this document does not declare, looked up
+    // through the imports that bind it. A local binding, a keyword or trivia
+    // never falls through to an import.
+    let word = module_level_name?;
     for decl in &parsed.declarations {
         if let reify_ast::Declaration::Import(import) = decl {
             let target_name = match import.kind.binding() {

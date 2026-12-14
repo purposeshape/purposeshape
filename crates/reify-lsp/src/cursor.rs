@@ -14,7 +14,7 @@ use reify_ast::{
 use reify_core::SourceSpan;
 use reify_syntax::{LexicalContext, lexical_context_at};
 
-use self::bindings::{Binding, BindingUnit, contains, resolve_use, unit_at};
+use self::bindings::{Binding, BindingUnit, collect_bindings, contains, resolve_use, unit_at};
 use crate::convert::{find_word_at_offset, is_ident_byte};
 use crate::decl_name_uses::collect_decl_name_uses_in_decl;
 use crate::decl_oracle::{
@@ -129,6 +129,43 @@ pub(crate) fn resolve_cursor<'a>(
         return CursorTarget::Keyword { word };
     }
     recovery_tail(parsed, lexical, word, token)
+}
+
+/// The member a [`CursorTarget::MemberSegment`] names: `member` of the
+/// structure that `base` instantiates.
+///
+/// Only a same-file `sub` base is followed: `base` must be an identifier that
+/// resolves to a local `sub` binding, whose structure must be declared in this
+/// file (top-level or nested in a purpose). The answer is the binding of
+/// `member` visible at that structure's top level. Anything else (a port
+/// path, an imported structure, a chained segment) is `None` rather than a
+/// guess.
+pub(crate) fn resolve_member_segment<'a>(
+    parsed: &'a ParsedModule,
+    source: &str,
+    base: &Expr,
+    member: &str,
+) -> Option<Binding<'a>> {
+    let ExprKind::Ident(base_name) = &base.kind else {
+        return None;
+    };
+    let at = base.span.start as usize;
+    let base_bindings = unit_at(parsed, at)?.bindings(base_name, source);
+    let sub = &base_bindings[resolve_use(at, &base_bindings)?];
+    let Some(MemberDecl::Sub(sub)) = sub.member else {
+        return None;
+    };
+    let structure = parsed
+        .declarations
+        .iter()
+        .flat_map(Declaration::member_scopes)
+        .find(|scope| scope.owner == sub.structure_name)?;
+    let mut bindings = collect_bindings(structure.members, structure.owner, member, source);
+    let index = bindings
+        .iter()
+        .rposition(|binding| binding.depth == 0)
+        .or(bindings.len().checked_sub(1))?;
+    Some(bindings.swap_remove(index))
 }
 
 /// The start of the identifier that ends at `caret`, or `caret` itself when
