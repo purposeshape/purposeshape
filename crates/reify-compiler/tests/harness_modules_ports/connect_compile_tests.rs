@@ -255,10 +255,11 @@ fn assert_compat_constraint_literal(template: &reify_compiler::TopologyTemplate,
     );
 }
 
-/// Keyed sub endpoint: `vents["intake"].inlet`. The base segment carries the
-/// Debug-formatted key, but the Sub pre-pass records port directions under the
-/// bare SUB name — so the indexer suffix has to be stripped before the lookup.
-/// The direction itself comes from `Keyed<Vent>`'s ELEMENT structure.
+/// Keyed sub endpoint: `vents["intake"].inlet`. The printed name carries the
+/// key, but the Sub pre-pass records port directions under the bare SUB name:
+/// every element shares the sub's child template, so the lookup is keyed on
+/// the sub the endpoint's root names. The direction itself comes from
+/// `Keyed<Vent>`'s ELEMENT structure.
 #[test]
 fn compile_connect_keyed_sub_dotted_direction_error() {
     let source = r#"
@@ -285,8 +286,8 @@ structure def Manifold {
 }
 
 /// Positionally indexed collection-sub endpoint: `vents[0].inlet`. A `List<T>`
-/// sub carries the element structure directly, so stripping the `[0]` suffix is
-/// again all that stands between the endpoint and its declared direction.
+/// sub carries the element structure directly, so the lookup keyed on the sub
+/// the endpoint's root names finds the declared direction.
 #[test]
 fn compile_connect_indexed_collection_sub_dotted_direction_error() {
     let source = r#"
@@ -625,8 +626,8 @@ structure def MotorMount {
     assert_eq!(mount.connections.len(), 1);
 }
 
-/// `vents[0].typo`: the `[0]` indexer is stripped before the member lookup, so
-/// the endpoint is checked against `Vent`'s declared members.
+/// `vents[0].typo`: the member lookup is keyed on the sub the endpoint's root
+/// names, so the endpoint is checked against `Vent`'s declared members.
 #[test]
 fn compile_connect_indexed_collection_sub_undeclared_member_error() {
     let source = r#"
@@ -2925,8 +2926,12 @@ fn connect_verdict(source: &str, entity: &str) -> ConnectVerdict {
 /// direction-error row, a clean row and an undefined-member row alike.
 #[test]
 fn compile_connect_self_dotted_and_bare_own_port_classify_identically_against_a_sub_member() {
-    let rows = [("in", "q"), ("out", "q"), ("out", "typo")];
-    for (own_direction, member) in rows {
+    let rows = [
+        ("in", "q", Some("incompatible port directions")),
+        ("out", "q", None),
+        ("out", "typo", Some("undefined port 's.typo'")),
+    ];
+    for (own_direction, member, expected_error) in rows {
         let source_for = |own: &str| {
             format!(
                 r#"
@@ -2950,14 +2955,18 @@ structure def Asm {{
             self_dotted, bare,
             "`self.p -> s.{member}` with own `{own_direction}` port"
         );
-        if own_direction == "in" {
-            assert!(
+        match expected_error {
+            Some(expected) => assert!(
+                bare.errors.iter().any(|m| m.contains(expected)),
+                "`p -> s.{member}` with own `{own_direction}` port must report {expected:?}, \
+                 got {:?}",
                 bare.errors
-                    .iter()
-                    .any(|m| m.contains("incompatible port directions")),
-                "the In -> In row must really be a direction error, got {:?}",
+            ),
+            None => assert!(
+                bare.errors.is_empty(),
+                "`p -> s.{member}` with own `{own_direction}` port must compile clean, got {:?}",
                 bare.errors
-            );
+            ),
         }
     }
 }
@@ -3054,10 +3063,11 @@ fn compile_connect_endpoint_rooted_at_an_undeclared_name_is_an_undefined_port() 
     ];
     for (asm_lines, after_asm) in declared_roots {
         let module = compile_source(&rooted_endpoint_source(asm_lines, after_asm));
-        assert_eq!(
-            undefined_port_errors(&module.diagnostics),
-            Vec::<String>::new(),
-            "`{asm_lines}`"
+        let errors = reify_test_support::errors_only(&module);
+        assert!(
+            errors.is_empty(),
+            "`{asm_lines}`: a declared root is no undefined port, and the fixture \
+             compiles clean; got {errors:?}"
         );
     }
 }
@@ -3124,5 +3134,28 @@ fn compile_connect_endpoint_naming_a_whole_collection_is_refused() {
         let module = compile_source(&whole_collection_source(LIST_VENTS, asm_lines));
         let errors = reify_test_support::errors_only(&module);
         assert!(errors.is_empty(), "`{asm_lines}`: got {errors:?}");
+    }
+}
+
+/// A chain element that already names its port is handed to the connect
+/// checks verbatim, so `chain vents.outlet -> hub` is refused exactly as the
+/// `connect` it desugars to: one coded error, no connection, no
+/// `connect_compat_*` literal.
+#[test]
+fn chain_dotted_element_naming_a_whole_collection_is_refused() {
+    for vents_decl in [LIST_VENTS, KEYED_VENTS] {
+        let module = compile_source(&whole_collection_source(
+            vents_decl,
+            "chain vents.outlet -> hub",
+        ));
+        let errors = reify_test_support::errors_only(&module);
+        assert_eq!(errors.len(), 1, "`{vents_decl}`: got {errors:?}");
+        assert_eq!(
+            errors[0].code,
+            Some(DiagnosticCode::ConnectEndpointNotAnOccurrence)
+        );
+        let s = template_named(&module, "S");
+        assert!(s.connections.is_empty(), "`{vents_decl}`");
+        assert_eq!(connect_compat_literals(s), Vec::<bool>::new());
     }
 }
