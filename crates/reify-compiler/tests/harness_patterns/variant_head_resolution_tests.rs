@@ -5,7 +5,9 @@
 //! declaration wins over a same-named PRELUDE one, while a prelude variant the
 //! local enums do not declare stays reachable. Within one tier the
 //! first-declared enum wins. A binding's type annotation naming an enum that
-//! declares the variant overrides both rules.
+//! declares the variant overrides both rules; an annotation naming an enum
+//! that does NOT declare it is one `VariantNotInAnnotatedEnum` error, even when
+//! another enum in scope declares the variant.
 //!
 //! Every source is compiled with the full prelude, and the contract is read
 //! off the compiled `Value::Enum` literal: its enum name, variant, and payload
@@ -13,6 +15,7 @@
 
 use reify_compiler::CompiledModule;
 use reify_core::ty::Type;
+use reify_core::{Diagnostic, DiagnosticCode};
 use reify_ir::{CompiledExprKind, Value};
 use reify_test_support::{compile_source_with_stdlib, errors_only, get_value_cell_in};
 
@@ -201,4 +204,75 @@ fn unannotated_same_tier_collision_keeps_first_declared_enum() {
         "expected no Error diagnostics, got {errors:#?}"
     );
     assert_eq!(constructed_enum(&module, "p").0, "A");
+}
+
+/// The one `Severity::Error` diagnostic `module` carries.
+///
+/// Panics listing every error when there are none or more than one.
+fn the_only_error(module: &CompiledModule) -> &Diagnostic {
+    match errors_only(module).as_slice() {
+        [only] => *only,
+        errors => panic!("expected exactly one Error diagnostic, got {errors:#?}"),
+    }
+}
+
+/// Asserts `module`'s one Error is `VariantNotInAnnotatedEnum` naming both
+/// `variant` and the annotated `enum_name`.
+fn assert_only_error_is_variant_not_in_annotated_enum(
+    module: &CompiledModule,
+    variant: &str,
+    enum_name: &str,
+) {
+    let error = the_only_error(module);
+    assert_eq!(
+        error.code,
+        Some(DiagnosticCode::VariantNotInAnnotatedEnum),
+        "unexpected code on {error:#?}"
+    );
+    for named in [format!("'{variant}'"), format!("'{enum_name}'")] {
+        assert!(
+            error.message.contains(&named),
+            "the message should name {named}: {:?}",
+            error.message
+        );
+    }
+}
+
+const TWO_LOCAL_ENUMS_NOT_SHARING_A_VARIANT: &str =
+    "enum A {\n    V { x: Length },\n}\n\nenum B {\n    W { x: Length },\n}\n";
+
+/// A `let` annotation naming `A` rejects `W`, which only `B` declares, rather
+/// than silently building a `B`.
+#[test]
+fn let_annotation_naming_an_enum_without_the_variant_is_an_error() {
+    let source = format!(
+        "{TWO_LOCAL_ENUMS_NOT_SHARING_A_VARIANT}\nstructure def Widget {{\n    let p : A = W {{ x: 1mm }}\n}}\n"
+    );
+    let module = compile_source_with_stdlib(&source);
+
+    assert_only_error_is_variant_not_in_annotated_enum(&module, "W", "A");
+}
+
+/// The same mismatch at a `param` site is reported once: the construction's
+/// error must not be followed by a conformance type mismatch on the default.
+#[test]
+fn param_annotation_naming_an_enum_without_the_variant_is_one_error() {
+    let source = format!(
+        "{TWO_LOCAL_ENUMS_NOT_SHARING_A_VARIANT}\nstructure def Widget {{\n    param p : A = W {{ x: 1mm }}\n}}\n"
+    );
+    let module = compile_source_with_stdlib(&source);
+
+    assert_only_error_is_variant_not_in_annotated_enum(&module, "W", "A");
+}
+
+/// A `: Mine` annotation rejects `Err`, which only the prelude `Result`
+/// declares, rather than silently building a `Result`.
+#[test]
+fn local_annotation_rejects_a_prelude_only_variant() {
+    let source = format!(
+        "{MINE_WITH_OK}\nstructure def Widget {{\n    let r : Mine = Err {{ error: \"x\" }}\n}}\n"
+    );
+    let module = compile_source_with_stdlib(&source);
+
+    assert_only_error_is_variant_not_in_annotated_enum(&module, "Err", "Mine");
 }
