@@ -1,5 +1,5 @@
 use reify_core::hash::ContentHash;
-use reify_ir::{AttributeHistory, BRepProbe, BatchQuery, DenseSdfGrid, ElementOrderTag, ExportError, ExportFormat, ExportOptions, ExportWarning, GeometryError, GeometryHandle, GeometryHandleId, GeometryKernel, GeometryOp, GeometryQuery, ImplicitOptions, KernelAttributeHook, Mesh, MeshIngest, MultiBody, OpHistory, OptionedExport, QueryError, SampledField, ShapeRelease, TessError, TessellatedBody, TopologyExtraction, TopologyTessellation, Value, VolumeMesh, VolumeMeshing, VoxelResolution, VoxelSurfacing, Voxelization};
+use reify_ir::{AttributeHistory, BRepProbe, BatchQuery, DenseSdfGrid, ElementOrderTag, ExportError, ExportFormat, ExportOptions, ExportWarning, GeometryError, GeometryHandle, GeometryHandleId, GeometryKernel, GeometryOp, GeometryQuery, ImplicitOptions, KernelAttributeHook, Mesh, MeshIngest, MultiBody, OpControl, OpHistory, OptionedExport, QueryError, SampledField, ShapeRelease, TessError, TessellatedBody, TopologyExtraction, TopologyTessellation, Value, VolumeMesh, VolumeMeshing, VoxelResolution, VoxelSurfacing, Voxelization};
 
 /// A single-kernel holder that wraps an optional geometry kernel.
 ///
@@ -178,6 +178,19 @@ impl GeometryKernel for SingleKernelHolder {
             None => Err(GeometryError::OperationFailed(
                 "no geometry kernel registered".to_string(),
             )),
+        }
+    }
+
+    fn execute_with_history_controlled(
+        &mut self,
+        op: &GeometryOp,
+        control: &OpControl,
+    ) -> Result<(GeometryHandle, AttributeHistory), GeometryError> {
+        match self.kernel.as_mut() {
+            Some(k) => k.execute_with_history_controlled(op, control),
+            // The trait default reaches this holder's execute_with_history,
+            // whose no-kernel arm is this.
+            None => self.execute_with_history(op),
         }
     }
 

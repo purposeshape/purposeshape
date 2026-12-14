@@ -18,9 +18,9 @@ use reify_ir::{
     ElementOrderTag, ExportError, ExportFormat, ExportOptions, ExportWarning, FeatureId,
     GeometryError, GeometryHandle, GeometryHandleId, GeometryKernel, GeometryOp, GeometryQuery,
     ImplicitOptions, KernelAttributeHook, KernelAttributeOutcome, Mesh, MeshIngest, MultiBody,
-    OpControl, OpHistory, OptionedExport, QueryError, SampledField, ShapeRelease, TessError, TessellatedBody,
-    TopologyAttributeTable, TopologyExtraction, TopologyTessellation, Value, VolumeConnectivity,
-    VolumeMesh, VolumeMeshing, VoxelResolution, VoxelSurfacing, Voxelization,
+    OpControl, OpHistory, OptionedExport, QueryError, SampledField, ShapeRelease, TessError,
+    TessellatedBody, TopologyAttributeTable, TopologyExtraction, TopologyTessellation, Value,
+    VolumeConnectivity, VolumeMesh, VolumeMeshing, VoxelResolution, VoxelSurfacing, Voxelization,
 };
 use reify_test_support::kernel_capabilities::geometry_kernel_method_names;
 use reify_test_support::kernel_doubles::ObservingKernel;
@@ -966,7 +966,10 @@ fn observing_kernel_with_every_hook_set_forwards_every_method() {
         vec![
             ("on_execute", direct_answer("execute")),
             ("on_execute", direct_answer("execute_with_history")),
-            ("on_execute", direct_answer("execute_with_history_controlled")),
+            (
+                "on_execute",
+                direct_answer("execute_with_history_controlled")
+            ),
             ("on_export", "Ok(())".to_string()),
             ("on_export", "Ok(())".to_string()),
             ("on_tessellate", direct_answer("tessellate")),

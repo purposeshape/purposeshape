@@ -12,6 +12,7 @@ use super::query::GeometryQuery;
 use super::volume_mesh::{ElementOrderTag, VolumeMesh};
 use crate::dense_sdf::{DenseSdfGrid, ImplicitOptions};
 use crate::geometry_id::{FeatureId, GeometryHandleId};
+use crate::op_control::OpControl;
 use crate::value::{SampledField, Value};
 use reify_core::hash::ContentHash;
 
@@ -332,6 +333,12 @@ pub trait OpHistory: Send + Sync {
         &mut self,
         op: &GeometryOp,
     ) -> Result<(GeometryHandle, AttributeHistory), GeometryError>;
+    /// See [`GeometryKernel::execute_with_history_controlled`].
+    fn execute_with_history_controlled(
+        &mut self,
+        op: &GeometryOp,
+        control: &OpControl,
+    ) -> Result<(GeometryHandle, AttributeHistory), GeometryError>;
 }
 
 /// Storing an externally supplied triangle mesh under a handle.
@@ -543,6 +550,26 @@ pub trait GeometryKernel: Send + Sync {
     ) -> Result<(GeometryHandle, AttributeHistory), GeometryError> {
         let handle = self.execute(op)?;
         Ok((handle, AttributeHistory::None))
+    }
+
+    /// [`execute_with_history`](GeometryKernel::execute_with_history) under
+    /// `control`, the [`OpControl`] minted once for the evaluation this op
+    /// belongs to.
+    ///
+    /// A kernel that can interrupt a long op polls `control.cancel` and
+    /// publishes its progress into `control.progress`. An op cancelled that
+    /// way returns [`GeometryError::Cancelled`] with its result discarded.
+    ///
+    /// The **default** ignores `control` and forwards to
+    /// `execute_with_history(op)`; it does not itself refuse a cancelled
+    /// control. A delegating wrapper must forward instead of inheriting it,
+    /// or the control never reaches the kernel that can honour it.
+    fn execute_with_history_controlled(
+        &mut self,
+        op: &GeometryOp,
+        _control: &OpControl,
+    ) -> Result<(GeometryHandle, AttributeHistory), GeometryError> {
+        self.execute_with_history(op)
     }
 
     /// Free all resident kernel state built for the previous whole-file

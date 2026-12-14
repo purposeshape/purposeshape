@@ -472,7 +472,9 @@ fn execute_with_history_controlled_default_does_not_itself_refuse_a_cancelled_co
 
     let (handle, history) = kernel
         .execute_with_history_controlled(&op, &cancelled)
-        .expect("refusing a cancelled control is the kernel's or the caller's job, not the default's");
+        .expect(
+            "refusing a cancelled control is the kernel's or the caller's job, not the default's",
+        );
 
     assert_eq!(handle.id, HistoryOnlyKernel::HISTORY_HANDLE);
     assert_eq!(history, HistoryOnlyKernel::history());
