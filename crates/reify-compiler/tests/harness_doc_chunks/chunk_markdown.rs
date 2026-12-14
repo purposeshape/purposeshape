@@ -415,6 +415,11 @@ pub(crate) fn catalogue_table_names(rows: &[Vec<String>]) -> Vec<String> {
 /// whose rows name registry entries, while this one is for tables whose LATER
 /// columns are claims a smoke test verifies (the trait, module and member a
 /// name collides through), so it must keep every cell.
+///
+/// Limits: it is not fence-aware, so a `|`-leading line inside a code fence in
+/// `section` is read as a row; and it splits on every `|`, so an escaped `\|`
+/// inside a cell splits that cell. Call it only on a section whose tables and
+/// fences avoid both.
 pub(crate) fn table_rows(section: &str) -> Vec<Vec<String>> {
     fn cells(line: &str) -> Option<Vec<String>> {
         let inner = line.trim().strip_prefix('|')?;

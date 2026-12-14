@@ -3,9 +3,9 @@
 //! `<!-- ENUM-SHADOWING-SECTION -->`): PRD
 //! `docs/prds/v0_6/enum-shadow-coherence.md` §4 M5.
 //!
-//! It scrapes the served bytes and compiles them the way `reify check` does
-//! (`reify_test_support::strict_compile`), the mechanism of
-//! `enums_chunk_option_smoke.rs` and `angle_crossings_diagnostics_smoke.rs`.
+//! It scrapes the served bytes, as `enums_chunk_option_smoke.rs` and
+//! `angle_crossings_diagnostics_smoke.rs` do, and compiles them the way
+//! `reify check` does (`reify_test_support::strict_compile`).
 //! The fence gate compiles `reify` samples only in the ambient regime and
 //! accepts any semantic Error for `reify-invalid`, so it cannot tell a collision
 //! sample that fails for the documented reason from one that fails for another.

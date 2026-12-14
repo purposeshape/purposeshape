@@ -119,7 +119,8 @@ Payloads shipped in v0.6; these bounds apply to the current surface.
 Can your enum be called `Fit`, `Material` or `Appearance` when the stdlib already has a
 structure of that name? Yes. An `enum N` declared in your module **shadows** a stdlib
 `structure def N` in every declared-type position of that module: params, lets, fn
-signatures, members of your own traits, fields, enum payload fields and type aliases. With
+signatures, members of your own traits, fields, enum payload fields and type aliases. A
+`pub enum N` imported from another of your own modules shadows it the same way. With
 `enum Fit` declared, `param fit : Fit` means your enum everywhere in the module, and the
 stdlib `Fit` structure (`std.tolerancing`) can no longer be named as a type there:
 ```reify
@@ -197,8 +198,9 @@ Limits of the rule:
 - Only a bare name in a **type** position means your enum. In a value or constructor position,
   `Fit(...)` still builds the stdlib structure; whether the two should agree is tracked by
   #6959.
-- An enum imported from another of your own modules does not shadow a stdlib structure your
-  file also imports (#5969).
+- Only your own enums shadow, and only stdlib structures. A stdlib enum never retypes a
+  structure; a `structure def N` declared in your module still wins over your own `enum N`;
+  and a structure imported from one of your modules wins over an enum imported from another.
 
 ## Option Type
 

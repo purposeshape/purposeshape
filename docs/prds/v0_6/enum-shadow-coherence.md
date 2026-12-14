@@ -274,24 +274,30 @@ names, whose subtraction would empty the shadow set for exactly the motivating c
 
 ## §5 — Contract (B+H-lite)
 
-**C1 — Module-wide meaning.** For a module M whose shadow set contains `N` (module-local
-`enum N`, generic or not, no same-module `structure/occurrence N`): every declared-type
+**C1 — Module-wide meaning.** For a module M whose shadow set contains `N` (a user enum
+`N`, generic or not — module-local, or a `pub enum N` imported from another user module —
+admitted only over a template `N` of a strictly lower-precedence tier, so never over a
+same-module `structure/occurrence N`, and an imported enum never over an imported
+user-module template `N`; a std enum never enters the set): every declared-type
 position lowered during M's compile through `resolve_type_expr_with_aliases_kinded` —
 params, lets, fn signatures, local trait members, constraint defs, fields, **and
 enum-variant payload fields** — resolves bare `N` to `Type::Enum(N)`. Known exclusions,
 each with a named owner (not silent) *(refreshed 2026-12-14)*:
 
 - ctor/value position (#6959, which absorbed #5920; D7);
-- enums imported from other user modules (#5969);
 - a type-param default naming a GENERIC local enum, which keeps the `StructureRef` fallback
   (#5994).
 
-*As landed:* `type`-alias bodies and non-generic type-param defaults are no longer excluded.
+*As landed:* `type`-alias bodies, non-generic type-param defaults and imported user enums are
+no longer excluded.
 #6259 resolves an alias body through the same resolver as the direct spelling, at the use site,
 so it inherits the shadow (the task-6259 parity section of
 `crates/reify-compiler/tests/harness_langcore/type_alias_compile_tests.rs`). #6399 lowers a
 type-param default naming a non-generic local enum to `Type::Enum` (the #6399 tests in
-`crates/reify-compiler/tests/harness_langcore/enum_ctor_param_binding_tests.rs`).
+`crates/reify-compiler/tests/harness_langcore/enum_ctor_param_binding_tests.rs`). #5969 admits
+an imported user module's `pub enum` to the shadow set through
+`name_env::enums_shadowing_templates` (`imported_enum_shadows_an_imported_std_structure` and the
+rest of the "Imported user-module enums (#5969)" section of the same file).
 
 **C2 — Obligation diagnostic.** Fires iff conformance checking of a structure in M
 evaluates a prelude-trait value-bearing obligation (requirement or default, param or let)
@@ -318,8 +324,9 @@ not an excavation.
 same-kind collisions only, so this cross-kind case (a local enum over a stdlib structure) was
 not absorbed. The C2 policy therefore stays owned here, in
 `conformance::shadowed_obligation`, and folding it into `name_env` belongs to #6959 (via #5920;
-type vs value kind priority) and #5969 (imported user enums in the shadow set), as that
-module's doc states.
+type vs value kind priority), as that module's doc states. The shadow set it reads already
+comes from `name_env::enums_shadowing_templates` (since #5969), which admits imported user
+enums.
 
 ## §6 — Boundary-test sketch (two-way; γ/α's observable signals)
 
