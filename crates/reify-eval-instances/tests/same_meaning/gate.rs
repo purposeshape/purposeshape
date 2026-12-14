@@ -137,7 +137,10 @@ fn solve_and_body_run_counts_are_judged() {
             let compiled = program.compiled().expect("the program compiles");
             asked(&compiled, paths).expect("the core reports nothing")
         };
-        let left = run(&pair.left, pair.held.iter().flat_map(Held::left_paths).collect());
+        let left = run(
+            &pair.left,
+            pair.held.iter().flat_map(Held::left_paths).collect(),
+        );
         let right = run(
             &pair.right,
             pair.held.iter().flat_map(Held::right_paths).collect(),
@@ -159,7 +162,13 @@ fn solve_and_body_run_counts_are_judged() {
         &["Asm"],
     )
     .trying("Asm.n", &[Value::Int(3)]);
-    let solves = || vec![Held::at("Asm.n"), Held::at("Asm/summary"), Held::NoMoreSolves];
+    let solves = || {
+        vec![
+            Held::at("Asm.n"),
+            Held::at("Asm/summary"),
+            Held::NoMoreSolves,
+        ]
+    };
     let added_solve = judged(&given, &solved, solves());
     assert_eq!(added_solve.len(), 1, "{added_solve:?}");
     assert!(judged(&solved, &given, solves()).is_empty());

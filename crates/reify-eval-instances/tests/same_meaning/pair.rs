@@ -31,6 +31,13 @@ pub enum Held {
     /// The two programs have the same default roots, the left's named as
     /// `renamed` names them.
     SameDefaultRoots { renamed: Vec<(String, String)> },
+    /// The right program runs no more solve bodies than the left, for the
+    /// paths each is asked.
+    NoMoreSolves,
+    /// The two programs run the same bodies, kind by kind, for the paths
+    /// each is asked. Only meaningful where those paths correspond, so a
+    /// pair that adds things may not hold it.
+    SameBodyRuns,
 }
 
 impl Held {
@@ -59,7 +66,7 @@ impl Held {
         match self {
             Held::Alike { left, .. } => vec![left],
             Held::Together { each, .. } => each.iter().collect(),
-            Held::SameDefaultRoots { .. } => Vec::new(),
+            Held::SameDefaultRoots { .. } | Held::NoMoreSolves | Held::SameBodyRuns => Vec::new(),
         }
     }
 
@@ -68,7 +75,7 @@ impl Held {
         match self {
             Held::Alike { right, .. } => vec![right],
             Held::Together { whole, .. } => vec![whole],
-            Held::SameDefaultRoots { .. } => Vec::new(),
+            Held::SameDefaultRoots { .. } | Held::NoMoreSolves | Held::SameBodyRuns => Vec::new(),
         }
     }
 }

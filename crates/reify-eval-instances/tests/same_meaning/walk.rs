@@ -160,7 +160,7 @@ fn judged(pair: &Pair, walked: &mut Walked) -> Result<(), Failed> {
             walked.reached.note(reach);
         }
     }
-    if left.forward.solves + right.forward.solves > 0 {
+    if left.forward.solves() + right.forward.solves() > 0 {
         walked.reached.note(Reach::Solved);
     }
     for held in &pair.held {

@@ -1,8 +1,12 @@
 //! Whether two programs' answers are alike in each thing a pair holds of
 //! them, apart from what its law leaves out.
 
+use std::collections::BTreeSet;
+
 use reify_core::{InstancePath, PathStep};
-use reify_eval_instances::{AnswerFailure, GroupCounts, HostAnswer, SummaryAnswer, VerdictAnswer};
+use reify_eval_instances::{
+    AnswerFailure, BodyRuns, GroupCounts, HostAnswer, SummaryAnswer, VerdictAnswer,
+};
 
 use crate::asked::{Asked, Run};
 use crate::pair::{Held, LeftOut, Pair};
@@ -16,7 +20,22 @@ pub struct Side<'r> {
 
 /// Each thing `pair` holds that the answers of `left` and `right` break, in
 /// words.
+///
+/// # Panics
+///
+/// If `pair` holds that both programs run the same bodies while the right
+/// is asked for things the left has not.
 pub fn broken(pair: &Pair, left: &Side, right: &Side) -> Vec<String> {
+    let same_body_runs = pair
+        .held
+        .iter()
+        .any(|held| matches!(held, Held::SameBodyRuns));
+    assert!(
+        !same_body_runs || pair.left_out.added_cells.is_empty(),
+        "{}: the pair adds things the right program is asked for, so the two programs' body \
+         runs do not correspond and it cannot hold that they are the same",
+        pair.what
+    );
     pair.held
         .iter()
         .filter_map(|held| match held {
@@ -76,6 +95,37 @@ pub fn broken(pair: &Pair, left: &Side, right: &Side) -> Vec<String> {
                     )
                 })
             }
+            Held::NoMoreSolves => {
+                let (was, is) = (left.run.solves(), right.run.solves());
+                (is > was)
+                    .then(|| format!("the right program ran {is} solve bodies, the left {was}"))
+            }
+            Held::SameBodyRuns => {
+                let differing = differing_runs(&left.run.body_runs, &right.run.body_runs);
+                (!differing.is_empty()).then(|| {
+                    format!(
+                        "the two programs ran other bodies: {}",
+                        differing.join("; ")
+                    )
+                })
+            }
+        })
+        .collect()
+}
+
+/// Each kind whose bodies ran a different number of times in `left` and
+/// in `right`, in words.
+fn differing_runs(left: &BodyRuns, right: &BodyRuns) -> Vec<String> {
+    let kinds: BTreeSet<&'static str> = left
+        .by_kind()
+        .chain(right.by_kind())
+        .map(|(kind, _)| kind)
+        .collect();
+    kinds
+        .into_iter()
+        .filter_map(|kind| {
+            let (was, is) = (left.of_kind(kind), right.of_kind(kind));
+            (was != is).then(|| format!("{kind}: {was} in the left, {is} in the right"))
         })
         .collect()
 }
