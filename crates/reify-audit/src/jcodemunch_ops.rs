@@ -503,7 +503,7 @@ impl JCodemunchOps for MockJCodemunchOps {
 /// P1 (`p1_producer_orphan`) calls [`ChangedSymbol::opts_out`] on its own, so
 /// the stdlib clause below is the whole of the difference between the two
 /// detectors. Per `f-infra-design.md` §5 P1/P5.
-// G-allow: shared suppression predicate; callers are intra-crate (p5_phantom_done::check_live_path_stranded) — orphan-audit script counts only inter-crate call sites
+// G-allow: shared suppression predicate; callers are intra-crate (p5_phantom_done::live_path::check_live_path_stranded) — orphan-audit script counts only inter-crate call sites
 pub(crate) fn is_symbol_suppressed(symbol: &ChangedSymbol) -> bool {
     symbol.file.starts_with("crates/reify-stdlib/") || symbol.opts_out()
 }
