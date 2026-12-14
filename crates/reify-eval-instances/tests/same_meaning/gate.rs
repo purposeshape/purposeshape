@@ -1,5 +1,6 @@
 //! The walk: every law, and the places of one definition.
 
+use reify_core::InstancePath;
 use reify_ir::Value;
 
 use crate::asked::asked;
@@ -8,9 +9,9 @@ use crate::laws::{
     braces_constraint, equal_content, extracted_let, function_call, guard_spelling, member_order,
     naming_a_value, naming_an_unknown, operand_order, quantifier, recursion,
 };
-use crate::pair::{Held, LeftOut, Pair};
+use crate::pair::{Added, Held, LeftOut, Pair};
 use crate::places;
-use crate::program::Program;
+use crate::program::{Program, path};
 use crate::walk::{still_found, walked};
 
 #[test]
@@ -126,30 +127,13 @@ fn two_designs_that_differ_are_told_apart() {
 #[test]
 fn solve_and_body_run_counts_are_judged() {
     let judged = |left: &Program, right: &Program, held: Vec<Held>| {
-        let pair = Pair {
+        broken_alone(&Pair {
             what: "a judge test".to_owned(),
             left: left.clone(),
             right: right.clone(),
             held,
             left_out: LeftOut::nothing(),
-        };
-        let run = |program: &Program, paths: Vec<&_>| {
-            let compiled = program.compiled().expect("the program compiles");
-            asked(&compiled, paths).expect("the core reports nothing")
-        };
-        let left = run(
-            &pair.left,
-            pair.held.iter().flat_map(Held::left_paths).collect(),
-        );
-        let right = run(
-            &pair.right,
-            pair.held.iter().flat_map(Held::right_paths).collect(),
-        );
-        let side = |run| Side {
-            default_roots: &[],
-            run,
-        };
-        broken(&pair, &side(&left), &side(&right))
+        })
     };
 
     let bounds = "constraint n >= 3   constraint n <= 3";
@@ -190,4 +174,91 @@ fn solve_and_body_run_counts_are_judged() {
         "the message names a kind whose runs differ: {by_kind:?}"
     );
     assert!(judged(&sub, &sub, runs()).is_empty());
+}
+
+/// The judge holds a summary exactly with what the right program adds: a
+/// constraint's verdict in the constraints group, a sub's summary group for
+/// group, a purpose instance's summary in the purposes group, and a cell
+/// that failed among the members. Each added thing left out of the list
+/// breaks the summary in its own group, so the accounting is no rubber
+/// stamp.
+#[test]
+fn a_summary_is_held_with_what_the_right_program_adds_counted() {
+    let program = |purpose: &str, added: &str| {
+        Program::new(
+            format!(
+                "structure def Check {{ param x : Length   constraint x >= 3mm }}\n{purpose}\
+                 structure def Asm {{\n    param t : Length = 2mm\n    sub g : Check {{ x = 5mm }}\n    \
+                 let rc : Bool = not rd\n    let rd : Bool = not rc\n{added}}}\n"
+            ),
+            &["Asm"],
+        )
+    };
+    let left = program("", "");
+    let right = program(
+        "purpose robust(subject : Structure) { constraint subject.t >= 3mm }\n",
+        "    constraint t >= 3mm\n    sub c : Check { x = self.t }\n    purpose robust(self)\n    \
+         let e = rc\n",
+    );
+    let added = [
+        (Added::Verdict(path("Asm/constraint[0]")), "constraints"),
+        (Added::Instance(path("Asm.c")), "constraints"),
+        (Added::Purpose(path("Asm/purpose[0]")), "purposes"),
+        (Added::Cell(path("Asm.e")), "members"),
+    ];
+    let pair = |added: Vec<Added>| Pair {
+        what: "a judge test".to_owned(),
+        left: left.clone(),
+        right: right.clone(),
+        held: vec![Held::at("Asm/summary")],
+        left_out: LeftOut {
+            class: false,
+            added,
+        },
+    };
+    let every = broken_alone(&pair(
+        added.iter().map(|(added, _)| added.clone()).collect(),
+    ));
+    assert!(every.is_empty(), "{every:?}");
+    for (dropped, group) in &added {
+        let rest = added
+            .iter()
+            .filter(|(added, _)| added != dropped)
+            .map(|(added, _)| added.clone())
+            .collect();
+        let broken = broken_alone(&pair(rest));
+        assert_eq!(broken.len(), 1, "without {dropped:?}: {broken:?}");
+        assert!(
+            broken[0].contains(&format!("they differ in {group}")),
+            "without {dropped:?}, the message names the {group} group: {broken:?}"
+        );
+    }
+}
+
+/// What `pair`'s two programs, each asked once on a fresh host, the left
+/// for what is held and the right for that and the things it adds, break
+/// of what the pair holds.
+fn broken_alone(pair: &Pair) -> Vec<String> {
+    let added: Vec<InstancePath> = pair.left_out.added.iter().map(Added::asked).collect();
+    let run = |program: &Program, paths: Vec<&InstancePath>| {
+        let compiled = program.compiled().expect("the program compiles");
+        asked(&compiled, paths).expect("the core reports nothing")
+    };
+    let left = run(
+        &pair.left,
+        pair.held.iter().flat_map(Held::left_paths).collect(),
+    );
+    let right = run(
+        &pair.right,
+        pair.held
+            .iter()
+            .flat_map(Held::right_paths)
+            .chain(&added)
+            .collect(),
+    );
+    let side = |run| Side {
+        default_roots: &[],
+        run,
+    };
+    broken(pair, &side(&left), &side(&right))
 }
