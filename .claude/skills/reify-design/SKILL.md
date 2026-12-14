@@ -56,6 +56,7 @@ Things that are easy to get wrong (the embedded GUI prompt has old forms — the
 - **Specials:** `undef` (not yet decided), `auto` (solver decides), `some(v)` / `none`.
 - **Member kinds:** `param` (public input), `let` (derived), `constraint` (predicate), `sub` (sub-entity instance), `port`, `connect a.port <-> b.port`, `type` (alias), `meta { ... }` (informational only, no constraint participation).
 - **`auto` is a binding VALUE, not a declaration keyword.** Solver-determined members are ordinary `param`/`let` whose value is `auto`: `param fillet_radius : Length = auto`, `let r : Length = auto`, `param s : Real = auto(free)`. There is no `auto` member kind — `auto fillet_radius : Length` is a **parse error**. `auto` is also illegal in operand position (`x + auto`), which raises `E_AUTO_NOT_AT_BINDING_SITE`. Use `auto(free)` when the constraints admit more than one solution: strict `auto` runs a uniqueness re-solve and goes `undef` if it cannot converge.
+- **Naming an enum after a stdlib type** (`Fit`, `Material`, `Appearance`, …) is allowed: your enum shadows the stdlib structure. The exception is conforming to a stdlib trait that obliges that type, where `reify check` says "…shadows that name; rename the local enum", and the fix is to rename. → the `enums` chunk, §"Naming an enum after a stdlib type (shadowing)".
 
 ### Probe-verified idioms — index (2026-07-24)
 
