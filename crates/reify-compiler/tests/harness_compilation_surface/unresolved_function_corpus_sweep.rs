@@ -55,10 +55,10 @@ use reify_test_support::workspace_root::workspace_root;
 
 /// The corpus roots, as workspace-relative paths.
 ///
-/// `crates/reify-compiler/stdlib` is here even though it is also the stdlib
-/// root: the stdlib's own `.ri` sources are the highest-leverage place for an
-/// unresolved callee to hide, because every downstream file inherits whatever
-/// they declare.
+/// `crates/reify-compiler/stdlib` is here even though it holds the sources the
+/// embedded stdlib is built from: those `.ri` sources are the highest-leverage
+/// place for an unresolved callee to hide, because every downstream file
+/// inherits whatever they declare.
 ///
 /// # `tests/prd-gate/fixtures/` is deliberately NOT swept
 ///
