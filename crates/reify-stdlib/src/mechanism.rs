@@ -31,6 +31,7 @@ use std::collections::BTreeMap;
 
 use reify_ir::Value;
 
+use crate::geometry::transform_identity;
 use crate::joints::is_joint_value;
 
 /// Evaluate a mechanism stdlib function by name.
@@ -121,7 +122,7 @@ pub(crate) fn eval_mechanism(name: &str, args: &[Value]) -> Option<Value> {
                 }
                 args[4].clone()
             } else {
-                identity_transform()
+                transform_identity()
             };
 
             append_body(mech_map, args[1].clone(), args[2].clone(), parent, pose)
@@ -241,31 +242,6 @@ pub(crate) fn is_world(v: &Value) -> bool {
     }
 }
 
-/// Build the canonical identity `Value::Transform` (zero translation,
-/// unit-quaternion rotation). Used as the default `pose` argument
-/// when omitted from a `body()` call.
-///
-/// Mirrors the identity-rotation construction in
-/// `joints.rs::transform_at_simple_joint` (the prismatic arm's
-/// `Value::Orientation { w: 1.0, ... }` block).
-fn identity_transform() -> Value {
-    let rotation = Value::Orientation {
-        w: 1.0,
-        x: 0.0,
-        y: 0.0,
-        z: 0.0,
-    };
-    let translation = Value::Vector(vec![
-        Value::length(0.0),
-        Value::length(0.0),
-        Value::length(0.0),
-    ]);
-    Value::Transform {
-        rotation: Box::new(rotation),
-        translation: Box::new(translation),
-    }
-}
-
 /// Encode a body `pose` as a synthetic 0-DOF rigid link:
 /// `Value::Map { "kind": "fixed", "origin": <pose> }`.
 ///
@@ -289,16 +265,16 @@ pub(crate) fn pose_link(pose: &Value) -> Value {
     Value::Map(m)
 }
 
-/// Structural equality against [`identity_transform`].
+/// Structural equality against [`transform_identity`].
 ///
 /// This is a SIZE OPTIMISATION, not a correctness gate: a semantically-
 /// identity pose that fails this structural test simply yields an identity
 /// rigid link, which composes to a no-op in the residual. Its only job is
 /// to keep the closure paths of the 3-/4-arg `body()` forms (whose pose
-/// defaults to `identity_transform()`) byte-identical to their pre-task-7186
+/// defaults to `transform_identity()`) byte-identical to their pre-task-7186
 /// shapes.
 fn is_identity_pose(pose: &Value) -> bool {
-    pose == &identity_transform()
+    pose == &transform_identity()
 }
 
 /// Build a body record `Value::Map` with the standard five-key layout:
@@ -1481,7 +1457,7 @@ mod tests {
     }
 
     /// Identity-pose omission rule: the 3-/4-arg `body()` forms default
-    /// `pose` to `identity_transform()`, and an identity pose adds no link.
+    /// `pose` to `transform_identity()`, and an identity pose adds no link.
     /// The paths must stay byte-identical to the poseless shapes.
     ///
     /// This is a size optimisation, not a correctness gate — an identity
