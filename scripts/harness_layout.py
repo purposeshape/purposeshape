@@ -19,7 +19,14 @@ and reports every standalone the tree adds to a package that has
 main.rs) and reports a unit with none, one listing a file that is gone, one
 older than a .rs file it lists, and every tracked .rs under the unit's
 directory that a fresh dep-info does not list (an undeclared member). It runs
-no build: the merge gate runs it right after its debug nextest pass.
+no build: the merge gate runs it right after its debug nextest pass. It also
+measures each fresh unit in code lines, the non-blank lines of the shared Rust
+lexer's view of its .rs prerequisites (an external .rs counts in every unit
+that includes it; data files never count), and reports a unit over
+CAP_CODE_LINES, with an advisory WARN from WARN_PCT of it.
+
+`measure` prints the same, plus one PASS line per unit within the cap with its
+breakdown and headroom; it is the read-out to consult after a build.
 
 SUMMARY units= counts harness units (tests/harness_<topic>/main.rs targets) of
 every package, in every subcommand.
@@ -36,15 +43,21 @@ from __future__ import annotations
 import argparse
 import enum
 import json
+import os
 import posixpath
 import shlex
 import subprocess
 import sys
 import tomllib
 from collections.abc import Iterable, Iterator, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from rust_lexed_source import LexError, Source, lex_files  # noqa: E402  (after sys.path manipulation)
+
+CAP_CODE_LINES = 12000
+WARN_PCT = 90
 DEFAULT_ROOT = Path(__file__).resolve().parents[1]
 CRATE_SET_LIB = "tests/infra/harness-layout-lib.sh"
 PREFIX = "HARNESS_LAYOUT"
@@ -66,6 +79,8 @@ class Reason(enum.Enum):
     DEP_INFO_MISSING_FILE = "dep-info-missing-file"
     DEP_INFO_STALE = "dep-info-stale"
     UNDECLARED_MEMBER = "undeclared-member"
+    EXCEEDS_CAP = "exceeds-cap"
+    APPROACHING_CAP = "approaching-cap"
 
 
 REBUILD = (
@@ -117,6 +132,11 @@ HINTS = {
         "an outer #[cfg(...)] that is false on this host, move the gate inside the member as "
         f"`#![cfg(...)]` ({CONTRACT_DOC})"
     ),
+    Reason.EXCEEDS_CAP: (
+        "split a coherent subtopic into its own unit, tests/harness_<topic>_<subtopic>/main.rs; never "
+        "raise CAP_CODE_LINES. The breakdown fields say whether the root, its members or external "
+        f"includes dominate ({CONTRACT_DOC})"
+    ),
 }
 
 
@@ -144,6 +164,29 @@ class Violation:
     file: str
     reason: Reason
     detail: tuple[tuple[str, str], ...] = ()
+
+
+@dataclass(frozen=True)
+class UnitMeasure:
+    """One harness unit's size in code lines, attributed to its root, its members and its external includes."""
+
+    crate: str
+    unit: str
+    src_path: str
+    root_lines: int
+    module_lines: int
+    module_files: int
+    external_lines: int
+    external_files: int
+    data_files: int
+
+    @property
+    def code_lines(self) -> int:
+        return self.root_lines + self.module_lines + self.external_lines
+
+    def breakdown(self) -> tuple[tuple[str, str], ...]:
+        fields = ("root_lines", "module_lines", "module_files", "external_lines", "external_files", "data_files")
+        return tuple((field, str(getattr(self, field))) for field in fields)
 
 
 @dataclass(frozen=True)
@@ -213,11 +256,14 @@ class CannotDeriveDiff(Exception):
 
 @dataclass(frozen=True)
 class Report:
-    """One run's verdicts and the SUMMARY's counts beyond units, violations and warnings."""
+    """One run's verdicts: FAILs, advisory WARNs, PASSes, and the SUMMARY's counts beyond units,
+    violations and warnings."""
 
     violations: tuple[Violation, ...]
     units: int = 0
     counts: tuple[tuple[str, int | str], ...] = ()
+    warnings: tuple[UnitMeasure, ...] = ()
+    passes: tuple[UnitMeasure, ...] = ()
 
 
 def _relative(path: str, workspace_root: str) -> str:
@@ -450,11 +496,27 @@ def render(violation: Violation) -> str:
     )
 
 
+def render_warning(measure: UnitMeasure) -> str:
+    return (
+        f"{PREFIX} WARN crate={_value(measure.crate)} unit={_value(measure.unit)} "
+        f"reason={Reason.APPROACHING_CAP.value} code_lines={measure.code_lines} cap={CAP_CODE_LINES}"
+    )
+
+
+def render_pass(measure: UnitMeasure) -> str:
+    breakdown = "".join(f" {key}={value}" for key, value in measure.breakdown())
+    return (
+        f"{PREFIX} PASS crate={_value(measure.crate)} unit={_value(measure.unit)} "
+        f"code_lines={measure.code_lines} cap={CAP_CODE_LINES}{breakdown} "
+        f"headroom={CAP_CODE_LINES - measure.code_lines}"
+    )
+
+
 def render_summary(report: Report) -> str:
     counts = "".join(f" {key}={_value(str(value))}" for key, value in report.counts)
     return (
         f"{PREFIX} SUMMARY units={report.units} violations={len(report.violations)} "
-        f"warnings=0{counts}"
+        f"warnings={len(report.warnings)}{counts}"
     )
 
 
@@ -466,6 +528,10 @@ def input_error_report(error: InputError) -> Report:
 def emit(report: Report) -> None:
     for violation in report.violations:
         print(render(violation))
+    for measure in report.warnings:
+        print(render_warning(measure))
+    for measure in report.passes:
+        print(render_pass(measure))
     print(render_summary(report))
     for reason in dict.fromkeys(violation.reason for violation in report.violations):
         if reason in HINTS:
@@ -704,7 +770,7 @@ def cannot_derive_report(error: CannotDeriveDiff) -> Report:
 
 
 def _makefile_rules(text: str) -> tuple[tuple[str, tuple[str, ...]], ...]:
-    """Each `target: prerequisites` rule: '#' lines dropped, continuations joined, escaped spaces kept in a word."""
+    """Each `target: prerequisites` rule; '#' lines dropped, continuations joined, escaped spaces kept."""
     rules = []
     for line in text.replace("\\\n", " ").splitlines():
         if line.startswith("#"):
@@ -835,21 +901,80 @@ def external_sources(unit: Unit, dep_info: DepInfo) -> tuple[str, ...]:
     return tuple(path for path in dep_info.prerequisites if path.endswith(".rs") and not path.startswith(prefix))
 
 
-def check_dep_info(root: Path, target_dir: Path | None) -> Report:
+def code_line_count(source: Source) -> int:
+    return sum(1 for line in source.lexed if line.strip())
+
+
+def _unit_measure(unit: Unit, dep_info: DepInfo, code_lines: Mapping[str, int]) -> UnitMeasure:
+    prefix = f"{unit.dir}/"
+    members = [
+        path for path in dep_info.prerequisites
+        if path.endswith(".rs") and path != unit.src_path and path.startswith(prefix)
+    ]
+    external = external_sources(unit, dep_info)
+    return UnitMeasure(
+        unit.crate,
+        unit.name,
+        unit.src_path,
+        root_lines=code_lines[unit.src_path],
+        module_lines=sum(code_lines[path] for path in members),
+        module_files=len(members),
+        external_lines=sum(code_lines[path] for path in external),
+        external_files=len(external),
+        data_files=sum(not path.endswith(".rs") for path in dep_info.prerequisites),
+    )
+
+
+def measure_units(root: Path, fresh: Mapping[Unit, DepInfo]) -> tuple[UnitMeasure, ...]:
+    """Each fresh unit's code lines, lexing every .rs prerequisite once in one lexer run."""
+    rust = sorted({path for dep_info in fresh.values() for path in dep_info.prerequisites if path.endswith(".rs")})
+    try:
+        sources = lex_files([root / path for path in rust])
+    except LexError as error:
+        raise InputError("rust lexer", str(error)) from error
+    code_lines = {path: code_line_count(sources[root / path]) for path in rust}
+    return tuple(_unit_measure(unit, dep_info, code_lines) for unit, dep_info in fresh.items())
+
+
+def cap_violations(measures: Iterable[UnitMeasure], cap: int = CAP_CODE_LINES) -> tuple[Violation, ...]:
+    return tuple(
+        Violation(
+            measure.crate, measure.unit, measure.src_path, Reason.EXCEEDS_CAP,
+            (("code_lines", str(measure.code_lines)), ("cap", str(cap)), *measure.breakdown()),
+        )
+        for measure in measures
+        if measure.code_lines > cap
+    )
+
+
+def approaching_cap(measures: Iterable[UnitMeasure], cap: int = CAP_CODE_LINES) -> tuple[UnitMeasure, ...]:
+    """The units within the cap but at WARN_PCT of it or more: advisory, never a violation."""
+    return tuple(
+        measure for measure in measures if cap * WARN_PCT <= measure.code_lines * 100 <= cap * 100
+    )
+
+
+def measure(root: Path, target_dir: Path | None) -> Report:
     metadata = read_metadata(root)
     tracked = tracked_files(root)
     deps_dir = (target_dir or Path(metadata.target_directory)) / "debug" / "deps"
     units = harness_units(metadata.packages)
     proofs = {unit: prove_fresh(root, deps_dir, unit, metadata.workspace_root) for unit in units}
-    fresh = {unit: proof for unit, proof in proofs.items() if isinstance(proof, DepInfo)}
+    measures = measure_units(root, {unit: proof for unit, proof in proofs.items() if isinstance(proof, DepInfo)})
     return Report(
-        dep_info_violations(proofs, tracked),
+        dep_info_violations(proofs, tracked) + cap_violations(measures),
         units=len(units),
         counts=(
-            ("measured", len(fresh)),
-            ("externals", sum(bool(external_sources(unit, dep_info)) for unit, dep_info in fresh.items())),
+            ("measured", len(measures)),
+            ("externals", sum(measure.external_files > 0 for measure in measures)),
         ),
+        warnings=approaching_cap(measures),
+        passes=tuple(measure for measure in measures if measure.code_lines <= CAP_CODE_LINES),
     )
+
+
+def check_dep_info(root: Path, target_dir: Path | None) -> Report:
+    return replace(measure(root, target_dir), passes=())
 
 
 def parse_args(argv: list[str]) -> argparse.Namespace:
@@ -862,13 +987,15 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     )
     registration_parser.add_argument("--base", help="the base revision (default: derived from git)")
     registration_parser.add_argument("--root", type=Path, default=DEFAULT_ROOT)
-    dep_info_parser = commands.add_parser(
-        "check-dep-info", help="every harness unit's dep-info is fresh and lists every tracked member"
-    )
-    dep_info_parser.add_argument("--root", type=Path, default=DEFAULT_ROOT)
-    dep_info_parser.add_argument(
-        "--target-dir", type=Path, help="cargo's target directory (default: cargo metadata's)"
-    )
+    for name, help_text in (
+        ("check-dep-info", "every harness unit's dep-info is fresh, lists every member, and is within the cap"),
+        ("measure", "check-dep-info, plus each unit's code lines and headroom (after a build)"),
+    ):
+        dep_info_parser = commands.add_parser(name, help=help_text)
+        dep_info_parser.add_argument("--root", type=Path, default=DEFAULT_ROOT)
+        dep_info_parser.add_argument(
+            "--target-dir", type=Path, help="cargo's target directory (default: cargo metadata's)"
+        )
     return parser.parse_args(argv)
 
 
@@ -877,6 +1004,8 @@ def run(args: argparse.Namespace) -> Report:
         return check(args.root)
     if args.command == "check-dep-info":
         return check_dep_info(args.root, args.target_dir)
+    if args.command == "measure":
+        return measure(args.root, args.target_dir)
     try:
         base = derive_base(args.root, args.base)
     except CannotDeriveDiff as error:
