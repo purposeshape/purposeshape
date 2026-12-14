@@ -287,8 +287,7 @@ pub(crate) fn relation_delta_dof(name: &str, args: &[CompiledExpr]) -> Option<u3
         // `relation_operand_datum` arity gates so all four offset arms agree.
         "offset" => (args.len() == 3).then_some(3),
         // `tangent` dispatches on the operand type PAIR (task 5540). Reads only
-        // slots 0 and 1 and ignores arity, so the arity-2 unit fixtures stay
-        // meaningful; the trailing radius slots are policed separately in
+        // slots 0 and 1; the trailing radius slots are policed separately in
         // `check_relation_arg_types`.
         "tangent" => Some(tangent_combo(arg_ty(0)?, arg_ty(1)?)?.delta_dof()),
         // fasten = coincident over Frame: locks all 6 DOF (η, task 4387).
@@ -1436,7 +1435,67 @@ mod tests {
         // cylinder/cylinder combo pins only the centre distance ⇒ codim 1. It is
         // NOT the blanket 2 the pre-5540 table published — see
         // `relation_delta_dof_tangent_is_operand_conditional` for the full table.
-        assert_eq!(relation_delta_dof("tangent", &aa), Some(1));
+        let aa_r1_r2 = [
+            arg(Type::Axis),
+            arg(Type::Axis),
+            arg(Type::length()),
+            arg(Type::length()),
+        ];
+        assert_eq!(relation_delta_dof("tangent", &aa_r1_r2), Some(1));
+    }
+
+    /// One curated, well-formed call shape per relation, at its row's arity.
+    fn well_formed_args(k: RelationKind) -> Vec<CompiledExpr> {
+        let pt = || arg(Type::point3(Type::length()));
+        match k {
+            RelationKind::Coincident
+            | RelationKind::Concentric
+            | RelationKind::Parallel
+            | RelationKind::Antiparallel
+            | RelationKind::Perpendicular => vec![arg(Type::Axis), arg(Type::Axis)],
+            RelationKind::On => vec![pt(), arg(Type::Plane)],
+            RelationKind::Flush => vec![arg(Type::Plane), arg(Type::Plane)],
+            RelationKind::Offset => vec![arg(Type::Plane), arg(Type::Plane), arg(Type::length())],
+            RelationKind::Angle => vec![arg(Type::Axis), arg(Type::Axis), arg(Type::angle())],
+            RelationKind::Distance => vec![pt(), pt(), arg(Type::length())],
+            RelationKind::Fasten => vec![arg(Type::Frame(3)), arg(Type::Frame(3))],
+            RelationKind::Tangent => vec![arg(Type::Axis), arg(Type::Plane), arg(Type::length())],
+        }
+    }
+
+    /// A relation publishes ΔDOF only at an argument count its row admits; a
+    /// mis-arity call is no relation instance and removes nothing.
+    #[test]
+    fn relation_delta_dof_is_published_only_at_the_rows_arity() {
+        for k in RelationKind::iter() {
+            let row = reify_builtins::row_for(k.into());
+            let well_formed = well_formed_args(k);
+            for argc in 0..=5 {
+                let mut args: Vec<CompiledExpr> =
+                    well_formed.iter().take(argc).cloned().collect();
+                args.resize_with(argc, || arg(Type::length()));
+                if row.arity.matches(argc) {
+                    assert!(
+                        relation_delta_dof(row.name, &args).is_some(),
+                        "{}/{argc} is at the row's arity and must publish a ΔDOF",
+                        row.name
+                    );
+                } else {
+                    assert_eq!(
+                        relation_delta_dof(row.name, &args),
+                        None,
+                        "{}/{argc} is not at the row's arity",
+                        row.name
+                    );
+                    assert_eq!(
+                        relation_delta_dof_kinds(row.name, &args),
+                        None,
+                        "{}/{argc} is not at the row's arity",
+                        row.name
+                    );
+                }
+            }
+        }
     }
 
     // ── tangent: operand-conditional ΔDOF (task 5540) ─────────────────────────
@@ -1453,39 +1512,40 @@ mod tests {
     #[test]
     fn relation_delta_dof_tangent_is_operand_conditional() {
         let pt = || arg(Type::point3(Type::length()));
+        let r = || arg(Type::length());
         // cylinder/cylinder — centre distance only.
         assert_eq!(
-            relation_delta_dof("tangent", &[arg(Type::Axis), arg(Type::Axis)]),
+            relation_delta_dof("tangent", &[arg(Type::Axis), arg(Type::Axis), r(), r()]),
             Some(1),
-            "tangent(Axis, Axis) is cylinder/cylinder: centre distance only ⇒ 1"
+            "tangent(Axis, Axis, r1, r2) is cylinder/cylinder: centre distance only ⇒ 1"
         );
         // cylinder/plane — perpendicularity + offset, in both orders.
         assert_eq!(
-            relation_delta_dof("tangent", &[arg(Type::Axis), arg(Type::Plane)]),
+            relation_delta_dof("tangent", &[arg(Type::Axis), arg(Type::Plane), r()]),
             Some(2),
-            "tangent(Axis, Plane) is cylinder/plane: axis⊥normal + offset ⇒ 2"
+            "tangent(Axis, Plane, r) is cylinder/plane: axis⊥normal + offset ⇒ 2"
         );
         assert_eq!(
-            relation_delta_dof("tangent", &[arg(Type::Plane), arg(Type::Axis)]),
+            relation_delta_dof("tangent", &[arg(Type::Plane), arg(Type::Axis), r()]),
             Some(2),
-            "tangent(Plane, Axis) is the same combo in the reversed order ⇒ 2"
+            "tangent(Plane, Axis, r) is the same combo in the reversed order ⇒ 2"
         );
         // sphere/plane — signed centre-to-plane distance, in both orders.
         assert_eq!(
-            relation_delta_dof("tangent", &[pt(), arg(Type::Plane)]),
+            relation_delta_dof("tangent", &[pt(), arg(Type::Plane), r()]),
             Some(1),
-            "tangent(Point, Plane) is sphere/plane: centre-to-plane distance ⇒ 1"
+            "tangent(Point, Plane, r) is sphere/plane: centre-to-plane distance ⇒ 1"
         );
         assert_eq!(
-            relation_delta_dof("tangent", &[arg(Type::Plane), pt()]),
+            relation_delta_dof("tangent", &[arg(Type::Plane), pt(), r()]),
             Some(1),
-            "tangent(Plane, Point) is the same combo in the reversed order ⇒ 1"
+            "tangent(Plane, Point, r) is the same combo in the reversed order ⇒ 1"
         );
         // sphere/sphere — centre separation.
         assert_eq!(
-            relation_delta_dof("tangent", &[pt(), pt()]),
+            relation_delta_dof("tangent", &[pt(), pt(), r(), r()]),
             Some(1),
-            "tangent(Point, Point) is sphere/sphere: centre separation ⇒ 1"
+            "tangent(Point, Point, r1, r2) is sphere/sphere: centre separation ⇒ 1"
         );
     }
 
@@ -1495,21 +1555,31 @@ mod tests {
     /// operand, and a 1-arg call cannot name a pair at all.
     #[test]
     fn relation_delta_dof_tangent_uncurated_is_none() {
+        let r = || arg(Type::length());
         assert_eq!(
-            relation_delta_dof("tangent", &[arg(Type::Direction), arg(Type::Direction)]),
+            relation_delta_dof(
+                "tangent",
+                &[arg(Type::Direction), arg(Type::Direction), r()]
+            ),
             None
         );
         assert_eq!(
-            relation_delta_dof("tangent", &[arg(Type::Plane), arg(Type::Plane)]),
+            relation_delta_dof("tangent", &[arg(Type::Plane), arg(Type::Plane), r()]),
             None,
             "two planes have no tangency (parallel planes never touch)"
         );
         assert_eq!(
-            relation_delta_dof("tangent", &[arg(Type::Frame(3)), arg(Type::Frame(3))]),
+            relation_delta_dof(
+                "tangent",
+                &[arg(Type::Frame(3)), arg(Type::Frame(3)), r()]
+            ),
             None
         );
         assert_eq!(
-            relation_delta_dof("tangent", &[arg(Type::Geometry), arg(Type::Geometry)]),
+            relation_delta_dof(
+                "tangent",
+                &[arg(Type::Geometry), arg(Type::Geometry), r()]
+            ),
             None
         );
         // A call too short to name an operand PAIR has no classifiable combo.
@@ -1525,13 +1595,14 @@ mod tests {
     #[test]
     fn relation_delta_dof_tangent_count_known_kinds_still_undecidable() {
         let pt = || arg(Type::point3(Type::length()));
+        let r = || arg(Type::length());
         let combos: Vec<Vec<CompiledExpr>> = vec![
-            vec![arg(Type::Axis), arg(Type::Axis)],
-            vec![arg(Type::Axis), arg(Type::Plane)],
-            vec![arg(Type::Plane), arg(Type::Axis)],
-            vec![pt(), arg(Type::Plane)],
-            vec![arg(Type::Plane), pt()],
-            vec![pt(), pt()],
+            vec![arg(Type::Axis), arg(Type::Axis), r(), r()],
+            vec![arg(Type::Axis), arg(Type::Plane), r()],
+            vec![arg(Type::Plane), arg(Type::Axis), r()],
+            vec![pt(), arg(Type::Plane), r()],
+            vec![arg(Type::Plane), pt(), r()],
+            vec![pt(), pt(), r(), r()],
         ];
         for args in &combos {
             assert!(
@@ -1643,7 +1714,13 @@ mod tests {
             Some((2, 1))
         );
         // tangent's split is undecidable nominally — gradualism returns None.
-        assert_eq!(relation_delta_dof_kinds("tangent", &aa), None);
+        let aa_r1_r2 = [
+            arg(Type::Axis),
+            arg(Type::Axis),
+            arg(Type::length()),
+            arg(Type::length()),
+        ];
+        assert_eq!(relation_delta_dof_kinds("tangent", &aa_r1_r2), None);
     }
 
     /// An uncurated operand shape (e.g. `coincident(Geometry, Geometry)`) and an
