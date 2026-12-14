@@ -406,6 +406,7 @@ fn walked(root: &ReferenceRoot, steps: &[PathStep]) -> Ref {
             | PathStep::Arguments
             | PathStep::Guard(_)
             | PathStep::At(_)
+            | PathStep::Connect(_)
             | PathStep::Auto(_)
             | PathStep::MadeList
             | PathStep::Made(_)

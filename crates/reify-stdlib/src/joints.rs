@@ -202,7 +202,7 @@ pub(crate) fn eval_joints(name: &str, args: &[Value]) -> Option<Value> {
             // the per-kind match below unchanged (task 2688).
             if args.len() == 1 {
                 return Some(if kind == "fixed" {
-                    fixed_identity_transform()
+                    crate::geometry::transform_identity()
                 } else {
                     Value::Undef
                 });
@@ -244,7 +244,7 @@ pub(crate) fn eval_joints(name: &str, args: &[Value]) -> Option<Value> {
                     ) {
                         return Some(Value::Undef);
                     }
-                    fixed_identity_transform()
+                    crate::geometry::transform_identity()
                 }
                 // 3-DOF planar joint: motion_vars is a Value::List of 3 elements
                 // [x_length, y_length, theta_angle].
@@ -854,13 +854,11 @@ fn joint_jacobian_value(value: &Value) -> Value {
         // element [2] is the ∂θ DOF column (angular=plane_normal, linear=0),
         // where plane_normal = unit_x × unit_y (the joint's plane orientation).
         //
-        // Mirrors the cylindrical pattern at the `"cylindrical"` arm below —
-        // the per-DOF List shape (vs. a single Map) is the FD-fallback trigger
-        // for `loop_closure::per_joint_jacobian_local` (which calls
-        // `twist_map_to_array` expecting a single Map). KCC-γ (PRD §5.3) folds
-        // in the §2.1 δ residual via this analytic-J seam; SE(3) adjoint
-        // transport into the chain origin is handled by `chain_jacobian_fd`
-        // until KCC-θ/ι compose the per-joint columns analytically.
+        // Mirrors the per-DOF List shape of the `"cylindrical"` arm below.
+        // KCC-γ (PRD §5.3) folds in the §2.1 δ residual via this analytic-J
+        // seam; SE(3) adjoint transport into the chain origin is handled by
+        // `chain_jacobian_fd` until KCC-θ/ι compose the per-joint columns
+        // analytically.
         "planar" => {
             let (unit_x, unit_y) = match unit_axes_xy_from_planar_map(map) {
                 Some(pair) => pair,
@@ -914,8 +912,7 @@ fn joint_jacobian_value(value: &Value) -> Value {
         // SE(3) adjoint transport into the chain origin is handled
         // implicitly by `chain_jacobian_fd` (FD fallback) until KCC-θ/ι
         // compose the per-joint columns analytically. The Value::List shape
-        // (vs. a single Map) signals to `per_joint_jacobian_local` to fall
-        // back to FD (matches the cylindrical and planar patterns).
+        // matches the cylindrical and planar arms.
         //
         // Field validation is intentionally minimal: the result is identity
         // (body basis) regardless of the stored range_angle, so a hand-built
@@ -941,13 +938,9 @@ fn joint_jacobian_value(value: &Value) -> Value {
         // ([0]=prismatic, [1]=revolute) is documented so future analytic-Jacobian
         // composition can rely on it (PRD task 5).
         //
-        // The List-of-Maps shape (vs. a single Map) is non-Undef — passes the
-        // `joint_jacobian_dispatches_for_every_joint_kind` coverage test — and
-        // also naturally signals to `loop_closure::per_joint_jacobian_local`
-        // (which calls `twist_map_to_array` expecting a single Map) to return
-        // None, triggering the documented FD-fallback path. This contrasts with
-        // the planar/spherical zero-twist Map placeholder pattern: cylindrical's
-        // analytic per-DOF columns are simple enough to emit cleanly.
+        // The List-of-Maps shape (vs. a single Map) is the per-DOF
+        // representation, and it is non-Undef, which the
+        // `joint_jacobian_dispatches_for_every_joint_kind` coverage test relies on.
         "cylindrical" => {
             let [nax, nay, naz] = match unit_axis_from_map(map) {
                 Some(a) => a,
@@ -1097,32 +1090,6 @@ pub(crate) fn motion_subspace_columns(joint: &Value) -> Option<Vec<SpatialVector
         // 0-DOF fixed joint: 6×0 motion-subspace (empty Vec).
         "fixed" => Some(Vec::new()),
         _ => None,
-    }
-}
-
-/// Construct the canonical identity `Transform` for a 0-DOF fixed joint.
-///
-/// Returns `Value::Transform { rotation: Orientation(w=1, x=0, y=0, z=0),
-/// translation: Vector([length(0.0); 3]) }`.
-///
-/// Shared by the 1-arg ergonomic path (`transform_at(fixed_joint)`, task 2688)
-/// and the 2-arg chain-machinery path (`transform_at(fixed_joint, motion_var)`,
-/// task 2687). Single source of truth — avoids literal drift if the identity
-/// representation ever changes. Mirrors the `make_jacobian` / `make_joint` /
-/// `make_planar` / `make_spherical` helper pattern in this file.
-fn fixed_identity_transform() -> Value {
-    Value::Transform {
-        rotation: Box::new(Value::Orientation {
-            w: 1.0,
-            x: 0.0,
-            y: 0.0,
-            z: 0.0,
-        }),
-        translation: Box::new(Value::Vector(vec![
-            Value::length(0.0),
-            Value::length(0.0),
-            Value::length(0.0),
-        ])),
     }
 }
 
@@ -1435,7 +1402,7 @@ pub(crate) const DRIVING_JOINT_KINDS: &[&str] =
 /// Used by `snapshot::eval_snapshot` (`bind` arm) and
 /// `sweep::eval_sweep` (`dim` / `sweep` / `sweep_grid` arms) to reject
 /// coupling and fixed joints before constructing a binding or sweep-dim Map.
-/// `loop_closure::is_driving_kind` is its typed twin for the loop-closure solve.
+/// `JointKind::is_driving` is its typed twin for the loop-closure solve.
 ///
 /// Tied to [`DRIVING_JOINT_KINDS`] via `contains` so a future kind addition
 /// only needs to be made in the constant — the predicate follows automatically.
@@ -5477,12 +5444,8 @@ mod tests {
     /// where plane_normal = unit_x × unit_y (the joint's plane orientation).
     /// For the canonical `planar_xy_joint()` fixture (axis_x = unit_x,
     /// axis_y = unit_y) the plane normal is unit_z. Mirrors the cylindrical
-    /// pattern at joint_jacobian_value (joints.rs:815-823) — the `Value::List`
-    /// shape (vs. a single Map) preserves analytic per-DOF information and
-    /// naturally signals to `loop_closure::per_joint_jacobian_local` (which
-    /// expects a single Map) to fall back to FD via its `twist_map_to_array`
-    /// failure path (regression-pinned by
-    /// `per_joint_jacobian_local_planar_returns_none` in loop_closure.rs).
+    /// arm of `joint_jacobian_value`: the `Value::List` shape (vs. a single
+    /// Map) preserves analytic per-DOF information.
     #[test]
     fn joint_jacobian_planar_returns_three_column_list_with_analytic_columns() {
         let pj = planar_xy_joint();
@@ -6129,10 +6092,8 @@ mod tests {
     /// body-frame basis vectors at q = identity. SE(3) adjoint transport via
     /// FD chain composition (`chain_jacobian_fd`) handles the q-dependent
     /// world-frame transport implicitly until KCC-θ/ι. Mirrors the
-    /// cylindrical (joints.rs:815-823) and planar pattern: the `Value::List`
-    /// shape signals to `loop_closure::per_joint_jacobian_local` to fall back
-    /// to FD chain composition (regression-pinned by
-    /// `per_joint_jacobian_local_spherical_returns_none` in loop_closure.rs).
+    /// cylindrical arm of `joint_jacobian_value` and the planar arm: the
+    /// `Value::List` shape preserves analytic per-DOF information.
     #[test]
     fn joint_jacobian_spherical_returns_three_column_list_with_body_basis_columns() {
         let sj = spherical_joint();
@@ -6466,9 +6427,7 @@ mod tests {
     /// Three sub-scenarios cover unit-Z, unit-X, and an unnormalised axis
     /// `[3, 4, 0]` (magnitude 5) that must normalise to `[0.6, 0.8, 0]` in
     /// both columns.  The List shape (vs. a single Map) is essential: it
-    /// preserves analytic per-DOF information and naturally signals to
-    /// `loop_closure::per_joint_jacobian_local` (which expects a single Map)
-    /// to fall back to FD via its `twist_map_to_array` failure path.
+    /// preserves analytic per-DOF information.
     #[test]
     fn cylindrical_joint_jacobian_returns_two_columns() {
         // (a) unit Z

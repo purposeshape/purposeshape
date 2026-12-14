@@ -439,7 +439,7 @@ fn recursive_applied_field_accepts_erased_enum_child() {
 /// `Type::Applied { "Tree", [TypeParam("T")] }` substitutes to the CONCRETE
 /// `Type::Applied { "Tree", [Length] }` — unlike step-7(b)'s unpinned case,
 /// this substituted type no longer carries a `TypeParam` leaf, so it reaches
-/// the `enum_payload_compatible` check rather than the unbound-type-param
+/// the `enum_types_compatible` check rather than the unbound-type-param
 /// skip. Must still tolerate the erased same-base `Type::Enum("Tree")`
 /// supplied by the constructed `Leaf { .. }` children (task γ #4031 step-8).
 #[test]
@@ -459,7 +459,7 @@ fn pinned_recursive_applied_field_accepts_matching_erased_child() {
     );
 }
 
-/// step-8 (sanity): `enum_payload_compatible`'s same-base tolerance must NOT
+/// step-8 (sanity): `enum_types_compatible`'s same-base tolerance must NOT
 /// paper over a genuine cross-enum-base mismatch — a `Circle { .. }` (from
 /// the unrelated `Shape` enum) supplied where a `Tree<Length>`-pinned `Node`
 /// field expects a `Tree` value must still be flagged.
@@ -472,7 +472,7 @@ fn pinned_recursive_applied_field_flags_cross_enum_mismatch() {
     assert!(
         has_error_code(&module, DiagnosticCode::VariantPayloadType),
         "Node {{ left: Circle {{ .. }}, .. }} supplies a Shape/Circle value for a Tree<Length> \
-         field 'left' -> expected VariantPayloadType (enum_payload_compatible must not tolerate \
+         field 'left' -> expected VariantPayloadType (enum_types_compatible must not tolerate \
          a differing enum base); got error codes {:?}",
         error_codes(&module)
     );

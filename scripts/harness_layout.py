@@ -1,0 +1,682 @@
+#!/usr/bin/env python3
+"""harness_layout — the harness-layout engine.
+
+`check` reads cargo metadata, git's index and each package's Cargo.toml, and
+reports every tracked integration-test file that is not a cargo test target,
+every explicit test target whose file is not tracked, and every explicit
+[[test]] entry off the layout's shape. It also reports every crate on which the
+consolidatable-crate set, harness_layout_consolidatable_crates in
+tests/infra/harness-layout-lib.sh, and the packages with `autotests = false`
+disagree.
+
+`check-registration` compares each package's standalone test targets at a
+base revision with the working tree, reading only Cargo.toml files and git,
+and reports every standalone the tree adds to a package that has
+`autotests = false` on either side.
+
+SUMMARY units= counts harness units (tests/harness_<topic>/main.rs targets) of
+every package, in both subcommands.
+
+The layout it enforces is specified in docs/contributor/harness-layout-contract.md.
+
+Every verdict is one HARNESS_LAYOUT line at column 0 on stdout, ending with a
+SUMMARY line; remedy hints go to stderr. Exit 0 clean, 1 on a violation, 2 on
+an unreadable input (which still prints a FAIL naming the input).
+"""
+
+from __future__ import annotations
+
+import argparse
+import enum
+import json
+import shlex
+import subprocess
+import sys
+import tomllib
+from collections.abc import Iterable, Iterator, Mapping
+from dataclasses import dataclass
+from pathlib import Path, PurePosixPath
+
+DEFAULT_ROOT = Path(__file__).resolve().parents[1]
+CRATE_SET_LIB = "tests/infra/harness-layout-lib.sh"
+PREFIX = "HARNESS_LAYOUT"
+ABSENT = "-"
+EXIT_CLEAN = 0
+EXIT_VIOLATIONS = 1
+EXIT_INPUT_ERROR = 2
+
+
+class Reason(enum.Enum):
+    UNREGISTERED_TEST_FILE = "unregistered-test-file"
+    ORPHAN_TEST_TARGET = "orphan-test-target"
+    TEST_ENTRY_SHAPE = "test-entry-shape"
+    STANDALONE_ADDED = "standalone-added"
+    CANNOT_DERIVE_DIFF = "cannot-derive-diff"
+    METADATA_UNAVAILABLE = "metadata-unavailable"
+    CRATE_SET_DISAGREES = "crate-set-disagrees"
+
+
+HINTS = {
+    Reason.UNREGISTERED_TEST_FILE: (
+        "add a [[test]] entry (name, path), or fold the file into a harness unit as "
+        "`mod <stem>;`; in an autotests = false crate an unlisted tests/*.rs is never compiled"
+    ),
+    Reason.ORPHAN_TEST_TARGET: (
+        "a [[test]] entry names a file git does not track: add the file, or delete the entry"
+    ),
+    Reason.TEST_ENTRY_SHAPE: (
+        "in an autotests = false crate every [[test]] entry has an explicit path, "
+        "tests/<stem>.rs or tests/harness_<topic>/main.rs, and a name equal to the stem (the "
+        "directory name for main.rs); a package.metadata.reify-scope.harness_consolidatable key, "
+        "when present, equals (autotests == false)"
+    ),
+    Reason.STANDALONE_ADDED: (
+        "fold the test into a harness unit, tests/harness_<topic>/main.rs, as `mod <stem>;`; a "
+        "rename of a standalone is refused too, since membership is by path. The grandfather "
+        "baseline only shrinks; growing it is superseded (Leo, 2026-07-22)"
+    ),
+    Reason.CANNOT_DERIVE_DIFF: (
+        "no base revision to compare with: run during a merge, on a merge commit, or on a branch "
+        "with a `main` ref, or pass --base REV"
+    ),
+    Reason.METADATA_UNAVAILABLE: (
+        "an input the engine reads could not be read, so nothing was checked: fix the named input"
+    ),
+    Reason.CRATE_SET_DISAGREES: (
+        "harness_layout_consolidatable_crates (_HL_CRATES in tests/infra/harness-layout-lib.sh) names "
+        "exactly the packages with autotests = false: change both in the same diff"
+    ),
+}
+
+
+class Shape(enum.Enum):
+    """Which test-entry-shape rule an entry or package breaks (the `detail=` value)."""
+
+    MISSING_PATH = "missing-path"
+    PATH_SHAPE = "path-shape"
+    NAME_MISMATCH = "name-mismatch"
+    UNIT_NOT_HARNESS = "unit-not-harness"
+    SCOPE_DISAGREES = "scope-disagrees"
+
+
+class Membership(enum.Enum):
+    """Which side of the crate-set agreement a crate is missing from (the `detail=` value)."""
+
+    EXPLICIT_NOT_LISTED = "explicit-not-listed"
+    LISTED_NOT_EXPLICIT = "listed-not-explicit"
+
+
+@dataclass(frozen=True)
+class Violation:
+    crate: str
+    unit: str
+    file: str
+    reason: Reason
+    detail: tuple[tuple[str, str], ...] = ()
+
+
+@dataclass(frozen=True)
+class TestTarget:
+    name: str
+    src_path: str
+
+
+@dataclass(frozen=True)
+class Package:
+    name: str
+    dir: str
+    manifest_path: str
+    test_targets: tuple[TestTarget, ...]
+
+
+class TestPathKind(enum.Enum):
+    FLAT = "flat"
+    HARNESS_UNIT = "harness-unit"
+    DIR_UNIT = "dir-unit"
+
+
+@dataclass(frozen=True)
+class TestPath:
+    """A test target's path shape and the target name cargo infers from it."""
+
+    kind: TestPathKind
+    name: str
+
+
+def parse_test_path(rel: str) -> TestPath | None:
+    """A package-relative path's shape: tests/<stem>.rs, tests/<d>/main.rs, or None for neither."""
+    parts = PurePosixPath(rel).parts
+    if len(parts) == 2 and parts[0] == "tests" and parts[1].endswith(".rs"):
+        return TestPath(TestPathKind.FLAT, PurePosixPath(parts[1]).stem)
+    if len(parts) == 3 and parts[0] == "tests" and parts[2] == "main.rs":
+        harness = parts[1].startswith("harness_")
+        return TestPath(TestPathKind.HARNESS_UNIT if harness else TestPathKind.DIR_UNIT, parts[1])
+    return None
+
+
+def _is_harness_unit_rel(rel: str) -> bool:
+    parsed = parse_test_path(rel)
+    return parsed is not None and parsed.kind is TestPathKind.HARNESS_UNIT
+
+
+class InputError(Exception):
+    """An input the engine reads is unreadable; `name` names it."""
+
+    def __init__(self, name: str, message: str):
+        super().__init__(message)
+        self.name = name
+
+
+class CannotDeriveDiff(Exception):
+    """No base revision could be derived or resolved; the message says why."""
+
+
+@dataclass(frozen=True)
+class Report:
+    """One run's verdicts and the SUMMARY's counts beyond units, violations and warnings."""
+
+    violations: tuple[Violation, ...]
+    units: int = 0
+    counts: tuple[tuple[str, int | str], ...] = ()
+
+
+def _relative(path: str, workspace_root: str) -> str:
+    try:
+        return PurePosixPath(path).relative_to(workspace_root).as_posix()
+    except ValueError as error:
+        raise InputError("cargo metadata", f"{path} is outside {workspace_root}") from error
+
+
+def _package(raw: dict, workspace_root: str) -> Package:
+    manifest_path = _relative(raw["manifest_path"], workspace_root)
+    targets = tuple(
+        TestTarget(target["name"], _relative(target["src_path"], workspace_root))
+        for target in raw["targets"]
+        if "test" in target["kind"]
+    )
+    return Package(raw["name"], PurePosixPath(manifest_path).parent.as_posix(), manifest_path, targets)
+
+
+def read_metadata(root: Path) -> tuple[Package, ...]:
+    argv = ["cargo", "metadata", "--no-deps", "--locked", "--offline", "--format-version", "1"]
+    try:
+        result = subprocess.run(argv, cwd=root, capture_output=True, text=True, check=False)
+    except OSError as error:
+        raise InputError("cargo metadata", str(error)) from error
+    if result.returncode != 0:
+        raise InputError("cargo metadata", f"exited {result.returncode}: {result.stderr}")
+    try:
+        metadata = json.loads(result.stdout)
+        workspace_root = metadata["workspace_root"]
+        packages = tuple(_package(raw, workspace_root) for raw in metadata["packages"])
+    except (ValueError, KeyError, TypeError) as error:
+        raise InputError("cargo metadata", f"unreadable output: {error!r}") from error
+    return tuple(sorted(packages, key=lambda package: package.name))
+
+
+def tracked_files(root: Path) -> frozenset[str]:
+    argv = ["git", "-C", str(root), "ls-files", "-z"]
+    try:
+        result = subprocess.run(argv, capture_output=True, check=False)
+    except OSError as error:
+        raise InputError("git ls-files", str(error)) from error
+    if result.returncode != 0:
+        raise InputError("git ls-files", result.stderr.decode(errors="replace"))
+    return frozenset(path for path in result.stdout.decode().split("\0") if path)
+
+
+def read_manifest(root: Path, manifest_path: str) -> dict:
+    try:
+        return tomllib.loads((root / manifest_path).read_text())
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as error:
+        raise InputError(manifest_path, str(error)) from error
+
+
+def read_manifests(root: Path, packages: tuple[Package, ...]) -> dict[Package, dict]:
+    return {package: read_manifest(root, package.manifest_path) for package in packages}
+
+
+def read_consolidatable(root: Path) -> frozenset[str]:
+    """The consolidatable-crate set, as its owner's harness_layout_consolidatable_crates prints it."""
+    script = 'source "$1" && harness_layout_consolidatable_crates'
+    argv = ["bash", "-c", script, "bash", str(root / CRATE_SET_LIB)]
+    try:
+        result = subprocess.run(argv, capture_output=True, text=True, check=False)
+    except OSError as error:
+        raise InputError(CRATE_SET_LIB, str(error)) from error
+    if result.returncode != 0:
+        raise InputError(CRATE_SET_LIB, f"exited {result.returncode}: {result.stderr}")
+    return frozenset(result.stdout.split())
+
+
+def is_explicit(manifest: dict) -> bool:
+    """True when the package lists its test targets itself (`autotests = false`)."""
+    return manifest.get("package", {}).get("autotests", True) is False
+
+
+def _in_package(package_dir: str, rel: str) -> str:
+    return rel if package_dir == "." else f"{package_dir}/{rel}"
+
+
+def _package_relative(package_dir: str, path: str) -> str | None:
+    """A workspace-relative `path` relative to the package dir, or None when it lies outside the package."""
+    if package_dir == ".":
+        return path
+    try:
+        return PurePosixPath(path).relative_to(package_dir).as_posix()
+    except ValueError:
+        return None
+
+
+def package_files(package_dir: str, paths: Iterable[str]) -> Iterator[tuple[str, str]]:
+    """Each workspace-relative path inside the package, paired with its package-relative form."""
+    prefix = _in_package(package_dir, "")
+    return ((path, path[len(prefix):]) for path in paths if path.startswith(prefix))
+
+
+def is_harness_unit(package_dir: str, path: str) -> bool:
+    """A test target at tests/harness_<topic>/main.rs."""
+    rel = _package_relative(package_dir, path)
+    return rel is not None and _is_harness_unit_rel(rel)
+
+
+def registered_violations(
+    packages: tuple[Package, ...], tracked: frozenset[str], manifests: dict[Package, dict]
+) -> tuple[Violation, ...]:
+    violations = []
+    ordered = sorted(tracked)
+    for package in packages:
+        sources = {target.src_path for target in package.test_targets}
+        for path, rel in package_files(package.dir, ordered):
+            if parse_test_path(rel) is not None and path not in sources:
+                violations.append(Violation(package.name, ABSENT, path, Reason.UNREGISTERED_TEST_FILE))
+        if is_explicit(manifests[package]):
+            for target in package.test_targets:
+                if target.src_path not in tracked:
+                    violations.append(
+                        Violation(package.name, target.name, target.src_path, Reason.ORPHAN_TEST_TARGET)
+                    )
+    return tuple(violations)
+
+
+def _has_path(entry: dict) -> bool:
+    return "path" in entry
+
+
+def entry_defect(entry: dict) -> Shape | None:
+    """The first shape rule an explicit [[test]] entry breaks, checked in order."""
+    if not _has_path(entry):
+        return Shape.MISSING_PATH
+    path = entry["path"]
+    parsed = parse_test_path(path) if isinstance(path, str) else None
+    if parsed is None:
+        return Shape.PATH_SHAPE
+    if entry.get("name") != parsed.name:
+        return Shape.NAME_MISMATCH
+    if parsed.kind is TestPathKind.DIR_UNIT:
+        return Shape.UNIT_NOT_HARNESS
+    return None
+
+
+def _toml_text(value) -> str:
+    return str(value).lower() if isinstance(value, bool) else repr(value)
+
+
+def _scope_violation(package: Package, manifest: dict) -> Violation | None:
+    scope = manifest.get("package", {}).get("metadata", {}).get("reify-scope", {})
+    if "harness_consolidatable" not in scope:
+        return None
+    consolidatable = scope["harness_consolidatable"]
+    if consolidatable is is_explicit(manifest):
+        return None
+    detail = (
+        ("detail", Shape.SCOPE_DISAGREES.value),
+        ("autotests", _toml_text(not is_explicit(manifest))),
+        ("harness_consolidatable", _toml_text(consolidatable)),
+    )
+    return Violation(package.name, ABSENT, package.manifest_path, Reason.TEST_ENTRY_SHAPE, detail)
+
+
+def _entry_violation(package: Package, entry: dict) -> Violation | None:
+    defect = entry_defect(entry)
+    if defect is None:
+        return None
+    name = entry.get("name")
+    path = (("path", str(entry["path"])),) if _has_path(entry) else ()
+    return Violation(
+        package.name,
+        name if isinstance(name, str) else ABSENT,
+        package.manifest_path,
+        Reason.TEST_ENTRY_SHAPE,
+        (("detail", defect.value), *path),
+    )
+
+
+def entry_shape_violations(manifests: dict[Package, dict]) -> tuple[Violation, ...]:
+    violations = []
+    for package, manifest in manifests.items():
+        violations.append(_scope_violation(package, manifest))
+        if is_explicit(manifest):
+            violations.extend(_entry_violation(package, entry) for entry in manifest.get("test", []))
+    return tuple(violation for violation in violations if violation is not None)
+
+
+def crate_set_violations(
+    manifests: dict[Package, dict], consolidatable: frozenset[str]
+) -> tuple[Violation, ...]:
+    """Every crate the consolidatable set and the autotests = false packages do not agree on."""
+    explicit = frozenset(package.name for package, manifest in manifests.items() if is_explicit(manifest))
+    missing = [(crate, Membership.EXPLICIT_NOT_LISTED) for crate in explicit - consolidatable]
+    missing += [(crate, Membership.LISTED_NOT_EXPLICIT) for crate in consolidatable - explicit]
+    return tuple(
+        Violation(crate, ABSENT, CRATE_SET_LIB, Reason.CRATE_SET_DISAGREES, (("detail", membership.value),))
+        for crate, membership in sorted(missing, key=lambda pair: pair[0])
+    )
+
+
+def _value(text: str) -> str:
+    """One field value as one shell word, so every line splits with shlex.split."""
+    return shlex.quote(" ".join(text.split()))
+
+
+def render(violation: Violation) -> str:
+    detail = "".join(f" {key}={_value(value)}" for key, value in violation.detail)
+    return (
+        f"{PREFIX} FAIL crate={_value(violation.crate)} unit={_value(violation.unit)} "
+        f"file={_value(violation.file)} reason={violation.reason.value}{detail}"
+    )
+
+
+def render_summary(report: Report) -> str:
+    counts = "".join(f" {key}={_value(str(value))}" for key, value in report.counts)
+    return (
+        f"{PREFIX} SUMMARY units={report.units} violations={len(report.violations)} "
+        f"warnings=0{counts}"
+    )
+
+
+def input_error_report(error: InputError) -> Report:
+    detail = (("detail", str(error)),)
+    return Report((Violation(ABSENT, ABSENT, error.name, Reason.METADATA_UNAVAILABLE, detail),))
+
+
+def emit(report: Report) -> None:
+    for violation in report.violations:
+        print(render(violation))
+    print(render_summary(report))
+    for reason in dict.fromkeys(violation.reason for violation in report.violations):
+        if reason in HINTS:
+            print(f"[hint] {reason.value}: {HINTS[reason]}", file=sys.stderr)
+
+
+def check(root: Path) -> Report:
+    packages = read_metadata(root)
+    manifests = read_manifests(root, packages)
+    tracked = tracked_files(root)
+    consolidatable = read_consolidatable(root)
+    return Report(
+        registered_violations(packages, tracked, manifests)
+        + entry_shape_violations(manifests)
+        + crate_set_violations(manifests, consolidatable),
+        units=sum(
+            is_harness_unit(package.dir, target.src_path)
+            for package in packages
+            for target in package.test_targets
+        ),
+        counts=(
+            ("packages", len(packages)),
+            ("explicit", sum(is_explicit(manifest) for manifest in manifests.values())),
+            ("targets", sum(len(package.test_targets) for package in packages)),
+        ),
+    )
+
+
+def _git(root: Path, *args: str) -> subprocess.CompletedProcess:
+    try:
+        return subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True, check=False)
+    except OSError as error:
+        raise InputError("git", str(error)) from error
+
+
+def _resolve_commit(root: Path, rev: str) -> str:
+    result = _git(root, "rev-parse", "--verify", "--quiet", f"{rev}^{{commit}}")
+    if result.returncode != 0 or not result.stdout.strip():
+        raise CannotDeriveDiff(f"{rev} does not name a commit")
+    return result.stdout.strip()
+
+
+def _merge_in_progress(root: Path) -> bool:
+    result = _git(root, "rev-parse", "--git-path", "MERGE_HEAD")
+    return result.returncode == 0 and (root / result.stdout.strip()).is_file()
+
+
+def _head_is_merge_commit(root: Path) -> bool:
+    result = _git(root, "rev-list", "--parents", "-n1", "HEAD")
+    if result.returncode != 0:
+        raise CannotDeriveDiff("HEAD has no commit")
+    return len(result.stdout.split()) >= 3
+
+
+def derive_base(root: Path, explicit: str | None) -> str:
+    """The base commit: --base, else HEAD during a merge, HEAD^1 on a merge commit, else merge-base(main, HEAD)."""
+    if explicit is not None:
+        return _resolve_commit(root, explicit)
+    if _merge_in_progress(root):
+        return _resolve_commit(root, "HEAD")
+    if _head_is_merge_commit(root):
+        return _resolve_commit(root, "HEAD^1")
+    result = _git(root, "merge-base", "main", "HEAD")
+    if result.returncode != 0 or not result.stdout.strip():
+        raise CannotDeriveDiff(
+            "no merge in progress, HEAD is not a merge commit, and main and HEAD have no merge-base"
+        )
+    return result.stdout.strip()
+
+
+@dataclass(frozen=True)
+class Standalone:
+    name: str
+    path: str
+
+
+@dataclass(frozen=True)
+class RegistrationSide:
+    """One package at one side: its crate, whether cargo discovers tests, its standalones and units."""
+
+    crate: str
+    autotests: bool
+    standalones: frozenset[Standalone]
+    units: int
+
+
+ABSENT_SIDE = RegistrationSide(ABSENT, True, frozenset(), 0)
+GLOB_CHARACTERS = frozenset("*?[")
+
+
+def _entry_path(entry: dict) -> str:
+    """An entry's path, or cargo's first inference for a pathless entry: tests/<name>.rs."""
+    path = entry.get("path")
+    return path if isinstance(path, str) else f"tests/{entry.get('name')}.rs"
+
+
+def registration_side(package_dir: str, manifest: dict, discovered: Iterable[str]) -> RegistrationSide:
+    """A package's standalones: its non-unit [[test]] paths, plus cargo's discovery when autotests is on.
+
+    `discovered` holds the package's tests/<f>.rs and tests/<d>/main.rs paths, relative to the package.
+    """
+    try:
+        crate = manifest["package"]["name"]
+    except (KeyError, TypeError) as error:
+        raise InputError(f"{package_dir}/Cargo.toml", "no package.name") from error
+    autotests = not is_explicit(manifest)
+    targets = {
+        PurePosixPath(_entry_path(entry)).as_posix(): entry.get("name", ABSENT)
+        for entry in manifest.get("test", [])
+    }
+    if autotests:
+        for rel in discovered:
+            parsed = parse_test_path(rel)
+            if parsed is not None:
+                targets.setdefault(PurePosixPath(rel).as_posix(), parsed.name)
+    standalones = frozenset(
+        Standalone(str(name), _in_package(package_dir, rel))
+        for rel, name in targets.items()
+        if not _is_harness_unit_rel(rel)
+    )
+    units = sum(_is_harness_unit_rel(rel) for rel in targets)
+    return RegistrationSide(crate, autotests, standalones, units)
+
+
+def registration_violations(
+    base_view: Mapping[str, RegistrationSide], tree_view: Mapping[str, RegistrationSide], base: str
+) -> tuple[Violation, ...]:
+    """Every standalone the tree adds to a package with autotests = false at either side."""
+    violations = []
+    for package_dir, tree in sorted(tree_view.items()):
+        before = base_view.get(package_dir, ABSENT_SIDE)
+        if tree.autotests and before.autotests:
+            continue
+        before_paths = {standalone.path for standalone in before.standalones}
+        for standalone in sorted(tree.standalones, key=lambda standalone: standalone.path):
+            if standalone.path not in before_paths:
+                violations.append(
+                    Violation(
+                        tree.crate, standalone.name, standalone.path, Reason.STANDALONE_ADDED,
+                        (("base", base[:12]),),
+                    )
+                )
+    return tuple(violations)
+
+
+def _parse_toml(name: str, text: str) -> dict:
+    try:
+        return tomllib.loads(text)
+    except tomllib.TOMLDecodeError as error:
+        raise InputError(name, str(error)) from error
+
+
+def _member_dirs(root_manifest: dict, name: str) -> frozenset[str]:
+    members = root_manifest.get("workspace", {}).get("members", [])
+    for member in members:
+        if not isinstance(member, str) or GLOB_CHARACTERS & set(member):
+            raise InputError(name, f"unsupported workspace member {member!r}")
+    own = {"."} if "package" in root_manifest else set()
+    return frozenset({PurePosixPath(member).as_posix() for member in members} | own)
+
+
+def _discovery(paths: Iterable[str]) -> tuple[str, ...]:
+    """The test-file paths among `paths` (relative to a package): tests/<f>.rs and tests/<d>/main.rs."""
+    return tuple(path for path in paths if parse_test_path(path) is not None)
+
+
+class BaseRevision:
+    """The base side's files, read from git at one commit."""
+
+    def __init__(self, root: Path, base: str):
+        self.root = root
+        self.base = base
+        listing = _git(root, "ls-tree", "-r", "-z", "--name-only", base)
+        if listing.returncode != 0:
+            raise InputError(f"git ls-tree {base}", listing.stderr)
+        self.paths = frozenset(path for path in listing.stdout.split("\0") if path)
+
+    def manifest(self, rel: str) -> dict | None:
+        if rel not in self.paths:
+            return None
+        shown = _git(self.root, "show", f"{self.base}:{rel}")
+        if shown.returncode != 0:
+            raise InputError(f"{self.base[:12]}:{rel}", shown.stderr)
+        return _parse_toml(f"{self.base[:12]}:{rel}", shown.stdout)
+
+    def package_paths(self, package_dir: str) -> tuple[str, ...]:
+        return tuple(rel for _, rel in package_files(package_dir, self.paths))
+
+
+class WorkingTree:
+    """The tree side's files, read from the filesystem."""
+
+    def __init__(self, root: Path):
+        self.root = root
+
+    def manifest(self, rel: str) -> dict | None:
+        path = self.root / rel
+        return read_manifest(self.root, rel) if path.is_file() else None
+
+    def package_paths(self, package_dir: str) -> tuple[str, ...]:
+        tests = self.root / package_dir / "tests"
+        found = [*tests.glob("*.rs"), *tests.glob("*/main.rs")]
+        return tuple(path.relative_to(self.root / package_dir).as_posix() for path in found if path.is_file())
+
+
+def _view(side: BaseRevision | WorkingTree, package_dirs: frozenset[str]) -> dict[str, RegistrationSide]:
+    view = {}
+    for package_dir in package_dirs:
+        manifest = side.manifest(_in_package(package_dir, "Cargo.toml"))
+        if manifest is not None:
+            discovered = _discovery(side.package_paths(package_dir))
+            view[package_dir] = registration_side(package_dir, manifest, discovered)
+    return view
+
+
+def check_registration(root: Path, base: str) -> Report:
+    base_side, tree_side = BaseRevision(root, base), WorkingTree(root)
+    package_dirs = frozenset()
+    for side, name in ((base_side, f"{base[:12]}:Cargo.toml"), (tree_side, "Cargo.toml")):
+        root_manifest = side.manifest("Cargo.toml")
+        if root_manifest is not None:
+            package_dirs |= _member_dirs(root_manifest, name)
+    base_view, tree_view = _view(base_side, package_dirs), _view(tree_side, package_dirs)
+    scoped = [side for side in tree_view.values() if not side.autotests]
+    return Report(
+        registration_violations(base_view, tree_view, base),
+        units=sum(side.units for side in tree_view.values()),
+        counts=(
+            ("packages", len(tree_view)),
+            ("explicit", len(scoped)),
+            ("standalones", sum(len(side.standalones) for side in scoped)),
+            ("base", base[:12]),
+        ),
+    )
+
+
+def cannot_derive_report(error: CannotDeriveDiff) -> Report:
+    detail = (("detail", str(error)),)
+    return Report((Violation(ABSENT, ABSENT, ABSENT, Reason.CANNOT_DERIVE_DIFF, detail),))
+
+
+def parse_args(argv: list[str]) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(prog="harness_layout.py", description=__doc__.splitlines()[0])
+    commands = parser.add_subparsers(dest="command", required=True)
+    check_parser = commands.add_parser("check", help="every tracked test file is a cargo test target")
+    check_parser.add_argument("--root", type=Path, default=DEFAULT_ROOT)
+    registration_parser = commands.add_parser(
+        "check-registration", help="the standalone set of an autotests = false package never grows"
+    )
+    registration_parser.add_argument("--base", help="the base revision (default: derived from git)")
+    registration_parser.add_argument("--root", type=Path, default=DEFAULT_ROOT)
+    return parser.parse_args(argv)
+
+
+def run(args: argparse.Namespace) -> Report:
+    if args.command == "check":
+        return check(args.root)
+    try:
+        base = derive_base(args.root, args.base)
+    except CannotDeriveDiff as error:
+        return cannot_derive_report(error)
+    return check_registration(args.root, base)
+
+
+def main(argv: list[str]) -> int:
+    args = parse_args(argv)
+    try:
+        report = run(args)
+    except InputError as error:
+        emit(input_error_report(error))
+        return EXIT_INPUT_ERROR
+    emit(report)
+    return EXIT_VIOLATIONS if report.violations else EXIT_CLEAN
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

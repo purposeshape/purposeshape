@@ -35,6 +35,7 @@ fn param(name: &str, default_repr: Option<ExprText>) -> ParamDoc {
         name: name.into(),
         doc: None,
         type_repr: "Length".into(),
+        dimension: None,
         default_repr,
         annotations: vec![],
     }

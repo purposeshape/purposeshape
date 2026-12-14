@@ -106,7 +106,7 @@ impl HoldList {
         let non_test: Vec<&str> = paths
             .iter()
             .map(|p| without_leading_dot_slash(p))
-            .filter(|p| !crate::is_test_path(p))
+            .filter(|p| !crate::source_shape::is_test_path(p))
             .collect();
         let held = non_test
             .iter()

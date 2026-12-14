@@ -1,0 +1,4 @@
+module liba
+
+pub type In2 = Length
+pub type Gq<T> = List<In2>

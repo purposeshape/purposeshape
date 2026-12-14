@@ -5,11 +5,16 @@
 //! Only that case is built. The existing compile's further checks of a
 //! guarded recursion (termination.rs: that its guard reads an `Int` or `Bool`
 //! parameter, and that the sub's arguments decrement it) are not, and
-//! collections are not edges here.
+//! collections are not edges here. A generic's sub is written once but is
+//! an edge of the generic and of each specialisation; a specialisation's
+//! report of a sub its generic, or another specialisation, already reported
+//! is dropped by `specialisation_reports`.
 
 use std::collections::{HashMap, HashSet};
 
 use reify_core::{DefinitionName, Diagnostic, DiagnosticCode, DiagnosticLabel, SourceSpan};
+
+use crate::specialisation_reports::report_unrepeated;
 
 /// One single sub, as an edge from the definition that declares it to the
 /// definition it instantiates.
@@ -26,7 +31,8 @@ pub(crate) struct SubEdge {
 
 /// Report `RecursiveSubWithoutGuard` for each edge of `edges` that no guard
 /// holds and whose target reaches its declarer through `edges`, a sub of its
-/// declarer's own definition included.
+/// declarer's own definition included. A specialisation's reports follow
+/// every other, each dropped when one at its site is already reported.
 pub(crate) fn report_unguarded<'e>(
     edges: impl IntoIterator<Item = &'e SubEdge>,
     diagnostics: &mut Vec<Diagnostic>,
@@ -39,22 +45,28 @@ pub(crate) fn report_unguarded<'e>(
             .or_default()
             .push(&edge.target);
     }
+    let mut specialisation_reports = Vec::new();
     for edge in edges.iter().filter(|edge| !edge.guarded) {
-        if reaches(&targets, &edge.target, &edge.declarer) {
-            diagnostics.push(
-                Diagnostic::error(format!(
-                    "recursive sub `{}` has no termination condition: add a where clause \
-                     (e.g., `where n > 0`)",
-                    edge.name
-                ))
-                .with_code(DiagnosticCode::RecursiveSubWithoutGuard)
-                .with_label(DiagnosticLabel::new(
-                    edge.span,
-                    "recursive sub without guard",
-                )),
-            );
+        if !reaches(&targets, &edge.target, &edge.declarer) {
+            continue;
+        }
+        let report = Diagnostic::error(format!(
+            "recursive sub `{}` has no termination condition: add a where clause \
+             (e.g., `where n > 0`)",
+            edge.name
+        ))
+        .with_code(DiagnosticCode::RecursiveSubWithoutGuard)
+        .with_label(DiagnosticLabel::new(
+            edge.span,
+            "recursive sub without guard",
+        ));
+        if edge.declarer.type_arguments().is_empty() {
+            diagnostics.push(report);
+        } else {
+            specialisation_reports.push(report);
         }
     }
+    report_unrepeated(diagnostics, specialisation_reports);
 }
 
 /// Whether `to` is `from`, or is reached from it through `targets`.

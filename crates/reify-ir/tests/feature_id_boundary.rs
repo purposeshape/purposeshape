@@ -22,7 +22,7 @@
 
 // Value::Map uses BTreeMap<Value, Value>; Value's interior-mutable SampledField
 // (AtomicBool) trips clippy::mutable_key_type, but Ord/Hash on Value are by-design
-// stable (see `value.rs::SampledField`). B9 below deliberately exercises
+// stable (see `value/sampled_field.rs::SampledField`). B9 below deliberately exercises
 // `BTreeMap<Value, _>` to mirror that real backing store.
 #![allow(clippy::mutable_key_type)]
 

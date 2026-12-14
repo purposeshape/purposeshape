@@ -182,10 +182,6 @@ assert "--list includes scripts/lib_test_semaphore.sh (hard-coded ground truth)"
     bash -c 'bash "$1" --list | grep -qxF "scripts/lib_test_semaphore.sh"' \
     _ "$GUARD_SH"
 
-assert "--list includes scripts/lib_proc_reaper.sh (hard-coded ground truth)" \
-    bash -c 'bash "$1" --list | grep -qxF "scripts/lib_proc_reaper.sh"' \
-    _ "$GUARD_SH"
-
 # scripts/lib_slot_acquire.sh is sourced TRANSITIVELY (lib_test_semaphore.sh
 # → lib_slot_acquire.sh). It must be in the static manifest (verify-pipeline-paths.txt) to prevent the
 # merge-worker config fast-path from ambushing a Rust task on an edit to it
@@ -744,7 +740,7 @@ echo "-- Pair E: emitted gate scripts --"
 _PAIR_E_PLAN_LEAF_GROUND_TRUTH=(
     scripts/check-manifold-deps.sh
     scripts/check-infra-classification-manifest.sh
-    scripts/check-harness-baseline-registration.sh
+    scripts/harness_layout.py
     scripts/tree-sitter-generate.sh
     scripts/ensure-gui-sidecar-placeholder.sh
     scripts/check_event_inventory.sh

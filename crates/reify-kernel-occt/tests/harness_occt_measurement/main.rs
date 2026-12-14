@@ -6,6 +6,7 @@ mod common;
 mod analytic_datum_tests;
 mod boolean_result_normalization_integration;
 mod boolean_safe_frame_integration;
+mod bounding_box_tightness_integration;
 mod box_primitive_axes_integration;
 mod chamfer_with_history_integration;
 mod closest_point_on_shape_integration;

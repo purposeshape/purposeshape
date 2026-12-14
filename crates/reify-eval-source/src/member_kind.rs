@@ -51,15 +51,35 @@ pub enum MemberKind {
 }
 
 impl MemberKind {
+    /// Whether a named member of this kind is one node of an instance, so
+    /// that its name declared again is the same member (rule E). A `fn` and
+    /// an associated `type` are not: one name may be overloaded.
+    pub(crate) fn names_one_node(self) -> bool {
+        matches!(
+            self,
+            MemberKind::Cell
+                | MemberKind::GeometryMember
+                | MemberKind::Sub
+                | MemberKind::Collection
+                | MemberKind::Port
+                | MemberKind::Sketch
+        )
+    }
+
     /// Whether a member of this kind gives a verdict, and so is numbered
-    /// among an instance's constraints, `/constraint[k]`; a count constraint
-    /// gives its collection's count instead.
+    /// among an instance's constraints, `/constraint[k]`: a connect's is the
+    /// compatibility of its ends' directions, and a chain or a forall block
+    /// of connects gives one too. A count constraint gives its collection's
+    /// count instead, and a `relate` block places parts and gives none.
     pub fn gives_verdict(self) -> bool {
         matches!(
             self,
             MemberKind::Constraint
                 | MemberKind::AppliedConstraintDefinition
                 | MemberKind::ForallConstraint
+                | MemberKind::Connect
+                | MemberKind::Chain
+                | MemberKind::ForallConnect
         )
     }
 }

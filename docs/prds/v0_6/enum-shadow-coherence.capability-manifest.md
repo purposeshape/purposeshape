@@ -53,12 +53,12 @@ substitute, and it is a stronger one than a rebuild would have been for the
 
 | # | Capability | Binding | Verdict |
 |---|---|---|---|
-| β1 | S1 gap is real and fixable in place | `build_local_enum_shadow_set` collects `ctx.enum_defs` names filtered only against local structure/occurrence names — no `type_params.is_empty()` filter. `EnumDef` carries `type_params` (already populated by `collect_decl_refs`), so the filter is a one-predicate addition | **PASS** |
-| β2 | S1 is latent, not live | Measured 2026-08-20: `Result` is the **only** generic enum in the stdlib prelude, and the intersection of stdlib enum names with the 127 stdlib `structure def` names is **empty**. So no live stdlib collision exists; the hazard is a *user's* generic enum colliding with a prelude structure name. The S1/S2 guard tests protect `Result<T,E>` | **PASS** |
+| β1 | generic local enum shadows like a plain one | S1's filter was withdrawn by ruling esc-6955-5: `build_local_enum_shadow_set` keeps generic enums, and a bare use takes `resolve_ambient_bare_enum`'s arity check (#8013). Delivered check: present `fn generic_local_enum_shadows_prelude_structure\(` in crates/reify-compiler/tests/harness_langcore/enum_ctor_param_binding_tests.rs | **PASS** |
+| β2 | S1 is latent, not live | Measured 2026-08-20: `Result` is the **only** generic enum in the stdlib prelude, and the intersection of stdlib enum names with the 127 stdlib `structure def` names is **empty**. So no live stdlib collision exists. A *user's* generic enum colliding with a prelude structure name is shadowed and its bare use reported (ruling esc-6955-5); there is no longer an S1 guard | **PASS** |
 | β3 | S2 assertion weakness is real | `applied_form_is_not_shadowed` case (a) asserts `!matches!(result, Some(Type::Enum(_)))` while its own doc comment states the contract as "must stay unresolved here" — `Some(Type::Error)` passes today | **PASS** |
 | β4 | S3 duplication count is exact | The `*kind == "structure" \|\| *kind == "occurrence"` filter over `ctx.seen_entity_names` appears at exactly **four** sites: `compile_builder/{defs_phase, entities_phase, enums_phase, names_phase}.rs` (measured 2026-08-20). `CompilationCtx` (`compile_builder/ctx.rs`) is the natural helper home | **PASS** |
 | β5 | S3 must not reuse `ctx.resolution_structure_names` | That set chains prelude template names, so subtracting it would empty the shadow set for exactly the motivating cases (`Fit`, `Appearance`, …). β's helper is the **local-only** half; the three prelude-inclusive sites need an explicit chained variant (OQ#5) | **PASS** |
-| β6 | downstream consumer named (G2 intermediate) | γ — γ's C2 predicate consults the set β finalizes; boundary row 7's pins are β's own observable | **PASS** |
+| β6 | downstream consumer named (G2 intermediate) | γ — γ's C2 predicate consults the set β finalizes, which includes generic local enums, so γ fires for a generic shadowing enum too. Pinned by the `generic_shadowing_enum_*` tests in crates/reify-compiler/tests/harness_langcore/shadowed_obligation_tests.rs | **PASS** |
 
 ## γ — Obligation-aware conformance diagnostics (the headline)
 

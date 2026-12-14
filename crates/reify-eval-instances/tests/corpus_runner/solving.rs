@@ -1,12 +1,14 @@
 //! Every entry is loaded on a host whose core evaluates the test solver of
-//! decision D8, its table of member kinds naming that solver at `solves`,
-//! with the entry's `[candidates]` for the solver to try, or none.
+//! decision D8, in the core's debug mode, its table of member kinds naming
+//! that solver at `solves`, with the entry's `[candidates]` for the solver to
+//! try, or none.
 //!
 //! A candidate is written in the catalogue's notation and tried as the
 //! evaluator's value: a number with a unit as its SI scalar, through the
 //! unit table value_match.rs compares with; a unitless integral number as
 //! an integer, any other unitless number as a real; a bool as a bool.
-//! Nothing else can be tried, and an entry giving it is a problem.
+//! Nothing else can be tried, a text included, and an entry giving it is a
+//! problem.
 
 use reify_core::DefinitionName;
 use reify_eval_instances::{Host, Loaded, MemberKinds, Settings, TestCandidates};
@@ -21,11 +23,12 @@ use crate::value_match::in_si;
 /// counts.
 pub const SOLVE_KIND: &str = "instances.test.solve";
 
-/// A fresh host whose core evaluates the test solver, and the table of
-/// member kinds this crate builds with its solve the test solver.
+/// A fresh host whose core evaluates the test solver, in the core's debug
+/// mode, and the table of member kinds this crate builds with its solve the
+/// test solver.
 pub fn solving_host_and_kinds() -> (Host, MemberKinds) {
     (
-        Host::with_test_solver(),
+        Host::debugging_with_test_solver(),
         MemberKinds::built().with_test_solver(),
     )
 }
@@ -96,6 +99,9 @@ fn tried_value(candidate: &ExpectedValue) -> Result<Value, String> {
             magnitude,
             unit: None,
         } => Ok(integral(*magnitude).map_or(Value::Real(*magnitude), Value::Int)),
+        ExpectedValue::Text(text) => Err(format!(
+            "is the text `\"{text}\"`, which the test solver cannot try"
+        )),
         other => Err(format!("is {other:?}, which the test solver cannot try")),
     }
 }
@@ -137,5 +143,16 @@ mod tests {
         assert!(tried("undefined").is_err());
         assert!(tried("[1, 2]").is_err());
         assert!(tried("3 zorks").is_err());
+    }
+
+    #[test]
+    fn a_text_candidate_cannot_be_tried_and_says_why() {
+        match tried("\"acme\"") {
+            Ok(value) => panic!("a text candidate must not be tried, yet it read as {value:?}"),
+            Err(why) => assert!(
+                why.contains("`\"acme\"`") && why.contains("text"),
+                "the refusal must name the text and say it is one: {why}"
+            ),
+        }
     }
 }

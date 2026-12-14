@@ -13,11 +13,16 @@ use crate::instance_path::{
 
 const MODULE_SEPARATOR: &str = "::";
 
-/// The anchor word of a `connect`'s unknown, `connect[k]`.
-const CONNECT: &str = "connect";
+/// The brackets and separator of a specialisation's type arguments,
+/// `Name<Arg,Arg>`.
+const TYPE_ARGUMENTS_OPEN: char = '<';
+const TYPE_ARGUMENT_SEPARATOR: &str = ",";
+const TYPE_ARGUMENTS_CLOSE: &str = ">";
 
 /// Declares `Word`, so the printer's text of each word and the parser's
-/// reading of it come from one row.
+/// reading of it come from one row. `connect` is also the anchor word of a
+/// connect's unknown, `connect[k]` inside `/auto[...]`: the slash keeps the
+/// step apart from the anchor.
 macro_rules! words {
     ($($word:ident = $text:literal,)+) => {
         /// The word after a slash that names a fixed child.
@@ -54,6 +59,7 @@ words! {
     Guard = "guard",
     Count = "count",
     At = "at",
+    Connect = "connect",
     Auto = "auto",
     Made = "made",
     Open = "open",
@@ -84,7 +90,22 @@ fn write_definition(f: &mut fmt::Formatter<'_>, definition: &DefinitionName) -> 
         }
         f.write_str(MODULE_SEPARATOR)?;
     }
-    f.write_str(definition.name().as_str())
+    f.write_str(definition.name().as_str())?;
+    write_type_arguments(f, definition.type_arguments())
+}
+
+fn write_type_arguments(f: &mut fmt::Formatter<'_>, arguments: &[DefinitionName]) -> fmt::Result {
+    if arguments.is_empty() {
+        return Ok(());
+    }
+    f.write_char(TYPE_ARGUMENTS_OPEN)?;
+    for (position, argument) in arguments.iter().enumerate() {
+        if position > 0 {
+            f.write_str(TYPE_ARGUMENT_SEPARATOR)?;
+        }
+        write_definition(f, argument)?;
+    }
+    f.write_str(TYPE_ARGUMENTS_CLOSE)
 }
 
 fn write_step(f: &mut fmt::Formatter<'_>, step: &PathStep) -> fmt::Result {
@@ -104,6 +125,7 @@ fn write_step(f: &mut fmt::Formatter<'_>, step: &PathStep) -> fmt::Result {
         PathStep::Guard(k) => write_numbered(f, Word::Guard, *k),
         PathStep::Count(name) => write_named(f, Word::Count, name),
         PathStep::At(name) => write_named(f, Word::At, name),
+        PathStep::Connect(k) => write_numbered(f, Word::Connect, *k),
         PathStep::Auto(site) => {
             write_word(f, Word::Auto)?;
             write_bracketed(f, |f| write_site(f, site))
@@ -181,7 +203,7 @@ fn write_site(f: &mut fmt::Formatter<'_>, site: &AutoSite) -> fmt::Result {
                 write_bracketed(f, |f| write_key(f, key))?;
             }
         }
-        AutoAnchor::Connect(k) => write!(f, "{CONNECT}[{k}]")?,
+        AutoAnchor::Connect(k) => write!(f, "{}[{k}]", Word::Connect.text())?,
     }
     site.segments()
         .iter()
@@ -327,10 +349,17 @@ impl<'t> Parser<'t> {
     }
 
     /// A definition's dotted run: a module and a definition when `::`
-    /// follows it, else a definition and the members after it.
+    /// follows it, else a definition and the members after it. Type
+    /// arguments follow the definition's name directly; in the entry
+    /// module's form they end the definition, so no member is read after
+    /// them.
     fn definition_and_members(&mut self) -> Parsed<(DefinitionName, Vec<PathName>)> {
         let start = self.at;
         let first = self.name()?;
+        if self.type_arguments_follow() {
+            let definition = self.specialised(DefinitionName::new(None, first))?;
+            return Ok((definition, Vec::new()));
+        }
         let mut rest = Vec::new();
         while self.eat(".") {
             rest.push(self.name()?);
@@ -342,18 +371,46 @@ impl<'t> Parser<'t> {
         let module = ModuleName::new(segments)
             .map_err(|e| PathTextError::at(start, PathTextProblem::Invalid(e)))?;
         let definition = DefinitionName::new(Some(module), self.name()?);
+        if self.type_arguments_follow() {
+            return Ok((self.specialised(definition)?, Vec::new()));
+        }
         Ok((definition, Vec::new()))
     }
 
-    fn definition(&mut self) -> Parsed<DefinitionName> {
+    fn type_arguments_follow(&self) -> bool {
+        self.peek() == Some(TYPE_ARGUMENTS_OPEN)
+    }
+
+    /// `generic` specialised by the type arguments that follow: at least
+    /// one, each a definition with no members.
+    fn specialised(&mut self, generic: DefinitionName) -> Parsed<DefinitionName> {
+        self.at += TYPE_ARGUMENTS_OPEN.len_utf8();
+        let mut arguments = vec![self.definition(TYPE_ARGUMENTS_CLOSE)?];
+        while self.eat(TYPE_ARGUMENT_SEPARATOR) {
+            arguments.push(self.definition(TYPE_ARGUMENTS_CLOSE)?);
+        }
+        self.expect(TYPE_ARGUMENTS_CLOSE)?;
+        Ok(generic.with_type_arguments(arguments))
+    }
+
+    /// A definition with no members after it, where `closer` is what is
+    /// expected in place of a member.
+    fn definition(&mut self, closer: &'static str) -> Parsed<DefinitionName> {
         let start = self.at;
         let (definition, members) = self.definition_and_members()?;
         if members.is_empty() {
             Ok(definition)
         } else {
             let first_dot = start + definition.name().as_str().len();
-            Err(PathTextError::at(first_dot, PathTextProblem::Expected("]")))
+            Err(PathTextError::at(
+                first_dot,
+                PathTextProblem::Expected(closer),
+            ))
         }
+    }
+
+    fn defs_definition(&mut self) -> Parsed<DefinitionName> {
+        self.definition("]")
     }
 
     fn steps(&mut self, mut path: InstancePath) -> Parsed<InstancePath> {
@@ -398,7 +455,7 @@ impl<'t> Parser<'t> {
         Ok(match self.word()? {
             Word::Summary => PathStep::Summary,
             Word::AsValue => PathStep::AsValue,
-            Word::Defs => PathStep::Defs(self.bracketed(Self::definition)?),
+            Word::Defs => PathStep::Defs(self.bracketed(Self::defs_definition)?),
             Word::Constraint => PathStep::Constraint(self.bracketed(Self::number)?),
             Word::Braces => PathStep::Braces,
             Word::Purpose => PathStep::Purpose(self.bracketed(Self::number)?),
@@ -406,6 +463,7 @@ impl<'t> Parser<'t> {
             Word::Guard => PathStep::Guard(self.bracketed(Self::number)?),
             Word::Count => PathStep::Count(self.bracketed(Self::name)?),
             Word::At => PathStep::At(self.bracketed(Self::name)?),
+            Word::Connect => PathStep::Connect(self.bracketed(Self::number)?),
             Word::Auto => PathStep::Auto(self.bracketed(|parser| parser.site(step_start))?),
             Word::Made if bracket_follows(self) => PathStep::Made(self.bracketed(Self::chain)?),
             Word::Made => PathStep::MadeList,
@@ -458,7 +516,7 @@ impl<'t> Parser<'t> {
         }
         self.bracketed(|parser| {
             let digit_follows = parser.peek().is_some_and(|c| c.is_ascii_digit());
-            if name.as_str() == CONNECT && digit_follows {
+            if name.as_str() == Word::Connect.text() && digit_follows {
                 Ok(AutoAnchor::Connect(parser.number()?))
             } else {
                 let key = Some(parser.key()?);

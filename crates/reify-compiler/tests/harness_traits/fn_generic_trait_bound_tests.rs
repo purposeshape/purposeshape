@@ -109,8 +109,8 @@ fn fn_bound_transitive_refinement_satisfied() {
 
 /// `fn h<T: Rigid>() -> Int { 0 }` called as `h()` (no args → T unresolved):
 /// must emit NO missing-type-arg error and NO bound error. The post-pass
-/// self-fills unbound params as `TypeParam("T")` which `check_type_param_bounds`
-/// skips at entity.rs:3692.
+/// self-fills unbound params as `TypeParam("T")`, which `check_type_param_bounds`
+/// leaves unjudged (type_arg_bounds.rs).
 ///
 /// RED until step-2; the unbound-skip rule is enforced by the type_args construction.
 #[test]
@@ -190,7 +190,7 @@ fn fn_bound_multiple_call_sites_only_bad_errors() {
 /// Inside g's body, `x` has type `TypeParam("U")`.  When the post-pass sees
 /// `f(x)`, it unifies `TypeParam("T")` with `TypeParam("U")` → subst =
 /// {"T": TypeParam("U")}.  `check_type_param_bounds` receives
-/// `type_args = [TypeParam("U")]` and skips it at entity.rs:3692 — no eager
+/// `type_args = [TypeParam("U")]` and leaves it unjudged (type_arg_bounds.rs) — no eager
 /// bound error, even for `g(Widget())`.
 ///
 /// This pins the **deferred-soundness contract**: the bound is enforced at the
@@ -210,7 +210,7 @@ fn fn_bound_unbounded_forwarded_to_bounded_no_eager_error() {
     let module = compile_source(source);
 
     // No eager bound-violation error: TypeParam("U") is a forwarded type-param
-    // and check_type_param_bounds skips it (entity.rs:3692).
+    // and check_type_param_bounds skips it (type_arg_bounds.rs).
     let bound_errors: Vec<_> = module
         .diagnostics
         .iter()
@@ -230,7 +230,7 @@ fn fn_bound_unbounded_forwarded_to_bounded_no_eager_error() {
 /// `Bolt` only implements `HasMass`, not `HasWidth`. Calling `dual(Bolt())`
 /// must emit an error mentioning the missing bound `HasWidth`.
 ///
-/// Exercises the per-bound loop inside `check_type_param_bounds` (entity.rs:3703):
+/// Exercises the per-bound verdict in `type_arg_bound_violations` (type_arg_bounds.rs):
 /// each bound is checked independently, so a partial violator still gets caught.
 #[test]
 fn fn_bound_multi_bound_partial_violation() {

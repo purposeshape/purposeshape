@@ -1,0 +1,18 @@
+tests = '''a solve handed objectives from two places (the owner's own, and a part's objective following an unknown moved to the use site) is refused, with the failure "not built yet" naming them, until the objectives design rules.'''
+rule = '''the objectives follow-up, dialog of 2026-12-09: Leo picked "Its own design, soon (Recommended)". The option: "Refused with an error naming the objectives: objectives from two places on one solve; an objective that reads an unknown it cannot choose." The built case is a part's objective following a moved unknown "where the owner wrote none"; here `Asm` wrote `maximize y`. The form of the refusal: specification 2.2, "A refusal is a kind of problem not built yet (2.7): the failure names the objectives and task #11678, and nothing falls back to the default"; the plan's D5 (recommended there, Leo's to approve).'''
+provenance = '''solve catalogue (docs/prds/solve-on-the-core.corpus.md), `objectives-from-two-places-on-one-solve-refused`, from sitting Q6 (the model with `maximize y`); specification 2.2, "Second" (its paragraph on what is refused) and 2.7; the plan's 5.7 and decision D5. Turned into this file by the solve plan's leaf α (#11834).'''
+needs = ["groups", "objective"]
+answer_basis = '''FOLLOWS (the refusal). PROPOSED (its form, the failure "not built yet": the plan's D5). The catalogue pins the failure on "Asm's solve of `a.len` and `y`", whose own path is leaf δ's to fix (the solve plan's section 15 point 2), and says `Asm.a.len` and `Asm.y` are "not stated beyond the failure, which covers every part of the solve's group (specification 2.7, PROPOSED)". So the failure is pinned at `Asm.a.len` and at `Asm.y`.'''
+note = '''Existing entry: none. Specification 2.2 says that "exactly one of three cases gives a part its terms", and case 2 applies only "where no such term can be affected by the part" (a term of the objectives written in the owner's own definition). Read alone, that makes this part case 1 (`maximize y`) and hands it no second objective. The ruling's words "where the owner wrote none" make this the case of objectives from two places, which is the answer pinned here. Needs: the solve plan's leaf α added `groups`, because the failures at `Asm.a.len` and `Asm.y` name the `task` of the kind of problem not built yet, which the leaf that builds that word compares. No answer is changed.'''
+options_not_picked = '''(question 6, unruled, sent to #11678): the nearest alone: `y` = `len` = 100 mm; in order, the middle last: 100 mm and 100 mm; the deepest first: 10 mm and 10 mm; adding them: not unique (sitting Q6).'''
+candidates_line = { holds = "no-other-reason", text = '''no: other reason (the answer is a refusal before any trial).''' }
+
+[[expect]]
+path = "Asm.a.len"
+failure = { code = "not-built-yet", task = 11678, objectives = ["maximize y", "minimize len"] }
+as_written = '''Asm's solve of `a.len` and `y`: failure "not built yet", naming `maximize y`, `Beam`'s `minimize len` and task #11678; the rest of the design is worked out (the plan's scenario H2)'''
+
+[[expect]]
+path = "Asm.y"
+failure = { code = "not-built-yet", task = 11678, objectives = ["maximize y", "minimize len"] }
+as_written = '''Asm's solve of `a.len` and `y`: failure "not built yet", naming `maximize y`, `Beam`'s `minimize len` and task #11678; the rest of the design is worked out (the plan's scenario H2)'''

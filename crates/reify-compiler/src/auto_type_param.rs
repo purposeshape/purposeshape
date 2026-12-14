@@ -168,7 +168,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use reify_core::{ConstraintNodeId, Diagnostic, DiagnosticCode, DiagnosticLabel, SourceSpan, Type};
 use reify_ir::{CompiledExprKind, CompiledFunction, ConstraintChecker, ConstraintInput};
 
-use crate::entity::satisfies_trait_bound;
+use crate::trait_bounds::satisfies_trait_bound;
 use crate::types::{CompiledTrait, TopologyTemplate};
 
 // ─── Multi-Param Orchestration types ─────────────────────────────────────────

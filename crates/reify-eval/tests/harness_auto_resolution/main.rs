@@ -1,0 +1,12 @@
+//! Harness layout, membership and placement: docs/contributor/harness-layout-contract.md.
+
+mod auto_backtracking_e2e;
+mod auto_binding_sites_remaining_resolution;
+mod auto_sub_override_resolution;
+mod auto_type_param_completion_e2e;
+mod auto_type_param_determinism_tests;
+mod auto_type_param_topology_trigger_tests;
+mod auto_type_param_value_population_e2e;
+mod cost_robustness_tradeoff_boundary_e2e;
+mod cost_robustness_tradeoff_underdetermined_diagnostic;
+mod one_sided_auto_refusal_e2e;

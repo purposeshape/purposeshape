@@ -13,21 +13,23 @@
 //! with each other. Scenario H5 compares each session, after each edit,
 //! with a fresh evaluation of the same text asked in the same order.
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::iter;
 
 use reify_core::{DefinitionName, Diagnostic, InstancePath};
-use reify_eval_instances::{Settings, TestCandidates};
+use reify_eval_instances::{BodyRuns, CoreReport, Settings, TestCandidates};
 use reify_eval_source::DefinitionList;
 
 use crate::compile_step::{compile_problems_at, compiled, entry_file, no_entry_file};
 use crate::corpus_tree::{LoadedEntry, Problem, SourceFile};
+use crate::debug_mode::report_problems;
 use crate::declared_roots::{declared_roots, roots_row_problems};
 use crate::entry::Edit;
 use crate::evaluate_step::{
     Answers, answer_problems, ask, asked_fresh, demanded, rows_at, settings, summary_of,
 };
-use crate::ready::ready_entries;
+use crate::ready::{ReadyEntry, ready_entries};
 use crate::seeded::seeded;
 use crate::solving::{entry_candidates, load, solving_host_and_kinds};
 use crate::written_units::WrittenModule;
@@ -39,6 +41,9 @@ pub struct EditSequence {
     paths: Vec<InstancePath>,
     /// One per edit, in order.
     steps: Vec<EditedStep>,
+    /// What the cores of both sessions and of every fresh evaluation
+    /// reported of themselves.
+    reports: Vec<CoreReport>,
 }
 
 /// The text one edit left, and its answers.
@@ -47,8 +52,18 @@ struct EditedStep {
     program: Program,
     /// The edited sessions' answers, in each of `ORDERS`.
     session: [Answers; 2],
+    /// The body runs this edit cost each edited session, its load and its
+    /// asks, in each of `ORDERS`.
+    runs: [BodyRuns; 2],
     /// A fresh evaluation's answers, in each of `ORDERS`.
     fresh: [Answers; 2],
+}
+
+/// What one session answered after one edit, and the body runs that edit
+/// cost it: its load and its asks.
+struct SessionEdit {
+    answers: Answers,
+    runs: BodyRuns,
 }
 
 /// The entry file at one step: what it compiles to, what compiling it
@@ -106,21 +121,32 @@ pub fn edit_sequence(entry: &LoadedEntry) -> Result<EditSequence, Problem> {
     let settings = settings(entry);
     let candidates = entry_candidates(entry)?;
     let solving = candidates.as_ref();
-    let [in_rows_order, in_reverse] =
+    let [(in_rows_order, rows_reports), (in_reverse, reverse_reports)] =
         ORDERS.map(|order| session(&programs, &paths, &settings, solving, order));
+    let mut reports = [rows_reports, reverse_reports].concat();
     let steps = programs
         .into_iter()
         .skip(1)
         .zip(in_rows_order.into_iter().zip(in_reverse))
         .zip(1..)
-        .map(|((program, (rows_order, reverse)), edit)| EditedStep {
-            edit,
-            fresh: ORDERS.map(|order| fresh(&program, &paths, &settings, solving, order)),
-            program,
-            session: [rows_order, reverse],
+        .map(|((program, (rows_order, reverse)), edit)| {
+            let [(rows_fresh, rows_found), (reverse_fresh, reverse_found)] =
+                ORDERS.map(|order| fresh(&program, &paths, &settings, solving, order));
+            reports.extend(rows_found.into_iter().chain(reverse_found));
+            EditedStep {
+                edit,
+                fresh: [rows_fresh, reverse_fresh],
+                program,
+                session: [rows_order.answers, reverse.answers],
+                runs: [rows_order.runs, reverse.runs],
+            }
         })
         .collect();
-    Ok(EditSequence { paths, steps })
+    Ok(EditSequence {
+        paths,
+        steps,
+        reports,
+    })
 }
 
 /// The step of each of `entry`'s rows: none for the source as written, then
@@ -220,17 +246,17 @@ fn asked_paths(row_paths: &[&InstancePath], programs: &[Program]) -> Vec<Instanc
     paths
 }
 
-/// What one session asked in `order` answered after each edit. It loads the
-/// first program with `candidates` and asks every path, then loads each
-/// next program as an edit of the snapshot before it, which keeps them, and
-/// asks every path again.
+/// What one session asked in `order` answered after each edit, and what its
+/// core reported of itself. It loads the first program with `candidates` and
+/// asks every path, then loads each next program as an edit of the snapshot
+/// before it, which keeps them, and asks every path again.
 fn session(
     programs: &[Program],
     paths: &[InstancePath],
     settings: &Settings,
     candidates: Option<&TestCandidates>,
     order: Order,
-) -> Vec<Answers> {
+) -> (Vec<SessionEdit>, Vec<CoreReport>) {
     let (first, edited) = programs
         .split_first()
         .expect("a sequence starts from the source as written");
@@ -244,24 +270,30 @@ fn session(
         candidates,
     );
     ask(&mut host, &loaded, order.arranged(paths).into_iter());
-    edited
+    let edits = edited
         .iter()
         .map(|program| {
+            let before = host.body_runs();
             loaded = loaded.edit(&program.definitions, &kinds, &program.roots, settings);
-            ask(&mut host, &loaded, order.arranged(paths).into_iter())
+            let answers = ask(&mut host, &loaded, order.arranged(paths).into_iter());
+            SessionEdit {
+                answers,
+                runs: host.body_runs().since(&before),
+            }
         })
-        .collect()
+        .collect();
+    (edits, host.take_reports())
 }
 
 /// What a fresh evaluation of `program` with `candidates` asked in `order`
-/// answers.
+/// answers, and what its core reported of itself.
 fn fresh(
     program: &Program,
     paths: &[InstancePath],
     settings: &Settings,
     candidates: Option<&TestCandidates>,
     order: Order,
-) -> Answers {
+) -> (Answers, Vec<CoreReport>) {
     asked_fresh(
         &program.definitions,
         &program.roots,
@@ -335,12 +367,16 @@ pub fn fresh_problems(entry: &LoadedEntry, sequence: &EditSequence) -> Vec<Probl
     problems
 }
 
-/// The rows' problems after `entry`'s edits, or the one problem that stops
-/// its edit sequence.
+/// The rows' problems after `entry`'s edits and every report of the cores
+/// that asked them, or the one problem that stops its edit sequence.
 fn rows_after_edits(entry: &LoadedEntry) -> Vec<Problem> {
     edit_sequence(entry).map_or_else(
         |problem| vec![problem],
-        |sequence| row_problems(entry, &sequence),
+        |sequence| {
+            let mut problems = row_problems(entry, &sequence);
+            problems.extend(report_problems(&entry.id, &sequence.reports));
+            problems
+        },
     )
 }
 
@@ -353,17 +389,17 @@ fn fresh_after_edits(entry: &LoadedEntry) -> Vec<Problem> {
     )
 }
 
-/// The problems `problems_of` finds in each ready entry with edits, and
-/// those `ready_entries` finds, as text; fails unless at least one entry
-/// with edits is checked.
+/// The problems `problems_of` finds in each ready run of an entry with
+/// edits, and those `ready_entries` finds, as text; fails unless at least
+/// one entry with edits is checked.
 fn every_entry_with_edits(problems_of: fn(&LoadedEntry) -> Vec<Problem>) -> Vec<String> {
     let (ready, mut problems) = ready_entries();
-    let edited: Vec<&LoadedEntry> = ready
+    let edited: Vec<&ReadyEntry> = ready
         .iter()
-        .filter(|entry| !entry.record.edits.is_empty())
+        .filter(|ready| !ready.entry.record.edits.is_empty())
         .collect();
-    for entry in &edited {
-        problems.extend(problems_of(entry));
+    for (_, entry) in edited.iter().flat_map(|ready| ready.run_entries()) {
+        problems.extend(problems_of(&entry));
     }
     println!("checked {} ready entries with edits", edited.len());
     assert!(
@@ -380,6 +416,80 @@ fn every_entry_with_edits_answers_its_rows_after_each_edit() {
         problems.is_empty(),
         "{} problems after edits in the corpus:\n{}",
         problems.len(),
+        problems.join("\n")
+    );
+}
+
+/// Editing a default re-runs only the cells that read it (PRD 12.2 φ, the
+/// edit check), on the entry `edits/argument-and-default-edits-match-fresh-
+/// evaluation`, in both sessions. The core counts body runs by kind, not by
+/// path, so each edit's runs are asserted per kind, every kind of the host
+/// that ran a body listed and every other kind running none. Each of
+/// `Pair.b.w` and `Pair.b.area` must run after each edit, since its answer
+/// changes (12 mm and 144 mm² after edit 1, 22 mm and 484 mm² after edit
+/// 2): so exactly two cell runs leaves none for `Pair.a`'s cells. One
+/// summary runs after each edit, `Pair.b`'s, which reads `b`'s cells; it
+/// still counts nothing failed, so `Pair`'s, which reads it, is not run
+/// again. Edit 1 changes a literal, which declares nothing anew, so no
+/// instance runs. After edit 2 exactly two instance runs, `Pair`, whose body
+/// declares its children again, and `Pair.b`, whose declaration changed,
+/// leave none for `Pair.a`; and one verdict on arguments runs, `Pair.b`'s,
+/// which now has `w` to read. Neither edit runs a member table: edit 1
+/// leaves every member table alone (C3), and edit 2 changes `Pair`'s member
+/// table input alone, which `Pair`'s root instance reads directly; the one
+/// member table node read here is `Peg`'s, which both subs read through the
+/// definition table, and no edit changes it.
+#[test]
+fn an_edited_default_re_runs_only_the_cells_that_read_it() {
+    const ENTRY: &str = "argument-and-default-edits-match-fresh-evaluation";
+    const ARGUMENTS_VERDICT: &str = "instances.arguments-verdict";
+    const CELL: &str = "instances.cell";
+    const INSTANCE: &str = "instances.instance";
+    const SUMMARY: &str = "instances.summary";
+    let expected: [&[(&str, u64)]; 2] = [
+        &[(CELL, 2), (SUMMARY, 1)],
+        &[
+            (ARGUMENTS_VERDICT, 1),
+            (CELL, 2),
+            (INSTANCE, 2),
+            (SUMMARY, 1),
+        ],
+    ];
+
+    let (ready, _) = ready_entries();
+    let entry = &ready
+        .iter()
+        .find(|ready| ready.entry.id.theme == "edits" && ready.entry.id.name == ENTRY)
+        .unwrap_or_else(|| panic!("`edits/{ENTRY}` is a ready entry of the corpus"))
+        .entry;
+    let sequence = edit_sequence(entry).unwrap_or_else(|problem| panic!("{problem}"));
+    assert_eq!(
+        sequence.steps.len(),
+        expected.len(),
+        "`{}` makes {} edits",
+        entry.id,
+        expected.len()
+    );
+
+    let mut problems = Vec::new();
+    for (step, kinds) in sequence.steps.iter().zip(expected) {
+        let expected_runs = BTreeMap::from_iter(kinds.iter().copied());
+        for (order, runs) in ORDERS.iter().zip(&step.runs) {
+            println!("after edit {}, asked in {order}: {runs:?}", step.edit);
+            let ran: BTreeMap<&str, u64> = runs.by_kind().filter(|&(_, ran)| ran > 0).collect();
+            if ran != expected_runs {
+                problems.push(format!(
+                    "after edit {}, asked in {order}: the kinds that ran bodies ran {ran:?}, \
+                     not {expected_runs:?}",
+                    step.edit
+                ));
+            }
+        }
+    }
+    assert!(
+        problems.is_empty(),
+        "`{}` re-ran other than the cells that read its edits:\n{}",
+        entry.id,
         problems.join("\n")
     );
 }

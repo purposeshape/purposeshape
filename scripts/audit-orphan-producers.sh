@@ -13,9 +13,16 @@
 # caller in the same task. Reviewers run it at `/review` cadence or on
 # demand against a fresh clone of main.
 #
-# Allow-list: inline `// G-allow: <reason>` on the line immediately
-# preceding a `pub fn` declaration marks that fn as intentional library
-# API surface. The reason is mandatory.
+# Allow-list: a `// G-allow: <reason>` (or `/// G-allow: <reason>`) comment
+# line marks a `pub fn` as intentional library API surface when it sits in
+# the block of attribute (`#[`) and comment (`//`) lines directly above the
+# declaration; the nearest marker wins, and a blank line, a code line, an
+# inner attribute `#![` or a multi-line attribute's continuation ends the
+# block. The marker must be the whole line: one trailing code or an
+# attribute, or quoted inside a doc sentence, is not a marker. The reason is
+# mandatory. This is the grammar of crates/reify-audit's
+# source_shape::g_allow_marker_for; tests/infra/fixtures/g_allow_grammar.txt
+# holds both readers to it.
 #
 # Exits 0 unless --strict is passed (then exits 1 when orphans without
 # `// G-allow:` markers are found); 2 is a usage error. Exit 3 means the audit
@@ -183,8 +190,37 @@ PUB_FN_RE = re.compile(
 )
 USE_RE = re.compile(r'^\s*(pub\s+)?use\b')
 CFG_TEST_RE = re.compile(r'#\[cfg\(test\)\]')
-G_ALLOW_RE = re.compile(r'//\s*G-allow:\s*(.+)')
+# A marker is a WHOLE `//` or `///` comment line (never `//!`, never `////`).
+G_ALLOW_RE = re.compile(r'^\s*///?\s*G-allow:(.*)$')
 LINE_COMMENT_RE = re.compile(r'//.*$')
+
+
+def g_allow_body(line):
+    """The marker body when `line` is a G-allow marker line, trimmed at both
+    ends and non-blank; None otherwise. The same line grammar as
+    crates/reify-audit's source_shape::g_allow_body, held to it by
+    tests/infra/fixtures/g_allow_grammar.txt."""
+    m = G_ALLOW_RE.match(line)
+    body = m.group(1).strip() if m else ""
+    return body or None
+
+
+def g_allow_marker_for(lines, masked, decl_idx):
+    """The body of the marker governing the declaration at `decl_idx`: the
+    nearest marker line in the block of `#[`- or `//`-led lines directly
+    above it, as source_shape::g_allow_marker_for walks it. A blank line, a
+    code line (`#![` and a multi-line attribute's continuation included) or a
+    `#[cfg(test)]`-masked line ends the block."""
+    j = decl_idx - 1
+    while j >= 0 and not masked[j]:
+        head = lines[j].lstrip()
+        if not (head.startswith("#[") or head.startswith("//")):
+            return None
+        body = g_allow_body(lines[j])
+        if body is not None:
+            return body
+        j -= 1
+    return None
 
 
 BLOCK_KW_RE = re.compile(r'\b(?:fn|mod|impl|struct|enum|trait|union)\b')
@@ -482,14 +518,9 @@ for path, lines in file_lines:
         if not m:
             continue
         name = m.group(2)
-        allowed = False
-        allow_reason = ""
-        if idx > 0 and not masked[idx - 1]:
-            am = G_ALLOW_RE.search(lines[idx - 1])
-            if am:
-                allowed = True
-                allow_reason = am.group(1).strip()
-        candidates.append((str(path), idx + 1, name, allowed, allow_reason))
+        allow_reason = g_allow_marker_for(lines, masked, idx)
+        candidates.append((str(path), idx + 1, name, allow_reason is not None,
+                           allow_reason or ""))
 
 if not quiet:
     print(f"audit-orphan-producers.sh: {len(candidates)} pub-fn candidates; counting callers",

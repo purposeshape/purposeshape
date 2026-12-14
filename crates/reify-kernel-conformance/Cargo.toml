@@ -11,10 +11,9 @@ build = "build.rs"
 workspace-feature-union.workspace = true
 
 [features]
-# Pure compile-gate (no optional dep, unlike reify-kernel-occt's namesake
-# feature). `cfg(feature = "mesh-morph")` in this crate's OWN test files
-# (`occt_gmsh_attributed_conformance.rs`) is never namespaced to a
-# dependency — it resolves against THIS crate's feature set. The
+# Pure compile-gate (no optional dep). `cfg(feature = "mesh-morph")` in this
+# crate's OWN test files (`occt_gmsh_attributed_conformance.rs`) is never
+# namespaced to a dependency — it resolves against THIS crate's feature set. The
 # dev-dependency below on `reify-kernel-gmsh` already unconditionally
 # activates *gmsh's* same-named feature (so the real attributed producer
 # compiles in), but that does NOT turn this feature on for this crate's own
@@ -40,9 +39,8 @@ strum.workspace = true
 # Self-dev-dep: activates THIS crate's own `mesh-morph` feature (declared
 # above) for its own test binaries, so `occt_gmsh_attributed_conformance.rs`'s
 # `#![cfg(feature = "mesh-morph")]` file gate actually evaluates true.
-# Identical trick to `reify-kernel-gmsh`'s and `reify-kernel-occt`'s own
-# self-dev-deps (each activates its own same-named feature for its in-crate
-# integration tests).
+# Identical trick to `reify-kernel-gmsh`'s own self-dev-dep (which activates
+# its own same-named feature for its in-crate integration tests).
 reify-kernel-conformance = { path = ".", features = ["mesh-morph"] }
 
 [build-dependencies]

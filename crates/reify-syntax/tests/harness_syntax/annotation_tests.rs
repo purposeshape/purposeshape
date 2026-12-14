@@ -706,13 +706,16 @@ fn parse_multiple_annotations_on_param_member() {
 
 #[test]
 fn parse_member_annotation_does_not_leak() {
-    // Annotation on a constraint (non-param/non-let) should be consumed
-    // and NOT leak to the following param y.
+    // A constraint has no annotation slot, so the annotation is reported
+    // (syntax-lowering-contract D6/R7′: nothing is dropped silently), and it
+    // must NOT leak to the following param y.
     let source =
         r#"structure S { @solver_hint("discrete_set", vals) constraint x > 0 param y : Real }"#;
     let module = parse_module(source);
-    assert!(
-        module.errors.is_empty(),
+    let messages: Vec<&str> = module.errors.iter().map(|e| e.message.as_str()).collect();
+    assert_eq!(
+        messages,
+        ["annotation '@solver_hint' is not supported on constraint declaration in structure body"],
         "parse errors: {:?}",
         module.errors
     );

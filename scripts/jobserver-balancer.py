@@ -20,15 +20,32 @@ Environment variables (all optional, with sensible defaults):
   REIFY_JOBSERVER_POLL_INTERVAL Control-loop tick period in seconds
                                 (default: 0.1; confirmed by ε tuning run,
                                 see docs/prds/jobserver-merge-priority-balancer.tuning-measurements.json)
+  REIFY_JOBSERVER_PSI_PROC_PATH  PSI source (default: /proc/pressure/cpu): a
+                                pressure file, or OWN_SLICE_SENTINEL "@own-slice"
+                                for this process's project-slice cpu.pressure
+                                (host file + one startup WARNING when there is
+                                none); resolved once at startup
+  REIFY_OWN_SLICE_FS_ROOT       OWN_SLICE_FS_ROOT, a testability seam: a fake
+                                filesystem root prefixing every file @own-slice
+                                reads (default: empty = the real root)
+
+Published files:
+  REIFY_JOBSERVER_HELD_BACK_FILE  the held-back token count (default:
+                                /tmp/reify-jobserver-held-back)
+  PSI_PATH_FILE                 <held-back file>.psi-path: the pressure file
+                                the daemon resolved and reads, written at
+                                startup and removed on clean exit
 """
 
 import fcntl
+import fnmatch
 import os
 import signal
 import struct
 import sys
 import termios
 import time
+from typing import NamedTuple
 
 # ──────────────────────────────────────────────────────────────────────────────
 # Configuration — read from environment, fall back to sensible defaults
@@ -110,6 +127,11 @@ PSI_PROC_PATH: str = os.environ.get(
     "REIFY_JOBSERVER_PSI_PROC_PATH", "/proc/pressure/cpu"
 )
 
+# PSI_PROC_PATH's sentinel for this process's project-slice cpu.pressure
+# (resolve_psi_proc_path), and the root every file it reads is under.
+OWN_SLICE_SENTINEL: str = "@own-slice"
+OWN_SLICE_FS_ROOT: str = os.environ.get("REIFY_OWN_SLICE_FS_ROOT", "")
+
 # Pressure-reactive hold/release thresholds (hysteresis band).
 # Defaults mirror verify.sh's REIFY_PSI_GATE_THRESHOLD (50 %) so the two
 # admission controls agree on what "overloaded" means.
@@ -177,6 +199,11 @@ HELD_BACK_FILE: str = os.environ.get(
     "REIFY_JOBSERVER_HELD_BACK_FILE", "/tmp/reify-jobserver-held-back"
 )
 
+# The resolved PSI source is published beside HELD_BACK_FILE, not inside it:
+# jobserver-canary.sh reads any non-integer held-back content as 0.  Its
+# consumer is scripts/redeploy-jobserver-unit.sh's post-restart check.
+PSI_PATH_FILE: str = HELD_BACK_FILE + ".psi-path"
+
 # Token byte: '+' (0x2b) — matches the retired printf/tr seeder for byte-level
 # compatibility with the canary and any downstream tools.
 TOKEN_BYTE: bytes = b"+"
@@ -233,6 +260,61 @@ def read_pressure(proc_path: str):
         return None  # 'some' line absent in file
     except (OSError, ValueError):
         return None  # unreadable file or malformed float — fail-open
+
+
+class PsiSource(NamedTuple):
+    """The pressure file the daemon reads, and why it is the host's fallback."""
+
+    path: str
+    fallback_reason: str | None
+
+
+def resolve_psi_proc_path(configured: str, fs_root: str) -> PsiSource:
+    """Resolve a configured PSI source to the pressure file to read.
+
+    Any value but OWN_SLICE_SENTINEL is returned unchanged.  The sentinel is
+    this process's project slice: the ``df-*.slice`` segment of the ``0::``
+    path in /proc/self/cgroup whose predecessor is exactly ``df.slice`` (rule:
+    dark-factory docs/cgroup-slice-topology.md §How a child finds its project
+    slice; shapes and parity fixtures: dark-factory
+    plans/load-throttle-harmonisation-prd.md §6.3).  Its cpu.pressure under
+    /sys/fs/cgroup is returned when readable.  Otherwise the host
+    /proc/pressure/cpu is returned with the reason.  fs_root prefixes all
+    three files.
+
+    Never raises: an unreadable or malformed cgroup file is a fallback too, so
+    a failed resolution still yields a real host reading.
+    """
+    if configured != OWN_SLICE_SENTINEL:
+        return PsiSource(configured, None)
+    host = f"{fs_root}/proc/pressure/cpu"
+    cgroup_file = f"{fs_root}/proc/self/cgroup"
+    try:
+        with open(cgroup_file) as _f:
+            cg_path = next(
+                (_l[len("0::"):].rstrip("\n") for _l in _f if _l.startswith("0::")),
+                "",
+            )
+    except (OSError, ValueError) as _exc:
+        return PsiSource(host, f"cannot read {cgroup_file}: {_exc}")
+    if not cg_path:
+        return PsiSource(host, f"no 0:: line in {cgroup_file}")
+    segments = [_seg for _seg in cg_path.split("/") if _seg]
+    slice_prefix = next(
+        (
+            "/" + "/".join(segments[: _i + 1])
+            for _i in range(1, len(segments))
+            if segments[_i - 1] == "df.slice"
+            and fnmatch.fnmatchcase(segments[_i], "df-*.slice")
+        ),
+        None,
+    )
+    if slice_prefix is None:
+        return PsiSource(host, f"no df-*.slice under df.slice in the 0:: path {cg_path}")
+    slice_file = f"{fs_root}/sys/fs/cgroup{slice_prefix}/cpu.pressure"
+    if not os.access(slice_file, os.R_OK):
+        return PsiSource(host, f"slice file {slice_file} unreadable")
+    return PsiSource(slice_file, None)
 
 
 def pressure_decide(
@@ -349,6 +431,21 @@ def write_held_back(path: str, n: int) -> None:
         _held_back_last[0] = n
     except OSError as _exc:
         sys.stderr.write(f"WARNING: write_held_back({path!r}, {n}): {_exc}\n")
+
+
+def write_psi_path(path_file: str, resolved: str) -> None:
+    """Atomically publish the resolved PSI source path to path_file.
+
+    Same tmp+rename idiom and OSError tolerance as write_held_back: a reader
+    sees a whole path or no file, and a failed write never crashes the daemon.
+    """
+    _tmp = path_file + ".tmp"
+    try:
+        with open(_tmp, "w") as _f:
+            _f.write(resolved + "\n")
+        os.rename(_tmp, path_file)
+    except OSError as _exc:
+        sys.stderr.write(f"WARNING: write_psi_path({path_file!r}): {_exc}\n")
 
 
 def read_boot_id(proc_path: str = BOOT_ID_PROC_PATH) -> str:
@@ -648,7 +745,7 @@ def main() -> None:
     # Each tick:
     #   1. SENSE both pools via FIONREAD (non-destructive).
     #   2. PRESSURE STAGE (guarded by PRESSURE_DISABLE break-glass):
-    #        read avg10 from PSI_PROC_PATH → pressure_decide() → hold/release.
+    #        read avg10 from psi_source.path → pressure_decide() → hold/release.
     #        "hold"    → _grab_burst(task_fd, n): absorb n tokens into held_back
     #        "release" → seed_fifo(task_fd, n): write held_back tokens back; held_back-=n
     #        re-SENSE free_task; publish held_back to HELD_BACK_FILE on change.
@@ -681,6 +778,16 @@ def main() -> None:
     # GNU-jobserver demand signal: a pool reaching 0-free means consumers hold
     # all its tokens — the balancer observes this via FIONREAD (non-destructive).
 
+    # Resolve the PSI source once per process, so an @own-slice fallback
+    # WARNING is written once at startup and never per tick.
+    psi_source = resolve_psi_proc_path(PSI_PROC_PATH, OWN_SLICE_FS_ROOT)
+    if psi_source.fallback_reason is not None:
+        sys.stderr.write(
+            f"WARNING: {OWN_SLICE_SENTINEL}: {psi_source.fallback_reason}; "
+            f"reading host {psi_source.path}\n"
+        )
+    write_psi_path(PSI_PATH_FILE, psi_source.path)
+
     idle_ticks: int = 0
     held_back: int = 0
     avg10 = None  # initialise before loop (used by suppress_giveback on tick 1)
@@ -696,7 +803,7 @@ def main() -> None:
         # MERGE-SAFE: _grab_burst drains from task_fd only; the merge pool is
         # protected by the suppress_giveback guard applied to "m2t" below.
         if not PRESSURE_DISABLE:
-            avg10 = read_pressure(PSI_PROC_PATH)
+            avg10 = read_pressure(psi_source.path)
             p_action, p_count = pressure_decide(
                 avg10,
                 PRESSURE_HOLD_THRESHOLD,
@@ -815,6 +922,8 @@ def main() -> None:
     # therefore sees either the last-published integer or "absent" -> 0; both
     # are fail-open-safe reads of a stopped daemon.
     _unlink_best_effort(HELD_BACK_FILE)
+    _unlink_best_effort(PSI_PATH_FILE)
+    _unlink_best_effort(PSI_PATH_FILE + ".tmp")
 
 
 if __name__ == "__main__":

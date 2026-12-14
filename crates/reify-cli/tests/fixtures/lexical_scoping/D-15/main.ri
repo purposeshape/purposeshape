@@ -1,0 +1,10 @@
+module main
+import lib
+
+structure def Pad : Graded { }
+structure def Entry {
+    sub pad = Pad()
+    let flu = pad.lu
+    let fla = pad.la
+    let ff = pad.(Graded::f)()
+}

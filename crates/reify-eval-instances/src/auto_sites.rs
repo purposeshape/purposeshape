@@ -3,11 +3,13 @@
 //! then, for a unit written as an argument, that argument; then, for an
 //! `auto` written as a constructor call's argument inside the unit, the
 //! call's chain and the argument it fills. So a sub's `auto` argument is at
-//! `/auto[sub.parameter]`, a `let`'s constructor `auto` at
+//! `/auto[sub.parameter]`, a connector's at `/auto[connect[k].parameter]`, a
+//! `let`'s constructor `auto` at
 //! `/auto[let#chain.argument]`, and one in a sub's call-form argument at
-//! `/auto[sub.parameter#chain.argument]`.
+//! `/auto[sub.parameter#chain.argument]`. A sub's placement written
+//! `at auto` is no unit's: it is at `/auto[sub/at]`.
 
-use reify_core::{AutoAnchor, AutoSite, AutoSiteSegment, PathKey, PathName};
+use reify_core::{AutoAnchor, AutoSite, AutoSiteSegment, PathName};
 use reify_eval_source::{ConstructorAuto, Member};
 
 /// Where the unknowns one unit writes are named.
@@ -38,18 +40,11 @@ impl AutosAt {
         }
     }
 
-    /// Those of the argument for `parameter` written for the member
-    /// `member`, with its key for a keyed collection's entry.
-    pub(crate) fn of_argument(
-        member: &PathName,
-        key: Option<&PathKey>,
-        parameter: &PathName,
-    ) -> Self {
+    /// Those of the argument for `parameter` written for what `anchor`
+    /// names: a sub, a keyed collection's entry, or a connect's connector.
+    pub(crate) fn of_argument(anchor: &AutoAnchor, parameter: &PathName) -> Self {
         Self {
-            anchor: AutoAnchor::Member {
-                name: member.clone(),
-                key: key.cloned(),
-            },
+            anchor: anchor.clone(),
             argument: Some(parameter.clone()),
         }
     }
@@ -67,6 +62,18 @@ impl AutosAt {
             AutoSiteSegment::Chain(auto.chain.clone()),
             AutoSiteSegment::Argument(auto.argument.clone()),
         ])
+    }
+
+    /// The site of the sub `name`'s placement written `at auto`.
+    pub(crate) fn placement_of(name: &PathName) -> AutoSite {
+        AutoSite::new(
+            AutoAnchor::Member {
+                name: name.clone(),
+                key: None,
+            },
+            vec![AutoSiteSegment::Placement],
+        )
+        .expect("a placement is a whole site")
     }
 
     fn ending_in(&self, last: Vec<AutoSiteSegment>) -> AutoSite {

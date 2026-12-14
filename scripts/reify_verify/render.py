@@ -36,6 +36,7 @@ from reify_verify.plan import (
     HeadStamp,
     InfraLeafLoop,
     JobserverUnset,
+    Launcher,
     Marker,
     NextestFlags,
     NextestRun,
@@ -215,10 +216,21 @@ def render_command(command: Command) -> str:
 def _script(script: Script) -> str:
     env = "".join(f"{name}={value} " for name, value in script.env)
     timed = f"{KILL_AFTER} {script.wall} " if script.wall else ""
-    program = f"bash {script.path}" if script.via_bash else f"./{script.path}"
+    program = _launch(script)
     args = "".join(f" {arg}" for arg in script.args)
     redirect = " 2>&1" if script.stderr_to_stdout else ""
     return f"{env}{timed}{program}{args}{redirect}"
+
+
+def _launch(script: Script) -> str:
+    match script.launcher:
+        case Launcher.EXEC:
+            return f"./{script.path}"
+        case Launcher.BASH:
+            return f"bash {script.path}"
+        case Launcher.PYTHON:
+            return f"python3 -I -B {script.path}"
+    raise TypeError(f"_launch: not a Launcher: {script.launcher!r}")
 
 
 def _cargo(cargo: Cargo) -> str:

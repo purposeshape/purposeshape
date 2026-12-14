@@ -1,0 +1,11 @@
+module main
+import lib
+
+unit fortnight : Time = 1.0
+
+structure def Pad : Timed { }
+structure def Entry {
+    sub pad = Pad()
+    let flu = pad.lu
+    let fla = pad.la
+}

@@ -1,9 +1,13 @@
 use reify_core::DimensionVector;
+use reify_ir::field_disposition::FieldDispositionDeclaration;
 use reify_ir::{PersistentMap, Value};
+use reify_test_support::result_parity::disposition_partition;
 
 use super::test_support::assert_modal_result_parity;
 use super::{
-    ModalResultParts, ModeParts, build_modal_result, build_mode, decode_modal_result_modes,
+    FREE_VIBRATION_MODAL_RESULT_DISPOSITIONS, FREE_VIBRATION_MODE_DISPOSITIONS,
+    MECHANISM_MODAL_MODAL_RESULT_DISPOSITIONS, MECHANISM_MODAL_MODE_DISPOSITIONS, ModalResultParts,
+    ModeParts, build_modal_result, build_mode, decode_modal_result_modes,
 };
 use crate::compute_targets::stdlib_inputs::{DecodeFailure, DecodeStdlibInput, InputDecodeError};
 
@@ -204,4 +208,47 @@ fn an_undef_frequency_is_unresolved() {
     let mode = with_field(build_mode(fea_mode()), "frequency", Some(Value::Undef));
     let err = ModeParts::decode(&mode).expect_err("an Undef frequency has not resolved");
     assert!(err.is_unresolved(), "{err:?}");
+}
+
+/// Every field-disposition declaration of the modal builders: `ModalResult`
+/// and `Mode`, for each producer that builds them.
+const MODAL_DISPOSITIONS: [FieldDispositionDeclaration; 4] = [
+    FREE_VIBRATION_MODAL_RESULT_DISPOSITIONS,
+    FREE_VIBRATION_MODE_DISPOSITIONS,
+    MECHANISM_MODAL_MODAL_RESULT_DISPOSITIONS,
+    MECHANISM_MODAL_MODE_DISPOSITIONS,
+];
+
+#[test]
+fn every_modal_disposition_declaration_partitions_its_structure() {
+    let engine = reify_test_support::make_engine();
+    for decl in &MODAL_DISPOSITIONS {
+        assert_eq!(
+            disposition_partition(engine.structure_registry(), decl),
+            Ok(()),
+            "the {} declaration for {}",
+            decl.producer,
+            decl.structure
+        );
+    }
+}
+
+#[test]
+fn every_modal_disposition_declaration_names_a_registered_producer() {
+    let mut engine = crate::Engine::new(
+        crate::SolverPosture::SolverFree,
+        Box::new(reify_constraints::SimpleConstraintChecker),
+        None,
+    );
+    engine.register_production_compute_fns(crate::compute_targets::MorphRegistration::Unavailable {
+        reason: "reify-mesh-morph is a dev-only dep of reify-eval (task 4744) — a normal dep back would cycle",
+    });
+    for decl in &MODAL_DISPOSITIONS {
+        assert!(
+            engine.compute_dispatch(decl.producer).is_some(),
+            "the {} declaration names {}, which is not a registered compute target",
+            decl.structure,
+            decl.producer
+        );
+    }
 }

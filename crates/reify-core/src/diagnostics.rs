@@ -195,6 +195,27 @@ pub enum DiagnosticCode {
     /// Origin: `crates/reify-compiler/src/conformance` (forward-completeness; not yet wired).
     /// Reserved for the conformance-checker producer that emits "type mismatch for trait member …".
     TypeMismatchForTraitMember,
+    /// Origin: `crates/reify-compiler/src/conformance/shadowed_obligation.rs`.
+    ///
+    /// Canonical message form:
+    /// `"structure '<S>' cannot conform to trait '<T>': member '<m>' must have
+    /// structure type '<N>' from module '<M>', but enum '<N>' declared in this
+    /// module shadows that name; rename the local enum"`. When no prelude module
+    /// declares `<N>`, the `from module '<M>'` clause reads `declared outside
+    /// this module`.
+    ///
+    /// Emitted as a `Severity::Error` when conformance checks a value-bearing
+    /// trait obligation (requirement or default, param or let) whose declared
+    /// type is structure `<N>`, and a module-local enum `<N>` shadows that name,
+    /// so no conformer can meet it without renaming the enum (PRD
+    /// `docs/prds/v0_6/enum-shadow-coherence.md` §5 C2). It REPLACES
+    /// `TypeMismatchForTraitMember` / `MissingRequiredMember` for that
+    /// obligation: one Error per (structure, member). The primary label sits at
+    /// the conforming structure; a secondary label marks the local enum
+    /// declaration when this module declares it.
+    ///
+    /// The PRD-prose mnemonic for this code is `E_SHADOWED_NAME_TRAIT_OBLIGATION`.
+    ShadowedNameTraitObligation,
     /// Origin: `crates/reify-compiler/src/conformance` (forward-completeness; not yet wired).
     /// Reserved for the conformance-checker producer that emits "type does not conform to trait …".
     TypeNotConformingToTrait,
@@ -715,6 +736,21 @@ pub enum DiagnosticCode {
     ///
     /// The PRD-prose mnemonic for this code is `W_DEFINITION_COLLISION`.
     DefinitionCollision,
+    /// Origin: `crates/reify-compiler/src/program.rs` (`CompiledProgram`'s
+    /// field-name check).
+    /// Emitted as an `Error` when two modules of a program's evaluated field
+    /// set (the entry and every import-tier unit) declare a field of one name:
+    /// evaluation keys a field by its bare name, so the program cannot hold
+    /// both.
+    ///
+    /// Canonical message form:
+    /// `"field '<name>' is declared in both '<first module>' and '<second module>'; a program's fields share one namespace when it is evaluated, so rename one of them"`.
+    ///
+    /// One label: the prelude sentinel span (`"duplicate program field"`),
+    /// since a compiled field carries no span.
+    ///
+    /// The PRD-prose mnemonic for this code is `E_DUPLICATE_PROGRAM_FIELD`.
+    DuplicateProgramField,
     /// Origin: `crates/reify-compiler/src/entity.rs` (trait_bound iteration).
     /// Canonical message form:
     /// `"geometry trait '<TraitName>' on '<EntityName>' is treated as a user assertion; runtime conformance check is suppressed"`.
@@ -2239,10 +2275,9 @@ pub enum DiagnosticCode {
     /// Emitted as `Severity::Error` when the body SDF is present but is not a
     /// usable Regular3D voxel grid: any `GridValidationError` other than
     /// `EmptyAxisGrid` (an unsupported grid kind, an axis-vector length
-    /// mismatch), and any `MedialError` that is not `GridValidation`
-    /// (`InvalidAxisGeometry`, `DataLengthMismatch`, `AxisExtentsOverflow`).
-    /// ν #8714 moves those three into `GridValidationError`; the mapping
-    /// already routes them to this code either way.
+    /// mismatch, invalid axis geometry, a flat-data length mismatch or an
+    /// axis-extents overflow), from either the medial-mask or the mid-surface
+    /// phase.
     ///
     /// Canonical message form:
     /// `"shell-extract::extract: <phase> phase: {error}"`.
@@ -3346,6 +3381,35 @@ pub enum DiagnosticCode {
     /// `docs/prds/v0_6/shift-invert-eigensolve.md`) retires it by honoring the
     /// shift on the lumped path. Advisory: the solve continues at the default.
     ModalOptionUnsupported,
+    /// Origin: `reify_ir::honored_set` (`ParamNotHonored::to_error`), raised at
+    /// trampoline extraction by each trampoline's C1 `HonoredSetDeclaration`;
+    /// the first is `solver::elastic_static`.
+    ///
+    /// Canonical message form:
+    /// `"E_PARAM_NOT_HONORED: <Struct>.<param> = <value> is declared but not yet honored by <trampoline> (declared default <default>); honoring it is owned by #<owner>"`,
+    /// with `it declares no default` in place of `declared default <default>`
+    /// for a defaultless param.
+    ///
+    /// `Severity::Error`: the solve fails. Fires (C3) on a value that departs
+    /// from the structure_def's declared default (a defaultless param fires on
+    /// presence); a param spelled at its default, absent, or `Undef` is silent.
+    ///
+    /// References: PRD `docs/prds/v0_6/trampoline-param-drop-closure.md` §4
+    /// C1–C3 and INV-PD-1.
+    ParamNotHonored,
+    /// Origin: `reify_ir::honored_set` (`ParamNotApplicable::to_warning`),
+    /// raised at trampoline extraction by each trampoline's C1
+    /// `HonoredSetDeclaration`.
+    ///
+    /// Canonical message form:
+    /// `"W_PARAM_NOT_APPLICABLE: <Struct>.<param> = <value> has no effect on <trampoline>: <reason>"`.
+    ///
+    /// `Severity::Warning`: the solve completes. Fires under the same C3 rule
+    /// as `ParamNotHonored`.
+    ///
+    /// References: PRD `docs/prds/v0_6/trampoline-param-drop-closure.md` §4
+    /// C1–C3 and INV-PD-1.
+    ParamNotApplicable,
     /// Origin: `crates/reify-eval/src/compute_targets/buckling.rs` and
     /// `crates/reify-eval/src/modal_ops.rs`, via the shift-honoring solve paths
     /// (leaves γ #7260 and δ #7261).  Minted here unemitted by leaf α (#7258) so
@@ -3989,12 +4053,14 @@ pub enum DiagnosticCode {
     FeaSingularStiffness,
 
     /// Origin: `crates/reify-eval/src/compute_targets/fea_diagnostics.rs`
-    /// (task 2929). Emitted when the CG solver reaches its iteration limit
-    /// without converging. The result is returned but may be inaccurate.
+    /// (task 8244). Emitted when an elastic-static conjugate-gradient solve
+    /// uses its whole `ElasticOptions.max_iter` cap without its relative
+    /// residual reaching `ElasticOptions.cg_tolerance`. Error severity: the
+    /// solve fails, `ComputeOutcome::Failed`, and no result is returned.
     ///
-    /// The PRD-prose mnemonic for this code is `W_FEA_NON_CONVERGENCE`
+    /// The PRD-prose mnemonic for this code is `E_FEA_CG_CAP_EXHAUSTED`
     /// (severity convention: `W_*` → Warning, `E_*` → Error).
-    FeaNonConvergence,
+    FeaCgCapExhausted,
 
     /// Origin: `crates/reify-eval/src/compute_targets/fea_diagnostics.rs`
     /// (task 2929). Emitted when no loads are applied to the model (all
@@ -4832,6 +4898,26 @@ pub enum DiagnosticCode {
     /// (illustrative, per `docs/prds/v0_6/data-carrying-enums.md` §11 Q1 —
     /// codes are tactical; this one is additive to the three illustrative codes).
     VariantDuplicateField,
+    /// Origin: `crates/reify-compiler/src/variant_construct.rs` — brace-form
+    ///          variant-head resolution under a binding annotation (task #8879).
+    /// Severity: `Error` (set at the construction site in the variant checker).
+    ///
+    /// Emitted when a brace-form variant construction `Variant { ... }` is the
+    /// value of a binding whose annotation names an enum that does not declare
+    /// the variant, e.g. `let p : A = W { x: 1mm }` where only `B` declares
+    /// `W`. The annotation decides the enum, so the construction is rejected
+    /// rather than silently building a different enum that happens to declare
+    /// the variant. The construction is poisoned, so the binding site reports
+    /// no second type mismatch.
+    /// Canonical message form:
+    /// `"variant '<variant>' is not declared by enum '<enum>', the binding's annotated type"`.
+    ///
+    /// See also: `VariantMissingField`, `VariantUnknownField`,
+    /// `VariantPayloadType`, and `VariantDuplicateField` (the construction
+    /// field-set / type checks, which run once the head has resolved).
+    ///
+    /// The PRD-prose mnemonic for this code is `E_VARIANT_NOT_IN_ANNOTATED_ENUM`.
+    VariantNotInAnnotatedEnum,
     /// Origin: `crates/reify-compiler/src/expr.rs` — named-field enum-variant
     ///          match pattern field-set check (task ε #3944).
     /// Severity: `Error` (set at the match-arm site in the pattern compiler).
@@ -5727,6 +5813,34 @@ pub enum DiagnosticCode {
     /// Severity: Error.
     ConnectEndNotAPlace,
     /// Origin: the second output, `reify-eval-source`
+    /// (docs/prds/instances-on-the-core.md, section 5.2; section 15 item 7).
+    ///
+    /// Emitted when an end of a `connect` written in a sub's braces is
+    /// reached through the writer, `self`: it is then a port of a sibling of
+    /// the sub or of the writer, not of the sub's instance or of one of its
+    /// subs or elements.
+    ///
+    /// Canonical message: ``"a connect written in the braces of `<sub>` must
+    /// join ports of `<sub>` or of its subs or elements; `<end>` is reached
+    /// through `self`; write the connect in `<Parent>`"``.
+    ///
+    /// Severity: Error.
+    ConnectEndOutsideDeclarer,
+    /// Origin: the second output, `reify-eval-source`
+    /// (docs/prds/instances-on-the-core.md, section 5.2; design decision 9).
+    ///
+    /// Emitted when an end of a `connect` names a place, or a member of one,
+    /// that is not a port: a sub or element written without its port, a
+    /// member of a port, or a member of a sub's definition that is not a
+    /// port. An end rooted at a value held in a cell is
+    /// `ConnectEndNotAPlace`.
+    ///
+    /// Canonical message: ``"a connect end must be a port of this instance or of
+    /// one of its subs or elements; `<end>` is <what it is>, not a port"``.
+    ///
+    /// Severity: Error.
+    ConnectEndNotAPort,
+    /// Origin: the second output, `reify-eval-source`
     /// (docs/prds/instances-on-the-core.md, section 5.7).
     ///
     /// Emitted when a guard's condition reads the very member it guards. A
@@ -5763,6 +5877,21 @@ pub enum DiagnosticCode {
     ///
     /// Severity: Error.
     OneNameDifferentMemberKinds,
+    /// Origin: the second output, `reify-eval-source`
+    /// (docs/prds/instances-on-the-core.md, section 5.7; rule E; Leo's ruling
+    /// esc-10648-3).
+    ///
+    /// Emitted when one name is declared twice in the same context: in one
+    /// guarded block, under guards whose conditions are the same expression
+    /// once compiled (for nested guards, the whole chain), or with no guard.
+    /// Declarations under different conditions compile, and rule E answers
+    /// which is present at run time.
+    ///
+    /// Canonical message: ``"`<name>` is declared twice under the same guards;
+    /// declare it once, or under guards whose conditions differ"``.
+    ///
+    /// Severity: Error.
+    OneNameDeclaredTwiceInOneContext,
     /// Origin: the second output, `reify-eval-source`
     /// (docs/prds/instances-on-the-core.md, section 5.7; design decision 10).
     ///
@@ -8087,6 +8216,33 @@ mod tests {
     fn diagnostic_code_modal_option_unsupported_serde_pascal_case() {
         let s = serde_json::to_string(&DiagnosticCode::ModalOptionUnsupported).unwrap();
         assert_eq!(s, "\"ModalOptionUnsupported\"");
+    }
+
+    // --- ParamNotHonored / ParamNotApplicable (task #7079, INV-PD-1) ---
+    // Pairs with `reify_ir::honored_set` (ParamNotHonored::to_error /
+    // ParamNotApplicable::to_warning). Severity and Debug are not asserted,
+    // for the reasons the shift-variants block below records.
+
+    #[test]
+    fn diagnostic_code_param_codes_with_code_round_trip() {
+        let e = Diagnostic::error("x").with_code(DiagnosticCode::ParamNotHonored);
+        assert_eq!(e.code, Some(DiagnosticCode::ParamNotHonored));
+        let w = Diagnostic::warning("x").with_code(DiagnosticCode::ParamNotApplicable);
+        assert_eq!(w.code, Some(DiagnosticCode::ParamNotApplicable));
+    }
+
+    #[cfg(feature = "serde")]
+    #[test]
+    fn diagnostic_code_param_not_honored_serde_pascal_case() {
+        let s = serde_json::to_string(&DiagnosticCode::ParamNotHonored).unwrap();
+        assert_eq!(s, "\"ParamNotHonored\"");
+    }
+
+    #[cfg(feature = "serde")]
+    #[test]
+    fn diagnostic_code_param_not_applicable_serde_pascal_case() {
+        let s = serde_json::to_string(&DiagnosticCode::ParamNotApplicable).unwrap();
+        assert_eq!(s, "\"ParamNotApplicable\"");
     }
 
     // --- §5.3/§5.4 shift-invert DiagnosticCode tests (task α, #7258) ---

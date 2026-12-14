@@ -775,7 +775,9 @@ impl QueryKey {
             GeometryQuery::Volume(id) => QueryKey::Volume(*id),
             GeometryQuery::SurfaceArea(id) => QueryKey::SurfaceArea(*id),
             GeometryQuery::Centroid(id) => QueryKey::Centroid(*id),
-            GeometryQuery::BoundingBox(id) => QueryKey::BoundingBox(*id),
+            GeometryQuery::BoundingBox(id) | GeometryQuery::ConservativeBoundingBox(id) => {
+                QueryKey::BoundingBox(*id)
+            }
             GeometryQuery::Distance { from, to } => {
                 let (lo, hi) = normalize_distance_pair(*from, *to);
                 QueryKey::Distance { from: lo, to: hi }
@@ -1188,7 +1190,9 @@ impl MockGeometryKernel {
         self
     }
 
-    /// Configure a BoundingBox query result for a specific handle.
+    /// Configure a BoundingBox query result for a specific handle. The same
+    /// staging answers `ConservativeBoundingBox`: a staged box carries no
+    /// tolerance inflation, so the two queries coincide.
     pub fn with_bbox_result(mut self, handle: GeometryHandleId, value: Value) -> Self {
         self.seed_query(QueryKey::BoundingBox(handle), value);
         self
@@ -3728,30 +3732,25 @@ mod tests {
                 size_z: Value::length(0.05),
             })
             .unwrap();
-        let plane = kernel
-            .execute(&GeometryOp::Box {
-                size_x: Value::length(1.0),
-                size_y: Value::length(1.0),
-                size_z: Value::length(0.001),
-            })
-            .unwrap();
 
         let handle = kernel
             .execute(&GeometryOp::Draft {
                 target: target.id,
                 faces: vec![],
                 angle: Value::angle(0.05),
-                plane: plane.id,
+                plane_origin: [0.0, 0.0, -0.025],
+                plane_normal: [0.0, 0.0, 1.0],
             })
             .unwrap();
 
-        assert_eq!(handle.id, GeometryHandleId(3));
-        match &kernel.operations()[2].op {
+        assert_eq!(handle.id, GeometryHandleId(2));
+        match &kernel.operations()[1].op {
             GeometryOp::Draft {
                 target,
                 faces,
                 angle,
-                plane,
+                plane_origin,
+                plane_normal,
             } => {
                 assert_eq!(*target, GeometryHandleId(1));
                 assert!(faces.is_empty(), "expected empty faces for back-compat draft");
@@ -3764,7 +3763,8 @@ mod tests {
                      reify-eval's modify_draft), so for a bare .ri literal it still \
                      emits Value::Real today"
                 );
-                assert_eq!(*plane, GeometryHandleId(2));
+                assert_eq!(*plane_origin, [0.0, 0.0, -0.025]);
+                assert_eq!(*plane_normal, [0.0, 0.0, 1.0]);
             }
             other => panic!("expected Draft, got {:?}", other),
         }

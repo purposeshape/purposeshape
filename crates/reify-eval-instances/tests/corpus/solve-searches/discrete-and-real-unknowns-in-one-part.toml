@@ -1,0 +1,33 @@
+tests = '''a boolean and a real unknown tied by one constraint are one part, and a written objective chooses both.'''
+rule = '''specification 1 ("Link" and "Part"; ruled for the split by absence, 2026-12-10, "2-4 LGTM"), 2.2, "Second", case 1 ("the terms of the objectives written in the owner's own definition"; ruled, 2026-12-09, "Its own design, soon (Recommended)") and 2.3. Derivation: `constraint[0]` reads both `up` and `t`, so it is a link and they are one part. With `up` true every `t` from 3 to 10 fits; with `up` false every `t` from 5 to 10. `minimize t` makes (true, 3) better than every other fitting candidate, so there is one best candidate and both unknowns are decided.'''
+provenance = '''solve catalogue (docs/prds/solve-on-the-core.corpus.md), `discrete-and-real-unknowns-in-one-part`, from the tracked fixture `tests/prd-gate/fixtures/discrete_mixed.ri` (its definition kept, the `module` line dropped); the plan's 5.12, row "Discrete and real unknowns in one part" (leaf ξ). Turned into this file by the solve plan's leaf α (#11834).'''
+needs = ["measure", "reference", "objective", "discrete-search", "real-search", "mixed-search"]
+answer_basis = '''FOLLOWS.'''
+today = '''`crates/reify-eval/tests/harness_engine/discrete_mixed_e2e.rs::discrete_mixed_resolves_up_true_with_t_resolved` pins `up` true and `t` within 3 to 10 ("`t`'s exact value is not asserted: the inner continuous solve owns it"); `::discrete_mixed_resolves_identically_across_evals` pins two evaluations bit-identical.'''
+note = '''Existing entry: none (the fixture is outside the corpus). Parse: the definition uses the fixture's keyword `structure`, without `def`.'''
+candidates_line = { holds = "no-real-valued", text = '''no: real-valued (`t` is `minimize` at a bound; `up` is listed exhaustively). Illustrative: `DCM4.up`: true, false; `DCM4.t`: 3.0, 5.0, 10.0.''' }
+
+[[candidates.unknown]]
+path = "DCM4.up"
+values = ["true", "false"]
+
+[[candidates.unknown]]
+path = "DCM4.t"
+values = ["3.0", "5.0", "10.0"]
+
+[[expect]]
+path = "DCM4.up"
+decision = { word = "decided", value = "true" }
+
+[[expect]]
+path = "DCM4.t"
+decision = { word = "decided", value = "3" }
+as_written = '''3 (decided); with the searches, within the tolerance the search states'''
+
+[[expect]]
+path = "DCM4/constraint[0]"
+verdict = "satisfied"
+
+[[expect]]
+path = "DCM4/constraint[1]"
+verdict = "satisfied"

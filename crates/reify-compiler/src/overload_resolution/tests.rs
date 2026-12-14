@@ -867,10 +867,12 @@ fn overload_non_generic_concrete_fn_still_requires_exact_match() {
 }
 
 /// Regression lock (task #4038 δ, esc-4038-2): the CHAINED
-/// `fallback(or_else(parse_length_r(x), parse_length_r(y)), dflt)` case.
+/// `fallback(or_else(parse_length_r(x), parse_length_r(y)), dflt)` case, as it
+/// typed while parse_length_r was registered headless, until #8021 registered
+/// it as `Result<Length, String>`. The test builds that leaky type by hand.
 ///
 /// `or_else<T,E>(Result<T,E>, Result<T,E>)` over two headless-`Enum("Result")`
-/// subjects binds neither `T` nor `E`, so its result type leaks out as
+/// subjects bound neither `T` nor `E`, so its result type leaked out as
 /// `Applied{"Result", [TypeParam("T"), TypeParam("E")]}` (a HEADED type
 /// carrying nested type-params). That leaky arg then flows into the outer
 /// `fallback(...)` overload set — `fallback<T>(Option<T>, T)` and
@@ -1149,6 +1151,40 @@ fn overload_bare_placeholder_arg_rejects_a_concrete_candidate() {
             OverloadResolution::Resolved(_)
         ),
         "a generic h<T>(x: T) admits a placeholder arg on the param side"
+    );
+}
+
+// ── γ #8015 (PRD generic-enum-type-arg-retention §4 step 5): tier 1 ─────
+// Eval twin in crates/reify-expr/tests/find_matching_compiled_function_tests.rs.
+
+/// Tier 1 (EXACT) treats an R1 placeholder slot as unknown: a concrete
+/// `f(r: Result<Length, String>)` is an exact match for a `Result<Length, ?E>`
+/// arg, so it beats the generic `f<T>(x: T)` that the head tier would pick. A
+/// concrete mismatch beside the placeholder never selects the concrete candidate.
+#[test]
+fn exact_tier_placeholder_arg_prefers_concrete_overload_over_generic() {
+    let force = Type::Scalar {
+        dimension: DimensionVector::FORCE,
+    };
+    let fns = vec![
+        make_fn("f", vec![("r", res(Type::length(), Type::String))]),
+        make_generic_fn("f", vec![("x", tp("T"))], &["T"], tp("T")),
+    ];
+    match resolve_function_overload("f", &[res(Type::length(), ph("E"))], &fns) {
+        OverloadResolution::Resolved(matched) => assert!(
+            matched.type_params.is_empty(),
+            "Result<Length, ?E> must resolve to the concrete overload by exact match, \
+             got the generic one"
+        ),
+        _ => panic!("Result<Length, ?E> must resolve to the concrete overload"),
+    }
+    // The concrete candidate fails tier 3 (Length is not Force inside
+    // `heads_unifiable`), so the generic is the only survivor.
+    let near_miss = resolve_function_overload("f", &[res(force, ph("E"))], &fns);
+    assert!(
+        matches!(&near_miss, OverloadResolution::Resolved(m) if !m.type_params.is_empty()),
+        "Result<Force, ?E> must resolve to the generic f<T>(T), not to the concrete \
+         Result<Length, String> overload, and not to NoMatch or Ambiguous"
     );
 }
 

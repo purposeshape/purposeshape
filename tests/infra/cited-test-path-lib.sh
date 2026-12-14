@@ -272,8 +272,8 @@ cited_test_path_fingerprint() {
 # cited_test_path_baseline_path
 #
 # Honors REIFY_CITED_TEST_PATH_BASELINE so the ratchet scenarios can drive
-# fixture baselines without ever mutating the committed one — the
-# harness_layout_baseline_path convention.
+# fixture baselines without ever mutating the committed one — the convention
+# the retired harness-layout baseline followed.
 # ---------------------------------------------------------------------------
 cited_test_path_baseline_path() {
     printf '%s\n' \
@@ -285,7 +285,7 @@ cited_test_path_baseline_path() {
 #
 # THE single definition of "a data row of the baseline": every line that is
 # neither a comment (^\s*#) nor blank. Same stripping style as
-# run-all-classification-lib.sh and harness-layout-lib.sh.
+# run-all-classification-lib.sh.
 #
 # A MISSING baseline prints nothing and returns 0 (each caller decides what
 # that means); an UNREADABLE one returns grep's error status (>= 2), never a

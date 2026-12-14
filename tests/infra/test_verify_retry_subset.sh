@@ -426,15 +426,15 @@ assert "merge attempt-0: sidecar stamp index > run_all.sh index (still after the
 # ORDER (derived from the plan's own grep -n indices, never hardcoded — that
 # order IS the property under test), and replays it in a sandbox CWD through a
 # minimal first-failure-exit loop mirroring the real executor's per-command
-# dispatch (verify.sh:2442-2480), with the nextest line substituted by `false` as
+# dispatch (scripts/reify_verify/execute.py::_run_plan), with the nextest line substituted by `false` as
 # a simulated RED test pole. This proves the pin is USABLE after a red pole, not
 # merely early; the last two asserts close the loop on the user-observable signal
 # by feeding the red-written pin back through the real, UNMODIFIED drift guard.
 # At base the order is [nextest, stamp], so the replay hits `false` first and
 # never reaches the stamp — RED structurally, not cosmetically.
 # Fixture choices that are not self-evident:
-#  - bare `eval` stands in for the executor's `reaper_run_in_pgroup` (which it
-#    reserves for all but `_VERIFY_NODE_BG_PID` lines): the stamp is a
+#  - bare `eval` stands in for the executor's per-step session spawn
+#    (scripts/reify_verify/stepproc.py::spawn): the stamp is a
 #    side-effect-only file write with no process-group semantics to exercise.
 #  - GIT_DIR points at this worktree's real gitdir so the replayed `git rev-parse
 #    HEAD:` returns the REAL tree OID (not the `|| echo unknown` sentinel) from a

@@ -1,0 +1,3 @@
+structure def Text { param s : String = auto   constraint s == "acme" }
+structure def Material { param density : Real = 7850.0 }
+structure def Part { param mat : Material = auto   let known = determined(mat) }

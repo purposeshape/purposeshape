@@ -8,7 +8,8 @@ use reify_core::{
 };
 use reify_ir::{CompiledExpr, CompiledExprKind, Value};
 
-use crate::entity::satisfies_trait_bound;
+use crate::trait_bounds::satisfies_trait_bound;
+use crate::type_arg_bounds::{BuiltinBinding, TypeArgBoundRegistries, type_arg_bound_violations};
 use crate::types::{
     CompiledTrait, CompiledTypeAlias, DefaultKind, RequirementKind, TopologyTemplate,
 };
@@ -97,6 +98,16 @@ thread_local! {
     /// resolution rejected the mismatched pair — a warning-to-error regression on
     /// previously-valid modules (esc-5429-1).
     static RESOLUTION_SHADOWING_ENUM_NAMES: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
+
+    /// Ambient set of the module's own GENERIC enum names, installed by the same
+    /// [`LocalEnumShadowScope`] as [`RESOLUTION_SHADOWING_ENUM_NAMES`] and read
+    /// only by [`convert_type_params`]. A type-parameter default naming one keeps
+    /// the `StructureRef` fallback: a bare `Type::Enum` would fill none of the
+    /// enum's defaults and check no arity, so a declaration whose direct spelling
+    /// is rejected would pass silently (#6399). Lowering such a default through
+    /// the full resolver is #5994's.
+    static RESOLUTION_GENERIC_LOCAL_ENUM_NAMES: RefCell<HashSet<String>> =
+        RefCell::new(HashSet::new());
 
     /// The enums the module being compiled knows the type of but may not
     /// spell: a direct import's non-pub enums (resolution-unification D-5).
@@ -196,18 +207,36 @@ fn resolve_ambient_bare_enum(
 /// `lib.rs::compile_with_prelude_context_checked_with_config`, which wraps the
 /// whole phase sequence so every phase agrees on the name. Build the set with
 /// `compile_builder::enums_phase::build_local_enum_shadow_set` (the single source
-/// of truth for its two membership rules) rather than inlining the filter.
+/// of truth for its membership rules) rather than inlining the filter.
+///
+/// It also installs [`RESOLUTION_GENERIC_LOCAL_ENUM_NAMES`]: [`Self::new`] installs
+/// it empty, for a region that lowers no type-parameter head;
+/// [`Self::with_generic_enums`] installs the module's generic enums, for a module's
+/// phase sequence.
 ///
 /// Contract pinned by `tests::shadow_scope_restores_prior_set_on_drop`.
 pub(crate) struct LocalEnumShadowScope {
     prev: HashSet<String>,
+    prev_generic: HashSet<String>,
 }
 
 impl LocalEnumShadowScope {
     pub(crate) fn new(enum_names: HashSet<String>) -> Self {
+        Self::with_generic_enums(enum_names, HashSet::new())
+    }
+
+    /// Installs `enum_names` as the shadow set and `generic_enum_names` (built by
+    /// `compile_builder::enums_phase::build_generic_local_enum_set`) as the
+    /// module's generic enums.
+    pub(crate) fn with_generic_enums(
+        enum_names: HashSet<String>,
+        generic_enum_names: HashSet<String>,
+    ) -> Self {
         let prev = RESOLUTION_SHADOWING_ENUM_NAMES
             .with(|s| std::mem::replace(&mut *s.borrow_mut(), enum_names));
-        LocalEnumShadowScope { prev }
+        let prev_generic = RESOLUTION_GENERIC_LOCAL_ENUM_NAMES
+            .with(|s| std::mem::replace(&mut *s.borrow_mut(), generic_enum_names));
+        LocalEnumShadowScope { prev, prev_generic }
     }
 }
 
@@ -215,7 +244,17 @@ impl Drop for LocalEnumShadowScope {
     fn drop(&mut self) {
         let prev = std::mem::take(&mut self.prev);
         RESOLUTION_SHADOWING_ENUM_NAMES.with(|s| *s.borrow_mut() = prev);
+        let prev_generic = std::mem::take(&mut self.prev_generic);
+        RESOLUTION_GENERIC_LOCAL_ENUM_NAMES.with(|s| *s.borrow_mut() = prev_generic);
     }
+}
+
+/// Whether a module-local enum shadows `name` in the [`LocalEnumShadowScope`]
+/// installed now; `false` outside one. The one reader of
+/// [`RESOLUTION_SHADOWING_ENUM_NAMES`]: the resolver override and conformance's
+/// shadowed-obligation check ask through here, so both see the same set.
+pub(crate) fn is_shadowing_enum_name(name: &str) -> bool {
+    RESOLUTION_SHADOWING_ENUM_NAMES.with(|s| s.borrow().contains(name))
 }
 
 thread_local! {
@@ -2112,6 +2151,13 @@ pub(crate) fn resolve_type_expr_with_aliases(
     )
 }
 
+/// Whether `name<type_args>` is a bare name in the module's local-enum shadow
+/// set: the membership half of step 4 of [`resolve_entity_name_with_shadowing`],
+/// whose doc says why each conjunct exists.
+fn names_shadowing_local_enum(name: &str, type_args: &[reify_ast::TypeExpr]) -> bool {
+    type_args.is_empty() && is_shadowing_enum_name(name)
+}
+
 /// Resolve a type NAME against all four entity namespaces, applying the
 /// local-enum shadowing precedence.
 ///
@@ -2331,10 +2377,7 @@ fn resolve_entity_name_with_shadowing(
         structure_names,
         trait_names,
     ) {
-        if type_args.is_empty()
-            && matches!(ty, Type::StructureRef(_))
-            && RESOLUTION_SHADOWING_ENUM_NAMES.with(|s| s.borrow().contains(name))
-        {
+        if matches!(ty, Type::StructureRef(_)) && names_shadowing_local_enum(name, type_args) {
             return Some(
                 resolve_ambient_bare_enum(name, diagnostics, span)
                     .unwrap_or_else(|| Type::Enum(name.to_string())),
@@ -4739,6 +4782,26 @@ pub(crate) fn resolve_alias_dfs(
     resolving.remove(name);
 }
 
+/// The lowering of a type-parameter default naming no builtin: the module-local
+/// enum when the shadow set holds the bare name, the enum is not generic (see
+/// [`RESOLUTION_GENERIC_LOCAL_ENUM_NAMES`]) and no sibling parameter in `params`
+/// takes the name (a type parameter outranks the shadow, as in the resolver),
+/// else a `StructureRef`.
+fn non_builtin_default(
+    name: &str,
+    type_args: &[reify_ast::TypeExpr],
+    params: &[reify_ast::TypeParamDecl],
+) -> Type {
+    let is_sibling = params.iter().any(|p| p.name == name);
+    let is_generic_local_enum =
+        RESOLUTION_GENERIC_LOCAL_ENUM_NAMES.with(|s| s.borrow().contains(name));
+    if !is_sibling && !is_generic_local_enum && names_shadowing_local_enum(name, type_args) {
+        Type::Enum(name.to_string())
+    } else {
+        Type::StructureRef(name.to_string())
+    }
+}
+
 /// Convert parsed TypeParamDecl to compiled TypeParam structs.
 pub(crate) fn convert_type_params(decls: &[reify_ast::TypeParamDecl]) -> Vec<reify_ir::TypeParam> {
     decls
@@ -4754,15 +4817,18 @@ pub(crate) fn convert_type_params(decls: &[reify_ast::TypeParamDecl]) -> Vec<rei
                     },
                 })
                 .collect();
-            // Resolve defaults: try builtin types first, then preserve
-            // structure names as StructureRef (concrete names, not type variables).
+            // Resolve a named default: a builtin type first; then a bare
+            // non-generic module-local enum from the shadow set, unless a sibling
+            // type parameter has that name; else a StructureRef (a concrete name,
+            // not a type variable). Lowering through the full resolver is #5994's.
             // DimensionalOp/IntegerLiteral/Auto cannot appear as type-parameter defaults —
             // the grammar restricts those to type_arg_list slots, so those arms are unreachable.
             // QualifiedAssoc defaults (e.g. `T = Beam::Material`) are valid grammar but
             // resolution to a concrete Type is deferred to task ιₑ; they produce None here.
             let default = d.default.as_ref().and_then(|te| match &te.kind {
-                reify_ast::TypeExprKind::Named { name, .. } => Some(
-                    resolve_type_name(name).unwrap_or_else(|| Type::StructureRef(name.clone())),
+                reify_ast::TypeExprKind::Named { name, type_args } => Some(
+                    resolve_type_name(name)
+                        .unwrap_or_else(|| non_builtin_default(name, type_args, decls)),
                 ),
                 reify_ast::TypeExprKind::DimensionalOp { .. } => {
                     unreachable!(
@@ -4904,24 +4970,28 @@ pub(crate) fn walk_type_for_applied<'a>(ty: &'a Type, f: &mut impl FnMut(&'a str
 /// so that bound checking proceeds even when arity is wrong (reporting both kinds of
 /// error independently).  For each (arg, type_param) pair:
 ///
-/// - Skips `Type::TypeParam(_)` args — bounds are enforced at the concrete
-///   instantiation site (mirrors `check_type_param_bounds`, entity.rs:3897).
-/// - Skips non-named/builtin args where `as_name()` returns `None` — they cannot
-///   violate a structure-trait bound.
-/// - For each bound declared on the type parameter, calls `satisfies_trait_bound`
-///   (entity.rs:3937) with the arg structure's `trait_bounds`; a false result
-///   pushes `DiagnosticCode::TypeArgBound`.
+/// - The arg is judged by the shared `type_arg_bound_violations`: forwarded type
+///   params are skipped, a user-declared type must declare conformance to every
+///   bound, and a builtin type is rejected against every bound that names a
+///   trait unless `binding` says it may be a placeholder.
+/// - This site adds `DiagnosticCode::TypeArgBound` to each resulting diagnostic.
+///
+/// The caller walks every value cell, so an un-annotated `let` reaches here with
+/// an inferred `cell_type`, and `binding` comes from `value_cell_builtin_binding`.
+/// `let c = couple(a, 2.0)` with `a : Axis` types to `Coupling<Axis>`, and that
+/// `Axis` is a real violation. `let h = mk(box(..))` through a generic `mk` can
+/// type to `Holder<Real>`, where `Real` is the geometry placeholder.
 ///
 /// PRD mnemonic: E_TYPE_ARG_ARITY / E_TYPE_ARG_BOUND.
 pub(crate) fn check_applied_type_arg_bounds(
     name: &str,
     args: &[Type],
-    template_registry: &HashMap<String, &TopologyTemplate>,
-    trait_registry: &HashMap<String, &CompiledTrait>,
+    binding: BuiltinBinding,
+    registries: TypeArgBoundRegistries<'_>,
     diagnostics: &mut Vec<Diagnostic>,
     span: SourceSpan,
 ) {
-    let target = match template_registry.get(name) {
+    let target = match registries.templates.get(name) {
         Some(t) => t,
         None => return, // External / unknown structure — skip without error.
     };
@@ -4955,45 +5025,12 @@ pub(crate) fn check_applied_type_arg_bounds(
 
     // Per-arg bound check — runs over the overlapping prefix even when arity
     // is wrong, so both TypeArgArity and TypeArgBound can be reported.
-    let check_len = args.len().min(target.type_params.len());
-    for i in 0..check_len {
-        let arg = &args[i];
-        let tp = &target.type_params[i];
-
-        // Skip forwarded type-param args — their bounds are enforced at the
-        // concrete instantiation site (mirrors entity.rs:3897).
-        if matches!(arg, Type::TypeParam(_)) {
-            continue;
-        }
-
-        // Skip builtin/non-named args — they cannot violate a structure bound.
-        let arg_name = match arg.as_name() {
-            Some(n) => n,
-            None => continue,
-        };
-
-        let arg_template = template_registry.get(arg_name);
-
-        for bound in &tp.bounds {
-            let bound_name = &bound.trait_ref.name;
-            let satisfied = arg_template.is_some_and(|t| {
-                satisfies_trait_bound(&t.trait_bounds, bound_name, trait_registry)
-            });
-
-            if !satisfied {
-                diagnostics.push(
-                    Diagnostic::error(format!(
-                        "type argument '{}' does not satisfy bound '{}' on type parameter '{}' of '{}'",
-                        arg_name, bound_name, tp.name, name,
-                    ))
-                    .with_code(DiagnosticCode::TypeArgBound)
-                    .with_label(DiagnosticLabel::new(
-                        span,
-                        format!("'{}' does not implement '{}'", arg_name, bound_name),
-                    )),
-                );
-            }
-        }
+    for (arg, tp) in args.iter().zip(&target.type_params) {
+        diagnostics.extend(
+            type_arg_bound_violations(arg, tp, name, binding, registries, span)
+                .into_iter()
+                .map(|d| d.with_code(DiagnosticCode::TypeArgBound)),
+        );
     }
 }
 
@@ -7481,9 +7518,9 @@ mod tests {
             &HashSet::new(),
         );
         assert!(
-            !matches!(result, Some(Type::Enum(_))),
-            "an applied `Result<Length>` must NOT short-circuit to Type::Enum — the \
-             generic-enum Applied path depends on this staying unresolved here; got {result:?}"
+            result.is_none(),
+            "an applied `Result<Length>` must stay unresolved here — the generic-enum \
+             Applied path in entity.rs depends on it; got {result:?}"
         );
 
         // (b) structure-with-args shape: the existing Applied arm still wins.

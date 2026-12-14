@@ -1,0 +1,8 @@
+module nmod
+
+import pmod
+
+pub structure def Outer {
+    sub i = Inner()
+    let got = i.tag
+}

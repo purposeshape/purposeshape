@@ -1,0 +1,7 @@
+module main_cap
+import lib
+
+trait Rigid { }
+
+structure def Bolt : Rigid { }
+structure def Box : Container<Bolt> { }

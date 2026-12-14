@@ -1,12 +1,11 @@
 // enum-shadow-coherence.md fixture: obligation collision, OMITTED member (R2).
-// Same shadowing as shadow_oblig_redeclared.ri but the `appearance` member is
-// omitted, so trait Visual's own prelude-typed default fills the slot.
-// Pre-#5429 AND post-#5429 (probe 2026-08-19/20): 0 diagnostics; Widget.appearance
-// silently lowers to StructureRef("Appearance") — the local enum is ignored,
-// the exact silent conflation #5429 exists to eliminate.
-// Target (task gamma): the same obligation Error as the redeclared form —
-// writing the member out and omitting it must agree.
+// Same shadowing as shadow_oblig_redeclared.ri, but `appearance` is omitted, so
+// trait Visual's own default, typed by the prelude structure, would fill the slot.
+// The import is required for `reify check` to reach conformance.
+// Expected observation pinned by crates/reify-compiler/tests/harness_langcore/shadowed_obligation_tests.rs.
 module shadow_oblig_omitted
+
+import std.materials.appearance
 
 enum Appearance { Matte, Glossy }
 

@@ -254,7 +254,7 @@ enum_with_all! {
         /// [`Severity::High`](crate::Severity::High):
         ///
         /// - **Omission lane** — a `*_NAMES` registry entry in
-        ///   `crates/reify-compiler/src/units.rs` that is not documented in any
+        ///   `crates/reify-compiler/src/builtin_families.rs` that is not documented in any
         ///   chunk, not marked `// pdoccover:allow — <reason>`, and not ledgered
         ///   as a bare-name row → `undocumented-name:`. Ratchet-honesty sibling:
         ///   `stale-allow-entry:` (an allow-marked name that IS documented).

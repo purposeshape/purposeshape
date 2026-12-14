@@ -286,7 +286,7 @@ struct Rerun {
 impl Rerun {
     fn start(first: First<'_>, path: Path, transcript: Transcript, kind: &dyn ErasedKind) -> Self {
         let content = Content::of_deterministic(first.outcome, kind, first.key);
-        let mailbox = Arc::new(Mailbox::new());
+        let mailbox = Arc::new(Mailbox::new(None));
         let body = kind.start(Cx::new(Arc::clone(&mailbox), Cancel::default()));
         Self {
             node: first.node,

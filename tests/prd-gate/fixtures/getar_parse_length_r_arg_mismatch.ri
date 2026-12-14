@@ -1,0 +1,28 @@
+module getar_parse_length_r_arg_mismatch
+
+import std.result
+import std.si_units
+
+// PRD `docs/prds/v0_6/generic-enum-type-arg-retention.md` §7 B13 — leaf η
+// (#8021) RED before-image. MEASURED 2026-12-14 with target/debug/reify built
+// 2026-12-14 from main 97646229d9:
+//   `reify check` EXIT 0, "All constraints satisfied.";
+//   `reify eval`  EXIT 0, prints `W.r = Result::Ok { value: 0.003 m }`.
+// `r` is declared `Result<Force, String>` and initialised from
+// `parse_length_r`, which yields a Length. It was silent because
+// `parse_length_r` was registered as the bare `Enum("Result")`
+// (crates/reify-builtins/src/registry.rs), and γ's `enum_types_compatible`
+// D-3 tolerance (crates/reify-compiler/src/type_compat.rs) matches a bare
+// enum by name alone.
+//
+// AFTER η, MEASURED 2026-12-14 with target/debug/reify built 2026-12-14 from
+// task/8021 at its step-3 commit, "feat(8021 step-3): register parse_length_r
+// as Result<Length, String>" (base main 97646229d9):
+//   `reify check` EXIT 1 and `reify eval` EXIT 1, each printing the
+//   ArgTypeMismatch
+//   error: argument 'r' has type 'Result<Scalar[m], String>' but param 'r'
+//   requires type 'Result<Scalar[m·kg·s^-2], String>'
+
+structure def W {
+    param r : Result<Force, String> = parse_length_r("3mm")
+}

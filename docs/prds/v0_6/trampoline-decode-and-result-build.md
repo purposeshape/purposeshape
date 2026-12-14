@@ -228,6 +228,7 @@ Invariants:
   - `registry-free-literal` fell from 16 to 11. `modal_ops` keeps only the `DisplacementTimeHistory` literal, which is not ζ's.
   - `modal-silent-zero` fell from 3 to 2: free vibration's `participation_mass` lost its `unwrap_or(0.0)`. The two left are the transient readers' per-node `[0.0; 3]` index fallbacks.
   - `decoded-param-read-modal-options-damping` and `-boundary-conditions` fell from 2 to 1 and are held there (target = baseline). The one remaining spelling is `build_modal_result`'s own `ModalResult` key write, which is permanent. The builder file stays counted, so a `ModalOptions` read added there still reds the row.
+  - **[Amended by result-field vacuity α #7099, 2026-12-14]** `decoded-param-read-modal-options-damping` and `-boundary-conditions` now hold at 3 (target = baseline). The two added spellings in each row are field labels, one in each `ModalResult` producer's `FieldDispositionDeclaration` in `compute_targets/modal_result.rs` (`modal::free_vibration` and `modal::mechanism_modal`): they name the result fields that echo `ModalOptions`, and are not reads of it. The builder file stays counted, so a `ModalOptions` read added there still reds the row.
 
 **[Amended by ε #8690, 2026-12-07]** The landed shape of the `ElasticResult` builder, for #5961, #7101, goal-oriented γ #7453 and S16 to build on.
 

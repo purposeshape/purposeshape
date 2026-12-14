@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # scripts/cpu-admit.sh — shared PSI-admission core for Reify.
 #
-# Designed to be sourced by verify.sh (psi_gate / compile_gate wrappers) AND
-# directly executable as `cpu-admit.sh <mode>` (agent cargo shim β and tests).
+# Sourced by verify's psi-gate and compile-gate through
+# scripts/reify_verify/admission.py::CPU_ADMIT (a bashcall that sources this
+# file and calls cpu_admit), AND directly executable as `cpu-admit.sh <mode>`
+# (agent cargo shim β and tests).
 # Structure mirrors scripts/lib_test_semaphore.sh: source-guard + function defs
 # + main-guard.
 #
@@ -11,6 +13,11 @@
 #       Parse avg10 from a /proc/pressure/cpu-formatted file.  Echoes the
 #       numeric string (e.g. "42.50") on success; echoes "" on any error.
 #       Moved verbatim from verify.sh _psi_read_avg10.
+#
+#   cpu_admit_resolve_psi_path <configured>
+#       Echoes the pressure file to read for a configured PSI source.  Any
+#       value but the sentinel @own-slice is echoed unchanged; see the
+#       function's own comment for the sentinel.
 #
 #   cpu_admit <mode>
 #       Unified PSI-admission gate.  mode must be 'admit' or 'requeue'.
@@ -29,7 +36,9 @@
 #                          meaningful only in requeue mode (with a non-empty _ca_clock_reason);
 #                          requeue's deadline is otherwise numeric.
 #   _ca_poll               recheck interval in seconds (clamped to >= 1 internally)
-#   _ca_proc_path          PSI source path (typically /proc/pressure/cpu)
+#   _ca_proc_path          PSI source path (typically /proc/pressure/cpu), or the
+#                          sentinel @own-slice, resolved once per call by
+#                          cpu_admit_resolve_psi_path
 #   _ca_disable            set to "1" for total bypass (no dispatch touch, no wait)
 #   _ca_window             min seconds between dispatches (empty = no window check)
 #   _ca_dispatch           dispatch coordination file path (empty = no coordination)
@@ -79,7 +88,13 @@
 #                                       inoperative for admit except as the fallback value
 #                                       substituted by the reason-less "unlimited" guard
 #   REIFY_CPU_ADMIT_POLL               recheck interval in seconds (default 5)
-#   REIFY_CPU_ADMIT_PROC_PATH          PSI source (default /proc/pressure/cpu)
+#   REIFY_CPU_ADMIT_PROC_PATH          PSI source (default /proc/pressure/cpu): a
+#                                       pressure file, or @own-slice for this process's
+#                                       project-slice cpu.pressure (host file + one
+#                                       WARNING when there is none)
+#   REIFY_OWN_SLICE_FS_ROOT            testability seam: a fake filesystem root that
+#                                       prefixes every file @own-slice reads (default
+#                                       empty = the real root); ignored for explicit paths
 #   REIFY_CPU_ADMIT_DISABLE            set to 1 for total bypass (break-glass)
 #   REIFY_CPU_ADMIT_MEM_PROC_PATH      memory PSI source (default /proc/pressure/memory)
 #   REIFY_CPU_ADMIT_MEM_FULL_THRESHOLD memfull avg10 ceiling (default 10; memory
@@ -95,7 +110,7 @@ _REIFY_CPU_ADMIT_SH_SOURCED=1
 
 # Source the shared clock-stop emitter (clock_emit_stop/heartbeat/start).
 # CWD-independent via BASH_SOURCE resolution — mirrors lib_slot_acquire.sh's idiom.
-# Guarded existence check mirrors verify.sh's lib_test_semaphore.sh sourcing: a
+# Guarded existence check mirrors lib_slot_acquire.sh's guarded sourcing of the same lib: a
 # missing/mislocated lib surfaces a directed error, not a cryptic `source: No such file`.
 _ca_clock_lib="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib_clock_stop.sh"
 if [ ! -f "$_ca_clock_lib" ]; then
@@ -122,6 +137,64 @@ cpu_admit_read_avg10() {
             if ($i ~ /^avg10=/) { v=$i; sub(/^avg10=/, "", v); print v; exit }
         }
     }' "$1" 2>/dev/null || echo ""
+}
+
+# ---------------------------------------------------------------------------
+# cpu_admit_resolve_psi_path <configured>
+# Echoes the pressure file a configured PSI source names.  Anything but the
+# sentinel @own-slice is echoed unchanged.
+#
+# @own-slice is this process's project slice: the `df-*.slice` segment of the
+# `0::` path in /proc/self/cgroup whose predecessor is exactly `df.slice`
+# (rule: dark-factory docs/cgroup-slice-topology.md §How a child finds its
+# project slice; shapes and parity fixtures: dark-factory
+# plans/load-throttle-harmonisation-prd.md §6.3).  Its cpu.pressure under
+# /sys/fs/cgroup is echoed when readable.  Otherwise ONE WARNING goes to
+# stderr and the host /proc/pressure/cpu is echoed.  REIFY_OWN_SLICE_FS_ROOT
+# prefixes all three files.  Called via $(...), so it only echoes.
+# ---------------------------------------------------------------------------
+cpu_admit_resolve_psi_path() {
+    local _configured="$1"
+    if [ "$_configured" != "@own-slice" ]; then
+        printf '%s\n' "$_configured"
+        return 0
+    fi
+    local _root="${REIFY_OWN_SLICE_FS_ROOT:-}"
+    local _cgroup_file="$_root/proc/self/cgroup" _host="$_root/proc/pressure/cpu"
+    local _line _cg_path=""
+    if [ -r "$_cgroup_file" ]; then
+        while IFS= read -r _line || [ -n "$_line" ]; do
+            case "$_line" in
+                0::*) _cg_path="${_line#0::}"; break ;;
+            esac
+        done < "$_cgroup_file"
+    fi
+    local -a _segs=()
+    IFS=/ read -r -a _segs <<< "$_cg_path"
+    local _seg _prev="" _prefix="" _slice=""
+    for _seg in "${_segs[@]}"; do
+        [ -n "$_seg" ] || continue
+        _prefix="$_prefix/$_seg"
+        case "$_seg" in
+            df-*.slice)
+                if [ "$_prev" = "df.slice" ]; then _slice="$_prefix"; break; fi
+                ;;
+        esac
+        _prev="$_seg"
+    done
+    local _slice_file="$_root/sys/fs/cgroup$_slice/cpu.pressure" _reason
+    if [ -z "$_cg_path" ]; then
+        _reason="no 0:: line in $_cgroup_file"
+    elif [ -z "$_slice" ]; then
+        _reason="no df-*.slice under df.slice in the 0:: path $_cg_path"
+    elif [ ! -r "$_slice_file" ]; then
+        _reason="slice file $_slice_file unreadable"
+    else
+        printf '%s\n' "$_slice_file"
+        return 0
+    fi
+    echo "${_ca_log_prefix:-cpu-admit}: WARNING — @own-slice: ${_reason}; reading host $_host" >&2
+    printf '%s\n' "$_host"
 }
 
 # ---------------------------------------------------------------------------
@@ -248,6 +321,14 @@ cpu_admit() {
         fi
         return 0
     fi
+
+    # Resolve the @own-slice sentinel once per call, after the bypasses so
+    # exempt and break-glass runs stay silent and read nothing.  The local
+    # shadows the caller's _ca_proc_path, so the fail-open check, the poll and
+    # _cpu_admit_psi_should_pass (dynamic scope) all read the resolved file.
+    local _ca_configured_proc_path="${_ca_proc_path:-/proc/pressure/cpu}"
+    local _ca_proc_path
+    _ca_proc_path="$(cpu_admit_resolve_psi_path "$_ca_configured_proc_path")"
 
     # (3) Fail-open on missing/unreadable PSI source (older kernels / non-Linux).
     # Touch the dispatch file (if set) so cross-process coordination stays consistent.
@@ -426,8 +507,8 @@ cpu_admit() {
 
 # ---------------------------------------------------------------------------
 # Main-guard: when executed directly, run the cpu-admit CLI.
-# sourceable by verify.sh (source guard skips re-execution) AND directly
-# executable as `cpu-admit.sh <mode>` (agent shim β and tests).
+# sourceable by verify's admission bashcall (source guard skips re-execution)
+# AND directly executable as `cpu-admit.sh <mode>` (agent shim β and tests).
 # ---------------------------------------------------------------------------
 if [ "${BASH_SOURCE[0]}" = "$0" ]; then
     set -euo pipefail
@@ -439,14 +520,15 @@ if [ "${BASH_SOURCE[0]}" = "$0" ]; then
 
     # Resolve public REIFY_CPU_ADMIT_* knobs for the direct-exec path.
     # No _ca_window / _ca_dispatch: the CLI path is pure pressure-reactive
-    # (C-A1..C-A5; the optional time-spacing is a verify.sh-internal concern).
+    # (C-A1..C-A5; the optional time-spacing is verify's psi-gate's concern,
+    # scripts/reify_verify/admission.py).
     # Memory dimension (REIFY_CPU_ADMIT_MEM_*): memfull is default-ON at 10 on
-    # this CLI/agent axis (task 4911), matching the verify.sh psi_gate/compile_gate
-    # wrappers, which already default their OWN REIFY_PSI_GATE_MEM_FULL_THRESHOLD /
-    # REIFY_COMPILE_GATE_MEM_FULL_THRESHOLD to 10. Those wrapper locals are set
-    # independently of this default (verify.sh sources cpu-admit.sh, and the
-    # source-guard skips this main-guard block entirely), so the verify path is
-    # unaffected either way. memsome stays OFF by default (empty — opt-in
+    # this CLI/agent axis (task 4911), matching verify's psi-gate and
+    # compile-gate, which default their OWN REIFY_PSI_GATE_MEM_FULL_THRESHOLD /
+    # REIFY_COMPILE_GATE_MEM_FULL_THRESHOLD to 10 (scripts/reify_verify/knobs.py).
+    # Those are set independently of this default (verify's bashcall sources
+    # cpu-admit.sh, so this main-guard block never runs on the verify path),
+    # so the verify path is unaffected either way. memsome stays OFF by default (empty — opt-in
     # early-warning). Set REIFY_CPU_ADMIT_MEM_FULL_THRESHOLD="" to disable the
     # memory dimension entirely on this axis.
     _ca_threshold="${REIFY_CPU_ADMIT_THRESHOLD:-50}"

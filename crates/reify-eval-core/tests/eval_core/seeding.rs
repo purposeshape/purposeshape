@@ -2,14 +2,17 @@
 //! hand a core's results to one (PRD section 13 point 26, 5.2): nothing is
 //! seeded into a running core.
 
+use std::any::type_name;
 use std::collections::BTreeSet;
 
 use reify_eval_core::{
-    Answer, Budget, Builder, Core, Cx, Declaration, Erased, Input, InputKey, Kind, KindId, Path,
-    Produced, Snapshot, Store,
+    Answer, Budget, Builder, Core, Cx, Declaration, Erased, Held, Input, InputKey, Kind, KindId,
+    Outcome, OutsideFailure, Path, Produced, Ref, Release, Snapshot, Store,
 };
 
-use crate::toy::{self, Cell, Measure, NegatedCell, Part, Scope, Solution, Solve, Solved, Watch};
+use crate::toy::{
+    self, Cell, Measure, NegatedCell, Part, Scope, Solution, Solve, Solved, ToyKernel, Watch,
+};
 
 /// A root scope `R` of two cells, the second reading the first.
 fn scope_of_cells() -> Vec<(InputKey, Input)> {
@@ -308,4 +311,163 @@ fn a_seeded_shape_is_measured_on_a_kernel_in_the_world_that_made_it() {
         1,
         "s is found in the store handed over, and only t is made"
     );
+}
+
+/// The model of task 10571's note of 2026-11-30, item 2: a core handed a
+/// shape another core made, whose own kernel is in a world of its own and
+/// so does not reach the shape's box. It makes t before it measures s, so
+/// its kernel hands t the handle s holds, and measuring s answered 27, t's
+/// volume through s's handle number. The section that uses s's box on a
+/// kernel outside the reach of the kernel that made it panics instead,
+/// naming both cores.
+#[test]
+fn a_seeded_shape_measured_on_a_kernel_in_a_world_of_its_own_panics_naming_both_cores() {
+    let mut first = toy::ungated(toy::with_every_kind(), &Watch::default());
+    let on_first = first.snapshot(two_shapes_and_a_measure());
+    run_alone(&mut first, &on_first, &toy::member("s"));
+
+    let seeded = toy::with_every_kind().on_store(first.selected_store(|_| true));
+    let mut second = toy::ungated(seeded, &Watch::default());
+    let on_second = second.snapshot(two_shapes_and_a_measure());
+    run_alone(&mut second, &on_second, &toy::member("t"));
+    let f = run_alone(&mut second, &on_second, &toy::member("f"));
+
+    assert_section_panicked_naming_two_cores(toy::pending(f), type_name::<ToyKernel>());
+    assert_eq!(
+        second.counters().body_runs(toy::NondetShape::ID),
+        1,
+        "s is found in the store handed over, and only t is made"
+    );
+}
+
+/// A resource each core adds alone (`Core::add_resource`).
+struct Strand;
+
+/// A numbered thing held in a `Strand`.
+#[derive(Debug)]
+struct Bead(u32);
+
+impl Release<Strand> for Bead {
+    fn release(self, _: &mut Strand) {}
+}
+
+/// Holds bead 7 in the core's strand.
+struct MakeBead;
+
+impl Kind for MakeBead {
+    type Out = Held<Strand, Bead>;
+    const ID: KindId = KindId("toy.make_bead");
+    const VERSION: u32 = 1;
+
+    async fn run(cx: &Cx) -> Produced<Self::Out> {
+        let bead = cx
+            .exclusive(|_: &mut Strand, section| section.hold(Bead(7)))
+            .await;
+        Produced::Deterministic(Outcome::of(bead))
+    }
+}
+
+/// Answers the number of the bead at "bead", read in a section on the
+/// core's strand.
+struct BeadNumber;
+
+impl Kind for BeadNumber {
+    type Out = i64;
+    const ID: KindId = KindId("toy.bead_number");
+    const VERSION: u32 = 1;
+
+    async fn run(cx: &Cx) -> Produced<i64> {
+        let bead = match cx.read::<Held<Strand, Bead>>(&Ref::binding("bead")).await {
+            Outcome::Value(bead) => bead,
+            Outcome::Failure(failure) => return Produced::Deterministic(Outcome::Failure(failure)),
+            Outcome::Absent => return Produced::Deterministic(Outcome::Absent),
+        };
+        let number = cx
+            .exclusive(move |_: &mut Strand, _| i64::from(bead.0))
+            .await;
+        Produced::Deterministic(Outcome::of(number))
+    }
+}
+
+fn with_beads() -> Builder {
+    toy::with_scope()
+        .kind::<MakeBead>()
+        .and_then(|builder| builder.kind::<BeadNumber>())
+        .expect("distinct kinds")
+}
+
+/// A bead, and its number, as members of root.
+fn a_bead_and_its_number() -> [(InputKey, Input); 2] {
+    toy::root_scope(
+        "root",
+        toy::members([
+            ("bead", Declaration::new(MakeBead::ID)),
+            (
+                "number",
+                Declaration::new(BeadNumber::ID).bind("bead", toy::sibling(&["bead"])),
+            ),
+        ]),
+    )
+}
+
+/// Each resource `Core::add_resource` adds is in a reach of its own, so a
+/// bead held in the first core's strand is refused on the second core's,
+/// though both are strands: the section that reads it there panics,
+/// naming both cores.
+#[test]
+fn a_seeded_thing_read_on_a_resource_of_its_type_added_alone_panics_naming_both_cores() {
+    let mut first = with_beads().build();
+    first.add_resource(|| Strand);
+    let on_first = first.snapshot(a_bead_and_its_number());
+    let number = run_alone(&mut first, &on_first, &toy::member("number"));
+    assert_eq!(
+        toy::value_of::<i64>(number),
+        7,
+        "the bead's own strand reads it"
+    );
+
+    let beads = first.selected_store(|result| result.kind() == MakeBead::ID);
+    let mut second = with_beads().on_store(beads).build();
+    second.add_resource(|| Strand);
+    let on_second = second.snapshot(a_bead_and_its_number());
+    let number = run_alone(&mut second, &on_second, &toy::member("number"));
+
+    assert_section_panicked_naming_two_cores(toy::pending(number), type_name::<Strand>());
+    assert_eq!(
+        second.counters().body_runs(MakeBead::ID),
+        0,
+        "the bead is found in the store handed over"
+    );
+}
+
+/// `failure` is a panic in a section on `resource`, naming two different
+/// cores.
+fn assert_section_panicked_naming_two_cores(failure: OutsideFailure, resource: &str) {
+    match failure {
+        OutsideFailure::SectionPanicked {
+            resource: panicked_on,
+            message,
+        } => {
+            assert_eq!(panicked_on, resource);
+            let cores = cores_named(&message);
+            assert_eq!(cores.len(), 2, "two cores named: {message}");
+            assert_ne!(cores[0], cores[1], "two different cores named: {message}");
+        }
+        other => panic!("expected a section panic, got {other:?}"),
+    }
+}
+
+/// The number of each `core <n>` a message names, in order.
+fn cores_named(message: &str) -> Vec<u64> {
+    let words: Vec<&str> = message.split_whitespace().collect();
+    words
+        .windows(2)
+        .filter(|pair| pair[0] == "core")
+        .filter_map(|pair| {
+            pair[1]
+                .trim_end_matches(|c: char| !c.is_ascii_digit())
+                .parse()
+                .ok()
+        })
+        .collect()
 }

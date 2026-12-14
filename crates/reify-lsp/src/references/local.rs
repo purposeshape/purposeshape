@@ -6,10 +6,8 @@ use reify_ast::{Expr, ExprKind, MAX_MEMBER_NESTING_DEPTH, MemberDecl, ParsedModu
 use reify_core::SourceSpan;
 use tower_lsp::lsp_types::{Location, Position, Range, Url};
 
-use crate::decl_oracle::{enclosing_decl_at, name_token_span};
+use crate::decl_oracle::{innermost_member_scope_at, name_token_span};
 use crate::convert::{find_word_at_offset, position_to_offset, span_to_range};
-
-use super::walk::entity_members;
 
 /// The kind of symbol a [`ReferenceSet`] resolves to.
 ///
@@ -138,15 +136,15 @@ pub(super) fn collect_references_at(
     word: &str,
     include_declaration: bool,
 ) -> Option<ReferenceSet> {
-    // Confine the entire query to a single entity body — the declaration whose
-    // span contains the cursor. `members` is the ONLY member list handed to both
+    // Confine the entire query to a single entity body — the innermost member
+    // scope containing the cursor: a top-level entity body, or a structure
+    // nested in a purpose. `members` is the ONLY member list handed to both
     // `collect_bindings` (declaration resolution) and `collect_uses` (the
     // occurrence walk) below, so a same-named binding declared in any other
     // structure/occurrence/trait/purpose is never visited or included. This is
     // Invariant 1 (no cross-scope false positives) at the entity boundary, pinned
     // by `collect_references_cross_structure_isolation`.
-    let enclosing = enclosing_decl_at(&parsed.declarations, offset)?;
-    let members = entity_members(enclosing)?;
+    let members = innermost_member_scope_at(&parsed.declarations, offset)?.members;
 
     // AST-aware member-segment guard (task-4346): if the cursor sits on the
     // `.member` segment of a `MemberAccess` expression (e.g. the `.diameter` in

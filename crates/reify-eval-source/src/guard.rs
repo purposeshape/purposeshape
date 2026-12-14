@@ -3,11 +3,12 @@
 //! `/braces/guard[k]` (PRD 5.4).
 //!
 //! Every written `where` is one guard: a trailing one on a member, and the
-//! condition of a `where` block. A definition's guards are numbered in table
-//! order, pre-order, so a block's guard comes before the guards inside it. A
-//! sub's braces number theirs in one sequence of their own, in source order:
-//! each assignment's guard, and each guard written among the braces' members,
-//! nested ones included.
+//! condition of a `where` block. A declaration-level match is one guard too,
+//! its discriminant, which each arm is read against. A definition's guards
+//! are numbered in table order, pre-order, so a group's guard comes before
+//! the guards inside it. A sub's braces number theirs in one sequence of
+//! their own, in source order: each assignment's guard, and each guard
+//! written among the braces' members, nested ones included.
 
 use reify_ast::{Expr, MemberDecl, WhereClause};
 use reify_compiler::{CompiledSourceUnit, ReferenceRoot, SourceStep};
@@ -26,7 +27,8 @@ pub struct Guard {
 }
 
 /// The condition the form `decl` writes as its own guard: a trailing
-/// `where`'s, or a `where` block's.
+/// `where`'s, a `where` block's, or a declaration-level match's
+/// discriminant.
 pub(crate) fn condition(decl: &MemberDecl) -> Option<&Expr> {
     let trailing = match decl {
         MemberDecl::Param(param) => param.where_clause.as_ref(),
@@ -39,8 +41,8 @@ pub(crate) fn condition(decl: &MemberDecl) -> Option<&Expr> {
         MemberDecl::Maximize(objective) => objective.where_clause.as_ref(),
         MemberDecl::Port(port) => port.where_clause.as_ref(),
         MemberDecl::GuardedGroup(group) => return Some(&group.condition),
-        MemberDecl::MatchArmDeclGroup(_)
-        | MemberDecl::AssociatedType(_)
+        MemberDecl::MatchArmDeclGroup(group) => return Some(&group.discriminant),
+        MemberDecl::AssociatedType(_)
         | MemberDecl::Fn(_)
         | MemberDecl::Sketch(_)
         | MemberDecl::Connect(_)

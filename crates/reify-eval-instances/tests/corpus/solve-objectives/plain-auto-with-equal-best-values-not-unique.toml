@@ -1,0 +1,26 @@
+tests = '''a plain `auto` with several equally good values has no value, and two of them are shown.'''
+rule = '''Q7, dialog of 2026-12-09: Leo picked "Fail (Recommended, held loosely)". The option: "A plain `auto` with two equally good values has no value, and the report shows two of them." Shown: "`minimize (x - 2) * (x - 2) * (x - 8) * (x - 8)` over 0 to 10, no value, 2 and 8 shown; `n : Int = auto` from 1 to 4, no value".'''
+provenance = '''solve catalogue (docs/prds/solve-on-the-core.corpus.md), `plain-auto-with-equal-best-values-not-unique`, from sitting Q7; design draft, table row "`n : Int = auto` from 1 to 4"; rulings, "By building the reference" (shown: "not unique for an integer from 1 to 4"); specification 2.3, "Not unique". Turned into this file by the solve plan's leaf α (#11834).'''
+needs = ["measure", "reference", "objective", "solve-report", "discrete-search", "real-search", "default-search"]
+answer_basis = '''RULED. `S`'s answer holds whichever way question 6 goes: the middle over 0 to 10 gives 2 and 8 the same slack (sitting Q7: "the `x` model ties only because it is symmetric"). Each root has one unknown, so the ruling on judging unknown by unknown does not change it.'''
+note = '''Existing entry: none.'''
+options_not_picked = '''tie-break (say, the smallest): `x` = 2, `n` = 1 (sitting Q7).'''
+candidates_line = { holds = "yes", text = '''yes. `S.x`: 2, 5, 8 (2 and 8 both give 0, the least a product of squares can be, visible in the source; 5 gives 81). `N.n`: 1, 2, 3, 4.''' }
+
+[[candidates.unknown]]
+path = "S.x"
+values = ["2", "5", "8"]
+
+[[candidates.unknown]]
+path = "N.n"
+values = ["1", "2", "3", "4"]
+
+[[expect]]
+path = "S.x"
+decision = { word = "not-unique", shown = ["2", "8"] }
+as_written = '''no value: not unique; 2 and 8 shown (with the searches, each within the tolerance the search states)'''
+
+[[expect]]
+path = "N.n"
+decision = { word = "not-unique", shown_from = ["1", "2", "3", "4"] }
+as_written = '''no value: not unique; two of 1, 2, 3, 4 shown'''
