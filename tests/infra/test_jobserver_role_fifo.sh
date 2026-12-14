@@ -43,6 +43,7 @@ LIVE_PID=""   # populated by the liveness-probe cases below (task 5146); killed 
 N_BALANCER_PID=""   # populated by case (n)'s real-balancer integration test; killed by _cleanup
 N_MERGE_FIFO=""
 N_TASK_FIFO=""
+N_HELD_BACK_FILE=""
 
 _cleanup() {
     [ -n "$LIVE_PID" ] && kill "$LIVE_PID" 2>/dev/null || true
@@ -50,6 +51,7 @@ _cleanup() {
     rm -f "$MERGE_FIFO" "$TASK_FIFO" "${TASK_FIFO}.owner" 2>/dev/null || true
     [ -n "$N_MERGE_FIFO" ] && rm -f "$N_MERGE_FIFO" "${N_MERGE_FIFO}.owner" "${N_MERGE_FIFO}.owner.tmp" 2>/dev/null || true
     [ -n "$N_TASK_FIFO" ] && rm -f "$N_TASK_FIFO" "${N_TASK_FIFO}.owner" "${N_TASK_FIFO}.owner.tmp" 2>/dev/null || true
+    [ -n "$N_HELD_BACK_FILE" ] && rm -f "$N_HELD_BACK_FILE" "${N_HELD_BACK_FILE}.tmp" "${N_HELD_BACK_FILE}.psi-path" "${N_HELD_BACK_FILE}.psi-path.tmp" 2>/dev/null || true
 }
 trap _cleanup EXIT
 
@@ -397,26 +399,28 @@ echo "--- (n) INTEGRATION: real balancer SIGKILLed → verify.sh falls back to p
 BALANCER_PY="$REPO_ROOT/scripts/jobserver-balancer.py"
 N_MERGE_FIFO="$(mktemp -u /tmp/test-jb-n-merge-XXXXXX)"
 N_TASK_FIFO="$(mktemp -u /tmp/test-jb-n-task-XXXXXX)"
+N_HELD_BACK_FILE="$(mktemp -u /tmp/test-jb-n-heldback-XXXXXX)"
 
 REIFY_JOBSERVER_MERGE_FIFO="$N_MERGE_FIFO" \
 REIFY_JOBSERVER_TASK_FIFO="$N_TASK_FIFO" \
+REIFY_JOBSERVER_HELD_BACK_FILE="$N_HELD_BACK_FILE" \
 REIFY_JOBSERVER_TOKENS=4 \
 REIFY_JOBSERVER_POLL_INTERVAL=0.05 \
     python3 "$BALANCER_PY" &
 N_BALANCER_PID=$!
 
-# Wait (bounded ~5s) for the real daemon to publish its task-FIFO owner stamp.
-_n_stamp_present=0
+# Wait (bounded ~5s) for the real daemon to publish its task-FIFO owner stamp
+# AND its ".psi-path"; it writes the stamp first, so a stamp-only wait races.
 _n_t0=$(date +%s)
 while true; do
-    if [ -f "${N_TASK_FIFO}.owner" ]; then
-        _n_stamp_present=1; break
-    fi
+    [ -f "${N_TASK_FIFO}.owner" ] && [ -f "${N_HELD_BACK_FILE}.psi-path" ] && break
     [ $(( $(date +%s) - _n_t0 )) -ge 5 ] && break
     sleep 0.05
 done
 assert "(n) INTEGRATION: real balancer published its task-FIFO owner stamp (precondition)" \
-    test "$_n_stamp_present" -eq 1
+    test -f "${N_TASK_FIFO}.owner"
+assert "(n) the real balancer publishes into the case's scratch held-back path, never the live /tmp/reify-jobserver-held-back" \
+    test -f "${N_HELD_BACK_FILE}.psi-path"
 
 # SIGKILL — same crash path Block 19b (test_jobserver_balancer.sh) proves
 # leaves the FIFO + stamp behind: no cleanup code runs at all.

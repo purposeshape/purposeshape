@@ -67,6 +67,7 @@ use reify_eval_source::{
 
 use crate::compile_step::entry_file;
 use crate::corpus_tree::{LoadedEntry, Problem};
+use crate::debug_mode::report_problems;
 use crate::declared_roots::{declared_roots, named_roots};
 use crate::evaluate_step::{demanded, path_rows};
 use crate::expectation::Form;
@@ -247,6 +248,7 @@ fn two_places(entry: &LoadedEntry) -> Option<(Checked, Vec<Problem>)> {
         };
         list.push(path.to_string());
     }
+    problems.extend(report_problems(&entry.id, &host.take_reports()));
     Some((checked, problems))
 }
 

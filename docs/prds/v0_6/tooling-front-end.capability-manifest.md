@@ -44,7 +44,7 @@ rows carry no delivered check: the fixtures land with the PRD and would be green
 | α | ratchet member exists | producer-self; registered by `# run-all-bucket:` pragma if S19 υ #9303 has landed, else a manifest row (R3 MAJ-5) | PASS | path `tests/infra/test_tooling_front_end_ratchet.py` present |
 | α | rows on the shared construct engine | producer #8730 (S9 α), upstream edge; the member imports `rust_construct_ratchet`, no engine of its own (R3 MAJ-5) | PASS | grep `rust_construct_ratchet` in `tests/infra/test_tooling_front_end_ratchet.py` present |
 | χ | decl-oracle module | producer-self; record h14 unit list | PASS | path `crates/reify-lsp/src/decl_oracle.rs` present |
-| ψ | walk leaf module | producer-self; record h14 unit list | PASS | path `crates/reify-lsp/src/references/walk.rs` present |
+| ψ | references module partition | producer-self; record h14 unit list; η #8772 deleted walk.rs and repathed the check (esc-8772-1) | PASS | path `crates/reify-lsp/src/references/mod.rs` present |
 | τ | check-verdict module | producer-self; record h14 unit list | PASS | path `crates/reify-cli/src/check_verdict.rs` present |
 | υ | cmd modules | producer-self; after τ and #6665 | PASS | path `crates/reify-cli/src/cmd/check.rs` present |
 | φ | engine-config module (HELD S1) | `KNOWN_SITES` in `scripts/check-compute-trampoline-registration.sh` pins `crates/reify-cli/src/main.rs` (S1-owned) | PASS | path `crates/reify-cli/src/engine_config.rs` present |

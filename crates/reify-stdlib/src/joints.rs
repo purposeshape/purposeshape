@@ -854,13 +854,11 @@ fn joint_jacobian_value(value: &Value) -> Value {
         // element [2] is the ∂θ DOF column (angular=plane_normal, linear=0),
         // where plane_normal = unit_x × unit_y (the joint's plane orientation).
         //
-        // Mirrors the cylindrical pattern at the `"cylindrical"` arm below —
-        // the per-DOF List shape (vs. a single Map) is the FD-fallback trigger
-        // for `loop_closure::per_joint_jacobian_local` (which calls
-        // `twist_map_to_array` expecting a single Map). KCC-γ (PRD §5.3) folds
-        // in the §2.1 δ residual via this analytic-J seam; SE(3) adjoint
-        // transport into the chain origin is handled by `chain_jacobian_fd`
-        // until KCC-θ/ι compose the per-joint columns analytically.
+        // Mirrors the per-DOF List shape of the `"cylindrical"` arm below.
+        // KCC-γ (PRD §5.3) folds in the §2.1 δ residual via this analytic-J
+        // seam; SE(3) adjoint transport into the chain origin is handled by
+        // `chain_jacobian_fd` until KCC-θ/ι compose the per-joint columns
+        // analytically.
         "planar" => {
             let (unit_x, unit_y) = match unit_axes_xy_from_planar_map(map) {
                 Some(pair) => pair,
@@ -914,8 +912,7 @@ fn joint_jacobian_value(value: &Value) -> Value {
         // SE(3) adjoint transport into the chain origin is handled
         // implicitly by `chain_jacobian_fd` (FD fallback) until KCC-θ/ι
         // compose the per-joint columns analytically. The Value::List shape
-        // (vs. a single Map) signals to `per_joint_jacobian_local` to fall
-        // back to FD (matches the cylindrical and planar patterns).
+        // matches the cylindrical and planar arms.
         //
         // Field validation is intentionally minimal: the result is identity
         // (body basis) regardless of the stored range_angle, so a hand-built
@@ -941,13 +938,9 @@ fn joint_jacobian_value(value: &Value) -> Value {
         // ([0]=prismatic, [1]=revolute) is documented so future analytic-Jacobian
         // composition can rely on it (PRD task 5).
         //
-        // The List-of-Maps shape (vs. a single Map) is non-Undef — passes the
-        // `joint_jacobian_dispatches_for_every_joint_kind` coverage test — and
-        // also naturally signals to `loop_closure::per_joint_jacobian_local`
-        // (which calls `twist_map_to_array` expecting a single Map) to return
-        // None, triggering the documented FD-fallback path. This contrasts with
-        // the planar/spherical zero-twist Map placeholder pattern: cylindrical's
-        // analytic per-DOF columns are simple enough to emit cleanly.
+        // The List-of-Maps shape (vs. a single Map) is the per-DOF
+        // representation, and it is non-Undef, which the
+        // `joint_jacobian_dispatches_for_every_joint_kind` coverage test relies on.
         "cylindrical" => {
             let [nax, nay, naz] = match unit_axis_from_map(map) {
                 Some(a) => a,
@@ -5451,12 +5444,8 @@ mod tests {
     /// where plane_normal = unit_x × unit_y (the joint's plane orientation).
     /// For the canonical `planar_xy_joint()` fixture (axis_x = unit_x,
     /// axis_y = unit_y) the plane normal is unit_z. Mirrors the cylindrical
-    /// pattern at joint_jacobian_value (joints.rs:815-823) — the `Value::List`
-    /// shape (vs. a single Map) preserves analytic per-DOF information and
-    /// naturally signals to `loop_closure::per_joint_jacobian_local` (which
-    /// expects a single Map) to fall back to FD via its `twist_map_to_array`
-    /// failure path (regression-pinned by
-    /// `per_joint_jacobian_local_planar_returns_none` in loop_closure.rs).
+    /// arm of `joint_jacobian_value`: the `Value::List` shape (vs. a single
+    /// Map) preserves analytic per-DOF information.
     #[test]
     fn joint_jacobian_planar_returns_three_column_list_with_analytic_columns() {
         let pj = planar_xy_joint();
@@ -6103,10 +6092,8 @@ mod tests {
     /// body-frame basis vectors at q = identity. SE(3) adjoint transport via
     /// FD chain composition (`chain_jacobian_fd`) handles the q-dependent
     /// world-frame transport implicitly until KCC-θ/ι. Mirrors the
-    /// cylindrical (joints.rs:815-823) and planar pattern: the `Value::List`
-    /// shape signals to `loop_closure::per_joint_jacobian_local` to fall back
-    /// to FD chain composition (regression-pinned by
-    /// `per_joint_jacobian_local_spherical_returns_none` in loop_closure.rs).
+    /// cylindrical arm of `joint_jacobian_value` and the planar arm: the
+    /// `Value::List` shape preserves analytic per-DOF information.
     #[test]
     fn joint_jacobian_spherical_returns_three_column_list_with_body_basis_columns() {
         let sj = spherical_joint();
@@ -6440,9 +6427,7 @@ mod tests {
     /// Three sub-scenarios cover unit-Z, unit-X, and an unnormalised axis
     /// `[3, 4, 0]` (magnitude 5) that must normalise to `[0.6, 0.8, 0]` in
     /// both columns.  The List shape (vs. a single Map) is essential: it
-    /// preserves analytic per-DOF information and naturally signals to
-    /// `loop_closure::per_joint_jacobian_local` (which expects a single Map)
-    /// to fall back to FD via its `twist_map_to_array` failure path.
+    /// preserves analytic per-DOF information.
     #[test]
     fn cylindrical_joint_jacobian_returns_two_columns() {
         // (a) unit Z

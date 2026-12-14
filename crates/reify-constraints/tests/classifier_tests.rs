@@ -1,7 +1,7 @@
 //! Tests for ConstraintClassifier — classifying constraint expressions
 //! into their appropriate ConstraintDomain.
 
-use reify_compiler::relation_signatures::RELATION_FN_NAMES;
+use reify_builtins::{BindingKind, RelationKind, rows_bound_by};
 use reify_constraints::ConstraintClassifier;
 use reify_core::Type;
 use reify_ir::{CompiledExpr, ConstraintDomain, Value};
@@ -126,25 +126,43 @@ fn compiled_angle_query_does_not_classify_geometric() {
     );
 }
 
-/// Every relation name in the compiler's own vocabulary, called with the
-/// compiler's `std::<name>` qualification, classifies as Geometric. The shared
-/// verbs `angle`/`distance` are not in that table; the compiled tests above
-/// cover them.
+/// Every Relation row of the registry, called with the compiler's `std::<name>`
+/// qualification, routes Geometric, except `angle`, which stays Dimensional: the
+/// compiler's `angle` query takes Directions, while SolveSpace's angle pattern
+/// needs segment operands. Driven from the registry's rows rather than a
+/// restated name list, so a new Relation row is classified here on arrival
+/// (PRD §12.6).
 #[test]
-fn relation_vocabulary_classifies_geometric() {
-    let not_geometric: Vec<(&str, ConstraintDomain)> = RELATION_FN_NAMES
-        .iter()
-        .map(|&name| {
-            let call = std_call(name, vec![], Type::Relation);
-            (name, ConstraintClassifier::classify(&call))
+fn every_relation_row_but_angle_classifies_geometric() {
+    let mut saw_angle = false;
+    let misrouted: Vec<(&str, ConstraintDomain)> = rows_bound_by(BindingKind::Relation)
+        .filter_map(|row| {
+            let is_angle = row.id.as_relation() == Some(RelationKind::Angle);
+            saw_angle |= is_angle;
+            let expected = if is_angle {
+                ConstraintDomain::Dimensional
+            } else {
+                ConstraintDomain::Geometric
+            };
+            let domain =
+                ConstraintClassifier::classify(&std_call(row.name, vec![], Type::Relation));
+            (domain != expected).then_some((row.name, domain))
         })
-        .filter(|(_, domain)| *domain != ConstraintDomain::Geometric)
         .collect();
 
+    assert!(saw_angle, "the registry's Relation rows must include angle");
     assert!(
-        not_geometric.is_empty(),
-        "relation names from the compiler's RELATION_FN_NAMES that do not classify \
-         Geometric: {not_geometric:?}"
+        misrouted.is_empty(),
+        "Relation rows the classifier routes against every-relation-but-angle-is-\
+         Geometric: {misrouted:?}"
+    );
+
+    // PRD §12.6: `fasten` is a geometric directive like every other relation
+    // verb, so it routes Geometric (#9227's consistency rule).
+    assert_eq!(
+        ConstraintClassifier::classify(&std_call("fasten", vec![], Type::Relation)),
+        ConstraintDomain::Geometric,
+        "std::fasten routes Geometric"
     );
 }
 

@@ -2,7 +2,7 @@
 
 use crate::host::body_runs::BodyRuns;
 
-// G-allow: a measurement of the host's core; read by tests/instance_cost, and by φ (#10665)
+// G-allow: a measurement of the host's core; read by tests/instance_cost and the corpus runner's the_runners_cores_run_in_debug_mode
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CoreCounts {
     /// How many bodies of each kind have been started.

@@ -1,6 +1,7 @@
 //! Every entry is loaded on a host whose core evaluates the test solver of
-//! decision D8, its table of member kinds naming that solver at `solves`,
-//! with the entry's `[candidates]` for the solver to try, or none.
+//! decision D8, in the core's debug mode, its table of member kinds naming
+//! that solver at `solves`, with the entry's `[candidates]` for the solver to
+//! try, or none.
 //!
 //! A candidate is written in the catalogue's notation and tried as the
 //! evaluator's value: a number with a unit as its SI scalar, through the
@@ -22,11 +23,12 @@ use crate::value_match::in_si;
 /// counts.
 pub const SOLVE_KIND: &str = "instances.test.solve";
 
-/// A fresh host whose core evaluates the test solver, and the table of
-/// member kinds this crate builds with its solve the test solver.
+/// A fresh host whose core evaluates the test solver, in the core's debug
+/// mode, and the table of member kinds this crate builds with its solve the
+/// test solver.
 pub fn solving_host_and_kinds() -> (Host, MemberKinds) {
     (
-        Host::with_test_solver(),
+        Host::debugging_with_test_solver(),
         MemberKinds::built().with_test_solver(),
     )
 }

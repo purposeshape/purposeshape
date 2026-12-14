@@ -7,6 +7,8 @@ use std::fmt;
 
 use serde::Deserialize;
 
+use crate::plan::Plan;
+
 /// A task id: the task that builds a word.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize)]
 #[serde(transparent)]
@@ -20,7 +22,8 @@ impl fmt::Display for Owner {
 
 /// One row per word: the variant, the word as an entry spells it, its
 /// owner, a `leaf` of docs/prds/instances-on-the-core.md, a `solve` leaf of
-/// docs/prds/solve-on-the-core.md, or a `task` outside both, and its marks.
+/// docs/prds/solve-on-the-core.md, or a `task` outside every plan sharing the
+/// corpus, and its marks.
 /// A row marked `at_or_after_reference` is built by ε₂, which builds
 /// `reference`, or by a leaf that follows it (section 12.3): an entry
 /// needing one is ready no earlier than the reference, which compares a
@@ -29,7 +32,7 @@ impl fmt::Display for Owner {
 /// `tolerance` is a search that states the tolerance of its decided real
 /// values (section 5.6), within which a number is compared in the run with
 /// the searches.
-/// The enum, `Need::ALL`, `word`, `owner`, `owned_by_instance_plan`,
+/// The enum, `Need::ALL`, `word`, `owner`, `owning_plan`,
 /// `at_or_after_reference`, `is_search` and `states_a_tolerance` are all
 /// made from it.
 macro_rules! vocabulary {
@@ -57,12 +60,18 @@ macro_rules! vocabulary {
                 }
             }
 
+            /// The plan a leaf of which builds the word; `None` for a task
+            /// outside every plan sharing the corpus.
+            pub fn owning_plan(self) -> Option<Plan> {
+                match self {
+                    $(Need::$need => owning_plan!($kind),)*
+                }
+            }
+
             /// Whether a leaf of docs/prds/instances-on-the-core.md builds
             /// the word.
             pub fn owned_by_instance_plan(self) -> bool {
-                match self {
-                    $(Need::$need => owned_by_instance_plan!($kind),)*
-                }
+                self.owning_plan() == Some(Plan::Instance)
             }
 
             fn marks(self) -> Marks {
@@ -75,15 +84,15 @@ macro_rules! vocabulary {
 }
 
 /// The ownership column of one `vocabulary!` row.
-macro_rules! owned_by_instance_plan {
+macro_rules! owning_plan {
     (leaf) => {
-        true
+        Some(Plan::Instance)
     };
     (solve) => {
-        false
+        Some(Plan::Solve)
     };
     (task) => {
-        false
+        None
     };
 }
 

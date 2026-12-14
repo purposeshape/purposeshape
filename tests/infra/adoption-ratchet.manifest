@@ -190,6 +190,8 @@ private-cfg-test-recogniser | fn (is_cfg_test_attr|is_test_cfg_attr)[^a-z_] | cr
 cfg-test-substring | contains[(]"cfg[(]test[)]"[)] | crates/reify-audit/src/**/*.rs | 0 | ζ #8812
 # g-allow-strip: one home for the G-allow line grammar, source_shape::g_allow_body, its single spelling of the token strip.
 g-allow-strip | strip_prefix[(]"G-allow:"[)] | crates/reify-audit/src/**/*.rs | 1 | ζ #8812
+# ptodo-child-parent-reach: a ptodo child imports downward, never its parent; the indented in-file test imports `use super::*` / `use super::{…}` name the child itself and do not match, so neither does the same import indented in production code. crates/reify-audit/tests/ptodo_child_boundary.rs holds that case through the test-region mask.
+ptodo-child-parent-reach | ^(pub[^ ]* )?use super::|super::[A-Za-z_] | crates/reify-audit/src/ptodo/**/*.rs | 0 | κ #8816
 # check-and-lower-macro: one leaf-refusal combinator, Lowering::lower_guarded (docs/prds/v0_6/syntax-lowering-contract.md §6.2).
 check-and-lower-macro | check_and_lower![(] | crates/reify-syntax/src/ts_parser.rs | 0 | γ #9346
 # pending-annotations-bookkeeping: member-list annotation bookkeeping lives once, in Lowering::lower_member_list (syntax-lowering-contract.md §6.3); lower_source_file keeps its own.
@@ -197,6 +199,8 @@ pending-annotations-bookkeeping | let mut pending_annotations | crates/reify-syn
 # {compiler,eval}-datum-member-table: datum-projection members are listed once, in the one table crates/reify-ir/src/datum_projection.rs.
 compiler-datum-member-table | const [A-Z_]*DATUM_PROJECTION_MEMBERS | crates/reify-compiler/src/**/*.rs | 0 | S8-θ #8906
 eval-datum-member-table | const [A-Z_]*DATUM_PROJECTION_MEMBERS | crates/reify-eval/src/**/*.rs | 0 | S8-θ #8906
+# gmsh-element-order-match: an element order's polynomial degree and tet stride live on reify_ir::ElementOrderTag (polynomial_degree, nodes_per_tet; kernel-interface ζ₃ #8972). The two matches left are cache_key.rs's frozen 0/1 serialization byte and tet_readback.rs's gmsh element-type code table (4/11).
+gmsh-element-order-match | ^[^/]*ElementOrderTag::P1 => | crates/reify-kernel-gmsh/src/**/*.rs | 2 | ζ₃ #8972
 # private-harness: infra members count through test_helpers.sh's PASS/FAIL, so no
 # member initialises a private counter of its own. The one hit the ceiling
 # admits is test_helpers.sh's own `PASS=0`, the real counter init, which the

@@ -3810,13 +3810,7 @@ fn compile_expr_guarded_with_expected_inner(
                         // geo_equiv / angle / curvature / normal: the GHR-α /
                         // PRD §1 Phase-1 geometry-query family (task 3603).
                         //
-                        // curvature overload (task 4315): when the first
-                        // compiled arg is an inline `faces(...)[i]` form,
-                        // geometry_query_arg_aware_result_type returns
-                        // Some(Matrix{2,2,Curvature}); for a curve arg,
-                        // let-bound arg, or no arg it returns None and the
-                        // .or_else falls through to the default Scalar<Curvature>
-                        // below. All other names return None unconditionally.
+                        // curvature's Surface overload: see geometry_query_arg_aware_result_type.
                         //
                         // The per-name default table comes from
                         // `geometry_query_result_type`, which is the frozen

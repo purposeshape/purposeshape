@@ -352,6 +352,9 @@ def _provision_service(
         _balancer_proc  : Popen | None
         _fds_to_close   : list[int]
         _paths_to_unlink: list[str]
+
+    The dual-pool balancer's held-back and .psi-path publications live in
+    the private dir too, never at the live service's held-back path.
     """
     import tempfile as _tempfile
 
@@ -393,13 +396,21 @@ def _provision_service(
         tmp_dir = _tempfile.mkdtemp(prefix="harness-dual-")
         merge_path = os.path.join(tmp_dir, "merge")
         task_path  = os.path.join(tmp_dir, "task")
-        paths_to_unlink.extend([merge_path, task_path])
+        held_back  = os.path.join(tmp_dir, "held-back")
+        # A balancer killed outside its clean exit leaves its publications
+        # behind, and rmdir below only removes an empty dir.
+        paths_to_unlink.extend([
+            merge_path, task_path,
+            held_back, held_back + ".tmp",
+            held_back + ".psi-path", held_back + ".psi-path.tmp",
+        ])
         dirs_to_remove.append(tmp_dir)
 
         env = os.environ.copy()
         env.update({
             "REIFY_JOBSERVER_MERGE_FIFO":    merge_path,
             "REIFY_JOBSERVER_TASK_FIFO":     task_path,
+            "REIFY_JOBSERVER_HELD_BACK_FILE": held_back,
             "REIFY_JOBSERVER_TOKENS":        str(tokens),
             "REIFY_JOBSERVER_POLL_INTERVAL": "0.05",
         })

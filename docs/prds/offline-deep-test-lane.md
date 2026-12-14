@@ -294,6 +294,23 @@ and **auditable** — the drift-guard lists exactly what is deferred.
   seven leave more than half the floor unused. It is the next walk to split with `GateWalk::opening`
   if a run shows it nearer the ceiling.
 
+  Task 11513's ten wider tests were not in that run. One of them is a second walk not split,
+  `two_cells_one_reading_the_other_walked_with_edits_alone`, which `GateWalk::opening` cannot split:
+  after its setup its first moves include edits, ends and forgets, not only opens. On 2026-12-14 it
+  was run in release beside the chain walk, each test in its own process with the test binary run
+  directly, both started together. One move longer, it took 374.7s of wall and 83.1 CPU-seconds
+  against the chain walk's 294.8s and 56.4, at loadavg1 115.4 before and 216.8 after. The same
+  estimate gives 717s x 374.7/294.8 = 911s (CPU ratio 1.47), over the floor. Judging its run checks
+  one move short of its longest sessions (`GateWalk::runs_judged_one_move_shorter`) still gave 810s
+  (466.2s against 412.9s, loadavg1 186.9 before and 165.8 after; CPU ratio 1.16). So its wider test
+  now walks the gate walk one move longer in at most three snapshots, where the gate's alphabet
+  allows four, and judges the run checks throughout: 33,221 sessions of the 60,531, with every count
+  its gate walk requires still reached. It leaves out the sessions that make a fourth snapshot. The
+  gate walk plays those of up to three moves, and those of four, one move past the gate, no test
+  walks. Measured the same way, at loadavg1 215.5 before and 106.1 after, it took 184.6s and 39.9
+  CPU-seconds against the chain walk's 235.1s and 56.5: 717s x 184.6/235.1 = 563s (CPU ratio 0.71),
+  within the floor. The chain walk is still the slowest test not split.
+
   These runs were made from a task agent's session. The lane runs its heavy passes under
   `nice -n 19 ionice -c3` (`DF_VERIFY_ROLE=offline scripts/verify.sh test --scope all --print-plan`),
   so the runs measured the walks and not the lane: no runtime in the lane itself has been measured

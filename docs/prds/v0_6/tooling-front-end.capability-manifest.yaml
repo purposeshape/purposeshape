@@ -38,13 +38,13 @@ tasks:
   task_id: 8757
   title: 'tooling-front-end ψ: partition reify-lsp references.rs into references/{walk,local,rename,decl_uses,cross_file}'
   capabilities:
-  - name: walk-leaf-module
-    binding: 'producer-self — unit list from the review record h14 entry for crates/reify-lsp/src/references.rs; subsumes #8611'
+  - name: references-module-partition
+    binding: 'producer-self — unit list from the review record h14 entry for crates/reify-lsp/src/references.rs; subsumes #8611. η #8772 deleted references/walk.rs (its last item, entity_members, became Declaration::member_scopes) and repathed this check to references/mod.rs (esc-8772-1)'
     verdict: PASS
     delivered_check:
       kind: path
       paths:
-      - crates/reify-lsp/src/references/walk.rs
+      - crates/reify-lsp/src/references/mod.rs
       expect: present
 - label: τ
   task_id: 8758

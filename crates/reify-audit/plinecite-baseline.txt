@@ -61,7 +61,6 @@ crates/reify-compiler/src/auto_type_param.rs :: diagnostics.rs:510
 crates/reify-compiler/src/auto_type_param.rs :: expr.rs:1659
 crates/reify-compiler/src/builtin_signatures.rs :: ty.rs:432
 crates/reify-compiler/src/compile_builder/entities_phase.rs :: entity.rs:1175
-crates/reify-compiler/src/compile_builder/entities_phase.rs :: entity.rs:3692
 crates/reify-compiler/src/compile_builder/entities_phase.rs :: expr.rs:1530
 crates/reify-compiler/src/compile_builder/entities_phase.rs :: lib.rs:382
 crates/reify-compiler/src/compile_builder/enums_phase.rs :: stdlib/ports_mechanical.ri:35
@@ -144,8 +143,6 @@ crates/reify-compiler/src/type_compat.rs :: conformance.rs:591
 crates/reify-compiler/src/type_compat.rs :: functions.rs:289
 crates/reify-compiler/src/type_resolution.rs :: conformance/mod.rs:973
 crates/reify-compiler/src/type_resolution.rs :: crates/reify-core/src/ty.rs:305
-crates/reify-compiler/src/type_resolution.rs :: entity.rs:3897
-crates/reify-compiler/src/type_resolution.rs :: entity.rs:3937
 crates/reify-compiler/src/type_resolution.rs :: reify-ast/src/decl.rs:36
 crates/reify-compiler/src/type_resolution.rs :: stdlib/ports_mechanical.ri:35
 crates/reify-compiler/src/type_resolution.rs :: stdlib/tolerancing.ri:268
@@ -493,7 +490,6 @@ crates/reify-lsp/src/diagnostics.rs :: cache.rs:482
 crates/reify-lsp/src/diagnostics/auto_type_param_fixtures.rs :: crates/reify-cli/src/main.rs:200
 crates/reify-lsp/src/diagnostics/auto_type_param_fixtures.rs :: crates/reify-eval/src/engine_eval.rs:206
 crates/reify-lsp/src/diagnostics/auto_type_param_fixtures.rs :: crates/reify-eval/src/engine_eval.rs:210
-crates/reify-lsp/src/diagnostics/eval_guard.rs :: crates/reify-eval/src/engine_eval.rs:210
 crates/reify-lsp/src/references/cross_file/tests.rs :: ast.rs:196
 crates/reify-mesh-morph/src/elasticity.rs :: assembly/global.rs:23
 crates/reify-mesh-morph/src/elasticity.rs :: elasticity.rs:221

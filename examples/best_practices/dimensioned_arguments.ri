@@ -19,8 +19,9 @@ module dimensioned_arguments
 //
 // WHAT LEGITIMATELY STAYS BARE, in one line: `scale` factors, repeat counts,
 // NURBS weights and indices are dimensionless by construction, and the gate
-// runs in ONE direction only — `scale(g, 2mm)` is accepted — so writing them
-// bare is an authoring rule you uphold rather than one you are told about.
+// runs in BOTH directions for `scale` factors and repeat counts — `scale(g, 2mm)`
+// is rejected — while NURBS weights are not checked yet, so write them bare
+// because it is what you mean.
 // `twice` below is it written the way you mean it. A direction is not one of
 // them: it is a `dir(x, y, z)`, whose components are bare and checked, so
 // `dir(1mm, 0, 0)` is rejected (see `directions.ri`).
@@ -97,8 +98,7 @@ structure def DimensionedArguments {
     let centred = translate(plate, 0mm, 0mm, -plate_h / 2)   // Length/bare stays Length
 
     // ...and every dimensionless slot stays bare. `scale`'s factor is a
-    // multiplier, not a length; `2mm` here would be accepted and would mean
-    // nothing.
+    // multiplier, not a length; `2mm` here is rejected.
     let twice = scale(plate, 2)
 
     // Exact: all three spellings are the same f64.

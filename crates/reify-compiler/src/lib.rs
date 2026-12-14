@@ -781,8 +781,8 @@ pub fn compile_with_prelude_context_checked_with_config(
 
     compile_builder::post_passes::phase_recursion_detection(&mut compile_ctx);
     compile_builder::post_passes::phase_dup_sig_check(&mut compile_ctx);
-    compile_builder::post_passes::phase_field_composition(&mut compile_ctx);
-    compile_builder::post_passes::phase_augment_composed_captures(&mut compile_ctx);
+    compile_builder::post_passes::phase_field_composition(&mut compile_ctx, prelude_refs);
+    compile_builder::post_passes::phase_augment_composed_captures(&mut compile_ctx, prelude_refs);
 
     let compiled_purposes = compile_builder::post_passes::phase_purposes(&mut compile_ctx, parsed);
     // D-2: report every local definition that shadows a same-kind stdlib one.

@@ -223,6 +223,7 @@ test_pycache_gitignored.sh pool
 test_queue_db_gitignored.sh pool
 test_reclaim_test_slice_dropins.sh pool
 test_reconciliation_db_gitignored.sh pool
+test_redeploy_jobserver_unit.sh pool
 test_reference_transaction_gate.sh pool
 test_refresh_warm_base.sh pool
 test_refresh_warm_base_built_tree.sh pool
@@ -280,6 +281,7 @@ test_rust_production_view_lib.sh pool
 test_sandbox_cache_writability_seam.sh pool
 test_scope_boundary.sh pool
 test_seed_depinfo_relocation.sh pool
+test_seed_timing_record.sh pool
 test_seed_warm_base_initial.sh pool
 test_seed_warm_lane.sh pool
 test_seed_warm_lane_canon_stamp.sh pool

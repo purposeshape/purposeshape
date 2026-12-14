@@ -24,11 +24,6 @@
 //!     6-vector twist suitable for stacking into a Newton residual.
 //!   * [`joint_range_midpoint`] — joint-range midpoint for fresh-snapshot
 //!     start strategy; recurses through `coupling` joints to the parent.
-//!   * [`per_joint_jacobian_local`] — wraps the existing `joint_jacobian`
-//!     builtin to return an analytic per-joint twist column as `[f64; 6]`.
-//!     Returns `None` for joint kinds that lack an analytic form (used as
-//!     the FD-fallback signal once task 4–7's spherical/cylindrical/planar
-//!     joints land).
 //!   * [`chain_jacobian_fd`] — central-difference chain Jacobian, one
 //!     `[f64; 6]` column per free joint index.
 //!
@@ -43,9 +38,6 @@
 //! coupling, fixed); planar, spherical, and cylindrical are deferred to PRD
 //! v0.2 kinematic task 2 (taskmaster #2670 — "FD fallback for multi-DOF
 //! kinds") because their f64-per-joint scalar representation is insufficient.
-//! The analytic per-joint twist column is exposed via [`per_joint_jacobian_local`]
-//! for future adjoint-transport composition; that optimisation is out of scope
-//! for this task and deferred for future consideration.
 //!
 //! See `docs/prds/v0_2/kinematic-constraints.md` §"Loop-closure solver" for the
 //! design rationale and convergence-tolerance defaults (1 µm position, 1 µrad
@@ -251,28 +243,6 @@ fn range_midpoint(
         return None;
     }
     Some((lo_si + up_si) / 2.0)
-}
-
-/// Return the analytic per-joint twist column expressed in the joint's own
-/// input frame, as `[ω_x, ω_y, ω_z, v_x, v_y, v_z]`.
-///
-/// Wraps the existing `joint_jacobian` builtin (analytic for prismatic /
-/// revolute / coupling) and converts the resulting `Map { angular, linear }`
-/// to the canonical `[f64; 6]` layout.  Returns `None` for joint kinds the
-/// builtin can't analyse (the FD chain assembly in
-/// [`chain_jacobian_fd`] is the fallback for those — it perturbs the chain
-/// without consulting this accessor).
-///
-/// **Note**: this is the per-joint analytic column.  Chain-level Jacobians
-/// for the v0.2 task 2 MVP are computed via finite difference in
-/// [`chain_jacobian_fd`]; a future optimisation can compose these per-joint
-/// columns via SE(3) adjoint transport.
-pub fn per_joint_jacobian_local(joint: &Value) -> Option<[f64; 6]> {
-    let result = eval_builtin("joint_jacobian", std::slice::from_ref(joint));
-    if result.is_undef() {
-        return None;
-    }
-    twist_map_to_array(&result)
 }
 
 /// Compute the chain Jacobian by finite difference: one twist column per
@@ -1369,144 +1339,50 @@ mod tests {
         assert!(super::joint_range_midpoint(&j).is_none());
     }
 
-    // ── per_joint_jacobian_local tests ───────────────────────────────────
+    // ── twist_map_to_array tests ─────────────────────────────────────────
 
-    #[test]
-    fn per_joint_jacobian_local_prismatic_x_unit() {
-        let j = eval_builtin("prismatic", &[axis_x_unit(), length_range_0_to_1m()]);
-        let col = super::per_joint_jacobian_local(&j).expect("col");
-        // [ω; v]: angular zero, linear = unit X
-        assert!(col[0].abs() < 1e-12);
-        assert!(col[1].abs() < 1e-12);
-        assert!(col[2].abs() < 1e-12);
-        assert!((col[3] - 1.0).abs() < 1e-12);
-        assert!(col[4].abs() < 1e-12);
-        assert!(col[5].abs() < 1e-12);
+    fn real_vec3(c: [f64; 3]) -> Value {
+        Value::Vector(c.iter().map(|&x| Value::Real(x)).collect())
+    }
+
+    fn twist_map(fields: &[(&str, Value)]) -> Value {
+        Value::Map(
+            fields
+                .iter()
+                .map(|(k, v)| (Value::String(k.to_string()), v.clone()))
+                .collect(),
+        )
     }
 
     #[test]
-    fn per_joint_jacobian_local_prismatic_unnormalized_axis() {
-        // axis [3, 4, 0] has magnitude 5; normalized → [0.6, 0.8, 0]
-        let axis = reify_test_support::direction_val(3.0, 4.0, 0.0);
-        let j = eval_builtin("prismatic", &[axis, length_range_0_to_1m()]);
-        let col = super::per_joint_jacobian_local(&j).expect("col");
-        assert!(col[0].abs() < 1e-12);
-        assert!(col[1].abs() < 1e-12);
-        assert!(col[2].abs() < 1e-12);
-        assert!((col[3] - 0.6).abs() < 1e-12);
-        assert!((col[4] - 0.8).abs() < 1e-12);
-        assert!(col[5].abs() < 1e-12);
-    }
-
-    #[test]
-    fn per_joint_jacobian_local_revolute_z() {
-        let j = eval_builtin("revolute", &[axis_z_unit(), angle_range_0_to_pi()]);
-        let col = super::per_joint_jacobian_local(&j).expect("col");
-        // angular = unit Z, linear zero
-        assert!(col[0].abs() < 1e-12);
-        assert!(col[1].abs() < 1e-12);
-        assert!((col[2] - 1.0).abs() < 1e-12);
-        assert!(col[3].abs() < 1e-12);
-        assert!(col[4].abs() < 1e-12);
-        assert!(col[5].abs() < 1e-12);
-    }
-
-    #[test]
-    fn per_joint_jacobian_local_coupling_revolute_ratio_2() {
-        let parent = eval_builtin("revolute", &[axis_z_unit(), angle_range_0_to_pi()]);
-        let coupling = eval_builtin("couple", &[parent, Value::Real(2.0)]);
-        let col = super::per_joint_jacobian_local(&coupling).expect("col");
-        // ratio * parent_jac = ratio * [0,0,1, 0,0,0] = [0,0,2, 0,0,0]
-        assert!(col[0].abs() < 1e-12);
-        assert!(col[1].abs() < 1e-12);
-        assert!((col[2] - 2.0).abs() < 1e-12);
-        assert!(col[3].abs() < 1e-12);
-        assert!(col[4].abs() < 1e-12);
-        assert!(col[5].abs() < 1e-12);
-    }
-
-    #[test]
-    fn per_joint_jacobian_local_unknown_kind_returns_none() {
-        // "cylindrical" is intentionally not in JOINT_KINDS — the v0.2 PRD
-        // tracks it as a future kind (see #2670). Any string not in
-        // `JOINT_KINDS` will exercise the unknown-kind path; "cylindrical"
-        // is preferred over an arbitrary placeholder so the test reads as a
-        // realistic future-kind probe rather than an artificial fixture.
-        let mut m = std::collections::BTreeMap::new();
-        m.insert(
-            Value::String("kind".to_string()),
-            Value::String("cylindrical".to_string()),
+    fn twist_map_to_array_orders_angular_then_linear_and_rejects_malformed() {
+        let well_formed = twist_map(&[
+            ("angular", real_vec3([1.0, 2.0, 3.0])),
+            ("linear", real_vec3([4.0, 5.0, 6.0])),
+        ]);
+        assert_eq!(
+            super::twist_map_to_array(&well_formed),
+            Some([1.0, 2.0, 3.0, 4.0, 5.0, 6.0])
         );
-        let j = Value::Map(m);
-        assert!(super::per_joint_jacobian_local(&j).is_none());
-    }
 
-    #[test]
-    fn per_joint_jacobian_local_missing_axis_returns_none() {
-        let mut m = std::collections::BTreeMap::new();
-        m.insert(
-            Value::String("kind".to_string()),
-            Value::String("prismatic".to_string()),
-        );
-        let j = Value::Map(m);
-        assert!(super::per_joint_jacobian_local(&j).is_none());
-    }
-
-    #[test]
-    fn per_joint_jacobian_local_non_map_returns_none() {
-        assert!(super::per_joint_jacobian_local(&Value::Real(0.5)).is_none());
-    }
-
-    /// The "fixed" arm of `joint_jacobian_value` (joints.rs:336) must return a
-    /// zero-magnitude Map — i.e. `Some([0; 6])` — not `Undef` (which would
-    /// produce `None` here).  This pins the contract so a future change to that
-    /// arm (e.g. returning `Undef`) cannot silently break callers that rely on
-    /// `Some` with a zero twist column.
-    #[test]
-    fn per_joint_jacobian_local_fixed_returns_zero_column() {
-        let col = super::per_joint_jacobian_local(&fixed_joint())
-            .expect("per_joint_jacobian_local must return Some for a fixed joint");
-        for v in col.iter() {
-            assert!(v.abs() < 1e-12, "expected zero entry, got {v}");
+        let rejected = [
+            ("Real", Value::Real(1.0)),
+            ("List of twist Maps", Value::List(vec![well_formed.clone()])),
+            (
+                "Map missing linear",
+                twist_map(&[("angular", real_vec3([1.0, 2.0, 3.0]))]),
+            ),
+            (
+                "non-finite component",
+                twist_map(&[
+                    ("angular", real_vec3([1.0, f64::NAN, 3.0])),
+                    ("linear", real_vec3([4.0, 5.0, 6.0])),
+                ]),
+            ),
+        ];
+        for (label, input) in &rejected {
+            assert_eq!(super::twist_map_to_array(input), None, "{label}");
         }
-    }
-
-    /// Regression pin (KCC-γ step-5): `per_joint_jacobian_local` returns `None`
-    /// for a planar joint because the analytic Jacobian is a `Value::List` of
-    /// three per-DOF columns (joints.rs:785 post-KCC-γ), not a single Map.
-    /// `twist_map_to_array` fails on the List shape, which is the contract that
-    /// triggers FD-fallback chain composition in `chain_jacobian_fd`. Mirrors
-    /// the unwritten cylindrical equivalent — preventing a future change to
-    /// joint_jacobian_value that flattens the multi-column List into a single
-    /// (incorrect) Map without us noticing.
-    #[test]
-    fn per_joint_jacobian_local_planar_returns_none() {
-        let pj = planar_xy_joint();
-        assert!(
-            super::per_joint_jacobian_local(&pj).is_none(),
-            "per_joint_jacobian_local(planar) must return None — the analytic \
-             joint_jacobian for planar is a Value::List of 3 per-DOF columns \
-             (the FD-fallback trigger), not a single Map. If this test fails, \
-             either joints.rs:785 collapsed the multi-column List into a single \
-             Map (incorrect), or per_joint_jacobian_local was widened to \
-             unpack multi-column Lists (which would change the chain Jacobian \
-             contract — see KCC-γ task 3843)."
-        );
-    }
-
-    /// Regression pin (KCC-γ step-7): same as planar above but for spherical.
-    /// The analytic spherical Jacobian is a Value::List of 3 body-basis columns
-    /// (joints.rs:800 post-KCC-γ); per_joint_jacobian_local must return None to
-    /// trigger FD-fallback chain composition.
-    #[test]
-    fn per_joint_jacobian_local_spherical_returns_none() {
-        let sj = spherical_joint();
-        assert!(
-            super::per_joint_jacobian_local(&sj).is_none(),
-            "per_joint_jacobian_local(spherical) must return None — the analytic \
-             joint_jacobian for spherical is a Value::List of 3 body-basis columns \
-             (the FD-fallback trigger), not a single Map. See KCC-γ task 3843."
-        );
     }
 
     // ── chain_jacobian_fd tests ──────────────────────────────────────────
@@ -1530,10 +1406,15 @@ mod tests {
         }
     }
 
+    fn analytic_jacobian_column(joint: &Value) -> [f64; 6] {
+        super::twist_map_to_array(&eval_builtin("joint_jacobian", std::slice::from_ref(joint)))
+            .unwrap_or_else(|| panic!("joint_jacobian has no single twist column for {joint:?}"))
+    }
+
     #[test]
     fn chain_jacobian_fd_single_prismatic_matches_analytic() {
         let chain = vec![prismatic_x()];
-        let analytic = super::per_joint_jacobian_local(&chain[0]).unwrap();
+        let analytic = analytic_jacobian_column(&chain[0]);
         let vals = vec![JointValue::Scalar(0.5)];
         let cols = super::chain_jacobian_fd(&chain, &vals, &[0], 1e-6).expect("cols");
         assert_eq!(cols.len(), 1);
@@ -1543,7 +1424,7 @@ mod tests {
     #[test]
     fn chain_jacobian_fd_single_revolute_matches_analytic() {
         let chain = vec![revolute_z()];
-        let analytic = super::per_joint_jacobian_local(&chain[0]).unwrap();
+        let analytic = analytic_jacobian_column(&chain[0]);
         let vals = vec![JointValue::Scalar(0.0)];
         let cols = super::chain_jacobian_fd(&chain, &vals, &[0], 1e-6).expect("cols");
         assert_eq!(cols.len(), 1);

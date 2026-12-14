@@ -1,26 +1,38 @@
-//! Compiler-typing integration test for **task 4315**: arg-type-aware
-//! compile-time return typing for `curvature()`.
+//! Compile-time return typing of `curvature()` by its first argument.
 //!
-//! Pins the user-observable `reify check` signal after the expr.rs wiring in
-//! step-4:
-//!   - `curvature(faces(sphere)[0], pt)` — inline `faces(...)[i]` → `Matrix<2,2,Curvature>`
-//!   - `curvature(edges(cyl)[0], pt)`    — inline `edges(...)[i]` → `Scalar<Curvature>`
-//!
-//! Tests **fail** until step-4 wires `geometry_query_arg_aware_result_type`
-//! into `expr.rs`'s `is_geometry_query` arm — at that point both cells are
-//! expected to have different types, but right now they both type as
-//! `Scalar<Curvature>` (no arg-type discrimination).
-//!
-//! Uses `reify_test_support::{compile_source_with_stdlib, errors_only}` and
-//! the `value_cells` cell-type introspection pattern from
-//! `structural_physical_spec_shape.rs`.
+//! Pins:
+//!   - an indexed Face-kind selector (`faces(s)[0]`, `faces_by_area(s, ..)[0]`)
+//!     types as `Matrix<2,2,Curvature>`;
+//!   - an indexed edge selector (`edges(c)[0]`) types as `Scalar<Curvature>`;
+//!   - S8 ρ's fixture, an indexed `extremal_by_bbox` face, types as a Matrix;
+//!   - an indexed let-bound face selector (`let fs = faces(b)`, then `fs[0]`)
+//!     types as a Matrix.
 
 use reify_core::{DimensionVector, Type};
 use reify_test_support::{compile_source_with_stdlib, errors_only};
 
-/// Source snippet: two curvature calls, one with an inline surface arg
-/// (faces(...)[0]) and one with an inline curve arg (edges(...)[0]).
-/// Uses a point3 literal as the second arg to satisfy the call signature.
+fn matrix_2x2_curvature() -> Type {
+    Type::Matrix {
+        m: 2,
+        n: 2,
+        quantity: Box::new(Type::Scalar {
+            dimension: DimensionVector::CURVATURE,
+        }),
+    }
+}
+
+fn value_cell_type<'a>(compiled: &'a reify_compiler::CompiledModule, member: &str) -> &'a Type {
+    &compiled
+        .templates
+        .iter()
+        .flat_map(|template| template.value_cells.iter())
+        .find(|vc| vc.id.member == member)
+        .unwrap_or_else(|| panic!("expected a '{member}' value cell"))
+        .cell_type
+}
+
+/// Two curvature calls: one over an indexed face selector, one over an
+/// indexed edge selector.
 const SOURCE: &str = r#"
 structure def CurvatureTypingCheck {
     let pt_s = point3(5mm, 0mm, 0mm)
@@ -30,7 +42,6 @@ structure def CurvatureTypingCheck {
 }
 "#;
 
-/// No error-severity diagnostics after compilation.
 #[test]
 fn curvature_arg_aware_typing_compiles_without_errors() {
     let compiled = compile_source_with_stdlib(SOURCE);
@@ -41,43 +52,17 @@ fn curvature_arg_aware_typing_compiles_without_errors() {
     );
 }
 
-/// `curvature(faces(sphere)[0], pt)` must type as `Matrix<2,2,Curvature>`.
-///
-/// Fails until step-4 wires geometry_query_arg_aware_result_type into expr.rs.
 #[test]
 fn curvature_inline_surface_arg_types_as_matrix_2x2_curvature() {
     let compiled = compile_source_with_stdlib(SOURCE);
-    let template = compiled
-        .templates
-        .first()
-        .expect("expected at least one template");
-    let k_surf_cell = template
-        .value_cells
-        .iter()
-        .find(|vc| vc.id.member == "k_surf")
-        .expect("expected 'k_surf' value cell");
-    let expected = Type::Matrix {
-        m: 2,
-        n: 2,
-        quantity: Box::new(Type::Scalar {
-            dimension: DimensionVector::CURVATURE,
-        }),
-    };
     assert_eq!(
-        k_surf_cell.cell_type, expected,
-        "`curvature(faces(...)[i], pt)` must compile-type as Matrix{{2,2,Curvature}}, \
-         got {:?}",
-        k_surf_cell.cell_type
+        value_cell_type(&compiled, "k_surf"),
+        &matrix_2x2_curvature(),
+        "`curvature(faces(...)[i], pt)` must compile-type as Matrix{{2,2,Curvature}}"
     );
 }
 
-/// Source snippet using `faces_by_area` — a selector other than plain `faces`.
-///
-/// Closes the gap between the hand-built CompiledExpr fixtures in units.rs
-/// (which assume `faces_by_area(s)[i]` lowers to `IndexAccess{FunctionCall{
-/// name:"faces_by_area"}}`) and real compiler output: if the compiler ever
-/// lowered `faces_by_area` through a different AST path, the unit fixtures
-/// would still pass while this end-to-end test would catch the regression.
+/// Checks a second Face-kind selector, `faces_by_area`, end to end.
 const SOURCE_FACES_BY_AREA: &str = r#"
 structure def CurvatureTypingByArea {
     let pt = point3(5mm, 0mm, 0mm)
@@ -85,11 +70,6 @@ structure def CurvatureTypingByArea {
 }
 "#;
 
-/// `curvature(faces_by_area(...)[0], pt)` must type as `Matrix<2,2,Curvature>`.
-///
-/// Validates a face-producing selector beyond plain `faces()` through the real
-/// compiler pipeline, confirming that `is_surface_producing_arg` fires correctly
-/// on the compiled form of `faces_by_area(...)`.
 #[test]
 fn curvature_faces_by_area_arg_types_as_matrix_2x2_curvature() {
     let compiled = compile_source_with_stdlib(SOURCE_FACES_BY_AREA);
@@ -98,52 +78,71 @@ fn curvature_faces_by_area_arg_types_as_matrix_2x2_curvature() {
         errors.is_empty(),
         "expected no error-severity diagnostics, got: {errors:#?}"
     );
-    let template = compiled
-        .templates
-        .first()
-        .expect("expected at least one template");
-    let cell = template
-        .value_cells
-        .iter()
-        .find(|vc| vc.id.member == "k_surf_by_area")
-        .expect("expected 'k_surf_by_area' value cell");
-    let expected = Type::Matrix {
-        m: 2,
-        n: 2,
-        quantity: Box::new(Type::Scalar {
-            dimension: DimensionVector::CURVATURE,
-        }),
-    };
     assert_eq!(
-        cell.cell_type, expected,
-        "`curvature(faces_by_area(...)[i], pt)` must compile-type as Matrix{{2,2,Curvature}}, \
-         got {:?}",
-        cell.cell_type
+        value_cell_type(&compiled, "k_surf_by_area"),
+        &matrix_2x2_curvature(),
+        "`curvature(faces_by_area(...)[i], pt)` must compile-type as Matrix{{2,2,Curvature}}"
     );
 }
 
-/// `curvature(edges(cyl)[0], pt)` must type as `Scalar<Curvature>`.
-///
-/// Confirms the curve path falls through to the existing default.
 #[test]
 fn curvature_inline_curve_arg_types_as_scalar_curvature() {
     let compiled = compile_source_with_stdlib(SOURCE);
-    let template = compiled
-        .templates
-        .first()
-        .expect("expected at least one template");
-    let k_curve_cell = template
-        .value_cells
-        .iter()
-        .find(|vc| vc.id.member == "k_curve")
-        .expect("expected 'k_curve' value cell");
-    let expected = Type::Scalar {
-        dimension: DimensionVector::CURVATURE,
-    };
     assert_eq!(
-        k_curve_cell.cell_type, expected,
-        "`curvature(edges(...)[i], pt)` must compile-type as Scalar<Curvature>, \
-         got {:?}",
-        k_curve_cell.cell_type
+        value_cell_type(&compiled, "k_curve"),
+        &Type::Scalar {
+            dimension: DimensionVector::CURVATURE,
+        },
+        "`curvature(edges(...)[i], pt)` must compile-type as Scalar<Curvature>"
+    );
+}
+
+/// S8 ρ's fixture: `curvature` over an indexed `extremal_by_bbox` face, a
+/// Face-kind selector outside the old name list. Its `expect_matrix_curvature`
+/// consumer takes only `Matrix<2,2,Curvature>`, so a Scalar-typed `k` is an
+/// error.
+#[test]
+fn s8_rho_fixture_types_curvature_over_indexed_extremal_face_as_matrix() {
+    let path = reify_test_support::workspace_root::workspace_root()
+        .join("tests/prd-gate/fixtures/s8_curvature_face_selector_by_type.ri");
+    let source = std::fs::read_to_string(&path)
+        .unwrap_or_else(|e| panic!("could not read {}: {e}", path.display()));
+    let compiled = compile_source_with_stdlib(&source);
+    let errors = errors_only(&compiled);
+    assert!(
+        errors.is_empty(),
+        "expected no error-severity diagnostics, got: {errors:#?}"
+    );
+    assert_eq!(
+        value_cell_type(&compiled, "k"),
+        &matrix_2x2_curvature(),
+        "`curvature(extremal_by_bbox(...)[i], pt)` must compile-type as Matrix{{2,2,Curvature}}"
+    );
+}
+
+const SOURCE_LET_BOUND_SELECTOR: &str = r#"
+structure def CurvatureTypingLetBoundSelector {
+    let b = box(10mm, 20mm, 30mm)
+    let p = point3(5mm, 10mm, 30mm)
+    let fs = faces(b)
+    let k_let = curvature(fs[0], p)
+}
+"#;
+
+/// An indexed let-bound Face selector compiles as
+/// `IndexAccess{ResolveSelector{ValueRef fs}}`: the selector's kind is in
+/// its type, not in a call name.
+#[test]
+fn curvature_over_indexed_let_bound_face_selector_types_as_matrix() {
+    let compiled = compile_source_with_stdlib(SOURCE_LET_BOUND_SELECTOR);
+    let errors = errors_only(&compiled);
+    assert!(
+        errors.is_empty(),
+        "expected no error-severity diagnostics, got: {errors:#?}"
+    );
+    assert_eq!(
+        value_cell_type(&compiled, "k_let"),
+        &matrix_2x2_curvature(),
+        "`curvature(fs[i], pt)` with `let fs = faces(b)` must compile-type as Matrix{{2,2,Curvature}}"
     );
 }
