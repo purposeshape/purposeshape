@@ -1062,7 +1062,7 @@ impl Executor {
             .expect("a lookup is made only for a kind the core was built with");
         self.counters.count_body_run(kind_id);
         self.in_progress.stands(key, reached);
-        let previous = self.indexes.previous(key.path);
+        let previous = self.indexes.previous(key);
         let task = Task::start(kind, declared, previous, self.reruns.sample());
         self.tasks.insert(key, task);
         self.queue(key);

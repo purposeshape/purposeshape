@@ -12,9 +12,11 @@
 //! drawn before it, so that the core tells each warm answer the session
 //! hands the reference (PRD 5.5 check 1). Warm nodes stay out of every
 //! solve's problem, unknowns and constraints and out of what a probe reads
-//! through its view: those read only nodes of their own groups and roots,
-//! and a warm result read under a trial would be one the host never sees
-//! (question Q-C13 is open on `previous` under a view).
+//! through its view: those read only nodes of their own groups and roots.
+//! A run under a view is handed nothing from last time (contract 5.7,
+//! ruled by Leo on 2026-12-13, esc-10572-4), but a trial can still find in
+//! the store a warm result a run outside the view filed at the same key,
+//! which the reference's cold trial would not match.
 
 use reify_eval_core::{Space, Step, StepKey};
 

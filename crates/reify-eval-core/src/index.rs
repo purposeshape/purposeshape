@@ -816,8 +816,16 @@ pub(crate) struct Indexes {
     filed: u64,
     /// The last final answer at each path (contract 5.7): the most recent
     /// the core gave there in any snapshot of the session, outside any
-    /// view. It keeps no result alive.
+    /// view, handed only to a run outside any view; a run under a view is
+    /// handed nothing and runs cold. It keeps no result alive.
     last: BTreeMap<PathId, Last>,
+}
+
+/// Whether `state` is outside any view: only there does a final answer
+/// become last at its path, and only a run there is handed it (contract
+/// 5.7, as ruled).
+fn outside_views(state: StateId) -> bool {
+    state.view.is_none()
 }
 
 /// The pointer to the last final answer at a path, and that answer's
@@ -1012,18 +1020,22 @@ impl Indexes {
         );
         self.filed += 1;
         entry.seq = self.filed;
-        if state.view.is_none() {
+        if outside_views(state) {
             self.last.insert(path, Last::of(&entry));
         }
         index.file(path, entry, paths)
     }
 
-    /// What a run at `path` is given from last time (contract 5.7): the
-    /// last final answer at the path, outside any view, with the state kept
-    /// beside it, its content and what it read; none where there is none or
-    /// its result is gone.
-    pub fn previous(&self, path: PathId) -> Option<LastAnswer> {
-        let last = self.last.get(&path)?;
+    /// What the run at `key` is handed from last time (contract 5.7, as
+    /// ruled): the last final answer at its path, outside any view, with
+    /// the state kept beside it, its content and what it read; none where
+    /// there is none or its result is gone, and none for a run under a
+    /// view, which runs cold.
+    pub fn previous(&self, key: NodeKey) -> Option<LastAnswer> {
+        if !outside_views(key.state) {
+            return None;
+        }
+        let last = self.last.get(&key.path)?;
         Some(LastAnswer {
             given: last.pointer.given()?,
             content: last.content,
@@ -1067,7 +1079,9 @@ impl Indexes {
         match &mut index.settled {
             Some(settled) if index.entries.contains_key(&key.path) => {
                 settled.insert(key.path);
-                self.last.insert(key.path, Last::of(&entry));
+                if outside_views(key.state) {
+                    self.last.insert(key.path, Last::of(&entry));
+                }
                 0
             }
             _ => self.file(key.state, key.path, entry, paths),
