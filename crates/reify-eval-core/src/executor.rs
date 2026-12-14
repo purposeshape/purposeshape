@@ -26,6 +26,7 @@ use crate::declaration::Declaration;
 use crate::declared_children::{Conflict, RunDeclarers};
 use crate::demand::Demand;
 use crate::dependence::Dependence;
+use crate::display;
 use crate::event::{Event, RequestError, RequestId};
 use crate::failure::{Failure, OutsideFailure, panic_message};
 use crate::finish;
@@ -2056,13 +2057,29 @@ impl Executor {
     }
 
     /// Makes `outcome` the intermediate outcome the node at `key` shows,
-    /// and tells it to every live request that wants the node.
+    /// tells it to every live request that wants the node, and shows what
+    /// its readers reach from it (`display::publish`): each body or lookup
+    /// waiting on it is run for display.
     fn show(&mut self, key: NodeKey, outcome: Outcome<Erased>) {
-        self.intermediates.set(key, outcome.clone());
-        let wanting: Vec<_> = self.requests.wanting(&key).collect();
-        for request in wanting {
-            self.tell(request, key, Answer::Intermediate(outcome.clone()));
-        }
+        let (tasks, lookups) = (&self.tasks, &self.lookups);
+        let declaration_of = |node: NodeKey| match tasks.get(&node) {
+            Some(task) => Some(Arc::clone(task.declaration())),
+            None => lookups
+                .get(&node)
+                .map(|lookup| Arc::clone(lookup.declaration())),
+        };
+        let publication = display::Publication {
+            kinds: &self.kinds,
+            indexes: &self.indexes,
+            paths: &mut self.paths,
+            waits: &self.waits,
+            requests: &self.requests,
+            events: &mut self.events,
+            intermediates: &mut self.intermediates,
+            counters: &mut self.counters,
+            declaration_of,
+        };
+        display::publish(key, outcome, publication);
     }
 
     /// Delivers the earliest finished section, blocking until one has

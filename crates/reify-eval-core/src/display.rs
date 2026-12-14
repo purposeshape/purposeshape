@@ -1,0 +1,198 @@
+//! What a partial result shows (contract 9): the node that published it is
+//! intermediate, and so is every reader that, run against what is answered
+//! now, reaches an answer from it. A reader's intermediate answer comes
+//! from a display run of its body, never from its real run, which reads
+//! final answers only: so nothing computed from a partial is filed,
+//! indexed, joined or confirmed, and the reader's final answer comes from
+//! a run that read the final input, as if answered again from the start.
+
+use std::collections::{BTreeSet, VecDeque};
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::Arc;
+use std::task::{Context, Poll, Waker};
+
+use crate::answer::Answer;
+use crate::cancel::Cancel;
+use crate::counters::Counters;
+use crate::cx::Cx;
+use crate::declaration::Declaration;
+use crate::erased_kind::{Body, ErasedKind};
+use crate::event::Event;
+use crate::index::{Index, Indexes, NodeKey};
+use crate::input::Input;
+use crate::intermediate::Intermediates;
+use crate::kinds::Kinds;
+use crate::mailbox::{Ask, Mailbox, Posted, Reply};
+use crate::outcome::{Erased, Outcome};
+use crate::path_table::PathTable;
+use crate::previous::Given;
+use crate::requests::Requests;
+use crate::resolve::{self, Target};
+use crate::waits::Waits;
+use crate::wanted::Wanted;
+
+/// What a publication touches: the core's kinds and indexes, the wait
+/// relation it follows, the requests it tells, and where it tells them;
+/// the intermediates it records, the counters of body runs, and the
+/// declaration of each node in progress that runs a body or a lookup.
+pub(crate) struct Publication<'a, D: Fn(NodeKey) -> Option<Arc<Declaration>>> {
+    pub kinds: &'a Kinds,
+    pub indexes: &'a Indexes,
+    pub paths: &'a mut PathTable,
+    pub waits: &'a Waits,
+    pub requests: &'a Requests,
+    pub events: &'a mut Vec<Event>,
+    pub intermediates: &'a mut Intermediates,
+    pub counters: &'a mut Counters,
+    pub declaration_of: D,
+}
+
+/// Shows `outcome` as the intermediate outcome of the node at `from`, in a
+/// snapshot's own state, to every live request that wants it; then, once
+/// each, each node waiting on a node shown so, in a snapshot's own state,
+/// whose declaration is known has its body run for display (`run`), and a
+/// display that reaches an answer is shown the same way. A display run
+/// counts as a body run of its kind. Nothing else is touched: no wait is
+/// added, no work started, nothing filed.
+pub(crate) fn publish<D: Fn(NodeKey) -> Option<Arc<Declaration>>>(
+    from: NodeKey,
+    outcome: Outcome<Erased>,
+    at: Publication<'_, D>,
+) {
+    let mut visited = BTreeSet::from([from]);
+    let mut shown = VecDeque::from([(from, outcome)]);
+    while let Some((key, outcome)) = shown.pop_front() {
+        at.intermediates.set(key, outcome.clone());
+        let path = at.paths.path(key.path);
+        for request in at.requests.wanting(&key) {
+            at.events.push(Event::Answered {
+                request,
+                snapshot: key.state.snapshot,
+                path: path.clone(),
+                answer: Answer::Intermediate(outcome.clone()),
+            });
+        }
+        for waiter in at.waits.waiters(key) {
+            if waiter.state.view.is_some() || !visited.insert(waiter) {
+                continue;
+            }
+            let Some(declaration) = (at.declaration_of)(waiter) else {
+                continue;
+            };
+            let Some(kind) = at.kinds.get(declaration.kind()) else {
+                continue;
+            };
+            at.counters.count_body_run(declaration.kind());
+            let given = at.indexes.previous(waiter).map(|last| last.result.given);
+            let index = at.indexes.of(waiter.state);
+            let place = Place {
+                node: waiter,
+                declaration: &declaration,
+                paths: &mut *at.paths,
+                index,
+                intermediates: &*at.intermediates,
+            };
+            if let Some(displayed) = run(kind, given, place) {
+                shown.push_back((waiter, displayed));
+            }
+        }
+    }
+}
+
+/// Where a display run reads: the node it runs for and its declaration,
+/// that node's state's index and the intermediate outcomes shown.
+struct Place<'a> {
+    node: NodeKey,
+    declaration: &'a Declaration,
+    paths: &'a mut PathTable,
+    index: &'a Index,
+    intermediates: &'a Intermediates,
+}
+
+/// Runs a body of `kind` for display, handed `given` from last time as a
+/// real run at its node would be, to its end against what `place` answers
+/// now: each read of a ref by the final answer its target has, or else by
+/// the intermediate outcome it shows. It gives up, showing nothing, where
+/// a read would wait on anything else, where it reads a child or through
+/// a view, asks for a section, makes two requests at once, panics or waits
+/// outside the core, or ends with a failure outside the inputs. Its notes
+/// of progress, partials and kept state are dropped with it.
+fn run(
+    kind: &dyn ErasedKind,
+    given: Option<Given>,
+    mut place: Place<'_>,
+) -> Option<Outcome<Erased>> {
+    let mailbox = Arc::new(Mailbox::new(given));
+    let body = kind.start(Cx::new(Arc::clone(&mailbox), Cancel::default()));
+    let mut display = Display { mailbox, body };
+    let displayed = display.to_end(&mut place);
+    display.discard();
+    displayed
+}
+
+struct Display {
+    mailbox: Arc<Mailbox>,
+    body: Body,
+}
+
+impl Display {
+    /// Polls the body, replying to each read from `place`, until it ends or
+    /// gives up.
+    fn to_end(&mut self, place: &mut Place<'_>) -> Option<Outcome<Erased>> {
+        loop {
+            let polled = catch_unwind(AssertUnwindSafe(|| {
+                self.body
+                    .as_mut()
+                    .poll(&mut Context::from_waker(Waker::noop()))
+            }));
+            let wanted = match polled {
+                Ok(Poll::Ready(produced)) => {
+                    return produced.claimed().ok().map(|(outcome, _)| outcome);
+                }
+                Ok(Poll::Pending) => match self.mailbox.take_posted() {
+                    Posted::Ask(Ask::Read(wanted)) if !self.mailbox.has_opened_view() => wanted,
+                    Posted::Ask(_) | Posted::TwoRequestsAtOnce | Posted::Nothing => return None,
+                },
+                Err(_) => return None,
+            };
+            let outcomes: Option<Vec<_>> = wanted.iter().map(|item| read(item, place)).collect();
+            self.mailbox.reply(Reply::Outcomes(outcomes?));
+        }
+    }
+
+    /// Drops the display run, so that a panic while dropping what its body
+    /// holds cannot escape the core.
+    fn discard(self) {
+        let _ = catch_unwind(AssertUnwindSafe(move || drop(self)));
+    }
+}
+
+/// What `item` reads at `place` now: none where a display run gives up on
+/// it.
+fn read(item: &Wanted, place: &mut Place<'_>) -> Option<Outcome<Erased>> {
+    let Wanted::Ref(r) = item else {
+        return None;
+    };
+    let reader = place.node.path;
+    let (target, _) = resolve::target(reader, place.declaration, r, place.paths, place.index);
+    match target {
+        Target::Absent => Some(Outcome::Absent),
+        Target::Input(key) => Some(
+            place
+                .index
+                .input(&key)
+                .map_or(Outcome::Absent, Input::outcome),
+        ),
+        Target::Constant(constant) => Some(constant.outcome()),
+        Target::Node(path) => match place.index.entry(path) {
+            Some(entry) => Some(entry.outcome.clone()),
+            None => {
+                let node = NodeKey {
+                    state: place.node.state,
+                    path,
+                };
+                place.intermediates.of(node).cloned()
+            }
+        },
+    }
+}

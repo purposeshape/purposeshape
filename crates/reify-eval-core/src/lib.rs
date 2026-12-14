@@ -17,6 +17,7 @@ mod declared_children;
 mod demand;
 mod dependence;
 mod description;
+mod display;
 mod erased_kind;
 mod event;
 mod executor;
