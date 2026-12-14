@@ -376,8 +376,8 @@ impl Joint {
             kind: self.kind(),
             got: Box::new(motion.clone()),
         };
-        let length = |v: &Value| length_component(v).ok().flatten().ok_or_else(refused);
-        let angle = |v: &Value| trig_input(v).ok_or_else(refused);
+        let length = |v: &Value| length_cell(v).ok_or_else(refused);
+        let angle = |v: &Value| angle_cell(v).ok_or_else(refused);
         match self {
             Joint::Prismatic { .. } => Ok(JointValue::Scalar(length(motion)?)),
             Joint::Revolute { .. } => Ok(JointValue::Scalar(angle(motion)?)),
@@ -397,16 +397,104 @@ impl Joint {
                 }
                 _ => Err(refused()),
             },
-            Joint::Spherical { .. } => match motion {
-                Value::Orientation { w, x, y, z }
-                    if quaternion_is_finite(*w, *x, *y, *z)
-                        && normalize_quaternion(*w, *x, *y, *z).is_some() =>
-                {
-                    Ok(JointValue::Sphere([*w, *x, *y, *z]))
-                }
-                _ => Err(refused()),
-            },
+            Joint::Spherical { .. } => orientation_cells(motion)
+                .map(JointValue::Sphere)
+                .ok_or_else(refused),
         }
+    }
+
+    /// `q` as this kind's `JointPosition` variant (C4), its payload fields in
+    /// kinematic.ri declaration order.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "consumed by π #8844, free_values")
+    )] // debt: task 8844
+    pub(crate) fn encode_position(&self, q: &JointValue) -> Result<Value, JointError> {
+        let kind = self.kind();
+        let variant = kind
+            .position_variant_name()
+            .ok_or(JointError::NoPosition { kind })?;
+        let fits = matches!(
+            (self, q),
+            (
+                Joint::Prismatic { .. } | Joint::Revolute { .. },
+                JointValue::Scalar(_)
+            ) | (Joint::Cylindrical { .. }, JointValue::Cyl(_))
+                | (Joint::Planar { .. }, JointValue::Planar(_))
+                | (Joint::Spherical { .. }, JointValue::Sphere(_))
+        );
+        if !fits {
+            return Err(JointError::MotionShape {
+                kind,
+                got: q.clone(),
+            });
+        }
+        let mut cells = q.as_f64_slice();
+        let payload = position_fields(kind)
+            .iter()
+            .map(|&(field, quantity)| {
+                let (own, rest) = cells.split_at(quantity.width());
+                cells = rest;
+                (field.to_string(), quantity.encode(own))
+            })
+            .collect();
+        Ok(Value::Enum {
+            type_name: JOINT_POSITION_TYPE.to_string(),
+            variant: variant.to_string(),
+            payload,
+        })
+    }
+
+    /// The motion value a `JointPosition` (C4) gives this joint. Payload
+    /// fields are read by name, with the same component readers as
+    /// [`Joint::read_motion_arg`].
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "consumed by λ #8839, bind decodes JointPosition")
+    )] // debt: task 8839
+    pub(crate) fn decode_position(&self, position: &Value) -> Result<JointValue, JointError> {
+        let kind = self.kind();
+        let expected = kind
+            .position_variant_name()
+            .ok_or(JointError::NoPosition { kind })?;
+        let (variant, payload) = match position {
+            Value::Enum {
+                type_name,
+                variant,
+                payload,
+            } if type_name == JOINT_POSITION_TYPE => (variant, payload),
+            other => {
+                return Err(JointError::NotAPosition {
+                    kind,
+                    got: Box::new(other.clone()),
+                });
+            }
+        };
+        if variant != expected {
+            return Err(JointError::PositionVariant {
+                kind,
+                expected,
+                got: variant.clone(),
+            });
+        }
+        let mut cells = Vec::with_capacity(kind.storage_width());
+        for &(field, quantity) in position_fields(kind) {
+            let value = payload
+                .iter()
+                .find(|(name, _)| name == field)
+                .map(|(_, value)| value)
+                .ok_or(JointError::MissingPositionField { kind, field })?;
+            let read = quantity
+                .read(value)
+                .ok_or_else(|| JointError::PositionFieldValue {
+                    kind,
+                    field,
+                    got: Box::new(value.clone()),
+                })?;
+            cells.extend(read);
+        }
+        Ok(JointValue::from_slice(kind, &cells)
+            .expect("position_fields covers exactly the kind's storage width"))
     }
 
     /// The joint's rigid-body Transform at motion value `q`: its motion, then
@@ -706,6 +794,31 @@ pub(crate) enum JointError {
         expected: usize,
         got: usize,
     },
+    /// The kind has no `JointPosition` variant (a coupling or a fixed joint).
+    NoPosition {
+        kind: JointKind,
+    },
+    /// A position that is not a `JointPosition` value.
+    NotAPosition {
+        kind: JointKind,
+        got: Box<Value>,
+    },
+    /// Another kind's `JointPosition` variant.
+    PositionVariant {
+        kind: JointKind,
+        expected: &'static str,
+        got: String,
+    },
+    MissingPositionField {
+        kind: JointKind,
+        field: &'static str,
+    },
+    /// A `JointPosition` payload field of the wrong quantity.
+    PositionFieldValue {
+        kind: JointKind,
+        field: &'static str,
+        got: Box<Value>,
+    },
 }
 
 impl From<JointParseError> for JointError {
@@ -742,6 +855,33 @@ impl fmt::Display for JointError {
             } => write!(
                 f,
                 "{} joint takes {expected} generalized force components, got {got}",
+                kind.as_str()
+            ),
+            JointError::NoPosition { kind } => {
+                write!(f, "{} joint has no {JOINT_POSITION_TYPE}", kind.as_str())
+            }
+            JointError::NotAPosition { kind, got } => write!(
+                f,
+                "{} joint position must be a {JOINT_POSITION_TYPE}, got {got:?}",
+                kind.as_str()
+            ),
+            JointError::PositionVariant {
+                kind,
+                expected,
+                got,
+            } => write!(
+                f,
+                "{} joint position must be {expected}, got {got}",
+                kind.as_str()
+            ),
+            JointError::MissingPositionField { kind, field } => write!(
+                f,
+                "{} joint position is missing its `{field}` field",
+                kind.as_str()
+            ),
+            JointError::PositionFieldValue { kind, field, got } => write!(
+                f,
+                "{} joint position `{field}` cannot be {got:?}",
                 kind.as_str()
             ),
         }
@@ -784,6 +924,88 @@ fn axis_angle_quaternion(nax: f64, nay: f64, naz: f64, theta: f64) -> Value {
     let c = half.cos();
     let s = half.sin();
     normalize_quaternion(c, s * nax, s * nay, s * naz).unwrap_or(Value::Undef)
+}
+
+/// A LENGTH motion component in metres; a bare number is refused.
+fn length_cell(value: &Value) -> Option<f64> {
+    length_component(value).ok().flatten()
+}
+
+/// An ANGLE motion component in radians, or a bare number read as radians.
+fn angle_cell(value: &Value) -> Option<f64> {
+    trig_input(value)
+}
+
+/// A spherical motion value: a finite, non-zero Orientation as `[w, x, y, z]`.
+fn orientation_cells(value: &Value) -> Option<[f64; 4]> {
+    match value {
+        Value::Orientation { w, x, y, z }
+            if quaternion_is_finite(*w, *x, *y, *z)
+                && normalize_quaternion(*w, *x, *y, *z).is_some() =>
+        {
+            Some([*w, *x, *y, *z])
+        }
+        _ => None,
+    }
+}
+
+/// The kinematic.ri enum whose variants carry a driving joint's position (C4).
+const JOINT_POSITION_TYPE: &str = "JointPosition";
+
+/// The quantity a `JointPosition` payload field holds.
+#[derive(Debug, Clone, Copy)]
+enum PositionQuantity {
+    Length,
+    Angle,
+    Orientation,
+}
+
+impl PositionQuantity {
+    /// How many of the motion value's storage cells the field occupies.
+    const fn width(self) -> usize {
+        match self {
+            PositionQuantity::Length | PositionQuantity::Angle => 1,
+            PositionQuantity::Orientation => 4,
+        }
+    }
+
+    /// The field's value for its `width` storage cells.
+    fn encode(self, cells: &[f64]) -> Value {
+        match self {
+            PositionQuantity::Length => Value::length(cells[0]),
+            PositionQuantity::Angle => Value::angle(cells[0]),
+            PositionQuantity::Orientation => Value::Orientation {
+                w: cells[0],
+                x: cells[1],
+                y: cells[2],
+                z: cells[3],
+            },
+        }
+    }
+
+    /// The field's storage cells, or `None` when `value` is not this quantity.
+    fn read(self, value: &Value) -> Option<Vec<f64>> {
+        match self {
+            PositionQuantity::Length => length_cell(value).map(|metres| vec![metres]),
+            PositionQuantity::Angle => angle_cell(value).map(|radians| vec![radians]),
+            PositionQuantity::Orientation => orientation_cells(value).map(Vec::from),
+        }
+    }
+}
+
+/// The payload fields of `kind`'s `JointPosition` variant in kinematic.ri
+/// declaration order, which is also their order in the kind's [`JointValue`]
+/// storage. Empty for a kind with no position variant.
+fn position_fields(kind: JointKind) -> &'static [(&'static str, PositionQuantity)] {
+    use PositionQuantity::{Angle, Length, Orientation};
+    match kind {
+        JointKind::Prismatic => &[("distance", Length)],
+        JointKind::Revolute => &[("angle", Angle)],
+        JointKind::Cylindrical => &[("distance", Length), ("angle", Angle)],
+        JointKind::Planar => &[("x", Length), ("y", Length), ("angle", Angle)],
+        JointKind::Spherical => &[("orientation", Orientation)],
+        JointKind::Coupling | JointKind::Fixed => &[],
+    }
 }
 
 /// The fields of one joint Map, read on behalf of its `kind` so every error
