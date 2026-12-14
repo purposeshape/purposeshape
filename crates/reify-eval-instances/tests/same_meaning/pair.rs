@@ -58,8 +58,10 @@ pub enum Held {
     /// paths each is asked.
     NoMoreSolves,
     /// The two programs run the same bodies, kind by kind, for the paths
-    /// each is asked. Only meaningful where those paths correspond, so a
-    /// pair that adds things may not hold it.
+    /// each is asked. Only meaningful where each is asked the same paths
+    /// (`Pair::left_paths`, `Pair::right_paths`), so the judge refuses a
+    /// pair that holds it and asks them otherwise: one that adds things, or
+    /// holds two paths alike that differ.
     SameBodyRuns,
 }
 

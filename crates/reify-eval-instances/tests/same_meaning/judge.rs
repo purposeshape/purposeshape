@@ -18,24 +18,85 @@ pub struct Side<'r> {
     pub run: &'r Run,
 }
 
-/// Each thing `pair` holds that the answers of `left` and `right` break, in
-/// words.
+/// One thing a pair holds that its answers break.
+#[derive(Debug)]
+pub struct Broken {
+    /// How the answers break it, in words, as a failure prints it.
+    pub told: String,
+    pub differing: Differing,
+}
+
+impl Broken {
+    fn whole(told: String) -> Self {
+        Self {
+            told,
+            differing: Differing::Whole,
+        }
+    }
+}
+
+/// Where two programs' answers differ, by the parts the judge counts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Differing {
+    /// The answers as wholes: a value, a verdict, a failure, the default
+    /// roots, how many solve bodies ran.
+    Whole,
+    /// Two summaries held alike, in these groups.
+    Groups(Vec<Group>),
+    /// The bodies run, of these kinds.
+    Kinds(Vec<&'static str>),
+}
+
+/// A group of a summary.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Group {
+    Constraints,
+    Purposes,
+    Arguments,
+    Members,
+}
+
+impl Group {
+    /// Every group, in the order `counted` gives them.
+    const ALL: [Group; 4] = [
+        Group::Constraints,
+        Group::Purposes,
+        Group::Arguments,
+        Group::Members,
+    ];
+
+    fn name(self) -> &'static str {
+        match self {
+            Group::Constraints => "constraints",
+            Group::Purposes => "purposes",
+            Group::Arguments => "arguments",
+            Group::Members => "members",
+        }
+    }
+}
+
+/// Each thing `pair` holds that the answers of `left` and `right` break.
 ///
 /// # Panics
 ///
-/// If `pair` holds that both programs run the same bodies while the right
-/// is asked for things the left has not.
-pub fn broken(pair: &Pair, left: &Side, right: &Side) -> Vec<String> {
-    let same_body_runs = pair
+/// If `pair` holds that both programs run the same bodies but asks them
+/// for different paths, since their body runs then do not correspond.
+pub fn broken(pair: &Pair, left: &Side, right: &Side) -> Vec<Broken> {
+    if pair
         .held
         .iter()
-        .any(|held| matches!(held, Held::SameBodyRuns));
-    assert!(
-        !same_body_runs || pair.left_out.added.is_empty(),
-        "{}: the pair adds things the right program is asked for, so the two programs' body \
-         runs do not correspond and it cannot hold that they are the same",
-        pair.what
-    );
+        .any(|held| matches!(held, Held::SameBodyRuns))
+    {
+        let (asked_left, asked_right) = (pair.left_paths(), pair.right_paths());
+        assert!(
+            asked_left == asked_right,
+            "{}: the pair holds that both programs run the same bodies, but asks the left for \
+             {} and the right for {}, so their body runs do not correspond",
+            pair.what,
+            listed(&asked_left),
+            listed(&asked_right)
+        );
+    }
     pair.held
         .iter()
         .filter_map(|held| match held {
@@ -54,12 +115,12 @@ pub fn broken(pair: &Pair, left: &Side, right: &Side) -> Vec<String> {
                 let is = right.run.at(whole);
                 (together != state(is)).then(|| {
                     let parts: Vec<String> = parts.iter().map(|part| said(part)).collect();
-                    format!(
+                    Broken::whole(format!(
                         "the left program's verdicts ({}) are together {together:?}, but \
                          `{whole}` is {} in the right",
                         parts.join("; "),
                         said(is)
-                    )
+                    ))
                 })
             }
             Held::SameDefaultRoots { renamed } => {
@@ -75,33 +136,53 @@ pub fn broken(pair: &Pair, left: &Side, right: &Side) -> Vec<String> {
                     .collect();
                 expected.sort();
                 (expected != right.default_roots).then(|| {
-                    format!(
+                    Broken::whole(format!(
                         "the left program's default roots are {:?}, but the right's {:?}",
                         left.default_roots, right.default_roots
-                    )
+                    ))
                 })
             }
             Held::NoMoreSolves => {
                 let (was, is) = (left.run.solves(), right.run.solves());
-                (is > was)
-                    .then(|| format!("the right program ran {is} solve bodies, the left {was}"))
+                (is > was).then(|| {
+                    Broken::whole(format!(
+                        "the right program ran {is} solve bodies, the left {was}"
+                    ))
+                })
             }
             Held::SameBodyRuns => {
-                let differing = differing_runs(&left.run.body_runs, &right.run.body_runs);
-                (!differing.is_empty()).then(|| {
-                    format!(
-                        "the two programs ran other bodies: {}",
-                        differing.join("; ")
-                    )
+                let (was, is) = (&left.run.body_runs, &right.run.body_runs);
+                let kinds = differing_kinds(was, is);
+                (!kinds.is_empty()).then(|| {
+                    let told: Vec<String> = kinds
+                        .iter()
+                        .map(|kind| {
+                            format!(
+                                "{kind}: {} in the left, {} in the right",
+                                was.of_kind(kind),
+                                is.of_kind(kind)
+                            )
+                        })
+                        .collect();
+                    Broken {
+                        told: format!("the two programs ran other bodies: {}", told.join("; ")),
+                        differing: Differing::Kinds(kinds),
+                    }
                 })
             }
         })
         .collect()
 }
 
+/// `paths`, each in backticks.
+fn listed(paths: &[InstancePath]) -> String {
+    let listed: Vec<String> = paths.iter().map(|path| format!("`{path}`")).collect();
+    listed.join(", ")
+}
+
 /// Each kind whose bodies ran a different number of times in `left` and
-/// in `right`, in words.
-fn differing_runs(left: &BodyRuns, right: &BodyRuns) -> Vec<String> {
+/// in `right`.
+fn differing_kinds(left: &BodyRuns, right: &BodyRuns) -> Vec<&'static str> {
     let kinds: BTreeSet<&'static str> = left
         .by_kind()
         .chain(right.by_kind())
@@ -109,10 +190,7 @@ fn differing_runs(left: &BodyRuns, right: &BodyRuns) -> Vec<String> {
         .collect();
     kinds
         .into_iter()
-        .filter_map(|kind| {
-            let (was, is) = (left.of_kind(kind), right.of_kind(kind));
-            (was != is).then(|| format!("{kind}: {was} in the left, {is} in the right"))
-        })
+        .filter(|kind| left.of_kind(kind) != right.of_kind(kind))
         .collect()
 }
 
@@ -180,22 +258,22 @@ fn counted(summary: &SummaryAnswer, left_out: &LeftOut) -> [[u32; 4]; 4] {
     ]
 }
 
-/// A left answer and a right answer, each at its path, told apart in
-/// words; for two summaries, with what the things the right program adds
-/// come to, and the groups in which the right differs from that sum.
+/// A left answer and a right answer, each at its path, told apart; for two
+/// summaries, with what the things the right program adds come to, and the
+/// groups in which the right differs from that sum.
 fn told_apart(
     (at_left, was): (&InstancePath, &Asked),
     (at_right, is): (&InstancePath, &Asked),
     added: &SummaryAnswer,
     left_out: &LeftOut,
-) -> String {
+) -> Broken {
     let told = format!(
         "`{at_left}` is {} in the left program, but `{at_right}` is {} in the right",
         said(was),
         said(is)
     );
     let (Ok(HostAnswer::Summary(was)), Ok(HostAnswer::Summary(is))) = (was, is) else {
-        return told;
+        return Broken::whole(told);
     };
     let expected = plus(was, added);
     let beside = if *added == NOTHING {
@@ -207,7 +285,7 @@ fn told_apart(
             summary_said(&expected)
         )
     };
-    let differing: Vec<&str> = GROUPS
+    let groups: Vec<Group> = Group::ALL
         .into_iter()
         .zip(
             counted(&expected, left_out)
@@ -217,11 +295,12 @@ fn told_apart(
         .filter(|(_, (expected, is))| expected != is)
         .map(|(group, _)| group)
         .collect();
-    format!("{told}{beside}; they differ in {}", differing.join(" and "))
+    let names: Vec<&str> = groups.iter().map(|group| group.name()).collect();
+    Broken {
+        told: format!("{told}{beside}; they differ in {}", names.join(" and ")),
+        differing: Differing::Groups(groups),
+    }
 }
-
-/// The names of a summary's groups, in the order `counted` gives them.
-const GROUPS: [&str; 4] = ["constraints", "purposes", "arguments", "members"];
 
 const NONE_COUNTED: GroupCounts = GroupCounts {
     violated: 0,

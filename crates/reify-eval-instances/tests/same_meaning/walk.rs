@@ -140,11 +140,11 @@ fn judged(pair: &Pair, walked: &mut Walked) -> Result<(), Failed> {
     let left_paths = pair.left_paths();
     let left = Evaluated::of(&pair.left, &left_paths, Written::Left)?;
     let right = Evaluated::of(&pair.right, &pair.right_paths(), Written::Right)?;
-    let problems = broken(pair, &left.side(), &right.side());
-    if !problems.is_empty() {
+    let broken = broken(pair, &left.side(), &right.side());
+    if !broken.is_empty() {
         return Err(Failed {
             program: None,
-            problems,
+            problems: broken.into_iter().map(|broken| broken.told).collect(),
         });
     }
 

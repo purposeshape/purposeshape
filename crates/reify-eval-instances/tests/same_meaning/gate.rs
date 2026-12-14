@@ -4,7 +4,7 @@ use reify_core::InstancePath;
 use reify_ir::Value;
 
 use crate::asked::asked;
-use crate::judge::{Side, broken};
+use crate::judge::{Broken, Differing, Group, Side, broken};
 use crate::laws::{
     added_constraint, added_purpose, braces_constraint, equal_content, extracted_let, false_guard,
     function_call, guard_spelling, member_order, naming_a_value, naming_an_unknown, operand_order,
@@ -185,11 +185,52 @@ fn solve_and_body_run_counts_are_judged() {
     let runs = || vec![Held::at("Asm/summary"), Held::SameBodyRuns];
     let by_kind = judged(&sub, &cell, runs());
     assert_eq!(by_kind.len(), 1, "{by_kind:?}");
-    assert!(
-        by_kind[0].contains("instances.instance"),
-        "the message names a kind whose runs differ: {by_kind:?}"
-    );
+    let Differing::Kinds(kinds) = &by_kind[0].differing else {
+        panic!("the two programs' runs differ by kind: {by_kind:?}");
+    };
+    assert!(kinds.contains(&"instances.instance"), "{kinds:?}");
     assert!(judged(&sub, &sub, runs()).is_empty());
+}
+
+/// A pair cannot hold that its two programs run the same bodies while it
+/// asks the right program for a thing it adds, since the left is not
+/// asked for it.
+#[test]
+#[should_panic(expected = "so their body runs do not correspond")]
+fn the_same_body_runs_are_not_held_where_the_right_program_adds_a_thing() {
+    let program = |added: &str| {
+        Program::new(
+            format!("structure def Asm {{ param t : Length = 5mm{added} }}\n"),
+            &["Asm"],
+        )
+    };
+    broken_alone(&Pair {
+        what: "a judge test".to_owned(),
+        left: program(""),
+        right: program("   let e = t"),
+        held: vec![Held::at("Asm.t"), Held::SameBodyRuns],
+        left_out: LeftOut {
+            class: false,
+            added: vec![Added::Cell(path("Asm.e"))],
+        },
+    });
+}
+
+/// Nor while it asks each program for another path.
+#[test]
+#[should_panic(expected = "so their body runs do not correspond")]
+fn the_same_body_runs_are_not_held_between_other_paths() {
+    let program = Program::new(
+        "structure def Asm { param t : Length = 5mm   param u : Length = 5mm }\n",
+        &["Asm"],
+    );
+    broken_alone(&Pair {
+        what: "a judge test".to_owned(),
+        left: program.clone(),
+        right: program,
+        held: vec![Held::between("Asm.t", "Asm.u"), Held::SameBodyRuns],
+        left_out: LeftOut::nothing(),
+    });
 }
 
 /// The judge holds a summary exactly with what the right program adds: a
@@ -217,10 +258,13 @@ fn a_summary_is_held_with_what_the_right_program_adds_counted() {
          let e = rc\n",
     );
     let added = [
-        (Added::Verdict(path("Asm/constraint[0]")), "constraints"),
-        (Added::Instance(path("Asm.c")), "constraints"),
-        (Added::Purpose(path("Asm/purpose[0]")), "purposes"),
-        (Added::Cell(path("Asm.e")), "members"),
+        (
+            Added::Verdict(path("Asm/constraint[0]")),
+            Group::Constraints,
+        ),
+        (Added::Instance(path("Asm.c")), Group::Constraints),
+        (Added::Purpose(path("Asm/purpose[0]")), Group::Purposes),
+        (Added::Cell(path("Asm.e")), Group::Members),
     ];
     let pair = |added: Vec<Added>| Pair {
         what: "a judge test".to_owned(),
@@ -244,9 +288,10 @@ fn a_summary_is_held_with_what_the_right_program_adds_counted() {
             .collect();
         let broken = broken_alone(&pair(rest));
         assert_eq!(broken.len(), 1, "without {dropped:?}: {broken:?}");
-        assert!(
-            broken[0].contains(&format!("they differ in {group}")),
-            "without {dropped:?}, the message names the {group} group: {broken:?}"
+        assert_eq!(
+            broken[0].differing,
+            Differing::Groups(vec![*group]),
+            "without {dropped:?}: {broken:?}"
         );
     }
 }
@@ -254,7 +299,7 @@ fn a_summary_is_held_with_what_the_right_program_adds_counted() {
 /// What `pair`'s two programs, each asked once on a fresh host, the left
 /// for what is held and the right for that and the things it adds, break
 /// of what the pair holds.
-fn broken_alone(pair: &Pair) -> Vec<String> {
+fn broken_alone(pair: &Pair) -> Vec<Broken> {
     let run = |program: &Program, paths: Vec<InstancePath>| {
         let compiled = program.compiled().expect("the program compiles");
         asked(&compiled, &paths).expect("the core reports nothing")
