@@ -207,7 +207,7 @@ fn resolve_ambient_bare_enum(
 /// `lib.rs::compile_with_prelude_context_checked_with_config`, which wraps the
 /// whole phase sequence so every phase agrees on the name. Build the set with
 /// `compile_builder::enums_phase::build_local_enum_shadow_set` (the single source
-/// of truth for its two membership rules) rather than inlining the filter.
+/// of truth for its membership rules) rather than inlining the filter.
 ///
 /// It also installs [`RESOLUTION_GENERIC_LOCAL_ENUM_NAMES`]: [`Self::new`] installs
 /// it empty, for a region that lowers no type-parameter head;
@@ -247,6 +247,14 @@ impl Drop for LocalEnumShadowScope {
         let prev_generic = std::mem::take(&mut self.prev_generic);
         RESOLUTION_GENERIC_LOCAL_ENUM_NAMES.with(|s| *s.borrow_mut() = prev_generic);
     }
+}
+
+/// Whether a module-local enum shadows `name` in the [`LocalEnumShadowScope`]
+/// installed now; `false` outside one. The one reader of
+/// [`RESOLUTION_SHADOWING_ENUM_NAMES`]: the resolver override and conformance's
+/// shadowed-obligation check ask through here, so both see the same set.
+pub(crate) fn is_shadowing_enum_name(name: &str) -> bool {
+    RESOLUTION_SHADOWING_ENUM_NAMES.with(|s| s.borrow().contains(name))
 }
 
 thread_local! {
@@ -2147,7 +2155,7 @@ pub(crate) fn resolve_type_expr_with_aliases(
 /// set: the membership half of step 4 of [`resolve_entity_name_with_shadowing`],
 /// whose doc says why each conjunct exists.
 fn names_shadowing_local_enum(name: &str, type_args: &[reify_ast::TypeExpr]) -> bool {
-    type_args.is_empty() && RESOLUTION_SHADOWING_ENUM_NAMES.with(|s| s.borrow().contains(name))
+    type_args.is_empty() && is_shadowing_enum_name(name)
 }
 
 /// Resolve a type NAME against all four entity namespaces, applying the
@@ -7510,9 +7518,9 @@ mod tests {
             &HashSet::new(),
         );
         assert!(
-            !matches!(result, Some(Type::Enum(_))),
-            "an applied `Result<Length>` must NOT short-circuit to Type::Enum — the \
-             generic-enum Applied path depends on this staying unresolved here; got {result:?}"
+            result.is_none(),
+            "an applied `Result<Length>` must stay unresolved here — the generic-enum \
+             Applied path in entity.rs depends on it; got {result:?}"
         );
 
         // (b) structure-with-args shape: the existing Applied arm still wins.

@@ -349,9 +349,10 @@ pub(crate) fn bind_resolution_enums(ctx: &mut CompilationCtx, prelude: &[&Compil
 /// Build the MODULE-LOCAL enum shadow set installed via
 /// [`crate::type_resolution::LocalEnumShadowScope`] (task #5429; PRD
 /// `docs/prds/v0_6/uniform-member-access.md` §4 M5 / D8): every module-local
-/// `enum N` whose name is NOT also a module-local structure/occurrence name.
+/// `enum N`, generic or not, whose name is NOT also a module-local
+/// structure/occurrence name.
 ///
-/// The two halves each carry a rule:
+/// Each part carries a rule:
 /// - **`ctx.enum_defs`, not `ctx.resolution_enums`.** The former is module-local
 ///   only; the latter also carries the prelude's enums. A PRELUDE enum must never shadow a
 ///   LOCAL structure, or a user's own `structure def ThreadSystem` would be
@@ -363,6 +364,16 @@ pub(crate) fn bind_resolution_enums(ctx: &mut CompilationCtx, prelude: &[&Compil
 ///   most-local-declaration-wins rule is applied conservatively — no behaviour
 ///   change where today's answer is at least defensible. Oracle:
 ///   `enum_ctor_param_binding_tests::local_structure_wins_over_same_named_local_enum`.
+/// - **Generic enums included.** A bare generic name shadows like a plain one
+///   and takes the arity check in `type_resolution::resolve_ambient_bare_enum`
+///   (spec §3.9.2, ruling esc-6955-5). Oracles:
+///   `enum_ctor_param_binding_tests::generic_local_enum_shadows_prelude_structure`
+///   and #8013's binder row.
+/// - **Never subtract `ctx.resolution_structure_names`.** That set also holds
+///   the prelude's template names, so subtracting it would empty the shadow set
+///   for exactly the motivating cases (`Fit`, `Appearance`) and silently undo
+///   #5429. The local-only names come from
+///   `CompilationCtx::local_template_name_iter` (introduced by #10070).
 ///
 /// **Both inputs are final from `pre_pass::collect_decl_refs` onward**, so the
 /// caller may install the resulting scope at ANY point after that phase and get

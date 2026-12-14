@@ -195,6 +195,27 @@ pub enum DiagnosticCode {
     /// Origin: `crates/reify-compiler/src/conformance` (forward-completeness; not yet wired).
     /// Reserved for the conformance-checker producer that emits "type mismatch for trait member …".
     TypeMismatchForTraitMember,
+    /// Origin: `crates/reify-compiler/src/conformance/shadowed_obligation.rs`.
+    ///
+    /// Canonical message form:
+    /// `"structure '<S>' cannot conform to trait '<T>': member '<m>' must have
+    /// structure type '<N>' from module '<M>', but enum '<N>' declared in this
+    /// module shadows that name; rename the local enum"`. When no prelude module
+    /// declares `<N>`, the `from module '<M>'` clause reads `declared outside
+    /// this module`.
+    ///
+    /// Emitted as a `Severity::Error` when conformance checks a value-bearing
+    /// trait obligation (requirement or default, param or let) whose declared
+    /// type is structure `<N>`, and a module-local enum `<N>` shadows that name,
+    /// so no conformer can meet it without renaming the enum (PRD
+    /// `docs/prds/v0_6/enum-shadow-coherence.md` §5 C2). It REPLACES
+    /// `TypeMismatchForTraitMember` / `MissingRequiredMember` for that
+    /// obligation: one Error per (structure, member). The primary label sits at
+    /// the conforming structure; a secondary label marks the local enum
+    /// declaration when this module declares it.
+    ///
+    /// The PRD-prose mnemonic for this code is `E_SHADOWED_NAME_TRAIT_OBLIGATION`.
+    ShadowedNameTraitObligation,
     /// Origin: `crates/reify-compiler/src/conformance` (forward-completeness; not yet wired).
     /// Reserved for the conformance-checker producer that emits "type does not conform to trait …".
     TypeNotConformingToTrait,

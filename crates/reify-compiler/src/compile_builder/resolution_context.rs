@@ -59,8 +59,11 @@ pub(crate) fn resolution_context<'a>(
     // seeded without it and `relower_enum_type_params` lowers again under it (#6399).
     // The same guard installs the module's generic enums, which a type-parameter
     // default does not lower to the shadowing enum (#6399; see
-    // `type_resolution::RESOLUTION_GENERIC_LOCAL_ENUM_NAMES`). Interim policy: stdlib-namespace α #5493 folds this install into its
-    // shared policy point (same PRD §3 D8, §5 C4).
+    // `type_resolution::RESOLUTION_GENERIC_LOCAL_ENUM_NAMES`). `name_env` (introduced
+    // by #5493) binds same-kind collisions only, so this cross-kind instance (a local
+    // enum over a prelude structure) stays here (same PRD §3 D8, §5 C4). Widening the
+    // set to imported user enums belongs to #5969; whether a local structure outranks
+    // a local enum belongs to #5920.
     //
     // Bound to a NAME, never `let _ = …` (which would drop the guard immediately
     // and make the scope a silent no-op), and returned in the context: it drops

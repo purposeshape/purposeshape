@@ -1609,6 +1609,7 @@ pub(crate) fn compile_entity(
             // for innermost-wins resolution (task 4639).
             ambient,
             purpose,
+            prelude.obligation_provenance,
             diagnostics,
             &mut structure_assoc_fns,
             &mut structure_assoc_types,
