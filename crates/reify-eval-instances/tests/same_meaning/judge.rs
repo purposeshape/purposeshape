@@ -118,7 +118,7 @@ fn differing_runs(left: &BodyRuns, right: &BodyRuns) -> Vec<String> {
 
 /// Each path of `paths` that `first` and `again`, two hosts asked in
 /// different orders for one program, answer differently, in words.
-pub fn differing_by_order(paths: &[&InstancePath], first: &Run, again: &Run) -> Vec<String> {
+pub fn differing_by_order(paths: &[InstancePath], first: &Run, again: &Run) -> Vec<String> {
     paths
         .iter()
         .filter(|path| first.at(path) != again.at(path))

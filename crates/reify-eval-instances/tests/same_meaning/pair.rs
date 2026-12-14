@@ -14,6 +14,29 @@ pub struct Pair {
     pub left_out: LeftOut,
 }
 
+impl Pair {
+    /// The paths the left program is asked: what each held thing asks of
+    /// it.
+    pub fn left_paths(&self) -> Vec<InstancePath> {
+        self.held
+            .iter()
+            .flat_map(Held::left_paths)
+            .cloned()
+            .collect()
+    }
+
+    /// The paths the right program is asked: what each held thing asks of
+    /// it, then where each added thing says what it adds.
+    pub fn right_paths(&self) -> Vec<InstancePath> {
+        self.held
+            .iter()
+            .flat_map(Held::right_paths)
+            .cloned()
+            .chain(self.left_out.added.iter().map(Added::asked))
+            .collect()
+    }
+}
+
 /// One thing a law holds of a pair's answers.
 #[derive(Debug, Clone)]
 pub enum Held {

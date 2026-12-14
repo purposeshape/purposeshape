@@ -133,17 +133,7 @@ fn two_designs_that_differ_are_told_apart() {
             .collect(),
         left_out: LeftOut::class(),
     };
-    let paths: Vec<_> = pair.held.iter().flat_map(Held::left_paths).collect();
-    let run = |program: &Program| {
-        let compiled = program.compiled().expect("the program compiles");
-        asked(&compiled, paths.iter().copied()).expect("the core reports nothing")
-    };
-    let (left, right) = (run(&pair.left), run(&pair.right));
-    let side = |run| Side {
-        default_roots: &[],
-        run,
-    };
-    assert_eq!(broken(&pair, &side(&left), &side(&right)).len(), 3);
+    assert_eq!(broken_alone(&pair).len(), 3);
 }
 
 /// What runs is judged too: a right program that runs a solve the left
@@ -265,23 +255,12 @@ fn a_summary_is_held_with_what_the_right_program_adds_counted() {
 /// for what is held and the right for that and the things it adds, break
 /// of what the pair holds.
 fn broken_alone(pair: &Pair) -> Vec<String> {
-    let added: Vec<InstancePath> = pair.left_out.added.iter().map(Added::asked).collect();
-    let run = |program: &Program, paths: Vec<&InstancePath>| {
+    let run = |program: &Program, paths: Vec<InstancePath>| {
         let compiled = program.compiled().expect("the program compiles");
-        asked(&compiled, paths).expect("the core reports nothing")
+        asked(&compiled, &paths).expect("the core reports nothing")
     };
-    let left = run(
-        &pair.left,
-        pair.held.iter().flat_map(Held::left_paths).collect(),
-    );
-    let right = run(
-        &pair.right,
-        pair.held
-            .iter()
-            .flat_map(Held::right_paths)
-            .chain(&added)
-            .collect(),
-    );
+    let left = run(&pair.left, pair.left_paths());
+    let right = run(&pair.right, pair.right_paths());
     let side = |run| Side {
         default_roots: &[],
         run,
