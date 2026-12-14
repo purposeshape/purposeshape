@@ -35,6 +35,7 @@ pub enum LexicalContext {
 /// the identifier at the offset (or ending at it) is skipped, and the last
 /// significant leaf before it decides: a `.` token, or a declaration's own
 /// type `:`, including the shapes error recovery gives an incomplete line.
+/// Only the path down to the offset is walked, never the whole tree.
 pub fn lexical_context_at(source: &str, offset: usize) -> LexicalContext {
     let mut parser = tree_sitter::Parser::new();
     parser
@@ -43,67 +44,73 @@ pub fn lexical_context_at(source: &str, offset: usize) -> LexicalContext {
     let Some(tree) = parser.parse(source, None) else {
         return LexicalContext::Code;
     };
-    let leaves = leaves_of(tree.root_node());
+    let root = tree.root_node();
+    let holding = leaf_holding(root, offset);
+    let ending_here =
+        last_leaf_ending_by(root, offset, &|_| true).filter(|leaf| leaf.end_byte() == offset);
 
-    if let Some(trivia) = leaves
-        .iter()
-        .find(|leaf| holds(**leaf, offset))
-        .and_then(|leaf| trivia_of(*leaf))
-    {
+    if let Some(trivia) = holding.and_then(trivia_of).or_else(|| {
+        ending_here
+            .filter(|leaf| leaf.kind() == "line_comment")
+            .map(|_| LexicalContext::Comment)
+    }) {
         return trivia;
     }
 
-    let anchor = leaves
-        .iter()
-        .find(|leaf| {
-            leaf.kind() == "identifier" && leaf.start_byte() <= offset && offset <= leaf.end_byte()
-        })
+    let anchor = ending_here
+        .into_iter()
+        .chain(holding)
+        .find(|leaf| leaf.kind() == "identifier")
         .map_or(offset, |identifier| identifier.start_byte());
-    let Some(preceding) = leaves
-        .iter()
-        .rev()
-        .find(|leaf| is_significant(**leaf) && leaf.end_byte() <= anchor)
-    else {
+    let Some(preceding) = last_leaf_ending_by(root, anchor, &is_significant) else {
         return LexicalContext::Code;
     };
 
-    if is_token(*preceding, ".") {
+    if is_token(preceding, ".") {
         LexicalContext::AfterMemberDot {
             dot: SourceSpan::new(preceding.start_byte() as u32, preceding.end_byte() as u32),
         }
-    } else if is_token(*preceding, ":") && is_decl_type_colon(*preceding) {
+    } else if is_token(preceding, ":") && is_decl_type_colon(preceding) {
         LexicalContext::AfterDeclTypeColon
     } else {
         LexicalContext::Code
     }
 }
 
-/// Every leaf of the tree in source order, comments and MISSING leaves included.
-fn leaves_of(root: Node<'_>) -> Vec<Node<'_>> {
-    let mut leaves = Vec::new();
-    let mut cursor = root.walk();
-    loop {
-        let node = cursor.node();
-        if node.child_count() == 0 {
-            leaves.push(node);
-        } else if cursor.goto_first_child() {
-            continue;
-        }
-        while !cursor.goto_next_sibling() {
-            if !cursor.goto_parent() {
-                return leaves;
-            }
-        }
+/// The leaf of `node` whose text holds the byte at `offset`.
+fn leaf_holding(node: Node<'_>, offset: usize) -> Option<Node<'_>> {
+    if !(node.start_byte() <= offset && offset < node.end_byte()) {
+        return None;
     }
+    if node.child_count() == 0 {
+        return Some(node);
+    }
+    let mut cursor = node.walk();
+    let child = node
+        .children(&mut cursor)
+        .find(|child| child.start_byte() <= offset && offset < child.end_byte())?;
+    leaf_holding(child, offset)
 }
 
-/// Whether `offset` falls inside `leaf`'s text. A line comment also holds its
-/// end byte: the newline (or end of file) it stops before is where its text
-/// is still being typed.
-fn holds(leaf: Node<'_>, offset: usize) -> bool {
-    let end = leaf.end_byte();
-    leaf.start_byte() <= offset
-        && (offset < end || (offset == end && leaf.kind() == "line_comment"))
+/// The last non-empty leaf of `node` that ends at or before byte `end` and
+/// passes `accept`, comments included. Only children starting before `end`
+/// can hold such a leaf, so the walk descends along the path to `end`.
+fn last_leaf_ending_by<'t>(
+    node: Node<'t>,
+    end: usize,
+    accept: &dyn Fn(Node<'t>) -> bool,
+) -> Option<Node<'t>> {
+    if node.child_count() == 0 {
+        let fits = node.start_byte() < node.end_byte() && node.end_byte() <= end;
+        return (fits && accept(node)).then_some(node);
+    }
+    let mut cursor = node.walk();
+    let children: Vec<Node<'t>> = node.children(&mut cursor).collect();
+    children
+        .into_iter()
+        .rev()
+        .filter(|child| child.start_byte() < end)
+        .find_map(|child| last_leaf_ending_by(child, end, accept))
 }
 
 /// `Comment` or `String` when `leaf` is comment or string-literal text.
@@ -150,24 +157,23 @@ fn is_decl_type_colon(colon: Node<'_>) -> bool {
     if !parent.is_error() {
         return false;
     }
-    let before: Vec<Node<'_>> = leaves_of(parent)
-        .into_iter()
-        .filter(|leaf| is_significant(*leaf) && leaf.end_byte() <= colon.start_byte())
-        .collect();
-    match before.as_slice() {
+    let name = last_leaf_ending_by(parent, colon.start_byte(), &is_significant);
+    let keyword =
+        name.and_then(|name| last_leaf_ending_by(parent, name.start_byte(), &is_significant));
+    match (keyword, name) {
         // `let x: ` — one ERROR holding the keyword, the name and the colon.
-        [.., keyword, name] => {
-            BINDING_KEYWORDS.iter().any(|word| is_token(*keyword, word))
+        (Some(keyword), Some(name)) => {
+            BINDING_KEYWORDS.iter().any(|word| is_token(keyword, word))
                 && name.kind() == "identifier"
         }
         // `param x: ` — the declaration survives and the colon alone is
         // dropped into the ERROR that follows it.
-        [] => preceding_declaration(parent).is_some_and(|decl| {
+        (None, None) => preceding_declaration(parent).is_some_and(|decl| {
             BINDING_DECLARATIONS.contains(&decl.kind())
                 && decl.child_by_field_name("type").is_none()
                 && decl.child_by_field_name("structure_name").is_none()
         }),
-        [_] => false,
+        (None, Some(_)) | (Some(_), None) => false,
     }
 }
 
