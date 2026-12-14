@@ -6,7 +6,7 @@ use super::{FieldShape, Joint, JointError, JointField, JointOperation, JointPars
 use crate::eval_builtin;
 use crate::loop_closure_value::JointValue;
 use crate::test_fixtures::{
-    angle_range_0_to_pi, axis_x_unit, axis_y_unit, axis_z_unit, cylindrical_z_joint,
+    angle_range_0_to_pi, axis_x_unit, axis_y_unit, axis_z_unit, cylindrical_z_joint, joint_of_kind,
     length_range_0_to_1m, offset_prismatic_x, planar_xy_joint, spherical_joint, translation_bits,
 };
 
@@ -856,4 +856,331 @@ fn a_coupling_has_no_force_value() {
             operation: JointOperation::ForceValue,
         })
     );
+}
+
+// ── JointPosition codec (C4) ────────────────────────────────────────────────
+
+fn position(variant: &str, payload: &[(&str, Value)]) -> Value {
+    position_of_type("JointPosition", variant, payload)
+}
+
+fn position_of_type(type_name: &str, variant: &str, payload: &[(&str, Value)]) -> Value {
+    Value::Enum {
+        type_name: type_name.to_string(),
+        variant: variant.to_string(),
+        payload: payload
+            .iter()
+            .map(|(name, value)| (name.to_string(), value.clone()))
+            .collect(),
+    }
+}
+
+fn orientation([w, x, y, z]: [f64; 4]) -> Value {
+    Value::Orientation { w, x, y, z }
+}
+
+const HALF_TURN_QUATERNION: [f64; 4] = [0.5, 0.5, 0.5, 0.5];
+
+/// One driving joint per kind, a motion value for it, and the JointPosition
+/// that value encodes to, its payload in kinematic.ri declaration order.
+fn driving_positions() -> Vec<(Value, JointValue, Value)> {
+    vec![
+        (
+            prismatic_x(),
+            JointValue::Scalar(0.1),
+            position("PrismaticPosition", &[("distance", Value::length(0.1))]),
+        ),
+        (
+            revolute_z(),
+            JointValue::Scalar(0.5),
+            position("RevolutePosition", &[("angle", Value::angle(0.5))]),
+        ),
+        (
+            cylindrical_z_joint(),
+            JointValue::Cyl([0.2, 0.3]),
+            position(
+                "CylindricalPosition",
+                &[
+                    ("distance", Value::length(0.2)),
+                    ("angle", Value::angle(0.3)),
+                ],
+            ),
+        ),
+        (
+            planar_xy_joint(),
+            JointValue::Planar([0.1, 0.2, 0.3]),
+            position(
+                "PlanarPosition",
+                &[
+                    ("x", Value::length(0.1)),
+                    ("y", Value::length(0.2)),
+                    ("angle", Value::angle(0.3)),
+                ],
+            ),
+        ),
+        (
+            spherical_joint(),
+            JointValue::Sphere(HALF_TURN_QUATERNION),
+            position(
+                "SphericalPosition",
+                &[("orientation", orientation(HALF_TURN_QUATERNION))],
+            ),
+        ),
+    ]
+}
+
+fn non_driving_joints() -> [Value; 2] {
+    [joint_of_kind(JointKind::Coupling), fixed()]
+}
+
+#[test]
+fn encode_position_gives_each_driving_kinds_named_variant() {
+    let mut covered = Vec::new();
+    for (joint, q, want) in driving_positions() {
+        let joint = parse(&joint);
+        let encoded = joint.encode_position(&q).expect("a driving joint encodes");
+        assert_eq!(encoded, want, "{:?}", joint.kind());
+        let Value::Enum { variant, .. } = &encoded else {
+            unreachable!("compared equal to an Enum above")
+        };
+        assert_eq!(Some(variant.as_str()), joint.kind().position_variant_name());
+        covered.push(joint.kind());
+    }
+    let driving: Vec<JointKind> = JointKind::ALL
+        .into_iter()
+        .filter(|kind| kind.is_driving())
+        .collect();
+    assert_eq!(covered, driving, "one case per driving kind");
+}
+
+#[test]
+fn coupling_and_fixed_have_no_position_to_encode() {
+    for joint in non_driving_joints() {
+        let joint = parse(&joint);
+        assert_eq!(
+            joint.encode_position(&JointValue::Scalar(0.0)),
+            Err(JointError::NoPosition { kind: joint.kind() })
+        );
+    }
+}
+
+#[test]
+fn encode_refuses_a_motion_value_of_another_kinds_shape() {
+    let planar_value = JointValue::Planar([0.1, 0.2, 0.3]);
+    assert_eq!(
+        parse(&revolute_z()).encode_position(&planar_value),
+        Err(JointError::MotionShape {
+            kind: JointKind::Revolute,
+            got: planar_value,
+        })
+    );
+    let scalar_value = JointValue::Scalar(0.1);
+    assert_eq!(
+        parse(&spherical_joint()).encode_position(&scalar_value),
+        Err(JointError::MotionShape {
+            kind: JointKind::Spherical,
+            got: scalar_value,
+        })
+    );
+}
+
+#[test]
+fn decode_position_inverts_encode_position_for_every_driving_kind() {
+    for (joint, q, encoded) in driving_positions() {
+        let joint = parse(&joint);
+        assert_eq!(
+            joint.decode_position(&encoded),
+            Ok(q.clone()),
+            "{:?}",
+            joint.kind()
+        );
+        let round_trip = joint.encode_position(&q).expect("a driving joint encodes");
+        assert_eq!(joint.decode_position(&round_trip), Ok(q));
+    }
+}
+
+#[test]
+fn decode_position_reads_payload_fields_by_name() {
+    let reordered = position(
+        "PlanarPosition",
+        &[
+            ("angle", Value::angle(0.3)),
+            ("y", Value::length(0.2)),
+            ("x", Value::length(0.1)),
+        ],
+    );
+    assert_eq!(
+        parse(&planar_xy_joint()).decode_position(&reordered),
+        Ok(JointValue::Planar([0.1, 0.2, 0.3]))
+    );
+    let reordered = position(
+        "CylindricalPosition",
+        &[
+            ("angle", Value::angle(0.3)),
+            ("distance", Value::length(0.2)),
+        ],
+    );
+    assert_eq!(
+        parse(&cylindrical_z_joint()).decode_position(&reordered),
+        Ok(JointValue::Cyl([0.2, 0.3]))
+    );
+}
+
+#[test]
+fn decode_position_accepts_only_a_joint_position_value() {
+    let cases = [
+        (revolute_z(), Value::angle(0.5)),
+        (prismatic_x(), Value::length(0.1)),
+        (
+            planar_xy_joint(),
+            Value::List(vec![
+                Value::length(0.1),
+                Value::length(0.2),
+                Value::angle(0.3),
+            ]),
+        ),
+        (spherical_joint(), orientation(HALF_TURN_QUATERNION)),
+        (
+            revolute_z(),
+            position_of_type(
+                "OtherPosition",
+                "RevolutePosition",
+                &[("angle", Value::angle(0.5))],
+            ),
+        ),
+    ];
+    for (joint, value) in cases {
+        let joint = parse(&joint);
+        assert_eq!(
+            joint.decode_position(&value),
+            Err(JointError::NotAPosition {
+                kind: joint.kind(),
+                got: Box::new(value.clone()),
+            })
+        );
+    }
+}
+
+#[test]
+fn decode_position_refuses_another_kinds_variant() {
+    let prismatic_position = position("PrismaticPosition", &[("distance", Value::length(0.1))]);
+    assert_eq!(
+        parse(&revolute_z()).decode_position(&prismatic_position),
+        Err(JointError::PositionVariant {
+            kind: JointKind::Revolute,
+            expected: "RevolutePosition",
+            got: "PrismaticPosition".to_string(),
+        })
+    );
+}
+
+#[test]
+fn decode_position_refuses_a_missing_payload_field() {
+    let no_y = position(
+        "PlanarPosition",
+        &[("x", Value::length(0.1)), ("angle", Value::angle(0.3))],
+    );
+    assert_eq!(
+        parse(&planar_xy_joint()).decode_position(&no_y),
+        Err(JointError::MissingPositionField {
+            kind: JointKind::Planar,
+            field: "y",
+        })
+    );
+}
+
+#[test]
+fn decode_position_refuses_a_payload_field_of_the_wrong_dimension() {
+    let cases = [
+        (
+            revolute_z(),
+            "RevolutePosition",
+            "angle",
+            Value::length(0.5),
+        ),
+        (
+            prismatic_x(),
+            "PrismaticPosition",
+            "distance",
+            Value::Real(0.1),
+        ),
+        (
+            prismatic_x(),
+            "PrismaticPosition",
+            "distance",
+            Value::angle(0.1),
+        ),
+        (
+            spherical_joint(),
+            "SphericalPosition",
+            "orientation",
+            Value::angle(0.1),
+        ),
+    ];
+    for (joint, variant, field, bad) in cases {
+        let joint = parse(&joint);
+        assert_eq!(
+            joint.decode_position(&position(variant, &[(field, bad.clone())])),
+            Err(JointError::PositionFieldValue {
+                kind: joint.kind(),
+                field,
+                got: Box::new(bad),
+            })
+        );
+    }
+}
+
+#[test]
+fn coupling_and_fixed_decode_no_position() {
+    let prismatic_position = position("PrismaticPosition", &[("distance", Value::length(0.1))]);
+    for joint in non_driving_joints() {
+        let joint = parse(&joint);
+        for value in [prismatic_position.clone(), Value::Real(0.0)] {
+            assert_eq!(
+                joint.decode_position(&value),
+                Err(JointError::NoPosition { kind: joint.kind() })
+            );
+        }
+    }
+}
+
+#[test]
+fn every_position_error_names_its_variant_or_field_when_displayed() {
+    let cases = [
+        (
+            JointError::PositionVariant {
+                kind: JointKind::Revolute,
+                expected: "RevolutePosition",
+                got: "PrismaticPosition".to_string(),
+            },
+            vec!["revolute", "RevolutePosition", "PrismaticPosition"],
+        ),
+        (
+            JointError::MissingPositionField {
+                kind: JointKind::Planar,
+                field: "y",
+            },
+            vec!["planar", "`y`"],
+        ),
+        (
+            JointError::PositionFieldValue {
+                kind: JointKind::Revolute,
+                field: "angle",
+                got: Box::new(Value::length(0.5)),
+            },
+            vec!["revolute", "`angle`"],
+        ),
+        (
+            JointError::NoPosition {
+                kind: JointKind::Fixed,
+            },
+            vec!["fixed"],
+        ),
+    ];
+    for (error, needles) in cases {
+        let shown = error.to_string();
+        for needle in needles {
+            assert!(shown.contains(needle), "{shown:?} should name {needle}");
+        }
+    }
 }
