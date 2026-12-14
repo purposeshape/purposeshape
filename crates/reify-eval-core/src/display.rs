@@ -47,20 +47,22 @@ pub(crate) struct Publication<'a, D: Fn(NodeKey) -> Option<Arc<Declaration>>> {
     pub declaration_of: D,
 }
 
-/// Shows `outcome` as the intermediate outcome of the node at `from`, in a
-/// snapshot's own state, to every live request that wants it; then, once
-/// each, each node waiting on a node shown so, in a snapshot's own state,
+/// Shows `outcome` as the intermediate outcome of each node of `from`, in
+/// a snapshot's own state (a run that published a partial, and the
+/// lookups joined to it, which take what it shows: contract 10), to every
+/// live request that wants it; then, once each, each node waiting on a
+/// node shown so, in a snapshot's own state,
 /// whose declaration is known has its body run for display (`run`), and a
 /// display that reaches an answer is shown the same way. A display run
 /// counts as a body run of its kind. Nothing else is touched: no wait is
 /// added, no work started, nothing filed.
 pub(crate) fn publish<D: Fn(NodeKey) -> Option<Arc<Declaration>>>(
-    from: NodeKey,
+    from: &[NodeKey],
     outcome: Outcome<Erased>,
     at: Publication<'_, D>,
 ) {
-    let mut visited = BTreeSet::from([from]);
-    let mut shown = VecDeque::from([(from, outcome)]);
+    let mut visited: BTreeSet<_> = from.iter().copied().collect();
+    let mut shown: VecDeque<_> = from.iter().map(|key| (*key, outcome.clone())).collect();
     while let Some((key, outcome)) = shown.pop_front() {
         at.intermediates.set(key, outcome.clone());
         let path = at.paths.path(key.path);

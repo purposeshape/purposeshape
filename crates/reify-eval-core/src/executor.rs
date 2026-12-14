@@ -1673,6 +1673,7 @@ impl Executor {
     /// apply is filed, wait on a run in flight that stands there and that
     /// it may join (`InProgress::joinable`): once that run makes its
     /// request there or ends, it resumes its own lookup from its own key.
+    /// Meanwhile it shows what the run shows, from the moment it joins.
     /// With no such run, it misses.
     fn join_or_miss(&mut self, key: NodeKey) {
         let at = self.lookups[&key].key();
@@ -1681,6 +1682,11 @@ impl Executor {
         };
         self.waits.add(key, run);
         self.in_progress.join(key, run);
+        if let Some(shown) = self.intermediates.of(run)
+            && key.state.view.is_none()
+        {
+            self.show(&[key], shown.clone());
+        }
     }
 
     /// Answers the node of the lookup at `key` with the result it found,
@@ -2051,16 +2057,18 @@ impl Executor {
             return false;
         }
         if key.state.view.is_none() {
-            self.show(key, Outcome::Value(partial));
+            let joined = self.in_progress.joiners(key);
+            let from: Vec<_> = [key].into_iter().chain(joined).collect();
+            self.show(&from, Outcome::Value(partial));
         }
         true
     }
 
-    /// Makes `outcome` the intermediate outcome the node at `key` shows,
-    /// tells it to every live request that wants the node, and shows what
-    /// its readers reach from it (`display::publish`): each body or lookup
-    /// waiting on it is run for display.
-    fn show(&mut self, key: NodeKey, outcome: Outcome<Erased>) {
+    /// Makes `outcome` the intermediate outcome each node of `from` shows,
+    /// tells it to every live request that wants one, and shows what their
+    /// readers reach from it (`display::publish`): each body or lookup
+    /// waiting on one is run for display.
+    fn show(&mut self, from: &[NodeKey], outcome: Outcome<Erased>) {
         let (tasks, lookups) = (&self.tasks, &self.lookups);
         let declaration_of = |node: NodeKey| match tasks.get(&node) {
             Some(task) => Some(Arc::clone(task.declaration())),
@@ -2079,7 +2087,7 @@ impl Executor {
             counters: &mut self.counters,
             declaration_of,
         };
-        display::publish(key, outcome, publication);
+        display::publish(from, outcome, publication);
     }
 
     /// Delivers the earliest finished section, blocking until one has
