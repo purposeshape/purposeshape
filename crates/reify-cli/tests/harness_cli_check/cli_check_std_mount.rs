@@ -8,12 +8,18 @@ use std::path::Path;
 
 use crate::common;
 
-fn prd_gate_fixture(name: &str) -> String {
-    common::workspace_root()
-        .join("tests/prd-gate/fixtures")
-        .join(name)
-        .to_string_lossy()
-        .into_owned()
+const NONEXISTENT_STD_IMPORT: &str = "tests/prd-gate/fixtures/stdlib_ns_std_nonexistent_import.ri";
+const STD_UNITS_IMPORT: &str = "tests/prd-gate/fixtures/stdlib_units_import_resolves.ri";
+
+/// The workspace-relative `rel`, which must exist so that no assertion over a
+/// check of it can pass vacuously.
+fn workspace_path(rel: &str) -> String {
+    let path = common::workspace_root().join(rel);
+    assert!(
+        path.exists(),
+        "{rel} is missing; if it was renamed or relocated, update this module's const"
+    );
+    path.to_string_lossy().into_owned()
 }
 
 fn error_lines(stderr: &str) -> Vec<&str> {
@@ -25,10 +31,8 @@ fn error_lines(stderr: &str) -> Vec<&str> {
 
 #[test]
 fn check_std_nonexistent_import_fixture_fails_naming_the_module() {
-    let (status, stdout, stderr) = common::run_with_args(&[
-        "check",
-        &prd_gate_fixture("stdlib_ns_std_nonexistent_import.ri"),
-    ]);
+    let (status, stdout, stderr) =
+        common::run_with_args(&["check", &workspace_path(NONEXISTENT_STD_IMPORT)]);
 
     assert!(
         !status.success(),
@@ -44,10 +48,8 @@ fn check_std_nonexistent_import_fixture_fails_naming_the_module() {
 
 #[test]
 fn check_std_units_import_fixture_exits_zero() {
-    let (status, stdout, stderr) = common::run_with_args(&[
-        "check",
-        &prd_gate_fixture("stdlib_units_import_resolves.ri"),
-    ]);
+    let (status, stdout, stderr) =
+        common::run_with_args(&["check", &workspace_path(STD_UNITS_IMPORT)]);
 
     assert!(
         status.success(),
