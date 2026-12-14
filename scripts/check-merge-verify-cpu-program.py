@@ -4,12 +4,15 @@ check-merge-verify-cpu-program.py — the read-only before_done predicate of
 reify task 5254: is the merge-verify CPU program still paying for itself?
 
 Over a trailing window of reify's own orchestrator events (runs.db), it
-measures the median wall-clock minutes of passing merge_verify gates and the
-number of gates per landed merge (merge_finalized, state done). It also checks
-that each offline-lane coverage leg has a recently completed pass. Each value
-must stay at or under its threshold. The thresholds are required arguments
-with no defaults: their one home is the gate's before_done.args, and their
-basis and the lane mapping are recorded in
+measures the median wall-clock minutes of passing merge_verify gates, taken
+separately for each named runner and never pooled, and the number of gates
+per landed merge (merge_finalized, state done) over every runner. Every runner
+in the window is reported; only the named ones decide, and a named runner with
+fewer passing gates than the sample floor is an insufficient sample. It also
+checks that each offline-lane coverage leg has a recently completed pass. Each
+value must stay at or under its threshold. The runners, the sample floor and
+the thresholds are required arguments with no defaults: their one home is the
+gate's before_done.args, and their basis and the lane mapping are recorded in
 docs/notes/human-gates-x8a-conversions.md §"#5254: predicate".
 
 Exit codes: 0 every check holds; 1 a check failed or had no sample to judge;
@@ -63,6 +66,7 @@ class UnreadableInput(Exception):
 
 @dataclass(frozen=True)
 class GateRun:
+    runner: str
     passed: bool
     duration_min: float
 
@@ -71,6 +75,13 @@ class GateRun:
 class WindowEvents:
     gates: tuple[GateRun, ...]
     landings: int
+
+
+@dataclass(frozen=True)
+class RunnerSample:
+    runner: str
+    passing: int
+    median_min: float | None
 
 
 @dataclass(frozen=True)
@@ -110,6 +121,11 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument("--now", type=_aware_datetime,
                         default=datetime.now(timezone.utc))
     parser.add_argument("--window-days", type=_positive(int), required=True)
+    parser.add_argument("--runner", action="append", required=True, metavar="RUNNER",
+                        help="a merge_verify runner comparable to the baseline;"
+                             " repeat to name several, each judged on its own")
+    parser.add_argument("--min-runner-sample", type=_positive(int), required=True,
+                        help="passing gates each named runner needs in the window")
     parser.add_argument("--max-passing-median-min", type=_positive(float),
                         required=True)
     parser.add_argument("--max-gates-per-landed", type=_positive(float),
@@ -123,6 +139,7 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
         args.runs_db = args.project_root / RUNS_DB
     if args.offline_lane_dir is None:
         args.offline_lane_dir = args.project_root / OFFLINE_LANE_DIR
+    args.runner = tuple(dict.fromkeys(args.runner))
     return args
 
 
@@ -137,13 +154,16 @@ def _event_data(event_id: int, raw: str) -> dict:
 
 
 def _gate_run(event_id: int, data: dict) -> GateRun:
+    runner = data.get("runner")
     passed = data.get("passed")
     duration_ms = data.get("duration_ms")
+    if not isinstance(runner, str) or not runner:
+        raise UnreadableInput(f"event {event_id}: {GATE_EVENT} lacks a non-empty string 'runner'")
     if not isinstance(passed, bool):
         raise UnreadableInput(f"event {event_id}: {GATE_EVENT} lacks a boolean 'passed'")
     if isinstance(duration_ms, bool) or not isinstance(duration_ms, (int, float)):
         raise UnreadableInput(f"event {event_id}: {GATE_EVENT} lacks a numeric 'duration_ms'")
-    return GateRun(passed=passed, duration_min=duration_ms / 60_000)
+    return GateRun(runner=runner, passed=passed, duration_min=duration_ms / 60_000)
 
 
 def _landed(event_id: int, data: dict) -> bool:
@@ -202,10 +222,20 @@ def ceiling_check(name: str, value: float | None, limit: float, *,
     return Check(name, ok, value, limit, None if ok else over)
 
 
-def passing_median_check(events: WindowEvents, limit: float) -> Check:
-    minutes = [gate.duration_min for gate in events.gates if gate.passed]
-    median = round(statistics.median(minutes), 1) if minutes else None
-    return ceiling_check(PASSING_GATE_MEDIAN, median, limit)
+def runner_samples(events: WindowEvents, runners: tuple[str, ...]) -> tuple[RunnerSample, ...]:
+    samples = []
+    for runner in runners:
+        minutes = [gate.duration_min for gate in events.gates
+                   if gate.passed and gate.runner == runner]
+        median = round(statistics.median(minutes), 1) if minutes else None
+        samples.append(RunnerSample(runner, len(minutes), median))
+    return tuple(samples)
+
+
+def passing_median_check(samples: tuple[RunnerSample, ...], floor: int, limit: float) -> Check:
+    if any(sample.passing < floor for sample in samples):
+        return Check(PASSING_GATE_MEDIAN, False, None, limit, INSUFFICIENT_SAMPLE)
+    return ceiling_check(PASSING_GATE_MEDIAN, max(s.median_min for s in samples), limit)
 
 
 def gates_per_landed_check(events: WindowEvents, limit: float) -> Check:
@@ -221,6 +251,17 @@ def coverage_checks(lane_root: Path, now: datetime, max_age_days: float) -> list
         checks.append(ceiling_check(name, age_h, max_age_days * 24,
                                     absent=NEVER_RAN, over=STALE))
     return checks
+
+
+def unnamed_runners(events: WindowEvents, named: tuple[str, ...]) -> tuple[str, ...]:
+    return tuple(sorted({gate.runner for gate in events.gates} - set(named)))
+
+
+def report_runners(judged: tuple[RunnerSample, ...], unjudged: tuple[RunnerSample, ...]) -> None:
+    for role, samples in (("judged", judged), ("reported only", unjudged)):
+        for sample in samples:
+            print(f"runner {sample.runner}: {sample.passing} passing gates,"
+                  f" median {sample.median_min} min ({role})", file=sys.stderr)
 
 
 def report(checks: list[Check]) -> None:
@@ -247,7 +288,9 @@ def main(argv: list[str] | None = None) -> int:
         return EXIT_UNREADABLE
     print(f"window {since.isoformat()} .. {args.now.isoformat()}: "
           f"{len(events.gates)} gates, {events.landings} landings", file=sys.stderr)
-    median = passing_median_check(events, args.max_passing_median_min)
+    named = runner_samples(events, args.runner)
+    report_runners(named, runner_samples(events, unnamed_runners(events, args.runner)))
+    median = passing_median_check(named, args.min_runner_sample, args.max_passing_median_min)
     ratio = gates_per_landed_check(events, args.max_gates_per_landed)
     coverage = coverage_checks(args.offline_lane_dir, args.now, args.max_coverage_age_days)
     checks = [median, ratio, *coverage]
@@ -256,7 +299,8 @@ def main(argv: list[str] | None = None) -> int:
     emit({
         "verdict": "regression" if failed else "pass",
         "window_days": args.window_days,
-        "passing_median_min": median.value,
+        "passing_median_min": {sample.runner: sample.median_min for sample in named},
+        "passing_gates": {sample.runner: sample.passing for sample in named},
         "gates_per_landed": ratio.value,
         "coverage_age_h": {check.name: check.value for check in coverage},
         "failed": failed,
