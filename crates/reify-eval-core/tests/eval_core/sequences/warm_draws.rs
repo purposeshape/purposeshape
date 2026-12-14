@@ -99,7 +99,7 @@ pub fn demanding_also(mut event: HostEvent, more: &[ModelPath]) -> HostEvent {
         HostEvent::Evaluate { paths, .. }
         | HostEvent::Drive { paths, .. }
         | HostEvent::Replace { paths, .. } => paths,
-        HostEvent::Edit { .. } => return event,
+        HostEvent::Edit { .. } | HostEvent::Trim => return event,
     };
     for path in more {
         if !paths.contains(path) {
@@ -171,6 +171,7 @@ mod tests {
                 of,
                 paths: without_warm_paths(paths),
             },
+            HostEvent::Trim => HostEvent::Trim,
         });
         Case {
             inputs: inputs

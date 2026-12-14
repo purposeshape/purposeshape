@@ -170,6 +170,7 @@ mod tests {
                 of,
                 paths: outside_paths(&paths),
             },
+            HostEvent::Trim => HostEvent::Trim,
         });
         Case {
             inputs: inputs

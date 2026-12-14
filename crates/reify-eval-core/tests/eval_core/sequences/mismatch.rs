@@ -168,6 +168,15 @@ pub enum Mismatch {
         cold: Box<Seen>,
         told: Box<Seen>,
     },
+    /// After a trim and a drain, the toy kernel holds `live` boxes where
+    /// the store holds `stored` results of the toy shape kinds, each of
+    /// which holds one box of its own: a box no stored result holds was
+    /// not released, or one a stored result holds was (contract 5.5).
+    Kernel {
+        event: usize,
+        live: usize,
+        stored: u64,
+    },
 }
 
 /// Which check a mismatch failed, for keeping a shrunk case on the same
@@ -190,6 +199,7 @@ pub enum MismatchKind {
     ClaimFailed,
     EditedSnapshot,
     OutsideTolerance,
+    Kernel,
 }
 
 impl Mismatch {
@@ -211,6 +221,7 @@ impl Mismatch {
             Mismatch::ClaimFailed { .. } => MismatchKind::ClaimFailed,
             Mismatch::EditedSnapshot { .. } => MismatchKind::EditedSnapshot,
             Mismatch::OutsideTolerance { .. } => MismatchKind::OutsideTolerance,
+            Mismatch::Kernel { .. } => MismatchKind::Kernel,
         }
     }
 }
@@ -375,6 +386,15 @@ impl fmt::Display for Mismatch {
                 "after event {event}, at {path:?} on snapshot {snapshot}: the core told the \
                  warm node or warm-started solve {told:?}, outside its tolerance of its cold \
                  value {cold:?}"
+            ),
+            Mismatch::Kernel {
+                event,
+                live,
+                stored,
+            } => write!(
+                f,
+                "after event {event}, trimmed and drained: the toy kernel holds {live} boxes, the \
+                 store {stored} toy shapes"
             ),
         }
     }

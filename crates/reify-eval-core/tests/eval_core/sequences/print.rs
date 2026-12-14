@@ -391,6 +391,7 @@ fn event_text(event: &HostEvent) -> String {
             "HostEvent::Replace {{ of: {of}, paths: {} }}",
             paths_text(paths)
         ),
+        HostEvent::Trim => String::from("HostEvent::Trim"),
     }
 }
 

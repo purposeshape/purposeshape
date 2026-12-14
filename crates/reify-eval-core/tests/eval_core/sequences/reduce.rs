@@ -164,6 +164,7 @@ fn event_size(event: &HostEvent) -> u64 {
         } => 2 + u64::from(budget.is_some()) + request(paths, then),
         HostEvent::Drive { paths, then, .. } => 3 + request(paths, then),
         HostEvent::Replace { paths, .. } => 1 + paths_size(paths),
+        HostEvent::Trim => 1,
     }
 }
 
@@ -229,7 +230,7 @@ fn without_event(case: &Case, at: usize) -> Case {
             let named = match event {
                 HostEvent::Edit { from, .. } => from,
                 HostEvent::Evaluate { on, .. } | HostEvent::Drive { on, .. } => on,
-                HostEvent::Replace { .. } => continue,
+                HostEvent::Replace { .. } | HostEvent::Trim => continue,
             };
             if *named == made {
                 *named = from;
@@ -284,7 +285,7 @@ fn demanded(event: &HostEvent) -> Option<&Vec<ModelPath>> {
         HostEvent::Evaluate { paths, .. }
         | HostEvent::Drive { paths, .. }
         | HostEvent::Replace { paths, .. } => Some(paths),
-        HostEvent::Edit { .. } => None,
+        HostEvent::Edit { .. } | HostEvent::Trim => None,
     }
 }
 
@@ -307,7 +308,9 @@ fn with_paths(event: &HostEvent, paths: Vec<ModelPath>) -> HostEvent {
             then: *then,
         },
         HostEvent::Replace { of, .. } => HostEvent::Replace { of: *of, paths },
-        HostEvent::Edit { .. } => unreachable!("only a request demands paths"),
+        HostEvent::Edit { .. } | HostEvent::Trim => {
+            unreachable!("only a request demands paths")
+        }
     }
 }
 
@@ -651,7 +654,10 @@ mod tests {
                 let mut reference = Reference::new(snapshots[*on].clone());
                 paths.iter().any(|path| below_a_guard(&mut reference, path))
             }
-            HostEvent::Edit { .. } | HostEvent::Drive { .. } | HostEvent::Replace { .. } => false,
+            HostEvent::Edit { .. }
+            | HostEvent::Drive { .. }
+            | HostEvent::Replace { .. }
+            | HostEvent::Trim => false,
         })
     }
 
