@@ -10,7 +10,7 @@ use serde::Deserialize;
 use crate::expectation::Expectation;
 use crate::expected_value::ExpectedValue;
 use crate::needs::Need;
-use crate::runs;
+use crate::row_placement;
 use crate::solve_settings::SolveSettings;
 
 #[derive(Clone, Debug, Deserialize)]
@@ -244,7 +244,7 @@ impl EntryRecord {
         if let Some(row) = self
             .expect
             .iter()
-            .find(|row| !runs::compared_in_some_run(row, &self.needs, &candidate_roots))
+            .find(|row| !row_placement::compared_in_some_run(row, &self.needs, &candidate_roots))
         {
             let path = row
                 .path

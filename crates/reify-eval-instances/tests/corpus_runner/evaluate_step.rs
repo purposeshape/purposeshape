@@ -1,5 +1,6 @@
 //! Steps 2-4 of how an entry is checked (docs/prds/instances-on-the-core.md
-//! section 5.8), for each of its ready runs (runs.rs; ready.rs::run_entry):
+//! section 5.8), for each of its ready runs (runs.rs, row_placement.rs;
+//! ready.rs::run_entry):
 //! the source as written is compiled and loaded with its declared roots
 //! (declared_roots.rs); every path the run's rows name is asked; each
 //! answer is compared with its row; and the paths asked again in reverse
@@ -8,7 +9,7 @@
 //! test solver tries (solving.rs) in the reference run; the run with the
 //! searches is loaded with none.
 //!
-//! Each row is compared as runs.rs::comparison says: exactly, as in the
+//! Each row is compared as row_placement.rs::comparison says: exactly, as in the
 //! reference, unless it pins a number in the run with the searches of an
 //! entry needing a search that states a tolerance. Such a row is compared
 //! within that tolerance by the leaf that builds `real-search`: until it
@@ -37,7 +38,8 @@ use crate::declared_roots::{declared_roots, has_roots_row, roots_row_problems};
 use crate::expectation::Form;
 use crate::needs::Need;
 use crate::ready::{ReadyEntry, ready_entries, run_entry};
-use crate::runs::{Comparison, ReadyRun, Run, comparison, runs_for, runs_of};
+use crate::row_placement::{Comparison, ReadyRun, Run, comparison, runs_for};
+use crate::runs::runs_of;
 use crate::seeded::seeded;
 use crate::solving::{entry_candidates, load, solving_host_and_kinds};
 

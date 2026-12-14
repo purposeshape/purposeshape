@@ -28,6 +28,7 @@ mod port_scenarios;
 mod problem_scenarios;
 mod ready;
 mod relation_forms;
+mod row_placement;
 mod runs;
 mod scenario_builders;
 mod seeded;

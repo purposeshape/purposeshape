@@ -1,7 +1,7 @@
 //! One `[[expect]]` row: what the host is answered at one path, in exactly
 //! one of the forms of docs/prds/instances-on-the-core.md section 5.8 and
 //! docs/prds/solve-on-the-core.md section 5.11; and the row keys that place
-//! it in an entry's runs (runs.rs).
+//! it in an entry's runs (row_placement.rs).
 //!
 //! A form of the solve plan names the leaf that writes its comparison
 //! (section 12.1 rule 9) and the words an entry must need for the row to

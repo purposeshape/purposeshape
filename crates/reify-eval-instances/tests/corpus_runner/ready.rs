@@ -1,6 +1,6 @@
 //! The entries of the corpus that are checked: those with at least one
 //! ready run (runs.rs::runs_of, the one readiness rule), each with its
-//! ready runs.
+//! ready runs and the rows each compares (row_placement.rs).
 //!
 //! A run is checked as the entry the instance plan's runner knew: the
 //! entry with only the rows the run compares, loaded with the entry's
@@ -10,7 +10,8 @@
 
 use crate::bookkeeping::{Built, Disputed};
 use crate::corpus_tree::{self, LoadedEntry, Problem};
-use crate::runs::{ReadyRun, Run, compared_in, runs_of};
+use crate::row_placement::{ReadyRun, Run, compared_in};
+use crate::runs::runs_of;
 
 /// An entry with at least one ready run, and those runs.
 pub struct ReadyEntry {
