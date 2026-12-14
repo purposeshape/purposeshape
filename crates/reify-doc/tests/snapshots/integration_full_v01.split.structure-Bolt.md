@@ -12,8 +12,8 @@ A standard fastening bolt.
 
 | Name | Type | Dimension | Default | Description |
 | --- | --- | --- | --- | --- |
-| `length` | `Length` | — | `100 mm` | Bolt length. *hint: discrete_set(standard_bolt_lengths)* |
-| `diameter` | `Length` | — | `M8` |  |
+| `length` | `Length` | length | `100 mm` | Bolt length. *hint: discrete_set(standard_bolt_lengths)* |
+| `diameter` | `Length` | length | `M8` |  |
 
 ### Constraints
 

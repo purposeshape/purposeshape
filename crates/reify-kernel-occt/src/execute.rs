@@ -11,10 +11,11 @@ use reify_ir::{
 
 use crate::ffi;
 use crate::ffi_fault::FfiFault;
+use crate::floor_constants::RUST_AXIS_MAG_SQ_MIN;
 use crate::history;
 use crate::op_args::{
-    AXIS_MAG_SQ_MIN, extract_f64, extract_length_f64, validate_all_positive_finite,
-    validate_extrude_distance, validate_loft_profile_count, validate_pipe_start_tangent,
+    extract_f64, extract_length_f64, validate_all_positive_finite, validate_extrude_distance,
+    validate_loft_profile_count, validate_pipe_start_tangent, validate_plane_normal,
     validate_positive_finite, validate_revolve_params,
 };
 use crate::shape_store::{ReprPolicy, ShapeStore, SubShapeKind};
@@ -143,9 +144,11 @@ pub(crate) fn draft_faces(
     store: &mut ShapeStore,
     target: GeometryHandleId,
     angle_rad: f64,
-    plane: GeometryHandleId,
+    plane_origin: [f64; 3],
+    plane_normal: [f64; 3],
     faces: &[GeometryHandleId],
 ) -> Result<GeometryHandle, GeometryError> {
+    validate_plane_normal(plane_normal, "draft")?;
     if faces.is_empty() {
         return Err(GeometryError::OperationFailed(
             "draft_faces: face selection must be non-empty \
@@ -156,9 +159,10 @@ pub(crate) fn draft_faces(
     let face_indices =
         store.indices_of(target, Some(faces), SubShapeKind::Face, "draft_faces")?;
     let shape = store.get(target)?;
-    let plane_shape = store.get(plane)?;
+    let [ox, oy, oz] = plane_origin;
+    let [nx, ny, nz] = plane_normal;
     let result_shape =
-        ffi::ffi::draft_faces_shape(shape, angle_rad, plane_shape, &face_indices)
+        ffi::ffi::draft_faces_shape(shape, angle_rad, ox, oy, oz, nx, ny, nz, &face_indices)
             .map_err(FfiFault::from)?;
     store.insert(result_shape, ReprPolicy::Classify)
 }
@@ -444,7 +448,7 @@ pub(crate) fn execute(
                 )));
             }
             let mag_sq = axis[0] * axis[0] + axis[1] * axis[1] + axis[2] * axis[2];
-            if mag_sq < AXIS_MAG_SQ_MIN {
+            if mag_sq < RUST_AXIS_MAG_SQ_MIN {
                 return Err(GeometryError::OperationFailed(
                     "rotation axis must not be zero-length".into(),
                 ));
@@ -512,23 +516,7 @@ pub(crate) fn execute(
             plane_normal,
         } => {
             let shape = store.get(*target)?;
-            // Validate plane normal is non-zero
-            let mag_sq = plane_normal[0] * plane_normal[0]
-                + plane_normal[1] * plane_normal[1]
-                + plane_normal[2] * plane_normal[2];
-            if !plane_normal[0].is_finite()
-                || !plane_normal[1].is_finite()
-                || !plane_normal[2].is_finite()
-            {
-                return Err(GeometryError::OperationFailed(
-                    "mirror plane normal must be a finite non-zero vector".into(),
-                ));
-            }
-            if mag_sq < AXIS_MAG_SQ_MIN {
-                return Err(GeometryError::OperationFailed(
-                    "mirror plane normal must not be zero-length".into(),
-                ));
-            }
+            validate_plane_normal(*plane_normal, "mirror")?;
             let built = ffi::ffi::mirror_shape(
                 shape,
                 plane_origin[0],
@@ -556,25 +544,35 @@ pub(crate) fn execute(
             target,
             faces,
             angle,
-            plane,
+            plane_origin,
+            plane_normal,
         } => {
             // not length-semantic: ANGLE, not LENGTH — PRD 3's surface, not this one.
             // The magnitude taken is SI RADIANS and crosses to the FFI
             // unconverted; this line is where the dimension tag is
             // discarded. Contract: `GeometryOp::Draft.angle` (INV-AD-4).
             let angle_rad = extract_f64(angle)?;
+            validate_plane_normal(*plane_normal, "draft")?;
             if faces.is_empty() {
                 // 3-arg / empty-selection back-compat: draft ALL draftable
                 // faces (unchanged path). Shape stored after the match.
                 let shape = store.get(*target)?;
-                let plane_shape = store.get(*plane)?;
-                let built = ffi::ffi::draft_shape(shape, angle_rad, plane_shape)
+                let [ox, oy, oz] = *plane_origin;
+                let [nx, ny, nz] = *plane_normal;
+                let built = ffi::ffi::draft_shape(shape, angle_rad, ox, oy, oz, nx, ny, nz)
                     .map_err(FfiFault::from)?;
                 ArmOutcome::New(built, ReprPolicy::Classify)
             } else {
                 // Curated per-face selection: draft only the chosen faces,
                 // stored history-free by `draft_faces`.
-                ArmOutcome::Stored(draft_faces(store, *target, angle_rad, *plane, faces)?)
+                ArmOutcome::Stored(draft_faces(
+                    store,
+                    *target,
+                    angle_rad,
+                    *plane_origin,
+                    *plane_normal,
+                    faces,
+                )?)
             }
         }
         GeometryOp::Thicken { target, offset } => {
@@ -691,7 +689,7 @@ pub(crate) fn execute(
                 )));
             }
             let mag_sq = axis[0] * axis[0] + axis[1] * axis[1] + axis[2] * axis[2];
-            if mag_sq < AXIS_MAG_SQ_MIN {
+            if mag_sq < RUST_AXIS_MAG_SQ_MIN {
                 return Err(GeometryError::OperationFailed(
                     "rotate_around axis must not be zero-length".into(),
                 ));
@@ -873,7 +871,7 @@ pub(crate) fn execute(
                 )));
             }
             let mag_sq = dx * dx + dy * dy + dz * dz;
-            if mag_sq < AXIS_MAG_SQ_MIN {
+            if mag_sq < RUST_AXIS_MAG_SQ_MIN {
                 return Err(GeometryError::OperationFailed(format!(
                     "extrude_infinite axis has zero/degenerate magnitude \
                      (mag_sq={mag_sq}); axis must be non-zero"
@@ -949,7 +947,7 @@ pub(crate) fn execute(
         } => {
             validate_positive_finite(*radius, "arc radius")?;
             let mag_sq = axis[0] * axis[0] + axis[1] * axis[1] + axis[2] * axis[2];
-            if mag_sq < AXIS_MAG_SQ_MIN {
+            if mag_sq < RUST_AXIS_MAG_SQ_MIN {
                 return Err(GeometryError::OperationFailed(
                     "arc axis must not be zero-length".into(),
                 ));

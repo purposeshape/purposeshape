@@ -1,0 +1,1424 @@
+# Capability manifest of docs/prds/solve-on-the-core.md, machine-readable twin.
+# Written with yaml.safe_dump when the PRD was decomposed (2026-12-13); the .md twin is generated from this file.
+prd: docs/prds/solve-on-the-core.md
+schema_version: 1
+signal_leaves:
+- ρ
+tasks:
+- label: α
+  task_id: 11834
+  title: The catalogue becomes files, and the runner learns this PRD's forms
+  capabilities:
+  - name: no-entry-waits-on-10610
+    binding: 'built here: the eleven entries tagged `solve-real` are re-tagged with this PRD''s words (catalogue, Last part B), so the committed waiting counts no longer hold a row for task #10610 (PRD 12.2, α''s signal: "no entry waits on #10610"). On main `crates/reify-eval-instances/tests/corpus/waiting.toml` holds `10610 = 11`'
+    verdict: PASS
+    delivered_check:
+      kind: grep
+      pattern: ^10610 = [1-9]
+      expect: absent
+      paths:
+      - crates/reify-eval-instances/tests/corpus/waiting.toml
+  - name: this-prd-words-in-vocabulary
+    binding: 'built here: the words of PRD 12.2 (`counts`, `gap-origins`, `groups`, `measure`, `reference`, `objective`, `solve-report`, `settings`, `discrete-search`, `real-search`, `default-search`, `cost-forms`, `mixed-search`, `nested-point`, and `result-in-solve` for leaf υ) added to the runner''s vocabulary of needs, each with the leaf that owns it, and `solve-real` retired (PRD 5.11). The vocabulary is the `vocabulary!` table of `crates/reify-eval-instances/tests/corpus_runner/needs.rs`, whose rows read `Variant = "word", leaf N;`; the check looks for the last word of the list'
+    verdict: PASS
+    delivered_check:
+      kind: grep
+      pattern: = "nested-point",
+      expect: present
+      paths:
+      - crates/reify-eval-instances/tests/corpus_runner/needs.rs
+  - name: validity-test-prints-new-entries-waiting
+    binding: 'built here: the validity test prints every new entry as waiting, with the leaf that owns its word; an expectation with a decision the loader does not know is refused by name (PRD 12.2, α''s signal)'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: the PRD names neither the test nor the refusal's text; the merge gate runs the validity test
+  - name: expectation-forms-of-this-prd
+    binding: 'built here: the forms an expectation needs (PRD 5.11): an unknown''s decision and what it carries (5.8); a failure by code with the task it names; which constraints count and what ties unknowns, read from `problem`; which unknowns can affect a place where a gap starts; a verdict''s measure; an instance''s groups; a setting; a real value within the tolerance a search states; one of a set of values; and one answer for the reference and another for the searches only where the catalogue says so'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: the PRD leaves the form of an expectation to this leaf (PRD 15, question 1), so no name can be written
+  - name: catalogue-entries-as-files
+    binding: 'built here: the 51 entries of the catalogue `docs/prds/solve-on-the-core.corpus.md` as one `<name>.ri` and one `<name>.toml` each in its theme''s directory of `crates/reify-eval-instances/tests/corpus/`, the catalogue frozen, and the eight existing entries with open rows given the answers the rulings give (catalogue, Last part A); a row no ruling answers stays open and is listed for gate θ₁'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: the theme directories are this leaf's choice, so no path can be written; a grep for an entry's name would name a file, which the polarity rules reject
+  - name: braces-constructor-auto-still-refused
+    binding: 'built here: the compile error `AutoInSubBraces` for an `auto` in a constructor call in a sub''s braces stays, and the existing entry `braces/braces-constructor-argument-auto-rejected` keeps its pin with its reason rewritten (catalogue; it needs none of this PRD''s words and runs today); pinned by the catalogue entry `braces-constructor-auto-stays-compile-error`, which the runner fails when the answer differs'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: a failure or refusal the leaf makes fire, pinned by the catalogue entry `braces-constructor-auto-stays-compile-error`; the merge gate runs the entry, and no pattern names its answer before the leaf writes it
+  - name: corpus-bookkeeping-files
+    binding: '`grep:crates/reify-eval-instances/tests/corpus/built.toml` `grep:crates/reify-eval-instances/tests/corpus/waiting.toml` `grep:crates/reify-eval-instances/tests/corpus/disputed.toml` `grep:crates/reify-eval-instances/tests/corpus_runner/needs.rs` the three bookkeeping files of shared rule 1 and the vocabulary of needs, with `SolveReal = "solve-real", task 10610;` and 11 entries waiting on #10610 (PRD section 8, "The corpus")'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: on main before this leaf; a check on it would pass today and so gate nothing
+  - name: value-match-within-1e-9
+    binding: '`grep:crates/reify-eval-instances/tests/corpus_runner/value_match.rs` accepts a value within 1e-9 relative; this leaf adds the form for a value within a search''s stated tolerance (PRD section 8)'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: on main before this leaf; a check on it would pass today and so gate nothing
+  - name: loader-refusal-seeded
+    binding: '`grep:crates/reify-eval-instances/tests/corpus_runner/loader_refusal.rs` the runner''s seeded refusals of an expectation it does not know, which this leaf extends to a decision'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: on main before this leaf; a check on it would pass today and so gate nothing
+- label: β
+  task_id: 11835
+  title: The seam is public, and the crate exists
+  capabilities:
+  - name: solve-crate-exists
+    binding: 'built here: the crate `reify-eval-solve`, with its manifest `crates/reify-eval-solve/Cargo.toml` (PRD 5.1, 12.2)'
+    verdict: PASS
+    delivered_check:
+      kind: path
+      expect: present
+      paths:
+      - crates/reify-eval-solve/Cargo.toml
+  - name: solve-crate-in-the-workspace
+    binding: 'built here: `crates/reify-eval-solve` a member of the workspace in the root `Cargo.toml` (PRD 12.2, "Edits")'
+    verdict: PASS
+    delivered_check:
+      kind: grep
+      pattern: '"crates/reify-eval-solve"'
+      expect: present
+      paths:
+      - Cargo.toml
+  - name: solve-crate-in-the-strata
+    binding: 'built here: the new crate placed in `scripts/crate-strata.json` (PRD 12.2, "Edits")'
+    verdict: PASS
+    delivered_check:
+      kind: grep
+      pattern: reify-eval-solve
+      expect: present
+      paths:
+      - scripts/crate-strata.json
+  - name: scenario-I1
+    binding: 'built here: the test of boundary scenario I1 (PRD section 10), named `scenario_i1` (shared rule 4): a host built without the solve crate blocks an unknown by `no-kind-supplied`, as the instance plan''s S7. Searched in the instance crate and the new crate, where the test may live; the new crate''s path does not exist on main, which the polarity lint reads as a clean no-match'
+    verdict: PASS
+    delivered_check:
+      kind: grep
+      pattern: fn scenario_i1\(
+      expect: present
+      paths:
+      - crates/reify-eval-instances
+      - crates/reify-eval-solve
+  - name: scenario-I6
+    binding: 'built here: the test of boundary scenario I6 (PRD section 10), named `scenario_i6` (shared rule 4): every entry the test solver ran gives the same answers with the test solver built on the public walk. Searched in the instance crate and the new crate, where the test may live; the new crate''s path does not exist on main, which the polarity lint reads as a clean no-match'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: the test's subject, the test solver, is deleted by leaf ε₃, so a presence check would hold every later dependent of β
+  - name: not-built-yet-at-an-unknown
+    binding: 'built here: one kind at `solves`, in the new crate, that answers the failure "not built yet"; a scenario test on a host with that kind reads the failure at an unknown (PRD 12.2, β''s signal)'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: the PRD gives this test no scenario id and no name
+  - name: public-seam-items
+    binding: 'built here: the walk under a trial as a public module of the instance crate that reads every verdict it is asked for; a trial that can suppose an undefined cell; what a body reads before its first trial; `Decision`, the closed list of reasons of PRD 5.8 and the data a planning node, a solve and a report node answer, with the host''s answers for them; a setter for the kind of `solves`; registration of kinds and of a resource on the host (PRD 5.1, the items marked β)'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: the PRD names the items but not their public names, and section 6 lets the leaf build the mechanism differently
+  - name: runner-reaches-the-solve-kinds
+    binding: 'built here: the runner''s host can register the solve kinds: a dev-dependency of `reify-eval-instances` on the new crate, or the fallback of PRD 15, question 3 (a runner target in the new crate)'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: the PRD leaves the choice between the dev-dependency and its fallback to this leaf
+  - name: solves-kind-private-today
+    binding: '`grep:crates/reify-eval-instances/src/member_kinds.rs` `grep:crates/reify-eval-instances/src/host/core_calls.rs` `grep:crates/reify-eval-instances/src/test_solver/trial.rs` `MemberKinds.solves` is private and its one setter `MemberKinds::with_test_solver` is under `cfg(test)` or the feature `test-solver`; kinds are registered only in `OnCore`; the test solver''s walk uses items the crate does not export (PRD section 8, "not as built": this leaf builds the seam)'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: on main before this leaf; a check on it would pass today and so gate nothing
+  - name: view-holds-an-outcome
+    binding: '`grep:crates/reify-eval-core/src/substitution.rs` a substitution holds an outcome, so an undefined cell can be supposed; the instance crate''s one constructor supposes defined values only (PRD section 8)'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: on main before this leaf; a check on it would pass today and so gate nothing
+  - name: core-has-resources
+    binding: '`grep:crates/reify-eval-core/src/host.rs` `Host::add_resource` adds a resource a section runs on; the instance crate''s host adds none (PRD section 8)'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: on main before this leaf; a check on it would pass today and so gate nothing
+  - name: constraints-crate-is-engine-free
+    binding: '`grep:crates/reify-constraints/Cargo.toml` `reify-constraints` depends on no evaluation crate, so the new crate may depend on it (PRD section 8)'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: on main before this leaf; a check on it would pass today and so gate nothing
+  - name: dev-dependency-cycle-allowed
+    binding: '`grep:scripts/assert-crate-strata.py::SKIPPED_DEP_KINDS` dev-dependencies are not counted by the strata check (PRD 5.1, section 8)'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: on main before this leaf; a check on it would pass today and so gate nothing
+  - name: strata-and-gate-registration
+    binding: '`grep:scripts/crate-strata.json` `grep:scripts/assert-module-scc.py` `grep:tests/infra/run-all-classification.manifest` `grep:.config/nextest.toml` the strata table the crate enters, the module-cycle ratchet, and the two guards a new merge-gate test registers with (PRD 12.1 rule 10)'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: on main before this leaf; a check on it would pass today and so gate nothing
+  - name: held-files-listed
+    binding: '`grep:docs/notes/old-evaluation-core-hold.toml` the held list; no task of this PRD edits a file on it (PRD 12.1 rule 4)'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: on main before this leaf; a check on it would pass today and so gate nothing
+- label: γ₁
+  task_id: 11836
+  title: What an unknown can affect
+  capabilities:
+  - name: word-counts-in-runner-list
+    binding: 'built here: the needs word `counts` added to the runner''s list `crates/reify-eval-instances/tests/corpus/built.toml` in the change that builds it (PRD 5.11, 12.1 rule 1); no catalogue entry runs on its landing alone, since every entry that needs this word also needs a later leaf''s word. γ₁''s signal is the `problem` rows of those entries: for each unknown, the constraints that count, the terms that tie, its group and whether it is free; both forms of each pair of the catalogue''s first part list the same (PRD 12.2)'
+    verdict: PASS
+    delivered_check:
+      kind: grep
+      pattern: ^\s+"counts",$
+      expect: present
+      paths:
+      - crates/reify-eval-instances/tests/corpus/built.toml
+  - name: relation-carried-by-problem
+    binding: 'built here: the pass of PRD 5.3 in `reify-eval-source`, beside `can_read.rs` and `table_reads.rs`: counts, composed down the tree and precise to a member; the terms of each objective and what ties unknowns, by one function that ε₁ reuses; groups, with the mark for an unknown whose presence its own group can affect; whether an `auto` is written `auto(free)` and a parameter written inside it; what a written argument reads of another instance''s unknown; `problem` carries each'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: the PRD fixes no name for the pass or its fields (section 6 lets the leaf build it differently); the entries' `problem` rows are the check
+  - name: upstream-public-problem-types
+    binding: 'producer: leaf β upstream: the types of `problem` public in the instance crate''s seam (PRD 5.1)'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: delivered by an upstream leaf of this batch, whose own block carries its checks
+  - name: per-constraint-reads-exist
+    binding: '`grep:crates/reify-eval-source/src/table_reads.rs` `grep:crates/reify-eval-source/src/can_read.rs` `TableReads::constraints`, built by `can_read.rs::record`, records what each constraint can read to the first step of a path; nothing relates an unknown to a constraint (PRD 5.3, section 8)'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: on main before this leaf; a check on it would pass today and so gate nothing
+  - name: problem-carries-one-union
+    binding: '`grep:crates/reify-eval-instances/src/problem_node.rs` `grep:crates/reify-eval-instances/src/problem.rs` `problem` carries one union of outside reads, and `ProblemUnknown` is a place and guards (PRD section 8, "not as built": this leaf builds the relation)'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: on main before this leaf; a check on it would pass today and so gate nothing
+  - name: free-auto-dropped-today
+    binding: '`grep:crates/reify-eval-source/src/written_auto.rs` `is_auto` matches any `auto`, so `auto(free)` is dropped (PRD section 8, "no": this leaf carries the mark)'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: on main before this leaf; a check on it would pass today and so gate nothing
+  - name: use-site-unknowns-listed
+    binding: '`grep:crates/reify-eval-instances/src/argument_unknowns.rs` `of_member` lists a connector''s `auto` and a single sub''s `at auto` as unknowns (PRD section 8)'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: on main before this leaf; a check on it would pass today and so gate nothing
+- label: γ₂
+  task_id: 11837
+  title: Where a gap can start, and following a cause
+  capabilities:
+  - name: word-gap-origins-in-runner-list
+    binding: 'built here: the needs word `gap-origins` added to the runner''s list `crates/reify-eval-instances/tests/corpus/built.toml` in the change that builds it (PRD 5.11, 12.1 rule 1); no catalogue entry runs on its landing alone, since every entry that needs this word also needs a later leaf''s word. γ₂''s signal is the rows that say which unknowns can affect a place, and its scenario test (PRD 12.2)'
+    verdict: PASS
+    delivered_check:
+      kind: grep
+      pattern: ^\s+"gap-origins",$
+      expect: present
+      paths:
+      - crates/reify-eval-instances/tests/corpus/built.toml
+  - name: bracket-gap-at-load
+    binding: 'built here: a scenario test: on the `Bracket` with `let stress = load / (t * 20mm)` and `constraint stress <= 200MPa`, the walk under a trial gives the stress constraint''s gap at `load`, and the same for the inline form (PRD 5.3, 12.2); the entry `gap-cause-followed-through-let` pins the decision'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: the PRD gives this test no scenario id of section 10 and no name
+  - name: walk-driven-by-the-relation
+    binding: 'built here: the places of the table at which an undetermined verdict''s cause can lie, with the unknowns that can affect each; the public walk driven by the relation, following a cause through the trial cell by cell (PRD 5.1, 5.3)'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: the PRD fixes no name; section 6 lets the leaf build the walk differently
+  - name: upstream-relation-and-walk
+    binding: 'producer: leaf γ₁ and β upstream: the relation of what an unknown can affect (γ₁) and the public walk under a trial (β)'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: delivered by an upstream leaf of this batch, whose own block carries its checks
+  - name: cause-is-one-hop
+    binding: '`grep:crates/reify-eval-instances/src/cause.rs` `grep:crates/reify-eval-instances/src/test_solver/trial.rs` `Cause::Read` is one hop, and `Walk::holds` answers one boolean by the core''s "depended" flag (PRD section 8, "not as built")'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: on main before this leaf; a check on it would pass today and so gate nothing
+- label: ε₁
+  task_id: 11838
+  title: What a search reads under a trial
+  capabilities:
+  - name: word-measure-in-runner-list
+    binding: 'built here: the needs word `measure` added to the runner''s list `crates/reify-eval-instances/tests/corpus/built.toml` in the change that builds it (PRD 5.11, 12.1 rule 1); no catalogue entry runs on its landing alone, since every entry that needs this word also needs a later leaf''s word. ε₁''s signal is the measure rows and the term rows of those entries, and scenarios I7 and I8 (PRD 12.2)'
+    verdict: PASS
+    delivered_check:
+      kind: grep
+      pattern: ^\s+"measure",$
+      expect: present
+      paths:
+      - crates/reify-eval-instances/tests/corpus/built.toml
+  - name: scenario-I7
+    binding: 'built here: the test of boundary scenario I7 (PRD section 10), named `scenario_i7` (shared rule 4): every constraint of the corpus that has a measure: the state the measure implies is the verdict''s; a constraint that is no combination of comparisons has none; no reader of a verdict runs again when only a measured value moves. Searched in the instance crate and the new crate, where the test may live; the new crate''s path does not exist on main, which the polarity lint reads as a clean no-match'
+    verdict: PASS
+    delivered_check:
+      kind: grep
+      pattern: fn scenario_i7\(
+      expect: present
+      paths:
+      - crates/reify-eval-instances
+      - crates/reify-eval-solve
+  - name: scenario-I8
+    binding: 'built here: the test of boundary scenario I8 (PRD section 10), named `scenario_i8` (shared rule 4): `let total = rail + post` with `minimize total`, and `minimize rail + post`, give the same term cells with the same values, and a term has a value where its sum has none. Searched in the instance crate and the new crate, where the test may live; the new crate''s path does not exist on main, which the polarity lint reads as a clean no-match'
+    verdict: PASS
+    delivered_check:
+      kind: grep
+      pattern: fn scenario_i8\(
+      expect: present
+      paths:
+      - crates/reify-eval-instances
+      - crates/reify-eval-solve
+  - name: term-cells-and-measure-nodes
+    binding: 'built here: a unit and a cell for each term of an objective, and a second unit and a measure node beside each constraint that gives a verdict, evaluated only when a solve asks (PRD 5.6, decision D9)'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: the PRD leaves the spaces and the names to this leaf (PRD 15, questions 2 and 6)
+  - name: upstream-objective-term-function
+    binding: 'producer: leaf γ₁ upstream: the one function that splits an objective into its terms (PRD 5.3)'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: delivered by an upstream leaf of this batch, whose own block carries its checks
+  - name: verdict-has-no-measured-value
+    binding: '`grep:crates/reify-eval-instances/src/verdict.rs` `grep:crates/reify-eval-instances/src/problem.rs` `grep:crates/reify-eval-instances/src/adapter/drive.rs` a verdict is a state with no measured value; `ProblemObjective` is a sense, a unit''s key and guards, and no kind evaluates one; the code that evaluates a unit is crate-private (PRD section 8, "not as built")'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: on main before this leaf; a check on it would pass today and so gate nothing
+- label: δ
+  task_id: 11839
+  title: The planning node
+  capabilities:
+  - name: word-groups-in-runner-list
+    binding: 'built here: the needs word `groups` added to the runner''s list `crates/reify-eval-instances/tests/corpus/built.toml` in the change that builds it (PRD 5.11, 12.1 rule 1); one catalogue entry runs on its landing alone, `structure-controlled-by-same-solve-unknown`, which needs no other word. δ''s signal is the group rows of the entries that need `groups` and no later word, and scenarios I2 and H2 (PRD 12.2)'
+    verdict: PASS
+    delivered_check:
+      kind: grep
+      pattern: ^\s+"groups",$
+      expect: present
+      paths:
+      - crates/reify-eval-instances/tests/corpus/built.toml
+  - name: scenario-I2
+    binding: 'built here: the test of boundary scenario I2 (PRD section 10), named `scenario_i2` (shared rule 4): 100 identical subs with no `auto` run no planning node and no solve; `tests/instance_cost` unchanged. Searched in the instance crate and the new crate, where the test may live; the new crate''s path does not exist on main, which the polarity lint reads as a clean no-match'
+    verdict: PASS
+    delivered_check:
+      kind: grep
+      pattern: fn scenario_i2\(
+      expect: present
+      paths:
+      - crates/reify-eval-instances
+      - crates/reify-eval-solve
+  - name: scenario-H2
+    binding: 'built here: the test of boundary scenario H2 (PRD section 10): each kind of PRD 5.12 that answers "not built yet", one on an instance with no unknown among them, gives a failure at a solve that names the kind and its owning task; the rest of the design is answered; the summary counts it (ζ adds the refusals of 5.7). Named `scenario_h2_solve` (shared rule 4), because `scenario_h2` already names a test of the instance plan'
+    verdict: PASS
+    delivered_check:
+      kind: grep
+      pattern: fn scenario_h2_solve\(
+      expect: present
+      paths: &id001
+      - crates/reify-eval-instances
+      - crates/reify-eval-solve
+  - name: not-built-yet-for-structure-controlled
+    binding: 'built here: the failure "not built yet" at the group''s solve for an unknown inside structure that another unknown of the same solve controls, naming the kind and the decision task; the entry needs only `groups`, so it runs on this leaf''s landing; pinned by the catalogue entry `structure-controlled-by-same-solve-unknown`, which the runner fails when the answer differs'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: a failure or refusal the leaf makes fire, pinned by the catalogue entry `structure-controlled-by-same-solve-unknown`; the merge gate runs the entry, and no pattern names its answer before the leaf writes it
+  - name: planning-node-declares-the-nodes
+    binding: 'built here: `solves` reads `problem` and nothing else, answers the groups, and declares a solve and a report node per group and a decision node per unknown; every solve it declares still answers "not built yet", owned by ε₂; the summary reads the planning node of an instance that writes an unknown or an objective (PRD 5.4)'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: the PRD leaves the steps' spaces and names to this leaf (PRD 15, question 2)
+  - name: decision-task-number
+    binding: 'producer: the decision task "the next steps of solving power", filed beside the leaves at decomposition (PRD section 11): the number every "not built yet" for the two kinds of PRD 5.12 names'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: a task filed at decomposition, outside the leaves; its number is written into this leaf's task
+  - name: upstream-groups-and-decision-types
+    binding: 'producer: leaf γ₁ and β upstream: the groups of an instance in `problem` (γ₁), and `Decision`, the reasons and the setter for the kind of `solves` (β)'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: delivered by an upstream leaf of this batch, whose own block carries its checks
+  - name: unknown-reads-its-decision
+    binding: '`grep:crates/reify-eval-instances/src/unknown.rs` `UnknownKind`: an unknown''s cell reads its decision at its own step below its instance''s `solves` (PRD 5.4)'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: on main before this leaf; a check on it would pass today and so gate nothing
+  - name: instance-cost-assertions
+    binding: '`grep:crates/reify-eval-instances/tests/instance_cost` the two assertions an instance with no unknown and no objective must keep (PRD 5.4, scenario I2)'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: on main before this leaf; a check on it would pass today and so gate nothing
+- label: ε₂
+  task_id: 11840
+  title: 'The reference: trials, fitting, and an answer for each unknown'
+  capabilities:
+  - name: word-reference-in-runner-list
+    binding: 'built here: the needs word `reference` added to the runner''s list `crates/reify-eval-instances/tests/corpus/built.toml` in the change that builds it (PRD 5.11, 12.1 rule 1); its landing makes the reference run of 10 catalogue entries ready: `unknown-decided-beside-part-broken-whatever-it-is`, `owner-fault-independent-of-unknown-does-not-count`, `owner-constraint-reads-child-member-the-unknown-cannot-affect`, `instance-made-behind-named-function`, `what-a-sub-is-given-is-read-before-its-first-trial`, `instance-made-in-braces-belongs-to-writer`, `writer-flange-read-by-braces-constraint-is-cycle`, `candidate-that-makes-the-gap-is-turned-down`, `gap-cause-followed-through-let`, `equality-met-as-closely-as-possible`. ε₂''s signal is those entries and scenarios I3, I5, I9, K1, K4, K7, K8 and V1 (PRD 12.2)'
+    verdict: PASS
+    delivered_check:
+      kind: grep
+      pattern: ^\s+"reference",$
+      expect: present
+      paths:
+      - crates/reify-eval-instances/tests/corpus/built.toml
+  - name: scenario-I3
+    binding: 'built here: the test of boundary scenario I3 (PRD section 10), named `scenario_i3` (shared rule 4): every entry that has both a sub and a value form gives equal decisions and equal reasons. Searched in the instance crate and the new crate, where the test may live; the new crate''s path does not exist on main, which the polarity lint reads as a clean no-match'
+    verdict: PASS
+    delivered_check:
+      kind: grep
+      pattern: fn scenario_i3\(
+      expect: present
+      paths:
+      - crates/reify-eval-instances
+      - crates/reify-eval-solve
+  - name: scenario-I5
+    binding: 'built here: the test of boundary scenario I5 (PRD section 10), named `scenario_i5` (shared rule 4): the instance plan''s S4 with the real kinds: a purpose never counts. Searched in the instance crate and the new crate, where the test may live; the new crate''s path does not exist on main, which the polarity lint reads as a clean no-match'
+    verdict: PASS
+    delivered_check:
+      kind: grep
+      pattern: fn scenario_i5\(
+      expect: present
+      paths:
+      - crates/reify-eval-instances
+      - crates/reify-eval-solve
+  - name: scenario-I9
+    binding: 'built here: the test of boundary scenario I9 (PRD section 10), named `scenario_i9` (shared rule 4): each nested entry, and the same inner instance given the outer trial''s values as literals, give equal decisions. Searched in the instance crate and the new crate, where the test may live; the new crate''s path does not exist on main, which the polarity lint reads as a clean no-match'
+    verdict: PASS
+    delivered_check:
+      kind: grep
+      pattern: fn scenario_i9\(
+      expect: present
+      paths:
+      - crates/reify-eval-instances
+      - crates/reify-eval-solve
+  - name: scenario-K1
+    binding: 'built here: the test of boundary scenario K1 (PRD section 10), named `scenario_k1` (shared rule 4): every solve of the corpus supposes only unknowns'' cells of its own group. Searched in the instance crate and the new crate, where the test may live; the new crate''s path does not exist on main, which the polarity lint reads as a clean no-match'
+    verdict: PASS
+    delivered_check:
+      kind: grep
+      pattern: fn scenario_k1\(
+      expect: present
+      paths:
+      - crates/reify-eval-instances
+      - crates/reify-eval-solve
+  - name: scenario-K4
+    binding: 'built here: the test of boundary scenario K4 (PRD section 10), named `scenario_k4` (shared rule 4): an entry with an edit the solve does not read runs no body of the solve, where no solve is nested in it. Searched in the instance crate and the new crate, where the test may live; the new crate''s path does not exist on main, which the polarity lint reads as a clean no-match'
+    verdict: PASS
+    delivered_check:
+      kind: grep
+      pattern: fn scenario_k4\(
+      expect: present
+      paths:
+      - crates/reify-eval-instances
+      - crates/reify-eval-solve
+  - name: scenario-K7
+    binding: 'built here: the test of boundary scenario K7 (PRD section 10), named `scenario_k7` (shared rule 4): every solve entry: the final state runs no body that the last trial ran (η keeps it). Searched in the instance crate and the new crate, where the test may live; the new crate''s path does not exist on main, which the polarity lint reads as a clean no-match'
+    verdict: PASS
+    delivered_check:
+      kind: grep
+      pattern: fn scenario_k7\(
+      expect: present
+      paths:
+      - crates/reify-eval-instances
+      - crates/reify-eval-solve
+  - name: scenario-K8
+    binding: 'built here: the test of boundary scenario K8 (PRD section 10), named `scenario_k8` (shared rule 4): the two entries that pin a ring between solves answer "cycle" at each place, whichever is asked first; if it fails, the leaf builds the other layout of PRD section 16 and records it in 5.4. Searched in the instance crate and the new crate, where the test may live; the new crate''s path does not exist on main, which the polarity lint reads as a clean no-match'
+    verdict: PASS
+    delivered_check:
+      kind: grep
+      pattern: fn scenario_k8\(
+      expect: present
+      paths:
+      - crates/reify-eval-instances
+      - crates/reify-eval-solve
+  - name: scenario-V1
+    binding: 'built here: the test of boundary scenario V1 (PRD section 10), named `scenario_v1` (shared rule 4): a search stubbed to propose a point outside a bound: the decision is not that point. Searched in the instance crate and the new crate, where the test may live; the new crate''s path does not exist on main, which the polarity lint reads as a clean no-match'
+    verdict: PASS
+    delivered_check:
+      kind: grep
+      pattern: fn scenario_v1\(
+      expect: present
+      paths:
+      - crates/reify-eval-instances
+      - crates/reify-eval-solve
+  - name: scenarios-K2-and-K6
+    binding: 'built here: scenarios K2 (the order of requests does not matter) and K6 (the claim of determinism holds), whose leaf PRD section 10 gives as "ε₂ onward"'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: PRD 12.2 does not list K2 or K6 in this leaf's signal, and K2 is run "by the runner" in both orders, so the leaf may write no function named `scenario_k2` or `scenario_k6`; a grep for one could wait forever
+  - name: solve-body-files
+    binding: 'built here: the body of a solve laid out as separate files for what is read before the first trial, the parts, the acceptance with its five outcomes, the comparison of candidates, the answers and the report (PRD 12.1 rule 7); the search over listed candidates in every combination; the answers of specification 2.3 with no objective; the last trial; the runner loads an entry that needs a word of this PRD with the reference'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: the PRD names the files by what they hold, not by name
+  - name: cycle-before-the-first-trial
+    binding: 'built here: the failure "cycle" for what a solve is given that depends on its own answer; pinned by the catalogue entry `writer-flange-read-by-braces-constraint-is-cycle`, which the runner fails when the answer differs'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: a failure or refusal the leaf makes fire, pinned by the catalogue entry `writer-flange-read-by-braces-constraint-is-cycle`; the merge gate runs the entry, and no pattern names its answer before the leaf writes it
+  - name: candidate-turned-down
+    binding: 'built here: a candidate whose trial makes a gap the part''s unknowns can affect is turned down and never an answer; pinned by the catalogue entry `candidate-that-makes-the-gap-is-turned-down`, which the runner fails when the answer differs'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: a failure or refusal the leaf makes fire, pinned by the catalogue entry `candidate-that-makes-the-gap-is-turned-down`; the merge gate runs the entry, and no pattern names its answer before the leaf writes it
+  - name: upstream-relation-measures-and-nodes
+    binding: 'producer: leaf γ₂ and ε₁ and δ upstream: following a cause to where a gap starts (γ₂); the measures and the terms'' cells under a trial (ε₁); the planning node and the solves, decision nodes and report nodes it declares (δ)'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: delivered by an upstream leaf of this batch, whose own block carries its checks
+  - name: views-and-trials
+    binding: '`grep:crates/reify-eval-core/src/cx.rs` `grep:crates/reify-eval-core/src/view.rs` `Cx::suppose` opens a view and `View::read` returns the outcome and whether it depended; a view inside a view is built (#10563 is done) (PRD section 8)'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: on main before this leaf; a check on it would pass today and so gate nothing
+  - name: no-plain-read-after-a-view
+    binding: '`grep:crates/reify-eval-core/src/executor.rs` `grep:crates/reify-eval-core/src/failure.rs` `advance` refuses a read once the task has opened a view, with `Failure::ReadOutsideView`, so everything given is read before the first trial (PRD section 8)'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: on main before this leaf; a check on it would pass today and so gate nothing
+  - name: candidates-are-snapshot-inputs
+    binding: '`grep:crates/reify-eval-instances/src/host/mod.rs` `Host::load_solving` loads an entry''s candidates as a snapshot input read before the view (PRD section 8)'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: on main before this leaf; a check on it would pass today and so gate nothing
+- label: ε₃
+  task_id: 11841
+  title: The runner uses the reference everywhere, and the test solver goes
+  capabilities:
+  - name: test-solver-module-deleted
+    binding: 'built here: `crates/reify-eval-instances/src/test_solver/` deleted (PRD 12.2); on main it holds five files'
+    verdict: PASS
+    delivered_check:
+      kind: path
+      expect: absent
+      paths:
+      - crates/reify-eval-instances/src/test_solver
+  - name: test-solver-feature-deleted
+    binding: 'built here: the feature `test-solver` deleted from `crates/reify-eval-instances/Cargo.toml` (PRD 12.2). Scoped to the feature''s definition line, not the bare word, so a note that names the deleted feature cannot hold the check red (overlay: scope an absent check to the construct)'
+    verdict: PASS
+    delivered_check:
+      kind: grep
+      pattern: ^test-solver\s*=
+      expect: absent
+      paths:
+      - crates/reify-eval-instances/Cargo.toml
+  - name: no-test-solver-name-in-the-crate
+    binding: 'built here: the PRD''s own signal: `git grep test_solver` finds nothing in the crate (PRD 12.2)'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: a whole-crate absent check on the bare word would also match prose that names the deleted module and could hold its dependents for ever (overlay rule on absent checks); the two checks above are its construct-scoped form, and the leaf's own signal is the bare search
+  - name: forced-infeasible-nested-run-with-the-reference
+    binding: 'built here: every entry that needed `solve-forced`, `solve-infeasible` or `nested-solve` is run with the reference, every combination of its candidates, and passes with its answers unchanged or is on the disputed list with its escalation (PRD 12.2)'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: the merge gate runs the entries; a pattern cannot say that an answer is unchanged
+  - name: upstream-the-reference
+    binding: 'producer: leaf ε₂ upstream: the reference solver and the runner''s load of an entry with it'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: delivered by an upstream leaf of this batch, whose own block carries its checks
+  - name: runner-solving-module
+    binding: '`grep:crates/reify-eval-instances/tests/corpus_runner/solving.rs` the runner''s module that loads the test solver''s candidates today, which this leaf and ι both edit (PRD 12.3)'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: on main before this leaf; a check on it would pass today and so gate nothing
+- label: ζ
+  task_id: 11842
+  title: Which terms a part is compared by, and which candidate is better
+  capabilities:
+  - name: word-objective-in-runner-list
+    binding: 'built here: the needs word `objective` added to the runner''s list `crates/reify-eval-instances/tests/corpus/built.toml` in the change that builds it (PRD 5.11, 12.1 rule 1); its landing makes the reference run of 11 catalogue entries ready: `guard-the-unknown-controls-removes-a-broken-part`, `owner-constraint-on-child-decision-counts`, `missing-root-parameter-constraint-left-out`, `conditional-constraint-left-out-where-undetermined`, `use-site-objective-through-a-let`, `child-objective-on-own-unknown-does-not-steer-parent`, `container-objective-cannot-choose-child-own-unknown`, `written-objective-on-a-bounded-unknown`, `nested-child-middle-shapes-parent-answer`, `recursion-levels-count-for-outer-unknown`, `discrete-and-real-unknowns-in-one-part`. ζ''s signal is those entries, the refusals among them by their failure and the objectives it names, and scenario H2 for the refusals (PRD 12.2)'
+    verdict: PASS
+    delivered_check:
+      kind: grep
+      pattern: ^\s+"objective",$
+      expect: present
+      paths:
+      - crates/reify-eval-instances/tests/corpus/built.toml
+  - name: refusal-of-objectives-from-two-places
+    binding: 'built here: the failure "not built yet" naming `maximize y`, `Beam`''s `minimize len` and task #11678, for objectives from two places on one solve (PRD 5.7, decision D5); the entry needs only `objective`; pinned by the catalogue entry `objectives-from-two-places-on-one-solve-refused`, which the runner fails when the answer differs'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: a failure or refusal the leaf makes fire, pinned by the catalogue entry `objectives-from-two-places-on-one-solve-refused`; the merge gate runs the entry, and no pattern names its answer before the leaf writes it
+  - name: objective-undefined-under-every-fitting-trial
+    binding: 'built here: the PROPOSED failure "not built yet" where the objective cannot be evaluated under any fitting trial (specification Part 5, point 4); the entry needs `gap-origins` and `objective`, so it runs on this leaf''s landing; pinned by the catalogue entry `objective-undetermined-under-fitting-trial`, which the runner fails when the answer differs'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: a failure or refusal the leaf makes fire, pinned by the catalogue entry `objective-undetermined-under-fitting-trial`; the merge gate runs the entry, and no pattern names its answer before the leaf writes it
+  - name: refusals-in-scenario-H2
+    binding: 'built here: the refusals of PRD 5.7 added to scenario H2, the solve of a refused objective that no group takes among them (PRD 10, H2: "δ, and ζ for the refusals"). Named `scenario_h2_solve_refusals` (shared rule 4)'
+    verdict: PASS
+    delivered_check:
+      kind: grep
+      pattern: fn scenario_h2_solve_refusals\(
+      expect: present
+      paths: *id001
+  - name: three-cases-and-the-default
+    binding: 'built here: the three cases of specification 2.2; objectives of one sense added; a part compared by its own terms; the default behind one function; `auto(free)` taking one and warning; the note for a container''s objective; the reference compares from the terms'' cells and the measures under each trial (PRD 5.7)'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: the PRD names no function or file; the entries are the check
+  - name: upstream-reference-cells-and-free-mark
+    binding: 'producer: leaf ε₂ and ε₁ and γ₁ upstream: the reference and its comparison file (ε₂); the terms'' cells (ε₁); the mark `auto(free)` in `problem` (γ₁)'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: delivered by an upstream leaf of this batch, whose own block carries its checks
+  - name: refused-and-changed-sources
+    binding: '`grep:examples/whole_model_cost_min.ri` `grep:examples/whole_model_joint_drive.ri` `grep:examples/objective_inheritance.ri` `grep:crates/reify-cli/tests/fixtures/explain_inherited.ri` `grep:tests/prd-gate/fixtures/objective_inherit_ambiguous.ri` the two tracked examples refused until the objectives design rules, and the three whose answer changes under the row on a container''s objective, with the note (PRD 5.7)'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: on main before this leaf; a check on it would pass today and so gate nothing
+- label: η
+  task_id: 11843
+  title: Every reason reaches the unknown, the summary and the report
+  capabilities:
+  - name: word-solve-report-in-runner-list
+    binding: 'built here: the needs word `solve-report` added to the runner''s list `crates/reify-eval-instances/tests/corpus/built.toml` in the change that builds it (PRD 5.11, 12.1 rule 1); its landing makes the reference run of 17 catalogue entries ready: `constraint-violated-at-every-value-still-counts`, `instance-made-through-function-value-taken-whole`, `left-out-constraint-still-ties`, `counting-constraint-that-fails-blocks-the-solve`, `undetermined-presence-left-out-of-solve`, `solve-that-finds-nothing-answers-a-value`, `inner-part-broken-whatever-given-takes-outer-value`, `use-site-objective-leaves-other-unknown-tied`, `container-objective-does-not-reach-child-unknown`, `plain-auto-with-equal-best-values-not-unique`, `not-unique-is-judged-unknown-by-unknown`, `free-auto-takes-one-and-says-so`, `objective-term-links-only-what-it-reads`, `objective-leaves-a-part-untouched`, `nested-only-fitting-point`, `loop-between-solves-is-cycle`, `absent-link-splits-unknowns-into-parts`; runs with the searches it shares with an unordered leaf (20): `constraint-violated-at-every-value-still-counts` (runs when η and λ have landed); `instance-made-through-function-value-taken-whole` (runs when η and λ have landed); `left-out-constraint-still-ties` (runs when η and λ have landed); `undetermined-presence-left-out-of-solve` (runs when η and λ have landed); `solve-that-finds-nothing-answers-a-value` (runs when η and λ have landed); `inner-part-broken-whatever-given-takes-outer-value` (runs when η and λ have landed); `use-site-objective-leaves-other-unknown-tied` (runs when η and μ have landed); `container-objective-does-not-reach-child-unknown` (runs when η and μ have landed); `plain-auto-with-equal-best-values-not-unique` (runs when η and κ₂ and μ have landed); `not-unique-is-judged-unknown-by-unknown` (runs when η and ξ have landed); `free-auto-takes-one-and-says-so` (runs when η and κ₂ have landed); `objective-term-links-only-what-it-reads` (runs when η and λ have landed); `objective-leaves-a-part-untouched` (runs when η and μ have landed); `objective-on-a-strict-bound-decided-just-inside` (runs when η and λ have landed); `objective-to-an-unbounded-side-finds-none-naming-the-range` (runs when η and λ have landed); `loop-between-solves-is-cycle` (runs when η and λ have landed); `absent-link-splits-unknowns-into-parts` (runs when η and λ have landed); `unknown-of-a-type-with-no-candidates` (runs when η and κ₂ have landed); `limit-reached-is-none-found-naming-the-setting` (runs when η and κ₂ have landed); `cost-objective-keeps-its-floor` (runs when η and ν have landed). η''s signal is scenarios I4, K3, K7 and H1, and the decision rows of those entries with what each carries (PRD 12.2)'
+    verdict: PASS
+    delivered_check:
+      kind: grep
+      pattern: ^\s+"solve-report",$
+      expect: present
+      paths:
+      - crates/reify-eval-instances/tests/corpus/built.toml
+  - name: scenario-I4
+    binding: 'built here: the test of boundary scenario I4 (PRD section 10), named `scenario_i4` (shared rule 4): an unknown that no member reads, with no value that fits: its cell and its instance''s summary carry the reason. Searched in the instance crate and the new crate, where the test may live; the new crate''s path does not exist on main, which the polarity lint reads as a clean no-match'
+    verdict: PASS
+    delivered_check:
+      kind: grep
+      pattern: fn scenario_i4\(
+      expect: present
+      paths:
+      - crates/reify-eval-instances
+      - crates/reify-eval-solve
+  - name: scenario-K3
+    binding: 'built here: the test of boundary scenario K3 (PRD section 10), named `scenario_k3` (shared rule 4): the entry `loop-between-solves-is-cycle`: each report node names both solves and the reads that close the loop, the same whichever is asked first. Searched in the instance crate and the new crate, where the test may live; the new crate''s path does not exist on main, which the polarity lint reads as a clean no-match'
+    verdict: PASS
+    delivered_check:
+      kind: grep
+      pattern: fn scenario_k3\(
+      expect: present
+      paths:
+      - crates/reify-eval-instances
+      - crates/reify-eval-solve
+  - name: scenario-H1
+    binding: 'built here: the test of boundary scenario H1 (PRD section 10), named `scenario_h1_solve` (shared rule 4): any solve entry: an unknown''s decision is read by path, decided with its value and what it carries, or the reason and what it carries. Searched in the instance crate and the new crate, where the test may live; the new crate''s path does not exist on main, which the polarity lint reads as a clean no-match. The name `scenario_h1` is on main only in `crates/reify-core/tests/instance_path_text.rs` (the instance plan''s H1), outside the paths searched'
+    verdict: PASS
+    delivered_check:
+      kind: grep
+      pattern: fn scenario_h1_solve\(
+      expect: present
+      paths:
+      - crates/reify-eval-instances
+      - crates/reify-eval-solve
+  - name: upstream-scenario-K7
+    binding: 'producer: leaf ε₂ upstream: scenario K7, `scenario_k7`, which this leaf keeps passing (PRD 10)'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: delivered by an upstream leaf of this batch, whose own block carries its checks
+  - name: report-for-a-loop
+    binding: 'built here: the report for a loop at the report node, off the ring: its own solve, the reads that close the loop, its neighbours on the ring and the `auto`s to write at the use site (PRD 5.8); pinned by the catalogue entry `loop-between-solves-is-cycle`, which the runner fails when the answer differs'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: a failure or refusal the leaf makes fire, pinned by the catalogue entry `loop-between-solves-is-cycle`; the merge gate runs the entry, and no pattern names its answer before the leaf writes it
+  - name: counting-constraint-failure-blocks
+    binding: 'built here: the failure "blocked" naming the cause no unknown of the part can affect (decision D10); pinned by the catalogue entry `counting-constraint-that-fails-blocks-the-solve`, which the runner fails when the answer differs'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: a failure or refusal the leaf makes fire, pinned by the catalogue entry `counting-constraint-that-fails-blocks-the-solve`; the merge gate runs the entry, and no pattern names its answer before the leaf writes it
+  - name: upstream-reasons-and-report-node
+    binding: 'producer: leaf ε₃ and ζ and δ and γ₁ upstream: the feature attributes gone from `decision.rs` (ε₃); the cases that give a decided value''s terms, its note and warning (ζ); the report node (δ); what a written argument reads of another instance''s unknown (γ₁)'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: delivered by an upstream leaf of this batch, whose own block carries its checks
+  - name: reason-dropped-today
+    binding: '`grep:crates/reify-eval-instances/src/decision.rs` `grep:crates/reify-eval-instances/src/cause.rs` `Decision::cell_result` drops the solve''s reason and every undecided unknown reads `Cause::SolveFoundNothing` (PRD 5.8)'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: on main before this leaf; a check on it would pass today and so gate nothing
+  - name: cycle-names-no-place
+    binding: '`grep:crates/reify-eval-core/src/failure.rs` `grep:crates/reify-eval-core/src/cycle.rs` `grep:crates/reify-eval-instances/src/core_seam.rs` `Failure::Cycle` is a unit variant and `cycle.rs::broken` keeps the ring inside the core; a node that reads a solve on a ring is off the ring (`core_seam.rs::optional` against `optional_sharing_cycle`) (PRD section 8)'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: on main before this leaf; a check on it would pass today and so gate nothing
+- label: θ₁
+  task_id: 11844
+  title: Leo rules Parts 1 and 2 of the specification
+  capabilities:
+  - name: parts-1-and-2-ruled
+    binding: 'built here, by Leo: his ruling of Parts 1 and 2 of `docs/solve-specification.md`, written into it with its status line naming the ruling and its date by the session that takes the escalation, which files what the rulings change as tasks (PRD 12.2)'
+    verdict: OPEN
+    delivered_check:
+      kind: manual
+      reason: a ruling of Leo's at the gate; nothing can be checked before he gives it
+  - name: upstream-reference-agrees
+    binding: 'producer: leaf ε₃ and ζ and η upstream: the reference run on every entry it can run, the comparison by terms, and every reason carried, so that the gate brings Leo every disagreement found and how it was settled (PRD 5.2)'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: delivered by an upstream leaf of this batch, whose own block carries its checks
+  - name: upstream-open-rows-for-leo
+    binding: 'producer: leaf α upstream: the open rows the catalogue lists for gate θ₁ (catalogue, Last part A)'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: delivered by an upstream leaf of this batch, whose own block carries its checks
+  - name: disputed-list
+    binding: '`grep:crates/reify-eval-instances/tests/corpus/disputed.toml` the list of disputed entries (PRD section 6), each an open escalation of the leaf that disputed it, which the gate''s text tells Leo of'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: on main before this leaf; a check on it would pass today and so gate nothing
+- label: ι
+  task_id: 11845
+  title: Settings
+  capabilities:
+  - name: word-settings-in-runner-list
+    binding: 'built here: the needs word `settings` added to the runner''s list `crates/reify-eval-instances/tests/corpus/built.toml` in the change that builds it (PRD 5.11, 12.1 rule 1); no catalogue entry runs on its landing alone, since every entry that needs this word also needs a later leaf''s word. ι''s signal is scenario V5 on the reference''s own limit, the number of combinations it tries (PRD 12.2)'
+    verdict: PASS
+    delivered_check:
+      kind: grep
+      pattern: ^\s+"settings",$
+      expect: present
+      paths:
+      - crates/reify-eval-instances/tests/corpus/built.toml
+  - name: scenario-V5
+    binding: 'built here: the test of boundary scenario V5 (PRD section 10), named `scenario_v5` (shared rule 4): each setting of PRD 5.10 lowered on an entry changes the answer to "none found" naming it, and back when it is raised; this leaf writes it for the reference''s limit and each search adds its own. Searched in the instance crate and the new crate, where the test may live; the new crate''s path does not exist on main, which the polarity lint reads as a clean no-match'
+    verdict: PASS
+    delivered_check:
+      kind: grep
+      pattern: fn scenario_v5\(
+      expect: present
+      paths:
+      - crates/reify-eval-instances
+      - crates/reify-eval-solve
+  - name: one-settings-table
+    binding: 'built here: one table of settings in one file, a snapshot input per setting read before the first trial, no limit held as a constant, and the decision "none found" naming a setting (PRD 5.10)'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: the PRD names neither the file nor the table
+  - name: upstream-reference-limit
+    binding: 'producer: leaf ε₂ upstream: the reference''s search over every combination, whose count becomes the first setting'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: delivered by an upstream leaf of this batch, whose own block carries its checks
+  - name: defaults-from-the-existing-solvers
+    binding: '`grep:crates/reify-constraints/src/solver/core.rs` `grep:crates/reify-constraints/src/cpsat.rs` `grep:crates/reify-constraints/src/mixed_solve.rs` `grep:crates/reify-constraints/src/domain.rs` `grep:crates/reify-constraints/src/solver/floor.rs` today''s values that become the defaults: `FEASIBLE_OPT_ITERS_PER_DIM` and `MAX_ITERS`; `ENUMERATION_NODE_BUDGET` and `MAX_INT_DOMAIN`; `MIXED_ENUMERATION_NODE_BUDGET`; `default_bounds_for`; the cost margin (PRD 5.10)'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: on main before this leaf; a check on it would pass today and so gate nothing
+  - name: settings-reach-a-body
+    binding: '`grep:crates/reify-eval-instances/src/host/mod.rs` a snapshot input read before the view, as `Host::load_solving` loads the test solver''s candidates (PRD section 8)'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: on main before this leaf; a check on it would pass today and so gate nothing
+- label: κ₁
+  task_id: 11846
+  title: A part's plain formulas as one problem
+  capabilities:
+  - name: scenario-V6
+    binding: 'built here: the test of boundary scenario V6 (PRD section 10), named `scenario_v6` (shared rule 4): every plain part of the corpus: each constraint of the flat problem, evaluated at a point by the solver''s arithmetic, gives the measure the engine gives under a trial of that point. Searched in the instance crate and the new crate, where the test may live; the new crate''s path does not exist on main, which the polarity lint reads as a clean no-match'
+    verdict: PASS
+    delivered_check:
+      kind: grep
+      pattern: fn scenario_v6\(
+      expect: present
+      paths:
+      - crates/reify-eval-instances
+      - crates/reify-eval-solve
+  - name: derive-domains-public
+    binding: 'built here: the pieces of `reify-constraints` that take a flat problem made public without changing them: `solver/derive.rs::derive_domains` and `ProblemParts`, the interval contraction of `hc4.rs`, the residual functions of `solver/residual.rs` and the types they exchange (PRD 5.6). The check looks for `derive_domains`, which is `pub(crate)` on main'
+    verdict: PASS
+    delivered_check:
+      kind: grep
+      pattern: pub fn derive_domains[<(]
+      expect: present
+      paths:
+      - crates/reify-constraints/src
+  - name: flat-problem-module
+    binding: 'built here: the second public module of the instance crate: for a part, the units of the constraints that count and of the cells between them and the unknowns, each reference resolved to its place and renumbered into one numbering, with the values read before the first trial; a constraint that reaches the unknowns through anything but plain formulas (a count, an inner solve, a made instance) marked not plain and left out; it returns types of `reify-ir` only (PRD 5.6, PRD 15 question 7)'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: the PRD names neither the module nor the test of the parts marked not plain
+  - name: upstream-relation-and-measures
+    binding: 'producer: leaf γ₁ and ε₁ upstream: which constraints count (γ₁), and the measure the engine gives under a trial, which V6 compares with (ε₁)'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: delivered by an upstream leaf of this batch, whose own block carries its checks
+  - name: unit-references-and-renumbering
+    binding: '`grep:crates/reify-eval-source/src/reference_table.rs` `grep:crates/reify-eval-instances/src/adapter/reader.rs` `grep:crates/reify-ir/src/expr.rs` a unit''s references are numbered within the unit and resolved to places by the instance crate''s private reader; `CompiledExpr::map_value_refs` renumbers (PRD section 8)'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: on main before this leaf; a check on it would pass today and so gate nothing
+  - name: solver-pieces-private-today
+    binding: '`grep:crates/reify-constraints/src/solver/derive.rs` `grep:crates/reify-constraints/src/solver/residual.rs` `grep:crates/reify-constraints/src/hc4.rs` `grep:crates/reify-constraints/src/lib.rs` `mod solver` is private, `derive_domains` is `pub(crate)` and takes `ProblemParts`, `comparison_violation` is private, and `hc4` is a public module (PRD section 8)'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: on main before this leaf; a check on it would pass today and so gate nothing
+  - name: old-engine-unchanged
+    binding: '`grep:docs/notes/old-evaluation-core-hold.toml` the held list; a change inside `reify-constraints` adds or makes public and changes nothing an entry point the old engine calls computes (PRD 12.1 rule 4)'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: on main before this leaf; a check on it would pass today and so gate nothing
+- label: κ₂
+  task_id: 11847
+  title: The discrete search
+  capabilities:
+  - name: word-discrete-search-in-runner-list
+    binding: 'built here: the needs word `discrete-search` added to the runner''s list `crates/reify-eval-instances/tests/corpus/built.toml` in the change that builds it (PRD 5.11, 12.1 rule 1); its landing makes the run with the searches of 2 catalogue entries ready: `candidate-that-makes-the-gap-is-turned-down`, `gap-cause-followed-through-let`; runs with the searches it shares with an unordered leaf (4): `plain-auto-with-equal-best-values-not-unique` (runs when η and κ₂ and μ have landed); `free-auto-takes-one-and-says-so` (runs when η and κ₂ have landed); `unknown-of-a-type-with-no-candidates` (runs when η and κ₂ have landed); `limit-reached-is-none-found-naming-the-setting` (runs when η and κ₂ have landed); and, of the existing entries α re-tags in place of `solve-real` (catalogue, Last part B): `trial-infeasibility/index-past-end-under-trial-infeasible`. κ₂''s signal is those entries passing with no candidates listed, a count that is an unknown among them (PRD 12.2)'
+    verdict: PASS
+    delivered_check:
+      kind: grep
+      pattern: ^\s+"discrete-search",$
+      expect: present
+      paths:
+      - crates/reify-eval-instances/tests/corpus/built.toml
+  - name: searches-compared-with-the-reference
+    binding: 'built here: from this leaf on the runner compares the searches with the reference on every entry whose unknowns are all discrete and whose lists hold every candidate, in both orders of request, and a property test does the same over generated models in every order (PRD 5.11, 12.2)'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: the PRD names neither the comparison nor the property test
+  - name: no-candidates-is-none-found
+    binding: 'built here: "none found", saying that no search has candidates for an unknown of its type (PRD 5.6, decision D13 item 6); the entry also needs `solve-report` (η); pinned by the catalogue entry `unknown-of-a-type-with-no-candidates`, which the runner fails when the answer differs'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: a failure or refusal the leaf makes fire, pinned by the catalogue entry `unknown-of-a-type-with-no-candidates`; the merge gate runs the entry, and no pattern names its answer before the leaf writes it
+  - name: combination-limit-is-none-found
+    binding: 'built here: "none found" naming the setting whose limit the discrete search reached; the entry also needs `solve-report` (η) and `settings` (ι); pinned by the catalogue entry `limit-reached-is-none-found-naming-the-setting`, which the runner fails when the answer differs'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: a failure or refusal the leaf makes fire, pinned by the catalogue entry `limit-reached-is-none-found-naming-the-setting`; the merge gate runs the entry, and no pattern names its answer before the leaf writes it
+  - name: upstream-scenario-V5-discrete
+    binding: 'producer: leaf ι upstream: scenario V5, to which this leaf adds the discrete search''s two settings'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: delivered by an upstream leaf of this batch, whose own block carries its checks
+  - name: upstream-bounds-comparison-settings
+    binding: 'producer: leaf κ₁ and ζ and ι upstream: an integer''s bounds from the flat problem (κ₁); the comparison of candidates (ζ); the settings for combinations and an integer''s domain (ι)'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: delivered by an upstream leaf of this batch, whose own block carries its checks
+  - name: count-unknown-reaches-collection
+    binding: '`grep:crates/reify-eval-instances/tests/corpus/collections/solved-count-creates-elements-after-solve.toml` a count that is an unknown: the count cell reads `n`, and a trial sees its elements (PRD section 8)'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: on main before this leaf; a check on it would pass today and so gate nothing
+- label: λ
+  task_id: 11848
+  title: 'The real search: a candidate that fits, and the best by a written objective'
+  capabilities:
+  - name: word-real-search-in-runner-list
+    binding: 'built here: the needs word `real-search` added to the runner''s list `crates/reify-eval-instances/tests/corpus/built.toml` in the change that builds it (PRD 5.11, 12.1 rule 1); its landing makes the run with the searches of 13 catalogue entries ready: `unknown-decided-beside-part-broken-whatever-it-is`, `owner-fault-independent-of-unknown-does-not-count`, `guard-the-unknown-controls-removes-a-broken-part`, `owner-constraint-on-child-decision-counts`, `owner-constraint-reads-child-member-the-unknown-cannot-affect`, `instance-made-behind-named-function`, `what-a-sub-is-given-is-read-before-its-first-trial`, `instance-made-in-braces-belongs-to-writer`, `use-site-objective-through-a-let`, `container-objective-cannot-choose-child-own-unknown`, `written-objective-on-a-bounded-unknown`, `equality-met-as-closely-as-possible`, `recursion-levels-count-for-outer-unknown`; runs with the searches it shares with an unordered leaf (11): `constraint-violated-at-every-value-still-counts` (runs when η and λ have landed); `instance-made-through-function-value-taken-whole` (runs when η and λ have landed); `left-out-constraint-still-ties` (runs when η and λ have landed); `undetermined-presence-left-out-of-solve` (runs when η and λ have landed); `solve-that-finds-nothing-answers-a-value` (runs when η and λ have landed); `inner-part-broken-whatever-given-takes-outer-value` (runs when η and λ have landed); `objective-term-links-only-what-it-reads` (runs when η and λ have landed); `objective-on-a-strict-bound-decided-just-inside` (runs when η and λ have landed); `objective-to-an-unbounded-side-finds-none-naming-the-range` (runs when η and λ have landed); `loop-between-solves-is-cycle` (runs when η and λ have landed); `absent-link-splits-unknowns-into-parts` (runs when η and λ have landed); and, of the existing entries α re-tags in place of `solve-real` (catalogue, Last part B): `made-instances/inline-or-wrapped-constructor-same-answer`, `unknowns/sub-and-value-alike-when-a-constraint-fails-whatever-the-unknown`, `values/closed-value-auto-decided-inside-made-instance`, `values/value-carries-type-parameters-and-decided-values (which also waits on task #11465 unless α tags it otherwise)`. λ''s signal is those entries passing with no candidates listed, each real value within the tolerance the search states, the entries for a strict bound and for a side with no bound, and scenarios V2 and V3 (PRD 12.2)'
+    verdict: PASS
+    delivered_check:
+      kind: grep
+      pattern: ^\s+"real-search",$
+      expect: present
+      paths:
+      - crates/reify-eval-instances/tests/corpus/built.toml
+  - name: scenario-V2
+    binding: 'built here: the test of boundary scenario V2 (PRD section 10), named `scenario_v2` (shared rule 4): one problem solved on two cores whose earlier requests differ gives equal answers. Searched in the instance crate and the new crate, where the test may live; the new crate''s path does not exist on main, which the polarity lint reads as a clean no-match'
+    verdict: PASS
+    delivered_check:
+      kind: grep
+      pattern: fn scenario_v2\(
+      expect: present
+      paths:
+      - crates/reify-eval-instances
+      - crates/reify-eval-solve
+  - name: scenario-V3
+    binding: 'built here: the test of boundary scenario V3 (PRD section 10), named `scenario_v3` (shared rule 4): a feasible problem on which the search is stopped by a setting of 1 step answers "none found" naming the setting. Searched in the instance crate and the new crate, where the test may live; the new crate''s path does not exist on main, which the polarity lint reads as a clean no-match'
+    verdict: PASS
+    delivered_check:
+      kind: grep
+      pattern: fn scenario_v3\(
+      expect: present
+      paths:
+      - crates/reify-eval-instances
+      - crates/reify-eval-solve
+  - name: nested-tie-reported
+    binding: 'built here: "none found" with the searches, naming the inner constraint `len + k == 50mm` that ties the two, until τ (PRD 12.2, λ''s signal; PRD 5.11: the entry says so from the start); pinned by the catalogue entry `nested-only-fitting-point`, which the runner fails when the answer differs'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: a failure or refusal the leaf makes fire, pinned by the catalogue entry `nested-only-fitting-point`; the merge gate runs the entry, and no pattern names its answer before the leaf writes it
+  - name: unbounded-side-none-found
+    binding: 'built here: "none found" naming the range setting and the missing bound, where the objective runs to the edge of the range (ruled 2026-12-13); pinned by the catalogue entry `objective-to-an-unbounded-side-finds-none-naming-the-range`, which the runner fails when the answer differs'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: a failure or refusal the leaf makes fire, pinned by the catalogue entry `objective-to-an-unbounded-side-finds-none-naming-the-range`; the merge gate runs the entry, and no pattern names its answer before the leaf writes it
+  - name: strict-bound-just-inside
+    binding: 'built here: a value just inside a strict bound, with its note (ruled 2026-12-13); pinned by the catalogue entry `objective-on-a-strict-bound-decided-just-inside`, which the runner fails when the answer differs'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: a failure or refusal the leaf makes fire, pinned by the catalogue entry `objective-on-a-strict-bound-decided-just-inside`; the merge gate runs the entry, and no pattern names its answer before the leaf writes it
+  - name: stepped-simplex-search
+    binding: 'built here: a simplex search in `reify-constraints` written as a loop the solve body drives, its ranges and starting points from the flat problem or the range setting, "no value fits" only where interval arithmetic shows it, a proposal an inequality turns down moved to the nearest point that fits, and its stated tolerance (PRD 5.6)'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: the form of its interface is this leaf's (PRD 15, question 4), so no name can be written
+  - name: upstream-scenario-V5-real
+    binding: 'producer: leaf ι upstream: scenario V5, to which this leaf adds the steps and the range settings'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: delivered by an upstream leaf of this batch, whose own block carries its checks
+  - name: upstream-flat-problem-comparison-settings
+    binding: 'producer: leaf κ₁ and ζ and ι upstream: the flat problem and the public interval and residual pieces (κ₁); the comparison of candidates (ζ); the settings (ι)'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: delivered by an upstream leaf of this batch, whose own block carries its checks
+  - name: existing-loop-not-hosted
+    binding: '`grep:crates/reify-constraints/src/solver/core.rs` `grep:crates/reify-constraints/tests/objective_seed_parking_triage.rs` `solve_core` hands the loop to `argmin`, whose cost function is synchronous, and the penalty method''s 5e-7 that gives the centre (14 mm, task #10497) (PRD section 8)'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: on main before this leaf; a check on it would pass today and so gate nothing
+- label: μ
+  task_id: 11849
+  title: The default, and whether a real unknown has one best value
+  capabilities:
+  - name: word-default-search-in-runner-list
+    binding: 'built here: the needs word `default-search` added to the runner''s list `crates/reify-eval-instances/tests/corpus/built.toml` in the change that builds it (PRD 5.11, 12.1 rule 1); its landing makes the run with the searches of 5 catalogue entries ready: `missing-root-parameter-constraint-left-out`, `conditional-constraint-left-out-where-undetermined`, `child-objective-on-own-unknown-does-not-steer-parent`, `nested-child-middle-shapes-parent-answer`, `real-answer-near-zero`; runs with the searches it shares with an unordered leaf (5): `use-site-objective-leaves-other-unknown-tied` (runs when η and μ have landed); `container-objective-does-not-reach-child-unknown` (runs when η and μ have landed); `plain-auto-with-equal-best-values-not-unique` (runs when η and κ₂ and μ have landed); `objective-leaves-a-part-untouched` (runs when η and μ have landed); `cost-robustness-tradeoff-sweeps-from-cost-to-middle` (runs when μ and ν have landed); and, of the existing entries α re-tags in place of `solve-real` (catalogue, Last part B): `braces/braces-constraint-bears-on-instance-auto`, `unknowns/auto-in-constructor-argument-is-holders-unknown`, `unknowns/auto-owned-by-writer-sub-and-value-alike`, `unknowns/child-default-objective-shapes-parent-answer`, `unknowns/definition-autos-only-checked-by-parent`, `unknowns/use-site-auto-borne-through-passed-value`. μ''s signal is those entries, and one problem solved from two derived sets of starting points giving one class of answer (PRD 12.2)'
+    verdict: PASS
+    delivered_check:
+      kind: grep
+      pattern: ^\s+"default-search",$
+      expect: present
+      paths:
+      - crates/reify-eval-instances/tests/corpus/built.toml
+  - name: two-starting-sets-one-class
+    binding: 'built here: the default over the inequalities that count, largest smallest slack first; the verdict unknown by unknown from a second search started from other points derived from the problem; two candidates shown, each tried (PRD 12.2)'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: the PRD names no test for the two sets of starting points
+  - name: upstream-stepped-search
+    binding: 'producer: leaf λ upstream: the stepped real search'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: delivered by an upstream leaf of this batch, whose own block carries its checks
+  - name: upstream-default-function
+    binding: 'producer: leaf ζ upstream: the default behind one function (PRD 5.7)'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: delivered by an upstream leaf of this batch, whose own block carries its checks
+- label: ν
+  task_id: 11850
+  title: The cost forms of the language specification's 10.8
+  capabilities:
+  - name: word-cost-forms-in-runner-list
+    binding: 'built here: the needs word `cost-forms` added to the runner''s list `crates/reify-eval-instances/tests/corpus/built.toml` in the change that builds it (PRD 5.11, 12.1 rule 1); its landing makes the run with the searches of 1 catalogue entries ready: `floored-cost-objective-on-a-feasible-region-is-not-no-value`; runs with the searches it shares with an unordered leaf (2): `cost-objective-keeps-its-floor` (runs when η and ν have landed); `cost-robustness-tradeoff-sweeps-from-cost-to-middle` (runs when μ and ν have landed). ν''s signal is those entries (PRD 12.2)'
+    verdict: PASS
+    delivered_check:
+      kind: grep
+      pattern: ^\s+"cost-forms",$
+      expect: present
+      paths:
+      - crates/reify-eval-instances/tests/corpus/built.toml
+  - name: floored-cost-not-no-value
+    binding: 'built here: "none found" with its best point where it cannot be shown that no candidate meets the margin, never "no value fits" (task #7632''s measured case, PRD section 11); pinned by the catalogue entry `floored-cost-objective-on-a-feasible-region-is-not-no-value`, which the runner fails when the answer differs'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: a failure or refusal the leaf makes fire, pinned by the catalogue entry `floored-cost-objective-on-a-feasible-region-is-not-no-value`; the merge gate runs the entry, and no pattern names its answer before the leaf writes it
+  - name: upstream-scenario-V5-margin
+    binding: 'producer: leaf ι upstream: scenario V5, to which this leaf adds the cost margin setting'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: delivered by an upstream leaf of this batch, whose own block carries its checks
+  - name: upstream-stepped-search
+    binding: 'producer: leaf λ upstream: the stepped real search'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: delivered by an upstream leaf of this batch, whose own block carries its checks
+  - name: cost-margin-today
+    binding: '`grep:crates/reify-constraints/src/solver/floor.rs` the cost margin, 2 percent and at least 1e-9 in SI (PRD 5.10)'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: on main before this leaf; a check on it would pass today and so gate nothing
+- label: ξ
+  task_id: 11851
+  title: Discrete and real unknowns in one part
+  capabilities:
+  - name: word-mixed-search-in-runner-list
+    binding: 'built here: the needs word `mixed-search` added to the runner''s list `crates/reify-eval-instances/tests/corpus/built.toml` in the change that builds it (PRD 5.11, 12.1 rule 1); its landing makes the run with the searches of 1 catalogue entries ready: `discrete-and-real-unknowns-in-one-part`; runs with the searches it shares with an unordered leaf (1): `not-unique-is-judged-unknown-by-unknown` (runs when η and ξ have landed). ξ''s signal is those entries, the two tracked fixtures'' models among them (PRD 12.2)'
+    verdict: PASS
+    delivered_check:
+      kind: grep
+      pattern: ^\s+"mixed-search",$
+      expect: present
+      paths:
+      - crates/reify-eval-instances/tests/corpus/built.toml
+  - name: upstream-scenario-V5-mixed
+    binding: 'producer: leaf ι upstream: scenario V5, to which this leaf adds the setting for discrete combinations in a mixed part'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: delivered by an upstream leaf of this batch, whose own block carries its checks
+  - name: upstream-both-searches
+    binding: 'producer: leaf κ₂ and μ and ν upstream: the discrete search (κ₂), the default and one best value (μ) and the cost forms (ν)'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: delivered by an upstream leaf of this batch, whose own block carries its checks
+  - name: mixed-solver-not-called
+    binding: '`grep:crates/reify-constraints/src/mixed_solve.rs` `mixed_solve` and its budget of 64, whose loop the new engine does not call (decision D4)'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: on main before this leaf; a check on it would pass today and so gate nothing
+- label: π₁
+  task_id: 11852
+  title: Cancelling
+  capabilities:
+  - name: scenario-K5
+    binding: 'built here: the test of boundary scenario K5 (PRD section 10), named `scenario_k5` (shared rule 4): a request ended during a long search: no result at the solve''s path, and the body stops within one step. Searched in the instance crate and the new crate, where the test may live; the new crate''s path does not exist on main, which the polarity lint reads as a clean no-match'
+    verdict: PASS
+    delivered_check:
+      kind: grep
+      pattern: fn scenario_k5\(
+      expect: present
+      paths:
+      - crates/reify-eval-instances
+      - crates/reify-eval-solve
+  - name: upstream-stepped-search
+    binding: 'producer: leaf λ upstream: a search driven through trials, which checks `Cx::cancelled` between steps'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: delivered by an upstream leaf of this batch, whose own block carries its checks
+  - name: core-cancels-a-body
+    binding: '`grep:crates/reify-eval-core/src/cx.rs` `grep:crates/reify-eval-core/src/section.rs` `Cx::cancelled` and `Section::cancelled` (PRD section 8)'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: on main before this leaf; a check on it would pass today and so gate nothing
+- label: ρ
+  task_id: 11853
+  title: 'The sweep: every tracked solve gets an answer'
+  capabilities:
+  - name: sweep-report-committed
+    binding: 'built here: `docs/notes/solve-sweep-report.md`, with the sources whose answer changes at the switch by a ruling and the counter totals of the run (PRD 12.2)'
+    verdict: PASS
+    delivered_check:
+      kind: path
+      expect: present
+      paths:
+      - docs/notes/solve-sweep-report.md
+  - name: sweep-table-and-gate-test
+    binding: 'built here: a test that compiles every tracked `.ri` source outside the corpus that writes an `auto`, asks for every unknown''s decision and commits a table with each unknown in exactly one class (decided; no value fits; not unique; none found with what stopped it; "not built yet" with its owner; blocked with what blocks it and the task that owns that: #10611, #10648 or #11763); a gate test fails when a class differs from the table (PRD 12.2, 5.12)'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: the table's format and how part of it may move to the offline lane are this leaf's (PRD 15, question 5)
+  - name: escalation-of-unclassed-and-limited
+    binding: 'built here: an escalation with the unknowns that answer "none found" by a setting''s limit and any it cannot put in a class; an unknown the old engine decides and the sweep does not is escalated (PRD 12.2, 16)'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: an escalation is an act of the task, not a file
+  - name: upstream-every-search-and-reason
+    binding: 'producer: leaf ε₃ and η and ξ upstream: the reference everywhere (ε₃), every reason carried (η), and every search of phase 2 (ξ, after κ₂, λ, μ and ν)'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: delivered by an upstream leaf of this batch, whose own block carries its checks
+  - name: refused-examples
+    binding: '`grep:examples/whole_model_cost_min.ri` `grep:examples/whole_model_joint_drive.ri` two tracked sources whose unknowns the table lists as "not built yet" naming task #11678 (PRD 5.7)'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: on main before this leaf; a check on it would pass today and so gate nothing
+- label: σ
+  task_id: 11854
+  title: What solves cost
+  capabilities:
+  - name: cost-report-committed
+    binding: 'built here: `docs/notes/solve-cost-report.md`, the core''s counters on the nested models and the sweep, fresh and after an unrelated edit, with the share of discrete parts (PRD 12.2)'
+    verdict: PASS
+    delivered_check:
+      kind: path
+      expect: present
+      paths:
+      - docs/notes/solve-cost-report.md
+  - name: says-whether-10894-trigger-met
+    binding: 'built here: the report says whether core task #10894''s trigger is met, and whether decision D4''s trigger for a faster discrete path is (PRD 12.2, decision D4)'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: the wording of the report is this leaf's
+  - name: upstream-the-sweep
+    binding: 'producer: leaf ρ upstream: the sweep and its counter totals'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: delivered by an upstream leaf of this batch, whose own block carries its checks
+- label: ο
+  task_id: 11855
+  title: The real search's own arithmetic
+  capabilities:
+  - name: scenario-V4
+    binding: 'built here: the test of boundary scenario V4 (PRD section 10), named `scenario_v4` (shared rule 4): every part the flat problem covers whole, in the corpus and the sweep, searched through trials and by the solver''s own arithmetic, gives the same decisions. Searched in the instance crate and the new crate, where the test may live; the new crate''s path does not exist on main, which the polarity lint reads as a clean no-match'
+    verdict: PASS
+    delivered_check:
+      kind: grep
+      pattern: fn scenario_v4\(
+      expect: present
+      paths:
+      - crates/reify-eval-instances
+      - crates/reify-eval-solve
+  - name: table-unchanged-and-trials-fall
+    binding: 'built here: leaf ρ''s table unchanged, and `docs/notes/solve-cost-report.md` gains the trials per solve before and after on the parts the flat problem covers whole (PRD 12.2)'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: the sweep's gate test holds the table; the report's new lines have no fixed wording
+  - name: arithmetic-in-a-section
+    binding: 'built here: the stepped search''s second evaluator in a section (`Cx::exclusive`) on a resource the host registers for solver arithmetic; one trial accepts; a proposal turned down falls back to the search through trials and is counted (PRD 5.6 step 3)'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: the PRD names neither the resource nor the evaluator
+  - name: upstream-report-flat-problem-registration
+    binding: 'producer: leaf σ and κ₁ and β upstream: the cost report (σ), the flat problem and the public residual functions (κ₁), and registration of a resource on the host (β)'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: delivered by an upstream leaf of this batch, whose own block carries its checks
+  - name: sections-and-resources
+    binding: '`grep:crates/reify-eval-core/src/cx.rs` `grep:crates/reify-eval-core/src/host.rs` `Cx::exclusive` runs a section on the thread of a resource that `Host::add_resource` adds (PRD section 8)'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: on main before this leaf; a check on it would pass today and so gate nothing
+- label: π₂
+  task_id: 11856
+  title: Progress
+  capabilities:
+  - name: scenario-H3
+    binding: 'built here: the test of boundary scenario H3 (PRD section 10): a long search sends events at the solve''s path, for every live request that needs it. Named `scenario_h3_solve` (shared rule 4), because `scenario_h3` already names a test of the instance plan'
+    verdict: PASS
+    delivered_check:
+      kind: grep
+      pattern: fn scenario_h3_solve\(
+      expect: present
+      paths: *id001
+  - name: core-progress-outside-a-section
+    binding: 'producer:task-10574 upstream: `Cx::progress`, a body''s progress outside a section (core plan); pending, and waiting on the blocked #10572. This leaf has an edge on it (PRD section 11)'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: a task of the core plan that is not done; its own checks, if any, gate it
+  - name: upstream-arithmetic-section
+    binding: 'producer: leaf ο upstream: the search''s own arithmetic in a section, which reports through `Section::progress`'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: delivered by an upstream leaf of this batch, whose own block carries its checks
+  - name: section-progress-exists
+    binding: '`grep:crates/reify-eval-core/src/section.rs` `Section::progress` exists; nothing outside a section does (PRD section 8)'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: on main before this leaf; a check on it would pass today and so gate nothing
+- label: τ
+  task_id: 11857
+  title: The one point that fits
+  capabilities:
+  - name: word-nested-point-in-runner-list
+    binding: 'built here: the needs word `nested-point` added to the runner''s list `crates/reify-eval-instances/tests/corpus/built.toml` in the change that builds it (PRD 5.11, 12.1 rule 1); its landing makes the run with the searches of 1 catalogue entries ready: `nested-only-fitting-point`. τ''s signal is the rows of `nested-only-fitting-point` that need `nested-point`: 48 mm and 2 mm with the searches, as with the reference (PRD 12.2)'
+    verdict: PASS
+    delivered_check:
+      kind: grep
+      pattern: ^\s+"nested-point",$
+      expect: present
+      paths:
+      - crates/reify-eval-instances/tests/corpus/built.toml
+  - name: upstream-search-and-flat-problem
+    binding: 'producer: leaf ο and λ and κ₁ upstream: the stepped search (λ, ο) and the inner part''s flat problem (κ₁), from which the outer search takes a starting point'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: delivered by an upstream leaf of this batch, whose own block carries its checks
+- label: θ₂
+  task_id: 11858
+  title: Leo rules Parts 3 and 4 of the specification
+  capabilities:
+  - name: parts-3-and-4-ruled
+    binding: 'built here, by Leo: his ruling of Parts 3 and 4 of `docs/solve-specification.md` and the rest of its Part 5, written into it with its status line naming the ruling and its date (PRD 12.2)'
+    verdict: OPEN
+    delivered_check:
+      kind: manual
+      reason: a ruling of Leo's at the gate; nothing can be checked before he gives it
+  - name: upstream-sweep-cost-speed-power
+    binding: 'producer: leaf ρ and σ and ο and τ upstream: the sweep''s table (ρ), the cost report (σ, ο) and the last search (τ), with what leaves κ₁ to τ disputed'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: delivered by an upstream leaf of this batch, whose own block carries its checks
+  - name: disputed-list
+    binding: '`grep:crates/reify-eval-instances/tests/corpus/disputed.toml` the list of disputed entries, which the gate brings to Leo'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: on main before this leaf; a check on it would pass today and so gate nothing
+- label: υ
+  task_id: 11859
+  title: A constraint or objective over a measured shape or an FEA result
+  capabilities:
+  - name: geometry-and-compute-kinds
+    binding: 'producer:task-10611 upstream: the geometry and compute kinds, a measured shape or an FEA result under a trial, and declared tolerances on results that are not deterministic (the geometry and compute design; not designed). Its decomposition adds the edges from this leaf onto the leaves it names (PRD section 9, 11)'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: a task of another plan that is not done; the leaves its decomposition names carry the checks
+  - name: duty-entry-passes
+    binding: 'built here: the entry `nondeterministic-result-duty-away-from-the-edge` passes, and the sweep''s seven definitions move from blocked to an answer (PRD 12.2). The entry needs the word `geometry`, which is the instance plan''s and is owned by task #10611 in the runner''s vocabulary, and the word `result-in-solve`, which leaf α adds with this leaf as owner and this leaf adds to built.toml'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: the entry runs when both words are built; the sweep's gate test holds the classes
+  - name: word-result-in-solve-in-runner-list
+    binding: 'built here: the needs word `result-in-solve`, which leaf α adds to the vocabulary with this leaf as owner, added to the runner''s list `crates/reify-eval-instances/tests/corpus/built.toml` in the change that makes the entry `nondeterministic-result-duty-away-from-the-edge` pass (PRD 12.5)'
+    verdict: PASS
+    delivered_check:
+      kind: grep
+      pattern: ^\s+"result-in-solve",$
+      expect: present
+      paths:
+      - crates/reify-eval-instances/tests/corpus/built.toml
+  - name: upstream-the-sweep
+    binding: 'producer: leaf ρ upstream: the sweep''s table, whose seven blocked definitions this leaf answers'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: delivered by an upstream leaf of this batch, whose own block carries its checks
+  - name: geometry-word-is-10611s
+    binding: '`grep:crates/reify-eval-instances/tests/corpus_runner/needs.rs` `Geometry = "geometry", task 10611;` in the vocabulary of needs'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: on main before this leaf; a check on it would pass today and so gate nothing
+- label: φ
+  task_id: 11860
+  title: Pose unknowns
+  capabilities:
+  - name: realized-shapes-for-a-pose
+    binding: 'producer:task-10611 upstream: a realized shape for a pose under a trial, and declared tolerances (the geometry and compute design; not designed). Its decomposition adds the edges from this leaf onto the leaves it names (PRD section 9, 11)'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: a task of another plan that is not done; the leaves its decomposition names carry the checks
+  - name: placements-answered
+    binding: 'built here: `at auto` solved from realized shapes by the existing pose solver, proposed and then accepted by a trial (decision D4); a seed written inside an `auto` used or reported; the sweep''s 23 placements move from "not built yet" (which leaf δ''s planning node gives a group with a pose unknown) to an answer (PRD 12.2)'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: the sweep's gate test holds the classes; the PRD names no test
+  - name: upstream-sweep-and-seed
+    binding: 'producer: leaf ρ and γ₁ upstream: the sweep''s table (ρ), and a parameter written inside an `auto` carried as data (γ₁)'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: delivered by an upstream leaf of this batch, whose own block carries its checks
+  - name: pose-solver-public
+    binding: '`grep:crates/reify-constraints/src/relate_solve.rs` `grep:crates/reify-constraints/src/lib.rs` `relate_solve` is a public module and takes realized data (PRD 12.2)'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: on main before this leaf; a check on it would pass today and so gate nothing
+  - name: at-auto-listed
+    binding: '`grep:crates/reify-eval-instances/src/argument_unknowns.rs` a single sub''s `at auto` is listed as an unknown (PRD section 8)'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: on main before this leaf; a check on it would pass today and so gate nothing
+- label: χ₁
+  task_id: 11861
+  title: The contract and the language specification say what was ruled
+  capabilities:
+  - name: contract-8-group-within-one-owner
+    binding: 'built here: contract section 8, "One solve per coupled group": "Since Leo''s ruling of 2026-12-12 a group lies within one owner, so no cluster crosses scopes; a group is named by its first unknown." (PRD 5.13, wording fixed)'
+    verdict: PASS
+    delivered_check:
+      kind: grep
+      pattern: a group lies within one owner
+      expect: present
+      paths:
+      - docs/evaluation-core-contract.md
+  - name: contract-9-solve-deciding-nothing
+    binding: 'built here: contract section 9: "A solve that decides nothing is not a failure (section 8)." (PRD 5.13, wording fixed)'
+    verdict: PASS
+    delivered_check:
+      kind: grep
+      pattern: A solve that decides nothing is not a failure
+      expect: present
+      paths:
+      - docs/evaluation-core-contract.md
+  - name: spec-2-9-strict-auto
+    binding: 'built here: language specification 2.9: "If several values are equally good, a strict `auto` has no value, and two of them are reported." (PRD 5.13, wording fixed)'
+    verdict: PASS
+    delivered_check:
+      kind: grep
+      pattern: a strict `auto` has no value, and two of them are reported
+      expect: present
+      paths:
+      - docs/reify-language-spec.md
+  - name: spec-9-3-strict-bound
+    binding: 'built here: language specification 9.3: "An objective that presses on a strict bound gives a value just inside it. An objective that runs to a side no constraint bounds gives no value." (PRD 5.13, wording fixed)'
+    verdict: PASS
+    delivered_check:
+      kind: grep
+      pattern: An objective that presses on a strict bound gives a value just inside it
+      expect: present
+      paths:
+      - docs/reify-language-spec.md
+  - name: spec-10-6-nesting
+    binding: 'built here: language specification 10.6: "That nesting is the meaning, not an approximation." (PRD 5.13, wording fixed)'
+    verdict: PASS
+    delivered_check:
+      kind: grep
+      pattern: That nesting is the meaning, not an approximation
+      expect: present
+      paths:
+      - docs/reify-language-spec.md
+  - name: other-rows-and-amendment-log
+    binding: 'built here: the other rows of PRD 5.13 that restate a ruling, Part B''s Example 11, Parts C and E, and for each change to Part A a marker at the text, a bullet in Part C and a row in the amendment log'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: the five checks above sample the rows; the merge gate's anchor lint and keyword test read the rest
+  - name: documents-and-their-merge-checks
+    binding: '`grep:docs/evaluation-core-contract.md` `grep:docs/reify-language-spec.md` `grep:scripts/spec-anchor-lint.sh` `grep:crates/reify-syntax/src/keywords.rs` `grep:crates/reify-eval-core/src/lib.rs` the contract and the language specification, holding every "Now" text of PRD 5.13, and the compiled checks that read them, so this leaf goes through the merge queue (PRD section 8)'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: on main before this leaf; a check on it would pass today and so gate nothing
+- label: χ₂
+  task_id: 11862
+  title: The contract, the language specification and the instance plan say what Leo ruled of the specification
+  capabilities:
+  - name: after-theta1-rows
+    binding: 'built here: the rows of PRD 5.13 marked "after θ₁", in the words of his ruling at that gate, and the instance plan''s sections 5.6 and 5.4 (PRD 12.2)'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: the words are Leo's at gate θ₁, not known before it
+  - name: upstream-ruling-of-parts-1-and-2
+    binding: 'producer: leaf θ₁ upstream: Leo''s ruling of Parts 1 and 2, written into the specification'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: delivered by an upstream leaf of this batch, whose own block carries its checks
+  - name: instance-plan
+    binding: '`grep:docs/prds/instances-on-the-core.md` the instance plan, whose sections 5.6 and 5.4 this leaf restates'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: on main before this leaf; a check on it would pass today and so gate nothing
+- label: ω
+  task_id: 11863
+  title: Close
+  capabilities:
+  - name: terminal-status-stamped
+    binding: 'built here: the terminal stamp of `docs/prds/solve-on-the-core.md`: a Status of `SHIPPED` (or `SUPERSEDED` / `WITHDRAWN`) naming the landed leaves'' task ids, the AS-AUTHORED paragraph and the LIVE / AS-AUTHORED map (overlay, "PRD terminal status"). The pattern accepts the header forms of the ratified exemplars'
+    verdict: PASS
+    delivered_check:
+      kind: grep
+      pattern: ^\*\*Status:?(\*\*)?:? *(\*\*)?(SHIPPED|SUPERSEDED|WITHDRAWN|Shipped|Superseded|Withdrawn)
+      expect: present
+      paths:
+      - docs/prds/solve-on-the-core.md
+  - name: manifest-header-stamped
+    binding: 'built here: the matching as-authored header on `docs/prds/solve-on-the-core.capability-manifest.md`'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: the manifest's header is generated with it, and its wording is the leaf's
+  - name: upstream-every-leaf
+    binding: 'producer: leaf α and β and γ₁ and γ₂ and ε₁ and δ and ε₂ and ε₃ and ζ and η and θ₁ and ι and κ₁ and κ₂ and λ and μ and ν and ξ and π₁ and ρ and σ and ο and π₂ and τ and θ₂ and υ and φ and χ₁ and χ₂ upstream: every other leaf landed, or cancelled (overlay: a cancelled sibling counts as satisfied)'
+    verdict: PASS
+    delivered_check:
+      kind: manual
+      reason: delivered by an upstream leaf of this batch, whose own block carries its checks

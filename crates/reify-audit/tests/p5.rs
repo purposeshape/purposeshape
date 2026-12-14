@@ -22,8 +22,8 @@ use reify_audit::kind::{Kind, PdiagKind, PtodoKind, UnexaminedScope};
 use reify_audit::task_rows::{DbUse, Degradation, RunsDb, runs_db_degraded};
 use reify_audit::{
     AuditContext, ChangedSymbol, DeclSuppression, DoneProvenance, EvidenceRef, Finding, GitCommit,
-    GitMethod, MockGitOps, MockJCodemunchOps, Pattern, Severity, Subject, TaskMetadata,
-    p5_phantom_done,
+    GitMethod, MockGitOps, MockJCodemunchOps, Pattern, PreDonePosture, Severity, Subject,
+    TaskMetadata, p5_phantom_done,
 };
 use rusqlite::{Connection, OptionalExtension};
 use std::collections::HashMap;
@@ -1999,6 +1999,103 @@ mod tests {
              otherwise the fix above has merely muted the gate; got {:?}",
             findings[0]
         );
+    }
+
+    /// The refusal's severity is the posture the context carries: the default
+    /// and `Refuse` block at High, `WarnOnly` labels the same refusal and
+    /// downgrades it to Low.
+    #[test]
+    fn pre_done_gate_posture_sets_the_refusal_severity() {
+        let mut git = MockGitOps::new();
+        git.set_is_ancestor("main", "main", true);
+        git.set_path_tracked_on("main", "crates/reify-x/src/absent.rs", false);
+        git.set_log_grep("main", "6345POSTURE", vec![]);
+        let jc = MockJCodemunchOps::new();
+        let context = || {
+            let task_metadata = HashMap::from([(
+                "6345POSTURE".to_string(),
+                pre_done_meta("6345POSTURE", "review", &["crates/reify-x/src/absent.rs"]),
+            )]);
+            AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+                .with_runs_db(runs_db(seed_db()))
+                .with_tasks(task_metadata)
+        };
+
+        let cases = [
+            ("default", context(), Severity::High, "pre-done gate:"),
+            (
+                "Refuse",
+                context().with_pre_done_posture(PreDonePosture::Refuse),
+                Severity::High,
+                "pre-done gate:",
+            ),
+            (
+                "WarnOnly",
+                context().with_pre_done_posture(PreDonePosture::WarnOnly),
+                Severity::Low,
+                "[warn-only] pre-done gate:",
+            ),
+        ];
+        for (label, ctx, severity, summary_prefix) in cases {
+            let findings = p5_phantom_done::check_pre_done(&ctx, "6345POSTURE");
+            assert_eq!(findings.len(), 1, "{label}: expected one refusal; got {findings:?}");
+            assert_eq!(findings[0].pattern(), Pattern::P5PhantomDone, "{label}");
+            assert_eq!(findings[0].severity(), severity, "{label}: got {:?}", findings[0]);
+            assert!(
+                findings[0].summary().starts_with(summary_prefix),
+                "{label}: summary must start with {summary_prefix:?}; got {:?}",
+                findings[0].summary()
+            );
+        }
+    }
+
+    /// An advisory reason outranks the posture: a refusal resting on degraded
+    /// git is labelled with the advisory, never with `[warn-only]`.
+    #[test]
+    fn pre_done_gate_advisory_reason_outranks_warn_only_posture() {
+        let git = MockGitOps::new();
+        let task_metadata = HashMap::from([(
+            "6345ADVWO".to_string(),
+            pre_done_meta("6345ADVWO", "review", &["crates/reify-x/src/thing.rs"]),
+        )]);
+        let jc = MockJCodemunchOps::new();
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(runs_db(seed_db()))
+            .with_tasks(task_metadata)
+            .with_pre_done_posture(PreDonePosture::WarnOnly);
+
+        let findings = p5_phantom_done::check_pre_done(&ctx, "6345ADVWO");
+        assert_eq!(findings.len(), 1, "expected one refusal; got {findings:?}");
+        assert_eq!(findings[0].severity(), Severity::Low, "got {:?}", findings[0]);
+        assert!(
+            findings[0].summary().contains("[advisory")
+                && !findings[0].summary().contains("[warn-only]"),
+            "the advisory label must win over the posture's; got {:?}",
+            findings[0].summary()
+        );
+    }
+
+    /// The posture governs the pre-done refusal only: a sweep High stays High
+    /// under `WarnOnly`.
+    #[test]
+    fn warn_only_posture_does_not_mute_a_sweep_high() {
+        let mut git = MockGitOps::new();
+        git.set_is_ancestor("reaped_7001", "main", false);
+        git.set_log_grep("main", "7001", vec![]);
+        let meta = swept_meta("7001", "merged", "reaped_7001", &["crates/x/a.rs"]);
+        let jc = MockJCodemunchOps::new();
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc)
+            .with_runs_db(runs_db(seed_db()))
+            .with_tasks(HashMap::from([(meta.task_id.clone(), meta)]))
+            .with_pre_done_posture(PreDonePosture::WarnOnly);
+
+        let findings: Vec<Finding> = p5_phantom_done::check(&ctx)
+            .into_iter()
+            .filter(|f| f.pattern() == Pattern::P5PhantomDone)
+            .collect();
+        assert_eq!(findings.len(), 1, "expected one P5PhantomDone; got {findings:?}");
+        assert_eq!(findings[0].severity(), Severity::High, "got {:?}", findings[0]);
+        assert_eq!(findings[0].detail(), MERGED_NO_EVENT);
     }
 
     /// A `git log --grep` failure must not manufacture a refusal either.

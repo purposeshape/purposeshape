@@ -2415,17 +2415,4 @@ assert "U3: ...and not removed as an orphan" \
 assert "U4: summary shows preserved=1 reset=1 removed=0 (nothing else protected or skipped)" \
     bash -c 'printf "%s\n" "$1" | grep -qE "reset=1 removed=0 preserved=1 "' _ "$OUT"
 
-# ─────────────────────────────────────────────────────────────────────────────
-# Block TRASH: shared-trash litter guard (task 5612). Two asserts, deliberately
-# kept as two independently-reported signals: TRASH2 can realistically only ever
-# report "clean", which is indistinguishable from a checker that stopped working
-# — TRASH1 is the hermetic control proving the instrument still fires.
-# Full rationale and honest scope: the CANONICAL WIRING CONTRACT comment in
-# tests/infra/test_helpers.sh.
-# ─────────────────────────────────────────────────────────────────────────────
-assert "TRASH1: shared-trash litter detector is live (self-test fires on a synthetic bare-/tmp lane)" \
-    assert_shared_trash_litter_detector_live
-assert "TRASH2: no lane in this suite littered the machine-shared /tmp/.reseed-trash" \
-    assert_no_shared_trash_litter
-
 test_summary

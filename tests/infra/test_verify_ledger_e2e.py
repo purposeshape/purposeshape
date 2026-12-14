@@ -158,6 +158,22 @@ class VerifyLedgerE2ETests(unittest.TestCase):
         self.assertIn("preflight", phases)
         self.assertIn("cargo_check", phases)
 
+    def test_a_record_carries_the_json_plans_phases(self):
+        plan = subprocess.run(
+            ["bash", "scripts/verify.sh", "typecheck", "--print-plan=json"],
+            cwd=str(REPO_ROOT),
+            env=self.vehicle.env(None),
+            capture_output=True,
+            text=True,
+            timeout=600,
+        )
+        self.assertEqual(plan.returncode, 0, plan.stderr)
+        records = [json.loads(line) for line in plan.stdout.splitlines() if line]
+        planned = [(r["render"], r["phase"]) for r in records if r["record"] == "step"]
+        self.assertTrue(planned)
+        recorded = [(s["cmd"], s["phase"]) for s in self.pass_record()["steps"]]
+        self.assertEqual(recorded, planned)
+
     def test_a_cargo_step_carries_snapshots_and_run_all(self):
         (cargo_step,) = [s for s in self.pass_record()["steps"] if s["phase"] == "cargo_check"]
         before, after = cargo_step["sccache"]["before"], cargo_step["sccache"]["after"]

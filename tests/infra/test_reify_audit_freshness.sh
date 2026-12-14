@@ -36,6 +36,9 @@
 #        leaves it fresh, a src or path-dependency commit makes it stale, an
 #        unreadable record is stale, and the warn-open policy (strict, missing)
 #        is unchanged on that predicate (task #7192)
+#  22:   reify_audit_announce_freshness_posture prints exactly one stderr line
+#        naming STRICT's effective value (strict only for the literal 1), and
+#        the announced value agrees with warn-open's decision (task #8815)
 #
 # Auto-discovered by tests/infra/run_all.sh via the test_*.sh glob.
 
@@ -828,6 +831,65 @@ assert "21f: current record but binary deleted → rc 125" \
     test "$RA_F_RC" -eq 125
 assert "21f: current record but binary deleted → stderr carries E_AUDIT_BIN_MISSING" \
     bash -c 'printf "%s" "$1" | grep -qF "E_AUDIT_BIN_MISSING"' -- "$RA_F_ERR"
+
+# ==============================================================================
+# Check 22: the freshness posture line (task #8815)
+# ==============================================================================
+# One stderr line naming REIFY_AUDIT_FRESHNESS_STRICT's effective value, and
+# the same reader decides warn-open: the line cannot claim one posture while
+# the guard applies another. The stale-but-executable $WO_STALE_BIN (Check 16)
+# is the binary whose warn-open decision the posture governs.
+echo ""
+echo "--- Check 22: the freshness posture line names STRICT's effective value ---"
+
+FP_LINE_PREFIX="reify-audit: freshness posture: freshness="
+
+# fp_announce <env args...>: run the announcer under `env <args>`, setting
+# FP_OUT, FP_ERR and FP_RC.
+fp_announce() {
+    set +e
+    env "$@" bash -c "source '$FRESHNESS_LIB' && reify_audit_announce_freshness_posture" \
+        >"$TMPDIR_FRESHNESS/fp.out" 2>"$TMPDIR_FRESHNESS/fp.err"
+    FP_RC=$?
+    set -e
+    FP_OUT=$(cat "$TMPDIR_FRESHNESS/fp.out")
+    FP_ERR=$(cat "$TMPDIR_FRESHNESS/fp.err")
+}
+
+# fp_guard_rc <env args...>: warn-open's rc for $WO_STALE_BIN under `env <args>`.
+fp_guard_rc() {
+    set +e
+    env "$@" bash -c "source '$FRESHNESS_LIB' && reify_audit_guard '$WO_STALE_BIN' warn-open '$REPO_ROOT'" \
+        >/dev/null 2>&1
+    FP_GUARD_RC=$?
+    set -e
+}
+
+fp_assert_announces() {  # <label> <expected value> <env args...>
+    local label="$1" expected="$2"
+    shift 2
+    fp_announce "$@"
+    assert "22 ($label): announcer returns 0" test "$FP_RC" -eq 0
+    assert "22 ($label): stderr is exactly '${FP_LINE_PREFIX}${expected}'" \
+        test "$FP_ERR" = "${FP_LINE_PREFIX}${expected}"
+    assert "22 ($label): nothing on stdout" test -z "$FP_OUT"
+}
+
+fp_assert_announces "STRICT unset" fail-open -u REIFY_AUDIT_FRESHNESS_STRICT
+fp_assert_announces "STRICT empty" fail-open REIFY_AUDIT_FRESHNESS_STRICT=
+fp_assert_announces "STRICT=0" fail-open REIFY_AUDIT_FRESHNESS_STRICT=0
+fp_assert_announces "STRICT=true" fail-open REIFY_AUDIT_FRESHNESS_STRICT=true
+fp_assert_announces "STRICT=1" strict REIFY_AUDIT_FRESHNESS_STRICT=1
+
+fp_announce REIFY_AUDIT_FRESHNESS_STRICT=1
+fp_guard_rc REIFY_AUDIT_FRESHNESS_STRICT=1
+assert "22 agreement: STRICT=1 announces strict AND warn-open refuses the stale binary (125)" \
+    test "$FP_ERR" = "${FP_LINE_PREFIX}strict" -a "$FP_GUARD_RC" -eq 125
+
+fp_announce -u REIFY_AUDIT_FRESHNESS_STRICT
+fp_guard_rc -u REIFY_AUDIT_FRESHNESS_STRICT
+assert "22 agreement: STRICT unset announces fail-open AND warn-open falls open (0)" \
+    test "$FP_ERR" = "${FP_LINE_PREFIX}fail-open" -a "$FP_GUARD_RC" -eq 0
 
 # -- Summary ------------------------------------------------------------------
 test_summary

@@ -1980,7 +1980,7 @@ pub(crate) fn compile_geometry_op_in(
             let target_id = resolve_geom_ref(target, step_handles)?;
             lookup_modify(*kind)
                 .ok_or_else(|| format!("no registered compiler for {:?}", kind))?
-                (kind, target_id, step_handles, args, env, diagnostics)
+                (kind, target_id, args, env, diagnostics)
         }
         CompiledGeometryOp::Transform { kind, target, args } => {
             let target_id = resolve_geom_ref(target, step_handles)?;
@@ -2472,7 +2472,6 @@ type PrimitiveCompileFn = fn(
 type ModifyCompileFn = fn(
     kind: &reify_compiler::ModifyKind,
     target_id: GeometryHandleId,
-    step_handles: &[GeometryHandleId],
     args: &[(String, reify_ir::CompiledExpr)],
     env: &OpEnv<'_>,
     diagnostics: &mut Vec<Diagnostic>,
@@ -2691,11 +2690,9 @@ fn prim_half_space(
 
 // ── Modify fns ────────────────────────────────────────────────────────────────
 
-#[allow(clippy::too_many_arguments)]
 fn modify_fillet(
     kind: &reify_compiler::ModifyKind,
     target_id: GeometryHandleId,
-    _step_handles: &[GeometryHandleId],
     args: &[(String, reify_ir::CompiledExpr)],
     env: &OpEnv<'_>,
     diagnostics: &mut Vec<Diagnostic>,
@@ -2734,11 +2731,9 @@ fn modify_fillet(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn modify_chamfer(
     kind: &reify_compiler::ModifyKind,
     target_id: GeometryHandleId,
-    _step_handles: &[GeometryHandleId],
     args: &[(String, reify_ir::CompiledExpr)],
     env: &OpEnv<'_>,
     diagnostics: &mut Vec<Diagnostic>,
@@ -2776,11 +2771,9 @@ fn modify_chamfer(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn modify_chamfer_asymmetric(
     kind: &reify_compiler::ModifyKind,
     target_id: GeometryHandleId,
-    _step_handles: &[GeometryHandleId],
     args: &[(String, reify_ir::CompiledExpr)],
     env: &OpEnv<'_>,
     diagnostics: &mut Vec<Diagnostic>,
@@ -2820,11 +2813,9 @@ fn modify_chamfer_asymmetric(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn modify_shell(
     kind: &reify_compiler::ModifyKind,
     target_id: GeometryHandleId,
-    _step_handles: &[GeometryHandleId],
     args: &[(String, reify_ir::CompiledExpr)],
     env: &OpEnv<'_>,
     diagnostics: &mut Vec<Diagnostic>,
@@ -2959,59 +2950,36 @@ fn modify_shell(
     })
 }
 
-#[allow(clippy::too_many_arguments)]
 fn modify_draft(
     kind: &reify_compiler::ModifyKind,
     target_id: GeometryHandleId,
-    step_handles: &[GeometryHandleId],
     args: &[(String, reify_ir::CompiledExpr)],
     env: &OpEnv<'_>,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Result<reify_ir::GeometryOp, String> {
-    // δ BREADCRUMB: this ONE read is the whole gate, deliberately. PRD §11 Q4
-    // asked for "both modify_draft arms" (the no-faces and curated-faces
-    // constructions below), but that premise was REFUTED at decompose: this
-    // binding sits ABOVE the `match faces_expr` split and the two arms are
-    // mutually-exclusive CONSUMERS of it, not two reads. Gating here covers
-    // both arities; gating at the two constructions would be the same check
-    // written twice.
-    //
-    // It also stays ABOVE the plane resolution below, which is what makes δ
-    // observable at all: `draft` cannot reach eval from `.ri` source today, so
-    // every input fails either way and only the diagnostic TEXT changes. The
-    // angle rejection SHORT-CIRCUITS and replaces the plane error.
-    //
-    // The `eval_arg` closure this replaced had exactly one caller — this line —
-    // so it died with the change rather than lingering as a one-use wrapper.
+    // One angle read covers both arities. Both reads come before either `?`,
+    // and the plane is unwrapped first: every angle failure but Undef pushes
+    // its own diagnostic, while an Undef, non-Plane or non-Direction plane is
+    // reported only through the returned Err.
     let angle = required_angle_value(
         "angle",
         kind,
         args,
         env,
         diagnostics,
-    )?;
-    // TODO(#5818): resolve the `plane` argument here. It is read from
-    // step_handles.last() (a pre-existing approximation — plane_xy yields a
-    // Value::Plane, not a sub-op, so no plane handle is plumbed). When this is
-    // fixed, add the .ri-source e2e that #5818 owns: compile a 4-arg curated
-    // `draft(solid, faces, angle, neutral_plane)`, build it, and assert
-    // `GeometryOp::Draft.faces` is non-empty and the drafted solid has
-    // positive volume. Today that build stops at the Err below.
-    //
-    // Filter INVALID so a preceding compile failure (sentinel) propagates as
-    // Err rather than forwarding INVALID to the kernel.
-    let plane_id = step_handles
-        .last()
-        .copied()
-        .filter(|h| *h != GeometryHandleId::INVALID)
-        .ok_or_else(|| "no valid plane handle available for Draft".to_string())?;
+    );
+    let plane = required_resolved_arg("plane", kind, args, env, diagnostics)
+        .and_then(|plane_val| decode_plane(&plane_val, kind, diagnostics));
+    let (plane_origin, plane_normal) = plane?;
+    let angle = angle?;
     let faces_expr = args.iter().find(|(n, _)| n == "faces").map(|(_, e)| e);
     match faces_expr {
         None => Ok(reify_ir::GeometryOp::Draft {
             target: target_id,
             faces: vec![],
             angle,
-            plane: plane_id,
+            plane_origin,
+            plane_normal,
         }),
         Some(expr) => {
             let faces_val = env.eval(expr);
@@ -3066,7 +3034,8 @@ fn modify_draft(
                         target: target_id,
                         faces: resolved,
                         angle,
-                        plane: plane_id,
+                        plane_origin,
+                        plane_normal,
                     })
                 }
                 other => Err(format!(
@@ -3084,11 +3053,9 @@ fn modify_draft(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn modify_thicken(
     kind: &reify_compiler::ModifyKind,
     target_id: GeometryHandleId,
-    _step_handles: &[GeometryHandleId],
     args: &[(String, reify_ir::CompiledExpr)],
     env: &OpEnv<'_>,
     diagnostics: &mut Vec<Diagnostic>,
@@ -3107,11 +3074,9 @@ fn modify_thicken(
     })
 }
 
-#[allow(clippy::too_many_arguments)]
 fn modify_zone_slab(
     kind: &reify_compiler::ModifyKind,
     target_id: GeometryHandleId,
-    _step_handles: &[GeometryHandleId],
     args: &[(String, reify_ir::CompiledExpr)],
     env: &OpEnv<'_>,
     diagnostics: &mut Vec<Diagnostic>,
@@ -3155,11 +3120,9 @@ fn modify_offset_distance(
     Ok(build(target_id, distance))
 }
 
-#[allow(clippy::too_many_arguments)]
 fn modify_offset_solid(
     kind: &reify_compiler::ModifyKind,
     target_id: GeometryHandleId,
-    _step_handles: &[GeometryHandleId],
     args: &[(String, reify_ir::CompiledExpr)],
     env: &OpEnv<'_>,
     diagnostics: &mut Vec<Diagnostic>,
@@ -3170,11 +3133,9 @@ fn modify_offset_solid(
     )
 }
 
-#[allow(clippy::too_many_arguments)]
 fn modify_offset_surface(
     kind: &reify_compiler::ModifyKind,
     target_id: GeometryHandleId,
-    _step_handles: &[GeometryHandleId],
     args: &[(String, reify_ir::CompiledExpr)],
     env: &OpEnv<'_>,
     diagnostics: &mut Vec<Diagnostic>,
@@ -3185,11 +3146,9 @@ fn modify_offset_surface(
     )
 }
 
-#[allow(clippy::too_many_arguments)]
 fn modify_offset_curve(
     kind: &reify_compiler::ModifyKind,
     target_id: GeometryHandleId,
-    _step_handles: &[GeometryHandleId],
     args: &[(String, reify_ir::CompiledExpr)],
     env: &OpEnv<'_>,
     diagnostics: &mut Vec<Diagnostic>,
@@ -3661,8 +3620,8 @@ fn pattern_mirror(
             plane_normal,
         })
     } else {
-        // Both are read before either `?`, so a bad normal and a bare origin
-        // are reported in one build.
+        // Both are read before either `?`, so each pushes its own diagnostic,
+        // if it has one, in one build; the origin's Err is the one returned.
         let plane_origin = required_length_point3_arg(
             "origin",
             ["origin.x", "origin.y", "origin.z"],
@@ -6321,7 +6280,7 @@ fn resolve_symbolic_selector_target(
         _ => return None,
     };
     let value = values.get(cell_id)?;
-    reify_ir::value::GeometryHandleRef::from_geometry_handle(value)
+    value.as_geometry_handle_ref()
 }
 
 /// Realized-only variant of [`resolve_symbolic_selector_target`]: requires

@@ -1,0 +1,3 @@
+module libp
+
+pub structure def Plate { param t : Length = 3mm }

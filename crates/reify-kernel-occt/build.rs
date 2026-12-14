@@ -3,10 +3,10 @@ use std::path::PathBuf;
 
 use reify_build_utils::{LibLoc, NativeDep, read_soname_version};
 
-// Pull in the shared constants so build.rs can emit the generated C++ header
-// with the authoritative CPP_LINE_WIRE_MIN_LENGTH_SQ value. Using #[path] here
-// avoids duplicating the literal value in build.rs — duplicating would reintroduce
-// the exact drift class this task eliminates.
+// Pull in the shared constants so build.rs can emit every generated C++ floor
+// (the `CPP_*` constants) from its authoritative value. Using #[path] here
+// avoids duplicating the literal values in build.rs — duplicating would
+// reintroduce the exact drift class the single source eliminates.
 #[path = "src/floor_constants.rs"]
 mod floor_constants;
 
@@ -19,16 +19,30 @@ fn main() {
     // Emit the generated C++ header so occt_wrapper.cpp can include it.
     println!("cargo:rerun-if-changed=src/floor_constants.rs");
     let out_dir = PathBuf::from(env::var("OUT_DIR").unwrap());
-    let cpp_floor_value = format!("{:.17e}", floor_constants::CPP_LINE_WIRE_MIN_LENGTH_SQ);
+    // One row per C++ floor; the C++ symbol is the Rust identifier itself.
+    macro_rules! cpp_floor {
+        ($name:ident) => {
+            (stringify!($name), floor_constants::$name)
+        };
+    }
+    let cpp_floors = [
+        cpp_floor!(CPP_LINE_WIRE_MIN_LENGTH_SQ),
+        cpp_floor!(CPP_AXIS_MAG_SQ_MIN),
+        cpp_floor!(CPP_ANGLE_ABS_MIN),
+    ];
+    let declarations: String = cpp_floors
+        .iter()
+        .map(|(name, value)| format!("constexpr double {name} = {value:.17e};\n"))
+        .collect();
     let header_content = format!(
         "#pragma once\n\
          // Auto-generated from src/floor_constants.rs by build.rs. Do not edit.\n\
          namespace occt {{\n\
-         constexpr double CPP_LINE_WIRE_MIN_LENGTH_SQ = {cpp_floor_value};\n\
+         {declarations}\
          }}\n"
     );
-    std::fs::write(out_dir.join("line_wire_floors.h"), header_content)
-        .expect("failed to write line_wire_floors.h");
+    std::fs::write(out_dir.join("floor_constants.h"), header_content)
+        .expect("failed to write floor_constants.h");
 
     println!("cargo:rerun-if-changed=cpp/occt_wrapper.h");
     println!("cargo:rerun-if-changed=cpp/occt_wrapper.cpp");

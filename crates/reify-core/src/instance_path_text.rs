@@ -19,11 +19,10 @@ const TYPE_ARGUMENTS_OPEN: char = '<';
 const TYPE_ARGUMENT_SEPARATOR: &str = ",";
 const TYPE_ARGUMENTS_CLOSE: &str = ">";
 
-/// The anchor word of a `connect`'s unknown, `connect[k]`.
-const CONNECT: &str = "connect";
-
 /// Declares `Word`, so the printer's text of each word and the parser's
-/// reading of it come from one row.
+/// reading of it come from one row. `connect` is also the anchor word of a
+/// connect's unknown, `connect[k]` inside `/auto[...]`: the slash keeps the
+/// step apart from the anchor.
 macro_rules! words {
     ($($word:ident = $text:literal,)+) => {
         /// The word after a slash that names a fixed child.
@@ -60,6 +59,7 @@ words! {
     Guard = "guard",
     Count = "count",
     At = "at",
+    Connect = "connect",
     Auto = "auto",
     Made = "made",
     Open = "open",
@@ -125,6 +125,7 @@ fn write_step(f: &mut fmt::Formatter<'_>, step: &PathStep) -> fmt::Result {
         PathStep::Guard(k) => write_numbered(f, Word::Guard, *k),
         PathStep::Count(name) => write_named(f, Word::Count, name),
         PathStep::At(name) => write_named(f, Word::At, name),
+        PathStep::Connect(k) => write_numbered(f, Word::Connect, *k),
         PathStep::Auto(site) => {
             write_word(f, Word::Auto)?;
             write_bracketed(f, |f| write_site(f, site))
@@ -202,7 +203,7 @@ fn write_site(f: &mut fmt::Formatter<'_>, site: &AutoSite) -> fmt::Result {
                 write_bracketed(f, |f| write_key(f, key))?;
             }
         }
-        AutoAnchor::Connect(k) => write!(f, "{CONNECT}[{k}]")?,
+        AutoAnchor::Connect(k) => write!(f, "{}[{k}]", Word::Connect.text())?,
     }
     site.segments()
         .iter()
@@ -462,6 +463,7 @@ impl<'t> Parser<'t> {
             Word::Guard => PathStep::Guard(self.bracketed(Self::number)?),
             Word::Count => PathStep::Count(self.bracketed(Self::name)?),
             Word::At => PathStep::At(self.bracketed(Self::name)?),
+            Word::Connect => PathStep::Connect(self.bracketed(Self::number)?),
             Word::Auto => PathStep::Auto(self.bracketed(|parser| parser.site(step_start))?),
             Word::Made if bracket_follows(self) => PathStep::Made(self.bracketed(Self::chain)?),
             Word::Made => PathStep::MadeList,
@@ -514,7 +516,7 @@ impl<'t> Parser<'t> {
         }
         self.bracketed(|parser| {
             let digit_follows = parser.peek().is_some_and(|c| c.is_ascii_digit());
-            if name.as_str() == CONNECT && digit_follows {
+            if name.as_str() == Word::Connect.text() && digit_follows {
                 Ok(AutoAnchor::Connect(parser.number()?))
             } else {
                 let key = Some(parser.key()?);

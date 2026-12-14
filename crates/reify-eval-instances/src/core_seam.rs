@@ -49,6 +49,8 @@
 //!   guard is false (first used by θ₁, #10647);
 //! - `presence_undetermined`: the body answers that whether its node is
 //!   there is undetermined, described (first used by θ₁, #10647).
+//! - `ambiguous_declaration`: the body answers that two or more of its
+//!   name's declarations hold, described (first used by θ₂, #10648).
 //! - `child_value`, for the test solver: the value of a child the body
 //!   declares, none where it is absent; where it failed, the body answers
 //!   that failure;
@@ -70,6 +72,7 @@ use reify_eval_core::{
     Cx, Declaration, Description, Failure, KindId, Outcome, Produced, Ref, Step, Value, Wanted,
 };
 
+use crate::ambiguous_declaration::AmbiguousDeclaration;
 use crate::cause::{Class, Undefined};
 use crate::cell_result::CellResult;
 use crate::failure::InstanceFailure;
@@ -323,6 +326,17 @@ pub(crate) fn presence_undetermined<T: Value>(
         kind,
         code: PresenceUndetermined::CODE,
         description: Description::of(undetermined.clone(), undetermined.content()),
+    }))
+}
+
+pub(crate) fn ambiguous_declaration<T: Value>(
+    kind: KindId,
+    ambiguous: &AmbiguousDeclaration,
+) -> Produced<T> {
+    Produced::Deterministic(Outcome::Failure(Failure::Described {
+        kind,
+        code: AmbiguousDeclaration::CODE,
+        description: Description::of(ambiguous.clone(), ambiguous.content()),
     }))
 }
 

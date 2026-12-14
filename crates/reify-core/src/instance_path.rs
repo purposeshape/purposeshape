@@ -232,6 +232,8 @@ pub enum PathStep {
     Count(PathName),
     /// The placement of the named sub.
     At(PathName),
+    /// The connector sub of the instance's `k`th connect.
+    Connect(u64),
     /// An unknown with no name of its own.
     Auto(AutoSite),
     /// The list of what a cell made.

@@ -101,9 +101,25 @@ fn braces_problems(decl: &MemberDecl, member: &reify_eval_source::Member) -> Vec
     }
 }
 
+/// How the body table of the entry `member` departs from the body the
+/// member `decl` writes when it is a port, which it lowers one to one and
+/// in order. A port the braces it is written in reject lists no body.
+fn port_problems(decl: &MemberDecl, member: &reify_eval_source::Member) -> Vec<String> {
+    match (decl, &member.port) {
+        (MemberDecl::Port(port), Some(body)) => {
+            let listed: Vec<&reify_eval_source::Member> = body.cells.iter().collect();
+            correspondence_problems(&port.members, &listed)
+        }
+        (MemberDecl::Port(_), None) if member.rejected => Vec::new(),
+        (MemberDecl::Port(_), None) => vec!["writes a port, its entry lists no body".to_string()],
+        (_, Some(_)) => vec!["writes no port, its entry lists a port body".to_string()],
+        (_, None) => Vec::new(),
+    }
+}
+
 /// How the table entries `table` differ from the members `written`, which
-/// they lower one to one and in order. A sub's braces table is checked the
-/// same way against its braces.
+/// they lower one to one and in order. A sub's braces table and a port's
+/// body are checked the same way against what they write.
 fn correspondence_problems(
     written: &[MemberDecl],
     table: &[&reify_eval_source::Member],
@@ -140,6 +156,11 @@ fn correspondence_problems(
             braces_problems(decl, member)
                 .into_iter()
                 .map(|what| format!("in the braces of member {at} ({expected_name:?}): {what}")),
+        );
+        problems.extend(
+            port_problems(decl, member)
+                .into_iter()
+                .map(|what| format!("in the body of member {at} ({expected_name:?}): {what}")),
         );
         let branches = written_branches(decl);
         if branches.len() != member.branches.len() {

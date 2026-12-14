@@ -1,0 +1,10 @@
+module main
+import lib
+
+type Score = Real
+
+structure def Pad : Scored { }
+structure def Entry {
+    sub pad = Pad()
+    let fg = pad.(Scored::g)(4mm)
+}

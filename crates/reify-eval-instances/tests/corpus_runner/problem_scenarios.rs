@@ -108,12 +108,18 @@ fn scenario_s1() {
     assert_eq!(problem.outside.arguments, [name("span"), name("gap")]);
     assert_eq!(problem.outside.writer, [name("s")]);
 
-    let children: Vec<&str> = problem
+    let children: Vec<&[PathStep]> = problem
         .children
         .iter()
-        .map(|child| child.member.as_str())
+        .map(|child| child.at.as_slice())
         .collect();
-    assert_eq!(children, ["b", "vents"]);
+    assert_eq!(
+        children,
+        [
+            &[PathStep::Member(name("b"))][..],
+            &[PathStep::Member(name("vents"))][..],
+        ]
+    );
     let b = &problem.children[0];
     assert_eq!(b.definition, DefinitionName::new(None, name("Beam")));
     assert_eq!(b.guards, [guard_of_thick]);

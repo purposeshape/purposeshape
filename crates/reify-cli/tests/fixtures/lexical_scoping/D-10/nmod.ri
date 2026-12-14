@@ -1,0 +1,7 @@
+module nmod
+enum Grade { Soft, Hard }
+pub trait Graded {
+    param thickness : Length
+    let g = match Grade.Hard { Soft => 1.0, Hard => 2.0 }
+    fn grade(self) -> Real { match Grade.Hard { Soft => 1.0, Hard => 2.0 } }
+}

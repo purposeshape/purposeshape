@@ -2077,7 +2077,7 @@ pub structure GantryFea {
     // the path the solve was already taking (values byte-identical, O5 round).
     let r_static = solve_elastic_static(
         material_static, half_span, h_eq, h_eq, [tip], [mount],
-        ElasticOptions(element_order: ElementOrder.P2, shell_force: ShellForce.Off))
+        ElasticOptions(shell_force: ShellForce.Off))
     let defl_cant = max(r_static.displacement)
     let k_cant    : Stiffness = test_load / defl_cant
     let k_pair_ss : Stiffness = k_cant * 4        // SS bound, both tubes, mid-load
@@ -2492,7 +2492,7 @@ pub structure AFrame {
     let r_pil = solve_elastic_static(
         mat_pil, stub_l, pil_wx, pil_wy,
         [PointLoad(point: vertex(body, "tip"), force: test_load)], [mount],
-        ElasticOptions(element_order: ElementOrder.P2, shell_force: ShellForce.Off))
+        ElasticOptions(shell_force: ShellForce.Off))
     let defl_pil = max(r_pil.displacement)
     let k_pil_fea : Stiffness = test_load / defl_pil
     let k_pil_eb  : Stiffness = 3 * steel_e * pil_i_steel / (stub_l * stub_l * stub_l)
@@ -2521,7 +2521,7 @@ pub structure AFrame {
         loads: [PointLoad(point: vertex(body, "tip"), force: rail_load_stretch)], supports: [mount])
     let mc = solve_load_cases(
         mat_pil, stub_l2, pil_wx, pil_wy, [case_peak, case_stretch],
-        ElasticOptions(element_order: ElementOrder.P2, shell_force: ShellForce.Off))
+        ElasticOptions(shell_force: ShellForce.Off))
 
     // ── Constraints ─────────────────────────────────────────────────────────
     constraint core_t > 0mm

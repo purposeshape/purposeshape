@@ -213,7 +213,7 @@ pub enum CompiledExprKind {
         /// restarts and identical across solves of the same geometry
         /// regardless of source position. Injected into the evaluated
         /// `Value::StructureInstance` as the `@@source_span` overlay key
-        /// (`StructureInstanceData::with_source_span`, value.rs), which is
+        /// (`StructureInstanceData::with_source_span`, value/value_type.rs), which is
         /// likewise excluded from value-level identity via `user_fields()`.
         span: Option<SourceSpan>,
     },
@@ -3302,7 +3302,7 @@ mod tests {
     // The construction-site `span` must be excluded from `content_hash` —
     // mirrors the existing `type_id` exclusion (cache-key stability across
     // Engine restarts) and the value-level `@@source_span` overlay exclusion
-    // in `StructureInstanceData::source_span` (value.rs). This test fails to
+    // in `StructureInstanceData::source_span` (value/value_type.rs). This test fails to
     // COMPILE on base because `structure_instance_ctor` accepts no `span`
     // parameter and the variant has no `span` field. Fails until step-4.
     #[test]

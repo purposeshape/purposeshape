@@ -1,0 +1,8 @@
+import libq
+
+enum Zq { Xray, Yank }
+
+structure def S {
+    param g : Fq = Zq.Yank
+    let k = match g { Xray => 10.0, Yank => 20.0 }
+}

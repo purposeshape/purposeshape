@@ -38,10 +38,7 @@ impl Walk {
         let Some(after) = moves.strip_prefix(setup) else {
             return false;
         };
-        let mut driver = Driver::new(&self.family, toy::with_every_kind());
-        for step in setup {
-            driver.play(Step::Move(*step));
-        }
+        let mut driver = self.setup_played();
         for step in after {
             if !driver.offered(&self.alphabet).contains(step) {
                 return false;
@@ -49,6 +46,21 @@ impl Walk {
             driver.play(Step::Move(*step));
         }
         after.len() <= longest
+    }
+
+    /// The moves the alphabet offers once the setup is played: the first
+    /// move of each session but the setup alone.
+    pub fn offered_after_setup(&self) -> Vec<Move> {
+        self.setup_played().offered(&self.alphabet)
+    }
+
+    /// A core with every toy kind on which the setup has been played.
+    fn setup_played(&self) -> Driver<'_> {
+        let mut driver = Driver::new(&self.family, toy::with_every_kind());
+        for step in &self.setup {
+            driver.play(Step::Move(*step));
+        }
+        driver
     }
 }
 
@@ -325,7 +337,7 @@ mod tests {
     use super::{Walk, sessions, walk, walk_judging_runs, walk_on};
     use crate::sequences::seen::Seen;
     use crate::snapshot_function::driver::Driver;
-    use crate::snapshot_function::families::two_cells_one_reading_the_other;
+    use crate::snapshot_function::families::{two_cells_apart, two_cells_one_reading_the_other};
     use crate::snapshot_function::family::{DemandId, EditId, Rule, SnapshotNo};
     use crate::snapshot_function::judge::{Check, Fault};
     use crate::snapshot_function::moves::{Alphabet, Move, On, RequestNo, Step};
@@ -395,6 +407,43 @@ mod tests {
         assert!(!walk.enumerates(&too_long), "too long");
         let ended_twice = [named[0], named[2], named[2]];
         assert!(!walk.enumerates(&ended_twice), "an end not offered");
+    }
+
+    #[test]
+    fn after_an_empty_setup_the_opens_on_the_first_snapshot_are_offered_and_after_one_a_run() {
+        let family = two_cells_apart();
+        let alphabet = Alphabet {
+            most_live: 2,
+            ..Alphabet::budgets(&family)
+        };
+        let budgets = &alphabet.budgets;
+        let each_demand = family.demand_ids().flat_map(|demand| {
+            budgets.iter().map(move |budget| Move::Open {
+                on: On::Held(SnapshotNo(0)),
+                demand,
+                budget: *budget,
+            })
+        });
+        let every_open: BTreeSet<Move> = each_demand.collect();
+        let walk = Walk {
+            family,
+            alphabet,
+            setup: Vec::new(),
+            longest: 1,
+        };
+        let first = walk.offered_after_setup();
+        assert_eq!(
+            first.len(),
+            15,
+            "three demands, five budgets each: {first:?}"
+        );
+        assert_eq!(first.iter().copied().collect::<BTreeSet<_>>(), every_open);
+        let opened = Walk {
+            setup: vec![first[0]],
+            ..walk
+        };
+        let then = opened.offered_after_setup();
+        assert!(then.contains(&Move::Run), "after {:?}: {then:?}", first[0]);
     }
 
     /// The chain walk of two cells, one reading the other, of sessions of

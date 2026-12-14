@@ -1,0 +1,8 @@
+import libc
+
+enum Mode { Lo, Hi, Mid }
+
+structure def S {
+    param w : Length = 50mm
+    constraint BigE(v: w)
+}
