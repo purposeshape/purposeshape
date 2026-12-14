@@ -1055,3 +1055,100 @@ fn catalogue_table_names_flattens_in_document_order_without_repeats() {
          order a reader scans the table in"
     );
 }
+
+// ---------------------------------------------------------------------------
+// Hermetic full-row table tests
+// ---------------------------------------------------------------------------
+
+/// Every cell of a data row is read, trimmed, with its backticks removed.
+///
+/// The later columns are the point of this reader: they carry claims (a trait, a
+/// module, a member) a smoke test verifies against the compiler, so a cell that
+/// kept its backticks or padding would compare unequal to the name it spells.
+#[test]
+fn table_rows_reads_every_cell_trimmed_and_unticked() {
+    let table = "\
+| Name | Trait | Import | Member | If omitted |
+|---|---|---|---|---|
+| `Appearance` | `Visual` | `std.materials.appearance` | `appearance` | defaulted, still an Error |
+|  `Material`  |`Physical`| `std.structural.physical` | `material` | required |
+";
+    assert_eq!(
+        table_rows(table),
+        vec![
+            vec![
+                "Appearance".to_string(),
+                "Visual".to_string(),
+                "std.materials.appearance".to_string(),
+                "appearance".to_string(),
+                "defaulted, still an Error".to_string(),
+            ],
+            vec![
+                "Material".to_string(),
+                "Physical".to_string(),
+                "std.structural.physical".to_string(),
+                "material".to_string(),
+                "required".to_string(),
+            ],
+        ]
+    );
+}
+
+/// The header row and the delimiter row are not data rows.
+///
+/// A header that slipped through would be verified as a claim (`Name` collides
+/// with `Trait`?) and fail for a reason no reader of the table would guess; the
+/// delimiter row would do the same with `---`. Alignment colons are still a
+/// delimiter.
+#[test]
+fn table_rows_drops_the_header_and_an_aligned_delimiter_row() {
+    let table = "\
+| Name | Member |
+|:---|---:|
+| `Coating` | `coating` |
+";
+    assert_eq!(
+        table_rows(table),
+        vec![vec!["Coating".to_string(), "coating".to_string()]],
+        "only the one data row may survive"
+    );
+}
+
+/// Prose around and between tables is skipped, and two tables in one section
+/// yield their data rows in document order, each table's header and delimiter
+/// dropped.
+#[test]
+fn table_rows_reads_two_tables_in_document_order_and_skips_prose() {
+    let section = "\
+Some prose before the first table.
+
+| A | B |
+|---|---|
+| `a1` | b1 |
+| a2 | `b2` |
+
+Prose between the tables.
+
+| C | D |
+| --- | --- |
+| c1 | d1 |
+Trailing prose.
+";
+    assert_eq!(
+        table_rows(section),
+        vec![
+            vec!["a1".to_string(), "b1".to_string()],
+            vec!["a2".to_string(), "b2".to_string()],
+            vec!["c1".to_string(), "d1".to_string()],
+        ],
+        "both tables' data rows, in order; neither header nor delimiter, and no prose"
+    );
+}
+
+/// A section without a table reads as no rows, so the caller's anti-vacuity
+/// check is what reports a removed table.
+#[test]
+fn table_rows_of_a_section_without_a_table_is_empty() {
+    let section = "Just prose.\n\n```reify\nenum E { A, B }\n```\n";
+    assert!(table_rows(section).is_empty());
+}
