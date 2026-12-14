@@ -631,7 +631,7 @@ ROWS = (
         exempt=(),
         view=View.ALL,
         pattern=joint_kind_set_uses,
-        baseline=28,
+        baseline=23,
         target=0,
         lowered_by="β#8829 ι#8836 ψ₁#8852",
     ),

@@ -1,9 +1,9 @@
-use super::joint::{JointError, JointOperation, JointParseError};
+use super::joint::{Joint, JointError, JointOperation, JointParseError};
 use super::{JOINT_KINDS, diagnose, is_joint_value};
 use crate::eval_builtin;
 use crate::test_fixtures::{
     angle_range_0_to_pi, axis_x_unit, axis_y_unit, axis_z_unit, cylindrical_z_joint,
-    length_range_0_to_1m, planar_xy_joint, spherical_joint, translation_bits,
+    joint_of_kind, length_range_0_to_1m, planar_xy_joint, spherical_joint, translation_bits,
 };
 use reify_core::{DiagnosticCode, DimensionVector};
 use reify_ir::{JointKind, Value};
@@ -2688,20 +2688,20 @@ fn is_joint_value_negative_cases() {
 #[test]
 fn is_joint_value_aligns_with_joint_kinds() {
     use std::collections::BTreeMap;
-    // Every kind in JOINT_KINDS must be recognized as a joint value.
-    for &kind in JOINT_KINDS {
+    // Every joint kind's tag must be recognized as a joint value.
+    for kind in JointKind::ALL {
         let mut m = BTreeMap::new();
         m.insert(
             Value::String("kind".to_string()),
-            Value::String(kind.to_string()),
+            Value::String(kind.as_str().to_string()),
         );
         assert!(
             is_joint_value(&Value::Map(m)),
-            "Map with kind='{}' (in JOINT_KINDS) should be a joint value",
-            kind
+            "Map with kind='{}' should be a joint value",
+            kind.as_str()
         );
     }
-    // A kind not in JOINT_KINDS must not be recognized.
+    // A tag no joint kind carries must not be recognized.
     let mut m = BTreeMap::new();
     m.insert(
         Value::String("kind".to_string()),
@@ -2713,70 +2713,40 @@ fn is_joint_value_aligns_with_joint_kinds() {
     );
 }
 
-/// Minimal well-formed `(joint, value_arg)` fixture for each kind in `JOINT_KINDS`.
-///
-/// Shared by `transform_at_dispatches_for_every_joint_kind` and
-/// `joint_jacobian_dispatches_for_every_joint_kind`.
-///
-/// Returns a `Vec` of `(joint, value_arg)` pairs for each kind so that a
-/// kind may yield multiple variants when multiple code paths must be covered.
-///
-/// For `"coupling"` two variants are returned — one with a prismatic parent
-/// and one with a revolute parent — so that both branches in `transform_at`
-/// (`length_input` vs `trig_input`) and both paths in `joint_jacobian_value`
-/// are exercised by the dispatch-coverage tests.
-///
-/// After building each coupling value the fixture asserts it is non-Undef.
-/// This localises the failure to `couple` itself rather than letting a
-/// regression in `couple` surface as a misleading dispatch-test failure.
-///
-/// Consumer tests should use a nested loop:
-/// ```ignore
-/// for &kind in JOINT_KINDS {
-///     for (joint, value_arg) in joint_kind_minimal_fixture(kind) { ... }
-/// }
-/// ```
-///
-/// `value_arg` is the motion-variable input for `transform_at`; it is unused
-/// by `joint_jacobian` (which is a constant w.r.t. the motion variable).
-fn joint_kind_minimal_fixture(kind: &str) -> Vec<(Value, Value)> {
+/// Minimal well-formed `(joint, value_arg)` fixtures for `kind`, shared by
+/// `transform_at_dispatches_for_every_joint_kind` and
+/// `joint_jacobian_dispatches_for_every_joint_kind`. A coupling yields two,
+/// over a prismatic and over a revolute parent, so both motion readings are
+/// exercised. `value_arg` is the motion argument for `transform_at`;
+/// `joint_jacobian` takes none.
+fn joint_kind_minimal_fixture(kind: JointKind) -> Vec<(Value, Value)> {
+    let joint = joint_of_kind(kind);
     match kind {
-        "prismatic" => vec![(prismatic_x_joint(), Value::length(0.0))],
-        "revolute" => vec![(revolute_z_joint(), Value::angle(0.0))],
-        "coupling" => {
-            let coupling_p = eval_builtin("couple", &[prismatic_x_joint(), Value::Real(1.0)]);
-            assert!(
-                !coupling_p.is_undef(),
-                "couple fixture itself returned Undef — fix couple before checking dispatch"
-            );
-            let coupling_r = eval_builtin("couple", &[revolute_z_joint(), Value::Real(1.0)]);
-            assert!(
-                !coupling_r.is_undef(),
-                "couple fixture itself returned Undef — fix couple before checking dispatch"
-            );
+        JointKind::Prismatic => vec![(joint, Value::length(0.0))],
+        JointKind::Revolute => vec![(joint, Value::angle(0.0))],
+        JointKind::Coupling => {
+            let over_revolute = eval_builtin("couple", &[revolute_z_joint(), Value::Real(1.0)]);
             vec![
-                (coupling_p, Value::length(0.0)),
-                (coupling_r, Value::angle(0.0)),
+                (joint, Value::length(0.0)),
+                (over_revolute, Value::angle(0.0)),
             ]
         }
-        // 0-DOF fixed joint: any second arg is accepted (design decision: ignored).
-        // Value::Real(0.0) chosen to match the minimal-value style of the other arms.
-        "fixed" => vec![(eval_builtin("fixed", &[]), Value::Real(0.0))],
-        // 3-DOF planar joint: motion_vars is a List of [x_length, y_length, theta_angle].
-        // Using zero values keeps the fixture minimal while exercising all dispatch arms.
-        "planar" => vec![(
-            planar_xy_joint(),
+        // A 0-DOF joint accepts any number as its (ignored) motion argument.
+        JointKind::Fixed => vec![(joint, Value::Real(0.0))],
+        JointKind::Cylindrical => vec![(
+            joint,
+            Value::List(vec![Value::length(0.0), Value::angle(0.0)]),
+        )],
+        JointKind::Planar => vec![(
+            joint,
             Value::List(vec![
                 Value::length(0.0),
                 Value::length(0.0),
                 Value::angle(0.0),
             ]),
         )],
-        // 3-DOF spherical joint: motion variable is a unit-quaternion `Value::Orientation`.
-        // The identity quaternion is the minimal-rotation fixture, exercising the
-        // `transform_at` and `joint_jacobian_value` spherical arms via the dispatch tests.
-        "spherical" => vec![(
-            spherical_joint(),
+        JointKind::Spherical => vec![(
+            joint,
             Value::Orientation {
                 w: 1.0,
                 x: 0.0,
@@ -2784,72 +2754,141 @@ fn joint_kind_minimal_fixture(kind: &str) -> Vec<(Value, Value)> {
                 z: 0.0,
             },
         )],
-        // 2-DOF cylindrical joint: motion variable is a 2-element
-        // `Value::List` of `[length, angle]` (translation distance,
-        // rotation angle). The (0, 0) pair is the minimal fixture and
-        // exercises both the `transform_at` and `joint_jacobian_value`
-        // cylindrical arms via the dispatch coverage tests.
-        "cylindrical" => vec![(
-            cylindrical_z_joint(),
-            Value::List(vec![Value::length(0.0), Value::angle(0.0)]),
-        )],
-        _ => panic!(
-            "JOINT_KINDS contains '{kind}' but the dispatch tests have no fixture; \
-             add a minimal well-formed fixture here and confirm that both \
-             `transform_at` and `joint_jacobian_value` have matching dispatch arms"
-        ),
     }
 }
 
-/// Guard against silent drift between `JOINT_KINDS` and the per-kind `match`
-/// arms in `transform_at`.  For every kind in `JOINT_KINDS`, build a minimal
-/// well-formed joint value and assert that `transform_at` does NOT return
-/// `Value::Undef`.
-///
-/// Two failure modes are caught:
-/// 1. A new kind is added to `JOINT_KINDS` without a fixture in
-///    `joint_kind_minimal_fixture` → the `_` arm panics with a remediation
-///    message.
-/// 2. A fixture exists but `transform_at` has no dispatch arm for the kind →
-///    the `is_undef` assertion fails.
+/// Every joint kind's minimal well-formed joint has a `transform_at`.
 #[test]
 fn transform_at_dispatches_for_every_joint_kind() {
-    for &kind in JOINT_KINDS {
+    for kind in JointKind::ALL {
         for (joint, value_arg) in joint_kind_minimal_fixture(kind) {
+            assert!(!joint.is_undef(), "{}: fixture is Undef", kind.as_str());
             let result = eval_builtin("transform_at", &[joint, value_arg]);
             assert!(
                 !result.is_undef(),
-                "transform_at(kind='{kind}', minimal-well-formed-input) returned Undef. \
-                 Either add a dispatch arm in transform_at for kind='{kind}', \
-                 or remove '{kind}' from JOINT_KINDS."
+                "transform_at(kind='{}', minimal-well-formed-input) returned Undef",
+                kind.as_str()
             );
         }
     }
 }
 
-/// Guard against silent drift between `JOINT_KINDS` and the per-kind `match`
-/// arms in `joint_jacobian_value`.  Mirrors
-/// `transform_at_dispatches_for_every_joint_kind` but calls `joint_jacobian`
-/// (which takes only the joint, no motion-variable argument).
-///
-/// Two failure modes are caught:
-/// 1. A new kind is added to `JOINT_KINDS` without a fixture in
-///    `joint_kind_minimal_fixture` → the `_` arm panics with a remediation
-///    message.
-/// 2. A fixture exists but `joint_jacobian_value` has no dispatch arm for
-///    the kind → the `is_undef` assertion fails.
+/// Every joint kind's minimal well-formed joint has a `joint_jacobian`.
 #[test]
 fn joint_jacobian_dispatches_for_every_joint_kind() {
-    for &kind in JOINT_KINDS {
+    for kind in JointKind::ALL {
         for (joint, _value_arg) in joint_kind_minimal_fixture(kind) {
+            assert!(!joint.is_undef(), "{}: fixture is Undef", kind.as_str());
             let result = eval_builtin("joint_jacobian", &[joint]);
             assert!(
                 !result.is_undef(),
-                "joint_jacobian(kind='{kind}', minimal-well-formed-input) returned Undef. \
-                 Either add a dispatch arm in joint_jacobian_value for kind='{kind}', \
-                 or remove '{kind}' from JOINT_KINDS."
+                "joint_jacobian(kind='{}', minimal-well-formed-input) returned Undef",
+                kind.as_str()
             );
         }
+    }
+}
+
+/// A minimal valid call of constructor `name`, which builds a joint of `kind`.
+fn minimal_ctor_args(kind: JointKind, name: &str) -> Vec<Value> {
+    match kind {
+        JointKind::Prismatic => vec![axis_x_unit(), length_range_0_to_1m()],
+        JointKind::Revolute => vec![axis_z_unit(), angle_range_0_to_pi()],
+        JointKind::Coupling => match name {
+            "couple" => vec![prismatic_x_joint(), Value::Real(2.0)],
+            "screw" => vec![prismatic_x_joint(), Value::length(0.002)],
+            "gear" => vec![revolute_z_joint(), Value::Int(10), Value::Int(20)],
+            "rack_and_pinion" => vec![prismatic_x_joint(), Value::length(0.01)],
+            other => panic!("no minimal call for the coupling constructor {other:?}"),
+        },
+        JointKind::Fixed => vec![],
+        JointKind::Cylindrical => vec![
+            axis_z_unit(),
+            length_range_0_to_1m(),
+            angle_range_0_to_pi(),
+        ],
+        JointKind::Planar => vec![
+            axis_x_unit(),
+            axis_y_unit(),
+            length_range_0_to_1m(),
+            length_range_0_to_1m(),
+            angle_range_0_to_pi(),
+        ],
+        JointKind::Spherical => vec![angle_range_0_to_pi()],
+    }
+}
+
+/// Every constructor builds a Map the one parser accepts as the kind
+/// `JointKind::from_ctor_name` names, and refuses what the parser would reject.
+#[test]
+fn every_constructor_builds_a_joint_the_parser_reads_as_its_kind() {
+    for kind in JointKind::ALL {
+        for &name in kind.ctor_names() {
+            let joint = eval_builtin(name, &minimal_ctor_args(kind, name));
+            assert!(matches!(joint, Value::Map(_)), "{name}: built {joint:?}");
+            let parsed = Joint::from_value(&joint)
+                .unwrap_or_else(|e| panic!("{name}: built a Map the parser rejects: {e}"));
+            assert_eq!(Some(parsed.kind()), JointKind::from_ctor_name(name), "{name}");
+        }
+    }
+
+    let unbounded_angle = Value::Range {
+        lower: Some(Box::new(Value::angle(0.0))),
+        upper: None,
+        lower_inclusive: true,
+        upper_inclusive: false,
+    };
+    let vector_axis = Value::Vector(vec![Value::Real(1.0), Value::Real(0.0), Value::Real(0.0)]);
+    let rangeless_prismatic = {
+        let Value::Map(mut m) = prismatic_x_joint() else {
+            unreachable!("prismatic builds a Map")
+        };
+        m.remove(&Value::String("range".to_string()));
+        Value::Map(m)
+    };
+    let invalid: Vec<(&str, Vec<Value>)> = vec![
+        ("prismatic", vec![axis_x_unit(), angle_range_0_to_pi()]),
+        ("prismatic", vec![vector_axis, length_range_0_to_1m()]),
+        (
+            "prismatic",
+            vec![axis_x_unit(), length_range_0_to_1m(), Value::Real(1.0)],
+        ),
+        ("revolute", vec![axis_z_unit(), length_range_0_to_1m()]),
+        ("revolute", vec![axis_z_unit(), unbounded_angle]),
+        (
+            "planar",
+            vec![
+                axis_x_unit(),
+                axis_x_unit(),
+                length_range_0_to_1m(),
+                length_range_0_to_1m(),
+                angle_range_0_to_pi(),
+            ],
+        ),
+        (
+            "planar",
+            vec![
+                axis_x_unit(),
+                axis_y_unit(),
+                length_range_0_to_1m(),
+                length_range_0_to_1m(),
+                length_range_0_to_1m(),
+            ],
+        ),
+        (
+            "cylindrical",
+            vec![axis_z_unit(), angle_range_0_to_pi(), length_range_0_to_1m()],
+        ),
+        ("spherical", vec![length_range_0_to_1m()]),
+        ("fixed", vec![Value::Real(0.0)]),
+        ("couple", vec![eval_builtin("fixed", &[]), Value::Real(1.0)]),
+        ("couple", vec![prismatic_x_joint(), Value::Real(f64::NAN)]),
+        ("screw", vec![rangeless_prismatic, Value::length(0.002)]),
+        ("gear", vec![revolute_z_joint(), Value::Int(0), Value::Int(20)]),
+    ];
+    for (name, args) in invalid {
+        let result = eval_builtin(name, &args);
+        assert!(result.is_undef(), "{name}({args:?}) built {result:?}");
     }
 }
 
@@ -5203,34 +5242,21 @@ fn motion_subspace_columns_prismatic_unnormalized_axis_normalizes() {
 /// fixed, world(), and non-Map values.
 #[test]
 fn is_driving_joint_positive_and_negative_cases() {
-    use super::{DRIVING_JOINT_KINDS, is_driving_joint};
+    use super::is_driving_joint;
     use std::collections::BTreeMap;
 
-    // Positive cases: all five driving kinds.
-    for &kind in DRIVING_JOINT_KINDS {
+    // Every kind's tag is driving exactly when the kind is.
+    for kind in JointKind::ALL {
         let mut m = BTreeMap::new();
         m.insert(
             Value::String("kind".to_string()),
-            Value::String(kind.to_string()),
+            Value::String(kind.as_str().to_string()),
         );
-        assert!(
+        assert_eq!(
             is_driving_joint(&Value::Map(m)),
-            "Map with kind='{}' (in DRIVING_JOINT_KINDS) should be a driving joint",
-            kind
-        );
-    }
-
-    // Negative cases: coupling and fixed (joints but non-driving).
-    for &kind in &["coupling", "fixed"] {
-        let mut m = BTreeMap::new();
-        m.insert(
-            Value::String("kind".to_string()),
-            Value::String(kind.to_string()),
-        );
-        assert!(
-            !is_driving_joint(&Value::Map(m)),
-            "Map with kind='{}' should NOT be a driving joint",
-            kind
+            kind.is_driving(),
+            "Map with kind='{}'",
+            kind.as_str()
         );
     }
 
@@ -6464,7 +6490,7 @@ fn malformed_joints() -> Vec<(&'static str, Value)> {
 fn every_joints_entry_rejects_a_malformed_joint_with_its_parse_error() {
     let motion = Value::length(0.1);
     for (label, joint) in malformed_joints() {
-        let parse_error = match super::joint::Joint::from_value(&joint) {
+        let parse_error = match Joint::from_value(&joint) {
             Ok(parsed) => panic!("{label}: expected a parse error, parsed {parsed:?}"),
             Err(e) => JointError::Parse(e),
         };
