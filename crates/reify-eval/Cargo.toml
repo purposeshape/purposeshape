@@ -177,9 +177,7 @@ reify-kernel-gmsh = { workspace = true, features = ["mesh-morph"] }
 # permits, mirroring the reify-runtime note above). The `testing` feature exposes
 # `diagnostics::reset_for_test()` and the shared `diagnostics::TEST_LOCK`, so the
 # cross-crate morph e2e (tests/morph_arm_e2e.rs) can serialize on and reset the
-# process-global counters between cases. NOTE: this does NOT enable occt's
-# `mesh-morph` feature — the engine seam projects through GeometryKernel trait
-# methods (closest_point_on_shape/vertex_point), not the legacy OcctProjector.
+# process-global counters between cases.
 reify-mesh-morph = { workspace = true, features = ["testing"] }
 # Task 7527: `tests/harness_kernel_realization/medial_alignment_invariance_e2e.rs`
 # builds its Z-offset plate sweep from

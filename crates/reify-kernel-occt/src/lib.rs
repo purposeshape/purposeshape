@@ -177,13 +177,6 @@ use boolean_progress::BooleanProgressPort;
 use ffi_fault::FfiFault;
 use shape_store::{ReprPolicy, ShapeStore, SubShapeKind};
 mod sweep_pose;
-// `reify_mesh_morph::Projector` impl over `OcctKernel`. Gated on
-// `feature = "mesh-morph"` so adapters keep the dep-direction-inverted
-// layering (see `Cargo.toml`).
-#[cfg(feature = "mesh-morph")]
-mod projector_impl;
-#[cfg(feature = "mesh-morph")]
-pub use projector_impl::OcctProjector;
 
 use reify_ir::{BRepKind, ExportError, ExportFormat, ExportOptions, ExportWarning, GeometryError, GeometryHandle, GeometryHandleId, GeometryOp, GeometryQuery, Mesh, OpControl, OpaqueState, QueryError, StepSchema, TessError, ThreeMfOptions, Value, WarmStartable, write_3mf, write_stl_binary};
 
@@ -552,8 +545,9 @@ impl OcctKernel {
     /// `BRepExtrema_DistShapeShape`.
     ///
     /// Mandated by PRD `docs/prds/v0_3/mesh-morphing-phase-2.md` §3.4
-    /// `vertex_position` ("BRep_Tool::Pnt direct; no closest-point") and
-    /// consumed by `OcctProjector::vertex_position` in `projector_impl.rs`.
+    /// `vertex_position` ("BRep_Tool::Pnt direct; no closest-point").
+    /// mesh-morph's `KernelProjector::vertex_position` reaches it through
+    /// `OcctKernelHandle`'s `GeometryKernel::vertex_point` override.
     ///
     /// Returns `Err(QueryError::InvalidHandle(handle))` if the handle is
     /// unknown; `Err(QueryError::Kernel(_))` if the shape is not a
