@@ -315,9 +315,9 @@ fn a_shape_kept_past_its_core_on_a_dead_kernel_is_dropped_unreleased_on_the_kern
 /// drop that took in its untaken reports before sending the stops, not
 /// after every resource answered them, would miss the product and not
 /// wait for the kernel, which would release the shape on its own thread,
-/// unwaited for. The test catches that in most runs, not all: it reads
-/// what is told as soon as the drop returns, and the kernel's thread can
-/// finish the late release first. No host-visible signal orders the two.
+/// unwaited for. The test catches that regression only in some runs,
+/// because nothing a host can see orders the detached kernel's late
+/// release against the read that follows the drop.
 #[test]
 fn a_core_dropped_while_a_section_runs_releases_what_the_section_made_before_the_drop_returns() {
     let (mut core, told) = gated_telling_core();

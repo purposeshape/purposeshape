@@ -182,14 +182,15 @@ impl Drop for Resources {
     /// a thing of runs on detached, since waiting on that holder, perhaps
     /// this very thread, could deadlock.
     ///
-    /// A holder outside the core may be a resource, and then the holders
-    /// can form a cycle: a resource that keeps a thing it made, or two
-    /// resources of one reach that each keep a thing the other made. Such
-    /// a thing is let go only when the resource keeping it is torn down,
-    /// which waits until the thing is released, so neither happens: the
-    /// thread, its resource and the thing stay until the process exits,
-    /// with no release run and no teardown. The contract (5.5) does not
-    /// say what should happen in this case.
+    /// A holder outside the core may be a resource. A thing a resource
+    /// keeps of its own making, or that resources keep of one another's in
+    /// a ring, is let go only when the resource keeping it is dropped,
+    /// which waits until the thing is released, so it is never let go: the
+    /// threads, the resources and the things stay until the process exits,
+    /// still counted among the resources waiting past their core
+    /// (`resources_waiting_past_their_core`). O11 says a resource keeps no
+    /// held thing, and the core cannot tell such a ring from a host that
+    /// keeps an answer (contract 5.5, O11).
     fn drop(&mut self) {
         let (acknowledge, acknowledged) = channel::<()>();
         for thread in self.threads.values() {

@@ -152,7 +152,8 @@ impl Core {
     /// The core's results, as a store another core can be built on
     /// (`Builder::on_store`); the core is gone. A result that holds a thing
     /// inside a resource stays good only beside this core's resource, which
-    /// goes with it, or a resource of the same type in the same reach
+    /// stays on its thread while the store holds its things (contract 5.5),
+    /// or beside a resource of the same type in the same reach
     /// (`add_resource_in`): a section that reads the thing through its
     /// `Held` on a resource of its type outside that reach panics, naming
     /// both cores, and that resource is dead from then on (Leo's ruling of
