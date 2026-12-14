@@ -554,6 +554,7 @@ pub fn judged(played: &Played, driver: &Driver, meaning: &mut Meaning) -> Result
                 seen,
             } => judging.answered(at, *request, path, seen)?,
             Told::Ended { request, error } => judging.ended(at, *request, error)?,
+            Told::Shown { .. } => {}
         }
     }
     if let Some(disagreed) = played.disagreed.first() {

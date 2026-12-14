@@ -10,8 +10,8 @@ use super::family::{Demand, Design, Edit, EditId, Family, OneComputation, Rule, 
 use crate::sequences::design::{
     Bind, Decl, Inputs, Key, ModelPath, Part, Val, bound, call, call_step, calls_value, cell,
     children_limit, declaration, declarer, depth_limit, divided, flag, index, input, inputs, int,
-    measure, members, named, passed, path, picker, probe, problem, root, scope, shape, site, solve,
-    solved_int, step, when,
+    measure, members, named, passed, path, picker, probe, problem, root, scope, shape, site, slow,
+    solve, solved_int, step, when,
 };
 use crate::toy::{Cell, Scope, Shape, Solve, Solved};
 
@@ -1329,5 +1329,38 @@ mod tests {
         let answers = [w, c, m];
         assert_eq!(answers, [Seen::Int(2), Seen::Int(10), Seen::Int(8)]);
         assert_eq!(b, Seen::Shape { volume: 8 });
+    }
+}
+
+/// `top { p = slow(n), r = cell[p] }`, n = 420; nothing reads u. p reports
+/// progress, publishes its estimate as a partial result and does its last
+/// step in a section on the toy kernel, so a turn leaves r shown
+/// intermediate, from a display run of r's body, until p is final
+/// (contract 9). Its walks judge final answers as every other family's,
+/// and an intermediate answer is recorded apart. A display run is a body
+/// run of the reader's kind that completes or gives up without filing:
+/// display runs of a reader of a partial (contract 9: answered again from
+/// the start). So R0, R2, R3 and R4 are counted, not asserted; R1, R5 and
+/// R6 are asserted.
+pub fn a_slow_node_read_by_a_cell() -> Family {
+    let mut design = top(members([
+        (step("p"), slow(input("n"))),
+        (step("r"), cell([declarer([step("p")])])),
+    ]));
+    design.extend([(named("n"), int(420))]);
+    Family {
+        name: "a slow node read by a cell",
+        inputs: design,
+        edits: vec![set("n := 300", "n", 300), set("u := 1", "u", 1)],
+        demands: vec![
+            demand("[r]", &["r"]),
+            demand("[p]", &["p"]),
+            demand("[]", &[]),
+        ],
+        compared: compared(&["p", "r"]),
+        design: Design::Plain,
+        one_computation: Vec::new(),
+        asserted: asserting(&[Rule::R1, Rule::R5, Rule::R6]),
+        solve_runs: BTreeMap::new(),
     }
 }

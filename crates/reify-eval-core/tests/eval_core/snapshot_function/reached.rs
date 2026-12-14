@@ -133,10 +133,12 @@ pub enum Count {
     /// `Open`s that inherited from a source that itself inherited, in
     /// sessions R4 judged.
     TickFromAnInheritingSource,
+    /// Intermediate answers told (contract 9), recorded and never judged.
+    IntermediateTold,
 }
 
 impl Count {
-    pub const ALL: [Count; 42] = [
+    pub const ALL: [Count; 43] = [
         Count::Sessions,
         Count::Moves,
         Count::AnswersCompared,
@@ -178,6 +180,7 @@ impl Count {
         Count::BoxMadeTwiceInOneNeed,
         Count::SolveNotRunAgain,
         Count::SolveJoinedAtFailedRecords,
+        Count::IntermediateTold,
         Count::TickFromAnInheritingSource,
     ];
 }
@@ -243,6 +246,7 @@ impl fmt::Display for Count {
             Count::BoxMadeTwiceInOneNeed => "for R6, a box made twice in one stretch of need",
             Count::SolveNotRunAgain => "for R7, a solve not run again beside a cell that ran",
             Count::SolveJoinedAtFailedRecords => "a solve joined at records none of which applied",
+            Count::IntermediateTold => "an intermediate answer told",
             Count::TickFromAnInheritingSource => "for R4, a tick whose source itself inherited",
         })
     }
@@ -573,6 +577,7 @@ impl Census {
                     seen,
                 } => counting.answered(*request, path, seen),
                 Told::Ended { request, .. } => counting.ended_by_core(at, *request),
+                Told::Shown { .. } => counting.reached.add_if(Count::IntermediateTold, true),
             }
         }
         if let Step::Move(Move::End { request }) = played.step {

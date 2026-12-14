@@ -8,14 +8,15 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use reify_eval_core::{
-    Budget, Builder, Core, Event, Kind, KindId, Path, Request, RequestError, RequestId, Snapshot,
-    Store, Turn,
+    Answer, Budget, Builder, Core, Event, Kind, KindId, Path, Request, RequestError, RequestId,
+    Snapshot, Store, Turn,
 };
 
 use super::family::{Asks, DemandId, EditId, Family, Made, SnapshotNo};
 use super::moves::{Alphabet, Ends, Move, On, RequestNo, Step, Which};
 use crate::logged::{Logging, Runs, start_log};
 use crate::probe::Probe;
+use crate::slow::Slow;
 use crate::sequences::design::{Inputs, ModelPath, Val, to_core};
 use crate::sequences::seen::Seen;
 use crate::toy::{self, Plain, Wrap};
@@ -64,7 +65,7 @@ impl Played {
     pub fn ended_before(&self, at: usize, request: RequestNo) -> bool {
         self.told[..at].iter().any(|told| match told {
             Told::Ended { request: ended, .. } => *ended == request,
-            Told::Answered { .. } => false,
+            Told::Answered { .. } | Told::Shown { .. } => false,
         })
     }
 
@@ -77,7 +78,7 @@ impl Played {
                 path: answered,
                 ..
             } => *to == request && answered == path,
-            Told::Ended { .. } => false,
+            Told::Ended { .. } | Told::Shown { .. } => false,
         })
     }
 }
@@ -95,6 +96,12 @@ pub enum Told {
         request: RequestNo,
         path: Path,
         seen: Seen,
+    },
+    /// An intermediate answer (contract 9): recorded apart, never judged
+    /// as an answer told.
+    Shown {
+        request: RequestNo,
+        path: Path,
     },
     Ended {
         request: RequestNo,
@@ -141,18 +148,19 @@ pub struct HeldDemand {
     pub asks: Asks,
 }
 
-/// Every kind whose body runs a session counts: the toy kinds and the
-/// probe.
+/// Every kind whose body runs a session counts: the toy kinds, the probe
+/// and slow.
 pub fn kinds_counted() -> Vec<KindId> {
     let toys = toy::TOY_KINDS.iter().map(|(kind, _)| *kind);
-    toys.chain([Probe::ID]).collect()
+    toys.chain([Probe::ID, Slow::ID]).collect()
 }
 
-/// `kinds` and the probe, registered as `W` wraps it.
+/// `kinds`, the probe and slow, registered as `W` wraps each.
 pub fn with_probe<W: Wrap>(kinds: Builder) -> Builder {
     kinds
         .kind::<W::Of<Probe>>()
-        .expect("the probe's id is not a toy kind's")
+        .and_then(|kinds| kinds.kind::<W::Of<Slow>>())
+        .expect("the probe's and slow's ids are not a toy kind's")
 }
 
 /// A request as the host holds it.
@@ -618,6 +626,15 @@ impl<'f> Driver<'f> {
         let (mut told, mut disagreed) = (Vec::new(), Vec::new());
         for event in self.core.take_events() {
             match event {
+                Event::Answered {
+                    request,
+                    path,
+                    answer: Answer::Intermediate(_),
+                    ..
+                } => {
+                    let request = self.number(request);
+                    told.push(Told::Shown { request, path });
+                }
                 Event::Answered {
                     request,
                     path,
