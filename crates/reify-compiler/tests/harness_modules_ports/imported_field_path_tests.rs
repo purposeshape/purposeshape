@@ -62,7 +62,10 @@ fn assert_no_errors(module: &CompiledModule) {
         .filter(|d| d.severity == Severity::Error)
         .map(|d| &d.message)
         .collect();
-    assert!(errors.is_empty(), "unexpected Error diagnostics: {errors:?}");
+    assert!(
+        errors.is_empty(),
+        "unexpected Error diagnostics: {errors:?}"
+    );
 }
 
 fn write(path: &Path, source: &str) -> PathBuf {

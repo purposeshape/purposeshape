@@ -12,7 +12,6 @@ mod constructor_hash_tests;
 mod datum_slot_conformance_tests;
 mod field_compile_tests;
 mod fields_stdlib_compile;
-mod imported_field_path_tests;
 mod option_compile_tests;
 mod option_recovery_resolution_tests;
 mod recursive_detection_tests;
