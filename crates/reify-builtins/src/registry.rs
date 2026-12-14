@@ -190,8 +190,9 @@ crate::macros::registry! {
     // constructor and the geometry queries, which are NOT these rows), and
     // `TangentCombo::arity` for tangent's two datums plus one radius per
     // curved surface. Compiler typing of these names stays in
-    // relation_signatures until S9 λ #8741 rewires it onto these rows, and the
-    // owning exhaustive binding of `RelationKind` (I-REG-2) is S6 γ #8830's.
+    // relation_signatures until S9 λ #8741 rewires it onto these rows. The
+    // owning exhaustive binding of `RelationKind` (I-REG-2) is reify-constraints'
+    // `relate_solve::residual_dispatch` (bound by S6 γ #8830).
     // Every arg slot is `Any`: operand policy is not encoded in the row.
     //
     // tangent is ARTIFACT: the design doc rules only the 2-operand
