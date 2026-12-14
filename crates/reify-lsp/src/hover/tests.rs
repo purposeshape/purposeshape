@@ -1,6 +1,6 @@
 use super::*;
 use crate::convert::offset_to_position;
-use crate::test_fixtures::occurrences;
+use crate::test_fixtures::{NAMED_DECL_SNIPPETS, occurrences};
 use tower_lsp::lsp_types::Url;
 
 fn test_uri() -> Url {
@@ -9,7 +9,12 @@ fn test_uri() -> Url {
 
 /// Helper: compute hover and extract the markdown text from the result.
 fn hover_markdown(source: &str, position: Position) -> Option<String> {
-    let hover = compute_hover(source, &test_uri(), position)?;
+    hover_markdown_at(source, &test_uri(), position)
+}
+
+/// [`hover_markdown`] for a source opened under `uri`.
+fn hover_markdown_at(source: &str, uri: &Url, position: Position) -> Option<String> {
+    let hover = compute_hover(source, uri, position)?;
     match hover.contents {
         tower_lsp::lsp_types::HoverContents::Markup(markup) => Some(markup.value),
         _ => None,
@@ -1630,4 +1635,107 @@ fn hover_markdown_of_every_existing_symbol_class_is_pinned() {
             "hover markdown for the {label} row"
         );
     }
+}
+
+// --- task #8773: hover on every named declaration kind ---
+
+/// The position of the middle byte of the `name` token starting at
+/// `name_offset`. The midpoint rather than `name_offset + 1`, so a
+/// one-character name such as `structure S` still resolves.
+fn name_midpoint(source: &str, name_offset: usize, name: &str) -> Position {
+    offset_to_position(source, (name_offset + name.len() / 2) as u32)
+}
+
+/// Every named declaration kind renders a hover on its name, headed by a
+/// signature block that names it. A new `NAMED_DECL_SNIPPETS` row with no
+/// hover reds here.
+#[test]
+fn hover_renders_every_named_decl_snippet() {
+    for (source, name) in NAMED_DECL_SNIPPETS {
+        let name_offset = source
+            .find(name)
+            .unwrap_or_else(|| panic!("snippet must contain {name:?}: {source}"));
+        let md = hover_markdown(source, name_midpoint(source, name_offset, name))
+            .unwrap_or_else(|| panic!("hover on {name:?} returned None for: {source}"));
+        let header = md
+            .strip_prefix("```reify\n")
+            .and_then(|rest| rest.lines().next())
+            .unwrap_or_else(|| {
+                panic!("hover on {name:?} must open with a reify signature block, got {md:?}")
+            });
+        assert!(
+            header.contains(name),
+            "the signature line {header:?} must name {name:?} for: {source}"
+        );
+    }
+}
+
+/// PRD S27 B1: hover renders the field def, purpose, constraint def and joint
+/// declared in the tooling-front-end hover fixture.
+#[test]
+fn hover_on_each_kind_in_the_hover_decl_kinds_fixture() {
+    const HOVER_DECL_KINDS: &str =
+        include_str!("../../../../tests/prd-gate/fixtures/tooling_fe_hover_decl_kinds.ri");
+    let uri = Url::parse("file:///tooling_fe_hover_decl_kinds.ri").unwrap();
+    let rows = [
+        (
+            "field def ",
+            "heat",
+            "```reify\nfield def heat : Real -> Real\n```",
+        ),
+        (
+            "purpose ",
+            "lightweight",
+            "```reify\npurpose lightweight(subject: Structure)\n```",
+        ),
+        (
+            "constraint def ",
+            "Positive",
+            "```reify\nconstraint def Positive\n```\n\n1 params, 1 predicates",
+        ),
+        (
+            "joint ",
+            "pin_joint",
+            "```reify\njoint pin_joint(c: Point3<Length>, d: Point3<Length>) with orientation: Orientation\n```",
+        ),
+    ];
+    for (keyword, name, expected) in rows {
+        let name_offset = HOVER_DECL_KINDS
+            .find(&format!("{keyword}{name}"))
+            .unwrap_or_else(|| panic!("the fixture must declare `{keyword}{name}`"))
+            + keyword.len();
+        let position = name_midpoint(HOVER_DECL_KINDS, name_offset, name);
+        assert_eq!(
+            hover_markdown_at(HOVER_DECL_KINDS, &uri, position).as_deref(),
+            Some(expected),
+            "hover on {name:?} in the fixture"
+        );
+    }
+}
+
+/// A joint's doc comment is appended below its signature, as the fn arm does.
+#[test]
+fn hover_on_documented_joint_appends_doc() {
+    let source = "/// A ball joint.\njoint ball(c: Point, d: Point) with orientation: Orientation = coincident(c, d)";
+    let name_offset = source.find("joint ball").unwrap() + "joint ".len();
+    assert_eq!(
+        hover_markdown(source, name_midpoint(source, name_offset, "ball")).as_deref(),
+        Some(
+            "```reify\njoint ball(c: Point, d: Point) with orientation: Orientation\n```\n\nA ball joint."
+        )
+    );
+}
+
+/// A joint with more than one DOF field renders them as a braced record.
+#[test]
+fn hover_on_record_form_joint_renders_braced_dof_list() {
+    let source =
+        "joint cylindrical(a: Axis, b: Axis) with { angle: Angle, travel: Length } = coaxial(a, b)";
+    let name_offset = source.find("cylindrical").unwrap();
+    assert_eq!(
+        hover_markdown(source, name_midpoint(source, name_offset, "cylindrical")).as_deref(),
+        Some(
+            "```reify\njoint cylindrical(a: Axis, b: Axis) with { angle: Angle, travel: Length }\n```"
+        )
+    );
 }
