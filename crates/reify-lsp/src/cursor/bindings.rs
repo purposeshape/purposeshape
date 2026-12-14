@@ -78,6 +78,8 @@ pub(crate) struct Binding<'a> {
     pub(crate) member: Option<&'a MemberDecl>,
     /// The binder's written type, when it has one.
     pub(crate) annotation: Option<&'a TypeExpr>,
+    /// The declaring member's doc comment, when it has one.
+    pub(crate) doc: Option<&'a str>,
 }
 
 /// The stretch of source one binding model resolves names in: an entity or
@@ -243,6 +245,7 @@ impl<'a> BindingUnit<'a> {
             owner,
             member: None,
             annotation,
+            doc: None,
         };
         let mut out = Vec::new();
         match self.body {
@@ -390,6 +393,7 @@ fn collect_expr_binders<'a>(
             owner,
             member: None,
             annotation: binder.annotation,
+            doc: None,
         });
     }
     expr.for_each_child(&mut |child| collect_expr_binders(child, name, source, inner, owner, out));
@@ -567,6 +571,7 @@ fn collect_bindings_in_scope<'a>(
             owner,
             member: Some(member),
             annotation: declared.annotation,
+            doc: declared.doc,
         };
         if declared.is_param {
             out.push(binding);
@@ -588,6 +593,7 @@ struct MemberBinding<'a> {
     kind: BindingKind,
     site: SourceSpan,
     annotation: Option<&'a TypeExpr>,
+    doc: Option<&'a str>,
     /// Params register before every other binding of their scope.
     is_param: bool,
 }
@@ -595,12 +601,13 @@ struct MemberBinding<'a> {
 /// The value binding `member` declares, or `None` for a member that declares
 /// none.
 fn member_binding(member: &MemberDecl) -> Option<MemberBinding<'_>> {
-    let (name, kind, site, annotation, is_param) = match member {
+    let (name, kind, site, annotation, doc, is_param) = match member {
         MemberDecl::Param(p) => (
             &p.name,
             classify_auto(p.default.as_ref(), BindingKind::Param),
             p.span,
             p.type_expr.as_ref(),
+            p.doc.as_deref(),
             true,
         ),
         MemberDecl::Let(l) => (
@@ -608,10 +615,11 @@ fn member_binding(member: &MemberDecl) -> Option<MemberBinding<'_>> {
             classify_auto(Some(&l.value), BindingKind::Let),
             l.span,
             l.type_expr.as_ref(),
+            l.doc.as_deref(),
             false,
         ),
-        MemberDecl::Sub(s) => (&s.name, BindingKind::Sub, s.span, None, false),
-        MemberDecl::Port(p) => (&p.name, BindingKind::Port, p.span, None, false),
+        MemberDecl::Sub(s) => (&s.name, BindingKind::Sub, s.span, None, None, false),
+        MemberDecl::Port(p) => (&p.name, BindingKind::Port, p.span, None, None, false),
         MemberDecl::Constraint(_)
         | MemberDecl::ConstraintInst(_)
         | MemberDecl::Minimize(_)
@@ -634,6 +642,7 @@ fn member_binding(member: &MemberDecl) -> Option<MemberBinding<'_>> {
         kind,
         site,
         annotation,
+        doc,
         is_param,
     })
 }

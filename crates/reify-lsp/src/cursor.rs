@@ -393,7 +393,7 @@ fn recovery_tail<'a>(
 /// ordinary identifier everywhere else (`sub chain = Pipe()`). A half-typed
 /// statement (`chain a ->`) lowers to no chain, so it is not the keyword until
 /// it parses.
-pub(crate) fn is_keyword_use(parsed: &ParsedModule, word: &str, start: usize) -> bool {
+fn is_keyword_use(parsed: &ParsedModule, word: &str, start: usize) -> bool {
     match word {
         "chain" => chain_statement_starts_at(parsed, start),
         _ => true,

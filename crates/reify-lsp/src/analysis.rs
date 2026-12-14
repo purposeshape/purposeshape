@@ -3,27 +3,19 @@ use std::sync::Arc;
 use reify_compiler::{CompiledModule, CompiledTypeAlias, CompiledUnit, EntityKind, ValueCellKind};
 use reify_constraints::SimpleConstraintChecker;
 use reify_eval::CheckResult;
-use reify_ast::{Declaration, ParsedModule, find_named_member_span};
-use reify_core::{ModulePath, SourceSpan, Type, ValueCellId};
+use reify_ast::ParsedModule;
+use reify_core::{ModulePath, Type, ValueCellId};
 use reify_ir::Value;
 use tower_lsp::lsp_types::Url;
 
 use crate::decl_oracle::{innermost_member_scope_at, module_name_from_uri};
 
-/// Information about a member declaration (param, let, or auto).
-pub struct MemberInfo<'a> {
-    /// The member name.
-    pub name: &'a str,
+/// The compiled value cell of an entity member: its kind and resolved type.
+pub struct ValueCellInfo<'a> {
     /// Whether this is a Param, Let, or Auto.
     pub kind: ValueCellKind,
     /// The resolved type from the compiled module.
     pub cell_type: &'a Type,
-    /// Source span from the parsed module (accurate tree-sitter byte offsets).
-    pub span: SourceSpan,
-    /// Doc comment text from the parsed AST, if present.
-    pub doc: Option<&'a str>,
-    /// The name of the owning structure/occurrence declaration.
-    pub decl_name: &'a str,
 }
 
 /// Summary of a top-level entity declaration (structure or occurrence) with member counts.
@@ -171,88 +163,29 @@ impl AnalysisContext {
         }
     }
 
-    /// Find a member declaration by name, returning combined info from
-    /// parsed (span) and compiled (kind, type) modules.
+    /// The compiled value cell of `member` in the template named `owner`.
     ///
-    /// When `enclosing_decl` is `Some`, only the named declaration is searched.
-    /// When `None`, returns the first match across all declarations.
+    /// The compiler separates members into two collections: the template's
+    /// `value_cells` (top-level params, lets and autos) and its
+    /// `guarded_groups` (members declared inside `where cond { ... } else
+    /// { ... }` blocks, flattened with parent-guard pointers, so a flat walk
+    /// visits every nesting depth). Both are searched.
     ///
-    /// Returns `None` if no value cell with that name exists.
-    pub fn find_member_decl(
-        &self,
-        name: &str,
-        enclosing_decl: Option<&str>,
-    ) -> Option<MemberInfo<'_>> {
-        // Get the span, doc, and owning declaration name from the parsed module
-        let (span, doc, decl_name) = self.find_parsed_member_span_and_doc(name, enclosing_decl)?;
-
-        // Find type info from the compiled module, scoped to the same declaration.
-        //
-        // The compiler separates members into two collections:
-        //   - template.value_cells: top-level params, lets, and autos
-        //   - template.guarded_groups: members declared inside
-        //     `where cond { ... } else { ... }` blocks
-        //
-        // Both must be searched to get complete coverage regardless of
-        // where a member appears syntactically.
-        for template in &self.compiled.templates {
-            if template.name != decl_name {
-                continue;
-            }
-            for vc in &template.value_cells {
-                if vc.id.member == name {
-                    return Some(MemberInfo {
-                        name: &vc.id.member,
-                        kind: vc.kind,
-                        cell_type: &vc.cell_type,
-                        span,
-                        doc,
-                        decl_name,
-                    });
-                }
-            }
-            // The compiler flattens nested `where` blocks into a flat
-            // Vec<CompiledGuardedGroup> using parent_guard pointers for nesting
-            // relationships, so flat iteration here correctly visits all guarded
-            // members regardless of source-level nesting depth.
-            for group in &template.guarded_groups {
-                for vc in group.members.iter().chain(group.else_members.iter()) {
-                    if vc.id.member == name {
-                        return Some(MemberInfo {
-                            name: &vc.id.member,
-                            kind: vc.kind,
-                            cell_type: &vc.cell_type,
-                            span,
-                            doc,
-                            decl_name,
-                        });
-                    }
-                }
-            }
-        }
-
-        None
-    }
-
-    /// Find the source span, doc comment, and owning declaration name for a
-    /// named member in the parsed module.
-    ///
-    /// When `enclosing_decl` is `Some`, only the member scope owned by the
-    /// entity of that name is searched; otherwise every member scope is
-    /// searched in order.
-    fn find_parsed_member_span_and_doc(
-        &self,
-        name: &str,
-        enclosing_decl: Option<&str>,
-    ) -> Option<(SourceSpan, Option<&str>, &str)> {
-        self.parsed
-            .declarations
+    /// Returns `None` if no such template or value cell exists.
+    pub fn value_cell(&self, owner: &str, member: &str) -> Option<ValueCellInfo<'_>> {
+        let template = self.compiled.templates.iter().find(|t| t.name == owner)?;
+        let guarded = template
+            .guarded_groups
             .iter()
-            .flat_map(Declaration::member_scopes)
-            .filter(|scope| enclosing_decl.is_none_or(|target| scope.owner == target))
-            .find_map(|scope| {
-                find_named_member_span(scope.members, name)
-                    .map(|info| (info.span, info.doc, scope.owner))
+            .flat_map(|group| group.members.iter().chain(group.else_members.iter()));
+        template
+            .value_cells
+            .iter()
+            .chain(guarded)
+            .find(|vc| vc.id.member == member)
+            .map(|vc| ValueCellInfo {
+                kind: vc.kind,
+                cell_type: &vc.cell_type,
             })
     }
 
@@ -412,8 +345,7 @@ impl AnalysisContext {
     /// Synthesise the union type for a match-arm cluster member named `name`.
     ///
     /// When `enclosing_decl` is `Some`, only the named template is searched;
-    /// when `None`, returns the first match across all templates (mirrors the
-    /// scoping contract of [`AnalysisContext::find_member_decl`]).
+    /// when `None`, returns the first match across all templates.
     ///
     /// A cluster member's union is a freshly-built `Type::Union(arms[].arm_type.clone())`
     /// with no home in the compiled module, so it is returned by value rather
@@ -424,10 +356,9 @@ impl AnalysisContext {
     /// - `enclosing_decl` is `Some` but the named template doesn't exist, or
     /// - no group with the given `name` is present in `match_arm_groups`.
     ///
-    /// This is the fallback used by `compute_hover_in_context` after
-    /// `find_member_decl` misses — cluster subs live in `sub_components`, not
-    /// `value_cells`/`guarded_groups`, so `find_member_decl` always misses them
-    /// (task #3567).
+    /// Hover renders a `sub` binding through this: cluster subs live in
+    /// `sub_components`, not `value_cells`/`guarded_groups`, so
+    /// [`AnalysisContext::value_cell`] never finds them (task #3567).
     pub fn find_match_arm_group_union(
         &self,
         name: &str,
@@ -515,6 +446,7 @@ pub fn format_value(value: &Value) -> String {
 mod tests {
     use super::*;
     use crate::test_fixtures::test_uri;
+    use reify_ast::find_named_member_span;
     use reify_core::{DiagnosticCode, DimensionVector, Severity};
     use tower_lsp::lsp_types::Url;
 
