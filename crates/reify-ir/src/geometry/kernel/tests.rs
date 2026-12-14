@@ -391,6 +391,93 @@ fn geometry_kernel_execute_with_history_default_returns_none_for_sweep_loft_ops(
     assert_eq!(history, AttributeHistory::None);
 }
 
+/// Overrides only `execute` and `execute_with_history`, answering each with a
+/// different handle, so a controlled default that reached `execute` directly
+/// would be told apart from one that forwards to `execute_with_history`.
+struct HistoryOnlyKernel;
+
+impl HistoryOnlyKernel {
+    const HISTORY_HANDLE: GeometryHandleId = GeometryHandleId(42);
+
+    fn history() -> AttributeHistory {
+        AttributeHistory::Extrude(crate::geometry::naming::SweepOpHistoryRecords::default())
+    }
+}
+
+impl GeometryKernel for HistoryOnlyKernel {
+    fn execute(&mut self, _op: &GeometryOp) -> Result<GeometryHandle, GeometryError> {
+        Ok(GeometryHandle {
+            id: GeometryHandleId(1),
+            repr: Some(BRepKind::Solid),
+        })
+    }
+
+    fn execute_with_history(
+        &mut self,
+        _op: &GeometryOp,
+    ) -> Result<(GeometryHandle, AttributeHistory), GeometryError> {
+        Ok((
+            GeometryHandle {
+                id: Self::HISTORY_HANDLE,
+                repr: Some(BRepKind::Solid),
+            },
+            Self::history(),
+        ))
+    }
+
+    fn query(&self, _q: &GeometryQuery) -> Result<Value, QueryError> {
+        Err(QueryError::QueryFailed("not used by this test".into()))
+    }
+
+    fn export(
+        &self,
+        _h: GeometryHandleId,
+        _f: ExportFormat,
+        _w: &mut dyn std::io::Write,
+    ) -> Result<(), ExportError> {
+        Err(ExportError::FormatError("not used by this test".into()))
+    }
+
+    fn tessellate(&self, _h: GeometryHandleId, _t: f64) -> Result<Mesh, TessError> {
+        Err(TessError::TessellationFailed(
+            "not used by this test".into(),
+        ))
+    }
+}
+
+#[test]
+fn execute_with_history_controlled_default_answers_as_execute_with_history() {
+    let mut kernel = HistoryOnlyKernel;
+    let op = GeometryOp::Sphere {
+        radius: Value::Real(1.0),
+    };
+
+    let (handle, history) = kernel
+        .execute_with_history_controlled(&op, &crate::OpControl::new())
+        .expect("the default must answer what execute_with_history does");
+
+    assert_eq!(handle.id, HistoryOnlyKernel::HISTORY_HANDLE);
+    assert_eq!(handle.repr, Some(BRepKind::Solid));
+    assert_eq!(history, HistoryOnlyKernel::history());
+}
+
+#[test]
+fn execute_with_history_controlled_default_does_not_itself_refuse_a_cancelled_control() {
+    let mut kernel = HistoryOnlyKernel;
+    let op = GeometryOp::Sphere {
+        radius: Value::Real(1.0),
+    };
+    let cancelled = crate::OpControl::new();
+    cancelled.cancel.cancel();
+
+    let (handle, history) = kernel
+        .execute_with_history_controlled(&op, &cancelled)
+        .expect("refusing a cancelled control is the kernel's or the caller's job, not the default's");
+
+    assert_eq!(handle.id, HistoryOnlyKernel::HISTORY_HANDLE);
+    assert_eq!(history, HistoryOnlyKernel::history());
+}
+
 /// Minimal `GeometryKernel` impl that uses every default trait method.
 /// Used by `geometry_kernel_default_attribute_hook_returns_none` to pin the
 /// PRD line 70 contract that "Fidget/OpenVDB don't implement

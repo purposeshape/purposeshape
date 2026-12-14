@@ -16,75 +16,33 @@ use std::mem::discriminant;
 
 use reify_ir::{
     AttributeHistory, GeometryError, GeometryHandle, GeometryHandleId, GeometryOp, GeometryQuery,
-    OpControl, Value,
+    OpControl,
 };
 use reify_kernel_occt::{
     BooleanParallelism, BreakProbe, OcctKernel, boolean_pass_count, reset_boolean_pass_count,
     with_boolean_parallelism,
 };
 
-const PLATE_SIDE: f64 = 0.2;
-const PLATE_THICKNESS: f64 = 0.005;
-const HOLE_RADIUS: f64 = 0.003;
-/// Keeps neighbouring holes apart (pitch > hole diameter).
-const HOLE_PITCH: f64 = 0.015;
-/// 8 x 8 = 64 holes.
-const HOLES_PER_SIDE: usize = 8;
+use crate::perforated_plate;
 
-fn plate(kernel: &mut OcctKernel) -> GeometryHandleId {
-    kernel
-        .execute(&GeometryOp::Box {
-            size_x: Value::Real(PLATE_SIDE),
-            size_y: Value::Real(PLATE_SIDE),
-            size_z: Value::Real(PLATE_THICKNESS),
-        })
-        .expect("plate box must succeed")
-        .id
-}
-
-/// The first hole of the grid: a plate-piercing cylinder at the grid corner.
-fn corner_hole(kernel: &mut OcctKernel) -> GeometryHandleId {
-    let cylinder = kernel
-        .execute(&GeometryOp::Cylinder {
-            radius: Value::Real(HOLE_RADIUS),
-            height: Value::Real(2.0 * PLATE_THICKNESS),
-        })
-        .expect("hole cylinder must succeed")
-        .id;
-    let grid_origin = -(HOLES_PER_SIDE as f64 - 1.0) * HOLE_PITCH / 2.0;
-    kernel
-        .execute(&GeometryOp::Translate {
-            target: cylinder,
-            dx: grid_origin,
-            dy: grid_origin,
-            dz: -PLATE_THICKNESS,
-        })
-        .expect("hole translate must succeed")
-        .id
-}
-
-/// The pattern that fuses the grid of holes in one boolean pass.
-fn hole_grid_op(first_hole: GeometryHandleId) -> GeometryOp {
-    GeometryOp::LinearPattern2D {
-        target: first_hole,
-        direction1: [1.0, 0.0, 0.0],
-        count1: HOLES_PER_SIDE,
-        spacing1: Value::Real(HOLE_PITCH),
-        direction2: [0.0, 1.0, 0.0],
-        count2: HOLES_PER_SIDE,
-        spacing2: Value::Real(HOLE_PITCH),
+/// Runs fixture ops on `kernel`, uncontrolled.
+fn on(kernel: &mut OcctKernel) -> impl FnMut(&GeometryOp) -> GeometryHandleId + '_ {
+    move |op| {
+        kernel
+            .execute(op)
+            .unwrap_or_else(|e| panic!("fixture op {op:?} must succeed: {e:?}"))
+            .id
     }
 }
 
-/// The plate minus its grid of disjoint holes, as an op on `kernel`.
+/// The plate minus its grid of holes, as an op on `kernel`.
 fn perforation(kernel: &mut OcctKernel) -> GeometryOp {
-    let left = plate(kernel);
-    let first_hole = corner_hole(kernel);
-    let right = kernel
-        .execute(&hole_grid_op(first_hole))
-        .expect("hole grid pattern must succeed")
-        .id;
-    GeometryOp::Difference { left, right }
+    perforated_plate::perforation(&mut on(kernel))
+}
+
+/// The pattern fusing the grid of holes, as an op on `kernel`.
+fn hole_grid(kernel: &mut OcctKernel) -> GeometryOp {
+    perforated_plate::hole_grid(&mut on(kernel))
 }
 
 fn volume(kernel: &OcctKernel, shape: &GeometryHandle) -> f64 {
@@ -163,12 +121,12 @@ fn a_live_control_publishes_progress_and_returns_the_uncontrolled_result() {
 fn controlled_pattern_op_is_refused_when_cancelled() {
     serially(|| {
         let mut kernel = OcctKernel::new();
-        let first_hole = corner_hole(&mut kernel);
+        let pattern = hole_grid(&mut kernel);
         let control = OpControl::new();
         control.cancel.cancel();
         reset_boolean_pass_count();
 
-        let outcome = kernel.execute_with_history_controlled(&hole_grid_op(first_hole), &control);
+        let outcome = kernel.execute_with_history_controlled(&pattern, &control);
 
         assert!(
             matches!(outcome, Err(GeometryError::Cancelled)),
@@ -250,10 +208,10 @@ fn mid_build_cancel_is_cancelled_in_parallel_mode() {
 fn pattern_build_cancels_mid_fuse() {
     serially(|| {
         let mut kernel = OcctKernel::new();
-        let first_hole = corner_hole(&mut kernel);
+        let pattern = hole_grid(&mut kernel);
 
         let (outcome, _) = kernel.execute_with_history_probed(
-            &hole_grid_op(first_hole),
+            &pattern,
             &OpControl::new(),
             BreakProbe::CancelAfterPolls(1),
         );

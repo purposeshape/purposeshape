@@ -18,7 +18,7 @@ use reify_ir::{
     ElementOrderTag, ExportError, ExportFormat, ExportOptions, ExportWarning, FeatureId,
     GeometryError, GeometryHandle, GeometryHandleId, GeometryKernel, GeometryOp, GeometryQuery,
     ImplicitOptions, KernelAttributeHook, KernelAttributeOutcome, Mesh, MeshIngest, MultiBody,
-    OpHistory, OptionedExport, QueryError, SampledField, ShapeRelease, TessError, TessellatedBody,
+    OpControl, OpHistory, OptionedExport, QueryError, SampledField, ShapeRelease, TessError, TessellatedBody,
     TopologyAttributeTable, TopologyExtraction, TopologyTessellation, Value, VolumeConnectivity,
     VolumeMesh, VolumeMeshing, VoxelResolution, VoxelSurfacing, Voxelization,
 };
@@ -93,6 +93,14 @@ impl GeometryKernel for RecordingKernel {
         op: &GeometryOp,
     ) -> Result<(GeometryHandle, AttributeHistory), GeometryError> {
         <Self as OpHistory>::execute_with_history(self, op)
+    }
+
+    fn execute_with_history_controlled(
+        &mut self,
+        op: &GeometryOp,
+        control: &OpControl,
+    ) -> Result<(GeometryHandle, AttributeHistory), GeometryError> {
+        <Self as OpHistory>::execute_with_history_controlled(self, op, control)
     }
 
     fn reset(&mut self) {
@@ -347,6 +355,18 @@ impl OpHistory for RecordingKernel {
     ) -> Result<(GeometryHandle, AttributeHistory), GeometryError> {
         self.record("execute_with_history");
         Err(Self::echoed("execute_with_history", op))
+    }
+
+    fn execute_with_history_controlled(
+        &mut self,
+        op: &GeometryOp,
+        control: &OpControl,
+    ) -> Result<(GeometryHandle, AttributeHistory), GeometryError> {
+        self.record("execute_with_history_controlled");
+        Err(Self::echoed(
+            "execute_with_history_controlled",
+            &(op, control.is_cancelled()),
+        ))
     }
 }
 
@@ -609,12 +629,19 @@ fn call_every_method(k: &mut dyn GeometryKernel) -> Vec<(&'static str, String)> 
     let grid = DenseSdfGrid::from_fn([2, 3, 4], [0.0; 3], 1e-3, |p| p[0])
         .expect("a 2x3x4 grid of finite samples is valid");
     let implicit_options = ImplicitOptions::new(1e-3, 2).expect("h = 1 mm, band 2 is valid");
+    // Cancelled, so a forward that substitutes a fresh control answers differently.
+    let control = OpControl::new();
+    control.cancel.cancel();
 
     let mut calls: Vec<(&'static str, String)> = Vec::new();
     calls.push(("execute", format!("{:?}", k.execute(&op))));
     calls.push((
         "execute_with_history",
         format!("{:?}", k.execute_with_history(&op)),
+    ));
+    calls.push((
+        "execute_with_history_controlled",
+        format!("{:?}", k.execute_with_history_controlled(&op, &control)),
     ));
     k.reset();
     calls.push(("reset", "()".to_string()));
@@ -939,6 +966,7 @@ fn observing_kernel_with_every_hook_set_forwards_every_method() {
         vec![
             ("on_execute", direct_answer("execute")),
             ("on_execute", direct_answer("execute_with_history")),
+            ("on_execute", direct_answer("execute_with_history_controlled")),
             ("on_export", "Ok(())".to_string()),
             ("on_export", "Ok(())".to_string()),
             ("on_tessellate", direct_answer("tessellate")),
