@@ -40,6 +40,18 @@ impl Partition {
     pub(crate) fn is_exact(&self) -> bool {
         self.overlapping.is_empty() && self.missing.is_empty() && self.stale.is_empty()
     }
+
+    /// `Ok` when the partition is exact; otherwise the domain error `err`
+    /// builds from the `overlapping`, `missing` and `stale` lists.
+    pub(crate) fn exact_or<E>(
+        self,
+        err: impl FnOnce(Vec<String>, Vec<String>, Vec<String>) -> E,
+    ) -> Result<(), E> {
+        if self.is_exact() {
+            return Ok(());
+        }
+        Err(err(self.overlapping, self.missing, self.stale))
+    }
 }
 
 /// Writes each non-empty offender list as ` {label}: [a, b];`, in order.
@@ -101,6 +113,23 @@ mod tests {
         assert_eq!(partition.overlapping, names(&["a", "b"]));
         assert_eq!(partition.missing, names(&["c", "d"]));
         assert_eq!(partition.stale, names(&["x", "y"]));
+    }
+
+    // ── Partition::exact_or() ────────────────────────────────────────────
+
+    #[test]
+    fn an_exact_partition_builds_no_error() {
+        let partition = Partition::of(["a", "b"], &["a", "b"]);
+        let result: Result<(), ()> = partition.exact_or(|_, _, _| panic!("no error expected"));
+        assert_eq!(result, Ok(()));
+    }
+
+    #[test]
+    fn an_inexact_partition_hands_its_lists_to_the_error_builder() {
+        let partition = Partition::of(["a", "a", "x"], &["a", "m"]);
+        let result =
+            partition.exact_or(|overlapping, missing, stale| (overlapping, missing, stale));
+        assert_eq!(result, Err((names(&["a"]), names(&["m"]), names(&["x"]))));
     }
 
     // ── write_offenders() ────────────────────────────────────────────────
