@@ -51,22 +51,6 @@ use reify_ir::{CompiledExpr, CompiledExprKind, Value, ValueMap};
 
 use crate::DefEnv;
 
-/// Build a `HashMap<String, &CompiledTrait>` from an ordered sequence of
-/// trait definitions.
-///
-/// Callers should pass prelude-module traits first, then module-level traits,
-/// so that module traits shadow same-named prelude traits (last-write wins).
-/// This matches the canonical pattern in `engine_constraints.rs:1504-1511`.
-///
-/// NOTE: `engine_constraints.rs` also builds an equivalent registry inline.
-/// Updating that site to call this helper is a cross-file refactor deferred
-/// to a follow-up (that file is not in this task's scope).
-pub(crate) fn build_trait_registry<'a>(
-    all_trait_defs: impl Iterator<Item = &'a CompiledTrait>,
-) -> HashMap<String, &'a CompiledTrait> {
-    all_trait_defs.map(|t| (t.name.clone(), t)).collect()
-}
-
 /// Build a single entity-reference element for a structural-query list.
 ///
 /// Returns `CompiledExpr::literal(Value::String(entity_path),
@@ -534,7 +518,7 @@ pub(crate) fn apply_cost_aggregation(
 /// - `engine_constraints.rs` (ε, task 3992): produces per-constraint expanded
 ///   copies for dispatch without mutating the compiled module.
 ///
-/// Callers hold a pre-built `trait_registry` (from `build_trait_registry`) and
+/// Callers hold a pre-built `trait_registry` (from [`crate::trait_registry`]) and
 /// pass `max_nodes` as a per-call value (not a shared counter), so each
 /// constraint gets its own fresh budget rather than inheriting exhaustion from a
 /// prior iteration.

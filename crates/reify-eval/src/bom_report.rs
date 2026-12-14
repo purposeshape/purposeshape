@@ -7,7 +7,8 @@
 //! filters each sub by **trait conformance only** (NOT `EntityKind::Occurrence`),
 //! because canonical cost line items are `structure def`s conforming to
 //! `Costed : Buy`, not occurrences. Each sub is classified into at most one
-//! lifecycle bucket via [`crate::tolerance_combine::conforms_to_trait`]:
+//! lifecycle bucket via [`crate::TraitRegistry::conforms`], against the
+//! stdlib's own `Buy` / `Discard` / `Input`:
 //!
 //!   * `Buy`      → a [`BomLine`] (cost); its `line_cost` rolls into the total.
 //!   * `Discard`  → a [`WasteEntry`].
@@ -21,8 +22,7 @@ use reify_compiler::CompiledModule;
 use reify_core::{DimensionVector, ValueCellId};
 use reify_ir::{PersistentMap, Value, ValueMap};
 
-use crate::Engine;
-use crate::tolerance_combine::conforms_to_trait;
+use crate::{Engine, StdlibTrait};
 
 /// One purchased / costed line item in the Bill of Materials (a `Buy`-conforming
 /// sub instance — e.g. via `Costed : Buy`).
@@ -147,13 +147,13 @@ impl Engine {
     /// `engine.eval(module)` — the rollup is kernel-free (lifecycle cells
     /// populate under plain eval; no geometry realization is required).
     pub fn build_bom_report(&self, module: &CompiledModule, values: &ValueMap) -> BomReport {
-        // The environment's bound traits, so the std.io refinement lattice
+        // The environment's trait registry, so the std.io refinement lattice
         // (Costed:Buy:Source, Discard:Sink, Input:Source) and any imported
         // refinement of it are visible: the io traits live in the prelude.
         // Mirrors `build_outputs_with_result`.
         let env_scope = self.env_of(module);
         let env = env_scope.env();
-        let bound_traits: Vec<reify_compiler::CompiledTrait> = env.traits().cloned().collect();
+        let traits = crate::trait_registry(&env);
 
         let mut report = BomReport::default();
 
@@ -170,9 +170,9 @@ impl Engine {
                 // The io lattice makes Buy / Discard / Input mutually exclusive;
                 // the `else if` dispatch below keeps a single sub from
                 // double-counting even for an exotic user lattice.
-                let is_buy = conforms_to_trait(bounds, &bound_traits, "Buy");
-                let is_discard = conforms_to_trait(bounds, &bound_traits, "Discard");
-                let is_input = conforms_to_trait(bounds, &bound_traits, "Input");
+                let is_buy = traits.conforms(bounds, StdlibTrait::Buy);
+                let is_discard = traits.conforms(bounds, StdlibTrait::Discard);
+                let is_input = traits.conforms(bounds, StdlibTrait::Input);
 
                 // Collection subs (`sub items : List<T>`) do NOT elaborate to a
                 // single `StructureInstance` at `ValueCellId(owner, sub)` — their
