@@ -382,7 +382,8 @@ matters because the outage that motivated 7139 produced three escalations
 (esc-7042-2, esc-6315-2, esc-6120-5) that all misattributed it to stale
 `metadata.files` or the `done_provenance` ancestor check. A real P5 refusal
 exits with the High COUNT and says `pre-done gate:` — an infrastructure
-refusal exits `125` and leads with one of the tokens above.
+refusal exits `125` and carries one of the tokens above, right after the
+freshness posture line.
 
 `REIFY_AUDIT_FRESHNESS_STRICT` and `REIFY_AUDIT_PREDONE_WARN_ONLY` gate
 DIFFERENT things and are not substitutes: the former is binary-freshness
@@ -397,9 +398,11 @@ a refusal's echo; like any rc-0 stderr, neither reaches the MCP caller on a
 passing flip. `scripts/deploy-reify-audit-predone-hook.sh`'s step-6 probe
 runs the wrapper with each knob exactly as `fused-memory.service`'s
 Environment property (unit plus drop-ins) sets it, never with the deploying
-shell's value, so the two lines it quotes are the live hook's postures: it is
-where to confirm the break-glass is armed or disarmed after a unit edit
-(docs/architecture-audit/f-infra-design.md §11.1.4 step 3).
+shell's value, so the two lines it quotes are the live hook's postures as set
+in the unit or its drop-ins (an `EnvironmentFile=` or user-manager assignment,
+such as `systemctl --user set-environment` or environment.d, is not
+reflected): it is where to confirm the break-glass is armed or disarmed after
+a unit edit (docs/architecture-audit/f-infra-design.md §11.1.4 step 3).
 
 **Never refuses on incomplete evidence.** Every git leg fail-safes to
 `false`/empty, which on this path would converge on a blocking `High`, so four
