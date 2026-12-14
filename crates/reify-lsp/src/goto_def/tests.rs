@@ -2,6 +2,7 @@ use super::*;
 use crate::cursor::{CursorTarget, resolve_cursor};
 use crate::decl_oracle::name_token_span;
 use crate::test_fixtures::test_uri;
+use reify_ast::find_named_member_span;
 use tower_lsp::lsp_types::Url;
 
 /// Test helper: return the UTF-16 code unit count of the Nth line of `source`.
@@ -516,14 +517,14 @@ fn parse_clean(source: &str) -> reify_ast::ParsedModule {
 
 #[test]
 fn goto_def_cursor_on_declaration_name_beats_same_named_member() {
-    // ORDERING PIN for Phase A's placement BEFORE both member phases.
+    // ORDERING PIN: a declaration's own name token is classified before any
+    // binding.
     //
     // `Bar` holds a member pathologically named `Foo` — the same name as the
     // structure declared above it. With the cursor on `structure Foo`'s own
-    // name token, Phase A answers first. Merging Phase A into Phase C, or
-    // moving it after the member phases, would let the all-declarations
-    // member fallback find `param Foo` inside `Bar` and jump THERE instead;
-    // this test is what makes that refactor red.
+    // name token, the cursor is the declaration's name; resolving the word as
+    // a value name first could find `param Foo` inside `Bar` and jump THERE
+    // instead, and this test is what makes that reordering red.
     let source = "structure Foo {\n    param x : Length = 5mm\n}\nstructure Bar {\n    param Foo : Length = 1mm\n}";
     let parsed = parse_clean(source);
 
@@ -735,10 +736,7 @@ fn goto_def_unit_suffixed_literal_does_not_resolve_to_its_unit_declaration() {
     // Fixture guard: the cursor at the suffix resolves to nothing, so the
     // None below pins the documented boundary rather than an unrelated miss.
     assert!(
-        matches!(
-            resolve_cursor(&parsed, source, suffix),
-            CursorTarget::None
-        ),
+        matches!(resolve_cursor(&parsed, source, suffix), CursorTarget::None),
         "the unit suffix must resolve to no cursor target, or this pin no \
              longer describes why the use site is unreachable"
     );
@@ -1051,7 +1049,7 @@ fn mock_resolver(
 #[test]
 fn cross_file_entity_import_resolves_to_target_structure() {
     // Main source imports 'parts.Hole' and uses it as a sub-component type.
-    let source = "import parts.Hole\nstructure Assembly {\n    sub hole = Hole\n}";
+    let source = "import parts.Hole\nstructure Assembly {\n    sub hole = Hole()\n}";
     // Target file declares 'structure Hole { ... }'
     let target_source = "structure Hole {\n    param diameter: Length = 10mm\n}";
     let target_uri = parts_uri();
@@ -1078,7 +1076,7 @@ fn cross_file_entity_import_resolves_to_target_structure() {
 fn cross_file_destructured_import_resolves_to_target_structure() {
     // Main source imports 'parts.{Bolt, Nut}', cursor on 'Bolt' in a constraint.
     let source =
-        "import parts.{Bolt, Nut}\nstructure Assembly {\n    sub b = Bolt\n    sub n = Nut\n}";
+        "import parts.{Bolt, Nut}\nstructure Assembly {\n    sub b = Bolt()\n    sub n = Nut()\n}";
     // Target file has both structures
     let target_source = "structure Bolt {\n    param length: Length = 20mm\n}\nstructure Nut {\n    param size: Length = 10mm\n}";
     let target_uri = parts_uri();
@@ -1104,7 +1102,7 @@ fn cross_file_destructured_import_resolves_to_target_structure() {
 #[test]
 fn cross_file_aliased_entity_import_resolves_to_original_name() {
     // Main source imports 'parts.Bolt as StdBolt', cursor on 'StdBolt' in code.
-    let source = "import parts.Bolt as StdBolt\nstructure Assembly {\n    sub b = StdBolt\n}";
+    let source = "import parts.Bolt as StdBolt\nstructure Assembly {\n    sub b = StdBolt()\n}";
     // Target file has 'structure Bolt { ... }' (original name)
     let target_source = "structure Bolt {\n    param length: Length = 20mm\n}";
     let target_uri = parts_uri();
@@ -1158,7 +1156,7 @@ fn cross_file_function_import_resolves_to_fn_declaration() {
 #[test]
 fn cross_file_cursor_on_import_entity_navigates_to_target() {
     // Cursor on 'Hole' within 'import parts.Hole' (on the import statement itself)
-    let source = "import parts.Hole\nstructure Assembly {\n    sub hole = Hole\n}";
+    let source = "import parts.Hole\nstructure Assembly {\n    sub hole = Hole()\n}";
     let target_source = "structure Hole {\n    param diameter: Length = 10mm\n}";
     let target_uri = parts_uri();
 
@@ -1183,7 +1181,7 @@ fn cross_file_cursor_on_import_entity_navigates_to_target() {
 #[test]
 fn cross_file_cursor_on_import_path_navigates_to_target() {
     // Cursor on 'parts' within 'import parts.Hole'
-    let source = "import parts.Hole\nstructure Assembly {\n    sub hole = Hole\n}";
+    let source = "import parts.Hole\nstructure Assembly {\n    sub hole = Hole()\n}";
     let target_source = "structure Hole {\n    param diameter: Length = 10mm\n}";
     let target_uri = parts_uri();
 
@@ -1289,7 +1287,7 @@ fn cross_file_cursor_on_destructured_import_path_navigates_to_file_start() {
 fn cross_file_sub_component_type_resolves_through_entity_import() {
     // Verify: sub-component type 'sub hole = Hole' resolves through entity import.
     // (This overlaps step-1 but explicitly verifies the sub-component pattern.)
-    let source = "import parts.Hole\nstructure Assembly {\n    sub hole = Hole\n}";
+    let source = "import parts.Hole\nstructure Assembly {\n    sub hole = Hole()\n}";
     let target_source = "structure Hole {\n    param diameter: Length = 10mm\n}";
     let target_uri = parts_uri();
 
@@ -1311,7 +1309,7 @@ fn cross_file_sub_component_type_resolves_through_entity_import() {
 #[test]
 fn cross_file_unresolvable_import_returns_none_without_panic() {
     // Verify: when the resolver returns None, we get None back with no panic.
-    let source = "import nonexistent.Foo\nstructure S {\n    sub f = Foo\n}";
+    let source = "import nonexistent.Foo\nstructure S {\n    sub f = Foo()\n}";
     let resolver = |_: &str| -> Option<(Url, String)> { None };
 
     // Cursor on 'Foo' in 'sub f = Foo'
@@ -1482,7 +1480,7 @@ fn compute_goto_definition_with_parsed_matches_wrapper() {
 /// parses internally) for an imported-entity reference.
 #[test]
 fn compute_goto_definition_cross_file_with_parsed_matches_wrapper() {
-    let source = "import parts.Hole\nstructure Assembly {\n    sub hole = Hole\n}";
+    let source = "import parts.Hole\nstructure Assembly {\n    sub hole = Hole()\n}";
     let target_source = "structure Hole {\n    param diameter: Length = 10mm\n}";
     let uri = test_uri();
     let target_uri = parts_uri();
@@ -1679,18 +1677,20 @@ fn cross_file_goto_def_resolves_the_four_newly_admitted_declaration_kinds() {
         find_declaration_in_source(DEFS, "meter", &defs_uri).is_none(),
         "the cross-file declaration locator must refuse a unit"
     );
-    // From a USE site the public entry point returns None, because
-    // `find_word_at_offset` fuses the suffix into `5meter`, which matches no
-    // import and no declaration.
+    // From a USE site the public entry point returns None, because the suffix
+    // fuses with its number into `5meter`, a quantity literal the cursor
+    // classifies as naming nothing — so no import is consulted.
     let user = "import defs.{meter}\nstructure S {\n    param x : Length = 5meter\n}";
     let suffix = user
         .rfind("meter")
         .expect("fixture uses a `5meter` literal");
-    assert_eq!(
-        find_word_at_offset(user, suffix).map(|(_, w)| w),
-        Some("5meter"),
-        "fixture guard: the suffix must still fuse, or the None below pins \
-             an unrelated miss"
+    assert!(
+        matches!(
+            resolve_cursor(&parse_clean(user), user, suffix),
+            CursorTarget::None
+        ),
+        "fixture guard: the suffix must resolve to no cursor target, or the \
+             None below pins an unrelated miss"
     );
     assert!(
         compute_goto_definition_cross_file(

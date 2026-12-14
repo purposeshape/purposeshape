@@ -44,13 +44,12 @@ pub fn lexical_context_at(source: &str, offset: usize) -> LexicalContext {
     };
     let leaves = leaves_of(tree.root_node());
 
-    if let Some(leaf) = leaves
+    if let Some(trivia) = leaves
         .iter()
         .find(|leaf| leaf.start_byte() <= offset && offset < leaf.end_byte())
+        .and_then(|leaf| trivia_of(*leaf))
     {
-        if let Some(trivia) = trivia_of(*leaf) {
-            return trivia;
-        }
+        return trivia;
     }
 
     let anchor = leaves
