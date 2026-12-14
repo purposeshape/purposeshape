@@ -325,3 +325,51 @@ fn local_result_enum_shadows_prelude_result() {
         "the shadowed PRELUDE Result's field name 'value' must no longer be accepted"
     );
 }
+
+// ── (h) S-2: a Result value whose spelled type args disagree is rejected ───
+
+/// Source for PRD `docs/prds/v0_6/generic-enum-type-arg-retention.md` S-2: a
+/// `Result<Length, String>` param `a` initialises a second param `b` declared
+/// `Result<<b_value>, String>`.
+fn result_param_from_param_source(b_value: &str) -> String {
+    format!(
+        "structure def W {{\n    param a : Result<Length, String> = Ok {{ value: 5mm }}\n    \
+         param b : Result<{b_value}, String> = a\n}}\n"
+    )
+}
+
+/// PRD §7 B3 / C-2: the ctor-conformance enum branch compares the spelled
+/// generic arguments, so a `Result<Length, String>` value at a
+/// `Result<Force, String>` param is one Error-severity `ArgTypeMismatch` on `b`.
+#[test]
+fn result_param_default_with_disagreeing_type_arg_is_arg_type_mismatch() {
+    let module = compile_source_with_stdlib(&result_param_from_param_source("Force"));
+    let mismatches: Vec<_> = module
+        .diagnostics
+        .iter()
+        .filter(|d| {
+            d.severity == Severity::Error
+                && d.code == Some(DiagnosticCode::ArgTypeMismatch)
+                && d.message.contains("argument 'b' has type")
+        })
+        .collect();
+    assert_eq!(
+        mismatches.len(),
+        1,
+        "param b : Result<Force, String> = a (a : Result<Length, String>) must be exactly one \
+         Error ArgTypeMismatch on 'b'; got diagnostics {:?}",
+        module.diagnostics
+    );
+}
+
+/// Fence for the test above: the same shape with agreeing arguments is clean.
+#[test]
+fn result_param_default_with_agreeing_type_arg_is_clean() {
+    let module = compile_source_with_stdlib(&result_param_from_param_source("Length"));
+    assert!(
+        error_codes(&module).is_empty(),
+        "param b : Result<Length, String> = a (a : Result<Length, String>) must compile with \
+         no Error diagnostic; got {:?}",
+        module.diagnostics
+    );
+}

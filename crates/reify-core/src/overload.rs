@@ -12,11 +12,13 @@
 //!
 //! # The ladder
 //!
-//! Three tiers, applied in order from narrowest to broadest:
+//! Three tiers, tried in priority order exact → head → wildcard. Tier 1 is a
+//! subset of tier 3 by construction (see below); tier 2 is NOT (see its
+//! caller contract).
 //!
 //! | Tier | Name     | Predicate                                       |
 //! |------|----------|-------------------------------------------------|
-//! | 1    | EXACT    | `param_ty == arg_ty`                            |
+//! | 1    | EXACT    | [`slot_matches_exact_tier`]                     |
 //! | 2    | HEAD     | [`slot_matches_head_tier`]                      |
 //! | 3    | WILDCARD | [`slot_matches_wildcard_tier`]                  |
 //!
@@ -26,8 +28,22 @@
 //! constructor-headed generic param over-selects a mismatched-head arg so the
 //! call site can emit `E_FN_TYPE_ARG_CONFLICT` rather than an opaque no-match.
 //!
-//! Tier 1 deliberately has NO helper here. It is one operator, it cannot
-//! drift, and a wrapper would be pure indirection.
+//! # Tier 1 is screened through tier 3 by construction
+//!
+//! Tier 1 is [`eq_modulo_placeholders`] (equality in which an R1 unbound
+//! placeholder matches any type in its slot, PRD
+//! `generic-enum-type-arg-retention.md` §4 step 5) AND tier 3. The screen is
+//! needed because that equality is not a subset of tier 3: a BARE placeholder
+//! arg equals a concrete param `Bool`, but tier 3 gives a bare placeholder no
+//! arg-side admission (PRD C-4 case 3) and rejects the pair. While tier 1 was
+//! plain `==` the subset relation came free, since tier 3 has a `param_ty ==
+//! arg_ty` disjunct. The counterexample is pinned by
+//! `eq_modulo_placeholders_is_not_a_subset_of_the_wildcard_tier` in this
+//! module's tests.
+//!
+//! Ladder consumers therefore take tier 1 from [`slot_matches_exact_tier`]
+//! and never call [`eq_modulo_placeholders`] standalone, or compile and eval
+//! could pick different overloads for the same placeholder-typed call.
 //!
 //! # Caller contract: tier 2 is a FILTER, not a pass
 //!
@@ -104,12 +120,14 @@
 //!
 //! Plus one tier-3-only consumer: reify-compiler's compile-time
 //! trait-assoc-fn dispatch (`obj.(Trait::fn)(args)`, the `TraitMethodCall` arm
-//! in `crates/reify-compiler/src/expr.rs`). It applies tier 3 plus an exact
-//! tie-break with no tier 2, so the tier-2 filter contract is trivially
-//! honoured. Each candidate's `is_generic` is recorded on its dispatch
-//! candidate: whether its sig was resolved against a non-empty type-param scope.
+//! in `crates/reify-compiler/src/expr.rs`). It applies tier 3 plus a tier-1
+//! exact tie-break ([`slot_matches_exact_tier`]) with no tier 2, so the
+//! tier-2 filter contract is trivially honoured. Each candidate's
+//! `is_generic` is recorded on its dispatch candidate: whether its sig was
+//! resolved against a non-empty type-param scope.
 //!
-//! Any new consumer must honour the tier-2-is-a-filter contract above.
+//! Any new consumer takes tier 1 from [`slot_matches_exact_tier`] and honours
+//! the tier-2-is-a-filter contract above.
 
 use crate::ty::Type;
 
@@ -500,6 +518,286 @@ pub(crate) fn heads_unifiable(param: &Type, arg: &Type) -> bool {
     }
 }
 
+/// Structural equality in which an R1 placeholder
+/// ([`Type::unbound_placeholder`]) on either side matches any type in its slot
+/// (PRD docs/prds/v0_6/generic-enum-type-arg-retention.md §4 step 5). A
+/// placeholder records an unknown type argument, so it never makes two
+/// otherwise-equal types unequal.
+///
+/// This is the identity relation tier 1 is built from, not itself a ladder
+/// tier, so a ladder consumer calls [`slot_matches_exact_tier`]. Its
+/// merging reading, which keeps each slot's known side, is
+/// [`merge_modulo_placeholders`].
+///
+/// Contrast `heads_unifiable`, the head tier's walk: it also treats a user
+/// type-param PARAM and a `ScalarParam` as wildcards and matches an `Applied`
+/// param against an erased `Enum` arg of the same name. None of that applies
+/// here: apart from placeholder slots this is plain equality, so a user
+/// `TypeParam` equals only itself and `Applied` never equals `Enum`.
+#[inline]
+pub fn eq_modulo_placeholders(a: &Type, b: &Type) -> bool {
+    if a == b || a.is_unbound_placeholder() || b.is_unbound_placeholder() {
+        return true;
+    }
+    match (a, b) {
+        (Type::List(x), Type::List(y))
+        | (Type::Set(x), Type::Set(y))
+        | (Type::Keyed(x), Type::Keyed(y))
+        | (Type::Option(x), Type::Option(y))
+        | (Type::Complex(x), Type::Complex(y))
+        | (Type::Range(x), Type::Range(y)) => eq_modulo_placeholders(x, y),
+        (Type::Map(xk, xv), Type::Map(yk, yv)) => {
+            eq_modulo_placeholders(xk, yk) && eq_modulo_placeholders(xv, yv)
+        }
+        (
+            Type::Field {
+                domain: xd,
+                codomain: xc,
+            },
+            Type::Field {
+                domain: yd,
+                codomain: yc,
+            },
+        ) => eq_modulo_placeholders(xd, yd) && eq_modulo_placeholders(xc, yc),
+        (
+            Type::Function {
+                params: xp,
+                return_type: xr,
+            },
+            Type::Function {
+                params: yp,
+                return_type: yr,
+            },
+        ) if xp.len() == yp.len() => {
+            all_eq_modulo_placeholders(xp, yp) && eq_modulo_placeholders(xr, yr)
+        }
+        (
+            Type::Point {
+                n: xn,
+                quantity: xq,
+            },
+            Type::Point {
+                n: yn,
+                quantity: yq,
+            },
+        )
+        | (
+            Type::Vector {
+                n: xn,
+                quantity: xq,
+            },
+            Type::Vector {
+                n: yn,
+                quantity: yq,
+            },
+        ) if xn == yn => eq_modulo_placeholders(xq, yq),
+        (
+            Type::Tensor {
+                rank: xr,
+                n: xn,
+                quantity: xq,
+            },
+            Type::Tensor {
+                rank: yr,
+                n: yn,
+                quantity: yq,
+            },
+        ) if xr == yr && xn == yn => eq_modulo_placeholders(xq, yq),
+        (
+            Type::Matrix {
+                m: xm,
+                n: xn,
+                quantity: xq,
+            },
+            Type::Matrix {
+                m: ym,
+                n: yn,
+                quantity: yq,
+            },
+        ) if xm == ym && xn == yn => eq_modulo_placeholders(xq, yq),
+        (Type::Union(x), Type::Union(y)) if x.len() == y.len() => all_eq_modulo_placeholders(x, y),
+        (Type::Applied { name: xn, args: x }, Type::Applied { name: yn, args: y })
+            if xn == yn && x.len() == y.len() =>
+        {
+            all_eq_modulo_placeholders(x, y)
+        }
+        (
+            Type::Projection {
+                base: xb,
+                member: xm,
+            },
+            Type::Projection {
+                base: yb,
+                member: ym,
+            },
+        ) if xm == ym => eq_modulo_placeholders(xb, yb),
+        _ => false,
+    }
+}
+
+/// [`eq_modulo_placeholders`] pairwise over two equal-length type lists.
+fn all_eq_modulo_placeholders(xs: &[Type], ys: &[Type]) -> bool {
+    xs.iter().zip(ys).all(|(x, y)| eq_modulo_placeholders(x, y))
+}
+
+/// The type that `existing` and `incoming` agree on once R1 placeholder slots
+/// are read as unknown: each slot keeps its known side, and where both sides
+/// hold a placeholder `existing`'s is kept. `None` exactly when the two are
+/// not [`eq_modulo_placeholders`].
+///
+/// One walk both decides the relation and builds the merge, so a constructor
+/// pair it does not know is `None` (a conflict the caller reports), never a
+/// merge that silently drops a known slot. Unification's rebinding of a type
+/// parameter is its consumer.
+///
+/// It decides the same relation as [`eq_modulo_placeholders`], which stays a
+/// separate, allocation-free walk for the ladder's hot path. The two are
+/// pinned to agree on every row of that function's test corpus in both
+/// argument orders, and cross-checked here in debug builds.
+pub fn merge_modulo_placeholders(existing: &Type, incoming: &Type) -> Option<Type> {
+    let merged = merge_slots(existing, incoming);
+    debug_assert_eq!(
+        merged.is_some(),
+        eq_modulo_placeholders(existing, incoming),
+        "merge_modulo_placeholders and eq_modulo_placeholders disagree on \
+         existing={existing:?}, incoming={incoming:?}"
+    );
+    merged
+}
+
+/// [`merge_modulo_placeholders`]'s walk, over the constructor pairs
+/// [`eq_modulo_placeholders`] walks.
+fn merge_slots(a: &Type, b: &Type) -> Option<Type> {
+    if a == b || b.is_unbound_placeholder() {
+        return Some(a.clone());
+    }
+    if a.is_unbound_placeholder() {
+        return Some(b.clone());
+    }
+    let one = |x: &Type, y: &Type| merge_slots(x, y).map(Box::new);
+    let all = |xs: &[Type], ys: &[Type]| -> Option<Vec<Type>> {
+        if xs.len() != ys.len() {
+            return None;
+        }
+        xs.iter().zip(ys).map(|(x, y)| merge_slots(x, y)).collect()
+    };
+    let merged = match (a, b) {
+        (Type::List(x), Type::List(y)) => Type::List(one(x, y)?),
+        (Type::Set(x), Type::Set(y)) => Type::Set(one(x, y)?),
+        (Type::Keyed(x), Type::Keyed(y)) => Type::Keyed(one(x, y)?),
+        (Type::Option(x), Type::Option(y)) => Type::Option(one(x, y)?),
+        (Type::Complex(x), Type::Complex(y)) => Type::Complex(one(x, y)?),
+        (Type::Range(x), Type::Range(y)) => Type::Range(one(x, y)?),
+        (Type::Map(xk, xv), Type::Map(yk, yv)) => Type::Map(one(xk, yk)?, one(xv, yv)?),
+        (
+            Type::Field {
+                domain: xd,
+                codomain: xc,
+            },
+            Type::Field {
+                domain: yd,
+                codomain: yc,
+            },
+        ) => Type::Field {
+            domain: one(xd, yd)?,
+            codomain: one(xc, yc)?,
+        },
+        (
+            Type::Function {
+                params: xp,
+                return_type: xr,
+            },
+            Type::Function {
+                params: yp,
+                return_type: yr,
+            },
+        ) => Type::Function {
+            params: all(xp, yp)?,
+            return_type: one(xr, yr)?,
+        },
+        (
+            Type::Point {
+                n: xn,
+                quantity: xq,
+            },
+            Type::Point {
+                n: yn,
+                quantity: yq,
+            },
+        ) if xn == yn => Type::Point {
+            n: *xn,
+            quantity: one(xq, yq)?,
+        },
+        (
+            Type::Vector {
+                n: xn,
+                quantity: xq,
+            },
+            Type::Vector {
+                n: yn,
+                quantity: yq,
+            },
+        ) if xn == yn => Type::Vector {
+            n: *xn,
+            quantity: one(xq, yq)?,
+        },
+        (
+            Type::Tensor {
+                rank: xr,
+                n: xn,
+                quantity: xq,
+            },
+            Type::Tensor {
+                rank: yr,
+                n: yn,
+                quantity: yq,
+            },
+        ) if xr == yr && xn == yn => Type::Tensor {
+            rank: *xr,
+            n: *xn,
+            quantity: one(xq, yq)?,
+        },
+        (
+            Type::Matrix {
+                m: xm,
+                n: xn,
+                quantity: xq,
+            },
+            Type::Matrix {
+                m: ym,
+                n: yn,
+                quantity: yq,
+            },
+        ) if xm == ym && xn == yn => Type::Matrix {
+            m: *xm,
+            n: *xn,
+            quantity: one(xq, yq)?,
+        },
+        (Type::Union(x), Type::Union(y)) => Type::Union(all(x, y)?),
+        (Type::Applied { name: xn, args: x }, Type::Applied { name: yn, args: y }) if xn == yn => {
+            Type::Applied {
+                name: xn.clone(),
+                args: all(x, y)?,
+            }
+        }
+        (
+            Type::Projection {
+                base: xb,
+                member: xm,
+            },
+            Type::Projection {
+                base: yb,
+                member: ym,
+            },
+        ) if xm == ym => Type::Projection {
+            base: one(xb, yb)?,
+            member: xm.clone(),
+        },
+        _ => return None,
+    };
+    Some(merged)
+}
+
 /// D4's subject: a BARE user-declared type parameter — never an R1 placeholder.
 #[inline]
 fn is_bare_user_type_param(t: &Type) -> bool {
@@ -565,6 +863,21 @@ pub fn slot_matches_wildcard_tier(param_ty: &Type, arg_ty: &Type, is_generic: bo
         || (is_generic && (type_carries_type_param(param_ty) || type_carries_dim_param(param_ty)))
         || param_ty == arg_ty
         || arg_side_admits(param_ty, arg_ty)
+}
+
+/// Tier 1 of the ladder (EXACT). `is_generic` is the candidate's genericity,
+/// as in [`slot_matches_wildcard_tier`].
+///
+/// The tier-3 screen is part of tier 1's definition because
+/// [`eq_modulo_placeholders`] is not a subset of tier 3: a bare placeholder
+/// arg at a concrete param passes the equality but tier 3 rejects it (PRD C-4
+/// case 3). With no placeholder present the screen is a no-op, since equality
+/// implies tier 3's own `param_ty == arg_ty` disjunct. See
+/// `eq_modulo_placeholders_is_not_a_subset_of_the_wildcard_tier`.
+#[inline]
+pub fn slot_matches_exact_tier(param_ty: &Type, arg_ty: &Type, is_generic: bool) -> bool {
+    eq_modulo_placeholders(param_ty, arg_ty)
+        && slot_matches_wildcard_tier(param_ty, arg_ty, is_generic)
 }
 
 /// Tier 2 of the ladder — the middle tie-break gate (HEAD).
@@ -1048,6 +1361,370 @@ mod tests {
                  is the #5685 Option/Result mis-selection."
             );
         }
+    }
+
+    // ── `eq_modulo_placeholders`: tier 1 under the R1 placeholder rule ───────
+
+    /// `(a, b, expected, label)`. Each MATCH row is paired with a NEAR-MISS, as
+    /// in [`heads_unifiable_corpus`], so a widened arm is caught as readily as a
+    /// dropped one.
+    fn eq_modulo_placeholders_corpus() -> Vec<(Type, Type, bool, &'static str)> {
+        let list = |t: Type| Type::List(Box::new(t));
+        let opt = |t: Type| Type::Option(Box::new(t));
+        let map = |k: Type, v: Type| Type::Map(Box::new(k), Box::new(v));
+        let func = |params: Vec<Type>, ret: Type| Type::Function {
+            params,
+            return_type: Box::new(ret),
+        };
+        let field = |domain: Type, codomain: Type| Type::Field {
+            domain: Box::new(domain),
+            codomain: Box::new(codomain),
+        };
+        let vector = |n: usize, quantity: Type| Type::Vector {
+            n,
+            quantity: Box::new(quantity),
+        };
+        let force = || Type::Scalar {
+            dimension: crate::DimensionVector::FORCE,
+        };
+        let set = |t: Type| Type::Set(Box::new(t));
+        let keyed = |t: Type| Type::Keyed(Box::new(t));
+        let complex = |t: Type| Type::Complex(Box::new(t));
+        let range = |t: Type| Type::Range(Box::new(t));
+        let point = |n: usize, quantity: Type| Type::Point {
+            n,
+            quantity: Box::new(quantity),
+        };
+        let tensor = |rank: usize, quantity: Type| Type::Tensor {
+            rank,
+            n: 3,
+            quantity: Box::new(quantity),
+        };
+        let matrix = |m: usize, quantity: Type| Type::Matrix {
+            m,
+            n: 3,
+            quantity: Box::new(quantity),
+        };
+        let projection = |base: Type, member: &str| Type::Projection {
+            base: Box::new(base),
+            member: member.to_string(),
+        };
+        vec![
+            (Type::length(), Type::length(), true, "identical concrete"),
+            (Type::length(), force(), false, "different concrete"),
+            (ph("E"), Type::String, true, "placeholder vs concrete"),
+            (Type::String, ph("E"), true, "concrete vs placeholder"),
+            (ph("T"), ph("E"), true, "two distinct placeholders"),
+            (
+                res(Type::length(), ph("E")),
+                res(Type::length(), Type::String),
+                true,
+                "Applied with a placeholder slot",
+            ),
+            (
+                res(force(), ph("E")),
+                res(Type::length(), Type::String),
+                false,
+                "Applied with a placeholder slot, other slot disagrees",
+            ),
+            (
+                res(Type::length(), Type::String),
+                Type::applied("Outcome", vec![Type::length(), Type::String]),
+                false,
+                "Applied of a different name",
+            ),
+            (
+                res(Type::length(), ph("E")),
+                Type::applied("Result", vec![Type::length()]),
+                false,
+                "Applied of a different arity",
+            ),
+            (list(ph("T")), list(Type::Int), true, "List slot"),
+            (
+                list(Type::Bool),
+                list(Type::Int),
+                false,
+                "List slot disagrees",
+            ),
+            (opt(ph("T")), opt(Type::Int), true, "Option slot"),
+            (
+                opt(Type::Bool),
+                opt(Type::Int),
+                false,
+                "Option slot disagrees",
+            ),
+            (
+                map(ph("K"), Type::Int),
+                map(Type::String, Type::Int),
+                true,
+                "Map key slot",
+            ),
+            (
+                map(Type::String, ph("V")),
+                map(Type::String, Type::Int),
+                true,
+                "Map value slot",
+            ),
+            (
+                map(Type::String, ph("V")),
+                map(Type::Bool, Type::Int),
+                false,
+                "Map value slot, key disagrees",
+            ),
+            (
+                func(vec![ph("A")], Type::Int),
+                func(vec![Type::length()], Type::Int),
+                true,
+                "Function param slot",
+            ),
+            (
+                func(vec![Type::length()], ph("R")),
+                func(vec![Type::length()], Type::Int),
+                true,
+                "Function return slot",
+            ),
+            (
+                func(vec![ph("A")], Type::Int),
+                func(vec![Type::length()], Type::Bool),
+                false,
+                "Function return disagrees",
+            ),
+            (
+                func(vec![ph("A")], Type::Int),
+                func(vec![Type::length(), Type::length()], Type::Int),
+                false,
+                "Function of a different arity",
+            ),
+            (
+                field(Type::length(), ph("C")),
+                field(Type::length(), Type::Int),
+                true,
+                "Field codomain slot",
+            ),
+            (
+                field(Type::length(), ph("C")),
+                field(force(), Type::Int),
+                false,
+                "Field domain disagrees",
+            ),
+            (
+                vector(3, ph("Q")),
+                vector(3, Type::length()),
+                true,
+                "Vector quantity slot",
+            ),
+            (
+                vector(3, ph("Q")),
+                vector(2, Type::length()),
+                false,
+                "Vector of a different n",
+            ),
+            (
+                tp("T"),
+                Type::length(),
+                false,
+                "a USER type param is not a placeholder",
+            ),
+            (
+                res(Type::length(), Type::String),
+                Type::Enum("Result".to_string()),
+                false,
+                "Applied vs bare Enum is not equality",
+            ),
+            (
+                res(Type::length(), ph("E")),
+                res(ph("T"), Type::String),
+                true,
+                "placeholders on both sides, in different slots",
+            ),
+            (
+                res(force(), ph("E")),
+                res(ph("T"), Type::Int),
+                true,
+                "placeholders on both sides, every slot filled from one side",
+            ),
+            (
+                opt(res(Type::length(), ph("E"))),
+                opt(res(Type::length(), Type::String)),
+                true,
+                "placeholder nested two constructors deep",
+            ),
+            (
+                opt(res(Type::length(), ph("E"))),
+                opt(res(force(), Type::String)),
+                false,
+                "placeholder nested two constructors deep, sibling disagrees",
+            ),
+            (set(ph("T")), set(Type::Int), true, "Set slot"),
+            (set(Type::Bool), set(Type::Int), false, "Set slot disagrees"),
+            (keyed(ph("T")), keyed(Type::Int), true, "Keyed slot"),
+            (
+                keyed(Type::Bool),
+                keyed(Type::Int),
+                false,
+                "Keyed slot disagrees",
+            ),
+            (
+                complex(ph("Q")),
+                complex(Type::length()),
+                true,
+                "Complex slot",
+            ),
+            (
+                complex(force()),
+                complex(Type::length()),
+                false,
+                "Complex slot disagrees",
+            ),
+            (range(ph("Q")), range(Type::length()), true, "Range slot"),
+            (
+                range(force()),
+                range(Type::length()),
+                false,
+                "Range slot disagrees",
+            ),
+            (
+                point(3, ph("Q")),
+                point(3, Type::length()),
+                true,
+                "Point quantity slot",
+            ),
+            (
+                point(3, ph("Q")),
+                point(2, Type::length()),
+                false,
+                "Point of a different n",
+            ),
+            (
+                tensor(2, ph("Q")),
+                tensor(2, Type::length()),
+                true,
+                "Tensor quantity slot",
+            ),
+            (
+                tensor(2, ph("Q")),
+                tensor(1, Type::length()),
+                false,
+                "Tensor of a different rank",
+            ),
+            (
+                matrix(3, ph("Q")),
+                matrix(3, Type::length()),
+                true,
+                "Matrix quantity slot",
+            ),
+            (
+                matrix(3, ph("Q")),
+                matrix(2, Type::length()),
+                false,
+                "Matrix of a different m",
+            ),
+            (
+                Type::Union(vec![ph("A"), Type::Int]),
+                Type::Union(vec![Type::String, Type::Int]),
+                true,
+                "Union arm slot",
+            ),
+            (
+                Type::Union(vec![ph("A"), Type::Int]),
+                Type::Union(vec![Type::String, Type::Int, Type::Bool]),
+                false,
+                "Union of a different length",
+            ),
+            (
+                projection(ph("S"), "Output"),
+                projection(Type::StructureRef("Box".to_string()), "Output"),
+                true,
+                "Projection base slot",
+            ),
+            (
+                projection(ph("S"), "Output"),
+                projection(Type::StructureRef("Box".to_string()), "Input"),
+                false,
+                "Projection of a different member",
+            ),
+        ]
+    }
+
+    #[test]
+    fn eq_modulo_placeholders_matches_pinned_corpus_verdicts() {
+        for (a, b, expected, label) in &eq_modulo_placeholders_corpus() {
+            assert_eq!(
+                super::eq_modulo_placeholders(a, b),
+                *expected,
+                "eq_modulo_placeholders on `{label}`: a={a:?}, b={b:?}"
+            );
+        }
+    }
+
+    // ── `merge_modulo_placeholders`: the merging reading of the same relation ─
+
+    /// Every corpus row, in both argument orders: the merge exists exactly when
+    /// `eq_modulo_placeholders` holds, the merged type still equals both inputs
+    /// modulo placeholders, and no known slot of either input is lost. Where
+    /// one input carries no type parameter at all, every placeholder of the
+    /// other is filled from it, so the merge IS that input.
+    #[test]
+    fn merge_modulo_placeholders_agrees_with_eq_on_corpus_in_both_orders() {
+        for (a, b, expected, label) in &eq_modulo_placeholders_corpus() {
+            for (existing, incoming) in [(a, b), (b, a)] {
+                let merged = super::merge_modulo_placeholders(existing, incoming);
+                assert_eq!(
+                    merged.is_some(),
+                    *expected,
+                    "merge_modulo_placeholders on `{label}`: existing={existing:?}, \
+                     incoming={incoming:?}"
+                );
+                let Some(merged) = merged else { continue };
+                for input in [existing, incoming] {
+                    assert!(
+                        super::eq_modulo_placeholders(&merged, input),
+                        "`{label}`: merged {merged:?} is not equal to input {input:?}"
+                    );
+                    assert_eq!(
+                        super::merge_modulo_placeholders(&merged, input).as_ref(),
+                        Some(&merged),
+                        "`{label}`: merged {merged:?} lost a known slot of {input:?}"
+                    );
+                    if !super::type_carries_type_param(input) {
+                        assert_eq!(
+                            &merged, input,
+                            "`{label}`: a placeholder-free input must fill every slot"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn merge_modulo_placeholders_takes_each_slots_known_side() {
+        assert_eq!(
+            super::merge_modulo_placeholders(
+                &res(Type::length(), ph("E")),
+                &res(ph("T"), Type::String)
+            ),
+            Some(res(Type::length(), Type::String))
+        );
+        assert_eq!(
+            super::merge_modulo_placeholders(
+                &res(ph("T"), Type::String),
+                &res(Type::length(), ph("E"))
+            ),
+            Some(res(Type::length(), Type::String))
+        );
+    }
+
+    #[test]
+    fn merge_modulo_placeholders_keeps_existing_placeholder_against_a_placeholder() {
+        assert_eq!(
+            super::merge_modulo_placeholders(&ph("T"), &ph("E")),
+            Some(ph("T"))
+        );
+        assert_eq!(
+            super::merge_modulo_placeholders(&res(ph("T"), Type::Int), &res(ph("E"), Type::Int)),
+            Some(res(ph("T"), Type::Int))
+        );
     }
 
     // ── `type_carries_*` predicate coverage ──────────────────────────────────
@@ -1743,5 +2420,130 @@ mod tests {
             &ph("E"),
             false
         ));
+    }
+
+    /// THE TIER-1 SCREENING COUNTEREXAMPLE — why tier 1 is defined as
+    /// [`super::eq_modulo_placeholders`] screened through tier 3, and never as
+    /// the equality alone.
+    ///
+    /// While tier 1 was plain `==` it was a subset of tier 3 for free (tier 3
+    /// has a `param_ty == arg_ty` disjunct). The R1 placeholder rule breaks
+    /// that: a BARE placeholder arg equals any param, but tier 3 gives a bare
+    /// placeholder no arg-side admission (PRD C-4 case 3), so at a concrete
+    /// param it is rejected for both genericities.
+    #[test]
+    fn eq_modulo_placeholders_is_not_a_subset_of_the_wildcard_tier() {
+        let headed_concrete = res(Type::length(), Type::String);
+        for (param, shape) in [
+            (Type::Bool, "concrete"),
+            (headed_concrete, "headed concrete"),
+        ] {
+            let arg = ph("E");
+            assert!(
+                super::eq_modulo_placeholders(&param, &arg),
+                "a bare placeholder arg equals a {shape} param modulo placeholders"
+            );
+            for is_generic in [false, true] {
+                assert!(
+                    !super::slot_matches_wildcard_tier(&param, &arg, is_generic),
+                    "...but tier 3 rejects it at a {shape} param (is_generic = \
+                     {is_generic}): equality is NOT a subset of tier 3, so tier \
+                     1 must be screened through tier 3"
+                );
+            }
+        }
+    }
+
+    /// `(param, arg, is_generic, expected, label)` for tier 1 as the ladder
+    /// consumes it. Every verdict is `eq_modulo_placeholders(param, arg) &&
+    /// slot_matches_wildcard_tier(param, arg, is_generic)`, and the bare
+    /// placeholder rows agree with the parity harness in
+    /// `overload_resolution_compile_eval_parity.rs`.
+    #[test]
+    fn slot_matches_exact_tier_matches_pinned_corpus_verdicts() {
+        let force = || Type::Scalar {
+            dimension: crate::DimensionVector::FORCE,
+        };
+        let trait_a = || Type::TraitObject("A".to_string());
+        let rows = [
+            (
+                Type::length(),
+                Type::length(),
+                false,
+                true,
+                "identical concrete",
+            ),
+            (
+                res(Type::length(), Type::String),
+                res(Type::length(), ph("E")),
+                false,
+                true,
+                "nested placeholder slot passes both layers",
+            ),
+            (
+                res(Type::length(), Type::String),
+                res(force(), ph("E")),
+                false,
+                false,
+                "nested placeholder slot, other slot disagrees",
+            ),
+            (
+                Type::Bool,
+                ph("E"),
+                false,
+                false,
+                "bare placeholder at a concrete param, non-generic",
+            ),
+            (
+                Type::Bool,
+                ph("E"),
+                true,
+                false,
+                "bare placeholder at a concrete param, generic",
+            ),
+            (
+                tp("T"),
+                ph("E"),
+                true,
+                true,
+                "bare placeholder at a generic candidate's type-param slot",
+            ),
+            (
+                tp("T"),
+                ph("E"),
+                false,
+                false,
+                "bare placeholder at a type-param slot of a non-generic candidate",
+            ),
+            (
+                trait_a(),
+                ph("E"),
+                false,
+                true,
+                "bare placeholder at a trait-object slot",
+            ),
+            (
+                trait_a(),
+                Type::length(),
+                false,
+                false,
+                "a trait-object wildcard is not equality",
+            ),
+            (
+                tp("T"),
+                Type::length(),
+                true,
+                false,
+                "a user type param equals only itself",
+            ),
+        ];
+        for (param, arg, is_generic, expected, label) in &rows {
+            assert_eq!(
+                super::slot_matches_exact_tier(param, arg, *is_generic),
+                *expected,
+                "slot_matches_exact_tier on `{label}`: param={param:?}, \
+                 arg={arg:?}, is_generic={is_generic}"
+            );
+        }
     }
 }
