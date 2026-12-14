@@ -281,7 +281,7 @@ fn session(
             }
         })
         .collect();
-    (edits, host.reports().to_vec())
+    (edits, host.take_reports())
 }
 
 /// What a fresh evaluation of `program` with `candidates` asked in `order`

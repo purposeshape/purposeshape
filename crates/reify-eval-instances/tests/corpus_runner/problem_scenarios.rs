@@ -155,5 +155,5 @@ fn scenario_s1() {
     ] {
         assert_eq!(runs.of_kind(kind), 0, "no {kind} body ran for the problem");
     }
-    assert_quiet(&host);
+    assert_quiet(&mut host);
 }

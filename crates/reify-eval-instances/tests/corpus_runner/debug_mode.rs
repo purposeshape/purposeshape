@@ -19,10 +19,10 @@ pub fn report_problems(entry: &EntryId, reports: &[CoreReport]) -> Vec<Problem> 
         .collect()
 }
 
-/// Asserts that `host`'s core reported nothing of itself, listing every
-/// report it did.
-pub fn assert_quiet(host: &Host) {
-    let reports: Vec<String> = host.reports().iter().map(report_text).collect();
+/// Asserts that `host`'s core reported nothing of itself since its reports
+/// were last taken, listing every report it did; takes them.
+pub fn assert_quiet(host: &mut Host) {
+    let reports: Vec<String> = host.take_reports().iter().map(report_text).collect();
     assert!(
         reports.is_empty(),
         "the host's core reported {} faults of itself:\n{}",
@@ -59,31 +59,50 @@ fn runners_hosts() -> [(&'static str, (Host, MemberKinds)); 2] {
     ]
 }
 
+/// Asks `A.u` of `SOURCE` loaded on `host`, its members evaluated by
+/// `kinds`, and asserts it answers a value.
+fn asks_a_value(host: &mut Host, kinds: &MemberKinds, built_by: &str) {
+    let loaded = load(
+        host,
+        &compiled(SOURCE),
+        kinds,
+        &[in_entry("A")],
+        &Settings::default(),
+        None,
+    );
+    let answer = host
+        .answer(&loaded, &path("A.u"))
+        .unwrap_or_else(|error| panic!("`A.u` can be asked: {error}"));
+    assert!(
+        matches!(answer, HostAnswer::Value(_)),
+        "`A.u` on the host {built_by} builds answers a value, not {answer:?}"
+    );
+}
+
 #[test]
 fn the_runners_cores_run_in_debug_mode() {
-    let definitions = compiled(SOURCE);
     for (built_by, (mut host, kinds)) in runners_hosts() {
-        let loaded = load(
-            &mut host,
-            &definitions,
-            &kinds,
-            &[in_entry("A")],
-            &Settings::default(),
-            None,
-        );
-        let answer = host
-            .answer(&loaded, &path("A.u"))
-            .unwrap_or_else(|error| panic!("`A.u` can be asked: {error}"));
-        assert!(
-            matches!(answer, HostAnswer::Value(_)),
-            "`A.u` on the host {built_by} builds answers a value, not {answer:?}"
-        );
+        asks_a_value(&mut host, &kinds, built_by);
         assert!(
             host.counts().answers_rederived > 0,
             "the core of the host {built_by} builds re-derives its final answers, as the \
              debug mode does; it re-derived none"
         );
     }
+}
+
+/// The contrast of `the_runners_cores_run_in_debug_mode`: the production
+/// host's core is in plain mode, since the debug mode is off unless asked
+/// for (contract 4.4), so it re-derives nothing.
+#[test]
+fn the_production_hosts_core_runs_in_plain_mode() {
+    let mut host = Host::new();
+    asks_a_value(&mut host, &MemberKinds::built(), "Host::new");
+    assert_eq!(
+        host.counts().answers_rederived,
+        0,
+        "the core of the host Host::new builds re-derives no final answer"
+    );
 }
 
 /// A seeded failure of the runner (PRD 12.1 rule 10): each report the core

@@ -176,12 +176,14 @@ impl Host {
         self.on_core.stored_results()
     }
 
-    /// Every fault the host's core has reported of itself so far, in the
-    /// order it told them: a disagreement its debug mode found, or a claim of
-    /// determinism proved false. None is an answer.
+    /// Every fault the host's core has reported of itself since they were
+    /// last taken, in the order it told them: a disagreement its debug mode
+    /// found, or a claim of determinism proved false. None is an answer. The
+    /// host keeps none of them after, so a long-lived host whose reader
+    /// takes them does not grow with them.
     // G-allow: the corpus runner turns each report into a problem naming its entry, and each scenario host asserts it has none
-    pub fn reports(&self) -> &[CoreReport] {
-        self.on_core.reports()
+    pub fn take_reports(&mut self) -> Vec<CoreReport> {
+        self.on_core.take_reports()
     }
 
     /// The answer at `path` of the program `loaded`.

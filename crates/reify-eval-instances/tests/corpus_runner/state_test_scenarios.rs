@@ -25,7 +25,7 @@ fn answers(source: &str, paths: &[&str]) -> Vec<HostAnswer> {
                 .unwrap_or_else(|error| panic!("`{at}` can be asked: {error}"))
         })
         .collect();
-    assert_quiet(&host);
+    assert_quiet(&mut host);
     answers
 }
 

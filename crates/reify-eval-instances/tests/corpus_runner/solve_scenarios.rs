@@ -271,7 +271,7 @@ fn a_solve_runs_once_for_every_reader_of_its_owner() {
         answer_and_solve_runs(&mut host, &loaded, "Asm.y"),
         (HostAnswer::Value(mm(20.0)), 0)
     );
-    assert_quiet(&host);
+    assert_quiet(&mut host);
 }
 
 /// A solve owned by a sub, whose trials walk nothing above that sub, is
@@ -305,7 +305,7 @@ fn a_sub_s_solve_is_reused_at_a_second_place() {
             "`{at_second_place}` reuses the solve `{at_root}` ran"
         );
     }
-    assert_quiet(&host);
+    assert_quiet(&mut host);
 }
 
 /// Scenario S6: an owner's solve nests the solve of an instance below it.
@@ -413,7 +413,7 @@ fn scenario_s10() {
     let runs_for = |note: &str| {
         let (mut host, loaded) = solving_host(&source(note), &["Asm"], &solving);
         let answered = answer_and_solve_runs(&mut host, &loaded, "Asm.m.d");
-        assert_quiet(&host);
+        assert_quiet(&mut host);
         answered
     };
     let (written_w, runs_with_w) = runs_for("w");

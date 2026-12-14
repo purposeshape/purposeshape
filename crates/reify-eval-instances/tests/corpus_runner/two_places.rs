@@ -248,7 +248,7 @@ fn two_places(entry: &LoadedEntry) -> Option<(Checked, Vec<Problem>)> {
         };
         list.push(path.to_string());
     }
-    problems.extend(report_problems(&entry.id, host.reports()));
+    problems.extend(report_problems(&entry.id, &host.take_reports()));
     Some((checked, problems))
 }
 

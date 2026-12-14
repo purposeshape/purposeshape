@@ -49,7 +49,7 @@ fn a_node_declaring_more_children_than_the_setting_fails_limit() {
     let limit = Ok(HostAnswer::Failed(AnswerFailure::Limit));
     assert_eq!(host.answer(&loaded, &path("Asm.vents")), limit);
     assert_eq!(host.answer(&loaded, &path("Asm.vents[0]")), limit);
-    assert_quiet(&host);
+    assert_quiet(&mut host);
 }
 
 /// Under a limit of 16 children per node, `Asm` is present, and the forall
@@ -69,5 +69,5 @@ fn a_forall_block_over_a_range_of_more_values_than_the_setting_fails_limit() {
     let limit = Ok(HostAnswer::Failed(AnswerFailure::Limit));
     assert_eq!(host.answer(&loaded, &path("Asm/constraint[0]")), limit);
     assert_eq!(host.answer(&loaded, &path("Asm/constraint[0][0]")), limit);
-    assert_quiet(&host);
+    assert_quiet(&mut host);
 }

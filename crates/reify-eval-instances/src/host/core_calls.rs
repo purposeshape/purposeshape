@@ -25,7 +25,9 @@
 //!   and ended; every `Disagreed` and `ClaimFailed` the core tells meanwhile,
 //!   while it runs or as the request ends, of this request or of any run, is
 //!   kept as a `CoreReport` (φ, #10665);
-//! - `reports`: every report kept so far, in the order the core told them;
+//! - `take_reports`: every report kept since they were last taken, in the
+//!   order the core told them; none is kept after, so a long-lived host
+//!   whose reader takes them holds none it has read;
 //! - `body_runs`: the core's count of body runs so far of each kind `new`
 //!   registers, through the one `Registered::kind` call that adds it; a
 //!   later kind leaf adds its kind with one more
@@ -78,8 +80,9 @@ pub(crate) struct OnCore {
     core: Core,
     /// The kinds the core was built with.
     kinds: Vec<KindId>,
-    /// What the core has reported of itself so far, which outlives the call
-    /// it was told in: a false claim concerns a run, not a request.
+    /// What the core has reported of itself since it was last taken, which
+    /// outlives the call it was told in: a false claim concerns a run, not a
+    /// request.
     reports: Vec<CoreReport>,
 }
 
@@ -105,6 +108,16 @@ impl Registered {
     fn debugging(self) -> Self {
         Self {
             builder: self.builder.debug_mode(),
+            kinds: self.kinds,
+        }
+    }
+
+    /// The same kinds, the core built in its debug mode set to run again
+    /// every body that claims its result deterministic (contract 5.6).
+    #[cfg(test)]
+    fn rerunning_every_claim(self) -> Self {
+        Self {
+            builder: self.builder.rerun_claims(std::num::NonZeroU64::MIN),
             kinds: self.kinds,
         }
     }
@@ -233,8 +246,8 @@ impl OnCore {
         host_answer(answer)
     }
 
-    pub(crate) fn reports(&self) -> &[CoreReport] {
-        &self.reports
+    pub(crate) fn take_reports(&mut self) -> Vec<CoreReport> {
+        std::mem::take(&mut self.reports)
     }
 
     /// Keeps `event` where it is a report of the core on itself.
@@ -303,5 +316,92 @@ fn answer_failure(failure: Failure) -> AnswerFailure {
         | Failure::ConflictingChild { .. }
         | Failure::NotSupposable { .. }
         | Failure::ReadOutsideView => AnswerFailure::Fault(format!("{failure:?}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::str::FromStr;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use reify_core::{DimensionVector, InstancePath};
+    use reify_eval_core::{ClaimFailure, Cx, Hash128, Kind, KindId, Produced};
+    use reify_eval_source::MemberKind;
+    use reify_ir::Value;
+
+    use super::{OnCore, Registered, this_crates_kinds};
+    use crate::cell_result::CellResult;
+    use crate::core_seam;
+    use crate::host::core_report::CoreReport;
+    use crate::host::{Settings, demand, load};
+    use crate::member_kinds::MemberKinds;
+    use crate::test_support::{compiled, in_entry};
+
+    /// How many runs of `DishonestGeometryKind` have started.
+    static DISHONEST_RUNS: AtomicU64 = AtomicU64::new(0);
+
+    /// A geometry member's kind that reads nothing and answers the number of
+    /// its run in millimetres, claiming that deterministic: the claim is
+    /// false on purpose, so its re-run answers otherwise.
+    struct DishonestGeometryKind;
+
+    impl Kind for DishonestGeometryKind {
+        type Out = CellResult;
+        const ID: KindId = KindId("instances.test.dishonest-geometry");
+        const VERSION: u32 = 1;
+
+        async fn run(_cx: &Cx) -> Produced<CellResult> {
+            let run = DISHONEST_RUNS.fetch_add(1, Ordering::Relaxed) + 1;
+            let millimetres = Value::Scalar {
+                si_value: run as f64 / 1000.0,
+                dimension: DimensionVector::LENGTH,
+            };
+            core_seam::value(CellResult::new(millimetres, None, &[]))
+        }
+
+        fn content(out: &CellResult) -> Option<Hash128> {
+            Some(out.content())
+        }
+    }
+
+    const SOURCE: &str = "structure def Tool { param r : Length = 2mm  let body = box(r, r, r) }\n";
+
+    /// A false claim of determinism the core tells while a path is answered
+    /// is kept as a report naming that path and the kind, and taking the
+    /// reports leaves none.
+    #[test]
+    fn a_false_claim_the_core_tells_is_kept_as_a_report() {
+        let registered = this_crates_kinds()
+            .and_then(Registered::kind::<DishonestGeometryKind>)
+            .map(Registered::rerunning_every_claim)
+            .expect("a test's kind id is distinct from this crate's");
+        let mut on_core = OnCore::built(registered);
+        let member_kinds =
+            MemberKinds::built().with_row(MemberKind::GeometryMember, DishonestGeometryKind::ID);
+        let inputs = load::inputs(
+            &compiled(SOURCE),
+            &member_kinds,
+            &[in_entry("Tool")],
+            &Settings::default(),
+        );
+        let snapshot = on_core.snapshot(inputs.into_iter().collect());
+        let body =
+            demand::core_path(&InstancePath::from_str("Tool.body").expect("a test path parses"))
+                .expect("`Tool.body` can be asked");
+
+        let _answer = on_core.answer(&snapshot, body.clone());
+
+        assert_eq!(
+            on_core.take_reports(),
+            [CoreReport::ClaimFailed {
+                path: format!("{body:?}"),
+                kind: DishonestGeometryKind::ID.0,
+                failure: format!("{:?}", ClaimFailure::OtherContent),
+            }]
+        );
+        assert!(
+            on_core.take_reports().is_empty(),
+            "taken, no report is kept"
+        );
     }
 }

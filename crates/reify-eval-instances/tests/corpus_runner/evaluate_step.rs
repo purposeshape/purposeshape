@@ -216,7 +216,7 @@ pub fn asked_fresh<'p>(
     let (mut host, kinds) = solving_host_and_kinds();
     let loaded = load(&mut host, definitions, &kinds, roots, settings, candidates);
     let answers = ask(&mut host, &loaded, paths);
-    (answers, host.reports().to_vec())
+    (answers, host.take_reports())
 }
 
 /// Each of `paths` asked in the order given, of `loaded` on `host`.
