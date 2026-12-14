@@ -167,7 +167,11 @@ structure def Widget : Visual {
 structure 'Widget' cannot conform to trait 'Visual': member 'appearance' must have structure type 'Appearance' from module 'std.materials.appearance', but enum 'Appearance' declared in this module shadows that name; rename the local enum
 ```
 Writing the member out, as `param appearance : Appearance = Appearance.Matte`, draws the same
-Error. The stdlib names a trait obliges this way, and so the only ones that can collide:
+Error. When the shadowing enum is a `pub enum` imported from another of your modules, the
+message still says it is "declared in this module": rename the enum in the module that
+declares it (#11704 tracks correcting the message).
+
+The stdlib names a trait obliges this way, and so the only ones that can collide:
 
 | Name | Trait | Import | Member | If omitted |
 |---|---|---|---|---|
