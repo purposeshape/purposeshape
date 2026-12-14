@@ -96,9 +96,9 @@ fn compile_in(dir: &Path, main_src: &str) -> CompiledProgram {
     )
 }
 
-/// An explicit `import std.x` binds the import tier's copy of the std module,
-/// not the prelude's instance. Identity is the declaring module, so the copy
-/// is still the stdlib trait.
+/// An explicit `import std.x` puts a copy of the std module in the program's
+/// import tier. Identity is the declaring module, not the instance, so a
+/// binding to that copy is still the stdlib trait.
 #[test]
 fn stdlib_identity_survives_the_import_tier_copy() {
     let dir = tempfile::tempdir().unwrap();
@@ -108,7 +108,13 @@ fn stdlib_identity_survives_the_import_tier_copy() {
          import std.io\n\
          import std.structural.physical\n\
          import std.tolerancing\n\
-         structure def Bolt : Buy {}\n",
+         import std.units\n\
+         structure def Bolt : Buy {\n\
+             param supplier : String = \"Fastenal\"\n\
+             param part_number : String = \"BOLT-M6-20\"\n\
+             param unit_cost : Money = 0.50USD\n\
+             param lead_time : Time = 24h\n\
+         }\n",
     );
     let errors: Vec<&str> = program
         .entry()
@@ -117,7 +123,10 @@ fn stdlib_identity_survives_the_import_tier_copy() {
         .filter(|d| d.severity == Severity::Error)
         .map(|d| d.message.as_str())
         .collect();
-    assert!(errors.is_empty(), "precondition: compiles cleanly: {errors:?}");
+    assert!(
+        errors.is_empty(),
+        "precondition: compiles cleanly: {errors:?}"
+    );
     let imported: Vec<String> = program
         .imports
         .iter()
@@ -140,8 +149,43 @@ fn stdlib_identity_survives_the_import_tier_copy() {
     }
     assert!(
         registry.conforms(&bounds(&["Buy"]), StdlibTrait::Buy),
-        "Bolt's `Buy` bound must conform to the stdlib Buy through the import tier"
+        "Bolt's `Buy` bound must conform to the stdlib Buy"
     );
+
+    // The six traits are not `pub` today, so a direct import's surface omits
+    // them and the prelude instance binds. Marked `pub`, the import tier's
+    // copies win: the case a pointer comparison against the prelude would
+    // misclassify.
+    let mut program = program;
+    for unit in &mut program.imports {
+        for definition in &mut unit.module.trait_defs {
+            definition.is_pub = true;
+        }
+    }
+    let env = DefEnv::from_program(&program);
+    for target in StdlibTrait::ALL {
+        let prelude_instance = load_stdlib()
+            .iter()
+            .find(|m| m.path.to_dotted() == target.declaring_module())
+            .and_then(|m| m.trait_defs.iter().find(|t| t.name == target.name()))
+            .unwrap_or_else(|| panic!("precondition: the prelude declares {target:?}"));
+        let bound = env
+            .traits()
+            .find(|t| t.name == target.name())
+            .unwrap_or_else(|| panic!("precondition: {target:?} is bound"));
+        assert!(
+            !std::ptr::eq(bound, prelude_instance),
+            "precondition: {target:?} binds the import tier's copy, not the prelude instance"
+        );
+    }
+    let registry = trait_registry(&env);
+    for target in StdlibTrait::ALL {
+        assert!(
+            registry.binds_stdlib(target),
+            "the import tier's copy of `{}` is still the stdlib {target:?}",
+            target.declaring_module()
+        );
+    }
 }
 
 /// Parity between `StdlibTrait`'s name/module table and the stdlib source:

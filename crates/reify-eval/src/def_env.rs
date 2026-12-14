@@ -33,7 +33,7 @@ use reify_compiler::stdlib_loader::load_stdlib;
 use reify_compiler::{
     CompiledModule, CompiledTrait, CompiledTypeAlias, CompiledUnit, TopologyTemplate,
 };
-use reify_core::Type;
+use reify_core::{ModulePath, Type};
 use reify_ir::{CompiledFunction, EnumDef};
 
 /// Every definition a [`CompiledProgram`] (or a lone module) can name,
@@ -87,10 +87,25 @@ impl<'p> DefEnv<'p> {
     /// The bound traits, in precedence order: the trait lattice every
     /// conformance check walks.
     pub fn traits(&self) -> impl Iterator<Item = &'p CompiledTrait> {
-        program_scope::bind_program::<CompiledTrait>(self.root, self.prelude)
-            .winners()
-            .collect::<Vec<_>>()
+        self.traits_with_declaring_module()
             .into_iter()
+            .map(|(definition, _)| definition)
+    }
+
+    /// Each bound trait with the path of the module declaring it, in
+    /// precedence order. The entry's own traits are declared by the entry.
+    pub fn traits_with_declaring_module(&self) -> Vec<(&'p CompiledTrait, &'p ModulePath)> {
+        let entry = &self.root.entry().path;
+        program_scope::bind_program::<CompiledTrait>(self.root, self.prelude)
+            .winning_candidates()
+            .iter()
+            .map(|candidate| {
+                (
+                    candidate.definition,
+                    candidate.origin.module().unwrap_or(entry),
+                )
+            })
+            .collect()
     }
 
     fn resolve<D>(&self, name: &str) -> Option<&'p D>

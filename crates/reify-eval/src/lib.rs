@@ -166,6 +166,8 @@ pub(crate) mod tolerance_format;
 pub mod tolerance_gate;
 pub mod tolerance_promise;
 pub(crate) mod tolerance_scope;
+pub mod trait_registry;
+pub use trait_registry::{StdlibTrait, TraitRegistry, trait_registry};
 pub use morph_stage_b::{
     BijectionFailure, CorrespondenceMap, NamingLayerErrorReason, SubShapeKind, SubShapeSide,
     stage_b_eligible,
