@@ -1,0 +1,240 @@
+//! Stdlib trait targets resolve by identity, not by name (PRD
+//! docs/prds/check-surface.md C6/D13, B9).
+//!
+//! A conformance check against a stdlib trait (`Buy`, `Discard`, `Input`,
+//! `Output`, `Physical`, `GeometricTolerance`) holds only when the
+//! environment binds that name to the definition its std module declares. A
+//! module-local trait that merely shares the name is not the stdlib trait.
+//! These pins drive the public seam alone: `reify_eval::trait_registry` over a
+//! [`DefEnv`], and `reify_compiler::satisfies_trait_bound` for the walk.
+
+use std::fs;
+use std::path::Path;
+
+use reify_compiler::cfg::CfgSet;
+use reify_compiler::module_dag::ModuleResolver;
+use reify_compiler::program::{CompiledProgram, compile_program};
+use reify_compiler::stdlib_loader::load_stdlib;
+use reify_compiler::{CompiledModule, CompiledTrait, satisfies_trait_bound};
+use reify_core::{ModulePath, Severity};
+use reify_eval::{DefEnv, StdlibTrait, trait_registry};
+use reify_ir::Satisfaction;
+use reify_test_support::mocks::MockConstraintChecker;
+use reify_test_support::{CompiledModuleBuilder, TopologyTemplateBuilder, TraitDefBuilder};
+
+/// A trait named `name` refining `refinements`.
+fn trait_def(name: &str, refinements: &[&str]) -> CompiledTrait {
+    refinements
+        .iter()
+        .fold(TraitDefBuilder::new(name), |b, r| b.refinement(*r))
+        .build()
+}
+
+/// A module at the non-std path `user` declaring `local_traits`.
+fn user_module(local_traits: impl IntoIterator<Item = CompiledTrait>) -> CompiledModule {
+    local_traits
+        .into_iter()
+        .fold(
+            CompiledModuleBuilder::new(ModulePath::single("user")),
+            CompiledModuleBuilder::trait_def,
+        )
+        .build()
+}
+
+fn bounds(names: &[&str]) -> Vec<String> {
+    names.iter().map(|s| s.to_string()).collect()
+}
+
+/// B9: a module-local trait named like a stdlib target is not that target,
+/// while the same bound with no local trait reaches the stdlib definition.
+#[test]
+fn stdlib_trait_targets_resolve_by_identity() {
+    for target in StdlibTrait::ALL {
+        let name = target.name();
+        let bounded = TopologyTemplateBuilder::new("Bounded")
+            .trait_bound(name)
+            .build();
+
+        let shadowing = CompiledModuleBuilder::new(ModulePath::single("user"))
+            .trait_def(trait_def(name, &[]))
+            .template(bounded.clone())
+            .build();
+        let registry = trait_registry(&DefEnv::of_module(&shadowing, load_stdlib()));
+        assert!(
+            !registry.binds_stdlib(target),
+            "a module-local `trait {name}` must not bind the stdlib {target:?}"
+        );
+        assert!(
+            !registry.conforms(&bounded.trait_bounds, target),
+            "a bound on a module-local `trait {name}` must not conform to the stdlib {target:?}"
+        );
+
+        let plain = CompiledModuleBuilder::new(ModulePath::single("user"))
+            .template(bounded.clone())
+            .build();
+        let registry = trait_registry(&DefEnv::of_module(&plain, load_stdlib()));
+        assert!(
+            registry.binds_stdlib(target),
+            "with no local trait, `{name}` must bind the stdlib {target:?}"
+        );
+        assert!(
+            registry.conforms(&bounded.trait_bounds, target),
+            "with no local trait, a `{name}` bound must conform to the stdlib {target:?}"
+        );
+    }
+}
+
+fn compile_in(dir: &Path, main_src: &str) -> CompiledProgram {
+    let entry_path = dir.join("main.ri");
+    fs::write(&entry_path, main_src).unwrap();
+    compile_program(
+        &entry_path,
+        main_src,
+        &ModuleResolver::new(dir, dir.join("stdlib")),
+        &CfgSet::default(),
+        &MockConstraintChecker::new().with_default(Satisfaction::Indeterminate),
+    )
+}
+
+/// An explicit `import std.x` binds the import tier's copy of the std module,
+/// not the prelude's instance. Identity is the declaring module, so the copy
+/// is still the stdlib trait.
+#[test]
+fn stdlib_identity_survives_the_import_tier_copy() {
+    let dir = tempfile::tempdir().unwrap();
+    let program = compile_in(
+        dir.path(),
+        "module main\n\
+         import std.io\n\
+         import std.structural.physical\n\
+         import std.tolerancing\n\
+         structure def Bolt : Buy {}\n",
+    );
+    let errors: Vec<&str> = program
+        .entry()
+        .diagnostics
+        .iter()
+        .filter(|d| d.severity == Severity::Error)
+        .map(|d| d.message.as_str())
+        .collect();
+    assert!(errors.is_empty(), "precondition: compiles cleanly: {errors:?}");
+    let imported: Vec<String> = program
+        .imports
+        .iter()
+        .map(|unit| unit.import_path.clone())
+        .collect();
+    for module in ["std.io", "std.structural.physical", "std.tolerancing"] {
+        assert!(
+            imported.iter().any(|path| path == module),
+            "precondition: `{module}` is in the import tier: {imported:?}"
+        );
+    }
+
+    let registry = trait_registry(&DefEnv::from_program(&program));
+    for target in StdlibTrait::ALL {
+        assert!(
+            registry.binds_stdlib(target),
+            "`import {}` must still bind the stdlib {target:?}",
+            target.declaring_module()
+        );
+    }
+    assert!(
+        registry.conforms(&bounds(&["Buy"]), StdlibTrait::Buy),
+        "Bolt's `Buy` bound must conform to the stdlib Buy through the import tier"
+    );
+}
+
+/// Parity between `StdlibTrait`'s name/module table and the stdlib source:
+/// each target is declared in the module the table names.
+#[test]
+fn every_stdlib_trait_target_is_declared_where_it_names() {
+    let empty = user_module([]);
+    let env = DefEnv::of_module(&empty, load_stdlib());
+    for target in StdlibTrait::ALL {
+        assert!(
+            env.resolve_in::<CompiledTrait>(target.declaring_module(), target.name())
+                .is_some(),
+            "{target:?}: `{}` declares no trait `{}`",
+            target.declaring_module(),
+            target.name()
+        );
+    }
+}
+
+/// Output conformance over the real prelude lattice (`Output : Sink`,
+/// `Input : Source`): direct and transitive bounds conform; a supertrait, a
+/// sibling and no bound do not.
+#[test]
+fn output_conformance_is_direct_or_transitive() {
+    let m = user_module([trait_def("MyExport", &["Output"])]);
+    let registry = trait_registry(&DefEnv::of_module(&m, load_stdlib()));
+
+    assert!(registry.conforms(&bounds(&["Output"]), StdlibTrait::Output));
+    assert!(
+        registry.conforms(&bounds(&["MyExport"]), StdlibTrait::Output),
+        "a user `trait MyExport : Output` must conform to Output"
+    );
+    assert!(
+        !registry.conforms(&bounds(&["Sink"]), StdlibTrait::Output),
+        "Sink is a supertrait of Output, not Output"
+    );
+    assert!(
+        !registry.conforms(&bounds(&["Input"]), StdlibTrait::Output),
+        "Input refines Source, never Output"
+    );
+    assert!(!registry.conforms(&[], StdlibTrait::Output));
+}
+
+/// The BOM targets over the real std.io lattice: `Costed : Buy`, and each of
+/// Discard and Input conforms to itself alone.
+#[test]
+fn lifecycle_conformance_over_the_std_io_lattice() {
+    let m = user_module([]);
+    let registry = trait_registry(&DefEnv::of_module(&m, load_stdlib()));
+
+    assert!(
+        registry.conforms(&bounds(&["Costed"]), StdlibTrait::Buy),
+        "the prelude's `Costed : Buy` must conform to Buy"
+    );
+    assert!(registry.conforms(&bounds(&["Discard"]), StdlibTrait::Discard));
+    assert!(registry.conforms(&bounds(&["Input"]), StdlibTrait::Input));
+
+    assert!(
+        !registry.conforms(&bounds(&["Discard"]), StdlibTrait::Buy),
+        "Discard is not Buy"
+    );
+    assert!(
+        !registry.conforms(&bounds(&["Input"]), StdlibTrait::Buy),
+        "Input is not Buy"
+    );
+    for target in StdlibTrait::ALL {
+        assert!(
+            !registry.conforms(&[], target),
+            "empty bounds conform to nothing, including {target:?}"
+        );
+    }
+}
+
+/// A refinement cycle terminates: `false` when it never reaches the target,
+/// `true` when a member also refines it, and a cycle member stays reachable.
+#[test]
+fn refinement_cycle_terminates() {
+    let cyclic = user_module([trait_def("A", &["B"]), trait_def("B", &["A"])]);
+    let registry = trait_registry(&DefEnv::of_module(&cyclic, load_stdlib()));
+    assert!(
+        !registry.conforms(&bounds(&["A"]), StdlibTrait::Output),
+        "an A⇄B cycle that never reaches Output must return false"
+    );
+    assert!(
+        satisfies_trait_bound(&bounds(&["A"]), "B", registry.by_name()),
+        "the cycle member B is reachable from A"
+    );
+
+    let cyclic_with_output =
+        user_module([trait_def("A", &["B"]), trait_def("B", &["A", "Output"])]);
+    let registry = trait_registry(&DefEnv::of_module(&cyclic_with_output, load_stdlib()));
+    assert!(
+        registry.conforms(&bounds(&["A"]), StdlibTrait::Output),
+        "a cycle that also refines Output (B : A + Output) must conform"
+    );
+}
