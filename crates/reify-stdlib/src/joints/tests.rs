@@ -2,8 +2,9 @@ use super::joint::{Joint, JointError, JointOperation, JointParseError};
 use super::{JOINT_KINDS, diagnose, is_joint_value};
 use crate::eval_builtin;
 use crate::test_fixtures::{
-    angle_range_0_to_pi, axis_x_unit, axis_y_unit, axis_z_unit, cylindrical_z_joint,
-    joint_of_kind, length_range_0_to_1m, planar_xy_joint, spherical_joint, translation_bits,
+    angle_range_0_to_pi, axis_x_unit, axis_y_unit, axis_z_unit, cylindrical_z_joint, joint_of_kind,
+    kind_only_joint, length_range_0_to_1m, planar_xy_joint, spherical_joint, translation_bits,
+    with_joint_field, without_joint_field,
 };
 use reify_core::{DiagnosticCode, DimensionVector};
 use reify_ir::{JointKind, Value};
@@ -286,11 +287,11 @@ fn revolute_length_range_returns_undef() {
     );
 }
 
-// ── validate_range: inverted range is intentionally permissive ───────────
+// ── range validation: inverted range is intentionally permissive ─────────
 
 #[test]
 fn prismatic_with_inverted_range_constructs_ok() {
-    // validate_range only checks that both bounds are present and
+    // Joint::from_value only checks that both bounds are present and
     // dimensionally consistent; ordering (lo > up) is intentionally
     // permissive.  The range field is informational metadata used by
     // callers (e.g. a sweep step), not validated for geometric sense at
@@ -1546,7 +1547,8 @@ fn couple_dimensionless_scalar_ratio_accepted() {
 #[test]
 fn couple_prismatic_bare_offset_refused() {
     // A prismatic offset is a LENGTH: a bare Int / Real would read as
-    // metres (the 10-vs-10mm hazard), so length_input refuses both.
+    // metres (the 10-vs-10mm hazard), so crate::loop_closure::length_component
+    // refuses both.
     for bare in [Value::Int(1), Value::Real(1.5)] {
         let args = [prismatic_x_joint(), Value::Real(1.0), bare.clone()];
         assert!(
@@ -3579,31 +3581,28 @@ fn transform_at_planar_invalid_motion_var_returns_undef() {
 /// Regression test: a hand-built planar `Value::Map` with parallel or
 /// anti-parallel axes must cause `transform_at` to return Undef.
 ///
-/// The `planar(...)` constructor rejects parallel axes at construction time
-/// (joints.rs:67-76), but `transform_at` accepts hand-built `Value::Map`
-/// fixtures.  Without the guard in `unit_axes_xy_from_planar_map`, a parallel
-/// axis pair (`axis_x = axis_y = [1,0,0]`) produces a zero cross product
-/// `(0,0,0)`, which `axis_angle_quaternion` silently promotes to an identity
-/// quaternion — a well-formed Transform that drops the requested rotation
-/// entirely.  After the fix, `unit_axes_xy_from_planar_map` rejects the pair
-/// via the perpendicularity guard and the planar arm propagates Undef.
+/// `transform_at` accepts hand-built `Value::Map` fixtures, not only
+/// `planar(...)` constructor output. Without the perpendicularity guard in
+/// `Joint::from_value`, a parallel axis pair (`axis_x = axis_y = [1,0,0]`)
+/// produces a zero cross product `(0,0,0)`, which `axis_angle_quaternion`
+/// silently promotes to an identity quaternion — a well-formed Transform that
+/// drops the requested rotation entirely. `Joint::from_value` rejects the pair
+/// as `AxesNotPerpendicular`, so `transform_at` returns Undef.
 #[test]
 fn transform_at_planar_parallel_axes_returns_undef() {
     use std::collections::BTreeMap;
 
-    // Build a hand-crafted planar Map that bypasses the constructor's
-    // perpendicularity check.  Mirrors the 6-key layout of `make_planar`
-    // (joints.rs:1079-1088): kind, axis_x, axis_y, range_x, range_y, range_theta.
+    // Build a hand-crafted planar Map that bypasses the constructor. Mirrors
+    // the 6-key layout of `make_planar`: kind, axis_x, axis_y, range_x,
+    // range_y, range_theta. The axes are Directions, so the perpendicularity
+    // guard, not the axis-shape check, is what rejects the Map.
     let make_map = |axis_y: Value| -> Value {
         let mut m = BTreeMap::new();
         m.insert(
             Value::String("kind".to_string()),
             Value::String("planar".to_string()),
         );
-        m.insert(
-            Value::String("axis_x".to_string()),
-            Value::Vector(vec![Value::Real(1.0), Value::Real(0.0), Value::Real(0.0)]),
-        );
+        m.insert(Value::String("axis_x".to_string()), axis_x_unit());
         m.insert(Value::String("axis_y".to_string()), axis_y);
         m.insert(Value::String("range_x".to_string()), length_range_0_to_1m());
         m.insert(Value::String("range_y".to_string()), length_range_0_to_1m());
@@ -3623,19 +3622,21 @@ fn transform_at_planar_parallel_axes_returns_undef() {
 
     let cases: &[(&str, Value)] = &[
         // axis_x = axis_y = [1,0,0]  →  dot = +1  →  zero cross product
-        (
-            "parallel",
-            Value::Vector(vec![Value::Real(1.0), Value::Real(0.0), Value::Real(0.0)]),
-        ),
+        ("parallel", direction_val(1.0, 0.0, 0.0)),
         // axis_x = [1,0,0], axis_y = [-1,0,0]  →  dot = -1  →  zero cross product
-        (
-            "anti-parallel",
-            Value::Vector(vec![Value::Real(-1.0), Value::Real(0.0), Value::Real(0.0)]),
-        ),
+        ("anti-parallel", direction_val(-1.0, 0.0, 0.0)),
     ];
 
     for (label, axis_y) in cases {
         let joint = make_map(axis_y.clone());
+        assert!(
+            matches!(
+                Joint::from_value(&joint),
+                Err(JointParseError::AxesNotPerpendicular { .. })
+            ),
+            "{label} axes must be refused as not perpendicular, got {:?}",
+            Joint::from_value(&joint),
+        );
         assert!(
             eval_builtin("transform_at", &[joint, motion.clone()]).is_undef(),
             "transform_at(planar with {label} axes) should return Undef but didn't",
@@ -3653,9 +3654,9 @@ fn transform_at_planar_parallel_axes_returns_undef() {
 ///
 /// where plane_normal = unit_x × unit_y (the joint's plane orientation).
 /// For the canonical `planar_xy_joint()` fixture (axis_x = unit_x,
-/// axis_y = unit_y) the plane normal is unit_z. Mirrors the cylindrical
-/// arm of `joint_jacobian_value`: the `Value::List` shape (vs. a single
-/// Map) preserves analytic per-DOF information.
+/// axis_y = unit_y) the plane normal is unit_z. As for every multi-DOF
+/// joint, `jacobian_columns_value` encodes the columns as a `Value::List`
+/// (vs. a single Map), preserving analytic per-DOF information.
 #[test]
 fn joint_jacobian_planar_returns_three_column_list_with_analytic_columns() {
     let pj = planar_xy_joint();
@@ -4301,9 +4302,9 @@ fn spherical_returns_map_with_correct_fields() {
 /// Map; see `make_spherical`) so the local-frame Jacobian columns are the
 /// body-frame basis vectors at q = identity. SE(3) adjoint transport via
 /// FD chain composition (`chain_jacobian_fd`) handles the q-dependent
-/// world-frame transport implicitly until KCC-θ/ι. Mirrors the
-/// cylindrical arm of `joint_jacobian_value` and the planar arm: the
-/// `Value::List` shape preserves analytic per-DOF information.
+/// world-frame transport implicitly until KCC-θ/ι. As for the cylindrical
+/// and planar joints, `jacobian_columns_value` encodes the columns as a
+/// `Value::List`, preserving analytic per-DOF information.
 #[test]
 fn joint_jacobian_spherical_returns_three_column_list_with_body_basis_columns() {
     let sj = spherical_joint();
@@ -4428,39 +4429,27 @@ fn spherical_analytic_jacobian_matches_transform_log_convention() {
 
 // ── JOINT_KINDS membership regression pin (step-15) ──────────────────────
 //
-// Asserts that `"planar"` is a member of `JOINT_KINDS` so that:
-//  1. `is_joint_value` accepts planar joints as valid mechanism joints, and
-//  2. the existing dispatch-coverage tests (`transform_at_dispatches_for_every_joint_kind`
-//     and `joint_jacobian_dispatches_for_every_joint_kind`) iterate over the planar kind.
-//
-// This test fails until step-16 appends `"planar"` to `JOINT_KINDS`.
+// Asserts that `"planar"` is a member of `JOINT_KINDS`, so that
+// `is_joint_value` accepts planar joints as valid mechanism joints.
 #[test]
 fn joint_kinds_includes_planar() {
     assert!(
         JOINT_KINDS.contains(&"planar"),
-        "\"planar\" must be in JOINT_KINDS so that is_joint_value accepts planar joints \
-         and the dispatch-coverage tests exercise the planar arms in transform_at and \
-         joint_jacobian_value. Add \"planar\" to the JOINT_KINDS const."
+        "\"planar\" must be in JOINT_KINDS so that is_joint_value accepts planar joints. \
+         Add \"planar\" to the JOINT_KINDS const."
     );
 }
 
 // ── JOINT_KINDS membership regression pin for spherical (step-13) ────────
 //
-// Asserts that `"spherical"` is a member of `JOINT_KINDS` so that:
-//  1. `is_joint_value` accepts spherical joints as valid mechanism joints, and
-//  2. the existing dispatch-coverage tests
-//     (`transform_at_dispatches_for_every_joint_kind` and
-//     `joint_jacobian_dispatches_for_every_joint_kind`) iterate over spherical.
-//
-// This test fails until step-14 appends `"spherical"` to `JOINT_KINDS` and
-// adds the spherical arm to `joint_kind_minimal_fixture`.
+// Asserts that `"spherical"` is a member of `JOINT_KINDS`, so that
+// `is_joint_value` accepts spherical joints as valid mechanism joints.
 #[test]
 fn joint_kinds_includes_spherical() {
     assert!(
         JOINT_KINDS.contains(&"spherical"),
         "\"spherical\" must be in JOINT_KINDS so that is_joint_value accepts spherical \
-         joints and the dispatch-coverage tests exercise the spherical arms in \
-         transform_at and joint_jacobian_value. Add \"spherical\" to the JOINT_KINDS const."
+         joints. Add \"spherical\" to the JOINT_KINDS const."
     );
 }
 
@@ -4499,21 +4488,14 @@ fn is_joint_value_recognizes_cylindrical() {
 
 // ── JOINT_KINDS membership regression pin for cylindrical (step-15) ──────
 //
-// Asserts that `"cylindrical"` is a member of `JOINT_KINDS` so that:
-//  1. `is_joint_value` accepts cylindrical joints as valid mechanism joints, and
-//  2. the existing dispatch-coverage tests
-//     (`transform_at_dispatches_for_every_joint_kind` and
-//     `joint_jacobian_dispatches_for_every_joint_kind`) iterate over cylindrical.
-//
-// This test fails until step-16 appends `"cylindrical"` to `JOINT_KINDS` and
-// adds the cylindrical arm to `joint_kind_minimal_fixture`.
+// Asserts that `"cylindrical"` is a member of `JOINT_KINDS`, so that
+// `is_joint_value` accepts cylindrical joints as valid mechanism joints.
 #[test]
 fn joint_kinds_includes_cylindrical() {
     assert!(
         JOINT_KINDS.contains(&"cylindrical"),
         "\"cylindrical\" must be in JOINT_KINDS so that is_joint_value accepts cylindrical \
-         joints and the dispatch-coverage tests exercise the cylindrical arms in \
-         transform_at and joint_jacobian_value. Add \"cylindrical\" to the JOINT_KINDS const."
+         joints. Add \"cylindrical\" to the JOINT_KINDS const."
     );
 }
 
@@ -4747,7 +4729,8 @@ fn assert_jacobian_map_components(
 /// MUST return a Transform — guards against accidental over-rejection of
 /// the canonical List container shape; (2) a bare `Value::Real` angle that
 /// pins `trig_input`'s bare-radians contract. A bare translation is refused
-/// (`length_input` requires a LENGTH), so it sits in the Undef table.
+/// (`crate::loop_closure::length_component` requires a LENGTH), so it sits in
+/// the Undef table.
 ///
 /// Container shape is List-only (mirrors the planar arm); a 2-element
 /// `Value::Vector` is rejected as a negative case to keep the joint-zoo
@@ -4832,7 +4815,7 @@ fn cylindrical_transform_at_invalid_value_returns_undef() {
 /// Table-driven validation surface for the cylindrical constructor.
 ///
 /// Every row should produce `Value::Undef`. Covers wrong arg counts, axis
-/// values that are not a Direction (`axis_components`), translation_range
+/// values that are not a Direction (`Joint::from_value`), translation_range
 /// validation failures (LENGTH-typed bounded `Range`), and rotation_range
 /// validation failures (ANGLE-typed bounded `Range`). Mirrors the structure
 /// of `planar_invalid_args_returns_undef` and `spherical_invalid_args_returns_undef`.
@@ -6380,34 +6363,6 @@ fn every_joint_direction_param_requires_a_direction() {
 }
 
 // ── T10: every joints entry rejects a malformed joint the same way ─────────
-
-fn with_joint_field(joint: &Value, key: &str, value: Value) -> Value {
-    match joint {
-        Value::Map(m) => {
-            let mut m = m.clone();
-            m.insert(Value::String(key.to_string()), value);
-            Value::Map(m)
-        }
-        other => panic!("expected a joint Map, got {other:?}"),
-    }
-}
-
-fn without_joint_field(joint: &Value, key: &str) -> Value {
-    match joint {
-        Value::Map(m) => {
-            let mut m = m.clone();
-            assert!(m.remove(&Value::String(key.to_string())).is_some(), "{key} not in {joint:?}");
-            Value::Map(m)
-        }
-        other => panic!("expected a joint Map, got {other:?}"),
-    }
-}
-
-fn kind_only_joint(tag: Value) -> Value {
-    let mut m = std::collections::BTreeMap::new();
-    m.insert(Value::String("kind".to_string()), tag);
-    Value::Map(m)
-}
 
 /// Joint Maps `Joint::from_value` rejects, including ones the builtins used to
 /// accept: a range-less prismatic, a spherical without its swing range, a

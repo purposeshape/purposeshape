@@ -62,7 +62,10 @@ pub(crate) enum Joint {
     },
 }
 
-/// A field of a joint Map, other than its `kind` tag.
+/// The Map key of a joint's kind tag.
+pub(crate) const KIND_KEY: &str = "kind";
+
+/// A field of a joint Map, other than its [`KIND_KEY`] tag.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum JointField {
     Axis,
@@ -100,6 +103,11 @@ impl JointField {
             JointField::Offset => "offset",
             JointField::Origin => "origin",
         }
+    }
+
+    /// The field's key as the `Value` a joint Map is keyed by.
+    pub(crate) fn map_key(self) -> Value {
+        Value::String(self.key().to_string())
     }
 }
 
@@ -272,7 +280,7 @@ impl Joint {
                 });
             }
         };
-        let kind = match map.get(&Value::String("kind".to_string())) {
+        let kind = match map.get(&Value::String(KIND_KEY.to_string())) {
             None => return Err(JointParseError::MissingKind),
             Some(Value::String(tag)) => JointKind::from_str(tag)
                 .ok_or_else(|| JointParseError::UnknownKind { tag: tag.clone() })?,
@@ -766,6 +774,15 @@ pub(crate) enum JointOperation {
     ForceValue,
 }
 
+impl fmt::Display for JointOperation {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            JointOperation::MotionSubspace => "motion subspace",
+            JointOperation::ForceValue => "generalized force value",
+        })
+    }
+}
+
 /// Why a joint operation failed.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum JointError {
@@ -847,7 +864,7 @@ impl fmt::Display for JointError {
                 write!(f, "{} joint needs a motion value", kind.as_str())
             }
             JointError::Unsupported { kind, operation } => {
-                write!(f, "{} joint has no {operation:?}", kind.as_str())
+                write!(f, "{} joint has no {operation}", kind.as_str())
             }
             JointError::NonFinite { kind } => {
                 write!(f, "{} joint motion is not finite", kind.as_str())
@@ -1022,7 +1039,7 @@ struct Fields<'a> {
 impl<'a> Fields<'a> {
     fn get(&self, field: JointField) -> Result<&'a Value, JointParseError> {
         self.map
-            .get(&Value::String(field.key().to_string()))
+            .get(&field.map_key())
             .ok_or(JointParseError::MissingField {
                 kind: self.kind,
                 field,
@@ -1128,10 +1145,7 @@ impl<'a> Fields<'a> {
     /// three finite LENGTH translation components, so composing it before the
     /// joint's motion cannot fail.
     fn origin(&self) -> Result<Option<Value>, JointParseError> {
-        let Some(origin) = self
-            .map
-            .get(&Value::String(JointField::Origin.key().to_string()))
-        else {
+        let Some(origin) = self.map.get(&JointField::Origin.map_key()) else {
             return Ok(None);
         };
         let Value::Transform {

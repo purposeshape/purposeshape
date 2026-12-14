@@ -12,7 +12,7 @@ use crate::orientation::normalize_quaternion;
 
 mod joint;
 
-use joint::{Joint, JointError, JointField, read_length3};
+use joint::{Joint, JointError, JointField, KIND_KEY, read_length3};
 
 /// Evaluate a joints stdlib function by name.
 ///
@@ -238,10 +238,9 @@ pub(crate) fn motion_subspace_columns(joint: &Value) -> Result<Vec<SpatialVector
 /// joint's kind has no such field.
 fn stored_field(args: &[Value], field: JointField) -> Value {
     match args {
-        [joint @ Value::Map(map)] if Joint::from_value(joint).is_ok() => map
-            .get(&Value::String(field.key().to_string()))
-            .cloned()
-            .unwrap_or(Value::Undef),
+        [joint @ Value::Map(map)] if Joint::from_value(joint).is_ok() => {
+            map.get(&field.map_key()).cloned().unwrap_or(Value::Undef)
+        }
         _ => Value::Undef,
     }
 }
@@ -318,7 +317,7 @@ pub(crate) const JOINT_KINDS: &[&str] = &[
 pub(crate) fn is_joint_value(v: &Value) -> bool {
     match v {
         Value::Map(m) => matches!(
-            m.get(&Value::String("kind".to_string())),
+            m.get(&Value::String(KIND_KEY.to_string())),
             Some(Value::String(s)) if JOINT_KINDS.contains(&s.as_str())
         ),
         _ => false,
@@ -352,7 +351,7 @@ pub(crate) const DRIVING_JOINT_KINDS: &[&str] =
 pub(crate) fn is_driving_joint(v: &Value) -> bool {
     match v {
         Value::Map(m) => matches!(
-            m.get(&Value::String("kind".to_string())),
+            m.get(&Value::String(KIND_KEY.to_string())),
             Some(Value::String(s)) if DRIVING_JOINT_KINDS.contains(&s.as_str())
         ),
         _ => false,
@@ -397,25 +396,20 @@ pub(crate) fn make_nondriving_joint_error(joint: Value) -> Value {
     Value::Map(m)
 }
 
-/// Build a coupling `Value::Map` with the four-key layout:
-/// `"kind"`, `"offset"`, `"parent"`, `"ratio"`.
-///
-/// Keys are in alphabetical order as `BTreeMap` sorts them, matching the
-/// pattern of `make_joint`.  `ratio` is stored as `Value::Real` (already
+/// Build a coupling `Value::Map`: its kind tag plus the `Parent`, `Ratio` and
+/// `Offset` [`JointField`]s. `ratio` is stored as `Value::Real` (already
 /// extracted to f64 by the caller).
 fn make_coupling(parent: Value, ratio: Value, offset: Value) -> Value {
     let mut m = kind_entries(JointKind::Coupling);
-    m.insert(Value::String("offset".to_string()), offset);
-    m.insert(Value::String("parent".to_string()), parent);
-    m.insert(Value::String("ratio".to_string()), ratio);
+    m.insert(JointField::Offset.map_key(), offset);
+    m.insert(JointField::Parent.map_key(), parent);
+    m.insert(JointField::Ratio.map_key(), ratio);
     Value::Map(m)
 }
 
-/// Build a planar joint `Value::Map` with the six-key layout:
-/// `"axis_x"`, `"axis_y"`, `"kind"`, `"range_theta"`, `"range_x"`, `"range_y"`.
-///
-/// Keys are in BTreeMap alphabetical order.  The axes are the caller's unit
-/// Directions, stored unchanged, as in `make_joint`.
+/// Build a planar joint `Value::Map`: its kind tag plus the `AxisX`, `AxisY`,
+/// `RangeX`, `RangeY` and `RangeTheta` [`JointField`]s. The axes are the
+/// caller's unit Directions, stored unchanged, as in `make_joint`.
 fn make_planar(
     axis_x: Value,
     axis_y: Value,
@@ -424,34 +418,29 @@ fn make_planar(
     range_theta: Value,
 ) -> Value {
     let mut m = kind_entries(JointKind::Planar);
-    m.insert(Value::String("axis_x".to_string()), axis_x);
-    m.insert(Value::String("axis_y".to_string()), axis_y);
-    m.insert(Value::String("range_x".to_string()), range_x);
-    m.insert(Value::String("range_y".to_string()), range_y);
-    m.insert(Value::String("range_theta".to_string()), range_theta);
+    m.insert(JointField::AxisX.map_key(), axis_x);
+    m.insert(JointField::AxisY.map_key(), axis_y);
+    m.insert(JointField::RangeX.map_key(), range_x);
+    m.insert(JointField::RangeY.map_key(), range_y);
+    m.insert(JointField::RangeTheta.map_key(), range_theta);
     Value::Map(m)
 }
 
-/// Build a spherical joint `Value::Map` with the two-key layout:
-/// `"kind"`, `"range_angle"`.
-///
-/// Keys are in BTreeMap alphabetical order. The spherical joint is axis-isotropic
-/// (no preferred direction), so no axis is stored. The `range_angle` value is
+/// Build a spherical joint `Value::Map`: its kind tag plus the `RangeAngle`
+/// [`JointField`]. The spherical joint is axis-isotropic (no preferred
+/// direction), so no axis is stored. The `range_angle` value is
 /// a `Value::Range` of `Angle`-dimensioned bounds — see PRD task 4 design
 /// decision: the range bounds the rotation magnitude (axis-angle / cone
 /// half-angle) regardless of the axis direction.
 fn make_spherical(range_angle: Value) -> Value {
     let mut m = kind_entries(JointKind::Spherical);
-    m.insert(Value::String("range_angle".to_string()), range_angle);
+    m.insert(JointField::RangeAngle.map_key(), range_angle);
     Value::Map(m)
 }
 
-/// Build a cylindrical joint `Value::Map` with the four-key layout:
-/// `"axis"`, `"kind"`, `"rotation_range"`, `"translation_range"`.
-///
-/// Keys are in `BTreeMap` alphabetical order, mirroring `make_joint` /
-/// `make_planar` / `make_spherical`.  The axis is the caller's unit
-/// Direction, stored unchanged.
+/// Build a cylindrical joint `Value::Map`: its kind tag plus the `Axis`,
+/// `TranslationRange` and `RotationRange` [`JointField`]s. The axis is the
+/// caller's unit Direction, stored unchanged.
 ///
 /// Design intent (PRD task 5): the cylindrical joint is the flat composite
 /// of prismatic ⊕ revolute on a single shared axis.  Storing translation_range
@@ -459,12 +448,9 @@ fn make_spherical(range_angle: Value) -> Value {
 /// children) avoids axis duplication and keeps `joint_axis` working unchanged.
 fn make_cylindrical_joint(axis: Value, translation_range: Value, rotation_range: Value) -> Value {
     let mut m = kind_entries(JointKind::Cylindrical);
-    m.insert(Value::String("axis".to_string()), axis);
-    m.insert(
-        Value::String("translation_range".to_string()),
-        translation_range,
-    );
-    m.insert(Value::String("rotation_range".to_string()), rotation_range);
+    m.insert(JointField::Axis.map_key(), axis);
+    m.insert(JointField::TranslationRange.map_key(), translation_range);
+    m.insert(JointField::RotationRange.map_key(), rotation_range);
     Value::Map(m)
 }
 
@@ -567,7 +553,7 @@ pub fn set_mount_origin(joint: Value, mount: &Value) -> Value {
     };
     match pivot_to_origin(mount) {
         Some(transform) => {
-            m.insert(Value::String("origin".to_string()), transform);
+            m.insert(JointField::Origin.map_key(), transform);
             Value::Map(m)
         }
         None => Value::Map(m), // not liftable: byte-identical (B9).
@@ -577,21 +563,20 @@ pub fn set_mount_origin(joint: Value, mount: &Value) -> Value {
 /// The entries every joint Map starts from: its `kind` tag.
 fn kind_entries(kind: JointKind) -> BTreeMap<Value, Value> {
     BTreeMap::from([(
-        Value::String("kind".to_string()),
+        Value::String(KIND_KEY.to_string()),
         Value::String(kind.as_str().to_string()),
     )])
 }
 
-/// Build a joint `Value::Map` with the standard layout: `"kind"`, `"axis"`, `"range"`,
-/// and optionally `"origin"` (PRD §7.1 — inserted only when `Some`, absent ⇒ byte-identical
-/// map to pre-change).
+/// Build a prismatic or revolute joint `Value::Map`: its kind tag plus the `Axis`
+/// and `Range` [`JointField`]s, and `Origin` only when `Some` (PRD §7.1 — absent ⇒
+/// byte-identical map to pre-change).
 fn make_joint(kind: JointKind, axis: Value, range: Value, origin: Option<Value>) -> Value {
     let mut m = kind_entries(kind);
-    m.insert(Value::String("axis".to_string()), axis);
-    m.insert(Value::String("range".to_string()), range);
-    // Insert "origin" only when Some — absent origin leaves the map byte-identical to pre-change.
+    m.insert(JointField::Axis.map_key(), axis);
+    m.insert(JointField::Range.map_key(), range);
     if let Some(o) = origin {
-        m.insert(Value::String("origin".to_string()), o);
+        m.insert(JointField::Origin.map_key(), o);
     }
     Value::Map(m)
 }

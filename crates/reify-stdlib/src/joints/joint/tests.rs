@@ -7,7 +7,8 @@ use crate::eval_builtin;
 use crate::loop_closure_value::JointValue;
 use crate::test_fixtures::{
     angle_range_0_to_pi, axis_x_unit, axis_y_unit, axis_z_unit, cylindrical_z_joint, joint_of_kind,
-    length_range_0_to_1m, offset_prismatic_x, planar_xy_joint, spherical_joint, translation_bits,
+    kind_only_joint, length_range_0_to_1m, offset_prismatic_x, planar_xy_joint, spherical_joint,
+    translation_bits, with_joint_field, without_joint_field,
 };
 
 fn parse(joint: &Value) -> Joint {
@@ -27,31 +28,6 @@ fn field(joint: &Value, key: &str) -> Value {
             .get(&Value::String(key.to_string()))
             .cloned()
             .unwrap_or_else(|| panic!("{key} missing from {joint:?}")),
-        other => panic!("expected a joint Map, got {other:?}"),
-    }
-}
-
-fn with_field(joint: &Value, key: &str, value: Value) -> Value {
-    match joint {
-        Value::Map(m) => {
-            let mut m = m.clone();
-            m.insert(Value::String(key.to_string()), value);
-            Value::Map(m)
-        }
-        other => panic!("expected a joint Map, got {other:?}"),
-    }
-}
-
-fn without_field(joint: &Value, key: &str) -> Value {
-    match joint {
-        Value::Map(m) => {
-            let mut m = m.clone();
-            assert!(
-                m.remove(&Value::String(key.to_string())).is_some(),
-                "{key} not in {joint:?}"
-            );
-            Value::Map(m)
-        }
         other => panic!("expected a joint Map, got {other:?}"),
     }
 }
@@ -88,12 +64,6 @@ fn fixed() -> Value {
 
 fn couple(args: &[Value]) -> Value {
     eval_builtin("couple", args)
-}
-
-fn kind_only(tag: Value) -> Value {
-    let mut m = std::collections::BTreeMap::new();
-    m.insert(Value::String("kind".to_string()), tag);
-    Value::Map(m)
 }
 
 fn frame_pivot() -> Value {
@@ -328,7 +298,7 @@ fn flexure_extra_keys_are_ignored() {
     ]
     .into_iter()
     .fold(revolute_z(), |joint, (key, value)| {
-        with_field(&joint, key, value)
+        with_joint_field(&joint, key, value)
     });
     assert_eq!(parse(&flexure), parse(&revolute_z()));
 }
@@ -340,15 +310,15 @@ fn a_value_that_is_not_a_joint_map_is_rejected_by_its_kind() {
     let cases = [
         (Value::Real(1.0), JointParseError::NotAMap { got: "Real" }),
         (
-            without_field(&fixed(), "kind"),
+            without_joint_field(&fixed(), "kind"),
             JointParseError::MissingKind,
         ),
         (
-            kind_only(Value::Int(3)),
+            kind_only_joint(Value::Int(3)),
             JointParseError::KindNotAString { got: "Int" },
         ),
         (
-            kind_only(Value::String("sliding".to_string())),
+            kind_only_joint(Value::String("sliding".to_string())),
             JointParseError::UnknownKind {
                 tag: "sliding".to_string(),
             },
@@ -370,7 +340,7 @@ fn a_value_that_is_not_a_joint_map_is_rejected_by_its_kind() {
 #[test]
 fn a_missing_or_non_direction_axis_is_rejected() {
     assert_eq!(
-        parse_err(&without_field(&prismatic_x(), "axis")),
+        parse_err(&without_joint_field(&prismatic_x(), "axis")),
         JointParseError::MissingField {
             kind: JointKind::Prismatic,
             field: JointField::Axis,
@@ -378,7 +348,7 @@ fn a_missing_or_non_direction_axis_is_rejected() {
     );
     let vector_axis = Value::Vector(vec![Value::Real(1.0), Value::Real(0.0), Value::Real(0.0)]);
     assert_eq!(
-        parse_err(&with_field(&prismatic_x(), "axis", vector_axis)),
+        parse_err(&with_joint_field(&prismatic_x(), "axis", vector_axis)),
         JointParseError::WrongShape {
             kind: JointKind::Prismatic,
             field: JointField::Axis,
@@ -400,14 +370,14 @@ fn a_missing_unbounded_or_wrong_dimension_range_is_rejected() {
     };
     let cases = [
         (
-            without_field(&prismatic_x(), "range"),
+            without_joint_field(&prismatic_x(), "range"),
             JointParseError::MissingField {
                 kind: JointKind::Prismatic,
                 field: JointField::Range,
             },
         ),
         (
-            with_field(&prismatic_x(), "range", angle_range_0_to_pi()),
+            with_joint_field(&prismatic_x(), "range", angle_range_0_to_pi()),
             JointParseError::WrongDimension {
                 kind: JointKind::Prismatic,
                 field: JointField::Range,
@@ -416,14 +386,14 @@ fn a_missing_unbounded_or_wrong_dimension_range_is_rejected() {
             },
         ),
         (
-            with_field(&prismatic_x(), "range", unbounded),
+            with_joint_field(&prismatic_x(), "range", unbounded),
             JointParseError::UnboundedRange {
                 kind: JointKind::Prismatic,
                 field: JointField::Range,
             },
         ),
         (
-            with_field(&revolute_z(), "range", length_range_0_to_1m()),
+            with_joint_field(&revolute_z(), "range", length_range_0_to_1m()),
             JointParseError::WrongDimension {
                 kind: JointKind::Revolute,
                 field: JointField::Range,
@@ -432,7 +402,7 @@ fn a_missing_unbounded_or_wrong_dimension_range_is_rejected() {
             },
         ),
         (
-            with_field(&prismatic_x(), "range", Value::length(1.0)),
+            with_joint_field(&prismatic_x(), "range", Value::length(1.0)),
             JointParseError::WrongShape {
                 kind: JointKind::Prismatic,
                 field: JointField::Range,
@@ -450,7 +420,7 @@ fn a_missing_unbounded_or_wrong_dimension_range_is_rejected() {
 
 #[test]
 fn planar_axes_must_be_perpendicular() {
-    let parallel = with_field(&planar_xy_joint(), "axis_y", axis_x_unit());
+    let parallel = with_joint_field(&planar_xy_joint(), "axis_y", axis_x_unit());
     match parse_err(&parallel) {
         JointParseError::AxesNotPerpendicular { dot } => assert!(dot.abs() >= 1e-9, "{dot}"),
         other => panic!("expected AxesNotPerpendicular, got {other:?}"),
@@ -461,17 +431,17 @@ fn planar_axes_must_be_perpendicular() {
 fn a_multi_dof_kind_missing_a_range_names_it() {
     let cases = [
         (
-            without_field(&planar_xy_joint(), "range_theta"),
+            without_joint_field(&planar_xy_joint(), "range_theta"),
             JointKind::Planar,
             JointField::RangeTheta,
         ),
         (
-            without_field(&cylindrical_z_joint(), "rotation_range"),
+            without_joint_field(&cylindrical_z_joint(), "rotation_range"),
             JointKind::Cylindrical,
             JointField::RotationRange,
         ),
         (
-            without_field(&spherical_joint(), "range_angle"),
+            without_joint_field(&spherical_joint(), "range_angle"),
             JointKind::Spherical,
             JointField::RangeAngle,
         ),
@@ -499,7 +469,7 @@ fn a_coupling_missing_a_field_names_it() {
         ("offset", JointField::Offset),
     ] {
         assert_eq!(
-            parse_err(&without_field(&coupling_over_prismatic(), key)),
+            parse_err(&without_joint_field(&coupling_over_prismatic(), key)),
             JointParseError::MissingField {
                 kind: JointKind::Coupling,
                 field,
@@ -512,7 +482,7 @@ fn a_coupling_missing_a_field_names_it() {
 #[test]
 fn a_coupling_ratio_must_be_a_finite_real() {
     assert_eq!(
-        parse_err(&with_field(
+        parse_err(&with_joint_field(
             &coupling_over_prismatic(),
             "ratio",
             Value::Int(2)
@@ -525,7 +495,7 @@ fn a_coupling_ratio_must_be_a_finite_real() {
         }
     );
     for bad in [f64::NAN, f64::INFINITY] {
-        let value = with_field(&coupling_over_prismatic(), "ratio", Value::Real(bad));
+        let value = with_joint_field(&coupling_over_prismatic(), "ratio", Value::Real(bad));
         match parse_err(&value) {
             JointParseError::NonFinite {
                 kind: JointKind::Coupling,
@@ -540,7 +510,7 @@ fn a_coupling_ratio_must_be_a_finite_real() {
 #[test]
 fn a_coupling_offset_must_be_a_scalar_in_the_parents_motion_dimension() {
     assert_eq!(
-        parse_err(&with_field(
+        parse_err(&with_joint_field(
             &coupling_over_prismatic(),
             "offset",
             Value::Real(0.01)
@@ -553,7 +523,7 @@ fn a_coupling_offset_must_be_a_scalar_in_the_parents_motion_dimension() {
         }
     );
     assert_eq!(
-        parse_err(&with_field(
+        parse_err(&with_joint_field(
             &coupling_over_prismatic(),
             "offset",
             Value::angle(0.1)
@@ -583,7 +553,7 @@ fn a_coupling_parent_must_be_a_well_formed_prismatic_or_revolute() {
             },
         ),
         (
-            without_field(&prismatic_x(), "axis"),
+            without_joint_field(&prismatic_x(), "axis"),
             JointParseError::Parent(Box::new(JointParseError::MissingField {
                 kind: JointKind::Prismatic,
                 field: JointField::Axis,
@@ -591,7 +561,7 @@ fn a_coupling_parent_must_be_a_well_formed_prismatic_or_revolute() {
         ),
     ];
     for (parent, want) in cases {
-        let value = with_field(&coupling_over_prismatic(), "parent", parent);
+        let value = with_joint_field(&coupling_over_prismatic(), "parent", parent);
         assert_eq!(parse_err(&value), want, "{value:?}");
     }
 }
@@ -601,7 +571,11 @@ fn a_coupling_parent_must_be_a_well_formed_prismatic_or_revolute() {
 #[test]
 fn an_origin_must_be_a_transform_with_a_length_translation() {
     assert_eq!(
-        parse_err(&with_field(&prismatic_x(), "origin", Value::Real(1.0))),
+        parse_err(&with_joint_field(
+            &prismatic_x(),
+            "origin",
+            Value::Real(1.0)
+        )),
         JointParseError::WrongShape {
             kind: JointKind::Prismatic,
             field: JointField::Origin,
@@ -623,7 +597,7 @@ fn an_origin_must_be_a_transform_with_a_length_translation() {
         ])),
     };
     assert_eq!(
-        parse_err(&with_field(
+        parse_err(&with_joint_field(
             &prismatic_x(),
             "origin",
             dimensionless_translation
@@ -660,7 +634,7 @@ fn an_origin_rotation_must_be_a_finite_non_zero_orientation() {
             ])),
         };
         assert_eq!(
-            parse_err(&with_field(&revolute_z(), "origin", origin)),
+            parse_err(&with_joint_field(&revolute_z(), "origin", origin)),
             JointParseError::OriginRotation {
                 kind: JointKind::Revolute,
             },
@@ -769,7 +743,7 @@ fn a_coupling_midpoint_is_its_parents_unscaled() {
 
 #[test]
 fn a_range_with_a_non_finite_bound_has_no_midpoint() {
-    let open_ended = with_field(&prismatic_x(), "range", length_range(0.0, f64::INFINITY));
+    let open_ended = with_joint_field(&prismatic_x(), "range", length_range(0.0, f64::INFINITY));
     assert_eq!(parse(&open_ended).midpoint(), None);
 }
 
@@ -1182,5 +1156,21 @@ fn every_position_error_names_its_variant_or_field_when_displayed() {
         for needle in needles {
             assert!(shown.contains(needle), "{shown:?} should name {needle}");
         }
+    }
+}
+
+#[test]
+fn an_unsupported_operation_is_named_in_prose_when_displayed() {
+    let cases = [
+        (JointOperation::MotionSubspace, "motion subspace"),
+        (JointOperation::ForceValue, "generalized force value"),
+    ];
+    for (operation, prose) in cases {
+        let shown = JointError::Unsupported {
+            kind: JointKind::Coupling,
+            operation,
+        }
+        .to_string();
+        assert_eq!(shown, format!("coupling joint has no {prose}"));
     }
 }

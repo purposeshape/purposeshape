@@ -60,6 +60,41 @@ pub(crate) fn translation_bits(transform: &Value) -> [u64; 3] {
     std::array::from_fn(|i| comps[i].as_f64().expect("numeric component").to_bits())
 }
 
+/// `joint` with its `key` field set to `value`.
+pub(crate) fn with_joint_field(joint: &Value, key: &str, value: Value) -> Value {
+    match joint {
+        Value::Map(m) => {
+            let mut m = m.clone();
+            m.insert(Value::String(key.to_string()), value);
+            Value::Map(m)
+        }
+        other => panic!("expected a joint Map, got {other:?}"),
+    }
+}
+
+/// `joint` without its `key` field, which must be present.
+pub(crate) fn without_joint_field(joint: &Value, key: &str) -> Value {
+    match joint {
+        Value::Map(m) => {
+            let mut m = m.clone();
+            assert!(
+                m.remove(&Value::String(key.to_string())).is_some(),
+                "{key} not in {joint:?}"
+            );
+            Value::Map(m)
+        }
+        other => panic!("expected a joint Map, got {other:?}"),
+    }
+}
+
+/// A Map holding nothing but a `kind` tag.
+pub(crate) fn kind_only_joint(tag: Value) -> Value {
+    Value::Map(std::collections::BTreeMap::from([(
+        Value::String("kind".to_string()),
+        tag,
+    )]))
+}
+
 pub(crate) fn planar_xy_joint() -> Value {
     eval_builtin(
         "planar",
