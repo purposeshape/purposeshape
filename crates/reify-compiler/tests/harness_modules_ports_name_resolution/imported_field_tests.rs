@@ -1,6 +1,8 @@
 //! A `field def` reached through an import: an importer's compile binds its
 //! import tier's `pub` fields by name_env's rule, and keeps a non-`pub` one
-//! out (spec §7; docs/prds/v0_6/cross-module-lexical-scoping.md §10 Q2).
+//! out (spec §7; docs/prds/v0_6/cross-module-lexical-scoping.md §10 Q2). A
+//! program evaluates every field of its entry and its import tier, so two of
+//! those modules declaring one field name is an Error.
 //!
 //! Each test compiles a REAL tempdir program through `compile_program`.
 
@@ -11,7 +13,7 @@ use reify_compiler::cfg::CfgSet;
 use reify_compiler::module_dag::ModuleResolver;
 use reify_compiler::program::{CompiledProgram, compile_program};
 use reify_compiler::{CompiledField, CompiledFieldSource, TopologyTemplate};
-use reify_core::{Diagnostic, FIELD_ENTITY_PREFIX, Severity, Type, ValueCellId};
+use reify_core::{Diagnostic, DiagnosticCode, FIELD_ENTITY_PREFIX, Severity, Type, ValueCellId};
 use reify_ir::{CompiledExprKind, Satisfaction};
 use reify_test_support::mocks::MockConstraintChecker;
 
@@ -184,4 +186,117 @@ fn a_cross_module_field_composition_mismatch_is_reported() {
             .any(|d| d.message.contains("field composition type mismatch")),
         "fb's Bool codomain does not feed fl's Real domain: {errors:#?}"
     );
+}
+
+/// main imports `top`, which re-exports `base` and composes over its field.
+fn compile_layered(dir: &Path) -> CompiledProgram {
+    let program = compile_in(
+        dir,
+        &[
+            (
+                "top",
+                "module top\npub import base\n\
+                 pub field def t : Real -> Real { source = composed { |x| b(x) + 1.0 } }\n\
+                 field def t_priv : Real -> Real { source = analytical { |x| 1.0 } }\n",
+            ),
+            (
+                "base",
+                "module base\n\
+                 pub field def b : Real -> Real { source = analytical { |x| 2.0 } }\n",
+            ),
+        ],
+        "module main\nimport top\n\
+         field def m : Real -> Real { source = analytical { |x| 3.0 } }\n",
+    );
+    let errors = errors_of(&program);
+    assert!(errors.is_empty(), "precondition: no Error: {errors:#?}");
+    let tier: Vec<&str> = program
+        .imports
+        .iter()
+        .map(|unit| unit.import_path.as_str())
+        .collect();
+    assert_eq!(
+        tier,
+        ["top", "base"],
+        "precondition: the tier lists top first"
+    );
+    program
+}
+
+fn duplicate_field_errors(program: &CompiledProgram) -> Vec<&Diagnostic> {
+    program
+        .entry()
+        .diagnostics
+        .iter()
+        .filter(|d| d.code == Some(DiagnosticCode::DuplicateProgramField))
+        .collect()
+}
+
+/// The one DuplicateProgramField diagnostic, an Error naming every word of
+/// `names`.
+fn assert_one_clash(program: &CompiledProgram, names: &[&str]) {
+    let clashes = duplicate_field_errors(program);
+    assert_eq!(clashes.len(), 1, "one clash: {clashes:#?}");
+    let clash = clashes[0];
+    assert_eq!(clash.severity, Severity::Error);
+    for name in names {
+        assert!(
+            clash.message.contains(&format!("'{name}'")),
+            "the clash names '{name}': {}",
+            clash.message
+        );
+    }
+}
+
+#[test]
+fn evaluated_fields_lists_imports_dependencies_first_then_the_entry_private_included() {
+    let dir = tempfile::tempdir().unwrap();
+    let program = compile_layered(dir.path());
+    let names: Vec<&str> = program
+        .evaluated_fields()
+        .into_iter()
+        .map(|field| field.name.as_str())
+        .collect();
+    assert_eq!(names, ["b", "t", "t_priv", "m"]);
+}
+
+#[test]
+fn an_entry_field_named_like_an_imports_field_is_an_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let program = compile_in(
+        dir.path(),
+        &[(
+            "lib",
+            "module lib\n\
+             field def fl : Real -> Real { source = analytical { |x| 1.0 } }\n",
+        )],
+        "module main\nimport lib\n\
+         field def fl : Real -> Real { source = analytical { |x| 2.0 } }\n",
+    );
+    assert_one_clash(&program, &["fl", "main", "lib"]);
+}
+
+#[test]
+fn two_imports_private_fields_of_one_name_are_an_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let density = |module: &str| {
+        format!(
+            "module {module}\n\
+             field def density : Real -> Real {{ source = analytical {{ |x| 1.0 }} }}\n"
+        )
+    };
+    let program = compile_in(
+        dir.path(),
+        &[("a", &density("a")), ("b", &density("b"))],
+        "module main\nimport a\nimport b\n",
+    );
+    assert_one_clash(&program, &["density", "a", "b"]);
+}
+
+#[test]
+fn distinct_field_names_draw_no_clash() {
+    let dir = tempfile::tempdir().unwrap();
+    let program = compile_layered(dir.path());
+    let clashes = duplicate_field_errors(&program);
+    assert!(clashes.is_empty(), "no clash: {clashes:#?}");
 }
