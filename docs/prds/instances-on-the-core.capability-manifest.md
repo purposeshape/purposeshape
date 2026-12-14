@@ -6,7 +6,7 @@
 
 **Live and as-authored.** LIVE, and maintained: this capability manifest as a statement of which capability each leaf delivered (with its `.yaml` sidecar), the corpus tree `crates/reify-eval-instances/tests/corpus/` and `docs/instance-kinds-design.md`; the PRD's header names the PRD sections that stay live. AS-AUTHORED: the dated evidence statements in the sections below, and the frozen catalogue `docs/prds/instances-on-the-core.corpus.md`.
 
-**PRD:** `docs/prds/instances-on-the-core.md`. Written when the PRD was decomposed, on 2026-11-26, into tasks #10634 to #10666; each leaf's task id follows its label. This file is generated from its twin, `docs/prds/instances-on-the-core.capability-manifest.yaml`, which the scheduler reads; change the twin and generate this file again, never this file alone. The leaf whose completion delivers the PRD's goal is φ, the integration gate.
+**PRD:** `docs/prds/instances-on-the-core.md`. Written when the PRD was decomposed, on 2026-11-26, into tasks #10634 to #10666; each leaf's task id follows its label. This file is generated from its twin, `docs/prds/instances-on-the-core.capability-manifest.yaml`, which the scheduler reads; change the twin and generate this file again, never this file alone. The three-part header above (status, as-authored paragraph, live and as-authored map) is not generated from the twin; keep it when regenerating the body. The leaf whose completion delivers the PRD's goal is φ, the integration gate.
 
 ## What this manifest is
 
