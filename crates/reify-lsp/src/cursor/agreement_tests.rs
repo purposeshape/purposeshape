@@ -326,3 +326,43 @@ fn references_agree_with_the_cursor_target() {
         assert_eq!(highlights, expected, "{}: document highlights", row.label);
     }
 }
+
+#[test]
+fn completion_agrees_with_the_cursor_target() {
+    use crate::completion::{CursorContext, compute_completions_in_context, determine_context};
+
+    for row in ROWS {
+        let ctx = crate::analysis::AnalysisContext::new(row.source, &test_uri());
+        // For completion the cursor is the caret, which follows the word
+        // being typed.
+        let (_, caret) = row.cursor.range(row.source);
+        let position = offset_to_position(row.source, caret as u32);
+        let context = determine_context(row.source, position, &ctx);
+        match row.class {
+            Class::MemberSegment => assert!(
+                matches!(context, CursorContext::DotAccess),
+                "{}: got {context:?}",
+                row.label
+            ),
+            Class::LambdaParam | Class::None => assert!(
+                matches!(context, CursorContext::Expression { .. }),
+                "{}: got {context:?}",
+                row.label
+            ),
+            Class::Comment | Class::String => {
+                assert!(
+                    matches!(context, CursorContext::Trivia),
+                    "{}: got {context:?}",
+                    row.label
+                );
+                let items = compute_completions_in_context(&ctx, row.source, position);
+                assert!(
+                    items.is_empty(),
+                    "{}: no completions inside a comment or string, got {:?}",
+                    row.label,
+                    items.iter().map(|item| &item.label).collect::<Vec<_>>()
+                );
+            }
+        }
+    }
+}

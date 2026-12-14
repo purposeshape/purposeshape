@@ -50,12 +50,34 @@ fn comments_are_comment() {
         LexicalContext::Comment,
     );
 
+    // A line comment runs to the end of its line, so a caret there is still
+    // typing into it.
+    assert_context(
+        "caret at the end of a line comment",
+        line,
+        end_of(line, "Bracket here"),
+        LexicalContext::Comment,
+    );
+    let last = "structure Foo {\n    param w : Length = 1mm\n}\n// trailing note.";
+    assert_context(
+        "caret at the end of a file ending in a line comment",
+        last,
+        last.len(),
+        LexicalContext::Comment,
+    );
+
     let block = "structure Foo {\n    /* block Bracket */ param w : Length = 1mm\n}";
     assert_context(
         "block comment",
         block,
         start_of(block, "Bracket"),
         LexicalContext::Comment,
+    );
+    assert_context(
+        "caret right after a block comment's close",
+        block,
+        end_of(block, "*/"),
+        LexicalContext::Code,
     );
 
     let doc = "/// doc mentions Bracket\nstructure Foo {\n    param w : Length = 1mm\n}";

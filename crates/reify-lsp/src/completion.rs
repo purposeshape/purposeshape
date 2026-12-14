@@ -2599,6 +2599,76 @@ type Speed = Length
         );
     }
 
+    /// The context with the caret just past the first occurrence of `marker`.
+    fn context_after(source: &str, marker: &str) -> CursorContext {
+        let caret = source
+            .find(marker)
+            .unwrap_or_else(|| panic!("marker {marker:?} not found in {source:?}"))
+            + marker.len();
+        let ctx = AnalysisContext::new(source, &test_uri());
+        determine_context(
+            source,
+            crate::convert::offset_to_position(source, caret as u32),
+            &ctx,
+        )
+    }
+
+    #[test]
+    fn determine_context_partial_member_is_dot_access() {
+        let source = "structure Foo {\n    param a: Length = 1mm\n    sub part: Bar\n    let x = part.dia\n}";
+        let result = context_after(source, "part.dia");
+        assert!(
+            matches!(result, CursorContext::DotAccess),
+            "expected DotAccess after `part.dia`, got {result:?}"
+        );
+    }
+
+    #[test]
+    fn determine_context_partial_type_is_type_position() {
+        let source = "structure Foo {\n    param x: Le\n}";
+        let result = context_after(source, "param x: Le");
+        assert!(
+            matches!(result, CursorContext::TypePosition),
+            "expected TypePosition after `param x: Le`, got {result:?}"
+        );
+    }
+
+    #[test]
+    fn determine_context_enum_access_dot_is_dot_access() {
+        let source =
+            "enum Direction { Up, Down }\nstructure Foo {\n    param d : Direction = Direction.\n}";
+        let result = context_after(source, "= Direction.");
+        assert!(
+            matches!(result, CursorContext::DotAccess),
+            "expected DotAccess after `Direction.`, got {result:?}"
+        );
+    }
+
+    /// A caret in a comment or a string literal is `Trivia`, whatever the
+    /// text of its line looks like.
+    #[test]
+    fn determine_context_inside_comment_or_string_is_trivia() {
+        let comment = "structure Foo {\n    param a: Length = 1mm\n    // the part. sizes\n}";
+        let line_end_comment =
+            "structure Foo {\n    param a: Length = 1mm\n    sub part: Bar // see part.\n}";
+        let string = "structure Foo {\n    param label : String = \"x: y\"\n}";
+        for (label, source, marker) in [
+            ("inside a line comment", comment, "// the part."),
+            (
+                "at the end of a line comment",
+                line_end_comment,
+                "// see part.",
+            ),
+            ("inside a string literal", string, "\"x: "),
+        ] {
+            let result = context_after(source, marker);
+            assert!(
+                matches!(result, CursorContext::Trivia),
+                "{label}: expected Trivia, got {result:?}"
+            );
+        }
+    }
+
     /// Spot-check that one representative (source, position) pair per `CursorContext`
     /// variant resolves to the expected context. Intentionally covers every variant of
     /// the enum — including `DotAccess`, `TypePosition`, and `TopLevel` which also have
