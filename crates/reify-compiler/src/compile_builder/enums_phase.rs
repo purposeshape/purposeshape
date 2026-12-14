@@ -349,7 +349,7 @@ pub(crate) fn bind_resolution_enums(ctx: &mut CompilationCtx, prelude: &[&Compil
 /// Build the MODULE-LOCAL enum shadow set installed via
 /// [`crate::type_resolution::LocalEnumShadowScope`] (task #5429; PRD
 /// `docs/prds/v0_6/uniform-member-access.md` §4 M5 / D8): every module-local
-/// non-generic `enum N` whose name is NOT also a module-local
+/// `enum N`, generic or not, whose name is NOT also a module-local
 /// structure/occurrence name.
 ///
 /// Each part carries a rule:
@@ -364,11 +364,11 @@ pub(crate) fn bind_resolution_enums(ctx: &mut CompilationCtx, prelude: &[&Compil
 ///   most-local-declaration-wins rule is applied conservatively — no behaviour
 ///   change where today's answer is at least defensible. Oracle:
 ///   `enum_ctor_param_binding_tests::local_structure_wins_over_same_named_local_enum`.
-/// - **Non-generic enums only.** The override collapses a bare name to the
-///   arity-erased `Type::Enum(N)`. A generic enum's bare name keeps its own
-///   path and falls to the structure, and its applied form keeps
-///   `Type::Applied`. Oracle:
-///   `enum_ctor_param_binding_tests::generic_local_enum_does_not_shadow_prelude_structure`.
+/// - **Generic enums included.** A bare generic name shadows like a plain one
+///   and takes the arity check in `type_resolution::resolve_ambient_bare_enum`
+///   (spec §3.9.2, ruling esc-6955-5). Oracles:
+///   `enum_ctor_param_binding_tests::generic_local_enum_shadows_prelude_structure`
+///   and #8013's binder row.
 /// - **Never subtract `ctx.resolution_structure_names`.** That set also holds
 ///   the prelude's template names, so subtracting it would empty the shadow set
 ///   for exactly the motivating cases (`Fit`, `Appearance`) and silently undo
@@ -387,7 +387,6 @@ pub(crate) fn build_local_enum_shadow_set(ctx: &CompilationCtx) -> HashSet<Strin
     let local_structure_names: HashSet<&str> = ctx.local_template_name_iter().collect();
     ctx.enum_defs
         .iter()
-        .filter(|e| e.type_params.is_empty())
         .map(|e| e.name.clone())
         .filter(|n| !local_structure_names.contains(n.as_str()))
         .collect()
