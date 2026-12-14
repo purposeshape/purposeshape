@@ -1030,16 +1030,8 @@ fn previous_is_last_final_answer_outside_views_and_changed_covers_only_reads_mad
     let first = drag(&mut core, &s0);
     assert_eq!(
         (first.last, first.trial),
-        (
-            None,
-            Some(Sight {
-                target: 10,
-                kept: 7,
-                last: 7,
-                changed: Some(true),
-            })
-        ),
-        "a node answered under p's view is given its path's last snapshot answer"
+        (None, Some(Sight::cold(10))),
+        "a node answered under p's view is handed nothing and runs cold"
     );
 
     let mut snapshot = s0;

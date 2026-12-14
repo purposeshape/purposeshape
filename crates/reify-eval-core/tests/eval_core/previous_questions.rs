@@ -290,19 +290,19 @@ fn r(step: &str) -> Path {
     toy::below("r", &[step])
 }
 
-/// Q-C13 (b), may a node evaluated under a view use `previous`. S1: the
-/// solve over u = 3, 4, 5 with offset -4 answers u = 4, and w, answered
-/// outside any view, is 4. S2: offset -5.
-///
-/// Today: the solve's trials run w under its view given w's path's
-/// pointer, S1's answer 4, which is within 1 of every candidate, so every
-/// trial reads w = 4, k = -1, and the solve finds no candidate; its result
-/// is not deterministic (contract 5.6, a view-opener whose trials took a
-/// result not claimed deterministic). Under the other reading (`previous`
-/// gives nothing under a view) the trials are cold, w = u, and the solve
-/// answers u = 5.
+/// Q-C13 (b), ruled (Leo, 2026-12-13, esc-10572-4, "No for now"): a run
+/// under a view is handed nothing from last time, so it runs cold and keeps
+/// its own claim (contract 5.7). S1: the solve over u = 3, 4, 5 with offset
+/// -4 answers u = 4, and w, answered outside any view, is 4, which becomes
+/// w's last answer. S2: offset -5. Trials handed that answer would each
+/// read w = 4, k = -1, and find no candidate. Handed nothing, the trials
+/// are cold, w = u, and the solve answers u = 5. As built, the trials at 3
+/// and 4 find in the store the cold w results S1's trials filed, and only
+/// the trial at 5 runs w, cold; no trial took a result that is not
+/// deterministic, so the solve keeps its claim. Warm starts in trials are
+/// left to the geometry and compute design (task #10611).
 #[test]
-fn q_c13b_a_node_under_a_view_is_given_its_paths_pointer() {
+fn q_c13b_a_node_under_a_view_is_handed_nothing_and_its_solve_keeps_its_claim() {
     let mut core = builder().build();
     let s1 = core.snapshot(solve_over_warm(&[3, 4, 5], -4));
     assert_eq!(
@@ -310,33 +310,36 @@ fn q_c13b_a_node_under_a_view_is_given_its_paths_pointer() {
         [Got::solution(4), Got::Int(4), Got::Int(4)]
     );
     let s2 = toy::edited(&s1, [toy::named("offset", -5_i64)]);
-    let no_candidate = Got::Failed(Failure::OfKind {
-        kind: toy::Solve::ID,
-        code: toy::NO_CANDIDATE_HOLDS,
-    });
+    let before = core.counters().body_runs(Warm::ID);
     assert_eq!(
         told(&mut core, &s2, &[&r("s")]),
-        [no_candidate],
-        "every trial read w = 4, given its path's pointer; cold trials would answer u = 5"
+        [Got::solution(5)],
+        "the trials are cold, w = u"
     );
-    assert_eq!(not_deterministic(&core, toy::Solve::ID), 1);
+    assert_eq!(
+        core.counters().body_runs(Warm::ID) - before,
+        1,
+        "only the trial at 5 runs w; those at 3 and 4 find S1's trials' results"
+    );
+    assert_eq!(not_deterministic(&core, toy::Solve::ID), 0);
 }
 
-/// Q-C13 (c), after a commit must an inner warm-started result equal the
-/// one its trial saw. S0: the solve over u = 4 with offset -4 answers
-/// u = 4, and w, outside any view, 4. S1: the problem is u = 3; the trial
-/// gives w its path's pointer, 4, so k = 0 holds and the solve decides
-/// u = 3 where a cold trial (w = 3, k = -1) would find no candidate. S2,
-/// the commit: u := 3, a plain cell, and w at its own path is answered.
+/// Q-C13 (c), after a commit is an inner result found as its trial saw it.
+/// Reported for information, not ruled. S0: the solve over u = 4 with
+/// offset -4 answers u = 4, and w, outside any view, 4, which becomes w's
+/// last answer. S1: the problem is u = 3 and the offset -3; the trial,
+/// handed nothing (Q-C13 (b) as ruled), gives w = 3, k = 0 holds, and the
+/// solve decides u = 3. S2, the commit: u := 3, a plain cell, and w at its
+/// own path is answered.
 ///
-/// Today: w's body does not run there; it is found in the store, where
-/// its key equals the trial's (the same recipe and the same read contents),
-/// so it equals what the trial saw, 4. Had it run, it would have been
-/// given its path's pointer, which the trial left as it was (answers under
-/// a view never become last), so the warm kind would answer 4 again: no
-/// model was found on which the two readings differ, since the trial and
-/// a run after the commit are given the same previous unless something
-/// outside the view answered w between them.
+/// w's body does not run there: it is found in the store, where its key
+/// equals the trial's (the same recipe and the same read contents), so it
+/// is what the trial computed, 3. A run there would have been handed S0's
+/// 4, within 1 of 3, and returned it again; so 3 with no run shows the
+/// lookup found the trial's result. Where a trial's result was never filed,
+/// or is trimmed, a run after the commit is handed the path's last snapshot
+/// answer and can differ from what the trial saw: that belongs to leaf ρ
+/// (task #10573).
 #[test]
 fn q_c13c_after_a_commit_the_inner_warm_result_is_found_as_its_trial_saw_it() {
     let mut core = builder().build();
@@ -345,7 +348,13 @@ fn q_c13c_after_a_commit_the_inner_warm_result_is_found_as_its_trial_saw_it() {
         told(&mut core, &s0, &[&r("s"), &r("w")]),
         [Got::solution(4), Got::Int(4)]
     );
-    let s1 = toy::edited(&s0, [toy::named("problem", toy::ints([3], 1))]);
+    let s1 = toy::edited(
+        &s0,
+        [
+            toy::named("problem", toy::ints([3], 1)),
+            toy::named("offset", -3_i64),
+        ],
+    );
     assert_eq!(told(&mut core, &s1, &[&r("s")]), [Got::solution(3)]);
 
     let committed = toy::members([
@@ -366,7 +375,11 @@ fn q_c13c_after_a_commit_the_inner_warm_result_is_found_as_its_trial_saw_it() {
     ]);
     let s2 = toy::edited(&s1, [toy::named("r.members", committed)]);
     let before = core.counters().body_runs(Warm::ID);
-    assert_eq!(told(&mut core, &s2, &[&r("w")]), [Got::Int(4)]);
+    assert_eq!(
+        told(&mut core, &s2, &[&r("w")]),
+        [Got::Int(3)],
+        "w is what the accepted trial computed, not S0's 4 returned again"
+    );
     assert_eq!(
         core.counters().body_runs(Warm::ID) - before,
         0,
