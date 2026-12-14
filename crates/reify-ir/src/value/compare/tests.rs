@@ -4054,6 +4054,19 @@ mod exact_content_hash {
         }
     }
 
+    fn affine_map(scale: f64) -> Value {
+        Value::AffineMap {
+            linear: [[scale, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+            translation: [0.0, 0.0, 0.0],
+        }
+    }
+
+    fn sampled_field(sample: f64) -> Value {
+        let mut field = sample_field_1d_fixture();
+        field.data[1] = sample;
+        Value::SampledField(field)
+    }
+
     /// Pairs that differ only in a NaN's payload, top-level and nested.
     fn nan_payload_pairs() -> Vec<(&'static str, Value, Value)> {
         let leaves: Vec<NamedLeaf> = vec![
@@ -4061,6 +4074,8 @@ mod exact_content_hash {
             ("Scalar", Value::length),
             ("Complex", complex),
             ("Orientation", |w| orient(w, 0.0, 0.0, 0.0)),
+            ("AffineMap", affine_map),
+            ("SampledField", sampled_field),
         ];
         let mut pairs = Vec::new();
         for (name, leaf) in leaves {
