@@ -225,4 +225,112 @@ mod tests {
 
         assert_eq!(PortPath::parse(&endpoint, Some("v")), None);
     }
+
+    fn key(value: &str) -> Expr {
+        expr(ExprKind::StringLiteral(value.to_string()))
+    }
+
+    fn members(names: &[&str]) -> Vec<String> {
+        names.iter().map(|name| name.to_string()).collect()
+    }
+
+    /// The target and printed name of a source-written endpoint.
+    fn written(endpoint: &Expr) -> (EndpointTarget, String) {
+        let endpoint = Endpoint::written(endpoint).expect("inside the endpoint grammar");
+        (endpoint.target().clone(), endpoint.name().to_string())
+    }
+
+    #[test]
+    fn a_bare_or_self_dotted_name_is_an_own_port_printed_as_written() {
+        let rows = [
+            (ident("p"), "p", "p"),
+            (member(ident("self"), "p"), "p", "self.p"),
+            (ident("self"), "self", "self"),
+        ];
+
+        for (endpoint, port, name) in rows {
+            assert_eq!(
+                written(&endpoint),
+                (EndpointTarget::OwnPort(port.to_string()), name.to_string())
+            );
+        }
+    }
+
+    #[test]
+    fn a_member_below_a_bare_name_hangs_off_that_name() {
+        assert_eq!(
+            written(&member(ident("hub"), "feed")),
+            (
+                EndpointTarget::NamedMember {
+                    root: "hub".to_string(),
+                    members: members(&["feed"]),
+                },
+                "hub.feed".to_string()
+            )
+        );
+    }
+
+    #[test]
+    fn a_member_of_an_indexed_or_keyed_element_hangs_off_the_collection_sub() {
+        let rows = [
+            (
+                member(indexed(ident("vents"), position(0.0)), "outlet"),
+                "outlet",
+                "vents[0].outlet",
+            ),
+            (
+                member(indexed(ident("vents"), key("a.b")), "inlet"),
+                "inlet",
+                r#"vents["a.b"].inlet"#,
+            ),
+        ];
+
+        for (endpoint, port, name) in rows {
+            assert_eq!(
+                written(&endpoint),
+                (
+                    EndpointTarget::ElementMember {
+                        sub: "vents".to_string(),
+                        members: members(&[port]),
+                    },
+                    name.to_string()
+                )
+            );
+        }
+    }
+
+    #[test]
+    fn an_element_with_no_member_names_no_port() {
+        assert_eq!(
+            written(&indexed(ident("vents"), position(0.0))),
+            (EndpointTarget::Element, "vents[0]".to_string())
+        );
+    }
+
+    #[test]
+    fn a_nested_member_is_outside_the_endpoint_grammar() {
+        let endpoint = member(member(ident("ghost"), "inner"), "p");
+
+        assert!(Endpoint::written(&endpoint).is_none());
+    }
+
+    #[test]
+    fn the_bound_variable_is_an_element_of_the_forall_collection() {
+        let with_member = PortPath::parse(&member(ident("v"), "inlet"), Some("v")).unwrap();
+        let bare = PortPath::parse(&ident("v"), Some("v")).unwrap();
+
+        let with_member = Endpoint::bound(&with_member, "vents", "v");
+        let bare = Endpoint::bound(&bare, "vents", "v");
+
+        assert_eq!(
+            with_member.target(),
+            &EndpointTarget::ElementMember {
+                sub: "vents".to_string(),
+                members: members(&["inlet"]),
+            }
+        );
+        assert_eq!(with_member.name(), "vents[v].inlet");
+        assert_eq!(bare.target(), &EndpointTarget::Element);
+        assert_eq!(bare.name(), "vents[v]");
+    }
 }
