@@ -126,6 +126,21 @@ pub(crate) fn relation_named(name: &str) -> Option<RelationKind> {
         .find_map(|id| id.as_relation())
 }
 
+/// Police a call to the relation `kind` through the §3.2 layers and type it
+/// from the relation's registry row.
+pub(crate) fn type_relation_call(
+    kind: RelationKind,
+    args: &[CompiledExpr],
+    span: SourceSpan,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> Option<Type> {
+    check_relation_arg_types(kind, args, span, diagnostics);
+    let arg_types: Vec<Type> = args.iter().map(|a| a.result_type.clone()).collect();
+    reify_builtins::row_for(kind.into())
+        .result
+        .resolve(&arg_types)
+}
+
 /// The complete set of **pure** geometric-relation builtin names recognised by
 /// the compiler. Single source of truth — imported into the `units.rs` test
 /// module to pin disjointness from all sibling families (mirrors
@@ -185,34 +200,6 @@ pub fn is_relation_typed_fn(name: &str) -> bool {
 /// arity-gate in [`relation_fn_result_type`]).
 pub fn is_relation_shared_verb(name: &str) -> bool {
     matches!(name, "angle" | "distance")
-}
-
-/// Arg-aware result-type resolver for the relation vocabulary. Returns
-/// `Some(Type::Relation)` for every pure relation name (regardless of operand
-/// shape) and for the arity-3 DRIVE forms of `angle`/`distance`; `None`
-/// otherwise — including the arity-2 `angle`/`distance` DERIVE forms, which then
-/// fall through to the geometry-query arm in `expr.rs` (mirrors the arg-aware
-/// `selector_composition_result_type` fall-through idiom).
-pub(crate) fn relation_fn_result_type(name: &str, args: &[CompiledExpr]) -> Option<Type> {
-    // `offset` is an arity overload (geometric-relations η, task 4387): the
-    // arity-3 `offset(Plane, Plane, Length)` is THIS relation, while the arity-2
-    // `offset(Plane, Length)` is η's construction-datum constructor (resolved by
-    // `units::datum_constructor_result_type`). Gate `offset` to arity 3 so the
-    // arity-2 form returns `None` and falls through to the datum-constructor arm
-    // in `expr.rs` — mirrors the `angle`/`distance` arity gate below. Without
-    // this, offset/2 mis-types as `Relation` and trips spurious operand policing.
-    if name == "offset" {
-        return (args.len() == 3).then_some(Type::Relation);
-    }
-    if RELATION_FN_NAMES.contains(&name) {
-        return Some(Type::Relation);
-    }
-    // Shared-verb DRIVE forms: arity-3 `angle`/`distance` are relations; the
-    // arity-2 DERIVE forms fall through (None) to geometry-query.
-    if matches!(name, "angle" | "distance") && args.len() == 3 {
-        return Some(Type::Relation);
-    }
-    None
 }
 
 /// The ΔDOF (degrees of freedom removed) a relation publishes — the exact
@@ -500,8 +487,8 @@ fn format_relation_arg_ty(ty: &Type) -> String {
 /// `enclosing_decl` scopes the search to a single template (the structure /
 /// occurrence the hover cursor sits in); `None` searches every template. Each
 /// candidate cell's compiled `default_expr` is walked in pre-order; the first
-/// `FunctionCall` whose `function.name` is `name` AND which `relation_fn_result_type`
-/// confirms is a relation (so the arity-2 `angle`/`distance` DERIVE forms are
+/// `FunctionCall` whose `function.name` is `name` AND which [`relation_call`]
+/// resolves to a relation (so the arity-2 `angle`/`distance` DERIVE forms are
 /// excluded) supplies the operand `result_type`s the contract is rendered from.
 ///
 /// For the single-call hover snippets this name+scope match is unambiguous;
@@ -529,7 +516,7 @@ pub fn relation_contract_for_call(
                 }
                 if let CompiledExprKind::FunctionCall { function, args } = &node.kind
                     && function.name == name
-                    && relation_fn_result_type(name, args).is_some()
+                    && relation_call(name, args).is_some()
                 {
                     found = Some(relation_contract_string(name, args));
                 }
@@ -579,54 +566,9 @@ impl ExpectedDatum {
     }
 }
 
-/// The checkable metric slot for a relation, if any: `(index, dimension,
-/// type_name)`. Only the arity-3 metric-DRIVE relations have one (`angle`→Angle,
-/// `distance`/`offset`→Length). A name without a metric slot — or a call too
-/// short to reach the slot index — is not unit-checked (the arity-2 `angle`/
-/// `distance` DERIVE forms reach `compiled_args.get(2) == None` and fall out).
-fn relation_metric_slot(name: &str) -> Option<(usize, DimensionVector, &'static str)> {
-    match name {
-        "angle" => Some((2, DimensionVector::ANGLE, "Angle")),
-        "distance" | "offset" => Some((2, DimensionVector::LENGTH, "Length")),
-        _ => None,
-    }
-}
-
-/// The datum kind a relation's two operand slots (indices 0 and 1) must project
-/// to, or `None` for names that are not projection-policed in γ.
-///
-/// The shared verbs `angle`/`distance` are policed ONLY in their arity-3 DRIVE
-/// form; their arity-2 DERIVE forms are geometry queries and return `None` here
-/// (so the relation checker is a no-op for them). `coincident`/`on`/`tangent`
-/// are intentionally `None`: `coincident` is kind-generic (any same-kind datum
-/// pair), `on` mixes operand kinds (Point + host), and `tangent`'s legality is a
-/// property of the operand PAIR — none has a single fixed operand datum to
-/// police in γ.
-///
-/// `tangent` is nonetheless NOT unpoliced: [`check_tangent_operands`] polices it
-/// pair-wise (task 5540), classifying both slots at once through
-/// [`tangent_combo`] and emitting `TangentOperandsUnsupported`. That pair-
-/// conditional table cannot be expressed as a single [`ExpectedDatum`] policed
-/// across both slots — `(Axis, Plane)` is legal and `(Plane, Plane)` is not, so
-/// no per-slot expectation classifies them correctly.
-fn relation_operand_datum(name: &str, args: &[CompiledExpr]) -> Option<ExpectedDatum> {
-    match name {
-        // Orientation primitives (arity-2): operands are directions.
-        "parallel" | "antiparallel" | "perpendicular" => Some(ExpectedDatum::Direction),
-        // Named compounds with a fixed operand datum.
-        "concentric" => Some(ExpectedDatum::Axis),
-        "flush" => Some(ExpectedDatum::Plane),
-        // `offset` is operand-policed as a Plane relation ONLY in its arity-3
-        // DRIVE form (geometric-relations η, task 4387). The arity-2
-        // `offset(Plane, Length)` is η's construction-datum constructor — NOT a
-        // relation — so its `Length` metric slot must NOT be policed as a Plane
-        // operand (which would emit a spurious B9 `DatumProjectionUnavailable`).
-        "offset" if args.len() == 3 => Some(ExpectedDatum::Plane),
-        // Shared verbs: only the arity-3 DRIVE form is a relation.
-        "angle" if args.len() == 3 => Some(ExpectedDatum::Direction),
-        "distance" if args.len() == 3 => Some(ExpectedDatum::Point),
-        _ => None,
-    }
+/// The metric slot a relation's unit layer checks, if it has one.
+fn relation_metric_slot(kind: RelationKind) -> Option<MetricSlot> {
+    relation_sig(kind).metric_slot
 }
 
 /// Resolve whether an operand `actual` lifts to the `expected` datum under the
@@ -662,15 +604,17 @@ fn lift_to_datum(actual: &Type, expected: ExpectedDatum) -> DatumProjectionResol
 /// `DatumProjectionUnavailable`/`DatumProjectionAmbiguous` for the kind/projection
 /// and curation layers). A pure side-effect on `diagnostics`; mirrors
 /// [`crate::builtin_signatures::check_builtin_arg_types`].
-pub(crate) fn check_relation_arg_types(
-    name: &str,
+fn check_relation_arg_types(
+    kind: RelationKind,
     compiled_args: &[CompiledExpr],
     call_span: SourceSpan,
     diagnostics: &mut Vec<Diagnostic>,
 ) {
+    let name = reify_builtins::row_for(kind.into()).name;
+
     // (a) UNIT layer — the metric slot's physical dimension.
-    if let Some((idx, expected_dim, type_name)) = relation_metric_slot(name)
-        && let Some(metric) = compiled_args.get(idx)
+    if let Some(slot) = relation_metric_slot(kind)
+        && let Some(metric) = compiled_args.get(slot.index)
     {
         match &metric.result_type {
             // Gradualism: poison / unresolved pass silently. `ScalarParam` is
@@ -684,51 +628,71 @@ pub(crate) fn check_relation_arg_types(
             // decision-6.
             Type::Error | Type::TypeParam(_) | Type::ScalarParam(_) => {}
             // Dimensioned scalar: mismatch only when the dimension differs.
-            Type::Scalar { dimension } if *dimension == expected_dim => {}
-            other => emit_unit_mismatch(name, type_name, other, call_span, diagnostics),
+            Type::Scalar { dimension } if *dimension == slot.dimension => {}
+            other => emit_unit_mismatch(name, slot.type_name, other, call_span, diagnostics),
         }
     }
 
-    // (a′) TANGENT PAIR layer — `tangent`'s legality is a property of the operand
-    // PAIR, so it is policed here rather than through `relation_operand_datum`
-    // (which maps a name to ONE expected datum policed across both slots and
-    // cannot express `(Axis, Plane)` legal / `(Plane, Plane)` not).
-    if name == "tangent" {
-        check_tangent_operands(compiled_args, call_span, diagnostics);
+    match relation_sig(kind).operands {
+        OperandPolicy::Unpoliced => {}
+        // (a′) TANGENT PAIR layer — legality is a property of the operand PAIR.
+        OperandPolicy::TangentPair => {
+            check_tangent_operands(name, compiled_args, call_span, diagnostics)
+        }
+        // (b) KIND/PROJECTION + (c) CURATION layers — operand slots 0 and 1.
+        OperandPolicy::Projected {
+            datum,
+            planes_redirect_to,
+        } => check_projected_operands(
+            name,
+            datum,
+            planes_redirect_to,
+            compiled_args,
+            call_span,
+            diagnostics,
+        ),
     }
+}
 
-    // (b) KIND/PROJECTION + (c) CURATION layers — operand slots 0 and 1.
-    if let Some(expected) = relation_operand_datum(name, compiled_args) {
-        for idx in 0..2 {
-            let Some(operand) = compiled_args.get(idx) else {
-                break; // call too short — arity errors handled elsewhere.
-            };
-            let actual = &operand.result_type;
+/// Police operand slots 0 and 1 against the datum they must project to, and
+/// refuse a `Plane` operand where `planes_redirect_to` names the relation that
+/// is well defined on planes. Stops at the first failing operand (anti-cascade).
+fn check_projected_operands(
+    name: &str,
+    expected: ExpectedDatum,
+    planes_redirect_to: Option<RelationKind>,
+    compiled_args: &[CompiledExpr],
+    call_span: SourceSpan,
+    diagnostics: &mut Vec<Diagnostic>,
+) {
+    for operand in compiled_args.iter().take(2) {
+        let actual = &operand.result_type;
 
-            // Gradualism: skip poison / unresolved operands silently.
-            if matches!(actual, Type::Error | Type::TypeParam(_)) {
-                continue;
-            }
+        // Gradualism: skip poison / unresolved operands silently.
+        if matches!(actual, Type::Error | Type::TypeParam(_)) {
+            continue;
+        }
 
-            // (c) CURATION: there is no bare plane-to-plane `distance`; the
-            // well-defined plane-separation relation is `offset`.
-            if name == "distance" && matches!(actual, Type::Plane) {
-                emit_curation_use_offset(name, call_span, diagnostics);
+        // (c) CURATION: a relation with no well-defined plane form redirects
+        // its author to the one that has it.
+        if let Some(redirect) = planes_redirect_to
+            && matches!(actual, Type::Plane)
+        {
+            let redirect_name = reify_builtins::row_for(redirect.into()).name;
+            emit_curation_redirect(name, redirect_name, call_span, diagnostics);
+            break;
+        }
+
+        // (b) KIND/PROJECTION: operand must lift to the named datum.
+        match lift_to_datum(actual, expected) {
+            DatumProjectionResolution::Resolved(_) => {}
+            DatumProjectionResolution::Unavailable => {
+                emit_projection_unavailable(name, expected, actual, call_span, diagnostics);
                 break;
             }
-
-            // (b) KIND/PROJECTION: operand must lift to the named datum.
-            // Anti-cascade: stop at the first failing operand.
-            match lift_to_datum(actual, expected) {
-                DatumProjectionResolution::Resolved(_) => {}
-                DatumProjectionResolution::Unavailable => {
-                    emit_projection_unavailable(name, expected, actual, call_span, diagnostics);
-                    break;
-                }
-                DatumProjectionResolution::Ambiguous { suggestions } => {
-                    emit_projection_ambiguous(name, expected, &suggestions, call_span, diagnostics);
-                    break;
-                }
+            DatumProjectionResolution::Ambiguous { suggestions } => {
+                emit_projection_ambiguous(name, expected, &suggestions, call_span, diagnostics);
+                break;
             }
         }
     }
@@ -755,6 +719,7 @@ pub(crate) fn check_relation_arg_types(
 /// scalar is never a legitimate datum); see the comment at the operand-pair
 /// guard below.
 fn check_tangent_operands(
+    name: &str,
     compiled_args: &[CompiledExpr],
     call_span: SourceSpan,
     diagnostics: &mut Vec<Diagnostic>,
@@ -765,6 +730,7 @@ fn check_tangent_operands(
         // a `tangent(a)` that reached here would otherwise be silently accepted,
         // so name the shortfall explicitly.
         emit_tangent_unsupported(
+            name,
             compiled_args.first().map(|e| &e.result_type),
             compiled_args.get(1).map(|e| &e.result_type),
             call_span,
@@ -791,7 +757,7 @@ fn check_tangent_operands(
     }
 
     let Some(combo) = tangent_combo(ta, tb) else {
-        emit_tangent_unsupported(Some(ta), Some(tb), call_span, diagnostics);
+        emit_tangent_unsupported(name, Some(ta), Some(tb), call_span, diagnostics);
         return;
     };
 
@@ -802,7 +768,7 @@ fn check_tangent_operands(
     if compiled_args.len() != expected_arity {
         let radii = expected_arity - 2;
         let msg = format!(
-            "tangent: {} takes {expected_arity} arguments ({radii} radius \
+            "{name}: {} takes {expected_arity} arguments ({radii} radius \
              {}, one per curved surface), got {}",
             combo.describe(),
             if radii == 1 { "operand" } else { "operands" },
@@ -836,7 +802,7 @@ fn check_tangent_operands(
             // in this function.
             Type::Error | Type::TypeParam(_) | Type::ScalarParam(_) => {}
             Type::Scalar { dimension } if *dimension == DimensionVector::LENGTH => {}
-            other => emit_unit_mismatch("tangent", "Length", other, call_span, diagnostics),
+            other => emit_unit_mismatch(name, "Length", other, call_span, diagnostics),
         }
     }
 }
@@ -846,6 +812,7 @@ fn check_tangent_operands(
 /// [`format_relation_arg_ty`], so the vocabulary matches the rest of the relation
 /// family) and LISTING the four supported combos.
 fn emit_tangent_unsupported(
+    name: &str,
     a: Option<&Type>,
     b: Option<&Type>,
     call_span: SourceSpan,
@@ -857,7 +824,7 @@ fn emit_tangent_unsupported(
     };
     let (na, nb) = (render(a), render(b));
     let msg = format!(
-        "tangent: no tangency between `{na}` and `{nb}`; supported: {}",
+        "{name}: no tangency between `{na}` and `{nb}`; supported: {}",
         tangent_supported_combos()
     );
     let label = format!("no tangency between `{na}` and `{nb}`");
@@ -929,16 +896,25 @@ fn emit_projection_ambiguous(
     );
 }
 
-/// Emit the curation redirect for a `distance` call with a `Plane` operand:
-/// there is no bare plane-to-plane distance, so point the author to `offset`,
-/// which bundles its own parallelism precondition (design §3.2(c)).
-fn emit_curation_use_offset(name: &str, call_span: SourceSpan, diagnostics: &mut Vec<Diagnostic>) {
-    let msg =
-        format!("{name}: no plane-to-plane distance; use offset(a, b, δ) for plane separation");
+/// Emit the curation redirect for a `Plane` operand on a relation with no
+/// plane-to-plane form (`distance`): point the author to `redirect_name`
+/// (`offset`), which bundles its own parallelism precondition (design §3.2(c)).
+fn emit_curation_redirect(
+    name: &str,
+    redirect_name: &str,
+    call_span: SourceSpan,
+    diagnostics: &mut Vec<Diagnostic>,
+) {
+    let msg = format!(
+        "{name}: no plane-to-plane distance; use {redirect_name}(a, b, δ) for plane separation"
+    );
     diagnostics.push(
         Diagnostic::error(msg)
             .with_code(DiagnosticCode::DatumProjectionUnavailable)
-            .with_label(DiagnosticLabel::new(call_span, "use offset(a, b, δ)")),
+            .with_label(DiagnosticLabel::new(
+                call_span,
+                format!("use {redirect_name}(a, b, δ)"),
+            )),
     );
 }
 
@@ -1192,59 +1168,28 @@ mod tests {
         }
     }
 
-    // ── Result-type resolution (step-3 RED / step-4 GREEN) ───────────────────
+    // ── Result-type resolution ───────────────────────────────────────────────
 
-    /// Every pure relation name resolves to `Some(Type::Relation)` (arg-aware,
-    /// but pure names always claim Relation regardless of operand shape) — EXCEPT
-    /// the arity-gated `offset` overload (geometric-relations η, task 4387),
-    /// which is a Relation only at arity 3 (its arity-2 form is η's
-    /// construction-datum constructor; see
-    /// `relation_fn_result_type_offset_is_arity_gated`).
+    /// Every well-formed relation call types to its row's `Type::Relation` and
+    /// draws no policing diagnostic.
     #[test]
-    fn relation_fn_result_type_pure_names_are_relation() {
-        let two = [arg(Type::Axis), arg(Type::Axis)];
-        for name in EXPECTED_NAMES {
-            // `offset` is arity-gated (η, task 4387): tested separately below.
-            if name == "offset" {
-                continue;
-            }
+    fn type_relation_call_types_each_well_formed_relation_as_relation() {
+        for k in RelationKind::iter() {
+            let mut diags = Vec::new();
             assert_eq!(
-                relation_fn_result_type(name, &two),
+                type_relation_call(k, &well_formed_args(k), span(), &mut diags),
                 Some(Type::Relation),
-                "{name} must resolve to Type::Relation"
+                "{k:?}"
             );
+            assert!(diags.is_empty(), "{k:?} must be clean, got: {diags:?}");
         }
-    }
-
-    /// The `offset` overload (geometric-relations η, task 4387) is a Relation
-    /// ONLY at arity 3: `offset(Plane, Plane, Length) -> Relation`. The arity-2
-    /// `offset(Plane, Length)` is η's construction-datum constructor and falls
-    /// through (`None`) to the datum-constructor arm in `expr.rs` — mirroring the
-    /// `angle`/`distance` arity gate.
-    #[test]
-    fn relation_fn_result_type_offset_is_arity_gated() {
-        let two = [arg(Type::Plane), arg(Type::length())];
-        let three = [arg(Type::Plane), arg(Type::Plane), arg(Type::length())];
-        assert_eq!(
-            relation_fn_result_type("offset", &two),
-            None,
-            "offset/2 must fall through to the η construction-datum constructor"
-        );
-        assert_eq!(
-            relation_fn_result_type("offset", &three),
-            Some(Type::Relation),
-            "offset/3 is the metric DRIVE relation form"
-        );
     }
 
     /// The `offset` arity gate is consistent across the ΔDOF accounting arms too
     /// (geometric-relations η, task 4387): at arity 2 (the construction-datum
     /// form) BOTH `relation_delta_dof` and `relation_delta_dof_kinds` return
     /// `None` — offset/2 is not a relation and removes no DOF — while at arity 3
-    /// (the DRIVE relation) they return `Some(3)` / `Some((2, 1))`. Together with
-    /// `relation_fn_result_type_offset_is_arity_gated` this pins all four offset
-    /// arms (result-type, the two ΔDOF tables, and the operand-datum gate) so
-    /// they cannot drift apart and silently mis-account offset/2.
+    /// (the DRIVE relation) they return `Some(3)` / `Some((2, 1))`.
     #[test]
     fn relation_delta_dof_offset_is_arity_gated() {
         let two = [arg(Type::Plane), arg(Type::length())];
@@ -1267,22 +1212,16 @@ mod tests {
     }
 
     /// `fasten` (geometric-relations η, task 4387): the Frame fastener relation
-    /// = coincident over a Frame, codim 6, kinds (3,3). It joins the pure
-    /// relation family (so both `is_relation_typed_fn` and `relation_fn_result_type`
-    /// recognise it) and publishes the full 6-DOF lock as 3 rotational + 3
-    /// translational — the exact codimension a coincident Frame removes (mirrors
-    /// the `coincident(Frame, Frame)` arm). RED until step-12 adds the arms.
+    /// = coincident over a Frame, codim 6, kinds (3,3). It is a relation name
+    /// (`is_relation_typed_fn`) and publishes the full 6-DOF lock as 3
+    /// rotational + 3 translational — the exact codimension a coincident Frame
+    /// removes (mirrors the `coincident(Frame, Frame)` arm).
     #[test]
     fn relation_fasten_signature() {
         let frames = [arg(Type::Frame(3)), arg(Type::Frame(3))];
         assert!(
             is_relation_typed_fn("fasten"),
             "fasten is a pure relation name"
-        );
-        assert_eq!(
-            relation_fn_result_type("fasten", &frames),
-            Some(Type::Relation),
-            "fasten(Frame, Frame) types as a relation"
         );
         assert_eq!(
             relation_delta_dof("fasten", &frames),
@@ -1294,53 +1233,6 @@ mod tests {
             Some((3, 3)),
             "fasten splits its 6 DOF as 3 rotational + 3 translational"
         );
-    }
-
-    /// The shared-verb DRIVE forms `angle`/`distance` at arity 3 resolve to
-    /// `Some(Type::Relation)`.
-    #[test]
-    fn relation_fn_result_type_angle_distance_arity3_is_relation() {
-        let angle3 = [arg(Type::Axis), arg(Type::Axis), arg(Type::angle())];
-        let dist3 = [
-            arg(Type::point3(Type::length())),
-            arg(Type::point3(Type::length())),
-            arg(Type::length()),
-        ];
-        assert_eq!(
-            relation_fn_result_type("angle", &angle3),
-            Some(Type::Relation),
-            "angle/3 is the metric DRIVE relation form"
-        );
-        assert_eq!(
-            relation_fn_result_type("distance", &dist3),
-            Some(Type::Relation),
-            "distance/3 is the metric DRIVE relation form"
-        );
-    }
-
-    /// The shared-verb DERIVE forms `angle`/`distance` at arity 2 resolve to
-    /// `None` so the call falls through to the geometry-query arm.
-    #[test]
-    fn relation_fn_result_type_angle_distance_arity2_is_none() {
-        let two = [arg(Type::Axis), arg(Type::Axis)];
-        assert_eq!(
-            relation_fn_result_type("angle", &two),
-            None,
-            "angle/2 must fall through to geometry-query (Angle)"
-        );
-        assert_eq!(
-            relation_fn_result_type("distance", &two),
-            None,
-            "distance/2 must fall through to geometry-query (Scalar<Length>)"
-        );
-    }
-
-    /// Unknown / sibling-family names resolve to `None`.
-    #[test]
-    fn relation_fn_result_type_unknown_is_none() {
-        let two = [arg(Type::Axis), arg(Type::Axis)];
-        assert_eq!(relation_fn_result_type("volume", &two), None);
-        assert_eq!(relation_fn_result_type("", &two), None);
     }
 
     // ── ΔDOF (codim-law) inference (step-3 RED / step-4 GREEN) ────────────────
@@ -2259,7 +2151,7 @@ mod tests {
     // hover signal: it scopes to the enclosing decl, traverses each value cell's
     // (and guarded-group member's) compiled expr tree pre-order, and renders the
     // contract for the first relation `FunctionCall` — with the arity-2
-    // `angle`/`distance` DERIVE forms excluded via `relation_fn_result_type`.
+    // `angle`/`distance` DERIVE forms excluded via `relation_call`.
     // The pure-function tests above never reach this control flow, so these cases
     // exercise it directly over a real `CompiledModule`.
 
@@ -2298,7 +2190,7 @@ mod tests {
     }
 
     /// The arity-2 `distance(p1, p2)` DERIVE form is a geometry query, not a
-    /// relation: `relation_fn_result_type` returns `None` for it, so the
+    /// relation: `relation_call` returns `None` for it, so the
     /// traversal's relation filter excludes it and the contract is `None`.
     #[test]
     fn relation_contract_for_call_excludes_arity2_distance() {
