@@ -14,8 +14,15 @@ base revision with the working tree, reading only Cargo.toml files and git,
 and reports every standalone the tree adds to a package that has
 `autotests = false` on either side.
 
+`check-dep-info` reads each harness unit's newest complete rustc dep-info
+(`<target-dir>/debug/deps/<unit>-*.d` whose first prerequisite is the unit's
+main.rs) and reports a unit with none, one listing a file that is gone, one
+older than a .rs file it lists, and every tracked .rs under the unit's
+directory that a fresh dep-info does not list (an undeclared member). It runs
+no build: the merge gate runs it right after its debug nextest pass.
+
 SUMMARY units= counts harness units (tests/harness_<topic>/main.rs targets) of
-every package, in both subcommands.
+every package, in every subcommand.
 
 The layout it enforces is specified in docs/contributor/harness-layout-contract.md.
 
@@ -29,6 +36,7 @@ from __future__ import annotations
 import argparse
 import enum
 import json
+import posixpath
 import shlex
 import subprocess
 import sys
@@ -54,7 +62,17 @@ class Reason(enum.Enum):
     CANNOT_DERIVE_DIFF = "cannot-derive-diff"
     METADATA_UNAVAILABLE = "metadata-unavailable"
     CRATE_SET_DISAGREES = "crate-set-disagrees"
+    DEP_INFO_MISSING = "dep-info-missing"
+    DEP_INFO_MISSING_FILE = "dep-info-missing-file"
+    DEP_INFO_STALE = "dep-info-stale"
+    UNDECLARED_MEMBER = "undeclared-member"
 
+
+REBUILD = (
+    "build the unit's tests with `cargo nextest run --no-run -p <crate>` and re-run; the merge gate "
+    "runs this step right after its debug nextest pass, which builds every test target"
+)
+CONTRACT_DOC = "docs/contributor/harness-layout-contract.md"
 
 HINTS = {
     Reason.UNREGISTERED_TEST_FILE: (
@@ -85,6 +103,19 @@ HINTS = {
     Reason.CRATE_SET_DISAGREES: (
         "harness_layout_consolidatable_crates (_HL_CRATES in tests/infra/harness-layout-lib.sh) names "
         "exactly the packages with autotests = false: change both in the same diff"
+    ),
+    Reason.DEP_INFO_MISSING: f"no complete dep-info names this unit's main.rs as its root: {REBUILD}",
+    Reason.DEP_INFO_MISSING_FILE: (
+        f"the unit's dep-info lists a file that no longer exists, so it predates the tree: {REBUILD}"
+    ),
+    Reason.DEP_INFO_STALE: (
+        f"a .rs file the unit's dep-info lists is newer than it, so it predates the tree: {REBUILD}"
+    ),
+    Reason.UNDECLARED_MEMBER: (
+        "rustc did not read this tracked file when it compiled the unit: declare it with a bare "
+        "`mod <stem>;` in main.rs or in the member that owns it, or delete it. If its mod line carries "
+        "an outer #[cfg(...)] that is false on this host, move the gate inside the member as "
+        f"`#![cfg(...)]` ({CONTRACT_DOC})"
     ),
 }
 
@@ -127,6 +158,15 @@ class Package:
     dir: str
     manifest_path: str
     test_targets: tuple[TestTarget, ...]
+
+
+@dataclass(frozen=True)
+class Metadata:
+    """What the engine reads from `cargo metadata`: both roots, and the packages sorted by name."""
+
+    workspace_root: str
+    target_directory: str
+    packages: tuple[Package, ...]
 
 
 class TestPathKind(enum.Enum):
@@ -197,7 +237,7 @@ def _package(raw: dict, workspace_root: str) -> Package:
     return Package(raw["name"], PurePosixPath(manifest_path).parent.as_posix(), manifest_path, targets)
 
 
-def read_metadata(root: Path) -> tuple[Package, ...]:
+def read_metadata(root: Path) -> Metadata:
     argv = ["cargo", "metadata", "--no-deps", "--locked", "--offline", "--format-version", "1"]
     try:
         result = subprocess.run(argv, cwd=root, capture_output=True, text=True, check=False)
@@ -208,10 +248,11 @@ def read_metadata(root: Path) -> tuple[Package, ...]:
     try:
         metadata = json.loads(result.stdout)
         workspace_root = metadata["workspace_root"]
+        target_directory = metadata["target_directory"]
         packages = tuple(_package(raw, workspace_root) for raw in metadata["packages"])
     except (ValueError, KeyError, TypeError) as error:
         raise InputError("cargo metadata", f"unreadable output: {error!r}") from error
-    return tuple(sorted(packages, key=lambda package: package.name))
+    return Metadata(workspace_root, target_directory, tuple(sorted(packages, key=lambda package: package.name)))
 
 
 def tracked_files(root: Path) -> frozenset[str]:
@@ -278,6 +319,28 @@ def is_harness_unit(package_dir: str, path: str) -> bool:
     """A test target at tests/harness_<topic>/main.rs."""
     rel = _package_relative(package_dir, path)
     return rel is not None and _is_harness_unit_rel(rel)
+
+
+@dataclass(frozen=True)
+class Unit:
+    """One harness unit: its crate, its target name, and its workspace-relative main.rs."""
+
+    crate: str
+    name: str
+    src_path: str
+
+    @property
+    def dir(self) -> str:
+        return PurePosixPath(self.src_path).parent.as_posix()
+
+
+def harness_units(packages: tuple[Package, ...]) -> tuple[Unit, ...]:
+    return tuple(
+        Unit(package.name, target.name, target.src_path)
+        for package in packages
+        for target in package.test_targets
+        if is_harness_unit(package.dir, target.src_path)
+    )
 
 
 def registered_violations(
@@ -410,7 +473,7 @@ def emit(report: Report) -> None:
 
 
 def check(root: Path) -> Report:
-    packages = read_metadata(root)
+    packages = read_metadata(root).packages
     manifests = read_manifests(root, packages)
     tracked = tracked_files(root)
     consolidatable = read_consolidatable(root)
@@ -418,11 +481,7 @@ def check(root: Path) -> Report:
         registered_violations(packages, tracked, manifests)
         + entry_shape_violations(manifests)
         + crate_set_violations(manifests, consolidatable),
-        units=sum(
-            is_harness_unit(package.dir, target.src_path)
-            for package in packages
-            for target in package.test_targets
-        ),
+        units=len(harness_units(packages)),
         counts=(
             ("packages", len(packages)),
             ("explicit", sum(is_explicit(manifest) for manifest in manifests.values())),
@@ -644,6 +703,155 @@ def cannot_derive_report(error: CannotDeriveDiff) -> Report:
     return Report((Violation(ABSENT, ABSENT, ABSENT, Reason.CANNOT_DERIVE_DIFF, detail),))
 
 
+def _makefile_rules(text: str) -> tuple[tuple[str, tuple[str, ...]], ...]:
+    """Each `target: prerequisites` rule: '#' lines dropped, continuations joined, escaped spaces kept in a word."""
+    rules = []
+    for line in text.replace("\\\n", " ").splitlines():
+        if line.startswith("#"):
+            continue
+        target, separator, rest = line.replace("\\ ", "\0").partition(":")
+        if separator:
+            words = tuple(word.replace("\0", " ") for word in rest.split())
+            rules.append((target.replace("\0", " ").strip(), words))
+    return tuple(rules)
+
+
+def parse_dep_info(text: str) -> tuple[str, ...] | None:
+    """The first rule's prerequisites, or None unless an empty rule closes each (a mid-write file is cut)."""
+    rules = _makefile_rules(text)
+    if not rules:
+        return None
+    (_, prerequisites), *rest = rules
+    closed = {target for target, words in rest if not words}
+    return prerequisites if closed.issuperset(prerequisites) else None
+
+
+def normalise_prerequisite(entry: str, workspace_root: str) -> str:
+    """A dep-info entry made lexically normal, and workspace-relative when it lies inside the workspace."""
+    normal = posixpath.normpath(entry)
+    if not posixpath.isabs(normal):
+        return normal
+    try:
+        return PurePosixPath(normal).relative_to(workspace_root).as_posix()
+    except ValueError:
+        return normal
+
+
+@dataclass(frozen=True)
+class DepInfo:
+    """One unit's chosen dep-info: its file, that file's mtime, and its normalised prerequisites."""
+
+    path: Path
+    mtime_ns: int
+    prerequisites: tuple[str, ...]
+
+
+def _read_candidate(path: Path) -> tuple[str, int]:
+    try:
+        mtime_ns = path.stat().st_mtime_ns
+        return path.read_text(), mtime_ns
+    except (OSError, UnicodeDecodeError) as error:
+        raise InputError(str(path), str(error)) from error
+
+
+def locate_dep_info(deps_dir: Path, unit: Unit, workspace_root: str) -> DepInfo | None:
+    """The newest complete `<unit>-*.d` whose first prerequisite is the unit's main.rs."""
+    found = []
+    for candidate in deps_dir.glob(f"{unit.name}-*.d"):
+        text, mtime_ns = _read_candidate(candidate)
+        prerequisites = parse_dep_info(text)
+        if prerequisites is None:
+            continue
+        normal = tuple(dict.fromkeys(normalise_prerequisite(entry, workspace_root) for entry in prerequisites))
+        if normal and normal[0] == unit.src_path:
+            found.append(DepInfo(candidate, mtime_ns, normal))
+    return max(found, key=lambda dep_info: dep_info.mtime_ns, default=None)
+
+
+def _shown(path: Path, root: Path) -> str:
+    try:
+        return path.relative_to(root).as_posix()
+    except ValueError:
+        return path.as_posix()
+
+
+def _mtimes(root: Path, paths: tuple[str, ...]) -> dict[str, int | None]:
+    """Each path's mtime, None for a path that does not exist; a relative path is read under root."""
+    mtimes = {}
+    for path in paths:
+        try:
+            mtimes[path] = (root / path).stat().st_mtime_ns
+        except FileNotFoundError:
+            mtimes[path] = None
+        except OSError as error:
+            raise InputError(path, str(error)) from error
+    return mtimes
+
+
+def prove_fresh(root: Path, deps_dir: Path, unit: Unit, workspace_root: str) -> DepInfo | Violation:
+    """The unit's dep-info when it is fresh, else the first of dep-info-missing, -missing-file and -stale."""
+    dep_info = locate_dep_info(deps_dir, unit, workspace_root)
+    if dep_info is None:
+        return Violation(unit.crate, unit.name, unit.src_path, Reason.DEP_INFO_MISSING)
+    detail = (("dep_info", _shown(dep_info.path, root)),)
+    mtimes = _mtimes(root, dep_info.prerequisites)
+    gone = [path for path, mtime in mtimes.items() if mtime is None]
+    if gone:
+        return Violation(unit.crate, unit.name, gone[0], Reason.DEP_INFO_MISSING_FILE, detail)
+    newer = [path for path, mtime in mtimes.items() if path.endswith(".rs") and mtime > dep_info.mtime_ns]
+    if newer:
+        newest = max(newer, key=lambda path: mtimes[path])
+        return Violation(unit.crate, unit.name, newest, Reason.DEP_INFO_STALE, detail)
+    return dep_info
+
+
+def undeclared_members(unit: Unit, dep_info: DepInfo, tracked: frozenset[str]) -> tuple[Violation, ...]:
+    """Every tracked .rs under the unit's directory that its fresh dep-info does not list."""
+    listed = frozenset(dep_info.prerequisites)
+    prefix = f"{unit.dir}/"
+    return tuple(
+        Violation(unit.crate, unit.name, path, Reason.UNDECLARED_MEMBER)
+        for path in sorted(tracked)
+        if path.startswith(prefix) and path.endswith(".rs") and path not in listed
+    )
+
+
+def dep_info_violations(
+    proofs: Mapping[Unit, DepInfo | Violation], tracked: frozenset[str]
+) -> tuple[Violation, ...]:
+    """Each unit's freshness failure, or, for a fresh unit, its undeclared members."""
+    violations: list[Violation] = []
+    for unit, proof in proofs.items():
+        if isinstance(proof, Violation):
+            violations.append(proof)
+        else:
+            violations.extend(undeclared_members(unit, proof, tracked))
+    return tuple(violations)
+
+
+def external_sources(unit: Unit, dep_info: DepInfo) -> tuple[str, ...]:
+    """The .rs prerequisites outside the unit's directory: compiled into this unit as well as any other."""
+    prefix = f"{unit.dir}/"
+    return tuple(path for path in dep_info.prerequisites if path.endswith(".rs") and not path.startswith(prefix))
+
+
+def check_dep_info(root: Path, target_dir: Path | None) -> Report:
+    metadata = read_metadata(root)
+    tracked = tracked_files(root)
+    deps_dir = (target_dir or Path(metadata.target_directory)) / "debug" / "deps"
+    units = harness_units(metadata.packages)
+    proofs = {unit: prove_fresh(root, deps_dir, unit, metadata.workspace_root) for unit in units}
+    fresh = {unit: proof for unit, proof in proofs.items() if isinstance(proof, DepInfo)}
+    return Report(
+        dep_info_violations(proofs, tracked),
+        units=len(units),
+        counts=(
+            ("measured", len(fresh)),
+            ("externals", sum(bool(external_sources(unit, dep_info)) for unit, dep_info in fresh.items())),
+        ),
+    )
+
+
 def parse_args(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(prog="harness_layout.py", description=__doc__.splitlines()[0])
     commands = parser.add_subparsers(dest="command", required=True)
@@ -654,12 +862,21 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     )
     registration_parser.add_argument("--base", help="the base revision (default: derived from git)")
     registration_parser.add_argument("--root", type=Path, default=DEFAULT_ROOT)
+    dep_info_parser = commands.add_parser(
+        "check-dep-info", help="every harness unit's dep-info is fresh and lists every tracked member"
+    )
+    dep_info_parser.add_argument("--root", type=Path, default=DEFAULT_ROOT)
+    dep_info_parser.add_argument(
+        "--target-dir", type=Path, help="cargo's target directory (default: cargo metadata's)"
+    )
     return parser.parse_args(argv)
 
 
 def run(args: argparse.Namespace) -> Report:
     if args.command == "check":
         return check(args.root)
+    if args.command == "check-dep-info":
+        return check_dep_info(args.root, args.target_dir)
     try:
         base = derive_base(args.root, args.base)
     except CannotDeriveDiff as error:
