@@ -6,7 +6,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use reify_compiler::cfg::CfgSet;
-use reify_compiler::module_dag::ModuleResolver;
+use reify_compiler::module_dag::{ModuleResolver, compile_project_with_entry_source_cfg};
 use reify_compiler::program::{CompiledProgram, compile_detached_entry, compile_program};
 use reify_compiler::{CompiledFieldSource, CompiledModule, parse_with_stdlib};
 use reify_core::{ModulePath, Severity};
@@ -173,5 +173,49 @@ fn bare_filename_entry_resolves_against_the_working_directory() {
     assert_eq!(
         imported_path(program.entry(), "fea_stress").as_deref(),
         Some(canonical_join(&cwd, "fixtures/sample.vdb").as_str())
+    );
+}
+
+#[test]
+fn entry_in_a_missing_directory_resolves_against_its_absolute_directory() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let source = field_src("main", "fixtures/sample.vdb");
+    let missing = dir.path().join("missing");
+
+    let program = compile_at(&missing.join("main.ri"), dir.path(), &source);
+
+    let expected = std::path::absolute(&missing)
+        .expect("absolute")
+        .join("fixtures/sample.vdb")
+        .to_str()
+        .expect("utf-8 tempdir")
+        .to_owned();
+    assert_eq!(
+        imported_path(program.entry(), "fea_stress").as_deref(),
+        Some(expected.as_str())
+    );
+}
+
+#[test]
+fn compile_project_entry_resolves_against_the_entry_files_directory() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let source = field_src("main", "fixtures/sample.vdb");
+    let entry = write(&dir.path().join("main.ri"), &source);
+
+    let modules = compile_project_with_entry_source_cfg(
+        &entry,
+        &source,
+        &ModuleResolver::new(dir.path(), dir.path().join("stdlib")),
+        &CfgSet::default(),
+    )
+    .unwrap_or_else(|diags| panic!("compile_project failed: {diags:?}"));
+
+    let entry_module = modules
+        .iter()
+        .find(|m| m.path == ModulePath::single("main"))
+        .expect("the entry module is compiled");
+    assert_eq!(
+        imported_path(entry_module, "fea_stress").as_deref(),
+        Some(canonical_join(dir.path(), "fixtures/sample.vdb").as_str())
     );
 }
