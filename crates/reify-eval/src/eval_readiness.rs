@@ -215,7 +215,7 @@ structure def Assembly { sub b = Bearing<GasketSeal>() }
                     && d.code == Some(DiagnosticCode::AutoTypeParamNoCandidate)),
             "anti-vacuity: the real checker must fail `auto:` resolution on \
              {what} with an Error-severity AutoTypeParamNoCandidate; that \
-             failure is what leaves `T` unsubstituted. diagnostics: {:#?}",
+             failed resolution is the premise of the case. diagnostics: {:#?}",
             compiled.diagnostics
         );
     }
@@ -275,8 +275,10 @@ structure def Assembly { sub b = Bearing<GasketSeal>() }
         // unrepresentable cell is ever created and eval is provably safe. An
         // `AutoTypeParam*` code match fires here and would blank every eval
         // diagnostic for the whole document; the graph-level predicate does not.
+        let t_unused = compile(AUTO_FAIL_T_UNUSED_SRC);
+        assert_auto_resolution_failed(&t_unused, "AUTO_FAIL_T_UNUSED_SRC");
         assert!(
-            !fires(&compile(AUTO_FAIL_T_UNUSED_SRC)),
+            !fires(&t_unused),
             "a failed `auto:` resolution that leaves `T` UNUSED puts no \
              unrepresentable cell in the graph and eval is safe; the predicate \
              must NOT fire"
@@ -285,8 +287,16 @@ structure def Assembly { sub b = Bearing<GasketSeal>() }
         // (3) NEGATIVE: an Error-severity compile diagnostic that leaves the
         // graph representable. A blanket `any(severity == Error)` gate fires
         // here; eval readiness is a graph question, not an error count.
+        let unresolved = compile("structure S { param x : Real = nope }\n");
         assert!(
-            !fires(&compile("structure S { param x : Real = nope }\n")),
+            !error_diagnostics(&unresolved).is_empty(),
+            "anti-vacuity: `= nope` must still be an Error-severity compile \
+             diagnostic, or this case no longer tests an error that leaves the \
+             graph representable. diagnostics: {:#?}",
+            unresolved.diagnostics
+        );
+        assert!(
+            !fires(&unresolved),
             "an UnresolvedName compile error leaves the graph representable; \
              the predicate must not drift into a blanket error gate"
         );
@@ -349,15 +359,10 @@ structure def Assembly { sub b = Bearing<GasketSeal>() }
         // `AutoTypeParamNoCandidate` error, so without these two the family
         // would stay green under a narrowing of the predicate back toward an
         // `auto:`-specific test.
-        let declared_only = compile_prd_fixture();
-        assert_no_errors(&declared_only, "the declared-only generic");
-        assert!(
-            fires(&declared_only),
-            "a generic structure that is merely DECLARED still contributes \
-             `Bearing.seal : TypeParam(\"T\")` to the graph, with no compile \
-             diagnostic anywhere; the predicate MUST fire"
-        );
-
+        //
+        // (6), the declared-only generic, is
+        // `b8_declared_generic_prd_fixture_names_bearing_seal`, which also
+        // names the cell.
         let explicit = compile(EXPLICIT_INSTANTIATION_SRC);
         assert_no_errors(
             &explicit,
