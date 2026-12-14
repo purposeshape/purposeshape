@@ -23,7 +23,7 @@ fn loaded_under_a_limit_of_sixteen(source: &str) -> (Host, Loaded) {
         children_per_node: Some(16),
         ..Settings::default()
     };
-    let mut host = Host::new();
+    let mut host = Host::debugging();
     let loaded = host.load(&definitions, &MemberKinds::built(), &[asm], &settings);
     (host, loaded)
 }

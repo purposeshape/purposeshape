@@ -25,8 +25,8 @@ fn answers(
 ) -> Vec<HostAnswer> {
     let definitions = compiled(source);
     let mut host = match solving {
-        None => Host::new(),
-        Some(_) => Host::with_test_solver(),
+        None => Host::debugging(),
+        Some(_) => Host::debugging_with_test_solver(),
     };
     let loaded = load(
         &mut host,
@@ -106,7 +106,7 @@ fn solving_kinds() -> MemberKinds {
 fn solving_host(source: &str, roots: &[&str], solving: &TestCandidates) -> (Host, Loaded) {
     let definitions = compiled(source);
     let roots: Vec<DefinitionName> = roots.iter().map(|root| in_entry(root)).collect();
-    let mut host = Host::with_test_solver();
+    let mut host = Host::debugging_with_test_solver();
     let loaded = load(
         &mut host,
         &definitions,

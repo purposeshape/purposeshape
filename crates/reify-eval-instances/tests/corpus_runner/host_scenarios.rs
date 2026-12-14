@@ -29,7 +29,7 @@ fn scenario_h2() {
     let definitions = compiled(
         "structure def A { param t : Length = 1mm }\nstructure def B { param u : Length = 2mm }\n",
     );
-    let mut host = Host::new();
+    let mut host = Host::debugging();
     let loaded = host.load(
         &definitions,
         &MemberKinds::built(),
@@ -54,7 +54,7 @@ fn scenario_h3() {
     let defaults = reify_eval_source::default_roots(&definitions);
     assert_eq!(defaults, [in_entry("Bracket")]);
 
-    let mut host = Host::new();
+    let mut host = Host::debugging();
     let by_default = host.load(
         &definitions,
         &MemberKinds::built(),
@@ -112,7 +112,7 @@ fn no_kind_supplied(member: MemberKind, under_guard: bool) -> HostAnswer {
 fn scenario_c6_no_kind_supplied() {
     let definitions = compiled(&format!("{PLATE}{BLOCK}"));
     let roots = [in_entry("Block")];
-    let mut host = Host::new();
+    let mut host = Host::debugging();
     let loaded = host.load(
         &definitions,
         &MemberKinds::built(),
@@ -166,7 +166,7 @@ fn a_sub_of_no_definition_answers_no_kind_supplied() {
         "structure def Block { sub p : Nope }\n",
         &[DiagnosticCode::UnknownSubStructure],
     );
-    let mut host = Host::new();
+    let mut host = Host::debugging();
     let loaded = host.load(
         &definitions,
         &MemberKinds::built(),
@@ -189,7 +189,7 @@ fn answers(
     paths: &[&str],
 ) -> Vec<HostAnswer> {
     let definitions = compiled(source);
-    let mut host = Host::new();
+    let mut host = Host::debugging();
     let loaded = host.load(
         &definitions,
         member_kinds,
@@ -238,7 +238,7 @@ fn cells_evaluate_over_their_own_instance() {
 #[test]
 fn a_first_answer_counts_body_runs() {
     let definitions = compiled("structure def A { param t : Length = 2mm  let u = t * 3 }\n");
-    let mut host = Host::new();
+    let mut host = Host::debugging();
     assert_eq!(host.body_runs().total(), 0);
     let loaded = host.load(
         &definitions,
@@ -1103,7 +1103,7 @@ fn a_definition_declared_twice_loads_its_first_declaration_only() {
         "structure def A { param t : Length = 1mm }\nstructure def A { param w : Length = 2mm }\n",
         &[DiagnosticCode::DuplicateDefinition],
     );
-    let mut host = Host::new();
+    let mut host = Host::debugging();
     let loaded = host.load(
         &definitions,
         &MemberKinds::built(),
@@ -1122,7 +1122,7 @@ fn a_constraint_not_typed_bool_answers_a_failure_never_a_panic() {
         "structure def A { param w : Length = 1mm  constraint w }\n",
         &[DiagnosticCode::ConstraintExpressionNotBool],
     );
-    let mut host = Host::new();
+    let mut host = Host::debugging();
     let loaded = host.load(
         &definitions,
         &MemberKinds::built(),
@@ -1384,7 +1384,7 @@ fn a_summary_counts_purpose_instances_in_the_purposes_group() {
                   purpose thin(self.b) where off   purpose thin(self.b) where flag   purpose \
                   missing(self.b) }\n";
     let definitions = compiled_with(source, &[DiagnosticCode::UnknownPurpose]);
-    let mut host = Host::new();
+    let mut host = Host::debugging();
     let loaded = host.load(
         &definitions,
         &MemberKinds::built(),

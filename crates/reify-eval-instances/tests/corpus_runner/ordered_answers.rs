@@ -24,8 +24,8 @@ pub fn answers(
 ) -> Vec<HostAnswer> {
     let definitions = compiled(source);
     let mut host = match solving {
-        None => Host::new(),
-        Some(_) => Host::with_test_solver(),
+        None => Host::debugging(),
+        Some(_) => Host::debugging_with_test_solver(),
     };
     let loaded = load(
         &mut host,

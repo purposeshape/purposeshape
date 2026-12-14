@@ -8,10 +8,15 @@
 //! - `with_kind`, in tests only: a core built with every kind `new`
 //!   registers, plus one kind a test defines, counted as they are (first
 //!   used by scenario G3, #10652);
-//! - `with_test_solver`, under the `test-solver` feature: a core built with
-//!   every kind `new` registers, plus the test solver's three kinds
-//!   (decision D8), each added through `Registered::kind`, so `body_runs`
-//!   and `stored_results` count them (first used by μ₁, #10655);
+//! - `debugging`: a core built with every kind `new` registers, in the
+//!   core's debug mode (contract 4.4), set through the one builder step
+//!   `Registered::debugging`; `new` stays in plain mode (first used by φ,
+//!   #10665);
+//! - `debugging_with_test_solver`, under the `test-solver` feature: a core
+//!   built with every kind `new` registers, plus the test solver's three
+//!   kinds (decision D8), each added through `Registered::kind`, so
+//!   `body_runs` and `stored_results` count them (first used by μ₁, #10655),
+//!   in the debug mode as `debugging` sets it (φ, #10665);
 //! - `snapshot`: the snapshot of the inputs given;
 //! - `edit`: the snapshot made from `previous` by `changes` (contract 2.4),
 //!   each `Some` set and each `None` removed; it is of `previous`'s core,
@@ -88,6 +93,14 @@ impl Registered {
             kinds,
         })
     }
+
+    /// The same kinds, the core built in its debug mode.
+    fn debugging(self) -> Self {
+        Self {
+            builder: self.builder.debug_mode(),
+            kinds: self.kinds,
+        }
+    }
 }
 
 /// Every kind of this crate, each added once.
@@ -118,6 +131,11 @@ impl OnCore {
         Self::built(this_crates_kinds().expect("this crate's kind ids are distinct"))
     }
 
+    pub(crate) fn debugging() -> Self {
+        let registered = this_crates_kinds().map(Registered::debugging);
+        Self::built(registered.expect("this crate's kind ids are distinct"))
+    }
+
     #[cfg(test)]
     pub(crate) fn with_kind<K: Kind>() -> Self {
         let registered = this_crates_kinds().and_then(Registered::kind::<K>);
@@ -125,12 +143,13 @@ impl OnCore {
     }
 
     #[cfg(any(test, feature = "test-solver"))]
-    pub(crate) fn with_test_solver() -> Self {
+    pub(crate) fn debugging_with_test_solver() -> Self {
         use crate::test_solver::{CandidatesKind, DecisionKind, TestSolveKind};
         let registered = this_crates_kinds()
             .and_then(Registered::kind::<CandidatesKind>)
             .and_then(Registered::kind::<DecisionKind>)
-            .and_then(Registered::kind::<TestSolveKind>);
+            .and_then(Registered::kind::<TestSolveKind>)
+            .map(Registered::debugging);
         Self::built(registered.expect("the test solver's kind ids are distinct from this crate's"))
     }
 

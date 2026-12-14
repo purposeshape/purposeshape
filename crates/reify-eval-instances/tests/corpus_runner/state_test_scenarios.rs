@@ -10,7 +10,7 @@ use crate::scenario_builders::{compiled, failed, in_entry, path};
 /// The answers at `paths` of the root `A` of `source`.
 fn answers(source: &str, paths: &[&str]) -> Vec<HostAnswer> {
     let definitions = compiled(source);
-    let mut host = Host::new();
+    let mut host = Host::debugging();
     let loaded = host.load(
         &definitions,
         &MemberKinds::built(),

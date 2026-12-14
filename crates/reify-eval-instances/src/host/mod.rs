@@ -77,13 +77,24 @@ impl Host {
         }
     }
 
-    /// A host whose core also evaluates the test solver of decision D8,
-    /// which a table of member kinds filled `with_test_solver` names.
-    // G-allow: the corpus runner loads its entries on it (decision D8)
-    #[cfg(any(test, feature = "test-solver"))]
-    pub fn with_test_solver() -> Self {
+    /// A host whose core runs in the core's debug mode (contract 4.4):
+    /// every final answer it tells is re-derived from its snapshot's index.
+    /// `new` is the same host in plain mode.
+    // G-allow: the corpus runner builds every scenario host with it, so each runs in the debug mode
+    pub fn debugging() -> Self {
         Self {
-            on_core: OnCore::with_test_solver(),
+            on_core: OnCore::debugging(),
+        }
+    }
+
+    /// A host in the debug mode `debugging` sets, whose core also evaluates
+    /// the test solver of decision D8, which a table of member kinds filled
+    /// `with_test_solver` names.
+    // G-allow: the corpus runner loads its entries on it (decision D8), each in the debug mode
+    #[cfg(any(test, feature = "test-solver"))]
+    pub fn debugging_with_test_solver() -> Self {
+        Self {
+            on_core: OnCore::debugging_with_test_solver(),
         }
     }
 

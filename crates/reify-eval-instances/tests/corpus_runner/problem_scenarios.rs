@@ -48,7 +48,7 @@ fn scenario_s1() {
         .unwrap_or_else(|refusal| panic!("the second output lowers S1: {refusal:?}"))
         .definitions;
     let top = DefinitionName::new(None, name("Top"));
-    let mut host = Host::new();
+    let mut host = Host::debugging();
     let loaded = host.load(
         &definitions,
         &MemberKinds::built(),
