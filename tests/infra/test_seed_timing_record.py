@@ -9,7 +9,8 @@ Every case drives the codec through its CLI: `emit` (what the seed calls) and
 by `emit`, never typed as JSON literals, so producer and reader meet only
 through the module's own grammar. SeedEmitsOneRecord runs the REAL seed through
 the shared fixture tests/infra/seed_warm_lane_harness.py and reads its stderr
-with `extract`.
+with `extract`; two of its failure cases run a copy of the seed staged beside a
+sibling stubbed to exit 1, as test_drop_canon_invocation_files.py stages one.
 
 WHAT RUNS THIS: run_all.sh discovers `test_*.sh` only, so the discovered member
 is the thin wrapper tests/infra/test_seed_timing_record.sh.
@@ -17,6 +18,7 @@ is the thin wrapper tests/infra/test_seed_timing_record.sh.
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -87,6 +89,12 @@ class CodecPresent(unittest.TestCase):
 
 def decoded(line):
     return json.loads(line[line.index(PREFIX) + len(PREFIX):])
+
+
+def reencoded(line, drop=(), **changes):
+    """`line`'s record with the keys in `drop` removed and `changes` applied."""
+    record = {key: value for key, value in decoded(line).items() if key not in drop}
+    return PREFIX + json.dumps({**record, **changes})
 
 
 class EmitTests(CodecPresent):
@@ -210,25 +218,48 @@ class ExtractTests(CodecPresent):
         good = self.records[0]
         wrong_schema = self.records[1].replace("reify.seed-timing/1", "reify.seed-timing/0")
         self.assertNotEqual(wrong_schema, self.records[1])
+        refused = {
+            "a missing key": (reencoded(self.records[2], drop=("base_gen",)), "base_gen"),
+            "a negative clone": (reencoded(self.records[3], clone_secs=-0.25), "clone_secs"),
+            "a relative lane": (reencoded(self.records[4], lane="lanes/_lane-14"), "lane"),
+            "a bool base gen": (reencoded(self.records[5], base_gen=True), "base_gen"),
+            "a NaN instant": (reencoded(self.records[0], started_at=float("nan")), "started_at"),
+            "a non-object value": (PREFIX + "[1]", "object"),
+        }
         log = self.tmp / "syslog"
         log.write_text(good + "\n"
                        + "an unrelated line\n"
                        + PREFIX + '{"schema": "reify.seed-timing/1", "started_at": 17\n'
-                       + wrong_schema + "\n")
+                       + wrong_schema + "\n"
+                       + "".join(line + "\n" for line, _ in refused.values()))
         result = codec("extract", log)
         self.assertEqual(result.returncode, 1, diag(result))
         self.assertEqual([json.loads(line) for line in result.stdout.decode().splitlines()],
                          [decoded(good)], diag(result))
-        stderr_lines = result.stderr.decode().splitlines()
-        self.assertEqual([line.split(": ", 1)[0] for line in stderr_lines],
-                         [f"{log}:3", f"{log}:4"], diag(result))
+        reports = [line.split(": ", 1) for line in result.stderr.decode().splitlines()]
+        self.assertEqual([where for where, _ in reports],
+                         [f"{log}:{n}" for n in range(3, 5 + len(refused))], diag(result))
+        for (case, (_, named)), (_, reason) in zip(refused.items(), reports[2:]):
+            with self.subTest(case=case):
+                self.assertIn(named, reason, diag(result))
+
+    def test_an_unreadable_file_exits_2_naming_it(self):
+        missing = self.tmp / "no-such-syslog"
+        result = codec("extract", missing)
+        self.assertEqual(result.returncode, 2, diag(result))
+        self.assertEqual(result.stdout, b"", diag(result))
+        self.assertIn(str(missing), result.stderr.decode(), diag(result))
+
+
+DROPPER = "drop-canon-invocation-files.py"
 
 
 class SeedEmitsOneRecord(unittest.TestCase):
     """The REAL seed-warm-lane.sh ends every successful seed with one record on
-    stderr, and a refused seed with none. Pool built as
-    test_drop_canon_invocation_files.py SeedStep builds its pool: a hand-made
-    built target and no cargo."""
+    stderr, and a seed refused before its clone or failing after it with none;
+    an emit that fails leaves the seed's success and stdout as they were. Pool
+    built as test_drop_canon_invocation_files.py SeedStep builds its pool: a
+    hand-made built target and no cargo."""
 
     def setUp(self):
         self.assertTrue(CODEC.is_file(), f"{CODEC} is missing")
@@ -243,6 +274,17 @@ class SeedEmitsOneRecord(unittest.TestCase):
     def seed_diag(self, result):
         return (f"\n--- seed exit {result.returncode} ---\n--- stdout ---\n{result.stdout}"
                 f"\n--- stderr ---\n{result.stderr}")
+
+    def seed_copy(self, failing):
+        """A copy of the seed beside the siblings it runs, `failing` stubbed to
+        exit 1 and the dropper, whose import closure is not staged, to exit 0."""
+        copy_dir = self.tmp / "seed-copy"
+        copy_dir.mkdir()
+        for name in (seed_harness.SEED.name, "relocate-depinfo-paths.py", "cargo_depinfo.py", CODEC.name):
+            shutil.copy2(seed_harness.SEED.parent / name, copy_dir / name)
+        for name, status in ((DROPPER, 0), (failing, 1)):
+            (copy_dir / name).write_text(f"raise SystemExit({status})\n")
+        return copy_dir / seed_harness.SEED.name
 
     def records_of(self, result):
         """The records `extract` reads from the seed's stderr, as decoded JSON."""
@@ -287,12 +329,33 @@ class SeedEmitsOneRecord(unittest.TestCase):
         record = self.the_one_record(self.pool.seed(lane, mode="--reset-in-place"))
         self.assertEqual(record["mode"], "reset-in-place")
 
-    def test_a_refused_seed_emits_no_record(self):
+    def assert_no_record(self, result):
+        self.assertEqual([line for line in result.stderr.splitlines() if PREFIX in line], [],
+                         self.seed_diag(result))
+
+    def test_a_seed_refused_before_its_clone_emits_no_record(self):
         lane = self.pool.add_lane("_lane-3")
         result = self.pool.seed(lane, gen=self.tmp / "no-such-base" / "target.gen.9")
         self.assertNotEqual(result.returncode, 0, self.seed_diag(result))
-        self.assertEqual([line for line in result.stderr.splitlines() if PREFIX in line], [],
-                         self.seed_diag(result))
+        self.assert_no_record(result)
+
+    def test_a_seed_failing_after_its_clone_emits_no_record(self):
+        lane = self.pool.add_lane("_lane-4")
+        result = self.pool.seed(lane, seed_script=self.seed_copy(failing=DROPPER))
+        self.assertNotEqual(result.returncode, 0, self.seed_diag(result))
+        self.assertTrue((lane / "target" / "debug" / "base_artifact.a").is_file(),
+                        "the clone never ran" + self.seed_diag(result))
+        self.assertIn(DROPPER, result.stderr, self.seed_diag(result))
+        self.assertEqual(result.stdout, "", self.seed_diag(result))
+        self.assert_no_record(result)
+
+    def test_a_failing_emit_warns_and_the_seed_still_succeeds_with_its_one_stdout_line(self):
+        lane = self.pool.add_lane("_lane-5")
+        result = self.pool.seed(lane, seed_script=self.seed_copy(failing=CODEC.name))
+        self.assertEqual(result.returncode, 0, self.seed_diag(result))
+        self.assertEqual(result.stdout, f"{lane / 'target'}\n", self.seed_diag(result))
+        self.assertIn("seed timing record not emitted", result.stderr, self.seed_diag(result))
+        self.assert_no_record(result)
 
 
 if __name__ == "__main__":
