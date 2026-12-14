@@ -290,8 +290,9 @@ Each row may also carry:
 
 An entry may also carry `options_not_picked`, and `candidates_line = { holds, text, roots_yes? }`, where `holds` is `yes`, `partly`, `no-real-valued` or `no-other-reason` and `roots_yes` goes only with `partly`. `[settings]` holds `path_depth` beside the keys of 5.10: `real_search_steps`, `discrete_combinations`, `integer_domain_values` and `mixed_discrete_combinations` (counts), `real_range = { length | angle | other = { low, high } }` and `cost_margin = { fraction, floor }`. One closed list of those keys is read by `[settings]`, by a row's `settings` and by `stopped_by`, so leaf ι's table names each setting by these keys. The answer notation gains a rational magnitude (`200/3 mm`, which the catalogue states exactly) and a text value, quoted inside the notation (`value = '"acme"'`).
 
-Each new form names the leaf that writes its comparison (12.1 rule 9) and the words an entry must need for the row, in one table (`Form::comparer`). The loader refuses a row whose word the entry does not list. The words each form requires:
-- a decision that carries any key: `solve-report`, compared by η; a bare decision is ε₂'s;
+Each new form requires the words an entry must need for the row to wait for the leaf that compares it (12.1 rule 9), in one table (`Form::required_words`). The loader refuses a row whose words the entry does not list. The words each form requires:
+- every decision: a word built at or after the reference (below), since ε₂ compares a decision;
+- a decision that carries any key: `solve-report`, compared by η;
 - a `stopped_by` naming a setting or the range edge, a row's `settings`, and an entry's solve settings: `settings`;
 - `counts` and `ties`: `counts`;
 - `gap` and `affected_by`: `gap-origins`;
@@ -307,11 +308,11 @@ Each new form names the leaf that writes its comparison (12.1 rule 9) and the wo
 
 A failure requires one word for each part it pins, so a failure naming objectives and a task requires both `objective` and `groups`.
 
-Two forms require no word, because the entry has no word to wait on for them:
-- a bare decision, compared by ε₂, which precedes every leaf an entry can wait on;
-- a bare `not-built-yet`, answered by β, which owns no word.
+A word built at or after the reference is `reference` itself or a word whose leaf follows ε₂ in 12.3: `objective`, `solve-report`, `settings`, the six search words and `result-in-solve`. The vocabulary's one table marks each `at_or_after_reference`. γ₁, γ₂, ε₁ and δ precede ε₂, so `counts`, `gap-origins`, `measure` and `groups` are built before `reference`. An entry needing only those and the instance plan's words would be ready before ε₂, and would fail naming it. A decision that carries a key already requires `solve-report`, one of these words. When α added the rule, the corpus held no entry pinning a decision without such a word.
 
-Until its leaf writes the comparison, `answer_check.rs` answers each such form with a mismatch naming the leaf, never a skip.
+One form requires no word: a bare `not-built-yet`, answered by β, which owns no word.
+
+Which forms are compared yet is a separate match in `answer_check::mismatch`, with one arm per form of this plan. Until its leaf writes the comparison, each arm answers with a mismatch naming that leaf (`not_compared_yet`), never a skip. A leaf that writes a form's comparison replaces that form's arm with it, in the change that builds the answer. It leaves `Form::required_words` as it is: the words an entry needs for the form do not change once the form is compared.
 
 The two runs are two files of `tests/corpus_runner/`. `row_placement.rs` reads an entry's needs and rows alone: which runs the entry has, which rows each compares, and how. `runs.rs` holds when each run is ready over `built.toml`, and replaces the one readiness rule. The loader's check that a row is compared in some run reads only `row_placement.rs`, so no module cycle runs through the entry's load rules.
 - **Which runs.** An entry that lists candidates has a run with the reference. An entry that needs a search's word has a run with the searches, its candidates ignored. The search words are `discrete-search`, `real-search`, `default-search`, `cost-forms`, `mixed-search` and `nested-point`, marked in the vocabulary's one table. An entry with neither has a single run.

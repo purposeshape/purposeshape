@@ -669,24 +669,38 @@ fn each_report_failure_and_cost_form_needs_its_owners_word() {
 }
 
 #[test]
-fn the_two_forms_compared_with_no_word_load_without_one() {
-    for (case, row) in [
-        (
-            "a bare `not-built-yet`, answered by leaf β, which owns no word",
-            r#"failure = "not-built-yet""#,
-        ),
-        (
-            "a bare decision, compared by ε₂, which precedes every leaf an entry can wait on",
-            r#"decision = { word = "decided", value = "3 mm" }"#,
-        ),
-    ] {
-        let text = solve_entry(
-            r#""instance", "constraint", "unknown""#,
-            "",
-            &single_row(row),
+fn a_bare_not_built_yet_loads_with_no_word_of_the_solve_plan() {
+    let text = solve_entry(
+        r#""instance", "constraint", "unknown""#,
+        "",
+        &single_row(r#"failure = "not-built-yet""#),
+    );
+    if let Err(error) = EntryRecord::from_toml(&text) {
+        panic!(
+            "a bare `not-built-yet`, answered by leaf β, which owns no word, must load: {error}"
         );
+    }
+}
+
+/// The words of the solve plan built before ε₂, which compares a decision:
+/// γ₁'s, γ₂'s, ε₁'s and δ's (docs/prds/solve-on-the-core.md section 12.3).
+const BUILT_BEFORE_THE_REFERENCE: &str =
+    r#""instance", "constraint", "unknown", "counts", "gap-origins", "measure", "groups""#;
+
+#[test]
+fn a_decision_needs_a_word_built_at_or_after_the_reference() {
+    let bare_decision = single_row(r#"decision = { word = "decided", value = "3 mm" }"#);
+    let before = solve_entry(BUILT_BEFORE_THE_REFERENCE, "", &bare_decision);
+    refused_naming(
+        "a bare decision on an entry needing only words built before ε₂",
+        &before,
+        &["`decision`", "`reference`", "#11840"],
+    );
+    for word in ["reference", "objective", "real-search", "result-in-solve"] {
+        let needs = format!(r#"{BUILT_BEFORE_THE_REFERENCE}, "{word}""#);
+        let text = solve_entry(&needs, "", &bare_decision);
         if let Err(error) = EntryRecord::from_toml(&text) {
-            panic!("{case} must load with no word of the solve plan: {error}");
+            panic!("a bare decision on an entry needing `{word}` must load: {error}");
         }
     }
 }

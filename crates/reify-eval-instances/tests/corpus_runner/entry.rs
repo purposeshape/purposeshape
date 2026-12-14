@@ -7,7 +7,7 @@ use std::fmt;
 use reify_core::{DefinitionName, InstancePath};
 use serde::Deserialize;
 
-use crate::expectation::Expectation;
+use crate::expectation::{Expectation, Requirement};
 use crate::expected_value::ExpectedValue;
 use crate::needs::Need;
 use crate::row_placement;
@@ -214,16 +214,13 @@ impl EntryRecord {
             .settings
             .iter()
             .flat_map(|settings| settings.solve.keys())
-            .map(|key| (format!("the `[settings]` key `{key}`"), Need::Settings));
+            .map(|key| Requirement::word(&format!("the `[settings]` key `{key}`"), Need::Settings));
         let rows = self.expect.iter().flat_map(Expectation::required_words);
-        if let Some((what, need)) = entry_settings
+        if let Some(unmet) = entry_settings
             .chain(rows)
-            .find(|(_, need)| !self.needs.contains(need))
+            .find(|required| !required.is_met_by(&self.needs))
         {
-            return Err(format!(
-                "{what} needs the word `{need}`, which `needs` does not list: the leaf that \
-                 compares it owns that word"
-            ));
+            return Err(unmet.refusal());
         }
         if self.expect.iter().any(|row| row.nested_point.is_some())
             && !self.needs.contains(&Need::NestedPoint)

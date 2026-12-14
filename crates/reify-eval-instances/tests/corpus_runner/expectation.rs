@@ -3,11 +3,12 @@
 //! docs/prds/solve-on-the-core.md section 5.11; and the row keys that place
 //! it in an entry's runs (row_placement.rs).
 //!
-//! A form of the solve plan names the leaf that writes its comparison
-//! (section 12.1 rule 9) and the words an entry must need for the row to
-//! wait for that leaf, in one table (`Form::comparer`). Every such form
-//! requires its leaf's word, but for the two whose comparing leaf an entry
-//! cannot wait on: a bare decision and a bare `not-built-yet`.
+//! A form of the solve plan requires the words an entry must need for the
+//! row to wait for the leaf that compares it (section 12.1 rule 9), in one
+//! table (`Form::required_words`): that leaf's word, or for a decision,
+//! which ε₂ compares, any word built at or after the reference. A bare
+//! `not-built-yet` requires none: β answers it, and owns no word. Which
+//! leaf has written its comparison is answer_check.rs's.
 
 use reify_core::{DiagnosticCode, InstancePath};
 use serde::Deserialize;
@@ -19,10 +20,6 @@ use crate::relation_forms::{
     Check, Counts, DiffersFrom, Duty, Gap, Measure, NearPath, NotFailed, Report, Ties, Tolerance,
 };
 use crate::solve_settings::SolveSettings;
-
-/// Leaf β of docs/prds/solve-on-the-core.md, whose seam answers the failure
-/// "not built yet" at `solves`. It builds no word.
-const SEAM_LEAF: Owner = Owner(11835);
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(try_from = "RawExpectation")]
@@ -47,18 +44,17 @@ impl Expectation {
         matches!(self.form, Form::CompileError { code: None, .. })
     }
 
-    /// Each word the entry must need for this row, with what requires it.
-    pub fn required_words(&self) -> Vec<(String, Need)> {
-        let mut required = self
-            .form
-            .comparer()
-            .map(|comparer| comparer.required)
-            .unwrap_or_default();
+    /// What the entry must need for this row.
+    pub fn required_words(&self) -> Vec<Requirement> {
+        let mut required = self.form.required_words();
         if self.settings.is_some() {
-            required.push(("a row-level `settings`".to_string(), Need::Settings));
+            required.push(Requirement::word("a row-level `settings`", Need::Settings));
         }
         if self.tolerance.is_some() {
-            required.push(("a row-level `tolerance`".to_string(), Need::RealSearch));
+            required.push(Requirement::word(
+                "a row-level `tolerance`",
+                Need::RealSearch,
+            ));
         }
         required
     }
@@ -77,28 +73,64 @@ pub enum NestedPointGate {
     Unbuilt,
 }
 
-/// Who compares a form of the solve plan: the leaf that writes the
-/// comparison, and each word the entry must need, so that the row waits
-/// for that leaf rather than failing on a form no one compares.
-pub struct Comparer {
-    pub leaf: Owner,
-    pub required: Vec<(String, Need)>,
+/// A word an entry must need for a row, so that the row waits for the leaf
+/// that compares it rather than failing on a form no one compares: what
+/// requires it, and the words that meet it.
+pub struct Requirement {
+    pub what: String,
+    pub met_by: RequiredWord,
 }
 
-impl Comparer {
-    fn by_word(form: &str, word: Need) -> Comparer {
-        Comparer {
-            leaf: word.owner(),
-            required: vec![(format!("the `{form}` form"), word)],
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RequiredWord {
+    /// The word of the leaf that compares the form.
+    Word(Need),
+    /// Any word built at or after the reference (`Need::at_or_after_reference`). ε₂
+    /// compares a decision, and builds `reference`; `counts`,
+    /// `gap-origins`, `measure` and `groups` are built before it.
+    AtOrAfterReference,
+}
+
+impl Requirement {
+    pub fn word(what: &str, word: Need) -> Requirement {
+        Requirement {
+            what: what.to_string(),
+            met_by: RequiredWord::Word(word),
         }
     }
 
-    /// A form whose comparing leaf an entry cannot wait on by a word: leaf
-    /// β's bare `not-built-yet`, since β owns no word.
-    fn with_no_word(leaf: Owner) -> Comparer {
-        Comparer {
-            leaf,
-            required: Vec::new(),
+    pub fn is_met_by(&self, needs: &[Need]) -> bool {
+        match self.met_by {
+            RequiredWord::Word(word) => needs.contains(&word),
+            RequiredWord::AtOrAfterReference => {
+                needs.iter().any(|need| need.at_or_after_reference())
+            }
+        }
+    }
+
+    /// The loader's refusal of an entry whose `needs` do not meet this.
+    pub fn refusal(&self) -> String {
+        let what = &self.what;
+        match self.met_by {
+            RequiredWord::Word(word) => format!(
+                "{what} needs the word `{word}`, which `needs` does not list: the leaf that \
+                 compares it owns that word"
+            ),
+            RequiredWord::AtOrAfterReference => {
+                let words: Vec<&str> = Need::ALL
+                    .iter()
+                    .filter(|need| need.at_or_after_reference())
+                    .map(|need| need.word())
+                    .collect();
+                format!(
+                    "{what} needs a word built at or after the reference, one of `{}`, and \
+                     `needs` lists none: the leaf that builds `{}` ({}) compares it, and an entry \
+                     needing only words built before that would be ready, and fail, first",
+                    words.join("`, `"),
+                    Need::Reference,
+                    Need::Reference.owner()
+                )
+            }
         }
     }
 }
@@ -139,46 +171,51 @@ pub enum Form {
 }
 
 impl Form {
-    /// The leaf that compares a form of the solve plan, and the words it
-    /// requires; none for a form of the instance plan, which is compared
-    /// today.
-    pub fn comparer(&self) -> Option<Comparer> {
-        let comparer = match self {
+    /// What an entry must need for a row of this form: the words of the
+    /// leaf that compares it. None for a form of the instance plan, which is
+    /// compared today, or for a bare `not-built-yet`. This is the loader's
+    /// rule, and holds after the leaf writes its comparison.
+    pub fn required_words(&self) -> Vec<Requirement> {
+        let by_word =
+            |form: &str, word: Need| vec![Requirement::word(&format!("the `{form}` form"), word)];
+        match self {
             Form::Decision(decision) => {
-                let mut required: Vec<(String, Need)> = decision
+                let mut required: Vec<Requirement> = decision
                     .carried_keys()
                     .into_iter()
-                    .map(|key| (format!("a decision carrying `{key}`"), Need::SolveReport))
+                    .map(|key| {
+                        Requirement::word(
+                            &format!("a decision carrying `{key}`"),
+                            Need::SolveReport,
+                        )
+                    })
                     .collect();
-                // A bare decision requires no word: ε₂, which compares it,
-                // precedes every leaf an entry can wait on.
-                let leaf = if required.is_empty() {
-                    Need::Reference.owner()
-                } else {
-                    Need::SolveReport.owner()
-                };
                 if decision.names_a_setting() {
-                    required.push((
-                        "a `stopped_by` naming a setting or the range edge".to_string(),
+                    required.push(Requirement::word(
+                        "a `stopped_by` naming a setting or the range edge",
                         Need::Settings,
                     ));
                 }
-                Comparer { leaf, required }
+                required.push(Requirement {
+                    what: "the `decision` form".to_string(),
+                    met_by: RequiredWord::AtOrAfterReference,
+                });
+                required
             }
-            Form::Failure(failure) => failure.comparer()?,
-            Form::Counts(_) => Comparer::by_word("counts", Need::Counts),
-            Form::Ties(_) => Comparer::by_word("ties", Need::Counts),
-            Form::Gap(_) => Comparer::by_word("gap", Need::GapOrigins),
-            Form::AffectedBy(_) => Comparer::by_word("affected_by", Need::GapOrigins),
-            Form::Groups(_) => Comparer::by_word("groups", Need::Groups),
-            Form::Measure(_) => Comparer::by_word("measure", Need::Measure),
-            Form::Report(_) => Comparer::by_word("report", Need::SolveReport),
-            Form::CountsFailure(_) => Comparer::by_word("counts_failure", Need::SolveReport),
-            Form::Check(_) => Comparer::by_word("check", Need::SolveReport),
-            Form::DiffersFrom(_) => Comparer::by_word("differs_from", Need::CostForms),
-            Form::NearPath(_) => Comparer::by_word("near_path", Need::CostForms),
-            Form::NotFailed => Comparer::by_word("not_failed", Need::Objective),
-            Form::Duty(_) => Comparer::by_word("duty", Need::ResultInSolve),
+            Form::Failure(failure) => failure.required_words(),
+            Form::Counts(_) => by_word("counts", Need::Counts),
+            Form::Ties(_) => by_word("ties", Need::Counts),
+            Form::Gap(_) => by_word("gap", Need::GapOrigins),
+            Form::AffectedBy(_) => by_word("affected_by", Need::GapOrigins),
+            Form::Groups(_) => by_word("groups", Need::Groups),
+            Form::Measure(_) => by_word("measure", Need::Measure),
+            Form::Report(_) => by_word("report", Need::SolveReport),
+            Form::CountsFailure(_) => by_word("counts_failure", Need::SolveReport),
+            Form::Check(_) => by_word("check", Need::SolveReport),
+            Form::DiffersFrom(_) => by_word("differs_from", Need::CostForms),
+            Form::NearPath(_) => by_word("near_path", Need::CostForms),
+            Form::NotFailed => by_word("not_failed", Need::Objective),
+            Form::Duty(_) => by_word("duty", Need::ResultInSolve),
             Form::Value(_)
             | Form::Verdict(_)
             | Form::Summary(_)
@@ -188,9 +225,8 @@ impl Form {
             | Form::Open { .. }
             | Form::Roots(_)
             | Form::Compile
-            | Form::CompileError { .. } => return None,
-        };
-        Some(comparer)
+            | Form::CompileError { .. } => Vec::new(),
+        }
     }
 
     /// Whether the form pins a number: a value holding one, or a decision
@@ -258,33 +294,20 @@ pub struct Failure {
 }
 
 impl Failure {
-    /// Who compares what the row pins beyond a code compared today: one
-    /// required word per part pinned, the named leaf being the first of
-    /// objective, groups and solve-report that a part requires. A bare
-    /// `not-built-yet` is leaf β's, with no word; a bare code compared
-    /// today has none.
-    fn comparer(&self) -> Option<Comparer> {
+    /// One required word per part the row pins beyond its code: the word of
+    /// the leaf that compares that part.
+    fn required_words(&self) -> Vec<Requirement> {
         let parts = [
             (!self.objectives.is_empty(), "objectives", Need::Objective),
             (self.task.is_some(), "task", Need::Groups),
             (self.kind.is_some(), "kind", Need::Groups),
             (self.blocked_by.is_some(), "blocked_by", Need::SolveReport),
         ];
-        let required: Vec<(String, Need)> = parts
+        parts
             .into_iter()
             .filter(|(pinned, _, _)| *pinned)
-            .map(|(_, key, word)| (format!("a failure naming `{key}`"), word))
-            .collect();
-        match required.first() {
-            Some(&(_, first)) => Some(Comparer {
-                leaf: first.owner(),
-                required,
-            }),
-            None if self.code == FailureCode::NotBuiltYet => {
-                Some(Comparer::with_no_word(SEAM_LEAF))
-            }
-            None => None,
-        }
+            .map(|(_, key, word)| Requirement::word(&format!("a failure naming `{key}`"), word))
+            .collect()
     }
 }
 

@@ -18,18 +18,22 @@ impl fmt::Display for Owner {
     }
 }
 
-/// One row per word: the variant, the word as an entry spells it, and its
+/// One row per word: the variant, the word as an entry spells it, its
 /// owner, a `leaf` of docs/prds/instances-on-the-core.md, a `solve` leaf of
-/// docs/prds/solve-on-the-core.md, or a `task` outside both. A row marked
-/// `search` is a search's word: an entry needing one is also run with the
-/// searches (docs/prds/solve-on-the-core.md section 5.11). A search's row
-/// marked `tolerance` is a search that states the tolerance of its decided
-/// real values (section 5.6), within which a number is compared in the run
-/// with the searches. The enum, `Need::ALL`, `word`, `owner`,
-/// `owned_by_instance_plan`, `is_search` and `states_a_tolerance` are all
+/// docs/prds/solve-on-the-core.md, or a `task` outside both, and its marks.
+/// A row marked `at_or_after_reference` is built by ε₂, which builds
+/// `reference`, or by a leaf that follows it (section 12.3): an entry
+/// needing one is ready no earlier than the reference, which compares a
+/// decision. A row marked `search` is a search's word: an entry needing one
+/// is also run with the searches (section 5.11). A search's row marked
+/// `tolerance` is a search that states the tolerance of its decided real
+/// values (section 5.6), within which a number is compared in the run with
+/// the searches.
+/// The enum, `Need::ALL`, `word`, `owner`, `owned_by_instance_plan`,
+/// `at_or_after_reference`, `is_search` and `states_a_tolerance` are all
 /// made from it.
 macro_rules! vocabulary {
-    ($($need:ident = $word:literal, $kind:ident $owner:literal $(, $search:ident $(, $tolerance:ident)?)?;)*) => {
+    ($($need:ident = $word:literal, $kind:ident $owner:literal $(, $mark:ident)*;)*) => {
         /// A word of the vocabulary. An entry spelling any other word fails
         /// to load, naming the word.
         #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize)]
@@ -61,19 +65,9 @@ macro_rules! vocabulary {
                 }
             }
 
-            /// Whether the word is a search's: an entry needing it is run
-            /// with the searches as well as with the reference.
-            pub fn is_search(self) -> bool {
+            fn marks(self) -> Marks {
                 match self {
-                    $(Need::$need => is_search!($($search)?),)*
-                }
-            }
-
-            /// Whether the word is a search that states the tolerance of
-            /// its decided real values.
-            pub fn states_a_tolerance(self) -> bool {
-                match self {
-                    $(Need::$need => states_a_tolerance!($($($tolerance)?)?),)*
+                    $(Need::$need => Marks::NONE$(.$mark())*,)*
                 }
             }
         }
@@ -93,25 +87,61 @@ macro_rules! owned_by_instance_plan {
     };
 }
 
-/// The search mark of one `vocabulary!` row.
-macro_rules! is_search {
-    () => {
-        false
-    };
-    (search) => {
-        true
-    };
+/// The marks of one `vocabulary!` row, each set by the method of its name.
+#[derive(Clone, Copy)]
+struct Marks {
+    built_at_or_after_reference: bool,
+    searched: bool,
+    tolerance_stated: bool,
 }
 
-/// The tolerance mark of one `vocabulary!` row, which follows its search
-/// mark.
-macro_rules! states_a_tolerance {
-    () => {
-        false
+impl Marks {
+    const NONE: Marks = Marks {
+        built_at_or_after_reference: false,
+        searched: false,
+        tolerance_stated: false,
     };
-    (tolerance) => {
-        true
-    };
+
+    fn at_or_after_reference(self) -> Marks {
+        Marks {
+            built_at_or_after_reference: true,
+            ..self
+        }
+    }
+
+    fn search(self) -> Marks {
+        Marks {
+            searched: true,
+            ..self
+        }
+    }
+
+    fn tolerance(self) -> Marks {
+        Marks {
+            tolerance_stated: true,
+            ..self
+        }
+    }
+}
+
+impl Need {
+    /// Whether the word is built by ε₂ or a leaf that follows it, so that an
+    /// entry needing it is ready no earlier than the reference.
+    pub fn at_or_after_reference(self) -> bool {
+        self.marks().built_at_or_after_reference
+    }
+
+    /// Whether the word is a search's: an entry needing it is run with the
+    /// searches as well as with the reference.
+    pub fn is_search(self) -> bool {
+        self.marks().searched
+    }
+
+    /// Whether the word is a search that states the tolerance of its
+    /// decided real values.
+    pub fn states_a_tolerance(self) -> bool {
+        self.marks().tolerance_stated
+    }
 }
 
 vocabulary! {
@@ -144,17 +174,17 @@ vocabulary! {
     GapOrigins = "gap-origins", solve 11837;
     Measure = "measure", solve 11838;
     Groups = "groups", solve 11839;
-    Reference = "reference", solve 11840;
-    Objective = "objective", solve 11842;
-    SolveReport = "solve-report", solve 11843;
-    Settings = "settings", solve 11845;
-    DiscreteSearch = "discrete-search", solve 11847, search;
-    RealSearch = "real-search", solve 11848, search, tolerance;
-    DefaultSearch = "default-search", solve 11849, search, tolerance;
-    CostForms = "cost-forms", solve 11850, search, tolerance;
-    MixedSearch = "mixed-search", solve 11851, search, tolerance;
-    NestedPoint = "nested-point", solve 11857, search, tolerance;
-    ResultInSolve = "result-in-solve", solve 11859;
+    Reference = "reference", solve 11840, at_or_after_reference;
+    Objective = "objective", solve 11842, at_or_after_reference;
+    SolveReport = "solve-report", solve 11843, at_or_after_reference;
+    Settings = "settings", solve 11845, at_or_after_reference;
+    DiscreteSearch = "discrete-search", solve 11847, at_or_after_reference, search;
+    RealSearch = "real-search", solve 11848, at_or_after_reference, search, tolerance;
+    DefaultSearch = "default-search", solve 11849, at_or_after_reference, search, tolerance;
+    CostForms = "cost-forms", solve 11850, at_or_after_reference, search, tolerance;
+    MixedSearch = "mixed-search", solve 11851, at_or_after_reference, search, tolerance;
+    NestedPoint = "nested-point", solve 11857, at_or_after_reference, search, tolerance;
+    ResultInSolve = "result-in-solve", solve 11859, at_or_after_reference;
     Geometry = "geometry", task 10611;
     Session = "session", task 10551;
     IndexedSubs = "indexed-subs", task 5482;
@@ -244,6 +274,33 @@ fn the_search_words_are_exactly_the_six_searches() {
             "mixed-search",
             "nested-point",
         ]
+    );
+}
+
+#[test]
+fn the_words_built_at_or_after_the_reference_are_the_reference_and_the_leaves_after_it() {
+    let at_or_after: Vec<&str> = Need::ALL
+        .iter()
+        .filter(|need| need.at_or_after_reference())
+        .map(|need| need.word())
+        .collect();
+    assert_eq!(
+        at_or_after,
+        [
+            "reference",
+            "objective",
+            "solve-report",
+            "settings",
+            "discrete-search",
+            "real-search",
+            "default-search",
+            "cost-forms",
+            "mixed-search",
+            "nested-point",
+            "result-in-solve",
+        ],
+        "ε₂ builds `reference`, and every other leaf of these words follows it \
+         (docs/prds/solve-on-the-core.md section 12.3); γ₁, γ₂, ε₁ and δ precede it"
     );
 }
 
