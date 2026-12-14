@@ -54,8 +54,6 @@ use crate::source_shape;
 use crate::kind::{Kind, PtodoKind, enum_with_all};
 use crate::{AuditContext, Finding, Severity, TrackedFiles};
 use std::collections::HashSet;
-// §8.4 terminal set, the §6.3 membership test and the run's status census
-// live in the shared status-lane scaffolding, which the PDCHECK lane reads too.
 use crate::task_rows::DbUse;
 
 // -----------------------------------------------------------------------
