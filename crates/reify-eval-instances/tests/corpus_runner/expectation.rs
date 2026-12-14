@@ -193,6 +193,16 @@ impl Form {
         Some(comparer)
     }
 
+    /// Whether the form pins a number: a value holding one, or a decision
+    /// whose value part pins one.
+    pub fn pins_a_number(&self) -> bool {
+        match self {
+            Form::Value(value) => value.holds_a_number(),
+            Form::Decision(decision) => decision.pins_a_number(),
+            _ => false,
+        }
+    }
+
     /// Whether the form is about a path. The file's roots and its compile
     /// outcome are about the whole entry.
     fn takes_path(&self) -> bool {

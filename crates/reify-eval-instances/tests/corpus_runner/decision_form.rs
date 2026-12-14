@@ -70,6 +70,17 @@ impl Decision {
             Some(StoppedBy::Setting { .. } | StoppedBy::RangeEdge { .. })
         )
     }
+
+    /// Whether the decision's value part pins a number: a `value` or
+    /// `one_of` holding one, or any `range` or `near`.
+    pub fn pins_a_number(&self) -> bool {
+        match &self.value {
+            None => false,
+            Some(ValuePart::Value(value)) => value.holds_a_number(),
+            Some(ValuePart::OneOf(values)) => values.iter().any(ExpectedValue::holds_a_number),
+            Some(ValuePart::Range(_) | ValuePart::Near(_)) => true,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]

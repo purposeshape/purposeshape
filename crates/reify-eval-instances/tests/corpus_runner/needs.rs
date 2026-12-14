@@ -22,11 +22,14 @@ impl fmt::Display for Owner {
 /// owner, a `leaf` of docs/prds/instances-on-the-core.md, a `solve` leaf of
 /// docs/prds/solve-on-the-core.md, or a `task` outside both. A row marked
 /// `search` is a search's word: an entry needing one is also run with the
-/// searches (docs/prds/solve-on-the-core.md section 5.11). The enum,
-/// `Need::ALL`, `word`, `owner`, `owned_by_instance_plan` and `is_search` are
-/// all made from it.
+/// searches (docs/prds/solve-on-the-core.md section 5.11). A search's row
+/// marked `tolerance` is a search that states the tolerance of its decided
+/// real values (section 5.6), within which a number is compared in the run
+/// with the searches. The enum, `Need::ALL`, `word`, `owner`,
+/// `owned_by_instance_plan`, `is_search` and `states_a_tolerance` are all
+/// made from it.
 macro_rules! vocabulary {
-    ($($need:ident = $word:literal, $kind:ident $owner:literal $(, $search:ident)?;)*) => {
+    ($($need:ident = $word:literal, $kind:ident $owner:literal $(, $search:ident $(, $tolerance:ident)?)?;)*) => {
         /// A word of the vocabulary. An entry spelling any other word fails
         /// to load, naming the word.
         #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize)]
@@ -65,6 +68,14 @@ macro_rules! vocabulary {
                     $(Need::$need => is_search!($($search)?),)*
                 }
             }
+
+            /// Whether the word is a search that states the tolerance of
+            /// its decided real values.
+            pub fn states_a_tolerance(self) -> bool {
+                match self {
+                    $(Need::$need => states_a_tolerance!($($($tolerance)?)?),)*
+                }
+            }
         }
     };
 }
@@ -88,6 +99,17 @@ macro_rules! is_search {
         false
     };
     (search) => {
+        true
+    };
+}
+
+/// The tolerance mark of one `vocabulary!` row, which follows its search
+/// mark.
+macro_rules! states_a_tolerance {
+    () => {
+        false
+    };
+    (tolerance) => {
         true
     };
 }
@@ -127,11 +149,11 @@ vocabulary! {
     SolveReport = "solve-report", solve 11843;
     Settings = "settings", solve 11845;
     DiscreteSearch = "discrete-search", solve 11847, search;
-    RealSearch = "real-search", solve 11848, search;
-    DefaultSearch = "default-search", solve 11849, search;
-    CostForms = "cost-forms", solve 11850, search;
-    MixedSearch = "mixed-search", solve 11851, search;
-    NestedPoint = "nested-point", solve 11857, search;
+    RealSearch = "real-search", solve 11848, search, tolerance;
+    DefaultSearch = "default-search", solve 11849, search, tolerance;
+    CostForms = "cost-forms", solve 11850, search, tolerance;
+    MixedSearch = "mixed-search", solve 11851, search, tolerance;
+    NestedPoint = "nested-point", solve 11857, search, tolerance;
     ResultInSolve = "result-in-solve", solve 11859;
     Geometry = "geometry", task 10611;
     Session = "session", task 10551;

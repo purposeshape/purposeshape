@@ -16,7 +16,9 @@
 //! once `nested-point` is built and an `"unbuilt"` row only until then.
 //! The single run compares every row but one marked for the searches. A
 //! row about no path (the compile outcome, the roots) is the entry's, and
-//! is compared in every run.
+//! is compared in every run. A row is compared exactly in every run, but
+//! for a number in the run with the searches of an entry needing a search
+//! that states a tolerance, which is compared within that tolerance.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt;
@@ -24,7 +26,7 @@ use std::fmt;
 use reify_core::DefinitionName;
 
 use crate::bookkeeping::{Built, unbuilt_by_owner};
-use crate::expectation::{Expectation, NestedPointGate, RowRun};
+use crate::expectation::{Expectation, Form, NestedPointGate, RowRun};
 use crate::needs::{Need, Owner};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -253,6 +255,28 @@ pub fn compared_in_some_run(
             compared_in(row, ready, candidate_roots)
         })
     })
+}
+
+/// How a run compares a row's answer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Comparison {
+    Exact,
+    /// Within the tolerance a real search states (docs/prds/solve-on-the-core.md
+    /// section 5.6), which leaf λ compares.
+    WithinSearchTolerance,
+}
+
+/// How `run` of an entry needing `needs` compares a row of `form`: within
+/// the search's tolerance where the run is the one with the searches, some
+/// word the entry needs is a search that states a tolerance, and the form
+/// pins a number; exactly otherwise.
+pub fn comparison(form: &Form, run: Run, needs: &[Need]) -> Comparison {
+    let states_a_tolerance = needs.iter().any(|need| need.states_a_tolerance());
+    if run == Run::Searches && states_a_tolerance && form.pins_a_number() {
+        Comparison::WithinSearchTolerance
+    } else {
+        Comparison::Exact
+    }
 }
 
 #[cfg(test)]

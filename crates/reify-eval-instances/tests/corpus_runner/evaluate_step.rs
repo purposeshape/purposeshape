@@ -8,11 +8,13 @@
 //! test solver tries (solving.rs) in the reference run; the run with the
 //! searches is loaded with none.
 //!
-//! In the run with the searches a value row is compared within the
-//! tolerance the search states, which leaf λ (#11848) compares: until it
-//! does, such a row is a problem naming it. A solve setting an entry or a
-//! row sets is a problem naming leaf ι (#11845) until the host reads one,
-//! so it is never ignored.
+//! Each row is compared as runs.rs::comparison says: exactly, as in the
+//! reference, unless it pins a number in the run with the searches of an
+//! entry needing a search that states a tolerance. Such a row is compared
+//! within that tolerance by the leaf that builds `real-search`: until it
+//! writes the comparison, the row is a problem naming it. A solve setting
+//! an entry or a row sets is a problem naming leaf ι (#11845) until the
+//! host reads one, so it is never ignored.
 //!
 //! Each path is a request of its own, so the order of asking is real. A
 //! row after an edit is checked by edit_sequence.rs; a `roots` row is
@@ -33,8 +35,9 @@ use crate::compile_step::{compiled, entry_file, no_entry_file};
 use crate::corpus_tree::{LoadedEntry, Problem};
 use crate::declared_roots::{declared_roots, has_roots_row, roots_row_problems};
 use crate::expectation::Form;
+use crate::needs::Need;
 use crate::ready::{ReadyEntry, ready_entries, run_entry};
-use crate::runs::{ReadyRun, Run, runs_for, runs_of};
+use crate::runs::{Comparison, ReadyRun, Run, comparison, runs_for, runs_of};
 use crate::seeded::seeded;
 use crate::solving::{entry_candidates, load, solving_host_and_kinds};
 
@@ -101,14 +104,17 @@ pub fn evaluate_problems(entry: &LoadedEntry, run: ReadyRun) -> Vec<Problem> {
         solving,
         paths.iter().rev().copied(),
     );
-    let (compared, left_to_the_search): (Vec<_>, Vec<_>) = rows
+    let (compared, within_tolerance): (Vec<_>, Vec<_>) = rows
         .iter()
         .copied()
-        .partition(|(_, form)| run.run != Run::Searches || !is_a_value(form));
-    problems.extend(left_to_the_search.into_iter().map(|(path, _)| {
+        .partition(|(_, form)| comparison(form, run.run, &entry.record.needs) == Comparison::Exact);
+    let real_search = Need::RealSearch;
+    let owner = real_search.owner();
+    problems.extend(within_tolerance.into_iter().map(|(path, _)| {
         problem(format!(
-            "`{path}`: with the searches a value is compared within the tolerance the search \
-             states, which leaf λ (#11848) compares, and has not written its comparison yet"
+            "`{path}`: with the searches a number is compared within the tolerance a real \
+             search states, which the leaf that builds `{real_search}` ({owner}) compares, and \
+             has not written its comparison yet"
         ))
     }));
     problems.extend(
@@ -117,16 +123,6 @@ pub fn evaluate_problems(entry: &LoadedEntry, run: ReadyRun) -> Vec<Problem> {
             .map(problem),
     );
     problems
-}
-
-/// Whether `form` pins a value: a value row, or a decision with a value
-/// part.
-fn is_a_value(form: &Form) -> bool {
-    match form {
-        Form::Value(_) => true,
-        Form::Decision(decision) => decision.value.is_some(),
-        _ => false,
-    }
 }
 
 /// A problem for each solve setting `entry` or one of its rows sets: the

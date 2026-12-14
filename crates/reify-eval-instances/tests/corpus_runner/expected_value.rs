@@ -26,6 +26,20 @@ pub enum ExpectedValue {
     },
 }
 
+impl ExpectedValue {
+    /// Whether the value is a number, or a list or structure holding one.
+    pub fn holds_a_number(&self) -> bool {
+        match self {
+            ExpectedValue::Number { .. } => true,
+            ExpectedValue::List(items) => items.iter().any(ExpectedValue::holds_a_number),
+            ExpectedValue::Structure { fields, .. } => {
+                fields.iter().any(|(_, value)| value.holds_a_number())
+            }
+            ExpectedValue::Undefined | ExpectedValue::Bool(_) | ExpectedValue::Text(_) => false,
+        }
+    }
+}
+
 impl TryFrom<String> for ExpectedValue {
     type Error = String;
 
