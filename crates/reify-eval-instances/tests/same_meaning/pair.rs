@@ -111,9 +111,10 @@ pub struct LeftOut {
     /// The class of an undetermined verdict or presence, and so how a
     /// summary splits its undetermined by class.
     pub class: bool,
-    /// The things the right program has and the left has not, none inside
-    /// another. A summary of the right counts what each of them answers
-    /// there, beside what the left counts.
+    /// The things the right program has and the left has not, or has in a
+    /// form that counts nothing in any summary, none inside another. A
+    /// summary of the right counts what each of them answers there, beside
+    /// what the left counts.
     pub added: Vec<Added>,
 }
 
@@ -131,7 +132,10 @@ impl LeftOut {
 }
 
 /// A thing only the right program has, by what a summary at or above it
-/// counts of it.
+/// counts of it; or one the right program writes in place of a form of
+/// the left's that counts nothing in any summary, such as a constraint that
+/// holds there. The left's form is not asked, so a replaced thing whose
+/// left form counts something cannot be named here.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Added {
     /// A cell: a failed member where it failed.

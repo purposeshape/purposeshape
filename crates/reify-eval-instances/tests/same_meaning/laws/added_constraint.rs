@@ -4,7 +4,7 @@
 //! bounds, a parameter `k` that `t` does not affect, and a cell reading
 //! `t`; and the same program with one constraint added to the owner. It
 //! is of three sorts. One that does not read `t` does not count in `t`'s
-//! solve (docs/solve-specification.md 2.1, "Counts"); it is violated, so
+//! solve (docs/solve-specification.md 1, "Counts"); it is violated, so
 //! an implementation that let it bear would leave `t` undecided. One that
 //! reads `t` where one candidate alone fits, and holds at that value,
 //! counts and changes nothing. One that reads `t` where no candidate fits
