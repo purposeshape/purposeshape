@@ -211,6 +211,57 @@ mod tests {
     }
 
     #[test]
+    fn a_fault_error_at_a_detached_unit_carries_its_remedy() {
+        let source = "structure S { let k = 1000.0 N/m }";
+        let unit = source.find(" N/m").expect("fixture holds ` N/m`") + 1;
+        with_root(source, |root| {
+            let structure = first_child_of_kind(root, "structure_definition");
+
+            let sink = DiagSink::new(source);
+            sink.push_fault_error(structure, "invalid let");
+            let errors = sink.into_inner();
+
+            assert_eq!(errors.len(), 1, "{errors:?}");
+            assert_eq!(
+                errors[0].message,
+                "invalid let — if `N` in `k` is a unit, it must follow its number with no \
+                 whitespace: write `1000.0N` in place of `1000.0 N`"
+            );
+            assert_eq!(errors[0].span.start as usize, unit, "{errors:?}");
+        });
+    }
+
+    #[test]
+    fn a_frame_fault_is_reported_unless_an_error_in_the_sink_already_touches_it() {
+        let source = "structure S junk { param a : Real }";
+        let junk = source.find("junk").expect("fixture holds `junk`");
+        with_root(source, |root| {
+            let structure = first_child_of_kind(root, "structure_definition");
+
+            let fresh = DiagSink::new(source);
+            fresh.report_frame_faults(structure);
+            let errors = fresh.into_inner();
+            assert_eq!(errors.len(), 1, "{errors:?}");
+            assert_eq!(
+                errors[0].message,
+                "syntax error in structure definition header"
+            );
+            assert_eq!(errors[0].span.start as usize, junk, "{errors:?}");
+
+            let already_reported = DiagSink::new(source);
+            let junk_span = SourceSpan::new(junk as u32, (junk + "junk".len()) as u32);
+            already_reported.push_error("earlier".to_string(), junk_span);
+            already_reported.report_frame_faults(structure);
+            let messages: Vec<String> = already_reported
+                .into_inner()
+                .into_iter()
+                .map(|e| e.message)
+                .collect();
+            assert_eq!(messages, ["earlier"]);
+        });
+    }
+
+    #[test]
     fn a_snippet_of_a_multi_line_node_is_its_first_line_marked_as_cut() {
         let source = "structure S {\n  let a = 1\n}\n";
         with_root(source, |root| {
