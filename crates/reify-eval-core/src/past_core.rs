@@ -15,6 +15,7 @@ static WAITING: AtomicUsize = AtomicUsize::new(0);
 /// It is a sign, not proof: a count that does not fall may be a resource
 /// keeping a held thing (O11), or a host that legitimately keeps an answer
 /// for a long time.
+// G-allow: read by the session layer (#10551); built ahead of it by Leo's ruling of esc-11803-1
 pub fn resources_waiting_past_their_core() -> usize {
     WAITING.load(Ordering::SeqCst)
 }

@@ -1,7 +1,10 @@
-//! What a resource made, and a holder lets go of after its core is gone,
+//! What becomes of a resource and its held things when its core is
+//! dropped (contract 5.5): with nothing held, the resource is torn down
+//! before the drop returns; a store taken from the core keeps it waiting;
+//! and what it made, which a holder lets go of after its core is gone,
 //! still goes back to that resource's thread and is released there once
-//! (contract 5.5; catalogue Q-C16, second half, and D12). The resource is
-//! torn down on that thread after the last release. The kernel here and
+//! (catalogue Q-C16, second half, and D12). The resource is torn down on
+//! that thread after the last release. The kernel here and
 //! each shape it makes tell the test what happens to them, and on which
 //! thread, so the test waits on what they tell and on no clock.
 
