@@ -579,12 +579,26 @@ fn asks(kind: DeterminacyPredicateKind, member: &str) -> CompiledExpr {
 }
 
 #[test]
-fn for_each_dependency_reports_the_cells_collect_value_refs_reports() {
-    for Case { name, expr, .. } in corpus() {
-        let reported: Vec<ValueCellId> =
+fn for_each_dependency_reports_each_cases_hand_written_dependency_set() {
+    for Case {
+        name,
+        expr,
+        depends_on,
+    } in corpus()
+    {
+        let reported: BTreeSet<ValueCellId> =
             dependencies(&expr).into_iter().map(|(id, _)| id).collect();
-        assert_eq!(reported, expr.collect_value_refs(), "{name}");
+        assert_eq!(reported, depends_on, "{name}");
     }
+}
+
+#[test]
+fn a_cross_sub_geometry_ref_reports_its_cell_as_a_value() {
+    let expr = CompiledExpr::cross_sub_geometry_ref(cross_sub_cell(), Type::Geometry);
+    assert_eq!(
+        dependencies(&expr),
+        vec![(cross_sub_cell(), CellDependency::Value)]
+    );
 }
 
 #[test]
