@@ -18,6 +18,7 @@
 //! | I12 | nothing outside an instance steers it | `outside_an_instance` |
 //! | I13 | a purpose changes no value | `added_purpose` |
 //! | I14 | a member under a false guard changes nothing outside itself | `false_guard` |
+//! | I15 | adding a member nobody reads changes nothing | `unread_member` |
 //! | C2 | a value of equal content made another way | `equal_content` |
 //!
 //! I5, one instance in any role, compares places of one program and counts
@@ -37,6 +38,7 @@ pub mod operand_order;
 pub mod outside_an_instance;
 pub mod quantifier;
 pub mod recursion;
+pub mod unread_member;
 
 use crate::pair::Pair;
 use crate::reached::Reach;

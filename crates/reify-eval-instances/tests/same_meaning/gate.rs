@@ -8,7 +8,7 @@ use crate::judge::{Side, broken};
 use crate::laws::{
     added_purpose, braces_constraint, equal_content, extracted_let, false_guard, function_call,
     guard_spelling, member_order, naming_a_value, naming_an_unknown, operand_order,
-    outside_an_instance, quantifier, recursion,
+    outside_an_instance, quantifier, recursion, unread_member,
 };
 use crate::pair::{Added, Held, LeftOut, Pair};
 use crate::places;
@@ -94,6 +94,11 @@ fn a_purpose_changes_no_value() {
 #[test]
 fn a_member_under_a_false_guard_changes_nothing_outside_itself() {
     walked(&false_guard::LAW);
+}
+
+#[test]
+fn adding_a_member_nobody_reads_changes_nothing() {
+    walked(&unread_member::LAW);
 }
 
 #[test]
