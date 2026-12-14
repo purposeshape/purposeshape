@@ -54,6 +54,7 @@ use crate::builtin_registry::{registry_owns, registry_result_type};
 use crate::datum_projection::{
     DatumProjectionResolution, datum_projection_result_type, datum_projection_unavailable_hint,
 };
+use crate::determinacy_intrinsic::determinacy_intrinsic_query;
 use crate::operator_typing::{
     MulDivRefusal, add_sub_dimensioned_complex_reject, flatten_comparison_chain,
     format_dimension_mismatch_diagnostic, infer_binop_type, infer_mul_div_result, is_comparison_op,
@@ -1200,28 +1201,6 @@ pub(crate) fn extract_auto_free(expr: &reify_ast::Expr) -> Option<bool> {
         Some(*free)
     } else {
         None
-    }
-}
-
-/// Map a determinacy-intrinsic name to the reflective query it desugars over.
-///
-/// Returns the `PurposeReflectiveAggregation` query kind for the two
-/// compiler-sugar intrinsics (task-4197 α):
-///
-/// - `"AllParamsDetermined"`   → `Some(ReflectiveQueryKind::Params)`
-/// - `"AllGeometryDetermined"` → `Some(ReflectiveQueryKind::GeometricParams)`
-/// - anything else             → `None`
-///
-/// This is the **single source of truth** for the intrinsic→query mapping.
-/// It is consulted by:
-/// 1. `traits.rs::try_desugar_determinacy_intrinsic` — valid desugar in purpose bodies.
-/// 2. `expr.rs::compile_expr_guarded` FunctionCall arm — scope guard that fires
-///    for any intrinsic call that reaches `compile_expr` without desugaring.
-pub(crate) fn determinacy_intrinsic_query(name: &str) -> Option<ReflectiveQueryKind> {
-    match name {
-        "AllParamsDetermined" => Some(ReflectiveQueryKind::Params),
-        "AllGeometryDetermined" => Some(ReflectiveQueryKind::GeometricParams),
-        _ => None,
     }
 }
 
@@ -2501,8 +2480,9 @@ fn compile_expr_guarded_with_expected_inner(
 
             // ── Determinacy intrinsic scope guard (det-α step-6) ──────────────────
             // `AllParamsDetermined` / `AllGeometryDetermined` are COMPILER SUGAR that
-            // `compile_purpose` desugars into a reflective `forall` BEFORE
-            // `compile_expr` is ever called.  Any call that reaches this arm was NOT
+            // a purpose body's constraint desugars (`desugar_determinacy_intrinsic`)
+            // into a reflective `forall` BEFORE it is compiled.  Any call that
+            // reaches this arm was NOT
             // desugared — it was used outside a purpose-body top-level constraint
             // (e.g. inside a structure or function body).  Emit
             // `E_DETERMINACY_INTRINSIC_SCOPE` and return a non-cascading poison
