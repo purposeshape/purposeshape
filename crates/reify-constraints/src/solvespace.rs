@@ -15,12 +15,14 @@ use std::collections::HashMap;
 use std::fmt;
 use std::sync::Mutex;
 
+use reify_builtins::RelationKind;
 use reify_core::{Diagnostic, DiagnosticCode, DimensionVector, SourceSpan, ValueCellId};
 use reify_ir::{
     AutoParam, BinOp, CompiledExpr, CompiledExprKind, ConstraintSolver, ResolutionProblem,
     SolveResult, Value, ValueMap, dimension_of,
 };
 
+use crate::relation_verb::relation_verb;
 // The sketch's typed references (`sketch::PointRef`, `sketch::LineRef`, ...) are
 // deliberately not imported: this file's 3D pattern path has its own private
 // `PointRef` / `LineRef`, and the emitter never needs to name a reference — it
@@ -165,33 +167,50 @@ fn recognize_pattern(expr: &CompiledExpr, auto_params: &[AutoParam]) -> Option<G
             }
             None
         }
-        // Top-level function call (boolean constraints like parallel, perpendicular, coincident)
+        // A top-level relation call, dispatched on the verb it names.
         CompiledExprKind::FunctionCall { function, args } => {
-            let qn = &function.qualified_name;
-            if qn.contains("parallel") {
-                try_line_pair_constraint(args, auto_params).map(|(a, b)| {
-                    GeometricPattern::Parallel {
-                        line_a: a,
-                        line_b: b,
-                    }
-                })
-            } else if qn.contains("perpendicular") {
-                try_line_pair_constraint(args, auto_params).map(|(a, b)| {
-                    GeometricPattern::Perpendicular {
-                        line_a: a,
-                        line_b: b,
-                    }
-                })
-            } else if qn.contains("coincident") {
-                if args.len() == 2 {
-                    let pt_a = extract_point_ref(&args[0], auto_params)?;
-                    let pt_b = extract_point_ref(&args[1], auto_params)?;
-                    Some(GeometricPattern::Coincident { pt_a, pt_b })
-                } else {
-                    None
+            match relation_verb(&function.qualified_name)? {
+                RelationKind::Parallel => {
+                    try_line_pair_constraint(args, auto_params).map(|(a, b)| {
+                        GeometricPattern::Parallel {
+                            line_a: a,
+                            line_b: b,
+                        }
+                    })
                 }
-            } else {
-                None
+                RelationKind::Perpendicular => {
+                    try_line_pair_constraint(args, auto_params).map(|(a, b)| {
+                        GeometricPattern::Perpendicular {
+                            line_a: a,
+                            line_b: b,
+                        }
+                    })
+                }
+                RelationKind::Coincident => {
+                    if args.len() == 2 {
+                        let pt_a = extract_point_ref(&args[0], auto_params)?;
+                        let pt_b = extract_point_ref(&args[1], auto_params)?;
+                        Some(GeometricPattern::Coincident { pt_a, pt_b })
+                    } else {
+                        None
+                    }
+                }
+                // SLVS_C_PARALLEL constrains only the cross product, so it is
+                // satisfied by both senses. SolveSpace has no sense-preserving
+                // line-pair constraint, so `antiparallel` stays unrecognized
+                // rather than being solved as a same-sense parallel.
+                RelationKind::Antiparallel => None,
+                // No SolveSpace pattern. `angle` and `distance` reach SolveSpace
+                // only as the `== value` queries `try_angle_eq` / `try_distance_eq`
+                // handle.
+                RelationKind::On
+                | RelationKind::Concentric
+                | RelationKind::Flush
+                | RelationKind::Offset
+                | RelationKind::Tangent
+                | RelationKind::Fasten
+                | RelationKind::Angle
+                | RelationKind::Distance => None,
             }
         }
         _ => None,
@@ -204,23 +223,23 @@ fn try_distance_eq(
     val_expr: &CompiledExpr,
     auto_params: &[AutoParam],
 ) -> Option<GeometricPattern> {
-    if let CompiledExprKind::FunctionCall { function, args } = &fn_expr.kind {
-        let qn = &function.qualified_name;
-        if (qn.contains("distance") || qn.contains("pt_pt_distance")) && args.len() == 2 {
-            let pt_a = extract_point_ref(&args[0], auto_params)?;
-            let pt_b = extract_point_ref(&args[1], auto_params)?;
-            let distance_si = extract_scalar_si(val_expr)?;
-            // Exact zero in SI metres — NOT a geometric tolerance.
-            // Any non-zero distance, however small, uses PtPtDistance.
-            if distance_si.abs() < 1e-15 {
-                return Some(GeometricPattern::Coincident { pt_a, pt_b });
-            }
-            return Some(GeometricPattern::PtPtDistance {
-                pt_a,
-                pt_b,
-                distance_si,
-            });
+    if let CompiledExprKind::FunctionCall { function, args } = &fn_expr.kind
+        && relation_verb(&function.qualified_name) == Some(RelationKind::Distance)
+        && args.len() == 2
+    {
+        let pt_a = extract_point_ref(&args[0], auto_params)?;
+        let pt_b = extract_point_ref(&args[1], auto_params)?;
+        let distance_si = extract_scalar_si(val_expr)?;
+        // Exact zero in SI metres — NOT a geometric tolerance.
+        // Any non-zero distance, however small, uses PtPtDistance.
+        if distance_si.abs() < 1e-15 {
+            return Some(GeometricPattern::Coincident { pt_a, pt_b });
         }
+        return Some(GeometricPattern::PtPtDistance {
+            pt_a,
+            pt_b,
+            distance_si,
+        });
     }
     None
 }
@@ -231,50 +250,50 @@ fn try_angle_eq(
     val_expr: &CompiledExpr,
     auto_params: &[AutoParam],
 ) -> Option<GeometricPattern> {
-    if let CompiledExprKind::FunctionCall { function, args } = &fn_expr.kind {
-        let qn = &function.qualified_name;
-        if qn.contains("angle") && args.len() == 2 {
-            let line_a = extract_line_ref(&args[0], auto_params)?;
-            let line_b = extract_line_ref(&args[1], auto_params)?;
-            // THE ANGULAR MARSHALLING BOUNDARY (INV-AD-4; #6184).
-            //
-            // Everything UPSTREAM of this line is SI RADIANS: `extract_scalar_si`
-            // yields the SI-coherent magnitude of an Angle scalar, and reify's
-            // DSL/IR are radians throughout (rad = 1 by SI coherence).
-            //
-            // Precisely: only ONE of `extract_scalar_si`'s three arms is
-            // dimensioned. A `Value::Real`/`Value::Int` RHS (`angle(a, b) == 0.5`)
-            // carries no `DimensionVector` at all, so nothing about it is
-            // SI-coherent by construction — it is taken verbatim and therefore
-            // INTERPRETED as radians here, which is the same convention the rest
-            // of the tree applies to an undimensioned angular magnitude. Whether
-            // the type checker admits a dimensionless RHS against an
-            // `Angle`-typed `angle(...)` call is deliberately NOT relied on: if
-            // it does, the value is radians by that rule; if it does not, those
-            // two arms are simply unreachable on this path. Either way the
-            // boundary below reads radians.
-            //
-            // Everything DOWNSTREAM is DEGREES: libslvs' `SLVS_C_ANGLE` reads
-            // its `valA` in degrees, which is the one genuine degree crossing in
-            // the tree — every other IO boundary reify has is SI.
-            //
-            // So `to_degrees()` here IS the boundary, and the `angle_rad` ->
-            // `angle_deg` rename across it is the contract made visible in the
-            // names. Nothing downstream is in radians; nothing upstream is in
-            // degrees.
-            //
-            // Same convention, already declared, at the two sibling crossings:
-            // the `TypedConstraint::Angle` arm below ("Degrees, not radians:
-            // `SLVS_C_ANGLE` reads `valA` in degrees"), and the
-            // `SketchConstraint` enum doc in `crates/reify-constraints/src/sketch.rs`.
-            let angle_rad = extract_scalar_si(val_expr)?;
-            let angle_deg = angle_rad.to_degrees();
-            return Some(GeometricPattern::Angle {
-                line_a,
-                line_b,
-                angle_deg,
-            });
-        }
+    if let CompiledExprKind::FunctionCall { function, args } = &fn_expr.kind
+        && relation_verb(&function.qualified_name) == Some(RelationKind::Angle)
+        && args.len() == 2
+    {
+        let line_a = extract_line_ref(&args[0], auto_params)?;
+        let line_b = extract_line_ref(&args[1], auto_params)?;
+        // THE ANGULAR MARSHALLING BOUNDARY (INV-AD-4; #6184).
+        //
+        // Everything UPSTREAM of this line is SI RADIANS: `extract_scalar_si`
+        // yields the SI-coherent magnitude of an Angle scalar, and reify's
+        // DSL/IR are radians throughout (rad = 1 by SI coherence).
+        //
+        // Precisely: only ONE of `extract_scalar_si`'s three arms is
+        // dimensioned. A `Value::Real`/`Value::Int` RHS (`angle(a, b) == 0.5`)
+        // carries no `DimensionVector` at all, so nothing about it is
+        // SI-coherent by construction — it is taken verbatim and therefore
+        // INTERPRETED as radians here, which is the same convention the rest
+        // of the tree applies to an undimensioned angular magnitude. Whether
+        // the type checker admits a dimensionless RHS against an
+        // `Angle`-typed `angle(...)` call is deliberately NOT relied on: if
+        // it does, the value is radians by that rule; if it does not, those
+        // two arms are simply unreachable on this path. Either way the
+        // boundary below reads radians.
+        //
+        // Everything DOWNSTREAM is DEGREES: libslvs' `SLVS_C_ANGLE` reads
+        // its `valA` in degrees, which is the one genuine degree crossing in
+        // the tree — every other IO boundary reify has is SI.
+        //
+        // So `to_degrees()` here IS the boundary, and the `angle_rad` ->
+        // `angle_deg` rename across it is the contract made visible in the
+        // names. Nothing downstream is in radians; nothing upstream is in
+        // degrees.
+        //
+        // Same convention, already declared, at the two sibling crossings:
+        // the `TypedConstraint::Angle` arm below ("Degrees, not radians:
+        // `SLVS_C_ANGLE` reads `valA` in degrees"), and the
+        // `SketchConstraint` enum doc in `crates/reify-constraints/src/sketch.rs`.
+        let angle_rad = extract_scalar_si(val_expr)?;
+        let angle_deg = angle_rad.to_degrees();
+        return Some(GeometricPattern::Angle {
+            line_a,
+            line_b,
+            angle_deg,
+        });
     }
     None
 }

@@ -1043,6 +1043,17 @@ verify_task_remote_cross_check_every_n: 10
 # RELOADABLE_FIELDS); live from the next orchestrator restart.
 merge_verify_breadth: "full"
 
+# Verify-result cache in log mode (Leo, 2026-12-13, esc-7700-1, reify task 11878): every
+# unit still runs, a key matching a recorded green is stamped would_hit, and nothing is
+# replayed. The remote modes are set too because most reify merges verify remotely, and a
+# remote verify runs under most_conservative(role mode, remote mode). Green tier; rollback
+# is `off` plus mcp__escalation__reload_config. Keys: dark-factory OPERATIONS.md "verify_cache".
+verify_cache:
+  task_mode: log
+  merge_mode: log
+  remote_task_mode: log
+  remote_merge_mode: log
+
 # Main-tip sweep cold control: off (Leo, 2026-11-23, reify task 10425). The sweep builds
 # warm (CoW-seeded from the warm-lane base); dark-factory forces one sweep cold per this
 # many seconds as a control against a poisoned base (default 86400, i.e. daily). That

@@ -31,6 +31,7 @@ mod cli_eval_auto_resolve;
 mod cli_eval_build_multi_file;
 mod cli_eval_data_carrying_enum;
 mod cli_eval_datum_units;
+mod cli_eval_dimensionless_positions;
 mod cli_eval_dir_builtin;
 mod cli_eval_direction_display;
 mod cli_eval_extrude_infinite_clip;

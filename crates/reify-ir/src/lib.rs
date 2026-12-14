@@ -39,6 +39,7 @@ pub mod indeterminate;
 pub mod joint_kind;
 pub mod kernel_validation;
 pub mod node_traits;
+mod op_control;
 pub mod persistent;
 pub mod product_tree;
 pub mod provenance;
@@ -139,6 +140,7 @@ pub use kernel_validation::{
     LengthTripwireAssertGuard, arm_length_tripwire_assert, length_tripwire_assert_armed,
 };
 pub use node_traits::{HasNodeKind, NodeKind, NodeTraits, NodeTraitsMap};
+pub use op_control::{CancellationHandle, OpControl, OpProgress, OpProgressCell};
 pub use persistent::PersistentMap;
 pub use product_tree::{
     Component, Placement, ProductAddressError, ProductAddressFault, ProductKind, ProductNode,

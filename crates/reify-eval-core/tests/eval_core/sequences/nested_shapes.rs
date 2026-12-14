@@ -53,7 +53,7 @@ fn follows(trial: &Trial) -> bool {
     let mut inner = trial.reference().openers_tried();
     inner.any(|(opener, _)| {
         let answer = trial.answer(opener);
-        answer.is_some_and(|answer| answer.node == Some(ToyKind::Solve))
+        answer.is_some_and(|answer| matches!(answer.node, Some(ToyKind::Solve(_))))
     })
 }
 
@@ -284,7 +284,7 @@ mod tests {
                     .collect();
                 let solves = openers.into_iter().filter(|opener| {
                     let answer = reference.answer(opener);
-                    answer.is_ok_and(|answer| answer.node == Some(ToyKind::Solve))
+                    answer.is_ok_and(|answer| matches!(answer.node, Some(ToyKind::Solve(_))))
                 });
                 let solves: Vec<ModelPath> = solves.collect();
                 for solve in &solves {

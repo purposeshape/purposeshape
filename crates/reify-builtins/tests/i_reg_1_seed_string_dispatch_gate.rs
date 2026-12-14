@@ -165,8 +165,6 @@ struct LedgerEntry {
 const EXPR_LIB: &str = "crates/reify-expr/src/lib.rs";
 const EXPR_ANALYSIS: &str = "crates/reify-expr/src/analysis.rs";
 const RELATION_SIGNATURES: &str = "crates/reify-compiler/src/relation_signatures.rs";
-const CONSTRAINTS_RELATE_SOLVE: &str = "crates/reify-constraints/src/relate_solve.rs";
-const EVAL_RELATE_SOLVE: &str = "crates/reify-eval/src/relate_solve.rs";
 const COMPILER_BUILTIN_FAMILIES: &str = "crates/reify-compiler/src/builtin_families.rs";
 const COMPILER_BUILTIN_FAMILIES_TESTS: &str = "crates/reify-compiler/src/builtin_families/tests.rs";
 const COMPILER_BUILTIN_SIGNATURES: &str = "crates/reify-compiler/src/builtin_signatures.rs";
@@ -182,10 +180,6 @@ const WHY_REENTRANT_EVAL_CALL: &str =
     "re-entrant eval_builtin call — needs CompiledExpr to carry BuiltinId (leaf β)";
 const WHY_RELATION_VOCABULARY: &str =
     "relation vocabulary dispatch — S9 λ #8741 (RelationSig as a total fn over RelationKind)";
-const WHY_RESIDUAL_DISPATCH: &str =
-    "relate-solve `residual_dispatch` — S6 γ #8830 binds RelationKind exhaustively";
-const WHY_DESCRIBE_DEMAND: &str =
-    "relate-solve `describe_demand` — S6 γ #8830 binds RelationKind exhaustively";
 const WHY_GEOMETRY_QUERY_DERIVE: &str =
     "GEOMETRY_QUERY_NAMES' arity-2 DERIVE form, a different builtin — τ8 rows in #6944";
 const WHY_ARG_SLOT_TABLE: &str =
@@ -281,35 +275,6 @@ const SEED_STRING_DISPATCH_LEDGER: &[LedgerEntry] = &[
     ledgered(RELATION_SIGNATURES, "fasten", 3, WHY_RELATION_VOCABULARY),
     ledgered(RELATION_SIGNATURES, "angle", 4, WHY_RELATION_VOCABULARY),
     ledgered(RELATION_SIGNATURES, "distance", 5, WHY_RELATION_VOCABULARY),
-    //
-    // The relate solve's per-relation residual dispatch: the runtime binding
-    // `RelationKind` exists for (I-REG-2).
-    ledgered(CONSTRAINTS_RELATE_SOLVE, "coincident", 1, WHY_RESIDUAL_DISPATCH),
-    ledgered(CONSTRAINTS_RELATE_SOLVE, "on", 1, WHY_RESIDUAL_DISPATCH),
-    ledgered(CONSTRAINTS_RELATE_SOLVE, "parallel", 1, WHY_RESIDUAL_DISPATCH),
-    ledgered(CONSTRAINTS_RELATE_SOLVE, "antiparallel", 1, WHY_RESIDUAL_DISPATCH),
-    ledgered(CONSTRAINTS_RELATE_SOLVE, "perpendicular", 1, WHY_RESIDUAL_DISPATCH),
-    ledgered(CONSTRAINTS_RELATE_SOLVE, "concentric", 1, WHY_RESIDUAL_DISPATCH),
-    ledgered(CONSTRAINTS_RELATE_SOLVE, "flush", 1, WHY_RESIDUAL_DISPATCH),
-    ledgered(CONSTRAINTS_RELATE_SOLVE, "offset", 1, WHY_RESIDUAL_DISPATCH),
-    ledgered(CONSTRAINTS_RELATE_SOLVE, "tangent", 1, WHY_RESIDUAL_DISPATCH),
-    ledgered(CONSTRAINTS_RELATE_SOLVE, "fasten", 1, WHY_RESIDUAL_DISPATCH),
-    ledgered(CONSTRAINTS_RELATE_SOLVE, "angle", 1, WHY_RESIDUAL_DISPATCH),
-    ledgered(CONSTRAINTS_RELATE_SOLVE, "distance", 1, WHY_RESIDUAL_DISPATCH),
-    //
-    // The relate solve's per-relation demand description, retired with the
-    // residual dispatch above. `fasten` has no arm here.
-    ledgered(EVAL_RELATE_SOLVE, "coincident", 1, WHY_DESCRIBE_DEMAND),
-    ledgered(EVAL_RELATE_SOLVE, "on", 1, WHY_DESCRIBE_DEMAND),
-    ledgered(EVAL_RELATE_SOLVE, "parallel", 1, WHY_DESCRIBE_DEMAND),
-    ledgered(EVAL_RELATE_SOLVE, "antiparallel", 1, WHY_DESCRIBE_DEMAND),
-    ledgered(EVAL_RELATE_SOLVE, "perpendicular", 1, WHY_DESCRIBE_DEMAND),
-    ledgered(EVAL_RELATE_SOLVE, "concentric", 1, WHY_DESCRIBE_DEMAND),
-    ledgered(EVAL_RELATE_SOLVE, "flush", 1, WHY_DESCRIBE_DEMAND),
-    ledgered(EVAL_RELATE_SOLVE, "offset", 1, WHY_DESCRIBE_DEMAND),
-    ledgered(EVAL_RELATE_SOLVE, "tangent", 1, WHY_DESCRIBE_DEMAND),
-    ledgered(EVAL_RELATE_SOLVE, "angle", 1, WHY_DESCRIBE_DEMAND),
-    ledgered(EVAL_RELATE_SOLVE, "distance", 1, WHY_DESCRIBE_DEMAND),
     //
     // Different builtins that merely share a relation name: the arity-2 geometry
     // queries `angle` / `distance` and the arity-2 construction datum `offset`. They
