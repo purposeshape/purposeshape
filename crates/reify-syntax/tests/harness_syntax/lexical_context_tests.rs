@@ -73,7 +73,7 @@ fn string_literals_are_string_and_interpolation_holes_are_code() {
     assert_context(
         "plain string literal",
         &plain,
-        start_of(&plain, "Foo"),
+        start_of(&plain, "\"Foo\"") + 1,
         LexicalContext::String,
     );
 

@@ -9,10 +9,12 @@
 
 pub mod grammar_contract;
 mod keywords;
+mod lexical_context;
 pub mod member_continuation;
 mod ts_parser;
 
 pub use keywords::{KEYWORDS, Keyword, KeywordKind, RenamePolicy, lookup_keyword};
+pub use lexical_context::{LexicalContext, lexical_context_at};
 
 // TRANSIENT: re-export all AST types so `use reify_syntax::*` in integration tests
 // continues to resolve `Declaration`, `ExprKind`, `TypeExprKind`, etc.
