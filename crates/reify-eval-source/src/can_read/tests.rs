@@ -4,7 +4,8 @@ use std::path::Path;
 
 use reify_core::{DefinitionName, PathName, Severity};
 
-use super::written_with_braces;
+use super::{Pass, written_with_braces};
+use crate::unit::{Unit, Units};
 use crate::{SourceOutput, compile_entry};
 
 fn accepted(source: &str) -> SourceOutput {
@@ -46,4 +47,35 @@ fn a_table_whose_reads_list_its_instances_out_of_order_panics_naming_both() {
     reads.written = written.into_boxed_slice();
     forged.set_reads(reads);
     written_with_braces(&forged);
+}
+
+#[test]
+#[cfg(debug_assertions)]
+#[should_panic(expected = "rewritten after the unit was built")]
+fn the_pass_panics_at_a_unit_whose_tree_was_rewritten_after_it_was_built() {
+    let output =
+        accepted("structure def A {\n    param t : Length = 1mm\n    let a : Length = t\n}\n");
+    let mut definition = output
+        .definitions
+        .get(&entry("A"))
+        .expect("the source defines A")
+        .clone();
+    let mut units: Vec<Unit> = definition
+        .units
+        .iter()
+        .map(|(_, unit)| unit.clone())
+        .collect();
+    let reads_nothing = units
+        .iter()
+        .find(|unit| unit.read_references.is_empty())
+        .expect("the default of `t` reads nothing")
+        .tree
+        .clone();
+    units
+        .iter_mut()
+        .find(|unit| !unit.read_references.is_empty())
+        .expect("the value of `a` reads `t`")
+        .tree = reads_nothing;
+    definition.units = Units::new(units);
+    Pass::settled(std::slice::from_ref(&definition), &[]);
 }

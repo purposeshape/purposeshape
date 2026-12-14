@@ -376,6 +376,9 @@ impl<'d> Pass<'d> {
             .map(|definition| (&definition.name, definition))
             .collect();
         let order = reachable(program, &definitions);
+        for definition in &order {
+            definition.units.debug_assert_reads_current();
+        }
         let mut pass = Pass {
             definitions,
             closures: HashMap::new(),

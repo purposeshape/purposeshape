@@ -46,7 +46,9 @@ pub struct Unit {
     pub(crate) indistinguishable_functions: Option<String>,
     /// The unit's expression, where a report about what it reads points.
     pub(crate) span: SourceSpan,
-    /// The references `tree` reads, by `references_read`'s rule.
+    /// The references `tree` reads, by `references_read`'s rule, as the unit
+    /// was built: a tree rewritten later leaves it stale, which
+    /// [`Units::debug_assert_reads_current`] catches.
     pub(crate) read_references: HashSet<ValueCellId>,
 }
 
@@ -161,6 +163,20 @@ impl Units {
 
     pub fn is_empty(&self) -> bool {
         self.units.is_empty()
+    }
+
+    /// Panics, where debug assertions are on, at a unit whose read set is no
+    /// longer what its tree reads: a tree rewritten after the unit was built,
+    /// which [`Unit::reads`] would answer for from the old tree.
+    pub(crate) fn debug_assert_reads_current(&self) {
+        for (id, unit) in self.iter() {
+            debug_assert!(
+                unit.read_references == references_read(&unit.tree),
+                "a unit's read set is what its tree reads, but the tree of unit {} was \
+                 rewritten after the unit was built",
+                id.index()
+            );
+        }
     }
 }
 
