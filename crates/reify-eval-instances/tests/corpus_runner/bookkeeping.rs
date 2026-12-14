@@ -185,6 +185,13 @@ impl Disputed {
         self.0.iter().any(|row| row.entry == *id)
     }
 
+    /// Each disputed entry, with the escalation that asks for its ruling.
+    pub fn rows(&self) -> impl Iterator<Item = (&EntryId, &str)> {
+        self.0
+            .iter()
+            .map(|row| (&row.entry, row.escalation.as_str()))
+    }
+
     /// A problem for each row whose entry is not one of `ids`.
     pub fn unknown_entries(&self, ids: &BTreeSet<EntryId>) -> Vec<Problem> {
         self.0
