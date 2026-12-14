@@ -10,8 +10,12 @@
 //! disambiguate. The head therefore resolves by variant name alone, in two
 //! rules (`resolve_variant_head`):
 //!
-//! 1. An annotation on the binding (`expected_type`) naming an enum that
-//!    declares the variant selects that enum (#8879).
+//! 1. An annotation on the binding (`expected_type`, from a `let` or `param`
+//!    site or a collection literal's element type) that names a nameable enum
+//!    decides (#8879): the construction builds that enum's variant, or, when
+//!    that enum does not declare it, is one
+//!    [`DiagnosticCode::VariantNotInAnnotatedEnum`] error, even if another
+//!    enum in scope declares the variant.
 //! 2. Otherwise the first enum in `enum_defs` declaring the variant wins;
 //!    `enum_defs` arrives in NS-P1 order (see
 //!    `enums_phase::bind_resolution_enums`), so a module-local variant
@@ -50,36 +54,69 @@ use crate::type_compat::{enum_types_compatible, type_compatible};
 use crate::type_resolution::{nameable_enums, substitute_type_params};
 use crate::type_unification::{type_mentions_conflicted_param, unify};
 
-/// The enum and variant a brace-form head `variant_name { .. }` binds to: the
-/// annotated enum when `expected_type` names one declaring `variant_name`,
-/// otherwise the first declaring enum in `enum_defs` (see the module doc).
-/// Spelling a variant is spelling its enum, so only the module's nameable
-/// enums count in either rule.
+/// What a brace-form head `variant_name { .. }` resolves to.
+enum VariantHead<'a> {
+    /// The enum the construction builds, and its variant.
+    Declared(&'a EnumDef, &'a EnumVariantDef),
+    /// The binding's annotation names this enum, which lacks the variant.
+    NotInAnnotatedEnum(&'a EnumDef),
+    /// No nameable enum declares the variant.
+    Unknown,
+}
+
+/// Resolve a brace-form head `variant_name { .. }` (see the module doc).
 ///
-/// An annotation naming an enum that lacks the variant falls through to the
-/// first-match rule; the binding site's own type check reports the mismatch.
+/// When `expected_type` names a nameable enum, that enum decides: it supplies
+/// the variant, or the head is [`VariantHead::NotInAnnotatedEnum`]. Otherwise
+/// the first declaring enum in `enum_defs` wins. Spelling a variant is
+/// spelling its enum, so only the module's nameable enums count in either
+/// rule.
 fn resolve_variant_head<'a>(
     variant_name: &str,
     enum_defs: &'a [EnumDef],
     expected_type: Option<&Type>,
-) -> Option<(&'a EnumDef, &'a EnumVariantDef)> {
+) -> VariantHead<'a> {
     let declared_variant = |e: &'a EnumDef| {
         e.variants
             .iter()
             .find(|v| v.name == variant_name)
-            .map(|v| (e, v))
+            .map(|v| VariantHead::Declared(e, v))
     };
     let annotated_enum = match expected_type {
-        Some(Type::Enum(name) | Type::Applied { name, .. }) => Some(name.as_str()),
+        Some(Type::Enum(name) | Type::Applied { name, .. }) => {
+            nameable_enums(enum_defs).find(|e| &e.name == name)
+        }
         _ => None,
     };
-    annotated_enum
-        .and_then(|name| {
-            nameable_enums(enum_defs)
-                .filter(|e| e.name == name)
-                .find_map(declared_variant)
-        })
-        .or_else(|| nameable_enums(enum_defs).find_map(declared_variant))
+    match annotated_enum {
+        Some(e) => declared_variant(e).unwrap_or(VariantHead::NotInAnnotatedEnum(e)),
+        None => nameable_enums(enum_defs)
+            .find_map(declared_variant)
+            .unwrap_or(VariantHead::Unknown),
+    }
+}
+
+/// The [`DiagnosticCode::VariantNotInAnnotatedEnum`] error for a head the
+/// binding's `annotated` enum does not declare.
+fn not_in_annotated_enum(variant_name: &str, annotated: &EnumDef, span: SourceSpan) -> Diagnostic {
+    Diagnostic::error(format!(
+        "variant '{}' is not declared by enum '{}', the binding's annotated type",
+        variant_name, annotated.name
+    ))
+    .with_code(DiagnosticCode::VariantNotInAnnotatedEnum)
+    .with_label(DiagnosticLabel::new(
+        span,
+        format!("not a variant of '{}'", annotated.name),
+    ))
+}
+
+/// The error for a head no nameable enum declares.
+fn unknown_variant(variant_name: &str, span: SourceSpan) -> Diagnostic {
+    Diagnostic::error(format!(
+        "unknown variant '{}': no enum in scope declares it",
+        variant_name
+    ))
+    .with_label(DiagnosticLabel::new(span, "unknown variant"))
 }
 
 /// Resolve, field-check, and build a brace-form variant construction
@@ -97,21 +134,19 @@ pub(crate) fn compile_variant_construct(
     diagnostics: &mut Vec<Diagnostic>,
     expected_type: Option<&Type>,
 ) -> CompiledExpr {
-    let resolved = resolve_variant_head(variant_name, enum_defs, expected_type);
-    let (enum_def, variant_def) = match resolved {
-        Some(pair) => pair,
-        None => {
-            // Anti-cascade (mirrors the EnumAccess unknown-enum arm): no enum in
-            // scope declares this variant — poison to suppress follow-on errors.
-            return make_poison_literal(
-                diagnostics,
-                Diagnostic::error(format!(
-                    "unknown variant '{}': no enum in scope declares it",
-                    variant_name
-                ))
-                .with_label(DiagnosticLabel::new(span, "unknown variant")),
-            );
+    // Anti-cascade (mirrors the EnumAccess unknown-enum arm): an unresolved
+    // head poisons, so neither the field checks nor the binding site report
+    // follow-on errors.
+    let head = match resolve_variant_head(variant_name, enum_defs, expected_type) {
+        VariantHead::Declared(enum_def, variant_def) => Ok((enum_def, variant_def)),
+        VariantHead::NotInAnnotatedEnum(annotated) => {
+            Err(not_in_annotated_enum(variant_name, annotated, span))
         }
+        VariantHead::Unknown => Err(unknown_variant(variant_name, span)),
+    };
+    let (enum_def, variant_def) = match head {
+        Ok(pair) => pair,
+        Err(diagnostic) => return make_poison_literal(diagnostics, diagnostic),
     };
     let enum_name = enum_def.name.as_str();
     let constructed_type = Type::Enum(enum_name.to_string());
