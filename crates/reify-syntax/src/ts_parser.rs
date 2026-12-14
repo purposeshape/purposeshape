@@ -11,6 +11,7 @@ use reify_core::{ContentHash, ModulePath, PortDirection, SourceSpan, SpannedIden
 mod detached_unit;
 mod fault_diagnosis;
 mod member_list;
+mod scope;
 mod unit_exponent;
 
 use fault_diagnosis::{
