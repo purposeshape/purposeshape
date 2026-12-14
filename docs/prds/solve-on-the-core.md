@@ -1,6 +1,6 @@
 # Solving on the core
 
-**Status:** APPROVED by Leo on 2026-12-13. Authored that day by the plan session for milestone task #10610 (escalation esc-10610-1). It was decomposed the same day into 30 tasks, #11834 to #11863, with two more outside the plan (#11864, #11865) and two verification gates filed later that day (#11880 and #11881, in section 11): section 12.2 gives each leaf's task id, and section 12.5 lists what the decomposition changed. He ruled eight points for it in three dialogs; section 7 marks each decision that is his ruling, and the specification's Part 6 has his words. Two rounds of critics read drafts 1 and 2; section 17 says what they found and what changed.
+**Status:** APPROVED by Leo on 2026-12-13. Authored that day by the plan session for milestone task #10610 (escalation esc-10610-1). It was decomposed the same day into 30 tasks, #11834 to #11863, with two more outside the plan (#11864, #11865) and three verification gates filed afterwards (#11880 and #11881 that day, #12000 on 2026-12-14; section 11): section 12.2 gives each leaf's task id, and section 12.5 lists what the decomposition changed. He ruled eight points for it in three dialogs; section 7 marks each decision that is his ruling, and the specification's Part 6 has his words. Two rounds of critics read drafts 1 and 2; section 17 says what they found and what changed.
 
 **Specification:** `docs/solve-specification.md` ("the specification"), which lands in the same commit as this PRD. It is provisional by Leo's ruling of 2026-12-12; its Part 6 records every ruling of his that this PRD builds, in his words. "Specification 2.1" below means section 2.1 of it. This PRD builds what the specification says and does not restate it.
 
@@ -556,6 +556,7 @@ Activation: on Leo's approval. Leaves α and χ₁ wait for nothing.
 | The session layer (task #10551) | produces for | decisions and reasons; the report for a loop; settings; progress events; the sweep's table and its list of sources that change | this PRD owns each as data. The session PRD owns every surface, the wording of a report, where a setting is written, the second hop of progress, more than one thread for solver arithmetic, the documentation (decision D7), and deleting the entry points of `reify-constraints` that only the old engine calls | not authored |
 | The verification gates (#10955, #10957) | produces for | the integration leaf ρ; the reasons at leaf η | the gates | pending behind #10610 |
 | The verification gates added on 2026-12-13 (#11880, #11881; section 11) | produces for | the pass of leaves γ₁ and γ₂; the reference solver of leaves ε₂, ε₃, ζ and η | the gates | pending behind those leaves; gate θ₁ waits on #11881 |
+| The verification gate for the flat problem (#12000; section 11.1) | produces for | the flat problem of leaf κ₁ | the gate's pre-authorised session | pending behind leaf κ₁ and dark-factory task 14038; leaf λ waits on it |
 | The old solver programs (`docs/prds/v0_6/geometry-algebra-solver-unification.md`, `docs/prds/v0_6/solution-set-completeness.md`) and the open tasks on `solver.rs` and `cpsat.rs` | leaves beside | nothing. They improve loops the new engine does not call. A stronger core from either could later be a search behind the interface of 5.6 | Leo, at the decision task of section 11 | active |
 | The constrained-sketch plan (`docs/prds/v0_6/constrained-2d-sketch.md`) | none | it is building a lowering from `.ri` to `solve_sketch`; a sketch's unknowns are not this PRD's | that plan; the geometry and compute design for where a sketch's solve sits on the new engine | active |
 | The old engine, `crates/reify-eval` | none | nothing | | |
@@ -621,7 +622,8 @@ What the neighbours rely on, written from their side. Each is a test named `scen
 - **Tasks filed outside the leaves, each waiting by an edge and pending:**
   - a decision task, #11864, "the next steps of solving power": loop solving; an unknown inside structure that another unknown of the same solve controls; pose and real unknowns in one part; and what becomes of the existing solvers' loops, of the two old solver programs and of the open tasks on `solver.rs` and `cpsat.rs` (38 and 22 on 2026-12-13, about fifty in all). It waits on leaves ρ and τ. Every failure "not built yet" for the two kinds names this task;
   - a decision task, #11865, for "a way for a solve kind to say that it meets the tighter rule of determinism" (note L of task #10610, item b), waiting on leaves υ and φ;
-  - two verification gates, filed on 2026-12-13 after the decomposition, on Leo's word ("File both"). Each escalates to him when it dispatches and offers a session that runs the `create-formal-verification-skill` skill. Task #11881 is a first pass, on the reference solver alone, of the statement "each `auto` is one decision, made where it is written, by exactly the constraints that bear", whose own gate (#10955) waits on leaf ρ and is then the second pass, on the searches. It waits on leaves ε₃, ζ and η, and gate θ₁ waits on it, so that Leo has the check beside the text he rules; no build leaf waits on θ₁. Task #11880 checks the pass of 5.3 against trials: that it lists every constraint an unknown can affect, and gives the same relation however the design is written. No pass of #10955 can see a fault in that relation, because the solver and its judge share it. It waits on leaves γ₂ and ε₂, and nothing waits on it.
+  - two verification gates, filed on 2026-12-13 after the decomposition, on Leo's word ("File both"). Each escalates to him when it dispatches and offers a session that runs the `create-formal-verification-skill` skill. Task #11881 is a first pass, on the reference solver alone, of the statement "each `auto` is one decision, made where it is written, by exactly the constraints that bear", whose own gate (#10955) waits on leaf ρ and is then the second pass, on the searches. It waits on leaves ε₃, ζ and η, and gate θ₁ waits on it, so that Leo has the check beside the text he rules; no build leaf waits on θ₁. Task #11880 checks the pass of 5.3 against trials: that it lists every constraint an unknown can affect, and gives the same relation however the design is written. No pass of #10955 can see a fault in that relation, because the solver and its judge share it. It waits on leaves γ₂ and ε₂, and nothing waits on it;
+  - a third verification gate, task #12000, filed on 2026-12-14 on Leo's word, for the flat problem of leaf κ₁. It differs from the two above: its session is pre-authorised, so the escalation watcher spawns it as soon as κ₁ lands, with no ask, and leaf λ waits on it. Section 11.1 holds his ruling and the wiring.
 - **Notes onto other tasks, at decomposition and with Leo's approval:** onto task #10551, what section 9 gives it and the obligation of decision D7; onto task #10611, that its decomposition adds edges from leaves υ and φ onto the leaves that build what each needs, and that declared tolerances are a requirement on them; onto task #11678, section 5.7's table and the list at the end of the specification's Part 5.
 - **Older solver tasks.** Leo's note of 2026-12-02 asks that #6679 be re-pointed or cancelled when this design is decomposed, with #6677 and #6680 considered. Under his ruling of 2026-12-13 the new engine does not call the loop those tasks change, so nothing here needs cancelling. He approved this table on 2026-12-13 ("As proposed"):
 
@@ -636,6 +638,24 @@ What the neighbours rely on, written from their side. Each is a test named `scen
 | #6554 | the discrete solver does not demote a strict `auto` that is not unique | leave. It is an interim fix for the old engine, blocked at its merge since 2026-12-13. On the new engine leaf κ₂ gives the ruled answer |
 
 - **Priority:** decision D12.
+
+### 11.1 Ruling of 2026-12-14 on the verification gate for the flat problem
+
+Leo, in the plan session on 2026-12-14, verbatim:
+
+> add a gate for the flat problem, and pre-authorize the watcher to immediately (As soon as the gate fires, even if in AFK mode) /spawn (fable, x-high) /team that gate task
+
+The gate is task #12000: formal verification of "the flat problem is the instance's problem, and its bounds cut off no candidate that fits" (leaf κ₁, section 5.6). The ruling pre-authorises one spawned session: a `/team` session that takes task #12000, launched as soon as the gate's escalation fires, whether Leo is at the keyboard or away, with the model `fable` at the effort `xhigh`. His words give `/team` no `--fable`, so they set the session's own model and do not pre-authorise fable seats.
+
+What he answered. Asked on 2026-12-13 where the `create-formal-verification-skill` skill would fit, the plan session named the flat problem as a third place and filed nothing for it. Asked what that meant, it described the flat problem and put the option: "I would file a third gate that waits on #11846, with #11848 waiting on it so the check runs before the real search relies on it. That edge would put your go-ahead on the build path, which neither of the two filed gates does."
+
+How it is wired:
+
+- Task #12000 is a pure gate (`task_kind=deterministic`, `always_escalates=true`, no `before_done`) that waits on leaf κ₁ (#11846). When κ₁ is done it files an escalation.
+- It carries `metadata.x_preauthorised_spawn`, whose `ruling_ref` names this section and whose `model` and `effort` hold the launch spec. The escalation watcher spawns the brief in the task's description with no further ask (dark-factory `skills/escalation-watcher/SKILL.md`, "Pre-authorised gate spawn").
+- When this was written, that skill's spawn step passed neither a model nor an effort. Dark-factory task 14038 teaches it to pass the key's two fields, and the gate waits on that task as well, so that it cannot fire before the watcher can honour the launch spec.
+- Leaf λ (#11848) waits on the gate. The spawned session resumes the gate when the check and its project skill are on main and the check passes. If the check finds a fault in the flat problem, the session leaves the gate pending, so that λ does not build on the fault before Leo has seen it.
+- Leaf κ₂ (#11847) also reads the flat problem's bounds and does not wait on the gate: the option put to Leo named λ only, and the runner compares κ₂ with the reference on every entry that lists candidates.
 
 ## 12. Decomposition plan
 
@@ -722,7 +742,7 @@ Thirty leaves. Each leaf's task id follows its label.
 
 - **λ (#11848). The real search: a candidate that fits, and the best by a written objective.** Section 5.6. Word: `real-search`.
   *Signal:* the entries that need `real-search` and no later word pass with no candidates listed, each real value within the tolerance the search states, nested ones among them; the entries for a strict bound and for a side with no bound pass; scenarios V2 and V3; the entry `nested-only-fitting-point` answers "none found" and names `len + k == 50mm`.
-  *Prereqs:* κ₁, ζ, ι.
+  *Prereqs:* κ₁, ζ, ι; since 2026-12-14 also the verification gate #12000 (section 11.1).
 
 - **μ (#11849). The default, and whether a real unknown has one best value.** The default over the inequalities that count, largest smallest slack first; the verdict, unknown by unknown, from a second search started from other points derived from the problem; two candidates shown, each tried. Word: `default-search`.
   *Signal:* the entries that need `default-search` and no later word pass; one problem solved from two derived sets of starting points gives one class of answer.
@@ -794,7 +814,7 @@ Thirty leaves. Each leaf's task id follows its label.
 
 ### 12.3 Order
 
-α and χ₁ start at once. β follows α, and γ₁ follows β. Three leaves follow γ₁: γ₂, ε₁ and δ. γ₂ and ε₁ both add rows to the host's answers (`host/answer.rs`) and a word to the runner's list, and both extend the second output; they serialise on those files. ε₂ follows γ₂, ε₁ and δ. After ε₂: ε₃, ζ and ι, each in its own file of the solve's body or of the runner; ε₃ and ι both touch the runner's `solving.rs` and serialise on it. η follows ε₃ and ζ, because ε₃ removes the feature whose attributes sit in `decision.rs`, which η rewrites. θ₁ reaches Leo after ε₃, ζ and η and after the verification gate #11881 (section 11), and χ₂ follows it. κ₁ follows γ₁ and ε₁ and can run beside the reference. κ₂ and λ follow κ₁, ζ and ι; μ, ν and π₁ follow λ; ξ follows κ₂, μ and ν. ρ follows ε₃, η and ξ; σ follows ρ; ο follows σ; π₂ and τ follow ο. θ₂ reaches Leo after ρ, σ, ο and τ. υ and φ wait for the geometry and compute kinds. ω is last.
+α and χ₁ start at once. β follows α, and γ₁ follows β. Three leaves follow γ₁: γ₂, ε₁ and δ. γ₂ and ε₁ both add rows to the host's answers (`host/answer.rs`) and a word to the runner's list, and both extend the second output; they serialise on those files. ε₂ follows γ₂, ε₁ and δ. After ε₂: ε₃, ζ and ι, each in its own file of the solve's body or of the runner; ε₃ and ι both touch the runner's `solving.rs` and serialise on it. η follows ε₃ and ζ, because ε₃ removes the feature whose attributes sit in `decision.rs`, which η rewrites. θ₁ reaches Leo after ε₃, ζ and η and after the verification gate #11881 (section 11), and χ₂ follows it. κ₁ follows γ₁ and ε₁ and can run beside the reference. κ₂ and λ follow κ₁, ζ and ι, and λ also follows the verification gate #12000 (section 11.1); μ, ν and π₁ follow λ; ξ follows κ₂, μ and ν. ρ follows ε₃, η and ξ; σ follows ρ; ο follows σ; π₂ and τ follow ο. θ₂ reaches Leo after ρ, σ, ο and τ. υ and φ wait for the geometry and compute kinds. ω is last.
 
 The longest chain before the sweep: α, β, γ₁, γ₂, ε₂, ζ, λ, μ, ξ, ρ.
 
