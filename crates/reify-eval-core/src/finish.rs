@@ -15,7 +15,7 @@ use crate::limits::Limits;
 use crate::nonce::Nonces;
 use crate::outcome::{Erased, Outcome};
 use crate::path_table::{PathId, PathTable};
-use crate::previous;
+use crate::previous::{self, KeptState};
 use crate::produced::Claim;
 use crate::requests::Requests;
 use crate::store::{Store, StoredResult};
@@ -43,7 +43,8 @@ pub(crate) struct Place<'a> {
 /// key, which covers what the run read through its views, and, where the
 /// result was not claimed deterministic, of a nonce `nonces` mints for it;
 /// but a result that is the value last time's answer gave the run,
-/// returned again, keeps that answer's content (`content_of`). A run that read
+/// returned again, keeps that answer's content, and the state it was
+/// handed where it kept none (`content_and_state`). A run that read
 /// through a view is filed after the record of what its trials rested on,
 /// at the key of its first such read, and not at all where that cannot be
 /// recorded; a run that opened a view and never read through one is not
@@ -90,7 +91,15 @@ pub(crate) fn filed(
         claim
     };
     let key = chain.key().hash();
-    let content = content_of(&outcome, last.as_ref(), kind, key, claim, nonces);
+    let (content, kept_state) = content_and_state(
+        &outcome,
+        kept_state,
+        last.as_ref(),
+        kind,
+        key,
+        claim,
+        nonces,
+    );
     let result = StoredResult {
         kind: declaration.kind(),
         outcome: outcome.clone(),
@@ -139,22 +148,31 @@ pub(crate) fn filed(
 }
 
 /// The content of `outcome`, which a run of `kind` produced at the key
-/// hashed as `key` with `claim`, given `last`, last time's answer at its
-/// path where the run was given it. A result that is that answer's value
-/// returned again keeps its content (contract 5.6), and no nonce is minted
-/// for it; any other has its content as `Content::of_produced` makes it,
-/// with a nonce `nonces` mints where the claim calls for one.
-fn content_of(
+/// hashed as `key` with `claim`, and the state kept beside it, given
+/// `kept`, the state the run kept, and `last`, last time's answer at its
+/// path where the run was given it (contract 5.6, 5.7, as ruled,
+/// esc-10572-4). A result that is that answer's value returned again keeps
+/// its content, and no nonce is minted for it; beside it stays the run's
+/// own state where it kept one, else the state it was handed. Any other has
+/// its content as `Content::of_produced` makes it, with a nonce `nonces`
+/// mints where the claim calls for one, and the run's own state.
+fn content_and_state(
     outcome: &Outcome<Erased>,
+    kept: Option<KeptState>,
     last: Option<&LastResult>,
     kind: &dyn ErasedKind,
     key: Hash128,
     claim: Claim,
     nonces: &mut Nonces,
-) -> Content {
+) -> (Content, Option<KeptState>) {
     match last {
-        Some(last) if previous::returned_again(outcome, &last.outcome) => last.content,
-        _ => Content::of_produced(outcome, kind, key, nonces.unique(claim)),
+        Some(last) if previous::returned_again(outcome, &last.outcome) => {
+            (last.content, kept.or_else(|| last.state.clone()))
+        }
+        _ => (
+            Content::of_produced(outcome, kind, key, nonces.unique(claim)),
+            kept,
+        ),
     }
 }
 

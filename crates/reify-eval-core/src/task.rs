@@ -52,11 +52,14 @@ pub(crate) struct Finished {
 }
 
 /// Last time's answer at a run's path, as the run was given it: its
-/// outcome, which the run may return again, and the content that answer
-/// had, which a result returning it keeps (contract 5.6, 5.7).
+/// outcome, which the run may return again; the content that answer had,
+/// which a result returning it keeps; and the state kept beside it, which
+/// stays beside a result returning it where the run kept none (contract
+/// 5.6, 5.7, as ruled, esc-10572-4).
 pub(crate) struct LastResult {
     pub outcome: Outcome<Erased>,
     pub content: Content,
+    pub state: Option<KeptState>,
 }
 
 pub(crate) struct Task {
@@ -80,9 +83,9 @@ pub(crate) struct Task {
     /// What last time's answer at its path read in its own state, by place,
     /// where its run was given that answer (contract 5.7).
     last_reads: Option<BTreeMap<Read, Content>>,
-    /// Last time's answer at its path, where its run was given it: held
-    /// until the run finishes, so that no value it makes can share the
-    /// address of the one it was given.
+    /// Last time's answer at its path, with the state kept beside it, where
+    /// its run was given it: held until the run finishes, so that no value
+    /// it makes can share the address of the one it was given.
     last: Option<LastResult>,
     mailbox: Arc<Mailbox>,
     cancel: Cancel,
@@ -118,6 +121,7 @@ impl Task {
         let last = previous.as_ref().map(|last| LastResult {
             outcome: last.given.outcome.clone(),
             content: last.content,
+            state: last.given.state.clone(),
         });
         let mailbox = Arc::new(Mailbox::new(previous.map(|last| last.given)));
         let cancel = Cancel::default();
