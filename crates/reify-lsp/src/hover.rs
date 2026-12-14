@@ -325,8 +325,9 @@ fn render_joint(j: &reify_ast::JointDef) -> String {
 ///
 /// The gate admits every relation row name, `angle` and `distance` included,
 /// whose arity-3 DRIVE forms (`distance(a, b, δ)` / `angle(a, b, θ)`) are
-/// relations. The `is_relation_shared_verb` widening keeps that predicate's
-/// pub contract and admits nothing extra today. The strict, arg-aware
+/// relations. The `is_relation_shared_verb` disjunct is subsumed by
+/// construction: every shared verb is a relation name, so it admits nothing the
+/// `is_relation_typed_fn` disjunct does not. The strict, arg-aware
 /// `relation_contract` returns `None` for the arity-2 DERIVE forms, so those
 /// fall through to [`hover_keyword`], keeping the gate and the contract
 /// function in agreement about what counts as a relation. Scoped to

@@ -3712,15 +3712,8 @@ fn compile_expr_guarded_with_expected_inner(
                         // the helper's actual return type.
                         topology_selector_result_type(name)
                             .expect("is_geometry_topology_selector implies result type")
-                    } else if let Some(t) = relation_signatures::relation_call(name, &compiled_args)
-                        .and_then(|kind| {
-                            relation_signatures::type_relation_call(
-                                kind,
-                                &compiled_args,
-                                expr.span,
-                                diagnostics,
-                            )
-                        })
+                    } else if let Some(kind) =
+                        relation_signatures::relation_call(name, &compiled_args)
                     {
                         // STRICT relation arm: a call a reify-builtins Relation
                         // row admits at this argc (geometric-relations γ, task
@@ -3733,7 +3726,12 @@ fn compile_expr_guarded_with_expected_inner(
                         // `is_geometry_query`**, which own the arity-2 `offset`
                         // and `angle`/`distance` forms: no Relation row admits
                         // those, so they fall through to their own arms.
-                        t
+                        relation_signatures::type_relation_call(
+                            kind,
+                            &compiled_args,
+                            expr.span,
+                            diagnostics,
+                        )
                     } else if let Some(t) =
                         datum_constructor_result_type(name, &compiled_args)
                     {
@@ -4177,23 +4175,19 @@ fn compile_expr_guarded_with_expected_inner(
                         // `unresolved_function.rs::builtin_name_families_are_pairwise_disjoint`,
                         // so this arm's ladder position is unobservable.
                         orientation_decomposer_result_type(name)
-                    } else if let Some(t) =
-                        relation_signatures::relation_named(name).and_then(|kind| {
-                            relation_signatures::type_relation_call(
-                                kind,
-                                &compiled_args,
-                                expr.span,
-                                diagnostics,
-                            )
-                        })
-                    {
+                    } else if let Some(kind) = relation_signatures::relation_named(name) {
                         // MIS-ARITY relation arm: a relation name reaching here
                         // was claimed by no family at this argc, so it is a
                         // mis-arity relation call, typed and policed as that
                         // relation. It mirrors reify-eval's
                         // `RelationMiss::UnadmittedArity` and emits no new arity
                         // diagnostic.
-                        t
+                        relation_signatures::type_relation_call(
+                            kind,
+                            &compiled_args,
+                            expr.span,
+                            diagnostics,
+                        )
                     } else {
                         // TERMINAL FIRST-ARG FALLBACK — the open end of the
                         // ladder. Any callee no arm above claimed is typed as

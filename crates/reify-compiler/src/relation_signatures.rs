@@ -50,11 +50,13 @@ pub(crate) enum OperandPolicy {
     /// The operands are kind-generic (`coincident`, `fasten`) or mix kinds by
     /// design (`on`'s Point and host), so no single datum polices them.
     Unpoliced,
-    /// Both operands must project to `datum`. A `Plane` operand is refused in
-    /// favour of `planes_redirect_to`, the relation that is well defined on planes.
+    /// Both operands must project to `datum`. When `planes_redirect_to_offset`
+    /// is set, the relation has no plane-to-plane form, so a `Plane` operand is
+    /// refused and its author pointed to `offset`, which bundles the parallelism
+    /// precondition plane separation needs (design §3.2(c)).
     Projected {
         datum: ExpectedDatum,
-        planes_redirect_to: Option<RelationKind>,
+        planes_redirect_to_offset: bool,
     },
     /// Legality belongs to the operand pair, so [`check_tangent_operands`]
     /// classifies both slots at once.
@@ -67,42 +69,36 @@ pub(crate) enum OperandPolicy {
 pub(crate) struct MetricSlot {
     index: usize,
     dimension: DimensionVector,
-    type_name: &'static str,
 }
 
 /// The policing semantics of every relation, one arm per [`RelationKind`].
 pub(crate) fn relation_sig(kind: RelationKind) -> RelationSig {
-    let projected = |datum, planes_redirect_to| OperandPolicy::Projected {
+    let projected = |datum, planes_redirect_to_offset| OperandPolicy::Projected {
         datum,
-        planes_redirect_to,
+        planes_redirect_to_offset,
     };
     let length_metric = Some(MetricSlot {
         index: 2,
         dimension: DimensionVector::LENGTH,
-        type_name: "Length",
     });
     let (operands, metric_slot) = match kind {
         RelationKind::Coincident | RelationKind::On | RelationKind::Fasten => {
             (OperandPolicy::Unpoliced, None)
         }
         RelationKind::Parallel | RelationKind::Antiparallel | RelationKind::Perpendicular => {
-            (projected(ExpectedDatum::Direction, None), None)
+            (projected(ExpectedDatum::Direction, false), None)
         }
-        RelationKind::Concentric => (projected(ExpectedDatum::Axis, None), None),
-        RelationKind::Flush => (projected(ExpectedDatum::Plane, None), None),
-        RelationKind::Offset => (projected(ExpectedDatum::Plane, None), length_metric),
+        RelationKind::Concentric => (projected(ExpectedDatum::Axis, false), None),
+        RelationKind::Flush => (projected(ExpectedDatum::Plane, false), None),
+        RelationKind::Offset => (projected(ExpectedDatum::Plane, false), length_metric),
         RelationKind::Angle => (
-            projected(ExpectedDatum::Direction, None),
+            projected(ExpectedDatum::Direction, false),
             Some(MetricSlot {
                 index: 2,
                 dimension: DimensionVector::ANGLE,
-                type_name: "Angle",
             }),
         ),
-        RelationKind::Distance => (
-            projected(ExpectedDatum::Point, Some(RelationKind::Offset)),
-            length_metric,
-        ),
+        RelationKind::Distance => (projected(ExpectedDatum::Point, true), length_metric),
         RelationKind::Tangent => (OperandPolicy::TangentPair, None),
     };
     RelationSig {
@@ -112,33 +108,48 @@ pub(crate) fn relation_sig(kind: RelationKind) -> RelationSig {
 }
 
 /// The relation a call names, when a Relation row admits its argument count.
-/// The one name-to-relation parser, mirroring reify-eval's `relation_instance`.
+/// The compiler's one name-to-relation parser; reify-eval's `relation_instance`
+/// repeats the same registry lookup.
 pub(crate) fn relation_call(name: &str, args: &[CompiledExpr]) -> Option<RelationKind> {
     reify_builtins::lookup(name, args.len()).and_then(BuiltinId::as_relation)
 }
 
-/// The relation a name denotes, whatever the argument count. Its one use is a
-/// relation-name call that no family claimed at its argc, mirroring reify-eval's
-/// `RelationMiss::of_unresolved_call`.
+/// The relation a name denotes, whatever the argument count, mirroring
+/// reify-eval's `RelationMiss::of_unresolved_call`. The argc-blind resolution:
+/// `expr.rs`'s mis-arity arm and the name predicates
+/// ([`is_relation_typed_fn`], [`is_relation_shared_verb`]) use it.
 pub(crate) fn relation_named(name: &str) -> Option<RelationKind> {
     reify_builtins::name_group(name)
         .iter()
         .find_map(|id| id.as_relation())
 }
 
-/// Police a call to the relation `kind` through the §3.2 layers and type it
-/// from the relation's registry row.
+/// Type a call to the relation `kind` from its registry row and police it
+/// through the §3.2 layers. Typing cannot fail, so an arm that reaches here
+/// always both types and polices the call.
 pub(crate) fn type_relation_call(
     kind: RelationKind,
     args: &[CompiledExpr],
     span: SourceSpan,
     diagnostics: &mut Vec<Diagnostic>,
-) -> Option<Type> {
+) -> Type {
+    let ty = relation_result_type(kind);
     check_relation_arg_types(kind, args, span, diagnostics);
-    let arg_types: Vec<Type> = args.iter().map(|a| a.result_type.clone()).collect();
+    ty
+}
+
+/// A relation's result type: its row's constant type.
+fn relation_result_type(kind: RelationKind) -> Type {
     reify_builtins::row_for(kind.into())
         .result
-        .resolve(&arg_types)
+        .const_type()
+        .cloned()
+        .unwrap_or_else(|| {
+            panic!(
+                "the {kind:?} row must declare a ResultSpec::Const result, as reify-builtins' \
+                 relation_rows_declare_their_arity_and_type_to_relation pins"
+            )
+        })
 }
 
 /// Is `name` a relation name — does some Relation row bear it, at any arity?
@@ -154,8 +165,10 @@ pub fn is_relation_typed_fn(name: &str) -> bool {
 /// arity? The set is empty until such rows exist: #6944 registers the arity-2
 /// `offset` datum constructor and the arity-2 `angle`/`distance` queries.
 ///
-/// `pub` so reify-lsp's hover gate can admit a shared verb's relation form
-/// without re-deriving the set.
+/// Every shared verb is a relation name by construction, so this predicate
+/// implies [`is_relation_typed_fn`] and never widens a gate that already admits
+/// relation names. reify-lsp's hover gate still names it, as such a subsumed
+/// disjunct.
 pub fn is_relation_shared_verb(name: &str) -> bool {
     relation_named(name).is_some()
         && reify_builtins::name_group(name)
@@ -527,11 +540,6 @@ impl ExpectedDatum {
     }
 }
 
-/// The metric slot a relation's unit layer checks, if it has one.
-fn relation_metric_slot(kind: RelationKind) -> Option<MetricSlot> {
-    relation_sig(kind).metric_slot
-}
-
 /// Resolve whether an operand `actual` lifts to the `expected` datum under the
 /// §3.3 "implicit projection iff unique" rule, reusing β's
 /// [`DatumProjectionResolution`]:
@@ -572,9 +580,10 @@ fn check_relation_arg_types(
     diagnostics: &mut Vec<Diagnostic>,
 ) {
     let name = reify_builtins::row_for(kind.into()).name;
+    let sig = relation_sig(kind);
 
     // (a) UNIT layer — the metric slot's physical dimension.
-    if let Some(slot) = relation_metric_slot(kind)
+    if let Some(slot) = sig.metric_slot
         && let Some(metric) = compiled_args.get(slot.index)
     {
         match &metric.result_type {
@@ -590,11 +599,11 @@ fn check_relation_arg_types(
             Type::Error | Type::TypeParam(_) | Type::ScalarParam(_) => {}
             // Dimensioned scalar: mismatch only when the dimension differs.
             Type::Scalar { dimension } if *dimension == slot.dimension => {}
-            other => emit_unit_mismatch(name, slot.type_name, other, call_span, diagnostics),
+            other => emit_unit_mismatch(name, slot.dimension, other, call_span, diagnostics),
         }
     }
 
-    match relation_sig(kind).operands {
+    match sig.operands {
         OperandPolicy::Unpoliced => {}
         // (a′) TANGENT PAIR layer — legality is a property of the operand PAIR.
         OperandPolicy::TangentPair => {
@@ -603,11 +612,11 @@ fn check_relation_arg_types(
         // (b) KIND/PROJECTION + (c) CURATION layers — operand slots 0 and 1.
         OperandPolicy::Projected {
             datum,
-            planes_redirect_to,
+            planes_redirect_to_offset,
         } => check_projected_operands(
             name,
             datum,
-            planes_redirect_to,
+            planes_redirect_to_offset,
             compiled_args,
             call_span,
             diagnostics,
@@ -616,12 +625,13 @@ fn check_relation_arg_types(
 }
 
 /// Police operand slots 0 and 1 against the datum they must project to, and
-/// refuse a `Plane` operand where `planes_redirect_to` names the relation that
-/// is well defined on planes. Stops at the first failing operand (anti-cascade).
+/// refuse a `Plane` operand in favour of `offset` when
+/// `planes_redirect_to_offset` is set. Stops at the first failing operand
+/// (anti-cascade).
 fn check_projected_operands(
     name: &str,
     expected: ExpectedDatum,
-    planes_redirect_to: Option<RelationKind>,
+    planes_redirect_to_offset: bool,
     compiled_args: &[CompiledExpr],
     call_span: SourceSpan,
     diagnostics: &mut Vec<Diagnostic>,
@@ -635,12 +645,9 @@ fn check_projected_operands(
         }
 
         // (c) CURATION: a relation with no well-defined plane form redirects
-        // its author to the one that has it.
-        if let Some(redirect) = planes_redirect_to
-            && matches!(actual, Type::Plane)
-        {
-            let redirect_name = reify_builtins::row_for(redirect.into()).name;
-            emit_curation_redirect(name, redirect_name, call_span, diagnostics);
+        // its author to `offset`.
+        if planes_redirect_to_offset && matches!(actual, Type::Plane) {
+            emit_offset_redirect(name, call_span, diagnostics);
             break;
         }
 
@@ -763,7 +770,9 @@ fn check_tangent_operands(
             // in this function.
             Type::Error | Type::TypeParam(_) | Type::ScalarParam(_) => {}
             Type::Scalar { dimension } if *dimension == DimensionVector::LENGTH => {}
-            other => emit_unit_mismatch(name, "Length", other, call_span, diagnostics),
+            other => {
+                emit_unit_mismatch(name, DimensionVector::LENGTH, other, call_span, diagnostics)
+            }
         }
     }
 }
@@ -800,11 +809,12 @@ fn emit_tangent_unsupported(
 /// wrong. Wording mirrors `builtin_signatures::emit_mismatch` for consistency.
 fn emit_unit_mismatch(
     name: &str,
-    type_name: &str,
+    expected: DimensionVector,
     actual: &Type,
     call_span: SourceSpan,
     diagnostics: &mut Vec<Diagnostic>,
 ) {
+    let type_name = expected.diagnostic_dimension_label();
     let msg = format!("{name}: metric argument expects {type_name}, got {actual}");
     let label = format!("expected {type_name}, got {actual}");
     diagnostics.push(
@@ -858,16 +868,12 @@ fn emit_projection_ambiguous(
 }
 
 /// Emit the curation redirect for a `Plane` operand on a relation with no
-/// plane-to-plane form (`distance`): point the author to `redirect_name`
-/// (`offset`), which bundles its own parallelism precondition (design §3.2(c)).
-fn emit_curation_redirect(
-    name: &str,
-    redirect_name: &str,
-    call_span: SourceSpan,
-    diagnostics: &mut Vec<Diagnostic>,
-) {
+/// plane-to-plane form (`distance`): point the author to `offset(a, b, δ)`,
+/// which bundles its own parallelism precondition (design §3.2(c)).
+fn emit_offset_redirect(name: &str, call_span: SourceSpan, diagnostics: &mut Vec<Diagnostic>) {
+    let redirect_name = reify_builtins::row_for(RelationKind::Offset.into()).name;
     let msg = format!(
-        "{name}: no plane-to-plane distance; use {redirect_name}(a, b, δ) for plane separation"
+        "{name}: no plane-to-plane {name}; use {redirect_name}(a, b, δ) for plane separation"
     );
     diagnostics.push(
         Diagnostic::error(msg)
@@ -898,37 +904,32 @@ mod tests {
     /// An independent restatement of the relation table, one arm per kind and no
     /// `_` arm, so a new relation row cannot compile here without a policy.
     fn expected_sig(k: RelationKind) -> RelationSig {
-        let projected = |datum, planes_redirect_to| OperandPolicy::Projected {
+        let projected = |datum, planes_redirect_to_offset| OperandPolicy::Projected {
             datum,
-            planes_redirect_to,
+            planes_redirect_to_offset,
         };
         let length = || MetricSlot {
             index: 2,
             dimension: DimensionVector::LENGTH,
-            type_name: "Length",
         };
         let (operands, metric_slot) = match k {
             RelationKind::Coincident | RelationKind::On | RelationKind::Fasten => {
                 (OperandPolicy::Unpoliced, None)
             }
             RelationKind::Parallel | RelationKind::Antiparallel | RelationKind::Perpendicular => {
-                (projected(ExpectedDatum::Direction, None), None)
+                (projected(ExpectedDatum::Direction, false), None)
             }
-            RelationKind::Concentric => (projected(ExpectedDatum::Axis, None), None),
-            RelationKind::Flush => (projected(ExpectedDatum::Plane, None), None),
-            RelationKind::Offset => (projected(ExpectedDatum::Plane, None), Some(length())),
+            RelationKind::Concentric => (projected(ExpectedDatum::Axis, false), None),
+            RelationKind::Flush => (projected(ExpectedDatum::Plane, false), None),
+            RelationKind::Offset => (projected(ExpectedDatum::Plane, false), Some(length())),
             RelationKind::Angle => (
-                projected(ExpectedDatum::Direction, None),
+                projected(ExpectedDatum::Direction, false),
                 Some(MetricSlot {
                     index: 2,
                     dimension: DimensionVector::ANGLE,
-                    type_name: "Angle",
                 }),
             ),
-            RelationKind::Distance => (
-                projected(ExpectedDatum::Point, Some(RelationKind::Offset)),
-                Some(length()),
-            ),
+            RelationKind::Distance => (projected(ExpectedDatum::Point, true), Some(length())),
             RelationKind::Tangent => (OperandPolicy::TangentPair, None),
         };
         RelationSig {
@@ -1002,20 +1003,30 @@ mod tests {
         }
     }
 
-    /// A shared verb is a relation name that some non-Relation row also bears.
+    /// Every shared verb is a relation name, whichever rows bear it.
     #[test]
-    fn is_relation_shared_verb_is_a_relation_name_that_also_has_a_non_relation_row() {
+    fn every_shared_verb_is_a_relation_name() {
         for row in reify_builtins::rows() {
-            let group = reify_builtins::name_group(row.name);
-            let expected = group.iter().any(|id| id.as_relation().is_some())
-                && group.iter().any(|id| id.as_relation().is_none());
-            assert_eq!(
-                is_relation_shared_verb(row.name),
-                expected,
-                "is_relation_shared_verb({:?})",
-                row.name
-            );
+            if is_relation_shared_verb(row.name) {
+                assert!(
+                    is_relation_typed_fn(row.name),
+                    "shared verb {:?} must be a relation name",
+                    row.name
+                );
+            }
         }
+    }
+
+    /// The shared verbs, named. No non-Relation row bears a relation name yet,
+    /// so the set is empty. #6944's arity-2 `offset`/`angle`/`distance` rows
+    /// make it exactly those three, and this guard reds until it names them.
+    #[test]
+    fn the_shared_verbs_are_the_relation_names_a_non_relation_row_also_bears() {
+        let shared: Vec<&str> = RelationKind::iter()
+            .map(|k| reify_builtins::row_for(k.into()).name)
+            .filter(|name| is_relation_shared_verb(name))
+            .collect();
+        assert_eq!(shared, Vec::<&str>::new());
     }
 
     /// `is_relation_typed_fn` rejects sibling-family names, the empty name, and
@@ -1067,7 +1078,7 @@ mod tests {
             let mut diags = Vec::new();
             assert_eq!(
                 type_relation_call(k, &well_formed_args(k), span(), &mut diags),
-                Some(Type::Relation),
+                Type::Relation,
                 "{k:?}"
             );
             assert!(diags.is_empty(), "{k:?} must be clean, got: {diags:?}");
@@ -1787,10 +1798,9 @@ mod tests {
             1,
             "expected exactly 1 diagnostic, got: {diags:?}"
         );
-        assert!(
-            diags[0].message.contains("offset"),
-            "curation diagnostic must hint 'use offset': {}",
-            diags[0].message
+        assert_eq!(
+            diags[0].message,
+            "distance: no plane-to-plane distance; use offset(a, b, δ) for plane separation"
         );
     }
 

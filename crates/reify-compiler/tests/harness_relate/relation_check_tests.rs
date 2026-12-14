@@ -301,11 +301,13 @@ fn drive_tangent_cyl_cyl<Q: Dimension>(a: Axis, b: Axis, r1: Scalar<Q>, r2: Scal
 }
 
 // ── (6) mis-arity relation calls: a relation name no family claims at its argc ─
+//
+// A call to a relation name at an argument count no relation row admits, and
+// no other family claims, is a mis-arity relation call. It is typed `Relation`
+// and its operands are policed as that relation's, so it never silently takes
+// its first argument's type.
 
-/// A call to a relation name at an argument count no relation row admits, and
-/// no other family claims, is a mis-arity relation call. It is typed `Relation`
-/// and its operands are policed as that relation's, so it never silently takes
-/// its first argument's type.
+/// The number of Error-severity `DatumProjectionUnavailable` diagnostics.
 fn projection_errors(module: &reify_compiler::CompiledModule) -> usize {
     module
         .diagnostics
