@@ -10,6 +10,8 @@ use crate::orientation::normalize_quaternion;
 
 mod joint;
 
+use joint::read_length3;
+
 /// Evaluate a joints stdlib function by name.
 ///
 /// Returns `Some(Value)` for known function names (including
@@ -1563,33 +1565,6 @@ fn make_cylindrical_joint(axis: Value, translation_range: Value, rotation_range:
 /// Resolves PRD §7.1 / §11 Q1 + Q3: positional 3rd pivot arg → "origin" key.
 /// Dimensionless pivots (bare `Real`) are rejected to avoid silently mis-scaling
 /// `point3(40,0,0)` as 40 m instead of the user's intended 40 mm (PRD B9 rationale).
-/// Validates `comps` as a 3-element slice of finite LENGTH [`Value::Scalar`]s and
-/// returns their SI values in metres.  Returns `None` on any mismatch.
-///
-/// Shared by the `Point`/`Vector` arm and the `Frame` arm of [`pivot_to_origin`]
-/// so the LENGTH-and-finiteness discipline is defined in one place and both arms
-/// stay in lock-step.
-fn read_length3(comps: &[Value]) -> Option<[f64; 3]> {
-    if comps.len() != 3 {
-        return None;
-    }
-    let mut vals = [0.0f64; 3];
-    for (i, comp) in comps.iter().enumerate() {
-        match comp {
-            Value::Scalar { si_value, dimension }
-                if *dimension == DimensionVector::LENGTH =>
-            {
-                if !si_value.is_finite() {
-                    return None;
-                }
-                vals[i] = *si_value;
-            }
-            _ => return None,
-        }
-    }
-    Some(vals)
-}
-
 fn pivot_to_origin(pivot: &Value) -> Option<Value> {
     // ── α back-compat: Point3 / Vector3 → pure-translation origin ──────────────
     if let Value::Point(c) | Value::Vector(c) = pivot {

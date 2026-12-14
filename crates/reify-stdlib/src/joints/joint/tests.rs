@@ -45,7 +45,10 @@ fn without_field(joint: &Value, key: &str) -> Value {
     match joint {
         Value::Map(m) => {
             let mut m = m.clone();
-            assert!(m.remove(&Value::String(key.to_string())).is_some(), "{key} not in {joint:?}");
+            assert!(
+                m.remove(&Value::String(key.to_string())).is_some(),
+                "{key} not in {joint:?}"
+            );
             Value::Map(m)
         }
         other => panic!("expected a joint Map, got {other:?}"),
@@ -99,7 +102,10 @@ fn frame_pivot() -> Value {
     );
     let basis = eval_builtin(
         "orient_axis_angle",
-        &[direction_val(1.0, 0.0, 0.0), Value::angle(std::f64::consts::FRAC_PI_2)],
+        &[
+            direction_val(1.0, 0.0, 0.0),
+            Value::angle(std::f64::consts::FRAC_PI_2),
+        ],
     );
     eval_builtin("frame3", &[origin, basis])
 }
@@ -153,7 +159,10 @@ fn revolute_parses_its_unit_axis_si_range_and_no_origin() {
 
 #[test]
 fn revolute_with_a_frame_pivot_parses_its_origin() {
-    let value = eval_builtin("revolute", &[axis_z_unit(), angle_range_0_to_pi(), frame_pivot()]);
+    let value = eval_builtin(
+        "revolute",
+        &[axis_z_unit(), angle_range_0_to_pi(), frame_pivot()],
+    );
     match parse(&value) {
         Joint::Revolute { origin, .. } => {
             let origin = origin.expect("a Frame pivot gives an origin");
@@ -241,14 +250,24 @@ fn spherical_parses_its_swing_range() {
 #[test]
 fn coupling_parses_its_parent_ratio_and_si_offset() {
     let cases = [
-        (couple(&[prismatic_x(), Value::Real(2.0)]), prismatic_x(), 2.0, 0.0),
+        (
+            couple(&[prismatic_x(), Value::Real(2.0)]),
+            prismatic_x(),
+            2.0,
+            0.0,
+        ),
         (
             couple(&[prismatic_x(), Value::Real(-3.0), Value::length(0.01)]),
             prismatic_x(),
             -3.0,
             0.01,
         ),
-        (couple(&[revolute_z(), Value::Int(4)]), revolute_z(), 4.0, 0.0),
+        (
+            couple(&[revolute_z(), Value::Int(4)]),
+            revolute_z(),
+            4.0,
+            0.0,
+        ),
         (
             couple(&[revolute_z(), Value::Real(0.5), Value::angle(0.25)]),
             revolute_z(),
@@ -307,7 +326,9 @@ fn flexure_extra_keys_are_ignored() {
         ("pivot", Value::String("center".to_string())),
     ]
     .into_iter()
-    .fold(revolute_z(), |joint, (key, value)| with_field(&joint, key, value));
+    .fold(revolute_z(), |joint, (key, value)| {
+        with_field(&joint, key, value)
+    });
     assert_eq!(parse(&flexure), parse(&revolute_z()));
 }
 
@@ -490,7 +511,11 @@ fn a_coupling_missing_a_field_names_it() {
 #[test]
 fn a_coupling_ratio_must_be_a_finite_real() {
     assert_eq!(
-        parse_err(&with_field(&coupling_over_prismatic(), "ratio", Value::Int(2))),
+        parse_err(&with_field(
+            &coupling_over_prismatic(),
+            "ratio",
+            Value::Int(2)
+        )),
         JointParseError::WrongShape {
             kind: JointKind::Coupling,
             field: JointField::Ratio,
@@ -514,7 +539,11 @@ fn a_coupling_ratio_must_be_a_finite_real() {
 #[test]
 fn a_coupling_offset_must_be_a_scalar_in_the_parents_motion_dimension() {
     assert_eq!(
-        parse_err(&with_field(&coupling_over_prismatic(), "offset", Value::Real(0.01))),
+        parse_err(&with_field(
+            &coupling_over_prismatic(),
+            "offset",
+            Value::Real(0.01)
+        )),
         JointParseError::WrongShape {
             kind: JointKind::Coupling,
             field: JointField::Offset,
@@ -523,7 +552,11 @@ fn a_coupling_offset_must_be_a_scalar_in_the_parents_motion_dimension() {
         }
     );
     assert_eq!(
-        parse_err(&with_field(&coupling_over_prismatic(), "offset", Value::angle(0.1))),
+        parse_err(&with_field(
+            &coupling_over_prismatic(),
+            "offset",
+            Value::angle(0.1)
+        )),
         JointParseError::WrongDimension {
             kind: JointKind::Coupling,
             field: JointField::Offset,
@@ -589,7 +622,11 @@ fn an_origin_must_be_a_transform_with_a_length_translation() {
         ])),
     };
     assert_eq!(
-        parse_err(&with_field(&prismatic_x(), "origin", dimensionless_translation)),
+        parse_err(&with_field(
+            &prismatic_x(),
+            "origin",
+            dimensionless_translation
+        )),
         JointParseError::OriginTranslation {
             kind: JointKind::Prismatic,
         }

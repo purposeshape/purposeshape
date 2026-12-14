@@ -1,2 +1,528 @@
+//! The typed joint: [`Joint`] is the parsed view of a joint `Value::Map`, and
+//! [`Joint::from_value`] is the one place that decides whether a Map is a
+//! well-formed joint (PRD docs/prds/v0_6/kinematics-typed-kinds-and-mechanism-record.md
+//! §4 C3).
+
+use std::collections::BTreeMap;
+use std::fmt;
+use std::ops::Range;
+
+use reify_core::DimensionVector;
+use reify_ir::{JointKind, UnitVec3, Value, decode_direction};
+
+use crate::orientation::normalize_quaternion;
+
+/// A parsed joint. Ranges are SI `lo..hi`; `origin` is the joint's validated
+/// mount `Value::Transform`, composed before its motion.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Joint {
+    Prismatic {
+        axis: UnitVec3,
+        range: Range<f64>,
+        origin: Option<Value>,
+    },
+    Revolute {
+        axis: UnitVec3,
+        range: Range<f64>,
+        origin: Option<Value>,
+    },
+    /// Follows `parent` (a prismatic or revolute) at `ratio·q + offset`, with
+    /// `offset` in the parent's motion dimension.
+    Coupling {
+        parent: Box<Joint>,
+        ratio: f64,
+        offset: f64,
+        origin: Option<Value>,
+    },
+    Fixed {
+        origin: Option<Value>,
+    },
+    Cylindrical {
+        axis: UnitVec3,
+        translation: Range<f64>,
+        rotation: Range<f64>,
+        origin: Option<Value>,
+    },
+    Planar {
+        axis_x: UnitVec3,
+        axis_y: UnitVec3,
+        range_x: Range<f64>,
+        range_y: Range<f64>,
+        range_theta: Range<f64>,
+        origin: Option<Value>,
+    },
+    Spherical {
+        range_angle: Range<f64>,
+        origin: Option<Value>,
+    },
+}
+
+/// A field of a joint Map, other than its `kind` tag.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum JointField {
+    Axis,
+    AxisX,
+    AxisY,
+    Range,
+    TranslationRange,
+    RotationRange,
+    RangeX,
+    RangeY,
+    RangeTheta,
+    RangeAngle,
+    Parent,
+    Ratio,
+    Offset,
+    Origin,
+}
+
+impl JointField {
+    /// The Map key the field is stored under.
+    pub(crate) const fn key(self) -> &'static str {
+        match self {
+            JointField::Axis => "axis",
+            JointField::AxisX => "axis_x",
+            JointField::AxisY => "axis_y",
+            JointField::Range => "range",
+            JointField::TranslationRange => "translation_range",
+            JointField::RotationRange => "rotation_range",
+            JointField::RangeX => "range_x",
+            JointField::RangeY => "range_y",
+            JointField::RangeTheta => "range_theta",
+            JointField::RangeAngle => "range_angle",
+            JointField::Parent => "parent",
+            JointField::Ratio => "ratio",
+            JointField::Offset => "offset",
+            JointField::Origin => "origin",
+        }
+    }
+}
+
+/// The value shape a joint field must have.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FieldShape {
+    Direction,
+    Range,
+    Real,
+    Scalar,
+    Transform,
+}
+
+impl fmt::Display for FieldShape {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            FieldShape::Direction => "a Direction",
+            FieldShape::Range => "a Range",
+            FieldShape::Real => "a Real",
+            FieldShape::Scalar => "a Scalar",
+            FieldShape::Transform => "a Transform",
+        })
+    }
+}
+
+/// Why [`Joint::from_value`] rejected a value.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum JointParseError {
+    NotAMap {
+        got: &'static str,
+    },
+    MissingKind,
+    KindNotAString {
+        got: &'static str,
+    },
+    UnknownKind {
+        tag: String,
+    },
+    MissingField {
+        kind: JointKind,
+        field: JointField,
+    },
+    WrongShape {
+        kind: JointKind,
+        field: JointField,
+        expected: FieldShape,
+        got: &'static str,
+    },
+    UnboundedRange {
+        kind: JointKind,
+        field: JointField,
+    },
+    WrongDimension {
+        kind: JointKind,
+        field: JointField,
+        expected: DimensionVector,
+        got: DimensionVector,
+    },
+    NonFinite {
+        kind: JointKind,
+        field: JointField,
+        value: f64,
+    },
+    AxesNotPerpendicular {
+        dot: f64,
+    },
+    ParentNotSingleDof {
+        parent: JointKind,
+    },
+    Parent(Box<JointParseError>),
+    OriginRotation {
+        kind: JointKind,
+    },
+    OriginTranslation {
+        kind: JointKind,
+    },
+}
+
+impl fmt::Display for JointParseError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            JointParseError::NotAMap { got } => write!(f, "a joint must be a Map, got {got}"),
+            JointParseError::MissingKind => f.write_str("joint Map has no `kind` field"),
+            JointParseError::KindNotAString { got } => {
+                write!(f, "joint `kind` must be a String, got {got}")
+            }
+            JointParseError::UnknownKind { tag } => write!(f, "unknown joint kind {tag:?}"),
+            JointParseError::MissingField { kind, field } => write!(
+                f,
+                "{} joint is missing its `{}` field",
+                kind.as_str(),
+                field.key()
+            ),
+            JointParseError::WrongShape {
+                kind,
+                field,
+                expected,
+                got,
+            } => write!(
+                f,
+                "{} joint `{}` must be {expected}, got {got}",
+                kind.as_str(),
+                field.key()
+            ),
+            JointParseError::UnboundedRange { kind, field } => write!(
+                f,
+                "{} joint `{}` must be a range with both bounds",
+                kind.as_str(),
+                field.key()
+            ),
+            JointParseError::WrongDimension {
+                kind,
+                field,
+                expected,
+                got,
+            } => write!(
+                f,
+                "{} joint `{}` must have dimension {expected}, got {got}",
+                kind.as_str(),
+                field.key()
+            ),
+            JointParseError::NonFinite { kind, field, value } => write!(
+                f,
+                "{} joint `{}` must be finite, got {value}",
+                kind.as_str(),
+                field.key()
+            ),
+            JointParseError::AxesNotPerpendicular { dot } => write!(
+                f,
+                "planar joint `axis_x` and `axis_y` must be perpendicular, got dot product {dot}"
+            ),
+            JointParseError::ParentNotSingleDof { parent } => write!(
+                f,
+                "coupling joint `parent` must be prismatic or revolute, got {}",
+                parent.as_str()
+            ),
+            JointParseError::Parent(inner) => {
+                write!(f, "coupling joint `parent` is malformed: {inner}")
+            }
+            JointParseError::OriginRotation { kind } => write!(
+                f,
+                "{} joint `origin` rotation must be a finite, non-zero Orientation",
+                kind.as_str()
+            ),
+            JointParseError::OriginTranslation { kind } => write!(
+                f,
+                "{} joint `origin` translation must be three finite LENGTH Scalars",
+                kind.as_str()
+            ),
+        }
+    }
+}
+
+/// `|axis_x · axis_y|` at or above this rejects a planar joint. Both axes are
+/// unit, so it bounds the cosine of the angle between them: axes within ~1e-9
+/// rad of perpendicular pass, while ordinary floating-point derivations (~1e-15
+/// per operation) stay far below it and a visibly skewed axis pair is refused
+/// rather than absorbed as slop.
+const PERPENDICULAR_TOLERANCE: f64 = 1e-9;
+
+impl Joint {
+    /// Parse a joint `Value::Map`. Fields the joint's kind does not use are
+    /// ignored (a flexure's spring data rides along on a revolute Map).
+    pub(crate) fn from_value(value: &Value) -> Result<Joint, JointParseError> {
+        let map = match value {
+            Value::Map(map) => map,
+            other => {
+                return Err(JointParseError::NotAMap {
+                    got: other.kind_name(),
+                });
+            }
+        };
+        let kind = match map.get(&Value::String("kind".to_string())) {
+            None => return Err(JointParseError::MissingKind),
+            Some(Value::String(tag)) => JointKind::from_str(tag)
+                .ok_or_else(|| JointParseError::UnknownKind { tag: tag.clone() })?,
+            Some(other) => {
+                return Err(JointParseError::KindNotAString {
+                    got: other.kind_name(),
+                });
+            }
+        };
+        let fields = Fields { map, kind };
+        let origin = fields.origin()?;
+        Ok(match kind {
+            JointKind::Prismatic => Joint::Prismatic {
+                axis: fields.axis(JointField::Axis)?,
+                range: fields.range(JointField::Range, DimensionVector::LENGTH)?,
+                origin,
+            },
+            JointKind::Revolute => Joint::Revolute {
+                axis: fields.axis(JointField::Axis)?,
+                range: fields.range(JointField::Range, DimensionVector::ANGLE)?,
+                origin,
+            },
+            JointKind::Coupling => {
+                let parent = Joint::from_value(fields.get(JointField::Parent)?)
+                    .map_err(|e| JointParseError::Parent(Box::new(e)))?;
+                let motion_dimension = match parent.kind() {
+                    JointKind::Prismatic => DimensionVector::LENGTH,
+                    JointKind::Revolute => DimensionVector::ANGLE,
+                    other => return Err(JointParseError::ParentNotSingleDof { parent: other }),
+                };
+                Joint::Coupling {
+                    parent: Box::new(parent),
+                    ratio: fields.finite_real(JointField::Ratio)?,
+                    offset: fields.finite_scalar(JointField::Offset, motion_dimension)?,
+                    origin,
+                }
+            }
+            JointKind::Fixed => Joint::Fixed { origin },
+            JointKind::Cylindrical => Joint::Cylindrical {
+                axis: fields.axis(JointField::Axis)?,
+                translation: fields.range(JointField::TranslationRange, DimensionVector::LENGTH)?,
+                rotation: fields.range(JointField::RotationRange, DimensionVector::ANGLE)?,
+                origin,
+            },
+            JointKind::Planar => {
+                let axis_x = fields.axis(JointField::AxisX)?;
+                let axis_y = fields.axis(JointField::AxisY)?;
+                let [ux, uy, uz] = axis_x.components();
+                let [vx, vy, vz] = axis_y.components();
+                let dot = ux * vx + uy * vy + uz * vz;
+                if dot.abs() >= PERPENDICULAR_TOLERANCE {
+                    return Err(JointParseError::AxesNotPerpendicular { dot });
+                }
+                Joint::Planar {
+                    axis_x,
+                    axis_y,
+                    range_x: fields.range(JointField::RangeX, DimensionVector::LENGTH)?,
+                    range_y: fields.range(JointField::RangeY, DimensionVector::LENGTH)?,
+                    range_theta: fields.range(JointField::RangeTheta, DimensionVector::ANGLE)?,
+                    origin,
+                }
+            }
+            JointKind::Spherical => Joint::Spherical {
+                range_angle: fields.range(JointField::RangeAngle, DimensionVector::ANGLE)?,
+                origin,
+            },
+        })
+    }
+
+    pub(crate) fn kind(&self) -> JointKind {
+        match self {
+            Joint::Prismatic { .. } => JointKind::Prismatic,
+            Joint::Revolute { .. } => JointKind::Revolute,
+            Joint::Coupling { .. } => JointKind::Coupling,
+            Joint::Fixed { .. } => JointKind::Fixed,
+            Joint::Cylindrical { .. } => JointKind::Cylindrical,
+            Joint::Planar { .. } => JointKind::Planar,
+            Joint::Spherical { .. } => JointKind::Spherical,
+        }
+    }
+}
+
+/// The fields of one joint Map, read on behalf of its `kind` so every error
+/// names the kind it was parsing.
+struct Fields<'a> {
+    map: &'a BTreeMap<Value, Value>,
+    kind: JointKind,
+}
+
+impl<'a> Fields<'a> {
+    fn get(&self, field: JointField) -> Result<&'a Value, JointParseError> {
+        self.map
+            .get(&Value::String(field.key().to_string()))
+            .ok_or(JointParseError::MissingField {
+                kind: self.kind,
+                field,
+            })
+    }
+
+    fn wrong_shape(&self, field: JointField, expected: FieldShape, got: &Value) -> JointParseError {
+        JointParseError::WrongShape {
+            kind: self.kind,
+            field,
+            expected,
+            got: got.kind_name(),
+        }
+    }
+
+    fn axis(&self, field: JointField) -> Result<UnitVec3, JointParseError> {
+        let value = self.get(field)?;
+        decode_direction(value).map_err(|_| self.wrong_shape(field, FieldShape::Direction, value))
+    }
+
+    /// A range with both bounds in `dimension`; finiteness is the consumer's
+    /// concern (a midpoint seed needs it, a stored limit does not).
+    fn range(
+        &self,
+        field: JointField,
+        dimension: DimensionVector,
+    ) -> Result<Range<f64>, JointParseError> {
+        match self.get(field)? {
+            Value::Range {
+                lower: Some(lo),
+                upper: Some(hi),
+                ..
+            } => Ok(self.bound(field, lo, dimension)?..self.bound(field, hi, dimension)?),
+            Value::Range { .. } => Err(JointParseError::UnboundedRange {
+                kind: self.kind,
+                field,
+            }),
+            other => Err(self.wrong_shape(field, FieldShape::Range, other)),
+        }
+    }
+
+    fn bound(
+        &self,
+        field: JointField,
+        bound: &Value,
+        dimension: DimensionVector,
+    ) -> Result<f64, JointParseError> {
+        match bound {
+            Value::Scalar {
+                si_value,
+                dimension: got,
+            } if *got == dimension => Ok(*si_value),
+            other if other.dimension() != dimension => Err(JointParseError::WrongDimension {
+                kind: self.kind,
+                field,
+                expected: dimension,
+                got: other.dimension(),
+            }),
+            other => Err(self.wrong_shape(field, FieldShape::Scalar, other)),
+        }
+    }
+
+    fn finite_real(&self, field: JointField) -> Result<f64, JointParseError> {
+        match self.get(field)? {
+            Value::Real(r) => self.finite(field, *r),
+            other => Err(self.wrong_shape(field, FieldShape::Real, other)),
+        }
+    }
+
+    fn finite_scalar(
+        &self,
+        field: JointField,
+        dimension: DimensionVector,
+    ) -> Result<f64, JointParseError> {
+        match self.get(field)? {
+            Value::Scalar {
+                si_value,
+                dimension: got,
+            } if *got == dimension => self.finite(field, *si_value),
+            Value::Scalar { dimension: got, .. } => Err(JointParseError::WrongDimension {
+                kind: self.kind,
+                field,
+                expected: dimension,
+                got: *got,
+            }),
+            other => Err(self.wrong_shape(field, FieldShape::Scalar, other)),
+        }
+    }
+
+    fn finite(&self, field: JointField, value: f64) -> Result<f64, JointParseError> {
+        if value.is_finite() {
+            Ok(value)
+        } else {
+            Err(JointParseError::NonFinite {
+                kind: self.kind,
+                field,
+                value,
+            })
+        }
+    }
+
+    /// The `origin` Transform, when present: a finite, normalizable rotation and
+    /// three finite LENGTH translation components, so composing it before the
+    /// joint's motion cannot fail.
+    fn origin(&self) -> Result<Option<Value>, JointParseError> {
+        let Some(origin) = self
+            .map
+            .get(&Value::String(JointField::Origin.key().to_string()))
+        else {
+            return Ok(None);
+        };
+        let Value::Transform {
+            rotation,
+            translation,
+        } = origin
+        else {
+            return Err(self.wrong_shape(JointField::Origin, FieldShape::Transform, origin));
+        };
+        let rotation_ok = matches!(
+            rotation.as_ref(),
+            Value::Orientation { w, x, y, z } if normalize_quaternion(*w, *x, *y, *z).is_some()
+        );
+        if !rotation_ok {
+            return Err(JointParseError::OriginRotation { kind: self.kind });
+        }
+        let translation_ok = matches!(
+            translation.as_ref(),
+            Value::Vector(components) if read_length3(components).is_some()
+        );
+        if !translation_ok {
+            return Err(JointParseError::OriginTranslation { kind: self.kind });
+        }
+        Ok(Some(origin.clone()))
+    }
+}
+
+/// Validates `comps` as a 3-element slice of finite LENGTH [`Value::Scalar`]s and
+/// returns their SI values in metres.  Returns `None` on any mismatch.
+///
+/// Shared by the parsed origin's translation and both arms of the pivot lift in
+/// the parent module, so the LENGTH-and-finiteness discipline is defined once.
+pub(super) fn read_length3(comps: &[Value]) -> Option<[f64; 3]> {
+    if comps.len() != 3 {
+        return None;
+    }
+    let mut vals = [0.0f64; 3];
+    for (i, comp) in comps.iter().enumerate() {
+        match comp {
+            Value::Scalar {
+                si_value,
+                dimension,
+            } if *dimension == DimensionVector::LENGTH => {
+                if !si_value.is_finite() {
+                    return None;
+                }
+                vals[i] = *si_value;
+            }
+            _ => return None,
+        }
+    }
+    Some(vals)
+}
+
 #[cfg(test)]
 mod tests;
