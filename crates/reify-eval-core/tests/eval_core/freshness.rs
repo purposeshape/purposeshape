@@ -713,10 +713,13 @@ fn intermediate_answer_becomes_final_in_its_snapshot_and_descendants() {
         assert_eq!(told, Answer::Final(Outcome::of(fresh[0])));
     }
     assert_eq!(core.counters().body_runs(Recalling::ID), 1, "one run of x");
+    core.end(a);
+    core.end(b);
 
     let s2 = toy::edited(&s1, [toy::named("n", 300_i64)]);
     faults.arm(1);
     let c = core.evaluate(&s2, toy::demand([&r]), Budget::unlimited());
+    assert_eq!(core.turn(), Turn::SectionsRunning(1));
     keeper.let_one_through();
     core.run();
     let events = core.take_events();
@@ -738,7 +741,5 @@ fn intermediate_answer_becomes_final_in_its_snapshot_and_descendants() {
         vec![(x, Some(420))],
         "previous gives the last final"
     );
-    for request in [a, b, c] {
-        core.end(request);
-    }
+    core.end(c);
 }
