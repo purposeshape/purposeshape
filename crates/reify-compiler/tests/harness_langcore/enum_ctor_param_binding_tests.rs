@@ -76,6 +76,8 @@ use reify_test_support::{
     make_engine, parse_and_compile_with_stdlib,
 };
 
+use crate::cell_type_lookup::member_cell_type;
+
 /// The committed PRD fixture: `enum Fit` + `structure def Hole { param fit: Fit }`
 /// + `Hole(fit: Fit.Close, nominal: 4mm)`. Landed by dep #5433.
 const FIXTURE: &str = include_str!("../../../../tests/prd-gate/fixtures/member_enum_ctor.ri");
@@ -87,40 +89,10 @@ const FIXTURE: &str = include_str!("../../../../tests/prd-gate/fixtures/member_e
 const PAYLOAD_FIXTURE: &str =
     include_str!("../../../../tests/prd-gate/fixtures/shadow_payload_binder.ri");
 
-/// The lowered `cell_type` of `<template>.<member>`, or a panic naming what was
-/// actually available (a silently-renamed template/member would otherwise make
-/// an assertion vacuous).
-fn param_cell_type(module: &CompiledModule, template: &str, member: &str) -> Type {
-    let tpl = module
-        .templates
-        .iter()
-        .find(|t| t.name == template)
-        .unwrap_or_else(|| {
-            panic!(
-                "template {template:?} not found; available: {:?}",
-                module.templates.iter().map(|t| &t.name).collect::<Vec<_>>()
-            )
-        });
-    tpl.value_cells
-        .iter()
-        .find(|vc| vc.id.member == member)
-        .unwrap_or_else(|| {
-            panic!(
-                "{template}.{member} not found; available: {:?}",
-                tpl.value_cells
-                    .iter()
-                    .map(|vc| &vc.id.member)
-                    .collect::<Vec<_>>()
-            )
-        })
-        .cell_type
-        .clone()
-}
-
 /// The RESOLVED type of `<enum_name>.<variant>`'s named payload field `<field>`,
 /// or a panic naming what WAS available at whichever level missed.
 ///
-/// Mirrors [`param_cell_type`]'s idiom one level deeper (`EnumDef` →
+/// Mirrors [`member_cell_type`]'s idiom one level deeper (`EnumDef` →
 /// `EnumVariantDef` → `VariantPayload::Named`) and for the same reason: a
 /// silently renamed enum, variant or field must surface as a named panic rather
 /// than making the caller's `assert_eq!` vacuous. A `VariantPayload::Unit` where
@@ -186,7 +158,7 @@ fn variant_payload_field_type(
 #[test]
 fn enum_ctor_param_lowers_to_enum_type() {
     let module = compile_source_with_stdlib(FIXTURE);
-    let fit = param_cell_type(&module, "Hole", "fit");
+    let fit = member_cell_type(&module, "Hole", "fit");
     assert_eq!(
         fit,
         Type::Enum("Fit".to_string()),
@@ -379,7 +351,7 @@ structure def Consumer {
 }
 "#;
     let module = compile_source_with_stdlib(SOURCE);
-    let t = param_cell_type(&module, "Consumer", "t");
+    let t = member_cell_type(&module, "Consumer", "t");
     assert_eq!(
         t,
         Type::StructureRef("ThreadSystem".to_string()),
@@ -401,7 +373,7 @@ structure def Consumer {
 }
 "#;
     let module = compile_source_with_stdlib(SOURCE);
-    let f = param_cell_type(&module, "Consumer", "f");
+    let f = member_cell_type(&module, "Consumer", "f");
     assert_eq!(
         f,
         Type::StructureRef("Fit".to_string()),
@@ -431,7 +403,7 @@ structure def Consumer {
 }
 "#;
     let module = compile_source_with_stdlib(SOURCE);
-    let f = param_cell_type(&module, "Consumer", "f");
+    let f = member_cell_type(&module, "Consumer", "f");
     assert_eq!(
         f,
         Type::StructureRef("Fit".to_string()),
@@ -447,7 +419,10 @@ structure def Consumer {
 /// applied `Fit<Length>` keeps its args as `Type::Applied`.
 ///
 /// The applied form compiles in a module of its own: the exact diagnostic
-/// count belongs to the bare use, which is what the ruling decides.
+/// count belongs to the bare use, which is what the ruling decides. The applied
+/// form is not clean today: it also draws a spurious TypeArgArity Error
+/// ("expected 0, got 1") checked against the prelude structure `Fit`, a defect
+/// owned by #11977, which can then assert zero diagnostics here.
 #[test]
 fn generic_local_enum_shadows_prelude_structure() {
     const BARE: &str = r#"
@@ -488,7 +463,7 @@ structure def Consumer {
         arity.message.contains(ARITY),
         "the one diagnostic must be the §3.9.2 arity error; got: {arity:?}"
     );
-    let f = param_cell_type(&bare, "Consumer", "f");
+    let f = member_cell_type(&bare, "Consumer", "f");
     assert_eq!(
         f,
         Type::Enum("Fit".to_string()),
@@ -498,7 +473,7 @@ structure def Consumer {
     );
 
     let applied = compile_source_with_stdlib(APPLIED);
-    let g = param_cell_type(&applied, "Consumer", "g");
+    let g = member_cell_type(&applied, "Consumer", "g");
     assert_eq!(
         g,
         Type::Applied {
@@ -645,7 +620,7 @@ structure def Box {
 }
 "#;
     let module = compile_source_with_stdlib(SHADOWED);
-    let xs = param_cell_type(&module, "Box", "xs");
+    let xs = member_cell_type(&module, "Box", "xs");
     assert_eq!(
         xs,
         Type::List(Box::new(Type::Enum("Fit".to_string()))),
@@ -670,7 +645,7 @@ structure def Box {
 }
 "#;
     let module = compile_source_with_stdlib(LOCAL_STRUCTURE);
-    let xs = param_cell_type(&module, "Box", "xs");
+    let xs = member_cell_type(&module, "Box", "xs");
     assert_eq!(
         xs,
         Type::List(Box::new(Type::StructureRef("Fit".to_string()))),
@@ -725,7 +700,7 @@ structure def C : HasFit {
     // Pin the DIRECTION of agreement: both sides must be the ENUM, not both
     // left at StructureRef (which would also produce zero errors while silently
     // reverting #5429's root claim).
-    let f = param_cell_type(&module, "C", "f");
+    let f = member_cell_type(&module, "C", "f");
     assert_eq!(
         f,
         Type::Enum("Fit".to_string()),
@@ -765,7 +740,7 @@ structure def Consumer {
         errors.iter().map(|d| &d.message).collect::<Vec<_>>()
     );
 
-    let f = param_cell_type(&module, "Consumer", "f");
+    let f = member_cell_type(&module, "Consumer", "f");
     assert_eq!(
         f,
         Type::Enum("Fit".to_string()),
@@ -794,7 +769,7 @@ enum DeclKind {
 
 /// The lowered `type_params` of the `kind` declaration called `name`, or a panic
 /// naming the declarations of that kind that WERE available (mirrors
-/// [`param_cell_type`]'s idiom). A function goes through [`get_function_in`],
+/// [`member_cell_type`]'s idiom). A function goes through [`get_function_in`],
 /// which also rejects an overloaded name.
 fn type_params_of(module: &CompiledModule, kind: DeclKind, name: &str) -> Vec<TypeParam> {
     fn find<T>(
@@ -992,7 +967,7 @@ structure def S {
         &module,
         &["no matching overload", "requires structure type"],
     );
-    let a = param_cell_type(&module, "S", "a");
+    let a = member_cell_type(&module, "S", "a");
     assert_eq!(
         a,
         Type::Enum("Fit".to_string()),
@@ -1021,7 +996,7 @@ structure def S {
 "#;
     let module = compile_source_with_stdlib(SOURCE);
     assert_binds_cleanly(&module, &["expects type Fit", "no matching overload"]);
-    let h = param_cell_type(&module, "S", "h");
+    let h = member_cell_type(&module, "S", "h");
     assert_eq!(
         h,
         Type::Applied {
@@ -1092,7 +1067,7 @@ structure def S {
         .flat_map(|(label, source, member, expected)| {
             let module = compile_source_with_stdlib(source);
             let mut problems = binding_problems(&module, &needles);
-            let got = param_cell_type(&module, "S", member);
+            let got = member_cell_type(&module, "S", member);
             if got != *expected {
                 problems.push(format!("S.{member}: expected {expected:?}, got {got:?}"));
             }
@@ -1237,7 +1212,7 @@ structure def D {
 "#;
     let module = compile_source_with_stdlib(SOURCE);
     assert_binds_cleanly(&module, &[]);
-    let p = param_cell_type(&module, "D", "p");
+    let p = member_cell_type(&module, "D", "p");
     assert_eq!(
         p,
         Type::Applied {

@@ -25,6 +25,8 @@ use reify_core::{Diagnostic, DiagnosticCode, Severity, Type};
 use reify_test_support::strict_compile::compile_entry_source;
 use reify_test_support::{compile_source_named, compile_source_with_prelude};
 
+use crate::cell_type_lookup::member_cell_type;
+
 const REDECLARED: &str =
     include_str!("../../../../tests/prd-gate/fixtures/shadow_oblig_redeclared.ri");
 const REQUIRED: &str = include_str!("../../../../tests/prd-gate/fixtures/shadow_oblig_required.ri");
@@ -58,7 +60,7 @@ fn obligation_errors(diagnostics: &[Diagnostic]) -> Vec<&Diagnostic> {
 
 /// The module's single Error, which must be the obligation Error; a panic
 /// naming every Error otherwise.
-fn sole_obligation_error(module: &CompiledModule) -> &Diagnostic {
+fn only_error_is_obligation(module: &CompiledModule) -> &Diagnostic {
     let errors = errors(&module.diagnostics);
     assert_eq!(
         errors.len(),
@@ -75,8 +77,9 @@ fn sole_obligation_error(module: &CompiledModule) -> &Diagnostic {
 }
 
 /// The module's single diagnostic carrying the obligation code; a panic
-/// naming every diagnostic otherwise.
-fn the_obligation_error(module: &CompiledModule) -> &Diagnostic {
+/// naming every diagnostic otherwise. Other Errors may sit beside it, unlike
+/// [`only_error_is_obligation`].
+fn single_obligation_diagnostic(module: &CompiledModule) -> &Diagnostic {
     let obligations = obligation_errors(&module.diagnostics);
     assert_eq!(
         obligations.len(),
@@ -92,7 +95,7 @@ fn the_obligation_error(module: &CompiledModule) -> &Diagnostic {
 fn assert_obligation_shape(module: &CompiledModule, source: &str, words: &[&str], enum_decl: &str) {
     assert_obligation_error_shape(
         module,
-        sole_obligation_error(module),
+        only_error_is_obligation(module),
         source,
         words,
         enum_decl,
@@ -144,35 +147,6 @@ fn assert_obligation_error_shape(
         mismatches.is_empty(),
         "the generic mismatch must not co-fire; got: {mismatches:?}"
     );
-}
-
-/// `<template>.<member>`'s lowered `cell_type`, or a panic naming what the
-/// module does have.
-fn member_cell_type(module: &CompiledModule, template: &str, member: &str) -> Type {
-    let tpl = module
-        .templates
-        .iter()
-        .find(|t| t.name == template)
-        .unwrap_or_else(|| {
-            panic!(
-                "template {template:?} not found; available: {:?}",
-                module.templates.iter().map(|t| &t.name).collect::<Vec<_>>()
-            )
-        });
-    tpl.value_cells
-        .iter()
-        .find(|vc| vc.id.member == member)
-        .unwrap_or_else(|| {
-            panic!(
-                "{template}.{member} not found; available: {:?}",
-                tpl.value_cells
-                    .iter()
-                    .map(|vc| &vc.id.member)
-                    .collect::<Vec<_>>()
-            )
-        })
-        .cell_type
-        .clone()
 }
 
 /// Row 1: a REDECLARED defaulted obligation (the collision loop).
@@ -258,7 +232,9 @@ structure def Widget : Visual {
 
 /// OQ#2: a `sub` requirement compares structure NAMES and `Mount()` is ctor
 /// position, which still reaches the library structure (D7), so a shadowed
-/// name does not make a sub obligation unsatisfiable.
+/// name does not make a sub obligation unsatisfiable: the conformer compiles
+/// with no Error at all, which also keeps the code-filtered check from passing
+/// on a fixture that stopped reaching conformance.
 #[test]
 fn sub_obligation_is_not_an_obligation_collision() {
     const LIB: &str = r#"pub structure def Mount {
@@ -277,6 +253,11 @@ structure def S : HasMount {
 "#;
     let lib = compile_source_named(LIB, "parts_lib");
     let module = compile_source_with_prelude(CONSUMER, &[lib]);
+    let errors = errors(&module.diagnostics);
+    assert!(
+        errors.is_empty(),
+        "the sub requirement must be met with no Error; got: {errors:?}"
+    );
     let obligations = obligation_errors(&module.diagnostics);
     assert!(
         obligations.is_empty(),
@@ -299,8 +280,8 @@ fn omitted_defaulted_obligation_emits_the_same_error_as_redeclared() {
     );
     let redeclared = strict("shadow_oblig_redeclared", REDECLARED);
     assert_eq!(
-        sole_obligation_error(&omitted).message,
-        sole_obligation_error(&redeclared).message,
+        only_error_is_obligation(&omitted).message,
+        only_error_is_obligation(&redeclared).message,
         "omitting the member and writing it out must draw the same Error"
     );
 }
@@ -321,7 +302,7 @@ structure def ImportedBlock : Input {
 }
 "#;
     let module = strict("shadow_missing", SOURCE);
-    let error = sole_obligation_error(&module);
+    let error = only_error_is_obligation(&module);
     for word in ["'Input'", "'provenance'"] {
         assert!(
             error.message.contains(word),
@@ -442,7 +423,10 @@ fn generic_shadowing_enum_omitted_obligation_emits_the_obligation_error() {
 
 /// An APPLIED explicit member, `Appearance<Length>`, lowers to `Type::Applied`,
 /// which never meets a structure obligation, so it draws the obligation Error
-/// and is not routed to the bare-name arity check.
+/// and is not routed to the bare-name arity check. Only the obligation
+/// diagnostic is counted: the applied annotation also draws a spurious
+/// TypeArgArity Error checked against the prelude structure, a defect owned by
+/// #11977, which can then use [`assert_obligation_shape`].
 #[test]
 fn generic_shadowing_enum_applied_member_emits_the_obligation_error() {
     let (source, module) = generic_shadow(
@@ -451,7 +435,7 @@ fn generic_shadowing_enum_applied_member_emits_the_obligation_error() {
     );
     assert_obligation_error_shape(
         &module,
-        the_obligation_error(&module),
+        single_obligation_diagnostic(&module),
         &source,
         &VISUAL_OBLIGATION_WORDS,
         "enum Appearance",
@@ -471,7 +455,8 @@ fn generic_shadowing_enum_applied_member_emits_the_obligation_error() {
 /// annotation's own §3.9.2 arity Error and the conformance obligation Error.
 /// Both are true, and renaming the enum fixes both. Errors are counted by
 /// message, since conformance re-resolves a member's annotation and repeats
-/// that annotation's arity Error.
+/// that annotation's arity Error, a defect owned by #11978, which can then
+/// count Errors directly.
 #[test]
 fn generic_shadowing_enum_bare_member_reports_arity_and_obligation() {
     let (_, module) = generic_shadow("shadow_generic_bare", "param appearance : Appearance");
@@ -491,7 +476,7 @@ fn generic_shadowing_enum_bare_member_reports_arity_and_obligation() {
         1,
         "exactly one §3.9.2 arity Error expected; got: {errors:?}"
     );
-    the_obligation_error(&module);
+    single_obligation_diagnostic(&module);
     let mismatches = with_code(
         &module.diagnostics,
         DiagnosticCode::TypeMismatchForTraitMember,
