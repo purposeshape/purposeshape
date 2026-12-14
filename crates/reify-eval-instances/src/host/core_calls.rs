@@ -4,7 +4,7 @@
 //! file and `core_seam` only.
 //!
 //! What each helper promises:
-//! - `new`: a core built with every kind of this crate;
+//! - `new`: a core built with every kind of this crate, in plain mode;
 //! - `with_kind`, in tests only: a core built with every kind `new`
 //!   registers, plus one kind a test defines, counted as they are (first
 //!   used by scenario G3, #10652);

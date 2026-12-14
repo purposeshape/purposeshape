@@ -159,19 +159,19 @@ impl Host {
     }
 
     /// How many bodies each kind has run on this host so far.
-    // G-allow: a measurement of the host's core; read by scenario_h6 and tests/instance_cost, and by φ (#10665)
+    // G-allow: a measurement of the host's core; read by scenario_h6, tests/instance_cost and the corpus runner's an_edited_default_re_runs_only_the_cells_that_read_it
     pub fn body_runs(&self) -> BodyRuns {
         self.on_core.body_runs()
     }
 
     /// Every counter the host's core has counted so far.
-    // G-allow: a measurement of the host's core; read by tests/instance_cost, and by φ (#10665)
+    // G-allow: a measurement of the host's core; read by tests/instance_cost and the corpus runner's the_runners_cores_run_in_debug_mode
     pub fn counts(&self) -> CoreCounts {
         self.on_core.counts()
     }
 
     /// How many results the host's core's store holds now, of each kind.
-    // G-allow: a measurement of the host's core; read by tests/instance_cost, and by φ (#10665)
+    // G-allow: a measurement of the host's core; read by tests/instance_cost
     pub fn stored_results(&self) -> StoredResults {
         self.on_core.stored_results()
     }
