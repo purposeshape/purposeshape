@@ -4875,6 +4875,26 @@ pub enum DiagnosticCode {
     /// (illustrative, per `docs/prds/v0_6/data-carrying-enums.md` §11 Q1 —
     /// codes are tactical; this one is additive to the three illustrative codes).
     VariantDuplicateField,
+    /// Origin: `crates/reify-compiler/src/variant_construct.rs` — brace-form
+    ///          variant-head resolution under a binding annotation (task #8879).
+    /// Severity: `Error` (set at the construction site in the variant checker).
+    ///
+    /// Emitted when a brace-form variant construction `Variant { ... }` is the
+    /// value of a binding whose annotation names an enum that does not declare
+    /// the variant, e.g. `let p : A = W { x: 1mm }` where only `B` declares
+    /// `W`. The annotation decides the enum, so the construction is rejected
+    /// rather than silently building a different enum that happens to declare
+    /// the variant. The construction is poisoned, so the binding site reports
+    /// no second type mismatch.
+    /// Canonical message form:
+    /// `"variant '<variant>' is not declared by enum '<enum>', the binding's annotated type"`.
+    ///
+    /// See also: `VariantMissingField`, `VariantUnknownField`,
+    /// `VariantPayloadType`, and `VariantDuplicateField` (the construction
+    /// field-set / type checks, which run once the head has resolved).
+    ///
+    /// The PRD-prose mnemonic for this code is `E_VARIANT_NOT_IN_ANNOTATED_ENUM`.
+    VariantNotInAnnotatedEnum,
     /// Origin: `crates/reify-compiler/src/expr.rs` — named-field enum-variant
     ///          match pattern field-set check (task ε #3944).
     /// Severity: `Error` (set at the match-arm site in the pattern compiler).
