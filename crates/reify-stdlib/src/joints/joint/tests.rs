@@ -743,9 +743,15 @@ fn midpoint_is_each_range_midpoint_in_si() {
         (prismatic_x(), Some(JointValue::Scalar(-0.125))),
         (revolute_z(), Some(JointValue::Scalar(0.5))),
         (fixed(), None),
-        (planar_xy_joint(), Some(JointValue::Planar([0.5, 0.5, half_pi]))),
+        (
+            planar_xy_joint(),
+            Some(JointValue::Planar([0.5, 0.5, half_pi])),
+        ),
         (cylindrical_z_joint(), Some(JointValue::Cyl([0.5, half_pi]))),
-        (spherical_joint(), Some(JointValue::Sphere([1.0, 0.0, 0.0, 0.0]))),
+        (
+            spherical_joint(),
+            Some(JointValue::Sphere([1.0, 0.0, 0.0, 0.0])),
+        ),
     ];
     for (value, want) in cases {
         assert_eq!(parse(&value).midpoint(), want, "{value:?}");
@@ -755,7 +761,10 @@ fn midpoint_is_each_range_midpoint_in_si() {
 #[test]
 fn a_coupling_midpoint_is_its_parents_unscaled() {
     let coupling = couple(&[prismatic_x(), Value::Real(2.0), Value::length(0.01)]);
-    assert_eq!(parse(&coupling).midpoint(), Some(JointValue::Scalar(-0.125)));
+    assert_eq!(
+        parse(&coupling).midpoint(),
+        Some(JointValue::Scalar(-0.125))
+    );
 }
 
 #[test]
@@ -812,7 +821,9 @@ fn a_multi_dof_force_value_lists_one_component_per_dof() {
 
 #[test]
 fn a_fixed_force_value_with_no_tau_is_zero_force() {
-    let value = parse(&fixed()).force_value(&[]).expect("a fixed joint has no τ");
+    let value = parse(&fixed())
+        .force_value(&[])
+        .expect("a fixed joint has no τ");
     assert!(instance(&value, "ZeroForce").fields.is_empty());
 }
 

@@ -12,7 +12,7 @@ use reify_ir::{JointKind, UnitVec3, Value, decode_direction, quaternion_is_finit
 
 use crate::dynamics::spatial::SpatialVector6;
 use crate::geometry::compose_transforms;
-use crate::helpers::trig_input;
+use crate::helpers::{mint_registry_free_instance, trig_input};
 use crate::loop_closure::length_component;
 use crate::loop_closure_value::JointValue;
 use crate::orientation::normalize_quaternion;
@@ -553,12 +553,125 @@ impl Joint {
             })
             .collect()
     }
+
+    /// The midpoint of the joint's ranges in its motion-value shape: the cold
+    /// Newton seed. A coupling's is its parent's, unscaled, because its free
+    /// variable is the parent's motion; a spherical's is the identity, because
+    /// `range_angle` bounds the rotation's magnitude, not its direction. `None`
+    /// for a fixed joint, which has no free variable, and for a range with a
+    /// non-finite bound.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "consumed by μ #8840, the one resolver ladder")
+    )] // debt: task 8840
+    pub(crate) fn midpoint(&self) -> Option<JointValue> {
+        let mid = |range: &Range<f64>| {
+            (range.start.is_finite() && range.end.is_finite())
+                .then(|| (range.start + range.end) / 2.0)
+        };
+        let free_variable_owner = match self {
+            Joint::Coupling { parent, .. } => parent.as_ref(),
+            other => other,
+        };
+        match free_variable_owner {
+            Joint::Prismatic { range, .. } | Joint::Revolute { range, .. } => {
+                Some(JointValue::Scalar(mid(range)?))
+            }
+            // A parsed coupling's parent is never itself a coupling.
+            Joint::Coupling { .. } | Joint::Fixed { .. } => None,
+            Joint::Cylindrical {
+                translation,
+                rotation,
+                ..
+            } => Some(JointValue::Cyl([mid(translation)?, mid(rotation)?])),
+            Joint::Planar {
+                range_x,
+                range_y,
+                range_theta,
+                ..
+            } => Some(JointValue::Planar([
+                mid(range_x)?,
+                mid(range_y)?,
+                mid(range_theta)?,
+            ])),
+            Joint::Spherical { .. } => Some(JointValue::Sphere([1.0, 0.0, 0.0, 0.0])),
+        }
+    }
+
+    /// The generalized force `tau` (one entry per motion DOF) as the kind's
+    /// `JointForceValue` variant (stdlib dynamics.ri). A coupling's force acts
+    /// through its parent, so it has none of its own.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "consumed by σ #8847, dynamics on Joint")
+    )] // debt: task 8847
+    pub(crate) fn force_value(&self, tau: &[f64]) -> Result<Value, JointError> {
+        let kind = self.kind();
+        let shape = match self {
+            // TORQUE carries an Angle⁻¹ slot (N·m/rad), deliberately distinct
+            // from ENERGY, so it is never minted as a FORCE·LENGTH product.
+            Joint::Revolute { .. } => {
+                ForceShape::Magnitude("ScalarTorque", DimensionVector::TORQUE)
+            }
+            Joint::Prismatic { .. } => ForceShape::Magnitude("ScalarForce", DimensionVector::FORCE),
+            Joint::Cylindrical { .. } => ForceShape::Components("CylForce"),
+            Joint::Planar { .. } => ForceShape::Components("PlanarForce"),
+            Joint::Spherical { .. } => ForceShape::Components("SphereForce"),
+            Joint::Fixed { .. } => ForceShape::Zero("ZeroForce"),
+            Joint::Coupling { .. } => {
+                return Err(JointError::Unsupported {
+                    kind,
+                    operation: JointOperation::ForceValue,
+                });
+            }
+        };
+        let expected = kind.motion_dof();
+        if tau.len() != expected {
+            return Err(JointError::TauArity {
+                kind,
+                expected,
+                got: tau.len(),
+            });
+        }
+        let field = |name: &str, value: Value| vec![(name.to_string(), value)];
+        Ok(match shape {
+            ForceShape::Magnitude(type_name, dimension) => mint_registry_free_instance(
+                type_name,
+                field(
+                    "magnitude",
+                    Value::Scalar {
+                        si_value: tau[0],
+                        dimension,
+                    },
+                ),
+            ),
+            ForceShape::Components(type_name) => mint_registry_free_instance(
+                type_name,
+                field(
+                    "components",
+                    Value::List(tau.iter().map(|&t| Value::Real(t)).collect()),
+                ),
+            ),
+            ForceShape::Zero(type_name) => mint_registry_free_instance(type_name, Vec::new()),
+        })
+    }
+}
+
+/// How a kind's `JointForceValue` variant carries its generalized force.
+enum ForceShape {
+    /// The single τ as a dimensioned `magnitude` Scalar.
+    Magnitude(&'static str, DimensionVector),
+    /// One dimensionless `components` cell per motion DOF.
+    Components(&'static str),
+    /// No τ at all.
+    Zero(&'static str),
 }
 
 /// The operation a joint kind does not support.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum JointOperation {
     MotionSubspace,
+    ForceValue,
 }
 
 /// Why a joint operation failed.
@@ -586,6 +699,12 @@ pub(crate) enum JointError {
     /// The motion produced a non-finite or degenerate result.
     NonFinite {
         kind: JointKind,
+    },
+    /// A generalized force whose length is not the joint's motion DOF.
+    TauArity {
+        kind: JointKind,
+        expected: usize,
+        got: usize,
     },
 }
 
@@ -616,6 +735,15 @@ impl fmt::Display for JointError {
             JointError::NonFinite { kind } => {
                 write!(f, "{} joint motion is not finite", kind.as_str())
             }
+            JointError::TauArity {
+                kind,
+                expected,
+                got,
+            } => write!(
+                f,
+                "{} joint takes {expected} generalized force components, got {got}",
+                kind.as_str()
+            ),
         }
     }
 }
