@@ -1,17 +1,27 @@
 //! Compiler signatures for the geometric-relation vocabulary (geometric-
 //! relations γ, task 4383) — the §7.3/§9 relation contract.
 //!
-//! Holds the single source of truth for the **pure** relation builtin name
-//! family ([`RELATION_FN_NAMES`]), the name-only classification predicate
-//! ([`is_relation_typed_fn`]), the arg-aware name→`Type::Relation` resolver
-//! ([`relation_fn_result_type`]), the ΔDOF (degree-of-freedom-removal)
-//! inference ([`relation_delta_dof`]), and the hover/contract surfacing
-//! ([`relation_contract_string`]).
+//! The vocabulary is reify-builtins' Relation rows, one per
+//! [`RelationKind`]. Each row owns its relation's name, arity and result type;
+//! [`relation_sig`] adds the relation semantics the row does not carry: how its
+//! operands are policed and which slot holds a dimensioned metric. Codimension
+//! stays here as the ΔDOF tables ([`relation_delta_dof`],
+//! [`relation_delta_dof_kinds`]) until #6669 moves it.
 //!
-//! Mirrors the established name-keyed signature-family modules
-//! (`joint_signatures.rs`, `math_signatures.rs`): a `NAMES` slice as the single
-//! source of truth, an `is_*_typed_fn` predicate, a `*_result_type` resolver,
-//! and an in-module test suite with an independent `EXPECTED_NAMES` fixture.
+//! ## Two entry points
+//!
+//! - [`relation_call`] is the strict one: a call whose argument count a
+//!   Relation row admits. The ΔDOF tables and the hover contract
+//!   ([`relation_contract_for_call`]) resolve through it, and `expr.rs`'s
+//!   strict relation arm claims these calls ahead of the geometry-query and
+//!   datum-constructor arms, which own the arity-2 `angle`/`distance` and
+//!   `offset` forms.
+//! - [`relation_named`] is the argument-count-blind one. `expr.rs` consults it
+//!   only just before its first-arg fallback, so it sees a relation-name call
+//!   that no family claimed at its argc, and types and polices that call as
+//!   the relation it names.
+//!
+//! Both arms go through [`type_relation_call`].
 //!
 //! ## Relations are directives, not truths
 //!
@@ -20,16 +30,6 @@
 //! supplies the relate-solve (the geometry-query Phase-1 precedent). γ provides
 //! the type + vocabulary; the `relate`-block `Relation`-vs-`Bool` enforcement is
 //! δ's job, and the relate-solve / `ApplyTransform` placement is ζ's.
-//!
-//! ## `angle` / `distance` are arity-gated shared verbs
-//!
-//! `angle` and `distance` are NOT in [`RELATION_FN_NAMES`] — `units.rs`
-//! `GEOMETRY_QUERY_NAMES` already owns their arity-2 DERIVE forms
-//! (`angle`→Angle, `distance`→Scalar<Length>). Their arity-3 DRIVE forms
-//! (`angle(a, b, θ)` / `distance(a, b, δ)`) are relations: [`relation_fn_result_type`]
-//! claims them only at arity 3 and returns `None` at arity 2 so the call falls
-//! through to the geometry-query arm. The pure family stays disjoint from every
-//! sibling family (pinned by the `units.rs` disjointness test).
 
 use crate::datum_projection::DatumProjectionResolution;
 use reify_builtins::{BuiltinId, RelationKind};
@@ -1074,9 +1074,8 @@ mod tests {
         }
     }
 
-    /// The `offset` arity gate is consistent across the ΔDOF accounting arms too
-    /// (geometric-relations η, task 4387): at arity 2 (the construction-datum
-    /// form) BOTH `relation_delta_dof` and `relation_delta_dof_kinds` return
+    /// The `offset` row admits arity 3 only (geometric-relations η, task 4387),
+    /// so at arity 2 (the construction-datum form) BOTH `relation_delta_dof` and `relation_delta_dof_kinds` return
     /// `None` — offset/2 is not a relation and removes no DOF — while at arity 3
     /// (the DRIVE relation) they return `Some(3)` / `Some((2, 1))`.
     #[test]
