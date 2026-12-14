@@ -50,7 +50,7 @@ import subprocess
 import sys
 import tomllib
 from collections.abc import Iterable, Iterator, Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -496,19 +496,19 @@ def render(violation: Violation) -> str:
     )
 
 
-def render_warning(measure: UnitMeasure) -> str:
+def render_warning(unit_measure: UnitMeasure) -> str:
     return (
-        f"{PREFIX} WARN crate={_value(measure.crate)} unit={_value(measure.unit)} "
-        f"reason={Reason.APPROACHING_CAP.value} code_lines={measure.code_lines} cap={CAP_CODE_LINES}"
+        f"{PREFIX} WARN crate={_value(unit_measure.crate)} unit={_value(unit_measure.unit)} "
+        f"reason={Reason.APPROACHING_CAP.value} code_lines={unit_measure.code_lines} cap={CAP_CODE_LINES}"
     )
 
 
-def render_pass(measure: UnitMeasure) -> str:
-    breakdown = "".join(f" {key}={value}" for key, value in measure.breakdown())
+def render_pass(unit_measure: UnitMeasure) -> str:
+    breakdown = "".join(f" {key}={value}" for key, value in unit_measure.breakdown())
     return (
-        f"{PREFIX} PASS crate={_value(measure.crate)} unit={_value(measure.unit)} "
-        f"code_lines={measure.code_lines} cap={CAP_CODE_LINES}{breakdown} "
-        f"headroom={CAP_CODE_LINES - measure.code_lines}"
+        f"{PREFIX} PASS crate={_value(unit_measure.crate)} unit={_value(unit_measure.unit)} "
+        f"code_lines={unit_measure.code_lines} cap={CAP_CODE_LINES}{breakdown} "
+        f"headroom={CAP_CODE_LINES - unit_measure.code_lines}"
     )
 
 
@@ -528,10 +528,10 @@ def input_error_report(error: InputError) -> Report:
 def emit(report: Report) -> None:
     for violation in report.violations:
         print(render(violation))
-    for measure in report.warnings:
-        print(render_warning(measure))
-    for measure in report.passes:
-        print(render_pass(measure))
+    for unit_measure in report.warnings:
+        print(render_warning(unit_measure))
+    for unit_measure in report.passes:
+        print(render_pass(unit_measure))
     print(render_summary(report))
     for reason in dict.fromkeys(violation.reason for violation in report.violations):
         if reason in HINTS:
@@ -871,14 +871,14 @@ def prove_fresh(root: Path, deps_dir: Path, unit: Unit, workspace_root: str) -> 
     return dep_info
 
 
-def undeclared_members(unit: Unit, dep_info: DepInfo, tracked: frozenset[str]) -> tuple[Violation, ...]:
-    """Every tracked .rs under the unit's directory that its fresh dep-info does not list."""
+def undeclared_members(unit: Unit, dep_info: DepInfo, tracked_rust: tuple[str, ...]) -> tuple[Violation, ...]:
+    """Every tracked .rs under the unit's directory that its fresh dep-info does not list, in tracked_rust's order."""
     listed = frozenset(dep_info.prerequisites)
     prefix = f"{unit.dir}/"
     return tuple(
         Violation(unit.crate, unit.name, path, Reason.UNDECLARED_MEMBER)
-        for path in sorted(tracked)
-        if path.startswith(prefix) and path.endswith(".rs") and path not in listed
+        for path in tracked_rust
+        if path.startswith(prefix) and path not in listed
     )
 
 
@@ -886,12 +886,13 @@ def dep_info_violations(
     proofs: Mapping[Unit, DepInfo | Violation], tracked: frozenset[str]
 ) -> tuple[Violation, ...]:
     """Each unit's freshness failure, or, for a fresh unit, its undeclared members."""
+    tracked_rust = tuple(sorted(path for path in tracked if path.endswith(".rs")))
     violations: list[Violation] = []
     for unit, proof in proofs.items():
         if isinstance(proof, Violation):
             violations.append(proof)
         else:
-            violations.extend(undeclared_members(unit, proof, tracked))
+            violations.extend(undeclared_members(unit, proof, tracked_rust))
     return tuple(violations)
 
 
@@ -936,25 +937,32 @@ def measure_units(root: Path, fresh: Mapping[Unit, DepInfo]) -> tuple[UnitMeasur
     return tuple(_unit_measure(unit, dep_info, code_lines) for unit, dep_info in fresh.items())
 
 
-def cap_violations(measures: Iterable[UnitMeasure], cap: int = CAP_CODE_LINES) -> tuple[Violation, ...]:
+def within_cap(unit_measure: UnitMeasure) -> bool:
+    return unit_measure.code_lines <= CAP_CODE_LINES
+
+
+def cap_violations(measures: Iterable[UnitMeasure]) -> tuple[Violation, ...]:
     return tuple(
         Violation(
-            measure.crate, measure.unit, measure.src_path, Reason.EXCEEDS_CAP,
-            (("code_lines", str(measure.code_lines)), ("cap", str(cap)), *measure.breakdown()),
+            unit_measure.crate, unit_measure.unit, unit_measure.src_path, Reason.EXCEEDS_CAP,
+            (("code_lines", str(unit_measure.code_lines)), ("cap", str(CAP_CODE_LINES)), *unit_measure.breakdown()),
         )
-        for measure in measures
-        if measure.code_lines > cap
+        for unit_measure in measures
+        if not within_cap(unit_measure)
     )
 
 
-def approaching_cap(measures: Iterable[UnitMeasure], cap: int = CAP_CODE_LINES) -> tuple[UnitMeasure, ...]:
+def approaching_cap(measures: Iterable[UnitMeasure]) -> tuple[UnitMeasure, ...]:
     """The units within the cap but at WARN_PCT of it or more: advisory, never a violation."""
     return tuple(
-        measure for measure in measures if cap * WARN_PCT <= measure.code_lines * 100 <= cap * 100
+        unit_measure for unit_measure in measures
+        if within_cap(unit_measure) and unit_measure.code_lines * 100 >= CAP_CODE_LINES * WARN_PCT
     )
 
 
-def measure(root: Path, target_dir: Path | None) -> Report:
+def dep_info_report(root: Path, target_dir: Path | None, *, with_passes: bool) -> Report:
+    """check-dep-info's verdicts: freshness, undeclared members, the cap and its WARN; with_passes adds
+    `measure`'s PASS read-out of every unit within the cap."""
     metadata = read_metadata(root)
     tracked = tracked_files(root)
     deps_dir = (target_dir or Path(metadata.target_directory)) / "debug" / "deps"
@@ -966,15 +974,11 @@ def measure(root: Path, target_dir: Path | None) -> Report:
         units=len(units),
         counts=(
             ("measured", len(measures)),
-            ("externals", sum(measure.external_files > 0 for measure in measures)),
+            ("externals", sum(unit_measure.external_files > 0 for unit_measure in measures)),
         ),
         warnings=approaching_cap(measures),
-        passes=tuple(measure for measure in measures if measure.code_lines <= CAP_CODE_LINES),
+        passes=tuple(filter(within_cap, measures)) if with_passes else (),
     )
-
-
-def check_dep_info(root: Path, target_dir: Path | None) -> Report:
-    return replace(measure(root, target_dir), passes=())
 
 
 def parse_args(argv: list[str]) -> argparse.Namespace:
@@ -1002,10 +1006,8 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
 def run(args: argparse.Namespace) -> Report:
     if args.command == "check":
         return check(args.root)
-    if args.command == "check-dep-info":
-        return check_dep_info(args.root, args.target_dir)
-    if args.command == "measure":
-        return measure(args.root, args.target_dir)
+    if args.command in ("check-dep-info", "measure"):
+        return dep_info_report(args.root, args.target_dir, with_passes=args.command == "measure")
     try:
         base = derive_base(args.root, args.base)
     except CannotDeriveDiff as error:

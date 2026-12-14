@@ -13,6 +13,7 @@ which lets the engine's HARNESS_LAYOUT lines through at column 0.
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -135,6 +136,20 @@ class EngineCase(unittest.TestCase):
 
     def fail_lines(self, result: subprocess.CompletedProcess) -> list[str]:
         return [line for line in result.stdout.splitlines() if line.startswith("HARNESS_LAYOUT FAIL ")]
+
+    def assert_unavailable(self, result, file: str | None = None) -> None:
+        """Exit 2 and one metadata-unavailable FAIL, naming `file` (as the engine shell-quotes it) when given."""
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assert_grammar(result)
+        fails = self.fail_lines(result)
+        self.assertEqual(len(fails), 1, result.stdout)
+        self.assertIn(" reason=metadata-unavailable ", fails[0])
+        if file is not None:
+            self.assertTrue(fails[0].startswith(unavailable_prefix(file)), fails[0])
+
+
+def unavailable_prefix(file: str) -> str:
+    return f"HARNESS_LAYOUT FAIL crate=- unit=- file={shlex.quote(file)} reason=metadata-unavailable "
 
 
 CONSOL_ENTRIES = (
@@ -563,10 +578,6 @@ class TestRegistration(EngineCase):
         self.assert_clean(self.registration(repo))
 
 
-def unavailable_prefix(file: str) -> str:
-    return f"HARNESS_LAYOUT FAIL crate=- unit=- file={file} reason=metadata-unavailable "
-
-
 class TestUnreadableInputs(EngineCase):
     """An input the engine cannot read exits 2 with one metadata-unavailable FAIL; nothing passes silently."""
 
@@ -576,15 +587,6 @@ class TestUnreadableInputs(EngineCase):
             {"consol": package_manifest("consol", autotests=False, tests=CONSOL_ENTRIES)},
             CONSOL_FILES,
         )
-
-    def assert_unavailable(self, result, file: str | None = None) -> None:
-        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
-        self.assert_grammar(result)
-        fails = self.fail_lines(result)
-        self.assertEqual(len(fails), 1, result.stdout)
-        self.assertIn(" reason=metadata-unavailable ", fails[0])
-        if file is not None:
-            self.assertTrue(fails[0].startswith(unavailable_prefix(file)), fails[0])
 
     def test_a_glob_workspace_member_is_unreadable(self):
         repo = self.fixture()
@@ -847,6 +849,20 @@ class TestDepInfo(DepInfoCase):
         write_dep_info(self.target(repo), "harness_a", UNIT_SOURCES)
         self.assert_clean(self.layout(repo))
 
+    def test_an_undecodable_dep_info_is_unreadable(self):
+        repo = self.fixture()
+        dep_info = write_dep_info(self.target(repo), "harness_a", UNIT_SOURCES)
+        with dep_info.open("ab") as appended:
+            appended.write(b"# \xff\xfe not UTF-8\n")
+        self.assert_unavailable(self.layout(repo), str(dep_info))
+
+    def test_a_member_the_lexer_cannot_balance_is_unreadable(self):
+        repo = self.fixture(files=((UNIT_MEMBER, "/* a block comment never closed\n"),))
+        write_dep_info(self.target(repo), "harness_a", UNIT_SOURCES)
+        result = self.layout(repo)
+        self.assert_unavailable(result, "rust lexer")
+        self.assertIn(f"/{UNIT_MEMBER}: lexer state unbalanced at EOF", self.fail_lines(result)[0])
+
 
 CAP = 12000
 CODE_LINE = "const _: u8 = 0;"
@@ -873,6 +889,12 @@ def near_cap_files(unit: str) -> tuple[tuple[str, str], ...]:
         ['const S: &str = r#"'], ["interior of a raw string"] * 6001, ['"#;'],
         ["// comment", "/// doc comment", CODE_LINE] * 6000, [CODE_LINE] * 5996,
     )
+    return ((f"consol/tests/{unit}/main.rs", "mod big;\n"), (f"consol/tests/{unit}/big.rs", big))
+
+
+def at_cap_files(unit: str) -> tuple[tuple[str, str], ...]:
+    """main.rs (`mod big;`) and big.rs: exactly CAP code lines."""
+    big = lines([CODE_LINE] * (CAP - 1))
     return ((f"consol/tests/{unit}/main.rs", "mod big;\n"), (f"consol/tests/{unit}/big.rs", big))
 
 
@@ -912,6 +934,26 @@ class TestCap(DepInfoCase):
         )
         self.assertEqual(summary_counts(result.stdout)["warnings"], 1, result.stdout)
         self.assertIn("[hint] exceeds-cap:", result.stderr)
+
+    def test_bt10_exactly_the_cap_is_within_it_with_no_headroom(self):
+        at = at_cap_files("harness_a")
+        repo = self.fixture(unit_files=at)
+        write_dep_info(self.target(repo), "harness_a", sources_of(at))
+        check = self.layout(repo)
+        self.assert_clean(check)
+        self.assertEqual(
+            verdicts(check, "WARN"),
+            [f"HARNESS_LAYOUT WARN crate=consol unit=harness_a reason=approaching-cap code_lines={CAP} cap={CAP}"],
+        )
+        measured = self.layout(repo, "measure")
+        self.assert_clean(measured)
+        self.assertEqual(
+            verdicts(measured, "PASS"),
+            [
+                f"HARNESS_LAYOUT PASS crate=consol unit=harness_a code_lines={CAP} cap={CAP} root_lines=1 "
+                f"module_lines={CAP - 1} module_files=1 external_lines=0 external_files=0 data_files=0 headroom=0"
+            ],
+        )
 
     def test_a_warning_never_gates(self):
         near = near_cap_files("harness_a")
