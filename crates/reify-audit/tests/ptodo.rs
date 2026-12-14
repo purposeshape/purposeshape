@@ -1576,7 +1576,7 @@ mod field_reads {
 // ζ inverse lane — resolve_inverse against a status census + corpus + MockGitOps
 // -----------------------------------------------------------------------
 //
-// These tests drive `ptodo::resolve_inverse` directly against an in-memory
+// These tests drive `ptodo::inverse::resolve_inverse` directly against an in-memory
 // status census and a corpus whose tasks carry `files`
 // (common::task_store), plus a `MockGitOps` with `set_last_commit_for_path`
 // canned answers. No filesystem, no on-disk repo. Pins PRD §9 scenarios
@@ -1611,7 +1611,7 @@ mod inverse {
 
         let tracked = tracked(&["crates/alive.rs"]);
 
-        let findings = reify_audit::ptodo::resolve_inverse(&statuses, &corpus, &git, &tracked);
+        let findings = reify_audit::ptodo::inverse::resolve_inverse(&statuses, &corpus, &git, &tracked);
 
         assert_eq!(
             findings.len(),
@@ -1677,7 +1677,7 @@ mod inverse {
         // The NEW path is tracked at HEAD; the cited (old) one is not.
         let tracked = tracked(&["crates/new/old.rs"]);
 
-        let findings = reify_audit::ptodo::resolve_inverse(&statuses, &corpus, &git, &tracked);
+        let findings = reify_audit::ptodo::inverse::resolve_inverse(&statuses, &corpus, &git, &tracked);
 
         assert_eq!(
             findings.len(),
@@ -1778,7 +1778,7 @@ mod inverse {
         // NEITHER path is tracked at HEAD.
         let tracked = tracked(&["crates/unrelated.rs"]);
 
-        let findings = reify_audit::ptodo::resolve_inverse(&statuses, &corpus, &git, &tracked);
+        let findings = reify_audit::ptodo::inverse::resolve_inverse(&statuses, &corpus, &git, &tracked);
 
         assert_eq!(
             findings.len(),
@@ -1814,7 +1814,7 @@ mod inverse {
 
         let tracked = tracked(&["crates/alive.rs"]);
 
-        let findings = reify_audit::ptodo::resolve_inverse(&statuses, &corpus, &git, &tracked);
+        let findings = reify_audit::ptodo::inverse::resolve_inverse(&statuses, &corpus, &git, &tracked);
 
         assert_eq!(
             findings.len(),
@@ -1865,7 +1865,7 @@ mod inverse {
 
         let tracked = tracked(&["crates/new/old.rs"]);
 
-        let findings = reify_audit::ptodo::resolve_inverse(&statuses, &corpus, &git, &tracked);
+        let findings = reify_audit::ptodo::inverse::resolve_inverse(&statuses, &corpus, &git, &tracked);
 
         assert_eq!(
             findings.len(),
@@ -1902,7 +1902,7 @@ mod inverse {
         let git = MockGitOps::new();
         let tracked = tracked(&["crates/existing.rs"]);
 
-        let findings = reify_audit::ptodo::resolve_inverse(&statuses, &corpus, &git, &tracked);
+        let findings = reify_audit::ptodo::inverse::resolve_inverse(&statuses, &corpus, &git, &tracked);
 
         assert!(
             findings.is_empty(),
@@ -1922,7 +1922,7 @@ mod inverse {
 
         let tracked = tracked(&["crates/alive.rs"]);
 
-        let findings = reify_audit::ptodo::resolve_inverse(&statuses, &corpus, &git, &tracked);
+        let findings = reify_audit::ptodo::inverse::resolve_inverse(&statuses, &corpus, &git, &tracked);
 
         assert!(
             findings.is_empty(),
@@ -1951,7 +1951,7 @@ mod inverse {
         // tracked contains a file UNDER the cited directory.
         let tracked = tracked(&["crates/x/tests/a.rs"]);
 
-        let findings = reify_audit::ptodo::resolve_inverse(&statuses, &corpus, &git, &tracked);
+        let findings = reify_audit::ptodo::inverse::resolve_inverse(&statuses, &corpus, &git, &tracked);
 
         assert!(
             findings.is_empty(),
@@ -1974,7 +1974,7 @@ mod inverse {
 
         let tracked = tracked(&["crates/something_else.rs"]);
 
-        let findings = reify_audit::ptodo::resolve_inverse(&statuses, &corpus, &git, &tracked);
+        let findings = reify_audit::ptodo::inverse::resolve_inverse(&statuses, &corpus, &git, &tracked);
 
         assert!(
             findings.is_empty(),
@@ -1991,7 +1991,7 @@ mod inverse {
         let git = MockGitOps::new();
         let tracked = tracked(&["crates/anything.rs"]);
 
-        let findings = reify_audit::ptodo::resolve_inverse(&statuses, &corpus, &git, &tracked);
+        let findings = reify_audit::ptodo::inverse::resolve_inverse(&statuses, &corpus, &git, &tracked);
 
         assert!(
             findings.is_empty(),
@@ -2014,7 +2014,7 @@ mod inverse {
 
         let tracked = tracked(&["crates/alive.rs"]);
 
-        let findings = reify_audit::ptodo::resolve_inverse(&statuses, &corpus, &git, &tracked);
+        let findings = reify_audit::ptodo::inverse::resolve_inverse(&statuses, &corpus, &git, &tracked);
 
         assert!(
             findings.is_empty(),
@@ -2060,7 +2060,7 @@ mod inverse {
         let git = MockGitOps::new();
         let tracked = tracked(&[SANCTIONED]);
 
-        let findings = reify_audit::ptodo::resolve_inverse(&statuses, &corpus, &git, &tracked);
+        let findings = reify_audit::ptodo::inverse::resolve_inverse(&statuses, &corpus, &git, &tracked);
 
         assert_eq!(findings.len(), 1, "exactly one finding; got {findings:?}");
         let f = &findings[0];
@@ -2103,7 +2103,7 @@ mod inverse {
         git.set_last_commit_for_path(DELETED_DEPRECATED, mock_commit("def456", "drop gone.ri"));
         let tracked = tracked(&[SANCTIONED]);
 
-        let findings = reify_audit::ptodo::resolve_inverse(&statuses, &corpus, &git, &tracked);
+        let findings = reify_audit::ptodo::inverse::resolve_inverse(&statuses, &corpus, &git, &tracked);
 
         let deprecated = Kind::PTodo(PtodoKind::TaskCitesDeprecatedDir);
         assert_eq!(
@@ -2125,7 +2125,7 @@ mod inverse {
         let git = MockGitOps::new();
         let tracked = tracked(&[DEPRECATED]);
 
-        let findings = reify_audit::ptodo::resolve_inverse(&statuses, &corpus, &git, &tracked);
+        let findings = reify_audit::ptodo::inverse::resolve_inverse(&statuses, &corpus, &git, &tracked);
 
         assert_eq!(
             kinds_and_cited_paths(&findings),
@@ -2142,7 +2142,7 @@ mod inverse {
         let git = MockGitOps::new();
         let tracked = tracked(&["crates/alive.rs"]);
 
-        let findings = reify_audit::ptodo::resolve_inverse(&statuses, &corpus, &git, &tracked);
+        let findings = reify_audit::ptodo::inverse::resolve_inverse(&statuses, &corpus, &git, &tracked);
 
         assert!(findings.is_empty(), "a sanctioned cite must pass; got {findings:?}");
     }
@@ -2157,7 +2157,7 @@ mod inverse {
         let git = MockGitOps::new();
         let tracked = tracked(&[SANCTIONED]);
 
-        let findings = reify_audit::ptodo::resolve_inverse(&statuses, &corpus, &git, &tracked);
+        let findings = reify_audit::ptodo::inverse::resolve_inverse(&statuses, &corpus, &git, &tracked);
 
         assert!(findings.is_empty(), "terminal tasks must not be reported; got {findings:?}");
     }
@@ -2173,7 +2173,7 @@ mod inverse {
         git.set_last_commit_for_path("crates/deleted.rs", mock_commit("abc123", "rm deleted.rs"));
         let tracked = tracked(&[SANCTIONED]);
 
-        let findings = reify_audit::ptodo::resolve_inverse(&statuses, &corpus, &git, &tracked);
+        let findings = reify_audit::ptodo::inverse::resolve_inverse(&statuses, &corpus, &git, &tracked);
 
         assert_eq!(
             kinds_and_cited_paths(&findings),
