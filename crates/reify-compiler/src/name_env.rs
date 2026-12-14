@@ -12,8 +12,8 @@
 //! local, a direct import's `pub` surface, every std module (D-5 by tier).
 
 use std::borrow::Borrow;
-use std::collections::HashMap;
 use std::collections::hash_map::Entry;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Debug;
 use std::hash::{Hash, Hasher};
 
@@ -690,6 +690,48 @@ impl<'a, D: Definition> Bindings<'a, D> {
             .map(|(key, i)| (key, winners[i].definition))
             .collect()
     }
+}
+
+/// The enums a bare type name means over a same-named template: a user enum —
+/// local, or an import's pub enum — wins a bare type name over a same-named
+/// template only from a strictly higher tier; a std enum never does. So a
+/// same-module template still beats a same-module enum, and std's
+/// `enum ThreadSystem` never retypes a user's own `structure def ThreadSystem`.
+/// Every template counts, whatever its visibility, since the resolver's
+/// structure names chain them all. Returned in [`bind_visible`] winner order.
+///
+/// Contract: `docs/prds/v0_6/enum-shadow-coherence.md` §5 C1;
+/// tiers: `docs/prds/v0_6/stdlib-namespace.md` §3.1.
+pub fn enums_shadowing_templates<'a>(
+    local_enums: &'a [EnumDef],
+    local_template_names: &HashSet<&str>,
+    prelude: &[&'a CompiledModule],
+) -> Vec<&'a EnumDef> {
+    let mut template_tiers: HashMap<&str, Tier> = local_template_names
+        .iter()
+        .map(|&name| (name, Tier::Local))
+        .collect();
+    for module in prelude {
+        let tier = module_tier(&module.path);
+        for template in &module.templates {
+            template_tiers
+                .entry(template.name.as_str())
+                .and_modify(|highest| *highest = (*highest).min(tier))
+                .or_insert(tier);
+        }
+    }
+    bind_visible::<EnumDef>(local_enums, prelude)
+        .winning_candidates()
+        .iter()
+        .filter(|candidate| {
+            let tier = candidate.origin.tier();
+            tier < Tier::Stdlib
+                && template_tiers
+                    .get(candidate.definition.name.as_str())
+                    .is_none_or(|&template_tier| tier < template_tier)
+        })
+        .map(|candidate| candidate.definition)
+        .collect()
 }
 
 /// The constructor view of the entity namespace: local templates of every

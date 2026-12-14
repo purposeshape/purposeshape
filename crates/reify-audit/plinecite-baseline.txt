@@ -63,7 +63,6 @@ crates/reify-compiler/src/builtin_signatures.rs :: ty.rs:432
 crates/reify-compiler/src/compile_builder/entities_phase.rs :: entity.rs:1175
 crates/reify-compiler/src/compile_builder/entities_phase.rs :: expr.rs:1530
 crates/reify-compiler/src/compile_builder/entities_phase.rs :: lib.rs:382
-crates/reify-compiler/src/compile_builder/enums_phase.rs :: stdlib/ports_mechanical.ri:35
 crates/reify-compiler/src/compile_builder/pre_pass.rs :: server.rs:196
 crates/reify-compiler/src/compile_builder/pre_pass.rs :: server.rs:283
 crates/reify-compiler/src/compile_builder/pre_pass.rs :: server.rs:379

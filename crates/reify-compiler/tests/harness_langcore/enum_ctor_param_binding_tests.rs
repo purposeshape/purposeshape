@@ -20,7 +20,7 @@
 //! * **RED before the #6394 hoist (the enum-variant PAYLOAD axis)** —
 //!   [`shadow_payload_field_lowers_to_enum_type`] and
 //!   [`shadow_payload_binder_fixture_has_no_errors`]. They were RED while the
-//!   `LocalEnumShadowScope` was installed after payload resolution: an
+//!   `EnumShadowScope` was installed after payload resolution: an
 //!   enum-variant payload field typed by the shadowed name lowered to
 //!   `Type::StructureRef("Fit")` while every param/let/fn/trait position lowered
 //!   to `Type::Enum("Fit")`, so passing that payload's `match` binder to a
@@ -35,6 +35,12 @@
 //!   section's conservation guards (green before AND after) keep `StructureRef`
 //!   where the shadow set does not apply, and keep a sibling type parameter
 //!   ahead of a same-named local enum.
+//! * **Imported user-module enums (#5969)** — the section of that name: two
+//!   RED rows (an imported `pub enum` shadows a std structure, in a param and
+//!   in a type-parameter default) and six guards, green before AND after.
+//!   Five fail against a fold admitting more than user enums from a strictly
+//!   higher tier; one fails against a generic set that misses an imported
+//!   generic enum (#6399).
 //! * **Characterization (green on main, must stay green)** —
 //!   [`enum_ctor_fixture_constraint_is_satisfied`] and
 //!   [`enum_ctor_fixture_binds_the_variant`]. PRD boundary row 9's
@@ -66,11 +72,17 @@
 //! purpose.** The plain `compile_source` / `eval_source` / `check_source` compile
 //! with an EMPTY prelude, where `Fit` is not a structure name at all and the bug
 //! does not reproduce — a test written on those is green before AND after the
-//! fix, pinning nothing.
+//! fix, pinning nothing. The one exception is [`compile_entry_importing`], which
+//! compiles a multi-module program; its entries import `std.tolerancing`
+//! explicitly wherever the std `Fit` structure must be in the prelude.
 
 use reify_compiler::CompiledModule;
+use reify_compiler::cfg::CfgSet;
+use reify_compiler::module_dag::ModuleResolver;
+use reify_compiler::program::{CompiledProgram, compile_program};
 use reify_core::{DiagnosticCode, Severity, Type};
-use reify_ir::{TypeParam, Value, VariantPayload};
+use reify_ir::{Satisfaction, TypeParam, Value, VariantPayload};
+use reify_test_support::mocks::MockConstraintChecker;
 use reify_test_support::{
     cell_value, check_source_with_stdlib, compile_source_with_stdlib, errors_only, get_function_in,
     make_engine, parse_and_compile_with_stdlib,
@@ -207,7 +219,7 @@ fn enum_ctor_emits_no_structure_ref_mismatch() {
 //
 // PRD `docs/prds/v0_6/enum-shadow-coherence.md` §2 R4 / §3 D1. Both were RED
 // before the #6394 hoist, when `resolve_enum_variant_payloads` ran outside the
-// `LocalEnumShadowScope`, leaving the payload position the one declared-type
+// `EnumShadowScope`, leaving the payload position the one declared-type
 // position in the module that did not see the shadow set.
 
 /// R4's root claim, pinned in the IR. `Boxed.B`'s payload field `f` must lower
@@ -230,7 +242,7 @@ fn shadow_payload_field_lowers_to_enum_type() {
         "`Boxed.B`'s payload field must lower through the SAME shadow set as \
          every param/let/fn/trait position; a `StructureRef` means payload \
          resolution did not see that set (ran outside the \
-         `LocalEnumShadowScope`); got {f:?}"
+         `EnumShadowScope`); got {f:?}"
     );
 }
 
@@ -561,8 +573,8 @@ enum Boxed { B { f: Fit } }
 /// field typed `Fit`.
 ///
 /// The payload-axis mirror of [`local_structure_wins_over_same_named_local_enum`]:
-/// `build_local_enum_shadow_set` subtracts the local structure/occurrence names,
-/// and that subtraction must hold on the newly-covered phase too.
+/// `build_enum_shadow_set` leaves out an enum a same-module structure/occurrence
+/// name outranks, and that must hold on the newly-covered phase too.
 #[test]
 fn local_structure_wins_over_same_named_local_enum_in_payload() {
     const SOURCE: &str = r#"
@@ -589,7 +601,7 @@ enum Boxed { B { f: Fit } }
 // ── Alias-position coherence (#6394 hoist, `phase_aliases`) ──────────────────
 //
 // A conservation guard, green before AND after the hoist, for `phase_aliases`,
-// which the #6394 hoist newly runs inside the `LocalEnumShadowScope`. Its alias
+// which the #6394 hoist newly runs inside the `EnumShadowScope`. Its alias
 // DFS reaches the shadow override through `resolve_parameterized_builtin_type`'s
 // inner-arg recursion, but with empty structure sets by design (see the
 // `aliases_phase` module doc), so a `List<Fit>` alias body is resolved at its use
@@ -1220,5 +1232,246 @@ structure def D {
             args: vec![Type::length(), Type::length()],
         },
         "`B = A` must name the sibling parameter `A`, not the local `enum A`; got {p:?}"
+    );
+}
+
+// ── Imported user-module enums (#5969) ───────────────────────────────────────
+//
+// A `pub enum` imported from another USER module shadows a same-named std
+// template exactly as a local enum does, but never a local or same-tier
+// imported template. These compile a real multi-module program through
+// `program::compile_program` (the `reify check` path) on a tempdir, because the
+// single-source `*_with_stdlib` helpers cannot express an import of a user
+// module. The entry imports `std.tolerancing` explicitly wherever the std
+// `structure def Fit` must be in its prelude.
+
+/// A user module declaring `pub enum Fit`.
+const PARTS_FIT: (&str, &str) = ("parts", "module parts\n\npub enum Fit { Close, Loose }\n");
+
+/// Compiles `main` as `<tempdir>/main.ri` beside each `(module_name, source)`
+/// unit, written to `<tempdir>/<module_name>.ri`.
+fn compile_entry_importing(units: &[(&str, &str)], main: &str) -> CompiledProgram {
+    let dir = tempfile::tempdir().expect("tempdir");
+    for (module_name, source) in units {
+        std::fs::write(dir.path().join(format!("{module_name}.ri")), source)
+            .unwrap_or_else(|e| panic!("write {module_name}.ri: {e}"));
+    }
+    compile_program(
+        &dir.path().join("main.ri"),
+        main,
+        &ModuleResolver::new(dir.path(), dir.path().join("stdlib")),
+        &CfgSet::default(),
+        &MockConstraintChecker::new().with_default(Satisfaction::Indeterminate),
+    )
+}
+
+/// RED before #5969: the imported `enum Fit` never entered the shadow set, so
+/// `param f: Fit` lowered to std.tolerancing's `structure def Fit` and the
+/// `Fit.Close` argument drew "requires structure type 'Fit'".
+#[test]
+fn imported_enum_shadows_an_imported_std_structure() {
+    const MAIN: &str = r#"module main
+
+import std.tolerancing
+import parts
+
+fn pick(f: Fit) -> Length {
+    match f {
+        Close => 1mm,
+        Loose => 2mm
+    }
+}
+
+structure def Consumer {
+    param f: Fit = Fit.Close
+    let d = pick(f)
+}
+"#;
+    let program = compile_entry_importing(&[PARTS_FIT], MAIN);
+    let entry = program.entry();
+    let f = member_cell_type(entry, "Consumer", "f");
+    assert_eq!(
+        f,
+        Type::Enum("Fit".to_string()),
+        "an imported `pub enum Fit` must win `param f: Fit` over the std \
+         `structure def Fit`; got {f:?}"
+    );
+    assert_binds_cleanly(entry, &["requires structure type", "no matching overload"]);
+}
+
+/// RED before #5969: a type-parameter default reads the shadow set, which
+/// held only local enums, so `<T = Fit>` naming an imported enum lowered to
+/// `Type::StructureRef`.
+#[test]
+fn type_param_default_naming_an_imported_enum_lowers_to_enum() {
+    const MAIN: &str = r#"module main
+
+import parts
+
+structure def Foo<T = Fit> {
+    param x : Length = 1mm
+}
+"#;
+    let program = compile_entry_importing(&[PARTS_FIT], MAIN);
+    let params = type_params_of(program.entry(), DeclKind::Structure, "Foo");
+    assert_eq!(
+        params[0].default,
+        Some(Type::Enum("Fit".to_string())),
+        "`<T = Fit>` must name the imported enum"
+    );
+}
+
+/// Guard: an imported GENERIC enum enters the generic set beside the shadow
+/// set, so `<T = Opt>` keeps the `StructureRef` fallback, as the local mirror
+/// `type_param_default_naming_generic_local_enum_keeps_structure_ref` does. It
+/// fails against a generic set drawn from the local enums alone, which would
+/// lower this default to the arity-free bare `Type::Enum` (#6399).
+#[test]
+fn type_param_default_naming_an_imported_generic_enum_keeps_structure_ref() {
+    const PARTS_OPT: (&str, &str) = (
+        "parts",
+        "module parts\n\npub enum Opt<U> { S { v: U }, N }\n",
+    );
+    const MAIN: &str = r#"module main
+
+import parts
+
+structure def Foo<T = Opt> {
+    param x : Length = 1mm
+}
+"#;
+    let program = compile_entry_importing(&[PARTS_OPT], MAIN);
+    let params = type_params_of(program.entry(), DeclKind::Structure, "Foo");
+    assert_eq!(
+        params[0].default,
+        Some(Type::StructureRef("Opt".to_string())),
+        "`<T = Opt>` naming an imported generic enum must keep the structure-ref fallback"
+    );
+}
+
+/// Guard: fails against a fold that lets an imported enum shadow a LOCAL
+/// structure. The entry does not import std.tolerancing, whose `Fit` would
+/// draw an unrelated D-2 shadowing error against the local structure.
+#[test]
+fn local_structure_wins_over_an_imported_enum() {
+    const MAIN: &str = r#"module main
+
+import parts
+
+structure def Fit {
+    param x: Length = 1mm
+}
+
+structure def Consumer {
+    param f: Fit
+}
+"#;
+    let program = compile_entry_importing(&[PARTS_FIT], MAIN);
+    let f = member_cell_type(program.entry(), "Consumer", "f");
+    assert_eq!(
+        f,
+        Type::StructureRef("Fit".to_string()),
+        "a local `structure def Fit` must beat an imported `enum Fit`; got {f:?}"
+    );
+}
+
+/// Guard: fails against a fold that lets an imported enum shadow a structure
+/// imported from a peer USER module (same tier: the structure wins).
+#[test]
+fn same_tier_imported_structure_wins_over_an_imported_enum() {
+    const GEARS_FIT: (&str, &str) = (
+        "gears",
+        "module gears\n\npub structure def Fit { param x: Length = 1mm }\n",
+    );
+    const MAIN: &str = r#"module main
+
+import parts
+import gears
+
+structure def Consumer {
+    param f: Fit
+}
+"#;
+    let program = compile_entry_importing(&[PARTS_FIT, GEARS_FIT], MAIN);
+    let f = member_cell_type(program.entry(), "Consumer", "f");
+    assert_eq!(
+        f,
+        Type::StructureRef("Fit".to_string()),
+        "a same-tier imported `structure def Fit` must beat an imported \
+         `enum Fit`; got {f:?}"
+    );
+}
+
+/// Guard: fails against a fold that admits an import's NON-pub enum, which a
+/// direct import does not expose (D-5).
+#[test]
+fn non_pub_imported_enum_does_not_shadow_a_std_structure() {
+    const HIDDEN_FIT: (&str, &str) = ("parts", "module parts\n\nenum Fit { Close }\n");
+    const MAIN: &str = r#"module main
+
+import std.tolerancing
+import parts
+
+structure def Consumer {
+    param f: Fit
+}
+"#;
+    let program = compile_entry_importing(&[HIDDEN_FIT], MAIN);
+    let f = member_cell_type(program.entry(), "Consumer", "f");
+    assert_eq!(
+        f,
+        Type::StructureRef("Fit".to_string()),
+        "an import's non-pub `enum Fit` must not shadow the std \
+         `structure def Fit`; got {f:?}"
+    );
+}
+
+/// Guard: an imported `structure def ThreadSystem` outranks
+/// std.ports.mechanical's `enum ThreadSystem` (the strict-tier comparison).
+#[test]
+fn std_enum_does_not_shadow_an_imported_structure() {
+    const BOLTS: (&str, &str) = (
+        "bolts",
+        "module bolts\n\npub structure def ThreadSystem { param x: Length = 1mm }\n",
+    );
+    const MAIN: &str = r#"module main
+
+import std.ports.mechanical
+import bolts
+
+structure def Consumer {
+    param t: ThreadSystem
+}
+"#;
+    let program = compile_entry_importing(&[BOLTS], MAIN);
+    let t = member_cell_type(program.entry(), "Consumer", "t");
+    assert_eq!(
+        t,
+        Type::StructureRef("ThreadSystem".to_string()),
+        "a std `enum ThreadSystem` must not shadow an imported \
+         `structure def ThreadSystem`; got {t:?}"
+    );
+}
+
+/// Guard, conservation (`docs/prds/v0_6/enum-shadow-coherence.md` §5 C3):
+/// std.ports.mechanical's `enum ThreadSystem` has no same-named template
+/// anywhere. A fold that admits std enums would put it in the shadow set and
+/// lower this default to `Type::Enum`.
+#[test]
+fn type_param_default_naming_a_std_enum_stays_structure_ref() {
+    const MAIN: &str = r#"module main
+
+import std.ports.mechanical
+
+structure def Foo<T = ThreadSystem> {
+    param x : Length = 1mm
+}
+"#;
+    let program = compile_entry_importing(&[], MAIN);
+    let params = type_params_of(program.entry(), DeclKind::Structure, "Foo");
+    assert_eq!(
+        params[0].default,
+        Some(Type::StructureRef("ThreadSystem".to_string())),
+        "`<T = ThreadSystem>` naming a std enum must stay a structure ref"
     );
 }

@@ -650,7 +650,7 @@ pub fn compile_with_prelude_context_checked_with_config(
         ctx: mut compile_ctx,
         decl_refs,
         prelude_refs,
-        local_enum_shadow_scope: _local_enum_shadow_scope,
+        enum_shadow_scope: _enum_shadow_scope,
     } = compile_builder::resolution_context::resolution_context(compile_ctx, parsed, ctx);
 
     // Resolve each enum variant's named-field payload TypeExprs into the IR

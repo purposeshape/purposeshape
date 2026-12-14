@@ -13,8 +13,9 @@
 //!
 //! #5503 landed same-kind declaration errors only, so this cross-kind case (a
 //! local enum over a prelude structure) stays reachable. Folding it into
-//! `name_env` waits on #5920 (type vs value kind priority) and #5969 (imported
-//! user enums in the shadow set).
+//! `name_env` waits on #5920 (type vs value kind priority). The shadow set it
+//! reads already comes from `name_env::enums_shadowing_templates` (introduced
+//! by #5969), which admits imported user enums.
 
 use reify_ast::Declaration;
 use reify_core::{Diagnostic, DiagnosticCode, DiagnosticLabel, SourceSpan, Type};
@@ -121,10 +122,10 @@ mod tests {
     use reify_core::ModulePath;
 
     use super::*;
-    use crate::type_resolution::LocalEnumShadowScope;
+    use crate::type_resolution::EnumShadowScope;
 
-    fn shadowing(names: &[&str]) -> LocalEnumShadowScope {
-        LocalEnumShadowScope::new(
+    fn shadowing(names: &[&str]) -> EnumShadowScope {
+        EnumShadowScope::new(
             names
                 .iter()
                 .map(|n| (*n).to_string())
