@@ -25,6 +25,9 @@
 //!   provenance mention (`introduced by #N`) stays silent. Grammar:
 //!   [`crate::ptodo_promise`]; PRD §8.1, §21.
 //!
+//! The β lane lives in [`liveness`], the ζ inverse lane in [`inverse`] and the
+//! G-allow owner-cite lane in [`g_allow`].
+//!
 //! A single precedence-correct `scan_file` pass feeds both lanes so they
 //! never drift. Only content reads (`AuditContext::read_relative`, which owns
 //! the fail-safe contract) touch IO, inside [`check`]; the tracked-file
