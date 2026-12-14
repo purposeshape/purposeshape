@@ -14,8 +14,8 @@
 //! entry needing a search that states a tolerance. Such a row is compared
 //! within that tolerance by the leaf that builds `real-search`: until it
 //! writes the comparison, the row is a problem naming it. A solve setting
-//! an entry or a row sets is a problem naming leaf ι (#11845) until the
-//! host reads one, so it is never ignored.
+//! an entry or a row sets is a problem naming the leaf that builds
+//! `settings` until the host reads one, so it is never ignored.
 //!
 //! Each path is a request of its own, so the order of asking is real. A
 //! row after an edit is checked by edit_sequence.rs; a `roots` row is
@@ -128,8 +128,11 @@ pub fn evaluate_problems(entry: &LoadedEntry, run: ReadyRun) -> Vec<Problem> {
 }
 
 /// A problem for each solve setting `entry` or one of its rows sets: the
-/// host reads none until leaf ι (#11845) builds the settings table.
+/// host reads none until the leaf that builds `settings` builds the
+/// settings table.
 fn unread_settings(entry: &LoadedEntry) -> Vec<String> {
+    let settings = Need::Settings;
+    let owner = settings.owner();
     let in_table = entry
         .record
         .settings
@@ -146,7 +149,7 @@ fn unread_settings(entry: &LoadedEntry) -> Vec<String> {
         .map(|key| {
             format!(
                 "the solve setting `{key}` is set, but the host reads no solve setting until \
-                 leaf ι (#11845) builds the settings table"
+                 the leaf that builds `{settings}` ({owner}) builds the settings table"
             )
         })
         .collect()
@@ -972,6 +975,56 @@ fn with_a_search_that_states_a_tolerance_a_number_waits_for_the_real_search() {
                 && problem.contains("#11848"),
             "the number at `{path}` names the word `real-search` and its owner #11848: \
              {problem}"
+        );
+    }
+}
+
+#[test]
+fn each_solve_setting_set_is_a_problem_naming_the_leaf_that_builds_settings() {
+    let expectations = r#"tests = "seeded"
+rule = "seeded"
+provenance = "PRD 12.1 rule 10"
+needs = ["instance", "settings"]
+answer_basis = "seeded"
+
+[settings]
+discrete_combinations = 100
+
+[[expect]]
+path = "A.k"
+value = "3"
+settings = { real_search_steps = 10 }
+"#;
+    let entry = seeded(
+        "seeded-solve-settings-set",
+        expectations,
+        NUMBER_BOOL_AND_LENGTH,
+    );
+    let runs = ready_runs_under(&entry, r#""instance", "settings""#);
+    assert_eq!(
+        runs.iter().map(|ready| ready.run).collect::<Vec<_>>(),
+        [Run::Single]
+    );
+    let problems: Vec<String> = evaluate_problems(&entry, runs[0])
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    assert_eq!(
+        problems.len(),
+        2,
+        "one problem per solve setting set, and none for the row answered as expected: \
+         {problems:#?}"
+    );
+    for (problem, key) in problems
+        .iter()
+        .zip(["discrete_combinations", "real_search_steps"])
+    {
+        assert!(
+            problem.contains(&format!("`{key}`"))
+                && problem.contains("`settings`")
+                && problem.contains("#11845"),
+            "the setting `{key}` is a problem naming the word `settings` and its owner \
+             #11845: {problem}"
         );
     }
 }
