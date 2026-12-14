@@ -201,6 +201,19 @@ class TestSavings(PredicateCase):
         self.assertExit(result, 0)
         self.assertEqual(result.verdict["passing_median_min"], {"local": limit})
 
+    def test_median_just_over_the_limit_fails_though_it_displays_at_it(self):
+        limit = float(THRESHOLD_ARGS["--max-passing-median-min"])
+        self.project.healthy(passing_minutes=limit + 0.04)
+        result = self.run_cli()
+        self.assertExit(result, 1)
+        self.assertEqual(result.verdict["failed"], ["passing_gate_median"])
+
+    def test_ratio_just_over_the_limit_fails_though_it_displays_at_it(self):
+        self.project.healthy(passing=10, failed=42, landings=23)
+        result = self.run_cli()
+        self.assertExit(result, 1)
+        self.assertEqual(result.verdict["failed"], ["gates_per_landed"])
+
     def test_too_many_gates_per_landing_fail_the_ratio(self):
         self.project.healthy(failed=20)
         result = self.run_cli()
@@ -295,6 +308,14 @@ class TestCoverage(PredicateCase):
         self.assertEqual(result.verdict["verdict"], "regression")
         self.assertIn("heavy_and_ignored", result.verdict["failed"])
         self.assertNotIn("host_infra", result.verdict["failed"])
+
+    def test_leg_just_over_the_max_age_is_stale_though_it_displays_at_it(self):
+        max_age_days = float(THRESHOLD_ARGS["--max-coverage-age-days"])
+        self.project.healthy(legs=("legacy_infra",))
+        self.project.offline_pass("legacy_numeric", age_days=max_age_days + 0.04 / 24)
+        result = self.run_cli()
+        self.assertExit(result, 1)
+        self.assertEqual(result.verdict["failed"], ["heavy_and_ignored"])
 
     def test_killed_passes_are_not_execution(self):
         self.project.healthy(legs=("legacy_infra",))

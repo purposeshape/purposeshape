@@ -49,6 +49,10 @@ COVERAGE_LANES = (
 )
 COMPLETED_BY = "exit"
 
+MINUTE_DIGITS = 1
+RATIO_DIGITS = 2
+HOUR_DIGITS = 1
+
 INSUFFICIENT_SAMPLE = "insufficient_sample"
 OVER_LIMIT = "over_limit"
 NEVER_RAN = "never_ran"
@@ -77,11 +81,19 @@ class WindowEvents:
     landings: int
 
 
+def _shown(value: float | None, digits: int) -> float | None:
+    return None if value is None else round(value, digits)
+
+
 @dataclass(frozen=True)
 class RunnerSample:
     runner: str
     passing: int
     median_min: float | None
+
+    @property
+    def shown_median(self) -> float | None:
+        return _shown(self.median_min, MINUTE_DIGITS)
 
 
 @dataclass(frozen=True)
@@ -91,6 +103,11 @@ class Check:
     value: float | None
     limit: float
     reason: str | None
+    shown_digits: int
+
+    @property
+    def shown(self) -> float | None:
+        return _shown(self.value, self.shown_digits)
 
 
 def _aware_datetime(text: str) -> datetime:
@@ -214,12 +231,12 @@ def newest_completed_pass(leg_dir: Path) -> datetime | None:
     return max((end for end in ends if end is not None), default=None)
 
 
-def ceiling_check(name: str, value: float | None, limit: float, *,
+def ceiling_check(name: str, value: float | None, limit: float, shown_digits: int, *,
                   absent: str = INSUFFICIENT_SAMPLE, over: str = OVER_LIMIT) -> Check:
     if value is None:
-        return Check(name, False, None, limit, absent)
+        return Check(name, False, None, limit, absent, shown_digits)
     ok = value <= limit
-    return Check(name, ok, value, limit, None if ok else over)
+    return Check(name, ok, value, limit, None if ok else over, shown_digits)
 
 
 def runner_samples(events: WindowEvents, runners: tuple[str, ...]) -> tuple[RunnerSample, ...]:
@@ -227,28 +244,29 @@ def runner_samples(events: WindowEvents, runners: tuple[str, ...]) -> tuple[Runn
     for runner in runners:
         minutes = [gate.duration_min for gate in events.gates
                    if gate.passed and gate.runner == runner]
-        median = round(statistics.median(minutes), 1) if minutes else None
+        median = statistics.median(minutes) if minutes else None
         samples.append(RunnerSample(runner, len(minutes), median))
     return tuple(samples)
 
 
 def passing_median_check(samples: tuple[RunnerSample, ...], floor: int, limit: float) -> Check:
     if any(sample.passing < floor for sample in samples):
-        return Check(PASSING_GATE_MEDIAN, False, None, limit, INSUFFICIENT_SAMPLE)
-    return ceiling_check(PASSING_GATE_MEDIAN, max(s.median_min for s in samples), limit)
+        return Check(PASSING_GATE_MEDIAN, False, None, limit, INSUFFICIENT_SAMPLE, MINUTE_DIGITS)
+    return ceiling_check(PASSING_GATE_MEDIAN, max(s.median_min for s in samples), limit,
+                         MINUTE_DIGITS)
 
 
 def gates_per_landed_check(events: WindowEvents, limit: float) -> Check:
-    ratio = round(len(events.gates) / events.landings, 2) if events.landings else None
-    return ceiling_check(GATES_PER_LANDED, ratio, limit)
+    ratio = len(events.gates) / events.landings if events.landings else None
+    return ceiling_check(GATES_PER_LANDED, ratio, limit, RATIO_DIGITS)
 
 
 def coverage_checks(lane_root: Path, now: datetime, max_age_days: float) -> list[Check]:
     checks = []
     for name, leg in COVERAGE_LANES:
         newest = newest_completed_pass(lane_root / leg)
-        age_h = None if newest is None else round((now - newest).total_seconds() / 3600, 1)
-        checks.append(ceiling_check(name, age_h, max_age_days * 24,
+        age_h = None if newest is None else (now - newest).total_seconds() / 3600
+        checks.append(ceiling_check(name, age_h, max_age_days * 24, HOUR_DIGITS,
                                     absent=NEVER_RAN, over=STALE))
     return checks
 
@@ -261,13 +279,13 @@ def report_runners(judged: tuple[RunnerSample, ...], unjudged: tuple[RunnerSampl
     for role, samples in (("judged", judged), ("reported only", unjudged)):
         for sample in samples:
             print(f"runner {sample.runner}: {sample.passing} passing gates,"
-                  f" median {sample.median_min} min ({role})", file=sys.stderr)
+                  f" median {sample.shown_median} min ({role})", file=sys.stderr)
 
 
 def report(checks: list[Check]) -> None:
     for check in checks:
         status = "ok" if check.ok else f"FAIL ({check.reason})"
-        print(f"{check.name}: {status} value={check.value} limit={check.limit}",
+        print(f"{check.name}: {status} value={check.shown} limit={check.limit}",
               file=sys.stderr)
     sys.stderr.flush()
 
@@ -299,10 +317,10 @@ def main(argv: list[str] | None = None) -> int:
     emit({
         "verdict": "regression" if failed else "pass",
         "window_days": args.window_days,
-        "passing_median_min": {sample.runner: sample.median_min for sample in named},
+        "passing_median_min": {sample.runner: sample.shown_median for sample in named},
         "passing_gates": {sample.runner: sample.passing for sample in named},
-        "gates_per_landed": ratio.value,
-        "coverage_age_h": {check.name: check.value for check in coverage},
+        "gates_per_landed": ratio.shown,
+        "coverage_age_h": {check.name: check.shown for check in coverage},
         "failed": failed,
     })
     return EXIT_REGRESSION if failed else EXIT_PASS
