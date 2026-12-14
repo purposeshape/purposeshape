@@ -33,7 +33,7 @@ fn every_section_10_scenario_has_its_test() {
                 if !text.contains("fn scenario_") {
                     continue;
                 }
-                let relative = file.strip_prefix(&root).unwrap_or(&file).to_path_buf();
+                let relative = file.strip_prefix(root).unwrap_or(&file).to_path_buf();
                 for id in SCENARIOS {
                     if declares_scenario_test(&text, id) {
                         found.entry(id).or_default().push(relative.clone());
