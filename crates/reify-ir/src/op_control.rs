@@ -9,6 +9,8 @@
 //!
 //! A `fraction` of 1.0 is not a completion signal: OCCT's progress-scope
 //! destructors drive the fraction to 1.0 while a cancelled build unwinds.
+//! Nor is 1.0 exact: scope portions are summed in floating point, and an
+//! unwound OCCT build has been measured at 0.9999999999999989.
 //! Completion is the op's return value.
 
 use std::sync::atomic::{AtomicBool, Ordering};
