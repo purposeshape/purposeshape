@@ -1996,29 +1996,12 @@ const MECHANISM_MODAL_ANALYSIS: &str = "mechanism_modal_analysis";
 /// give ζ_i = 0.
 ///
 /// **Field dispositions (INV-PD-2)** of the `Mode`s and the `ModalResult` it
-/// builds:
-///
-/// - `Mode.frequency`, `Mode.damping_ratio`: populated from the solve.
-/// - `Mode.shape`: degraded to `Undef`. The lumped eigenvector is one scalar
-///   generalized coordinate per spanning-tree body, so there is no per-node
-///   `Vector3` displacement field to report.
-/// - `Mode.participation_mass`: degraded to `Undef`. It is a projection onto
-///   `ModalOptions.reference_direction`, but the lumped DOFs carry no spatial
-///   direction that the solve uses.
-/// - `ModalResult.part`: allowlisted to #7097, which owns replacing
-///   [`placeholder_part`].
-/// - `ModalResult.modes`: populated, one `Mode` per physical mode.
-/// - `ModalResult.boundary_conditions`: degraded to `Undef`. The joint tree, not
-///   a `Support`, constrains the lumped solve, so `[]` or an echo of the
-///   caller's list would misreport it.
-/// - `ModalResult.damping`: populated input-conditionally, as the echo of the
-///   caller's `ModalOptions.damping` descriptor (task #6875); `Undef` when the
-///   caller supplied none.
-/// - `ModalResult.mass_matrix_norm` / `stiffness_matrix_norm`: populated with
-///   the Frobenius norms of the physical lumped M and K, excluding the anchor
-///   DOF.
-/// - `ModalResult.topology`: an undeclared write owned by #7097; always `Undef`
-///   ([`build_modal_result`]).
+/// builds, with each degraded field's reason, are declared by
+/// [`MECHANISM_MODAL_MODE_DISPOSITIONS`](crate::compute_targets::modal_result::MECHANISM_MODAL_MODE_DISPOSITIONS)
+/// and
+/// [`MECHANISM_MODAL_MODAL_RESULT_DISPOSITIONS`](crate::compute_targets::modal_result::MECHANISM_MODAL_MODAL_RESULT_DISPOSITIONS).
+/// `ModalResult.topology` is an undeclared write owned by #7097; always `Undef`
+/// ([`build_modal_result`]).
 ///
 /// DOF model: one generalized DOF per spanning-tree body.  Diagonal M[i,i] =
 /// body scalar mass; diagonal K[i,i] = body inbound joint spring_rate (0 for

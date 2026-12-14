@@ -28,10 +28,12 @@ pub mod color;
 pub mod completeness;
 pub mod constraint;
 pub mod datum_projection;
+mod declared_partition;
 pub mod dense_sdf;
 pub mod direction;
 pub mod direction_decode;
 pub mod expr;
+pub mod field_disposition;
 pub mod geometry;
 mod geometry_id;
 pub mod honored_set;
@@ -114,6 +116,10 @@ pub use geometry::{
     BRepProbe, BatchQuery, KernelCapability, MeshIngest, MultiBody, OpHistory, OptionedExport,
     ShapeRelease, TopologyExtraction, TopologyTessellation, VolumeMeshing, VoxelSurfacing,
     Voxelization, has_capability, unsupported_attributed_volume_meshing,
+};
+pub use field_disposition::{
+    AllowlistedField, DegradedField, FieldDispositionDeclaration, FieldDispositionPartitionError,
+    StaleUndeclaredWrite, UndeclaredWrite,
 };
 pub use honored_set::{
     HonoredSetDeclaration, HonoredSetPartitionError, IgnoredParam, InapplicableParam,

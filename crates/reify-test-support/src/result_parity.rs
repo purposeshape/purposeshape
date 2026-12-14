@@ -1,24 +1,24 @@
 //! C4's runtime written-equals-declared key-set check for Rust result builders
 //! (`docs/prds/v0_6/trampoline-decode-and-result-build.md` §4 C4).
+//! It and [`disposition_partition`], C1′'s check that a producer's
+//! field-disposition declaration partitions the same fields
+//! (`docs/prds/v0_6/result-field-vacuity-closure.md` §4), are INV-PD-2's
+//! test-side checks of a result structure's declared field set.
 
 use std::collections::BTreeSet;
 use std::fmt;
 
 use reify_core::Type;
-use reify_ir::{MATERIALIZED_ANNOTATIONS_KEY, SOURCE_SPAN_KEY, StructureRegistry, Value};
+use reify_ir::field_disposition::{
+    FieldDispositionDeclaration, FieldDispositionPartitionError, UndeclaredWrite,
+};
+use reify_ir::{
+    MATERIALIZED_ANNOTATIONS_KEY, SOURCE_SPAN_KEY, StructureMeta, StructureRegistry, Value,
+};
 
 /// The engine's overlay keys: attached to an evaluated instance's fields map,
 /// never declared by its structure.
 const OVERLAY_KEYS: [&str; 2] = [SOURCE_SPAN_KEY, MATERIALIZED_ANNOTATIONS_KEY];
-
-/// A field a builder writes although its structure does not declare it, admitted
-/// by [`key_set_parity`] until the task `owner` resolves it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct UndeclaredWrite {
-    pub structure: &'static str,
-    pub field: &'static str,
-    pub owner: u32,
-}
 
 /// The interim undeclared-write list of PRD §4 C3 inv 3, which PVAC #7100's
 /// registry replaces; the one home, so no caller passes its own list.
@@ -27,12 +27,6 @@ pub const UNDECLARED_WRITES: &[UndeclaredWrite] = &[UndeclaredWrite {
     field: "topology",
     owner: 7097,
 }];
-
-impl fmt::Display for UndeclaredWrite {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{} (#{})", self.field, self.owner)
-    }
-}
 
 /// How the fields a minted instance writes differ from the fields its structure
 /// declares, plus the [`UNDECLARED_WRITES`] entries for that structure that no
@@ -82,14 +76,8 @@ pub fn key_set_parity(registry: &StructureRegistry, value: &Value) -> Result<(),
     let Value::StructureInstance(data) = value else {
         panic!("key_set_parity needs a StructureInstance, got {value:?}");
     };
-    let meta = registry
-        .meta_for(data)
-        .unwrap_or_else(|| panic!("structure {:?} is not registered", data.type_name));
-    let declared: BTreeSet<&str> = meta
-        .field_layout
-        .iter()
-        .map(|(name, _)| name.as_str())
-        .collect();
+    let declared_names = declared_field_names(registered_meta(registry, &data.type_name));
+    let declared: BTreeSet<&str> = declared_names.iter().copied().collect();
     let written: BTreeSet<&str> = data
         .fields
         .keys()
@@ -112,7 +100,9 @@ pub fn key_set_parity(registry: &StructureRegistry, value: &Value) -> Result<(),
         .collect();
     let mut stale_undeclared_writes: Vec<UndeclaredWrite> = entries
         .into_iter()
-        .filter(|entry| declared.contains(entry.field) || !written.contains(entry.field))
+        .filter(|entry| {
+            entry.check_undeclared(&declared_names).is_err() || !written.contains(entry.field)
+        })
         .copied()
         .collect();
     stale_undeclared_writes.sort_unstable_by_key(|entry| entry.field);
@@ -131,6 +121,43 @@ pub fn key_set_parity(registry: &StructureRegistry, value: &Value) -> Result<(),
     }
 }
 
+/// C1′ invariant 1 for `decl`: its populated, degraded and allowlisted sets
+/// partition the fields its structure declares in `registry`, and its
+/// degraded reasons keep the declaration form
+/// ([`FieldDispositionDeclaration::check_partition`]).
+///
+/// # Panics
+///
+/// When `decl.structure` is not registered: a broken test precondition, not a
+/// partition failure.
+pub fn disposition_partition(
+    registry: &StructureRegistry,
+    decl: &FieldDispositionDeclaration,
+) -> Result<(), Box<FieldDispositionPartitionError>> {
+    let meta = registered_meta(registry, decl.structure);
+    decl.check_partition(&declared_field_names(meta))
+}
+
+/// `structure`'s metadata in `registry`.
+///
+/// # Panics
+///
+/// When `registry` does not register `structure`, naming it.
+fn registered_meta<'r>(registry: &'r StructureRegistry, structure: &str) -> &'r StructureMeta {
+    registry
+        .id_for(structure)
+        .and_then(|id| registry.meta(id))
+        .unwrap_or_else(|| panic!("structure {structure:?} is not registered"))
+}
+
+/// The fields `meta`'s structure declares, in layout order.
+fn declared_field_names(meta: &StructureMeta) -> Vec<&str> {
+    meta.field_layout
+        .iter()
+        .map(|(name, _)| name.as_str())
+        .collect()
+}
+
 /// A registry whose `structure` declares `source`'s field set edited by `edit`,
 /// standing in for a `.ri` that lacks or adds a field in C4 fixture self-tests
 /// (PRD §4 C4).
@@ -143,11 +170,7 @@ pub fn registry_with_layout(
     structure: &str,
     edit: impl FnOnce(&mut Vec<(String, Type)>),
 ) -> StructureRegistry {
-    let mut meta = source
-        .id_for(structure)
-        .and_then(|id| source.meta(id))
-        .unwrap_or_else(|| panic!("structure {structure:?} is not registered"))
-        .clone();
+    let mut meta = registered_meta(source, structure).clone();
     edit(&mut meta.field_layout);
     let mut seeded = StructureRegistry::new();
     seeded.intern(structure, meta);
@@ -158,7 +181,23 @@ pub fn registry_with_layout(
 mod tests {
     use super::*;
     use reify_core::SourceSpan;
+    use reify_ir::field_disposition::{
+        AllowlistedField, DegradedField, FieldDispositionDeclaration,
+    };
     use reify_ir::{StructureInstanceData, StructureMeta, StructureRegistry, Value};
+
+    #[rustfmt::skip]
+    const DECL: FieldDispositionDeclaration = FieldDispositionDeclaration {
+        producer: "test::producer",
+        structure: "Res",
+        populated: &["a"],
+        degraded: &[
+            DegradedField { field: "b", reason: "no b on this path", upgrade: None },
+        ],
+        allowlisted: &[
+            AllowlistedField { field: "c", owner: 1234 },
+        ],
+    };
 
     /// A registry declaring one structure, `structure { declared.. }`.
     fn registry_declaring(structure: &str, declared: &[&str]) -> StructureRegistry {
@@ -337,5 +376,34 @@ mod tests {
         assert_eq!(mismatch.structure, "ModalResult");
         assert_eq!(mismatch.undeclared_written, ["warm_started"]);
         assert!(mismatch.declared_unwritten.is_empty(), "{mismatch:?}");
+    }
+
+    #[test]
+    fn a_declaration_dispositioning_every_registered_field_partitions_it() {
+        assert_eq!(
+            disposition_partition(&registry_declaring("Res", &["a", "b", "c"]), &DECL),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn a_registered_field_the_declaration_omits_is_missing() {
+        let err = disposition_partition(&registry_declaring("Res", &["a", "b", "c", "d"]), &DECL)
+            .expect_err("a registered field with no disposition must break the partition");
+        assert_eq!(err.missing, ["d"]);
+        assert!(
+            err.overlapping.is_empty() && err.stale.is_empty(),
+            "{err:?}"
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "Missing")]
+    fn a_declaration_for_an_unregistered_structure_panics_naming_it() {
+        const UNREGISTERED: FieldDispositionDeclaration = FieldDispositionDeclaration {
+            structure: "Missing",
+            ..DECL
+        };
+        let _ = disposition_partition(&registry_declaring("Res", &["a", "b", "c"]), &UNREGISTERED);
     }
 }
