@@ -104,6 +104,15 @@ fn an_importer_names_a_direct_imports_pub_field() {
     );
 }
 
+/// Whether `word` is one whole identifier token of `message`.
+fn names_word(message: &str, word: &str) -> bool {
+    message
+        .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+        .any(|token| token == word)
+}
+
+/// The wording is ξ #10456's to change (PrivateDefinition), so only the
+/// field's name and the absence of a binding are pinned.
 #[test]
 fn a_private_imported_field_stays_rejected() {
     let dir = tempfile::tempdir().unwrap();
@@ -112,16 +121,35 @@ fn a_private_imported_field_stays_rejected() {
         &[(
             "lib",
             "module lib\n\
-             field def priv : Real -> Real { source = analytical { |x| 7.0 } }\n\
+             field def hidden_density : Real -> Real { source = analytical { |x| 7.0 } }\n\
              pub fn one() -> Real { 1.0 }\n",
         )],
-        "module main\nimport lib\nstructure def Entry {\n    let ff = priv\n}\n",
+        "module main\nimport lib\nstructure def Entry {\n    let ff = hidden_density\n}\n",
     );
     let errors = errors_of(&program);
     assert!(
-        errors.iter().any(|d| d.message.contains("priv")),
-        "a non-pub imported field is not bound: {errors:#?}"
+        errors
+            .iter()
+            .any(|d| names_word(&d.message, "hidden_density")),
+        "an Error names the non-pub imported field: {errors:#?}"
     );
+
+    let ff_default = program
+        .entry()
+        .templates
+        .iter()
+        .find(|t| t.name == "Entry")
+        .and_then(|entry| entry.value_cells.iter().find(|cell| cell.id.member == "ff"))
+        .and_then(|ff| ff.default_expr.as_ref());
+    if let Some(default) = ff_default {
+        assert!(
+            !matches!(
+                &default.kind,
+                CompiledExprKind::ValueRef(id) if *id == field_cell("hidden_density")
+            ),
+            "Entry.ff does not read lib's private field cell"
+        );
+    }
 }
 
 #[test]
@@ -291,6 +319,19 @@ fn two_imports_private_fields_of_one_name_are_an_error() {
         "module main\nimport a\nimport b\n",
     );
     assert_one_clash(&program, &["density", "a", "b"]);
+}
+
+#[test]
+#[should_panic(expected = "the user import unit 'lib' must have an entry in sources")]
+fn a_user_import_unit_missing_from_sources_breaks_the_program_invariant() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut program = compile_in(
+        dir.path(),
+        &[("lib", LIB_WITH_PUB_FIELD)],
+        "module main\nimport lib\n",
+    );
+    program.sources.clear();
+    let _ = program.evaluated_fields();
 }
 
 #[test]

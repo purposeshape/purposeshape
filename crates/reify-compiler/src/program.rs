@@ -161,20 +161,38 @@ impl CompiledProgram {
         self.fields_by_module().map(|(_, field)| field).collect()
     }
 
-    /// [`Self::evaluated_fields`], each with the path of its module. Std units
-    /// (absent from `sources`) come first in tier order, then user units in
-    /// `sources` order, then the entry.
+    /// [`Self::evaluated_fields`], each with the path of its module. Units with
+    /// no origin (std) come first in tier order, then units with an origin
+    /// (user) in `sources` order, then the entry.
     fn fields_by_module(&self) -> impl Iterator<Item = (&ModulePath, &CompiledField)> {
-        let source_rank = |unit: &&CompiledImportUnit| {
-            self.sources
-                .iter()
-                .position(|source| source.module_key == unit.import_path)
+        let source_rank: HashMap<&str, usize> = self
+            .sources
+            .iter()
+            .enumerate()
+            .map(|(rank, source)| (source.module_key.as_str(), rank))
+            .collect();
+        let user_rank = |unit: &CompiledImportUnit| {
+            unit.origin.as_ref().map(|_| {
+                *source_rank
+                    .get(unit.import_path.as_str())
+                    .unwrap_or_else(|| {
+                        panic!(
+                            "CompiledProgram invariant: the user import unit '{}' must have an \
+                             entry in sources",
+                            unit.import_path
+                        )
+                    })
+            })
         };
-        let mut units: Vec<&CompiledImportUnit> = self.imports.iter().collect();
-        units.sort_by_key(source_rank);
-        units
+        let mut ranked: Vec<(Option<usize>, &CompiledImportUnit)> = self
+            .imports
+            .iter()
+            .map(|unit| (user_rank(unit), unit))
+            .collect();
+        ranked.sort_by_key(|(rank, _)| *rank);
+        ranked
             .into_iter()
-            .map(|unit| &unit.module)
+            .map(|(_, unit)| &unit.module)
             .chain(std::iter::once(&self.entry))
             .flat_map(|module| module.fields.iter().map(move |field| (&module.path, field)))
     }
