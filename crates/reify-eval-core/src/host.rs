@@ -145,6 +145,19 @@ impl Core {
         self.executor.add_resource(reach, make);
     }
 
+    /// Trims the store (contract 2.4, 5.5): every result nothing live holds
+    /// leaves it, with the requests and records that lead only to it. A
+    /// value is held by an entry of a live snapshot's index, or of a view
+    /// open there, by a running body that read it, by an answer the host
+    /// keeps, or by another store sharing it (`selected_store`); a failure
+    /// or an absent outcome, by such an entry answering with its content.
+    /// A thing a trimmed result held inside a resource goes back to the
+    /// resource's thread and is released there (`drain` waits for it). A
+    /// later request finds no trimmed result, and runs its body again.
+    pub fn trim(&mut self) {
+        self.executor.trim();
+    }
+
     pub fn counters(&self) -> &Counters {
         self.executor.counters()
     }

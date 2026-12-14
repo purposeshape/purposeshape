@@ -1196,6 +1196,19 @@ impl Indexes {
         self.by_state.clear();
         self.last.clear();
     }
+
+    /// The content of each failure and absent outcome an entry of an open
+    /// index answers with, confirmed or not: what keeps such a result in
+    /// the store (contract 5.5).
+    pub fn failure_and_absent_contents(&self) -> impl Iterator<Item = Content> + '_ {
+        let entries = self
+            .by_state
+            .values()
+            .flat_map(|index| index.entries.values());
+        entries
+            .filter(|entry| !matches!(entry.outcome, Outcome::Value(_)))
+            .map(|entry| entry.content)
+    }
 }
 
 /// Refuses work on a state whose index is gone: work on a state keeps its

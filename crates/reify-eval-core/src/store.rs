@@ -161,6 +161,78 @@ impl Store {
         self.tree.clear();
     }
 
+    /// Each result filed, with its key, in key order.
+    pub(crate) fn results(&self) -> impl Iterator<Item = (Key, &StoredResult)> {
+        self.tree
+            .iter()
+            .filter_map(|(key, entry)| match &entry.stored {
+                Stored::Result(result) => Some((*key, result)),
+                Stored::Next(_) | Stored::RestedOn(_) => None,
+            })
+    }
+
+    /// Removes the result at each of `keys` where one is filed, with each
+    /// entry on the way up to it that then leads to nothing: a request no
+    /// other entry is filed after, the record of what a view-opener's
+    /// trials rested on that the result was filed after, and the records'
+    /// entry once it holds none. Returns how many results it removed.
+    pub(crate) fn remove_results(&mut self, keys: impl IntoIterator<Item = Key>) -> u64 {
+        let mut leads_to = self.children();
+        let mut removed = 0;
+        for key in keys {
+            let Some(Entry {
+                parent,
+                stored: Stored::Result(_),
+            }) = self.tree.remove(&key)
+            else {
+                continue;
+            };
+            removed += 1;
+            self.let_go_upward(key, parent, &mut leads_to);
+        }
+        removed
+    }
+
+    /// How many entries are filed a step on from each key that has any.
+    fn children(&self) -> BTreeMap<Key, usize> {
+        let mut children = BTreeMap::new();
+        for parent in self.tree.values().filter_map(|entry| entry.parent) {
+            *children.entry(parent).or_default() += 1;
+        }
+        children
+    }
+
+    /// Takes `gone`, just removed, out of what `parent` and each key above
+    /// it lead to, as `children` counts it, removing each that then leads
+    /// to nothing; a record `gone` was filed after leaves its entry.
+    fn let_go_upward(
+        &mut self,
+        mut gone: Key,
+        mut parent: Option<Key>,
+        children: &mut BTreeMap<Key, usize>,
+    ) {
+        while let Some(at) = parent {
+            let count = children
+                .get_mut(&at)
+                .expect("an entry's parent counts it among its children");
+            *count -= 1;
+            let entry = self
+                .tree
+                .get_mut(&at)
+                .expect("what an entry is filed after stays while it leads to the entry");
+            if let Stored::RestedOn(records) = &mut entry.stored {
+                records.retain(|record| record.key_after(at) != gone);
+            }
+            if *count > 0 {
+                return;
+            }
+            children.remove(&at);
+            parent = entry.parent;
+            self.tree.remove(&at);
+            gone = at;
+        }
+    }
+
     /// A new store of each result `keep` accepts, in key order, with every
     /// request on the chain that leads to it, found by following parent
     /// keys up to its recipe's key. Outcomes are shared, not copied.

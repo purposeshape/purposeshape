@@ -63,6 +63,7 @@ use crate::snapshot::{Edited, Snapshot, SnapshotId, SnapshotTokens};
 use crate::store::{Store, Stored, StoredResult};
 use crate::substitution::Substitution;
 use crate::task::Task;
+use crate::trim::{self, Keepers};
 use crate::waits::Waits;
 use crate::wanted::Wanted;
 use openers::Openers;
@@ -387,6 +388,15 @@ impl Executor {
 
     pub fn selected_store(&self, keep: impl FnMut(&StoredResult) -> bool) -> Store {
         self.store.selected(keep)
+    }
+
+    /// Drops the indexes no longer live, then every stored result nothing
+    /// live holds (contract 5.5).
+    pub fn trim(&mut self) {
+        self.prune();
+        let keepers = Keepers::of(self.indexes.failure_and_absent_contents());
+        let trimmed = trim::unkept(&mut self.store, &keepers);
+        self.counters.count_results_trimmed(trimmed);
     }
 
     /// Drops each snapshot that is no longer live, with its index: the host

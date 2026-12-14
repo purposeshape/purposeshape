@@ -93,6 +93,8 @@ fn remade_nondeterministic_result_gets_new_content_and_downstream_reruns() {
     );
 
     core.trim();
+    core.drain();
+    assert_eq!(world.live_boxes(), 0, "F's box and D's are released");
     let before = Work::of(&core, &MADE_FROM);
     let again = told_and_let_go(&mut core, inputs.clone(), &i);
     let runs = Work::of(&core, &MADE_FROM).since(&before);

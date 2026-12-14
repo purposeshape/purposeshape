@@ -63,6 +63,7 @@ mod step;
 mod store;
 mod substitution;
 mod task;
+mod trim;
 mod view;
 mod waits;
 mod wanted;
