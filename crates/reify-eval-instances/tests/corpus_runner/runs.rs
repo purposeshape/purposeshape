@@ -259,11 +259,12 @@ pub fn compared_in_some_run(
 mod tests {
     use std::collections::{BTreeMap, HashSet};
 
-    use super::{EntryRuns, ReadyRun, Run, compared_in, runs_of};
+    use super::{Comparison, EntryRuns, ReadyRun, Run, compared_in, comparison, runs_of};
     use crate::bookkeeping::{Built, waiting_counts};
     use crate::corpus_tree;
     use crate::entry::EntryRecord;
-    use crate::needs::Owner;
+    use crate::expectation::Form;
+    use crate::needs::{Need, Owner};
 
     fn built(words: &[&str]) -> Built {
         let mut words = words.to_vec();
@@ -466,6 +467,64 @@ nested_point = "built"
             nested_point_built: true,
         };
         assert_eq!(kept(&placed(), after), [0, 1, 3, 4]);
+    }
+
+    /// The form of a one-row entry needing `needs`, and the words it needs.
+    fn one_row(needs: &[&str], body: &str) -> (Form, Vec<Need>) {
+        let entry = record(
+            needs,
+            "",
+            &format!("[[expect]]\npath = \"Asm.x\"\n{body}\n"),
+        );
+        (entry.expect[0].form.clone(), entry.needs.clone())
+    }
+
+    const A_NUMBER: &str = r#"value = "3 mm""#;
+
+    #[test]
+    fn the_reference_compares_a_number_exactly() {
+        let (form, needs) = one_row(SEARCHED, A_NUMBER);
+        assert_eq!(comparison(&form, Run::Reference, &needs), Comparison::Exact);
+    }
+
+    #[test]
+    fn with_a_search_that_states_a_tolerance_a_number_is_compared_within_it() {
+        for body in [
+            A_NUMBER,
+            r#"value = "3""#,
+            r#"decision = { word = "decided", range = { above = "1 mm", at_most = "2 mm" } }"#,
+            r#"decision = { word = "decided", near = { value = "3.06", within = "0.000001" } }"#,
+            r#"value = "Plate{t: 3 mm}""#,
+        ] {
+            let (form, needs) = one_row(SEARCHED, body);
+            assert_eq!(
+                comparison(&form, Run::Searches, &needs),
+                Comparison::WithinSearchTolerance,
+                "{body}"
+            );
+        }
+    }
+
+    #[test]
+    fn with_the_searches_a_value_holding_no_number_is_compared_exactly() {
+        for body in [
+            r#"value = "true""#,
+            r#"value = '"acme"'"#,
+            r#"value = "undefined""#,
+        ] {
+            let (form, needs) = one_row(SEARCHED, body);
+            assert_eq!(
+                comparison(&form, Run::Searches, &needs),
+                Comparison::Exact,
+                "{body}"
+            );
+        }
+    }
+
+    #[test]
+    fn with_the_discrete_search_alone_a_number_is_compared_exactly() {
+        let (form, needs) = one_row(&["instance", "discrete-search"], A_NUMBER);
+        assert_eq!(comparison(&form, Run::Searches, &needs), Comparison::Exact);
     }
 
     #[test]

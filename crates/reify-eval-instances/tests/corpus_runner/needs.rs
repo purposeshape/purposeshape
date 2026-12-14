@@ -226,6 +226,25 @@ fn the_search_words_are_exactly_the_six_searches() {
 }
 
 #[test]
+fn the_searches_that_state_a_tolerance_are_every_search_but_the_discrete_one() {
+    let stating: Vec<&str> = Need::ALL
+        .iter()
+        .filter(|need| need.states_a_tolerance())
+        .map(|need| need.word())
+        .collect();
+    assert_eq!(
+        stating,
+        [
+            "real-search",
+            "default-search",
+            "cost-forms",
+            "mixed-search",
+            "nested-point",
+        ]
+    );
+}
+
+#[test]
 fn no_word_of_the_solve_plan_is_owned_by_the_instance_plan() {
     for &(word, _) in SOLVE_PLAN_WORDS {
         let need = Need::try_from(word.to_string()).expect("a word of the solve plan");

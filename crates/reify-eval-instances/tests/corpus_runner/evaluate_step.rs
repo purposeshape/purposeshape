@@ -876,3 +876,104 @@ fn the_search_run_ignores_the_candidates_and_leaves_a_value_to_leaf_lambda() {
         problems[0]
     );
 }
+
+/// An integer, a bool and a length, none of them an unknown.
+const NUMBER_BOOL_AND_LENGTH: &str =
+    "structure def A { param k : Int = 3  param on : Bool = true  param t : Length = 2mm }\n";
+
+/// An entry about `A` needing `needs`, with no candidates, so that its one
+/// run is the run with the searches.
+fn searched_entry(needs: &str, rows: &str) -> LoadedEntry {
+    let expectations = format!(
+        r#"tests = "seeded"
+rule = "seeded"
+provenance = "PRD 12.1 rule 10"
+needs = [{needs}]
+answer_basis = "seeded"
+{rows}"#
+    );
+    seeded(
+        "seeded-number-bool-and-length",
+        &expectations,
+        NUMBER_BOOL_AND_LENGTH,
+    )
+}
+
+/// The problems of `entry`'s run with the searches once `words` are built.
+fn search_run_problems(entry: &LoadedEntry, words: &str) -> Vec<String> {
+    let runs = ready_runs_under(entry, words);
+    assert_eq!(
+        runs.iter().map(|ready| ready.run).collect::<Vec<_>>(),
+        [Run::Searches],
+        "an entry with no candidates and a search word has the one run with the searches"
+    );
+    evaluate_problems(entry, runs[0])
+        .iter()
+        .map(ToString::to_string)
+        .collect()
+}
+
+#[test]
+fn a_value_with_the_discrete_search_alone_is_compared_exactly() {
+    let entry = searched_entry(
+        r#""instance", "discrete-search""#,
+        "\n[[expect]]\npath = \"A.k\"\nvalue = \"3\"\n\n\
+         [[expect]]\npath = \"A.on\"\nvalue = \"true\"\n\n\
+         [[expect]]\npath = \"A.t\"\nvalue = \"2 mm\"\n",
+    );
+    let problems = search_run_problems(&entry, r#""discrete-search", "instance""#);
+    assert!(
+        problems.is_empty(),
+        "the discrete search states no tolerance, so its values are compared exactly: \
+         {problems:#?}"
+    );
+}
+
+#[test]
+fn a_value_answered_otherwise_with_the_discrete_search_is_a_mismatch() {
+    let entry = searched_entry(
+        r#""instance", "discrete-search""#,
+        "\n[[expect]]\npath = \"A.k\"\nvalue = \"4\"\n",
+    );
+    let problems = search_run_problems(&entry, r#""discrete-search", "instance""#);
+    assert_eq!(
+        problems.len(),
+        1,
+        "one row answered otherwise: {problems:#?}"
+    );
+    let problem = &problems[0];
+    assert!(
+        problem.contains("`A.k`") && problem.contains("expected 4") && problem.contains('3'),
+        "the mismatch names the path, the expected 4 and the answered 3: {problem}"
+    );
+    assert!(
+        !problem.contains("#11848"),
+        "the row was compared, not left to leaf λ: {problem}"
+    );
+}
+
+#[test]
+fn with_a_search_that_states_a_tolerance_a_number_waits_for_the_real_search() {
+    let entry = searched_entry(
+        r#""instance", "default-search""#,
+        "\n[[expect]]\npath = \"A.on\"\nvalue = \"true\"\n\n\
+         [[expect]]\npath = \"A.t\"\nvalue = \"2 mm\"\n\n\
+         [[expect]]\npath = \"A.k\"\nvalue = \"3\"\n",
+    );
+    let problems = search_run_problems(&entry, r#""default-search", "instance""#);
+    assert_eq!(
+        problems.len(),
+        2,
+        "the two numbers wait for the comparison within the tolerance, the bool does not: \
+         {problems:#?}"
+    );
+    for (problem, path) in problems.iter().zip(["A.t", "A.k"]) {
+        assert!(
+            problem.contains(&format!("`{path}`"))
+                && problem.contains("`real-search`")
+                && problem.contains("#11848"),
+            "the number at `{path}` names the word `real-search` and its owner #11848: \
+             {problem}"
+        );
+    }
+}
