@@ -248,25 +248,48 @@ fn endpoint_direction(
 ///
 /// * An own port (`p`, `self.p`) that is not one of this entity's ports.
 /// * An element with no port below it (`vents[0]`): it is not a port.
-/// * A member below a sub or a sub's element that the sub's resolved child does
-///   not declare (#7880). A sub with no `sub_declared_member_names` entry is
-///   NOT a finding — per that map's absence contract its child is not
-///   resolvable here, so the endpoint is left unchecked.
+/// * A member hung off a root that is not declared (see `names_declared_root`):
+///   `ghost.outlet`, `ghost[0].outlet`, or `s.end` where `s` is a `let`.
+/// * A member below a declared sub or a sub's element that the sub's resolved
+///   child does not declare (#7880). A sub with no `sub_declared_member_names`
+///   entry is NOT a finding — per that map's absence contract its child is not
+///   resolvable here, so the endpoint is left unchecked. A member of an own
+///   port (`p.d`) is left unchecked too.
 fn names_undefined_port(ctx: &ConnectContext, endpoint: &Endpoint) -> bool {
     match endpoint.target() {
         EndpointTarget::OwnPort(port) => !is_own_port(ctx, port),
         EndpointTarget::Element => true,
-        EndpointTarget::NamedMember { root: sub, members }
-        | EndpointTarget::ElementMember { sub, members } => {
-            let [member] = members.as_slice() else {
-                return false;
-            };
-            ctx.scope
-                .sub_declared_member_names
-                .get(sub)
-                .is_some_and(|declared| !declared.contains(member))
+        EndpointTarget::NamedMember { root, members } => {
+            !names_declared_root(ctx, root, true) || names_undeclared_member(ctx, root, members)
+        }
+        EndpointTarget::ElementMember { sub, members } => {
+            !names_declared_root(ctx, sub, false) || names_undeclared_member(ctx, sub, members)
         }
     }
+}
+
+/// Whether `root` is declared on this entity: any sub, or, when
+/// `may_be_own_port`, one of the entity's own ports.
+///
+/// Reads the entity pre-pass sets (`sub_component_types`, `port_names`), which
+/// cover the whole entity before any connect compiles, so a sub whose child is
+/// declared later in the module (#7374), a trait-typed sub and a match-arm
+/// cluster are all declared, whatever their resolution.
+fn names_declared_root(ctx: &ConnectContext, root: &str, may_be_own_port: bool) -> bool {
+    ctx.scope.sub_component_types.contains_key(root)
+        || (may_be_own_port && ctx.scope.port_names.contains(root))
+}
+
+/// Whether `sub`'s resolved child declares no member named by a one-member
+/// path (#7880); `false` whenever the child or the path is not checkable here.
+fn names_undeclared_member(ctx: &ConnectContext, sub: &str, members: &[String]) -> bool {
+    let [member] = members else {
+        return false;
+    };
+    ctx.scope
+        .sub_declared_member_names
+        .get(sub)
+        .is_some_and(|declared| !declared.contains(member))
 }
 
 /// Desugar a `chain` statement's elements into one (source, destination)
