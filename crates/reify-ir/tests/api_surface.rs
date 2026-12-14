@@ -76,8 +76,8 @@ use reify_ir::constraint::{
 
 // ── expr (flat form) ─────────────────────────────────────────────────────────
 use reify_ir::{
-    BinOp, CompiledExpr, CompiledExprKind, CompiledFnBody, CompiledFunction, CompiledMatchArm,
-    CompiledPattern, DeterminacyPredicateKind, ResolvedFunction, SelectorKind,
+    BinOp, CellDependency, CompiledExpr, CompiledExprKind, CompiledFnBody, CompiledFunction,
+    CompiledMatchArm, CompiledPattern, DeterminacyPredicateKind, ResolvedFunction, SelectorKind,
     TAG_AD_HOC_SELECTOR, TAG_BIN_OP, TAG_CONDITIONAL, TAG_DETERMINACY_PREDICATE,
     TAG_FUNCTION_CALL, TAG_INDEX_ACCESS, TAG_LAMBDA, TAG_LIST_LITERAL, TAG_LITERAL,
     TAG_MAP_LITERAL, TAG_MATCH, TAG_META_ACCESS, TAG_METHOD_CALL, TAG_OPTION_NONE,
@@ -88,10 +88,10 @@ use reify_ir::{
 
 // ── expr (module-path form) ──────────────────────────────────────────────────
 use reify_ir::expr::{
-    BinOp as BinOpMod, CompiledExpr as CompiledExprMod, CompiledExprKind as CompiledExprKindMod,
-    CompiledFnBody as CompiledFnBodyMod, CompiledFunction as CompiledFunctionMod,
-    CompiledMatchArm as CompiledMatchArmMod, CompiledPattern as CompiledPatternMod,
-    DeterminacyPredicateKind as DeterminacyPredicateKindMod,
+    BinOp as BinOpMod, CellDependency as CellDependencyMod, CompiledExpr as CompiledExprMod,
+    CompiledExprKind as CompiledExprKindMod, CompiledFnBody as CompiledFnBodyMod,
+    CompiledFunction as CompiledFunctionMod, CompiledMatchArm as CompiledMatchArmMod,
+    CompiledPattern as CompiledPatternMod, DeterminacyPredicateKind as DeterminacyPredicateKindMod,
     ResolvedFunction as ResolvedFunctionMod, SelectorKind as SelectorKindMod,
     TAG_AD_HOC_SELECTOR as TAG_AD_HOC_SELECTOR_MOD, TAG_BIN_OP as TAG_BIN_OP_MOD,
     TAG_CONDITIONAL as TAG_CONDITIONAL_MOD,
@@ -453,6 +453,7 @@ fn expr_types_in_scope() {
     let _: fn() -> Option<CompiledFunction> = || None;
     let _: fn() -> Option<CompiledMatchArm> = || None;
     let _: fn() -> Option<DeterminacyPredicateKind> = || None;
+    let _: fn() -> Option<CellDependency> = || None;
     let _: fn() -> Option<ResolvedFunction> = || None;
     let _: fn() -> Option<SelectorKind> = || None;
     let _: fn() -> Option<BinOp> = || None;
@@ -464,6 +465,7 @@ fn expr_types_in_scope() {
     let _: fn() -> Option<CompiledFunctionMod> = || None;
     let _: fn() -> Option<CompiledMatchArmMod> = || None;
     let _: fn() -> Option<DeterminacyPredicateKindMod> = || None;
+    let _: fn() -> Option<CellDependencyMod> = || None;
     let _: fn() -> Option<ResolvedFunctionMod> = || None;
     let _: fn() -> Option<SelectorKindMod> = || None;
     let _: fn() -> Option<BinOpMod> = || None;
