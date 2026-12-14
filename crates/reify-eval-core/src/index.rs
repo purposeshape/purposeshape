@@ -1052,6 +1052,15 @@ impl Indexes {
         })
     }
 
+    /// The outcome of the last final answer at `path` (contract 9: a
+    /// pending answer's "last result this path had"): the most recent the
+    /// core gave there in any snapshot of the session, outside any view;
+    /// none where there is none or its result is gone.
+    pub fn last_final(&self, path: PathId) -> Option<Outcome<Erased>> {
+        let last = self.last.get(&path)?;
+        Some(last.pointer.given()?.outcome)
+    }
+
     /// Adds a keeper to the path at `key`, a node a live request on its
     /// snapshot demands (contract 4.4).
     ///

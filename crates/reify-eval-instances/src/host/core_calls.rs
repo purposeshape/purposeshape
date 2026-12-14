@@ -21,10 +21,11 @@
 //! - `edit`: the snapshot made from `previous` by `changes` (contract 2.4),
 //!   each `Some` set and each `None` removed; it is of `previous`'s core,
 //!   and `previous` is unchanged and still answers;
-//! - `answer`: the answer at one path, in a request of its own, run to idle
-//!   and ended; every `Disagreed` and `ClaimFailed` the core tells meanwhile,
-//!   while it runs or as the request ends, of this request or of any run, is
-//!   kept as a `CoreReport` (φ, #10665);
+//! - `answer`: the final or pending answer at one path, in a request of its
+//!   own, run to idle and ended; an intermediate answer told before it is
+//!   not taken (σ, #10574); every `Disagreed` and `ClaimFailed` the core
+//!   tells meanwhile, while it runs or as the request ends, of this request
+//!   or of any run, is kept as a `CoreReport` (φ, #10665);
 //! - `take_reports`: every report kept since they were last taken, in the
 //!   order the core told them; none is kept after, so a long-lived host
 //!   whose reader takes them holds none it has read;
@@ -234,7 +235,13 @@ impl OnCore {
                     path: at,
                     answer: told,
                     ..
-                } if to == id && at == path && answer.is_none() => answer = Some(told),
+                } if to == id
+                    && at == path
+                    && answer.is_none()
+                    && !matches!(told, Answer::Intermediate(_)) =>
+                {
+                    answer = Some(told)
+                }
                 other => self.keep_report(other),
             }
         }
@@ -284,7 +291,8 @@ fn host_answer(answer: Answer<Erased>) -> HostAnswer {
         Answer::Final(Outcome::Value(value)) => answer::of_value(&*value),
         Answer::Final(Outcome::Absent) => HostAnswer::Absent,
         Answer::Final(Outcome::Failure(failure)) => HostAnswer::Failed(answer_failure(failure)),
-        Answer::Pending(failure) => HostAnswer::Pending(format!("{failure:?}")),
+        Answer::Pending { failure, .. } => HostAnswer::Pending(format!("{failure:?}")),
+        Answer::Intermediate(_) => unreachable!("`answer` takes a final or pending answer"),
     }
 }
 

@@ -108,6 +108,7 @@ fn a_pending_answer_carries_the_last_final_result_of_its_path() {
         let told = toy::answer_at(&events, &first, path).downcast::<i64>();
         assert_eq!(told, Answer::Final(Outcome::of(420)), "at {path:?}");
     }
+    core.end(first);
 
     let s2 = toy::edited(&s1, [toy::named("n", 300_i64)]);
     faults.arm(1);
@@ -118,7 +119,6 @@ fn a_pending_answer_carries_the_last_final_result_of_its_path() {
     }
     let never_answered = toy::answer_at(&events, &second, &other_reader).downcast::<i64>();
     assert_eq!(never_answered, spent(None));
-    core.end(first);
     core.end(second);
 }
 

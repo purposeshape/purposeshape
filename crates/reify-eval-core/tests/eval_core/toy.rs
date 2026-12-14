@@ -1510,24 +1510,6 @@ pub fn ungated_with_faults(builder: Builder, watch: &Watch) -> (Core, Faults) {
     (core, faults)
 }
 
-/// As `gated`, with the switch of its kernel's transient faults, disarmed.
-/// The keeper and the switch come after the core, so they are dropped
-/// first.
-pub fn gated_with_faults(builder: Builder, watch: &Watch) -> (Core, GateKeeper, Faults) {
-    let (entry, entry_keeper) = point();
-    let gate = Gate {
-        entry,
-        after_progress: None,
-    };
-    let faults = Faults::default();
-    let core = with_kernel(builder, watch, &World::default(), Some(gate), &faults);
-    let keeper = GateKeeper {
-        entry: entry_keeper,
-        after_progress: None,
-    };
-    (core, keeper, faults)
-}
-
 /// A core whose toy kernel holds each section on entry. The keeper comes
 /// second so that, bound as `let (core, keeper)`, it is dropped first.
 pub fn gated(builder: Builder, watch: &Watch) -> (Core, GateKeeper) {
@@ -1751,7 +1733,8 @@ impl Got {
 /// `answer` rendered as a `Got`.
 pub fn got(answer: Answer<Erased>) -> Got {
     let value = match answer {
-        Answer::Pending(failure) => return Got::Pending(failure),
+        Answer::Pending { failure, .. } => return Got::Pending(failure),
+        Answer::Intermediate(outcome) => panic!("a final or pending answer, not {outcome:?}"),
         Answer::Final(Outcome::Absent) => return Got::Absent,
         Answer::Final(Outcome::Failure(failure)) => return Got::Failed(failure),
         Answer::Final(value) => value,
@@ -1953,11 +1936,17 @@ pub fn answers_to(core: &mut Core, snapshot: &Snapshot, paths: &[&Path]) -> Vec<
         .collect()
 }
 
-/// Every answer among `events` that went to `request`, in the order given.
+/// Every final or pending answer among `events` that went to `request`, in
+/// the order given: what the request was told for good at each path. An
+/// intermediate answer told before one is left out.
 pub fn answers(events: &[Event], request: RequestId) -> Vec<(Path, Answer<Erased>)> {
     events
         .iter()
         .filter_map(|event| match event {
+            Event::Answered {
+                answer: Answer::Intermediate(_),
+                ..
+            } => None,
             Event::Answered {
                 request: to,
                 path,
@@ -2046,7 +2035,7 @@ pub fn failed(answer: Answer<Erased>) -> Failure {
 /// The failure outside the inputs a pending answer carries.
 pub fn pending(answer: Answer<Erased>) -> OutsideFailure {
     match answer {
-        Answer::Pending(failure) => failure,
+        Answer::Pending { failure, .. } => failure,
         other => panic!("expected a pending answer, got {other:?}"),
     }
 }

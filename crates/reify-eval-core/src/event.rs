@@ -23,6 +23,10 @@ pub struct RequestId {
 
 #[derive(Debug)]
 pub enum Event {
+    /// An answer at `path`, which the request wants. A final or pending
+    /// answer is the last told at that path while the request wants it; an
+    /// intermediate one may come before it, and again as what it was
+    /// computed from moves on (contract 9).
     Answered {
         request: RequestId,
         snapshot: SnapshotId,

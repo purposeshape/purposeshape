@@ -1,20 +1,38 @@
-//! What the host is told about a demanded path: a final outcome, or that
-//! the answer is pending because of a failure outside the inputs.
+//! What the host is told about a demanded path, by freshness (contract 9):
+//! a final outcome; an intermediate one, shown while a partial result is
+//! being worked on; or that the answer is pending because of a failure
+//! outside the inputs, with the last final result its path had.
 
 use crate::failure::OutsideFailure;
 use crate::outcome::{Erased, Outcome, Value};
 
 #[derive(Debug, PartialEq)]
 pub enum Answer<T: ?Sized> {
+    /// The path's answer in its snapshot (contract 4.4).
     Final(Outcome<T>),
-    Pending(OutsideFailure),
+    /// An outcome computed from a partial result, shown until the final
+    /// answer is told. It is stored nowhere.
+    Intermediate(Outcome<T>),
+    /// The core gave the path up for `failure`, which does not follow from
+    /// the inputs. `last` is the last final result the path had, for
+    /// display: the most recent final answer the core gave there in any
+    /// snapshot of the session, outside any view; none where there is none
+    /// or its result is gone.
+    Pending {
+        last: Option<Outcome<T>>,
+        failure: OutsideFailure,
+    },
 }
 
 impl<T: ?Sized> Clone for Answer<T> {
     fn clone(&self) -> Self {
         match self {
             Answer::Final(outcome) => Answer::Final(outcome.clone()),
-            Answer::Pending(failure) => Answer::Pending(failure.clone()),
+            Answer::Intermediate(outcome) => Answer::Intermediate(outcome.clone()),
+            Answer::Pending { last, failure } => Answer::Pending {
+                last: last.clone(),
+                failure: failure.clone(),
+            },
         }
     }
 }
@@ -24,7 +42,11 @@ impl Answer<Erased> {
     pub fn downcast<T: Value>(self) -> Answer<T> {
         match self {
             Answer::Final(outcome) => Answer::Final(outcome.downcast()),
-            Answer::Pending(failure) => Answer::Pending(failure),
+            Answer::Intermediate(outcome) => Answer::Intermediate(outcome.downcast()),
+            Answer::Pending { last, failure } => Answer::Pending {
+                last: last.map(Outcome::downcast),
+                failure,
+            },
         }
     }
 }

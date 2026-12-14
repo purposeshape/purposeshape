@@ -1931,7 +1931,8 @@ impl Executor {
 
     /// Ends a node with a failure outside the inputs, stored nowhere, and
     /// with it every node that waited on it, in turn: each is dropped and
-    /// pending to every live request that wanted it. Then, if any of them
+    /// pending to every live request that wanted it, with the last final
+    /// result its path had (contract 9). Then, if any of them
     /// awaited something, drops the work no live request still waits on; a
     /// node that awaits nothing keeps no other work. A lookup joined to the
     /// failing run is released as the run is withdrawn, before the nodes
@@ -1946,8 +1947,11 @@ impl Executor {
                 task.discard();
             }
             let failed = finish::failed_outside(key, &mut self.waits, &mut self.requests);
+            let last = self.indexes.last_final(key.path);
             for request in failed.tell {
-                self.tell(request, key, Answer::Pending(failure.clone()));
+                let failure = failure.clone();
+                let last = last.clone();
+                self.tell(request, key, Answer::Pending { last, failure });
             }
             released_a_wait |= !failed.dropped.is_empty();
             queue.extend(failed.dropped);
