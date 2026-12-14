@@ -1215,13 +1215,13 @@ impl OcctKernel {
         op: &GeometryOp,
         control: &OpControl,
     ) -> Result<(GeometryHandle, AttributeHistory), GeometryError> {
-        let port = BooleanProgressPort::for_control(control.clone());
-        self.execute_with_history_through(op, control, &port)
+        self.execute_with_history_through(op, &BooleanProgressPort::for_control(control.clone()))
     }
 
     /// [`Self::execute_with_history_controlled`] with its cancel polls counted
     /// and, per `probe`, one of them cancelling `control`: a deterministic
-    /// mid-Build cancel. Returns the outcome and the poll count.
+    /// mid-Build cancel. Returns the outcome and how many times its Builds
+    /// polled for a cancel, counting the polls made after a break latched.
     #[cfg(feature = "test-fixtures")]
     #[doc(hidden)]
     pub fn execute_with_history_probed(
@@ -1231,21 +1231,22 @@ impl OcctKernel {
         probe: BreakProbe,
     ) -> (Result<(GeometryHandle, AttributeHistory), GeometryError>, u64) {
         let port = BooleanProgressPort::probed(control.clone(), probe);
-        let outcome = self.execute_with_history_through(op, control, &port);
+        let outcome = self.execute_with_history_through(op, &port);
         (outcome, port.polls())
     }
 
+    /// Runs `op` over `port`; the control `port` polls is the one that refuses
+    /// the op and discards its result.
     fn execute_with_history_through(
         &mut self,
         op: &GeometryOp,
-        control: &OpControl,
         port: &BooleanProgressPort,
     ) -> Result<(GeometryHandle, AttributeHistory), GeometryError> {
-        if control.is_cancelled() {
+        if port.is_cancelled() {
             return Err(GeometryError::Cancelled);
         }
         let outcome = execute::execute_with_history(&mut self.store, op, port);
-        if !control.is_cancelled() {
+        if !port.is_cancelled() {
             return outcome;
         }
         if let Ok((discarded, _)) = outcome {
