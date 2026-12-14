@@ -406,11 +406,10 @@ fn auto_resolution_failure_does_not_panic_diagnostics_entry_points() {
 /// (via the same guard in `AnalysisContext::from_parsed`) every
 /// hover/completion computed value for the whole document.
 ///
-/// So this test pins three things: no panic (reaching the
-/// assertions IS that half of the contract — do not add `#[should_panic]`
-/// or `catch_unwind`), no Error-severity diagnostic to explain the loss,
-/// and consequently the file-level `EvalSkippedUnrepresentableCell`
-/// Warning naming the offending cell. Drop the Warning and the third
+/// So this test pins, through [`assert_contained_and_reported`], three
+/// things: no panic, no Error-severity diagnostic to explain the loss, and
+/// consequently the file-level `EvalSkippedUnrepresentableCell` Warning
+/// naming the offending cell. Drop the Warning and the helper's report
 /// assertion goes red.
 #[test]
 fn compile_clean_unrepresentable_graph_is_contained_and_reported() {
@@ -419,10 +418,6 @@ fn compile_clean_unrepresentable_graph_is_contained_and_reported() {
     // under test.
     assert_compile_clean_typeparam_fixtures_carry_no_error();
 
-    let skip_code = Some(lsp_types::NumberOrString::String(
-        "EvalSkippedUnrepresentableCell".to_string(),
-    ));
-
     for (shape, src) in [
         ("declared-only generic", DECLARED_ONLY_GENERIC_TYPEPARAM_SRC),
         (
@@ -430,56 +425,7 @@ fn compile_clean_unrepresentable_graph_is_contained_and_reported() {
             EXPLICIT_GENERIC_INSTANTIATION_TYPEPARAM_SRC,
         ),
     ] {
-        let result = compute_diagnostics_with_state(&mut EvalState::new(), src, &test_uri());
-        assert!(
-            result.check_result.is_none(),
-            "({shape}): a guard-suppressed document evaluated nothing, so it \
-             must carry no CheckResult"
-        );
-        let diags = &result.diagnostics;
-        let errors: Vec<_> = diags
-            .iter()
-            .filter(|d| d.severity == Some(DiagnosticSeverity::ERROR))
-            .collect();
-        assert!(
-            errors.is_empty(),
-            "({shape}): this fixture is valid `.ri` the \
-             compiler accepts, which is the whole point — an Error here \
-             means the fixture drifted and the report assertion below \
-             could pass by riding on someone else's diagnostic. \
-             errors: {errors:#?}"
-        );
-
-        let reported: Vec<_> = diags.iter().filter(|d| d.code == skip_code).collect();
-        assert_eq!(
-            reported.len(),
-            1,
-            "({shape}): a guard-suppressed compile-clean \
-             document must carry exactly ONE editor-visible \
-             EvalSkippedUnrepresentableCell Warning. Zero means the \
-             document silently lost its whole eval pass — every \
-             constraint result and every computed value — with nothing \
-             but a line on the server's stderr to show for it. \
-             Reaching this assertion at all also means the eval pass \
-             was skipped rather than panicking on the unrepresentable \
-             cell (task #6851). got: {diags:#?}"
-        );
-        let reported = reported[0];
-        assert_eq!(
-            reported.severity,
-            Some(DiagnosticSeverity::WARNING),
-            "({shape}): the skip report is the LSP \
-             describing its own reduced service over a file the \
-             compiler accepted, not a defect in that file — Warning, \
-             not Error."
-        );
-        assert!(
-            reported.message.contains("seal"),
-            "({shape}): the skip report must NAME the \
-             offending cell, or it tells the user only that something \
-             was lost. got: {}",
-            reported.message
-        );
+        assert_contained_and_reported(shape, src, &test_uri(), "seal");
     }
 }
 
@@ -488,19 +434,31 @@ fn compile_clean_unrepresentable_graph_is_contained_and_reported() {
 /// pass with one Warning naming `Bearing.seal`, not as a panic.
 ///
 /// Opened under a URI whose stem matches the fixture's `module` header, so the
-/// compile carries no module-path mismatch error. Reaching the assertions is
-/// the no-panic half: do not add `#[should_panic]` or `catch_unwind`.
+/// compile carries no module-path mismatch error. The fixture's graph has
+/// exactly one unrepresentable cell, so the full cell name is pinned.
 #[test]
 fn b8_prd_unrepresentable_generic_fixture_skips_eval_and_warns() {
-    let src =
-        include_str!("../../../../tests/prd-gate/fixtures/tooling_fe_unrepresentable_generic.ri");
-    let uri = lsp_types::Url::parse("file:///tooling_fe_unrepresentable_generic.ri").unwrap();
-    let result = compute_diagnostics_with_state(&mut EvalState::new(), src, &uri);
+    assert_contained_and_reported(
+        "PRD B8 fixture",
+        include_str!("../../../../tests/prd-gate/fixtures/tooling_fe_unrepresentable_generic.ri"),
+        &lsp_types::Url::parse("file:///tooling_fe_unrepresentable_generic.ri").unwrap(),
+        "Bearing.seal",
+    );
+}
 
+/// The containment contract for a compile-clean document whose graph carries
+/// an unrepresentable cell: no panic, no CheckResult, no Error-severity
+/// diagnostic, and exactly one `EvalSkippedUnrepresentableCell` Warning whose
+/// message names `cell`.
+///
+/// Reaching the assertions IS the no-panic half of the contract: do not add
+/// `#[should_panic]` or `catch_unwind` around a caller.
+fn assert_contained_and_reported(shape: &str, src: &str, uri: &lsp_types::Url, cell: &str) {
+    let result = compute_diagnostics_with_state(&mut EvalState::new(), src, uri);
     assert!(
         result.check_result.is_none(),
-        "the fixture's graph carries an unrepresentable cell, so eval must be \
-         skipped and no CheckResult produced"
+        "({shape}): a guard-suppressed document evaluated nothing, so it \
+         must carry no CheckResult"
     );
     let diags = &result.diagnostics;
     let errors: Vec<_> = diags
@@ -509,10 +467,13 @@ fn b8_prd_unrepresentable_generic_fixture_skips_eval_and_warns() {
         .collect();
     assert!(
         errors.is_empty(),
-        "the PRD fixture compiles clean under its own module path; an Error \
-         here means the report below could ride on another diagnostic. \
+        "({shape}): this fixture is valid `.ri` the \
+         compiler accepts, which is the whole point — an Error here \
+         means the fixture drifted and the report assertion below \
+         could pass by riding on someone else's diagnostic. \
          errors: {errors:#?}"
     );
+
     let skip_code = Some(lsp_types::NumberOrString::String(
         "EvalSkippedUnrepresentableCell".to_string(),
     ));
@@ -520,19 +481,31 @@ fn b8_prd_unrepresentable_generic_fixture_skips_eval_and_warns() {
     assert_eq!(
         reported.len(),
         1,
-        "exactly one EvalSkippedUnrepresentableCell diagnostic must report the \
-         skipped eval pass. got: {diags:#?}"
+        "({shape}): a guard-suppressed compile-clean \
+         document must carry exactly ONE editor-visible \
+         EvalSkippedUnrepresentableCell Warning. Zero means the \
+         document silently lost its whole eval pass — every \
+         constraint result and every computed value — with nothing \
+         but a line on the server's stderr to show for it. \
+         Reaching this assertion at all also means the eval pass \
+         was skipped rather than panicking on the unrepresentable \
+         cell (task #6851). got: {diags:#?}"
     );
+    let reported = reported[0];
     assert_eq!(
-        reported[0].severity,
+        reported.severity,
         Some(DiagnosticSeverity::WARNING),
-        "the skip report describes the LSP's reduced service, not a defect in \
-         the file: Warning, not Error"
+        "({shape}): the skip report is the LSP \
+         describing its own reduced service over a file the \
+         compiler accepted, not a defect in that file — Warning, \
+         not Error."
     );
     assert!(
-        reported[0].message.contains("Bearing.seal"),
-        "the skip report must name the offending cell. got: {}",
-        reported[0].message
+        reported.message.contains(cell),
+        "({shape}): the skip report must NAME the \
+         offending cell `{cell}`, or it tells the user only that \
+         something was lost. got: {}",
+        reported.message
     );
 }
 
