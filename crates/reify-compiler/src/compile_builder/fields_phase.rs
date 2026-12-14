@@ -17,15 +17,18 @@ use reify_ast::FieldDef;
 use crate::call_table::CallTable;
 use crate::compile_builder::ctx::CompilationCtx;
 use crate::functions::compile_field;
+use crate::module_dir::ModuleDir;
 use crate::name_env;
 use crate::types::{CompiledField, CompiledModule};
 
 /// Run phase-9 (fields). Compiles each `field_def` into a `CompiledField`
-/// pushed onto `ctx.fields`.
+/// pushed onto `ctx.fields`, resolving relative imported paths against
+/// `module_dir` when the module has a file.
 pub(crate) fn phase_fields(
     ctx: &mut CompilationCtx,
     trait_names: &HashSet<String>,
     field_refs: &[&FieldDef],
+    module_dir: Option<&ModuleDir>,
 ) {
     for field_def in field_refs {
         let compiled = compile_field(
@@ -35,6 +38,7 @@ pub(crate) fn phase_fields(
             &ctx.alias_registry,
             &ctx.resolution_structure_names,
             trait_names,
+            module_dir,
             &mut ctx.diagnostics,
         );
         ctx.fields.push(compiled);

@@ -29,6 +29,7 @@ use crate::compile_builder::pre_pass::{ExpectedPathOrigin, attach_module_path_di
 use crate::module_dag::{
     ModuleDag, ModuleResolver, ModuleSource, entry_module_name, is_std_import_path,
 };
+use crate::module_dir::ModuleDir;
 use crate::{CompiledField, CompiledModule};
 
 /// One module of a program entry's import tier, compiled.
@@ -311,8 +312,9 @@ pub fn compile_program_with_parsed_entry(
 /// stdlib, exactly as [`compile_program`] does, and never a user import: with
 /// no file there is no directory to resolve one from
 /// ([`detached_unfollowed_imports`] names those). There is no file location
-/// for a module header to be checked against, so none is. Otherwise the
-/// entry compiles as [`compile_program`] compiles it.
+/// for a module header to be checked against, so none is, and a relative
+/// imported-field path stays as written. Otherwise the entry compiles as
+/// [`compile_program`] compiles it.
 pub fn compile_detached_entry(
     parsed: &reify_ast::ParsedModule,
     cfg: &CfgSet,
@@ -325,7 +327,8 @@ pub fn compile_detached_entry(
 /// against builtins only, with its NS-V2 fix-its and no module-header check.
 ///
 /// It is [`compile_detached_entry`]'s entry, so a [`compile_program`] of the
-/// same import-free entry differs from it only by that header check (I1).
+/// same import-free entry differs from it only by that header check (I1) and
+/// by any relative imported-field path, which only a file anchors.
 pub fn compile_single_file(
     parsed: &reify_ast::ParsedModule,
     cfg: &CfgSet,
@@ -364,6 +367,15 @@ impl EntrySite<'_> {
             Self::Detached => dag.follow_std(import_path),
         }
     }
+
+    /// The directory an entry from this site anchors relative imported-field
+    /// paths to: its file's, and none for a buffer.
+    fn module_dir(self) -> Option<ModuleDir> {
+        match self {
+            Self::File { path, .. } => ModuleDir::of_file(path),
+            Self::Detached => None,
+        }
+    }
 }
 
 /// The one entry compile [`compile_program_with_parsed_entry`] and
@@ -400,7 +412,12 @@ fn compile_entry(
     let visible = dag.visible_imports(&followed);
     let import_refs: Vec<&CompiledModule> =
         visible.iter().filter_map(|path| dag.module(path)).collect();
-    let mut entry = crate::compile_with_prelude_refs_checked(parsed, &import_refs, checker);
+    let mut entry = crate::compile_with_prelude_refs_checked(
+        parsed,
+        &import_refs,
+        checker,
+        site.module_dir().as_ref(),
+    );
     let fixits = crate::import_headers::std_import_fixits(parsed, &entry, &import_refs, cfg);
     entry.diagnostics.extend(fixits);
 

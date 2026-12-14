@@ -232,6 +232,8 @@ pub enum CompiledFieldSource {
     Composed { expr: CompiledExpr },
     /// Imported field: externally-sourced field data (e.g. OpenVDB file).
     Imported {
+        /// Absolute, resolved against the declaring `.ri` file's directory,
+        /// when the module was compiled from a file; otherwise as written.
         path: Option<String>,
         format: Option<String>,
         grid: Option<String>,

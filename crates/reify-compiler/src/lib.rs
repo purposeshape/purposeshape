@@ -63,6 +63,7 @@ mod member_path;
 // `pub` so reify-lsp can reach `is_relation_typed_fn` / `relation_contract_for_call`
 // to surface the relation ΔDOF contract on hover (geometric-relations γ, task 4383).
 pub mod module_dag;
+mod module_dir;
 mod module_pragmas;
 pub mod name_env;
 mod operator_typing;
@@ -468,7 +469,7 @@ pub fn compile_with_prelude_checked(
     checker: &dyn ConstraintChecker,
 ) -> CompiledModule {
     let refs: Vec<&CompiledModule> = prelude.iter().collect();
-    compile_with_prelude_refs_checked(parsed, &refs, checker)
+    compile_with_prelude_refs_checked(parsed, &refs, checker, None)
 }
 
 /// Merge user functions with an already-ordered FLAT list of prelude functions:
@@ -612,19 +613,31 @@ pub fn compile_with_prelude_context_checked(
 /// [`reify_config::AutoTypeParamsConfig`] that overrides the `auto:` type-param
 /// resolver's `max_depth` and `max_cross_product_size` caps.
 ///
-/// This is the real phase-orchestration body. Every other compiler entry
-/// point ultimately delegates here (via the wrapper chain). The `checker`
-/// is threaded into [`compile_builder::auto_type_param_phase::phase_auto_type_param_resolution`]
-/// and nowhere else — all other phases are unaffected.
-///
 /// Callers that need project-config–driven resolver limits use this directly
 /// (e.g. `compile_with_stdlib_with_config`). Callers that just need a custom
 /// checker with default limits use [`compile_with_prelude_context_checked`].
+/// The module has no file here, so imported-field paths stay as written.
 pub fn compile_with_prelude_context_checked_with_config(
     parsed: &reify_ast::ParsedModule,
     ctx: &PreludeContext,
     checker: &dyn ConstraintChecker,
     auto_cfg: &reify_config::AutoTypeParamsConfig,
+) -> CompiledModule {
+    compile_module_body(parsed, ctx, checker, auto_cfg, None)
+}
+
+/// This is the real phase-orchestration body. Every other compiler entry
+/// point ultimately delegates here (via the wrapper chain). The `checker`
+/// is threaded into [`compile_builder::auto_type_param_phase::phase_auto_type_param_resolution`]
+/// and nowhere else — all other phases are unaffected. `module_dir` is the
+/// module's file directory when it has one: relative imported-field paths
+/// resolve against it.
+fn compile_module_body(
+    parsed: &reify_ast::ParsedModule,
+    ctx: &PreludeContext,
+    checker: &dyn ConstraintChecker,
+    auto_cfg: &reify_config::AutoTypeParamsConfig,
+    module_dir: Option<&module_dir::ModuleDir>,
 ) -> CompiledModule {
     let mut compile_ctx = compile_builder::ctx::CompilationCtx::new();
     compile_ctx.auto_type_params = auto_cfg.clone();
@@ -697,6 +710,7 @@ pub fn compile_with_prelude_context_checked_with_config(
         &mut compile_ctx,
         &trait_names,
         &decl_refs.field_refs,
+        module_dir,
     );
 
     compile_builder::defs_phase::phase_constraint_defs(
@@ -918,14 +932,19 @@ pub fn module_trait_contracts(
 /// [`compile_with_prelude_refs_checked`] directly.
 ///
 /// External callers should use [`compile_with_prelude`] instead.
+///
+/// `module_dir` is the module's file directory when it has one: relative
+/// imported-field paths resolve against it.
 pub(crate) fn compile_with_prelude_refs(
     parsed: &reify_ast::ParsedModule,
     prelude: &[&CompiledModule],
+    module_dir: Option<&module_dir::ModuleDir>,
 ) -> CompiledModule {
     compile_with_prelude_refs_checked(
         parsed,
         prelude,
         &compile_builder::auto_type_param_phase::CompileTimeIndeterminateChecker,
+        module_dir,
     )
 }
 
@@ -936,7 +955,13 @@ pub(crate) fn compile_with_prelude_refs_checked(
     parsed: &reify_ast::ParsedModule,
     prelude: &[&CompiledModule],
     checker: &dyn ConstraintChecker,
+    module_dir: Option<&module_dir::ModuleDir>,
 ) -> CompiledModule {
-    let ctx = PreludeContext::new(prelude);
-    compile_with_prelude_context_checked(parsed, &ctx, checker)
+    compile_module_body(
+        parsed,
+        &PreludeContext::new(prelude),
+        checker,
+        &reify_config::AutoTypeParamsConfig::default(),
+        module_dir,
+    )
 }
