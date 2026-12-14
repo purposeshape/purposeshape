@@ -16,22 +16,23 @@
 use reify_compiler::CompiledModule;
 use reify_core::ty::Type;
 use reify_core::{Diagnostic, DiagnosticCode};
-use reify_ir::{CompiledExprKind, Value};
+use reify_ir::{CompiledExpr, CompiledExprKind, Value};
 use reify_test_support::{compile_source_with_stdlib, errors_only, get_value_cell_in};
 
-/// `(enum name, variant, payload field names)` of the `Value::Enum` literal
-/// that `Widget.<cell>` defaults to.
+/// The expression `Widget.<cell>` defaults to.
+fn widget_default<'a>(module: &'a CompiledModule, cell: &str) -> &'a CompiledExpr {
+    get_value_cell_in(module, "Widget", cell)
+        .default_expr
+        .as_ref()
+        .unwrap_or_else(|| panic!("Widget.{cell} has no default expression"))
+}
+
+/// `(enum name, variant, payload field names)` of `expr`, a `Value::Enum`
+/// literal; `what` names `expr` in panic messages.
 ///
 /// Panics with the actual expression on any other shape, and if the literal's
 /// `result_type` disagrees with the enum name it carries.
-fn constructed_enum<'a>(
-    module: &'a CompiledModule,
-    cell: &str,
-) -> (&'a str, &'a str, Vec<&'a str>) {
-    let expr = get_value_cell_in(module, "Widget", cell)
-        .default_expr
-        .as_ref()
-        .unwrap_or_else(|| panic!("Widget.{cell} has no default expression"));
+fn enum_literal<'a>(expr: &'a CompiledExpr, what: &str) -> (&'a str, &'a str, Vec<&'a str>) {
     match &expr.kind {
         CompiledExprKind::Literal(Value::Enum {
             type_name,
@@ -41,12 +42,36 @@ fn constructed_enum<'a>(
             assert_eq!(
                 expr.result_type,
                 Type::Enum(type_name.clone()),
-                "Widget.{cell}: the literal's result_type disagrees with its enum name"
+                "{what}: the literal's result_type disagrees with its enum name"
             );
             let fields = payload.iter().map(|(name, _)| name.as_str()).collect();
             (type_name.as_str(), variant.as_str(), fields)
         }
-        _ => panic!("Widget.{cell}: expected a Literal(Value::Enum {{ .. }}), got {expr:?}"),
+        _ => panic!("{what}: expected a Literal(Value::Enum {{ .. }}), got {expr:?}"),
+    }
+}
+
+/// [`enum_literal`] of the expression `Widget.<cell>` defaults to.
+fn constructed_enum<'a>(
+    module: &'a CompiledModule,
+    cell: &str,
+) -> (&'a str, &'a str, Vec<&'a str>) {
+    enum_literal(widget_default(module, cell), &format!("Widget.{cell}"))
+}
+
+/// [`enum_literal`] of the one element of the list literal `Widget.<cell>`
+/// defaults to.
+fn constructed_enum_in_singleton_list<'a>(
+    module: &'a CompiledModule,
+    cell: &str,
+) -> (&'a str, &'a str, Vec<&'a str>) {
+    let list = widget_default(module, cell);
+    match &list.kind {
+        CompiledExprKind::ListLiteral(elements) => match elements.as_slice() {
+            [only] => enum_literal(only, &format!("Widget.{cell}[0]")),
+            _ => panic!("Widget.{cell}: expected one element, got {elements:?}"),
+        },
+        _ => panic!("Widget.{cell}: expected a ListLiteral, got {list:?}"),
     }
 }
 
@@ -56,10 +81,15 @@ const MINE_WITH_OK: &str = "enum Mine {\n    Ok { value: Length },\n    Other,\n
 
 /// The prelude's `ConvergenceStatus::Converged` must not capture the local
 /// `Mine::Converged`: the construction supplies the LOCAL variant's fields.
+///
+/// `s` is the witness that the names really collide: in the same module, an
+/// annotation reaches the prelude's `ConvergenceStatus::Converged`.
 #[test]
 fn local_converged_variant_wins_over_prelude_convergence_status() {
     let source = format!(
-        "{MINE_WITH_CONVERGED}\nstructure def Widget {{\n    let r = Converged {{ x: 1mm }}\n}}\n"
+        "{MINE_WITH_CONVERGED}\nstructure def Widget {{\n    \
+         let r = Converged {{ x: 1mm }}\n    \
+         let s : ConvergenceStatus = Converged {{ final_indicator: 0.5 }}\n}}\n"
     );
     let module = compile_source_with_stdlib(&source);
 
@@ -71,6 +101,10 @@ fn local_converged_variant_wins_over_prelude_convergence_status() {
     assert_eq!(
         constructed_enum(&module, "r"),
         ("Mine", "Converged", vec!["x"])
+    );
+    assert_eq!(
+        constructed_enum(&module, "s"),
+        ("ConvergenceStatus", "Converged", vec!["final_indicator"])
     );
 }
 
@@ -188,9 +222,27 @@ fn let_annotation_selects_the_second_of_two_local_enums() {
     assert_eq!(constructed_enum(&module, "p").0, "B");
 }
 
+/// A collection literal's element type is an annotation too: `List<B>` picks
+/// the second of two local enums sharing `V` for the element.
+#[test]
+fn list_element_annotation_selects_the_second_of_two_local_enums() {
+    let source = format!(
+        "{TWO_LOCAL_ENUMS_SHARING_V}\nstructure def Widget {{\n    let xs : List<B> = [V {{ x: 1mm }}]\n}}\n"
+    );
+    let module = compile_source_with_stdlib(&source);
+
+    let errors = errors_only(&module);
+    assert!(
+        errors.is_empty(),
+        "expected no Error diagnostics, got {errors:#?}"
+    );
+    assert_eq!(constructed_enum_in_singleton_list(&module, "xs").0, "B");
+}
+
 /// Without an annotation, a collision between two local enums keeps
-/// first-declared-wins (data-carrying-enums §11 Q3), so local-first precedence
-/// cannot be implemented as a reverse scan.
+/// first-declared-wins (the local tier keeps declaration order in
+/// `enums_phase::bind_resolution_enums`), so local-first precedence cannot be
+/// implemented as a reverse scan.
 #[test]
 fn unannotated_same_tier_collision_keeps_first_declared_enum() {
     let source = format!(
@@ -259,6 +311,18 @@ fn let_annotation_naming_an_enum_without_the_variant_is_an_error() {
 fn param_annotation_naming_an_enum_without_the_variant_is_one_error() {
     let source = format!(
         "{TWO_LOCAL_ENUMS_NOT_SHARING_A_VARIANT}\nstructure def Widget {{\n    param p : A = W {{ x: 1mm }}\n}}\n"
+    );
+    let module = compile_source_with_stdlib(&source);
+
+    assert_only_error_is_variant_not_in_annotated_enum(&module, "W", "A");
+}
+
+/// A `List<A>` element annotation rejects `W`, which only `B` declares, with
+/// the same one error as a `let` or `param` site.
+#[test]
+fn list_element_annotation_naming_an_enum_without_the_variant_is_one_error() {
+    let source = format!(
+        "{TWO_LOCAL_ENUMS_NOT_SHARING_A_VARIANT}\nstructure def Widget {{\n    let xs : List<A> = [W {{ x: 1mm }}]\n}}\n"
     );
     let module = compile_source_with_stdlib(&source);
 
