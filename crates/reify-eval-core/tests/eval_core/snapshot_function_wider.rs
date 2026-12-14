@@ -21,7 +21,9 @@
 //! with budgets, are walked in parts (`GateWalk::opening`): one test for
 //! each demand their first move opens, so that each test stays within the
 //! heavy tier's false-kill floor. Why the parts lose nothing:
-//! .claude/skills/eval-core-snapshot-function/SKILL.md, "Run it".
+//! .claude/skills/eval-core-snapshot-function/SKILL.md, "Run it". The
+//! edits-alone walk, whose first moves are not all opens, is narrowed to
+//! fewer snapshots instead, for the same floor.
 
 use crate::snapshot_function::gate::{
     AS_REQUESTS_OPENED_FIRST, WITH_BUDGETS_OPENED_FIRST, a_call_declaring_its_child_as_a_chain,
@@ -185,12 +187,19 @@ fn two_cells_one_reading_the_other_walked_as_branches() {
         .walked();
 }
 
+/// The gate's edits-alone walk one move longer, in at most three snapshots
+/// where the gate's alphabet allows four: the setup makes two, so a session
+/// may make one more. It leaves out every session that makes a fourth
+/// snapshot: the gate walk plays those of up to three moves, and those of
+/// four, one move past the gate, no test walks. So it stays within the
+/// heavy tier's false-kill floor (DA6 of docs/prds/offline-deep-test-lane.md).
 #[test]
 #[ignore = "wider snapshot-function walk, minutes of CPU: the offline deep-test lane runs it, or run it with --ignored"]
 fn two_cells_one_reading_the_other_walked_with_edits_alone() {
-    two_cells_one_reading_the_other_edited_alone()
-        .one_longer()
-        .walked();
+    let mut wider = two_cells_one_reading_the_other_edited_alone().one_longer();
+    wider.walk.alphabet.name = "edits alone, in three snapshots";
+    wider.walk.alphabet.most_snapshots -= 1;
+    wider.walked();
 }
 
 #[test]
