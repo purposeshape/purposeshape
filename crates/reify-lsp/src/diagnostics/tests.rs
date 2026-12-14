@@ -483,6 +483,59 @@ fn compile_clean_unrepresentable_graph_is_contained_and_reported() {
     }
 }
 
+/// PRD B8, LSP half: the committed tooling-front-end evidence fixture (a
+/// declared, never-instantiated generic) reaches the editor as a skipped eval
+/// pass with one Warning naming `Bearing.seal`, not as a panic.
+///
+/// Opened under a URI whose stem matches the fixture's `module` header, so the
+/// compile carries no module-path mismatch error. Reaching the assertions is
+/// the no-panic half: do not add `#[should_panic]` or `catch_unwind`.
+#[test]
+fn b8_prd_unrepresentable_generic_fixture_skips_eval_and_warns() {
+    let src =
+        include_str!("../../../../tests/prd-gate/fixtures/tooling_fe_unrepresentable_generic.ri");
+    let uri = lsp_types::Url::parse("file:///tooling_fe_unrepresentable_generic.ri").unwrap();
+    let result = compute_diagnostics_with_state(&mut EvalState::new(), src, &uri);
+
+    assert!(
+        result.check_result.is_none(),
+        "the fixture's graph carries an unrepresentable cell, so eval must be \
+         skipped and no CheckResult produced"
+    );
+    let diags = &result.diagnostics;
+    let errors: Vec<_> = diags
+        .iter()
+        .filter(|d| d.severity == Some(DiagnosticSeverity::ERROR))
+        .collect();
+    assert!(
+        errors.is_empty(),
+        "the PRD fixture compiles clean under its own module path; an Error \
+         here means the report below could ride on another diagnostic. \
+         errors: {errors:#?}"
+    );
+    let skip_code = Some(lsp_types::NumberOrString::String(
+        "EvalSkippedUnrepresentableCell".to_string(),
+    ));
+    let reported: Vec<_> = diags.iter().filter(|d| d.code == skip_code).collect();
+    assert_eq!(
+        reported.len(),
+        1,
+        "exactly one EvalSkippedUnrepresentableCell diagnostic must report the \
+         skipped eval pass. got: {diags:#?}"
+    );
+    assert_eq!(
+        reported[0].severity,
+        Some(DiagnosticSeverity::WARNING),
+        "the skip report describes the LSP's reduced service, not a defect in \
+         the file: Warning, not Error"
+    );
+    assert!(
+        reported[0].message.contains("Bearing.seal"),
+        "the skip report must name the offending cell. got: {}",
+        reported[0].message
+    );
+}
+
 /// Regression guard for task 2525: the diagnostics pipeline must accept sources
 /// that reference stdlib enums (e.g. `CorrosionClass.C5`) WITHOUT inline
 /// redeclarations.
