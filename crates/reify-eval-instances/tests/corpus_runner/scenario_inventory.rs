@@ -166,7 +166,7 @@ fn a_scenario_test_is_found_by_its_id_and_a_helper_or_an_ignored_test_is_not() {
                 #[test]\n#[ignore = \"x\"]\nfn scenario_c4_kept_guards() {}\n\
                 fn scenario_sources() {}\n\
                 mod tests {\n    #[test]\n    pub fn scenario_g2() {}\n}\n\
-                #[ignore]\n#[test]\nfn scenario_h3() {}\n#[test]\nfn scenario_h3_kept() {}\n";
+                #[ignore]\n#[test]\nfn scenario_h3() {}\n#[test]\nfn scenario_h3_kept() {}\n"; // ptodo:allow — fixture text for the inventory parser, not an ignored test
     assert_eq!(scenario_test(text, "s10"), Declared::Test);
     assert_eq!(scenario_test(text, "s1"), Declared::Nothing);
     assert_eq!(scenario_test(text, "c4"), Declared::IgnoredTest);
