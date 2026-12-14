@@ -1,5 +1,6 @@
 //! Stdlib trait targets resolve by identity, not by name (PRD
-//! docs/prds/check-surface.md C6/D13, B9).
+//! docs/prds/v0_6/check-surface-subject-and-measurement-context.md C6/D13,
+//! B9).
 //!
 //! A conformance check against a stdlib trait (`Buy`, `Discard`, `Input`,
 //! `Output`, `Physical`, `GeometricTolerance`) holds only when the
@@ -8,23 +9,16 @@
 //! These pins drive the public seam alone: `reify_eval::trait_registry` over a
 //! [`DefEnv`], and `reify_compiler::satisfies_trait_bound` for the walk.
 
-use std::fs;
-use std::path::Path;
-
-use reify_compiler::cfg::CfgSet;
-use reify_compiler::module_dag::ModuleResolver;
-use reify_compiler::program::{CompiledProgram, compile_program};
 use reify_compiler::stdlib_loader::load_stdlib;
 use reify_compiler::{CompiledModule, CompiledTrait, satisfies_trait_bound};
 use reify_core::{ModulePath, Severity, Type, ValueCellId};
 use reify_eval::{DefEnv, StdlibTrait, trait_registry};
-use reify_ir::{
-    PersistentMap, Satisfaction, StructureInstanceData, StructureTypeId, Value, ValueMap,
-};
-use reify_test_support::mocks::MockConstraintChecker;
+use reify_ir::{PersistentMap, StructureInstanceData, StructureTypeId, Value, ValueMap};
 use reify_test_support::{
     CompiledModuleBuilder, TopologyTemplateBuilder, TraitDefBuilder, make_simple_engine,
 };
+
+use crate::program_support::compile_in;
 
 /// A trait named `name` refining `refinements`.
 fn trait_def(name: &str, refinements: &[&str]) -> CompiledTrait {
@@ -88,18 +82,6 @@ fn stdlib_trait_targets_resolve_by_identity() {
     }
 }
 
-fn compile_in(dir: &Path, main_src: &str) -> CompiledProgram {
-    let entry_path = dir.join("main.ri");
-    fs::write(&entry_path, main_src).unwrap();
-    compile_program(
-        &entry_path,
-        main_src,
-        &ModuleResolver::new(dir, dir.join("stdlib")),
-        &CfgSet::default(),
-        &MockConstraintChecker::new().with_default(Satisfaction::Indeterminate),
-    )
-}
-
 /// An explicit `import std.x` puts a copy of the std module in the program's
 /// import tier. Identity is the declaring module, not the instance, so a
 /// binding to that copy is still the stdlib trait.
@@ -108,6 +90,7 @@ fn stdlib_identity_survives_the_import_tier_copy() {
     let dir = tempfile::tempdir().unwrap();
     let program = compile_in(
         dir.path(),
+        &[],
         "module main\n\
          import std.io\n\
          import std.structural.physical\n\
@@ -148,7 +131,7 @@ fn stdlib_identity_survives_the_import_tier_copy() {
         assert!(
             registry.binds_stdlib(target),
             "`import {}` must still bind the stdlib {target:?}",
-            target.declaring_module()
+            target.declaring_module().join(".")
         );
     }
     assert!(
@@ -171,7 +154,7 @@ fn stdlib_identity_survives_the_import_tier_copy() {
     for target in StdlibTrait::ALL {
         let prelude_instance = load_stdlib()
             .iter()
-            .find(|m| m.path.to_dotted() == target.declaring_module())
+            .find(|m| m.path.0 == target.declaring_module())
             .and_then(|m| m.trait_defs.iter().find(|t| t.name == target.name()))
             .unwrap_or_else(|| panic!("precondition: the prelude declares {target:?}"));
         let bound = bound_by_name
@@ -188,7 +171,7 @@ fn stdlib_identity_survives_the_import_tier_copy() {
         assert!(
             registry.binds_stdlib(target),
             "the import tier's copy of `{}` is still the stdlib {target:?}",
-            target.declaring_module()
+            target.declaring_module().join(".")
         );
     }
 }
@@ -200,11 +183,11 @@ fn every_stdlib_trait_target_is_declared_where_it_names() {
     let empty = user_module([]);
     let env = DefEnv::of_module(&empty, load_stdlib());
     for target in StdlibTrait::ALL {
+        let module = target.declaring_module().join(".");
         assert!(
-            env.resolve_in::<CompiledTrait>(target.declaring_module(), target.name())
+            env.resolve_in::<CompiledTrait>(&module, target.name())
                 .is_some(),
-            "{target:?}: `{}` declares no trait `{}`",
-            target.declaring_module(),
+            "{target:?}: `{module}` declares no trait `{}`",
             target.name()
         );
     }

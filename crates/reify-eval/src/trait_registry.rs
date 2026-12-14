@@ -40,14 +40,15 @@ impl StdlibTrait {
         }
     }
 
-    /// The dotted path of the std module that declares this trait.
-    pub const fn declaring_module(self) -> &'static str {
+    /// The path segments of the std module that declares this trait.
+    // G-allow: consumed by `trait_registry` in this module; the B9 parity pin in harness_engine/stdlib_trait_identity.rs checks the table against the stdlib source
+    pub const fn declaring_module(self) -> &'static [&'static str] {
         match self {
             StdlibTrait::Buy | StdlibTrait::Discard | StdlibTrait::Input | StdlibTrait::Output => {
-                "std.io"
+                &["std", "io"]
             }
-            StdlibTrait::Physical => "std.structural.physical",
-            StdlibTrait::GeometricTolerance => "std.tolerancing",
+            StdlibTrait::Physical => &["std", "structural", "physical"],
+            StdlibTrait::GeometricTolerance => &["std", "tolerancing"],
         }
     }
 }
@@ -68,7 +69,7 @@ pub fn trait_registry<'p>(env: &DefEnv<'p>) -> TraitRegistry<'p> {
         .into_iter()
         .filter(|target| {
             bound.iter().any(|(definition, module)| {
-                definition.name == target.name() && module.to_dotted() == target.declaring_module()
+                definition.name == target.name() && module.0 == target.declaring_module()
             })
         })
         .collect();
@@ -88,11 +89,14 @@ impl<'p> TraitRegistry<'p> {
     }
 
     /// Whether the environment binds `target`'s name to the stdlib definition.
+    // G-allow: consumed by `TraitRegistry::conforms` in this module; the B9 pins in harness_engine/stdlib_trait_identity.rs drive it at the public seam
     pub fn binds_stdlib(&self, target: StdlibTrait) -> bool {
         self.stdlib_bound.contains(&target)
     }
 
     /// Whether `bounds` equal or transitively refine the stdlib `target`.
+    /// Identity is checked at `target` alone: the refinement edges between a
+    /// bound and `target` resolve by name in the environment.
     pub fn conforms(&self, bounds: &[String], target: StdlibTrait) -> bool {
         self.binds_stdlib(target) && satisfies_trait_bound(bounds, target.name(), &self.by_name)
     }

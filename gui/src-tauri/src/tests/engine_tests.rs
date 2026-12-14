@@ -6295,6 +6295,14 @@ fn entity_tree_and_identity_map_entity_paths_are_consistent() {
 // Failure mode AFTER step-16 fix: each test passes, asserting that recursive
 // sub nodes have empty children.
 
+/// The trait registry of `module` with no prelude, so it binds no stdlib
+/// trait: valid only for templates that declare no trait bounds.
+fn registry_without_prelude(
+    module: &reify_compiler::CompiledModule,
+) -> reify_eval::TraitRegistry<'_> {
+    reify_eval::trait_registry(&reify_eval::DefEnv::of_module(module, &[]))
+}
+
 /// A self-referencing template (A sub x = A, is_recursive=true) does not
 /// stack-overflow; the recursive sub node has empty children.
 #[test]
@@ -6318,7 +6326,7 @@ fn build_template_node_self_reference_does_not_stack_overflow() {
     // AFTER step-16 fix: the is_recursive check stops recursion and returns
     // a sub node with empty children.
     let node =
-        build_template_node(a_template, "A", &compiled, &reify_eval::trait_registry(&reify_eval::DefEnv::of_module(&compiled, &[])), None, false);
+        build_template_node(a_template, "A", &compiled, &registry_without_prelude(&compiled), None, false);
 
     let sub_x = node
         .children
@@ -6363,9 +6371,9 @@ fn build_template_node_mutual_recursion_does_not_stack_overflow() {
     // AFTER step-16 fix: A.b has empty children (B is_recursive), B.a has
     // empty children (A is_recursive).
     let node_a =
-        build_template_node(a_template, "A", &compiled, &reify_eval::trait_registry(&reify_eval::DefEnv::of_module(&compiled, &[])), None, false);
+        build_template_node(a_template, "A", &compiled, &registry_without_prelude(&compiled), None, false);
     let node_b =
-        build_template_node(b_template, "B", &compiled, &reify_eval::trait_registry(&reify_eval::DefEnv::of_module(&compiled, &[])), None, false);
+        build_template_node(b_template, "B", &compiled, &registry_without_prelude(&compiled), None, false);
 
     let sub_b = node_a
         .children
@@ -6424,7 +6432,7 @@ fn build_template_node_non_recursive_parent_stops_at_recursive_child() {
         container_template,
         "Container",
         &compiled,
-        &reify_eval::trait_registry(&reify_eval::DefEnv::of_module(&compiled, &[])),
+        &registry_without_prelude(&compiled),
         None,
         false,
     );
