@@ -24,7 +24,7 @@
 //! and a cell that reads a ring.
 
 use crate::laws::Law;
-use crate::pair::{Held, LeftOut, Pair};
+use crate::pair::{Added, Held, LeftOut, Pair};
 use crate::program::{Program, path};
 use crate::reached::Reach;
 
@@ -80,8 +80,8 @@ fn held(paths: &[&str]) -> Vec<Held> {
 fn but_the_guards_written_again(guards: usize) -> LeftOut {
     LeftOut {
         class: false,
-        added_cells: (1..guards)
-            .map(|k| path(&format!("Asm/guard[{k}]")))
+        added: (1..guards)
+            .map(|k| Added::Cell(path(&format!("Asm/guard[{k}]"))))
             .collect(),
     }
 }

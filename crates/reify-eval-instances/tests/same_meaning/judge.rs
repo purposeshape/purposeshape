@@ -5,12 +5,12 @@ use std::collections::BTreeSet;
 
 use reify_core::{InstancePath, PathStep};
 use reify_eval_instances::{
-    AnswerFailure, BodyRuns, GroupCounts, HostAnswer, SummaryAnswer, VerdictAnswer,
+    AnswerFailure, BodyRuns, Class, GroupCounts, HostAnswer, SummaryAnswer, VerdictAnswer,
 };
 
 use crate::asked::{Asked, Run};
-use crate::pair::{Held, LeftOut, Pair};
-use crate::said::said;
+use crate::pair::{Added, Held, LeftOut, Pair};
+use crate::said::{said, summary_said};
 
 /// One program of a pair, as one host answered it.
 pub struct Side<'r> {
@@ -31,7 +31,7 @@ pub fn broken(pair: &Pair, left: &Side, right: &Side) -> Vec<String> {
         .iter()
         .any(|held| matches!(held, Held::SameBodyRuns));
     assert!(
-        !same_body_runs || pair.left_out.added_cells.is_empty(),
+        !same_body_runs || pair.left_out.added.is_empty(),
         "{}: the pair adds things the right program is asked for, so the two programs' body \
          runs do not correspond and it cannot hold that they are the same",
         pair.what
@@ -43,24 +43,10 @@ pub fn broken(pair: &Pair, left: &Side, right: &Side) -> Vec<String> {
                 left: at_left,
                 right: at_right,
             } => {
-                let added = added_failures(at_right, &pair.left_out, right.run);
+                let added = added_under(at_right, &pair.left_out, right.run);
                 let (was, is) = (left.run.at(at_left), right.run.at(at_right));
-                (!alike(was, is, &pair.left_out, added)).then(|| {
-                    let beside = if added > 0 {
-                        format!(
-                            ", where it should count {added} more failed members: the cells \
-                             the right program adds that failed"
-                        )
-                    } else {
-                        String::new()
-                    };
-                    format!(
-                        "`{at_left}` is {} in the left program, but `{at_right}` is {} in the \
-                         right{beside}",
-                        said(was),
-                        said(is)
-                    )
-                })
+                (!alike(was, is, &pair.left_out, &added))
+                    .then(|| told_apart((at_left, was), (at_right, is), &added, &pair.left_out))
             }
             Held::Together { each, whole } => {
                 let parts: Vec<&Asked> = each.iter().map(|path| left.run.at(path)).collect();
@@ -148,13 +134,11 @@ pub fn differing_by_order(paths: &[&InstancePath], first: &Run, again: &Run) -> 
 
 /// Whether the left answer `was` and the right answer `is` are alike, apart
 /// from what `left_out` leaves out, where the right summary also counts
-/// `added_failures` failed cells the left program has not.
-fn alike(was: &Asked, is: &Asked, left_out: &LeftOut, added_failures: u32) -> bool {
+/// `added`, what the things the right program adds come to.
+fn alike(was: &Asked, is: &Asked, left_out: &LeftOut, added: &SummaryAnswer) -> bool {
     match (was, is) {
         (Ok(HostAnswer::Summary(was)), Ok(HostAnswer::Summary(is))) => {
-            let mut expected = *was;
-            expected.members.failed += added_failures;
-            counted(&expected, left_out) == counted(is, left_out)
+            counted(&plus(was, added), left_out) == counted(is, left_out)
         }
         (
             Ok(HostAnswer::Verdict(VerdictAnswer::Undetermined(_))),
@@ -196,19 +180,140 @@ fn counted(summary: &SummaryAnswer, left_out: &LeftOut) -> [[u32; 4]; 4] {
     ]
 }
 
-/// How many of the cells `left_out` says the right program adds lie under
-/// the instance whose summary `summary` is, and failed in `right`.
-fn added_failures(summary: &InstancePath, left_out: &LeftOut, right: &Run) -> u32 {
-    let Some((PathStep::Summary, instance)) = summary.steps().split_last() else {
-        return 0;
+/// A left answer and a right answer, each at its path, told apart in
+/// words; for two summaries, with what the things the right program adds
+/// come to, and the groups in which the right differs from that sum.
+fn told_apart(
+    (at_left, was): (&InstancePath, &Asked),
+    (at_right, is): (&InstancePath, &Asked),
+    added: &SummaryAnswer,
+    left_out: &LeftOut,
+) -> String {
+    let told = format!(
+        "`{at_left}` is {} in the left program, but `{at_right}` is {} in the right",
+        said(was),
+        said(is)
+    );
+    let (Ok(HostAnswer::Summary(was)), Ok(HostAnswer::Summary(is))) = (was, is) else {
+        return told;
     };
-    let failed = left_out
-        .added_cells
+    let expected = plus(was, added);
+    let beside = if *added == NOTHING {
+        String::new()
+    } else {
+        format!(
+            ", where the things the right program adds come to {}, so it should be {}",
+            summary_said(added),
+            summary_said(&expected)
+        )
+    };
+    let differing: Vec<&str> = GROUPS
+        .into_iter()
+        .zip(
+            counted(&expected, left_out)
+                .into_iter()
+                .zip(counted(is, left_out)),
+        )
+        .filter(|(_, (expected, is))| expected != is)
+        .map(|(group, _)| group)
+        .collect();
+    format!("{told}{beside}; they differ in {}", differing.join(" and "))
+}
+
+/// The names of a summary's groups, in the order `counted` gives them.
+const GROUPS: [&str; 4] = ["constraints", "purposes", "arguments", "members"];
+
+const NONE_COUNTED: GroupCounts = GroupCounts {
+    violated: 0,
+    undetermined_partial: 0,
+    undetermined_other: 0,
+    failed: 0,
+};
+
+/// A summary that counts nothing.
+const NOTHING: SummaryAnswer = SummaryAnswer {
+    constraints: NONE_COUNTED,
+    purposes: NONE_COUNTED,
+    arguments: NONE_COUNTED,
+    members: NONE_COUNTED,
+};
+
+/// What the things `left_out` says the right program adds under the
+/// instance whose summary `summary` is come to, each by what it answered
+/// in `right`; nothing where `summary` is no summary.
+fn added_under(summary: &InstancePath, left_out: &LeftOut, right: &Run) -> SummaryAnswer {
+    let Some((PathStep::Summary, instance)) = summary.steps().split_last() else {
+        return NOTHING;
+    };
+    left_out
+        .added
         .iter()
-        .filter(|cell| cell.root() == summary.root() && cell.steps().starts_with(instance))
-        .filter(|cell| matches!(right.at(cell), Ok(HostAnswer::Failed(_))))
-        .count();
-    u32::try_from(failed).expect("a pair adds fewer than u32::MAX cells")
+        .filter(|added| {
+            let at = added.at();
+            at.root() == summary.root()
+                && at.steps().len() > instance.len()
+                && at.steps().starts_with(instance)
+        })
+        .fold(NOTHING, |sum, added| {
+            plus(&sum, &contribution(added, right.at(&added.asked())))
+        })
+}
+
+/// What `added`, answering `answer` at the path it is asked, comes to in a
+/// summary at or above it, as `src/summary.rs`'s head comment counts it.
+fn contribution(added: &Added, answer: &Asked) -> SummaryAnswer {
+    let mut comes_to = NOTHING;
+    match (added, answer) {
+        (Added::Cell(_), Ok(HostAnswer::Failed(_))) => comes_to.members.failed += 1,
+        (Added::Cell(_), _) => {}
+        (Added::Verdict(_), answer) => count_one(answer, &mut comes_to.constraints),
+        (Added::Instance(_), Ok(HostAnswer::Summary(summary))) => comes_to = *summary,
+        (Added::Instance(_), answer) => count_one(answer, &mut comes_to.members),
+        (Added::Purpose(_), Ok(HostAnswer::Summary(summary))) => {
+            comes_to.purposes = [summary.constraints, summary.arguments, summary.members]
+                .iter()
+                .fold(summary.purposes, |sum, group| plus_group(&sum, group));
+        }
+        (Added::Purpose(_), answer) => count_one(answer, &mut comes_to.purposes),
+    }
+    comes_to
+}
+
+/// Counts one thing that answered `answer` into `group`: violated, or
+/// undetermined of its class, verdict or presence, or failed; anything
+/// else counts nothing.
+fn count_one(answer: &Asked, group: &mut GroupCounts) {
+    match answer {
+        Ok(HostAnswer::Verdict(VerdictAnswer::Violated)) => group.violated += 1,
+        Ok(
+            HostAnswer::Verdict(VerdictAnswer::Undetermined(class))
+            | HostAnswer::Failed(AnswerFailure::PresenceUndetermined(class)),
+        ) => match class {
+            Class::Partial => group.undetermined_partial += 1,
+            Class::Other => group.undetermined_other += 1,
+        },
+        Ok(HostAnswer::Failed(_)) => group.failed += 1,
+        _ => {}
+    }
+}
+
+/// Two summaries' counts summed, group by group.
+fn plus(summary: &SummaryAnswer, more: &SummaryAnswer) -> SummaryAnswer {
+    SummaryAnswer {
+        constraints: plus_group(&summary.constraints, &more.constraints),
+        purposes: plus_group(&summary.purposes, &more.purposes),
+        arguments: plus_group(&summary.arguments, &more.arguments),
+        members: plus_group(&summary.members, &more.members),
+    }
+}
+
+fn plus_group(counts: &GroupCounts, more: &GroupCounts) -> GroupCounts {
+    GroupCounts {
+        violated: counts.violated + more.violated,
+        undetermined_partial: counts.undetermined_partial + more.undetermined_partial,
+        undetermined_other: counts.undetermined_other + more.undetermined_other,
+        failed: counts.failed + more.failed,
+    }
 }
 
 /// A verdict's state with its class left out, or that the verdict failed.

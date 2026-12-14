@@ -1,7 +1,7 @@
 //! One design written two ways: the two programs, the map between their
 //! paths, and what the law that pairs them does not claim.
 
-use reify_core::InstancePath;
+use reify_core::{InstancePath, PathStep};
 
 use crate::program::{Program, path};
 
@@ -86,9 +86,10 @@ pub struct LeftOut {
     /// The class of an undetermined verdict or presence, and so how a
     /// summary splits its undetermined by class.
     pub class: bool,
-    /// Cells the right program has and the left has not. A summary of the
-    /// right counts each of them that failed, beside what the left counts.
-    pub added_cells: Vec<InstancePath>,
+    /// The things the right program has and the left has not, none inside
+    /// another. A summary of the right counts what each of them answers
+    /// there, beside what the left counts.
+    pub added: Vec<Added>,
 }
 
 impl LeftOut {
@@ -99,7 +100,44 @@ impl LeftOut {
     pub fn class() -> Self {
         Self {
             class: true,
-            added_cells: Vec::new(),
+            added: Vec::new(),
+        }
+    }
+}
+
+/// A thing only the right program has, by what a summary at or above it
+/// counts of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Added {
+    /// A cell: a failed member where it failed.
+    Cell(InstancePath),
+    /// A constraint: its verdict, in the constraints group.
+    Verdict(InstancePath),
+    /// An instance: its summary, group for group, or the instance itself
+    /// among the members where it failed or its presence is undetermined.
+    Instance(InstancePath),
+    /// A purpose instance: everything its summary counts, in the purposes
+    /// group, or the purpose instance itself there where it failed or its
+    /// presence is undetermined.
+    Purpose(InstancePath),
+}
+
+impl Added {
+    /// Where the thing is.
+    pub fn at(&self) -> &InstancePath {
+        match self {
+            Added::Cell(at) | Added::Verdict(at) | Added::Instance(at) | Added::Purpose(at) => at,
+        }
+    }
+
+    /// The path whose answer in the right program says what the thing
+    /// adds: the cell or the verdict itself, or an instance's summary.
+    pub fn asked(&self) -> InstancePath {
+        match self {
+            Added::Cell(at) | Added::Verdict(at) => at.clone(),
+            Added::Instance(at) | Added::Purpose(at) => at
+                .then(PathStep::Summary)
+                .unwrap_or_else(|error| panic!("`{at}` has no summary: {error:?}")),
         }
     }
 }

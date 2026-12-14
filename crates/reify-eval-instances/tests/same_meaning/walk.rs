@@ -6,7 +6,7 @@ use reify_core::InstancePath;
 use crate::asked::{Run, asked};
 use crate::judge::{Side, broken, differing_by_order};
 use crate::laws::Law;
-use crate::pair::{Held, Pair};
+use crate::pair::{Added, Held, Pair};
 use crate::program::{Compiled, Program};
 use crate::reached::{Reach, Reached};
 
@@ -138,11 +138,12 @@ impl Failed {
 fn judged(pair: &Pair, walked: &mut Walked) -> Result<(), Failed> {
     walked.pairs += 1;
     let left_paths: Vec<&InstancePath> = pair.held.iter().flat_map(Held::left_paths).collect();
+    let added: Vec<InstancePath> = pair.left_out.added.iter().map(Added::asked).collect();
     let right_paths: Vec<&InstancePath> = pair
         .held
         .iter()
         .flat_map(Held::right_paths)
-        .chain(&pair.left_out.added_cells)
+        .chain(&added)
         .collect();
     let left = Evaluated::of(&pair.left, &left_paths, Written::Left)?;
     let right = Evaluated::of(&pair.right, &right_paths, Written::Right)?;
@@ -157,6 +158,11 @@ fn judged(pair: &Pair, walked: &mut Walked) -> Result<(), Failed> {
     walked.held += pair.held.len() as u64;
     for path in &left_paths {
         for reach in Reach::of(left.forward.at(path)) {
+            walked.reached.note(reach);
+        }
+    }
+    for path in &added {
+        if let Some(reach) = Reach::of_added(right.forward.at(path)) {
             walked.reached.note(reach);
         }
     }
