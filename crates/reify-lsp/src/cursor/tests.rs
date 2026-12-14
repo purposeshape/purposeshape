@@ -4,7 +4,9 @@ use reify_core::{ModulePath, SourceSpan};
 use super::bindings::{Binding, BindingKind};
 use super::{CursorTarget, DeclOrigin, Trivia, ValueBinding, resolve_cursor, typing_anchor};
 use crate::decl_oracle::{decl_name_and_span, name_token_span};
-use crate::test_fixtures::{NAMED_DECL_SNIPPETS, PURPOSE_NESTED_MEMBERS, occurrences, span_of};
+use crate::test_fixtures::{
+    NAMED_DECL_SNIPPETS, PURPOSE_NESTED_MEMBERS, occurrences, span_of, word_occurrences,
+};
 
 /// Parse `source` the way the server does, prelude enums included.
 fn parse(source: &str) -> ParsedModule {
@@ -437,4 +439,133 @@ fn typing_anchor_is_the_start_of_the_identifier_ending_at_the_caret() {
     let spaced = "structure Foo {\n    let x = part. \n}";
     let caret = spaced.find("part. ").unwrap() + "part. ".len();
     assert_eq!(typing_anchor(spaced, caret), caret);
+}
+
+// --- ValueUse: declaration and expression binders ---
+
+#[test]
+fn a_fn_param_shadows_a_same_named_top_level_fn_in_its_body() {
+    // #7607 case 1.
+    let source = "fn f(area: Length) -> Length { area }\nfn area(x: Length) -> Length { x }";
+    let parsed = parse_clean(source);
+    let area = word_occurrences(source, "area");
+    assert_eq!(area[0], 5, "fixture: the parameter token starts at byte 5");
+    assert_local(source, &parsed, area[1], "area", BindingKind::FnParam, 5);
+    assert_local(source, &parsed, 5, "area", BindingKind::FnParam, 5);
+    match resolve_cursor(&parsed, source, area[2]) {
+        CursorTarget::DeclName { decl } => assert_eq!(decl.name, "area"),
+        other => panic!("expected the declaration name of `fn area`, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_lambda_param_shadows_a_same_named_top_level_fn_in_its_body() {
+    // #7607 case 2.
+    let source = "fn zed(x: Length) -> Length { x }\nfield def temp : Point3 -> Real { source = analytical { |zed| zed } }";
+    let parsed = parse_clean(source);
+    let zed = word_occurrences(source, "zed");
+    assert_local(
+        source,
+        &parsed,
+        zed[2],
+        "zed",
+        BindingKind::LambdaParam,
+        zed[1],
+    );
+}
+
+#[test]
+fn a_lambda_param_shadows_an_entity_param_only_inside_the_lambda() {
+    let source = "\
+structure S {
+    param x : Real = 1
+    let f = |x| x * 2
+    let y = x
+}";
+    let parsed = parse_clean(source);
+    let x = word_occurrences(source, "x");
+    assert_local(source, &parsed, x[2], "x", BindingKind::LambdaParam, x[1]);
+    assert_local(source, &parsed, x[3], "x", BindingKind::Param, x[0]);
+}
+
+#[test]
+fn a_quantifier_variable_binds_in_its_predicate_but_not_its_collection() {
+    let source = "\
+structure S {
+    param x : Real = 0
+    constraint forall x in [x, 2]: x > 0
+}";
+    let parsed = parse_clean(source);
+    let x = word_occurrences(source, "x");
+    assert_local(source, &parsed, x[2], "x", BindingKind::Param, x[0]);
+    assert_local(source, &parsed, x[3], "x", BindingKind::QuantifierVar, x[1]);
+}
+
+#[test]
+fn a_fn_body_let_after_a_same_named_param_wins_for_the_result() {
+    let source = "fn f(x: Length) -> Length { let x = 2mm ; x }";
+    let parsed = parse_clean(source);
+    let x = word_occurrences(source, "x");
+    assert_local(source, &parsed, x[2], "x", BindingKind::FnLet, x[1]);
+}
+
+#[test]
+fn joint_constraint_def_and_purpose_params_bind_in_their_bodies() {
+    let joint = "joint ball(c: Point, d: Point) with orientation: Orientation = coincident(c, d)";
+    let parsed = parse_clean(joint);
+    let c = word_occurrences(joint, "c");
+    assert_local(joint, &parsed, c[1], "c", BindingKind::JointParam, c[0]);
+
+    let constraint = "constraint def Wall {\n    param t : Length\n    t > 1mm\n}";
+    let parsed = parse_clean(constraint);
+    let t = word_occurrences(constraint, "t");
+    assert_local(
+        constraint,
+        &parsed,
+        t[1],
+        "t",
+        BindingKind::ConstraintParam,
+        t[0],
+    );
+
+    let purpose = "purpose lightweight(subject : Structure) { minimize subject.mass }";
+    let parsed = parse_clean(purpose);
+    let subject = word_occurrences(purpose, "subject");
+    assert_local(
+        purpose,
+        &parsed,
+        subject[1],
+        "subject",
+        BindingKind::PurposeParam,
+        subject[0],
+    );
+}
+
+#[test]
+fn a_match_arm_binder_binds_only_in_its_own_arm() {
+    let source = "\
+structure S {
+    let area = match outline {
+        Circle { radius: r } => r,
+        Rect { width: w, height: h } => r
+    }
+}";
+    let parsed = parse_clean(source);
+    let r = word_occurrences(source, "r");
+    assert_local(source, &parsed, r[1], "r", BindingKind::MatchBinder, r[0]);
+    assert_module_level(source, &parsed, r[2], "r");
+}
+
+#[test]
+fn an_associated_fn_body_sees_its_own_params_but_not_the_trait_members() {
+    let source = "\
+trait Shape {
+    param side : Length
+    fn area(self, k: Real) -> Length { side * k }
+}";
+    let parsed = parse_clean(source);
+    let k = word_occurrences(source, "k");
+    assert_local(source, &parsed, k[1], "k", BindingKind::FnParam, k[0]);
+    let side = word_occurrences(source, "side");
+    assert_module_level(source, &parsed, side[1], "side");
 }
