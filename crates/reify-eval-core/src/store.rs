@@ -13,6 +13,7 @@ use crate::outcome::{Erased, Outcome};
 use crate::previous::KeptState;
 use crate::produced::Claim;
 use crate::rested_on::RestedOn;
+use crate::unrepeatable::{Mark, Origin, Unrepeatable};
 use crate::wanted::Wanted;
 
 /// A result as the store holds it: the kind that produced it, its outcome,
@@ -70,10 +71,27 @@ pub struct Store {
     tree: BTreeMap<Key, Entry>,
     /// What the results filed cost, summed.
     size: u64,
-    /// Where each result filed has been reached.
-    reaches: BTreeMap<Key, Reach>,
+    /// What the store notes of each result filed.
+    marks: BTreeMap<Key, Marks>,
     /// How many times a result has been reached: the store's own clock.
     reached: u64,
+    unrepeatable: Unrepeatable,
+}
+
+/// What the store notes of a result it holds: where it has been reached,
+/// and what it counts for among the unrepeatable contents.
+#[derive(Clone)]
+struct Marks {
+    reach: Reach,
+    unrepeatable: Mark,
+}
+
+/// What filing a result tells the store beside it: whether the filing
+/// run's state is outside every view, and what its content is made of.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Filing {
+    pub outside_views: bool,
+    pub origin: Origin,
 }
 
 /// Where a stored result has been reached, by the run that filed it or by
@@ -105,11 +123,11 @@ impl Store {
         &mut self,
         chain: Chain,
         result: StoredResult,
-        outside_views: bool,
+        filing: Filing,
     ) -> StoredResult {
-        let (passed, end) = chain.into_parts();
+        let (passed, end, read) = chain.into_parts();
         let parent = self.file_passed(passed);
-        self.file_result(end, parent, result, outside_views)
+        self.file_result(end, parent, result, filing, read)
     }
 
     /// Files `result`, which a view-opener's run produced, after `rested_on`,
@@ -127,12 +145,13 @@ impl Store {
         rested_on: RestedOn,
         result: StoredResult,
         alternatives: Option<usize>,
-        outside_views: bool,
+        filing: Filing,
     ) -> Option<StoredResult> {
         if alternatives == Some(0) {
             return None;
         }
-        let (passed, viewed_at) = chain.into_parts();
+        let (passed, viewed_at, mut read) = chain.into_parts();
+        read.extend(rested_on.members().iter().map(|(_, content)| *content));
         let parent = self.file_passed(passed);
         let after = rested_on.key_after(viewed_at);
         let entry = self.tree.entry(viewed_at).or_insert(Entry {
@@ -151,26 +170,48 @@ impl Store {
             let past = alternatives.map_or(0, |kept| records.len().saturating_sub(kept));
             displaced = records.drain(..past).collect();
         }
+        let mut unreachable = Vec::new();
         for record in displaced {
-            self.remove_result(record.key_after(viewed_at));
+            if let Some((_, gone)) = self.remove_result(record.key_after(viewed_at)) {
+                unreachable.extend(gone);
+            }
         }
-        Some(self.file_result(after, Some(viewed_at), result, outside_views))
+        let kept = self.file_result(after, Some(viewed_at), result, filing, read);
+        self.remove_results(unreachable);
+        Some(kept)
     }
 
     /// Files `result` at `key` unless something is filed there, and
     /// returns the result kept there: the first filed, or `result` where
     /// what is filed there is no result. The result kept is reached by the
-    /// filing run, outside views or not as `outside_views` says.
+    /// filing run, outside views or not as `filing` says. A result filed
+    /// is counted among the unrepeatable contents by its origin and `read`,
+    /// the contents its key holds.
     fn file_result(
         &mut self,
         key: Key,
         parent: Option<Key>,
         result: StoredResult,
-        outside_views: bool,
+        filing: Filing,
+        read: Vec<Content>,
     ) -> StoredResult {
         let kept = match self.tree.entry(key) {
             btree_map::Entry::Vacant(vacant) => {
                 self.size += result.size;
+                let unrepeatable = self
+                    .unrepeatable
+                    .file(key, result.content, filing.origin, read);
+                let reach = Reach {
+                    outside_views: false,
+                    last: 0,
+                };
+                self.marks.insert(
+                    key,
+                    Marks {
+                        reach,
+                        unrepeatable,
+                    },
+                );
                 vacant.insert(Entry {
                     parent,
                     stored: Stored::Result(result.clone()),
@@ -182,7 +223,7 @@ impl Store {
                 Stored::Next(_) | Stored::RestedOn(_) => return result,
             },
         };
-        self.mark_reached(key, outside_views);
+        self.mark_reached(key, filing.outside_views);
         kept
     }
 
@@ -196,17 +237,20 @@ impl Store {
 
     fn mark_reached(&mut self, key: Key, outside_views: bool) {
         self.reached += 1;
-        let reach = self.reaches.entry(key).or_insert(Reach {
-            outside_views,
-            last: 0,
-        });
+        let reach = &mut self
+            .marks
+            .get_mut(&key)
+            .expect("a result filed has its marks")
+            .reach;
         reach.outside_views |= outside_views;
         reach.last = self.reached;
     }
 
     /// Removes the result at `key`, if one is filed there, and gives its
-    /// entry's parent; what leads to it stays.
-    fn remove_result(&mut self, key: Key) -> Option<Option<Key>> {
+    /// entry's parent, with the keys of the stored results no lookup can
+    /// reach once it is gone (`Unrepeatable::remove`); what leads to it
+    /// stays.
+    fn remove_result(&mut self, key: Key) -> Option<(Option<Key>, Vec<Key>)> {
         let Some(Entry {
             parent,
             stored: Stored::Result(result),
@@ -215,8 +259,12 @@ impl Store {
             return None;
         };
         self.size -= result.size;
-        self.reaches.remove(&key);
-        Some(parent)
+        let marks = self
+            .marks
+            .remove(&key)
+            .expect("a result filed has its marks");
+        let unreachable = self.unrepeatable.remove(key, &marks.unrepeatable);
+        Some((parent, unreachable))
     }
 
     /// Files each request of `passed` at its key, in order, returning the
@@ -233,7 +281,8 @@ impl Store {
     pub(crate) fn clear(&mut self) {
         self.tree.clear();
         self.size = 0;
-        self.reaches.clear();
+        self.marks.clear();
+        self.unrepeatable = Unrepeatable::default();
     }
 
     /// Each result filed, with its key and where it has been reached, in
@@ -242,7 +291,7 @@ impl Store {
         self.tree
             .iter()
             .filter_map(|(key, entry)| match &entry.stored {
-                Stored::Result(result) => Some((*key, result, self.reaches[key])),
+                Stored::Result(result) => Some((*key, result, self.marks[key].reach)),
                 Stored::Next(_) | Stored::RestedOn(_) => None,
             })
     }
@@ -251,16 +300,20 @@ impl Store {
     /// entry on the way up to it that then leads to nothing: a request no
     /// other entry is filed after, the record of what a view-opener's
     /// trials rested on that the result was filed after, and the records'
-    /// entry once it holds none. Returns how many results it removed.
+    /// entry once it holds none. With it goes, in turn, each stored result
+    /// no lookup can reach once it is gone (`Unrepeatable::remove`),
+    /// whatever holds it. Returns how many results it removed.
     pub(crate) fn remove_results(&mut self, keys: impl IntoIterator<Item = Key>) -> u64 {
         let mut leads_to = self.children();
+        let mut queue: Vec<Key> = keys.into_iter().collect();
         let mut removed = 0;
-        for key in keys {
-            let Some(parent) = self.remove_result(key) else {
+        while let Some(key) = queue.pop() {
+            let Some((parent, unreachable)) = self.remove_result(key) else {
                 continue;
             };
             removed += 1;
             self.let_go_upward(key, parent, &mut leads_to);
+            queue.extend(unreachable);
         }
         removed
     }
@@ -321,7 +374,9 @@ impl Store {
                 continue;
             }
             selected.size += result.size;
-            selected.reaches.insert(*key, self.reaches[key]);
+            let marks = &self.marks[key];
+            selected.unrepeatable.restore(*key, &marks.unrepeatable);
+            selected.marks.insert(*key, marks.clone());
             selected.tree.insert(*key, entry.clone());
             let mut parent = entry.parent;
             while let Some(at) = parent.filter(|at| !selected.tree.contains_key(at)) {

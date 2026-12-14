@@ -64,6 +64,7 @@ mod store;
 mod substitution;
 mod task;
 mod trim;
+mod unrepeatable;
 mod view;
 mod waits;
 mod wanted;

@@ -12,14 +12,15 @@ use crate::hash::Hash128;
 use crate::index::{Entry, Indexes, LastResult, NodeKey, Views};
 use crate::kinds::Kinds;
 use crate::limits::Limits;
-use crate::nonce::Nonces;
+use crate::nonce::{Nonces, Unique};
 use crate::outcome::{Erased, Outcome};
 use crate::path_table::{PathId, PathTable};
 use crate::previous::{self, KeptState};
 use crate::produced::Claim;
 use crate::requests::Requests;
-use crate::store::{Store, StoredResult};
+use crate::store::{Filing, Store, StoredResult};
 use crate::task::Finished;
+use crate::unrepeatable::Origin;
 use crate::waits::Waits;
 
 /// Where a finished body's node is: its path, among the core's paths, in
@@ -93,7 +94,7 @@ pub(crate) fn filed(
         claim
     };
     let key = chain.key().hash();
-    let (content, kept_state) = content_and_state(
+    let (content, kept_state, nonce) = content_and_state(
         &outcome,
         kept_state,
         last.as_ref(),
@@ -106,6 +107,14 @@ pub(crate) fn filed(
         Outcome::Value(value) => kind.size(&**value),
         Outcome::Failure(_) | Outcome::Absent => 1,
     };
+    let keyed = matches!(&outcome, Outcome::Value(value) if kind.content(&**value).is_none());
+    let filing = Filing {
+        outside_views: place.outside_views,
+        origin: Origin {
+            nonce: nonce && keyed,
+            keyed,
+        },
+    };
     let result = StoredResult {
         kind: declaration.kind(),
         outcome: outcome.clone(),
@@ -115,18 +124,14 @@ pub(crate) fn filed(
         size,
     };
     let (views, kept) = if !opened_view {
-        (
-            Views::NoneOpened,
-            Some(store.file(chain, result, place.outside_views)),
-        )
+        (Views::NoneOpened, Some(store.file(chain, result, filing)))
     } else if chain.has_read_through_view() {
         let declared = declaration.content();
         let recorded = recording.finish(place.path, declared, place.limits, place.paths, kinds);
         match recorded {
             Some((rested_on, outside)) => {
-                let (alternatives, outside_views) = (place.alternatives, place.outside_views);
-                let kept =
-                    store.file_rested_on(chain, rested_on, result, alternatives, outside_views);
+                let alternatives = place.alternatives;
+                let kept = store.file_rested_on(chain, rested_on, result, alternatives, filing);
                 (Views::Opened(Some(outside)), kept)
             }
             None => (Views::Opened(None), None),
@@ -166,7 +171,8 @@ pub(crate) fn filed(
 /// its content, and no nonce is minted for it; beside it stays the run's
 /// own state where it kept one, else the state it was handed. Any other has
 /// its content as `Content::of_produced` makes it, with a nonce `nonces`
-/// mints where the claim calls for one, and the run's own state.
+/// mints where the claim calls for one, and the run's own state. Last,
+/// whether a nonce was minted for it.
 fn content_and_state(
     outcome: &Outcome<Erased>,
     kept: Option<KeptState>,
@@ -175,15 +181,22 @@ fn content_and_state(
     key: Hash128,
     claim: Claim,
     nonces: &mut Nonces,
-) -> (Content, Option<KeptState>) {
+) -> (Content, Option<KeptState>, bool) {
     match last {
-        Some(last) if previous::returned_again(outcome, &last.given.outcome) => {
-            (last.content, kept.or_else(|| last.given.state.clone()))
-        }
-        _ => (
-            Content::of_produced(outcome, kind, key, nonces.unique(claim)),
-            kept,
+        Some(last) if previous::returned_again(outcome, &last.given.outcome) => (
+            last.content,
+            kept.or_else(|| last.given.state.clone()),
+            false,
         ),
+        _ => {
+            let unique = nonces.unique(claim);
+            let minted = matches!(unique, Unique::ToRun(_));
+            (
+                Content::of_produced(outcome, kind, key, unique),
+                kept,
+                minted,
+            )
+        }
     }
 }
 
