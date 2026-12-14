@@ -30,6 +30,7 @@ mod builtin_registry;
 mod builtin_signatures;
 mod call_table;
 mod datum_projection;
+mod determinacy_intrinsic;
 mod diagnostics;
 mod direction_operators;
 mod entity;
@@ -109,6 +110,9 @@ pub use annotations::materialize::{
 };
 pub use compile_builder::pre_pass::check_module_path_decl;
 pub use compile_builder::units_phase::seed_prelude_units;
+#[doc(hidden)]
+// G-allow: reify-eval-source's purpose-body constraint units desugar with this, reached in production from the session layer (#10551); the corpus runner exercises it until then
+pub use determinacy_intrinsic::{DeterminacyDesugar, desugar_determinacy_intrinsic};
 #[doc(hidden)]
 pub use entity::{instantiate_constraint_predicates, unbound_required_params};
 #[doc(hidden)]
@@ -646,7 +650,7 @@ pub fn compile_with_prelude_context_checked_with_config(
         ctx: mut compile_ctx,
         decl_refs,
         prelude_refs,
-        local_enum_shadow_scope: _local_enum_shadow_scope,
+        enum_shadow_scope: _enum_shadow_scope,
     } = compile_builder::resolution_context::resolution_context(compile_ctx, parsed, ctx);
 
     // Resolve each enum variant's named-field payload TypeExprs into the IR
@@ -781,8 +785,8 @@ pub fn compile_with_prelude_context_checked_with_config(
 
     compile_builder::post_passes::phase_recursion_detection(&mut compile_ctx);
     compile_builder::post_passes::phase_dup_sig_check(&mut compile_ctx);
-    compile_builder::post_passes::phase_field_composition(&mut compile_ctx);
-    compile_builder::post_passes::phase_augment_composed_captures(&mut compile_ctx);
+    compile_builder::post_passes::phase_field_composition(&mut compile_ctx, prelude_refs);
+    compile_builder::post_passes::phase_augment_composed_captures(&mut compile_ctx, prelude_refs);
 
     let compiled_purposes = compile_builder::post_passes::phase_purposes(&mut compile_ctx, parsed);
     // D-2: report every local definition that shadows a same-kind stdlib one.

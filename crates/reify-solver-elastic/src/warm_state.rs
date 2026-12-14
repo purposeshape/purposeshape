@@ -234,7 +234,7 @@ mod tests {
 
         // Cold call: prior = None.
         let (result, fresh) =
-            solve_cg_with_warm_state(&k, &f, None, opts.clone(), SolverMode::Deterministic);
+            solve_cg_with_warm_state(&k, &f, None, opts, SolverMode::Deterministic);
         assert!(
             result.converged,
             "cold solve_cg_with_warm_state must converge"
@@ -349,7 +349,7 @@ mod tests {
             &k,
             &f,
             None,
-            opts.clone(),
+            opts,
             SolverMode::Deterministic,
             &mut |_, _| CgIterationControl::Continue,
         );
@@ -443,7 +443,7 @@ mod tests {
             &k,
             &f,
             None,
-            opts.clone(),
+            opts,
             SolverMode::Deterministic,
         );
 

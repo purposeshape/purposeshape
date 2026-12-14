@@ -28,10 +28,12 @@ pub mod color;
 pub mod completeness;
 pub mod constraint;
 pub mod datum_projection;
+mod declared_partition;
 pub mod dense_sdf;
 pub mod direction;
 pub mod direction_decode;
 pub mod expr;
+pub mod field_disposition;
 pub mod geometry;
 mod geometry_id;
 pub mod honored_set;
@@ -59,7 +61,6 @@ pub mod unsupported_variant;
 pub mod value;
 mod value_deep;
 pub mod warm;
-pub mod warm_registry;
 
 // ── flat root re-exports ─────────────────────────────────────────────────────
 // Mirrors the flat surface previously at the reify-types lib root for these 15
@@ -116,6 +117,10 @@ pub use geometry::{
     ShapeRelease, TopologyExtraction, TopologyTessellation, VolumeMeshing, VoxelSurfacing,
     Voxelization, has_capability, unsupported_attributed_volume_meshing,
 };
+pub use field_disposition::{
+    AllowlistedField, DegradedField, FieldDispositionDeclaration, FieldDispositionPartitionError,
+    StaleUndeclaredWrite, UndeclaredWrite,
+};
 pub use honored_set::{
     HonoredSetDeclaration, HonoredSetPartitionError, IgnoredParam, InapplicableParam,
     ParamNotApplicable, ParamNotHonored,
@@ -166,4 +171,3 @@ pub use value::{
     quaternion_is_finite,
 };
 pub use warm::{OpaqueState, WarmStartable};
-pub use warm_registry::{WarmStartableRegistration, WarmStartableRegistry};

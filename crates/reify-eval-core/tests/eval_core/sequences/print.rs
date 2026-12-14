@@ -99,7 +99,7 @@ fn call_step_text(step: &Step) -> Option<String> {
         .iter()
         .map(|link| match link {
             Link::Site(site) => Some(*site),
-            Link::Iteration(_) => None,
+            Link::Iteration(_) | Link::Element(_) => None,
         })
         .collect::<Option<_>>()?;
     let each = each.map_or_else(|| String::from("None"), |index| format!("Some({index})"));
@@ -128,6 +128,7 @@ fn link_text(link: &Link) -> String {
     match link {
         Link::Site(site) => format!("reify_eval_core::Link::Site({site})"),
         Link::Iteration(index) => format!("reify_eval_core::Link::Iteration({index})"),
+        Link::Element(key) => format!("reify_eval_core::Link::Element({key})"),
     }
 }
 

@@ -226,6 +226,21 @@ pub mod ffi {
         Unenveloped,
     }
 
+    /// What OCCT's destructive booleans edit on an argument shape, read from a
+    /// stored shape's unique edges and vertices by
+    /// `tolerance_and_pcurve_census_for_test` (task 7441).
+    #[cfg(feature = "test-fixtures")]
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    struct ToleranceAndPcurveCensus {
+        /// Largest `BRep_Tool::Tolerance` over the edges.
+        max_edge_tolerance: f64,
+        /// Largest `BRep_Tool::Tolerance` over the vertices.
+        max_vertex_tolerance: f64,
+        /// Curve-on-surface representations over the edges, counted from each
+        /// edge's own representation list, so pcurves on FOREIGN faces count.
+        pcurve_count: u64,
+    }
+
     /// Result of `export_step_with_injected_fault_for_test` (#6344): the STEP
     /// text plus the plane-angle guard's audit counts for that same export.
     ///
@@ -1584,6 +1599,14 @@ pub mod ffi {
         /// Read the calling thread's BOP parallelism mode.
         fn boolean_run_parallel() -> bool;
 
+        /// Set whether the calling thread's BOP algorithms leave their
+        /// arguments untouched (task 7441); per-thread, like the parallelism
+        /// mode.
+        fn set_boolean_preserves_operands(preserve: bool);
+
+        /// Read the calling thread's BOP operand preservation mode.
+        fn boolean_preserves_operands() -> bool;
+
         /// Read the calling thread's count of completed BOP Builds that OCCT
         /// itself ran in parallel mode (the algorithm's `RunParallel()` after
         /// `Build()`).
@@ -1864,5 +1887,11 @@ pub mod ffi {
 
         /// The process-global `xstep.cascade.unit` static (test observability).
         fn xstep_cascade_unit_for_test() -> Result<String>;
+
+        /// [`ToleranceAndPcurveCensus`] of `shape`; errs on null topology or an
+        /// edge whose TShape is not a `BRep_TEdge`.
+        fn tolerance_and_pcurve_census_for_test(
+            shape: &OcctShape,
+        ) -> Result<ToleranceAndPcurveCensus>;
     }
 }

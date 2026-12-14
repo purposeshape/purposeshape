@@ -109,6 +109,13 @@ impl MergeContext {
         Self::default()
     }
 
+    /// The trait that first declared the Param/Let requirement `name`.
+    pub(crate) fn requirement_trait(&self, name: &str) -> Option<&str> {
+        self.seen_names
+            .get(name)
+            .map(|(_, trait_name)| trait_name.as_str())
+    }
+
     fn push_default(&mut self, default: &TraitDefault, trait_name: &str) {
         self.default_trait_by_idx
             .insert(self.defaults.len(), trait_name.to_string());

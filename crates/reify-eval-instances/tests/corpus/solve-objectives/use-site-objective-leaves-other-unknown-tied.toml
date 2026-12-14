@@ -1,0 +1,26 @@
+tests = '''where the one objective a part uses chooses one of its unknowns and leaves another, tied to it by a constraint, with several equally good values, the first is decided and the second is not unique.'''
+rule = '''for `a.len`: "Several equally good candidates, where one unknown has the same value in all of them", dialog of 2026-12-13: Leo picked "Yes: wall is 2 mm". The option: "Judged unknown by unknown: an unknown with the same value in every equally good candidate is decided, and the others are not unique, with two candidates shown." With Q5, 2026-12-09, "Yes: 5 mm (Recommended)": "A part's objective follows an unknown moved to the use site, as its constraints do." For `y`: PROPOSED. Whether the default settles a tie a written objective leaves is the objectives design's (task #11678); specification 2.2, "Third": "until it rules, it does not".'''
+provenance = '''solve catalogue (docs/prds/solve-on-the-core.corpus.md), `use-site-objective-leaves-other-unknown-tied`, from sitting Q6 "Model 6" (the same without `maximize y`). Turned into this file by the solve plan's leaf α (#11834).'''
+needs = ["counts", "measure", "reference", "objective", "solve-report", "real-search", "default-search"]
+answer_basis = '''FOLLOWS (`a.len`); PROPOSED (`y`). The two candidates `Asm.y` shows are not pinned: every `y` from 0 mm to 10 mm is equally good, so the row pins the decision word and keeps the cell in `as_written`.'''
+note = '''Existing entry: none.'''
+options_not_picked = '''today's "No: wall has no value" (unknowns chosen together are answered together): `a.len` no value too, the part not unique. Question 6's options (unruled): "the nearest alone", `a.len` 10 mm, `y` not unique; "in order, the middle last", `a.len` 10 mm, `y` 5 mm (sitting Q6).'''
+candidates_line = { holds = "no-real-valued", text = '''no: real-valued. Illustrative: `Asm/auto[a.len]`: 10mm, 20mm; `Asm.y`: 0mm, 5mm, 10mm (the best are (10 mm, 0 mm), (10 mm, 5 mm), (10 mm, 10 mm)).''' }
+
+[[candidates.unknown]]
+path = "Asm/auto[a.len]"
+values = ["10mm", "20mm"]
+
+[[candidates.unknown]]
+path = "Asm.y"
+values = ["0mm", "5mm", "10mm"]
+
+[[expect]]
+path = "Asm.a.len"
+decision = { word = "decided", value = "10 mm" }
+as_written = '''10 mm (decided): it is 10 mm in every best candidate (`Beam`'s `minimize len` follows the unknown; `Asm` writes no objective); with the searches, within the tolerance the search states'''
+
+[[expect]]
+path = "Asm.y"
+decision = { word = "not-unique" }
+as_written = '''PROPOSED: no value, not unique; two best candidates that differ in `y` shown (every `y` from 0 mm to 10 mm is equally good under `minimize len`). Owner of whether the default settles it: #11678'''

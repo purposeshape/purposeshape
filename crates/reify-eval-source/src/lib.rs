@@ -22,6 +22,7 @@ mod default_roots;
 mod definition_list;
 mod definition_scope;
 mod definition_units;
+mod determinacy_intrinsic;
 mod expression_children;
 mod forall_range;
 mod group;

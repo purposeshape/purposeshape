@@ -2,20 +2,20 @@
 //!
 //! Parses source text into tree-sitter CST, then lowers to the `ParsedModule` AST.
 
-use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
-
 use reify_ast::*;
 use reify_core::{ContentHash, ModulePath, PortDirection, SourceSpan, SpannedIdent};
 
 mod detached_unit;
+mod diag;
 mod fault_diagnosis;
 mod member_list;
+mod scope;
 mod unit_exponent;
 
+use diag::DiagSink;
 use fault_diagnosis::{
     MAX_DIAGNOSTICS, collect_let_anchors, fault_anchor, fault_backstop, faults_strictly_inside,
-    frame_fault_reports, is_faulty, last_let_anchor_before, node_ids,
+    is_faulty, last_let_anchor_before, node_ids,
 };
 pub(crate) use member_list::SHARED_CHILD_KINDS;
 use member_list::{
@@ -24,6 +24,7 @@ use member_list::{
     PRAGMA, PURPOSE_BODY, PragmaPolicy, SKETCH_BODY, SPECIALIZATION_BODY, STRUCTURE_BODY,
     TRAIT_BODY,
 };
+use scope::FileScope;
 
 use crate::member_continuation::{MemberBody, is_significant_child, member_bodies};
 
@@ -37,11 +38,11 @@ pub fn parse(source: &str, module_path: ModulePath) -> ParsedModule {
     parse_with_prelude_enums(source, module_path, &[])
 }
 
-/// Parse source text into a `ParsedModule`, pre-seeding the lowering's
-/// `known_enums` set with the supplied prelude enum names.
+/// Parse source text into a `ParsedModule`, pre-seeding the file's `FileScope`
+/// enum names with the supplied prelude enum names.
 ///
 /// The disambiguation in `lower_member_access` resolves `Type.Variant` to
-/// `EnumAccess` when `Type` is in `known_enums`, otherwise to `MemberAccess`.
+/// `EnumAccess` when `Type` is a known enum of the `FileScope`, otherwise to `MemberAccess`.
 /// Pre-seeding from a prelude lets the parser recognise stdlib/prelude enums
 /// (e.g. `CorrosionClass.C5`) as `EnumAccess` even though their declarations
 /// live outside the current source file.
@@ -67,19 +68,18 @@ pub fn parse_with_prelude_enums<'a>(
     let tree = ts_parser.parse(source, None).expect("Failed to parse");
     let root = tree.root_node();
 
-    let mut lowering = Lowering::with_prelude_enums(source, prelude_enum_names);
+    let scope = FileScope::collect(root, source, prelude_enum_names);
+    let mut lowering = Lowering::with_scope(source, scope);
     let debris = lowering.lower_source_file(root);
+
+    let mut errors = lowering.errors.into_inner();
 
     // INV-SF-7 (#7094): report member-list bodies where a member silently
     // absorbed the following line. All logic lives in `member_continuation`.
-    lowering
-        .errors
-        .get_mut()
-        .extend(crate::member_continuation::check_member_continuations(root));
+    errors.extend(crate::member_continuation::check_member_continuations(root));
 
-    let backstop = fault_backstop(root, &debris, &lowering.errors.borrow());
-    lowering.errors.get_mut().extend(backstop);
-    let errors = lowering.errors.into_inner();
+    let backstop = fault_backstop(root, &debris, &errors);
+    errors.extend(backstop);
     let safety_half =
         "INV-SF-7 parse-is-value-faithful (safety half): a CST fault yielded no ParseError";
     debug_assert!(!root.has_error() || !errors.is_empty(), "{safety_half}");
@@ -93,28 +93,6 @@ pub fn parse_with_prelude_enums<'a>(
         content_hash,
         pragmas: lowering.module_pragmas,
         declared_module_path: lowering.declared_module_path,
-    }
-}
-
-/// A short, single-line excerpt of `text`, safe to interpolate into a diagnostic message.
-///
-/// INV-SF-7 `parse-is-value-faithful` (docs/legibility/design-invariants.md), task #5392:
-/// a diagnostic that reprints a block of source is unreadable, and on a recovered parse
-/// the node in question can span an entire declaration. Truncates at the first newline,
-/// then to at most 40 characters, appending an ellipsis when anything was cut.
-///
-/// Truncation is on a CHARACTER boundary via `char_indices`, never a byte slice: the
-/// source is UTF-8 and `&s[..40]` would panic mid-codepoint on any non-ASCII input.
-fn bounded_excerpt(text: &str) -> String {
-    const MAX_CHARS: usize = 40;
-    let (first_line, had_newline) = match text.find('\n') {
-        Some(i) => (&text[..i], true),
-        None => (text, false),
-    };
-    match first_line.char_indices().nth(MAX_CHARS) {
-        Some((byte_idx, _)) => format!("{}…", &first_line[..byte_idx]),
-        None if had_newline => format!("{first_line}…"),
-        None => first_line.to_string(),
     }
 }
 
@@ -135,28 +113,11 @@ enum NumberRangeViolation {
 struct Lowering<'a> {
     source: &'a str,
     declarations: Vec<Declaration>,
-    /// Interior mutability so that `&self` expression-lowering methods can emit diagnostics.
-    errors: RefCell<Vec<ParseError>>,
-    /// Enum names collected in the first pass for disambiguation.
-    known_enums: HashSet<&'a str>,
-    /// Module-namespace bindings introduced by this file's `import`
-    /// declarations, collected in the SAME order-independent first pass as
-    /// `known_enums` (task 5495 μ): one D-7 qualifier per import whose
-    /// `ImportKind::binding()` is `Namespace`. See `collect_import_bindings` for
-    /// why entity bindings do not qualify a call.
-    /// Read by `lower_namespaced_call`'s qualifier gate.
-    namespace_bindings: HashSet<String>,
-    /// The local names this file's imports bind as entities (the `Entities` arm
-    /// of `ImportKind::binding()`), each mapped to the `ImportKind` that bound
-    /// it so a diagnostic can be worded by the form written (task 5495 μ).
-    /// Populated by the same `collect_import_bindings` pass.
-    ///
-    /// This map is what lets `lower_namespaced_call` tell "this name is bound,
-    /// but as an entity" from "this name is not bound at all". Both are
-    /// rejections, but only the latter is fixed by declaring an import: telling
-    /// an author who wrote `import a.b.Widget` to "declare one as `import
-    /// <path>.Widget`" hands back the line they already wrote.
-    entity_bindings: HashMap<String, ImportKind>,
+    /// Where this lowering's diagnostics go; `&self` lowering methods emit through it.
+    errors: DiagSink<'a>,
+    /// The file's pass-1 scope, frozen before lowering starts: its enum names and the
+    /// names its imports bind.
+    scope: FileScope<'a>,
     /// Module-level pragmas collected during source-file lowering.
     module_pragmas: Vec<Pragma>,
     /// Structured module path from a top-of-file `module a.b.c` declaration.
@@ -165,87 +126,26 @@ struct Lowering<'a> {
 }
 
 impl<'a> Lowering<'a> {
-    /// Test-only constructor — equivalent to `with_prelude_enums(source, &[])`.
+    /// Test-only constructor — equivalent to `with_scope(source, FileScope::default())`,
+    /// a lowering whose file scope is empty.
     /// Production callers go through `parse` / `parse_with_prelude_enums`,
-    /// which use `with_prelude_enums` directly.
+    /// which collect the file's [`FileScope`] and use `with_scope` directly.
     #[cfg(test)]
     fn new(source: &'a str) -> Self {
-        Self::with_prelude_enums(source, &[])
+        Self::with_scope(source, FileScope::default())
     }
 
-    /// Construct a lowering context whose `known_enums` set is pre-seeded
-    /// with `prelude_enum_names`.  The first-pass collector in
-    /// `lower_source_file` then unions the current source's own enum names
-    /// into the same set.  `HashSet::insert` deduplicates any overlap
-    /// silently — see `parse_with_prelude_enums` for the full contract.
-    fn with_prelude_enums(source: &'a str, prelude_enum_names: &[&'a str]) -> Self {
-        let mut known_enums: HashSet<&'a str> = HashSet::new();
-        for &name in prelude_enum_names {
-            known_enums.insert(name);
-        }
+    /// Construct a lowering context over `source` that reads the already-collected `scope`
+    /// — see `parse_with_prelude_enums` for how the prelude enum names join it.
+    fn with_scope(source: &'a str, scope: FileScope<'a>) -> Self {
         Self {
             source,
             declarations: Vec::new(),
-            errors: RefCell::new(Vec::new()),
-            known_enums,
-            namespace_bindings: HashSet::new(),
-            entity_bindings: HashMap::new(),
+            errors: DiagSink::new(source),
+            scope,
             module_pragmas: Vec::new(),
             declared_module_path: None,
         }
-    }
-
-    /// Push a `Syntax`-kind parse error.
-    fn push_error(&self, message: String, span: SourceSpan) {
-        self.errors
-            .borrow_mut()
-            .push(ParseError::new(ParseErrorKind::Syntax, message, span));
-    }
-
-    /// Push a parse error for a faulty subtree, narrowing the span to the first
-    /// ERROR/MISSING descendant so the diagnostic points at the fault itself
-    /// rather than at the whole enclosing construct.
-    ///
-    /// INV-SF-7 `parse-is-value-faithful` (docs/legibility/design-invariants.md),
-    /// task #5392: when a subtree carries an ERROR or MISSING node the lowered
-    /// AST no longer corresponds to the source, so the construct must be refused
-    /// loudly rather than lowered best-effort. Dropping it silently is what let a
-    /// missing `;` in a function body evaporate a `let` binding and change the
-    /// program's value with no diagnostic at all.
-    ///
-    /// `message` must be one line and must never interpolate RAW `node_text`: echoing a
-    /// multi-line slice of source is what made these diagnostics unreadable and
-    /// mislocated. A bounded [`Self::snippet`] excerpt is the only permitted source text
-    /// (see [`Self::push_fault_error_with_excerpt`]).
-    ///
-    /// When the anchor is a detached unit suffix, [`Self::with_detached_unit_hint`] appends a
-    /// remedy.
-    fn push_fault_error(&self, node: tree_sitter::Node, message: impl Into<String>) {
-        let anchor = fault_anchor(node);
-        let message = self.with_detached_unit_hint(message.into(), anchor);
-        self.push_error(message, self.span(anchor));
-    }
-
-    /// `message` with [`detached_unit::remedy_hint`] appended when `fault` is a unit detached
-    /// from its number (`1000.0 N/m`, rejected on purpose by docs/prds/unit-expressions.md
-    /// §3.1, task #7190), else `message` unchanged. The one append rule shared by every place
-    /// a fault becomes a message; the hint quotes through [`bounded_excerpt`].
-    fn with_detached_unit_hint(&self, mut message: String, fault: tree_sitter::Node) -> String {
-        if let Some(hint) = detached_unit::remedy_hint(fault, self.source, bounded_excerpt) {
-            message.push_str(&hint);
-        }
-        message
-    }
-
-    /// Push `<what>: <snippet(node)>`, located at `node`'s first fault by
-    /// [`Self::push_fault_error`]'s rule.
-    ///
-    /// INV-SF-7 `parse-is-value-faithful` (docs/legibility/design-invariants.md), tasks
-    /// #5392 and #6156: the excerpt says WHICH construct or text, the span says WHERE.
-    /// Spanning the whole node instead reported every fault inside a body at the start of
-    /// the construct enclosing it.
-    fn push_fault_error_with_excerpt(&self, node: tree_sitter::Node, what: &str) {
-        self.push_fault_error(node, format!("{what}: {}", self.snippet(node)));
     }
 
     /// Lower the LEAF `node` through `lower`, refusing it when it carries a CST fault: the one
@@ -256,7 +156,7 @@ impl<'a> Lowering<'a> {
     /// error in type argument list", or the fn-body separator diagnostics) survives verbatim.
     /// A faulty node then yields `None`, so no AST that disagrees with its source is kept. The
     /// refusal speaks for itself, as `invalid <label>: <bounded excerpt>` at the node's first
-    /// fault ([`Self::push_fault_error_with_excerpt`]), only when `lower` stayed silent: a
+    /// fault ([`DiagSink::push_fault_error_with_excerpt`]), only when `lower` stayed silent: a
     /// blanket pre-emptive guard would REPLACE the precise message with a vague one.
     ///
     /// Leaves only. A container (structure, occurrence, trait, purpose, constraint
@@ -267,26 +167,16 @@ impl<'a> Lowering<'a> {
         label: &str,
         lower: impl FnOnce(&mut Self) -> Option<T>,
     ) -> Option<T> {
-        let before = self.errors.borrow().len();
+        let mark = self.errors.mark();
         let lowered = lower(self);
         if !is_faulty(node) {
             return lowered;
         }
-        if self.errors.borrow().len() == before {
-            self.push_fault_error_with_excerpt(node, &format!("invalid {label}"));
+        if !self.errors.emitted_since(&mark) {
+            self.errors
+                .push_fault_error_with_excerpt(node, &format!("invalid {label}"));
         }
         None
-    }
-
-    /// Report each fault in a container's frame (header, braces, guard condition) that no
-    /// error yet touches, by [`frame_fault_reports`], through [`Self::push_fault_error`].
-    /// Called after the header is lowered, so a precise header report wins, and before the
-    /// member bodies, so no body error can hide a missing brace.
-    fn report_frame_faults(&self, container: tree_sitter::Node) {
-        let reports = frame_fault_reports(container, &self.errors.borrow());
-        for report in reports {
-            self.push_fault_error(report.part, report.message);
-        }
     }
 
     /// Diagnose an `ERROR` node, anchoring the report to the `let` binding whose missing `;`
@@ -425,13 +315,14 @@ impl<'a> Lowering<'a> {
         for &fault in &generic[..generic_kept] {
             reports.push((
                 fault.start_byte(),
-                self.with_detached_unit_hint(format!("syntax error in {context}"), fault),
+                self.errors
+                    .with_detached_unit_hint(format!("syntax error in {context}"), fault),
                 self.span(fault),
             ));
         }
         reports.sort_by_key(|(start, _, _)| *start);
         for (_, message, span) in reports {
-            self.push_error(message, span);
+            self.errors.push_error(message, span);
         }
 
         // Truncation is announced, and anchored at the EARLIEST fault declined — not at
@@ -442,32 +333,31 @@ impl<'a> Lowering<'a> {
             .chain(generic[generic_kept..].iter().copied())
             .min_by_key(|fault| fault.start_byte());
         if let Some(fault) = first_declined {
-            self.push_error(
+            self.errors.push_error(
                 format!("syntax error in {context} (further errors suppressed)"),
                 self.span(fault),
             );
         }
     }
 
-    /// Extract the source text for a node.
+    /// The source text of `node`: [`DiagSink::node_text`].
     fn node_text(&self, node: tree_sitter::Node) -> &'a str {
-        &self.source[node.start_byte()..node.end_byte()]
+        self.errors.node_text(node)
     }
 
-    /// Create a SourceSpan from a tree-sitter node.
+    /// The span of `node`: [`DiagSink::span`].
     fn span(&self, node: tree_sitter::Node) -> SourceSpan {
-        SourceSpan::new(node.start_byte() as u32, node.end_byte() as u32)
+        self.errors.span(node)
+    }
+
+    /// A bounded, single-line excerpt of `node`'s source text: [`DiagSink::snippet`].
+    fn snippet(&self, node: tree_sitter::Node) -> String {
+        self.errors.snippet(node)
     }
 
     /// Compute content hash for a node from its source text.
     fn content_hash(&self, node: tree_sitter::Node) -> ContentHash {
         ContentHash::of_str(self.node_text(node))
-    }
-
-    /// A short, single-line excerpt of a node's source text, safe to interpolate into a
-    /// diagnostic message: [`bounded_excerpt`] of the node's text.
-    fn snippet(&self, node: tree_sitter::Node) -> String {
-        bounded_excerpt(self.node_text(node))
     }
 
     /// Emit a diagnostic for an unexpected named child in a lowering context.
@@ -483,7 +373,7 @@ impl<'a> Lowering<'a> {
     /// The one `unexpected '<kind>' in <context>: <excerpt>` diagnostic, at `node`, with a
     /// BOUNDED excerpt of its source text (see [`Self::snippet`] — INV-SF-7, task #5392).
     fn push_unexpected(&self, node: tree_sitter::Node, context: &str) {
-        self.push_error(
+        self.errors.push_error(
             format!(
                 "unexpected '{}' in {}: {}",
                 node.kind(),
@@ -707,22 +597,8 @@ impl<'a> Lowering<'a> {
         &mut self,
         node: tree_sitter::Node<'t>,
     ) -> Vec<tree_sitter::Node<'t>> {
-        // First pass: collect enum names for disambiguation of member_access
-        // vs EnumAccess in expressions, and the module-namespace bindings this
-        // file's imports introduce. This enables order-independent declarations.
-        let mut cursor = node.walk();
-        for child in node.children(&mut cursor) {
-            if child.kind() == "enum_declaration"
-                && let Some(name_node) = child.child_by_field_name("name")
-            {
-                self.known_enums.insert(self.node_text(name_node));
-            }
-            if child.kind() == "import_declaration" {
-                self.collect_import_bindings(child);
-            }
-        }
-
-        // Second pass: lower all declarations.
+        // Lower all declarations. The file's enum names and import bindings were already
+        // collected into `self.scope`, which keeps declarations order-independent.
         // Annotations immediately before a declaration are accumulated in
         // `pending.annotations` and drained into the declaration's `annotations` field.
         // `#cfg(...)` pragmas immediately before an import are accumulated in
@@ -766,7 +642,7 @@ impl<'a> Lowering<'a> {
                         // after this loop. Either way we emit an error for the
                         // misplaced decl and leave `declared_module_path` as `None`.
                         let is_at_top = self.declarations.is_empty()
-                            && self.errors.borrow().is_empty()
+                            && self.errors.is_empty()
                             && debris.is_empty();
                         if is_at_top {
                             let module_decl = ModuleDecl {
@@ -777,7 +653,7 @@ impl<'a> Lowering<'a> {
                             self.declarations.push(Declaration::Module(module_decl));
                             self.declared_module_path = ModulePath::from_dotted(&dotted).ok();
                         } else {
-                            self.push_error(
+                            self.errors.push_error(
                                 format!(
                                     "module declaration must be at the top of the file: {}",
                                     dotted
@@ -827,7 +703,7 @@ impl<'a> Lowering<'a> {
         let cfg = std::mem::take(&mut pending.cfg);
         if let PendingAnnotations::Reject { target, reason } = row.annotations {
             for ann in &annotations {
-                self.push_error(
+                self.errors.push_error(
                     format!(
                         "annotation '@{}' on {target} is not supported; {reason}",
                         ann.name
@@ -836,7 +712,7 @@ impl<'a> Lowering<'a> {
                 );
             }
             for cfg in &cfg {
-                self.push_error(
+                self.errors.push_error(
                     format!(
                         "'#[{}]' attribute on {target} is not supported; {reason}",
                         cfg.name
@@ -907,82 +783,6 @@ impl<'a> Lowering<'a> {
         }
     }
 
-    /// Record the module-namespace binding, if any, that one
-    /// `import_declaration` introduces (task 5495 μ; PRD
-    /// `docs/prds/v0_6/stdlib-namespace.md` D-7).
-    ///
-    /// D-7 defines the qualifier of a qualified reference as the import's
-    /// binding name — the alias if `as` was used, else the final path segment
-    /// (`import a.b as pp` binds `pp`, `import a.b` binds `b`). Whether an import
-    /// binds a namespace or entities, and each name it binds, come from
-    /// `ImportKind::binding` (reify-ast); this function applies D-7's qualifier
-    /// rule to the namespace case.
-    ///
-    /// An import whose binding is `Entities` deliberately contributes NO
-    /// qualifier: it binds ENTITY names, not module namespaces. `Widget.mk()`
-    /// (from `import a.b.Widget`) is a method call on an entity — syntax Reify
-    /// does not have, and a hard parse error before μ — so letting those names
-    /// qualify would reopen a narrower version of the very hole this gate closes.
-    ///
-    /// Those names are still recorded, in `entity_bindings`, each under its
-    /// `local_name()` (the name the AUTHOR WRITES) and mapped to the
-    /// `ImportKind` that bound it. They must not qualify a call, but they are
-    /// not UNBOUND either, and the two cases need different remedies: only the
-    /// wholly-unbound one is fixed by declaring an import. Both maps are filled
-    /// from the same `lower_import` call, so a name can never be classified one
-    /// way here and another way by the import system.
-    ///
-    /// The classification is obtained by CALLING `lower_import` and asking the
-    /// returned `ImportKind` for its `binding()`, rather than re-deriving
-    /// Module-vs-Entity from the CST: the uppercase-final-segment heuristic
-    /// then has exactly one implementation and this gate cannot drift from what
-    /// the import system actually binds. The second call is pure —
-    /// `lower_import` pushes no diagnostic — so no error is duplicated by
-    /// lowering the node twice.
-    ///
-    /// Called from `lower_source_file`'s FIRST pass, the same order-independent
-    /// pass that seeds `known_enums`, so an `import parts as pp` written after
-    /// the structure that uses `pp.Pulley()` still binds.
-    ///
-    /// **A refused import binds too.** This pass does not ask whether the second
-    /// pass will accept the import. One whose CST carries a nested fault is refused
-    /// there with a single `invalid import:` diagnostic, yet the names its
-    /// recoverable parts declare (`pp` in `import a.1.b as pp`, `C` in
-    /// `import a.b.{C D}`) are recorded here. Skipping them would report each use of
-    /// `pp` a second time as unbound, advising the author to declare
-    /// `import <path> as pp`, which is the very line being refused. The bindings
-    /// are best effort, which is safe because the module already carries an error.
-    ///
-    /// **Per-file by construction: nothing outside the file seeds these
-    /// bindings.** `known_enums` takes an external seed
-    /// (`parse_with_prelude_enums`) because enum names are pub DEFS, which cross
-    /// module boundaries; a namespace binding never does. The qualifier is the
-    /// importing file's OWN binding name (docs/prds/v0_6/stdlib-namespace.md
-    /// NS-Q1 / D-7), and a `pub import` re-exports its target's pub defs, not
-    /// its binding (docs/prds/v0_6/resolution-unification.md D-7). So `import
-    /// std.prelude` binds `prelude` alone: what the facade re-exports is reached
-    /// as `prelude.Name` or unqualified, never as `units.Name`.
-    fn collect_import_bindings(&mut self, node: tree_sitter::Node) {
-        let Some(import) = self.lower_import(node) else {
-            return;
-        };
-        match import.kind.binding() {
-            ImportBinding::Namespace { alias } => {
-                let qualifier = alias.or_else(|| import.path.rsplit('.').next());
-                if let Some(qualifier) = qualifier.filter(|q| !q.is_empty()) {
-                    self.namespace_bindings.insert(qualifier.to_string());
-                }
-            }
-            ImportBinding::Entities(entities) => {
-                let local_names = entities.iter().map(EntityBinding::local_name);
-                for name in local_names.filter(|n| !n.is_empty()) {
-                    self.entity_bindings
-                        .insert(name.to_string(), import.kind.clone());
-                }
-            }
-        }
-    }
-
     /// How a diagnostic should describe the NON-namespace binding an import made
     /// for a name, per `ImportKind` (task 5495 μ).
     ///
@@ -991,7 +791,7 @@ impl<'a> Lowering<'a> {
     /// be told `W` is their own alias, not hunt for a `W` in the module.
     ///
     /// Total over all five kinds rather than `unreachable!` on the two
-    /// namespace-binding ones: `collect_import_bindings` never records those
+    /// namespace-binding ones: [`FileScope::collect`] never records those
     /// here, but a diagnostic path is the last place that should be able to
     /// panic if that ever changes.
     fn entity_binding_note(kind: &ImportKind) -> String {
@@ -1011,8 +811,8 @@ impl<'a> Lowering<'a> {
     /// INFERRED rather than written, so the author whose module happens to have
     /// a capitalised path segment has a next step (task 5495 μ).
     ///
-    /// `lower_import` classifies a ≥2-segment import by the CAPITALISATION of
-    /// its final segment: `import geometry.Shapes` is `Entity("Shapes")` and
+    /// [`scope::classify_import`] classifies a ≥2-segment import by the
+    /// CAPITALISATION of its final segment: `import geometry.Shapes` is `Entity("Shapes")` and
     /// `import geometry.Shapes as sh` is `EntityAliased`, so neither binds a
     /// namespace and `Shapes.Circle()` / `sh.Circle()` are rejected above — with
     /// a confident explanation that is simply WRONG if `Shapes` is a module.
@@ -1020,7 +820,7 @@ impl<'a> Lowering<'a> {
     /// not in fact wrong. The heuristic predates μ; μ is the first feature that
     /// turns it into a user-visible hard error. Resolving module-vs-entity from
     /// the actual module graph instead of from capitalisation is ν's (task 5505)
-    /// — see the `entity_bindings` note and PRD D-7.
+    /// — see [`FileScope`]'s `entity_bindings` note and PRD D-7.
     ///
     /// `Destructured` gets NO caveat: `import a.b.{C, D}` names its entities
     /// explicitly, so capitalisation played no part and mentioning it would be
@@ -1042,84 +842,11 @@ impl<'a> Lowering<'a> {
     }
 
     fn lower_import(&self, node: tree_sitter::Node) -> Option<ImportDecl> {
-        let is_pub = self.has_pub_keyword(node);
-
-        // Extract the dot-separated path segments from import_path node
-        let path_node = node.child_by_field_name("path")?;
-        let mut segments = Vec::new();
-        let mut cursor = path_node.walk();
-        for child in path_node.children(&mut cursor) {
-            if child.kind() == "identifier" {
-                segments.push(self.node_text(child).to_string());
-            }
-        }
-
-        // Determine the ImportKind based on optional suffix nodes
-        let items_node = node.child_by_field_name("items");
-        let alias_node = node.child_by_field_name("alias");
-
-        let (path, kind) = if let Some(items) = items_node {
-            // Destructured: `import a.b.{C, D}` — canonical per the
-            // `import_path` production in `docs/reify-language-spec.md` §15
-            // "Grammar Summary".
-            //
-            // The `items`/`alias` FIELDS are what select the ImportKind here,
-            // which is why the brace list stays a field on `import_declaration`
-            // rather than folding into `import_path` as the spec EBNF nests it.
-            let path = segments.join(".");
-            let mut names = Vec::new();
-            let mut items_cursor = items.walk();
-            for child in items.children(&mut items_cursor) {
-                if child.kind() == "identifier" {
-                    names.push(self.node_text(child).to_string());
-                }
-            }
-            (path, ImportKind::Destructured(names))
-        } else if let Some(alias) = alias_node {
-            let alias_name = self.node_text(alias).to_string();
-            // Check if the last segment looks like an entity (starts with uppercase)
-            if segments.len() >= 2
-                && segments
-                    .last()
-                    .is_some_and(|s| s.starts_with(|c: char| c.is_uppercase()))
-            {
-                // EntityAliased: `import a.b.Entity as Alias`
-                let entity = segments.pop().unwrap();
-                let path = segments.join(".");
-                (
-                    path,
-                    ImportKind::EntityAliased {
-                        entity,
-                        alias: alias_name,
-                    },
-                )
-            } else {
-                // Aliased: `import a.b as x`
-                let path = segments.join(".");
-                (path, ImportKind::Aliased { alias: alias_name })
-            }
-        } else {
-            // No items, no alias — check if last segment is an entity (uppercase)
-            if segments.len() >= 2
-                && segments
-                    .last()
-                    .is_some_and(|s| s.starts_with(|c: char| c.is_uppercase()))
-            {
-                // Entity: `import a.b.Entity`
-                let entity = segments.pop().unwrap();
-                let path = segments.join(".");
-                (path, ImportKind::Entity(entity))
-            } else {
-                // Module: `import a.b`
-                let path = segments.join(".");
-                (path, ImportKind::Module)
-            }
-        };
-
+        let (path, kind) = scope::classify_import(node, self.source)?;
         Some(ImportDecl {
             path,
             kind,
-            is_pub,
+            is_pub: self.has_pub_keyword(node),
             span: self.span(node),
             content_hash: self.content_hash(node),
             annotations: vec![],
@@ -1633,7 +1360,7 @@ impl<'a> Lowering<'a> {
                 // Task 3725: narrow the diagnostic span to the first ERROR/MISSING
                 // descendant so the span does not cover well-formed sibling arguments.
                 if child.has_error() {
-                    self.push_error(
+                    self.errors.push_error(
                         "syntax error in type argument list".to_string(),
                         self.span(fault_anchor(child)),
                     );
@@ -1673,7 +1400,7 @@ impl<'a> Lowering<'a> {
                         // MISSING-node invariant, release users see the diagnostic instead of
                         // a silently-dropped AST entry.
                         let Some(kw) = kw_opt else {
-                            self.push_error(
+                            self.errors.push_error(
                                 "auto type-arg missing auto keyword".to_string(),
                                 self.span(inner),
                             );
@@ -1686,7 +1413,7 @@ impl<'a> Lowering<'a> {
                         // skip the entry rather than propagating an empty string into the
                         // AST (which would corrupt Display output and collect_type_expr_names).
                         let Some(bound_node) = inner.child_by_field_name("bound") else {
-                            self.push_error(
+                            self.errors.push_error(
                                 "auto type-arg missing bound identifier".to_string(),
                                 self.span(inner),
                             );
@@ -1934,7 +1661,7 @@ impl<'a> Lowering<'a> {
         // Extract refinements from optional trait_bound_list child;
         // each entry carries its precise byte-offset span for diagnostics.
         let refinements = self.find_trait_refinement_list(node);
-        self.report_frame_faults(node);
+        self.errors.report_frame_faults(node);
 
         let MemberList {
             members, pragmas, ..
@@ -2060,7 +1787,8 @@ impl<'a> Lowering<'a> {
                     config.extend(entry);
                 }
                 "ERROR" => {
-                    self.push_fault_error_with_excerpt(child, &format!("syntax error in {label}"));
+                    self.errors
+                        .push_fault_error_with_excerpt(child, &format!("syntax error in {label}"));
                 }
                 _ => {}
             }
@@ -2075,7 +1803,7 @@ impl<'a> Lowering<'a> {
         let is_pub = self.has_pub_keyword(node);
         let type_params = self.lower_type_parameters(node);
         let params = self.lower_purpose_params(node);
-        self.report_frame_faults(node);
+        self.errors.report_frame_faults(node);
         let (members, pragmas, defaults, structures) = self.lower_purpose_members(node);
 
         Some(PurposeDef {
@@ -2101,7 +1829,7 @@ impl<'a> Lowering<'a> {
 
         let is_pub = self.has_pub_keyword(node);
         let type_params = self.lower_type_parameters(node);
-        self.report_frame_faults(node);
+        self.errors.report_frame_faults(node);
 
         let MemberList {
             pragmas,
@@ -2242,7 +1970,7 @@ impl<'a> Lowering<'a> {
                 let left_node = match node.child_by_field_name("left") {
                     Some(n) if !n.is_missing() && !n.is_error() && !n.has_error() => n,
                     _ => {
-                        self.push_error(
+                        self.errors.push_error(
                             "dimensional type expression missing left operand".to_string(),
                             self.span(node),
                         );
@@ -2252,7 +1980,7 @@ impl<'a> Lowering<'a> {
                 let right_node = match node.child_by_field_name("right") {
                     Some(n) if !n.is_missing() && !n.is_error() && !n.has_error() => n,
                     _ => {
-                        self.push_error(
+                        self.errors.push_error(
                             "dimensional type expression missing right operand".to_string(),
                             self.span(node),
                         );
@@ -2470,7 +2198,7 @@ impl<'a> Lowering<'a> {
                 // error-recovery partial/ERROR nodes, which already set has_error().
                 // The diagnostic is retained as defense-in-depth so a malformed
                 // default surfaces a message rather than silently becoming "no default".
-                self.push_error(
+                self.errors.push_error(
                     format!(
                         "unrecognised expression in fn_param default: {}",
                         self.node_text(d)
@@ -2524,7 +2252,9 @@ impl<'a> Lowering<'a> {
             if child.kind() == "fn_let_binding" {
                 match self.lower_fn_let_binding(child) {
                     Some(let_decl) => let_bindings.push(let_decl),
-                    None => self.push_fault_error(child, "invalid let binding in function body"),
+                    None => self
+                        .errors
+                        .push_fault_error(child, "invalid let binding in function body"),
                 }
             }
         }
@@ -2533,7 +2263,8 @@ impl<'a> Lowering<'a> {
         // Same INV-SF-7 rule: a body we cannot lower is refused with a diagnostic, not
         // returned as a bare `None` that the caller silently discards.
         let Some(result_node) = node.child_by_field_name("result") else {
-            self.push_fault_error(node, "function body has no result expression");
+            self.errors
+                .push_fault_error(node, "function body has no result expression");
             return None;
         };
         // Distinct from the arm above, and reported only as a backstop. Here the result node
@@ -2541,11 +2272,12 @@ impl<'a> Lowering<'a> {
         // wrong; and `lower_expr` has usually already pushed a more specific, better-located
         // message, which this must not duplicate. Same growth check as
         // `lower_guarded`: speak only when the inner pass stayed silent.
-        let before = self.errors.borrow().len();
+        let mark = self.errors.mark();
         let lowered = self.lower_expr(result_node);
         let Some(result_expr) = lowered else {
-            if self.errors.borrow().len() == before {
-                self.push_fault_error(result_node, "invalid result expression in function body");
+            if !self.errors.emitted_since(&mark) {
+                self.errors
+                    .push_fault_error(result_node, "invalid result expression in function body");
             }
             return None;
         };
@@ -2687,7 +2419,7 @@ impl<'a> Lowering<'a> {
                 s.lower_forall_statement(child)
             }),
             kind => {
-                self.push_error(
+                self.errors.push_error(
                     format!(
                         "member kind '{kind}' admitted by the {context} spec has no lowering arm"
                     ),
@@ -2757,7 +2489,7 @@ impl<'a> Lowering<'a> {
                     match (pragma, spec.pragmas) {
                         (None, _) => {}
                         (Some(pragma), PragmaPolicy::Collect) => list.pragmas.push(pragma),
-                        (Some(pragma), PragmaPolicy::Reject) => self.push_error(
+                        (Some(pragma), PragmaPolicy::Reject) => self.errors.push_error(
                             format!(
                                 "pragma '#{}' is not supported in {}",
                                 pragma.name, spec.context
@@ -2796,6 +2528,7 @@ impl<'a> Lowering<'a> {
         match spec.error_nodes {
             ErrorNodeReport::LetAnchored => self.diagnose_error_node(error, &[], spec.context),
             ErrorNodeReport::FirstFault => self
+                .errors
                 .push_fault_error_with_excerpt(error, &format!("syntax error in {}", spec.context)),
         }
     }
@@ -2840,7 +2573,7 @@ impl<'a> Lowering<'a> {
 
     /// Report `annotation '@<name>' is not <placement>` at the annotation.
     fn reject_annotation(&self, annotation: &Annotation, placement: &str) {
-        self.push_error(
+        self.errors.push_error(
             format!("annotation '@{}' is not {placement}", annotation.name),
             annotation.span,
         );
@@ -2860,7 +2593,7 @@ impl<'a> Lowering<'a> {
 
         // Extract optional trait bounds (as TraitBoundRef with type args)
         let trait_bounds = self.find_trait_bound_refs(node);
-        self.report_frame_faults(node);
+        self.errors.report_frame_faults(node);
 
         let MemberList {
             members, pragmas, ..
@@ -2890,7 +2623,7 @@ impl<'a> Lowering<'a> {
         let is_pub = self.has_pub_keyword(node);
         let type_params = self.lower_type_parameters(node);
         let trait_bounds = self.find_trait_bound_refs(node);
-        self.report_frame_faults(node);
+        self.errors.report_frame_faults(node);
         let MemberList {
             members, pragmas, ..
         } = self.lower_container_members(node, &OCCURRENCE_BODY);
@@ -2916,7 +2649,7 @@ impl<'a> Lowering<'a> {
         let condition = node
             .child_by_field_name("condition")
             .and_then(|condition| self.lower_expr(condition));
-        self.report_frame_faults(node);
+        self.errors.report_frame_faults(node);
 
         // The `where` body is the first member body; an `else` body is the second. Pragmas
         // are rejected (GUARDED_BLOCK), so only the members are kept.
@@ -3392,7 +3125,7 @@ impl<'a> Lowering<'a> {
                     // are the stable, field-derived way to reach the clause
                     // interior. `self.span(node)` would underline the whole
                     // sub, and the `[`/`]` tokens are anonymous.
-                    self.push_error(
+                    self.errors.push_error(
                         format!(
                             "indexed sub instantiation `sub {name}[{} in …]` is not yet \
                              elaborated (#5482): the indexer clause parses but no compiler \
@@ -3427,7 +3160,7 @@ impl<'a> Lowering<'a> {
                 // in reify-syntax's harness_syntax_grammar::indexed_sub_instantiation
                 // parser tests.
                 None => {
-                    self.push_error(
+                    self.errors.push_error(
                         format!(
                             "invalid indexer domain for `sub {name}[{} in …]`: the domain \
                              expression could not be lowered",
@@ -3578,7 +3311,7 @@ impl<'a> Lowering<'a> {
             match self.lower_expr(plane_node) {
                 Some(plane) => SubDerivationKind::Mirror { plane },
                 None => {
-                    self.push_error(
+                    self.errors.push_error(
                         format!(
                             "invalid mirror plane for `sub {sub_name} = mirror of {} across …`: \
                              the plane expression could not be lowered",
@@ -3593,7 +3326,7 @@ impl<'a> Lowering<'a> {
             match self.lower_expr(transform_node) {
                 Some(transform) => SubDerivationKind::Image { transform },
                 None => {
-                    self.push_error(
+                    self.errors.push_error(
                         format!(
                             "invalid image transform for `sub {sub_name} = image of {} under …`: \
                              the transform expression could not be lowered",
@@ -3833,7 +3566,8 @@ impl<'a> Lowering<'a> {
                 "out" => PortDirection::Out,
                 "bidi" => PortDirection::Bidi,
                 other => {
-                    self.push_error(format!("unknown port direction: {}", other), self.span(d));
+                    self.errors
+                        .push_error(format!("unknown port direction: {}", other), self.span(d));
                     PortDirection::Bidi
                 }
             });
@@ -3907,7 +3641,7 @@ impl<'a> Lowering<'a> {
             "<-" => ConnectOp::Reverse,
             "<->" => ConnectOp::Bidirectional,
             other => {
-                self.push_error(
+                self.errors.push_error(
                     format!("unknown connect operator: {}", other),
                     self.span(op_node),
                 );
@@ -3970,7 +3704,7 @@ impl<'a> Lowering<'a> {
                         continue;
                     }
                     let Some(name_node) = child.child_by_field_name("name") else {
-                        self.push_error(
+                        self.errors.push_error(
                             format!("connect parameter missing name: {}", self.snippet(child)),
                             self.span(child),
                         );
@@ -3978,14 +3712,14 @@ impl<'a> Lowering<'a> {
                     };
                     let name = self.node_text(name_node).to_string();
                     let Some(value_node) = child.child_by_field_name("value") else {
-                        self.push_error(
+                        self.errors.push_error(
                             format!("connect parameter '{}' missing value", name),
                             self.span(child),
                         );
                         continue;
                     };
                     let Some(value) = self.lower_binding_value(value_node) else {
-                        self.push_error(
+                        self.errors.push_error(
                             format!("invalid value in connect parameter '{}'", name),
                             self.span(value_node),
                         );
@@ -4007,7 +3741,7 @@ impl<'a> Lowering<'a> {
                             port_mappings.push((from, to));
                         }
                         _ => {
-                            self.push_error(
+                            self.errors.push_error(
                                 format!("incomplete port mapping: {}", self.snippet(child)),
                                 self.span(child),
                             );
@@ -4015,7 +3749,8 @@ impl<'a> Lowering<'a> {
                     }
                 }
                 "ERROR" => {
-                    self.push_fault_error_with_excerpt(child, "syntax error in connect body");
+                    self.errors
+                        .push_fault_error_with_excerpt(child, "syntax error in connect body");
                 }
                 _ => self.warn_unexpected_child(child, "connect body"),
             }
@@ -4058,7 +3793,7 @@ impl<'a> Lowering<'a> {
         if elements.len() < 2 {
             // A faulty chain is its leaf guard's to refuse, at the first fault.
             if !is_faulty(node) {
-                self.push_error(
+                self.errors.push_error(
                     "chain requires at least 2 elements".to_string(),
                     self.span(node),
                 );
@@ -4182,7 +3917,7 @@ impl<'a> Lowering<'a> {
                 }))
             }
             other => {
-                self.push_error(
+                self.errors.push_error(
                     format!("unsupported forall body kind: {}", other),
                     self.span(body_node),
                 );
@@ -4345,7 +4080,7 @@ impl<'a> Lowering<'a> {
             && let Some(message) =
                 unit_exponent::slash_touching_unit_exponent(left_node, op_node, self.source)
         {
-            self.push_error(message, self.span(op_node));
+            self.errors.push_error(message, self.span(op_node));
         }
 
         Some(Expr {
@@ -4628,7 +4363,7 @@ impl<'a> Lowering<'a> {
             // A well-formed discriminant node that lower_expr cannot produce an
             // Expr for indicates a grammar/lowering mismatch.  Surface it rather
             // than silently yielding a phantom non-exhaustive-match later.
-            self.push_error(
+            self.errors.push_error(
                 format!(
                     "unable to lower match discriminant: {}",
                     self.node_text(discriminant_node)
@@ -4661,7 +4396,7 @@ impl<'a> Lowering<'a> {
                             .unwrap_or(false);
 
                         if has_named_bind {
-                            self.push_error(
+                            self.errors.push_error(
                                 "named-field binding patterns are not supported in \
                                  decl-level match arms"
                                     .to_string(),
@@ -4671,7 +4406,7 @@ impl<'a> Lowering<'a> {
                             // Arm has no CST error but lowering failed — grammar/lowering
                             // mismatch.  Push a diagnostic so the mismatch surfaces rather
                             // than producing a silent non-exhaustive match.
-                            self.push_error(
+                            self.errors.push_error(
                                 format!(
                                     "unable to lower match arm: {}",
                                     self.node_text(child)
@@ -4839,7 +4574,7 @@ impl<'a> Lowering<'a> {
     fn check_number_range(&self, value: f64, text: &str, span: SourceSpan) -> Option<f64> {
         match Self::classify_number_range(value, text) {
             Some(NumberRangeViolation::Overflow) => {
-                self.push_error(
+                self.errors.push_error(
                     format!(
                         "numeric literal `{text}` is out of range: it overflows the maximum \
                          64-bit floating-point value"
@@ -4849,7 +4584,7 @@ impl<'a> Lowering<'a> {
                 None
             }
             Some(NumberRangeViolation::Underflow) => {
-                self.push_error(
+                self.errors.push_error(
                     format!(
                         "numeric literal `{text}` is out of range: it underflows to zero \
                          (below the smallest representable 64-bit floating-point value)"
@@ -4990,7 +4725,7 @@ impl<'a> Lowering<'a> {
                 match unit_exponent::parse_unit_exponent(self.node_text(exp_node)) {
                     Ok(exponent) => UnitExpr::Pow(Box::new(base), exponent),
                     Err(message) => {
-                        self.push_error(message, self.span(exp_node));
+                        self.errors.push_error(message, self.span(exp_node));
                         base
                     }
                 },
@@ -5009,7 +4744,7 @@ impl<'a> Lowering<'a> {
                 "*" => Some(UnitExpr::Mul(Box::new(left), Box::new(right))),
                 "/" => Some(UnitExpr::Div(Box::new(left), Box::new(right))),
                 other => {
-                    self.push_error(
+                    self.errors.push_error(
                         format!("unrecognized unit operator `{other}` in unit expression"),
                         self.span(node),
                     );
@@ -5132,7 +4867,7 @@ impl<'a> Lowering<'a> {
                     let expr_child = match child.child_by_field_name("expr") {
                         Some(n) => n,
                         None => {
-                            self.push_error(
+                            self.errors.push_error(
                                 "interpolated string hole is missing an expression".into(),
                                 self.span(child),
                             );
@@ -5146,7 +4881,7 @@ impl<'a> Lowering<'a> {
                             // nodes (e.g. `(MISSING number_literal)` inserted by
                             // tree-sitter error recovery for an empty hole).
                             // Emit a diagnostic and skip this hole; the string lives.
-                            self.push_error(
+                            self.errors.push_error(
                                 "interpolated string hole contains an invalid expression"
                                     .into(),
                                 self.span(child),
@@ -5243,11 +4978,11 @@ impl<'a> Lowering<'a> {
             if child.kind() == "argument_list" {
                 let mut arg_cursor = child.walk();
                 for arg_child in child.children(&mut arg_cursor) {
-                    let errors_before = self.errors.borrow().len();
+                    let mark = self.errors.mark();
                     if let Some((arg_name, expr)) = self.lower_call_argument(arg_child) {
                         arg_names.push(arg_name);
                         args.push(expr);
-                    } else if self.errors.borrow().len() > errors_before {
+                    } else if self.errors.emitted_since(&mark) {
                         arg_names.push(self.call_argument_label(arg_child));
                         args.push(Expr {
                             kind: ExprKind::Undef,
@@ -5322,8 +5057,8 @@ impl<'a> Lowering<'a> {
     /// exit 1` before μ, and measured as exit 0 after it, because the compiler
     /// has no unknown-function diagnostic behind `ExprKind::FunctionCall`.
     /// Lowering is the first layer that knows the import set
-    /// (`namespace_bindings`, seeded by `collect_import_bindings` in
-    /// `lower_source_file`'s order-independent first pass), so the gate lives
+    /// ([`FileScope::binds_namespace`], collected by [`FileScope::collect`] before any
+    /// declaration is lowered), so the gate lives
     /// here rather than on any of the three grammar surfaces — none of which
     /// knows the imports, and restricting the callee inline would reintroduce the
     /// reduce-reduce ambiguity with `member_access` described above.
@@ -5357,7 +5092,7 @@ impl<'a> Lowering<'a> {
             } else {
                 ""
             };
-            self.push_error(
+            self.errors.push_error(
                 format!(
                     "unsupported qualified call `{callee_text}(...)`: the callee of a \
                      qualified call must be a simple `binding.Name(...)` through an \
@@ -5374,9 +5109,9 @@ impl<'a> Lowering<'a> {
         }
 
         let qualifier = self.node_text(object);
-        if !self.namespace_bindings.contains(qualifier) {
+        if !self.scope.binds_namespace(qualifier) {
             let callee_text = self.node_text(callee);
-            let message = match self.entity_bindings.get(qualifier) {
+            let message = match self.scope.entity_binding(qualifier) {
                 // Bound — but as an ENTITY name, so "declare an import" is not
                 // the remedy: one IS declared. Handing `import a.b.Widget` back
                 // the advice "declare one as `import <path>.Widget`" is worse
@@ -5400,7 +5135,7 @@ impl<'a> Lowering<'a> {
                      `{qualifier}`"
                 ),
             };
-            self.push_error(message, self.span(callee));
+            self.errors.push_error(message, self.span(callee));
             return None;
         }
 
@@ -5554,7 +5289,7 @@ impl<'a> Lowering<'a> {
         // Validate CST node kind — tree-sitter error recovery can violate grammar invariants.
         // Emit a specific diagnostic so the user knows what went wrong.
         if qualified_node.kind() != "qualified_access" {
-            self.push_error(
+            self.errors.push_error(
                 "instance qualified access requires a qualified_access (::) inside the parentheses"
                     .to_string(),
                 self.span(node),
@@ -5630,7 +5365,7 @@ impl<'a> Lowering<'a> {
                 // The inner `qualified` must be a `qualified_access` — validated by grammar,
                 // but guarded defensively.
                 if qualified_node.kind() != "qualified_access" {
-                    self.push_error(
+                    self.errors.push_error(
                         "trait method call: expected 'Trait::method' form inside parentheses"
                             .to_string(),
                         self.span(callee_node),
@@ -5654,7 +5389,7 @@ impl<'a> Lowering<'a> {
                 })
             }
             other => {
-                self.push_error(
+                self.errors.push_error(
                     format!(
                         "trait_method_call: unexpected callee kind '{}'; \
                          expected qualified_access or instance_qualified_access",
@@ -5673,7 +5408,7 @@ impl<'a> Lowering<'a> {
     ///   `Name { field: value, ... }` — ≥1 named field, optional trailing comma.
     ///
     /// The lowered node carries the variant name and a Vec of (field_name, Expr)
-    /// in source-declaration order.  No `known_enums` gating — whether `Name` is
+    /// in source-declaration order.  No [`FileScope::is_known_enum`] gating — whether `Name` is
     /// a real enum variant, and whether the supplied fields match the variant's
     /// declared payload, is resolved by the `variant_construct` compiler checker
     /// (task δ #3942): it emits VariantMissingField / VariantUnknownField /
@@ -5726,7 +5461,7 @@ impl<'a> Lowering<'a> {
         // If so, produce EnumAccess instead of MemberAccess.
         if object_node.kind() == "identifier" {
             let object_text = self.node_text(object_node);
-            if self.known_enums.contains(object_text) {
+            if self.scope.is_known_enum(object_text) {
                 let variant = self.node_text(member_node).to_string();
                 return Some(Expr {
                     kind: ExprKind::EnumAccess {

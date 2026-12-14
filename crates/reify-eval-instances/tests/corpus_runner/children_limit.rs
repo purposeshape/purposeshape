@@ -8,6 +8,8 @@ use reify_core::{DefinitionName, InstancePath, PathName};
 use reify_eval_instances::{AnswerFailure, Host, HostAnswer, Loaded, MemberKinds, Settings};
 use reify_eval_source::compile_entry;
 
+use crate::debug_mode::assert_quiet;
+
 fn path(text: &str) -> InstancePath {
     text.parse()
         .unwrap_or_else(|error| panic!("`{text}` is a path: {error}"))
@@ -23,7 +25,7 @@ fn loaded_under_a_limit_of_sixteen(source: &str) -> (Host, Loaded) {
         children_per_node: Some(16),
         ..Settings::default()
     };
-    let mut host = Host::new();
+    let mut host = Host::debugging();
     let loaded = host.load(&definitions, &MemberKinds::built(), &[asm], &settings);
     (host, loaded)
 }
@@ -47,6 +49,7 @@ fn a_node_declaring_more_children_than_the_setting_fails_limit() {
     let limit = Ok(HostAnswer::Failed(AnswerFailure::Limit));
     assert_eq!(host.answer(&loaded, &path("Asm.vents")), limit);
     assert_eq!(host.answer(&loaded, &path("Asm.vents[0]")), limit);
+    assert_quiet(&mut host);
 }
 
 /// Under a limit of 16 children per node, `Asm` is present, and the forall
@@ -66,4 +69,5 @@ fn a_forall_block_over_a_range_of_more_values_than_the_setting_fails_limit() {
     let limit = Ok(HostAnswer::Failed(AnswerFailure::Limit));
     assert_eq!(host.answer(&loaded, &path("Asm/constraint[0]")), limit);
     assert_eq!(host.answer(&loaded, &path("Asm/constraint[0][0]")), limit);
+    assert_quiet(&mut host);
 }

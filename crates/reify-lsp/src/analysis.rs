@@ -104,11 +104,11 @@ impl AnalysisContext {
         engine.set_capture_undef_causes(true);
 
         // Containment (root cause owned by task **#6851**): a FAILED `auto:`
-        // type-parameter resolution — and, per that predicate's
+        // type-parameter resolution — and, per `eval_guard::skip_reason`'s
         // "## Blast radius", two shapes with no `auto:` clause at all — leave
         // an unsubstituted `Type::TypeParam` value cell that panics
         // `engine.check` in debug builds. See
-        // `crate::diagnostics::eval_guard::first_unrepresentable_cell`'s doc
+        // `reify_eval::first_unrepresentable_cell`'s doc
         // comment for the mechanism. Skip the eval/check pass and hand back an
         // empty `CheckResult`. On the `auto:` shapes `compiled.diagnostics`
         // already carries the user-visible `E_AUTO_TYPE_PARAM_*` error, so

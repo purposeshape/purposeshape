@@ -1567,7 +1567,7 @@ mod field_reads {
 // §8.2/§8.3 liveness lane — resolve_liveness against a status census + corpus
 // -----------------------------------------------------------------------
 //
-// These tests drive `ptodo::resolve_liveness` directly against an in-memory
+// These tests drive `ptodo::liveness::resolve_liveness` directly against an in-memory
 // status census and task corpus (common::task_store), with NO filesystem.
 // They pin the §8.2 multi-cite rule and the §8.3 orphaned / unknown-id /
 // parked-on-anchor taxonomy.
@@ -1576,7 +1576,7 @@ mod field_reads {
 // ζ inverse lane — resolve_inverse against a status census + corpus + MockGitOps
 // -----------------------------------------------------------------------
 //
-// These tests drive `ptodo::resolve_inverse` directly against an in-memory
+// These tests drive `ptodo::inverse::resolve_inverse` directly against an in-memory
 // status census and a corpus whose tasks carry `files`
 // (common::task_store), plus a `MockGitOps` with `set_last_commit_for_path`
 // canned answers. No filesystem, no on-disk repo. Pins PRD §9 scenarios
@@ -1611,7 +1611,7 @@ mod inverse {
 
         let tracked = tracked(&["crates/alive.rs"]);
 
-        let findings = reify_audit::ptodo::resolve_inverse(&statuses, &corpus, &git, &tracked);
+        let findings = reify_audit::ptodo::inverse::resolve_inverse(&statuses, &corpus, &git, &tracked);
 
         assert_eq!(
             findings.len(),
@@ -1677,7 +1677,7 @@ mod inverse {
         // The NEW path is tracked at HEAD; the cited (old) one is not.
         let tracked = tracked(&["crates/new/old.rs"]);
 
-        let findings = reify_audit::ptodo::resolve_inverse(&statuses, &corpus, &git, &tracked);
+        let findings = reify_audit::ptodo::inverse::resolve_inverse(&statuses, &corpus, &git, &tracked);
 
         assert_eq!(
             findings.len(),
@@ -1778,7 +1778,7 @@ mod inverse {
         // NEITHER path is tracked at HEAD.
         let tracked = tracked(&["crates/unrelated.rs"]);
 
-        let findings = reify_audit::ptodo::resolve_inverse(&statuses, &corpus, &git, &tracked);
+        let findings = reify_audit::ptodo::inverse::resolve_inverse(&statuses, &corpus, &git, &tracked);
 
         assert_eq!(
             findings.len(),
@@ -1814,7 +1814,7 @@ mod inverse {
 
         let tracked = tracked(&["crates/alive.rs"]);
 
-        let findings = reify_audit::ptodo::resolve_inverse(&statuses, &corpus, &git, &tracked);
+        let findings = reify_audit::ptodo::inverse::resolve_inverse(&statuses, &corpus, &git, &tracked);
 
         assert_eq!(
             findings.len(),
@@ -1865,7 +1865,7 @@ mod inverse {
 
         let tracked = tracked(&["crates/new/old.rs"]);
 
-        let findings = reify_audit::ptodo::resolve_inverse(&statuses, &corpus, &git, &tracked);
+        let findings = reify_audit::ptodo::inverse::resolve_inverse(&statuses, &corpus, &git, &tracked);
 
         assert_eq!(
             findings.len(),
@@ -1902,7 +1902,7 @@ mod inverse {
         let git = MockGitOps::new();
         let tracked = tracked(&["crates/existing.rs"]);
 
-        let findings = reify_audit::ptodo::resolve_inverse(&statuses, &corpus, &git, &tracked);
+        let findings = reify_audit::ptodo::inverse::resolve_inverse(&statuses, &corpus, &git, &tracked);
 
         assert!(
             findings.is_empty(),
@@ -1922,7 +1922,7 @@ mod inverse {
 
         let tracked = tracked(&["crates/alive.rs"]);
 
-        let findings = reify_audit::ptodo::resolve_inverse(&statuses, &corpus, &git, &tracked);
+        let findings = reify_audit::ptodo::inverse::resolve_inverse(&statuses, &corpus, &git, &tracked);
 
         assert!(
             findings.is_empty(),
@@ -1951,7 +1951,7 @@ mod inverse {
         // tracked contains a file UNDER the cited directory.
         let tracked = tracked(&["crates/x/tests/a.rs"]);
 
-        let findings = reify_audit::ptodo::resolve_inverse(&statuses, &corpus, &git, &tracked);
+        let findings = reify_audit::ptodo::inverse::resolve_inverse(&statuses, &corpus, &git, &tracked);
 
         assert!(
             findings.is_empty(),
@@ -1974,7 +1974,7 @@ mod inverse {
 
         let tracked = tracked(&["crates/something_else.rs"]);
 
-        let findings = reify_audit::ptodo::resolve_inverse(&statuses, &corpus, &git, &tracked);
+        let findings = reify_audit::ptodo::inverse::resolve_inverse(&statuses, &corpus, &git, &tracked);
 
         assert!(
             findings.is_empty(),
@@ -1991,7 +1991,7 @@ mod inverse {
         let git = MockGitOps::new();
         let tracked = tracked(&["crates/anything.rs"]);
 
-        let findings = reify_audit::ptodo::resolve_inverse(&statuses, &corpus, &git, &tracked);
+        let findings = reify_audit::ptodo::inverse::resolve_inverse(&statuses, &corpus, &git, &tracked);
 
         assert!(
             findings.is_empty(),
@@ -2014,7 +2014,7 @@ mod inverse {
 
         let tracked = tracked(&["crates/alive.rs"]);
 
-        let findings = reify_audit::ptodo::resolve_inverse(&statuses, &corpus, &git, &tracked);
+        let findings = reify_audit::ptodo::inverse::resolve_inverse(&statuses, &corpus, &git, &tracked);
 
         assert!(
             findings.is_empty(),
@@ -2060,7 +2060,7 @@ mod inverse {
         let git = MockGitOps::new();
         let tracked = tracked(&[SANCTIONED]);
 
-        let findings = reify_audit::ptodo::resolve_inverse(&statuses, &corpus, &git, &tracked);
+        let findings = reify_audit::ptodo::inverse::resolve_inverse(&statuses, &corpus, &git, &tracked);
 
         assert_eq!(findings.len(), 1, "exactly one finding; got {findings:?}");
         let f = &findings[0];
@@ -2103,7 +2103,7 @@ mod inverse {
         git.set_last_commit_for_path(DELETED_DEPRECATED, mock_commit("def456", "drop gone.ri"));
         let tracked = tracked(&[SANCTIONED]);
 
-        let findings = reify_audit::ptodo::resolve_inverse(&statuses, &corpus, &git, &tracked);
+        let findings = reify_audit::ptodo::inverse::resolve_inverse(&statuses, &corpus, &git, &tracked);
 
         let deprecated = Kind::PTodo(PtodoKind::TaskCitesDeprecatedDir);
         assert_eq!(
@@ -2125,7 +2125,7 @@ mod inverse {
         let git = MockGitOps::new();
         let tracked = tracked(&[DEPRECATED]);
 
-        let findings = reify_audit::ptodo::resolve_inverse(&statuses, &corpus, &git, &tracked);
+        let findings = reify_audit::ptodo::inverse::resolve_inverse(&statuses, &corpus, &git, &tracked);
 
         assert_eq!(
             kinds_and_cited_paths(&findings),
@@ -2142,7 +2142,7 @@ mod inverse {
         let git = MockGitOps::new();
         let tracked = tracked(&["crates/alive.rs"]);
 
-        let findings = reify_audit::ptodo::resolve_inverse(&statuses, &corpus, &git, &tracked);
+        let findings = reify_audit::ptodo::inverse::resolve_inverse(&statuses, &corpus, &git, &tracked);
 
         assert!(findings.is_empty(), "a sanctioned cite must pass; got {findings:?}");
     }
@@ -2157,7 +2157,7 @@ mod inverse {
         let git = MockGitOps::new();
         let tracked = tracked(&[SANCTIONED]);
 
-        let findings = reify_audit::ptodo::resolve_inverse(&statuses, &corpus, &git, &tracked);
+        let findings = reify_audit::ptodo::inverse::resolve_inverse(&statuses, &corpus, &git, &tracked);
 
         assert!(findings.is_empty(), "terminal tasks must not be reported; got {findings:?}");
     }
@@ -2173,7 +2173,7 @@ mod inverse {
         git.set_last_commit_for_path("crates/deleted.rs", mock_commit("abc123", "rm deleted.rs"));
         let tracked = tracked(&[SANCTIONED]);
 
-        let findings = reify_audit::ptodo::resolve_inverse(&statuses, &corpus, &git, &tracked);
+        let findings = reify_audit::ptodo::inverse::resolve_inverse(&statuses, &corpus, &git, &tracked);
 
         assert_eq!(
             kinds_and_cited_paths(&findings),
@@ -2202,7 +2202,7 @@ mod liveness {
         let corpus = corpus([]);
 
         let cited = vec![marker("a.rs", 2, &[4444], "// TODO(#4444): x")];
-        let findings = reify_audit::ptodo::resolve_liveness(&statuses, &corpus, &cited);
+        let findings = reify_audit::ptodo::liveness::resolve_liveness(&statuses, &corpus, &cited);
 
         assert_eq!(findings.len(), 1, "one orphaned finding; got {findings:?}");
         let f = &findings[0];
@@ -2227,7 +2227,7 @@ mod liveness {
         let corpus = corpus([]);
 
         let cited = vec![marker("b.rs", 1, &[10], "// TODO(#10): y")];
-        let findings = reify_audit::ptodo::resolve_liveness(&statuses, &corpus, &cited);
+        let findings = reify_audit::ptodo::liveness::resolve_liveness(&statuses, &corpus, &cited);
 
         assert_eq!(findings.len(), 1, "got {findings:?}");
         assert_eq!(findings[0].severity(), Severity::High); // task η: orphaned → High
@@ -2245,7 +2245,7 @@ mod liveness {
             marker("p.rs", 1, &[1], "// TODO(#1): a"),
             marker("p.rs", 2, &[2], "// TODO(#2): b"),
         ];
-        let findings = reify_audit::ptodo::resolve_liveness(&statuses, &corpus, &cited);
+        let findings = reify_audit::ptodo::liveness::resolve_liveness(&statuses, &corpus, &cited);
 
         assert!(findings.is_empty(), "live cites must not orphan; got {findings:?}");
     }
@@ -2256,7 +2256,7 @@ mod liveness {
         let statuses = statuses(&[]);
         let corpus = corpus([]);
         let cited = vec![marker("c.rs", 5, &[999], "// TODO(#999): z")];
-        let findings = reify_audit::ptodo::resolve_liveness(&statuses, &corpus, &cited);
+        let findings = reify_audit::ptodo::liveness::resolve_liveness(&statuses, &corpus, &cited);
 
         assert_eq!(findings.len(), 1, "got {findings:?}");
         assert_eq!(findings[0].severity(), Severity::Medium); // task η: unknown-id stays Medium (DB-sync race must not hard-fail)
@@ -2276,7 +2276,7 @@ mod liveness {
         // A single marker citing one terminal (done) AND one live (pending) id
         // → tracked → NO finding (§8.2 "one live cite suffices").
         let cited = vec![marker("m.rs", 3, &[4444, 5555], "// TODO(#4444, #5555): x")];
-        let findings = reify_audit::ptodo::resolve_liveness(&statuses, &corpus, &cited);
+        let findings = reify_audit::ptodo::liveness::resolve_liveness(&statuses, &corpus, &cited);
 
         assert!(findings.is_empty(), "one live cite suffices; got {findings:?}");
     }
@@ -2291,7 +2291,7 @@ mod liveness {
         let corpus = corpus([task("7", "pending")]);
 
         let cited = vec![marker("t.rs", 1, &[7], "// TODO(#7): x")];
-        let findings = reify_audit::ptodo::resolve_liveness(&statuses, &corpus, &cited);
+        let findings = reify_audit::ptodo::liveness::resolve_liveness(&statuses, &corpus, &cited);
 
         assert_eq!(findings.len(), 1, "got {findings:?}");
         assert_eq!(findings[0].kind(), Kind::PTodo(PtodoKind::UnknownId));
@@ -2315,7 +2315,7 @@ mod liveness {
         let corpus = corpus([parked_task("42", "deferred")]);
 
         let cited = vec![marker("perf.rs", 5, &[42], "// TODO(#42): perf, see anchor")];
-        let findings = reify_audit::ptodo::resolve_liveness(&statuses, &corpus, &cited);
+        let findings = reify_audit::ptodo::liveness::resolve_liveness(&statuses, &corpus, &cited);
 
         assert_eq!(findings.len(), 1, "expected one parked-on-anchor finding; got {findings:?}");
         let f = &findings[0];
@@ -2350,7 +2350,7 @@ mod liveness {
         let corpus = corpus([]);
 
         let cited = vec![marker("p.rs", 1, &[42], "// TODO(#42): something")];
-        let findings = reify_audit::ptodo::resolve_liveness(&statuses, &corpus, &cited);
+        let findings = reify_audit::ptodo::liveness::resolve_liveness(&statuses, &corpus, &cited);
 
         assert!(
             findings.is_empty(),
@@ -2371,7 +2371,7 @@ mod liveness {
         let corpus = corpus([task("42", "deferred")]);
 
         let cited = vec![marker("q.rs", 2, &[42], "// TODO(#42): human-owned")];
-        let findings = reify_audit::ptodo::resolve_liveness(&statuses, &corpus, &cited);
+        let findings = reify_audit::ptodo::liveness::resolve_liveness(&statuses, &corpus, &cited);
 
         assert!(
             findings.is_empty(),
@@ -2392,7 +2392,7 @@ mod liveness {
         let corpus = corpus([parked_task("42", "deferred")]);
 
         let cited = vec![marker("m.rs", 3, &[42, 43], "// TODO(#42, #43): perf anchor + live")];
-        let findings = reify_audit::ptodo::resolve_liveness(&statuses, &corpus, &cited);
+        let findings = reify_audit::ptodo::liveness::resolve_liveness(&statuses, &corpus, &cited);
 
         assert!(
             findings.is_empty(),
@@ -2405,7 +2405,7 @@ mod liveness {
 // G-allow owner-cite liveness resolver — resolve_g_allow_owner_liveness
 // -----------------------------------------------------------------------
 //
-// These tests drive `ptodo::resolve_g_allow_owner_liveness` directly against
+// These tests drive `ptodo::g_allow::resolve_g_allow_owner_liveness` directly against
 // an in-memory status census. They pin:
 // - g-allow-orphaned (High) for terminal owner cites
 // - no finding for genuinely-live owner cites
@@ -2427,7 +2427,7 @@ mod g_allow_liveness {
         let statuses = statuses(&[("3429", "cancelled")]);
 
         let cited = vec![marker("src/x.rs", 10, &[3429], "// G-allow: marker text")];
-        let findings = reify_audit::ptodo::resolve_g_allow_owner_liveness(&statuses, &cited);
+        let findings = reify_audit::ptodo::g_allow::resolve_g_allow_owner_liveness(&statuses, &cited);
 
         assert_eq!(findings.len(), 1, "one g-allow-orphaned; got {findings:?}");
         let f = &findings[0];
@@ -2451,7 +2451,7 @@ mod g_allow_liveness {
         let statuses = statuses(&[("4444", "done")]);
 
         let cited = vec![marker("src/y.rs", 5, &[4444], "// G-allow: done task cite")];
-        let findings = reify_audit::ptodo::resolve_g_allow_owner_liveness(&statuses, &cited);
+        let findings = reify_audit::ptodo::g_allow::resolve_g_allow_owner_liveness(&statuses, &cited);
 
         assert_eq!(findings.len(), 1, "got {findings:?}");
         assert_eq!(findings[0].severity(), Severity::High);
@@ -2466,7 +2466,7 @@ mod g_allow_liveness {
         let statuses = statuses(&[("4743", "pending")]);
 
         let cited = vec![marker("src/p.rs", 1, &[4743], "// G-allow: live owner")];
-        let findings = reify_audit::ptodo::resolve_g_allow_owner_liveness(&statuses, &cited);
+        let findings = reify_audit::ptodo::g_allow::resolve_g_allow_owner_liveness(&statuses, &cited);
 
         assert!(findings.is_empty(), "live owner must yield no finding; got {findings:?}");
     }
@@ -2478,7 +2478,7 @@ mod g_allow_liveness {
         let statuses = statuses(&[]);
 
         let cited = vec![marker("src/c.rs", 5, &[99999], "// G-allow: absent id")];
-        let findings = reify_audit::ptodo::resolve_g_allow_owner_liveness(&statuses, &cited);
+        let findings = reify_audit::ptodo::g_allow::resolve_g_allow_owner_liveness(&statuses, &cited);
 
         assert_eq!(findings.len(), 1, "got {findings:?}");
         assert_eq!(findings[0].severity(), Severity::Medium);
@@ -2498,7 +2498,7 @@ mod g_allow_liveness {
         let statuses = statuses(&[("4743", "pending"), ("4444", "done")]);
 
         let cited = vec![marker("src/m.rs", 3, &[4743, 4444], "// G-allow: mixed owner marker")];
-        let findings = reify_audit::ptodo::resolve_g_allow_owner_liveness(&statuses, &cited);
+        let findings = reify_audit::ptodo::g_allow::resolve_g_allow_owner_liveness(&statuses, &cited);
 
         // Exactly one finding: for the done owner #4444. The pending #4743 is live.
         assert_eq!(findings.len(), 1, "expected exactly one g-allow-orphaned for #4444; got {findings:?}");

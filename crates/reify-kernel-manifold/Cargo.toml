@@ -18,7 +18,7 @@ description = "Manifold mesh-Boolean kernel adapter"
 # The feature is activated for ALL test builds (both `cargo test --lib`
 # in-crate and cross-crate integration test binaries) via the self-dev-dep
 # below — mirroring the OCCT pattern at
-# `crates/reify-kernel-occt/Cargo.toml:16,27`.
+# `crates/reify-kernel-occt/Cargo.toml`'s `test-fixtures` self-dev-dep.
 test-fixtures = []
 
 [dependencies]
@@ -51,6 +51,6 @@ reify-test-support.workspace = true
 # `cfg(test)` from the parent crate, so `cfg(test)` alone cannot reach the
 # gated `unit_cube_mesh` and `manifold_factory_for_test` API surface).
 # Same pattern used by:
-#   crates/reify-eval/Cargo.toml:21  (reify-eval activating test-instrumentation)
-#   crates/reify-kernel-occt/Cargo.toml:27 (reify-kernel-occt activating test-fixtures)
+#   crates/reify-eval/Cargo.toml (reify-eval activating test-instrumentation)
+#   crates/reify-kernel-occt/Cargo.toml (reify-kernel-occt activating test-fixtures)
 reify-kernel-manifold = { path = ".", features = ["test-fixtures"] }

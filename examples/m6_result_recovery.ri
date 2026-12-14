@@ -3,14 +3,18 @@
 //! docs/prds/v0_6/result-and-fallback.md §1/§8.B task B-ε), the PRIMARY
 //! Layer-B user-observable leaf and B+H integration gate.
 //!
-//! `parse_length_r`'s return type is the ERASED prelude `Result<T, E>`
-//! (`Type::Enum("Result")`, no `<Length, String>` type args) — matching or
-//! folding it directly leaves payload binders typed as the unsubstituted
-//! param `T`. Wrapping it in a user fn with a CONCRETE return annotation
-//! re-concretizes the binders (`v : Length`) — and mirrors the PRD §1
-//! surface, which shows exactly this wrapper:
+//! The example routes `parse_length_r` through a user fn with a CONCRETE
+//! return annotation, mirroring the PRD §1 surface, which shows exactly this
+//! wrapper:
 //!
 //!   fn parse_len(s : String) -> Result<Length, String> { parse_length_r(s) }
+//!
+//! Provenance: the wrapper was written when `parse_length_r`'s return type
+//! was the ERASED prelude `Result<T, E>` (no type args), so matching it
+//! directly typed the payload binders as the unsubstituted param `T`, and
+//! the wrapper re-concretized them (`v : Length`). Since #8021 registered
+//! `parse_length_r` as `Result<Length, String>`, a direct match binds
+//! `v : Length` too.
 //!
 //! `reify eval` should report:
 //!   MountValid (raw="12mm",    parses):  bore = 0.012 m, bore_fb = 0.012 m, diag = "ok"
@@ -33,9 +37,8 @@ import std.result
 fn parse_len(s : String) -> Result<Length, String> { parse_length_r(s) }
 
 structure def MountValid {
-    // A fallible stdlib op that yields Result<Length, String> today (a
-    // may-fail parse), routed through `parse_len` so its payload binders
-    // concretize (see header comment).
+    // A fallible stdlib op that yields Result<Length, String> (a may-fail
+    // parse), routed through `parse_len` (see header comment).
     param raw : String = "12mm"
 
     // `match`-unwrap: binds the Ok arm's payload `v`, falls through to a

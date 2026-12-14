@@ -4,7 +4,7 @@
 
 use crate::host::per_kind::PerKind;
 
-// G-allow: a measurement of the host's core; read by scenario_h6 and tests/instance_cost, and by φ (#10665)
+// G-allow: a measurement of the host's core; read by scenario_h6, tests/instance_cost and the corpus runner's an_edited_default_re_runs_only_the_cells_that_read_it
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct BodyRuns {
     runs: PerKind,
@@ -18,7 +18,7 @@ impl BodyRuns {
     }
 
     /// The runs of each kind since `earlier` was counted.
-    // G-allow: a measurement of the host's core; read by scenario_h6 and tests/instance_cost, and by φ (#10665)
+    // G-allow: a measurement of the host's core; read by scenario_h6, tests/instance_cost and the corpus runner's an_edited_default_re_runs_only_the_cells_that_read_it
     pub fn since(&self, earlier: &BodyRuns) -> BodyRuns {
         Self::of(self.runs.by_kind().map(|(kind, runs)| {
             let before = earlier.runs.get(kind).unwrap_or(0);
@@ -37,13 +37,13 @@ impl BodyRuns {
     }
 
     /// Each kind's id text and its runs, in id order.
-    // G-allow: a measurement of the host's core; read by tests/instance_cost, and by φ (#10665)
+    // G-allow: a measurement of the host's core; read by tests/instance_cost
     pub fn by_kind(&self) -> impl Iterator<Item = (&'static str, u64)> + '_ {
         self.runs.by_kind()
     }
 
     /// The runs of every kind together.
-    // G-allow: a measurement of the host's core; read by scenario_h6 and tests/instance_cost, and by φ (#10665)
+    // G-allow: a measurement of the host's core; read by scenario_h6 and tests/instance_cost
     pub fn total(&self) -> u64 {
         self.runs.total()
     }

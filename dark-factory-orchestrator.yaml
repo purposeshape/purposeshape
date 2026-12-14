@@ -493,11 +493,17 @@ verify_env:
   # exit-75 (which the clock-stop seam has already made unreachable here).
   # Nothing pins this value: every semaphore test (test_test_run_semaphore.sh,
   # test_verify_semaphore_e2e.sh) sets its own N explicitly rather than reading it.
-  # PARITY REQUIREMENT (task 6393) — these three rows MUST equal the owning
-  # script's :- fallback default, and tests/infra/test_verify_admission_knob_
-  # parity.sh fails if they drift. Retune BOTH sides together, never one alone.
-  #   REIFY_TEST_SEMAPHORE_CONCURRENCY / _WAIT -> scripts/lib_test_semaphore.sh
-  #   REIFY_PSI_GATE_MAX_WAIT                  -> scripts/verify.sh psi_gate()
+  # PARITY REQUIREMENT (task 6393) — these rows MUST equal the in-repo default
+  # of the knob they set. Retune BOTH sides together, never one alone.
+  #   REIFY_TEST_SEMAPHORE_CONCURRENCY / _WAIT -> scripts/lib_test_semaphore.sh's :-
+  #     fallback; tests/infra/test_verify_admission_knob_parity.sh fails on drift.
+  #   REIFY_PSI_GATE_MAX_WAIT, REIFY_PSI_GATE_PROC_PATH, REIFY_COMPILE_GATE_PROC_PATH
+  #     -> scripts/reify_verify/knobs.py; tests/infra/test_verify_plan_structure.py
+  #     TestAdmissionGateKnobParity fails on drift, or on an unquoted "@" value (a bare
+  #     @ is a YAML ScannerError, and this whole file would fail to load).
+  # "@own-slice" is host-portable: verify_env ships to every remote verify host (the
+  # task-11421 note above), and each host resolves it to its own df-reify.slice
+  # cpu.pressure, or to its own /proc/pressure/cpu plus one WARNING.
   # WHY: this block is injected ONLY by the orchestrator, into the verify
   # subprocesses IT spawns. A manual `verify.sh` run (the /unblock full gate,
   # a hand-run gate, a fixture) sees NONE of it and falls back to the in-repo
@@ -515,6 +521,8 @@ verify_env:
   REIFY_TEST_SEMAPHORE_CONCURRENCY: "1"
   REIFY_TEST_SEMAPHORE_WAIT: "unlimited"
   REIFY_PSI_GATE_MAX_WAIT: "unlimited"
+  REIFY_PSI_GATE_PROC_PATH: "@own-slice"
+  REIFY_COMPILE_GATE_PROC_PATH: "@own-slice"
 
 # Agent inner-loop jobserver wiring (dark_factory:1745). Injects CARGO_MAKEFLAGS
 # into architect/implementer/debugger subprocesses so the cargo build/test/metadata

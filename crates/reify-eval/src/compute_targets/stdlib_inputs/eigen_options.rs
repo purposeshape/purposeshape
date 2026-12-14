@@ -35,7 +35,7 @@ use reify_stdlib::modal::free_vibration::frequency_hz_to_eigenvalue;
 use super::{
     DecodeStdlibInput, InputDecodeError, SupportSpec, closed_set_member, decode_supports,
     required_bool, required_direction, required_enum, required_field, required_field_or_bare,
-    required_finite_field, required_positive_count, required_string, spellings_of,
+    required_positive_count, required_positive_finite_field, required_string, spellings_of,
 };
 use crate::arg_acceptance::{dimensionless_spec, frequency_spec, time_spec};
 
@@ -191,18 +191,7 @@ fn positive_count(
 /// The eigensolver tolerance, a finite ratio its declaration constrains
 /// `> 0`.
 fn tolerance(data: &StructureInstanceData, input: &'static str) -> Result<f64, InputDecodeError> {
-    const KEY: &str = "tol";
-    let tol = required_finite_field(data, input, KEY, &dimensionless_spec())?;
-    if tol > 0.0 {
-        Ok(tol)
-    } else {
-        Err(InputDecodeError::wrong_shape(
-            input,
-            Some(KEY),
-            "a positive number",
-            tol.to_string(),
-        ))
-    }
+    required_positive_finite_field(data, input, "tol", &dimensionless_spec())
 }
 
 fn element_order(

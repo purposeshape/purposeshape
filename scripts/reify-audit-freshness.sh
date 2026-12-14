@@ -141,10 +141,11 @@
 # Running a STALE detector is strictly the pre-existing risk profile of the
 # binary already installed; being unable to mark ANY work done is not.  This
 # also aligns the shell guard with reify-audit's OWN house rule:
-# crates/reify-audit/src/p5_phantom_done.rs:953-954 degrades a would-be-
-# blocking High to an "[advisory - <reason>] " exit 0 whenever its evidence is
-# incomplete.  Binary AGE is strictly weaker evidence than a degraded git leg,
-# so fail-closed here was an inversion of the crate's own policy.
+# crates/reify-audit/src/p5_phantom_done/pre_done.rs::pre_done_refusal
+# degrades a would-be-blocking High to an "[advisory - <reason>] " exit 0
+# whenever its evidence is incomplete.  Binary AGE is strictly weaker evidence
+# than a degraded git leg, so fail-closed here was an inversion of the crate's
+# own policy.
 #
 # RESIDUAL RISK, accepted: a stale detector may miss findings a fresh one would
 # catch, or emit a stale false positive that blocks the flip on its own merits.

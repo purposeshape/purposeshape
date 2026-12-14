@@ -49,6 +49,9 @@ pub enum Count {
     Trimmed,
     /// Edits onto a snapshot that has an index, which inherits nothing.
     EditOntoIndexedSnapshot,
+    /// First requests on a snapshot the host's value of which was edited
+    /// from one that has no index then, so that it inherits nothing.
+    EditedFromNoIndex,
     BudgetEndBesideLiveRequest,
     /// A request its budget ended in its own `Open`.
     BudgetEndInsideEvaluate,
@@ -135,7 +138,7 @@ pub enum Count {
 }
 
 impl Count {
-    pub const ALL: [Count; 42] = [
+    pub const ALL: [Count; 43] = [
         Count::Sessions,
         Count::Moves,
         Count::AnswersCompared,
@@ -149,6 +152,7 @@ impl Count {
         Count::IndexMadeAgain,
         Count::Trimmed,
         Count::EditOntoIndexedSnapshot,
+        Count::EditedFromNoIndex,
         Count::BudgetEndBesideLiveRequest,
         Count::BudgetEndInsideEvaluate,
         Count::OnePathSecondBeforeFirstAnswered,
@@ -197,6 +201,7 @@ impl fmt::Display for Count {
             Count::IndexMadeAgain => "an index dropped and made again",
             Count::Trimmed => "a trim that removed a result",
             Count::EditOntoIndexedSnapshot => "an edit onto a snapshot that has an index",
+            Count::EditedFromNoIndex => "a first request on an edit of a snapshot with no index",
             Count::BudgetEndBesideLiveRequest => "a budget end beside a live request",
             Count::BudgetEndInsideEvaluate => "a budget end inside evaluate",
             Count::OnePathSecondBeforeFirstAnswered => {
@@ -534,10 +539,10 @@ impl JoinEvidence {
             }
             _ => {}
         }
-        if matches!(step, Step::Move(Move::Wait | Move::Run) | Step::Drain) {
+        if step.delivers_sections() {
             self.may_be_filed.extend(&self.needed);
         }
-        if matches!(step, Step::Move(Move::Turn | Move::Wait | Move::Run)) {
+        if step.turns() {
             self.asked_since_paced.clear();
         }
     }
@@ -600,7 +605,7 @@ impl Counting<'_, '_> {
     fn joined_a_run_in_flight(&mut self) {
         let played = self.played;
         let boxes = self.live_boxes();
-        let paced = matches!(played.step, Step::Move(Move::Turn | Move::Run));
+        let paced = played.step.turns_before_delivering();
         let no_body_ran = played.before.work.runs() == played.after.work.runs();
         let evidence = &mut self.census.join_evidence;
         let joined = paced && no_body_ran && evidence.met_by_one_that_asked(&boxes);
@@ -627,9 +632,14 @@ impl Counting<'_, '_> {
     fn opened(&mut self, on: On, opened: Opened) {
         let edited = matches!(on, On::Edited { .. });
         let onto_an_index = edited && opened.index == Index::Open;
+        let driver = self.driver;
+        let from_no_index = opened
+            .edited_from
+            .is_some_and(|from| opened.index != Index::Open && driver.index(from) != Index::Open);
         let reached = &mut *self.reached;
         reached.add_if(Count::IndexMadeAgain, opened.index == Index::Dropped);
         reached.add_if(Count::EditOntoIndexedSnapshot, onto_an_index);
+        reached.add_if(Count::EditedFromNoIndex, from_no_index);
         self.one_path_two_requests(opened);
         match opened.inherited_from {
             Some(from) => self.inherit(opened, from),

@@ -286,8 +286,8 @@ fn scenario_c5() {
 #[test]
 fn every_ready_entry_compiles_as_it_expects() {
     let (ready, mut problems) = ready_entries();
-    for entry in &ready {
-        problems.extend(compile_problems(entry));
+    for ready in &ready {
+        problems.extend(compile_problems(&ready.entry));
     }
     println!("compiled {} ready entries of the corpus", ready.len());
 

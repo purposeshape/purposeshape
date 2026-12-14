@@ -1,0 +1,11 @@
+structure def AutoMinimize {
+    param thickness : Length = auto
+    constraint thickness < 20mm
+    minimize thickness
+}
+structure def AutoMinimizeBounded {
+    param thickness : Length = auto
+    constraint thickness < 20mm
+    constraint thickness >= 2mm
+    minimize thickness
+}

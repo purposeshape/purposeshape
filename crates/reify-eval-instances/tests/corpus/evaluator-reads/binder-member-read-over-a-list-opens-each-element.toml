@@ -1,0 +1,13 @@
+tests = "a member read through a quantifier's binder over a list of made values opens each element, so `exists` and `forall` see every element's derived member."
+rule = "rule F (an opened value in mid-expression is `open` \"with such a chain\", the chain of call sites and iteration indices, contract 7.1); rule A (every element of a quantifier is read)."
+provenance = "task 11684 (the list half of the pair whose set half esc-11459-1 ruled: the binder form over a list was built, only unpinned)."
+needs = ["instance", "eval-reads", "value", "made", "open"]
+answer_basis = "worked by hand. `ps` makes two plates, with `t` 1 mm and 2 mm. `p.area` is a derived member the made value does not carry, so each element is opened at its iteration index: 1 mm * 10 mm = 10 mm^2 and 2 mm * 10 mm = 20 mm^2. Only 20 mm^2 exceeds 15 mm^2, so `some` is true and `all` is false. No made path is pinned: an open's chain is rule F's text."
+
+[[expect]]
+path = "Asm.some"
+value = "true"
+
+[[expect]]
+path = "Asm.all"
+value = "false"

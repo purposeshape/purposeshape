@@ -58,8 +58,10 @@ thread_local! {
     static RESOLUTION_ENUM_NAMES: RefCell<HashMap<String, Vec<reify_ir::TypeParam>>> =
         RefCell::new(HashMap::new());
 
-    /// Ambient set of MODULE-LOCAL enum names that SHADOW a same-named PRELUDE
-    /// `structure def` in param positions (task #5429; PRD
+    /// Ambient set of USER enum names (local or imported) that SHADOW a
+    /// same-named `structure def` in param positions: each outranks every
+    /// same-named template's tier — see
+    /// [`crate::name_env::enums_shadowing_templates`] (task #5429; PRD
     /// `docs/prds/v0_6/uniform-member-access.md` §4 M5 / D8).
     ///
     /// Motivating defect: `std.tolerancing` (default prelude) declares
@@ -72,9 +74,10 @@ thread_local! {
     ///
     /// How this differs from [`RESOLUTION_ENUM_NAMES`] — the two are
     /// deliberately separate, not one hoisted collection:
-    /// - **Membership.** This set is MODULE-LOCAL only (`ctx.enum_defs`), whereas
+    /// - **Membership.** This set holds only user enums (local, or an import's
+    ///   pub enum) that outrank every same-named template's tier, whereas
     ///   `RESOLUTION_ENUM_NAMES` is installed from `ctx.resolution_enums` =
-    ///   prelude ++ local. A PRELUDE enum must never shadow a LOCAL structure —
+    ///   prelude ++ local. A STD enum must never shadow a user structure —
     ///   otherwise a user's own `structure def ThreadSystem` would be silently
     ///   retyped to the stdlib `enum ThreadSystem`
     ///   (`stdlib/ports_mechanical.ri:35`).
@@ -85,7 +88,7 @@ thread_local! {
     /// Same thread-local rationale as `RESOLUTION_ENUM_NAMES` above (threading an
     /// argument through ~100 call sites for a narrow rule is churn with no
     /// behavioural change at the sites that would pass it empty), and the same
-    /// scoping discipline: installed via [`LocalEnumShadowScope`] ONLY around the
+    /// scoping discipline: installed via [`EnumShadowScope`] ONLY around the
     /// compile-phase sequence of a single module
     /// (`lib.rs::compile_with_prelude_context_checked_with_config`), empty
     /// everywhere else — so every other type position is unaffected.
@@ -99,14 +102,14 @@ thread_local! {
     /// previously-valid modules (esc-5429-1).
     static RESOLUTION_SHADOWING_ENUM_NAMES: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
 
-    /// Ambient set of the module's own GENERIC enum names, installed by the same
-    /// [`LocalEnumShadowScope`] as [`RESOLUTION_SHADOWING_ENUM_NAMES`] and read
+    /// Ambient set of the GENERIC members of the shadow set, installed by the same
+    /// [`EnumShadowScope`] as [`RESOLUTION_SHADOWING_ENUM_NAMES`] and read
     /// only by [`convert_type_params`]. A type-parameter default naming one keeps
     /// the `StructureRef` fallback: a bare `Type::Enum` would fill none of the
     /// enum's defaults and check no arity, so a declaration whose direct spelling
     /// is rejected would pass silently (#6399). Lowering such a default through
     /// the full resolver is #5994's.
-    static RESOLUTION_GENERIC_LOCAL_ENUM_NAMES: RefCell<HashSet<String>> =
+    static RESOLUTION_GENERIC_SHADOWING_ENUM_NAMES: RefCell<HashSet<String>> =
         RefCell::new(HashSet::new());
 
     /// The enums the module being compiled knows the type of but may not
@@ -202,51 +205,62 @@ fn resolve_ambient_bare_enum(
 /// see that type and `RESOLUTION_SHADOWING_ENUM_NAMES` for why the two are
 /// separate.
 ///
-/// Construct one around a region of type resolution where a MODULE-LOCAL `enum N`
-/// should outrank a same-named PRELUDE `structure def N` — today exactly one site,
+/// Construct one around a region of type resolution where a user enum (local
+/// or imported) `enum N` should outrank a same-named lower-tier
+/// `structure def N` — today exactly one site,
 /// `lib.rs::compile_with_prelude_context_checked_with_config`, which wraps the
-/// whole phase sequence so every phase agrees on the name. Build the set with
-/// `compile_builder::enums_phase::build_local_enum_shadow_set` (the single source
-/// of truth for its two membership rules) rather than inlining the filter.
+/// whole phase sequence so every phase agrees on the name. Build the scope
+/// with `compile_builder::enums_phase::enum_shadow_scope`, or the set alone
+/// with `compile_builder::enums_phase::build_enum_shadow_set` (both adapters
+/// over the membership rule, `name_env::enums_shadowing_templates`), rather
+/// than inlining the filter.
 ///
-/// It also installs [`RESOLUTION_GENERIC_LOCAL_ENUM_NAMES`]: [`Self::new`] installs
+/// It also installs [`RESOLUTION_GENERIC_SHADOWING_ENUM_NAMES`]: [`Self::new`] installs
 /// it empty, for a region that lowers no type-parameter head;
-/// [`Self::with_generic_enums`] installs the module's generic enums, for a module's
-/// phase sequence.
+/// [`Self::with_generic_enums`] installs the shadow set's generic enums, for a
+/// module's phase sequence.
 ///
 /// Contract pinned by `tests::shadow_scope_restores_prior_set_on_drop`.
-pub(crate) struct LocalEnumShadowScope {
+pub(crate) struct EnumShadowScope {
     prev: HashSet<String>,
     prev_generic: HashSet<String>,
 }
 
-impl LocalEnumShadowScope {
+impl EnumShadowScope {
     pub(crate) fn new(enum_names: HashSet<String>) -> Self {
         Self::with_generic_enums(enum_names, HashSet::new())
     }
 
-    /// Installs `enum_names` as the shadow set and `generic_enum_names` (built by
-    /// `compile_builder::enums_phase::build_generic_local_enum_set`) as the
-    /// module's generic enums.
+    /// Installs `enum_names` as the shadow set and `generic_enum_names` as the
+    /// shadow set's generic enums; `compile_builder::enums_phase::enum_shadow_scope`
+    /// builds both from one result.
     pub(crate) fn with_generic_enums(
         enum_names: HashSet<String>,
         generic_enum_names: HashSet<String>,
     ) -> Self {
         let prev = RESOLUTION_SHADOWING_ENUM_NAMES
             .with(|s| std::mem::replace(&mut *s.borrow_mut(), enum_names));
-        let prev_generic = RESOLUTION_GENERIC_LOCAL_ENUM_NAMES
+        let prev_generic = RESOLUTION_GENERIC_SHADOWING_ENUM_NAMES
             .with(|s| std::mem::replace(&mut *s.borrow_mut(), generic_enum_names));
-        LocalEnumShadowScope { prev, prev_generic }
+        EnumShadowScope { prev, prev_generic }
     }
 }
 
-impl Drop for LocalEnumShadowScope {
+impl Drop for EnumShadowScope {
     fn drop(&mut self) {
         let prev = std::mem::take(&mut self.prev);
         RESOLUTION_SHADOWING_ENUM_NAMES.with(|s| *s.borrow_mut() = prev);
         let prev_generic = std::mem::take(&mut self.prev_generic);
-        RESOLUTION_GENERIC_LOCAL_ENUM_NAMES.with(|s| *s.borrow_mut() = prev_generic);
+        RESOLUTION_GENERIC_SHADOWING_ENUM_NAMES.with(|s| *s.borrow_mut() = prev_generic);
     }
+}
+
+/// Whether a user enum (local or imported) shadows `name` in the
+/// [`EnumShadowScope`] installed now; `false` outside one. The one reader of
+/// [`RESOLUTION_SHADOWING_ENUM_NAMES`]: the resolver override and conformance's
+/// shadowed-obligation check ask through here, so both see the same set.
+pub(crate) fn is_shadowing_enum_name(name: &str) -> bool {
+    RESOLUTION_SHADOWING_ENUM_NAMES.with(|s| s.borrow().contains(name))
 }
 
 thread_local! {
@@ -1079,12 +1093,13 @@ pub(crate) fn resolve_type_with_params(
 /// Caller-side override (task #5429): this function itself is unconditional, but
 /// [`resolve_type_expr_with_aliases_kinded`] may REPLACE a `Type::StructureRef`
 /// result with `Type::Enum` for a bare name held by an active
-/// [`LocalEnumShadowScope`] — a module-local `enum N` shadowing a same-named
-/// prelude `structure def N`. Only the structure arm is overridable; the
-/// builtin / type-param / alias arms return before it and the trait arm is not
-/// eligible, so the documented chain above is otherwise unchanged. Do NOT move
-/// that check into this body: it cannot see `type_args` here, and collapsing the
-/// applied `N<Args>` form to `Type::Enum` breaks the generic-enum `Applied` path
+/// [`EnumShadowScope`] — a user enum (local or imported) `enum N` shadowing
+/// a same-named lower-tier `structure def N`. Only the structure arm is
+/// overridable; the builtin / type-param / alias arms return before it and the
+/// trait arm is not eligible, so the documented chain above is otherwise
+/// unchanged. Do NOT move that check into this body: it cannot see `type_args`
+/// here, and collapsing the applied `N<Args>` form to `Type::Enum` breaks the
+/// generic-enum `Applied` path
 /// (`tests::applied_form_is_not_shadowed`).
 ///
 /// # Unresolved non-parametric aliases are deferred, not a dead end (task 6259)
@@ -2143,15 +2158,15 @@ pub(crate) fn resolve_type_expr_with_aliases(
     )
 }
 
-/// Whether `name<type_args>` is a bare name in the module's local-enum shadow
-/// set: the membership half of step 4 of [`resolve_entity_name_with_shadowing`],
+/// Whether `name<type_args>` is a bare name in the module's enum shadow set:
+/// the membership half of step 4 of [`resolve_entity_name_with_shadowing`],
 /// whose doc says why each conjunct exists.
-fn names_shadowing_local_enum(name: &str, type_args: &[reify_ast::TypeExpr]) -> bool {
-    type_args.is_empty() && RESOLUTION_SHADOWING_ENUM_NAMES.with(|s| s.borrow().contains(name))
+fn names_shadowing_enum(name: &str, type_args: &[reify_ast::TypeExpr]) -> bool {
+    type_args.is_empty() && is_shadowing_enum_name(name)
 }
 
 /// Resolve a type NAME against all four entity namespaces, applying the
-/// local-enum shadowing precedence.
+/// enum shadowing precedence.
 ///
 /// The single definition of "what does this name denote here?", shared by the
 /// direct spelling (`resolve_type_expr_with_aliases_kinded`) and by a
@@ -2206,8 +2221,10 @@ fn names_shadowing_local_enum(name: &str, type_args: &[reify_ast::TypeExpr]) -> 
 ///    structures, traits.
 ///
 /// 4. Shadowing-enum override (task #5429; PRD
-///    docs/prds/v0_6/uniform-member-access.md §4 M5 / D8): a MODULE-LOCAL
-///    `enum N` outranks a same-named PRELUDE `structure def N`, so `enum Fit` +
+///    docs/prds/v0_6/uniform-member-access.md §4 M5 / D8): a user enum
+///    (local or imported) `enum N` outranks a same-named lower-tier
+///    `structure def N` (the rule: `name_env::enums_shadowing_templates`), so
+///    `enum Fit` +
 ///    `param fit : Fit` lowers to `Type::Enum("Fit")` rather than being
 ///    conflated with std.tolerancing's `structure def Fit`. A bare GENERIC
 ///    shadowing enum goes through `resolve_argless_enum_annotation` when an
@@ -2228,7 +2245,7 @@ fn names_shadowing_local_enum(name: &str, type_args: &[reify_ast::TypeExpr]) -> 
 ///      free (a local `enum Length` cannot shadow the builtin LENGTH
 ///      dimension); trait objects are deliberately left alone
 ///      (local-enum-vs-prelude-TRAIT collisions are out of #5429's scope).
-///    - set membership — the set is empty outside a `LocalEnumShadowScope`,
+///    - set membership — the set is empty outside an `EnumShadowScope`,
 ///      so every caller that installs no scope is unaffected.
 ///
 /// 5. Enum-name fallback (task 2998): an enum used as an inner type arg of a
@@ -2369,7 +2386,7 @@ fn resolve_entity_name_with_shadowing(
         structure_names,
         trait_names,
     ) {
-        if matches!(ty, Type::StructureRef(_)) && names_shadowing_local_enum(name, type_args) {
+        if matches!(ty, Type::StructureRef(_)) && names_shadowing_enum(name, type_args) {
             return Some(
                 resolve_ambient_bare_enum(name, diagnostics, span)
                     .unwrap_or_else(|| Type::Enum(name.to_string())),
@@ -2572,7 +2589,7 @@ pub(crate) fn resolve_type_expr_with_aliases_kinded(
     }
 
     // Name resolution across all four namespaces — applied forms included,
-    // then the bare-name steps with the local-enum shadowing precedence.
+    // then the bare-name steps with the enum shadowing precedence.
     // Shared with the parametric alias-body path so an alias body and the
     // direct spelling cannot drift (see the helper's doc).
     //
@@ -4774,9 +4791,9 @@ pub(crate) fn resolve_alias_dfs(
     resolving.remove(name);
 }
 
-/// The lowering of a type-parameter default naming no builtin: the module-local
+/// The lowering of a type-parameter default naming no builtin: the shadowing
 /// enum when the shadow set holds the bare name, the enum is not generic (see
-/// [`RESOLUTION_GENERIC_LOCAL_ENUM_NAMES`]) and no sibling parameter in `params`
+/// [`RESOLUTION_GENERIC_SHADOWING_ENUM_NAMES`]) and no sibling parameter in `params`
 /// takes the name (a type parameter outranks the shadow, as in the resolver),
 /// else a `StructureRef`.
 fn non_builtin_default(
@@ -4785,9 +4802,9 @@ fn non_builtin_default(
     params: &[reify_ast::TypeParamDecl],
 ) -> Type {
     let is_sibling = params.iter().any(|p| p.name == name);
-    let is_generic_local_enum =
-        RESOLUTION_GENERIC_LOCAL_ENUM_NAMES.with(|s| s.borrow().contains(name));
-    if !is_sibling && !is_generic_local_enum && names_shadowing_local_enum(name, type_args) {
+    let is_generic_shadowing_enum =
+        RESOLUTION_GENERIC_SHADOWING_ENUM_NAMES.with(|s| s.borrow().contains(name));
+    if !is_sibling && !is_generic_shadowing_enum && names_shadowing_enum(name, type_args) {
         Type::Enum(name.to_string())
     } else {
         Type::StructureRef(name.to_string())
@@ -4810,7 +4827,7 @@ pub(crate) fn convert_type_params(decls: &[reify_ast::TypeParamDecl]) -> Vec<rei
                 })
                 .collect();
             // Resolve a named default: a builtin type first; then a bare
-            // non-generic module-local enum from the shadow set, unless a sibling
+            // non-generic shadowing enum from the shadow set, unless a sibling
             // type parameter has that name; else a StructureRef (a concrete name,
             // not a type variable). Lowering through the full resolver is #5994's.
             // DimensionalOp/IntegerLiteral/Auto cannot appear as type-parameter defaults —
@@ -7391,7 +7408,8 @@ mod tests {
     // `resolve_type_expr_with_aliases_kinded`:
     //   builtin → type-param → alias → [shadowing local enum] → structure → trait,
     // and that it is inert for the applied `N<Args>` form and for every
-    // non-`StructureRef` result. They are RED until `LocalEnumShadowScope` exists
+    // non-`StructureRef` result. They are RED until `LocalEnumShadowScope` (since
+    // renamed `EnumShadowScope`, #5969) exists
     // (the type does not compile today — that is the RED signal).
 
     /// Build a `HashSet<String>` from string literals — used for the shadow set,
@@ -7433,7 +7451,7 @@ mod tests {
         )
     }
 
-    /// Case 1 — the defect itself. With a live `LocalEnumShadowScope` holding
+    /// Case 1 — the defect itself. With a live `EnumShadowScope` holding
     /// `"Fit"`, a bare `Fit` resolves to `Type::Enum("Fit")` even though `"Fit"`
     /// is in `structure_names` (standing in for the prelude
     /// `std.tolerancing.Fit` structure def).
@@ -7441,7 +7459,7 @@ mod tests {
     fn local_enum_shadows_prelude_structure_name() {
         let reg = TypeAliasRegistry::new();
         let structure_names = name_set(&["Fit"]);
-        let _shadow = LocalEnumShadowScope::new(name_set(&["Fit"]));
+        let _shadow = EnumShadowScope::new(name_set(&["Fit"]));
 
         let result = resolve_kinded(
             &named_type_expr("Fit"),
@@ -7478,7 +7496,7 @@ mod tests {
         assert_eq!(
             result,
             Some(Type::StructureRef("Fit".to_string())),
-            "with no LocalEnumShadowScope installed the shadow set is empty and \
+            "with no EnumShadowScope installed the shadow set is empty and \
              structure-name resolution must be untouched; got {result:?}"
         );
     }
@@ -7498,7 +7516,7 @@ mod tests {
     #[test]
     fn applied_form_is_not_shadowed() {
         let reg = TypeAliasRegistry::new();
-        let _shadow = LocalEnumShadowScope::new(name_set(&["Result"]));
+        let _shadow = EnumShadowScope::new(name_set(&["Result"]));
         let applied = applied_type_expr("Result", &["Length"]);
 
         // (a) generic-enum shape: not a structure name.
@@ -7510,9 +7528,9 @@ mod tests {
             &HashSet::new(),
         );
         assert!(
-            !matches!(result, Some(Type::Enum(_))),
-            "an applied `Result<Length>` must NOT short-circuit to Type::Enum — the \
-             generic-enum Applied path depends on this staying unresolved here; got {result:?}"
+            result.is_none(),
+            "an applied `Result<Length>` must stay unresolved here — the generic-enum \
+             Applied path in entity.rs depends on it; got {result:?}"
         );
 
         // (b) structure-with-args shape: the existing Applied arm still wins.
@@ -7537,7 +7555,7 @@ mod tests {
     #[test]
     fn builtin_wins_over_shadowing_enum() {
         let reg = TypeAliasRegistry::new();
-        let _shadow = LocalEnumShadowScope::new(name_set(&["Length"]));
+        let _shadow = EnumShadowScope::new(name_set(&["Length"]));
 
         let result = resolve_kinded(
             &named_type_expr("Length"),
@@ -7562,7 +7580,7 @@ mod tests {
     #[test]
     fn type_param_wins_over_shadowing_enum() {
         let reg = TypeAliasRegistry::new();
-        let _shadow = LocalEnumShadowScope::new(name_set(&["T"]));
+        let _shadow = EnumShadowScope::new(name_set(&["T"]));
 
         let result = resolve_kinded(
             &named_type_expr("T"),
@@ -7585,7 +7603,7 @@ mod tests {
     #[test]
     fn alias_wins_over_shadowing_enum() {
         let reg = one_entry_alias_registry("Foo", DimensionVector::MASS, false);
-        let _shadow = LocalEnumShadowScope::new(name_set(&["Foo"]));
+        let _shadow = EnumShadowScope::new(name_set(&["Foo"]));
 
         let result = resolve_kinded(
             &named_type_expr("Foo"),
@@ -7612,7 +7630,7 @@ mod tests {
     #[test]
     fn trait_object_is_not_shadowed() {
         let reg = TypeAliasRegistry::new();
-        let _shadow = LocalEnumShadowScope::new(name_set(&["Spec"]));
+        let _shadow = EnumShadowScope::new(name_set(&["Spec"]));
 
         let result = resolve_kinded(
             &named_type_expr("Spec"),
@@ -7647,7 +7665,7 @@ mod tests {
             )
         };
 
-        let outer = LocalEnumShadowScope::new(name_set(&["Outer"]));
+        let outer = EnumShadowScope::new(name_set(&["Outer"]));
         assert_eq!(
             resolve("Outer"),
             Some(Type::Enum("Outer".to_string())),
@@ -7655,7 +7673,7 @@ mod tests {
         );
 
         {
-            let _inner = LocalEnumShadowScope::new(name_set(&["Inner"]));
+            let _inner = EnumShadowScope::new(name_set(&["Inner"]));
             assert_eq!(
                 resolve("Inner"),
                 Some(Type::Enum("Inner".to_string())),

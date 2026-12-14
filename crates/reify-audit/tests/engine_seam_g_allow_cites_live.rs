@@ -38,7 +38,7 @@ mod common;
 
 use common::task_store;
 use reify_audit::fused_memory_client::{default_url, open_status_source};
-use reify_audit::ptodo::{extract_g_allow_owner_cites, resolve_g_allow_owner_liveness};
+use reify_audit::ptodo::g_allow::{extract_g_allow_owner_cites, resolve_g_allow_owner_liveness};
 use reify_audit::source_shape::{g_allow_body, g_allow_marker_for};
 use reify_audit::Severity;
 use std::path::Path;

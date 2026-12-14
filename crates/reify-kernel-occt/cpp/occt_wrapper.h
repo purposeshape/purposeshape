@@ -24,7 +24,9 @@ struct BooleanProgressPort;
 /// `result->shape = maker.Shape()`), no FFI operation mutates it in place.
 /// Every "modification" (translate, boolean, fillet, etc.) returns a fresh
 /// OcctShape. The three topology-map caches below are therefore safe to
-/// populate lazily and never need invalidation.
+/// populate lazily and never need invalidation. BOP inputs keep it only because
+/// `build_bop_algorithm` builds non-destructively, as
+/// tests/harness_occt_boolean/boolean_operand_preservation.rs pins.
 ///
 /// THREAD-SAFETY NOTE: The cache slots are unsynchronized (`mutable` without
 /// a mutex). Safety relies on OcctShape being accessed only via the
@@ -226,6 +228,14 @@ void set_boolean_run_parallel(bool parallel);
 
 /// Read the calling thread's BOP parallelism mode.
 bool boolean_run_parallel();
+
+/// Set whether the CALLING THREAD's BOP algorithms leave their arguments
+/// untouched (OCCT's non-destructive mode, task 7441).  Per-thread, like the
+/// parallelism mode.
+void set_boolean_preserves_operands(bool preserve);
+
+/// Read the calling thread's BOP operand preservation mode.
+bool boolean_preserves_operands();
 
 /// Read the calling thread's count of completed BOP Builds whose algorithm
 /// reported RunParallel() afterwards: what OCCT ran, not what was requested.

@@ -5,11 +5,11 @@
 //! default into a coded diagnostic instead of a silently dropped param. PRD:
 //! `docs/prds/v0_6/trampoline-param-drop-closure.md` §4 (C1–C3).
 
-use std::collections::BTreeSet;
 use std::fmt;
 
 use reify_core::{Diagnostic, DiagnosticCode};
 
+use crate::declared_partition::{Partition, write_offenders};
 use crate::value::{StructureInstanceData, Value};
 
 /// What one trampoline does with every param of one options structure.
@@ -129,33 +129,28 @@ impl HonoredSetDeclaration {
         &self,
         declared_params: &[&str],
     ) -> Result<(), HonoredSetPartitionError> {
-        let listed: Vec<&str> = self
+        let listed = self
             .honored
             .iter()
             .copied()
             .chain(self.ignored.iter().map(|p| p.param))
-            .chain(self.not_applicable.iter().map(|p| p.param))
-            .collect();
-        let mut seen = BTreeSet::new();
-        let overlapping: BTreeSet<&str> = listed
-            .iter()
-            .copied()
-            .filter(|p| !seen.insert(*p))
-            .collect();
-        let declared: BTreeSet<&str> = declared_params.iter().copied().collect();
-        let names = |set: BTreeSet<&str>| set.into_iter().map(str::to_string).collect::<Vec<_>>();
-        let error = HonoredSetPartitionError {
+            .chain(self.not_applicable.iter().map(|p| p.param));
+        let partition = Partition::of(listed, declared_params);
+        if partition.is_exact() {
+            return Ok(());
+        }
+        let Partition {
+            overlapping,
+            missing,
+            stale,
+        } = partition;
+        Err(HonoredSetPartitionError {
             trampoline: self.trampoline,
             structure: self.structure,
-            overlapping: names(overlapping),
-            missing: names(declared.difference(&seen).copied().collect()),
-            stale: names(seen.difference(&declared).copied().collect()),
-        };
-        if error.overlapping.is_empty() && error.missing.is_empty() && error.stale.is_empty() {
-            Ok(())
-        } else {
-            Err(error)
-        }
+            overlapping,
+            missing,
+            stale,
+        })
     }
 }
 
@@ -233,16 +228,14 @@ impl fmt::Display for HonoredSetPartitionError {
             "the {} honored-set declaration for {} is not a partition of its params:",
             self.trampoline, self.structure
         )?;
-        for (label, params) in [
-            ("listed in more than one set", &self.overlapping),
-            ("not declared", &self.missing),
-            ("not params of the structure", &self.stale),
-        ] {
-            if !params.is_empty() {
-                write!(f, " {label}: [{}];", params.join(", "))?;
-            }
-        }
-        Ok(())
+        write_offenders(
+            f,
+            [
+                ("listed in more than one set", &self.overlapping),
+                ("not declared", &self.missing),
+                ("not params of the structure", &self.stale),
+            ],
+        )
     }
 }
 

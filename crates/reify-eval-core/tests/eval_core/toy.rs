@@ -69,11 +69,12 @@ pub fn step_bytes(step: &Step) -> Vec<u8> {
             let mut bytes = [&b"c"[..], &links.len().to_le_bytes()].concat();
             for link in links.iter() {
                 let (tag, number) = match link {
-                    Link::Site(site) => (b's', site),
-                    Link::Iteration(index) => (b't', index),
+                    Link::Site(site) => (b's', site.to_le_bytes().to_vec()),
+                    Link::Iteration(index) => (b't', index.to_le_bytes().to_vec()),
+                    Link::Element(key) => (b'e', key.to_le_bytes().to_vec()),
                 };
                 bytes.push(tag);
-                bytes.extend_from_slice(&number.to_le_bytes());
+                bytes.extend_from_slice(&number);
             }
             bytes
         }

@@ -612,8 +612,7 @@ impl Need {
         if let Step::Move(Move::Replace { request, .. }) = played.step {
             self.held_at_turn.remove(&request);
         }
-        let turning = matches!(played.step, Step::Move(Move::Turn | Move::Wait | Move::Run));
-        if turning {
+        if played.step.turns() {
             let each = played.live.iter().map(|live| (live.request, live.asks));
             self.held_at_turn = each.collect();
             for live in &played.live {
@@ -896,8 +895,7 @@ impl<'a, 'f> Judging<'a, 'f> {
     /// R5: a turn, wait or run entered quiet does nothing, and a step that
     /// leaves the core quiet leaves no body alive.
     fn quiet(&mut self, played: &Played, entered: bool, left: bool) -> Result<(), Fault> {
-        let turning = matches!(played.step, Step::Move(Move::Turn | Move::Wait | Move::Run));
-        if entered && turning {
+        if entered && played.step.turns() {
             let running = matches!(played.turned, Some(Turn::SectionsRunning(_)));
             self.reached.add(Count::QuietTurn, 1);
             self.reached

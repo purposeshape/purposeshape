@@ -66,6 +66,7 @@ fn conform(
         &AmbientDefaults::default(),
         // task 4639: file scope (no enclosing purpose) for unit tests.
         None,
+        &ObligationProvenance::new(&[], &[]),
         &mut diagnostics,
         &mut assoc_fns,
         &mut assoc_types,

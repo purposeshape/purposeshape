@@ -69,10 +69,10 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # several times a day and that outage recurred by construction (~15.7h over
 # 2026-08-30/31). Running a STALE detector is strictly the pre-existing risk
 # profile of the binary already installed; being unable to mark ANY work done
-# is not. This also matches reify-audit's own house rule — p5_phantom_done.rs
-# degrades a would-be-blocking High to an "[advisory - ...]" exit 0 on
-# incomplete evidence, and binary age is weaker evidence than a degraded git
-# leg, so fail-closed here was an inversion.
+# is not. This also matches reify-audit's own house rule —
+# p5_phantom_done/pre_done.rs degrades a would-be-blocking High to an
+# "[advisory - ...]" exit 0 on incomplete evidence, and binary age is weaker
+# evidence than a degraded git leg, so fail-closed here was an inversion.
 #
 # WHY NOT REBUILD either: an inline rebuild on the per-done-flip hot path cannot
 # fit. The hook runs INSIDE fused-memory's per-project write lock with a 30s

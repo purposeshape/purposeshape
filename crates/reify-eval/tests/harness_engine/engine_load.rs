@@ -1,5 +1,6 @@
 //! `Engine::load(CompiledProgram)` returns the module the engine evaluates: the
-//! entry with the program's user templates. The engine resolves exactly that
+//! entry with the program's user templates and evaluated fields. The engine
+//! resolves exactly that
 //! module in the loaded program's `DefEnv` over its own prelude, and any other
 //! module in that module's own environment (PRD
 //! docs/prds/v0_6/resolution-unification.md §3.2, I1).
@@ -12,7 +13,7 @@ use reify_compiler::cfg::CfgSet;
 use reify_compiler::module_dag::ModuleResolver;
 use reify_compiler::program::{CompiledProgram, compile_program};
 use reify_compiler::stdlib_loader::load_stdlib;
-use reify_compiler::{CompiledModule, TopologyTemplate};
+use reify_compiler::{CompiledField, CompiledModule, TopologyTemplate};
 use reify_core::{Diagnostic, Severity, Type, ValueCellId};
 use reify_eval::{DefEnv, Engine, EvalResult, LoadedProgram, SolverPosture};
 use reify_ir::{CompiledFunction, EnumDef, Satisfaction, Value};
@@ -141,19 +142,195 @@ fn load_returns_the_entry_with_the_programs_user_templates() {
     let module = engine.load(Arc::clone(&program));
 
     assert_eq!(template_names(&module), ["Rig", "Pulley"]);
-    let without_templates = |module: &CompiledModule| {
+    let without_templates_and_fields = |module: &CompiledModule| {
         format!(
             "{:?}",
             CompiledModule {
                 templates: Vec::new(),
+                fields: Vec::new(),
                 ..module.clone()
             }
         )
     };
     assert_eq!(
-        without_templates(&module),
-        without_templates(program.entry()),
-        "every field but the templates is the entry's"
+        without_templates_and_fields(&module),
+        without_templates_and_fields(program.entry()),
+        "every member but the templates and fields is the entry's"
+    );
+}
+
+/// `lib` declares the pub field `fl` (100), the private field `priv` (7) and
+/// `LibS`, which reads both. `main` composes `g` over `fl`, reads `fl` and
+/// `g`, and holds a `LibS` as its sub `l`.
+fn compile_fielded(dir: &Path) -> Arc<CompiledProgram> {
+    compile_in(
+        dir,
+        &[(
+            "lib",
+            "module lib\n\
+             pub field def fl : Real -> Real { source = analytical { |x| 100.0 } }\n\
+             field def priv : Real -> Real { source = analytical { |x| 7.0 } }\n\
+             pub structure def LibS {\n    let v = sample(priv, 1.0)\n    let w = sample(fl, 2.0)\n}\n",
+        )],
+        "module main\nimport lib\n\
+         field def g : Real -> Real { source = composed { |x| fl(x) * 2.0 } }\n\
+         structure def Entry {\n    let ff = fl\n    let s = sample(fl, 2.0)\n    \
+         let c = fl(3.0)\n    let gs = sample(g, 1.0)\n    sub l = LibS()\n}\n",
+    )
+}
+
+fn field_names(fields: &[&CompiledField]) -> Vec<String> {
+    fields.iter().map(|field| field.name.clone()).collect()
+}
+
+#[test]
+fn an_imported_pub_field_evaluates_in_the_importer() {
+    let dir = tempfile::tempdir().unwrap();
+    let program = compile_fielded(dir.path());
+    let mut engine = make_engine();
+    let module = engine.load(Arc::clone(&program));
+
+    let result = engine.eval(&module);
+
+    for member in ["s", "c"] {
+        assert!(
+            is_close(value_of(&result, "Entry", member), 100.0),
+            "Entry.{member} reads lib's fl, got {:?}",
+            value_of(&result, "Entry", member)
+        );
+    }
+    assert!(
+        matches!(value_of(&result, "Entry", "ff"), Some(Value::Field { .. })),
+        "Entry.ff is lib's field value, got {:?}",
+        value_of(&result, "Entry", "ff")
+    );
+}
+
+/// `LibS`, a direct import's pub template, is one of the program's user
+/// templates, so the engine evaluates its own cells.
+#[test]
+fn an_imported_structure_reads_its_own_modules_private_field() {
+    let dir = tempfile::tempdir().unwrap();
+    let program = compile_fielded(dir.path());
+    let mut engine = make_engine();
+    let module = engine.load(Arc::clone(&program));
+
+    let result = engine.eval(&module);
+
+    assert!(
+        is_close(value_of(&result, "LibS", "v"), 7.0),
+        "LibS.v reads lib's private field, got {:?}",
+        value_of(&result, "LibS", "v")
+    );
+    assert!(
+        is_close(value_of(&result, "LibS", "w"), 100.0),
+        "LibS.w reads lib's pub field, got {:?}",
+        value_of(&result, "LibS", "w")
+    );
+}
+
+#[test]
+fn an_importers_composed_field_over_an_imported_field_evaluates() {
+    let dir = tempfile::tempdir().unwrap();
+    let program = compile_fielded(dir.path());
+    let mut engine = make_engine();
+    let module = engine.load(Arc::clone(&program));
+
+    let result = engine.eval(&module);
+
+    assert!(
+        is_close(value_of(&result, "Entry", "gs"), 200.0),
+        "g doubles lib's fl, got {:?}",
+        value_of(&result, "Entry", "gs")
+    );
+}
+
+/// The sub instance reads lib's fields as the `LibS` template does.
+#[test]
+#[ignore = "blocked on #11943 — a sub instance's let that reads a field evaluates to Undef"]
+fn a_sub_instance_of_an_imported_structure_reads_its_modules_fields() {
+    let dir = tempfile::tempdir().unwrap();
+    let program = compile_fielded(dir.path());
+    let mut engine = make_engine();
+    let module = engine.load(Arc::clone(&program));
+
+    let result = engine.eval(&module);
+
+    assert!(
+        is_close(value_of(&result, "Entry.l", "v"), 7.0),
+        "Entry.l.v reads lib's private field, got {:?}",
+        value_of(&result, "Entry.l", "v")
+    );
+    assert!(
+        is_close(value_of(&result, "Entry.l", "w"), 100.0),
+        "Entry.l.w reads lib's pub field, got {:?}",
+        value_of(&result, "Entry.l", "w")
+    );
+}
+
+/// `main` imports `top`, which `pub import`s `base` and composes `t` over
+/// base's `b`. The import tier lists `top` before `base`.
+fn compile_layered(dir: &Path) -> Arc<CompiledProgram> {
+    compile_in(
+        dir,
+        &[
+            (
+                "top",
+                "module top\npub import base\n\
+                 pub field def t : Real -> Real { source = composed { |x| b(x) + 1.0 } }\n",
+            ),
+            (
+                "base",
+                "module base\n\
+                 pub field def b : Real -> Real { source = analytical { |x| 2.0 } }\n",
+            ),
+        ],
+        "module main\nimport top\nstructure def Entry {\n    let ts = sample(t, 1.0)\n}\n",
+    )
+}
+
+/// The engine elaborates fields in list order, so `t` evaluates only if
+/// base's `b`, which it captures, comes first although the tier lists `top`
+/// first.
+#[test]
+fn a_composed_field_over_a_later_listed_imports_field_evaluates() {
+    let dir = tempfile::tempdir().unwrap();
+    let program = compile_layered(dir.path());
+    let tier: Vec<&str> = program
+        .imports
+        .iter()
+        .map(|unit| unit.import_path.as_str())
+        .collect();
+    assert_eq!(
+        tier,
+        ["top", "base"],
+        "precondition: the tier lists top first"
+    );
+    let mut engine = make_engine();
+    let module = engine.load(Arc::clone(&program));
+
+    let result = engine.eval(&module);
+
+    assert!(
+        is_close(value_of(&result, "Entry", "ts"), 3.0),
+        "t adds 1 to base's b, got {:?}",
+        value_of(&result, "Entry", "ts")
+    );
+}
+
+#[test]
+fn the_loaded_module_carries_the_programs_evaluated_fields() {
+    let dir = tempfile::tempdir().unwrap();
+    let program = compile_fielded(dir.path());
+    let mut engine = make_engine();
+
+    let module = engine.load(Arc::clone(&program));
+
+    let loaded: Vec<&CompiledField> = module.fields.iter().collect();
+    assert_eq!(field_names(&loaded), ["fl", "priv", "g"]);
+    assert_eq!(
+        field_names(&loaded),
+        field_names(&program.evaluated_fields())
     );
 }
 

@@ -1,1 +1,19 @@
-# One [[disputed]] row per disputed entry: entry ("<theme>/<name>"), path, catalogue_answer, believed_answer, rests_on, escalation (docs/prds/instances-on-the-core.md section 6).
+# One [[disputed]] row per disputed entry: entry ("<theme>/<name>"), plan (the plan whose leaf disputes it: "instances-on-the-core" or "solve-on-the-core"), path, catalogue_answer, believed_answer, rests_on, escalation (docs/prds/instances-on-the-core.md section 6).
+
+[[disputed]]
+entry = "solve-counts/instance-made-through-function-value-taken-whole"
+plan = "solve-on-the-core"
+path = "(source)"
+catalogue_answer = "compiles: the catalogue's rows read paths of it"
+believed_answer = "refused: the second output reports an error with no DiagnosticCode, \"member access not yet supported: .t\" (scenarios C1, C2 and C3)"
+rests_on = "the catalogue's Parse line: \"Compile not checked: no tracked `.ri` calls a `let`-bound lambda by name. If `mk(u)` does not compile, the nearest form is a built-in applying the lambda, as `made-instances/instances-made-via-function-and-lambda-counted` does with `generate`.\""
+escalation = "esc-11834-1"
+
+[[disputed]]
+entry = "solve-not-built/nondeterministic-result-duty-away-from-the-edge"
+plan = "solve-on-the-core"
+path = "(source)"
+catalogue_answer = "compiles: the catalogue's rows read paths of it"
+believed_answer = "refused: the second output reports the error DimensionMismatch, \"dimension mismatch in comparison: Scalar[m] vs Scalar[kg·m^-1·s^-2]\" (scenarios C1, C2 and C3)"
+rests_on = "the catalogue's From line: \"`peak_stress` is the documents' made-up FEA result, good to within 1 MPa; no such function exists.\""
+escalation = "esc-11834-1"

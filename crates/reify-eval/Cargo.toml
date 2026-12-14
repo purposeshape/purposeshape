@@ -92,7 +92,11 @@ reify-test-support = { workspace = true, features = ["eval-helpers"] }
 # dev-dep — not a normal dep — prevents OCCT from being pulled into every
 # transitive test compile of crates that dev-depend on `reify-test-support`
 # with the `eval-helpers` feature, preserving `scripts/occt-touching-crates.txt`.
-reify-kernel-occt.workspace = true
+# `test-fixtures` (task 7441) exposes `OcctKernelHandle::tolerance_and_pcurve_census_for_test`
+# to `tests/harness_kernel_realization/realization_boolean_operand_preservation.rs`;
+# a pure compile-gate feature, so no crate enters the graph. Mirrors the
+# reify-kernel-manifold and reify-kernel-openvdb `test-fixtures` entries below.
+reify-kernel-occt = { workspace = true, features = ["test-fixtures"] }
 # reify-constraints promoted to a normal [dependencies] entry (task 4386 ζ); it
 # remains available to the integration tests here.
 reify-geometry.workspace = true
@@ -101,14 +105,12 @@ reify-geometry.workspace = true
 # integration tests here — e.g. task 3843 (KCC-γ) tests in
 # `kinematic_loop_closure_machinery.rs` call
 # `reify_stdlib::loop_closure::{chain_transform, loop_residual_twist}`.
-# Task 3579 (PRD §5 B5 / I-3): T5 boundary tests in
-# `tests/node_traits_boundary.rs` need `reify_runtime::concurrent::{
-# SchedulerConfig, ConcurrentScheduler}` plus a tokio runtime. This is the
+# The NodeTraitsMap boundary tests in `tests/node_traits_boundary.rs` use
+# `reify_runtime::commitment` and `reify_runtime::Priority`. This is the
 # usual cyclic-dev-dep pattern cargo permits — reify-runtime has reify-eval
 # as a normal dep, and a dev-dep back from reify-eval applies only to
 # reify-eval's own test binaries.
 reify-runtime.workspace = true
-tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
 # Task 3035 (T22): shell↔tet MPC validation — dense LU solve requires faer;
 # MPC row-elimination produces a NON-symmetric reduced matrix so CG (SPD-only)
 # is wrong. faer is a workspace dep; reify-eval currently lacks it.
@@ -175,9 +177,7 @@ reify-kernel-gmsh = { workspace = true, features = ["mesh-morph"] }
 # permits, mirroring the reify-runtime note above). The `testing` feature exposes
 # `diagnostics::reset_for_test()` and the shared `diagnostics::TEST_LOCK`, so the
 # cross-crate morph e2e (tests/morph_arm_e2e.rs) can serialize on and reset the
-# process-global counters between cases. NOTE: this does NOT enable occt's
-# `mesh-morph` feature — the engine seam projects through GeometryKernel trait
-# methods (closest_point_on_shape/vertex_point), not the legacy OcctProjector.
+# process-global counters between cases.
 reify-mesh-morph = { workspace = true, features = ["testing"] }
 # Task 7527: `tests/harness_kernel_realization/medial_alignment_invariance_e2e.rs`
 # builds its Z-offset plate sweep from

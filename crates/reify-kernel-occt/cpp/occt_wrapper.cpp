@@ -578,6 +578,22 @@ bool boolean_run_parallel() {
     return t_boolean_run_parallel;
 }
 
+// --- Boolean operand preservation mode (task 7441) ---
+
+// Whether build_bop_algorithm leaves its arguments untouched (OCCT's
+// non-destructive mode), per calling thread like the parallelism mode above.
+// Rationale and contract: src/boolean_operand_preservation.rs.
+constexpr bool kBooleanPreservesOperandsByDefault = true;
+static thread_local bool t_boolean_preserves_operands = kBooleanPreservesOperandsByDefault;
+
+void set_boolean_preserves_operands(bool preserve) {
+    t_boolean_preserves_operands = preserve;
+}
+
+bool boolean_preserves_operands() {
+    return t_boolean_preserves_operands;
+}
+
 // Completed BOP Builds that OCCT itself ran in parallel mode, read back from
 // each algorithm rather than from t_boolean_run_parallel, so a policy point that
 // stopped handing the mode to OCCT shows up here. Test observability only.
@@ -1043,12 +1059,13 @@ TopTools_ListOfShape operand_pair(const TopoDS_Shape& left, const TopoDS_Shape& 
 namespace {
 
 // The policy point: every BOP algorithm in this file (booleans, fuse_shape_list,
-// Splitter) is Build()-ed here, in the calling thread's parallelism mode, and
-// every Build carries a BooleanBuildProgress. In parallel mode OCCT polls its
-// UserBreak from worker threads, unlocked.
+// Splitter) is Build()-ed here, in the calling thread's parallelism and operand
+// preservation modes, and every Build carries a BooleanBuildProgress. In
+// parallel mode OCCT polls its UserBreak from worker threads, unlocked.
 void build_bop_algorithm(BRepAlgoAPI_BuilderAlgo& op, const char* failure_message,
                          BooleanBuildProgress& progress) {
     op.SetRunParallel(t_boolean_run_parallel);
+    op.SetNonDestructive(t_boolean_preserves_operands);
     op.Build(progress.start());
     // The one post-Build cancel check, before IsDone(): a broken-off Build can
     // report done with a wrong result.
