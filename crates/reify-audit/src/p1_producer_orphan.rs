@@ -304,7 +304,7 @@ pub fn run_unexamined(reason: &str) -> Finding {
 /// the (common) unwired-jcodemunch path. The vacuity rule itself lives in
 /// [`crate::jcodemunch_ops::wholly_unlocatable_count`], shared with P5 H2's breadcrumb.
 ///
-/// Mirrors `p5_phantom_done::h2_vacuous_breadcrumb`'s "return the diagnostic,
+/// Mirrors `p5_phantom_done::live_path::h2_vacuous_breadcrumb`'s "return the diagnostic,
 /// let the caller `eprintln!` it" idiom — an in-process test cannot read its
 /// own process's stderr, so a message printed from inside here could be
 /// deleted with the whole suite still green.
