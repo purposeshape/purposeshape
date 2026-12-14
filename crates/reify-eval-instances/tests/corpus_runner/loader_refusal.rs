@@ -409,6 +409,36 @@ fn an_unknown_setting_is_refused_by_name() {
 }
 
 #[test]
+fn only_an_unknown_settings_key_is_refused_offering_path_depth() {
+    let unknown = solve_entry(
+        EVERY_SOLVE_WORD,
+        "[settings]\nreal_steps = 5\n",
+        &single_row(r#"verdict = "satisfied""#),
+    );
+    refused_naming(
+        "an unknown `[settings]` key",
+        &unknown,
+        &["real_steps", "`cost_margin`", "`path_depth`"],
+    );
+
+    let malformed = solve_entry(
+        EVERY_SOLVE_WORD,
+        "[settings]\ncost_margin = \"x\"\n",
+        &single_row(r#"verdict = "satisfied""#),
+    );
+    let message = refusal(&malformed);
+    assert!(
+        message.contains("`cost_margin`"),
+        "a malformed value of a known setting is refused naming the setting, got: {message}"
+    );
+    assert!(
+        !message.contains("path_depth"),
+        "a malformed value of a known setting is no unknown key, so its refusal offers no \
+         other key, got: {message}"
+    );
+}
+
+#[test]
 fn an_unknown_failure_code_in_the_table_form_is_refused_by_name() {
     let text = solve_entry(
         EVERY_SOLVE_WORD,

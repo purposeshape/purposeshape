@@ -48,20 +48,22 @@ pub struct Settings {
     pub solve: SolveSettings,
 }
 
+/// The one key of `[settings]` that is not a solve setting.
+const PATH_DEPTH: &str = "path_depth";
+
 impl TryFrom<toml::Table> for Settings {
     type Error = String;
 
     fn try_from(mut table: toml::Table) -> Result<Self, String> {
         let path_depth = table
-            .remove("path_depth")
+            .remove(PATH_DEPTH)
             .map(|written| {
                 written
                     .try_into::<u32>()
-                    .map_err(|error| format!("`path_depth`: {error}"))
+                    .map_err(|error| format!("`{PATH_DEPTH}`: {error}"))
             })
             .transpose()?;
-        let solve =
-            SolveSettings::try_from(table).map_err(|error| format!("{error}, or `path_depth`"))?;
+        let solve = SolveSettings::read_beside(table, &[PATH_DEPTH])?;
         Ok(Settings { path_depth, solve })
     }
 }

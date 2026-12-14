@@ -66,21 +66,33 @@ impl fmt::Display for SettingKey {
     }
 }
 
-impl TryFrom<String> for SettingKey {
-    type Error = String;
-
-    fn try_from(name: String) -> Result<Self, String> {
+impl SettingKey {
+    /// The setting named `name`. An unknown name is refused naming every
+    /// setting and each key of `beside`, the other keys its table may hold.
+    fn named(name: &str, beside: &[&str]) -> Result<SettingKey, String> {
         SettingKey::ALL
             .iter()
             .copied()
             .find(|key| key.name() == name)
             .ok_or_else(|| {
-                let names: Vec<&str> = SettingKey::ALL.iter().map(|key| key.name()).collect();
+                let expected: Vec<&str> = SettingKey::ALL
+                    .iter()
+                    .map(|key| key.name())
+                    .chain(beside.iter().copied())
+                    .collect();
                 format!(
                     "unknown setting `{name}`, expected one of `{}`",
-                    names.join("`, `")
+                    expected.join("`, `")
                 )
             })
+    }
+}
+
+impl TryFrom<String> for SettingKey {
+    type Error = String;
+
+    fn try_from(name: String) -> Result<Self, String> {
+        SettingKey::named(&name, &[])
     }
 }
 
@@ -127,19 +139,25 @@ impl SolveSettings {
     pub fn keys(&self) -> impl Iterator<Item = SettingKey> + '_ {
         self.0.keys().copied()
     }
+
+    /// The settings `table` sets, where its reader has taken out the keys
+    /// `beside`: a refusal of an unknown key names them too.
+    pub fn read_beside(table: toml::Table, beside: &[&str]) -> Result<Self, String> {
+        table
+            .into_iter()
+            .map(|(name, written)| {
+                let key = SettingKey::named(&name, beside)?;
+                Ok((key, key.value(written)?))
+            })
+            .collect::<Result<_, String>>()
+            .map(SolveSettings)
+    }
 }
 
 impl TryFrom<toml::Table> for SolveSettings {
     type Error = String;
 
     fn try_from(table: toml::Table) -> Result<Self, String> {
-        table
-            .into_iter()
-            .map(|(name, written)| {
-                let key = SettingKey::try_from(name)?;
-                Ok((key, key.value(written)?))
-            })
-            .collect::<Result<_, String>>()
-            .map(SolveSettings)
+        SolveSettings::read_beside(table, &[])
     }
 }
