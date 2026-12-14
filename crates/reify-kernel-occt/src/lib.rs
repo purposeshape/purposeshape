@@ -157,9 +157,6 @@ mod floor_constants;
 pub mod register;
 pub mod tessellate_options;
 pub use tessellate_options::TessellateOptions;
-// Unconditional `WarmStartableRegistration` submission for NodeKind::Realization
-// — OcctKernel implements WarmStartable as the trait no-op. See module docs.
-mod warm_register;
 // `types` holds the plain-Rust value types the public API returns in place
 // of cxx-bridge types.
 mod types;

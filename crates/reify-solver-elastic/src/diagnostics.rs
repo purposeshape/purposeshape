@@ -1,7 +1,7 @@
 // crates/reify-solver-elastic/src/diagnostics.rs
 //
 // Neutral FEA failure classification — NO reify-core imports allowed.
-// (This crate depends on reify-ir / reify-kernel-gmsh / faer / inventory,
+// (This crate depends on reify-ir / reify-kernel-gmsh / faer,
 // NOT on reify-core, so Diagnostic / DiagnosticCode / Severity / SourceSpan
 // must NOT appear here.)
 //
