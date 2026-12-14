@@ -160,8 +160,8 @@ fn load_returns_the_entry_with_the_programs_user_templates() {
 }
 
 /// `lib` declares the pub field `fl` (100), the private field `priv` (7) and
-/// `LibS`, which reads both. `main` composes `g` over `fl` and reads `fl`,
-/// `g` and a `LibS`.
+/// `LibS`, which reads both. `main` composes `g` over `fl`, reads `fl` and
+/// `g`, and holds a `LibS` as its sub `l`.
 fn compile_fielded(dir: &Path) -> Arc<CompiledProgram> {
     compile_in(
         dir,
@@ -242,6 +242,79 @@ fn an_importers_composed_field_over_an_imported_field_evaluates() {
         is_close(value_of(&result, "Entry", "gs"), 200.0),
         "g doubles lib's fl, got {:?}",
         value_of(&result, "Entry", "gs")
+    );
+}
+
+/// The sub instance reads lib's fields as the `LibS` template does.
+#[test]
+#[ignore = "blocked on #11943 — a sub instance's let that reads a field evaluates to Undef"]
+fn a_sub_instance_of_an_imported_structure_reads_its_modules_fields() {
+    let dir = tempfile::tempdir().unwrap();
+    let program = compile_fielded(dir.path());
+    let mut engine = make_engine();
+    let module = engine.load(Arc::clone(&program));
+
+    let result = engine.eval(&module);
+
+    assert!(
+        is_close(value_of(&result, "Entry.l", "v"), 7.0),
+        "Entry.l.v reads lib's private field, got {:?}",
+        value_of(&result, "Entry.l", "v")
+    );
+    assert!(
+        is_close(value_of(&result, "Entry.l", "w"), 100.0),
+        "Entry.l.w reads lib's pub field, got {:?}",
+        value_of(&result, "Entry.l", "w")
+    );
+}
+
+/// `main` imports `top`, which `pub import`s `base` and composes `t` over
+/// base's `b`. The import tier lists `top` before `base`.
+fn compile_layered(dir: &Path) -> Arc<CompiledProgram> {
+    compile_in(
+        dir,
+        &[
+            (
+                "top",
+                "module top\npub import base\n\
+                 pub field def t : Real -> Real { source = composed { |x| b(x) + 1.0 } }\n",
+            ),
+            (
+                "base",
+                "module base\n\
+                 pub field def b : Real -> Real { source = analytical { |x| 2.0 } }\n",
+            ),
+        ],
+        "module main\nimport top\nstructure def Entry {\n    let ts = sample(t, 1.0)\n}\n",
+    )
+}
+
+/// The engine elaborates fields in list order, so `t` evaluates only if
+/// base's `b`, which it captures, comes first although the tier lists `top`
+/// first.
+#[test]
+fn a_composed_field_over_a_later_listed_imports_field_evaluates() {
+    let dir = tempfile::tempdir().unwrap();
+    let program = compile_layered(dir.path());
+    let tier: Vec<&str> = program
+        .imports
+        .iter()
+        .map(|unit| unit.import_path.as_str())
+        .collect();
+    assert_eq!(
+        tier,
+        ["top", "base"],
+        "precondition: the tier lists top first"
+    );
+    let mut engine = make_engine();
+    let module = engine.load(Arc::clone(&program));
+
+    let result = engine.eval(&module);
+
+    assert!(
+        is_close(value_of(&result, "Entry", "ts"), 3.0),
+        "t adds 1 to base's b, got {:?}",
+        value_of(&result, "Entry", "ts")
     );
 }
 
