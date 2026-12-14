@@ -2991,3 +2991,69 @@ structure def Asm {
     assert!(asm.connections.is_empty());
     assert_eq!(connect_compat_literals(asm), Vec::<bool>::new());
 }
+
+/// `Asm` holding `sub hub = Hub()` and `asm_lines`, with `after_asm` declared
+/// below it.
+fn rooted_endpoint_source(asm_lines: &str, after_asm: &str) -> String {
+    format!(
+        r#"
+trait Flow {{}}
+structure def Hub {{ port feed : in Flow {{}} }}
+structure def Shaft {{ port end : out Flow {{}} }}
+structure def Asm {{
+    sub hub = Hub()
+    {asm_lines}
+}}
+{after_asm}
+"#
+    )
+}
+
+/// An endpoint rooted at a name that is neither a declared sub nor an own port
+/// names nothing, so it is an undefined port rather than a connection `reify
+/// check` reads as Satisfied. The real `hub.feed` endpoint is never blamed.
+#[test]
+fn compile_connect_endpoint_rooted_at_an_undeclared_name_is_an_undefined_port() {
+    let undeclared_roots = [
+        ("connect ghost.outlet -> hub.feed", "ghost.outlet"),
+        ("connect ghost[0].outlet -> hub.feed", "ghost[0].outlet"),
+        ("let s = Shaft()\n    connect s.end -> hub.feed", "s.end"),
+    ];
+    for (asm_lines, endpoint) in undeclared_roots {
+        let module = compile_source(&rooted_endpoint_source(asm_lines, ""));
+        assert_eq!(
+            undefined_port_errors(&module.diagnostics),
+            vec![format!("undefined port '{endpoint}' in connect statement")],
+            "`{asm_lines}`"
+        );
+    }
+
+    let module = compile_source(&rooted_endpoint_source(
+        "connect ghost.outlet -> hub.feed",
+        "",
+    ));
+    assert_eq!(
+        template_named(&module, "Asm").connections.len(),
+        1,
+        "an undefined port keeps its connection, as every undefined port does"
+    );
+
+    let declared_roots = [
+        (
+            "port p : out Flow { param d : Length = 1mm }\n    connect p.d -> hub.feed",
+            "",
+        ),
+        (
+            "sub e1 : Leaf\n    connect e1.p -> hub.feed",
+            "structure def Leaf { port p : out Flow {} }",
+        ),
+    ];
+    for (asm_lines, after_asm) in declared_roots {
+        let module = compile_source(&rooted_endpoint_source(asm_lines, after_asm));
+        assert_eq!(
+            undefined_port_errors(&module.diagnostics),
+            Vec::<String>::new(),
+            "`{asm_lines}`"
+        );
+    }
+}
