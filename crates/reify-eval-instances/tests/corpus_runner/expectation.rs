@@ -117,7 +117,7 @@ pub enum Form {
         message: String,
         code: Option<DiagnosticCode>,
     },
-    Decision(Decision),
+    Decision(Box<Decision>),
     Counts(Counts),
     Ties(Ties),
     Gap(Gap),
@@ -428,7 +428,11 @@ impl TryFrom<RawExpectation> for Expectation {
                 raw.compile_error
                     .map(|message| Form::CompileError { message, code }),
             ),
-            ("decision", raw.decision.map(Form::Decision)),
+            (
+                "decision",
+                raw.decision
+                    .map(|decision| Form::Decision(Box::new(decision))),
+            ),
             ("counts", raw.counts.map(Form::Counts)),
             ("ties", raw.ties.map(Form::Ties)),
             ("gap", raw.gap.map(Form::Gap)),

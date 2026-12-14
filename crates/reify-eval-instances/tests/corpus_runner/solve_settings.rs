@@ -47,7 +47,9 @@ impl SettingKey {
     /// The value a setting of this key holds, read from its TOML.
     fn value(self, written: toml::Value) -> Result<SettingValue, String> {
         let read = match self {
-            SettingKey::RealRange => written.try_into().map(SettingValue::RealRange),
+            SettingKey::RealRange => written
+                .try_into()
+                .map(|range: RealRange| SettingValue::RealRange(Box::new(range))),
             SettingKey::CostMargin => written.try_into().map(SettingValue::CostMargin),
             SettingKey::RealSearchSteps
             | SettingKey::DiscreteCombinations
@@ -86,7 +88,7 @@ impl TryFrom<String> for SettingKey {
 pub enum SettingValue {
     /// A count that ends a search.
     Count(u64),
-    RealRange(RealRange),
+    RealRange(Box<RealRange>),
     CostMargin(CostMargin),
 }
 
