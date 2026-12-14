@@ -588,10 +588,6 @@ pub use adaptive::{
     FAR_FROM_BOUNDARY_TARGET_ACCURACY, NEAR_BOUNDARY_TARGET_ACCURACY, RefineTrigger,
     probe_target_accuracy, should_run_refinement,
 };
-// Unconditional `WarmStartableRegistration` submission for NodeKind::Compute
-// — see module docs and PRD §5 B5 / I-3 (M-013 fix).
-mod warm_register;
-
 pub use assembly::{
     AssemblyElement, AssemblyMode, BarSection, ElementOrder, ElementStiffness, OrphanDofsSummary,
     assemble_global_stiffness, assemble_stiffness, detect_orphan_dofs, element_stiffness,

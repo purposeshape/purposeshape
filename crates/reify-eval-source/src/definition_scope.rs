@@ -5,8 +5,8 @@
 use std::collections::{BTreeMap, HashMap};
 
 use reify_compiler::{
-    CompilationScope, CompiledGuardedGroup, CompiledPort, GuardedDeclGroup, SubComponentDecl,
-    TopologyTemplate, TraitContracts, UnitRegistry, ValueCellDecl, assoc_fn_keys,
+    CompilationScope, CompiledPort, GuardedDeclGroup, SubComponentDecl, TopologyTemplate,
+    TraitContracts, UnitRegistry, ValueCellDecl, assoc_fn_keys,
 };
 use reify_core::{DefinitionName, SourceSpan, Type};
 
@@ -333,8 +333,12 @@ pub(crate) fn declares(own: &TopologyTemplate, name: &str) -> bool {
 enum Registered<'t> {
     /// A value cell, other than one the existing compile makes for itself.
     Cell(&'t ValueCellDecl),
-    /// A cell of a guarded group, present as the group's guard says.
-    GuardedCell(&'t CompiledGuardedGroup, &'t ValueCellDecl),
+    /// A cell of a guarded group, present as the group's guard says. It is
+    /// registered with no guard, and only where no cell of its name was
+    /// registered before it: a source unit reads a name's id and type alone,
+    /// and that type is the one [`template_cell_type`] gives, the first over
+    /// the same order.
+    GuardedCell(&'t ValueCellDecl),
     Sub(&'t SubComponentDecl),
     /// A realization, by its name.
     Realization(&'t str),
@@ -345,7 +349,7 @@ enum Registered<'t> {
 impl Registered<'_> {
     fn name(&self) -> &str {
         match self {
-            Self::Cell(cell) | Self::GuardedCell(_, cell) => &cell.id.member,
+            Self::Cell(cell) | Self::GuardedCell(cell) => &cell.id.member,
             Self::Sub(sub) => &sub.name,
             Self::Realization(name) => name,
             Self::Port(port) => &port.name,
@@ -362,11 +366,7 @@ fn registered(own: &TopologyTemplate) -> impl Iterator<Item = Registered<'_>> {
         .iter()
         .filter(|cell| !cell.id.member.starts_with("__"))
         .map(Registered::Cell);
-    let guarded = own.guarded_groups.iter().flat_map(|group| {
-        group
-            .member_decls()
-            .map(move |cell| Registered::GuardedCell(group, cell))
-    });
+    let guarded = own.guarded_member_decls().map(Registered::GuardedCell);
     let subs = own.sub_components.iter().map(Registered::Sub);
     let realizations = own
         .realizations
@@ -384,17 +384,15 @@ fn registered(own: &TopologyTemplate) -> impl Iterator<Item = Registered<'_>> {
 }
 
 /// The type the existing compile gave the cell `name` of `template`, from its
-/// value cells, its guarded groups' members or its match-arm groups.
+/// value cells, its guarded groups' members, its ports' members, which it
+/// names `port.cell`, or its match-arm groups.
 pub(crate) fn template_cell_type<'t>(
     template: &'t TopologyTemplate,
     name: &str,
 ) -> Option<&'t Type> {
-    let cells = template.value_cells.iter().chain(
-        template
-            .guarded_groups
-            .iter()
-            .flat_map(|g| g.member_decls()),
-    );
+    let cells = template
+        .all_value_cells()
+        .chain(template.ports.iter().flat_map(|port| &port.members));
     cells
         .filter(|cell| cell.id.member == name)
         .map(|cell| &cell.cell_type)
@@ -446,11 +444,9 @@ fn scope_over<'u>(
     for member in registered(own) {
         match member {
             Registered::Cell(cell) => scope.register(&cell.id.member, cell.cell_type.clone()),
-            Registered::GuardedCell(group, cell) => scope.register_guarded(
-                &cell.id.member,
-                cell.cell_type.clone(),
-                group.guard_value_cell.clone(),
-            ),
+            Registered::GuardedCell(cell) => {
+                scope.register_if_absent(&cell.id.member, cell.cell_type.clone());
+            }
             Registered::Sub(sub) => {
                 let key = sub_keys.get(&(sub.span, sub.name.clone()));
                 register_sub(&mut scope, sub, key, registry);

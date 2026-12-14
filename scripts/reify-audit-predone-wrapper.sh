@@ -131,7 +131,9 @@ Environment overrides:
   REIFY_AUDIT_RUNS_DB        Path to runs.db (default: $RUNS_DB)
   REIFY_AUDIT_FRESHNESS_STRICT  Set to 1 to REFUSE (125) on a stale binary
                              instead of falling open with an advisory.
-                             Default (unset/0) is fail-open.
+                             Default (unset/0) is fail-open. Every run prints
+                             'reify-audit: freshness posture: freshness=<strict|fail-open>'
+                             on stderr before the detector runs.
   REIFY_AUDIT_ADVISORY_SENTINEL  Path of the one-line durable advisory stamp
                              (default: $ADVISORY_SENTINEL). Written only when
                              the freshness guard has something to say; absent
@@ -272,6 +274,10 @@ reify_audit_record_advisory() {
 # preserves the previous `set -euo pipefail` behaviour (a 125 aborts before any
 # MCP call) while keeping this recording step reachable. Do not collapse the
 # `|| guard_rc=$?` back into a bare call, and do not add `|| true`.
+#
+# The posture line is printed first and OUTSIDE that capture: it is per-run
+# context, not an advisory, so a healthy run still stamps nothing.
+reify_audit_announce_freshness_posture
 GUARD_ERR=$(mktemp /tmp/reify-audit-guard-err-XXXXXX)
 trap 'rm -f "$GUARD_ERR"' EXIT
 

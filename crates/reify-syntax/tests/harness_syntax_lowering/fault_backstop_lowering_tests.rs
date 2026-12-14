@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 
-use reify_ast::ParsedModule;
+use reify_ast::{ParseErrorKind, ParsedModule};
 use reify_core::ModulePath;
 use reify_test_support::workspace_root::workspace_root;
 use tree_sitter::Node;
@@ -331,6 +331,51 @@ const PROBES: &[Probe] = &[
         "structure S {\n",
         13,
     ),
+    probe_exact(
+        "η header (δ #9347 review): structure junk",
+        "structure S junk { param a : Real }",
+        12,
+    ),
+    probe_exact(
+        "η header (δ #9347 review): guarded block junk",
+        "structure S { param x : Real = 1\n  where x > 0 junk { param a : Real } }",
+        47,
+    ),
+    probe(
+        "η header (δ #9347 review): structure junk beside a body fault",
+        "structure S junk { param a : Real = ) }",
+        12,
+    ),
+    probe_exact(
+        "η header (δ #9347 review): occurrence junk",
+        "occurrence O junk { param a : Real }",
+        13,
+    ),
+    probe_exact(
+        "η header (δ #9347 review): constraint def junk",
+        "constraint def C junk { param x: Real\n x > 0 }",
+        17,
+    ),
+    probe_exact(
+        "η header (δ #9347 review): trait junk",
+        "trait T junk { param x: Real }",
+        8,
+    ),
+    probe_exact(
+        "η header (δ #9347 review): purpose junk",
+        "purpose P(x: Real) junk { let y = 1 }",
+        19,
+    ),
+    probe_exact(
+        "η header (δ #9347 review): trait bound list dangling `+`",
+        "trait T : A + { param x: Real }",
+        12,
+    ),
+    probe_exact(
+        "η header (δ #9347 review): empty type argument",
+        "structure S : A<,> { param x: Real = 1 }",
+        16,
+    ),
 ];
 
 #[test]
@@ -379,6 +424,35 @@ fn every_probe_reports_a_parse_error_at_its_fault() {
     assert!(
         failures.is_empty(),
         "CST faults not reported at the fault: {failures:#?}",
+    );
+}
+
+/// The backstop is a safety net, not a message: every probed fault is also named by some
+/// report of another kind (docs/prds/v0_6/syntax-lowering-contract.md η, R8).
+#[test]
+fn the_backstop_is_never_the_sole_diagnostic_of_a_probe() {
+    let sole: Vec<String> = PROBES
+        .iter()
+        .filter_map(|probe| {
+            let module = parse(probe.source);
+            let named = module
+                .errors
+                .iter()
+                .any(|e| e.kind != ParseErrorKind::UnattributedFault);
+            (!named).then(|| {
+                let errors: Vec<String> = module
+                    .errors
+                    .iter()
+                    .zip(module.render_errors(probe.source))
+                    .map(|(e, rendered)| format!("{:?}: {rendered}", e.kind))
+                    .collect();
+                format!("{}: {errors:?} for {:?}", probe.origin, probe.source)
+            })
+        })
+        .collect();
+    assert!(
+        sole.is_empty(),
+        "probes reported only by the backstop: {sole:#?}",
     );
 }
 

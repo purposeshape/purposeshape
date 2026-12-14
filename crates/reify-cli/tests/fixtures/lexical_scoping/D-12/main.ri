@@ -1,0 +1,8 @@
+module main
+import lib
+
+structure def Pad : Holder { }
+structure def Entry {
+    sub pad = Pad()
+    let fq = pad.q
+}

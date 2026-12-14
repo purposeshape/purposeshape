@@ -13,11 +13,12 @@ use reify_ast::ParsedModule;
 use reify_core::{ContentHash, Diagnostic, Type};
 
 use crate::compile_builder::ctx::CompilationCtx;
+use crate::compile_builder::fields_phase::build_field_registry;
 use crate::functions::{check_field_composition_types, collect_composed_field_dependencies};
 use crate::scc;
 use crate::termination::check_recursive_termination;
 use crate::traits::compile_purpose;
-use crate::types::{CompiledField, CompiledFieldSource, CompiledPurpose, TopologyTemplate};
+use crate::types::{CompiledFieldSource, CompiledModule, CompiledPurpose, TopologyTemplate};
 
 /// The `E_OBJECTIVE_INERT` pass (DIC γ, task #5417). Its own module because it
 /// is one self-contained decision with a large proof obligation list and a unit
@@ -171,9 +172,8 @@ pub(crate) fn phase_dup_sig_check(ctx: &mut CompilationCtx) {
 /// composed fields. If a composed field's body references other fields,
 /// verify that the codomain of the inner field matches the domain of the
 /// outer field. Delegates to [`check_field_composition_types`].
-pub(crate) fn phase_field_composition(ctx: &mut CompilationCtx) {
-    let field_registry: HashMap<&str, &CompiledField> =
-        ctx.fields.iter().map(|f| (f.name.as_str(), f)).collect();
+pub(crate) fn phase_field_composition(ctx: &mut CompilationCtx, prelude: &[&CompiledModule]) {
+    let field_registry = build_field_registry(&ctx.fields, prelude);
 
     for field in &ctx.fields {
         if let CompiledFieldSource::Composed { expr } = &field.source {
@@ -198,7 +198,10 @@ pub(crate) fn phase_field_composition(ctx: &mut CompilationCtx) {
 /// Runs after `phase_field_composition` so the field registry shape is
 /// identical and any future field-related post-pass can reuse the
 /// pattern.
-pub(crate) fn phase_augment_composed_captures(ctx: &mut CompilationCtx) {
+pub(crate) fn phase_augment_composed_captures(
+    ctx: &mut CompilationCtx,
+    prelude: &[&CompiledModule],
+) {
     // Two-pass borrow split: a read-only pass walks each composed field's
     // body to compute the deps to inject, then a separate mutating pass
     // merges them into the lambda's captures. The split avoids holding
@@ -211,8 +214,7 @@ pub(crate) fn phase_augment_composed_captures(ctx: &mut CompilationCtx) {
     // `__field.f3` as a self-dep), then reinsert it after the helper
     // returns. This preserves `collect_composed_field_dependencies`'s
     // single-arg shape while keeping the registry build O(n) total.
-    let mut registry: HashMap<&str, &CompiledField> =
-        ctx.fields.iter().map(|f| (f.name.as_str(), f)).collect();
+    let mut registry = build_field_registry(&ctx.fields, prelude);
     let mut deps_to_add: Vec<(usize, Vec<reify_core::ValueCellId>)> = Vec::new();
 
     for (idx, field) in ctx.fields.iter().enumerate() {

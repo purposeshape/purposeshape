@@ -91,7 +91,14 @@
 #      binary is fresh, so either signal means the deploy did not achieve its
 #      purpose.  Fail-open is the right policy for the unattended done-flip hot
 #      path; it is the wrong answer for an attended deploy that just claimed to
-#      have installed a fresh binary.
+#      have installed a fresh binary.  The probe runs with each posture knob
+#      (REIFY_AUDIT_FRESHNESS_STRICT, REIFY_AUDIT_PREDONE_WARN_ONLY) set exactly
+#      as $SERVICE's effective Environment property (the unit plus its
+#      drop-ins) sets it, and unset where it sets none, never with this
+#      shell's value; an EnvironmentFile= or manager-level assignment is
+#      outside that property.  So the line a passing probe quotes for each knob
+#      from its stderr is the live hook's posture, or it says none was
+#      printed.  A property that cannot be read or split is FATAL.
 #
 # USAGE
 # -----
@@ -155,7 +162,7 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # shellcheck source=scripts/lib_portable.sh
 source "$REPO_ROOT/scripts/lib_portable.sh"
 # reify_audit_is_stale() — the wrapper guard's own predicate (step 3) — and the
-# guard's REIFY_AUDIT_E_* token variables (step 6).
+# guard's REIFY_AUDIT_E_* token and freshness-posture prefix variables (step 6).
 # shellcheck source=scripts/reify-audit-freshness.sh
 source "$REPO_ROOT/scripts/reify-audit-freshness.sh"
 
@@ -174,11 +181,58 @@ DROPIN="${DROPIN_DIR}/predone-hook-${PROJECT_ID}.conf"
 DRY_RUN=0
 PROBE_TASK_ID=""
 
+# The prefix of the posture line every `reify-audit --pre-done` run prints
+# (src/bin/reify-audit.rs pre_done()). A Rust literal bash cannot import.
+PREDONE_POSTURE_PREFIX="reify-audit: pre-done posture: "
+# The posture knobs the live hook reads. Step 6's probe takes each one from
+# $SERVICE's Environment, never from this shell.
+POSTURE_KNOBS=(REIFY_AUDIT_FRESHNESS_STRICT REIFY_AUDIT_PREDONE_WARN_ONLY)
+
 # ── Output helpers ───────────────────────────────────────────────────────────
 die()  { echo "deploy-reify-audit-predone-hook.sh: FATAL: $*" >&2; exit 1; }
 step() { echo "==> $*"; }
 note() { echo "    $*"; }
 plan() { echo "    [dry-run] would run: $*"; }
+
+# note_probe_posture <knob> <line-prefix> <probe-stderr-file>: quote verbatim
+# the probe's first line carrying <line-prefix>, or report that there was none.
+# The label names $SERVICE, the environment the probe took the knob from.
+note_probe_posture() {
+    local line
+    if line=$(grep -m1 -F -- "$2" "$3"); then
+        note "$1 ($SERVICE): $line"
+    else
+        note "$1 ($SERVICE): the probe printed no '$2' line"
+    fi
+}
+
+# service_posture_assignments: print, NUL-terminated and in property order,
+# every KNOB=value word of $SERVICE's effective Environment property (the unit
+# plus its drop-ins) whose KNOB is in POSTURE_KNOBS.  The property is split by
+# python3's shlex in POSIX mode, which inverts systemd's quoting except that a
+# `\$` or `\`` escape inside double quotes keeps its backslash; only the
+# literal `1` arms either knob, so no posture value depends on those two.
+# Values are forwarded, never interpreted.  FATAL when the property cannot be
+# read or split: falling back to this shell's values would report the wrong
+# posture.
+service_posture_assignments() {
+    local raw
+    raw="$(systemctl --user show "$SERVICE" -p Environment --value)" \
+        || die "cannot read $SERVICE's Environment property (systemctl --user show failed).
+     The probe never runs under a posture other than the live hook's."
+    python3 -c '
+import shlex, sys
+knobs = set(sys.argv[2:])
+try:
+    words = shlex.split(sys.argv[1])
+except ValueError as err:
+    sys.exit(f"shlex: {err}")
+sys.stdout.write("".join(word + "\0" for word in words if word.split("=", 1)[0] in knobs))
+' "$raw" "${POSTURE_KNOBS[@]}" \
+        || die "cannot split $SERVICE's Environment property into assignments:
+       $raw
+     The probe never runs under a posture other than the live hook's."
+}
 
 usage() {
     cat <<EOF
@@ -416,13 +470,29 @@ step "Step 6: probe the wrapper end-to-end"
 if [ -z "$PROBE_TASK_ID" ]; then
     note "no task id given — SKIPPED (a task id is never invented; pass one as \$1 to enable)."
 else
+    # The live hook is a child of $SERVICE and inherits its environment, so the
+    # probe takes each posture knob from there: set as the service sets it,
+    # unset where it sets none, whatever this shell holds.
+    posture_words="$(mktemp /tmp/reify-predone-posture-XXXXXX)"
+    # shellcheck disable=SC2064
+    trap "rm -f '$posture_words'" EXIT
+    service_posture_assignments > "$posture_words"
+    mapfile -d '' -t service_postures < "$posture_words"
+    rm -f "$posture_words"
+    trap - EXIT
+    probe_env=(env)
+    for knob in "${POSTURE_KNOBS[@]}"; do
+        probe_env+=(-u "$knob")
+    done
+    probe_env+=("${service_postures[@]}")
+
     probe_ok=0
     attempt=0
     while [ "$attempt" -lt "$PROBE_RETRIES" ]; do
         attempt=$((attempt + 1))
         probe_err="$(mktemp /tmp/reify-predone-probe-XXXXXX)"
         probe_rc=0
-        "$WRAPPER" --task "$PROBE_TASK_ID" --pre-done >/dev/null 2>"$probe_err" || probe_rc=$?
+        "${probe_env[@]}" "$WRAPPER" --task "$PROBE_TASK_ID" --pre-done >/dev/null 2>"$probe_err" || probe_rc=$?
 
         # The wrapper FAILS OPEN on a stale-but-runnable binary (task #7139: rc 0
         # plus a stale advisory), so the stale token is checked regardless of rc.
@@ -457,11 +527,13 @@ else
             continue
         fi
 
-        rm -f "$probe_err"
         # 0 = no High findings; 1..124 = High-finding COUNT (saturating).
         # Both mean the wrapper got past the freshness guard and actually ran
         # the detector, which is what this step asserts.
         note "probe exit $probe_rc — freshness guard passed, detector ran"
+        note_probe_posture REIFY_AUDIT_FRESHNESS_STRICT "$REIFY_AUDIT_FRESHNESS_POSTURE_PREFIX" "$probe_err"
+        note_probe_posture REIFY_AUDIT_PREDONE_WARN_ONLY "$PREDONE_POSTURE_PREFIX" "$probe_err"
+        rm -f "$probe_err"
         probe_ok=1
         break
     done
@@ -469,7 +541,7 @@ else
      The pre-done hook is wired in but is failing for an infrastructure reason
      (fused-memory MCP unreachable?). Every done-flip on reify
      will now be blocked until this is fixed — this needs a human now.
-     Reproduce: $WRAPPER --task $PROBE_TASK_ID --pre-done"
+     Reproduce: $(printf '%q ' "${probe_env[@]}")$WRAPPER --task $PROBE_TASK_ID --pre-done"
 fi
 
 if [ "$DRY_RUN" = "1" ]; then

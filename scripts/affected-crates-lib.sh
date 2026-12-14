@@ -209,7 +209,8 @@ _emit_affected() {
 # affected_crates <file>... — print the affected workspace crate set, one name
 # per line, sorted; or print the literal ALL if any C4/C5 condition fires; or
 # print NOTHING if every path is crate-unmappable-but-known (the non-crate
-# classes: inert docs/**, *.md, *.yaml/yml, gui/src/**, tests/infra/**).
+# classes: inert, as scripts/reify_path_attribution.py::_INERT_GLOBS defines it,
+# gui/src/**, tests/infra/**).
 # Always returns 0 so callers are safe under set -e and inside $() capture.
 #
 # THE EMPTY PRINT IS AN ANSWER, NOT A SHRUG (task 6268). Its meaning is exact:

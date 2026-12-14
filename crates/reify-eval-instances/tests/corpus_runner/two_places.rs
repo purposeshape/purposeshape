@@ -20,9 +20,8 @@
 //! whose evaluated cells all have a unit, or are unknowns: a cell with
 //! neither reads the root marker, which a sub has not, while an unknown
 //! reads its decision under its owner's `solves`. A cell is
-//! evaluated wherever it is written, under a guard or in a then-branch,
-//! except at or below an else branch or a match arm, which answers
-//! no-kind-supplied (θ₂, #10648). A path is counted unless it is the root
+//! evaluated wherever it is written: under a guard, or in any branch of a
+//! `where` block or a match. A path is counted unless it is the root
 //! itself, or its root answer is `cycle`, `limit` or `blocked`. An
 //! excluded path's answers are compared alone. The root's node and its
 //! `problem` are asked once beforehand with the holder's machinery: each
@@ -68,6 +67,7 @@ use reify_eval_source::{
 
 use crate::compile_step::entry_file;
 use crate::corpus_tree::{LoadedEntry, Problem};
+use crate::debug_mode::report_problems;
 use crate::declared_roots::{declared_roots, named_roots};
 use crate::evaluate_step::{demanded, path_rows};
 use crate::expectation::Form;
@@ -248,6 +248,7 @@ fn two_places(entry: &LoadedEntry) -> Option<(Checked, Vec<Problem>)> {
         };
         list.push(path.to_string());
     }
+    problems.extend(report_problems(&entry.id, &host.take_reports()));
     Some((checked, problems))
 }
 
@@ -278,15 +279,13 @@ fn rooted_here(definitions: &DefinitionList, root: &DefinitionName) -> bool {
 }
 
 /// Each member of `table` an instance evaluates, in table order: its own,
-/// and those of each group branch that is no alternative, at any depth.
+/// and those of each group branch, at any depth.
 fn evaluated_members(table: &MemberTable) -> Vec<&Member> {
     let mut members = Vec::new();
     for member in table {
         members.push(member);
-        for (at, branch) in member.branches.iter().enumerate() {
-            if !member.branch_is_alternative(at) {
-                members.extend(evaluated_members(branch));
-            }
+        for branch in &member.branches {
+            members.extend(evaluated_members(branch));
         }
     }
     members
@@ -387,9 +386,8 @@ fn is_counted(path: &InstancePath, answer: &Asked) -> bool {
 }
 
 /// A root is held only when every cell it evaluates has a unit or is an
-/// unknown: a guarded cell or one in a then-branch with neither reads the
-/// root marker, one in an else branch is not evaluated, and an unknown
-/// reads its decision.
+/// unknown: a guarded cell, or one in any branch of a `where` block, with
+/// neither reads the root marker, and an unknown reads its decision.
 #[test]
 fn a_root_with_an_evaluated_cell_of_no_unit_is_not_held() {
     let written = compile_entry(
@@ -408,7 +406,7 @@ fn a_root_with_an_evaluated_cell_of_no_unit_is_not_held() {
     };
     assert_eq!(
         [held("Guarded"), held("Then"), held("Else"), held("Unknown")],
-        [false, false, true, true]
+        [false, false, false, true]
     );
 }
 

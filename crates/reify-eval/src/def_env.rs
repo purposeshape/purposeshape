@@ -16,8 +16,9 @@
 //! prelude.
 //!
 //! The engine evaluates a loaded program as one module, its
-//! [`evaluation_module`]: eval walks `module.templates` index by index, so the
-//! program's user templates are that module's. [`EnvScope`] resolves exactly
+//! [`evaluation_module`]: eval walks `module.templates` index by index and
+//! elaborates `module.fields` in order, so the program's user templates and
+//! evaluated fields are that module's. [`EnvScope`] resolves exactly
 //! that module in the loaded program's own environment, with that module as
 //! its [`DefEnv::module`], and any other module in that module's own
 //! environment (I1).
@@ -183,22 +184,25 @@ impl<'p> DefEnv<'p> {
 
     /// The module the engine walks: the entry or, for the engine's loaded
     /// program, its evaluation module, which also holds the program's user
-    /// templates. Names resolve through the environment, never through this
-    /// module's lists.
+    /// templates and evaluated fields. Names resolve through the environment,
+    /// never through this module's lists.
     pub fn module(&self) -> &'p CompiledModule {
         self.module
     }
 }
 
 /// The module the engine evaluates for `program`: its entry, with the
-/// program's [`DefEnv::user_templates`] as its templates.
+/// program's [`DefEnv::user_templates`] as its templates and its
+/// [`CompiledProgram::evaluated_fields`] as its fields.
 pub fn evaluation_module(program: &CompiledProgram) -> CompiledModule {
     let templates = DefEnv::from_program(program)
         .user_templates()
         .cloned()
         .collect();
+    let fields = program.evaluated_fields().into_iter().cloned().collect();
     CompiledModule {
         templates,
+        fields,
         ..program.entry().clone()
     }
 }

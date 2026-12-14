@@ -1,0 +1,12 @@
+import nmod
+
+structure def Inner {
+    param k : Real = 1000.0
+}
+
+structure def Entry {
+    sub mine : Inner
+    let a = api(mine)
+    sub h = Holder(p: mine)
+    let g = h.got
+}

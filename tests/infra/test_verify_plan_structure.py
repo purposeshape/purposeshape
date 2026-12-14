@@ -493,33 +493,57 @@ class TestGuiSpecAllowlistAgreement(unittest.TestCase):
         self.assertEqual(runner_verdict(calls, pair), False, "the runner's token is one spec: a space rejects it")
 
 
-PSI_GATE_FAMILY = "REIFY_PSI_GATE_"
+ADMISSION_GATE_FAMILIES = ("REIFY_PSI_GATE_", "REIFY_COMPILE_GATE_")
 
 
-class TestPsiGateKnobParity(unittest.TestCase):
-    """Every REIFY_PSI_GATE_* value the orchestrator's verify_env pins equals verify's own default
-    for that knob, so the gate behaves the same with or without the orchestrator's env."""
+def raw_yaml_values(yaml_text: str, name: str) -> list[str]:
+    """The raw text after `name:` on every indented `name:` line of a yaml text."""
+    return re.findall(rf"^[ \t]+{re.escape(name)}:[ \t]*(.*)$", yaml_text, re.MULTILINE)
+
+
+class TestAdmissionGateKnobParity(unittest.TestCase):
+    """Every REIFY_PSI_GATE_* and REIFY_COMPILE_GATE_* value the orchestrator's verify_env pins equals
+    verify's own default for that knob, so each gate behaves the same with or without the
+    orchestrator's env; and every `@` value among them is double-quoted, so the yaml still loads."""
 
     @classmethod
     def setUpClass(cls):
-        cls.yaml = {
-            name: value
-            for name, value in verify_env_exports(ORCHESTRATOR_YAML).items() if name.startswith(PSI_GATE_FAMILY)
+        exports = verify_env_exports(ORCHESTRATOR_YAML)
+        cls.families = {
+            family: {name: value for name, value in exports.items() if name.startswith(family)}
+            for family in ADMISSION_GATE_FAMILIES
         }
+        cls.yaml_text = ORCHESTRATOR_YAML.read_text()
         outcome = the_clone().py(["--print-knobs"], query_env())
         if outcome.returncode != 0:
             raise AssertionError(f"premise: verify.py --print-knobs (exit {outcome.returncode})\n{outcome.stderr}")
         records = map(json.loads, outcome.stdout.splitlines())
         cls.knobs = {record["name"]: record for record in records}
 
-    def test_the_psi_gate_family_is_in_verify_env(self):
-        self.assertTrue(self.yaml, f"non-vacuity: {ORCHESTRATOR_YAML.name}'s verify_env pins a {PSI_GATE_FAMILY}* knob")
+    def test_each_admission_gate_family_is_in_verify_env(self):
+        for family, rows in self.families.items():
+            with self.subTest(family=family):
+                self.assertTrue(rows, f"non-vacuity: {ORCHESTRATOR_YAML.name}'s verify_env pins a {family}* knob")
 
-    def test_every_psi_gate_verify_env_row_matches_the_knob_default(self):
-        for name, value in self.yaml.items():
-            with self.subTest(knob=name):
-                self.assertIn(name, self.knobs, "verify.py --print-knobs reports the knob")
-                self.assertEqual(self.knobs[name]["default"], value)
+    def test_every_admission_gate_verify_env_row_matches_the_knob_default(self):
+        for rows in self.families.values():
+            for name, value in rows.items():
+                with self.subTest(knob=name):
+                    self.assertIn(name, self.knobs, "verify.py --print-knobs reports the knob")
+                    self.assertEqual(self.knobs[name]["default"], value)
+
+    def test_every_at_sign_value_is_double_quoted(self):
+        """A bare `@` starts a YAML ScannerError that makes the whole orchestrator config unloadable,
+        while verify_env_exports (like its awk copies) reads the bare form happily."""
+        for rows in self.families.values():
+            for name, value in rows.items():
+                if not value.startswith("@"):
+                    continue
+                with self.subTest(knob=name):
+                    raw = raw_yaml_values(self.yaml_text, name)
+                    self.assertTrue(raw, f"premise: {ORCHESTRATOR_YAML.name} has a `{name}:` line")
+                    for text in raw:
+                        self.assertTrue(text.startswith('"@'), f"`{name}: {text}` is not double-quoted")
 
 
 RELEASE_SKIP_PHASE = "release_skip_marker"
@@ -585,12 +609,13 @@ class TestReleaseDeltaDerivation(unittest.TestCase):
 
 @dataclass(frozen=True)
 class AdmissionGate:
-    """A gate verb, its pressure-file knobs, and the one line it prints when it bypasses a role
-    or fails open on a kernel lacking its cpu pressure file (cpu-admit.sh's verdicts)."""
+    """A gate verb, its pressure-file and cpu threshold knobs, and the one line it prints when it
+    bypasses a role or fails open on a kernel lacking its cpu pressure file (cpu-admit.sh's verdicts)."""
 
     action: str
     cpu_knob: str
     mem_knob: str
+    threshold_knob: str
     bypass: str
     fail_open: str
 
@@ -601,15 +626,69 @@ class AdmissionGate:
 ADMISSION_GATES = (
     AdmissionGate(
         "compile-gate", "REIFY_COMPILE_GATE_PROC_PATH", "REIFY_COMPILE_GATE_MEM_PROC_PATH",
+        "REIFY_COMPILE_GATE_THRESHOLD",
         "verify.sh: compile-gate bypass (role={role})",
         "verify.sh: WARNING — compile-gate fail-open — kernel lacks {cpu}",
     ),
     AdmissionGate(
         "psi-gate", "REIFY_PSI_GATE_PROC_PATH", "REIFY_PSI_GATE_MEM_PROC_PATH",
+        "REIFY_PSI_GATE_THRESHOLD",
         "verify.sh: PSI gate bypass (role={role}) — timestamp bumped",
         "verify.sh: WARNING — PSI gate disabled — kernel lacks {cpu}",
     ),
 )
+
+
+# dark-factory plans/load-throttle-harmonisation-prd.md §6.3 row 2, "not under one": a `0::` path
+# under no df-*.slice, so @own-slice falls back to the host file with one WARNING.
+NOT_UNDER_A_PROJECT_SLICE = "/user.slice/user-1000.slice/user@1000.service/app.slice/orchestrator-x.service"
+OWN_SLICE_WARNING = "verify.sh: WARNING — @own-slice: "
+
+
+class TestAdmissionGatesResolveTheOwnSlice(unittest.TestCase):
+    """Each admission gate's cpu pressure default is the @own-slice sentinel, which the gate hands to
+    cpu-admit.sh's resolver: outside a project slice it warns once and reads the host file, here
+    missing under REIFY_OWN_SLICE_FS_ROOT, so the gate then fails open naming that file.
+
+    A threshold above 100 means a gate that reads a real pressure file instead admits at once,
+    silently, rather than holding on the host's load."""
+
+    @classmethod
+    def setUpClass(cls):
+        scratch = tempfile.TemporaryDirectory(prefix="verify-plan-structure-own-slice-")
+        cls.addClassCleanup(scratch.cleanup)
+        cls.root = Path(scratch.name) / "root"
+        (cls.root / "proc" / "self").mkdir(parents=True)
+        (cls.root / "proc" / "self" / "cgroup").write_text(f"0::{NOT_UNDER_A_PROJECT_SLICE}\n")
+        clone = the_clone()
+
+        def run(gate):
+            env = base_env(
+                DF_VERIFY_ROLE="task",
+                REIFY_OWN_SLICE_FS_ROOT=str(cls.root),
+                REIFY_PSI_GATE_DISPATCH_FILE=str(Path(scratch.name) / f"dispatch-{gate.action}"),
+                **{
+                    gate.mem_knob: str(Path(scratch.name) / "missing-memory-pressure"),
+                    gate.threshold_knob: "101",
+                },
+            )
+            env.pop(gate.cpu_knob, None)
+            return gate, clone.py([gate.action], env)
+
+        with ThreadPoolExecutor(max_workers=CONCURRENT_READS) as pool:
+            cls.runs = dict(pool.map(run, ADMISSION_GATES))
+
+    def test_the_default_cpu_pressure_source_is_the_own_slice(self):
+        host = self.root / "proc" / "pressure" / "cpu"
+        for gate, outcome in self.runs.items():
+            with self.subTest(gate=gate.action):
+                self.assertEqual(outcome.returncode, 0, outcome.stderr)
+                lines = outcome.stderr.splitlines()
+                self.assertEqual(len(lines), 2, outcome.stderr)
+                warning, fail_open = lines
+                self.assertTrue(warning.startswith(OWN_SLICE_WARNING), warning)
+                self.assertTrue(warning.endswith(str(host)), warning)
+                self.assertEqual(fail_open, gate.fail_open.format(cpu=host))
 
 
 class TestAdmissionGatesPerRole(unittest.TestCase):

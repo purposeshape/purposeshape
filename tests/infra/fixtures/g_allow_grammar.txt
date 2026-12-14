@@ -1,0 +1,132 @@
+@@ -- The G-allow marker grammar, as cases both of its readers must agree on
+@@ -- (task 8812, S24 zeta): source_shape::g_allow_marker_for in
+@@ -- crates/reify-audit, through a unit test that include_str!s this file, and
+@@ -- scripts/audit-orphan-producers.sh, through
+@@ -- tests/infra/test_audit_orphan_producers_g_allow.py over a hermetic repo.
+@@ --
+@@ -- Every line that starts with `@@` is a directive, and nothing else is:
+@@ --   `@@ -- text`                  a comment; allowed only outside a case.
+@@ --   `@@ case NAME => EXPECTED`    opens a case. NAME is a Rust identifier;
+@@ --                                 EXPECTED is NONE, or the marker body.
+@@ --   `@@ decl`                     closes the case where the declaration sits.
+@@ --   `@@ trailing-whitespace`      inside a case, after its first line: asserts
+@@ --                                 the case line directly above it ends in
+@@ --                                 whitespace. Every case whose meaning rests
+@@ --                                 on trailing whitespace carries one, so an
+@@ --                                 editor that strips it reds both readers
+@@ --                                 instead of quietly turning the case into
+@@ --                                 a copy of another.
+@@ -- The lines between a case header and its `@@ decl`, minus directives, are
+@@ -- verbatim the lines directly above the declaration; blank lines and
+@@ -- trailing whitespace in them are significant. Blank lines outside a case
+@@ -- are ignored.
+@@ --
+@@ -- Coupling: crates/reify-audit include_str!s this file, but
+@@ -- scripts/affected-crates-lib.sh maps tests/infra/** to no crate, so a
+@@ -- change to this file alone runs only the Python half in a task-scoped
+@@ -- verify, and the Rust half first runs at the `--scope all` merge gate.
+@@ -- After editing it, run `cargo test -p reify-audit --lib source_shape`.
+
+@@ case plain_marker => reason
+// G-allow: reason
+@@ decl
+
+@@ case indented_marker => reason
+    // G-allow: reason
+@@ decl
+
+@@ case triple_slash_marker => reason
+/// G-allow: reason
+@@ decl
+
+@@ case inner_doc_marker => NONE
+//! G-allow: reason
+@@ decl
+
+@@ case four_slash_marker => NONE
+//// G-allow: reason
+@@ decl
+
+@@ case marker_above_inline => reason
+// G-allow: reason
+#[inline]
+@@ decl
+
+@@ case marker_above_doc_and_attr => reason
+// G-allow: reason
+/// Docs.
+/// More docs.
+#[must_use]
+@@ decl
+
+@@ case trailing_marker_after_attr => NONE
+#[allow(dead_code)] // G-allow: test-only analytic ground-truth closed form; KGQ wiring into body_mass_props landed via #3829 (done) + #4237 dynamics_ops seam (done); fn is permanent test-only helper, zero production callers by design
+@@ decl
+
+@@ case own_line_marker_above_attr => test-only analytic ground-truth closed form; KGQ wiring into body_mass_props landed via #3829 (done) and #4237 (done, the dynamics_ops seam); fn is permanent test-only helper, zero production callers by design
+// G-allow: test-only analytic ground-truth closed form; KGQ wiring into body_mass_props landed via #3829 (done) and #4237 (done, the dynamics_ops seam); fn is permanent test-only helper, zero production callers by design
+#[allow(dead_code)]
+@@ decl
+
+@@ case trailing_marker_after_code => NONE
+const X: u32 = 1; // G-allow: reason
+@@ decl
+
+@@ case marker_beyond_blank => NONE
+// G-allow: reason
+
+@@ decl
+
+@@ case marker_beyond_code => NONE
+// G-allow: reason
+const X: u32 = 1;
+@@ decl
+
+@@ case empty_body => NONE
+// G-allow:
+@@ decl
+
+@@ case blank_body => NONE
+// G-allow:   
+@@ trailing-whitespace
+@@ decl
+
+@@ case dash_body => -
+// G-allow: -
+@@ decl
+
+@@ case trailing_whitespace_trimmed => reason
+// G-allow: reason   
+@@ trailing-whitespace
+@@ decl
+
+@@ case no_space_marker => x
+//G-allow:x
+@@ decl
+
+@@ case doc_prose_mention => NONE
+/// Carries a `// G-allow:` marker when it has no caller.
+@@ decl
+
+@@ case block_comment_marker => NONE
+/* G-allow: r */
+@@ decl
+
+@@ case nearest_marker_wins => near
+// G-allow: far
+#[inline]
+// G-allow: near
+@@ decl
+
+@@ case marker_above_inner_attr => NONE
+// G-allow: r
+#![allow(x)]
+@@ decl
+
+@@ case marker_above_attr_continuation => NONE
+// G-allow: r
+#[cfg_attr(
+    feature = "x",
+    allow(dead_code)
+)]
+@@ decl

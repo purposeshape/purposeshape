@@ -1,0 +1,8 @@
+import nmod
+
+structure def Entry {
+    sub u : Use
+    let v = u.v
+    sub q : Pad
+    let w = q.(Tr::f)()
+}

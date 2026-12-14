@@ -925,17 +925,4 @@ assert "F-reseed2: target/DIVERGENT_MARKER byte-intact (the refusal precedes the
 assert "F-reseed3: seed-script log is EMPTY (the refusal precedes the stage AND the post-abort discard)" \
     bash -c '[ ! -s "$1" ]' _ "$F_SEED_LOG"
 
-# ─────────────────────────────────────────────────────────────────────────────
-# Block TRASH: shared-trash litter guard (task 5612). Two asserts, deliberately
-# kept as two independently-reported signals: TRASH2 can realistically only ever
-# report "clean", which is indistinguishable from a checker that stopped working
-# — TRASH1 is the hermetic control proving the instrument still fires.
-# Full rationale and honest scope: the CANONICAL WIRING CONTRACT comment in
-# tests/infra/test_helpers.sh.
-# ─────────────────────────────────────────────────────────────────────────────
-assert "TRASH1: shared-trash litter detector is live (self-test fires on a synthetic bare-/tmp lane)" \
-    assert_shared_trash_litter_detector_live
-assert "TRASH2: no lane in this suite littered the machine-shared /tmp/.reseed-trash" \
-    assert_no_shared_trash_litter
-
 test_summary

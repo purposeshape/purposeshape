@@ -118,3 +118,20 @@ fn kernel_failure_and_contract_violation_render_distinct_classes() {
         "the error class must survive into the user text"
     );
 }
+
+#[test]
+fn cancelled_displays_as_a_cancellation() {
+    let text = GeometryError::Cancelled.to_string();
+    assert!(
+        text.contains("cancel"),
+        "a cancelled op must say so, got {text:?}"
+    );
+}
+
+#[test]
+fn a_cancel_is_handed_back_not_split_off_as_a_kernel_fault() {
+    assert!(matches!(
+        KernelFault::try_from(GeometryError::Cancelled),
+        Err(GeometryError::Cancelled)
+    ));
+}

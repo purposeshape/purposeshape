@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 description = "OpenCASCADE geometry kernel implementation"
 build = "build.rs"
+autotests = false
 
 [dependencies]
 workspace-feature-union.workspace = true
@@ -47,3 +48,24 @@ reify-test-support.workspace = true
 serde_json = { workspace = true }
 # Used by tests/harness_occt/kernel_projector.rs (KernelProjector over OcctKernelHandle).
 reify-mesh-morph.workspace = true
+
+# Test targets are declared, not discovered (autotests = false): docs/contributor/harness-layout-contract.md
+[[test]]
+name = "harness_occt"
+path = "tests/harness_occt/main.rs"
+
+[[test]]
+name = "harness_occt_boolean"
+path = "tests/harness_occt_boolean/main.rs"
+
+[[test]]
+name = "harness_occt_kernel"
+path = "tests/harness_occt_kernel/main.rs"
+
+[[test]]
+name = "harness_occt_measurement"
+path = "tests/harness_occt_measurement/main.rs"
+
+[[test]]
+name = "harness_step_export"
+path = "tests/harness_step_export/main.rs"

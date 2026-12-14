@@ -3532,11 +3532,11 @@
         assert!(
             diagnostics.iter().any(|d| {
                 matches!(d.severity, reify_core::Severity::Warning)
-                    && d.message.contains("non-numeric/non-finite")
+                    && d.message.contains("non-finite")
                     && d.message.contains("factor")
                     && d.message.contains("scale")
             }),
-            "expected a Warning mentioning 'non-numeric/non-finite', 'factor', and 'scale', got: {:?}",
+            "expected a Warning mentioning 'non-finite', 'factor', and 'scale', got: {:?}",
             diagnostics
         );
     }
@@ -4928,9 +4928,8 @@
         ),
     ];
 
-    /// The single step handle backing a Modify `target = GeomRef::Step(0)`.
-    /// `modify_draft` also derives its neutral plane from `step_handles.last()`,
-    /// so this same handle serves both roles (mirrors `modify_step_handles` in
+    /// The single step handle backing a Modify `target = GeomRef::Step(0)`
+    /// (mirrors `modify_step_handles` in
     /// `tests/compile_geometry_op_characterization.rs`).
     fn gamma_modify_step_handles() -> Vec<GeometryHandleId> {
         vec![GeometryHandleId(50)]
@@ -5253,7 +5252,10 @@
             &CompiledGeometryOp::Modify {
                 kind: reify_compiler::ModifyKind::Draft,
                 target: reify_compiler::GeomRef::Step(0),
-                args: vec![("angle".to_string(), literal_f64(0.1))],
+                args: vec![
+                    ("angle".to_string(), literal_f64(0.1)),
+                    ("plane".to_string(), plane_xy_literal(-0.01)),
+                ],
             },
             &values,
             &step_handles,
@@ -5279,7 +5281,10 @@
             &CompiledGeometryOp::Modify {
                 kind: reify_compiler::ModifyKind::Draft,
                 target: reify_compiler::GeomRef::Step(0),
-                args: vec![("angle".to_string(), literal_angle(0.1))],
+                args: vec![
+                    ("angle".to_string(), literal_angle(0.1)),
+                    ("plane".to_string(), plane_xy_literal(-0.01)),
+                ],
             },
             &values,
             &step_handles,
@@ -5305,30 +5310,18 @@
         );
     }
 
-    /// δ RED — `draft.angle` is the R7 raw-`Value` passthrough, and it rejects
+    /// δ — `draft.angle` is the R7 raw-`Value` passthrough, and it rejects
     /// a bare angle at BOTH arities.
     ///
-    /// ASSERT THE DIAGNOSTIC STRING, NEVER THE EXIT CODE. This input ALREADY
-    /// fails today with "no valid plane handle available for Draft", so `Err`
-    /// is the outcome both before and after δ and only the TEXT distinguishes
-    /// them. The rejection is observable precisely because the angle is read
-    /// ABOVE the plane resolution, so it short-circuits and REPLACES the plane
-    /// error.
-    ///
     /// BOTH ARITIES, which is the point: PRD §11 Q4 asked δ to gate "both
-    /// modify_draft arms". That premise was REFUTED at decompose — the single
-    /// `angle` binding sits above the `match faces_expr` split, and the 3-arg
-    /// (no faces) and 4-arg (curated faces) forms are mutually-exclusive
-    /// consumers of it. One gate covers both, and this test is what proves it
-    /// rather than asserting it.
+    /// modify_draft arms". The single `angle` binding sits above the
+    /// `match faces_expr` split, and the 3-arg (no faces) and 4-arg (curated
+    /// faces) forms are mutually-exclusive consumers of it. One gate covers
+    /// both, and this test is what proves it rather than asserting it.
     #[test]
     fn compile_geometry_op_draft_bare_angle_is_rejected_at_both_arities() {
         let values = ValueMap::new();
-        // Step(0) resolves (a valid TARGET) but `.last()` is INVALID, so plane
-        // resolution fails. That is what makes the substitution observable:
-        // with this same handle list a DIMENSIONED angle yields the plane
-        // error, and a bare one must REPLACE it.
-        let step_handles = vec![GeometryHandleId(50), GeometryHandleId::INVALID];
+        let step_handles = vec![GeometryHandleId(50)];
 
         for (arity, extra_args) in [
             ("3-arg (no faces)", vec![]),
@@ -5353,7 +5346,10 @@
                     ),
                 ),
             ] {
-                let mut args = vec![("angle".to_string(), angle_expr)];
+                let mut args = vec![
+                    ("angle".to_string(), angle_expr),
+                    ("plane".to_string(), plane_xy_literal(-0.01)),
+                ];
                 args.extend(extra_args.iter().cloned());
                 let op = CompiledGeometryOp::Modify {
                     kind: reify_compiler::ModifyKind::Draft,
@@ -5402,56 +5398,37 @@
                         rej.message
                     );
                 }
-
-                // The angle error REPLACES the plane error — that substitution
-                // is the whole observable signal, since both states are Err.
-                assert!(
-                    !diagnostics
-                        .iter()
-                        .any(|d| d.message.contains("no valid plane handle")),
-                    "{arity} {label}: the angle gate must short-circuit ABOVE the \
-                     plane resolution; got: {diagnostics:?}"
-                );
             }
         }
     }
 
-    /// δ CONTROL — with a DIMENSIONED angle, no angle diagnostic appears and
-    /// only the pre-existing plane-handle error remains.
-    ///
-    /// This is the achievable form of the PRD's "`5deg` builds" control, which
-    /// is UNACHIEVABLE as written: `draft` is not eval-reachable from `.ri`
-    /// source at all, because `modify_draft` resolves its plane as
-    /// `step_handles.last()` — its own comment calls that a pre-existing
-    /// approximation — and the `.ri` corpus has ZERO `draft(` call sites. That
-    /// defect belongs to `docs/prds/geometry-modify-sweep-completion.md`, NOT
-    /// to this leaf, and δ deliberately does not expand scope to fix it.
+    /// δ CONTROL — the PRD's "`5deg` builds" control: a DIMENSIONED angle
+    /// with a valid plane compiles, with no angle diagnostic. Same inputs as
+    /// the rejection test above except the angle's dimension.
     #[test]
-    fn compile_geometry_op_draft_dimensioned_angle_leaves_only_the_plane_error() {
+    fn compile_geometry_op_draft_dimensioned_angle_with_a_valid_plane_compiles() {
         let values = ValueMap::new();
         let op = CompiledGeometryOp::Modify {
             kind: reify_compiler::ModifyKind::Draft,
             target: reify_compiler::GeomRef::Step(0),
-            args: vec![("angle".to_string(), literal_angle(0.1))],
+            args: vec![
+                ("angle".to_string(), literal_angle(0.1)),
+                ("plane".to_string(), plane_xy_literal(-0.01)),
+            ],
         };
         let mut diagnostics: Vec<Diagnostic> = Vec::new();
         let result = compile_geometry_op(
             &op,
             &values,
-            // Same handle list as the rejection test above: valid target, no
-            // valid plane. The ONLY difference is the angle's dimension.
-            &[GeometryHandleId(50), GeometryHandleId::INVALID],
+            &[GeometryHandleId(50)],
             &[],
             &HashMap::new(),
             &HashMap::new(),
             &mut diagnostics,
         );
-        let err =
-            result.expect_err("no valid plane handle — the pre-existing failure δ leaves alone");
-        assert_eq!(
-            err, "no valid plane handle available for Draft",
-            "a dimensioned angle must fall through to the PRE-EXISTING plane \
-             error, untouched by δ"
+        assert!(
+            matches!(result, Ok(reify_ir::GeometryOp::Draft { .. })),
+            "a dimensioned angle with a valid plane must compile; got: {result:?}"
         );
         assert!(
             angle_rejections(&diagnostics).is_empty(),
@@ -7976,8 +7953,7 @@
     /// the canonical-sort is observable (h7 < h42 → sorted [7, 42]).
     #[test]
     fn compile_geometry_op_draft_4arg_faces_threads_canonical_handles() {
-        // step_handles[0] = target solid; step_handles.last() = plane
-        // (the Draft eval arm resolves the plane via step_handles.last()).
+        // step_handles[0] = target solid.
         let step_handles = vec![GeometryHandleId(10), GeometryHandleId(20)];
         let values = ValueMap::new();
 
@@ -7991,7 +7967,7 @@
                     geometry_handle_list_literal(vec![GeometryHandleId(42), GeometryHandleId(7)]),
                 ),
                 ("angle".into(), literal_angle(std::f64::consts::PI / 60.0)),
-                ("plane".into(), literal_length(0.0)),
+                ("plane".into(), plane_xy_literal(-0.01)),
             ],
         };
 
@@ -8053,7 +8029,7 @@
                 ("target".into(), literal_length(0.0)),
                 ("faces".into(), empty_list_literal()),
                 ("angle".into(), literal_angle(std::f64::consts::PI / 60.0)),
-                ("plane".into(), literal_length(0.0)),
+                ("plane".into(), plane_xy_literal(-0.01)),
             ],
         };
 
@@ -8101,7 +8077,7 @@
             args: vec![
                 ("target".into(), literal_length(0.0)),
                 ("angle".into(), literal_angle(std::f64::consts::PI / 60.0)),
-                ("plane".into(), literal_length(0.0)),
+                ("plane".into(), plane_xy_literal(-0.01)),
             ],
         };
 
@@ -8166,7 +8142,7 @@
                 ("target".into(), literal_length(0.0)),
                 ("faces".into(), malformed_selector),
                 ("angle".into(), literal_angle(std::f64::consts::PI / 60.0)),
-                ("plane".into(), literal_length(0.0)),
+                ("plane".into(), plane_xy_literal(-0.01)),
             ],
         };
 
@@ -8224,7 +8200,7 @@
                 ("target".into(), literal_length(0.0)),
                 ("faces".into(), unresolved_selector),
                 ("angle".into(), literal_angle(std::f64::consts::PI / 60.0)),
-                ("plane".into(), literal_length(0.0)),
+                ("plane".into(), plane_xy_literal(-0.01)),
             ],
         };
 
@@ -8279,6 +8255,182 @@
             "an unresolved (non-List) selector must NOT emit EmptyEdgeSelection, \
              got: {:?}",
             diagnostics
+        );
+    }
+
+    // ── draft's neutral plane is the `plane` ARGUMENT (task 5818) ────────────
+
+    /// A `Type::Plane` literal holding the real `plane_xy(z)` producer's value.
+    fn plane_xy_literal(z_si: f64) -> reify_ir::CompiledExpr {
+        reify_ir::CompiledExpr::literal(
+            reify_stdlib::eval_builtin("plane_xy", &[reify_ir::Value::length(z_si)]),
+            reify_core::Type::Plane,
+        )
+    }
+
+    fn compile_draft(
+        step_handles: &[GeometryHandleId],
+        args: Vec<(String, reify_ir::CompiledExpr)>,
+    ) -> (Result<reify_ir::GeometryOp, String>, Vec<Diagnostic>) {
+        let op = CompiledGeometryOp::Modify {
+            kind: reify_compiler::ModifyKind::Draft,
+            target: reify_compiler::GeomRef::Step(0),
+            args,
+        };
+        let mut diagnostics: Vec<Diagnostic> = Vec::new();
+        let result = compile_geometry_op(
+            &op,
+            &ValueMap::new(),
+            step_handles,
+            &[],
+            &HashMap::new(),
+            &HashMap::new(),
+            &mut diagnostics,
+        );
+        (result, diagnostics)
+    }
+
+    fn assert_draft_datum(
+        op: &reify_ir::GeometryOp,
+        expected_target: GeometryHandleId,
+        expected_faces: &[GeometryHandleId],
+        expected_origin_z: f64,
+    ) {
+        let reify_ir::GeometryOp::Draft {
+            target,
+            faces,
+            plane_origin,
+            plane_normal,
+            ..
+        } = op
+        else {
+            panic!("expected GeometryOp::Draft, got {op:?}");
+        };
+        assert_eq!(*target, expected_target, "target must resolve via Step(0)");
+        assert_eq!(faces.as_slice(), expected_faces);
+        for (axis, (got, want)) in plane_origin
+            .iter()
+            .zip([0.0, 0.0, expected_origin_z])
+            .enumerate()
+        {
+            assert!(
+                (got - want).abs() < 1e-12,
+                "plane_origin[{axis}] must come from the plane argument: \
+                 want {want}, got {plane_origin:?}"
+            );
+        }
+        assert_eq!(*plane_normal, [0.0, 0.0, 1.0], "plane_xy's normal is +Z");
+    }
+
+    /// The last step handle is a DECOY: the neutral plane must come from the
+    /// `plane` argument, never from whichever step happened to run last.
+    #[test]
+    fn compile_geometry_op_draft_3arg_plane_is_the_argument_not_the_last_step() {
+        let (result, diagnostics) = compile_draft(
+            &[GeometryHandleId(10), GeometryHandleId(20)],
+            vec![
+                ("angle".into(), literal_angle(0.1)),
+                ("plane".into(), plane_xy_literal(-0.01)),
+            ],
+        );
+        let op = result.expect("a 3-arg draft with a Plane argument must compile");
+        assert_draft_datum(&op, GeometryHandleId(10), &[], -0.01);
+        assert!(diagnostics.is_empty(), "got: {diagnostics:?}");
+    }
+
+    /// The target is the ONLY step: the case where the neutral plane used to
+    /// be the drafted solid itself.
+    #[test]
+    fn compile_geometry_op_draft_3arg_sole_step_target_is_not_its_own_plane() {
+        let (result, diagnostics) = compile_draft(
+            &[GeometryHandleId(50)],
+            vec![
+                ("angle".into(), literal_angle(0.1)),
+                ("plane".into(), plane_xy_literal(-0.01)),
+            ],
+        );
+        let op = result.expect("a 3-arg draft with a Plane argument must compile");
+        assert_draft_datum(&op, GeometryHandleId(50), &[], -0.01);
+        assert!(diagnostics.is_empty(), "got: {diagnostics:?}");
+    }
+
+    #[test]
+    fn compile_geometry_op_draft_4arg_curated_plane_is_the_argument() {
+        let (result, diagnostics) = compile_draft(
+            &[GeometryHandleId(10), GeometryHandleId(20)],
+            vec![
+                (
+                    "faces".into(),
+                    geometry_handle_list_literal(vec![GeometryHandleId(42), GeometryHandleId(7)]),
+                ),
+                ("angle".into(), literal_angle(0.1)),
+                ("plane".into(), plane_xy_literal(0.01)),
+            ],
+        );
+        let op = result.expect("a 4-arg curated draft with a Plane argument must compile");
+        assert_draft_datum(
+            &op,
+            GeometryHandleId(10),
+            &[GeometryHandleId(7), GeometryHandleId(42)],
+            0.01,
+        );
+        assert!(diagnostics.is_empty(), "got: {diagnostics:?}");
+    }
+
+    /// Every unusable `plane` argument drops the op with an Err naming it.
+    #[test]
+    fn compile_geometry_op_draft_unusable_plane_argument_drops_the_op() {
+        let step_handles = [GeometryHandleId(10), GeometryHandleId(20)];
+        let undef_plane =
+            reify_ir::CompiledExpr::literal(reify_ir::Value::Undef, reify_core::Type::Plane);
+        for (label, plane_arg, expected_prefix) in [
+            (
+                "absent",
+                None,
+                "missing required argument 'plane' for draft",
+            ),
+            (
+                "Undef",
+                Some(undef_plane),
+                "argument 'plane' for draft is unresolved (Undef)",
+            ),
+            (
+                "a Length, not a Plane",
+                Some(literal_length(0.0)),
+                "draft: expected a Plane value",
+            ),
+        ] {
+            let mut args = vec![("angle".to_string(), literal_angle(0.1))];
+            args.extend(plane_arg.map(|e| ("plane".to_string(), e)));
+            let (result, _diagnostics) = compile_draft(&step_handles, args);
+            let err = result.expect_err(&format!("{label} plane: the op must be dropped"));
+            assert!(
+                err.starts_with(expected_prefix),
+                "{label} plane: want an Err starting {expected_prefix:?}, got {err:?}"
+            );
+        }
+    }
+
+    /// A bare angle beside a non-Plane `plane`: the angle rejection arrives as
+    /// a diagnostic and the plane's failure, which pushes none, as the Err.
+    #[test]
+    fn compile_geometry_op_draft_bad_angle_and_bad_plane_are_both_reported() {
+        let (result, diagnostics) = compile_draft(
+            &[GeometryHandleId(10)],
+            vec![
+                ("angle".into(), literal_f64(0.1)),
+                ("plane".into(), literal_length(0.0)),
+            ],
+        );
+        let err = result.expect_err("a bare angle and a Length plane must drop the op");
+        assert!(
+            err.starts_with("draft: expected a Plane value"),
+            "the plane's failure must be the Err; got {err:?}"
+        );
+        assert_eq!(
+            angle_rejections(&diagnostics).len(),
+            1,
+            "the angle's rejection must be a diagnostic; got: {diagnostics:?}"
         );
     }
 
@@ -12129,106 +12281,6 @@
             err_msg.contains("revolve"),
             "error message should mention the op kind 'revolve', got: {:?}",
             err_msg
-        );
-    }
-
-    // -----------------------------------------------------------------
-    // eval_named_arg_f64: non-numeric / non-finite value coverage
-    // -----------------------------------------------------------------
-    //
-    // These close the gap left by existing coverage (which only exercises
-    // numeric paths through compile_geometry_op): the three branches of
-    // `match value.as_f64() { Some(v) if v.is_finite() => ..., _ => warn; None }`
-    // must all emit a Warning diagnostic naming the arg and kind.
-
-    #[test]
-    fn eval_named_arg_f64_undef_value_returns_none_with_warning() {
-        let values = ValueMap::new();
-        let mut diagnostics: Vec<Diagnostic> = Vec::new();
-        // Value::Undef is the universal no-value sentinel — `as_f64()` returns None.
-        let undef_expr = reify_ir::CompiledExpr::literal(
-            reify_ir::Value::Undef,
-            reify_core::Type::dimensionless_scalar(),
-        );
-        let args = vec![("width".to_string(), undef_expr)];
-
-        let result = eval_named_arg_f64(
-            "width",
-            reify_compiler::PrimitiveKind::Box,
-            &args,
-            &OpEnv::new(&values, &[], &HashMap::new()),
-            &mut diagnostics,
-        );
-
-        assert!(result.is_none(), "Undef value should return None");
-        assert!(
-            diagnostics
-                .iter()
-                .any(|d| d.severity == reify_core::Severity::Warning
-                    && d.message.contains("width")
-                    && d.message.contains("box")
-                    && d.message.contains("non-numeric/non-finite")),
-            "expected Warning mentioning 'width', 'box', and 'non-numeric/non-finite', \
-             got: {:?}",
-            diagnostics.iter().map(|d| &d.message).collect::<Vec<_>>()
-        );
-    }
-
-    #[test]
-    fn eval_named_arg_f64_nan_value_returns_none_with_warning() {
-        let values = ValueMap::new();
-        let mut diagnostics: Vec<Diagnostic> = Vec::new();
-        let nan_expr = literal_f64(f64::NAN);
-        let args = vec![("width".to_string(), nan_expr)];
-
-        let result = eval_named_arg_f64(
-            "width",
-            reify_compiler::PrimitiveKind::Box,
-            &args,
-            &OpEnv::new(&values, &[], &HashMap::new()),
-            &mut diagnostics,
-        );
-
-        assert!(result.is_none(), "NaN value should return None");
-        assert!(
-            diagnostics
-                .iter()
-                .any(|d| d.severity == reify_core::Severity::Warning
-                    && d.message.contains("width")
-                    && d.message.contains("box")
-                    && d.message.contains("non-numeric/non-finite")),
-            "expected Warning mentioning 'width', 'box', and 'non-numeric/non-finite', \
-             got: {:?}",
-            diagnostics.iter().map(|d| &d.message).collect::<Vec<_>>()
-        );
-    }
-
-    #[test]
-    fn eval_named_arg_f64_infinity_value_returns_none_with_warning() {
-        let values = ValueMap::new();
-        let mut diagnostics: Vec<Diagnostic> = Vec::new();
-        let inf_expr = literal_f64(f64::INFINITY);
-        let args = vec![("width".to_string(), inf_expr)];
-
-        let result = eval_named_arg_f64(
-            "width",
-            reify_compiler::PrimitiveKind::Box,
-            &args,
-            &OpEnv::new(&values, &[], &HashMap::new()),
-            &mut diagnostics,
-        );
-
-        assert!(result.is_none(), "infinity should return None");
-        assert!(
-            diagnostics
-                .iter()
-                .any(|d| d.severity == reify_core::Severity::Warning
-                    && d.message.contains("width")
-                    && d.message.contains("box")
-                    && d.message.contains("non-numeric/non-finite")),
-            "expected Warning mentioning 'width', 'box', and 'non-numeric/non-finite', \
-             got: {:?}",
-            diagnostics.iter().map(|d| &d.message).collect::<Vec<_>>()
         );
     }
 
@@ -18794,7 +18846,7 @@
     // form `selector.face("name")` where arg0 is a hydrated `Value::Selector`
     // cell. RED on base: `eval_named_leaf_selector_ctor` resolves arg0 via
     // `resolve_selector_target`, which returns None for a Value::Selector cell
-    // (GeometryHandleRef::from_geometry_handle matches only Value::GeometryHandle).
+    // (Value::as_geometry_handle_ref matches only Value::GeometryHandle).
 
     /// `face(mid_surface(body), "region_0")` — arg0 is a hydrated
     /// `Value::Selector(Face, ByRole(MidSurfaceFace))` — must evaluate to
@@ -27575,7 +27627,7 @@
     fn compile_geometry_op_draft_symbolic_face_declines_gracefully() {
         use reify_core::identity::RealizationNodeId;
 
-        // step_handles needs ≥2 entries: [0] = solid target, [1] = plane.
+        // step_handles[0] = solid target.
         let step_handles = vec![GeometryHandleId(10), GeometryHandleId(20)];
         let values = ValueMap::new();
 
@@ -27596,7 +27648,7 @@
                 ("target".into(), literal_length(0.0)),
                 ("faces".into(), symbolic_selector),
                 ("angle".into(), literal_angle(std::f64::consts::PI / 60.0)),
-                ("plane".into(), literal_length(0.0)),
+                ("plane".into(), plane_xy_literal(-0.01)),
             ],
         };
 

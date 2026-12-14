@@ -1,0 +1,12 @@
+module nmod
+
+structure def Inner {
+    param k : Real = 10.0
+}
+
+pub fn api(x: Inner) -> Real { x.k * 2.0 }
+
+pub structure def Holder {
+    param p : Inner
+    let got = p.k
+}

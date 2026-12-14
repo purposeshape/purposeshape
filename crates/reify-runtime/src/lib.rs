@@ -1,7 +1,4 @@
 pub mod commitment;
-pub mod warm_startable_assert;
-
-pub use warm_startable_assert::assert_warm_startable_coextensive;
 
 use std::collections::HashSet;
 
