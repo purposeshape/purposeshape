@@ -78,8 +78,8 @@ pub fn desugar_determinacy_intrinsic(
     };
     if !is_purpose_param(param_name) {
         return arg_error(format!(
-            "`{}` argument `{}` is not a registered purpose parameter; \
-             pass the purpose's entity-reference parameter directly",
+            "`{}` argument `{}` is not one of the purpose's entity-reference \
+             parameters; pass one directly",
             name, param_name
         ));
     }
