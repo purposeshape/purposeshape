@@ -5,6 +5,8 @@ use std::fmt;
 
 use serde::Deserialize;
 
+use crate::plan::Plan;
+
 /// A task id: the task that builds a word.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize)]
 #[serde(transparent)]
@@ -18,8 +20,8 @@ impl fmt::Display for Owner {
 
 /// One row per word: the variant, the word as an entry spells it, and its
 /// owner, a `leaf` of docs/prds/instances-on-the-core.md or a `task` outside
-/// it. The enum, `Need::ALL`, `word`, `owner` and `owned_by_this_prd` are all
-/// made from it.
+/// every plan sharing the corpus. The enum, `Need::ALL`, `word`, `owner` and
+/// `owning_plan` are all made from it.
 macro_rules! vocabulary {
     ($($need:ident = $word:literal, $kind:ident $owner:literal;)*) => {
         /// A word of the vocabulary. An entry spelling any other word fails
@@ -45,23 +47,29 @@ macro_rules! vocabulary {
                 }
             }
 
+            /// The plan a leaf of which builds the word; `None` for a task
+            /// outside every plan sharing the corpus.
+            pub fn owning_plan(self) -> Option<Plan> {
+                match self {
+                    $(Need::$need => owning_plan!($kind),)*
+                }
+            }
+
             /// Whether a leaf of this PRD builds the word.
             pub fn owned_by_this_prd(self) -> bool {
-                match self {
-                    $(Need::$need => owned_by_this_prd!($kind),)*
-                }
+                self.owning_plan() == Some(Plan::Instance)
             }
         }
     };
 }
 
 /// The ownership column of one `vocabulary!` row.
-macro_rules! owned_by_this_prd {
+macro_rules! owning_plan {
     (leaf) => {
-        true
+        Some(Plan::Instance)
     };
     (task) => {
-        false
+        None
     };
 }
 

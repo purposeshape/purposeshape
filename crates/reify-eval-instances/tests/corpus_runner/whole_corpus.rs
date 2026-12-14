@@ -8,8 +8,46 @@ use crate::corpus_tree::{self, Problem};
 use crate::needs::Need;
 use crate::plan::Plan;
 
-#[test]
-fn every_word_this_prd_builds_is_built() {
+/// A problem for each word a leaf of `plan` builds that `built` does not
+/// list.
+pub fn unlisted_words(plan: Plan, built: &Built) -> Vec<Problem> {
+    Need::ALL
+        .iter()
+        .filter(|need| need.owning_plan() == Some(plan) && !built.contains(**need))
+        .map(|need| {
+            Problem::new(
+                corpus_tree::BUILT,
+                format!(
+                    "`{need}` is built by {}, a leaf of {plan}, and is not listed",
+                    need.owner()
+                ),
+            )
+        })
+        .collect()
+}
+
+/// A problem for each word `built` lists that a task outside every plan
+/// sharing the corpus builds.
+pub fn words_listed_outside_the_plans(built: &Built) -> Vec<Problem> {
+    Need::ALL
+        .iter()
+        .filter(|need| need.owning_plan().is_none() && built.contains(**need))
+        .map(|need| {
+            Problem::new(
+                corpus_tree::BUILT,
+                format!(
+                    "`{need}` is built by {}, a task outside every plan sharing the corpus, \
+                     and is listed: a word is listed only once its vocabulary row names the \
+                     plan whose leaf builds it",
+                    need.owner()
+                ),
+            )
+        })
+        .collect()
+}
+
+/// The problems of the committed `built.toml`, then those `check` finds in it.
+fn committed_built_problems(check: impl FnOnce(&Built) -> Vec<Problem>) -> Vec<Problem> {
     let root = corpus_tree::corpus_root();
     let mut problems = Vec::new();
     let (built, found) = Built::parse(&corpus_tree::bookkeeping_text(
@@ -18,26 +56,11 @@ fn every_word_this_prd_builds_is_built() {
         &mut problems,
     ));
     problems.extend(found);
-    for &need in Need::ALL {
-        match (need.owned_by_this_prd(), built.contains(need)) {
-            (true, false) => problems.push(Problem::new(
-                corpus_tree::BUILT,
-                format!(
-                    "`{need}` is built by {}, a leaf of this PRD, and is not listed",
-                    need.owner()
-                ),
-            )),
-            (false, true) => problems.push(Problem::new(
-                corpus_tree::BUILT,
-                format!(
-                    "`{need}` is built by {}, outside this PRD, and is listed",
-                    need.owner()
-                ),
-            )),
-            _ => {}
-        }
-    }
+    problems.extend(check(&built));
+    problems
+}
 
+fn assert_no_word_problems(problems: &[Problem]) {
     let listed: Vec<String> = problems.iter().map(ToString::to_string).collect();
     assert!(
         problems.is_empty(),
@@ -45,6 +68,18 @@ fn every_word_this_prd_builds_is_built() {
         problems.len(),
         listed.join("\n")
     );
+}
+
+#[test]
+fn every_word_the_instance_plan_builds_is_built() {
+    assert_no_word_problems(&committed_built_problems(|built| {
+        unlisted_words(Plan::Instance, built)
+    }));
+}
+
+#[test]
+fn no_word_of_a_task_outside_the_plans_is_built() {
+    assert_no_word_problems(&committed_built_problems(words_listed_outside_the_plans));
 }
 
 /// A problem for each entry `plan` disputes, naming the escalation that
