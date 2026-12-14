@@ -16,15 +16,16 @@ use crate::cfg::{CfgSet, import_cfg_satisfied};
 use crate::compile_builder::pre_pass::{ExpectedPathOrigin, attach_module_path_diag};
 use crate::re_exports::ReExports;
 
-/// Resolves a user import's dot-path to its file under `project_root`.
+/// Maps a non-std dotted path to `<root>/<segments>.ri`, or failing that to
+/// `<root>/<segments>/mod.ri`; refuses std-rooted paths (`std`, `std.*`).
 ///
-/// Dots become path separators, and `<path>.ri` is tried before
-/// `<path>/mod.ri`. A std-rooted path (`std`, `std.*`) is refused: std
-/// modules come from the embedded stdlib, never the filesystem
-/// (stdlib-namespace NS-M1).
+/// A compile roots it at the project and feeds it user imports; std modules
+/// come from the embedded stdlib, never the filesystem (stdlib-namespace
+/// NS-M1). A tool that shows stdlib source roots one at [`dev_stdlib_root`]
+/// and feeds it a std path's remainder.
 pub struct ModuleResolver {
-    /// The directory user imports resolve under.
-    pub project_root: PathBuf,
+    /// The directory dotted paths resolve under.
+    pub root: PathBuf,
 }
 
 /// The directory holding the stdlib's `.ri` sources in a reify checkout
@@ -36,13 +37,11 @@ pub fn dev_stdlib_root(workspace_root: &Path) -> PathBuf {
 }
 
 impl ModuleResolver {
-    pub fn new(project_root: impl Into<PathBuf>) -> Self {
-        Self {
-            project_root: project_root.into(),
-        }
+    pub fn new(root: impl Into<PathBuf>) -> Self {
+        Self { root: root.into() }
     }
 
-    /// Resolve a dot-separated user import path to a filesystem path.
+    /// Resolve a non-std dotted path to its file under `root`.
     ///
     /// Returns the resolved `PathBuf` or an error diagnostic.
     pub fn resolve_import_path(&self, import_path: &str) -> Result<PathBuf, Diagnostic> {
@@ -50,7 +49,7 @@ impl ModuleResolver {
             return Err(Diagnostic::error(format!(
                 "'{import_path}' is a std module path: std.* modules come from the embedded \
                  stdlib, never the filesystem"
-            )));
+            ))); // pdiag:allow — never surfaced: compile routes std.* to follow_std first
         }
         let segments: Vec<&str> = import_path.split('.').collect();
         if segments.is_empty() {
@@ -58,7 +57,7 @@ impl ModuleResolver {
         }
 
         // Build filesystem path from the segments
-        let mut fs_path = self.project_root.clone();
+        let mut fs_path = self.root.clone();
         for seg in &segments {
             fs_path.push(seg);
         }
@@ -556,7 +555,7 @@ pub fn compile_project(
 /// This is designed for editor / IDE dirty-buffer compile flows where the
 /// user's unsaved edits should be compiled without writing to disk first.
 ///
-/// - **User imports resolve from disk** under `resolver.project_root`, and
+/// - **User imports resolve from disk** under `resolver.root`, and
 ///   `std.*` from the embedded stdlib, exactly as in `compile_project`.
 /// - **Only the entry's source is supplied in-memory**; sibling modules are
 ///   read from the filesystem by the existing `ModuleResolver` machinery.
