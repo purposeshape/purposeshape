@@ -6,7 +6,9 @@
 //! share; logged.rs holds the wrapper kind that logs runs; constant.rs
 //! holds the constant kind the edited snapshots share; warm.rs holds the
 //! toy kinds that start from what was there last time, and the host-side
-//! helpers the tests of that subject share; each other module holds the
+//! helpers the tests of that subject share; slow.rs holds the toy kind
+//! that works long, does its last step on the toy kernel and may meet a
+//! transient fault there; each other module holds the
 //! tests of one subject, with any kind only one of its tests uses.
 
 mod belonging;
@@ -24,6 +26,7 @@ mod determinism;
 mod ending;
 mod failures;
 mod fold;
+mod freshness;
 mod growth;
 mod hash;
 mod inheritance;
@@ -52,6 +55,7 @@ mod roots;
 mod sections;
 mod seeding;
 mod sequences;
+mod slow;
 mod snapshot_function;
 mod snapshot_function_wider;
 mod snapshots;

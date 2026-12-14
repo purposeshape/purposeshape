@@ -1341,6 +1341,31 @@ pub struct ToyKernel {
     world: World,
     watch: Watch,
     gate: Option<Gate>,
+    faults: Faults,
+}
+
+/// The switch of one core's toy kernel for transient faults: armed for a
+/// number of faults, each spent by the section that asks for one, which
+/// then fails outside the inputs. A core built without handing it out
+/// never fails so, so every fresh core is disarmed.
+#[derive(Clone, Default)]
+pub struct Faults(Arc<AtomicUsize>);
+
+impl Faults {
+    /// Arms the switch for the next `faults` sections that ask for one.
+    pub fn arm(&self, faults: usize) {
+        self.0.store(faults, Ordering::SeqCst);
+    }
+
+    /// Spends one fault, if the switch is armed for any.
+    fn spend(&self) -> bool {
+        let spent = self
+            .0
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
+                left.checked_sub(1)
+            });
+        spent.is_ok()
+    }
 }
 
 /// Where the toy kernel keeps its boxes: every kernel made in one world
@@ -1421,12 +1446,48 @@ impl ToyKernel {
     pub fn is_marked(&self, handle: u32) -> bool {
         self.world.boxes().marked.contains(&handle)
     }
+
+    /// Holds the section on the gate's entry, where the kernel is gated, as
+    /// `make_box` is held.
+    pub fn pass_gate(&self) {
+        if let Some(gate) = &self.gate {
+            gate.entry.pass();
+        }
+    }
+
+    /// Whether `section` reads `cancelled` as true, which the watch then
+    /// shows.
+    pub fn cancelled(&self, section: &Section<ToyKernel>) -> bool {
+        let cancelled = section.cancelled();
+        if cancelled {
+            self.watch.saw_cancelled.store(true, Ordering::SeqCst);
+        }
+        cancelled
+    }
+
+    /// Whether the work of this section meets a transient fault: true while
+    /// the core's switch is armed, spending one fault.
+    pub fn transient_fault(&self) -> bool {
+        self.faults.spend()
+    }
 }
 
-fn with_kernel(builder: Builder, watch: &Watch, world: &World, gate: Option<Gate>) -> Core {
+fn with_kernel(
+    builder: Builder,
+    watch: &Watch,
+    world: &World,
+    gate: Option<Gate>,
+    faults: &Faults,
+) -> Core {
     let mut core = builder.build();
     let (reach, world, watch) = (world.reach, world.clone(), watch.clone());
-    core.add_resource_in(&reach, move || ToyKernel { world, watch, gate });
+    let faults = faults.clone();
+    core.add_resource_in(&reach, move || ToyKernel {
+        world,
+        watch,
+        gate,
+        faults,
+    });
     core
 }
 
@@ -1438,7 +1499,33 @@ pub fn ungated(builder: Builder, watch: &Watch) -> Core {
 
 /// A core whose toy kernel is in `world` and makes boxes without waiting.
 pub fn ungated_in(builder: Builder, watch: &Watch, world: &World) -> Core {
-    with_kernel(builder, watch, world, None)
+    with_kernel(builder, watch, world, None, &Faults::default())
+}
+
+/// As `ungated`, with the switch of its kernel's transient faults,
+/// disarmed.
+pub fn ungated_with_faults(builder: Builder, watch: &Watch) -> (Core, Faults) {
+    let faults = Faults::default();
+    let core = with_kernel(builder, watch, &World::default(), None, &faults);
+    (core, faults)
+}
+
+/// As `gated`, with the switch of its kernel's transient faults, disarmed.
+/// The keeper and the switch come after the core, so they are dropped
+/// first.
+pub fn gated_with_faults(builder: Builder, watch: &Watch) -> (Core, GateKeeper, Faults) {
+    let (entry, entry_keeper) = point();
+    let gate = Gate {
+        entry,
+        after_progress: None,
+    };
+    let faults = Faults::default();
+    let core = with_kernel(builder, watch, &World::default(), Some(gate), &faults);
+    let keeper = GateKeeper {
+        entry: entry_keeper,
+        after_progress: None,
+    };
+    (core, keeper, faults)
 }
 
 /// A core whose toy kernel holds each section on entry. The keeper comes
@@ -1450,7 +1537,13 @@ pub fn gated(builder: Builder, watch: &Watch) -> (Core, GateKeeper) {
         after_progress: None,
     };
     (
-        with_kernel(builder, watch, &World::default(), Some(gate)),
+        with_kernel(
+            builder,
+            watch,
+            &World::default(),
+            Some(gate),
+            &Faults::default(),
+        ),
         GateKeeper {
             entry: entry_keeper,
             after_progress: None,
@@ -1470,7 +1563,13 @@ pub fn gated_after_progress(builder: Builder, watch: &Watch) -> (Core, GateKeepe
         after_progress: Some(after_keeper),
     };
     (
-        with_kernel(builder, watch, &World::default(), Some(gate)),
+        with_kernel(
+            builder,
+            watch,
+            &World::default(),
+            Some(gate),
+            &Faults::default(),
+        ),
         keeper,
     )
 }

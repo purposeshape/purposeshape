@@ -1,0 +1,72 @@
+//! The toy kind `slow` (PRD 5.4): a long computation that converges on
+//! the i64 bound at "n", doing its last step in a section on the toy
+//! kernel. While the kernel's switch of transient faults is armed, that
+//! step fails outside the inputs instead (contract 9: "a section that ran
+//! out of memory").
+
+use reify_eval_core::{
+    Binding, Builder, Cx, Declaration, Hash128, Kind, KindId, Outcome, OutsideFailure, Produced,
+    Section,
+};
+
+use crate::toy::{self, Contented, ToyKernel};
+
+/// What slow's last step fails with on a transient fault.
+pub const SPENT: OutsideFailure = OutsideFailure::OutOfMemory { resource: "toy" };
+
+/// Reads the i64 at "n": absent is its answer, and a failure makes it
+/// blocked by the ref. Then does its last step on the toy kernel, which
+/// gives n, or fails outside the inputs with `SPENT` on a transient fault.
+pub struct Slow;
+
+impl Kind for Slow {
+    type Out = i64;
+    const ID: KindId = KindId("toy.slow");
+    const VERSION: u32 = 1;
+
+    async fn run(cx: &Cx) -> Produced<i64> {
+        let n = match toy::read_int(cx, "n").await {
+            Ok(Some(n)) => n,
+            other => return toy::produced_int(other),
+        };
+        let last = cx
+            .exclusive(move |kernel: &mut ToyKernel, section| last_step(kernel, section, n))
+            .await;
+        match last {
+            Ok(n) => Produced::Deterministic(Outcome::of(n)),
+            Err(failure) => Produced::Outside(failure),
+        }
+    }
+
+    fn content(out: &i64) -> Option<Hash128> {
+        Some(out.content())
+    }
+}
+
+/// Slow's last step towards `n`, held at the kernel's gate where it has
+/// one: n, or `SPENT` on a transient fault.
+fn last_step(
+    kernel: &mut ToyKernel,
+    section: &Section<ToyKernel>,
+    n: i64,
+) -> Result<i64, OutsideFailure> {
+    kernel.pass_gate();
+    kernel.cancelled(section);
+    if kernel.transient_fault() {
+        Err(SPENT)
+    } else {
+        Ok(n)
+    }
+}
+
+/// A slow node converging on what `n` names.
+pub fn slow(n: Binding) -> Declaration {
+    Declaration::new(Slow::ID).bind("n", n)
+}
+
+/// `builder` with the slow kind.
+pub fn with_slow(builder: Builder) -> Builder {
+    builder
+        .kind::<Slow>()
+        .expect("the slow kind's id is its own")
+}
