@@ -209,9 +209,12 @@ note_probe_posture() {
 # service_posture_assignments: print, NUL-terminated and in property order,
 # every KNOB=value word of $SERVICE's effective Environment property (the unit
 # plus its drop-ins) whose KNOB is in POSTURE_KNOBS.  The property is split by
-# python3's shlex in POSIX mode, the inverse of systemd's quoting; values are
-# forwarded, never interpreted.  FATAL when the property cannot be read or
-# split: falling back to this shell's values would report the wrong posture.
+# python3's shlex in POSIX mode, which inverts systemd's quoting except that a
+# `\$` or `\`` escape inside double quotes keeps its backslash; only the
+# literal `1` arms either knob, so no posture value depends on those two.
+# Values are forwarded, never interpreted.  FATAL when the property cannot be
+# read or split: falling back to this shell's values would report the wrong
+# posture.
 service_posture_assignments() {
     local raw
     raw="$(systemctl --user show "$SERVICE" -p Environment --value)" \
