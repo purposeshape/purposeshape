@@ -14211,6 +14211,52 @@ structure def Mock : PhysicalMock {
     );
 }
 
+/// The `Physical` that mandates `geometry` is the stdlib's, resolved by
+/// identity (check-surface D13, task 9018): a template bounded by a
+/// module-local `trait Physical` is not trait-mandated, while the same
+/// template with no local trait reaches the prelude `Physical`, which declares
+/// `geometry : Solid`. Built through the registry API rather than compiled
+/// source, so a compile error on the shadowing trait cannot make it vacuous.
+#[test]
+fn build_template_node_trait_geometry_ignores_a_module_local_physical() {
+    let widget_module = |local_physical: bool| {
+        let builder = CompiledModuleBuilder::new(ModulePath::single("user"));
+        let builder = if local_physical {
+            builder.trait_def(reify_test_support::TraitDefBuilder::new("Physical").build())
+        } else {
+            builder
+        };
+        builder
+            .template(
+                TopologyTemplateBuilder::new("Widget")
+                    .trait_bound("Physical")
+                    .param("Widget", "geometry", Type::Geometry, None)
+                    .build(),
+            )
+            .build()
+    };
+
+    for (local_physical, expected) in [(true, false), (false, true)] {
+        let compiled = widget_module(local_physical);
+        let widget = find_template(&compiled.templates, "Widget").expect("Widget is declared");
+        let registry = reify_eval::trait_registry(&reify_eval::DefEnv::of_module(
+            &compiled,
+            reify_compiler::stdlib_loader::load_stdlib(),
+        ));
+        let node = build_template_node(widget, "Widget", &compiled, &registry, None, false);
+        let geometry = node
+            .children
+            .iter()
+            .find(|n| n.entity_path == "Widget.geometry")
+            .expect("value-cell node for 'geometry' must be present");
+        assert_eq!(
+            geometry.trait_geometry, expected,
+            "local `trait Physical` = {local_physical}: `Widget.geometry` must have \
+             trait_geometry == {expected}"
+        );
+    }
+}
+
 /// #5195 step-11 end-to-end: the task's stated observable, asserted against the
 /// COMMITTED example rather than a hand-modelled copy of it.
 ///
