@@ -5551,9 +5551,7 @@ impl Engine {
         design_dir: &std::path::Path,
         out_dir_override: Option<&std::path::Path>,
     ) -> crate::BuildOutputs {
-        use crate::tolerance_combine::{
-            OutputTarget, conforms_to_output, extract_output_export_spec,
-        };
+        use crate::tolerance_combine::{OutputTarget, extract_output_export_spec};
 
         // (1) Realize + hydrate Value::GeometryHandle cells by reusing the build
         //     worker with the Phase-B product export DISABLED: `build_outputs`
@@ -5563,14 +5561,13 @@ impl Engine {
         //     argument is irrelevant when `emit_geometry_output == false`.
         let r = self.build_with_geometry_output(module, ExportFormat::Step, false);
 
-        // The environment's bound traits: the `trait Output : Sink` lattice
+        // The environment's trait registry: the `trait Output : Sink` lattice
         // lives in the prelude std.io module. Built once; supports transitive
         // user-defined Output occurrences (`occurrence def Foo : MyExport`,
-        // `trait MyExport : Output`). The direct `["Output"]` bound greens even
-        // without the lattice.
+        // `trait MyExport : Output`).
         let env_scope = self.env_of(module);
         let env = env_scope.env();
-        let bound_traits: Vec<reify_compiler::CompiledTrait> = env.traits().cloned().collect();
+        let traits = crate::trait_registry(&env);
 
         let default_kernel_name = self.default_kernel_name.clone();
         let mut artifacts: Vec<crate::ExportArtifact> = Vec::new();
@@ -5662,7 +5659,7 @@ impl Engine {
                 if occ_template.entity_kind != reify_compiler::EntityKind::Occurrence {
                     continue;
                 }
-                if !conforms_to_output(&occ_template.trait_bounds, &bound_traits) {
+                if !traits.conforms(&occ_template.trait_bounds, crate::StdlibTrait::Output) {
                     continue;
                 }
 

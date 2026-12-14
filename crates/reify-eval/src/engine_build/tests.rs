@@ -784,7 +784,7 @@ structure Assembly {
         );
 
         // STEPInput (an `Input`, not an `Output`) produces NO diagnostic of any
-        // kind — it is filtered out by the conforms_to_output gate before any
+        // kind — it is filtered out by the Output-conformance gate before any
         // spec read.
         let input_diags = artifacts
             .iter()
