@@ -1,8 +1,8 @@
 //! The toy kind `slow` (PRD 5.4): a long computation that converges on
-//! the i64 bound at "n", doing its last step in a section on the toy
-//! kernel. While the kernel's switch of transient faults is armed, that
-//! step fails outside the inputs instead (contract 9: "a section that ran
-//! out of memory").
+//! the i64 bound at "n", reporting its progress at each iteration, and
+//! does its last step in a section on the toy kernel. While the kernel's
+//! switch of transient faults is armed, that step fails outside the
+//! inputs instead (contract 9: "a section that ran out of memory").
 
 use reify_eval_core::{
     Binding, Builder, Cx, Declaration, Hash128, Kind, KindId, Outcome, OutsideFailure, Produced,
@@ -14,9 +14,14 @@ use crate::toy::{self, Contented, ToyKernel};
 /// What slow's last step fails with on a transient fault.
 pub const SPENT: OutsideFailure = OutsideFailure::OutOfMemory { resource: "toy" };
 
+/// How many iterations slow works through before its last step.
+pub const ITERATIONS: i64 = 5;
+
 /// Reads the i64 at "n": absent is its answer, and a failure makes it
-/// blocked by the ref. Then does its last step on the toy kernel, which
-/// gives n, or fails outside the inputs with `SPENT` on a transient fault.
+/// blocked by the ref. Then works through `ITERATIONS` iterations, the
+/// i-th reporting `(i, residual(n, i))` as its progress, and does its last
+/// step on the toy kernel, which gives n, or fails outside the inputs with
+/// `SPENT` on a transient fault.
 pub struct Slow;
 
 impl Kind for Slow {
@@ -29,6 +34,9 @@ impl Kind for Slow {
             Ok(Some(n)) => n,
             other => return toy::produced_int(other),
         };
+        for iteration in 1..=ITERATIONS {
+            cx.progress((iteration, residual(n, iteration)));
+        }
         let last = cx
             .exclusive(move |kernel: &mut ToyKernel, section| last_step(kernel, section, n))
             .await;
@@ -41,6 +49,12 @@ impl Kind for Slow {
     fn content(out: &i64) -> Option<Hash128> {
         Some(out.content())
     }
+}
+
+/// How far slow's estimate of `n` is from it after `iteration`
+/// iterations: n / (iteration + 1).
+pub fn residual(n: i64, iteration: i64) -> i64 {
+    n / (iteration + 1)
 }
 
 /// Slow's last step towards `n`, held at the kernel's gate where it has
