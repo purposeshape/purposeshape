@@ -1533,3 +1533,101 @@ fn hover_on_chain_keyword_of_half_typed_statement_shows_no_keyword_description()
         "a statement that has not parsed has no chain to show, got: {md:?}"
     );
 }
+
+// --- task #8773: the exact markdown every symbol class renders ---
+
+/// One row per hover symbol class, each pinning the EXACT markdown the editor
+/// shows. The substring tests above let a reordered `\n\n` section or a
+/// dropped doc paragraph through; this table does not. Each row reuses the
+/// source and position of the named existing test, and each expected string
+/// was captured from the implementation, not hand-written.
+#[test]
+fn hover_markdown_of_every_existing_symbol_class_is_pinned() {
+    let rows: [(&str, &str, Position, &str); 13] = [
+        (
+            "member (hover_on_documented_param_shows_doc)",
+            "structure Bracket {\n    /// The width dimension.\n    param width: Length = 80mm\n}",
+            Position::new(2, 10),
+            "```reify\nparam width: Scalar[m] = 0.08 m\n```\n\nThe width dimension.",
+        ),
+        (
+            "member with undef cause (hover_on_undef_param_appends_cause_set)",
+            "structure S {\n    param outer_d: Length\n}",
+            Position::new(1, 10),
+            "```reify\nparam outer_d: Scalar[m]\n```\n\nundef because: outer_d unbound",
+        ),
+        (
+            "match-arm cluster (hover_on_match_arm_cluster_member_shows_union_type)",
+            "enum HeadType { Hex, Socket }\nstructure HexHead { }\nstructure SocketHead { }\nstructure Bolt {\n    param head_type : HeadType = HeadType.Hex\n    match head_type { Hex => sub head : HexHead, Socket => sub head : SocketHead }\n}",
+            Position::new(5, 33),
+            "```reify\nsub head: Union<HexHead | SocketHead>\n```\n\nmatch-arm cluster",
+        ),
+        (
+            "structure (hover_on_documented_structure_shows_doc)",
+            "/// A mounting bracket.\nstructure Bracket {\n    param width: Length = 80mm\n}",
+            Position::new(1, 12),
+            "```reify\nstructure Bracket\n```\n\n1 params, 0 lets, 0 constraints\n\nA mounting bracket.",
+        ),
+        (
+            "occurrence (hover_on_documented_occurrence_shows_doc)",
+            "/// A joint process.\noccurrence def Joint {\n    param diameter: Length = 10mm\n}",
+            Position::new(1, 16),
+            "```reify\noccurrence Joint\n```\n\n1 params, 0 lets, 0 constraints\n\nA joint process.",
+        ),
+        (
+            "fn (hover_on_fn_name_shows_signature_and_doc)",
+            "/// Compute area.\nfn area(w: Length, h: Length) -> Length { w * h }",
+            Position::new(1, 4),
+            "```reify\nfn area(w: Length, h: Length) -> Length\n```\n\nCompute area.",
+        ),
+        (
+            "trait (hover_on_trait_name_shows_doc)",
+            "/// Rigid body trait.\ntrait Rigid {\n    param mass: Length\n}",
+            Position::new(1, 7),
+            "```reify\ntrait Rigid\n```\n\nRigid body trait.",
+        ),
+        (
+            "enum (hover_on_enum_name_shows_doc)",
+            "/// Flow direction.\nenum Direction { In, Out }",
+            Position::new(1, 6),
+            "```reify\nenum Direction\n```\n\n2 variants\n\nFlow direction.",
+        ),
+        (
+            "type alias with resolves-to (hover_on_resolvable_alias_appends_resolved_type)",
+            "type Speed = Length / Time\n",
+            Position::new(0, 6),
+            "```reify\ntype Speed = Length / Time\n```\n\nresolves to `Scalar[m\u{b7}s^-1]`",
+        ),
+        (
+            "documented type alias (hover_on_documented_type_alias_appends_doc)",
+            "/// Speed of travel.\ntype Speed = Length / Time\n",
+            Position::new(1, 6),
+            "```reify\ntype Speed = Length / Time\n```\n\nresolves to `Scalar[m\u{b7}s^-1]`\n\nSpeed of travel.",
+        ),
+        (
+            "unit with SI line (hover_on_unit_with_conversion_shows_factor)",
+            "unit hoopm : Length = 0.001\n",
+            Position::new(0, 6),
+            "```reify\nunit hoopm : Length\n```\n\nSI: \u{d7}0.001",
+        ),
+        (
+            "relation builtin (hover_on_offset_relation_shows_delta_dof_contract)",
+            "structure S {\n    param pa: Plane\n    param pb: Plane\n    let r = offset(pa, pb, 5mm)\n}",
+            Position::new(3, 14),
+            "```reify\noffset(Plane,Plane,Length) -> Relation removes 3\n```",
+        ),
+        (
+            "keyword (hover_on_keyword_param_shows_description)",
+            reify_test_support::bracket_source(),
+            Position::new(1, 6),
+            "**param** \u{2014} Declares an externally settable parameter with a type and default value.",
+        ),
+    ];
+    for (label, source, position, expected) in rows {
+        assert_eq!(
+            hover_markdown(source, position).as_deref(),
+            Some(expected),
+            "hover markdown for the {label} row"
+        );
+    }
+}
