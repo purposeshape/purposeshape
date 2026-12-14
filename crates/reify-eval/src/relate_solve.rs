@@ -23,7 +23,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use reify_builtins::{BuiltinId, RelationKind, lookup};
+use reify_builtins::{Arity, BuiltinId, RelationKind, lookup, name_group, row_for};
 use reify_compiler::{CompiledModule, TopologyTemplate};
 use reify_constraints::relate_solve::{
     FrameSolution, FrameUnknown, Operand, Pose, RelationInstance, RelationPartition, ResidualRow,
@@ -713,10 +713,10 @@ fn global_float_diagnostic(floating: &[String]) -> Diagnostic {
 /// [`DiagnosticCode::RelateExpectsRelation`]) for a `relate {}` member that
 /// type-checks to `Type::Relation` — so the compiler's own `check_relate_relations`
 /// accepted it — yet is not a call whose `(name, argc)` resolves to a Relation
-/// row, so the solve cannot build a [`RelationInstance`] from it (e.g. an alias
-/// to a `let`-bound Relation, an `if`/`match` yielding one, a call to a
-/// user-defined `fn ... -> Relation` wrapper, or a call to a name or at an arity
-/// no Relation row admits). The code is shared with the compiler's own relate-member
+/// row, so the solve cannot build a [`RelationInstance`] from it. `miss` says
+/// which way it missed, and the message names that cause: an argument count the
+/// relation's row does not admit, or no direct relation call at all (see
+/// [`RelationMiss`]). The code is shared with the compiler's own relate-member
 /// type-mismatch diagnostic; a dedicated code is deferred to #7494. `source` is
 /// the member's 0-based index into `scope.relations`; the message names its
 /// 1-based DECLARATION position — the diagnostic's only localiser, since which
@@ -735,16 +735,24 @@ fn global_float_diagnostic(floating: &[String]) -> Diagnostic {
 /// auto-ful arm. A relate scope with no `at auto` sub never reaches this: its
 /// members are decided by [`verify_static_scope`], which counts the same member
 /// as unverifiable rather than dropping it.
-fn unconsumable_relation_diagnostic(source: usize) -> Diagnostic {
+fn unconsumable_relation_diagnostic(source: usize, miss: RelationMiss) -> Diagnostic {
     let position = source + 1;
-    Diagnostic::error(format!(
-        "relate-block member {position} is not a direct call to a geometric \
-         relation, so the relate-solve cannot verify it: every `relate {{}}` \
-         member must call a geometric relation directly — a name or expression \
-         that merely evaluates to one, such as a `fn ... -> Relation` wrapper, is \
-         not itself a relation call."
-    ))
-    .with_code(DiagnosticCode::RelateExpectsRelation)
+    let message = match miss {
+        RelationMiss::NotARelationCall => format!(
+            "relate-block member {position} is not a direct call to a geometric \
+             relation, so the relate-solve cannot verify it: every `relate {{}}` \
+             member must call a geometric relation directly — a name or expression \
+             that merely evaluates to one, such as a `fn ... -> Relation` wrapper, is \
+             not itself a relation call."
+        ),
+        RelationMiss::UnadmittedArity { verb, argc } => format!(
+            "relate-block member {position} calls a geometric relation with an \
+             argument count it does not admit, so the relate-solve cannot verify it: \
+             {}.",
+            unadmitted_arity_cause(verb, argc)
+        ),
+    };
+    Diagnostic::error(message).with_code(DiagnosticCode::RelateExpectsRelation)
 }
 
 /// Run the per-scope relate-solve over already-realized LOCAL datums (ζ steps
@@ -818,8 +826,7 @@ pub fn solve_relate_scope_within(
     let skip_diagnostics: Vec<Diagnostic> = built
         .skipped
         .iter()
-        .copied()
-        .map(unconsumable_relation_diagnostic)
+        .map(|&(source, miss)| unconsumable_relation_diagnostic(source, miss))
         .collect();
 
     // η trace-to-ground (B6): any `at auto` sub with no path (over the relation
@@ -1014,8 +1021,9 @@ enum StaticVerdict {
 /// Walked in SOURCE order, each relation is tried against these arms in turn, and
 /// the FIRST that matches wins:
 ///
-/// 1. not a relation call ⇒ unverifiable (never dropped — a member that vanished
-///    silently would be the same class of failure as the no-op itself);
+/// 1. not a call resolving to a Relation row ⇒ unverifiable, naming the
+///    [`RelationMiss`] (never dropped — a member that vanished silently would be
+///    the same class of failure as the no-op itself);
 /// 2. an operand on a sub in [`RelateScope::posed`] ⇒ unverifiable. Realized datums
 ///    are each structure's LOCAL datum in its own identity frame, and a declared
 ///    `at <pose>` is never composed into them, so any residual measured here would
@@ -1029,7 +1037,7 @@ enum StaticVerdict {
 ///    `self.frame` is the enclosing structure's own datum and so is not among the
 ///    realized sub datums arm 3 walks;
 /// 5. an EMPTY residual row vector ⇒ unverifiable — no residual model for this
-///    relation name / operand-kind combination. Never folded into "satisfied".
+///    relation's operand-kind combination. Never folded into "satisfied".
 ///    Arm 4 runs first so this arm's reason is only ever given for a genuinely
 ///    UNMODELLED combination;
 /// 6. otherwise each row against the ABSOLUTE assertion rung for ITS OWN unit
@@ -1161,13 +1169,22 @@ fn static_verdict(
     realized: &RealizedDatums,
     tol: RelateTolerance,
 ) -> StaticVerdict {
-    // 1. Not a relation call. Counted, never dropped.
-    let Some(inst) = relation_instance(rel, realized) else {
-        return StaticVerdict::Unverifiable(
-            "this relate member is not a relation call, so it has no geometric \
-             residual to measure"
-                .to_string(),
-        );
+    // 1. Not a call resolving to a Relation row. Counted, never dropped.
+    let inst = match relation_instance(rel, realized) {
+        Ok(inst) => inst,
+        Err(RelationMiss::NotARelationCall) => {
+            return StaticVerdict::Unverifiable(
+                "this relate member is not a relation call, so it has no geometric \
+                 residual to measure"
+                    .to_string(),
+            );
+        }
+        Err(RelationMiss::UnadmittedArity { verb, argc }) => {
+            return StaticVerdict::Unverifiable(format!(
+                "{}, so no residual form applies to it",
+                unadmitted_arity_cause(verb, argc)
+            ));
+        }
     };
 
     // 2. An operand on a concretely-posed sub. BEFORE the measurement, so a
@@ -1214,7 +1231,7 @@ fn static_verdict(
     }
 
     // 5. An EMPTY row vector now means exactly one thing — no residual model for
-    //    this name/operand-kind combination — because arm 4 took the other source
+    //    this operand-kind combination — because arm 4 took the other source
     //    (`static_relation_residuals` (iii)). UNVERIFIABLE, never folded into
     //    satisfied.
     let rows = static_relation_residuals(&inst);
@@ -1435,10 +1452,9 @@ pub fn solve_scopes(
 /// A relate-block member that is `Type::Relation` (the compiler accepted it) but
 /// isn't a call whose `(name, argc)` resolves to a Relation row — e.g. a call to a
 /// user-defined `fn ... -> Relation` wrapper — is one the solve cannot build an
-/// instance for;
-/// `build_relation_instances` records its source index in [`skipped`](Self::skipped)
-/// instead, so `instances` can be SHORTER than `scope.relations`, addressed by a
-/// DIFFERENT index. [`ScopeInstances::relation`] is the ONLY sanctioned crossing
+/// instance for; `build_relation_instances` records its source index and
+/// [`RelationMiss`] in [`skipped`](Self::skipped) instead, so `instances` can be
+/// SHORTER than `scope.relations`, addressed by a DIFFERENT index. [`ScopeInstances::relation`] is the ONLY sanctioned crossing
 /// from an instance POSITION to its source relation — no other code may index
 /// `scope.relations` with an instance position. Borrowing `scope` here, rather than
 /// re-taking it as a parameter on every call, makes a mismatched-scope crossing
@@ -1457,9 +1473,9 @@ struct ScopeInstances<'a> {
     sources: Vec<usize>,
     /// The `scope.relations` source indices of the `Type::Relation` members that
     /// yielded NO instance (not a call whose `(name, argc)` resolves to a Relation
-    /// row) — disjoint from `sources`. A
+    /// row), each with why it missed — indices disjoint from `sources`. A
     /// non-`Relation` member (already diagnosed by the compiler) is in neither list.
-    skipped: Vec<usize>,
+    skipped: Vec<(usize, RelationMiss)>,
     /// The scope every index above is relative to — see the struct doc.
     scope: &'a RelateScope,
 }
@@ -1497,13 +1513,16 @@ fn build_relation_instances<'a>(
     let mut sources = Vec::new();
     let mut skipped = Vec::new();
     for (source, rel) in scope.relations.iter().enumerate() {
-        let Some(instance) = relation_instance(rel, realized) else {
-            // Only a `Type::Relation` member is this pass's business (see doc
-            // above) — the compiler already diagnosed anything else.
-            if rel.result_type == Type::Relation {
-                skipped.push(source);
+        let instance = match relation_instance(rel, realized) {
+            Ok(instance) => instance,
+            Err(miss) => {
+                // Only a `Type::Relation` member is this pass's business (see doc
+                // above) — the compiler already diagnosed anything else.
+                if rel.result_type == Type::Relation {
+                    skipped.push((source, miss));
+                }
+                continue;
             }
-            continue;
         };
         instances.push(instance);
         sources.push(source);
@@ -1517,8 +1536,8 @@ fn build_relation_instances<'a>(
 }
 
 /// Build ONE relation's [`RelationInstance`] from its compiled expr + the realized
-/// datums, or `None` when the expr is not a call whose `(name, argc)` resolves to
-/// a Relation row through the registry's [`lookup`].
+/// datums, or the [`RelationMiss`] saying why the expr is not a call whose
+/// `(name, argc)` resolves to a Relation row through the registry's [`lookup`].
 ///
 /// The argc is the COMPILED one, `args.len()`, not the operand count: the
 /// `ground(sub)` desugar's `self.frame` argument is dropped from `operands`
@@ -1527,13 +1546,19 @@ fn build_relation_instances<'a>(
 ///
 /// Both [`build_relation_instances`] and the zero-auto static arm walk
 /// `scope.relations` with `enumerate()` through this, keeping each entry's SOURCE
-/// index: a `None` here means the instance list is SHORTER than `scope.relations`,
+/// index: an `Err` here means the instance list is SHORTER than `scope.relations`,
 /// so position in one is not an index into the other.
-fn relation_instance(rel: &CompiledExpr, realized: &RealizedDatums) -> Option<RelationInstance> {
+fn relation_instance(
+    rel: &CompiledExpr,
+    realized: &RealizedDatums,
+) -> Result<RelationInstance, RelationMiss> {
     let CompiledExprKind::FunctionCall { function, args } = &rel.kind else {
-        return None;
+        return Err(RelationMiss::NotARelationCall);
     };
-    let kind = lookup(&function.name, args.len()).and_then(BuiltinId::as_relation)?;
+    let argc = args.len();
+    let Some(kind) = lookup(&function.name, argc).and_then(BuiltinId::as_relation) else {
+        return Err(RelationMiss::of_unresolved_call(&function.name, argc));
+    };
     let mut operands = Vec::new();
     for arg in args {
         if let Some(opref) = decode_operand(arg) {
@@ -1556,11 +1581,63 @@ fn relation_instance(rel: &CompiledExpr, realized: &RealizedDatums) -> Option<Re
         // `build_relation_instances`, and not recorded in `skipped`
         // (deferred to #7496).
     }
-    Some(RelationInstance {
+    Ok(RelationInstance {
         kind,
         operands,
         nominal_delta_dof: None,
     })
+}
+
+/// Why [`relation_instance`] built no [`RelationInstance`] for a relate member.
+/// Both relate seams name it: [`unconsumable_relation_diagnostic`] on the auto-ful
+/// arm and [`static_verdict`]'s arm 1 on the zero-auto arm.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RelationMiss {
+    /// Not a call naming a relation verb: a call to a user-defined
+    /// `fn ... -> Relation` wrapper, an alias to a `let`-bound Relation, an
+    /// `if`/`match` yielding one, or a call to a name no Relation row carries.
+    NotARelationCall,
+    /// A call to the relation verb `verb` with `argc` arguments, a count its
+    /// Relation row does not admit, e.g. `concentric(a, b, 5mm)`. The compiler
+    /// accepts such a call, so this is reachable from `.ri` source.
+    UnadmittedArity { verb: RelationKind, argc: usize },
+}
+
+impl RelationMiss {
+    /// The miss of a call to `name` with `argc` arguments that [`lookup`] resolved
+    /// to no Relation row: an unadmitted arity when the registry's argc-independent
+    /// [`name_group`] holds a Relation row under `name`, and otherwise no relation
+    /// call at all.
+    fn of_unresolved_call(name: &str, argc: usize) -> Self {
+        match name_group(name).iter().find_map(|id| id.as_relation()) {
+            Some(verb) => RelationMiss::UnadmittedArity { verb, argc },
+            None => RelationMiss::NotARelationCall,
+        }
+    }
+}
+
+/// `` `concentric` expects 2 arguments, got 3 ``: the cause both relate seams name
+/// for a [`RelationMiss::UnadmittedArity`], in the compiler's own argument-count
+/// wording, with the admitted counts read from `verb`'s registry row.
+fn unadmitted_arity_cause(verb: RelationKind, argc: usize) -> String {
+    let row = row_for(verb.into());
+    format!(
+        "`{}` expects {}, got {argc}",
+        row.name,
+        admitted_arguments(row.arity)
+    )
+}
+
+/// The argument counts `arity` admits, as a counted noun phrase: "1 argument",
+/// "2 arguments", "3 or 4 arguments", "2 to 5 arguments".
+fn admitted_arguments(arity: Arity) -> String {
+    match arity {
+        Arity::Exact(1) => "1 argument".to_string(),
+        Arity::Exact(n) => format!("{n} arguments"),
+        Arity::Range(lo, hi) if hi == lo + 1 => format!("{lo} or {hi} arguments"),
+        Arity::Range(lo, hi) => format!("{lo} to {hi} arguments"),
+        Arity::Variadic => "any number of arguments".to_string(),
+    }
 }
 
 /// The literal scalar magnitude an operand expr denotes (the trailing metric of a
