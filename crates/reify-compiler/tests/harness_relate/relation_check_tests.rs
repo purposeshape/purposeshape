@@ -13,6 +13,8 @@
 //!   (5) GRADUALISM — a `Scalar<Q>` metric/radius inside a dimension-kinded
 //!       generic fn (`fn f<Q: Dimension>(...)`) draws no `ArgTypeMismatch`
 //!       (PRD decision-6, `Type::ScalarParam`).
+//!   (6) MIS-ARITY — a relation name that no family claims at its argc is
+//!       still typed and policed as that relation.
 //!
 //! Cases 1–3 are RED until step-8 wires the relation arm + `check_relation_arg_types`
 //! into `expr.rs`'s `NoUserFunctions` ladder; case 4 is a boundary guard that
@@ -296,4 +298,55 @@ fn drive_tangent_cyl_cyl<Q: Dimension>(a: Axis, b: Axis, r1: Scalar<Q>, r2: Scal
             f.body.result_expr.result_type
         );
     }
+}
+
+// ── (6) mis-arity relation calls: a relation name no family claims at its argc ─
+
+/// A call to a relation name at an argument count no relation row admits, and
+/// no other family claims, is a mis-arity relation call. It is typed `Relation`
+/// and its operands are policed as that relation's, so it never silently takes
+/// its first argument's type.
+fn projection_errors(module: &reify_compiler::CompiledModule) -> usize {
+    module
+        .diagnostics
+        .iter()
+        .filter(|d| {
+            d.code == Some(DiagnosticCode::DatumProjectionUnavailable)
+                && d.severity == Severity::Error
+        })
+        .count()
+}
+
+#[test]
+fn offset_at_an_arity_no_family_claims_is_typed_and_policed_as_the_relation() {
+    let module = compile_structure("    param p : Plane\n    let r = offset(p)\n");
+    assert_eq!(
+        get_let_expr(&module, "r").result_type,
+        Type::Relation,
+        "offset(p) is a mis-arity offset relation, not a Plane"
+    );
+
+    let module = compile_structure("    let s = offset(5mm)\n");
+    assert!(
+        projection_errors(&module) > 0,
+        "offset(5mm) must be policed as the offset relation (a Length has no Plane \
+         projection).\nAll diagnostics: {:#?}",
+        module.diagnostics
+    );
+}
+
+#[test]
+fn concentric_at_a_mis_arity_stays_a_policed_relation() {
+    let module = compile_structure("    let r = concentric(5mm)\n");
+    assert_eq!(
+        get_let_expr(&module, "r").result_type,
+        Type::Relation,
+        "concentric(5mm) is a mis-arity concentric relation"
+    );
+    assert!(
+        projection_errors(&module) > 0,
+        "concentric(5mm) must be policed as the concentric relation (a Length has no \
+         Axis projection).\nAll diagnostics: {:#?}",
+        module.diagnostics
+    );
 }

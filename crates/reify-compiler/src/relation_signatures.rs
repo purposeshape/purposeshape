@@ -1458,8 +1458,7 @@ mod tests {
             let row = reify_builtins::row_for(k.into());
             let well_formed = well_formed_args(k);
             for argc in 0..=5 {
-                let mut args: Vec<CompiledExpr> =
-                    well_formed.iter().take(argc).cloned().collect();
+                let mut args: Vec<CompiledExpr> = well_formed.iter().take(argc).cloned().collect();
                 args.resize_with(argc, || arg(Type::length()));
                 if row.arity.matches(argc) {
                     assert!(
@@ -1556,17 +1555,11 @@ mod tests {
             "two planes have no tangency (parallel planes never touch)"
         );
         assert_eq!(
-            relation_delta_dof(
-                "tangent",
-                &[arg(Type::Frame(3)), arg(Type::Frame(3)), r()]
-            ),
+            relation_delta_dof("tangent", &[arg(Type::Frame(3)), arg(Type::Frame(3)), r()]),
             None
         );
         assert_eq!(
-            relation_delta_dof(
-                "tangent",
-                &[arg(Type::Geometry), arg(Type::Geometry), r()]
-            ),
+            relation_delta_dof("tangent", &[arg(Type::Geometry), arg(Type::Geometry), r()]),
             None
         );
         // A call too short to name an operand PAIR has no classifiable combo.
@@ -1861,7 +1854,7 @@ mod tests {
     fn check_unit_angle_with_length_metric_is_mismatch() {
         let args = [arg(Type::Axis), arg(Type::Axis), arg(Type::length())];
         let mut diags = Vec::new();
-        check_relation_arg_types("angle", &args, span(), &mut diags);
+        check_relation_arg_types(RelationKind::Angle, &args, span(), &mut diags);
         assert_eq!(
             diags.len(),
             1,
@@ -1883,7 +1876,7 @@ mod tests {
         let pt = || arg(Type::point3(Type::length()));
         let args = [pt(), pt(), arg(Type::angle())];
         let mut diags = Vec::new();
-        check_relation_arg_types("distance", &args, span(), &mut diags);
+        check_relation_arg_types(RelationKind::Distance, &args, span(), &mut diags);
         assert_eq!(
             diags.len(),
             1,
@@ -1903,7 +1896,7 @@ mod tests {
     fn check_unit_angle_with_correct_metric_is_clean() {
         let args = [arg(Type::Axis), arg(Type::Axis), arg(Type::angle())];
         let mut diags = Vec::new();
-        check_relation_arg_types("angle", &args, span(), &mut diags);
+        check_relation_arg_types(RelationKind::Angle, &args, span(), &mut diags);
         assert!(
             diags.is_empty(),
             "correct angle call must be clean, got: {diags:?}"
@@ -1921,7 +1914,7 @@ mod tests {
         let pt = || arg(Type::point3(Type::length()));
         let args = [pt(), pt(), arg(Type::angle())];
         let mut diags = Vec::new();
-        check_relation_arg_types("angle", &args, span(), &mut diags);
+        check_relation_arg_types(RelationKind::Angle, &args, span(), &mut diags);
         assert_eq!(
             diags.len(),
             1,
@@ -1940,7 +1933,7 @@ mod tests {
     fn check_projection_parallel_on_frames_is_ambiguous() {
         let args = [arg(Type::Frame(3)), arg(Type::Frame(3))];
         let mut diags = Vec::new();
-        check_relation_arg_types("parallel", &args, span(), &mut diags);
+        check_relation_arg_types(RelationKind::Parallel, &args, span(), &mut diags);
         assert_eq!(
             diags.len(),
             1,
@@ -1959,7 +1952,7 @@ mod tests {
         // angle: Axis → Direction via .dir
         let mut d1 = Vec::new();
         check_relation_arg_types(
-            "angle",
+            RelationKind::Angle,
             &[arg(Type::Axis), arg(Type::Axis), arg(Type::angle())],
             span(),
             &mut d1,
@@ -1972,7 +1965,7 @@ mod tests {
         // flush: Plane same-kind
         let mut d2 = Vec::new();
         check_relation_arg_types(
-            "flush",
+            RelationKind::Flush,
             &[arg(Type::Plane), arg(Type::Plane)],
             span(),
             &mut d2,
@@ -1985,7 +1978,7 @@ mod tests {
         // concentric: Axis same-kind
         let mut d3 = Vec::new();
         check_relation_arg_types(
-            "concentric",
+            RelationKind::Concentric,
             &[arg(Type::Axis), arg(Type::Axis)],
             span(),
             &mut d3,
@@ -2007,7 +2000,7 @@ mod tests {
     fn check_curation_distance_on_planes_hints_use_offset() {
         let args = [arg(Type::Plane), arg(Type::Plane), arg(Type::length())];
         let mut diags = Vec::new();
-        check_relation_arg_types("distance", &args, span(), &mut diags);
+        check_relation_arg_types(RelationKind::Distance, &args, span(), &mut diags);
         assert_eq!(
             diags.len(),
             1,
@@ -2025,7 +2018,7 @@ mod tests {
     fn check_curation_offset_on_planes_is_clean() {
         let args = [arg(Type::Plane), arg(Type::Plane), arg(Type::length())];
         let mut diags = Vec::new();
-        check_relation_arg_types("offset", &args, span(), &mut diags);
+        check_relation_arg_types(RelationKind::Offset, &args, span(), &mut diags);
         assert!(
             diags.is_empty(),
             "offset(Plane,Plane,Length) must be clean, got: {diags:?}"
@@ -2042,7 +2035,7 @@ mod tests {
         // metric poison: angle metric = Error → unit check skipped (operands lift OK).
         let mut d1 = Vec::new();
         check_relation_arg_types(
-            "angle",
+            RelationKind::Angle,
             &[arg(Type::Axis), arg(Type::Axis), arg(Type::Error)],
             span(),
             &mut d1,
@@ -2052,7 +2045,7 @@ mod tests {
         // operand poison: angle operands = Error → projection check skipped.
         let mut d2 = Vec::new();
         check_relation_arg_types(
-            "angle",
+            RelationKind::Angle,
             &[arg(Type::Error), arg(Type::Error), arg(Type::angle())],
             span(),
             &mut d2,
@@ -2062,7 +2055,7 @@ mod tests {
         // unresolved type params everywhere → all checks skipped.
         let mut d3 = Vec::new();
         let tp = || arg(Type::TypeParam("T".to_string()));
-        check_relation_arg_types("distance", &[tp(), tp(), tp()], span(), &mut d3);
+        check_relation_arg_types(RelationKind::Distance, &[tp(), tp(), tp()], span(), &mut d3);
         assert!(d3.is_empty(), "TypeParam args must be skipped, got: {d3:?}");
     }
 
@@ -2078,7 +2071,7 @@ mod tests {
         // angle: Axis/Axis operands + Scalar<Q> metric.
         let mut d1 = Vec::new();
         check_relation_arg_types(
-            "angle",
+            RelationKind::Angle,
             &[
                 arg(Type::Axis),
                 arg(Type::Axis),
@@ -2096,7 +2089,7 @@ mod tests {
         let pt = || arg(Type::point3(Type::length()));
         let mut d2 = Vec::new();
         check_relation_arg_types(
-            "distance",
+            RelationKind::Distance,
             &[pt(), pt(), arg(Type::ScalarParam("Q".to_string()))],
             span(),
             &mut d2,
@@ -2109,7 +2102,7 @@ mod tests {
         // offset: Plane/Plane operands + Scalar<Q> metric.
         let mut d3 = Vec::new();
         check_relation_arg_types(
-            "offset",
+            RelationKind::Offset,
             &[
                 arg(Type::Plane),
                 arg(Type::Plane),
@@ -2125,8 +2118,8 @@ mod tests {
     }
 
     /// `Type::ScalarParam` in `tangent`'s radius slots — driven through the
-    /// public `check_relation_arg_types("tangent", ...)` entry point so the test
-    /// exercises the real call path into `check_tangent_operands`. Covers every
+    /// `check_relation_arg_types(RelationKind::Tangent, ...)` entry point so the
+    /// test exercises the real call path into `check_tangent_operands`. Covers every
     /// radius arity `tangent_combo` allows, including a MIXED concrete/ScalarParam
     /// pair (the case the radius loop's `.skip(2)` iteration exists to catch — a
     /// checker that looked only at slot 2 would miss a ScalarParam at slot 3).
@@ -2137,7 +2130,7 @@ mod tests {
         // cylinder/plane: one radius.
         let mut d1 = Vec::new();
         check_relation_arg_types(
-            "tangent",
+            RelationKind::Tangent,
             &[arg(Type::Axis), arg(Type::Plane), sp()],
             span(),
             &mut d1,
@@ -2150,7 +2143,7 @@ mod tests {
         // cylinder/cylinder: two radii, both ScalarParam.
         let mut d2 = Vec::new();
         check_relation_arg_types(
-            "tangent",
+            RelationKind::Tangent,
             &[arg(Type::Axis), arg(Type::Axis), sp(), sp()],
             span(),
             &mut d2,
@@ -2163,7 +2156,7 @@ mod tests {
         // cylinder/cylinder: MIXED radii — one concrete Length, one ScalarParam.
         let mut d3 = Vec::new();
         check_relation_arg_types(
-            "tangent",
+            RelationKind::Tangent,
             &[arg(Type::Axis), arg(Type::Axis), arg(Type::length()), sp()],
             span(),
             &mut d3,
@@ -2176,7 +2169,12 @@ mod tests {
         // sphere/plane: one radius.
         let pt = || arg(Type::point3(Type::length()));
         let mut d4 = Vec::new();
-        check_relation_arg_types("tangent", &[pt(), arg(Type::Plane), sp()], span(), &mut d4);
+        check_relation_arg_types(
+            RelationKind::Tangent,
+            &[pt(), arg(Type::Plane), sp()],
+            span(),
+            &mut d4,
+        );
         assert!(
             d4.is_empty(),
             "tangent(Point, Plane, ScalarParam) must be skipped, got: {d4:?}"
@@ -2190,7 +2188,7 @@ mod tests {
     fn check_gradualism_scalar_param_tangent_radius_still_rejects_concrete_wrong_dimension() {
         let args = [arg(Type::Axis), arg(Type::Plane), arg(Type::angle())];
         let mut diags = Vec::new();
-        check_relation_arg_types("tangent", &args, span(), &mut diags);
+        check_relation_arg_types(RelationKind::Tangent, &args, span(), &mut diags);
         assert_eq!(
             diags.len(),
             1,
@@ -2216,7 +2214,7 @@ mod tests {
             arg(Type::length()),
         ];
         let mut diags = Vec::new();
-        check_relation_arg_types("tangent", &args, span(), &mut diags);
+        check_relation_arg_types(RelationKind::Tangent, &args, span(), &mut diags);
         assert_eq!(
             diags.len(),
             1,
@@ -2243,7 +2241,7 @@ mod tests {
             arg(Type::angle()),
         ];
         let mut diags = Vec::new();
-        check_relation_arg_types("angle", &args, span(), &mut diags);
+        check_relation_arg_types(RelationKind::Angle, &args, span(), &mut diags);
         assert_eq!(
             diags.len(),
             1,
@@ -2252,44 +2250,6 @@ mod tests {
         assert_eq!(
             diags[0].code,
             Some(DiagnosticCode::DatumProjectionUnavailable)
-        );
-    }
-
-    // Arity-gating + unknown-name no-ops — the checker must not fire spuriously.
-
-    /// The shared verbs `angle`/`distance` are policed ONLY in their arity-3 DRIVE
-    /// form. The arity-2 DERIVE forms are geometry queries, so the relation checker
-    /// must be a no-op for them — otherwise a valid `angle(p1, p2)` query would
-    /// draw a spurious projection diagnostic. (Pure relation names have no arity gate.)
-    #[test]
-    fn check_arity2_shared_verbs_are_noop() {
-        let pts = [
-            arg(Type::point3(Type::length())),
-            arg(Type::point3(Type::length())),
-        ];
-        let mut d1 = Vec::new();
-        check_relation_arg_types("angle", &pts, span(), &mut d1);
-        assert!(
-            d1.is_empty(),
-            "arity-2 angle must not be policed as a relation, got: {d1:?}"
-        );
-
-        let mut d2 = Vec::new();
-        check_relation_arg_types("distance", &pts, span(), &mut d2);
-        assert!(
-            d2.is_empty(),
-            "arity-2 distance must not be policed as a relation, got: {d2:?}"
-        );
-    }
-
-    /// An unrecognized / sibling-family name draws no relation diagnostics.
-    #[test]
-    fn check_unrecognized_name_is_noop() {
-        let mut diags = Vec::new();
-        check_relation_arg_types("volume", &[arg(Type::Geometry)], span(), &mut diags);
-        assert!(
-            diags.is_empty(),
-            "unrecognized name must be a no-op, got: {diags:?}"
         );
     }
 
