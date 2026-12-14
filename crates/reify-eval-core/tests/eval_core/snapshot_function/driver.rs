@@ -16,9 +16,9 @@ use super::family::{Asks, DemandId, EditId, Family, Made, SnapshotNo};
 use super::moves::{Alphabet, Ends, Move, On, RequestNo, Step, Which};
 use crate::logged::{Logging, Runs, start_log};
 use crate::probe::Probe;
-use crate::slow::Slow;
 use crate::sequences::design::{Inputs, ModelPath, Val, to_core};
 use crate::sequences::seen::Seen;
+use crate::slow::Slow;
 use crate::toy::{self, Plain, Wrap};
 
 /// What one step showed the host, with the host's account around it.
@@ -99,10 +99,7 @@ pub enum Told {
     },
     /// An intermediate answer (contract 9): recorded apart, never judged
     /// as an answer told.
-    Shown {
-        request: RequestNo,
-        path: Path,
-    },
+    Shown { request: RequestNo, path: Path },
     Ended {
         request: RequestNo,
         error: RequestError,
