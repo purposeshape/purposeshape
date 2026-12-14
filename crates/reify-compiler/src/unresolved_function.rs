@@ -13,9 +13,8 @@
 //! This module supplies the missing complement: a single predicate,
 //! [`is_known_builtin`], that answers "is this name known to the compiler at
 //! all?" by unioning **every** classification family the ladder consults —
-//! the name slices, the builtin-signature registry, and the two vocabularies
-//! that live in no list at all (the arity-gated relation verbs, the
-//! determinacy predicates) — plus two explicit manifests declared here:
+//! the name slices and the builtin-signature registry — plus two explicit
+//! manifests declared here:
 //!
 //! * `FIRST_ARG_TYPED_NAMES` — names for which the terminal fallback's
 //!   first-arg typing is *verified correct*, so they are named rather than
@@ -92,7 +91,6 @@ use crate::math_signatures::{
     MATH_CONSTRUCTION_NAMES, MATH_OPERATION_NAMES, MATH_TRANSCENDENTAL_NAMES,
 };
 use crate::orientation_signatures::{ORIENTATION_DECOMPOSER_FN_NAMES, ORIENTATION_TYPED_FN_NAMES};
-use crate::relation_signatures::{RELATION_FN_NAMES, is_relation_shared_verb};
 use crate::trajectory_signatures::TRAJECTORY_SCALAR_INTRINSIC_NAMES;
 
 /// Builtins for which the terminal first-arg fallback's typing is **verified
@@ -379,7 +377,6 @@ pub(crate) const BUILTIN_NAME_FAMILIES: &[(&str, &[&str])] = &[
     family_row!(GEOMETRY_QUERY_HELPER_NAMES),
     family_row!(GEOMETRY_KINEMATIC_QUERY_NAMES),
     family_row!(GEOMETRY_TOPOLOGY_SELECTOR_NAMES),
-    family_row!(RELATION_FN_NAMES),
     family_row!(GEOMETRY_QUERY_NAMES),
     family_row!(TOLERANCING_MARKER_NAMES),
     family_row!(GEOMETRY_FUNCTION_NAMES),
@@ -409,9 +406,8 @@ pub(crate) const BUILTIN_NAME_FAMILIES: &[(&str, &[&str])] = &[
 /// Is `name` a builtin function name the compiler knows about *at all*?
 ///
 /// Closed-world union over every classification family the `expr.rs`
-/// `NoUserFunctions` ladder consults — name slices, the builtin-signature
-/// registry, and the two slice-less vocabularies — plus the two manifests
-/// declared in this module. A pure predicate: no allocation, no diagnostics.
+/// `NoUserFunctions` ladder consults — name slices and the builtin-signature
+/// registry — plus the two manifests declared in this module. A pure predicate: no allocation, no diagnostics.
 ///
 /// # What this does NOT answer
 ///
@@ -445,10 +441,6 @@ pub fn is_known_builtin(name: &str) -> bool {
         // membership, and an arity-overloaded name is a member even though no
         // single row can type it.
         || registry_knows_name(name)
-        // The arity-gated shared verbs `angle`/`distance` are deliberately
-        // absent from RELATION_FN_NAMES (their arity-2 DERIVE forms are
-        // geometry queries), so no slice reaches them.
-        || is_relation_shared_verb(name)
         || EVAL_DEFERRED_BUILTIN_NAMES.contains(&name)
 }
 
@@ -590,9 +582,6 @@ mod tests {
     /// By an arity or argument gate — the earlier arm declines the shapes it
     /// does not own, so the later arm still sees them:
     ///
-    /// * `offset` — arity-2 construction datum vs arity-3 relation; each
-    ///   resolver claims only its own arity, pinned by
-    ///   `builtin_families::tests::datum_constructor_vocabulary_survives_the_neighbour_extension`.
     /// * `determinant` — the affine arm fires only for an `AffineMap` first
     ///   argument; any other falls through to the math arm.
     /// * `union` / `difference` — CSG constructors (geometry functions) vs
@@ -605,7 +594,6 @@ mod tests {
     ///   affine-algebra resolver, which therefore never sees it (documented on
     ///   `AFFINE_ALGEBRA_NAMES`).
     const INTENTIONAL_OVERLAPS: &[(&str, &str, &str)] = &[
-        ("offset", "DATUM_CONSTRUCTOR_NAMES", "RELATION_FN_NAMES"),
         (
             "determinant",
             "MATH_OPERATION_NAMES",
@@ -767,8 +755,7 @@ mod tests {
     /// the four **resolver-only** families #5371 promoted to slices, and the
     /// builtin-signature registry (#6001 α), whose rows replaced the departed
     /// `ANALYSIS_FN_NAMES` / `PARSE_FN_NAMES` slices, the Relation rows among
-    /// them. The one vocabulary with no list anywhere — the determinacy
-    /// predicates — is named explicitly below.
+    /// them. The determinacy predicates are also named explicitly below.
     #[test]
     fn is_known_builtin_recognises_every_compiler_family() {
         for (family, slice) in BUILTIN_NAME_FAMILIES {

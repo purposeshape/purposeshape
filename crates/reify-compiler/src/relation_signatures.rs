@@ -141,65 +141,26 @@ pub(crate) fn type_relation_call(
         .resolve(&arg_types)
 }
 
-/// The complete set of **pure** geometric-relation builtin names recognised by
-/// the compiler. Single source of truth — imported into the `units.rs` test
-/// module to pin disjointness from all sibling families (mirrors
-/// `JOINT_TYPED_FN_NAMES` / `MATH_CONSTRUCTION_NAMES`).
-///
-/// **9 names**:
-/// - **Primitives** (5): `coincident` (datum-coincidence), `on` (incidence),
-///   `parallel`, `antiparallel`, `perpendicular` (orientation).
-/// - **Named compounds** (4): `concentric`, `flush`, `offset`, `tangent`.
-///
-/// `angle` and `distance` are deliberately EXCLUDED — they are arity-gated
-/// shared verbs whose arity-2 forms belong to `units.rs` `GEOMETRY_QUERY_NAMES`;
-/// only their arity-3 DRIVE forms are relations (handled in
-/// [`relation_fn_result_type`] / [`relation_delta_dof`]).
-///
+/// Is `name` a relation name — does some Relation row bear it, at any arity?
 /// Case-sensitive: Reify function names are snake_case.
-pub const RELATION_FN_NAMES: &[&str] = &[
-    // Primitives (5).
-    "coincident",
-    "on",
-    "parallel",
-    "antiparallel",
-    "perpendicular",
-    // Named compounds (4).
-    "concentric",
-    "flush",
-    "offset",
-    "tangent",
-    // Frame fastener (1) — geometric-relations η, task 4387: coincident over Frame.
-    "fasten",
-];
-
-/// Is `name` a **pure** relation builtin? Name-only classification — a
-/// `.contains` over the single-source-of-truth slice [`RELATION_FN_NAMES`].
-/// Case-sensitive. Excludes the arity-gated shared verbs `angle`/`distance`.
 ///
 /// `pub` so reify-lsp's hover provider can gate its relation-contract branch on
-/// the relation vocabulary without re-deriving the name family.
+/// the relation vocabulary without re-deriving it.
 pub fn is_relation_typed_fn(name: &str) -> bool {
-    RELATION_FN_NAMES.contains(&name)
+    relation_named(name).is_some()
 }
 
-/// Is `name` an **arity-gated shared verb** (`angle`/`distance`) whose arity-3
-/// DRIVE form is a relation? These names are deliberately NOT in
-/// [`RELATION_FN_NAMES`] — their arity-2 DERIVE forms belong to the
-/// geometry-query family — so [`is_relation_typed_fn`] excludes them.
+/// Is `name` a relation name that a non-Relation row also bears, at another
+/// arity? The set is empty until such rows exist: #6944 registers the arity-2
+/// `offset` datum constructor and the arity-2 `angle`/`distance` queries.
 ///
-/// A caller that must reach the arity-3 metric DRIVE relations (`angle(a, b, θ)`
-/// / `distance(a, b, δ)`) — e.g. reify-lsp's hover gate — widens its predicate
-/// with this so those forms are reachable. The arity disambiguation is then left
-/// to the arg-aware resolvers ([`relation_fn_result_type`] /
-/// [`relation_contract_for_call`]), which return `None` for the arity-2 DERIVE
-/// forms so they fall through to the geometry-query path.
-///
-/// `pub` so reify-lsp can widen its hover gate without re-deriving the
-/// shared-verb set (kept here as the single source of truth, mirroring the
-/// arity-gate in [`relation_fn_result_type`]).
+/// `pub` so reify-lsp's hover gate can admit a shared verb's relation form
+/// without re-deriving the set.
 pub fn is_relation_shared_verb(name: &str) -> bool {
-    matches!(name, "angle" | "distance")
+    relation_named(name).is_some()
+        && reify_builtins::name_group(name)
+            .iter()
+            .any(|id| id.as_relation().is_none())
 }
 
 /// The ΔDOF (degrees of freedom removed) a relation publishes — the exact

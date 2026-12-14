@@ -16,8 +16,7 @@
 //! every `BUILTIN_NAME_FAMILIES` slice once the typing ladder is a single
 //! registry arm. Should a `reify-builtins` row type either name before then,
 //! the name leaves this family in the same diff:
-//! `registry_rows_and_shared_verbs_are_disjoint_from_every_family` reds while
-//! both claim it.
+//! `registry_rows_are_disjoint_from_every_family` reds while both claim it.
 
 use reify_core::{DimensionVector, Type};
 
