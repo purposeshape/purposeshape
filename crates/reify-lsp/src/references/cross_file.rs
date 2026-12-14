@@ -19,9 +19,9 @@ use tower_lsp::lsp_types::{Location, Position, TextEdit, Url, WorkspaceEdit};
 use crate::decl_oracle::name_token_span;
 use crate::convert::{find_word_at_offset, position_to_offset, span_to_range};
 
-use super::decl_uses::{
-    collect_decl_name_spans, collect_decl_name_uses_in_decl, import_exposes_entity,
-};
+use crate::decl_name_uses::collect_decl_name_uses_in_decl;
+
+use super::decl_uses::{collect_decl_name_spans, import_exposes_entity};
 use super::local::{RefSymbolKind, RenameTarget, collect_references_at, compute_references};
 use super::rename::{is_renameable, is_valid_rename_identifier, prepare_rename};
 
@@ -436,7 +436,7 @@ fn classify_decl_name(source: &str, name: &str) -> Option<RefSymbolKind> {
 ///   declaration in the set.
 ///
 /// The one residual inside an ADMITTED kind is `TypeParamDecl.bounds`, stated
-/// in [`collect_decl_name_spans`]' CAVEAT: a `T: Numeric` bound carries no span,
+/// in [`collect_decl_name_uses_in_decl`]'s CAVEAT: a `T: Numeric` bound carries no span,
 /// so renaming the TRAIT `Numeric` would leave it stale — which is part of why
 /// `Trait` is refused above.
 fn is_renameable_cross_file(kind: RefSymbolKind) -> bool {

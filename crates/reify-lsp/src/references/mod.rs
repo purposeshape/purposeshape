@@ -26,7 +26,7 @@
 //!   decl_oracle's member-scope helper.
 //! - `rename` — single-file rename and occurrence highlight; on `local`.
 //! - `decl_uses` — every use site of a declaration name in one document; on
-//!   reify-ast's child enumeration.
+//!   `crate::decl_name_uses`, which holds the per-declaration fan-out.
 //! - `cross_file` — declaration-name references and rename across the import
 //!   graph; on `local`, `rename` and `decl_uses`.
 
