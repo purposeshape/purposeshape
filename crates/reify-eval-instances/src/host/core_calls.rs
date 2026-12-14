@@ -9,9 +9,9 @@
 //!   registers, plus one kind a test defines, counted as they are (first
 //!   used by scenario G3, #10652);
 //! - `debugging`: a core built with every kind `new` registers, in the
-//!   core's debug mode (contract 4.4), set through the one builder step
-//!   `Registered::debugging`; `new` stays in plain mode (first used by φ,
-//!   #10665);
+//!   core's debug mode with every claim of determinism re-run (contract 4.4,
+//!   5.6), set through the one builder step `Registered::debugging` (φ,
+//!   #10665; the re-run #10667); `new` stays in plain mode;
 //! - `debugging_with_test_solver`, under the `test-solver` feature: a core
 //!   built with every kind `new` registers, plus the test solver's three
 //!   kinds (decision D8), each added through `Registered::kind`, so
@@ -43,6 +43,7 @@
 //! whatever was asked before.
 
 use std::collections::BTreeMap;
+use std::num::NonZeroU64;
 
 use reify_eval_core::{
     Answer, Budget, Builder, Core, Demand, DuplicateKind, Erased, Event, Failure, Input, InputKey,
@@ -104,20 +105,12 @@ impl Registered {
         })
     }
 
-    /// The same kinds, the core built in its debug mode.
+    /// The same kinds, the core built in its debug mode set to run again
+    /// every body that claims its result deterministic, given the answers
+    /// its first run was given (contract 4.4, 5.6).
     fn debugging(self) -> Self {
         Self {
-            builder: self.builder.debug_mode(),
-            kinds: self.kinds,
-        }
-    }
-
-    /// The same kinds, the core built in its debug mode set to run again
-    /// every body that claims its result deterministic (contract 5.6).
-    #[cfg(test)]
-    fn rerunning_every_claim(self) -> Self {
-        Self {
-            builder: self.builder.rerun_claims(std::num::NonZeroU64::MIN),
+            builder: self.builder.rerun_claims(NonZeroU64::MIN),
             kinds: self.kinds,
         }
     }
