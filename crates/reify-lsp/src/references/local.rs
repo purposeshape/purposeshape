@@ -24,6 +24,9 @@ use crate::decl_oracle::innermost_member_scope_at;
 /// - VALUE MEMBERS (`Param`/`Let`/`Auto`/`Sub`/`Port`) — bindings inside an
 ///   entity body, renameable single-file (`is_renameable`) and keeping those
 ///   exact semantics on the cross-file path.
+/// - BINDERS — one variant per other [`BindingKind`]: function, constraint-def,
+///   purpose and joint params, function-body lets, lambda params, quantifier
+///   variables and match-arm binders. Never renameable.
 ///
 /// One variant per named declaration kind — rather than a single `Decl` — is
 /// what lets `classify_decl_name` match WILDCARD-FREE over
@@ -49,6 +52,14 @@ pub enum RefSymbolKind {
     Auto,
     Sub,
     Port,
+    FnParam,
+    FnLet,
+    ConstraintParam,
+    PurposeParam,
+    JointParam,
+    LambdaParam,
+    QuantifierVar,
+    MatchBinder,
 }
 
 impl From<BindingKind> for RefSymbolKind {
@@ -59,6 +70,14 @@ impl From<BindingKind> for RefSymbolKind {
             BindingKind::Auto => RefSymbolKind::Auto,
             BindingKind::Sub => RefSymbolKind::Sub,
             BindingKind::Port => RefSymbolKind::Port,
+            BindingKind::FnParam => RefSymbolKind::FnParam,
+            BindingKind::FnLet => RefSymbolKind::FnLet,
+            BindingKind::ConstraintParam => RefSymbolKind::ConstraintParam,
+            BindingKind::PurposeParam => RefSymbolKind::PurposeParam,
+            BindingKind::JointParam => RefSymbolKind::JointParam,
+            BindingKind::LambdaParam => RefSymbolKind::LambdaParam,
+            BindingKind::QuantifierVar => RefSymbolKind::QuantifierVar,
+            BindingKind::MatchBinder => RefSymbolKind::MatchBinder,
         }
     }
 }

@@ -1,10 +1,14 @@
-//! The lexical binding model: which value bindings a member list opens, where
+//! The lexical binding model: which value bindings a declaration opens, where
 //! each is visible, and which one a use at a given offset resolves to.
 
-use reify_ast::{Expr, ExprKind, MAX_MEMBER_NESTING_DEPTH, MemberDecl};
+use reify_ast::{
+    ConstraintDef, Declaration, DefaultDecl, Expr, ExprKind, FieldDef, FieldSource, FnDef,
+    JointDef, MAX_MEMBER_NESTING_DEPTH, MatchPattern, MemberDecl, ParsedModule, PurposeParam,
+    ScopeOrigin, TypeExpr, UnitDecl,
+};
 use reify_core::SourceSpan;
 
-use crate::decl_oracle::name_token_span;
+use crate::decl_oracle::{enclosing_decl_at, name_token_span};
 
 /// What declares a [`Binding`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -15,6 +19,18 @@ pub(crate) enum BindingKind {
     Auto,
     Sub,
     Port,
+    /// A parameter of a function, top-level or associated.
+    FnParam,
+    /// A `let` in a function body.
+    FnLet,
+    ConstraintParam,
+    PurposeParam,
+    JointParam,
+    LambdaParam,
+    /// The variable a `forall` / `exists` binds in its predicate.
+    QuantifierVar,
+    /// A name a match arm's `Variant { field: name }` pattern binds in the arm.
+    MatchBinder,
 }
 
 impl BindingKind {
@@ -27,6 +43,14 @@ impl BindingKind {
             | BindingKind::Auto
             | BindingKind::Sub
             | BindingKind::Port => true,
+            BindingKind::FnParam
+            | BindingKind::FnLet
+            | BindingKind::ConstraintParam
+            | BindingKind::PurposeParam
+            | BindingKind::JointParam
+            | BindingKind::LambdaParam
+            | BindingKind::QuantifierVar
+            | BindingKind::MatchBinder => false,
         }
     }
 }
@@ -38,18 +62,453 @@ pub(crate) struct Binding<'a> {
     pub(crate) kind: BindingKind,
     /// Name-token span of the declaring identifier.
     pub(crate) decl_token: SourceSpan,
-    /// Where go-to-definition lands: the whole member statement.
+    /// Where go-to-definition lands: the whole statement of a member, the
+    /// declaring token of any other binder.
     pub(crate) site: SourceSpan,
     /// Byte region in which the binding is visible: the flat entity body for a
-    /// top-level member, or a nested scope's member region (a `where`/`else`
-    /// branch, a port body, a match arm) for a nested one.
+    /// top-level member, a nested scope's member region (a `where`/`else`
+    /// branch, a port body, a match arm) for a nested one, the declaration for
+    /// a declaration's params, the binding expression for an expression binder.
     pub(crate) region: SourceSpan,
-    /// Scope nesting depth: 0 for the flat entity body, +1 per nested scope.
+    /// Scope nesting depth: 0 for a unit's outermost scope, +1 per nested scope.
     pub(crate) depth: u32,
-    /// The entity whose body declares the binding.
+    /// The declaration whose binding unit holds the binding.
     pub(crate) owner: &'a str,
-    /// The declaring member statement.
+    /// The declaring member statement, for an entity member.
     pub(crate) member: Option<&'a MemberDecl>,
+    /// The binder's written type, when it has one.
+    pub(crate) annotation: Option<&'a TypeExpr>,
+}
+
+/// The stretch of source one binding model resolves names in: an entity or
+/// purpose body, a function (top-level or associated), or another declaration
+/// whose expressions can name values.
+pub(crate) struct BindingUnit<'a> {
+    owner: &'a str,
+    body: UnitBody<'a>,
+}
+
+enum UnitBody<'a> {
+    /// An entity body, or a purpose body together with the purpose's params.
+    Members {
+        members: &'a [MemberDecl],
+        purpose_params: &'a [PurposeParam],
+        span: SourceSpan,
+    },
+    Function(&'a FnDef),
+    Constraint(&'a ConstraintDef),
+    Joint(&'a JointDef),
+    Field(&'a FieldDef),
+    Unit(&'a UnitDecl),
+    Default(&'a DefaultDecl),
+}
+
+/// The binding unit holding `offset`, or `None` outside every declaration
+/// whose text can name a value.
+///
+/// An associated function inside a trait body is a unit of its own and a
+/// barrier: the trait's members are not visible inside it. A structure nested
+/// in a purpose is its own unit too, without the purpose's params, as the
+/// compiler scopes it.
+pub(crate) fn unit_at(parsed: &ParsedModule, offset: usize) -> Option<BindingUnit<'_>> {
+    let decl = enclosing_decl_at(&parsed.declarations, offset)?;
+    let (owner, body) = match decl {
+        Declaration::Structure(_) | Declaration::Occurrence(_) | Declaration::Trait(_) => {
+            return member_unit(parsed, offset, &[]);
+        }
+        Declaration::Purpose(p) => return member_unit(parsed, offset, &p.params),
+        Declaration::Function(f) => (f.name.as_str(), UnitBody::Function(f)),
+        Declaration::Constraint(c) => (c.name.as_str(), UnitBody::Constraint(c)),
+        Declaration::Joint(j) => (j.name.as_str(), UnitBody::Joint(j)),
+        Declaration::Field(f) => (f.name.as_str(), UnitBody::Field(f)),
+        Declaration::Unit(u) => (u.name.as_str(), UnitBody::Unit(u)),
+        Declaration::Default(d) => ("", UnitBody::Default(d)),
+        Declaration::Enum(_)
+        | Declaration::TypeAlias(_)
+        | Declaration::Import(_)
+        | Declaration::Module(_) => return None,
+    };
+    Some(BindingUnit { owner, body })
+}
+
+/// The unit of the member scope holding `offset`, or of the associated
+/// function holding it.
+fn member_unit<'a>(
+    parsed: &'a ParsedModule,
+    offset: usize,
+    purpose_params: &'a [PurposeParam],
+) -> Option<BindingUnit<'a>> {
+    let scope = crate::decl_oracle::innermost_member_scope_at(&parsed.declarations, offset)?;
+    for member in scope.members {
+        if let MemberDecl::Fn(f) = member
+            && contains(f.span, offset)
+        {
+            return Some(BindingUnit {
+                owner: &f.name,
+                body: UnitBody::Function(f),
+            });
+        }
+    }
+    let purpose_params = if scope.origin == ScopeOrigin::DeclarationBody {
+        purpose_params
+    } else {
+        &[]
+    };
+    Some(BindingUnit {
+        owner: scope.owner,
+        body: UnitBody::Members {
+            members: scope.members,
+            purpose_params,
+            span: scope.span,
+        },
+    })
+}
+
+impl<'a> BindingUnit<'a> {
+    /// The entity members of the unit; empty for a unit that is no body.
+    pub(crate) fn members(&self) -> &'a [MemberDecl] {
+        match self.body {
+            UnitBody::Members { members, .. } => members,
+            UnitBody::Function(_)
+            | UnitBody::Constraint(_)
+            | UnitBody::Joint(_)
+            | UnitBody::Field(_)
+            | UnitBody::Unit(_)
+            | UnitBody::Default(_) => &[],
+        }
+    }
+
+    /// Visit every expression the unit holds at its top level; each
+    /// expression's children are the visitor's to walk.
+    pub(crate) fn for_each_expr(&self, visit: &mut dyn FnMut(&'a Expr)) {
+        match self.body {
+            UnitBody::Members { members, .. } => {
+                for_each_member_expr(members, 0, &mut |_, e| visit(e))
+            }
+            UnitBody::Function(f) => {
+                for param in &f.params {
+                    param.default.iter().for_each(&mut *visit);
+                }
+                if let Some(body) = &f.body {
+                    for binding in &body.let_bindings {
+                        visit(&binding.value);
+                    }
+                    visit(&body.result_expr);
+                }
+            }
+            UnitBody::Constraint(c) => {
+                for param in &c.params {
+                    param.default.iter().for_each(&mut *visit);
+                }
+                c.predicates.iter().for_each(visit);
+            }
+            UnitBody::Joint(j) => {
+                for param in &j.params {
+                    param.default.iter().for_each(&mut *visit);
+                }
+                for dof in &j.dof {
+                    dof.range.iter().for_each(&mut *visit);
+                }
+                j.body.iter().for_each(visit);
+            }
+            UnitBody::Field(f) => match &f.source {
+                FieldSource::Analytical { expr } | FieldSource::Composed { expr } => visit(expr),
+                FieldSource::Sampled { config } => {
+                    for (_, expr) in config {
+                        visit(expr);
+                    }
+                }
+                FieldSource::Imported { .. } => {}
+            },
+            UnitBody::Unit(u) => {
+                u.conversion.iter().for_each(&mut *visit);
+                u.offset.iter().for_each(visit);
+            }
+            UnitBody::Default(d) => visit(&d.value),
+        }
+    }
+
+    /// Every binding named `name` in the unit, in registration order:
+    /// declaration params, then members (or a function body's lets), then
+    /// expression binders, each deeper than the scope it is written in.
+    pub(crate) fn bindings(&self, name: &str, source: &str) -> Vec<Binding<'a>> {
+        let owner = self.owner;
+        let binder = |name: &'a str, kind, token, annotation, region, depth| Binding {
+            name,
+            kind,
+            decl_token: token,
+            site: token,
+            region,
+            depth,
+            owner,
+            member: None,
+            annotation,
+        };
+        let mut out = Vec::new();
+        match self.body {
+            UnitBody::Members {
+                members,
+                purpose_params,
+                span,
+            } => {
+                for p in purpose_params.iter().filter(|p| p.name == name) {
+                    let token = name_token_span(source, p.span, name);
+                    out.push(binder(
+                        &p.name,
+                        BindingKind::PurposeParam,
+                        token,
+                        None,
+                        span,
+                        0,
+                    ));
+                }
+                out.extend(collect_bindings(members, owner, name, source));
+            }
+            UnitBody::Function(f) => {
+                for p in f.params.iter().filter(|p| p.name == name) {
+                    let token = name_token_span(source, p.span, name);
+                    let annotation = Some(&p.type_expr);
+                    out.push(binder(
+                        &p.name,
+                        BindingKind::FnParam,
+                        token,
+                        annotation,
+                        f.span,
+                        0,
+                    ));
+                }
+                // A body `let` is visible from the end of its own statement on.
+                let lets = f.body.iter().flat_map(|body| &body.let_bindings);
+                for l in lets.filter(|l| l.name == name) {
+                    let token = name_token_span(source, l.span, name);
+                    let region = SourceSpan::new(l.span.end, f.span.end.max(l.span.end));
+                    let annotation = l.type_expr.as_ref();
+                    out.push(binder(
+                        &l.name,
+                        BindingKind::FnLet,
+                        token,
+                        annotation,
+                        region,
+                        0,
+                    ));
+                }
+            }
+            UnitBody::Constraint(c) => {
+                for p in c.params.iter().filter(|p| p.name == name) {
+                    let token = name_token_span(source, p.span, name);
+                    let annotation = p.type_expr.as_ref();
+                    let kind = BindingKind::ConstraintParam;
+                    out.push(binder(&p.name, kind, token, annotation, c.span, 0));
+                }
+            }
+            UnitBody::Joint(j) => {
+                for p in j.params.iter().filter(|p| p.name == name) {
+                    let token = name_token_span(source, p.span, name);
+                    let annotation = Some(&p.type_expr);
+                    out.push(binder(
+                        &p.name,
+                        BindingKind::JointParam,
+                        token,
+                        annotation,
+                        j.span,
+                        0,
+                    ));
+                }
+            }
+            UnitBody::Field(_) | UnitBody::Unit(_) | UnitBody::Default(_) => {}
+        }
+        match self.body {
+            UnitBody::Members { members, .. } => {
+                for_each_member_expr(members, 0, &mut |depth, expr| {
+                    collect_expr_binders(expr, name, source, depth as u32, owner, &mut out)
+                })
+            }
+            UnitBody::Function(_)
+            | UnitBody::Constraint(_)
+            | UnitBody::Joint(_)
+            | UnitBody::Field(_)
+            | UnitBody::Unit(_)
+            | UnitBody::Default(_) => self.for_each_expr(&mut |expr| {
+                collect_expr_binders(expr, name, source, 0, owner, &mut out)
+            }),
+        }
+        out
+    }
+
+    /// Every use of `name` in the unit: each `ExprKind::Ident(name)`, plus each
+    /// derived sub's prototype token naming it. Walks exactly the expressions
+    /// [`Self::bindings`] registers expression binders from.
+    pub(crate) fn uses(&self, name: &str) -> Vec<SourceSpan> {
+        let mut out = Vec::new();
+        collect_prototype_uses(self.members(), name, 0, &mut out);
+        self.for_each_expr(&mut |expr| collect_idents_in_expr(expr, name, &mut out));
+        out
+    }
+}
+
+/// Visit every expression `members` carry directly or in their child scopes,
+/// with the member nesting depth it is written at, depth-bounded like the
+/// binding model. Associated functions are not entered: they are units of
+/// their own.
+pub(crate) fn for_each_member_expr<'a>(
+    members: &'a [MemberDecl],
+    depth: usize,
+    visit: &mut dyn FnMut(usize, &'a Expr),
+) {
+    if depth > MAX_MEMBER_NESTING_DEPTH {
+        return;
+    }
+    for member in members {
+        member.for_each_direct_expr(&mut |expr| visit(depth, expr));
+        for child in member.child_scopes() {
+            for_each_member_expr(child, depth + 1, visit);
+        }
+    }
+}
+
+/// Register every binder of `name` that `expr` or an expression inside it
+/// opens. `depth` is the depth of the scope `expr` is written in; a binder is
+/// one deeper, and so is everything inside the expression that opened it.
+fn collect_expr_binders<'a>(
+    expr: &'a Expr,
+    name: &str,
+    source: &str,
+    depth: u32,
+    owner: &'a str,
+    out: &mut Vec<Binding<'a>>,
+) {
+    let opened = opened_binders(expr, source);
+    let inner = if opened.is_empty() { depth } else { depth + 1 };
+    for binder in opened.into_iter().filter(|b| b.name == name) {
+        out.push(Binding {
+            name: binder.name,
+            kind: binder.kind,
+            decl_token: binder.token,
+            site: binder.token,
+            region: binder.region,
+            depth: depth + 1,
+            owner,
+            member: None,
+            annotation: binder.annotation,
+        });
+    }
+    expr.for_each_child(&mut |child| collect_expr_binders(child, name, source, inner, owner, out));
+}
+
+/// A binder an expression opens.
+struct OpenedBinder<'a> {
+    name: &'a str,
+    kind: BindingKind,
+    token: SourceSpan,
+    annotation: Option<&'a TypeExpr>,
+    /// Where the binder is visible: the lambda, the quantifier's predicate,
+    /// the match arm's body.
+    region: SourceSpan,
+}
+
+/// The binders `expr` itself opens (not those of expressions inside it).
+fn opened_binders<'a>(expr: &'a Expr, source: &str) -> Vec<OpenedBinder<'a>> {
+    match &expr.kind {
+        ExprKind::Lambda { params, body: _ } => params
+            .iter()
+            .map(|p| OpenedBinder {
+                name: &p.name,
+                kind: BindingKind::LambdaParam,
+                token: name_token_span(source, p.span, &p.name),
+                annotation: p.type_expr.as_ref(),
+                region: expr.span,
+            })
+            .collect(),
+        ExprKind::Quantifier {
+            kind: _,
+            variable,
+            variable_span,
+            collection: _,
+            predicate,
+        } => vec![OpenedBinder {
+            name: variable,
+            kind: BindingKind::QuantifierVar,
+            token: *variable_span,
+            annotation: None,
+            region: predicate.span,
+        }],
+        ExprKind::Match {
+            discriminant: _,
+            arms,
+        } => arms
+            .iter()
+            .flat_map(|arm| {
+                let pattern =
+                    SourceSpan::new(arm.span.start, arm.body.span.start.max(arm.span.start));
+                arm.patterns.iter().flat_map(move |p| match p {
+                    MatchPattern::VariantBind { name: _, binders } => binders
+                        .iter()
+                        .map(|(field, binder)| {
+                            let field_token = name_token_span(source, pattern, field);
+                            let after_field = SourceSpan::new(field_token.end, pattern.end);
+                            OpenedBinder {
+                                name: binder,
+                                kind: BindingKind::MatchBinder,
+                                token: name_token_span(source, after_field, binder),
+                                annotation: None,
+                                region: arm.body.span,
+                            }
+                        })
+                        .collect::<Vec<_>>(),
+                    MatchPattern::Wildcard | MatchPattern::Variant(_) => Vec::new(),
+                })
+            })
+            .collect(),
+        ExprKind::NumberLiteral { .. }
+        | ExprKind::QuantityLiteral { .. }
+        | ExprKind::StringLiteral(_)
+        | ExprKind::BoolLiteral(_)
+        | ExprKind::Ident(_)
+        | ExprKind::BinOp { .. }
+        | ExprKind::UnOp { .. }
+        | ExprKind::FunctionCall { .. }
+        | ExprKind::MemberAccess { .. }
+        | ExprKind::EnumAccess { .. }
+        | ExprKind::Conditional { .. }
+        | ExprKind::ListLiteral(_)
+        | ExprKind::SetLiteral(_)
+        | ExprKind::MapLiteral(_)
+        | ExprKind::IndexAccess { .. }
+        | ExprKind::Auto { .. }
+        | ExprKind::Undef
+        | ExprKind::AdHocSelector { .. }
+        | ExprKind::QualifiedAccess { .. }
+        | ExprKind::InstanceQualifiedAccess { .. }
+        | ExprKind::Range { .. }
+        | ExprKind::TraitMethodCall { .. }
+        | ExprKind::TraitStaticCall { .. }
+        | ExprKind::VariantConstruct { .. }
+        | ExprKind::InterpolatedString(_) => Vec::new(),
+    }
+}
+
+/// Push each derived sub's prototype token (`a` in `mirror of a`) naming
+/// `name`: a use of the sibling sub, though no expression.
+fn collect_prototype_uses(
+    members: &[MemberDecl],
+    name: &str,
+    depth: usize,
+    out: &mut Vec<SourceSpan>,
+) {
+    if depth > MAX_MEMBER_NESTING_DEPTH {
+        return;
+    }
+    for member in members {
+        if let MemberDecl::Sub(sub) = member
+            && let Some(derivation) = &sub.derivation
+            && derivation.prototype.name == name
+        {
+            out.push(derivation.prototype.span);
+        }
+        for child in member.child_scopes() {
+            collect_prototype_uses(child, name, depth + 1, out);
+        }
+    }
 }
 
 /// Every binding named `name` reachable from an entity body's `members`, each
@@ -107,6 +566,7 @@ fn collect_bindings_in_scope<'a>(
             depth,
             owner,
             member: Some(member),
+            annotation: declared.annotation,
         };
         if declared.is_param {
             out.push(binding);
@@ -127,6 +587,7 @@ struct MemberBinding<'a> {
     name: &'a str,
     kind: BindingKind,
     site: SourceSpan,
+    annotation: Option<&'a TypeExpr>,
     /// Params register before every other binding of their scope.
     is_param: bool,
 }
@@ -134,21 +595,23 @@ struct MemberBinding<'a> {
 /// The value binding `member` declares, or `None` for a member that declares
 /// none.
 fn member_binding(member: &MemberDecl) -> Option<MemberBinding<'_>> {
-    let (name, kind, site, is_param) = match member {
+    let (name, kind, site, annotation, is_param) = match member {
         MemberDecl::Param(p) => (
             &p.name,
             classify_auto(p.default.as_ref(), BindingKind::Param),
             p.span,
+            p.type_expr.as_ref(),
             true,
         ),
         MemberDecl::Let(l) => (
             &l.name,
             classify_auto(Some(&l.value), BindingKind::Let),
             l.span,
+            l.type_expr.as_ref(),
             false,
         ),
-        MemberDecl::Sub(s) => (&s.name, BindingKind::Sub, s.span, false),
-        MemberDecl::Port(p) => (&p.name, BindingKind::Port, p.span, false),
+        MemberDecl::Sub(s) => (&s.name, BindingKind::Sub, s.span, None, false),
+        MemberDecl::Port(p) => (&p.name, BindingKind::Port, p.span, None, false),
         MemberDecl::Constraint(_)
         | MemberDecl::ConstraintInst(_)
         | MemberDecl::Minimize(_)
@@ -170,6 +633,7 @@ fn member_binding(member: &MemberDecl) -> Option<MemberBinding<'_>> {
         name,
         kind,
         site,
+        annotation,
         is_param,
     })
 }

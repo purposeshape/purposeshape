@@ -14,12 +14,11 @@ use reify_ast::{
 use reify_core::SourceSpan;
 use reify_syntax::{LexicalContext, lexical_context_at};
 
-use self::bindings::{Binding, collect_bindings, contains, resolve_use};
+use self::bindings::{Binding, BindingUnit, contains, resolve_use, unit_at};
 use crate::convert::{find_word_at_offset, is_ident_byte};
 use crate::decl_name_uses::collect_decl_name_uses_in_decl;
 use crate::decl_oracle::{
-    decl_name_and_span, decl_name_token, innermost_member_scope_at, name_token_span,
-    purpose_nested_decl_names,
+    decl_name_and_span, decl_name_token, name_token_span, purpose_nested_decl_names,
 };
 
 /// What the cursor is on.
@@ -111,15 +110,15 @@ pub(crate) fn resolve_cursor<'a>(
     if let Some(decl) = decl_name_at(parsed, source, word, offset) {
         return CursorTarget::DeclName { decl };
     }
-    if let Some(scope) = innermost_member_scope_at(&parsed.declarations, offset) {
-        let bindings = collect_bindings(scope.members, scope.owner, word, source);
+    if let Some(unit) = unit_at(parsed, offset) {
+        let bindings = unit.bindings(word, source);
         if let Some(own) = bindings.iter().find(|b| contains(b.decl_token, offset)) {
             return CursorTarget::ValueUse {
                 binding: ValueBinding::Local(own.clone()),
                 token,
             };
         }
-        if let Some(target) = member_use_at(scope.members, source, &bindings, word, token, offset) {
+        if let Some(target) = value_use_at(&unit, source, &bindings, word, token, offset) {
             return target;
         }
     }
@@ -180,11 +179,11 @@ fn decl_name_at<'a>(
     })
 }
 
-/// What the identifier at `offset` is inside an entity body's expressions:
+/// What the identifier at `offset` is inside a binding unit's expressions:
 /// the innermost expression there decides, and a derived sub's prototype
 /// token is a use of the sub it names.
-fn member_use_at<'a>(
-    members: &'a [MemberDecl],
+fn value_use_at<'a>(
+    unit: &BindingUnit<'a>,
     source: &str,
     bindings: &[Binding<'a>],
     word: &'a str,
@@ -198,10 +197,10 @@ fn member_use_at<'a>(
         },
         token,
     };
-    if prototype_token_at(members, offset, 0) {
+    if prototype_token_at(unit.members(), offset, 0) {
         return Some(value_use());
     }
-    let expr = innermost_expr_at(members, offset)?;
+    let expr = innermost_expr_at(unit, offset)?;
     match &expr.kind {
         ExprKind::MemberAccess { object, member: _ } => (offset >= object.span.end as usize)
             .then_some(CursorTarget::MemberSegment {
@@ -271,11 +270,10 @@ fn prototype_token_at(members: &[MemberDecl], offset: usize, depth: usize) -> bo
     })
 }
 
-/// The innermost expression among `members`' expressions whose span contains
-/// `offset`, at any member nesting depth.
-fn innermost_expr_at(members: &[MemberDecl], offset: usize) -> Option<&Expr> {
+/// The innermost expression of `unit` whose span contains `offset`.
+fn innermost_expr_at<'a>(unit: &BindingUnit<'a>, offset: usize) -> Option<&'a Expr> {
     let mut found = None;
-    for_each_member_expr(members, 0, &mut |expr| {
+    unit.for_each_expr(&mut |expr| {
         innermost_within(
             expr,
             &mut |candidate| contains(candidate.span, offset),
@@ -285,11 +283,11 @@ fn innermost_expr_at(members: &[MemberDecl], offset: usize) -> Option<&Expr> {
     found
 }
 
-/// The innermost expression among `members`' expressions ending exactly at
-/// `end`: the base of a member access whose `.` starts there.
-fn innermost_expr_ending_at(members: &[MemberDecl], end: u32) -> Option<&Expr> {
+/// The innermost expression of `unit` ending exactly at `end`: the base of a
+/// member access whose `.` starts there.
+fn innermost_expr_ending_at<'a>(unit: &BindingUnit<'a>, end: u32) -> Option<&'a Expr> {
     let mut found = None;
-    for_each_member_expr(members, 0, &mut |expr| {
+    unit.for_each_expr(&mut |expr| {
         innermost_within(expr, &mut |candidate| candidate.span.end == end, &mut found);
     });
     found
@@ -305,24 +303,6 @@ fn innermost_within<'a>(
         *found = Some(expr);
     }
     expr.for_each_child(&mut |child| innermost_within(child, hit, found));
-}
-
-/// Visit every expression `members` carry directly or in their child scopes,
-/// depth-bounded like the binding model.
-fn for_each_member_expr<'a>(
-    members: &'a [MemberDecl],
-    depth: usize,
-    visit: &mut dyn FnMut(&'a Expr),
-) {
-    if depth > MAX_MEMBER_NESTING_DEPTH {
-        return;
-    }
-    for member in members {
-        member.for_each_direct_expr(visit);
-        for child in member.child_scopes() {
-            for_each_member_expr(child, depth + 1, visit);
-        }
-    }
 }
 
 /// The span of the declaration-namespace use site of `word` containing
@@ -357,8 +337,8 @@ fn recovery_tail<'a>(
 ) -> CursorTarget<'a> {
     match lexical {
         LexicalContext::AfterMemberDot { dot } => CursorTarget::MemberSegment {
-            base: innermost_member_scope_at(&parsed.declarations, dot.start as usize)
-                .and_then(|scope| innermost_expr_ending_at(scope.members, dot.start)),
+            base: unit_at(parsed, dot.start as usize)
+                .and_then(|unit| innermost_expr_ending_at(&unit, dot.start)),
             token,
         },
         LexicalContext::AfterDeclTypeColon => CursorTarget::TypeUse { name: word, token },
