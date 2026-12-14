@@ -3,13 +3,13 @@
 //! # Test groups
 //!
 //! 1. **Compile/structure gate** (`openvdb_stress_example_compiles_and_has_expected_shape`) —
-//!    cfg-independent: reads `examples/imported_field/openvdb_stress.ri` from disk,
+//!    reads `examples/imported_field/openvdb_stress.ri` from disk,
 //!    compiles it with stdlib, and asserts zero Severity::Error diagnostics, exactly
 //!    one field named `fea_stress` with an Imported source, and a StressProbe structure
 //!    binding `s_inside`, `s_surface`, and `s_outside`. RED until the example file exists.
 //!
 //! 2. **CLI sample-print smoke** (`openvdb_stress_cli_eval_prints_sampled_values`) —
-//!    `cfg(has_openvdb)`: copies the example next to a generated cube-SDF fixture
+//!    copies the example next to a generated cube-SDF fixture
 //!    in a tempdir and runs `reify eval` from the design's own directory and from
 //!    a sibling one. The relative `fixtures/sample.vdb` resolves against the .ri
 //!    file's directory (task #10543), so both runs exit 0 and print the same
@@ -20,7 +20,7 @@
 //!    without the fixture, `reify eval` exits non-zero and its diagnostic names
 //!    the resolved absolute path, not the literal.
 
-// ── Test 1: Compile/structure gate (cfg-independent) ─────────────────────────
+// ── Test 1: Compile/structure gate ───────────────────────────────────────────
 
 use crate::common;
 
@@ -118,7 +118,7 @@ fn eval_from(cwd: &Path, design: &str) -> (ExitStatus, String, String) {
     )
 }
 
-// ── Test 2: CLI smoke (cfg(has_openvdb)) ──────────────────────────────────────
+// ── Test 2: CLI smoke ────────────────────────────────────────────────────────
 
 /// Generate a cube-SDF .vdb fixture beside a copy of the example and run
 /// `reify eval` from the design directory and from a sibling directory. Both
@@ -130,7 +130,6 @@ fn eval_from(cwd: &Path, design: &str) -> (ExitStatus, String, String) {
 ///   - x = 0.85 → inside face → SDF < 0
 ///   - x = 1.15 → outside face → SDF > 0
 ///   - x = 1.00 → surface → near zero / within narrow band
-#[cfg(has_openvdb)]
 #[test]
 fn openvdb_stress_cli_eval_prints_sampled_values() {
     use reify_kernel_openvdb::OpenVdbKernel;
