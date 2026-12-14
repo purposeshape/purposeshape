@@ -13,6 +13,11 @@
 
 namespace occt {
 
+// The Rust port every BOP Build reports its progress to and polls for a
+// cancel through (src/boolean_progress.rs). Every function below that runs a
+// BOP algorithm takes one.
+struct BooleanProgressPort;
+
 /// Opaque wrapper around TopoDS_Shape for crossing the FFI boundary.
 ///
 /// IMMUTABLE POST-CONSTRUCTION INVARIANT: Once `shape` is assigned (e.g.
@@ -199,7 +204,7 @@ std::unique_ptr<OcctShape> make_compound(const OcctShapeVec& shapes);
 /// returned unchanged; a fully-disjoint result is rewrapped as a watertight
 /// TopoDS_CompSolid of the separate solids (preserving volume and component
 /// count).  Source shapes in the vec remain valid after the call.
-std::unique_ptr<OcctShape> fuse_all(const OcctShapeVec& shapes);
+std::unique_ptr<OcctShape> fuse_all(const OcctShapeVec& shapes, const BooleanProgressPort& port);
 
 // --- Boolean-op-pass counter (task 5213) ---
 
@@ -244,9 +249,12 @@ FfiShapeKind body_shape_kind(const OcctShape& shape);
 /// SOLID, several → COMPSOLID, none → the compound untouched (task 7054).
 /// Callers must therefore classify the stored repr from the real shape (see
 /// `body_shape_kind`) rather than assuming Solid.
-std::unique_ptr<OcctShape> boolean_fuse(const OcctShape& left, const OcctShape& right);
-std::unique_ptr<OcctShape> boolean_cut(const OcctShape& left, const OcctShape& right);
-std::unique_ptr<OcctShape> boolean_common(const OcctShape& left, const OcctShape& right);
+std::unique_ptr<OcctShape> boolean_fuse(const OcctShape& left, const OcctShape& right,
+    const BooleanProgressPort& port);
+std::unique_ptr<OcctShape> boolean_cut(const OcctShape& left, const OcctShape& right,
+    const BooleanProgressPort& port);
+std::unique_ptr<OcctShape> boolean_common(const OcctShape& left, const OcctShape& right,
+    const BooleanProgressPort& port);
 
 // --- BRepAlgoAPI_* history (v0.2 persistent-naming-v2, task 2590) ---
 
@@ -301,19 +309,22 @@ struct BooleanOpHistory {
 /// because the parent has no result analogue. Empty result-side lookups
 /// (a child shape that BRepAlgoAPI reports but that doesn't appear in
 /// the result `face_map`/`edge_map`) are silently skipped.
-std::unique_ptr<BooleanOpHistory> boolean_fuse_with_history(const OcctShape& left, const OcctShape& right);
+std::unique_ptr<BooleanOpHistory> boolean_fuse_with_history(const OcctShape& left, const OcctShape& right,
+    const BooleanProgressPort& port);
 
 /// Run `BRepAlgoAPI_Cut` on `left` and `right` (left − right), eagerly
 /// capturing the per-parent face/edge Modified/Generated/Deleted records
 /// alongside the cut result shape. Mirrors `boolean_fuse_with_history`
 /// exactly. Part of v0.2 persistent-naming-v2 (task 2656, step-2).
-std::unique_ptr<BooleanOpHistory> boolean_cut_with_history(const OcctShape& left, const OcctShape& right);
+std::unique_ptr<BooleanOpHistory> boolean_cut_with_history(const OcctShape& left, const OcctShape& right,
+    const BooleanProgressPort& port);
 
 /// Run `BRepAlgoAPI_Common` on `left` and `right` (A ∩ B), eagerly
 /// capturing the per-parent face/edge Modified/Generated/Deleted records
 /// alongside the intersection result shape. Mirrors `boolean_fuse_with_history`
 /// exactly. Part of v0.2 persistent-naming-v2 (task 2656, step-4).
-std::unique_ptr<BooleanOpHistory> boolean_common_with_history(const OcctShape& left, const OcctShape& right);
+std::unique_ptr<BooleanOpHistory> boolean_common_with_history(const OcctShape& left, const OcctShape& right,
+    const BooleanProgressPort& port);
 
 /// Move the result shape out of the history wrapper. Returns the freshly
 /// constructed `OcctShape` for the kernel to register; subsequent calls
@@ -757,18 +768,21 @@ std::unique_ptr<OcctShape> mirror_shape(const OcctShape& shape,
 
 std::unique_ptr<OcctShape> linear_pattern(const OcctShape& shape,
     double dx, double dy, double dz,
-    uint32_t count, double spacing);
+    uint32_t count, double spacing,
+    const BooleanProgressPort& port);
 
 std::unique_ptr<OcctShape> circular_pattern(const OcctShape& shape,
     double ox, double oy, double oz,
     double ax, double ay, double az,
-    uint32_t count, double total_angle);
+    uint32_t count, double total_angle,
+    const BooleanProgressPort& port);
 
 std::unique_ptr<OcctShape> linear_pattern_2d(const OcctShape& shape,
     double dx1, double dy1, double dz1,
     uint32_t count1, double spacing1,
     double dx2, double dy2, double dz2,
-    uint32_t count2, double spacing2);
+    uint32_t count2, double spacing2,
+    const BooleanProgressPort& port);
 
 /// Accumulate `shape` fused with one rigidly-transformed copy per instance
 /// (`result = shape ∪ T_0(shape) ∪ T_1(shape) ∪ …`), each `T_i` a full rigid
@@ -780,7 +794,8 @@ std::unique_ptr<OcctShape> linear_pattern_2d(const OcctShape& shape,
 /// `num_transforms * 7`; an identity quaternion `[1,0,0,0]` reproduces the
 /// pre-4168 pure-translation behavior exactly.
 std::unique_ptr<OcctShape> arbitrary_pattern(const OcctShape& shape,
-    const rust::Vec<double>& flat_transforms, uint32_t num_transforms);
+    const rust::Vec<double>& flat_transforms, uint32_t num_transforms,
+    const BooleanProgressPort& port);
 
 // --- Thicken / Shell / Offset Solid ---
 
@@ -1276,7 +1291,8 @@ std::unique_ptr<OcctShapeVec> get_vertices(const OcctShape& shape);
 std::unique_ptr<OcctShapeVec> split_shape(
     const OcctShape& shape,
     double ox, double oy, double oz,
-    double nx, double ny, double nz);
+    double nx, double ny, double nz,
+    const BooleanProgressPort& port);
 
 /// Compute the total arc length of an edge (or any 1-dimensional sub-shape)
 /// in the same length units as the shape's coordinates. Backed by

@@ -1,5 +1,7 @@
 //! CXX bridge to the OCCT C++ wrapper.
 
+use crate::boolean_progress::BooleanProgressPort;
+
 #[allow(clippy::module_inception, clippy::too_many_arguments)]
 #[cxx::bridge(namespace = "occt")]
 pub mod ffi {
@@ -534,6 +536,21 @@ pub mod ffi {
         end_cap_face_indices: Vec<u32>,
     }
 
+    // The port every BOP Build reports to (src/boolean_progress.rs). Never
+    // gated: every boolean FFI function below takes one.
+    extern "Rust" {
+        type BooleanProgressPort;
+
+        fn cancel_requested(self: &BooleanProgressPort) -> bool;
+        fn publish_progress(
+            self: &BooleanProgressPort,
+            fraction: f64,
+            phase: &[u8],
+            step: f64,
+            step_max: f64,
+        );
+    }
+
     unsafe extern "C++" {
         include!("occt_wrapper.h");
 
@@ -619,9 +636,21 @@ pub mod ffi {
         /// `brep_kind_of_shape` (which reads `body_shape_kind`), never a
         /// hardcoded `BRepKind::Solid` — a disjoint fuse really is a
         /// multi-body COMPSOLID.
-        fn boolean_fuse(left: &OcctShape, right: &OcctShape) -> Result<UniquePtr<OcctShape>>;
-        fn boolean_cut(left: &OcctShape, right: &OcctShape) -> Result<UniquePtr<OcctShape>>;
-        fn boolean_common(left: &OcctShape, right: &OcctShape) -> Result<UniquePtr<OcctShape>>;
+        fn boolean_fuse(
+            left: &OcctShape,
+            right: &OcctShape,
+            port: &BooleanProgressPort,
+        ) -> Result<UniquePtr<OcctShape>>;
+        fn boolean_cut(
+            left: &OcctShape,
+            right: &OcctShape,
+            port: &BooleanProgressPort,
+        ) -> Result<UniquePtr<OcctShape>>;
+        fn boolean_common(
+            left: &OcctShape,
+            right: &OcctShape,
+            port: &BooleanProgressPort,
+        ) -> Result<UniquePtr<OcctShape>>;
 
         // --- BRepAlgoAPI_* history (v0.2 persistent-naming-v2, task 2590) ---
 
@@ -631,6 +660,7 @@ pub mod ffi {
         fn boolean_fuse_with_history(
             left: &OcctShape,
             right: &OcctShape,
+            port: &BooleanProgressPort,
         ) -> Result<UniquePtr<BooleanOpHistory>>;
 
         /// Run `BRepAlgoAPI_Cut` on `left` and `right` (left − right), eagerly
@@ -640,6 +670,7 @@ pub mod ffi {
         fn boolean_cut_with_history(
             left: &OcctShape,
             right: &OcctShape,
+            port: &BooleanProgressPort,
         ) -> Result<UniquePtr<BooleanOpHistory>>;
 
         /// Run `BRepAlgoAPI_Common` on `left` and `right` (A ∩ B), eagerly
@@ -649,6 +680,7 @@ pub mod ffi {
         fn boolean_common_with_history(
             left: &OcctShape,
             right: &OcctShape,
+            port: &BooleanProgressPort,
         ) -> Result<UniquePtr<BooleanOpHistory>>;
 
         /// Move the result shape out of the history wrapper for
@@ -957,6 +989,7 @@ pub mod ffi {
             dz: f64,
             count: u32,
             spacing: f64,
+            port: &BooleanProgressPort,
         ) -> Result<UniquePtr<OcctShape>>;
 
         fn circular_pattern(
@@ -969,6 +1002,7 @@ pub mod ffi {
             az: f64,
             count: u32,
             total_angle: f64,
+            port: &BooleanProgressPort,
         ) -> Result<UniquePtr<OcctShape>>;
 
         fn linear_pattern_2d(
@@ -983,12 +1017,14 @@ pub mod ffi {
             dz2: f64,
             count2: u32,
             spacing2: f64,
+            port: &BooleanProgressPort,
         ) -> Result<UniquePtr<OcctShape>>;
 
         fn arbitrary_pattern(
             shape: &OcctShape,
             flat_transforms: &Vec<f64>,
             num_transforms: u32,
+            port: &BooleanProgressPort,
         ) -> Result<UniquePtr<OcctShape>>;
 
         // --- Draft ---
@@ -1524,7 +1560,10 @@ pub mod ffi {
         /// n-ary fuse that replaces the O(N²) pairwise pattern loop (task 5213).
         /// Throws on empty input; a fully-disjoint result is a watertight
         /// COMPSOLID of the separate solids.
-        fn fuse_all(shapes: &OcctShapeVec) -> Result<UniquePtr<OcctShape>>;
+        fn fuse_all(
+            shapes: &OcctShapeVec,
+            port: &BooleanProgressPort,
+        ) -> Result<UniquePtr<OcctShape>>;
 
         /// Zero the calling thread's boolean-op-pass count (task 5213); the
         /// counter is per-thread, so other threads' counts are untouched.
@@ -1578,6 +1617,7 @@ pub mod ffi {
             nx: f64,
             ny: f64,
             nz: f64,
+            port: &BooleanProgressPort,
         ) -> Result<UniquePtr<OcctShapeVec>>;
 
         // --- Conformance queries ---

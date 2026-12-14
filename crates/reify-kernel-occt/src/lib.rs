@@ -30,6 +30,7 @@ pub const OCCT_AVAILABLE: bool = true;
 // Placed next to OCCT_AVAILABLE for discoverability.
 pub use register::OCCT_KERNEL_VERSION;
 
+mod boolean_progress;
 #[allow(dead_code)]
 mod ffi;
 #[cfg(test)]
@@ -156,6 +157,7 @@ mod fixtures;
 mod handle;
 pub use handle::{ActorState, ChannelDied, OcctKernelHandle};
 mod shape_store;
+use boolean_progress::BooleanProgressPort;
 use ffi_fault::FfiFault;
 use shape_store::{ReprPolicy, ShapeStore, SubShapeKind};
 mod sweep_pose;
@@ -167,7 +169,7 @@ mod projector_impl;
 #[cfg(feature = "mesh-morph")]
 pub use projector_impl::OcctProjector;
 
-use reify_ir::{BRepKind, ExportError, ExportFormat, ExportOptions, ExportWarning, GeometryError, GeometryHandle, GeometryHandleId, GeometryOp, GeometryQuery, Mesh, OpaqueState, QueryError, StepSchema, TessError, ThreeMfOptions, Value, WarmStartable, write_3mf, write_stl_binary};
+use reify_ir::{BRepKind, ExportError, ExportFormat, ExportOptions, ExportWarning, GeometryError, GeometryHandle, GeometryHandleId, GeometryOp, GeometryQuery, Mesh, OpControl, OpaqueState, QueryError, StepSchema, TessError, ThreeMfOptions, Value, WarmStartable, write_3mf, write_stl_binary};
 
 // --- BRepAlgoAPI history records (v0.2 persistent-naming-v2, task 2590) ---
 //
@@ -324,7 +326,7 @@ impl OcctKernel {
         &mut self,
         op: &reify_ir::GeometryOp,
     ) -> Result<Vec<GeometryHandleId>, GeometryError> {
-        execute::execute_split(&mut self.store, op)
+        execute::execute_split(&mut self.store, op, &BooleanProgressPort::uncontrolled())
     }
 
     /// Assemble N placed product solids into a single `TopoDS_Compound` handle
@@ -371,7 +373,7 @@ impl OcctKernel {
         &mut self,
         handles: &[GeometryHandleId],
     ) -> Result<GeometryHandle, GeometryError> {
-        execute::fuse_all(&mut self.store, handles)
+        execute::fuse_all(&mut self.store, handles, &BooleanProgressPort::uncontrolled())
     }
 
     /// Test whether two shapes are intersecting (non-positive minimum distance).
@@ -809,7 +811,12 @@ impl OcctKernel {
         left: GeometryHandleId,
         right: GeometryHandleId,
     ) -> Result<(GeometryHandle, BooleanOpHistoryRecords), GeometryError> {
-        history::boolean_fuse_with_history(&mut self.store, left, right)
+        history::boolean_fuse_with_history(
+            &mut self.store,
+            left,
+            right,
+            &BooleanProgressPort::uncontrolled(),
+        )
     }
 
     /// Run `BRepAlgoAPI_Cut` on `left` and `right` (left − right), capturing
@@ -830,7 +837,12 @@ impl OcctKernel {
         left: GeometryHandleId,
         right: GeometryHandleId,
     ) -> Result<(GeometryHandle, BooleanOpHistoryRecords), GeometryError> {
-        history::boolean_cut_with_history(&mut self.store, left, right)
+        history::boolean_cut_with_history(
+            &mut self.store,
+            left,
+            right,
+            &BooleanProgressPort::uncontrolled(),
+        )
     }
 
     /// Run `BRepAlgoAPI_Common` on `left` and `right` (A ∩ B), capturing
@@ -851,7 +863,12 @@ impl OcctKernel {
         left: GeometryHandleId,
         right: GeometryHandleId,
     ) -> Result<(GeometryHandle, BooleanOpHistoryRecords), GeometryError> {
-        history::boolean_common_with_history(&mut self.store, left, right)
+        history::boolean_common_with_history(
+            &mut self.store,
+            left,
+            right,
+            &BooleanProgressPort::uncontrolled(),
+        )
     }
 
     /// Apply `BRepFilletAPI_MakeFillet` to every edge of `shape_id` with the
@@ -1160,7 +1177,7 @@ impl Default for OcctKernel {
 
 impl OcctKernel {
     pub fn execute(&mut self, op: &GeometryOp) -> Result<GeometryHandle, GeometryError> {
-        execute::execute(&mut self.store, op)
+        execute::execute(&mut self.store, op, &BooleanProgressPort::uncontrolled())
     }
 
     /// The one op-to-history lowering: execute `op` and return the attribute
@@ -1177,7 +1194,44 @@ impl OcctKernel {
         &mut self,
         op: &GeometryOp,
     ) -> Result<(GeometryHandle, AttributeHistory), GeometryError> {
-        execute::execute_with_history(&mut self.store, op)
+        let port = BooleanProgressPort::uncontrolled();
+        execute::execute_with_history(&mut self.store, op, &port)
+    }
+
+    /// [`Self::execute_with_history`] under a per-evaluation `control`: every
+    /// boolean Build the op runs polls `control.cancel` and publishes its
+    /// progress into `control.progress`.
+    ///
+    /// An already-cancelled control is refused before any work. A control
+    /// cancelled by the time the op returns discards its result, even one whose
+    /// Build completed, and answers [`GeometryError::Cancelled`]: the latched
+    /// control, never the failure's text, is what says the op was cancelled.
+    pub fn execute_with_history_controlled(
+        &mut self,
+        op: &GeometryOp,
+        control: &OpControl,
+    ) -> Result<(GeometryHandle, AttributeHistory), GeometryError> {
+        let port = BooleanProgressPort::for_control(control.clone());
+        self.execute_with_history_through(op, control, &port)
+    }
+
+    fn execute_with_history_through(
+        &mut self,
+        op: &GeometryOp,
+        control: &OpControl,
+        port: &BooleanProgressPort,
+    ) -> Result<(GeometryHandle, AttributeHistory), GeometryError> {
+        if control.is_cancelled() {
+            return Err(GeometryError::Cancelled);
+        }
+        let outcome = execute::execute_with_history(&mut self.store, op, port);
+        if !control.is_cancelled() {
+            return outcome;
+        }
+        if let Ok((discarded, _)) = outcome {
+            self.store.release(discarded.id)?;
+        }
+        Err(GeometryError::Cancelled)
     }
 
     /// A shape's volume together with which arm produced it.
