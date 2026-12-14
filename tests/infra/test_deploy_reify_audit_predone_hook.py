@@ -10,7 +10,7 @@ leaving an identical one alone; --dry-run prints that content and writes
 nothing), and its step-6 end-to-end probe of the wrapper fails the deploy when
 the binary the wrapper judges after the restart is missing or stale, runs with
 the posture knobs fused-memory.service's Environment sets (never the deploying
-shell's), and fails the deploy when that property cannot be split.
+shell's), and fails the deploy when that property cannot be read or split.
 
 WHAT RUNS THIS: run_all.sh discovers `test_*.sh` only, so the discovered member
 is the thin wrapper tests/infra/test_deploy_reify_audit_predone_hook.sh.
@@ -33,7 +33,8 @@ checkout (REIFY_MAIN_CHECKOUT) are all the workspace, against
     journal), and a `systemctl` that records its argv, reports the unit
     active, serves the Environment property in systemd's `show` shape (one
     line joining the assignments of the unit's and then its *.conf drop-ins'
-    Environment= lines, prefixed `Environment=` unless `--value`), and on
+    Environment= lines, prefixed `Environment=` unless `--value`), fails a
+    `show --value` while a per-test `show-value-fails` marker exists, and on
     `restart` runs an optional per-test `on-restart` hook that changes the
     world the probe sees.
 The installer builds a shared clone of committed main, so the untracked
@@ -71,6 +72,10 @@ printf '%s\\n' "$*" >> "$(dirname "$0")/systemctl.log"
 case " $* " in
     *" is-active "*) echo active; exit 0 ;;
     *" show "*)
+        if [ -e "$(dirname "$0")/show-value-fails" ] && [[ " $* " == *" --value "* ]]; then
+            echo "Failed to get properties: stub show-value-fails" >&2
+            exit 1
+        fi
         assignments=()
         while IFS= read -r line; do
             assignments+=("${line#Environment=}")
@@ -358,6 +363,16 @@ class DeployTest(unittest.TestCase):
 
     def test_an_unsplittable_service_environment_fails_the_deploy(self):
         self.add_unit_lines('Environment="REIFY_AUDIT_PREDONE_WARN_ONLY=1')
+        result = self.run_deploy(PROBE_TASK_ID)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertTrue(
+            any(SERVICE in line and "Environment" in line for line in self.fatal_lines(result)), result.stderr
+        )
+        self.assertNotIn("probe exit", result.stdout)
+
+    def test_an_unreadable_service_environment_fails_the_deploy(self):
+        self.env["REIFY_AUDIT_PREDONE_WARN_ONLY"] = "1"
+        (self.cargo.bin_dir / "show-value-fails").touch()
         result = self.run_deploy(PROBE_TASK_ID)
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertTrue(
