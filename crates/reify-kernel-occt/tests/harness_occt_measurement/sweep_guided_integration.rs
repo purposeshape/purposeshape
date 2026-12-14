@@ -32,7 +32,10 @@
 
 use crate::common::{self, Xyz};
 use reify_kernel_occt::OcctKernel;
-use reify_ir::{BRepKind, GeometryError, GeometryHandleId, GeometryOp, GeometryQuery, Value};
+use reify_ir::{
+    BRepKind, ExportFormat, GeometryError, GeometryHandleId, GeometryOp, GeometryQuery, Value,
+};
+use reify_test_support::stl_bytes::{binary_stl_aabb, binary_stl_enclosed_volume};
 
 /// The op a `KernelFailure` raised by the C++ entry point behind
 /// `GeometryOp::SweepGuided` carries.
@@ -368,6 +371,84 @@ fn sweep_guided_face_profile_yields_solid_volume() {
         parity_err < 1e-3,
         "guided sweep volume {guided_volume} must match plain sweep volume \
          {plain_volume} for the same face profile (relative error {parity_err})"
+    );
+}
+
+/// A millimetre-scale guided sweep must export its WHOLE body, as STL and as
+/// 3MF, within the documented 0.1 mm chord deviation.
+///
+/// The guide is PARALLEL to the spine, so every section is a pure translation
+/// of the r = 3 mm disk and the exact body is a 6 × 6 × 50 mm cylinder. Every
+/// exported node lies on the circle, so each transverse extent is at most 2r;
+/// a chord sagitta s = 0.1 mm keeps the nearest node within r − s of each
+/// extreme, so it is at least 2(r − s) = 5.8 mm (measured 5.9995 / 5.968). An
+/// inscribed polygon's volume deficit is about 4s/(3r) = 4.4 %, bounded here at
+/// 5 % (measured 0.97 %).
+///
+/// The kernel is fresh and the body is never tessellated before the export:
+/// BRepMesh reuses an existing finer mesh, which would hide the export's own
+/// tolerance.
+#[test]
+fn sweep_guided_face_profile_at_millimetre_scale_exports_its_whole_body() {
+    const RADIUS_MM: f64 = 3.0;
+    const LENGTH_MM: f64 = 50.0;
+    const SAGITTA_MM: f64 = 0.1;
+    let mut kernel = OcctKernel::new();
+    let profile = make_circle_face(&mut kernel, RADIUS_MM * 1e-3);
+    let path = make_straight_path(&mut kernel, LENGTH_MM * 1e-3);
+    let guide = make_offset_guide(&mut kernel, 0.01, 0.01, LENGTH_MM * 1e-3);
+    let body = kernel
+        .execute(&GeometryOp::SweepGuided {
+            profile,
+            path,
+            guide,
+        })
+        .expect("SweepGuided of a 3 mm disk along a 50 mm spine should succeed")
+        .id;
+
+    let mut stl = Vec::new();
+    kernel
+        .export(body, ExportFormat::Stl, &mut stl)
+        .expect("STL export of the guided sweep should succeed");
+    let aabb = binary_stl_aabb(&stl);
+    assert!(
+        aabb.triangles > 0,
+        "the STL must carry the swept body, got {} bytes and 0 triangles",
+        stl.len()
+    );
+    let [x_extent, y_extent, z_extent] = aabb.extent().map(f64::from);
+    let transverse = 2.0 * (RADIUS_MM - SAGITTA_MM)..=2.0 * RADIUS_MM + 1e-3;
+    for (axis, extent) in [("x", x_extent), ("y", y_extent)] {
+        assert!(
+            transverse.contains(&extent),
+            "{axis} extent must span the 6 mm disk within the 0.1 mm sagitta \
+             ({transverse:?}), got {extent} mm"
+        );
+    }
+    assert!(
+        (z_extent - LENGTH_MM).abs() <= 1e-3,
+        "z extent must be the 50 mm spine between planar caps, got {z_extent} mm"
+    );
+    let analytic = std::f64::consts::PI * RADIUS_MM * RADIUS_MM * LENGTH_MM;
+    let enclosed = binary_stl_enclosed_volume(&stl);
+    let deficit = (enclosed - analytic).abs() / analytic;
+    assert!(
+        deficit <= 0.05,
+        "the STL must enclose the swept cylinder's {analytic} mm³ within 5 %, \
+         got {enclosed} mm³ (relative error {deficit})"
+    );
+
+    let mut three_mf = Vec::new();
+    kernel
+        .export(body, ExportFormat::ThreeMF, &mut three_mf)
+        .expect("3MF export of the guided sweep should succeed");
+    let three_mf_triangles = String::from_utf8_lossy(&three_mf)
+        .matches("<triangle ")
+        .count();
+    assert!(
+        three_mf_triangles > 0,
+        "the 3MF must carry the swept body, got {} bytes and no <triangle> element",
+        three_mf.len()
     );
 }
 

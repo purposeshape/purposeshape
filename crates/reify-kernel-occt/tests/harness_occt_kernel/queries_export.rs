@@ -8,6 +8,7 @@ use reify_ir::{
     GeometryOp, GeometryQuery, KernelFault, QueryError, Value,
 };
 use reify_kernel_occt::OcctKernel;
+use reify_test_support::stl_bytes::binary_stl_enclosed_volume;
 
 // --- Query tests ---
 
@@ -330,6 +331,43 @@ fn new_ops_export_stl() {
             axis
         );
     }
+}
+
+/// An STL export honours the documented 0.1 mm chord deviation.
+///
+/// On a 300 mm-radius cylinder the angular deflection no longer dominates, so
+/// the linear deflection sets the facet count. An inscribed polygon with chord
+/// sagitta s loses about 4s/(3r) of its volume: 4.4e-4 at s = 0.1 mm, bounded
+/// here at 1e-3. Measured: 2.2e-4 at a 0.1 mm deflection, 2.17e-3 at 1 mm and
+/// 9.7e-3 at 100 mm, so the bound pins the deflection's order of magnitude
+/// without restating the constant. The kernel is fresh so no finer mesh is
+/// reused.
+#[test]
+fn stl_export_honours_the_documented_0_1mm_chord_deviation() {
+    const RADIUS_MM: f64 = 300.0;
+    const HEIGHT_MM: f64 = 100.0;
+    let mut kernel = OcctKernel::new();
+    let cylinder = kernel
+        .execute(&GeometryOp::Cylinder {
+            radius: Value::Real(RADIUS_MM * 1e-3),
+            height: Value::Real(HEIGHT_MM * 1e-3),
+        })
+        .expect("Cylinder should build")
+        .id;
+
+    let mut buf = Vec::new();
+    kernel
+        .export(cylinder, ExportFormat::Stl, &mut buf)
+        .expect("STL export of a cylinder should succeed");
+
+    let analytic = std::f64::consts::PI * RADIUS_MM * RADIUS_MM * HEIGHT_MM;
+    let enclosed = binary_stl_enclosed_volume(&buf);
+    let deficit = (enclosed - analytic).abs() / analytic;
+    assert!(
+        deficit <= 1e-3,
+        "the STL must enclose the cylinder's {analytic} mm³ within the 0.1 mm \
+         chord deviation's 1e-3, got {enclosed} mm³ (relative error {deficit})"
+    );
 }
 
 /// Degenerate input: CircleProfile with negative radius returns GeometryError::OperationFailed.

@@ -1,0 +1,15 @@
+import std.io
+
+// sweep_guided_stl.ri — a millimetre-scale guided sweep exported as STL.
+//
+// Reproduces task 6220: a 3 mm disk swept 50 mm along a parallel guide used to
+// export an 84-byte, zero-triangle STL with exit 0, because the kernel's export
+// tessellation tolerance was 100 mm instead of 0.1 mm. `resolution` is left
+// unset, so STLOutput's declared default applies.
+structure def D {
+    let path = line_segment(0mm, 0mm, 0mm, 0mm, 0mm, 50mm)
+    let guide = line_segment(10mm, 0mm, 0mm, 10mm, 0mm, 50mm)
+    let body = sweep_guided(circle(3mm), path, guide)
+
+    sub o = STLOutput(subject: body, path: "o.stl")
+}
