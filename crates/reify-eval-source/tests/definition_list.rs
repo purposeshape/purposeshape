@@ -12,9 +12,9 @@ use reify_core::{
     Type,
 };
 use reify_eval_source::{
-    DeclaredType, DefinitionForm, DefinitionList, MemberKind, PurposeParameters, ReferenceRoot,
-    SourceOutput, SourceRefusal, Subject, SubjectType, TypeArgumentProblem, UnresolvedTypeArgument,
-    compile_entry, default_roots,
+    DeclaredType, DefinitionForm, DefinitionList, Member, MemberKind, MemberTable,
+    PurposeParameters, ReferenceRoot, SourceOutput, SourceRefusal, Subject, SubjectType,
+    TypeArgumentProblem, Unit, UnresolvedTypeArgument, compile_entry, default_roots,
 };
 
 mod common;
@@ -710,6 +710,142 @@ fn a_purposes_untyped_let_is_typed_over_the_lets_before_it() {
         let unit = roomy.units.get(member.unit.expect("a unit"));
         assert_eq!(unit.tree.result_type, Type::length(), "`{written}`");
     }
+}
+
+const DETERMINACY_INTRINSICS: &str = "
+purpose all_params(subject : Structure) { constraint AllParamsDetermined(subject) }
+purpose all_params_written(subject : Structure) {
+    constraint forall __p in subject.params: determined(__p)
+}
+purpose all_geometry(subject : Structure) { constraint AllGeometryDetermined(subject) }
+purpose all_geometry_written(subject : Structure) {
+    constraint forall __p in subject.geometric_params: determined(__p)
+}
+purpose guarded(subject : Structure, limit : Length) {
+    where limit > 1mm { constraint AllParamsDetermined(subject) }
+}
+";
+
+/// The one constraint member `table` holds.
+fn the_constraint(table: &MemberTable) -> &Member {
+    let mut constraints = table
+        .iter()
+        .filter(|member| member.kind == MemberKind::Constraint);
+    let constraint = constraints.next().expect("a constraint member");
+    assert!(constraints.next().is_none(), "one constraint member");
+    constraint
+}
+
+/// The unit of the one constraint member of `purpose`'s own table.
+fn constraint_unit<'o>(output: &'o SourceOutput, purpose: &str) -> &'o Unit {
+    let definition = output
+        .definitions
+        .get(&entry_definition(purpose))
+        .unwrap_or_else(|| panic!("`{purpose}` is listed"));
+    let constraint = the_constraint(&definition.members);
+    definition.units.get(
+        constraint
+            .unit
+            .unwrap_or_else(|| panic!("`{purpose}`'s constraint has a unit")),
+    )
+}
+
+/// Task 4197 (α): in a purpose's body, `AllParamsDetermined(s)` and
+/// `AllGeometryDetermined(s)` of a subject `s` mean exactly the reflective
+/// `forall` they abbreviate, at the top of the body and inside a group.
+#[test]
+fn a_purposes_determinacy_intrinsic_is_the_reflective_forall_it_abbreviates() {
+    let output = accepted(Path::new("intrinsics.ri"), DETERMINACY_INTRINSICS);
+    assert!(errors_of(&output).is_empty(), "{:#?}", output.diagnostics);
+    for (intrinsic, written) in [
+        ("all_params", "all_params_written"),
+        ("all_geometry", "all_geometry_written"),
+    ] {
+        assert_eq!(
+            constraint_unit(&output, intrinsic),
+            constraint_unit(&output, written),
+            "`{intrinsic}` means `{written}`"
+        );
+    }
+    let guarded = output
+        .definitions
+        .get(&entry_definition("guarded"))
+        .expect("listed");
+    let group = guarded
+        .members
+        .iter()
+        .find(|member| member.kind == MemberKind::GuardedGroup)
+        .expect("the where-group");
+    let constraint = the_constraint(&group.branches[0]);
+    assert_eq!(
+        guarded
+            .units
+            .get(constraint.unit.expect("the guarded constraint has a unit")),
+        constraint_unit(&output, "all_params"),
+        "a guarded intrinsic means what a top-level one does"
+    );
+}
+
+/// The intrinsic's argument is a subject of the purpose; a value parameter,
+/// or any arity but one, is refused as an argument and its constraint left
+/// with no unit, never refused as out of scope.
+#[test]
+fn a_determinacy_intrinsic_whose_argument_is_no_subject_is_refused_as_such() {
+    for (purpose, source) in [
+        (
+            "of_a_value",
+            "purpose of_a_value(subject : Structure, limit : Length) {\n\
+             \x20   constraint AllParamsDetermined(limit)\n\
+             }\n",
+        ),
+        (
+            "of_two",
+            "purpose of_two(subject : Structure) {\n\
+             \x20   constraint AllGeometryDetermined(subject, subject)\n\
+             }\n",
+        ),
+    ] {
+        let output = accepted(Path::new("intrinsics.ri"), source);
+        let codes: Vec<Option<DiagnosticCode>> =
+            errors_of(&output).iter().map(|d| d.code).collect();
+        assert!(
+            codes.contains(&Some(DiagnosticCode::DeterminacyIntrinsicArg)),
+            "{purpose}: {:#?}",
+            output.diagnostics
+        );
+        assert!(
+            !codes.contains(&Some(DiagnosticCode::DeterminacyIntrinsicScope)),
+            "{purpose}: {:#?}",
+            output.diagnostics
+        );
+        let definition = output
+            .definitions
+            .get(&entry_definition(purpose))
+            .unwrap_or_else(|| panic!("`{purpose}` is listed"));
+        assert_eq!(
+            the_constraint(&definition.members).unit,
+            None,
+            "{purpose}: a refused intrinsic has no unit"
+        );
+    }
+}
+
+/// The desugar is confined to a purpose's body: a definition's constraint
+/// writing an intrinsic is refused as out of its scope.
+#[test]
+fn a_determinacy_intrinsic_outside_a_purpose_is_refused_as_out_of_scope() {
+    let source = "structure def S {\n\
+                  \x20   param t : Length = 1mm\n\
+                  \x20   constraint AllParamsDetermined(t)\n\
+                  }\n";
+    let output = accepted(Path::new("intrinsics.ri"), source);
+    assert!(
+        errors_of(&output)
+            .iter()
+            .any(|d| d.code == Some(DiagnosticCode::DeterminacyIntrinsicScope)),
+        "{:#?}",
+        output.diagnostics
+    );
 }
 
 #[test]
