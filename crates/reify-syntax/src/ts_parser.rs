@@ -811,8 +811,8 @@ impl<'a> Lowering<'a> {
     /// INFERRED rather than written, so the author whose module happens to have
     /// a capitalised path segment has a next step (task 5495 μ).
     ///
-    /// `lower_import` classifies a ≥2-segment import by the CAPITALISATION of
-    /// its final segment: `import geometry.Shapes` is `Entity("Shapes")` and
+    /// [`scope::classify_import`] classifies a ≥2-segment import by the
+    /// CAPITALISATION of its final segment: `import geometry.Shapes` is `Entity("Shapes")` and
     /// `import geometry.Shapes as sh` is `EntityAliased`, so neither binds a
     /// namespace and `Shapes.Circle()` / `sh.Circle()` are rejected above — with
     /// a confident explanation that is simply WRONG if `Shapes` is a module.

@@ -14,9 +14,12 @@ use tree_sitter::Node;
 /// The module path and the [`ImportKind`] one `import_declaration` writes, or `None` when the
 /// node has no `path` field.
 ///
-/// The one classification shared by the AST's `ImportDecl` (`lower_import`) and the bindings
-/// [`FileScope::collect`] records, so the two can never disagree about what an import binds.
-/// Pure: it reads only the CST and `source` and pushes no diagnostic.
+/// The one home of the uppercase-final-segment heuristic, and the one classification shared by
+/// the AST's `ImportDecl` (`lower_import`) and the bindings [`FileScope::collect`] records. Both
+/// read Module-vs-Entity from the returned `ImportKind` rather than re-deriving it from the CST,
+/// so what the scope treats as bound can never drift from what the import system binds. Pure:
+/// it reads only the CST and `source` and pushes no diagnostic, so classifying one node for
+/// both duplicates no error.
 pub(super) fn classify_import(node: Node<'_>, source: &str) -> Option<(String, ImportKind)> {
     let text = |n: Node<'_>| &source[n.byte_range()];
 
@@ -128,9 +131,9 @@ impl<'a> FileScope<'a> {
     /// D-7 defines the qualifier of a qualified reference as the import's
     /// binding name — the alias if `as` was used, else the final path segment
     /// (`import a.b as pp` binds `pp`, `import a.b` binds `b`). Whether an import
-    /// binds a namespace or entities, and each name it binds, come from
-    /// `ImportKind::binding` (reify-ast); this function applies D-7's qualifier
-    /// rule to the namespace case.
+    /// binds a namespace or entities, and each name it binds, come from the
+    /// `ImportKind::binding` (reify-ast) of its [`classify_import`] result; this
+    /// function applies D-7's qualifier rule to the namespace case.
     ///
     /// An import whose binding is `Entities` deliberately contributes NO
     /// qualifier: it binds ENTITY names, not module namespaces. `Widget.mk()`
@@ -142,16 +145,7 @@ impl<'a> FileScope<'a> {
     /// `local_name()` (the name the AUTHOR WRITES) and mapped to the
     /// `ImportKind` that bound it. They must not qualify a call, but they are
     /// not UNBOUND either, and the two cases need different remedies: only the
-    /// wholly-unbound one is fixed by declaring an import. Both maps are filled
-    /// from the same [`classify_import`] result, so a name can never be classified one
-    /// way here and another way by the import system.
-    ///
-    /// Both this pass and `lower_import` share [`classify_import`], and this pass asks the
-    /// returned `ImportKind` for its `binding()` rather than re-deriving
-    /// Module-vs-Entity from the CST: the uppercase-final-segment heuristic
-    /// then has exactly one implementation and this gate cannot drift from what
-    /// the import system actually binds. `classify_import` is pure — it pushes
-    /// no diagnostic — so no error is duplicated by classifying the node twice.
+    /// wholly-unbound one is fixed by declaring an import.
     ///
     /// Runs over the whole file before any declaration is lowered, the same
     /// order-independent pass that seeds `known_enums`, so an `import parts as pp`
@@ -182,33 +176,42 @@ impl<'a> FileScope<'a> {
         };
         let mut cursor = root.walk();
         for child in root.children(&mut cursor) {
-            if child.kind() == "enum_declaration"
-                && let Some(name_node) = child.child_by_field_name("name")
-            {
-                scope.known_enums.insert(&source[name_node.byte_range()]);
-            }
-            if child.kind() != "import_declaration" {
-                continue;
-            }
-            let Some((path, kind)) = classify_import(child, source) else {
-                continue;
-            };
-            match kind.binding() {
-                ImportBinding::Namespace { alias } => {
-                    let qualifier = alias.or_else(|| path.rsplit('.').next());
-                    if let Some(qualifier) = qualifier.filter(|q| !q.is_empty()) {
-                        scope.namespace_bindings.insert(qualifier.to_string());
-                    }
-                }
-                ImportBinding::Entities(entities) => {
-                    let local_names = entities.iter().map(EntityBinding::local_name);
-                    for name in local_names.filter(|n| !n.is_empty()) {
-                        scope.entity_bindings.insert(name.to_string(), kind.clone());
-                    }
-                }
+            match child.kind() {
+                "enum_declaration" => scope.record_enum(child, source),
+                "import_declaration" => scope.record_import(child, source),
+                _ => {}
             }
         }
         scope
+    }
+
+    /// Record the name one `enum_declaration` declares.
+    fn record_enum(&mut self, node: Node<'_>, source: &'a str) {
+        if let Some(name_node) = node.child_by_field_name("name") {
+            self.known_enums.insert(&source[name_node.byte_range()]);
+        }
+    }
+
+    /// Record what one `import_declaration` binds: its D-7 qualifier when it binds a
+    /// namespace, else each entity name it binds.
+    fn record_import(&mut self, node: Node<'_>, source: &str) {
+        let Some((path, kind)) = classify_import(node, source) else {
+            return;
+        };
+        match kind.binding() {
+            ImportBinding::Namespace { alias } => {
+                let qualifier = alias.or_else(|| path.rsplit('.').next());
+                if let Some(qualifier) = qualifier.filter(|q| !q.is_empty()) {
+                    self.namespace_bindings.insert(qualifier.to_string());
+                }
+            }
+            ImportBinding::Entities(entities) => {
+                let local_names = entities.iter().map(EntityBinding::local_name);
+                for name in local_names.filter(|n| !n.is_empty()) {
+                    self.entity_bindings.insert(name.to_string(), kind.clone());
+                }
+            }
+        }
     }
 
     /// Whether `name` is an enum this file declares or the prelude supplies.
