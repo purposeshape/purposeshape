@@ -187,10 +187,12 @@ impl Disputed {
         self.0.iter().any(|row| row.entry == *id)
     }
 
-    /// Each disputed entry, with the escalation that asks for its ruling.
-    pub fn rows(&self) -> impl Iterator<Item = (&EntryId, &str)> {
+    /// Each entry `plan` disputes, with the escalation that asks for its
+    /// ruling.
+    pub fn rows_of(&self, plan: Plan) -> impl Iterator<Item = (&EntryId, &str)> {
         self.0
             .iter()
+            .filter(move |row| row.plan == plan)
             .map(|row| (&row.entry, row.escalation.as_str()))
     }
 

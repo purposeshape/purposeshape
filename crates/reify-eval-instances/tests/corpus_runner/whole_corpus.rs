@@ -1,7 +1,7 @@
-//! What the integration gate (docs/prds/instances-on-the-core.md section
-//! 12.2, φ) requires of the corpus's bookkeeping beyond its validity: every
-//! word this PRD owns is built and no other word is, and no entry is
-//! disputed.
+//! The integration gates' bookkeeping checks, each written once and
+//! parameterised by the plan it closes (docs/prds/instances-on-the-core.md
+//! section 12.2, φ; Leo's ruling esc-11834-4 for the corpus shared with the
+//! solve plan); the tests here run them for the instance plan.
 
 use crate::bookkeeping::{Built, Disputed};
 use crate::corpus_tree::{self, Problem};
@@ -47,8 +47,22 @@ fn every_word_this_prd_builds_is_built() {
     );
 }
 
+/// A problem for each entry `plan` disputes, naming the escalation that
+/// asks for its ruling.
+pub fn disputes_of(plan: Plan, disputed: &Disputed) -> Vec<Problem> {
+    disputed
+        .rows_of(plan)
+        .map(|(entry, escalation)| {
+            Problem::new(
+                entry,
+                format!("is disputed by {plan}, awaiting the ruling asked for in {escalation}"),
+            )
+        })
+        .collect()
+}
+
 #[test]
-fn nothing_is_disputed() {
+fn nothing_the_instance_plan_owns_is_disputed() {
     let root = corpus_tree::corpus_root();
     let mut problems = Vec::new();
     let (disputed, found) = Disputed::parse(&corpus_tree::bookkeeping_text(
@@ -57,12 +71,14 @@ fn nothing_is_disputed() {
         &mut problems,
     ));
     problems.extend(found);
-    problems.extend(disputed.rows().map(|(entry, escalation)| {
-        Problem::new(
-            entry,
-            format!("is disputed, awaiting the ruling asked for in {escalation}"),
-        )
-    }));
+    problems.extend(disputes_of(Plan::Instance, &disputed));
+
+    for &plan in Plan::ALL.iter().filter(|&&plan| plan != Plan::Instance) {
+        println!("disputed entries of {plan}, left to that plan's gates:");
+        for problem in disputes_of(plan, &disputed) {
+            println!("  {problem}");
+        }
+    }
 
     let listed: Vec<String> = problems.iter().map(ToString::to_string).collect();
     assert!(
