@@ -1,0 +1,35 @@
+tests = '''a constraint that is violated at some candidates and undetermined at others for a cause the unknown cannot affect turns down the first and is left out at the second.'''
+rule = '''`BracketElseFalse`: F1, dialog of 2026-12-09, Leo picked "Turned down (Recommended)": "An undetermined constraint turns the candidate down where the unknown can affect where the gap starts (the source relation of question 1); otherwise it is left out, as you ruled on question 2." `BracketElseTrue`: PROPOSED, specification Part 5 point 1 ("A candidate under which a constraint is left out, against one that satisfies it"), listed with F1 as "Also shown as left to building: "whether a candidate that satisfies everything beats one under which a constraint is left out.""'''
+provenance = '''solve catalogue (docs/prds/solve-on-the-core.corpus.md), `conditional-constraint-left-out-where-undetermined`, from addendum F1 table, last two rows; specification Part 5 point 1 (which names this entry). Turned into this file by the solve plan's leaf α (#11834).'''
+needs = ["counts", "gap-origins", "measure", "reference", "objective", "default-search"]
+answer_basis = '''FOLLOWS (`BracketElseFalse`); PROPOSED (`BracketElseTrue`).'''
+note = '''Existing entry: none. The middle here is taken over `t >= 3mm` and `t <= 12mm`; an inequality that is left out has no slack (specification 2.2, "Third"), and how the middle treats the `if` constraint's inner `t > 5mm` where the constraint is satisfied is not said (specification Part 5 point 7); taking it as a bound would not move 7.5 mm.'''
+options_not_picked = '''F1's option B gives the same on both rows (addendum F1 table).'''
+candidates_line = { holds = "no-real-valued", text = '''no: real-valued (the middle). Illustrative: 4mm (`ElseFalse`: violated, turned down; `ElseTrue`: satisfied), 5mm, 7.5mm, 12mm.''' }
+
+[[candidates.unknown]]
+path = "BracketElseFalse.t"
+values = ["4mm", "5mm", "7.5mm", "12mm"]
+
+[[candidates.unknown]]
+path = "BracketElseTrue.t"
+values = ["4mm", "5mm", "7.5mm", "12mm"]
+
+[[expect]]
+path = "BracketElseFalse.t"
+decision = { word = "decided", value = "7.5 mm" }
+as_written = '''7.5 mm (decided): candidates up to 5 mm are turned down (violated); above, the constraint is left out; with the searches, within the tolerance the search states'''
+
+[[expect]]
+path = "BracketElseFalse/constraint[3]"
+verdict = "undetermined"
+
+[[expect]]
+path = "BracketElseTrue.t"
+decision = { word = "decided", value = "7.5 mm" }
+as_written = '''PROPOSED 7.5 mm, as specification 2.1 is written (every `t` from 3 mm to 12 mm fits); with the searches, within the tolerance the search states. Preferring a candidate that satisfies everything would give 5 mm (specification Part 5 point 1)'''
+
+[[expect]]
+path = "BracketElseTrue/constraint[3]"
+verdict = "undetermined"
+as_written = '''undetermined at 7.5 mm (satisfied at 5 mm under the other reading)'''

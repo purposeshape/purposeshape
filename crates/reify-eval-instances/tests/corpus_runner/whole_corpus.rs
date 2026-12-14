@@ -228,6 +228,10 @@ fn every_word_of_every_plan_listed_passes_both_word_checks() {
     assert!(problems.is_empty(), "{}", rendered(&problems).join("\n"));
 
     for &plan in Plan::ALL {
+        assert!(
+            words_of(plan).next().is_some(),
+            "a leaf of {plan} builds at least one word, got none"
+        );
         let lines = rendered(&unlisted_words(plan, &built));
         assert!(
             lines.is_empty(),

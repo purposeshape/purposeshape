@@ -1,0 +1,7 @@
+structure def Bracket {
+    param t : Length = auto
+    constraint t >= 2mm
+    constraint t <= 12mm
+    constraint peak_stress(t) < 400MPa
+    minimize t
+}

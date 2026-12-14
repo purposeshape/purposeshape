@@ -1,0 +1,33 @@
+structure def Vent { param w : Length = 2mm }
+structure def LetForm {
+    param p : Length
+    param n : Int = auto
+    sub xs : List<Vent>
+    constraint n >= 1
+    constraint n <= 4
+    constraint xs.count == n
+    let y = xs[3].w + p
+    constraint y > 0mm
+}
+structure def InlineForm {
+    param p : Length
+    param n : Int = auto
+    sub xs : List<Vent>
+    constraint n >= 1
+    constraint n <= 4
+    constraint xs.count == n
+    constraint xs[3].w + p > 0mm
+}
+structure def BracketLet {
+    param load : Force
+    param t : Length = auto
+    constraint t == 5mm
+    let stress = load / (t * 20mm)
+    constraint stress <= 200MPa
+}
+structure def BracketInline {
+    param load : Force
+    param t : Length = auto
+    constraint t == 5mm
+    constraint load / (t * 20mm) <= 200MPa
+}

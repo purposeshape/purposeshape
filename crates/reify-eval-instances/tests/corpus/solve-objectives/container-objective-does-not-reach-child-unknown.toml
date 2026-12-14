@@ -1,0 +1,34 @@
+tests = '''a container's objective that reads no unknown of a child's own definition is not refused and does not reach the child: the child decides its own unknown by its own terms or the default, and its decision carries a note naming the container's objective.'''
+rule = '''third dialog of 2026-12-13: Leo picked "The default, with a note (Recommended)", until the objectives design rules. The option: "The child decides `k` by the default, the middle: 5 mm. Its decision carries a note that names the container's objective and says it was not applied, with task #11678. The written objective is then neither used nor silent." Shown on this model. Specification 2.2: "A container's objective does not reach an unknown that a child's definition writes. Where no term of it reads that unknown, nothing is refused: the child's part is compared by its own terms or by the default, and its decision carries a note that names the container's objective and task #11678. The language specification's 10.5 says such a child inherits the container's objective; whether it does is the objectives design's". `w` itself is case 1 (2026-12-09, "Its own design, soon (Recommended)": built meanwhile, "an objective over unknowns written in its own definition").'''
+provenance = '''solve catalogue (docs/prds/solve-on-the-core.corpus.md), `container-objective-does-not-reach-child-unknown`, from the plan's decision D8 (its model) and 5.7 (the row "A container's objective, above a child with its own unknown and no objective"); specification 2.2, "Second", the statement on a container's objective (which names this entry). Turned into this file by the solve plan's leaf α (#11834).'''
+needs = ["measure", "reference", "objective", "solve-report", "real-search", "default-search"]
+answer_basis = '''RULED (`w` 1 mm; `c.k` 5 mm and its note).'''
+note = '''Existing entry: none. Related tracked sources that change under this row, with the note: `examples/objective_inheritance.ri`, `crates/reify-cli/tests/fixtures/explain_inherited.ri`, `tests/prd-gate/fixtures/objective_inherit_ambiguous.ri` (the plan's 5.7). Compile not checked: `sub c : C {}`, with empty braces, parses.'''
+options_not_picked = '''("The default, no note"): the same values with no note. Not offered: refusing the child's solve, which would change the 60 mm and 40 mm of `owner-constraint-on-child-decision-counts`. Under the language specification's 10.5 (inheritance), `k` would be minimised to 2 mm.'''
+candidates_line = { holds = "no-real-valued", text = '''no: real-valued. Illustrative: `P.w`: 1mm, 5mm, 9mm; `P.c.k`: 2mm, 5mm, 8mm (the listed middle is 5 mm; `auto(free)` takes one of several best only where they tie, and here there is one).''' }
+
+[[candidates.unknown]]
+path = "P.w"
+values = ["1mm", "5mm", "9mm"]
+
+[[candidates.unknown]]
+path = "P.c.k"
+values = ["2mm", "5mm", "8mm"]
+
+[[expect]]
+path = "P.w"
+decision = { word = "decided", value = "1 mm", terms = "own-objective" }
+as_written = '''1 mm (decided; the case that gave its terms: its own definition's objective); with the searches, within the tolerance the search states'''
+
+[[expect]]
+path = "P.c.k"
+decision = { word = "decided", value = "5 mm", terms = "default", notes = [{ kind = "container-objective-not-applied", objective = "minimize w", task = 11678 }] }
+as_written = '''5 mm (decided; the case that gave its terms: the default; the decision carries a note naming `P`'s `minimize w` and task #11678); with the searches, within the tolerance the search states'''
+
+[[expect]]
+path = "P/solves"
+not_failed = {}
+
+[[expect]]
+path = "P.c/solves"
+not_failed = {}

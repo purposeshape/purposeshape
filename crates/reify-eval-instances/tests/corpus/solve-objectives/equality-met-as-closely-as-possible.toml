@@ -1,0 +1,48 @@
+tests = '''among fitting candidates, one that brings the two sides of an `==` closer is better, before any objective; the tolerance stays what `check` accepts.'''
+rule = '''Leo picked "As close as possible (Recommended)" (rulings, third dialog of 2026-12-12). The option: "Among fitting candidates, one that brings the two sides of an `==` closer together is better, before any objective." Shown: "`x == 20mm` alone, where every `x` from 19.999 mm to 20.001 mm satisfies the constraint, gives 20 mm; with `constraint x >= 20.0005mm` added, 20.0005 mm, and `check` reports both satisfied."'''
+provenance = '''solve catalogue (docs/prds/solve-on-the-core.corpus.md), `equality-met-as-closely-as-possible`, from rulings, third dialog of 2026-12-12 ("The rule for `==` when a solve chooses"); specification 2.2, "First". Turned into this file by the solve plan's leaf α (#11834).'''
+needs = ["measure", "reference", "solve-report", "real-search"]
+answer_basis = '''RULED. Checked in the tree: `==` on lengths accepts a difference up to 1 micrometre (`crates/reify-core/src/scalar_tolerance.rs::scalars_equal`, `LENGTH_FLOOR_M`), and "Ordering comparisons are NOT toleranced" (that module's header; `crates/reify-expr/src/lib.rs::eval_cmp`), which is what makes 20.0005 mm the answer. `EqStrict.x`: PROPOSED (specification 2.3, "Just inside a strict bound", last sentence; Part 5 point 14).'''
+note = '''Existing entry: none. For a length the tolerance a search states is the micrometre of `==` (specification Part 3, "Real values"), wider than the 0.5 µm between 20 mm and 20.0005 mm, so with the searches the value row cannot tell them apart; the verdict row `EqBound/constraint[1]` satisfied is what does. Needs: the catalogue lists measure, reference and real-search; the solve plan's leaf α added `solve-report`, because `EqStrict.x` pins the note that the bound is strict, which the catalogue's own Needs rule ("How to read an entry") gives to `solve-report` (design decision 5). No answer is changed.'''
+options_not_picked = '''not stated.'''
+candidates_line = { holds = "partly", text = '''partly. `Eq.x`: yes, 19.9995mm, 20mm, 20.0005mm, 20.002mm (20.002 mm breaks `==`; 20 mm meets it exactly). `EqBound.x`: no: real-valued (closest at an inequality's bound); illustrative, the same list, which gives 20.0005 mm.''', roots_yes = ["Eq"] }
+
+[[candidates.unknown]]
+path = "Eq.x"
+values = ["19.9995mm", "20mm", "20.0005mm", "20.002mm"]
+
+[[candidates.unknown]]
+path = "EqBound.x"
+values = ["19.9995mm", "20mm", "20.0005mm", "20.002mm"]
+
+[[expect]]
+path = "Eq.x"
+decision = { word = "decided", value = "20 mm" }
+as_written = '''20 mm (decided); with the searches, within the tolerance the search states'''
+
+[[expect]]
+path = "EqBound.x"
+decision = { word = "decided", value = "20.0005 mm" }
+as_written = '''20.0005 mm (decided); with the searches, within the tolerance the search states'''
+
+[[expect]]
+path = "EqBound/constraint[0]"
+verdict = "satisfied"
+
+[[expect]]
+path = "EqBound/constraint[1]"
+verdict = "satisfied"
+
+[[expect]]
+path = "EqStrict.x"
+decision = { word = "decided", range = { above = "20 mm", at_most = "20.001 mm" }, notes = [{ kind = "strict-bound" }] }
+run = "searches"
+as_written = '''PROPOSED (specification 2.3, "Just inside a strict bound", last sentence; Part 5 point 14): decided, above 20 mm and at most 20.001 mm, with the note that the bound is strict; runs with the searches only'''
+
+[[expect]]
+path = "EqStrict/constraint[0]"
+verdict = "satisfied"
+
+[[expect]]
+path = "EqStrict/constraint[1]"
+verdict = "satisfied"

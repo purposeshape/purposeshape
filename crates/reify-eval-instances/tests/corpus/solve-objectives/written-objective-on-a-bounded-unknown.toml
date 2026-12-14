@@ -1,0 +1,26 @@
+tests = '''a written objective on a real unknown bounded on both sides decides the bound it presses on, with the reference on a listed set and with the search through trials alike.'''
+rule = '''the dialog of 2026-12-13: Leo picked "Through trials first (Recommended)". The option: "One new search for real numbers, used for every part: it asks for points and the engine evaluates each by a trial." Shown on `Rib`: "the reference on the list 8, 14, 20 mm, 8 mm; the new search with every point a trial, 8 mm; the same search with its own arithmetic and one accepting trial, 8 mm, checked against the step before."'''
+provenance = '''solve catalogue (docs/prds/solve-on-the-core.corpus.md), `written-objective-on-a-bounded-unknown`, from rulings, second dialog of 2026-12-13, "Which solver for real numbers is built first" (the model `Rib`); the plan's 5.6 and D3. Turned into this file by the solve plan's leaf α (#11834).'''
+needs = ["measure", "reference", "objective", "real-search"]
+answer_basis = '''RULED.'''
+today = '''the old engine answers 14 mm, the centre (task #10497; the plan's 5.6: its penalty method lands outside the bound it presses against and falls back to its starting point).'''
+note = '''Existing entry: none.'''
+options_not_picked = '''"Existing solvers first, as picked": the existing numeric solver hosted, which answers 14 mm today (task #10497).'''
+candidates_line = { holds = "no-real-valued", text = '''no: real-valued (`minimize` at a closed bound). Illustrative, the list Leo was shown: `Rib.th`: 8mm, 14mm, 20mm.''' }
+
+[[candidates.unknown]]
+path = "Rib.th"
+values = ["8mm", "14mm", "20mm"]
+
+[[expect]]
+path = "Rib.th"
+decision = { word = "decided", value = "8 mm" }
+as_written = '''8 mm (decided); with the searches, within the tolerance the search states'''
+
+[[expect]]
+path = "Rib/constraint[0]"
+verdict = "satisfied"
+
+[[expect]]
+path = "Rib/constraint[1]"
+verdict = "satisfied"

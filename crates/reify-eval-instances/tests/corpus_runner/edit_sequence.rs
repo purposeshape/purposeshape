@@ -29,7 +29,7 @@ use crate::entry::Edit;
 use crate::evaluate_step::{
     Answers, answer_problems, ask, asked_fresh, demanded, rows_at, settings, summary_of,
 };
-use crate::ready::ready_entries;
+use crate::ready::{ReadyEntry, ready_entries};
 use crate::seeded::seeded;
 use crate::solving::{entry_candidates, load, solving_host_and_kinds};
 use crate::written_units::WrittenModule;
@@ -389,17 +389,17 @@ fn fresh_after_edits(entry: &LoadedEntry) -> Vec<Problem> {
     )
 }
 
-/// The problems `problems_of` finds in each ready entry with edits, and
-/// those `ready_entries` finds, as text; fails unless at least one entry
-/// with edits is checked.
+/// The problems `problems_of` finds in each ready run of an entry with
+/// edits, and those `ready_entries` finds, as text; fails unless at least
+/// one entry with edits is checked.
 fn every_entry_with_edits(problems_of: fn(&LoadedEntry) -> Vec<Problem>) -> Vec<String> {
     let (ready, mut problems) = ready_entries();
-    let edited: Vec<&LoadedEntry> = ready
+    let edited: Vec<&ReadyEntry> = ready
         .iter()
-        .filter(|entry| !entry.record.edits.is_empty())
+        .filter(|ready| !ready.entry.record.edits.is_empty())
         .collect();
-    for entry in &edited {
-        problems.extend(problems_of(entry));
+    for (_, entry) in edited.iter().flat_map(|ready| ready.run_entries()) {
+        problems.extend(problems_of(&entry));
     }
     println!("checked {} ready entries with edits", edited.len());
     assert!(
@@ -457,10 +457,11 @@ fn an_edited_default_re_runs_only_the_cells_that_read_it() {
     ];
 
     let (ready, _) = ready_entries();
-    let entry = ready
+    let entry = &ready
         .iter()
-        .find(|entry| entry.id.theme == "edits" && entry.id.name == ENTRY)
-        .unwrap_or_else(|| panic!("`edits/{ENTRY}` is a ready entry of the corpus"));
+        .find(|ready| ready.entry.id.theme == "edits" && ready.entry.id.name == ENTRY)
+        .unwrap_or_else(|| panic!("`edits/{ENTRY}` is a ready entry of the corpus"))
+        .entry;
     let sequence = edit_sequence(entry).unwrap_or_else(|problem| panic!("{problem}"));
     assert_eq!(
         sequence.steps.len(),

@@ -1,5 +1,7 @@
 //! The fixed vocabulary of what an entry needs, and the one task that builds
-//! each word (docs/prds/instances-on-the-core.md section 5.8).
+//! each word: a leaf of docs/prds/instances-on-the-core.md (section 5.8), a
+//! leaf of docs/prds/solve-on-the-core.md (section 12.2), or a task outside
+//! both plans.
 
 use std::fmt;
 
@@ -18,12 +20,23 @@ impl fmt::Display for Owner {
     }
 }
 
-/// One row per word: the variant, the word as an entry spells it, and its
-/// owner, a `leaf` of docs/prds/instances-on-the-core.md or a `task` outside
-/// every plan sharing the corpus. The enum, `Need::ALL`, `word`, `owner` and
-/// `owning_plan` are all made from it.
+/// One row per word: the variant, the word as an entry spells it, its
+/// owner, a `leaf` of docs/prds/instances-on-the-core.md, a `solve` leaf of
+/// docs/prds/solve-on-the-core.md, or a `task` outside every plan sharing the
+/// corpus, and its marks.
+/// A row marked `at_or_after_reference` is built by ε₂, which builds
+/// `reference`, or by a leaf that follows it (section 12.3): an entry
+/// needing one is ready no earlier than the reference, which compares a
+/// decision. A row marked `search` is a search's word: an entry needing one
+/// is also run with the searches (section 5.11). A search's row marked
+/// `tolerance` is a search that states the tolerance of its decided real
+/// values (section 5.6), within which a number is compared in the run with
+/// the searches.
+/// The enum, `Need::ALL`, `word`, `owner`, `owning_plan`,
+/// `at_or_after_reference`, `is_search` and `states_a_tolerance` are all
+/// made from it.
 macro_rules! vocabulary {
-    ($($need:ident = $word:literal, $kind:ident $owner:literal;)*) => {
+    ($($need:ident = $word:literal, $kind:ident $owner:literal $(, $mark:ident)*;)*) => {
         /// A word of the vocabulary. An entry spelling any other word fails
         /// to load, naming the word.
         #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize)]
@@ -55,9 +68,16 @@ macro_rules! vocabulary {
                 }
             }
 
-            /// Whether a leaf of this PRD builds the word.
-            pub fn owned_by_this_prd(self) -> bool {
+            /// Whether a leaf of docs/prds/instances-on-the-core.md builds
+            /// the word.
+            pub fn owned_by_instance_plan(self) -> bool {
                 self.owning_plan() == Some(Plan::Instance)
+            }
+
+            fn marks(self) -> Marks {
+                match self {
+                    $(Need::$need => Marks::NONE$(.$mark())*,)*
+                }
             }
         }
     };
@@ -68,9 +88,69 @@ macro_rules! owning_plan {
     (leaf) => {
         Some(Plan::Instance)
     };
+    (solve) => {
+        Some(Plan::Solve)
+    };
     (task) => {
         None
     };
+}
+
+/// The marks of one `vocabulary!` row, each set by the method of its name.
+#[derive(Clone, Copy)]
+struct Marks {
+    built_at_or_after_reference: bool,
+    searched: bool,
+    tolerance_stated: bool,
+}
+
+impl Marks {
+    const NONE: Marks = Marks {
+        built_at_or_after_reference: false,
+        searched: false,
+        tolerance_stated: false,
+    };
+
+    fn at_or_after_reference(self) -> Marks {
+        Marks {
+            built_at_or_after_reference: true,
+            ..self
+        }
+    }
+
+    fn search(self) -> Marks {
+        Marks {
+            searched: true,
+            ..self
+        }
+    }
+
+    fn tolerance(self) -> Marks {
+        Marks {
+            tolerance_stated: true,
+            ..self
+        }
+    }
+}
+
+impl Need {
+    /// Whether the word is built by ε₂ or a leaf that follows it, so that an
+    /// entry needing it is ready no earlier than the reference.
+    pub fn at_or_after_reference(self) -> bool {
+        self.marks().built_at_or_after_reference
+    }
+
+    /// Whether the word is a search's: an entry needing it is run with the
+    /// searches as well as with the reference.
+    pub fn is_search(self) -> bool {
+        self.marks().searched
+    }
+
+    /// Whether the word is a search that states the tolerance of its
+    /// decided real values.
+    pub fn states_a_tolerance(self) -> bool {
+        self.marks().tolerance_stated
+    }
 }
 
 vocabulary! {
@@ -99,11 +179,26 @@ vocabulary! {
     Generic = "generic", leaf 10660;
     StateTests = "state-tests", leaf 10661;
     Edits = "edits", leaf 10662;
-    SolveReal = "solve-real", task 10610;
+    Counts = "counts", solve 11836;
+    GapOrigins = "gap-origins", solve 11837;
+    Measure = "measure", solve 11838;
+    Groups = "groups", solve 11839;
+    Reference = "reference", solve 11840, at_or_after_reference;
+    Objective = "objective", solve 11842, at_or_after_reference;
+    SolveReport = "solve-report", solve 11843, at_or_after_reference;
+    Settings = "settings", solve 11845, at_or_after_reference;
+    DiscreteSearch = "discrete-search", solve 11847, at_or_after_reference, search;
+    RealSearch = "real-search", solve 11848, at_or_after_reference, search, tolerance;
+    DefaultSearch = "default-search", solve 11849, at_or_after_reference, search, tolerance;
+    CostForms = "cost-forms", solve 11850, at_or_after_reference, search, tolerance;
+    MixedSearch = "mixed-search", solve 11851, at_or_after_reference, search, tolerance;
+    NestedPoint = "nested-point", solve 11857, at_or_after_reference, search, tolerance;
+    ResultInSolve = "result-in-solve", solve 11859, at_or_after_reference;
     Geometry = "geometry", task 10611;
     Session = "session", task 10551;
     IndexedSubs = "indexed-subs", task 5482;
     RequiredArguments = "required-arguments", task 7874;
+    OpeningDecidedValues = "opening-decided-values", task 11465;
 }
 
 impl fmt::Display for Need {
@@ -128,4 +223,160 @@ impl TryFrom<String> for Need {
                 )
             })
     }
+}
+
+/// The words of docs/prds/solve-on-the-core.md section 12.2, each with the
+/// task its leaf's label names, and the two words that wait outside it.
+const SOLVE_PLAN_WORDS: &[(&str, u32)] = &[
+    ("counts", 11836),
+    ("gap-origins", 11837),
+    ("groups", 11839),
+    ("measure", 11838),
+    ("reference", 11840),
+    ("objective", 11842),
+    ("solve-report", 11843),
+    ("settings", 11845),
+    ("discrete-search", 11847),
+    ("real-search", 11848),
+    ("default-search", 11849),
+    ("cost-forms", 11850),
+    ("mixed-search", 11851),
+    ("nested-point", 11857),
+    ("result-in-solve", 11859),
+    ("opening-decided-values", 11465),
+];
+
+#[test]
+fn each_word_of_the_solve_plan_is_owned_by_its_leaf() {
+    for &(word, owner) in SOLVE_PLAN_WORDS {
+        let need = Need::try_from(word.to_string())
+            .unwrap_or_else(|error| panic!("`{word}` must be a word: {error}"));
+        assert_eq!(need.owner(), Owner(owner), "the owner of `{word}`");
+    }
+}
+
+#[test]
+fn the_retired_word_solve_real_is_refused_by_name() {
+    match Need::try_from("solve-real".to_string()) {
+        Ok(need) => panic!("`solve-real` is retired, yet it read as {need:?}"),
+        Err(error) => assert!(
+            error.contains("`solve-real`"),
+            "the refusal must name the word: {error}"
+        ),
+    }
+}
+
+#[test]
+fn the_search_words_are_exactly_the_six_searches() {
+    let searches: Vec<&str> = Need::ALL
+        .iter()
+        .filter(|need| need.is_search())
+        .map(|need| need.word())
+        .collect();
+    assert_eq!(
+        searches,
+        [
+            "discrete-search",
+            "real-search",
+            "default-search",
+            "cost-forms",
+            "mixed-search",
+            "nested-point",
+        ]
+    );
+}
+
+#[test]
+fn the_words_built_at_or_after_the_reference_are_the_reference_and_the_leaves_after_it() {
+    let at_or_after: Vec<&str> = Need::ALL
+        .iter()
+        .filter(|need| need.at_or_after_reference())
+        .map(|need| need.word())
+        .collect();
+    assert_eq!(
+        at_or_after,
+        [
+            "reference",
+            "objective",
+            "solve-report",
+            "settings",
+            "discrete-search",
+            "real-search",
+            "default-search",
+            "cost-forms",
+            "mixed-search",
+            "nested-point",
+            "result-in-solve",
+        ],
+        "ε₂ builds `reference`, and every other leaf of these words follows it \
+         (docs/prds/solve-on-the-core.md section 12.3); γ₁, γ₂, ε₁ and δ precede it"
+    );
+}
+
+#[test]
+fn the_searches_that_state_a_tolerance_are_every_search_but_the_discrete_one() {
+    let stating: Vec<&str> = Need::ALL
+        .iter()
+        .filter(|need| need.states_a_tolerance())
+        .map(|need| need.word())
+        .collect();
+    assert_eq!(
+        stating,
+        [
+            "real-search",
+            "default-search",
+            "cost-forms",
+            "mixed-search",
+            "nested-point",
+        ]
+    );
+}
+
+#[test]
+fn no_word_of_the_solve_plan_is_owned_by_the_instance_plan() {
+    for &(word, _) in SOLVE_PLAN_WORDS {
+        let need = Need::try_from(word.to_string()).expect("a word of the solve plan");
+        assert!(
+            !need.owned_by_instance_plan(),
+            "`{word}` is not a word of the instance plan"
+        );
+    }
+    let instance = Need::try_from("instance".to_string()).expect("a word of the instance plan");
+    assert!(instance.owned_by_instance_plan());
+}
+
+#[test]
+fn the_words_of_the_solve_plan_name_it_and_the_task_word_names_no_plan() {
+    let solve_words: Vec<&str> = Need::ALL
+        .iter()
+        .filter(|need| need.owning_plan() == Some(Plan::Solve))
+        .map(|need| need.word())
+        .collect();
+    assert_eq!(
+        solve_words,
+        [
+            "counts",
+            "gap-origins",
+            "measure",
+            "groups",
+            "reference",
+            "objective",
+            "solve-report",
+            "settings",
+            "discrete-search",
+            "real-search",
+            "default-search",
+            "cost-forms",
+            "mixed-search",
+            "nested-point",
+            "result-in-solve",
+        ]
+    );
+    assert_eq!(
+        Need::OpeningDecidedValues.owning_plan(),
+        None,
+        "`opening-decided-values` belongs to task #11465, outside both plans; listing it \
+         in built.toml reds φ's `no_word_of_a_task_outside_the_plans_is_built` by #11959's \
+         decision"
+    );
 }
