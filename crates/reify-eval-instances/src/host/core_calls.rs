@@ -22,7 +22,10 @@
 //!   each `Some` set and each `None` removed; it is of `previous`'s core,
 //!   and `previous` is unchanged and still answers;
 //! - `answer`: the answer at one path, in a request of its own, run to idle
-//!   and ended;
+//!   and ended; every `Disagreed` and `ClaimFailed` the core tells meanwhile,
+//!   while it runs or as the request ends, of this request or of any run, is
+//!   kept as a `CoreReport` (φ, #10665);
+//! - `reports`: every report kept so far, in the order the core told them;
 //! - `body_runs`: the core's count of body runs so far of each kind `new`
 //!   registers, through the one `Registered::kind` call that adds it; a
 //!   later kind leaf adds its kind with one more
@@ -58,6 +61,7 @@ use crate::forall_values::ForallValuesKind;
 use crate::host::answer::{self, AnswerFailure, HostAnswer};
 use crate::host::body_runs::BodyRuns;
 use crate::host::core_counts::CoreCounts;
+use crate::host::core_report::CoreReport;
 use crate::host::stored_results::StoredResults;
 use crate::instance::InstanceKind;
 use crate::made_list::MadeListKind;
@@ -74,6 +78,9 @@ pub(crate) struct OnCore {
     core: Core,
     /// The kinds the core was built with.
     kinds: Vec<KindId>,
+    /// What the core has reported of itself so far, which outlives the call
+    /// it was told in: a false claim concerns a run, not a request.
+    reports: Vec<CoreReport>,
 }
 
 /// A core's builder and the id of each kind added to it, so a kind
@@ -157,6 +164,7 @@ impl OnCore {
         Self {
             core: registered.builder.build(),
             kinds: registered.kinds,
+            reports: Vec::new(),
         }
     }
 
@@ -203,23 +211,54 @@ impl OnCore {
         let request = self
             .core
             .evaluate(snapshot, Demand::of([path.clone()]), Budget::unlimited());
+        let id = request.id();
         self.core.run();
-        let answer = self
-            .core
-            .take_events()
-            .into_iter()
-            .find_map(|event| match event {
+        let mut answer = None;
+        for event in self.core.take_events() {
+            match event {
                 Event::Answered {
                     request: to,
                     path: at,
-                    answer,
+                    answer: told,
                     ..
-                } if to == request.id() && at == path => Some(answer),
-                _ => None,
-            });
+                } if to == id && at == path && answer.is_none() => answer = Some(told),
+                other => self.keep_report(other),
+            }
+        }
         self.core.end(request);
+        for event in self.core.take_events() {
+            self.keep_report(event);
+        }
         let answer = answer.unwrap_or_else(|| panic!("the idle core gave no answer at {path:?}"));
         host_answer(answer)
+    }
+
+    pub(crate) fn reports(&self) -> &[CoreReport] {
+        &self.reports
+    }
+
+    /// Keeps `event` where it is a report of the core on itself.
+    fn keep_report(&mut self, event: Event) {
+        let report = match event {
+            Event::Disagreed {
+                path, rederived, ..
+            } => CoreReport::Disagreed {
+                path: format!("{path:?}"),
+                rederived: format!("{rederived:?}"),
+            },
+            Event::ClaimFailed {
+                path,
+                kind,
+                failure,
+                ..
+            } => CoreReport::ClaimFailed {
+                path: format!("{path:?}"),
+                kind: kind.0,
+                failure: format!("{failure:?}"),
+            },
+            Event::Answered { .. } | Event::Progress { .. } | Event::Ended { .. } => return,
+        };
+        self.reports.push(report);
     }
 }
 

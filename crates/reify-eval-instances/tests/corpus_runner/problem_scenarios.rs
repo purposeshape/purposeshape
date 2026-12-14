@@ -14,6 +14,8 @@ use reify_eval_instances::{
 };
 use reify_eval_source::{Sense, compile_entry};
 
+use crate::debug_mode::assert_quiet;
+
 const SOURCE: &str = "structure def Vent { param w : Length   constraint w >= 2mm }\n\
      structure def Beam { param len : Length   param k : Length = auto   constraint len + k == \
      50mm }\n\
@@ -153,4 +155,5 @@ fn scenario_s1() {
     ] {
         assert_eq!(runs.of_kind(kind), 0, "no {kind} body ran for the problem");
     }
+    assert_quiet(&host);
 }

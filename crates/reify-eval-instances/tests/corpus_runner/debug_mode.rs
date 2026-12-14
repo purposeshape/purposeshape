@@ -1,12 +1,52 @@
 //! The runner's cores run in the core's debug mode (contract 4.4,
 //! docs/prds/instances-on-the-core.md section 12.2 φ): every final answer
-//! is re-derived from its snapshot's index.
+//! is re-derived from its snapshot's index. What the core reports of itself
+//! is never silent: in a corpus flow each report is a problem naming the
+//! entry, and a scenario host asserts it heard none.
 
 use reify_eval_instances::{CoreReport, Host, HostAnswer, MemberKinds, Settings};
 
-use crate::corpus_tree::EntryId;
+use crate::corpus_tree::{EntryId, Problem};
 use crate::scenario_builders::{compiled, in_entry, path};
 use crate::solving::{load, solving_host_and_kinds};
+
+/// One problem per report of the core, each naming `entry`, the path and
+/// what the core found.
+pub fn report_problems(entry: &EntryId, reports: &[CoreReport]) -> Vec<Problem> {
+    reports
+        .iter()
+        .map(|report| Problem::new(entry, report_text(report)))
+        .collect()
+}
+
+/// Asserts that `host`'s core reported nothing of itself, listing every
+/// report it did.
+pub fn assert_quiet(host: &Host) {
+    let reports: Vec<String> = host.reports().iter().map(report_text).collect();
+    assert!(
+        reports.is_empty(),
+        "the host's core reported {} faults of itself:\n{}",
+        reports.len(),
+        reports.join("\n")
+    );
+}
+
+fn report_text(report: &CoreReport) -> String {
+    match report {
+        CoreReport::Disagreed { path, rederived } => format!(
+            "the core's debug mode re-derived the final answer told at `{path}` otherwise: \
+             {rederived}"
+        ),
+        CoreReport::ClaimFailed {
+            path,
+            kind,
+            failure,
+        } => format!(
+            "a run of `{kind}` at `{path}` claimed its result deterministic, and the claim \
+             proved false: {failure}"
+        ),
+    }
+}
 
 const SOURCE: &str = "structure def A { param t : Length = 1mm  let u = t * 2 }\n";
 

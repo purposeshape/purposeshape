@@ -8,6 +8,7 @@ use reify_eval_instances::{
 };
 use reify_eval_source::{DeclaredType, DefinitionList, Member, MemberKind, MemberTable};
 
+use crate::debug_mode::assert_quiet;
 use crate::expected_value;
 use crate::scenario_builders::{compiled, compiled_with_errors, failed, in_entry, path};
 use crate::value_match::value_mismatch;
@@ -40,6 +41,7 @@ fn scenario_h2() {
     assert_eq!(host.answer(&loaded, &path("B")), Ok(HostAnswer::Absent));
     assert_eq!(host.answer(&loaded, &path("B.u")), Ok(HostAnswer::Absent));
     assert_eq!(host.answer(&loaded, &path("A")), Ok(HostAnswer::Present));
+    assert_quiet(&host);
 }
 
 /// Scenario H3: naming a root is an edit. A definition another uses is not
@@ -81,6 +83,7 @@ fn scenario_h3() {
         HostAnswer::Absent,
         "the first snapshot is unchanged"
     );
+    assert_quiet(&host);
 }
 
 /// The answer at `at` in `loaded`.
@@ -155,6 +158,7 @@ fn scenario_c6_no_kind_supplied() {
         host.answer(&refilled, &path("Block.p")),
         Ok(HostAnswer::Present)
     );
+    assert_quiet(&host);
 }
 
 /// A sub whose definition did not resolve is in the table with no
@@ -178,6 +182,7 @@ fn a_sub_of_no_definition_answers_no_kind_supplied() {
         host.answer(&loaded, &path("Block.p")),
         Ok(no_kind_supplied(MemberKind::Sub, false))
     );
+    assert_quiet(&host);
 }
 
 /// The answers at `paths` of `source` loaded with a root at `root`, asked
@@ -196,13 +201,15 @@ fn answers(
         &[in_entry(root)],
         &Settings::default(),
     );
-    paths
+    let answers = paths
         .iter()
         .map(|at| {
             host.answer(&loaded, &path(at))
                 .unwrap_or_else(|error| panic!("`{at}` can be asked: {error}"))
         })
-        .collect()
+        .collect();
+    assert_quiet(&host);
+    answers
 }
 
 /// Asserts `answer` is a value meeting `expected`, in the catalogue's
@@ -259,6 +266,7 @@ fn a_first_answer_counts_body_runs() {
         runs.total() > 0,
         "answering `A.u` first counts body runs: {runs:?}"
     );
+    assert_quiet(&host);
 }
 
 /// A ring of `let`s fails `cycle` at every node on it, and a reader of the
@@ -1111,6 +1119,7 @@ fn a_definition_declared_twice_loads_its_first_declaration_only() {
         &Settings::default(),
     );
     assert_value("A.t", &ask(&mut host, &loaded, "A.t"), "1 mm");
+    assert_quiet(&host);
 }
 
 /// Reproduces defect `explore:20261201T132751:2`: a constraint whose
@@ -1134,6 +1143,7 @@ fn a_constraint_not_typed_bool_answers_a_failure_never_a_panic() {
         matches!(answer, HostAnswer::Failed(AnswerFailure::Instance(_))),
         "a constraint with no unit answers a failure, not {answer:?}"
     );
+    assert_quiet(&host);
 }
 
 /// A purpose's declaration rejections (PRD 5.7, D13 items 22 and 23), each
@@ -1425,6 +1435,7 @@ fn a_summary_counts_purpose_instances_in_the_purposes_group() {
     assert_eq!(summary.constraints, nothing);
     assert_eq!(summary.arguments, nothing);
     assert_eq!(summary.members, nothing);
+    assert_quiet(&host);
 }
 
 /// A purpose instance passes its subjects on to every node below it that

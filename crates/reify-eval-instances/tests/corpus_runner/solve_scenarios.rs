@@ -10,6 +10,7 @@ use reify_eval_instances::{
 };
 use reify_ir::Value;
 
+use crate::debug_mode::assert_quiet;
 use crate::scenario_builders::{compiled, failed, in_entry, path};
 use crate::solving::{SOLVE_KIND, load};
 
@@ -36,13 +37,15 @@ fn answers(
         &Settings::default(),
         solving,
     );
-    paths
+    let answers = paths
         .iter()
         .map(|at| {
             host.answer(&loaded, &path(at))
                 .unwrap_or_else(|error| panic!("`{at}` can be asked: {error}"))
         })
-        .collect()
+        .collect();
+    assert_quiet(&host);
+    answers
 }
 
 /// Asserts that `expected[i]` is what `paths[i]` answers, asked in order and
@@ -351,6 +354,7 @@ fn a_solve_runs_once_for_every_reader_of_its_owner() {
         answer_and_solve_runs(&mut host, &loaded, "Asm.y"),
         (HostAnswer::Value(mm(20.0)), 0)
     );
+    assert_quiet(&host);
 }
 
 /// A solve owned by a sub, whose trials walk nothing above that sub, is
@@ -384,6 +388,7 @@ fn a_sub_s_solve_is_reused_at_a_second_place() {
             "`{at_second_place}` reuses the solve `{at_root}` ran"
         );
     }
+    assert_quiet(&host);
 }
 
 /// Scenario S6: an owner's solve nests the solve of an instance below it.
@@ -490,7 +495,9 @@ fn scenario_s10() {
     );
     let runs_for = |note: &str| {
         let (mut host, loaded) = solving_host(&source(note), &["Asm"], &solving);
-        answer_and_solve_runs(&mut host, &loaded, "Asm.m.d")
+        let answered = answer_and_solve_runs(&mut host, &loaded, "Asm.m.d");
+        assert_quiet(&host);
+        answered
     };
     let (written_w, runs_with_w) = runs_for("w");
     let (written_constant, runs_with_constant) = runs_for("1mm");

@@ -9,6 +9,7 @@ use reify_eval_instances::{
 };
 use reify_ir::Value;
 
+use crate::debug_mode::assert_quiet;
 use crate::scenario_builders::{compiled, in_entry, path};
 use crate::solving::load;
 
@@ -35,13 +36,15 @@ pub fn answers(
         &Settings::default(),
         solving,
     );
-    paths
+    let answers = paths
         .iter()
         .map(|at| {
             host.answer(&loaded, &path(at))
                 .unwrap_or_else(|error| panic!("`{at}` can be asked: {error}"))
         })
-        .collect()
+        .collect();
+    assert_quiet(&host);
+    answers
 }
 
 /// Asserts that `expected[i]` is what `paths[i]` answers, asked in order and

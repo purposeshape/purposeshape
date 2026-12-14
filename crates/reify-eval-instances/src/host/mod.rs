@@ -5,6 +5,7 @@ mod answer;
 mod body_runs;
 mod core_calls;
 mod core_counts;
+mod core_report;
 mod demand;
 mod load;
 mod per_kind;
@@ -25,6 +26,7 @@ pub use answer::{
 };
 pub use body_runs::BodyRuns;
 pub use core_counts::CoreCounts;
+pub use core_report::CoreReport;
 pub use demand::DemandError;
 pub use stored_results::StoredResults;
 
@@ -172,6 +174,14 @@ impl Host {
     // G-allow: a measurement of the host's core; read by tests/instance_cost, and by φ (#10665)
     pub fn stored_results(&self) -> StoredResults {
         self.on_core.stored_results()
+    }
+
+    /// Every fault the host's core has reported of itself so far, in the
+    /// order it told them: a disagreement its debug mode found, or a claim of
+    /// determinism proved false. None is an answer.
+    // G-allow: the corpus runner turns each report into a problem naming its entry, and each scenario host asserts it has none
+    pub fn reports(&self) -> &[CoreReport] {
+        self.on_core.reports()
     }
 
     /// The answer at `path` of the program `loaded`.
