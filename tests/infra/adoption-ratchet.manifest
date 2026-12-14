@@ -61,6 +61,12 @@ gc-inline-gen-layout | touch .*target\.gen\.1\.lock | tests/infra/test_warm_lane
 # a heredoc straight into a *SEED_STUB file, whichever of the redirect and the
 # heredoc comes first.
 gc-inline-seed-stub | > *"?[$][{]?[A-Z0-9_]*SEED_STUB[}]?"? *<<|<<.*> *"?[$][{]?[A-Z0-9_]*SEED_STUB | tests/infra/test_warm_lane_gc.sh | 0 | ν #8721
+# eof-trash-guard-call: the shared-trash litter guard and its liveness control run as end-of-suite finalizers that init_isolated_lane_root registers (test_helpers.sh), so no suite hand-places either assert, at EOF or before a _skip gate.
+eof-trash-guard-call | ^( +| *assert .*)assert_(no_shared_trash_litter|shared_trash_litter_detector_live) *$ | tests/infra/*.sh | 0 | μ #8716
+# seed-base-mktemp: every seed base fixture is minted by test_helpers.sh's _make_base under the per-run lane root, so no suite mktemps a bare-/tmp base parent.
+seed-base-mktemp | _PARENT="[$][(]mktemp -d /tmp/test-seed- | tests/infra/*.sh | 0 | μ #8716
+# q-holder-copy: every Block Q lane-lock holder is started by _q_hold_lane_lock, whose readiness wait is slot_holder_handshake_lib.sh's holder_wait_for_marker.
+q-holder-copy | ^[(] flock -x 9 && touch "[$]Q_READY | tests/infra/*.sh | 0 | μ #8716
 # ordered-scope-grep: scope-decision fields are read with plan_capture_lib.sh's
 # plan_header_field, order-independently; ξ #9113 lowers this to 0.
 ordered-scope-grep | RUN_RUST=[01] RUN_GUI=[01] | tests/infra/test_*.sh | 82 | θ #9105
@@ -176,8 +182,16 @@ native-cfg-gate-test-support | ^[^/]*has_(occt|gmsh|openvdb) | crates/reify-test
 bespoke-kernel-double-eval | ^ *impl(<[^>]*>)? +([A-Za-z_:]+::)?GeometryKernel for  | crates/reify-eval/**/*.rs | 31 | δ₇ #8964
 bespoke-kernel-double-geometry | ^ *impl(<[^>]*>)? +([A-Za-z_:]+::)?GeometryKernel for  | crates/reify-geometry/**/*.rs | 2 | δ₇ #8964
 bespoke-kernel-double-mesh-morph | ^ *impl(<[^>]*>)? +([A-Za-z_:]+::)?GeometryKernel for  | crates/reify-mesh-morph/**/*.rs | 3 | δ₇ #8964
-# reify-audit-peer-detector-import: a detector module reaches a peer detector's items only through a lower module; scan_util's in-file test references are the 4 the ceiling admits.
-reify-audit-peer-detector-import | crate::(ptodo|pdssentinel|pdiag|pdoccover|pdcheck|pcite|pprdstatus|plinecite):: | crates/reify-audit/src/**/*.rs | 4 | ε #8811
+# reify-audit-peer-detector-import: a detector module reaches a peer detector's items only through a lower module; scan_util's 2 remaining in-file pdssentinel test references are the 2 the ceiling admits.
+reify-audit-peer-detector-import | crate::(ptodo|pdssentinel|pdiag|pdoccover|pdcheck|pcite|pprdstatus|plinecite):: | crates/reify-audit/src/**/*.rs | 2 | ε #8811
+# private-cfg-test-recogniser: one home for "which cfg attributes gate test-only code", source_shape::CfgGate::classify read through a named TestRegionPolicy.
+private-cfg-test-recogniser | fn (is_cfg_test_attr|is_test_cfg_attr)[^a-z_] | crates/reify-audit/src/**/*.rs | 0 | ζ #8812
+# cfg-test-substring: no substring test for cfg(test); the one home is source_shape::CfgGate::classify.
+cfg-test-substring | contains[(]"cfg[(]test[)]"[)] | crates/reify-audit/src/**/*.rs | 0 | ζ #8812
+# g-allow-strip: one home for the G-allow line grammar, source_shape::g_allow_body, its single spelling of the token strip.
+g-allow-strip | strip_prefix[(]"G-allow:"[)] | crates/reify-audit/src/**/*.rs | 1 | ζ #8812
+# ptodo-child-parent-reach: a ptodo child imports downward, never its parent; the indented in-file test imports `use super::*` / `use super::{…}` name the child itself and do not match, so neither does the same import indented in production code. crates/reify-audit/tests/ptodo_child_boundary.rs holds that case through the test-region mask.
+ptodo-child-parent-reach | ^(pub[^ ]* )?use super::|super::[A-Za-z_] | crates/reify-audit/src/ptodo/**/*.rs | 0 | κ #8816
 # check-and-lower-macro: one leaf-refusal combinator, Lowering::lower_guarded (docs/prds/v0_6/syntax-lowering-contract.md §6.2).
 check-and-lower-macro | check_and_lower![(] | crates/reify-syntax/src/ts_parser.rs | 0 | γ #9346
 # pending-annotations-bookkeeping: member-list annotation bookkeeping lives once, in Lowering::lower_member_list (syntax-lowering-contract.md §6.3); lower_source_file keeps its own.
@@ -185,14 +199,17 @@ pending-annotations-bookkeeping | let mut pending_annotations | crates/reify-syn
 # {compiler,eval}-datum-member-table: datum-projection members are listed once, in the one table crates/reify-ir/src/datum_projection.rs.
 compiler-datum-member-table | const [A-Z_]*DATUM_PROJECTION_MEMBERS | crates/reify-compiler/src/**/*.rs | 0 | S8-θ #8906
 eval-datum-member-table | const [A-Z_]*DATUM_PROJECTION_MEMBERS | crates/reify-eval/src/**/*.rs | 0 | S8-θ #8906
+# gmsh-element-order-match: an element order's polynomial degree and tet stride live on reify_ir::ElementOrderTag (polynomial_degree, nodes_per_tet; kernel-interface ζ₃ #8972). The two matches left are cache_key.rs's frozen 0/1 serialization byte and tet_readback.rs's gmsh element-type code table (4/11).
+gmsh-element-order-match | ^[^/]*ElementOrderTag::P1 => | crates/reify-kernel-gmsh/src/**/*.rs | 2 | ζ₃ #8972
 # private-harness: infra members count through test_helpers.sh's PASS/FAIL, so no
-# member initialises a private counter of its own. The two hits the ceiling
-# admits: test_helpers.sh's own `PASS=0` (the real counter init, the one
-# legitimate hit) and the E4_RAW_EMITTER heredoc fixture in
-# test_slot_timeout_marker.sh, a reproduction of the pre-6353 assert(). η #8694
-# lowers the ceiling to 1.
-private-harness | ^(PASS|PASS_COUNT)=0 | tests/infra/test_*.sh | 2 | ο #8725
+# member initialises a private counter of its own. The one hit the ceiling
+# admits is test_helpers.sh's own `PASS=0`, the real counter init, which the
+# `test_*.sh` glob also matches. The former second hit was a fixture that
+# η #8694 deleted.
+private-harness | ^(PASS|PASS_COUNT)=0 | tests/infra/test_*.sh | 1 | ο #8725
 # private-assert-label: infra members report through test_helpers.sh's assert,
 # so no member prints a private failure label. private-harness cannot see a
 # harness whose counters are a runner's locals rather than PASS_COUNT.
 private-assert-label | ASSERTION FAILED | tests/infra/test_*.sh | 0 | ο #8725
+# reify-doc-cross-ref-index: the formatters share one CrossRefIndex, crates/reify-doc/src/view.rs.
+reify-doc-cross-ref-index | struct CrossRefIndex | crates/reify-doc/src/*.rs | 1 | K9-D5 #9277

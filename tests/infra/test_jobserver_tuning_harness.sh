@@ -444,6 +444,98 @@ assert "run_regime returns valid structured record for all regime/service combos
     test "$_b4_exit" -eq 0
 
 # ──────────────────────────────────────────────────────────────────────────────
+# Block 4b: the dual-pool balancer publishes into the harness's private dir
+#
+# The real balancer publishes <REIFY_JOBSERVER_HELD_BACK_FILE> and its
+# ".psi-path" sibling, defaulting to the LIVE service's
+# /tmp/reify-jobserver-held-back.  A harness-launched balancer that inherits
+# that default overwrites the live publication and unlinks it on exit, so the
+# canary misreads the live reservoir.  A wrapper balancer records the
+# environment the harness hands it, then execs the real daemon.
+# ──────────────────────────────────────────────────────────────────────────────
+echo ""
+echo "--- Block 4b: dual-pool balancer publishes into the harness's private dir ---"
+
+_b4b_exit=0
+{
+python3 - "$HARNESS" "$BALANCER" <<'PY'
+import importlib.util, json, os, shutil, sys, tempfile
+
+spec = importlib.util.spec_from_file_location("jth", sys.argv[1])
+mod  = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+
+REAL_BALANCER = sys.argv[2]
+STUB_OK = [sys.executable, "-c", "import sys; sys.exit(0)"]
+
+# The harness, not the caller's environment, must supply the held-back path.
+os.environ.pop("REIFY_JOBSERVER_HELD_BACK_FILE", None)
+
+errors = []
+wrap_dir = tempfile.mkdtemp(prefix="test-jth-b4b-")
+try:
+    record_path = os.path.join(wrap_dir, "env.json")
+    wrapper = os.path.join(wrap_dir, "wrap_balancer.py")
+    with open(wrapper, "w") as fh:
+        fh.write(
+            "import json, os, sys\n"
+            f"RECORD = {record_path!r}\n"
+            f"REAL_BALANCER = {REAL_BALANCER!r}\n"
+            "with open(RECORD, 'w') as out:\n"
+            "    json.dump({\n"
+            "        'held_back': os.environ.get('REIFY_JOBSERVER_HELD_BACK_FILE'),\n"
+            "        'merge_fifo': os.environ.get('REIFY_JOBSERVER_MERGE_FIFO'),\n"
+            "    }, out)\n"
+            "os.execv(sys.executable, [sys.executable, REAL_BALANCER])\n"
+        )
+
+    mod.run_regime(
+        regime=mod.REGIME_JUST_TASK,
+        service=mod.SERVICE_DUAL_POOL,
+        cache_state=mod.CACHE_WARM,
+        load_cmd=STUB_OK,
+        balancer_path=wrapper,
+    )
+
+    with open(record_path) as fh:
+        record = json.load(fh)
+    held_back = record.get("held_back")
+    merge_fifo = record.get("merge_fifo")
+
+    if not (isinstance(held_back, str) and held_back):
+        errors.append(
+            "(a) the harness gave the dual-pool balancer no "
+            f"REIFY_JOBSERVER_HELD_BACK_FILE (got {held_back!r}), so it "
+            "publishes to the live /tmp/reify-jobserver-held-back"
+        )
+    elif os.path.dirname(held_back) != os.path.dirname(merge_fifo or ""):
+        errors.append(
+            f"(b) held-back path {held_back!r} is not in the harness's "
+            f"private dir (merge FIFO {merge_fifo!r})"
+        )
+
+    private_dir = os.path.dirname(merge_fifo or "")
+    if not private_dir or os.path.exists(private_dir):
+        errors.append(
+            f"(c) private dir {private_dir!r} still exists after run_regime "
+            f"returned: {sorted(os.listdir(private_dir)) if private_dir and os.path.isdir(private_dir) else '-'}"
+        )
+finally:
+    shutil.rmtree(wrap_dir, ignore_errors=True)
+
+if errors:
+    for e in errors:
+        print("FAIL:", e, file=sys.stderr)
+    raise SystemExit(1)
+
+print("dual-pool balancer: held-back publication stays in the private dir")
+PY
+} || _b4b_exit=$?
+
+assert "dual-pool balancer publishes held-back + .psi-path into the harness's private dir" \
+    test "$_b4b_exit" -eq 0
+
+# ──────────────────────────────────────────────────────────────────────────────
 # Block 5: derive_constants() — pure arithmetic over a SYNTHETIC measurements
 # record, deterministic assertions.
 #

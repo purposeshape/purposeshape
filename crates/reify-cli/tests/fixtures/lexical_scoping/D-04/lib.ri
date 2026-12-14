@@ -1,0 +1,7 @@
+module lib
+import p
+
+pub trait Graded {
+    fn f(self, g: Grade) -> Real { 1.0 }
+}
+structure def Local : Graded { }

@@ -19,12 +19,7 @@ _merge-verify's churn dirties the unit in every lane.
 WHY NOT A TEXT REWRITE: every path carries a u32 length prefix, and the two
 roots differ in length, so a byte substitution corrupts the record.
 
-ENCODING (cargo 1.96, all integers little-endian), the only one accepted:
-  u32 1, u8 0xFF, u8 version 1, u32 nfiles;
-  per file: u8 type (0 package-relative, 1 target-relative or absolute),
-    u32 len + path, u8 has_checksum (1: u64 file length + u32 len + string);
-  u32 nenv; per entry: u32 len + key, u8 tag (0, or 1 + u32 len + value);
-  then end of file.
+ENCODING: cargo 1.96's, the only one accepted; see scripts/cargo_depinfo.py.
 
 NOT TOUCHED: the env section (cargo compares it with the build's environment,
 not the filesystem); deps/*.d makefile depfiles, which cargo's freshness check
@@ -55,24 +50,18 @@ import enum
 import glob
 import os
 import stat
-import struct
 import sys
 import tempfile
 from collections import Counter
-from dataclasses import dataclass
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import cargo_depinfo  # noqa: E402  (imported after sys.path manipulation)
 
 PROG = "relocate-depinfo-paths"
 DEPINFO_GLOB_DEPTHS = (  # <profile>/ and <triple>/<profile>/
     "*/.fingerprint/*/dep-*",
     "*/*/.fingerprint/*/dep-*",
 )
-MAGIC = struct.pack("<IB", 1, 0xFF)
-VERSION = 1
-PATH_TYPES = frozenset({0, 1})
-
-
-class Undecodable(Exception):
-    """The bytes are not a dep-info record in the encoding above."""
 
 
 class Outcome(enum.Enum):
@@ -80,94 +69,6 @@ class Outcome(enum.Enum):
     UNCHANGED = "unchanged"
     REWROTE = "rewrote"
     EVICTED = "evicted"
-
-
-@dataclass(frozen=True)
-class PathEntry:
-    path_type: int
-    path: bytes
-    checksum: bytes  # the has_checksum byte and what it announces, verbatim
-
-
-@dataclass(frozen=True)
-class DepInfo:
-    entries: tuple[PathEntry, ...]
-    env: bytes  # the env section, from its count to end of file, verbatim
-
-
-class Cursor:
-    def __init__(self, data):
-        self.data = data
-        self.pos = 0
-
-    def take(self, size):
-        end = self.pos + size
-        if end > len(self.data):
-            raise Undecodable(f"truncated at byte {self.pos}")
-        chunk = self.data[self.pos:end]
-        self.pos = end
-        return chunk
-
-    def u8(self):
-        return self.take(1)[0]
-
-    def u32(self):
-        return struct.unpack("<I", self.take(4))[0]
-
-    def sized(self):
-        return self.take(self.u32())
-
-
-def decode_entry(cursor):
-    path_type = cursor.u8()
-    if path_type not in PATH_TYPES:
-        raise Undecodable(f"path type {path_type}")
-    path = cursor.sized()
-    checksum_start = cursor.pos
-    has_checksum = cursor.u8()
-    if has_checksum == 1:
-        cursor.take(8)
-        cursor.sized()
-    elif has_checksum != 0:
-        raise Undecodable(f"has_checksum {has_checksum}")
-    return PathEntry(path_type, path, cursor.data[checksum_start:cursor.pos])
-
-
-def skip_env(cursor):
-    for _ in range(cursor.u32()):
-        cursor.sized()
-        tag = cursor.u8()
-        if tag == 1:
-            cursor.sized()
-        elif tag != 0:
-            raise Undecodable(f"env value tag {tag}")
-
-
-def decode(data):
-    cursor = Cursor(data)
-    if cursor.take(len(MAGIC)) != MAGIC:
-        raise Undecodable("not a dep-info header")
-    version = cursor.u8()
-    if version != VERSION:
-        raise Undecodable(f"version {version}")
-    entries = tuple(decode_entry(cursor) for _ in range(cursor.u32()))
-    env_start = cursor.pos
-    skip_env(cursor)
-    if cursor.pos != len(data):
-        raise Undecodable(f"{len(data) - cursor.pos} trailing byte(s)")
-    return DepInfo(entries, data[env_start:])
-
-
-def u32(value):
-    return struct.pack("<I", value)
-
-
-def encode(info):
-    parts = [MAGIC, bytes([VERSION]), u32(len(info.entries))]
-    for entry in info.entries:
-        parts += [bytes([entry.path_type]), u32(len(entry.path)), entry.path, entry.checksum]
-    parts.append(info.env)
-    return b"".join(parts)
 
 
 def relocated(info, foreign_prefix, lane_prefix):
@@ -201,12 +102,12 @@ def relocate_file(path, foreign_prefix, lane_prefix):
     if foreign_prefix not in data:
         return Outcome.NO_FOREIGN_ROOT
     try:
-        info = decode(data)
-    except Undecodable as undecodable:
+        info = cargo_depinfo.decode(data)
+    except cargo_depinfo.Undecodable as undecodable:
         os.unlink(path)
         print(f"{PROG}: evicted {path}: {undecodable}", file=sys.stderr)
         return Outcome.EVICTED
-    rewritten = encode(relocated(info, foreign_prefix, lane_prefix))
+    rewritten = cargo_depinfo.encode(relocated(info, foreign_prefix, lane_prefix))
     if rewritten == data:
         return Outcome.UNCHANGED
     replace_keeping_times(path, rewritten, original)

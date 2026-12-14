@@ -1,0 +1,9 @@
+import nmod
+
+fn helper(x: Real) -> Real { x * 1000.0 }
+
+structure def Entry {
+    let a = api(1.0)
+    sub s : S
+    let b = s.v
+}

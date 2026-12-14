@@ -1,0 +1,5 @@
+module libs
+
+import libp
+
+pub type Sq = Plate

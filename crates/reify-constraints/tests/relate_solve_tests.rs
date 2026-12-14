@@ -26,6 +26,7 @@
 //! ([`SolveScaling::rank_threshold`]) only has to separate a genuinely-zero column
 //! (an unconstrained DOF) from an O(1) gradient entry.
 
+use reify_builtins::RelationKind;
 use reify_constraints::relate_solve::{
     FrameUnknown, Operand, Pose, RelationInstance, comparable_datum_operands,
     max_relation_exceedance, partition_driving_set, pose_from_frame, solve_frame_outcome,
@@ -73,7 +74,7 @@ fn max_relation_residual(
 fn b1_relations() -> Vec<RelationInstance> {
     vec![
         relation(
-            "concentric",
+            RelationKind::Concentric,
             vec![
                 datum("bolt", axis((0.0, 0.0, 0.0), (0.0, 0.0, 1.0))),
                 datum("plate", axis((0.0, 0.0, 0.0), (0.0, 0.0, 1.0))),
@@ -81,7 +82,7 @@ fn b1_relations() -> Vec<RelationInstance> {
             4,
         ),
         relation(
-            "flush",
+            RelationKind::Flush,
             vec![
                 datum("bolt", plane((0.0, 0.0, 0.005), (0.0, 0.0, 1.0))),
                 datum("plate", plane((0.0, 0.0, 0.0), (0.0, 0.0, 1.0))),
@@ -108,17 +109,17 @@ fn b2_relations() -> Vec<RelationInstance> {
     let s = 1.0 / 2.0_f64.sqrt();
     vec![
         relation(
-            "perpendicular",
+            RelationKind::Perpendicular,
             vec![datum("m", dir(0.0, 0.0, 1.0)), datum("a", dir(1.0, 0.0, 0.0))],
             1,
         ),
         relation(
-            "perpendicular",
+            RelationKind::Perpendicular,
             vec![datum("m", dir(0.0, 0.0, 1.0)), datum("a", dir(0.0, 1.0, 0.0))],
             1,
         ),
         relation(
-            "perpendicular",
+            RelationKind::Perpendicular,
             vec![datum("m", dir(0.0, 0.0, 1.0)), datum("a", dir(s, s, 0.0))],
             1,
         ),
@@ -272,8 +273,8 @@ fn partition_per_relation_delta_dof_cross_checks_gamma() {
         let nominal = rr.nominal_delta_dof.expect("γ codimension is carried for §1 relations");
         assert_eq!(
             rr.individual_rank, nominal,
-            "{}: measured individual rank {} must match γ ΔDOF {}",
-            rr.name, rr.individual_rank, nominal
+            "{:?}: measured individual rank {} must match γ ΔDOF {}",
+            rr.kind, rr.individual_rank, nominal
         );
     }
     // Pin the concrete γ codimensions explicitly so a drift in the table is caught.
@@ -317,7 +318,7 @@ fn partition_per_relation_delta_dof_cross_checks_gamma() {
 fn b1_solve_relations() -> Vec<RelationInstance> {
     vec![
         relation(
-            "concentric",
+            RelationKind::Concentric,
             vec![
                 datum("bolt", axis((0.0, 0.0, 0.0), (0.0, 0.0, 1.0))),
                 datum("plate", axis((0.10, 0.20, 0.0), (0.0, 0.0, 1.0))),
@@ -325,7 +326,7 @@ fn b1_solve_relations() -> Vec<RelationInstance> {
             4,
         ),
         relation(
-            "flush",
+            RelationKind::Flush,
             vec![
                 datum("bolt", plane((0.0, 0.0, 0.005), (0.0, 0.0, 1.0))),
                 datum("plate", plane((0.0, 0.0, 0.050), (0.0, 0.0, 1.0))),
@@ -573,20 +574,35 @@ fn translated_along_x(x: f64) -> Pose {
 fn a_direction_under_a_nan_rotation_is_a_non_finite_evaluation() {
     // (relation, moving direction, anchor direction, nominal ΔDOF)
     let cases = [
-        ("perpendicular", dir(0.0, 0.0, 1.0), dir(1.0, 0.0, 0.0), 1),
-        ("parallel", dir(0.0, 0.0, 1.0), dir(0.0, 0.0, 1.0), 2),
-        ("coincident", dir(0.0, 0.0, 1.0), dir(0.0, 0.0, 1.0), 2),
+        (
+            RelationKind::Perpendicular,
+            dir(0.0, 0.0, 1.0),
+            dir(1.0, 0.0, 0.0),
+            1,
+        ),
+        (
+            RelationKind::Parallel,
+            dir(0.0, 0.0, 1.0),
+            dir(0.0, 0.0, 1.0),
+            2,
+        ),
+        (
+            RelationKind::Coincident,
+            dir(0.0, 0.0, 1.0),
+            dir(0.0, 0.0, 1.0),
+            2,
+        ),
     ];
-    for (name, moving, anchor, nominal_delta_dof) in cases {
+    for (kind, moving, anchor, nominal_delta_dof) in cases {
         let relations = vec![relation(
-            name,
+            kind,
             vec![datum("m", moving), datum("a", anchor)],
             nominal_delta_dof,
         )];
         assert_the_solve_from_seed_ends_non_finite(
             &relations,
             &nan_rotation(),
-            &format!("a NaN-rotated Direction under `{name}`"),
+            &format!("a NaN-rotated Direction under `{kind:?}`"),
         );
     }
 }
@@ -597,7 +613,7 @@ fn a_direction_under_a_nan_rotation_is_a_non_finite_evaluation() {
 #[test]
 fn an_axis_under_a_nan_rotation_is_a_non_finite_evaluation() {
     let relations = vec![relation(
-        "concentric",
+        RelationKind::Concentric,
         vec![
             datum("m", axis((0.0, 0.0, 0.0), (0.0, 0.0, 1.0))),
             datum("a", axis((0.0, 0.0, 0.0), (0.0, 0.0, 1.0))),
@@ -612,7 +628,7 @@ fn an_axis_under_a_nan_rotation_is_a_non_finite_evaluation() {
 #[test]
 fn a_plane_under_a_nan_rotation_is_a_non_finite_evaluation() {
     let relations = vec![relation(
-        "flush",
+        RelationKind::Flush,
         vec![
             datum("m", plane((0.0, 0.0, 0.0), (0.0, 0.0, 1.0))),
             datum("a", plane((0.0, 0.0, 0.0), (0.0, 0.0, 1.0))),
@@ -631,17 +647,22 @@ fn a_plane_under_a_nan_rotation_is_a_non_finite_evaluation() {
 fn a_non_finite_seed_translation_is_a_non_finite_evaluation() {
     // (relation, moving datum, anchor datum, nominal ΔDOF)
     let cases = [
-        ("perpendicular", dir(0.0, 0.0, 1.0), dir(1.0, 0.0, 0.0), 1),
         (
-            "parallel",
+            RelationKind::Perpendicular,
+            dir(0.0, 0.0, 1.0),
+            dir(1.0, 0.0, 0.0),
+            1,
+        ),
+        (
+            RelationKind::Parallel,
             axis((0.0, 0.0, 0.0), (0.0, 0.0, 1.0)),
             axis((0.0, 0.0, 0.0), (0.0, 0.0, 1.0)),
             2,
         ),
     ];
-    for (name, moving, anchor, nominal_delta_dof) in cases {
+    for (kind, moving, anchor, nominal_delta_dof) in cases {
         let relations = vec![relation(
-            name,
+            kind,
             vec![datum("m", moving), datum("a", anchor)],
             nominal_delta_dof,
         )];
@@ -649,7 +670,7 @@ fn a_non_finite_seed_translation_is_a_non_finite_evaluation() {
             assert_the_solve_from_seed_ends_non_finite(
                 &relations,
                 &translated_along_x(x),
-                &format!("a seed translated by {x} under `{name}`"),
+                &format!("a seed translated by {x} under `{kind:?}`"),
             );
         }
     }
@@ -664,7 +685,7 @@ fn a_non_finite_seed_translation_is_a_non_finite_evaluation() {
 #[test]
 fn max_relation_exceedance_is_nan_at_a_non_finite_pose() {
     let relations = vec![relation(
-        "perpendicular",
+        RelationKind::Perpendicular,
         vec![
             datum("m", dir(0.0, 0.0, 1.0)),
             datum("a", dir(0.0, 0.0, 1.0)),
@@ -706,28 +727,46 @@ fn direction_sense_disambiguates_parallel_antiparallel_coincident() {
     // separates it from the satisfied (≈0) case without pinning a tuned epsilon.
     let wrong = 0.5;
 
-    let rel = |name: &str, m: Value, a: Value| RelationInstance {
-        name: name.to_string(),
+    let rel = |kind: RelationKind, m: Value, a: Value| RelationInstance {
+        kind,
         operands: vec![datum("m", m), datum("a", a)],
         nominal_delta_dof: None,
     };
 
     // parallel: same sense satisfied, opposite sense NOT.
     assert!(
-        max_relation_residual(&[rel("parallel", dir(0.0, 0.0, 1.0), dir(0.0, 0.0, 1.0))], &u, &id)
-            < 1e-9,
+        max_relation_residual(
+            &[rel(
+                RelationKind::Parallel,
+                dir(0.0, 0.0, 1.0),
+                dir(0.0, 0.0, 1.0)
+            )],
+            &u,
+            &id
+        ) < 1e-9,
         "parallel(+z,+z) is satisfied (same sense)"
     );
     assert!(
-        max_relation_residual(&[rel("parallel", dir(0.0, 0.0, 1.0), dir(0.0, 0.0, -1.0))], &u, &id)
-            > wrong,
+        max_relation_residual(
+            &[rel(
+                RelationKind::Parallel,
+                dir(0.0, 0.0, 1.0),
+                dir(0.0, 0.0, -1.0)
+            )],
+            &u,
+            &id
+        ) > wrong,
         "parallel(+z,−z) must NOT be satisfied — antiparallel pair is not parallel"
     );
 
     // antiparallel: opposite sense satisfied, same sense NOT.
     assert!(
         max_relation_residual(
-            &[rel("antiparallel", dir(0.0, 0.0, 1.0), dir(0.0, 0.0, -1.0))],
+            &[rel(
+                RelationKind::Antiparallel,
+                dir(0.0, 0.0, 1.0),
+                dir(0.0, 0.0, -1.0)
+            )],
             &u,
             &id
         ) < 1e-9,
@@ -735,7 +774,11 @@ fn direction_sense_disambiguates_parallel_antiparallel_coincident() {
     );
     assert!(
         max_relation_residual(
-            &[rel("antiparallel", dir(0.0, 0.0, 1.0), dir(0.0, 0.0, 1.0))],
+            &[rel(
+                RelationKind::Antiparallel,
+                dir(0.0, 0.0, 1.0),
+                dir(0.0, 0.0, 1.0)
+            )],
             &u,
             &id
         ) > wrong,
@@ -744,13 +787,24 @@ fn direction_sense_disambiguates_parallel_antiparallel_coincident() {
 
     // coincident over Direction: same sense satisfied, opposite sense NOT.
     assert!(
-        max_relation_residual(&[rel("coincident", dir(0.0, 0.0, 1.0), dir(0.0, 0.0, 1.0))], &u, &id)
-            < 1e-9,
+        max_relation_residual(
+            &[rel(
+                RelationKind::Coincident,
+                dir(0.0, 0.0, 1.0),
+                dir(0.0, 0.0, 1.0)
+            )],
+            &u,
+            &id
+        ) < 1e-9,
         "coincident(+z,+z) is satisfied (same sense)"
     );
     assert!(
         max_relation_residual(
-            &[rel("coincident", dir(0.0, 0.0, 1.0), dir(0.0, 0.0, -1.0))],
+            &[rel(
+                RelationKind::Coincident,
+                dir(0.0, 0.0, 1.0),
+                dir(0.0, 0.0, -1.0)
+            )],
             &u,
             &id
         ) > wrong,
@@ -769,7 +823,7 @@ fn distance_over_axes_is_perpendicular_not_origin_to_origin() {
     let p = 0.10;
     let axial_slide = 0.50;
     let rel = RelationInstance {
-        name: "distance".to_string(),
+        kind: RelationKind::Distance,
         operands: vec![
             datum("bolt", axis((0.0, 0.0, 0.0), (0.0, 0.0, 1.0))),
             datum("plate", axis((p, 0.0, axial_slide), (0.0, 0.0, 1.0))),
@@ -822,7 +876,11 @@ fn identity_frame() -> Value {
 /// A `fasten(a.frame, anchor.frame)` relation over two Frame operands: moving sub
 /// `"a"`, fixed anchor sub `"b"`, with γ's nominal ΔDOF 6 carried for the cross-check.
 fn fasten_relation(a_frame: Value, anchor_frame: Value) -> RelationInstance {
-    relation("fasten", vec![datum("a", a_frame), datum("b", anchor_frame)], 6)
+    relation(
+        RelationKind::Fasten,
+        vec![datum("a", a_frame), datum("b", anchor_frame)],
+        6,
+    )
 }
 
 /// The auto Frame unknown for the moving sub `"a"`.
@@ -968,11 +1026,11 @@ fn fasten_solve_grounds_sub_to_identity() {
 
 // ── task 5540 step-5 RED: tangent residuals + rank ───────────────────────────
 //
-// `tangent` is the one curated relation `residual_dispatch` has no arm for: it
-// falls through the catch-all and contributes ZERO rows. That is not a loud gap
-// but a SILENT one — no rows ⇒ `partition_driving_set` files the relation as
-// redundant with `rank_contribution: 0`, and `max_relation_residual` reads 0.0,
-// so a tangency request is wholly ignored yet reported satisfied. These units pin
+// `tangent` was the one curated relation `residual_dispatch` had no arm for: it
+// fell through the catch-all and contributed ZERO rows. That was not a loud gap
+// but a SILENT one — no rows ⇒ `partition_driving_set` filed the relation as
+// redundant with `rank_contribution: 0`, and `max_relation_residual` read 0.0,
+// so a tangency request was wholly ignored yet reported satisfied. These units pin
 // the four residual forms and their exact codimensions so the gap cannot reopen.
 //
 // Radii travel as trailing `Length` scalar operands (`tangent(a, b, r)` /
@@ -1000,7 +1058,7 @@ fn radius(r: f64) -> Operand {
 /// A `tangent` relation over `operands`, carrying the γ-published ΔDOF for its
 /// combo (1 for cyl/cyl, sphere/plane and sphere/sphere; 2 for cyl/plane).
 fn tangent(operands: Vec<Operand>, nominal_delta_dof: u32) -> RelationInstance {
-    relation("tangent", operands, nominal_delta_dof)
+    relation(RelationKind::Tangent, operands, nominal_delta_dof)
 }
 
 /// The exact-algebra tolerance for a residual closed form. Unlike the rank
@@ -1552,7 +1610,7 @@ fn tangent_measured_rank_matches_the_published_delta_dof_table() {
 // ## Why the return type is a row VECTOR, not a collapsed `f64`
 //
 // (d) is the reason. An EMPTY row vector ("no residual model for this
-// name/operand-kind combination") and an all-zero row vector ("measured, and
+// operand-kind combination") and an all-zero row vector ("measured, and
 // satisfied") are different facts, and the caller must be able to tell them
 // apart: the first is UNVERIFIABLE and must be said out loud, the second is
 // silent. A `-> f64` signature can only render both as 0.0, which would trade the
@@ -1584,7 +1642,7 @@ const VIOLATED_OFFSET: (f64, f64, f64) = (0.030, 0.020, 0.005);
 #[test]
 fn static_residuals_measure_the_gap_between_two_offset_axes() {
     let rel = relation(
-        "concentric",
+        RelationKind::Concentric,
         vec![
             datum("bush", axis((0.0, 0.0, 0.0), (0.0, 0.0, 1.0))),
             datum("plate", axis(VIOLATED_OFFSET, (0.0, 0.0, 1.0))),
@@ -1632,7 +1690,7 @@ fn static_residuals_measure_the_gap_between_two_offset_axes() {
 fn static_residuals_are_exactly_zero_for_bit_identical_axes() {
     let colocated = axis(VIOLATED_OFFSET, (0.0, 0.0, 1.0));
     let rel = relation(
-        "concentric",
+        RelationKind::Concentric,
         vec![
             datum("bush", colocated.clone()),
             datum("plate", colocated),
@@ -1666,7 +1724,7 @@ fn static_residuals_are_exactly_zero_for_bit_identical_axes() {
 #[test]
 fn static_residuals_do_not_self_compare_perpendicular_directions() {
     let rel = relation(
-        "perpendicular",
+        RelationKind::Perpendicular,
         vec![
             datum("m", dir(0.0, 0.0, 1.0)),
             datum("a", dir(1.0, 0.0, 0.0)),
@@ -1693,7 +1751,7 @@ fn static_residuals_do_not_self_compare_perpendicular_directions() {
 #[test]
 fn static_residuals_do_not_self_compare_antiparallel_directions() {
     let rel = relation(
-        "antiparallel",
+        RelationKind::Antiparallel,
         vec![
             datum("m", dir(0.0, 0.0, 1.0)),
             datum("a", dir(0.0, 0.0, -1.0)),
@@ -1714,34 +1772,9 @@ fn static_residuals_do_not_self_compare_antiparallel_directions() {
     );
 }
 
-/// (d1) UNVERIFIABLE, source 1: an uncurated relation name contributes no
-/// residual rows, and that must surface as an EMPTY vector rather than as a
-/// zero-valued one.
-///
-/// `residual_dispatch`'s catch-all arm returns no rows for a name it does not
-/// model. Collapsing that to `0.0` would report an unmodelled relation as
-/// satisfied — the same class of silent failure the compile-time
-/// `E_TANGENT_OPERANDS_UNSUPPORTED` gate exists to prevent one layer up.
-#[test]
-fn static_residuals_are_empty_for_an_uncurated_relation_name() {
-    let rel = relation(
-        "wibbly",
-        vec![
-            datum("bush", axis((0.0, 0.0, 0.0), (0.0, 0.0, 1.0))),
-            datum("plate", axis(VIOLATED_OFFSET, (0.0, 0.0, 1.0))),
-        ],
-        1,
-    );
-
-    assert!(
-        static_relation_residuals(&rel).is_empty(),
-        "an uncurated relation name has no residual model, so the row vector must \
-         be EMPTY (⇒ unverifiable). Any zero-valued row would read as satisfied."
-    );
-}
-
-/// (d2) UNVERIFIABLE, source 2: an operand that did not realize to a datum
-/// (`Value::Undef`) leaves the relation with fewer than two datums to compare.
+/// (d) UNVERIFIABLE, the second of `static_relation_residuals`' two (iii)
+/// sources: an operand that did not realize to a datum (`Value::Undef`) leaves
+/// the relation with fewer than two datums to compare.
 ///
 /// This case is sharper than it looks, and is why the implementation cannot
 /// simply nominate a witness and call through. With ONE datum operand surviving,
@@ -1752,7 +1785,7 @@ fn static_residuals_are_empty_for_an_uncurated_relation_name() {
 #[test]
 fn static_residuals_are_empty_when_an_operand_did_not_realize() {
     let rel = relation(
-        "concentric",
+        RelationKind::Concentric,
         vec![
             datum("bush", Value::Undef),
             datum("plate", axis(VIOLATED_OFFSET, (0.0, 0.0, 1.0))),
@@ -1779,7 +1812,7 @@ fn static_residuals_are_empty_when_an_operand_did_not_realize() {
 #[test]
 fn static_residuals_compare_two_datums_of_the_same_sub() {
     let rel = relation(
-        "concentric",
+        RelationKind::Concentric,
         vec![
             datum("a", axis((0.0, 0.0, 0.0), (0.0, 0.0, 1.0))),
             datum("a", axis((0.030, 0.0, 0.0), (0.0, 0.0, 1.0))),
@@ -1811,7 +1844,7 @@ fn static_residuals_compare_two_datums_of_the_same_sub() {
 fn parallel_residual_rows_are_dimensionless() {
     // 90° apart — maximally violated for a parallel demand.
     let rel = relation(
-        "parallel",
+        RelationKind::Parallel,
         vec![
             datum("m", dir(1.0, 0.0, 0.0)),
             datum("a", dir(0.0, 1.0, 0.0)),
@@ -1833,7 +1866,7 @@ fn parallel_residual_rows_are_dimensionless() {
 #[test]
 fn perpendicular_residual_row_is_dimensionless() {
     let rel = relation(
-        "perpendicular",
+        RelationKind::Perpendicular,
         vec![
             datum("m", dir(1.0, 0.0, 0.0)),
             datum("a", dir(1.0, 0.0, 0.0)),
@@ -1854,7 +1887,7 @@ fn perpendicular_residual_row_is_dimensionless() {
 #[test]
 fn angle_residual_row_is_dimensionless() {
     let mut rel = relation(
-        "angle",
+        RelationKind::Angle,
         vec![
             datum("m", dir(1.0, 0.0, 0.0)),
             datum("a", dir(0.0, 1.0, 0.0)),
@@ -1884,7 +1917,7 @@ fn angle_residual_row_is_dimensionless() {
 #[test]
 fn concentric_residual_rows_are_tilt_then_length() {
     let rel = relation(
-        "concentric",
+        RelationKind::Concentric,
         vec![
             // Same origin, 45° apart: the position rows are exactly zero and the
             // tilt rows dominate.
@@ -1926,7 +1959,7 @@ fn concentric_residual_rows_are_tilt_then_length() {
 fn frame_coincidence_rows_are_length_then_angle() {
     let identity_q = (1.0, 0.0, 0.0, 0.0);
     let rel = relation(
-        "fasten",
+        RelationKind::Fasten,
         vec![
             datum("m", frame((0.010, 0.0, 0.0), identity_q)),
             datum("a", frame((0.0, 0.0, 0.0), identity_q)),
@@ -2004,7 +2037,7 @@ fn assertion_rungs_are_derived_per_unit_from_one_base_length() {
 fn perpendicular_residual_reads_the_sine_of_the_misalignment() {
     let rows = |da: (f64, f64, f64), db: (f64, f64, f64)| {
         let rel = relation(
-            "perpendicular",
+            RelationKind::Perpendicular,
             vec![
                 datum("m", dir(da.0, da.1, da.2)),
                 datum("a", dir(db.0, db.1, db.2)),
@@ -2044,7 +2077,7 @@ fn perpendicular_residual_reads_the_sine_of_the_misalignment() {
 fn comparable_datum_operands_is_the_arity_the_residual_guard_applies() {
     let identity_q = (1.0, 0.0, 0.0, 0.0);
     let lone = relation(
-        "fasten",
+        RelationKind::Fasten,
         vec![datum("m", frame((0.010, 0.0, 0.0), identity_q))],
         6,
     );
@@ -2059,7 +2092,7 @@ fn comparable_datum_operands_is_the_arity_the_residual_guard_applies() {
     );
 
     let pair = relation(
-        "fasten",
+        RelationKind::Fasten,
         vec![
             datum("m", frame((0.010, 0.0, 0.0), identity_q)),
             datum("a", frame((0.0, 0.0, 0.0), identity_q)),

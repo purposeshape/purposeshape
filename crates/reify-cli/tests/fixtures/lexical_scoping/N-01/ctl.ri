@@ -1,0 +1,6 @@
+module ctl
+import liba
+
+structure def H {
+    sub f = Foo()
+}

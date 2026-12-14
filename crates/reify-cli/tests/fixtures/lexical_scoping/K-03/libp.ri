@@ -1,0 +1,3 @@
+module libp
+
+pub fn limit(x: Length) -> Length { x * 10.0 }

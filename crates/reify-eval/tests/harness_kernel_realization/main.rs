@@ -23,6 +23,7 @@ mod kernel_registry_inventory;
 mod kernel_version_enforcement;
 mod medial_alignment_invariance_e2e;
 mod occt_repr_policy_fixtures_e2e;
+mod realization_boolean_operand_preservation;
 mod realization_input_cone_hash_pinning;
 mod realization_kernel_provenance;
 mod realization_produced_repr_pinning;

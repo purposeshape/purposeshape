@@ -13,6 +13,8 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 source "$SCRIPT_DIR/test_helpers.sh"
 [ -f "$SCRIPT_DIR/plan_capture_lib.sh" ] || { echo "ERROR: plan_capture_lib.sh not found at $SCRIPT_DIR/plan_capture_lib.sh"; exit 1; }
 source "$SCRIPT_DIR/plan_capture_lib.sh"
+[ -f "$SCRIPT_DIR/land_fixture_lib.sh" ] || { echo "ERROR: land_fixture_lib.sh not found at $SCRIPT_DIR/land_fixture_lib.sh"; exit 1; }
+source "$SCRIPT_DIR/land_fixture_lib.sh"
 
 echo "=== verify.sh + merge-exemption semaphore wiring tests (task 4502) ==="
 
@@ -253,16 +255,8 @@ make_land_repo() {
     git -C "$dir" config user.email test@test.com
     git -C "$dir" config user.name Test
 
-    mkdir -p "$dir/scripts" "$dir/hooks"
-
-    # REAL land.sh.
-    cp "$REPO_ROOT/scripts/land.sh" "$dir/scripts/"
-    chmod +x "$dir/scripts/land.sh"
-
-    # REAL main-gate-lib.sh and reference-transaction (needed by land.sh's sentinel path).
-    cp "$REPO_ROOT/hooks/main-gate-lib.sh" "$dir/hooks/"
-    cp "$REPO_ROOT/hooks/reference-transaction" "$dir/hooks/"
-    chmod +x "$dir/hooks/reference-transaction"
+    # REAL land.sh and everything it runs before the merge gate.
+    install_land_runtime "$dir"
 
     # STUB pre-merge-commit: record the INHERITED role, mark sentinel, succeed.
     # Use git rev-parse --absolute-git-dir for reliable absolute git-dir path.

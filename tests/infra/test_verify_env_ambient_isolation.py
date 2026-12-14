@@ -149,13 +149,8 @@ def run_under_ambient(yaml_path, budget_secs, grace_secs, cmd, base_env=None):
     must be able to withhold an inherited knob deterministically.
 
     stdout and stderr are MERGED here, unconditionally. The bash original left
-    the merge to each call site so that test_slot_timeout_marker.sh's Section G
-    could see the redirect; here the choice is made once, in the single spawn
-    funnel, where it is visible to a reader. That reader is not hypothetical:
-    since task #7626 Section G reads THIS call's kwargs directly, and
-    `stderr=subprocess.STDOUT` counts as a diversion only because
-    `stdout=subprocess.PIPE` is on the same call. Deleting either one turns
-    G1 RED for this member.
+    the merge to each call site; here the choice is made once, in the single
+    spawn funnel, where it is visible to a reader.
     """
     env = dict(os.environ if base_env is None else base_env)
     env.update(verify_env_exports(yaml_path))
@@ -298,8 +293,8 @@ def quote_child_output(text):
     test_occt_flock_gate.sh reaches a real REIFY_OCCT_LOCK_WAIT deadline and
     emits a column-0 sentinel of exactly that shape; echoed raw, a wedge
     sentinel from the CHILD would be attributed to THIS run. Same prefix, and
-    the same reason, as test_helpers.sh's _assert_emit_desc (task 6353);
-    behavioural pin: test_slot_timeout_marker.sh E4.
+    the same reason, as test_helpers.sh's _assert_emit_desc (task 6353), whose
+    prefix test_test_helpers.sh 6353-a/6353-b pin.
     """
     return "\n".join(f"  | {line}" for line in text.splitlines())
 

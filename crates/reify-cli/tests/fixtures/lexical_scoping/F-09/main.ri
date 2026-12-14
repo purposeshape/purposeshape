@@ -1,0 +1,4 @@
+module main
+import nmod
+fn helper(x: Real) -> Real { x * 1000.0 }
+structure def Entry { let a = api(1.0) }

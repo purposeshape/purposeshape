@@ -38,22 +38,28 @@ use crate::ambient_defaults::{AmbientDefaults, AmbientValue, ResolvedAmbientDefa
 use crate::call_table::CallTable;
 use crate::compile_builder::ctx::CompilationCtx;
 use crate::compile_builder::defs_phase::build_constraint_def_registry;
+use crate::compile_builder::fields_phase::build_field_registry;
 use crate::compile_builder::functions_phase::{ResolutionTable, SourceOrderFnEnv};
 use crate::compile_builder::traits_phase::{build_trait_registry, trait_home_enum_names};
-use crate::conformance::{
-    ConformanceRegistries, ObligationProvenance, check_expr_mechanism_joint_bound,
+use crate::conformance::ObligationProvenance;
+use crate::conformance::arg_conformance::{
     check_fn_arg_conformance, check_param_default_conformance, check_trait_arg_conformance,
 };
+use crate::conformance::joint_bound::check_expr_mechanism_joint_bound;
+use crate::conformance::walk_ctx::ConformanceRegistries;
 use crate::connect::PendingConnectAutoParam;
 use crate::entity::{
-    AutoResolutionRequest, EntityDefRef, PendingBoundCheck, PendingSubOverrideAuto,
-    check_type_param_bounds, compile_entity,
+    AutoResolutionRequest, PendingBoundCheck, PendingSubOverrideAuto, compile_entity,
 };
+use crate::entity_def_ref::EntityDefRef;
 use crate::expr::compile_expr;
 use crate::name_env;
 use crate::overload_resolution::{OverloadResolution, resolve_function_overload};
 use crate::rejected_param_defaults::RejectedParamDefaults;
 use crate::scope::CompilationScope;
+use crate::type_arg_bounds::{
+    BuiltinBinding, TypeArgBoundRegistries, check_type_param_bounds, value_cell_builtin_binding,
+};
 use crate::type_resolution::{
     TypeAliasRegistry, check_applied_type_arg_bounds, resolve_type_expr_with_aliases,
     walk_type_for_applied,
@@ -92,10 +98,7 @@ pub(crate) fn phase_entities(
     // Rebuild the trait registry fresh: prelude first, then local overrides.
     let trait_registry = build_trait_registry(&ctx.trait_defs, prelude);
 
-    // Field registry built from local ctx.fields only (fields are not
-    // re-exported from prelude modules in the current scope resolution).
-    let field_registry: HashMap<String, &CompiledField> =
-        ctx.fields.iter().map(|f| (f.name.clone(), f)).collect();
+    let field_registry = build_field_registry(&ctx.fields, prelude);
 
     let constraint_def_registry = build_constraint_def_registry(&ctx.constraint_defs, prelude);
 
@@ -906,7 +909,7 @@ fn compile_entity_decl(
     trait_registry: &HashMap<String, &CompiledTrait>,
     structure_names: &HashSet<String>,
     trait_names: &HashSet<String>,
-    field_registry: &HashMap<String, &CompiledField>,
+    field_registry: &HashMap<&str, &CompiledField>,
     constraint_def_registry: &HashMap<String, &CompiledConstraintDef>,
     unit_registry: &UnitRegistry,
     alias_registry: &TypeAliasRegistry,
@@ -1009,8 +1012,11 @@ pub(crate) fn phase_pending_bound_checks(ctx: &mut CompilationCtx, prelude: &[&C
                     type_params,
                     &type_args,
                     &target_name,
-                    &template_registry,
-                    &trait_registry,
+                    BuiltinBinding::Evidence,
+                    TypeArgBoundRegistries {
+                        templates: &template_registry,
+                        traits: &trait_registry,
+                    },
                     &mut ctx.diagnostics,
                     span,
                 );
@@ -1025,8 +1031,11 @@ pub(crate) fn phase_pending_bound_checks(ctx: &mut CompilationCtx, prelude: &[&C
                     &type_params,
                     &type_args,
                     &target_name,
-                    &template_registry,
-                    &trait_registry,
+                    BuiltinBinding::Evidence,
+                    TypeArgBoundRegistries {
+                        templates: &template_registry,
+                        traits: &trait_registry,
+                    },
                     &mut ctx.diagnostics,
                     span,
                 );
@@ -1059,27 +1068,31 @@ pub(crate) fn phase_pending_bound_checks(ctx: &mut CompilationCtx, prelude: &[&C
     }
 
     // Task 4603 γ: arity/bound walk for Type::Applied nodes in structure
-    // value-cell type annotations.
+    // value-cell types (annotated, or inferred for an un-annotated `let`).
     //
     // After the pending-check drain above, iterate every locally-compiled
     // structure template's value_cells.  For each cell_type, recursively
     // enumerate any `Type::Applied{name, args}` nodes and call
-    // `check_applied_type_arg_bounds` — which currently (step-6) checks
-    // arity; step-8 will extend it with per-arg bound checking.
+    // `check_applied_type_arg_bounds`, which checks arity and per-arg bounds.
     //
     // The `template_registry` and `trait_registry` built above are reused;
     // diagnostics are collected into a local vec first so that the shared
     // borrow of ctx.templates (through template_registry) and the mutable
     // borrow of ctx.diagnostics stay in separate regions.
+    let registries = TypeArgBoundRegistries {
+        templates: &template_registry,
+        traits: &trait_registry,
+    };
     let mut applied_type_diagnostics: Vec<Diagnostic> = Vec::new();
     for template in &ctx.templates {
         for vc in &template.value_cells {
+            let binding = value_cell_builtin_binding(vc, &ctx.resolution_functions);
             walk_type_for_applied(&vc.cell_type, &mut |name, args| {
                 check_applied_type_arg_bounds(
                     name,
                     args,
-                    &template_registry,
-                    &trait_registry,
+                    binding,
+                    registries,
                     &mut applied_type_diagnostics,
                     vc.span,
                 );
@@ -1689,8 +1702,8 @@ fn check_expr_fn_calls(
             }
 
             // Build declaration-ordered type_args: unbound params self-fill as
-            // Type::TypeParam(name) so check_type_param_bounds' TypeParam guard
-            // (entity.rs:3692) skips them — delivering "unbound → not checked".
+            // Type::TypeParam(name), which check_type_param_bounds leaves
+            // unjudged — delivering "unbound → not checked".
             let type_args: Vec<Type> = f
                 .type_params
                 .iter()
@@ -1709,8 +1722,11 @@ fn check_expr_fn_calls(
                 &f.type_params,
                 &type_args,
                 function_name,
-                registries.templates,
-                registries.traits,
+                BuiltinBinding::MayBePlaceholder,
+                TypeArgBoundRegistries {
+                    templates: registries.templates,
+                    traits: registries.traits,
+                },
                 diagnostics,
                 representative_span,
             );

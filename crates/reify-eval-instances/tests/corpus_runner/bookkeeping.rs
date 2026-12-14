@@ -10,6 +10,7 @@ use serde::Deserialize;
 
 use crate::corpus_tree::{self, EntryId, LoadedEntry, Problem};
 use crate::needs::{Need, Owner};
+use crate::plan::Plan;
 
 /// `built.toml`: the words built so far, listed sorted and once each.
 pub struct Built(BTreeSet<Need>);
@@ -130,6 +131,7 @@ struct DisputedFile {
 #[serde(deny_unknown_fields)]
 struct DisputedEntry {
     entry: EntryId,
+    plan: Plan,
     path: String,
     catalogue_answer: String,
     believed_answer: String,
@@ -183,6 +185,15 @@ impl Disputed {
 
     pub fn lists(&self, id: &EntryId) -> bool {
         self.0.iter().any(|row| row.entry == *id)
+    }
+
+    /// Each entry `plan` disputes, with the escalation that asks for its
+    /// ruling.
+    pub fn rows_of(&self, plan: Plan) -> impl Iterator<Item = (&EntryId, &str)> {
+        self.0
+            .iter()
+            .filter(move |row| row.plan == plan)
+            .map(|row| (&row.entry, row.escalation.as_str()))
     }
 
     /// A problem for each row whose entry is not one of `ids`.
@@ -265,4 +276,49 @@ pub fn waiting_counts(entries: &[LoadedEntry], built: &Built) -> BTreeMap<Owner,
         }
     }
     counts
+}
+
+#[test]
+fn a_disputed_row_names_one_of_the_plans_sharing_the_corpus() {
+    let row = |plan_line: &str| {
+        format!(
+            "[[disputed]]\n\
+             entry = \"other/seeded-dispute\"\n\
+             {plan_line}\
+             path = \"x\"\n\
+             catalogue_answer = \"1\"\n\
+             believed_answer = \"2\"\n\
+             rests_on = \"a reading of section 6\"\n\
+             escalation = \"esc-1-1\"\n"
+        )
+    };
+    let problems_of = |plan_line: &str| -> Vec<String> {
+        let (_, problems) = Disputed::parse(&row(plan_line));
+        problems.iter().map(ToString::to_string).collect()
+    };
+
+    for plan in ["solve-on-the-core", "instances-on-the-core"] {
+        let problems = problems_of(&format!("plan = \"{plan}\"\n"));
+        assert!(
+            problems.is_empty(),
+            "a row naming `{plan}` parses, got:\n{}",
+            problems.join("\n")
+        );
+    }
+
+    let missing = problems_of("");
+    assert!(
+        missing.iter().any(|problem| problem.contains("`plan`")),
+        "a row naming no plan is refused naming the field `plan`, got:\n{}",
+        missing.join("\n")
+    );
+
+    let unknown = problems_of("plan = \"geometry\"\n");
+    assert!(
+        unknown.iter().any(|problem| problem.contains("geometry")
+            && problem.contains("instances-on-the-core")
+            && problem.contains("solve-on-the-core")),
+        "a row naming another plan is refused naming it and both accepted plans, got:\n{}",
+        unknown.join("\n")
+    );
 }

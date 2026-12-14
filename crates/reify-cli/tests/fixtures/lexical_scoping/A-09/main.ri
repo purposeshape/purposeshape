@@ -1,0 +1,9 @@
+import liba
+
+type In2 = Bool
+
+fn first(x: Gq<Int>) -> Length { x[0] }
+
+structure def S {
+    let v = first([4mm])
+}

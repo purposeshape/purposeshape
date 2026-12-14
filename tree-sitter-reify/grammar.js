@@ -104,6 +104,8 @@ module.exports = grammar({
     $._auto_reservation_sentinel,
   ],
 
+  supertypes: $ => [$._expression, $._member, $._guard_member, $._declaration],
+
   conflicts: $ => [
     [$.param_declaration],
     [$.let_declaration],

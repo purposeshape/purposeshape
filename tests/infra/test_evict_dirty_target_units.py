@@ -2,14 +2,17 @@
 """
 test_evict_dirty_target_units.py — stdlib unittest for
 scripts/evict-dirty-target-units.py, the promote-time eviction of build-script
-runs that the build root's cargo would rerun (task 10152).
+runs and compile units that the build root's cargo would rerun or rebuild
+(tasks 10152, 9712).
 
 WHAT RUNS THIS: run_all.sh discovers `test_*.sh` only, so the discovered member
 is the thin wrapper tests/infra/test_evict_dirty_target_units.sh.
 
 FIXTURE TIMES: every fixture file and directory is stamped to a fixed past
 time, and each case moves only the inputs it is about; no case reads the wall
-clock. CargoHonoursEviction alone runs real cargo, on a two-crate workspace.
+clock. Only CargoHonoursEviction (build-script runs) and
+CargoHonoursDepInfoEviction (compile units) run real cargo, each on a
+two-crate workspace.
 """
 
 import json
@@ -27,6 +30,7 @@ from pathlib import Path
 INFRA_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(INFRA_DIR))
 import refresh_warm_base_harness as refresh_harness  # noqa: E402
+from cargo_depinfo_fixture import encode_depinfo  # noqa: E402
 from refresh_warm_base_harness import env_without, write_executable  # noqa: E402
 
 REPO_ROOT = INFRA_DIR.parents[1]
@@ -113,6 +117,34 @@ def write_record(target, profile_rel, pkg, hash16, local):
     return output
 
 
+def unit_record_json(local):
+    """The shape of cargo 1.96's compile-unit <kind>-<name>.json."""
+    return {"rustc": 16696009966390864400, "features": "[]", "declared_features": "[]",
+            "target": 978818769345638086, "profile": 5347358027863023418,
+            "path": 8840963267166819881, "deps": [], "local": local, "rustflags": [],
+            "config": 8247474407144887393, "compile_kind": 0}
+
+
+def write_unit_record(target, profile_rel, pkg, hash16, files):
+    """A lib compile unit's fingerprint record (hash file + lib-<pkg>.json whose
+    `local` is one CheckDepInfo) and the dep-info it names, listing `files` as
+    (path_type, path) pairs, stamped to REF_NS. Returns the dep-info path."""
+    unit_rel = f"{profile_rel}/.fingerprint/{pkg}-{hash16}"
+    dep_info_rel = f"{unit_rel}/dep-lib-{pkg}"
+    write_file(target / unit_rel / f"lib-{pkg}", "0adf54d4f76c4cb2")
+    write_file(target / unit_rel / f"lib-{pkg}.json", json.dumps(unit_record_json(
+        [{"CheckDepInfo": {"dep_info": dep_info_rel, "checksum": False}}])))
+    dep_info = target / dep_info_rel
+    dep_info.write_bytes(encode_depinfo([(path_type, path, None) for path_type, path in files]))
+    set_mtime_ns(dep_info, REF_NS)
+    return dep_info
+
+
+def unit_files(target, profile_rel, pkg, hash16):
+    unit_dir = target / profile_rel / ".fingerprint" / f"{pkg}-{hash16}"
+    return [unit_dir / f"lib-{pkg}", unit_dir / f"lib-{pkg}.json"]
+
+
 def record_files(target, profile_rel, pkg, hash16):
     unit_dir = target / profile_rel / ".fingerprint" / f"{pkg}-{hash16}"
     return [unit_dir / RUN_RECORD, unit_dir / f"{RUN_RECORD}.json"]
@@ -137,6 +169,9 @@ class EvictHarness(unittest.TestCase):
         self.alpha = self.root / "crates" / "alpha"
         self.target = self.tmp / "target"
         self.target.mkdir()
+
+    def tree(self):
+        return snapshot(sorted(p for p in self.target.rglob("*") if p.is_file()))
 
     def run_evict(self, *args, env=None):
         argv = [str(SCRIPT), *map(str, args)]
@@ -239,9 +274,6 @@ class Rule(EvictHarness):
 class Boundaries(EvictHarness):
     """What the evictor does not judge, and where it looks for records."""
 
-    def tree(self):
-        return snapshot(sorted(p for p in self.target.rglob("*") if p.is_file()))
-
     def test_an_input_outside_the_build_root_is_not_judged(self):
         outside = self.tmp / "outside.txt"
         write_file(outside, "the seed never re-stamps me\n")
@@ -305,7 +337,7 @@ class Boundaries(EvictHarness):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.tree(), before)
 
-    def test_cargo_is_never_asked_without_a_rerun_if_changed_record(self):
+    def test_cargo_is_never_asked_without_a_record_to_judge(self):
         stub_dir = self.tmp / "stub-bin"
         calls = self.tmp / "cargo-calls"
         calls.touch()
@@ -324,11 +356,172 @@ class Boundaries(EvictHarness):
         self.assertEqual(calls.read_text(), "")
 
 
+class DepInfoRule(EvictHarness):
+    """Compile units: a CheckDepInfo record's freshness reference is the
+    dep-info file it names, judged against the inputs that file lists."""
+
+    def assertKept(self, result, dep_infos):
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "")
+        self.assertEqual([str(p) for p in dep_infos if not p.exists()], [])
+        self.assertNotRegex(result.stderr, re.compile(r"^evicted ", re.M))
+
+    def test_a_newer_package_relative_input_evicts_the_dep_info_and_keeps_the_record(self):
+        dep_info = write_unit_record(self.target, "release", "alpha", "1111111111111111",
+                                     [(0, "src/lib.rs")])
+        records = unit_files(self.target, "release", "alpha", "1111111111111111")
+        before = snapshot(records)
+        set_mtime_ns(self.alpha / "src" / "lib.rs", NEWER_NS)
+
+        result = self.run_evict()
+
+        self.assertEvicted(result, dep_info, self.alpha / "src" / "lib.rs")
+        self.assertEqual(snapshot(records), before)
+
+    def test_a_newer_absolute_input_is_judged_and_named_as_cargo_recorded_it(self):
+        recorded = f"{self.root}/crates/alpha/src/../../shared/src/x.rs"
+        dep_info = write_unit_record(self.target, "release", "alpha", "2222222222222222",
+                                     [(0, "src/lib.rs"), (1, recorded)])
+        set_mtime_ns(self.root / "crates" / "shared" / "src" / "x.rs", NEWER_NS)
+
+        result = self.run_evict()
+
+        self.assertEvicted(result, dep_info, recorded)
+
+    def test_inputs_older_or_tied_keep_the_dep_info(self):
+        older = write_unit_record(self.target, "release", "alpha", "3333333333333333",
+                                  [(0, "src/lib.rs")])
+        tied = write_unit_record(self.target, "debug", "alpha", "4444444444444444",
+                                 [(0, "build.rs"), (1, str(self.root / "crates/shared/src/x.rs"))])
+        set_mtime_ns(self.alpha / "src" / "lib.rs", OLDER_NS)
+        set_mtime_ns(self.alpha / "build.rs", REF_NS)
+        set_mtime_ns(self.root / "crates" / "shared" / "src" / "x.rs", REF_NS)
+        before = snapshot([older, tied])
+
+        result = self.run_evict()
+
+        self.assertKept(result, [older, tied])
+        self.assertEqual(snapshot([older, tied]), before)
+
+    def test_a_missing_package_relative_input_evicts_the_dep_info(self):
+        dep_info = write_unit_record(self.target, "release", "alpha", "5555555555555555",
+                                     [(0, "src/lib.rs"), (0, "src/generated.rs")])
+
+        result = self.run_evict()
+
+        self.assertEvicted(result, dep_info, self.alpha / "src" / "generated.rs")
+        self.assertIn("is missing", result.stderr)
+
+    def test_a_target_relative_input_is_not_judged(self):
+        """The target sits inside the build root here, so the recorded path
+        would be in-root under either join."""
+        target = self.root / "target"
+        generated = "release/build/alpha-5656565656565656/out/gen.rs"
+        newer = target / "release/build/alpha-5656565656565656/out/newer.rs"
+        write_file(newer, "")
+        set_mtime_ns(newer, NEWER_NS)
+        dep_info = write_unit_record(target, "release", "alpha", "5757575757575757",
+                                     [(0, "src/lib.rs"), (1, generated),
+                                      (1, str(newer.relative_to(target)))])
+        before = snapshot([dep_info])
+
+        result = self.run_evict("--build-root", self.root, target)
+
+        self.assertKept(result, [dep_info])
+        self.assertEqual(snapshot([dep_info]), before)
+
+    def test_an_absolute_input_outside_the_build_root_is_not_judged(self):
+        outside = self.tmp / "outside.txt"
+        write_file(outside, "the seed never re-stamps me\n")
+        set_mtime_ns(outside, NEWER_NS)
+        dep_info = write_unit_record(self.target, "release", "alpha", "6666666666666666",
+                                     [(0, "src/lib.rs"), (1, str(outside))])
+
+        result = self.run_evict()
+
+        self.assertKept(result, [dep_info])
+
+    def test_a_non_member_record_is_never_decoded(self):
+        dep_info = write_unit_record(self.target, "release", "anyhow", "7777777777777777",
+                                     [(0, "src/nowhere.rs")])
+        dep_info.write_bytes(b"not cargo's dep-info encoding")
+        set_mtime_ns(dep_info, REF_NS)
+        before = snapshot([dep_info])
+
+        result = self.run_evict()
+
+        self.assertKept(result, [dep_info])
+        self.assertEqual(snapshot([dep_info]), before)
+
+    def test_stale_units_lose_their_dep_info_under_every_profile_and_triple(self):
+        profiles = ["debug", "release", "x86_64-unknown-linux-gnu/release"]
+        dep_infos = [write_unit_record(self.target, profile, "alpha", f"{i:016x}",
+                                       [(0, "src/generated.rs")])
+                     for i, profile in enumerate(profiles, start=0xb0)]
+
+        result = self.run_evict()
+
+        for dep_info in dep_infos:
+            self.assertEvicted(result, dep_info, self.alpha / "src" / "generated.rs")
+
+    def test_only_the_variant_older_than_the_input_change_is_evicted(self):
+        unselected = write_unit_record(self.target, "release", "alpha", "8888888888888888",
+                                       [(0, "src/lib.rs")])
+        rebuilt = write_unit_record(self.target, "release", "alpha", "9999999999999999",
+                                    [(0, "src/lib.rs")])
+        set_mtime_ns(self.alpha / "src" / "lib.rs", NEWER_NS)
+        set_mtime_ns(rebuilt, NEWER_NS + SECOND_NS)
+
+        result = self.run_evict()
+
+        self.assertEvicted(result, unselected, self.alpha / "src" / "lib.rs")
+        self.assertTrue(rebuilt.is_file(), "the variant rebuilt after the change was evicted")
+
+    def test_a_damaged_dep_info_is_evicted_and_its_record_kept(self):
+        valid = encode_depinfo([(0, "src/lib.rs", None)], env=[("K", "v")])
+        path_start = 15  # header 6, nfiles 4, path type 1, path length 4
+        env_tag = 35  # has_checksum at 25, then nenv 4, key length 4, key 1
+        damaged = {
+            "empty": b"",
+            "truncated mid-path": valid[:path_start + 3],
+            "path type 2": valid[:10] + b"\x02" + valid[11:],
+            "env value tag 2": valid[:env_tag] + b"\x02" + valid[env_tag + 1:],
+            "trailing bytes": valid + b"\x00",
+        }
+        records = unit_files(self.target, "release", "alpha", "dddddddddddddddd")
+        for case, data in damaged.items():
+            with self.subTest(case):
+                dep_info = write_unit_record(self.target, "release", "alpha",
+                                             "dddddddddddddddd", [(0, "src/lib.rs")])
+                dep_info.write_bytes(data)
+                set_mtime_ns(dep_info, REF_NS)
+                before = snapshot(records)
+
+                result = self.run_evict()
+
+                self.assertEvicted(result, dep_info, dep_info)
+                self.assertIn("is undecodable (", result.stderr)
+                self.assertEqual(snapshot(records), before)
+
+    def test_a_stale_unit_whose_dep_info_is_already_absent_changes_nothing(self):
+        dep_info = write_unit_record(self.target, "release", "alpha", "cccccccccccccccc",
+                                     [(0, "src/generated.rs")])
+        dep_info.unlink()
+        before = self.tree()
+
+        result = self.run_evict()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "")
+        self.assertEqual(self.tree(), before)
+
+
 class FailsClosed(EvictHarness):
-    """Every case also holds genuinely stale member runs, which must keep their
-    outputs: nothing is deleted until every record has been judged. The bad
-    record sits under release/, between the stale runs under debug/ and the
-    triple dir, so an unlink before judging ends reds in either walk order."""
+    """Every case also holds genuinely stale member runs and compile units,
+    which must keep their freshness references: nothing is deleted until every
+    record has been judged. The bad record sits under release/, between the
+    stale ones under debug/ and the triple dir, so an unlink before judging
+    ends reds in either walk order."""
 
     STALE_PROFILES = ("debug", "x86_64-unknown-linux-gnu/release")
 
@@ -337,18 +530,34 @@ class FailsClosed(EvictHarness):
         self.stale = [write_run_record(self.target, profile, "alpha", "eeeeeeeeeeeeeeee",
                                        ["src/generated.rs"])
                       for profile in self.STALE_PROFILES]
+        self.stale += [write_unit_record(self.target, profile, "alpha", "e1e1e1e1e1e1e1e1",
+                                         [(0, "src/generated.rs")])
+                       for profile in self.STALE_PROFILES]
 
-    def write_raw_record(self, unit_dir_name, body):
-        record = self.target / "release" / ".fingerprint" / unit_dir_name / f"{RUN_RECORD}.json"
+    def write_raw_record(self, unit_dir_name, body, name=f"{RUN_RECORD}.json"):
+        record = self.target / "release" / ".fingerprint" / unit_dir_name / name
         write_file(record, body)
         return record
+
+    def write_raw_unit_record(self, unit_dir_name, local):
+        """A lib-alpha.json carrying `local`, beside a decodable, stale dep-lib-alpha."""
+        dep_info = self.target / "release" / ".fingerprint" / unit_dir_name / "dep-lib-alpha"
+        write_file(dep_info, "")
+        dep_info.write_bytes(encode_depinfo([(0, "src/generated.rs", None)]))
+        return self.write_raw_record(unit_dir_name, json.dumps(unit_record_json(local)),
+                                     name="lib-alpha.json")
+
+    def check_dep_info(self, unit_dir_name, **overrides):
+        return {"CheckDepInfo": {
+            "dep_info": f"release/.fingerprint/{unit_dir_name}/dep-lib-alpha",
+            "checksum": False, **overrides}}
 
     def assertFailsClosed(self, result, names, reason=""):
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertEqual(result.stdout, "")
         self.assertNotIn("Traceback", result.stderr)
         self.assertEqual([str(p) for p in self.stale if not p.exists()], [],
-                         "an output was deleted before judging ended")
+                         "a freshness reference was deleted before judging ended")
         self.assertRegex(result.stderr, re.compile(
             rf"^evict-dirty-target-units: {re.escape(str(names))}: .*{reason}", re.M))
 
@@ -391,6 +600,73 @@ class FailsClosed(EvictHarness):
                     name, json.dumps(run_record_json(ENV_ONLY_LOCAL)))
                 self.assertFailsClosed(self.run_evict(), record, re.escape(name))
                 shutil.rmtree(record.parent)
+
+    def test_a_member_dep_info_in_another_encoding(self):
+        valid = encode_depinfo([(0, "src/lib.rs", None)])
+        other_encodings = {
+            "wrong header": b"\x02" + valid[1:],
+            "version byte 2": valid[:5] + b"\x02" + valid[6:],
+        }
+        dep_info = write_unit_record(self.target, "release", "alpha", "f000000000000005",
+                                     [(0, "src/lib.rs")])
+        for case, data in other_encodings.items():
+            with self.subTest(case):
+                dep_info.write_bytes(data)
+                set_mtime_ns(dep_info, REF_NS)
+
+                result = self.run_evict()
+
+                self.assertFailsClosed(result, dep_info, "cargo's dep-info encoding changed")
+                self.assertTrue(dep_info.is_file(), "the undecodable dep-info was deleted")
+
+    @unittest.skipIf(os.geteuid() == 0, "root reads a mode-000 file")
+    def test_a_member_dep_info_that_cannot_be_read(self):
+        dep_info = write_unit_record(self.target, "release", "alpha", "f000000000000009",
+                                     [(0, "src/lib.rs")])
+        dep_info.chmod(0)
+        self.addCleanup(dep_info.chmod, 0o644)
+
+        result = self.run_evict()
+
+        self.assertFailsClosed(result, dep_info, "cannot read")
+        self.assertTrue(dep_info.exists(), "the unreadable dep-info was deleted")
+
+    def test_a_check_dep_info_whose_checksum_is_not_false(self):
+        unit = "alpha-f000000000000006"
+        for checksum in [True, 0, "false", None]:
+            with self.subTest(checksum=checksum):
+                record = self.write_raw_unit_record(
+                    unit, [self.check_dep_info(unit, checksum=checksum)])
+
+                self.assertFailsClosed(self.run_evict(), record, "CheckDepInfo")
+
+    def test_a_malformed_dep_info_path(self):
+        unit = "alpha-f000000000000007"
+        cases = {
+            "absolute": str(self.tmp / "dep-lib-alpha"),
+            "outside the target": "../x",
+            "not a string": 7,
+        }
+        for case, dep_info in cases.items():
+            with self.subTest(case):
+                record = self.write_raw_unit_record(
+                    unit, [self.check_dep_info(unit, dep_info=dep_info)])
+
+                self.assertFailsClosed(self.run_evict(), record, "CheckDepInfo")
+
+    def test_a_record_with_more_than_one_freshness_reference(self):
+        unit = "alpha-f000000000000008"
+        rerun = {"RerunIfChanged": {"output": f"release/build/{unit}/output",
+                                    "paths": ["build.rs"]}}
+        cases = {
+            "two CheckDepInfo": [self.check_dep_info(unit), self.check_dep_info(unit)],
+            "CheckDepInfo and RerunIfChanged": [self.check_dep_info(unit), rerun],
+        }
+        for case, local in cases.items():
+            with self.subTest(case):
+                record = self.write_raw_unit_record(unit, local)
+
+                self.assertFailsClosed(self.run_evict(), record, "more than one")
 
     def test_a_cargo_metadata_failure(self):
         (self.root / "Cargo.toml").unlink()
@@ -458,6 +734,10 @@ class RefreshStep(unittest.TestCase):
                                       ["build.rs"])
         self.fresh = write_run_record(self.advancing, "release", "alpha", "2020202020202020",
                                       ["src/lib.rs"])
+        self.stale_unit = write_unit_record(self.advancing, "release", "alpha",
+                                            "3030303030303030", [(0, "build.rs")])
+        self.fresh_unit = write_unit_record(self.advancing, "release", "alpha",
+                                            "4040404040404040", [(0, "src/lib.rs")])
         set_mtime_ns(self.lane / "crates" / "alpha" / "build.rs", NEWER_NS)
         self.base = self.tmp / "base"
 
@@ -476,13 +756,22 @@ class RefreshStep(unittest.TestCase):
         self.assertTrue(self.in_gen(self.fresh).is_file(), "a fresh run was evicted")
         self.assertIn(f"evicted {self.stale.relative_to(self.advancing)}: ", result.stderr)
 
+    def test_the_new_gen_loses_the_stale_unit_dep_info_and_keeps_the_fresh_one(self):
+        result = self.run_refresh()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(self.in_gen(self.stale_unit).exists(), "the stale unit was promoted")
+        self.assertTrue(self.in_gen(self.fresh_unit).is_file(), "a fresh unit was evicted")
+        self.assertIn(f"evicted {self.stale_unit.relative_to(self.advancing)}: ", result.stderr)
+
     def test_the_advancing_target_is_untouched(self):
-        before = snapshot([self.stale, self.fresh])
+        references = [self.stale, self.fresh, self.stale_unit, self.fresh_unit]
+        before = snapshot(references)
 
         result = self.run_refresh()
 
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(snapshot([self.stale, self.fresh]), before)
+        self.assertEqual(snapshot(references), before)
 
     def test_a_missing_evictor_fails_the_refresh_closed(self):
         (self.scripts_dir / SCRIPT.name).unlink()
@@ -545,19 +834,16 @@ def pinned_toolchain():
         return tomllib.load(handle)["toolchain"]["channel"]
 
 
-class CargoHonoursEviction(unittest.TestCase):
-    """The incident in miniature: a lane whose sources the seed back-dated
-    keeps a stale baked value from a promoted run reference, and loses it once
-    the evictor has dropped that reference. The fixture lives outside the
-    repo, where rustup would pick the host default, so cargo and the evictor
-    both run under RUSTUP_TOOLCHAIN set to the repo's pin."""
+class PinnedCargoCase(unittest.TestCase):
+    """tmp/ws is a workspace built by real cargo. The fixture lives outside
+    the repo, where rustup would pick the host default, so cargo and the
+    evictor both run under RUSTUP_TOOLCHAIN set to the repo's pin."""
 
     def setUp(self):
         tmp = tempfile.TemporaryDirectory(prefix="test-evict-cargo-")
         self.addCleanup(tmp.cleanup)
         self.tmp = Path(tmp.name).resolve()
         self.ws = self.tmp / "ws"
-        make_baked_workspace(self.ws)
         self.env = env_without("GIT_", "CARGO_TARGET_DIR", "CARGO_BUILD_TARGET_DIR",
                                "RUSTC_WRAPPER", "CARGO_BUILD_RUSTC_WRAPPER")
         self.env["CARGO_INCREMENTAL"] = "0"
@@ -565,11 +851,33 @@ class CargoHonoursEviction(unittest.TestCase):
 
     def cargo(self, target, *args):
         env = {**self.env, "CARGO_TARGET_DIR": str(target)}
-        result = subprocess.run(["cargo", *args, "--offline"], cwd=self.ws, env=env,
+        result = subprocess.run(["cargo", "--offline", *args], cwd=self.ws, env=env,
                                 capture_output=True, text=True, check=False,
                                 timeout=CARGO_TIMEOUT_SECS)
         self.assertEqual(result.returncode, 0, f"cargo {args}:\n{result.stderr}")
         return result
+
+    def copies(self, built):
+        """(staged, control): two copies of `built`, the first to be evicted."""
+        staged = self.tmp / "staged"
+        control = self.tmp / "control"
+        shutil.copytree(built, staged, symlinks=True)
+        shutil.copytree(built, control, symlinks=True)
+        return staged, control
+
+    def evict(self, target):
+        return subprocess.run([str(SCRIPT), "--build-root", str(self.ws), str(target)],
+                              capture_output=True, text=True, check=False, env=self.env)
+
+
+class CargoHonoursEviction(PinnedCargoCase):
+    """The incident in miniature: a lane whose sources the seed back-dated
+    keeps a stale baked value from a promoted run reference, and loses it once
+    the evictor has dropped that reference."""
+
+    def setUp(self):
+        super().setUp()
+        make_baked_workspace(self.ws)
 
     def test_the_fixture_cargo_is_the_pinned_toolchain(self):
         version = subprocess.run(["cargo", "--version"], cwd=self.ws, env=self.env,
@@ -585,13 +893,9 @@ class CargoHonoursEviction(unittest.TestCase):
         value = self.ws / "inputs" / "value.txt"
         value.write_text("v2\n")
         set_mtime_ns(value, output.stat().st_mtime_ns + SECOND_NS)
-        staged = self.tmp / "staged"
-        control = self.tmp / "control"
-        shutil.copytree(built, staged, symlinks=True)
-        shutil.copytree(built, control, symlinks=True)
+        staged, control = self.copies(built)
 
-        evict = subprocess.run([str(SCRIPT), "--build-root", str(self.ws), str(staged)],
-                               capture_output=True, text=True, check=False, env=self.env)
+        evict = self.evict(staged)
         self.assertEqual(evict.returncode, 0, evict.stderr)
         stamp_tree(self.ws, SEED_STAMP_NS)
 
@@ -601,6 +905,113 @@ class CargoHonoursEviction(unittest.TestCase):
         self.assertEqual(self.cargo(staged, "run", "-q", "-p", "consumer").stdout, "v2\n")
         settled = self.cargo(staged, "build", "-v")
         self.assertNotRegex(settled.stderr, re.compile(r"^\s*(Compiling|Dirty) baked ", re.M))
+
+
+INC_LIB_RS = """\
+pub const VALUE: &str = include_str!("../data/value.txt");
+pub const SHARED: &str = include_str!("../../shared/other.txt");
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn unit() {
+        println!("UNIT:{}/{}", super::VALUE.trim(), super::SHARED.trim());
+    }
+}
+"""
+# The edit lands just after inc's last build: strictly newer than every dep-info
+# that build wrote, and well before the next build can start.
+EDIT_AFTER_BUILD_NS = SECOND_NS // 1000
+
+
+def make_include_workspace(ws):
+    """`inc` include_str!s inc/data/value.txt (package-relative) and
+    shared/other.txt (outside its package, inside the root); the `consumer`
+    bin prints both, as `<value>/<other>`."""
+    write_file(ws / "Cargo.toml", '[workspace]\nmembers = ["inc", "consumer"]\nresolver = "2"\n')
+    write_file(ws / "inc" / "Cargo.toml",
+               '[package]\nname = "inc"\nversion = "0.1.0"\nedition = "2021"\n')
+    write_file(ws / "inc" / "src" / "lib.rs", INC_LIB_RS)
+    write_file(ws / "inc" / "data" / "value.txt", "v1\n")
+    write_file(ws / "shared" / "other.txt", "s1\n")
+    write_file(ws / "consumer" / "Cargo.toml",
+               '[package]\nname = "consumer"\nversion = "0.1.0"\nedition = "2021"\n\n'
+               '[dependencies]\ninc = { path = "../inc" }\n')
+    write_file(ws / "consumer" / "src" / "main.rs",
+               "fn main() {\n"
+               "    println!(\"{}/{}\", inc::VALUE.trim(), inc::SHARED.trim());\n"
+               "}\n")
+
+
+def inc_dep_infos(target):
+    return sorted(target.glob("*/.fingerprint/inc-*/dep-*"))
+
+
+def debug_lib_inc_dep_infos(target):
+    """The dep-info each debug lib-inc unit's CheckDepInfo entry names,
+    relative to the target."""
+    found = []
+    for record in sorted(target.glob("debug/.fingerprint/inc-*/lib-inc.json")):
+        local = json.loads(record.read_text())["local"]
+        found += [entry["CheckDepInfo"]["dep_info"] for entry in local
+                  if "CheckDepInfo" in entry]
+    return found
+
+
+class CargoHonoursDepInfoEviction(PinnedCargoCase):
+    """The include_str! incident in miniature: the advancing build rebuilds
+    only inc's debug lib after an include changes, so its release units and
+    its unit-test variant keep dep-infos older than the edit. Once the seed has
+    back-dated the sources, an unevicted copy serves them stale; an evicted
+    one rebuilds them and keeps the variant that was rebuilt. The edited
+    include is either package-relative or outside the package, where cargo
+    records it as an absolute path."""
+
+    def setUp(self):
+        super().setUp()
+        make_include_workspace(self.ws)
+
+    def test_a_package_relative_include_edit(self):
+        self.assert_evicted_units_rebuild("inc/data/value.txt", "v2",
+                                          stale="v1/s1", fresh="v2/s1")
+
+    def test_an_include_edit_outside_the_package(self):
+        self.assert_evicted_units_rebuild("shared/other.txt", "s2",
+                                          stale="v1/s1", fresh="v1/s2")
+
+    def assert_evicted_units_rebuild(self, include_rel, new_text, stale, fresh):
+        built = self.tmp / "built"
+        self.cargo(built, "build")
+        self.cargo(built, "test", "--no-run")
+        self.cargo(built, "build", "--release")
+        include = self.ws / include_rel
+        include.write_text(f"{new_text}\n")
+        newest = max(path.stat().st_mtime_ns for path in inc_dep_infos(built))
+        set_mtime_ns(include, newest + EDIT_AFTER_BUILD_NS)
+        self.cargo(built, "build")
+        rebuilt = [rel for rel in debug_lib_inc_dep_infos(built)
+                   if (built / rel).stat().st_mtime_ns > include.stat().st_mtime_ns]
+        self.assertEqual(len(rebuilt), 1, "the advancing debug build rebuilt no lib-inc unit")
+        staged, control = self.copies(built)
+
+        evict = self.evict(staged)
+        stamp_tree(self.ws, SEED_STAMP_NS)
+
+        self.assertEqual(evict.returncode, 0, evict.stderr)
+        self.assertEqual(evict.stdout, "")
+        self.assertIn(f"{include.name} is newer than it", evict.stderr)
+        self.assertTrue((staged / rebuilt[0]).is_file(),
+                        "the variant the advancing build rebuilt lost its dep-info")
+        self.assertEqual(self.cargo(control, "run", "--release", "-q", "-p", "consumer").stdout,
+                         f"{stale}\n", "the unevicted control did not reproduce the stale "
+                         "include, so this fixture cannot tell an eviction from a no-op")
+        self.assertEqual(self.cargo(staged, "run", "--release", "-q", "-p", "consumer").stdout,
+                         f"{fresh}\n")
+        unit_test = ("test", "-q", "-p", "inc", "--lib", "--", "--nocapture")
+        self.assertIn(f"UNIT:{stale}\n", self.cargo(control, *unit_test).stdout)
+        self.assertIn(f"UNIT:{fresh}\n", self.cargo(staged, *unit_test).stdout)
+        settled = self.cargo(staged, "build", "-v")
+        self.assertNotRegex(settled.stderr, re.compile(r"^\s*(Compiling|Dirty) inc ", re.M))
 
 
 if __name__ == "__main__":

@@ -17,7 +17,7 @@ use std::collections::HashSet;
 use reify_core::{Diagnostic, DiagnosticCode, DiagnosticLabel, Type};
 use reify_ir::CompiledFunction;
 
-use crate::entity::substitute_free_idents;
+use crate::ast_substitution::substitute_free_idents;
 use crate::scope::CompilationScope;
 
 /// The statically-known shape of a geometry-list let's initializer.

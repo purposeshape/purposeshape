@@ -16,12 +16,15 @@
 use std::collections::HashMap;
 
 use reify_core::{DefinitionName, InstancePath, PathStep};
-use reify_eval_instances::{DemandError, Host, HostAnswer, Loaded, Settings, TestCandidates};
+use reify_eval_instances::{
+    CoreReport, DemandError, Host, HostAnswer, Loaded, Settings, TestCandidates,
+};
 use reify_eval_source::DefinitionList;
 
 use crate::answer_check;
 use crate::compile_step::{compiled, entry_file, no_entry_file};
 use crate::corpus_tree::{LoadedEntry, Problem};
+use crate::debug_mode::report_problems;
 use crate::declared_roots::{declared_roots, has_roots_row, roots_row_problems};
 use crate::expectation::Form;
 use crate::ready::ready_entries;
@@ -74,14 +77,14 @@ pub fn evaluate_problems(entry: &LoadedEntry) -> Vec<Problem> {
     let paths: Vec<&InstancePath> = rows_paths.into_iter().chain(&summaries).collect();
     let settings = settings(entry);
     let solving = candidates.as_ref();
-    let forward = asked_fresh(
+    let (forward, forward_reports) = asked_fresh(
         &definitions,
         &roots,
         &settings,
         solving,
         paths.iter().copied(),
     );
-    let reverse = asked_fresh(
+    let (reverse, reverse_reports) = asked_fresh(
         &definitions,
         &roots,
         &settings,
@@ -93,6 +96,9 @@ pub fn evaluate_problems(entry: &LoadedEntry) -> Vec<Problem> {
             .into_iter()
             .map(problem),
     );
+    for reports in [&forward_reports, &reverse_reports] {
+        problems.extend(report_problems(&entry.id, reports));
+    }
     problems
 }
 
@@ -198,17 +204,19 @@ pub fn settings(entry: &LoadedEntry) -> Settings {
 }
 
 /// Each of `paths` asked in the order given, on a fresh solving host
-/// loaded under `settings` with `candidates`.
+/// loaded under `settings` with `candidates`, and what the host's core
+/// reported of itself meanwhile.
 pub fn asked_fresh<'p>(
     definitions: &DefinitionList,
     roots: &[DefinitionName],
     settings: &Settings,
     candidates: Option<&TestCandidates>,
     paths: impl Iterator<Item = &'p InstancePath>,
-) -> Answers {
+) -> (Answers, Vec<CoreReport>) {
     let (mut host, kinds) = solving_host_and_kinds();
     let loaded = load(&mut host, definitions, &kinds, roots, settings, candidates);
-    ask(&mut host, &loaded, paths)
+    let answers = ask(&mut host, &loaded, paths);
+    (answers, host.take_reports())
 }
 
 /// Each of `paths` asked in the order given, of `loaded` on `host`.

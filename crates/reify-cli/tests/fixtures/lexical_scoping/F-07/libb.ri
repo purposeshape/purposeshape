@@ -1,0 +1,11 @@
+module libb
+
+fn helper(x: Real) -> Real { x * 10.0 }
+
+pub trait Seal { param thickness : Length }
+pub structure def ORing : Seal { param thickness : Length = 3mm }
+
+pub structure def Box<T: Seal> {
+    param n : Int = 1
+    let w = helper(3.0)
+}

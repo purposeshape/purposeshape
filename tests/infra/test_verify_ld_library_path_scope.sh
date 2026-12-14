@@ -338,7 +338,7 @@ echo "--- Section C: every TOOL plan line carries the scrub ---"
 
 # Cheap static infra checks — pure shell, no cargo. (merge-role test capture.)
 expect_scrubbed "$PLAN_DUMP" 'check-infra-classification-manifest.sh' 'merge test'
-expect_scrubbed "$PLAN_DUMP" 'check-harness-baseline-registration.sh' 'merge test'
+expect_scrubbed "$PLAN_DUMP" 'harness_layout.py check-registration'   'merge test'
 expect_scrubbed "$PLAN_DUMP" 'check-manifold-deps.sh'                 'merge test'
 expect_scrubbed "$PLAN_DUMP" 'tree-sitter-generate.sh'                'merge test'
 

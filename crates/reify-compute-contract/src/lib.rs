@@ -13,8 +13,7 @@
 //! (in particular the orphan-rule analysis that pulls `ElasticResult` and its
 //! `PersistentlyCacheable` impl into this crate alongside the dispatch types).
 
-mod cancellation;
-pub use cancellation::CancellationHandle;
+pub use reify_ir::CancellationHandle;
 
 mod dispatch;
 pub use dispatch::{ComputeFn, ComputeOutcome, DispatchError, StructuredComputeDetail};

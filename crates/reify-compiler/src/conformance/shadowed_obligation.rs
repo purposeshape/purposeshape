@@ -19,7 +19,7 @@
 use reify_ast::Declaration;
 use reify_core::{Diagnostic, DiagnosticCode, DiagnosticLabel, SourceSpan, Type};
 
-use crate::entity::EntityDefRef;
+use crate::entity_def_ref::EntityDefRef;
 use crate::name_env;
 use crate::type_resolution::is_shadowing_enum_name;
 use crate::types::{CompiledModule, TopologyTemplate};

@@ -7,7 +7,7 @@ use reify_core::{
 use reify_ir::{CompiledExpr, CompiledFunction};
 
 use super::shadowed_obligation::{ObligationProvenance, shadowed_structure_name};
-use crate::entity::EntityDefRef;
+use crate::entity_def_ref::EntityDefRef;
 use crate::expr::compile_expr;
 use crate::functions::compile_assoc_function;
 use crate::scope::CompilationScope;

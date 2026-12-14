@@ -425,3 +425,218 @@ fn unify_applied_vs_structure_ref_conservative_beta_binds_nothing() {
         "Applied-vs-StructureRef must bind nothing in β (see unify doc β note)"
     );
 }
+
+// ── R1 unbound placeholders (PRD generic-enum-type-arg-retention §6 R1(c)) ──
+//
+// A placeholder unifies with anything, another placeholder included, and never
+// conflicts. User type params keep the conflict rule
+// (`unify_two_distinct_erased_params_still_conflict`).
+
+fn placeholder(param: &str) -> Type {
+    Type::unbound_placeholder(param)
+}
+
+#[test]
+fn unify_placeholder_vs_different_placeholder_never_conflicts() {
+    let mut subst = HashMap::new();
+    assert!(unify(&tp("T"), &placeholder("T"), &mut subst).is_ok());
+    assert!(
+        unify(&tp("T"), &placeholder("E"), &mut subst).is_ok(),
+        "two distinct placeholders bound to one param must not conflict"
+    );
+    assert_eq!(subst.get("T"), Some(&placeholder("T")));
+}
+
+#[test]
+fn unify_existing_placeholder_yields_to_user_type_param() {
+    let mut subst = HashMap::new();
+    assert!(unify(&tp("T"), &placeholder("T"), &mut subst).is_ok());
+    assert!(
+        unify(&tp("T"), &tp("U"), &mut subst).is_ok(),
+        "a user type param must displace a placeholder binding, not conflict with it"
+    );
+    assert_eq!(subst.get("T"), Some(&tp("U")));
+}
+
+#[test]
+fn unify_existing_user_type_param_absorbs_incoming_placeholder() {
+    let mut subst = HashMap::new();
+    assert!(unify(&tp("T"), &tp("U"), &mut subst).is_ok());
+    assert!(
+        unify(&tp("T"), &placeholder("E"), &mut subst).is_ok(),
+        "an incoming placeholder must not conflict with a user type param binding"
+    );
+    assert_eq!(subst.get("T"), Some(&tp("U")));
+}
+
+#[test]
+fn unify_placeholder_then_concrete_upgrades() {
+    let mut subst = HashMap::new();
+    assert!(unify(&tp("T"), &placeholder("T"), &mut subst).is_ok());
+    assert!(unify(&tp("T"), &Type::length(), &mut subst).is_ok());
+    assert_eq!(subst.get("T"), Some(&Type::length()));
+}
+
+#[test]
+fn unify_concrete_then_placeholder_keeps_concrete() {
+    let mut subst = HashMap::new();
+    assert!(unify(&tp("T"), &Type::length(), &mut subst).is_ok());
+    assert!(unify(&tp("T"), &placeholder("E"), &mut subst).is_ok());
+    assert_eq!(subst.get("T"), Some(&Type::length()));
+}
+
+#[test]
+fn unify_declared_placeholder_binds_nothing() {
+    let mut subst = HashMap::new();
+    assert!(unify(&placeholder("E"), &Type::String, &mut subst).is_ok());
+    assert!(
+        subst.is_empty(),
+        "a declared-side placeholder is no parameter of the generic and must bind nothing; \
+         got {subst:?}"
+    );
+}
+
+#[test]
+fn unify_or_else_shape_with_placeholder_args() {
+    let result_of = |value: Type, error: Type| Type::Applied {
+        name: "Result".to_string(),
+        args: vec![value, error],
+    };
+    let declared = result_of(tp("T"), tp("E"));
+    let mut subst = HashMap::new();
+    assert!(
+        unify(
+            &declared,
+            &result_of(Type::length(), placeholder("E")),
+            &mut subst
+        )
+        .is_ok()
+    );
+    assert!(
+        unify(
+            &declared,
+            &result_of(placeholder("T"), Type::String),
+            &mut subst
+        )
+        .is_ok()
+    );
+    assert_eq!(subst.get("T"), Some(&Type::length()));
+    assert_eq!(subst.get("E"), Some(&Type::String));
+    assert_eq!(subst.len(), 2);
+}
+
+// A placeholder NESTED inside a binding or an incoming type is still R1: the
+// two sides agree modulo placeholders, so they merge slot by slot rather than
+// conflict (PRD §4 step 3, §7 C-2).
+
+fn result_of(value: Type, error: Type) -> Type {
+    Type::Applied {
+        name: "Result".to_string(),
+        args: vec![value, error],
+    }
+}
+
+#[test]
+fn unify_nested_placeholders_on_both_sides_merge_slot_by_slot() {
+    let mut subst = HashMap::new();
+    assert!(
+        unify(
+            &tp("T"),
+            &result_of(Type::length(), placeholder("E")),
+            &mut subst
+        )
+        .is_ok()
+    );
+    assert!(
+        unify(
+            &tp("T"),
+            &result_of(placeholder("T"), Type::String),
+            &mut subst
+        )
+        .is_ok(),
+        "bindings agreeing modulo nested placeholders must not conflict"
+    );
+    assert_eq!(
+        subst.get("T"),
+        Some(&result_of(Type::length(), Type::String))
+    );
+}
+
+#[test]
+fn unify_concrete_binding_absorbs_incoming_nested_placeholder() {
+    let mut subst = HashMap::new();
+    assert!(
+        unify(
+            &tp("T"),
+            &result_of(Type::length(), Type::String),
+            &mut subst
+        )
+        .is_ok()
+    );
+    assert!(
+        unify(
+            &tp("T"),
+            &result_of(Type::length(), placeholder("E")),
+            &mut subst
+        )
+        .is_ok()
+    );
+    assert_eq!(
+        subst.get("T"),
+        Some(&result_of(Type::length(), Type::String))
+    );
+}
+
+#[test]
+fn unify_nested_placeholder_does_not_mask_a_concrete_mismatch() {
+    let mut subst = HashMap::new();
+    assert!(
+        unify(
+            &tp("T"),
+            &result_of(Type::length(), placeholder("E")),
+            &mut subst
+        )
+        .is_ok()
+    );
+    assert!(
+        unify(
+            &tp("T"),
+            &result_of(Type::dimensionless_scalar(), Type::String),
+            &mut subst
+        )
+        .is_err(),
+        "Length vs Real in the value slot is a genuine conflict"
+    );
+}
+
+// `merge_modulo_placeholders` walks every constructor, so a placeholder nested
+// under a non-`Applied` head (here `Option`) also takes the known side, and the
+// conflict that follows is order-independent.
+
+fn option_of(inner: Type) -> Type {
+    Type::Option(Box::new(inner))
+}
+
+#[test]
+fn unify_merges_placeholders_nested_under_any_constructor_in_either_order() {
+    let with_placeholder = option_of(result_of(Type::length(), placeholder("E")));
+    let with_string = option_of(result_of(Type::length(), Type::String));
+    let with_int = option_of(result_of(Type::length(), Type::Int));
+    for (first, second) in [
+        (&with_placeholder, &with_string),
+        (&with_string, &with_placeholder),
+    ] {
+        let mut subst = HashMap::new();
+        assert!(unify(&tp("T"), first, &mut subst).is_ok());
+        assert!(unify(&tp("T"), second, &mut subst).is_ok());
+        assert_eq!(
+            subst.get("T"),
+            Some(&with_string),
+            "the known String slot must survive the merge"
+        );
+        assert!(
+            unify(&tp("T"), &with_int, &mut subst).is_err(),
+            "String vs Int in the error slot is a genuine conflict"
+        );
+    }
+}

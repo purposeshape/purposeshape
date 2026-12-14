@@ -38,9 +38,8 @@ mod common;
 
 use common::task_store;
 use reify_audit::fused_memory_client::{default_url, open_status_source};
-use reify_audit::ptodo::{
-    extract_g_allow_owner_cites, g_allow_marker_body, resolve_g_allow_owner_liveness,
-};
+use reify_audit::ptodo::g_allow::{extract_g_allow_owner_cites, resolve_g_allow_owner_liveness};
+use reify_audit::source_shape::{g_allow_body, g_allow_marker_for};
 use reify_audit::Severity;
 use std::path::Path;
 
@@ -88,7 +87,7 @@ fn scan_source_file(
     let mut tuples = Vec::new();
     for (i, line) in content.lines().enumerate() {
         let line_no = i + 1;
-        if let Some(body) = g_allow_marker_body(line) {
+        if let Some(body) = g_allow_body(line) {
             let owners = extract_g_allow_owner_cites(body);
             if !owners.is_empty() {
                 tuples.push((rel_path.to_string(), line_no, owners, line.to_string()));
@@ -182,12 +181,13 @@ fn scan_pins_blocks(ws_root: &Path) -> Vec<(String, usize, Vec<u32>, String)> {
 /// Post-graduation every engine-seam owner cite is provenance-exempt, so the
 /// live scan extracts ZERO owners and the "zero orphaned" assertion can no
 /// longer prove the scan actually ran over real markers. This structural check
-/// asserts that a STILL-ORPHAN marker is physically present within the leading
-/// comment/attribute block above `pub fn <fn_name>(` in `rel_path` — scanning
-/// upward over contiguous `//` and `#[…]` lines, so inserting an attribute
+/// asserts that a STILL-ORPHAN marker governs `pub fn <fn_name>(` in
+/// `rel_path` under the shared positional rule,
+/// [`g_allow_marker_for`]: the marker sits in the contiguous `//` / `#[…]`
+/// block directly above the signature, so inserting an attribute
 /// (`#[inline]`, `#[cfg(…)]`, `#[allow(…)]`) or a doc line between the marker
-/// and the signature does not spuriously fail; the invariant is only that the
-/// marker is present somewhere in that block. A file move/rename/deletion that
+/// and the signature does not spuriously fail. An inner attribute `#![…]`
+/// ends that block, since it cannot precede an item (#8199). A file move/rename/deletion that
 /// drops the marker fails here — the same event would also un-pin the
 /// orphan-producer audit in `engine_seam_orphans_g_allow.rs`.
 fn assert_g_allow_marker_above_fn(ws_root: &Path, rel_path: &str, fn_name: &str) {
@@ -206,27 +206,7 @@ fn assert_g_allow_marker_above_fn(ws_root: &Path, rel_path: &str, fn_name: &str)
                  changed, update SOURCE_FILES/PINS and this guard together"
             )
         });
-    // Scan upward over the fn's contiguous leading block — comment lines (`//`,
-    // `///`, `//!`) and attribute lines (`#[…]`) — for the `// G-allow:` marker.
-    // Requiring exact adjacency (`lines[fn_idx - 1]`) would spuriously fail if a
-    // future edit inserted an attribute or a doc line between the marker and the
-    // signature; the invariant is only that the marker sits somewhere in the
-    // leading block, not on the immediately-preceding line.
-    let mut marker_ok = false;
-    let mut idx = fn_idx;
-    while idx > 0 {
-        idx -= 1;
-        let trimmed = lines[idx].trim_start();
-        let in_leading_block =
-            trimmed.starts_with("//") || trimmed.starts_with("#[") || trimmed.starts_with("#![");
-        if !in_leading_block {
-            break; // left the fn's contiguous leading comment/attribute block
-        }
-        if g_allow_marker_body(lines[idx]).is_some() {
-            marker_ok = true;
-            break;
-        }
-    }
+    let marker_ok = g_allow_marker_for(&lines[..fn_idx]).is_some();
     assert!(
         marker_ok,
         "expected a `// G-allow:` marker within the leading comment/attribute \

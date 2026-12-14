@@ -1,0 +1,14 @@
+module nmod
+
+pub trait Tr {
+    fn f(self) -> Real { 0.0 }
+}
+
+pub structure def Pad : Tr {
+    fn f(self) -> Real { 7.0 }
+}
+
+pub structure def Use {
+    sub p : Pad
+    let v = p.(Tr::f)()
+}

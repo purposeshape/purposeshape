@@ -3,7 +3,7 @@
 //! a cell's, so every reader, the summary and an instance's value read it
 //! as a cell.
 //!
-//! It reads its guards first ([`guards::hold`]); an unknown written as an
+//! It reads its guards first ([`declaration_choice::choose`]); an unknown written as an
 //! argument under a guard of the braces that write it then reads that
 //! guard by the same rule ([`guards::hold_at`]): false, it is absent;
 //! undefined, its presence is undetermined; failed, it is blocked. Then it
@@ -27,6 +27,7 @@ use crate::cause::{Class, Undefined};
 use crate::cell_result::CellResult;
 use crate::core_seam;
 use crate::decision::Decision;
+use crate::declaration_choice;
 use crate::declarations::{DECISION, DECLARER, WRITTEN_UNDER};
 use crate::guards;
 use crate::kind_ids;
@@ -37,10 +38,10 @@ pub(crate) struct UnknownKind;
 impl Kind for UnknownKind {
     type Out = CellResult;
     const ID: KindId = kind_ids::UNKNOWN;
-    const VERSION: u32 = 2;
+    const VERSION: u32 = 3;
 
     async fn run(cx: &Cx) -> Produced<CellResult> {
-        if let Err(answered) = guards::hold(cx, Self::ID).await {
+        if let Err(answered) = declaration_choice::choose(cx, Self::ID).await {
             return answered;
         }
         if let Err(answered) = written_under(cx).await {

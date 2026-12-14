@@ -809,6 +809,53 @@ impl TopologyTemplate {
     pub fn version(&self) -> u32 {
         crate::annotations::annotation_version(&self.annotations)
     }
+
+    /// Every guarded group's [`CompiledGuardedGroup::member_decls`], in group
+    /// order. Guard cells are not included.
+    pub fn guarded_member_decls(&self) -> impl Iterator<Item = &ValueCellDecl> {
+        self.guarded_groups
+            .iter()
+            .flat_map(CompiledGuardedGroup::member_decls)
+    }
+
+    /// The template's declared value cells: `value_cells`, then
+    /// [`Self::guarded_member_decls`]. Port members (`ports[].members`) are
+    /// not included.
+    pub fn all_value_cells(&self) -> impl Iterator<Item = &ValueCellDecl> {
+        self.value_cells.iter().chain(self.guarded_member_decls())
+    }
+
+    /// Every constraint of the template, each with the guard it is conditional
+    /// on: the top-level `constraints` (unguarded), then for each guarded group
+    /// its `constraints` ([`GuardArm::Where`]) and `else_constraints`
+    /// ([`GuardArm::Else`]). Port constraints (`ports[].constraints`) are not
+    /// included.
+    // G-allow: consumed by S27 ζ #8771 (guard-aware fea-not-evaluated hint); exercised by guard_compilation.rs
+    pub fn all_constraints(&self) -> impl Iterator<Item = TemplateConstraint<'_>> {
+        let top_level = self
+            .constraints
+            .iter()
+            .map(|constraint| TemplateConstraint {
+                constraint,
+                guard: None,
+            });
+        let guarded = self.guarded_groups.iter().flat_map(|group| {
+            [
+                (GuardArm::Where, &group.constraints),
+                (GuardArm::Else, &group.else_constraints),
+            ]
+            .into_iter()
+            .flat_map(move |(arm, constraints)| {
+                constraints
+                    .iter()
+                    .map(move |constraint| TemplateConstraint {
+                        constraint,
+                        guard: Some(ConstraintGuard { group, arm }),
+                    })
+            })
+        });
+        top_level.chain(guarded)
+    }
 }
 
 /// Compute the monomorphized template name for a generic instantiation.
@@ -1207,9 +1254,31 @@ impl<'a> GuardedGroupCell<'a> {
     }
 }
 
+/// Which arm of a `where`/`else` group something was declared in: `Where` is
+/// active when the guard is true, `Else` when it is false.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum GuardArm {
+    Where,
+    Else,
+}
+
+/// The guard a guarded-group constraint is conditional on.
+#[derive(Debug, Clone, Copy)]
+pub struct ConstraintGuard<'a> {
+    pub group: &'a CompiledGuardedGroup,
+    pub arm: GuardArm,
+}
+
+/// A template constraint with its guard; `guard: None` means top-level and
+/// unconditional.
+#[derive(Debug, Clone, Copy)]
+pub struct TemplateConstraint<'a> {
+    pub constraint: &'a CompiledConstraint,
+    pub guard: Option<ConstraintGuard<'a>>,
+}
+
 impl CompiledGuardedGroup {
     /// The declared members of both branches: `members`, then `else_members`.
-    // G-allow: SPOT for the hand-written members+else_members chains in reify-compiler/reify-eval/reify-lsp; their migration is debt: ticket tkt_0RX6HCDSPKGE6ZSK86ZYBXY3GW
     pub fn member_decls(&self) -> impl Iterator<Item = &ValueCellDecl> {
         self.members.iter().chain(&self.else_members)
     }

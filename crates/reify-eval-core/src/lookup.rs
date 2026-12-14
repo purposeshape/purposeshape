@@ -141,6 +141,7 @@ impl Lookup {
             views,
             run_declarers: self.declared.run_declarers,
             claim: Some(result.claim),
+            kept: result.kept,
             ..Entry::settled(result.outcome, result.content, self.dependence)
         }
     }

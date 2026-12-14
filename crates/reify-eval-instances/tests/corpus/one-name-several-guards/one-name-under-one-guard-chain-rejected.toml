@@ -1,0 +1,9 @@
+tests = "one name declared twice under the same chain of guards is a compile error, whether a guard of the chain is written as a block or as a trailing `where`."
+rule = "rule E; readings C11's ruled exception: one name declared twice in the same context is a compile error, and for nested guards the same context is the same whole chain (Leo 2026-12-01, esc-10648-3)."
+provenance = "Leo's ruling, esc-10648-3, 2026-12-01."
+needs = ["compile-error", "guard", "one-name"]
+answer_basis = "stated: the ruling. Same context means two declarations in one guarded block, two under guards with the same condition (the same expression once compiled; for nested guards, the whole chain), or two with no guard. The first `k` is under `a` and then `b`, written as nested blocks; the second is under `a` and then `b`, written as a block with a trailing guard. The chains are equal."
+
+[[expect]]
+compile_error = "`k` is declared twice under the same guards; declare it once, or under guards whose conditions differ"
+code = "OneNameDeclaredTwiceInOneContext"
