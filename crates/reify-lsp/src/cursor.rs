@@ -410,6 +410,8 @@ fn chain_statement_of(member: &MemberDecl) -> Option<&ChainDecl> {
 }
 
 #[cfg(test)]
+mod agreement_tests;
+#[cfg(test)]
 mod compiler_cross_check_tests;
 #[cfg(test)]
 mod tests;

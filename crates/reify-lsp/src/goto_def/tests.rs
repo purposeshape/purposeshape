@@ -1,4 +1,5 @@
 use super::*;
+use crate::cursor::{CursorTarget, resolve_cursor};
 use crate::decl_oracle::name_token_span;
 use crate::test_fixtures::test_uri;
 use tower_lsp::lsp_types::Url;
@@ -349,53 +350,38 @@ fn goto_def_cursor_in_first_decl_still_finds_own_member() {
 }
 
 #[test]
-fn goto_def_enclosing_decl_member_not_found_falls_back() {
-    // Cursor on 'y' in A's `let z = y`. Phase 1 finds enclosing A, but 'y'
-    // is not a member of A → break. Phase 2 fallback searches all declarations
-    // and finds 'y' as a param in B.
+fn goto_def_does_not_resolve_a_name_only_another_entity_declares() {
+    // Cursor on 'y' in A's `let z = y`; only B declares a `y`. A member of
+    // another entity is not in scope here: cross-entity member references are
+    // not valid Reify, which hover already pins in
+    // `hover_no_fallback_to_other_structure_member`. The flat all-scopes
+    // member lookup that used to jump to B's param is gone, so goto-def
+    // resolves nothing rather than an unrelated declaration.
     let source = "structure A {\n    param x: Length = 5mm\n    let z = y\n}\nstructure B {\n    param y: Length = 20mm\n}";
     // Line 2: "    let z = y"
     //                      ^ col 12 = 'y' reference inside A's span
     let position = Position::new(2, 12);
-    let loc = compute_goto_definition(source, &test_uri(), position)
-        .expect("goto-def for y inside A should fall back and find y in B");
-    assert_eq!(loc.uri, test_uri());
-    // Should point to B's param y on line 5, proving Phase 2 fallback fired:
-    // "    param y: Length = 20mm"
     assert_eq!(
-        loc.range.start.line, 5,
-        "expected B's param y (line 5), got line {}",
-        loc.range.start.line
-    );
-    assert_eq!(
-        loc.range.start.character, 4,
-        "param keyword starts after 4-space indent"
-    );
-    assert_eq!(loc.range.end.line, 5, "declaration should be single-line");
-    assert_eq!(
-        loc.range.end.character,
-        line_end_char(source, 5),
-        "end should cover full 'param y: Length = 20mm'"
+        compute_goto_definition(source, &test_uri(), position),
+        None,
+        "a name only another entity declares must not resolve across entities"
     );
 }
 
 #[test]
-fn goto_def_cursor_outside_declarations_falls_back_to_first() {
-    // Standalone 'x' between two declarations, outside both spans.
-    // Phase 1 loop finds no enclosing declaration.
-    // Phase 2 fallback searches all declarations and finds 'x' in A.
+fn goto_def_outside_declarations_does_not_resolve_an_entity_member() {
+    // Standalone 'x' between two declarations, outside both spans. No binding
+    // is in scope there, and A's `param x` is a member of A, visible only
+    // inside A's body; the all-scopes member fallback that used to jump to it
+    // is gone.
     let source = "structure A {\n    param x: Length = 5mm\n}\nx\nstructure B {\n    param y: Length = 20mm\n}";
     // Line 3: "x" — standalone word between declarations
     //          ^ col 0
     let position = Position::new(3, 0);
-    let loc = compute_goto_definition(source, &test_uri(), position)
-        .expect("goto-def for x outside declarations should fall back and find x in A");
-    assert_eq!(loc.uri, test_uri());
-    // Should point to A's param x on line 1
     assert_eq!(
-        loc.range.start.line, 1,
-        "expected A's param x (line 1), got line {}",
-        loc.range.start.line
+        compute_goto_definition(source, &test_uri(), position),
+        None,
+        "an entity member is not visible outside its entity"
     );
 }
 
@@ -735,25 +721,26 @@ fn goto_def_unit_suffixed_literal_does_not_resolve_to_its_unit_declaration() {
     // reachable USE site, and that limit is worth pinning rather than
     // leaving as a silent hole in the use-site table above.
     //
-    // The cause is the WORD-SCANNING layer, not the declaration scan:
-    // `find_word_at_offset` treats every alphanumeric byte as an identifier
-    // byte, so a unit-suffixed literal fuses with its number and the cursor
-    // anywhere in `5meter` yields the word `"5meter"` — which never equals
-    // the declaration name `meter`. Widening `decl_name_and_span` cannot
-    // reach this; teaching the scanner to split a unit suffix would.
+    // The cause is the WORD-SCANNING layer, not the declaration scan: every
+    // alphanumeric byte is an identifier byte, so a unit-suffixed literal
+    // fuses with its number into the one word `5meter`, and the cursor
+    // classifies a quantity literal as naming nothing. Widening
+    // `decl_name_and_span` cannot reach this; splitting a unit suffix would.
     let source = "unit meter : Length\nstructure S {\n    param x : Length = 5meter\n}";
     let parsed = parse_clean(source);
 
     let suffix = source
         .rfind("meter")
         .expect("fixture uses a `5meter` literal");
-    // Fixture guard: the scanned word really IS the fused literal, so the
+    // Fixture guard: the cursor at the suffix resolves to nothing, so the
     // None below pins the documented boundary rather than an unrelated miss.
-    assert_eq!(
-        find_word_at_offset(source, suffix).map(|(_, w)| w),
-        Some("5meter"),
-        "the unit suffix must fuse with the numeric literal, or this pin \
-             no longer describes why the use site is unreachable"
+    assert!(
+        matches!(
+            resolve_cursor(&parsed, source, suffix),
+            CursorTarget::None
+        ),
+        "the unit suffix must resolve to no cursor target, or this pin no \
+             longer describes why the use site is unreachable"
     );
     assert!(
         compute_goto_definition_with_parsed(
@@ -782,104 +769,82 @@ fn goto_def_unit_suffixed_literal_does_not_resolve_to_its_unit_declaration() {
 }
 
 #[test]
-fn goto_def_phase_c_matches_lexically_ignoring_scope_and_comments() {
-    // KNOWN-LIMITATION PIN, sibling to
-    // `goto_def_unit_suffixed_literal_does_not_resolve_to_its_unit_declaration`
-    // and `goto_def_purpose_nested_structure_is_not_top_level`.
+fn goto_def_resolves_by_binding_scope_and_ignores_comments_and_strings() {
+    // Each row names a word that is also a top-level declaration's name. The
+    // first two sit where a nearer binding shadows the declaration, so the
+    // jump lands on that binding. The last two sit inside a comment and a
+    // string literal: a word there is not a reference position, so goto-def
+    // returns None rather than resolving it.
     //
-    // Phase C is a purely LEXICAL whole-file name match: it fires on any
-    // word equal to a top-level declaration's name, checking neither that
-    // the word sits in a reference position nor that a nearer binding
-    // shadows the name. Each row below therefore JUMPS where the pre-6388
-    // code returned None. Read-only path, so nothing is corrupted — the
-    // cost is precision, and a wrong jump target is worse than no jump.
-    //
-    // PINNED RATHER THAN FIXED, and the pin is the point: without it the
-    // suite asserts nothing about what Phase C should NOT match, so this
-    // imprecision is silent. A correct fix needs a binding-scope model and,
-    // for the last two rows, a lexical-context oracle that this task's
-    // declaration-name remit does not build; and every PARTIAL fix (say, a
-    // `Declaration::Function`-only parameter check) reintroduces the
-    // wildcard per-kind allowlist that `decl_oracle::decl_name_and_span`
-    // exists to remove. Owner: #7607 — FLIP these assertions there rather
-    // than deleting them; each row already names the target it should get.
-    //
-    // `(source, word, use_index, decl_index, what)`, indexing
-    // `occurrences(source, word)`.
-    let cases: &[(&str, &str, usize, usize, &str)] = &[
+    // `(source, word, use_index, expected target occurrence or None, what)`,
+    // indexing `occurrences(source, word)`.
+    let cases: &[(&str, &str, usize, Option<usize>, &str)] = &[
         (
             "fn f(area: Length) -> Length { area }\nfn area(x: Length) -> Length { x }",
             "area",
             1,
-            2,
-            "a function parameter used in its own body. The nearest binding \
-                 is `f`'s parameter at occurrence 0; function parameters are \
-                 not entity members, so `find_named_member_span` never saw them",
+            Some(0),
+            "a function parameter used in its own body lands on `f`'s parameter",
         ),
         (
             "fn zed(x: Length) -> Length { x }\n\
                  field def temp : Point3 -> Real { source = analytical { |zed| zed } }",
             "zed",
             2,
-            0,
-            "a lambda parameter used in its own body; the binding is the \
-                 `|zed|` parameter at occurrence 1",
+            Some(1),
+            "a lambda parameter used in its own body lands on the `|zed|` binder",
         ),
         (
             "structure Bracket {\n    param x : Length = 5mm\n}\n// mentions Bracket here",
             "Bracket",
             1,
-            0,
-            "an identifier inside a line COMMENT, which is not a reference \
-                 position at all",
+            None,
+            "an identifier inside a line COMMENT is not a reference position",
         ),
         (
             "structure Foo {\n    param x : Length = 5mm\n}\n\
                  structure S {\n    param label : String = \"Foo\"\n}",
             "Foo",
             1,
-            0,
-            "an identifier inside a STRING LITERAL, likewise not a \
-                 reference position",
+            None,
+            "an identifier inside a STRING LITERAL is not a reference position",
         ),
     ];
 
-    for (source, word, use_index, decl_index, what) in cases {
+    for (source, word, use_index, target_index, what) in cases {
         let parsed = parse_clean(source);
         let offsets = occurrences(source, word);
         let use_offset = offsets[*use_index];
-        let decl_offset = offsets[*decl_index];
 
-        // Fixture guard: the cursor must really scan to `word`, or the row
-        // would pin an unrelated resolution. (The unit-suffix pin exists
-        // because exactly that can fail — `5meter` scans as one word.)
-        assert_eq!(
-            find_word_at_offset(source, use_offset).map(|(_, w)| w),
-            Some(*word),
-            "row {what:?}: the use site must scan to {word:?}: {source}"
-        );
+        // Fixture guard: the use site classifies as the row says, so each
+        // row pins its own resolution rather than an unrelated miss.
+        let target = resolve_cursor(&parsed, source, use_offset);
+        match target_index {
+            Some(_) => assert!(
+                matches!(
+                    target,
+                    CursorTarget::ValueUse {
+                        binding: crate::cursor::ValueBinding::Local(_),
+                        ..
+                    }
+                ),
+                "row {what:?}: the use site must be a local binding's use, got {target:?}"
+            ),
+            None => assert!(
+                matches!(target, CursorTarget::Trivia(_)),
+                "row {what:?}: the use site must be trivia, got {target:?}"
+            ),
+        }
 
-        let loc = compute_goto_definition_with_parsed(
+        let landed = compute_goto_definition_with_parsed(
             &parsed,
             source,
             &test_uri(),
             crate::convert::offset_to_position(source, use_offset as u32),
         )
-        .unwrap_or_else(|| {
-            panic!(
-                "row {what:?} no longer resolves at all. If #7607 taught \
-                     Phase C about binding scope, update this row to assert the \
-                     new target instead of removing it: {source}"
-            )
-        });
-
-        assert_eq!(
-            range_to_byte_range(source, loc.range),
-            (decl_offset, decl_offset + word.len()),
-            "row {what:?}: Phase C jumps to the TOP-LEVEL declaration's \
-                 name token — today's documented imprecision, owned by #7607: \
-                 {source}"
-        );
+        .map(|loc| range_to_byte_range(source, loc.range));
+        let expected = target_index.map(|index| (offsets[index], offsets[index] + word.len()));
+        assert_eq!(landed, expected, "row {what:?}: {source}");
     }
 }
 
@@ -1005,44 +970,38 @@ fn goto_def_local_declaration_wins_over_same_named_import() {
 }
 
 #[test]
-fn goto_def_cursor_inside_enum_decl_falls_through_to_global() {
-    // Enum variant 'x' shares name with param x in structure S.
-    // Cursor on 'x' inside the enum span: an enum owns no member scope, so
-    // innermost_member_scope_at returns None and goto-def falls through to
-    // the all-scopes search, which finds param x in S.
+fn goto_def_enum_variant_does_not_resolve_to_a_same_named_entity_member() {
+    // Enum variant 'x' shares its name with param x in structure S. A variant
+    // name is not a use of S's member, and S's members are not visible inside
+    // the enum; the all-scopes member fallback that used to jump there is
+    // gone, so goto-def resolves nothing.
     let source = "enum Foo { x }\nstructure S {\n    param x: Length = 5mm\n}";
     // Line 0: "enum Foo { x }"
     //                     ^ col 11 = 'x' variant
     let position = Position::new(0, 11);
-    let loc = compute_goto_definition(source, &test_uri(), position)
-        .expect("goto-def for x inside enum should fall through to S's param x");
-    assert_eq!(loc.uri, test_uri());
-    // Should point to S's param x on line 2
     assert_eq!(
-        loc.range.start.line, 2,
-        "expected S's param x (line 2), got line {}",
-        loc.range.start.line
+        compute_goto_definition(source, &test_uri(), position),
+        None,
+        "an enum variant must not resolve to another entity's member"
     );
 }
 
 #[test]
-fn goto_def_fallback_finds_trait_member() {
-    // Cursor on 'mass' inside structure S, which has no member named 'mass'.
-    // Phase 1 scoped lookup returns None (S has member 'y', not 'mass').
-    // Phase 2 fallback should find the trait param mass.
+fn goto_def_does_not_resolve_to_a_member_of_an_unrelated_trait() {
+    // Cursor on 'mass' inside structure S, which declares no `mass` and does
+    // not conform to Rigid. Rigid's `param mass` is not in S's scope, so the
+    // all-scopes member fallback that used to jump to it resolved an
+    // unrelated declaration; cross-entity member references are not valid
+    // Reify (hover pins the same in `hover_no_fallback_to_other_structure_member`).
     let source =
         "trait Rigid {\n    param mass: Length = 5mm\n}\nstructure S {\n    let y = mass\n}";
     // Line 4: "    let y = mass"
     //                      ^ col 12 = 'mass' reference
     let position = Position::new(4, 12);
-    let loc = compute_goto_definition(source, &test_uri(), position)
-        .expect("goto-def for mass in S should fall through to trait param");
-    assert_eq!(loc.uri, test_uri());
-    // Should point to Rigid's param mass on line 1
     assert_eq!(
-        loc.range.start.line, 1,
-        "expected trait's param mass (line 1), got line {}",
-        loc.range.start.line
+        compute_goto_definition(source, &test_uri(), position),
+        None,
+        "a member of a trait S does not conform to is not in S's scope"
     );
 }
 
@@ -1440,8 +1399,9 @@ fn innermost_member_scope_at_integration_scoped_member_in_second_decl() {
 
 #[test]
 fn innermost_member_scope_at_integration_cursor_outside_returns_none() {
-    // Cursor outside all declarations: no innermost scope, so goto_def
-    // falls back to searching every member scope.
+    // Cursor outside all declarations: no innermost scope, and no binding in
+    // scope, so goto-def resolves nothing — A's `param x` is visible only
+    // inside A's body.
     use crate::decl_oracle::innermost_member_scope_at;
     let source = "structure A {\n    param x: Length = 5mm\n}\nx\nstructure B {\n    param y: Length = 20mm\n}";
     let uri = test_uri();
@@ -1454,15 +1414,18 @@ fn innermost_member_scope_at_integration_cursor_outside_returns_none() {
         "offset outside declarations should have no member scope"
     );
 
-    let loc = compute_goto_definition(source, &test_uri(), Position::new(3, 0))
-        .expect("goto-def should fall back to find x in A");
-    assert_eq!(loc.range.start.line, 1, "should point to A's param x");
+    assert_eq!(
+        compute_goto_definition(source, &test_uri(), Position::new(3, 0)),
+        None,
+        "an entity member is not visible outside its entity"
+    );
 }
 
 #[test]
-fn innermost_member_scope_at_integration_missing_member_falls_back() {
-    // Cursor in A on `y`, which A's scope lacks and B declares: the scoped
-    // phase misses, and the all-scopes fallback finds B's param.
+fn innermost_member_scope_at_integration_missing_member_does_not_resolve() {
+    // Cursor in A on `y`, which A's scope lacks and only B declares. A
+    // member of B is not in A's scope, so goto-def resolves nothing; the
+    // all-scopes member fallback that used to find B's param is gone.
     use crate::decl_oracle::innermost_member_scope_at;
     let source = "structure A {\n    param x: Length = 5mm\n    let z = y\n}\nstructure B {\n    param y: Length = 20mm\n}";
     let uri = test_uri();
@@ -1474,9 +1437,11 @@ fn innermost_member_scope_at_integration_missing_member_falls_back() {
         .expect("offset inside A should find A's member scope");
     assert_eq!(scope.owner, "A");
 
-    let loc = compute_goto_definition(source, &test_uri(), Position::new(2, 12))
-        .expect("goto-def for y should fall back to B");
-    assert_eq!(loc.range.start.line, 5, "should find y in B via fallback");
+    assert_eq!(
+        compute_goto_definition(source, &test_uri(), Position::new(2, 12)),
+        None,
+        "a member only B declares must not resolve from A"
+    );
 }
 
 // --- step-09: injectable parsed cores over a shared ParsedModule ---

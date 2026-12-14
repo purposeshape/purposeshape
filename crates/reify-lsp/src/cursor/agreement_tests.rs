@@ -1,0 +1,203 @@
+//! The cross-feature agreement fixture: one row table, and one test per
+//! feature asserting that the feature acts on exactly the target
+//! [`resolve_cursor`] classifies the row's cursor as.
+
+use reify_ast::ParsedModule;
+use reify_core::ModulePath;
+
+use super::bindings::BindingKind;
+use super::{CursorTarget, Trivia, ValueBinding, resolve_cursor};
+use crate::convert::{offset_to_position, position_to_offset};
+use crate::test_fixtures::test_uri;
+
+/// The target class a row's cursor resolves to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Class {
+    MemberSegment,
+    LambdaParam,
+    Comment,
+    String,
+    None,
+}
+
+/// A span of a row's source: `len` bytes from `delta` past the first
+/// occurrence of `marker`.
+struct Site {
+    marker: &'static str,
+    delta: usize,
+    len: usize,
+}
+
+struct Row {
+    label: &'static str,
+    source: &'static str,
+    /// The cursor: the first byte of this site.
+    cursor: Site,
+    class: Class,
+    /// Where go-to-definition lands, if anywhere.
+    goto: Option<Site>,
+}
+
+const MEMBER_SOURCE: &str = "\
+structure Bolt {
+    param diameter : Length = 8mm
+}
+structure Holder {
+    param diameter : Length = 3mm
+    sub h = Bolt()
+    let d = h.diameter
+}";
+
+/// Deliberately incomplete: the caret sits after the trailing space.
+const INCOMPLETE_SOURCE: &str = "structure Bolt {\n    param length : Length = 1mm\n}\nstructure Asm {\n    sub bolt = Bolt(length: \n}";
+
+const LAMBDA_SOURCE: &str = "\
+fn area(x: Length) -> Length { x }
+structure S {
+    let g = |area| area
+}";
+
+const COMMENT_SOURCE: &str = "\
+structure Bolt {
+    param d : Length = 1mm // mentions Bolt here
+}";
+
+const STRING_SOURCE: &str = "\
+structure Bolt {
+    param label : String = \"Bolt\"
+}";
+
+const ROWS: &[Row] = &[
+    Row {
+        label: "member segment `h.diameter`",
+        source: MEMBER_SOURCE,
+        cursor: Site {
+            marker: "h.diameter",
+            delta: 2,
+            len: 8,
+        },
+        class: Class::MemberSegment,
+        goto: Some(Site {
+            marker: "param diameter : Length = 8mm",
+            delta: 0,
+            len: "param diameter : Length = 8mm".len(),
+        }),
+    },
+    Row {
+        label: "incomplete named argument `Bolt(length: `",
+        source: INCOMPLETE_SOURCE,
+        cursor: Site {
+            marker: "Bolt(length: ",
+            delta: "Bolt(length: ".len(),
+            len: 0,
+        },
+        class: Class::None,
+        goto: None,
+    },
+    Row {
+        label: "lambda param shadowing a top-level fn",
+        source: LAMBDA_SOURCE,
+        cursor: Site {
+            marker: "| area",
+            delta: 2,
+            len: 4,
+        },
+        class: Class::LambdaParam,
+        goto: Some(Site {
+            marker: "|area|",
+            delta: 1,
+            len: 4,
+        }),
+    },
+    Row {
+        label: "declaration name inside a comment",
+        source: COMMENT_SOURCE,
+        cursor: Site {
+            marker: "mentions Bolt",
+            delta: "mentions ".len(),
+            len: 4,
+        },
+        class: Class::Comment,
+        goto: None,
+    },
+    Row {
+        label: "declaration name inside a string literal",
+        source: STRING_SOURCE,
+        cursor: Site {
+            marker: "\"Bolt\"",
+            delta: 1,
+            len: 4,
+        },
+        class: Class::String,
+        goto: None,
+    },
+];
+
+impl Site {
+    fn start(&self, source: &str) -> usize {
+        let at = source
+            .find(self.marker)
+            .unwrap_or_else(|| panic!("marker {:?} not found in {source:?}", self.marker));
+        at + self.delta
+    }
+
+    fn range(&self, source: &str) -> (usize, usize) {
+        let start = self.start(source);
+        (start, start + self.len)
+    }
+}
+
+impl Row {
+    fn parse(&self) -> ParsedModule {
+        reify_compiler::parse_with_stdlib(self.source, ModulePath::single("test"))
+    }
+
+    fn offset(&self) -> usize {
+        self.cursor.start(self.source)
+    }
+}
+
+fn class_of(target: &CursorTarget<'_>) -> Class {
+    match target {
+        CursorTarget::MemberSegment { .. } => Class::MemberSegment,
+        CursorTarget::ValueUse {
+            binding: ValueBinding::Local(binding),
+            ..
+        } if binding.kind == BindingKind::LambdaParam => Class::LambdaParam,
+        CursorTarget::Trivia(Trivia::Comment) => Class::Comment,
+        CursorTarget::Trivia(Trivia::String) => Class::String,
+        CursorTarget::None => Class::None,
+        other => panic!("no agreement-fixture class for {other:?}"),
+    }
+}
+
+#[test]
+fn rows_resolve_to_their_class() {
+    for row in ROWS {
+        let parsed = row.parse();
+        let target = resolve_cursor(&parsed, row.source, row.offset());
+        assert_eq!(class_of(&target), row.class, "{}", row.label);
+    }
+}
+
+#[test]
+fn goto_def_agrees_with_the_cursor_target() {
+    for row in ROWS {
+        let parsed = row.parse();
+        let position = offset_to_position(row.source, row.offset() as u32);
+        let landed = crate::goto_def::compute_goto_definition_with_parsed(
+            &parsed,
+            row.source,
+            &test_uri(),
+            position,
+        )
+        .map(|location| {
+            (
+                position_to_offset(row.source, location.range.start),
+                position_to_offset(row.source, location.range.end),
+            )
+        });
+        let expected = row.goto.as_ref().map(|site| site.range(row.source));
+        assert_eq!(landed, expected, "{}", row.label);
+    }
+}
