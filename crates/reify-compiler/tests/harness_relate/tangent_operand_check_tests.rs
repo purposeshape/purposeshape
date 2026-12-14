@@ -4,9 +4,10 @@
 //! `tangent` is the one relation whose legality is a property of the operand
 //! PAIR, not of either slot alone: `(Axis, Plane)` is a cylinder on a plane,
 //! `(Plane, Plane)` is two planes that never touch. That does not fit
-//! `relation_operand_datum`'s one-`ExpectedDatum`-policed-across-both-slots
-//! table, so tangent gets its own arm in `check_relation_arg_types` emitting a
-//! new `DiagnosticCode::TangentOperandsUnsupported`.
+//! `OperandPolicy::Projected`'s one-`ExpectedDatum`-policed-across-both-slots
+//! shape, so tangent gets its own policy, `OperandPolicy::TangentPair`, whose
+//! arm in `check_relation_arg_types` emits
+//! `DiagnosticCode::TangentOperandsUnsupported`.
 //!
 //! **This gate exists to remove a SILENT no-solve.** Before this task the
 //! residual layer had no tangent arm, so a `tangent(...)` call contributed zero

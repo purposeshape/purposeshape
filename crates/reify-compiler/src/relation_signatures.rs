@@ -1075,9 +1075,10 @@ mod tests {
     }
 
     /// The `offset` row admits arity 3 only (geometric-relations η, task 4387),
-    /// so at arity 2 (the construction-datum form) BOTH `relation_delta_dof` and `relation_delta_dof_kinds` return
-    /// `None` — offset/2 is not a relation and removes no DOF — while at arity 3
-    /// (the DRIVE relation) they return `Some(3)` / `Some((2, 1))`.
+    /// so at arity 2 (the construction-datum form) BOTH `relation_delta_dof` and
+    /// `relation_delta_dof_kinds` return `None` — offset/2 is not a relation and
+    /// removes no DOF — while at arity 3 (the DRIVE relation) they return
+    /// `Some(3)` / `Some((2, 1))`.
     #[test]
     fn relation_delta_dof_offset_is_arity_gated() {
         let two = [arg(Type::Plane), arg(Type::length())];

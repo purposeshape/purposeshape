@@ -323,13 +323,14 @@ fn render_joint(j: &reify_ast::JointDef) -> String {
 /// A relation builtin call (geometric-relations γ, task 4383), rendered as its
 /// ΔDOF contract, e.g. `offset(Plane,Plane,Length) -> Relation removes 3`.
 ///
-/// The gate admits both the pure relation names AND the arity-gated shared
-/// verbs `angle`/`distance`, whose arity-3 DRIVE forms (`distance(a, b, δ)` /
-/// `angle(a, b, θ)`) are relations too. The arg-aware `relation_contract`
-/// returns `None` for the arity-2 DERIVE forms, so those fall through to
-/// [`hover_keyword`], keeping the gate and the contract function in agreement
-/// about what counts as a relation. Scoped to `enclosing` so the operand types
-/// come from the right call site.
+/// The gate admits every relation row name, `angle` and `distance` included,
+/// whose arity-3 DRIVE forms (`distance(a, b, δ)` / `angle(a, b, θ)`) are
+/// relations. The `is_relation_shared_verb` widening keeps that predicate's
+/// pub contract and admits nothing extra today. The strict, arg-aware
+/// `relation_contract` returns `None` for the arity-2 DERIVE forms, so those
+/// fall through to [`hover_keyword`], keeping the gate and the contract
+/// function in agreement about what counts as a relation. Scoped to
+/// `enclosing` so the operand types come from the right call site.
 fn hover_relation_builtin(
     ctx: &AnalysisContext,
     word: &str,

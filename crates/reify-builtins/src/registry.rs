@@ -185,13 +185,12 @@ crate::macros::registry! {
     // ── Relation group ──────────────────────────────────────────────────────
     //
     // The geometric-relation vocabulary. Every row types to `Type::Relation`,
-    // a DOF-removal directive. The arities are the ones reify-compiler's
-    // relation_signatures enforces: `relation_fn_result_type`'s arity-3 gates
-    // for offset, angle and distance (their arity-2 forms are the datum
-    // constructor and the geometry queries, which are NOT these rows), and
-    // `TangentCombo::arity` for tangent's two datums plus one radius per
-    // curved surface. Compiler typing of these names stays in
-    // relation_signatures until S9 λ #8741 rewires it onto these rows. The
+    // a DOF-removal directive. offset, angle and distance take arity 3 only
+    // (their arity-2 forms are the datum constructor and the geometry queries,
+    // which are NOT these rows), and tangent takes its two datums plus one
+    // radius per curved surface (reify-compiler's `TangentCombo::arity`).
+    // reify-compiler's relation_signatures types these calls from these rows
+    // and owns their operand policy (`relation_sig`), introduced by #8741. The
     // owning exhaustive binding of `RelationKind` (I-REG-2) is reify-constraints'
     // `relate_solve::residual_dispatch` (bound by S6 γ #8830).
     // Every arg slot is `Any`: operand policy is not encoded in the row.
