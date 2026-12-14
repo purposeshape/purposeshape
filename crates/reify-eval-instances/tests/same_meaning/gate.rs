@@ -6,8 +6,9 @@ use reify_ir::Value;
 use crate::asked::asked;
 use crate::judge::{Side, broken};
 use crate::laws::{
-    braces_constraint, equal_content, extracted_let, function_call, guard_spelling, member_order,
-    naming_a_value, naming_an_unknown, operand_order, outside_an_instance, quantifier, recursion,
+    added_purpose, braces_constraint, equal_content, extracted_let, function_call, guard_spelling,
+    member_order, naming_a_value, naming_an_unknown, operand_order, outside_an_instance,
+    quantifier, recursion,
 };
 use crate::pair::{Added, Held, LeftOut, Pair};
 use crate::places;
@@ -83,6 +84,11 @@ fn a_recursion_answers_as_its_levels_written_out() {
 #[test]
 fn nothing_outside_an_instance_steers_it() {
     walked(&outside_an_instance::LAW);
+}
+
+#[test]
+fn a_purpose_changes_no_value() {
+    walked(&added_purpose::LAW);
 }
 
 #[test]

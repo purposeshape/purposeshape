@@ -16,11 +16,13 @@
 //! | I10 | a quantifier, or its unrolled form | `quantifier` |
 //! | I11 | a recursion, or its levels written out | `recursion` |
 //! | I12 | nothing outside an instance steers it | `outside_an_instance` |
+//! | I13 | a purpose changes no value | `added_purpose` |
 //! | C2 | a value of equal content made another way | `equal_content` |
 //!
 //! I5, one instance in any role, compares places of one program and counts
 //! body runs, so it is not a pair of programs: `crate::places` walks it.
 
+pub mod added_purpose;
 pub mod braces_constraint;
 pub mod equal_content;
 pub mod extracted_let;
