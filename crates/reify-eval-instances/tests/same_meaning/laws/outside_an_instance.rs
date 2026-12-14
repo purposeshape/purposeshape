@@ -15,7 +15,8 @@
 //! `I` (`b`, the cell reading it, each of `I`'s constraints, its verdict
 //! on arguments, its summary and its problem; for a made instance, the
 //! value holding it and the value opened from it too), and the
-//! container's summary.
+//! container's summary; and that the right program runs no more solve
+//! bodies than the left, since no edit adds an owner of an unknown.
 //!
 //! **Left out.** The outside thing itself, which only the right program
 //! has: its verdict, the sibling's summary or the purpose instance's is
@@ -212,6 +213,7 @@ fn pair(role: Role, edit: Edit, tried: &[Value]) -> Pair {
         .collect();
     held.extend(role.also.iter().map(|also| Held::at(also)));
     held.push(Held::at("Asm/summary"));
+    held.push(Held::NoMoreSolves);
     Pair {
         what: format!(
             "`{}` is {}; {edit:?}: `{}`; tried at {}",
