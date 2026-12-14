@@ -1,3 +1,98 @@
+//! Eval readiness: whether a compiled module's evaluation graph may be handed
+//! to the engine at all.
+//!
+//! The engine asserts, in debug builds, that every value cell in the graph has
+//! a `cell_type` with a runtime `Value` counterpart
+//! (`assert_value_cell_types_representable`); in release the assertion is
+//! elided and eval instead yields a confusing `TypeKindMismatch`/`Undef`.
+//! [`first_unrepresentable_cell`] answers that question before eval, so a
+//! caller can skip `Engine::eval`/`check` and say why instead of crashing.
+//!
+//! The cells it finds are typed by a generic type parameter that no
+//! substitution reached: a declared-only generic structure, an explicit
+//! generic instantiation, or a failed `auto:` resolution over a body that uses
+//! the parameter. The root cause is task #6851's; generic-instantiation task
+//! #9361 rewrites or deletes this predicate.
+//!
+//! Reporting is the caller's: this module only names the offending cell.
+
+use reify_compiler::CompiledModule;
+use reify_core::{Type, ValueCellId};
+
+use crate::def_env::DefEnv;
+use crate::graph::{EvaluationGraph, cell_contributions};
+use crate::is_representable_cell_type;
+
+/// A value cell in a module's evaluation graph whose type has no runtime
+/// `Value`, so the engine must not evaluate that graph.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct UnrepresentableCell {
+    /// The cell's id in the evaluation graph.
+    pub id: ValueCellId,
+    /// The cell's type, which [`is_representable_cell_type`] rejects.
+    pub cell_type: Type,
+}
+
+/// `Some(cell)` when the evaluation graph the engine would build for
+/// `compiled` carries a value cell whose type has no runtime `Value`
+/// counterpart; `None` when that graph is safe to evaluate. `None` is the
+/// only answer that permits `Engine::eval`/`check` on `compiled`.
+///
+/// "First" is first in `EvaluationGraph::value_cells`' iteration order, which
+/// is hash order, not source order: a module with several such cells reports
+/// an arbitrary one of them.
+///
+/// The question is asked of the GRAPH, through the engine's own
+/// `EvaluationGraph::from_env` and its own [`is_representable_cell_type`], so
+/// there is no second notion of "unrepresentable" to drift. Neither cheaper
+/// proxy is equivalent:
+///
+/// - Compile diagnostics are not. A failed `auto:` resolution that leaves the
+///   type parameter unused creates no such cell and evaluates safely, while a
+///   declared-only generic or an explicit instantiation compiles clean and
+///   still carries one.
+/// - A scan of `compiled.templates` is not. A successful instantiation leaves
+///   the generic template carrying its `TypeParam` cell, and only the
+///   monomorph's same-id cell, written later into the graph, makes it safe:
+///   the last writer wins.
+///
+/// The tests in this module pin each of those cases.
+///
+/// # Cost
+///
+/// Two stages, because building the graph is not free. Stage 1 is an
+/// allocation-free scan of the cell types `from_env` folds into the graph
+/// (`cell_contributions::contributed_cell_types`): when all of them are
+/// representable, so is every graph cell, and the answer is `None`. Stage 1
+/// may only prove ABSENCE. A contributed cell can be unrepresentable while the
+/// graph is safe (the successful-instantiation case), so when stage 1 finds a
+/// candidate, stage 2 builds the graph with `from_env` and asks it exactly.
+pub fn first_unrepresentable_cell(compiled: &CompiledModule) -> Option<UnrepresentableCell> {
+    if stage_one_proves_absence(compiled) {
+        return None;
+    }
+    EvaluationGraph::from_env(engine_env(compiled))
+        .value_cells
+        .iter()
+        .find(|(_, node)| !is_representable_cell_type(&node.cell_type))
+        .map(|(id, node)| UnrepresentableCell {
+            id: id.clone(),
+            cell_type: node.cell_type.clone(),
+        })
+}
+
+/// Stage 1 of [`first_unrepresentable_cell`]: `true` only when every cell
+/// type `from_env` would insert into the graph is representable.
+fn stage_one_proves_absence(compiled: &CompiledModule) -> bool {
+    cell_contributions::contributed_cell_types(engine_env(compiled)).all(is_representable_cell_type)
+}
+
+/// The definition environment the engine builds `compiled`'s graph in: its own
+/// templates over the stdlib.
+fn engine_env(compiled: &CompiledModule) -> DefEnv<'_> {
+    DefEnv::of_module(compiled, reify_compiler::stdlib_loader::load_stdlib())
+}
+
 #[cfg(test)]
 mod tests {
     use reify_compiler::CompiledModule;
@@ -113,8 +208,11 @@ structure def Assembly { sub b = Bearing<GasketSeal>() }
 
     fn assert_auto_resolution_failed(compiled: &CompiledModule, what: &str) {
         assert!(
-            compiled.diagnostics.iter().any(|d| d.severity == Severity::Error
-                && d.code == Some(DiagnosticCode::AutoTypeParamNoCandidate)),
+            compiled
+                .diagnostics
+                .iter()
+                .any(|d| d.severity == Severity::Error
+                    && d.code == Some(DiagnosticCode::AutoTypeParamNoCandidate)),
             "anti-vacuity: the real checker must fail `auto:` resolution on \
              {what} with an Error-severity AutoTypeParamNoCandidate; that \
              failure is what leaves `T` unsubstituted. diagnostics: {:#?}",
@@ -261,7 +359,10 @@ structure def Assembly { sub b = Bearing<GasketSeal>() }
         );
 
         let explicit = compile(EXPLICIT_INSTANTIATION_SRC);
-        assert_no_errors(&explicit, "the explicit `Bearing<GasketSeal>()` instantiation");
+        assert_no_errors(
+            &explicit,
+            "the explicit `Bearing<GasketSeal>()` instantiation",
+        );
         assert!(
             fires(&explicit),
             "an EXPLICIT `Bearing<GasketSeal>()` instantiation leaves its \

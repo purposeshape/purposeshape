@@ -97,6 +97,7 @@ pub use engine_eval::ASSERT_MSG_PREFIX;
 #[doc(hidden)]
 pub use engine_eval::is_representable_cell_type;
 mod eval_readiness;
+pub use eval_readiness::{UnrepresentableCell, first_unrepresentable_cell};
 // Task 5791 (PRD docs/prds/v0_6/dimension-checked-readers.md §3 Leg A):
 // `arg_acceptance` was RELOCATED to `crates/reify-ir/src/arg_acceptance.rs`
 // so `reify-stdlib` — which cannot depend on `reify-eval` — shares the same
