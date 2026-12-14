@@ -1,0 +1,8 @@
+module libc
+
+pub constraint def Bogus {
+    param v: Length
+    v > nosuchfn(1nosuchunit)
+}
+
+structure def Unused { param w : Length = 1mm }

@@ -26,7 +26,7 @@
 # the sanctioned way, when the `Option<Ordering>` being defaulted comes from
 # `find`/`max_by`/`min_by` instead of from `partial_cmp`:
 #     .map(|(x, y)| x.total_cmp(y)).find(|o| !o.is_eq()).unwrap_or(Equal)
-# Live instances: `impl Ord for SampledField` in crates/reify-ir/src/value.rs
+# Live instances: `impl Ord for SampledField` in crates/reify-ir/src/value/sampled_field.rs
 # (two — the nested `cmp_floats` helper and the `axis_grids` leg), both
 # OUTSIDE the covered scope below, so the gate is green on the real tree.
 #

@@ -1,0 +1,8 @@
+module tparam
+
+enum Grade { Soft, Hard }
+
+pub trait Graded {
+    param g : Grade = Grade.Hard
+    let code = match g { Soft => 1.0, Hard => 2.0 }
+}

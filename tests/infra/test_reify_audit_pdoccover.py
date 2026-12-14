@@ -26,7 +26,7 @@ AND a finding of the expected `kind` whose `detail` opens with the name: an
 exit code alone is satisfied by any failure. The findings array is read with
 scripts/reify_audit_findings.py's parse_findings. Chunk prose in omission
 cases avoids `ident(` shapes, since the fixture's only oracle source is
-units.rs.
+builtin_families.rs.
 """
 
 import os
@@ -55,7 +55,7 @@ BIN_MAY_BE_STALE = _required_env("REIFY_PDOCCOVER_BIN_MAY_BE_STALE") == "1"
 
 GIT_ENV = {k: v for k, v in os.environ.items() if k not in SCRUB_VARS}
 
-UNITS = "crates/reify-compiler/src/units.rs"
+CENSUS = "crates/reify-compiler/src/builtin_families.rs"
 CHUNK = "crates/reify-mcp/src/tools/chunks/stdlib.md"
 BASELINE = "crates/reify-audit/pdoccover-baseline.txt"
 GHOST_ROW = f"{CHUNK}:ghost_op"
@@ -142,12 +142,12 @@ class GateCase(unittest.TestCase):
 class StalenessStable(GateCase):
 
     def test_an_undocumented_registry_name_reds_the_gate(self):
-        self.stage({UNITS: registry("lonely_op"), CHUNK: DOCUMENTED_CHUNK})
+        self.stage({CENSUS: registry("lonely_op"), CHUNK: DOCUMENTED_CHUNK})
         self.assert_gate_reds(1, "undocumented-name", "lonely_op")
 
     def test_a_bare_row_absorbs_its_omission(self):
         self.stage({
-            UNITS: registry("lonely_op"),
+            CENSUS: registry("lonely_op"),
             CHUNK: DOCUMENTED_CHUNK,
             BASELINE: "lonely_op\n",
         })
@@ -155,14 +155,14 @@ class StalenessStable(GateCase):
 
     def test_a_bare_row_for_a_documented_name_is_stale(self):
         self.stage({
-            UNITS: registry("documented_op"),
+            CENSUS: registry("documented_op"),
             CHUNK: DOCUMENTED_CHUNK,
             BASELINE: "documented_op\n",
         })
         self.assert_gate_reds(1, "stale-baseline-entry", "documented_op")
 
     def test_a_fabricated_chunk_claim_reds_the_gate(self):
-        self.stage({UNITS: registry("documented_op"), CHUNK: GHOST_CHUNK})
+        self.stage({CENSUS: registry("documented_op"), CHUNK: GHOST_CHUNK})
         self.assert_gate_reds(1, "fabricated-name", "ghost_op")
 
 
@@ -172,7 +172,7 @@ class LedgerGrammar(GateCase):
 
     def test_a_path_name_row_absorbs_its_fabrication(self):
         self.stage({
-            UNITS: registry("documented_op"),
+            CENSUS: registry("documented_op"),
             CHUNK: GHOST_CHUNK,
             BASELINE: f"{GHOST_ROW}\n",
         })
@@ -180,7 +180,7 @@ class LedgerGrammar(GateCase):
 
     def test_a_path_name_row_whose_mention_is_gone_is_stale(self):
         self.stage({
-            UNITS: registry("documented_op"),
+            CENSUS: registry("documented_op"),
             CHUNK: DOCUMENTED_CHUNK,
             BASELINE: f"{GHOST_ROW}\n",
         })
@@ -188,7 +188,7 @@ class LedgerGrammar(GateCase):
 
     def test_a_bare_row_for_an_undeclared_name_is_stale(self):
         self.stage({
-            UNITS: registry("documented_op"),
+            CENSUS: registry("documented_op"),
             CHUNK: DOCUMENTED_CHUNK,
             BASELINE: "vanished_op\n",
         })

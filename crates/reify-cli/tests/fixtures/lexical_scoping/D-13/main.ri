@@ -1,0 +1,12 @@
+module main
+import lib
+
+fn helper(x: Real) -> Real { x * 1000.0 }
+
+structure def Pad : Graded { }
+structure def Entry {
+    sub pad = Pad()
+    let flu = pad.lu
+    let fla = pad.la
+    let ff = pad.(Graded::f)()
+}

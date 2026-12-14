@@ -79,6 +79,7 @@ requires a census row in the same change.**
 | `dimensionless_scalar()` reintroduction | PDSSENTINEL | shipped |
 | layer-rule imports | PLAYER retired; crate layering is gated on declared Cargo edges by `scripts/assert-crate-dag.sh` and `scripts/assert-crate-strata.py` (`docs/notes/jcodemunch-player-determination.md`) | retired (task 6116) |
 | intra-crate module import cycles | module_scc_ratchet (INV-ARCH-1; reify-compiler excluded until S7 κ) | shipped |
+| tracked integration-test files are cargo test targets (INV-TEST-1) | `scripts/harness_layout.py check` (registered, test-entry-shape) via `tests/infra/test_harness_layout.sh` at every tier, plus the task-tier selector; the standalone set's growth held by the `check-registration` planner step | shipped (registration half); member half chartered (#9404) |
 | code-less `Diagnostic::error`/`warning` sites | PDIAG | shipped |
 | PRD terminal-status markers | PPRDSTATUS (#6346) | chartered |
 | old-core hold edge on tasks listing held files; holder state | POLDCORE | shipped |
@@ -90,6 +91,7 @@ requires a census row in the same change.**
 | the waiting entries of the instances-on-the-core corpus and its needs vocabulary (`crates/reify-eval-instances/tests/corpus/`) | the corpus validity test (`crates/reify-eval-instances/tests/corpus_runner/validity.rs`): a word outside the vocabulary is refused, and the waiting entries counted under every owner of an unbuilt word must equal `waiting.toml` | shipped |
 | lowering dispatch tables / MemberListSpec member sets (crates/reify-syntax/src/ts_parser/member_list.rs) | grammar_contract_tests (ε #9348) | convention-only until ε |
 | check-surface constructs S12 retires or freezes: prose verdict-grammar producers and the LSP's rebuilt-message skip-set, `realization_belongs_to`, guard-branch `Bool` arms, inline trait/template registry inserts, the GUI's free-string diagnostic codes, `"DFMSeverity"` recognition | `tests/infra/test_check_surface_ratchets.py` (rows C3, C4, C5, C8, C9, C11, C13 of `check-surface-subject-and-measurement-context.md` §8; red above a row's baseline, STALE below; C3 and C4 frozen with no lowering leaf) | shipped |
+| the known-failures baseline of the cross-module lexical-scoping cells (`crates/reify-cli/tests/fixtures/lexical_scoping/known_failures.toml`; `docs/prds/v0_6/cross-module-lexical-scoping.md` §7) | the cell harness member `crates/reify-cli/tests/harness_cli/cli_lexical_scoping_cells.rs`: a baselined cell that meets its expectation, or an unbaselined cell that misses it, fails the member naming the row; a row's owner must be a `#NNNN` task number and a row may not name a control; whether the owner is live is convention-only | shipped; owner liveness unenforced |
 
 ## INV-SF-1 `undef-has-provenance`
 

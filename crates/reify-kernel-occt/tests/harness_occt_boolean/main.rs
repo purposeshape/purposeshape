@@ -1,5 +1,6 @@
 //! Harness layout, membership and placement: docs/contributor/harness-layout-contract.md.
 
+mod boolean_normalization_operand_isolation;
 mod boolean_op_history_integration;
 mod boolean_parallel_determinism;
 mod boolean_single_build_guard;

@@ -12,7 +12,7 @@ use reify_eval_core::{InputKey, Step};
 use reify_eval_source::UnitId;
 
 use crate::auto_sites::AutosAt;
-use crate::declarations::{CellSource, ConstraintSource};
+use crate::declarations::{CellSource, ConstraintSource, OwnDefault};
 use crate::step_map;
 use crate::unit_key;
 
@@ -53,15 +53,25 @@ impl TableSite<'_> {
     /// Given `autos_at` in braces, where reify-eval-source's `auto_anchors`
     /// anchors no constructor `auto`.
     pub(crate) fn cell(&self, unit: UnitId, autos_at: Option<AutosAt>) -> CellSource {
+        CellSource::Own(vec![self.own_default(unit, autos_at)])
+    }
+
+    /// The own default of a cell one declaration of whose name has the
+    /// table's unit `unit`, read as [`TableSite::cell`] reads it.
+    ///
+    /// # Panics
+    ///
+    /// As [`TableSite::cell`] says.
+    pub(crate) fn own_default(&self, unit: UnitId, autos_at: Option<AutosAt>) -> OwnDefault {
         let unit = self.unit(unit);
         match self {
-            TableSite::Definition(_) => CellSource::Own { unit, autos_at },
+            TableSite::Definition(_) => OwnDefault::InDefinition { unit, autos_at },
             TableSite::Braces { .. } => {
                 assert!(
                     autos_at.is_none(),
                     "a braces table anchors no constructor `auto`"
                 );
-                CellSource::Braces { unit }
+                OwnDefault::InBraces { unit }
             }
         }
     }
@@ -80,6 +90,14 @@ impl TableSite<'_> {
         match self {
             TableSite::Definition(_) => step_map::guard(k),
             TableSite::Braces { .. } => step_map::braces_guard(k),
+        }
+    }
+
+    /// The step of the connector of the table's connect `k`.
+    pub(crate) fn connect_step(&self, k: u64) -> Step {
+        match self {
+            TableSite::Definition(_) => step_map::connect(k),
+            TableSite::Braces { .. } => step_map::braces_connect(k),
         }
     }
 }

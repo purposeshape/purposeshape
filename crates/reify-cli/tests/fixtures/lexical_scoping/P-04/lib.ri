@@ -1,0 +1,5 @@
+module lib
+
+structure def InternalJig { param w : Real = 1.0 }
+trait Hidden { param h : Real }
+pub structure def Open { param o : Real = 2.0 }

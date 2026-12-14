@@ -7,11 +7,9 @@
 # failed generate or a failed attestation leaves behind, and that every file it
 # writes stays untracked and ignored.
 #
-# Most cases drive the real script in a mktemp fixture (mk_ts_generate_fixture).
-# Two act on this lane's own tree: test_generate_script_fails_without_grammar
-# moves the tracked grammar.js aside and test_generate_script_succeeds_normally
-# regenerates src/, which is why this member runs intra-run-serial. The case
-# runner is tree_sitter_test_lib.sh's.
+# Every case drives the real script in a mktemp fixture (mk_ts_generate_fixture)
+# or reads this lane's git index and .gitignore; none acts on the lane's tree.
+# The case runner is tree_sitter_test_lib.sh's.
 #
 set -euo pipefail
 
@@ -114,42 +112,37 @@ test_generate_script_exists_and_executable() {
 }
 
 test_generate_script_fails_without_grammar() {
-    # Negative case: tree-sitter-generate.sh must exit non-zero when grammar.js
-    # is missing.
-    local grammar="$TS_DIR/grammar.js"
+    # Negative case: tree-sitter-generate.sh must exit non-zero, naming the
+    # missing grammar.js, when the tree it resolves has none. The diagnostic
+    # naming the fixture's path is what shows the run targeted the fixture.
+    local fix
+    fix=$(mktemp -d) || return 1
+    CLEANUP_ACTIONS+=("rm -rf '$fix'")
+    mk_ts_generate_fixture "$fix" || return 1
+    rm "$fix/tree-sitter-reify/grammar.js" || return 1
 
-    # The backup lives OUTSIDE the tracked source tree. grammar.js is TRACKED
-    # (unlike the gitignored src/parser.c), so with an in-tree backup, while
-    # this case ran `git status --short` reported BOTH ` D
-    # tree-sitter-reify/grammar.js` — a tracked-file deletion — and an untracked
-    # tree-sitter-reify/grammar.js.bak (`git check-ignore` exits 1 on it; the
-    # .gitignore covers src/parser.c and *.o, not *.bak). The lane cleanliness
-    # guards, the lane audit and scripts/land.sh all read that as a dirty worktree.
-    local bakdir backup
-    bakdir=$(mktemp -d) || return 1
-    backup="$bakdir/grammar.js.orig"
-    # Registered BEFORE the move, so an interrupt in the gap cannot leave the tree
-    # with grammar.js gone and no registered restore; the file at risk is
-    # tracked. Restore is registered AHEAD of the `rm -rf` since cleanup replays
-    # in insertion order. `mv -f` is atomic and self-consuming.
-    CLEANUP_ACTIONS+=("mv -f '$backup' '$grammar'")
-    CLEANUP_ACTIONS+=("rm -rf '$bakdir'")
-    # `|| return 1`: errexit is off inside a case (ts_case runs it under `||`), so
-    # an unchecked mv would fail silently and the assertion below would then be
-    # checking the script against a grammar.js that is still present.
-    mv "$grammar" "$backup" || return 1
-
-    assert "the generate script fails without grammar.js" ts_fails "$GENERATE_SCRIPT"
+    local out rc=0
+    out=$(bash "$fix/scripts/tree-sitter-generate.sh" 2>&1) || rc=$?
+    assert "the generate script fails without grammar.js" test "$rc" -ne 0
+    assert "the failure names the fixture's missing grammar.js" \
+        ts_text_has "$out" "$fix/tree-sitter-reify/grammar.js"
 }
 
 test_generate_script_succeeds_normally() {
-    # Positive baseline: tree-sitter-generate.sh succeeds on this lane's tree with
-    # grammar.js present, producing every grammar output.
+    # Positive baseline: tree-sitter-generate.sh, run as callers run it (no
+    # --force), succeeds on a fixture with grammar.js present, producing every
+    # grammar output.
     require_tree_sitter_cli || return 0
-    assert "the generate script succeeds with grammar.js present" "$GENERATE_SCRIPT"
+
+    local fix
+    fix=$(mktemp -d) || return 1
+    CLEANUP_ACTIONS+=("rm -rf '$fix'")
+    mk_ts_generate_fixture "$fix" || return 1
+    assert "the generate script succeeds with grammar.js present" \
+        bash "$fix/scripts/tree-sitter-generate.sh"
     local rel
     for rel in "${TS_GRAMMAR_OUTPUTS[@]}"; do
-        assert "the generate script wrote $rel" test -f "$REPO_ROOT/$rel"
+        assert "the generate script wrote $rel" test -f "$fix/$rel"
     done
 }
 

@@ -16,6 +16,7 @@ use crate::member_cell_decls::{
     fixup_option_none_for_param, priv_flag_to_visibility, resolve_auto_let_cell_type,
 };
 use crate::scope::CompilationScope;
+use crate::sketch_unsupported;
 use crate::type_resolution::{TypeAliasRegistry, resolve_type_expr_with_aliases};
 use crate::types::{
     CompiledConstraint, CompiledGuardedGroup, GuardedDeclArm, ValueCellDecl, ValueCellKind,
@@ -426,9 +427,7 @@ pub(crate) fn compile_guarded_members(
             // a SEPARATE member loop from entity.rs, so it rejects the block
             // itself — see `sketch_unsupported`.
             reify_ast::MemberDecl::Sketch(sketch) => {
-                diagnostics.push(crate::compile_builder::sketch_unsupported::diagnostic(
-                    sketch.span,
-                ));
+                diagnostics.push(sketch_unsupported::diagnostic(sketch.span));
             }
             reify_ast::MemberDecl::Param(param) => {
                 let id = ValueCellId::new(entity_name, &param.name);

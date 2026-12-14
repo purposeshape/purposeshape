@@ -856,8 +856,10 @@ runs every adopting member with an empty `CARGO_HOME` and
 | `test_release_mode_in_test_command.sh` | Tests dark-factory-orchestrator.yaml runs cargo test --release for release-only tests |
 | `test_run_all.sh` | Tests this `run_all.sh` discovery runner |
 | `test_setup_worktree_debug_port.sh` | Tests `allocate_free_port()` and `scripts/setup-worktree-debug-port.sh` |
-| `test_sync_comments_grep.sh` | Tests sync_comments grep pattern correctness |
-| `test_test_helpers.sh` | Tests the `test_helpers.sh` shared library |
+| `test_sync_comments_grep.sh` | Tests `sync_ref_helpers.sh`'s fn-existence regex and the POSIX portability of both scripts' grep calls (Sections 1-2), and `tests/sync_comments_test.sh`'s `extract_fn`, its guards and its end-to-end run on fixture trees (Sections 3-4) |
+| `test_sync_ref_helpers.sh` | Tests `sync_ref_helpers.sh`: `assert_sync_ref_exists`'s verdicts on fixture SYNC comments, and that a failed source leaves the caller's shell alive |
+| `test_test_helpers.sh` | Tests `test_helpers.sh`'s `assert()`, `test_summary()` and infrastructure verdict helpers |
+| `test_test_helpers_warm_lane.sh` | Tests `test_helpers.sh`'s warm-lane isolation facility: `init_isolated_lane_root` / `make_isolated_lane`, the shared-trash recorder and checker, and the litter guard with its liveness control |
 | `tree_sitter_test_lib.sh` | Shared library of the tree-sitter members: the `ts_case` / `ts_run_cases` runner (per-case cleanup, the #10144 build-input mtime guard, stop at the first INFRA case) and `run_guarded_cargo_check` |
 | `test_tree_sitter_test_lib.sh` | Tests `tree_sitter_test_lib.sh`'s runner, guard and cargo adapter |
 | `test_tree_sitter_test_lib.py` | Its stdlib-unittest body |

@@ -5,7 +5,9 @@ use reify_core::Type;
 // that this resolver and `reify_expr::find_matching_compiled_function` share
 // ONE definition rather than a hand-synced mirror pair. See
 // `reify_core::overload`'s module doc for the normative tier contract.
-use reify_core::overload::{slot_matches_head_tier, slot_matches_wildcard_tier};
+use reify_core::overload::{
+    slot_matches_exact_tier, slot_matches_head_tier, slot_matches_wildcard_tier,
+};
 use reify_ir::{CompiledExpr, CompiledFunction};
 
 /// Result of attempting to resolve a function call against user-defined functions.
@@ -30,10 +32,10 @@ pub(crate) enum OverloadResolution<'a> {
 /// `f(Int)` and `f(Real)` are treated as distinct overloads.
 ///
 /// When both a concrete and a trait-object overload would match (the wildcard
-/// relaxation makes the trait param accept a concrete arg), exact full-equality
-/// matches win: the wildcard matches are discarded before Resolved/Ambiguous
-/// classification so a concrete arg resolves to its concrete overload rather
-/// than being reported as ambiguous.
+/// relaxation makes the trait param accept a concrete arg), exact-tier matches
+/// (every slot passes `slot_matches_exact_tier`) win: the wildcard matches are
+/// discarded before Resolved/Ambiguous classification so a concrete arg
+/// resolves to its concrete overload rather than being reported as ambiguous.
 pub(crate) fn resolve_function_overload<'a>(
     name: &str,
     arg_types: &[Type],
@@ -71,7 +73,8 @@ pub(crate) fn resolve_function_overload<'a>(
         .collect();
 
     // Tie-break: prefer candidates that match ALL params by *exact* equality
-    // (no wildcard relaxation) over trait-carrying wildcard matches. Without
+    // (tier 1, `slot_matches_exact_tier`: an R1 placeholder slot is an
+    // unknown, no other relaxation) over trait-carrying wildcard matches. Without
     // this, a function with both a trait-object overload and a concrete
     // overload — e.g. `couple(DrivingJoint)` + `couple(Real)` — would treat a
     // concrete arg like `couple(2.0)` as matching BOTH (the trait param acts as
@@ -82,10 +85,13 @@ pub(crate) fn resolve_function_overload<'a>(
         .iter()
         .copied()
         .filter(|f| {
+            let is_generic = !f.type_params.is_empty();
             f.params
                 .iter()
                 .zip(arg_types.iter())
-                .all(|((_, param_ty), arg_ty)| param_ty == arg_ty)
+                .all(|((_, param_ty), arg_ty)| {
+                    slot_matches_exact_tier(param_ty, arg_ty, is_generic)
+                })
         })
         .collect();
 
@@ -200,8 +206,8 @@ pub(crate) fn provided_prefix_admits_padding(cand: &CompiledFunction, arg_types:
 /// If exactly one such candidate exists, returns it together with the cloned default
 /// `CompiledExpr`s for the trailing params. When multiple candidates are satisfiable,
 /// uses specificity scoring to break the tie: counts the provided-prefix params where
-/// `param_ty == arg_ty` (strict equality, same predicate as
-/// `resolve_function_overload`'s exact-match tie-break) and selects the candidate
+/// `slot_matches_exact_tier(param_ty, arg_ty, is_generic)` (tier 1, the same
+/// predicate as `resolve_function_overload`'s exact-match tie-break) and selects the candidate
 /// with the strictly-greatest count; on an equal-count tie returns `None` (genuine
 /// ambiguity → caller's NoMatch, preserving today's ambiguity-as-NoMatch UX).
 /// Returns `None` when zero candidates are satisfiable (caller falls through to the
@@ -252,10 +258,10 @@ pub(crate) fn try_default_padding<'a>(
         _ => {
             // Multiple candidates pass the wildcard prefix — use specificity
             // scoring to break the tie.  Score each candidate by counting the
-            // provided-prefix params where `param_ty == arg_ty` (strict
-            // equality, the same predicate as `resolve_function_overload`'s
-            // exact-match tie-break, NOT the wildcard-relaxed satisfiability
-            // predicate).  Select the candidate with the strictly-greatest
+            // provided-prefix params where `slot_matches_exact_tier(param_ty,
+            // arg_ty, is_generic)` holds (tier 1, the same predicate as
+            // `resolve_function_overload`'s exact-match tie-break, NOT the
+            // wildcard-relaxed satisfiability predicate).  Select the candidate with the strictly-greatest
             // count; on an equal-count tie (including the degenerate
             // all-wildcard score-0 case) return None and let the caller fall
             // through to its generic NoMatch error.
@@ -276,10 +282,13 @@ pub(crate) fn try_default_padding<'a>(
             let scored: Vec<(usize, (&CompiledFunction, Vec<CompiledExpr>))> = satisfiable
                 .into_iter()
                 .map(|(cand, defaults)| {
+                    let is_generic = !cand.type_params.is_empty();
                     let score = cand.params[..provided]
                         .iter()
                         .zip(arg_types[..provided].iter())
-                        .map(|((_, param_ty), arg_ty)| usize::from(param_ty == arg_ty))
+                        .map(|((_, param_ty), arg_ty)| {
+                            usize::from(slot_matches_exact_tier(param_ty, arg_ty, is_generic))
+                        })
                         .sum::<usize>();
                     (score, (cand, defaults))
                 })

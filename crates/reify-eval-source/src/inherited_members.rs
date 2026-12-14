@@ -57,8 +57,7 @@ pub(crate) fn inherited_members<'p, 'm>(
 
 /// Whether `definition`, declared in `module` and written to conform to the
 /// traits `bounds` names there, conforms to the trait `wanted`: one of them,
-/// or one they refine, directly or through other traits. A bound naming no
-/// trait is reported where the definition's members are lowered, not here.
+/// or one they refine, directly or through other traits.
 pub(crate) fn conforms_to<'p, 'm>(
     definition: &DefinitionName,
     bounds: &[String],
@@ -66,6 +65,20 @@ pub(crate) fn conforms_to<'p, 'm>(
     modules: &ModuleSet<'p, 'm>,
     wanted: &DefinitionName,
 ) -> bool {
+    conformed_traits(definition, bounds, module, modules).contains(wanted)
+}
+
+/// The traits `definition`, declared in `module` and written to conform to
+/// the traits `bounds` names there, conforms to: each of them and each trait
+/// they refine, directly or through other traits, in walk order. A bound
+/// naming no trait is reported where the definition's members are lowered,
+/// not here.
+pub(crate) fn conformed_traits<'p, 'm>(
+    definition: &DefinitionName,
+    bounds: &[String],
+    module: &'p ModuleContext<'m>,
+    modules: &ModuleSet<'p, 'm>,
+) -> Vec<DefinitionName> {
     let mut reported_elsewhere = Vec::new();
     let mut walk = Walk {
         definition,
@@ -78,7 +91,7 @@ pub(crate) fn conforms_to<'p, 'm>(
     for bound in bounds {
         walk.visit(module, bound, SourceSpan::empty(0));
     }
-    walk.visited.contains(wanted)
+    walk.visited
 }
 
 /// `members` with each cell a different trait already declared alike folded

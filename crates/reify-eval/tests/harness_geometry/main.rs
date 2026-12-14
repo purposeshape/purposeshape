@@ -4,6 +4,7 @@ mod box_positional_axes_e2e;
 mod dimensionless_sub_pose_diagnostic_e2e;
 mod direction_pattern_primitive_forms_e2e;
 mod direction_typing_boundary_e2e;
+mod draft_e2e;
 mod edge_class_selector_eval;
 mod edge_class_selectors;
 mod edge_class_selectors_e2e;

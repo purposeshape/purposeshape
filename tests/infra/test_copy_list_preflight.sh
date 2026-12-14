@@ -176,7 +176,7 @@ assert "closure walk terminates despite libd->liba back-edge (cycle-safety)" \
 echo ""
 echo "--- derive_source_closure: REAL closure non-vacuity (live \$REPO_ROOT/scripts) ---"
 # verify_sandbox_inventory walks the closure of each *.sh `verify.py
-# --print-gates` lists; scripts/verify.sh is the two-line shim and sources
+# --print-gates` lists; scripts/verify.sh is the exec shim and sources
 # nothing since the cutover (S18 ζ, task 9112), so the live entries here are two
 # listed libs with a real chain. Non-vacuity discriminator: lib_event_log.sh is
 # reached ONLY transitively (lib_test_semaphore.sh -> lib_slot_acquire.sh ->

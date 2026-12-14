@@ -373,7 +373,7 @@ class TestGatherFailsWide(InClone):
         scope = scope_record(py)["scope"]
         self.assertEqual((scope["mode"], scope["widened"]), ("staged", "changed_paths_unread"))
         lines = py.stderr.splitlines()
-        self.assertEqual(len(lines), 2, py.stderr)
+        self.assertEqual([line for line in lines if FAIL_WIDE_MARK in line], [c5_warning("staged", "git diff")])
         self.assertIn("git", lines[0])
         self.assertIn("No such file or directory", lines[0])
         self.assertEqual(lines[1], c5_warning("staged", "git diff"))

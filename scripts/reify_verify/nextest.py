@@ -21,12 +21,12 @@ from reify_verify import bashcall, knobs
 from reify_verify.bashcall import ScriptCall
 from reify_verify.diagnostics import ERROR
 from reify_verify.gatepaths import CrateGuard
+from reify_verify.phase import Phase
 from reify_verify.plan import (
     CONFIRM_RECORDER,
     ConfirmRecorded,
     NextestFlags,
     NextestRun,
-    Phase,
     Refused,
     Selector,
     SlotFdClosed,

@@ -9,8 +9,9 @@ use reify_core::{
     PathStep, Severity, Type,
 };
 use reify_eval_source::{
-    ArgumentScope, CollectionMember, DeclaredType, Guard, Member, MemberKind, MemberOrigin,
-    MemberTable, ReferenceRoot, SourceOutput, UnlistedUnknown, Visibility, compile_entry,
+    ArgumentScope, BranchCondition, CollectionMember, DeclaredType, Guard, Member, MemberKind,
+    MemberOrigin, MemberTable, ReferenceRoot, SourceOutput, UnlistedUnknown, Visibility,
+    compile_entry,
 };
 
 fn name(text: &str) -> PathName {
@@ -177,12 +178,9 @@ fn every_member_form_is_in_the_table_with_its_kind() {
         "a guarded group holds its then- and else-members as two branches"
     );
     assert_eq!(
-        [
-            group.branch_is_alternative(0),
-            group.branch_is_alternative(1)
-        ],
-        [false, true],
-        "a guarded group's else branch is an alternative, and its then-branch is not"
+        [group.branch_condition(0), group.branch_condition(1)],
+        [BranchCondition::GuardTrue, BranchCondition::GuardFalse],
+        "a guarded group's then-branch is under its guard true, and its else branch under it false"
     );
 
     let matched = forms
@@ -198,9 +196,13 @@ fn every_member_form_is_in_the_table_with_its_kind() {
         ],
         "a match group holds one branch per arm"
     );
-    assert!(
-        (0..arms.len()).all(|arm| matched.branch_is_alternative(arm)),
-        "every arm of a match is an alternative"
+    assert_eq!(
+        [matched.branch_condition(0), matched.branch_condition(1)],
+        [
+            BranchCondition::GuardIsOneOf(vec![name("A")]),
+            BranchCondition::GuardIsOneOf(vec![name("B")]),
+        ],
+        "each arm of a match is under the discriminant being one of that arm's variants"
     );
 
     for leaf in ["inlet", "profile", "p", "ks"] {
@@ -1090,6 +1092,17 @@ structure def Case {
     let k = 5mm where on
     sub p : Plate { where thin { constraint t > 1mm }  t = 6mm where on }
 }
+enum Tip { Flat, Round, Sharp }
+structure def Probe {
+    param on : Bool = true
+    param tip : Tip = Tip.Flat
+    let r = 1mm where on
+    match tip {
+        Flat => sub head : Fan,
+        Round | Sharp => sub head : Plate
+    }
+    where on { let s = 2mm }
+}
 "#;
 
 /// The one guarded group among `table`'s members.
@@ -1140,18 +1153,20 @@ fn every_guard_is_numbered_in_table_order_with_its_unit() {
         .expect("the inner block holds its constraint");
     assert!(constraint.unit.is_some(), "{constraint:#?}");
 
-    assert_eq!(
-        member(otherwise, "b").unit,
-        None,
-        "an else-branch member is θ₂'s and has no unit"
+    assert!(
+        member(otherwise, "b").unit.is_some(),
+        "an else-branch member has its units"
     );
     let inner_else = group(otherwise);
     assert_eq!(
         numbered(inner_else.guard),
-        Some((4, false)),
-        "a guard in an else branch is numbered and has no unit"
+        Some((4, true)),
+        "a guard in an else branch is numbered and has its unit"
     );
-    assert_eq!(member(&inner_else.branches[0], "c").unit, None);
+    assert!(
+        member(&inner_else.branches[0], "c").unit.is_some(),
+        "a member of a block nested in an else branch has its units"
+    );
 
     assert_eq!(numbered(member(case, "k").guard), Some((5, true)));
 
@@ -1165,6 +1180,45 @@ fn every_guard_is_numbered_in_table_order_with_its_unit() {
         numbered(t.guard),
         Some((1, true)),
         "the braces' `where thin` block is braces guard 0: one sequence in source order"
+    );
+
+    let probe = table(&output, "Probe");
+    assert_eq!(numbered(member(probe, "r").guard), Some((0, true)));
+    let matched = probe
+        .iter()
+        .find(|m| m.kind == MemberKind::MatchGroup)
+        .expect("the match group is listed");
+    assert_eq!(
+        numbered(matched.guard),
+        Some((1, true)),
+        "a declaration-level match's guard is its discriminant, numbered pre-order after the guards before it"
+    );
+    assert_eq!(
+        (0..matched.branches.len())
+            .map(|arm| matched.branch_condition(arm))
+            .collect::<Vec<_>>(),
+        vec![
+            BranchCondition::GuardIsOneOf(vec![name("Flat")]),
+            BranchCondition::GuardIsOneOf(vec![name("Round"), name("Sharp")]),
+        ],
+        "an `A | B` arm is under the discriminant being either"
+    );
+    for arm in &matched.branches {
+        let head = member(arm, "head");
+        assert_eq!(
+            (head.kind, head.guard),
+            (MemberKind::Sub, None),
+            "an arm writes a sub with no guard of its own"
+        );
+    }
+    assert_eq!(
+        numbered(group(probe).guard),
+        Some((2, true)),
+        "a `where` written after the match is numbered after the match's guard"
+    );
+    assert!(
+        member(&group(probe).branches[0], "s").unit.is_some(),
+        "the later block's member has its units"
     );
 }
 

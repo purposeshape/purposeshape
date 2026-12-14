@@ -10,18 +10,22 @@ use crate::content::Content;
 use crate::key::{Chain, Key, Passed};
 use crate::kind_id::KindId;
 use crate::outcome::{Erased, Outcome};
+use crate::previous::KeptState;
 use crate::produced::Claim;
 use crate::rested_on::RestedOn;
 use crate::wanted::Wanted;
 
 /// A result as the store holds it: the kind that produced it, its outcome,
-/// its content and what its body claimed of it.
+/// its content, what its body claimed of it and the state its run kept
+/// beside it (contract 5.7), which is not part of its content and goes
+/// with it.
 #[derive(Clone)]
 pub struct StoredResult {
     pub(crate) kind: KindId,
     pub(crate) outcome: Outcome<Erased>,
     pub(crate) content: Content,
     pub(crate) claim: Claim,
+    pub(crate) kept: Option<KeptState>,
 }
 
 impl StoredResult {
