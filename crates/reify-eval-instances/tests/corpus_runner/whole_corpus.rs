@@ -141,3 +141,81 @@ fn each_plan_sees_exactly_its_own_disputes_by_entry_and_escalation() {
         );
     }
 }
+
+/// The text of a `built.toml` listing `words`, sorted.
+fn built_text(words: impl IntoIterator<Item = &'static str>) -> String {
+    let mut words: Vec<&str> = words.into_iter().collect();
+    words.sort_unstable();
+    let quoted: Vec<String> = words.iter().map(|word| format!("\"{word}\"")).collect();
+    format!("built = [{}]\n", quoted.join(", "))
+}
+
+fn words_of(plan: Plan) -> impl Iterator<Item = &'static str> {
+    Need::ALL
+        .iter()
+        .filter(move |need| need.owning_plan() == Some(plan))
+        .map(|need| need.word())
+}
+
+fn rendered(problems: &[Problem]) -> Vec<String> {
+    problems.iter().map(ToString::to_string).collect()
+}
+
+#[test]
+fn a_word_of_the_instance_plan_missing_from_built_reds_naming_the_word_and_its_leaf() {
+    let (built, problems) = Built::parse(&built_text(
+        words_of(Plan::Instance).filter(|&word| word != "instance"),
+    ));
+    assert!(problems.is_empty(), "{}", rendered(&problems).join("\n"));
+
+    let lines = rendered(&unlisted_words(Plan::Instance, &built));
+    assert!(
+        lines.len() == 1 && lines[0].contains("`instance`") && lines[0].contains("#10645"),
+        "the one unlisted word `instance` is named with its leaf #10645, got:\n{}",
+        lines.join("\n")
+    );
+}
+
+#[test]
+fn every_word_of_every_plan_listed_passes_both_word_checks() {
+    let (built, problems) = Built::parse(&built_text(
+        Plan::ALL.iter().flat_map(|&plan| words_of(plan)),
+    ));
+    assert!(problems.is_empty(), "{}", rendered(&problems).join("\n"));
+
+    for &plan in Plan::ALL {
+        let lines = rendered(&unlisted_words(plan, &built));
+        assert!(
+            lines.is_empty(),
+            "every word of {plan} is listed, got:\n{}",
+            lines.join("\n")
+        );
+    }
+    let lines = rendered(&words_listed_outside_the_plans(&built));
+    assert!(
+        lines.is_empty(),
+        "only words of the plans are listed, got:\n{}",
+        lines.join("\n")
+    );
+}
+
+#[test]
+fn a_word_of_a_task_outside_the_plans_listed_reds_naming_its_task() {
+    let (built, problems) = Built::parse(&built_text(words_of(Plan::Instance).chain(["geometry"])));
+    assert!(problems.is_empty(), "{}", rendered(&problems).join("\n"));
+
+    let unlisted = rendered(&unlisted_words(Plan::Instance, &built));
+    assert!(
+        unlisted.is_empty(),
+        "every word of {} is listed, got:\n{}",
+        Plan::Instance,
+        unlisted.join("\n")
+    );
+    let lines = rendered(&words_listed_outside_the_plans(&built));
+    assert!(
+        lines.len() == 1 && lines[0].contains("`geometry`") && lines[0].contains("#10611"),
+        "decided: a word whose vocabulary row names no plan sharing the corpus is never \
+         listed, so listing `geometry` (task #10611) reds naming it and its task, got:\n{}",
+        lines.join("\n")
+    );
+}
