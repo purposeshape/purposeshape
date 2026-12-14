@@ -102,6 +102,9 @@ pub(crate) struct Mailbox {
     /// read: notes the core leaves with its replies, a later read of the
     /// same item replacing an earlier note.
     changed: Mutex<BTreeMap<Asked, bool>>,
+    /// The notes of progress the body made since the core last took them,
+    /// in order: notes, which ask nothing of the core.
+    progress: Mutex<Vec<Arc<dyn Any + Send + Sync>>>,
 }
 
 /// An item a body read, as a note of what changed is filed under: a ref,
@@ -132,6 +135,7 @@ impl Mailbox {
             used_previous: AtomicBool::new(false),
             kept: Mutex::new(None),
             changed: Mutex::new(BTreeMap::new()),
+            progress: Mutex::new(Vec::new()),
         }
     }
 
@@ -177,6 +181,17 @@ impl Mailbox {
     /// The state the body last kept, if any.
     pub fn take_kept(&self) -> Option<KeptState> {
         lock(&self.kept).take()
+    }
+
+    /// Notes `note` as the body's next note of progress.
+    pub fn note_progress(&self, note: Arc<dyn Any + Send + Sync>) {
+        lock(&self.progress).push(note);
+    }
+
+    /// The notes of progress the body made since this was last asked, in
+    /// order.
+    pub fn take_progress(&self) -> Vec<Arc<dyn Any + Send + Sync>> {
+        mem::take(&mut *lock(&self.progress))
     }
 
     /// Notes that the body dropped the handle of its view `ordinal`, so

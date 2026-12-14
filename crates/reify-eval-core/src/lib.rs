@@ -45,6 +45,7 @@ mod path;
 mod path_table;
 mod previous;
 mod produced;
+mod progress;
 mod reach;
 mod ready;
 mod recipe;

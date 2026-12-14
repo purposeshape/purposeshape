@@ -20,6 +20,7 @@ use crate::mailbox::{Mailbox, Posted, Reply};
 use crate::outcome::Erased;
 use crate::previous::KeptState;
 use crate::produced::Produced;
+use crate::progress::Note;
 use crate::record::Answers;
 use crate::rerun::Transcript;
 use crate::rested_on::{Read, Recording};
@@ -204,6 +205,12 @@ impl Task {
         self.body
             .as_mut()
             .poll(&mut Context::from_waker(Waker::noop()))
+    }
+
+    /// The notes of progress the body made since this was last asked, in
+    /// order.
+    pub fn take_progress(&self) -> Vec<Note> {
+        self.mailbox.take_progress()
     }
 
     /// What the body asked for when it was last suspended.

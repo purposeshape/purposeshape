@@ -122,6 +122,14 @@ impl Cx {
         self.mailbox.keep(Arc::new(state));
     }
 
+    /// Tells every live request whose demand needs this node `note`, while
+    /// the body still works (contract 2.3, 9): an iteration count, a
+    /// residual. It is never recorded or stored, so no answer or key
+    /// depends on it, and it asks nothing of the core.
+    pub fn progress(&self, note: impl Any + Send + Sync) {
+        self.mailbox.note_progress(Arc::new(note));
+    }
+
     pub fn cancelled(&self) -> bool {
         self.cancel.is_set()
     }

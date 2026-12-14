@@ -43,6 +43,7 @@ use crate::nonce::Nonces;
 use crate::outcome::{Erased, Outcome};
 use crate::path_table::{PathId, PathTable};
 use crate::produced::Claim;
+use crate::progress;
 use crate::reach::ResourceReach;
 use crate::ready::ReadyQueue;
 use crate::recipe::Recipe;
@@ -1332,7 +1333,15 @@ impl Executor {
         if !task.take_poll() {
             return;
         }
-        let posted = match catch_unwind(AssertUnwindSafe(|| task.poll())) {
+        let polled = catch_unwind(AssertUnwindSafe(|| task.poll()));
+        let notes = task.take_progress();
+        let (waits, requests, paths) = (&self.waits, &self.requests, &self.paths);
+        progress::tell(key, notes, waits, requests, paths, &mut self.events);
+        let task = self
+            .tasks
+            .get_mut(&key)
+            .expect("telling progress leaves the body");
+        let posted = match polled {
             Ok(Poll::Ready(produced)) => {
                 return match produced.claimed() {
                     Ok((outcome, claim)) => self.finish(key, outcome, claim),
@@ -2068,16 +2077,8 @@ impl Executor {
                 let Some(key) = self.waiting_on(serial) else {
                     return;
                 };
-                let path = self.paths.path(key.path);
-                for request in self.requests.wanting(&key) {
-                    let note = Arc::clone(&note);
-                    self.events.push(Event::Progress {
-                        request,
-                        snapshot: key.state.snapshot,
-                        path: path.clone(),
-                        note,
-                    });
-                }
+                let (waits, requests, paths) = (&self.waits, &self.requests, &self.paths);
+                progress::tell(key, vec![note], waits, requests, paths, &mut self.events);
             }
             Report::Finished { serial, product } => self.in_flight.arrived(serial, product),
             Report::Released => self.resources.acknowledge_release(),

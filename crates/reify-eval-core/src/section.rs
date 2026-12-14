@@ -36,8 +36,10 @@ impl<R: 'static> Section<R> {
         self.parts.cancel.is_set()
     }
 
-    /// Tells every live request that wants this section's node, while the
-    /// section still runs.
+    /// Tells `note` to every live request whose demand needs this section's
+    /// node, while the section still runs (contract 2.3, 9): the requests
+    /// that want the node or a node waiting on it, directly or through
+    /// other waits. It is never recorded or stored.
     pub fn progress(&self, note: impl Any + Send + Sync) {
         let report = Report::Progress {
             serial: self.parts.serial,
