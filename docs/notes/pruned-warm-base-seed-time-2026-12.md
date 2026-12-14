@@ -473,14 +473,84 @@ Nothing here changes a script, unit or config.
 Three observations from this note have no owner. Each is work, not a finding of this measurement, and none was
 started here (the brief was read-only):
 
-- **Per-generation entry count and a base-generation field in the ledger seed stamp.** Without a count of entries
-  at refresh time, `ms_per_entry` is NA after gen.606, and the seed stamp (`lane_seed.seed`) carries no base
-  generation and no clone split, so a later re-measurement cannot be stratified by generation. This is the
-  precondition for repeating this experiment on any later generation (section 2; the gen.658/659 count of 107,996
-  was taken by hand).
+- **Per-generation entry count.** Without a count of entries at refresh time, `ms_per_entry` is NA after gen.606.
+  The base generation and the clone split are no longer missing: since task #11508 every successful seed writes a
+  timing record that carries both and joins the ledger seed stamp exactly (section 11), so a re-measurement can be
+  stratified by generation. The entry count is still missing, and it is the remaining precondition for repeating
+  this experiment's `ms_per_entry` on any later generation (section 2; the gen.658/659 count of 107,996 was taken
+  by hand).
 - **Undiagnosed loop0 regime shift from 11-03 22:00Z** (section 7): await p50 3.6 ms -> 110-180 ms, aqu-sz 263 ->
   800-1,600, `%util` only 16-25% at the peak, reverting by Nov 8 (await p50 6.1 ms). It sits entirely inside the
   pruned era, and await is not a clean load measure across those days.
 - **The sweep reseeds already-fresh lanes at about 3 per lane-hour when the host is idle** (171-199 seeds an hour,
   against 20-70 in loaded hours; section 5). It is a sweep-policy question that was not examined, and it adds
   device traffic whenever the host is quiet.
+
+## 11. Per-seed timing record (task #11508), for re-runs
+
+Added 2026-12-14 for the #9617 re-run; sections 1-9 were measured without it and none of their numbers change.
+
+**What it is.** Every successful run of `scripts/seed-warm-lane.sh` ends with one `REIFY_SEED_TIMING {json}` line
+on its stderr, just before `Warm lane seeded`. A refused or failed seed writes none. The fields and their grammar
+live in one place, `scripts/seed_timing_record.py`, which both writes and reads the record; this note does not
+restate them. An illustrative line (values made up):
+
+```
+REIFY_SEED_TIMING {"schema": "reify.seed-timing/1", "started_at": 1765764420.512345, "clone_started_at": 1765764421.204871, "clone_secs": 27.815302, "seed_secs": 41.093117, "lane": "/home/leo/src/warm-lanes/worktrees/_lane-12", "base": "/home/leo/src/warm-lanes/base/target.gen.659", "base_gen": 659, "mode": "fresh-checkout"}
+```
+
+**Where it lands, as of 2026-12-09.**
+
+- The timer arm. `reify-warm-lane-gc.service` (a `systemctl --user` unit) has `StandardError=journal`, so every
+  record of its seeds reaches the journal and syslog, relayed by `warm-lane-gc.sh` as
+  `[warn]    [seed] REIFY_SEED_TIMING ...` (with ANSI colour, which rsyslog writes as `#033[...`).
+- The orchestrator arm. dark-factory captures the seed's stderr, but `warm_lane_gc_summary.py::log_reclaim_outcome`
+  logs a GC pass's stderr only when the pass exits non-zero, as one repr'd block
+  (`script exited N (stderr='...')`). On rc=0 the stderr is dropped, and the acquire path logs only the `[warn]` and
+  `[error]` lines of a successful seed. Records from those seeds reach the orchestrator journal once dark_factory
+  task 7858 logs them; until then a re-run sees the timer arm's seeds and the seeds of failed orchestrator passes.
+
+**How to read it.**
+
+```bash
+zcat /var/log/syslog.N.gz | python3 scripts/seed_timing_record.py extract > seeds.jsonl
+journalctl --user -u reify-warm-lane-gc.service --since 2026-12-15 -o cat | python3 scripts/seed_timing_record.py extract
+```
+
+`extract` reads the files it is given, in order, or stdin, and prints one JSON object per record on stdout. It finds
+a record anywhere in a line, so the colour relay, rsyslog's escaping and a repr'd block are all read as they are;
+several records on one physical line are all found, which is the repr'd block's shape (one line holds every seed
+of a failed pass). A malformed record is reported on stderr as `<source>:<line>: <reason>`, and once every good
+record has been printed the exit is 1, so check the exit status before trusting a complete extract.
+
+**Mapping to the seeds TSV columns of section 9.**
+
+| TSV column | From the record |
+|---|---|
+| `t_start` | `started_at` |
+| `t_clone0` | `clone_started_at` |
+| `t_clone1` | `clone_started_at + clone_secs` |
+| `t_end` | `started_at + seed_secs` |
+| `clone_s` | `clone_secs` |
+| `total_s` | `seed_secs` |
+| `post_s` | `t_end - t_clone1` |
+| `gen` | `base_gen` |
+| `entries` | not in the record: count the generation once, as section 2 did (`find <base gen> \| wc -l`) |
+
+The record's durations are measured by the seed itself, from `EPOCHREALTIME` at microsecond resolution, around the
+clone and around the whole run. They no longer depend on syslog timestamps (whole seconds, stamped on receipt) or
+on when a caller relays and flushes the seed's lines.
+
+**Joins and dedup.** A record joins its lane's ledger seed stamp exactly on `(lane, started_at)` =
+`(lane_seed.seed.lane_dir, lane_seed.seed.started_at)`: the seed writes both from the same start instant and the
+same realpath of the lane. That replaces section 9's same-lane, within-10-s heuristic (121 of 1,187 joined). One
+seed's record can be gathered from more than one source (the journal and syslog both receive the timer arm's
+stderr, and rotations can overlap), so dedupe on the same key:
+
+```python
+import json
+seeds = {}
+for line in open('seeds.jsonl'):
+    record = json.loads(line)
+    seeds.setdefault((record['lane'], record['started_at']), record)
+```
