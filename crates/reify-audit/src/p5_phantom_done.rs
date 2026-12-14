@@ -447,7 +447,9 @@ mod tests {
     use std::collections::HashMap;
     use std::path::PathBuf;
 
-    /// Pins the empty-files short-circuit at `p5_phantom_done.rs:215`.
+    /// Pins `corroboration::sweep_verdict`'s empty-files short-circuit, reached
+    /// from `check_pre_done` through `check_task` → `check_one` →
+    /// `corroboration::sweep_finding`.
     ///
     /// A `done`/`merged` task whose `metadata.files` is empty has no git
     /// provenance to corroborate beyond the runs.db `task_completed` row. The

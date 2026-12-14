@@ -58,7 +58,7 @@ pub(super) fn probe_gitignored(
 
 /// Independent pre-pass: any metadata.files entry that's gitignored gets
 /// flagged with one consolidated `Severity::Medium` finding per task. The
-/// corroboration check above doesn't filter these out because the
+/// sweep's corroboration (`corroboration.rs`) doesn't filter these out because the
 /// gitignored path may legitimately appear in the diff (e.g. tree-sitter
 /// generated `parser.c` is committed at vendor sync time but ignored in
 /// normal workflow). Memory: project_steward_metadata_files_gitignore_falsepositive.md.
