@@ -1339,6 +1339,52 @@ mod tests {
         assert!(super::joint_range_midpoint(&j).is_none());
     }
 
+    // ── twist_map_to_array tests ─────────────────────────────────────────
+
+    fn real_vec3(c: [f64; 3]) -> Value {
+        Value::Vector(c.iter().map(|&x| Value::Real(x)).collect())
+    }
+
+    fn twist_map(fields: &[(&str, Value)]) -> Value {
+        Value::Map(
+            fields
+                .iter()
+                .map(|(k, v)| (Value::String(k.to_string()), v.clone()))
+                .collect(),
+        )
+    }
+
+    #[test]
+    fn twist_map_to_array_orders_angular_then_linear_and_rejects_malformed() {
+        let well_formed = twist_map(&[
+            ("angular", real_vec3([1.0, 2.0, 3.0])),
+            ("linear", real_vec3([4.0, 5.0, 6.0])),
+        ]);
+        assert_eq!(
+            super::twist_map_to_array(&well_formed),
+            Some([1.0, 2.0, 3.0, 4.0, 5.0, 6.0])
+        );
+
+        let rejected = [
+            ("Real", Value::Real(1.0)),
+            ("List of twist Maps", Value::List(vec![well_formed.clone()])),
+            (
+                "Map missing linear",
+                twist_map(&[("angular", real_vec3([1.0, 2.0, 3.0]))]),
+            ),
+            (
+                "non-finite component",
+                twist_map(&[
+                    ("angular", real_vec3([1.0, f64::NAN, 3.0])),
+                    ("linear", real_vec3([4.0, 5.0, 6.0])),
+                ]),
+            ),
+        ];
+        for (label, input) in &rejected {
+            assert_eq!(super::twist_map_to_array(input), None, "{label}");
+        }
+    }
+
     // ── chain_jacobian_fd tests ──────────────────────────────────────────
 
     fn assert_columns_close(actual: &[[f64; 6]], expected: &[[f64; 6]], tol: f64, label: &str) {
