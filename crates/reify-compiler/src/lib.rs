@@ -7,6 +7,7 @@
 mod ambient_defaults;
 mod annotations;
 mod arg_check;
+mod ast_substitution;
 pub mod auto_type_param;
 pub mod cfg;
 mod coerce;
@@ -24,6 +25,7 @@ pub(crate) mod containment_graph;
 /// Re-export the shared forward-adjacency helper at the crate root so `reify-eval`
 /// can call it without knowing the private module layout.
 pub use containment_graph::sub_component_forward_adjacency;
+mod builtin_families;
 mod builtin_registry;
 mod builtin_signatures;
 mod call_table;
@@ -31,6 +33,7 @@ mod datum_projection;
 mod diagnostics;
 mod direction_operators;
 mod entity;
+mod entity_def_ref;
 mod expr;
 mod flexure_signatures;
 mod fn_return_check;
@@ -75,17 +78,21 @@ pub mod relation_signatures;
 mod scc;
 mod scope;
 pub mod si_units;
+mod sketch_unsupported;
 mod source_unit;
 mod source_unit_paths;
 mod source_unit_tables;
 pub mod stdlib_loader;
 pub(crate) mod stdlib_topo;
+mod template_substitution;
 mod termination;
+mod trait_bounds;
 mod trait_contracts;
 mod trait_requirements;
 mod traits;
 mod trajectory_signatures;
 mod type_acceptance;
+mod type_arg_bounds;
 mod type_compat;
 mod type_resolution;
 #[cfg(test)]
@@ -102,9 +109,13 @@ pub use annotations::materialize::{
 };
 pub use compile_builder::pre_pass::check_module_path_decl;
 pub use compile_builder::units_phase::seed_prelude_units;
-pub use entity::satisfies_trait_bound;
+#[doc(hidden)]
+pub use entity::{instantiate_constraint_predicates, unbound_required_params};
 #[doc(hidden)]
 pub use expr::compile_expr;
+pub use trait_bounds::satisfies_trait_bound;
+#[doc(hidden)]
+pub const WILDCARD_STRUCTURE_KIND: &str = expr::WILDCARD_STRUCTURE_KIND;
 pub use port_path::{ElementIndex, PortPath, PortRoot};
 pub use prelude_context::PreludeContext;
 #[doc(hidden)]
@@ -119,6 +130,8 @@ pub use source_unit_tables::{
     ReferenceRead, ReferenceRoot, RequestArgument, SourceStep, StructuralQuery,
 };
 #[doc(hidden)]
+pub use template_substitution::{substituted_template, substituted_type};
+#[doc(hidden)]
 pub use trait_contracts::{TraitContracts, assoc_fn_keys, assoc_fn_symbol};
 pub use type_compat::{implicitly_converts_to, type_compatible};
 pub use types::*;
@@ -129,6 +142,7 @@ pub use written_types::WrittenTypes;
 // Re-export submodule items for internal cross-module access via `use super::*;`
 pub(crate) use annotations::*;
 pub(crate) use arg_check::*;
+pub(crate) use builtin_families::*;
 pub(crate) use conformance::*;
 pub(crate) use connect::*;
 #[allow(unused_imports)]
@@ -164,7 +178,6 @@ pub(crate) use traits::*;
 #[allow(unused_imports)]
 pub(crate) use type_compat::*;
 pub(crate) use type_resolution::*;
-pub(crate) use units::*;
 // The cross-crate re-exports below (name families and result-type fns,
 // widened from `pub(crate)`) exist so `reify-eval`'s
 // `registry_drift_tests` module can compare the compiler-side builtin-name
@@ -175,13 +188,13 @@ pub(crate) use units::*;
 // pins against the reify-stdlib dispatchers' exported name lists read the
 // orientation and datum-constructor families here too.
 pub use orientation_signatures::{ORIENTATION_DECOMPOSER_FN_NAMES, ORIENTATION_TYPED_FN_NAMES};
-pub use units::{
+pub use builtin_families::{
     DATUM_CONSTRUCTOR_NAMES, DYNAMICS_CONSTRUCTOR_NAMES, DYNAMICS_QUERY_NAMES, FEA_ENVELOPE_NAMES,
     FIELD_OP_NAMES, GEOMETRY_FUNCTION_NAMES, GEOMETRY_KINEMATIC_QUERY_NAMES,
-    GEOMETRY_QUERY_HELPER_NAMES, GEOMETRY_QUERY_NAMES, GEOMETRY_TOPOLOGY_SELECTOR_NAMES, UnitEntry,
-    UnitRegistry, UnitResolveError, WHOLE_HANDLE_GEOMETRY_QUERY_NAMES, geometry_query_result_type,
-    resolve_unit_expr, topology_selector_result_type,
+    GEOMETRY_QUERY_HELPER_NAMES, GEOMETRY_QUERY_NAMES, GEOMETRY_TOPOLOGY_SELECTOR_NAMES,
+    WHOLE_HANDLE_GEOMETRY_QUERY_NAMES, geometry_query_result_type, topology_selector_result_type,
 };
+pub use units::{UnitEntry, UnitRegistry, UnitResolveError, resolve_unit_expr};
 /// Closed-world builtin-name membership oracle (task #5371).
 ///
 /// `pub` so reify-lsp can gate an "unknown function" hint on the same oracle
@@ -753,7 +766,7 @@ pub fn compile_with_prelude_context_checked_with_config(
     // Runs after all entity/auto/bound phases so templates are fully
     // populated. Mirrors eval's DefEnv template lookup set; see
     // conformance/sub_component_validation.rs. task 4528.
-    conformance::check_sub_structure_existence(
+    conformance::sub_component_validation::check_sub_structure_existence(
         &compile_ctx.templates,
         prelude_refs,
         &mut compile_ctx.diagnostics,

@@ -198,8 +198,8 @@ echo "==> Installing gui dependencies..."
 # real npm/vite process alive — vite then keeps :1420 bound and the next dev
 # run fails to start. With pushd/popd, `$!` points directly at npm.
 #
-# We additionally spawn npm in its OWN PROCESS GROUP, via the `set -m` idiom
-# borrowed from lib_proc_reaper.sh's reaper_run_in_pgroup. Under monitor mode
+# We additionally spawn npm in its OWN PROCESS GROUP, via the `set -m` +
+# $!-as-PGID idiom of scripts/lib_portable.sh::portable_timeout. Under monitor mode
 # bash puts a background job in a fresh group whose PGID equals `$!`, so
 # VITE_PID doubles as the PGID and cleanup() can signal the whole tree. Without
 # it, `npm run dev` forks an intermediate `sh -c` which forks the node/vite
@@ -269,9 +269,9 @@ if [ "$_had_monitor" -eq 0 ]; then set +m 2>/dev/null || true; fi
 # survives re-parenting, so the group kill still reaches the grandchild after
 # npm itself has exited. TERM first, then a short grace, then KILL.
 #
-# The grace is ~2s rather than lib_proc_reaper.sh's 10s default: this is an
-# interactive launcher, and a Ctrl-C that takes ten seconds to return the
-# prompt reads as a hang.
+# The grace is ~2s rather than verify's 10s REIFY_REAPER_GRACE_SECS default
+# (scripts/reify_verify/knobs.py): this is an interactive launcher, and a
+# Ctrl-C that takes ten seconds to return the prompt reads as a hang.
 #
 # `pkill -P "$VITE_PID"` + `kill "$VITE_PID"` are RETAINED as the fallback for
 # the case where `set -m` was unavailable and VITE_PID is therefore not a PGID

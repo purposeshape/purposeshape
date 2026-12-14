@@ -518,6 +518,47 @@ and nothing feeds a Jacobian column to `transform_exp`. They keep emitting
 joint's local frame. Giving those columns their own structure, and correcting
 §13.1's `joint_jacobian -> Twist` rows accordingly, is tracked by `#6102`.
 
+#### Axis-line rotations
+
+```
+fn rotation_about(point: Point3<Length>, dir: Direction, angle: Angle) -> Transform<3>
+fn c2_about(point: Point3<Length>, dir: Direction) -> Transform<3>   // rotation_about(point, dir, 180deg)
+```
+
+`rotation_about` is the conjugated rotation translate(p) ∘ R(dir, angle) ∘
+translate(−p). It turns space by `angle` (right-hand rule) about the LINE
+through `point` along `dir`, so every point on that line is fixed. `dir` and
+`angle` are read exactly as `orient_axis_angle` reads its `axis` and `angle`.
+
+The result is bit-identical to the hand spelling, so replacing a hand-written
+conjugation does not move a placement. For `point = point3(10mm, 0mm, 0mm)`:
+
+```
+transform_compose(
+    transform3(orient_identity(), vec3(10mm, 0mm, 0mm)),
+    transform_compose(
+        transform3(orient_axis_angle(dir, angle), vec3(0mm, 0mm, 0mm)),
+        transform3(orient_identity(), vec3(-10mm, 0mm, 0mm))))
+```
+
+`c2_about` is the half-turn (C2) case and an involution: composing it with
+itself gives the identity, up to rounding. It replaces the flip_ab /
+converse-pair idiom of a raw 180° `orient_axis_angle` placement, e.g.
+`sub b = Rail() at c2_about(point3(10mm, 0mm, 0mm), dir(0, 0, 1))`.
+
+A `dir` that is not a `Direction` is an `ArgTypeMismatch` error, exactly as for
+`orient_axis_angle`'s axis. It is reported at check time when its static type is
+known: `c2_about(p, vec3(0, 0, 1))` is rejected with the hint
+`write dir(x, y, z)`. Otherwise it is reported at eval.
+
+Like `transform3`, both return a silent `Undef` for wrong arity, a pivot that is
+not a `Point3<Length>` (a `Vector` or a bare-number point is rejected), or an
+angle `orient_axis_angle` rejects.
+
+The names are fixed by
+[`v0_6/assembly-derivation-toolbox.md`](prds/v0_6/assembly-derivation-toolbox.md)
+§8 contract (v), and Layer-3 element constructors adopt them unchanged.
+
 ### 3.2 `std.geometry.primitive`
 
 **Note on the signatures below:** these describe the target `std.geometry` stdlib

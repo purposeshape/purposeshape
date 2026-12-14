@@ -433,10 +433,10 @@ fn chain_statement_starts_at(parsed: &ParsedModule, start: usize) -> bool {
     parsed
         .declarations
         .iter()
-        .flat_map(member_bodies)
-        .any(|members| {
+        .flat_map(Declaration::member_scopes)
+        .any(|scope| {
             let mut found = false;
-            walk_all_member_bodies(members, &mut |member| {
+            walk_all_member_bodies(scope.members, &mut |member| {
                 found |= chain_statement_of(member)
                     .is_some_and(|chain| chain.span.start as usize == start);
             });
@@ -453,34 +453,6 @@ fn chain_statement_of(member: &MemberDecl) -> Option<&ChainDecl> {
             ..
         }) => Some(chain),
         _ => None,
-    }
-}
-
-/// The member lists a declaration owns: its own body, plus the `structure def`s
-/// nested in a `purpose`, which the AST keeps out of the purpose's `members`.
-///
-/// WILDCARD-FREE, like `decl_oracle::decl_name_and_span`: a new `Declaration`
-/// kind is a compile error here instead of a body whose chain statements lose
-/// their hover.
-fn member_bodies(decl: &Declaration) -> Vec<&[MemberDecl]> {
-    match decl {
-        Declaration::Structure(s) => vec![&s.members],
-        Declaration::Occurrence(o) => vec![&o.members],
-        Declaration::Trait(t) => vec![&t.members],
-        Declaration::Purpose(p) => std::iter::once(&p.members)
-            .chain(p.structures.iter().map(|s| &s.members))
-            .map(Vec::as_slice)
-            .collect(),
-        Declaration::Import(_)
-        | Declaration::Enum(_)
-        | Declaration::Function(_)
-        | Declaration::Field(_)
-        | Declaration::Constraint(_)
-        | Declaration::Unit(_)
-        | Declaration::TypeAlias(_)
-        | Declaration::Default(_)
-        | Declaration::Module(_)
-        | Declaration::Joint(_) => Vec::new(),
     }
 }
 
@@ -951,6 +923,24 @@ mod tests {
     }
 
     // --- cross-structure scoping tests ---
+
+    #[test]
+    fn hover_on_a_purpose_nested_member_use_shows_its_param() {
+        use crate::test_fixtures::{PURPOSE_NESTED_MEMBERS, purpose_nested_members_uri};
+        let source = PURPOSE_NESTED_MEMBERS;
+        let depth_use = source.find("depth * 2").unwrap();
+        let position = offset_to_position(source, depth_use as u32 + 1);
+        let hover = compute_hover(source, &purpose_nested_members_uri(), position)
+            .expect("the `depth` use inside a purpose-nested structure has a hover");
+        let HoverContents::Markup(markup) = hover.contents else {
+            panic!("hover must be markdown");
+        };
+        assert!(
+            markup.value.contains("param depth"),
+            "expected the `param depth` member hover, got: {}",
+            markup.value
+        );
+    }
 
     /// Characterization test: hover intentionally does NOT fall back to unscoped
     /// member lookup when the scoped lookup returns None. This is the key

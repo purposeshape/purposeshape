@@ -264,9 +264,6 @@ fn assert_ok_or_nonempty_err(
 /// to other threads that don't have the guard.  current_thread avoids this.
 #[tokio::test(flavor = "current_thread")]
 async fn set_default_guard_captures_warn_on_current_thread() {
-    // Inoculate against tracing's per-callsite Interest cache — see
-    // `prime_tracing_callsite_cache` in reify-test-support for why.
-    reify_test_support::prime_tracing_callsite_cache();
     let (_guard, warn_count) = warn_counting_guard();
 
     tracing::warn!("test");
@@ -1129,8 +1126,8 @@ async fn downstream_ops_after_malformed_initialize_without_initialized() {
 
         // Step 1: send initialize with a completely wrong payload type.
         // Uses json!(42) — the canonical malformed payload in this file — to guarantee
-        // serde rejects it before server.initialize() is ever called, so workspace_root
-        // and stdlib_path remain at their defaults.
+        // serde rejects it before server.initialize() is ever called, so the workspace
+        // roots remain unset.
         assert_malformed_params_returns_error(
             &lsp,
             "initialize",
@@ -1145,7 +1142,7 @@ async fn downstream_ops_after_malformed_initialize_without_initialized() {
 
         // Step 3: send textDocument/didOpen on the same (never-handshook) instance.
         // bracket_source() does not require stdlib resolution to parse, so compilation
-        // proceeds even without the workspace_root that initialize() would have set.
+        // proceeds even without the workspace roots that initialize() would have set.
         let did_open_result = lsp
             .handle_request(
                 "textDocument/didOpen",

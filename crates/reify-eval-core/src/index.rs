@@ -21,6 +21,8 @@ use crate::input::{Input, InputKey};
 use crate::limits::Limits;
 use crate::outcome::{Erased, Outcome};
 use crate::path_table::{PathId, PathTable};
+use crate::previous::{Given, KeptState, Pointer};
+use crate::produced::Claim;
 use crate::rested_on::{Outside, Read, Site};
 use crate::snapshot::{Snapshot, SnapshotId};
 
@@ -119,6 +121,18 @@ pub(crate) struct Entry {
     pub height: u64,
     pub views: Views,
     pub run_declarers: RunDeclarers,
+    /// The claim of the result it answers with (contract 5.6), as its run
+    /// made it, or as the store holds it where a lookup found it: what the
+    /// opener of a view it is under takes in from it. None for an answer
+    /// no body produced, which the core works out from what was read (a
+    /// supposed value, a cycle, a declaration's failure or absence), and
+    /// for one taken from the state its view was opened in, which the
+    /// views read outside them.
+    pub claim: Option<Claim>,
+    /// The state kept beside the result it answers with (contract 5.7):
+    /// what its run kept, or what the store holds beside the result. None
+    /// for an answer no body produced.
+    pub kept: Option<KeptState>,
 }
 
 impl Entry {
@@ -138,6 +152,8 @@ impl Entry {
             height: 0,
             views: Views::NoneOpened,
             run_declarers: RunDeclarers::default(),
+            claim: None,
+            kept: None,
         }
     }
 
@@ -798,6 +814,53 @@ pub(crate) struct Indexes {
     views: u64,
     /// How many answers have been filed.
     filed: u64,
+    /// The last final answer at each path (contract 5.7): the most recent
+    /// the core gave there in any snapshot of the session, outside any
+    /// view, handed only to a run outside any view; a run under a view is
+    /// handed nothing and runs cold. It keeps no result alive.
+    last: BTreeMap<PathId, Last>,
+}
+
+/// Whether `state` is outside any view: only there does a final answer
+/// become last at its path, and only a run there is handed it (contract
+/// 5.7, as ruled).
+fn outside_views(state: StateId) -> bool {
+    state.view.is_none()
+}
+
+/// The pointer to the last final answer at a path, and that answer's
+/// content and what it read, which own no result.
+struct Last {
+    pointer: Pointer,
+    content: Content,
+    reads: Reads,
+}
+
+impl Last {
+    fn of(entry: &Entry) -> Self {
+        Last {
+            pointer: Pointer::to(&entry.outcome, entry.kept.as_ref()),
+            content: entry.content,
+            reads: Arc::clone(&entry.reads),
+        }
+    }
+}
+
+/// What a run is handed from the last final answer at its path (contract
+/// 5.6, 5.7, as ruled, esc-10572-4): its outcome and the state kept beside
+/// it, which its body is given and which stays beside a result returning
+/// it again where the run kept none; and that answer's content, which such
+/// a result keeps.
+pub(crate) struct LastResult {
+    pub given: Given,
+    pub content: Content,
+}
+
+/// The last final answer at a run's path (contract 5.7): what the run is
+/// handed, and what that answer read in its own state.
+pub(crate) struct LastAnswer {
+    pub result: LastResult,
+    pub reads: Reads,
 }
 
 impl Indexes {
@@ -964,7 +1027,29 @@ impl Indexes {
         );
         self.filed += 1;
         entry.seq = self.filed;
+        if outside_views(state) {
+            self.last.insert(path, Last::of(&entry));
+        }
         index.file(path, entry, paths)
+    }
+
+    /// What the run at `key` is handed from last time (contract 5.7, as
+    /// ruled): the last final answer at its path, outside any view, with
+    /// the state kept beside it, its content and what it read; none where
+    /// there is none or its result is gone, and none for a run under a
+    /// view, which runs cold.
+    pub fn previous(&self, key: NodeKey) -> Option<LastAnswer> {
+        if !outside_views(key.state) {
+            return None;
+        }
+        let last = self.last.get(&key.path)?;
+        Some(LastAnswer {
+            result: LastResult {
+                given: last.pointer.given()?,
+                content: last.content,
+            },
+            reads: Arc::clone(&last.reads),
+        })
     }
 
     /// Adds a keeper to the path at `key`, a node a live request on its
@@ -1003,6 +1088,9 @@ impl Indexes {
         match &mut index.settled {
             Some(settled) if index.entries.contains_key(&key.path) => {
                 settled.insert(key.path);
+                if outside_views(key.state) {
+                    self.last.insert(key.path, Last::of(&entry));
+                }
                 0
             }
             _ => self.file(key.state, key.path, entry, paths),
@@ -1106,6 +1194,7 @@ impl Indexes {
 
     pub fn clear(&mut self) {
         self.by_state.clear();
+        self.last.clear();
     }
 }
 

@@ -1,0 +1,8 @@
+module grade_main
+import grades
+
+structure def Pad : Graded { param thickness : Length = 2mm }
+structure def Entry {
+    sub pad : Pad
+    let v = pad.(Graded::grade)()
+}

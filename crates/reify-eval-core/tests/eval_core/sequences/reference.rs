@@ -36,6 +36,18 @@
 //! runs in: the trial halts, and that solve answers the path there, gives
 //! the trial that answer and reads again. A path that is the solve of its
 //! trial or of an enclosing one halts as that solve's ring.
+//!
+//! A warm node answers its cold value, its target, unless the session has
+//! handed the snapshot's reference what the core told there: a result that
+//! is not deterministic, whose value depends on what was there last time
+//! (contract 5.7). `hand` takes it only within the node's tolerance of its
+//! cold value, and every answer is then worked out again from it, so a
+//! reader of the node answers what the core's reader read. A warm-started
+//! solve means what the cold solve does, the first candidate in the
+//! problem's order whose constraints all hold; handed what the core told
+//! there, it tries that solution first, as `warm::WarmSolve` tries last
+//! time's, so it answers the told solution exactly when that is a candidate
+//! whose constraints all hold, and otherwise what the cold solve answers.
 
 use std::any::type_name;
 use std::collections::{BTreeMap, BTreeSet};
@@ -46,8 +58,8 @@ use reify_eval_core::{Failure, Kind, Limit, Space, Step, StepKey};
 use super::case::Case;
 use super::dependence::{Seeds, Trace, depended};
 use super::design::{
-    Bind, Decl, Inputs, Key, ModelPath, ModelRef, Part, PartType, Site, ToyKind, Val, call_step,
-    constraint, unknown,
+    Bind, Decl, Inputs, Key, ModelPath, ModelRef, Part, PartType, Site, Start, ToyKind, Val,
+    call_step, constraint, unknown,
 };
 use super::expected::{
     Expect, Expected, Invalid, Out, Typed, out_of, part_out, typed_bool, typed_calls, typed_decl,
@@ -55,6 +67,7 @@ use super::expected::{
 };
 use crate::probe::{Log, Saw, Sight};
 use crate::toy;
+use crate::warm;
 
 /// How deep the deepest supposition an answer depended on: none (0) is an
 /// answer of the snapshot, and a trial opened in a reference of level k is
@@ -369,6 +382,23 @@ pub struct Reference {
     suppositions: Vec<Rc<Supposition>>,
     /// The trials each view-opener ran, in order.
     trials: BTreeMap<ModelPath, Vec<Trial>>,
+    /// What the core told at each warm node and warm-started solve of the
+    /// snapshot, handed to it within the node's tolerance: the node answers
+    /// that here (PRD 5.5 check 1).
+    handed: BTreeMap<ModelPath, Expect>,
+    /// Each warm node and warm-started solve worked out here with nothing
+    /// handed, so at its cold value.
+    unhanded_warm: BTreeSet<ModelPath>,
+}
+
+/// What handing a told warm answer to a reference found.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Handing {
+    /// The node's cold value.
+    pub cold: Expect,
+    /// Whether the told answer is within the node's tolerance of it, and
+    /// so was handed.
+    pub within: bool,
 }
 
 impl Reference {
@@ -396,7 +426,76 @@ impl Reference {
             on_rings: BTreeMap::new(),
             suppositions,
             trials: BTreeMap::new(),
+            handed: BTreeMap::new(),
+            unhanded_warm: BTreeSet::new(),
         }
+    }
+
+    /// Hands the snapshot's reference `told`, what the core told at the
+    /// warm node or warm-started solve at `path`: where it is within the
+    /// node's tolerance, the node answers it from now on, and every answer
+    /// is worked out again from it. A warm node's tolerance is its own
+    /// (`warm`); a warm-started solve's is any candidate whose constraints
+    /// all hold, or else exactly what the cold solve answers, which it
+    /// checks by trying the told solution first. Hand each node once,
+    /// before anything depending on its handed value is compared.
+    ///
+    /// # Panics
+    ///
+    /// If this reference is a trial, or neither a warm node nor a
+    /// warm-started solve is declared at `path`.
+    pub fn hand(&mut self, path: &ModelPath, told: Expect) -> Result<Handing, Invalid> {
+        assert!(self.suppositions.is_empty(), "only a snapshot is handed");
+        let kind = self.declaration_at(path)?.map(|decl| decl.kind);
+        let cold = self.answer(path)?.outcome;
+        let within = match kind {
+            Some(ToyKind::Warm) => {
+                let tolerance = match typed_int(self.read_at(path, &bare("tolerance"))?) {
+                    Typed::Value(tolerance) => tolerance,
+                    Typed::Absent | Typed::Failure(_) => 0,
+                };
+                within_tolerance(&cold, &told, tolerance)
+            }
+            Some(ToyKind::Solve(Start::Warm)) => {
+                self.handing(path, Some(told.clone()));
+                let started = self.answer(path);
+                if started.is_err() {
+                    self.handing(path, None);
+                }
+                started?.outcome == told
+            }
+            _ => panic!("neither a warm node nor a warm-started solve is declared at {path:?}"),
+        };
+        self.handing(path, within.then_some(told));
+        Ok(Handing { cold, within })
+    }
+
+    /// This snapshot's reference afresh, `told` handed at `path`, or
+    /// nothing there, beside what was handed elsewhere.
+    fn handing(&mut self, path: &ModelPath, told: Option<Expect>) {
+        let mut handed = std::mem::take(&mut self.handed);
+        match told {
+            Some(told) => handed.insert(path.clone(), told),
+            None => handed.remove(path),
+        };
+        *self = Reference::supposing(Rc::clone(&self.inputs), Vec::new());
+        self.handed = handed;
+    }
+
+    /// Whether a warm node at `path` was worked out here with nothing
+    /// handed, at its cold value.
+    pub fn is_unhanded_warm(&self, path: &ModelPath) -> bool {
+        self.unhanded_warm.contains(path)
+    }
+
+    /// Whether any warm node was worked out here, handed or not.
+    pub fn any_warm(&self) -> bool {
+        !self.handed.is_empty() || !self.unhanded_warm.is_empty()
+    }
+
+    /// Whether the warm node at `path` was handed what the core told.
+    pub fn is_handed(&self, path: &ModelPath) -> bool {
+        self.handed.contains_key(path)
     }
 
     pub fn answer(&mut self, path: &ModelPath) -> Result<Expected, Invalid> {
@@ -710,12 +809,13 @@ impl Reference {
             ToyKind::Scope => self.members(path, &decl)?,
             ToyKind::Guard => self.guard(path, &decl)?,
             ToyKind::Collection => self.collection(path, &decl)?,
-            ToyKind::Shape => self.shape(path, &decl)?,
+            ToyKind::Shape(_) => self.shape(path, &decl)?,
             ToyKind::Measure => self.measure(path, &decl)?,
             ToyKind::Call => self.call(path, &decl)?,
-            ToyKind::Solve => self.solve(path, &decl)?,
+            ToyKind::Solve(start) => self.solve(path, &decl, start)?,
             ToyKind::Solved(part_type) => self.solved(path, &decl, part_type)?,
             ToyKind::Probe => self.probe(path, &decl)?,
+            ToyKind::Warm => self.warm(path, &decl)?,
         };
         let outcome = self.within_children(path, decl.kind, outcome);
         Ok(self.answered(Some(decl.kind), outcome))
@@ -1021,7 +1121,10 @@ impl Reference {
         })
     }
 
-    /// A box whose volume is the cube of the i64 at "side".
+    /// A box whose volume is the cube of the i64 at "side", in either
+    /// mode: a result not claimed deterministic is one of the results a
+    /// run may give, and every box of a side measures the same, which is
+    /// the toy shape's tolerance (PRD 5.5 check 1).
     fn shape(&mut self, at: &ModelPath, decl: &Rc<Decl>) -> Result<Expect, Halt> {
         Ok(match typed_int(self.read_binding(at, decl, "side")?) {
             Typed::Value(side) => {
@@ -1033,6 +1136,45 @@ impl Reference {
             }
             Typed::Absent => Expect::Absent,
             Typed::Failure(failure) => Expect::Failure(failure),
+        })
+    }
+
+    /// A warm node: what the core told there, where it was handed, else
+    /// its cold value. Its cold value is the i64 at "target", x: absent is
+    /// its answer, and any failure blocks it by "target". Then the i64 at
+    /// "tolerance", t: absent counts 0, a negative t is the warm kind's own
+    /// failure, and any other failure blocks it by "tolerance". Its
+    /// tolerance: any y with |y - x| <= t (PRD 5.5 check 1), which `hand`
+    /// checks a told value against. Its reads are the same either way.
+    fn warm(&mut self, at: &ModelPath, decl: &Rc<Decl>) -> Result<Expect, Halt> {
+        let cold = self.warm_cold(at, decl)?;
+        Ok(match self.handed.get(at) {
+            Some(told) => told.clone(),
+            None => {
+                self.unhanded_warm.insert(at.clone());
+                cold
+            }
+        })
+    }
+
+    fn warm_cold(&mut self, at: &ModelPath, decl: &Rc<Decl>) -> Result<Expect, Halt> {
+        let blocked = |binding: &str| {
+            Expect::Failure(Failure::BlockedBy {
+                at: bare(binding).to_core(),
+            })
+        };
+        let target = match typed_int(self.read_binding(at, decl, "target")?) {
+            Typed::Value(target) => target,
+            Typed::Absent => return Ok(Expect::Absent),
+            Typed::Failure(_) => return Ok(blocked("target")),
+        };
+        Ok(match typed_int(self.read_binding(at, decl, "tolerance")?) {
+            Typed::Value(tolerance) if tolerance < 0 => Expect::Failure(Failure::OfKind {
+                kind: warm::Warm::ID,
+                code: warm::NEGATIVE_TOLERANCE,
+            }),
+            Typed::Failure(_) => blocked("tolerance"),
+            Typed::Value(_) | Typed::Absent => Expect::Value(Out::Int(target)),
         })
     }
 
@@ -1141,29 +1283,58 @@ impl Reference {
     }
 
     /// The problem at "problem": absent or a failure is its answer. Then
-    /// each candidate in order, tried in a trial of its own; the first
-    /// whose constraints all hold is its answer, and if none holds, its own
-    /// failure. A run a trial's deferral stops leaves no trial behind: the
-    /// solve runs again from its start once the deferred path is answered.
-    fn solve(&mut self, at: &ModelPath, decl: &Rc<Decl>) -> Result<Expect, Halt> {
+    /// each candidate in the order `trial_order` gives, tried in a trial of
+    /// its own; the first whose constraints all hold is its answer, and if
+    /// none holds, its own failure. A run a trial's deferral stops leaves no
+    /// trial behind: the solve runs again from its start once the deferred
+    /// path is answered.
+    fn solve(&mut self, at: &ModelPath, decl: &Rc<Decl>, start: Start) -> Result<Expect, Halt> {
         let problem = match typed_problem(self.read_binding(at, decl, "problem")?) {
             Typed::Value(problem) => problem,
             Typed::Absent => return Ok(Expect::Absent),
             Typed::Failure(failure) => return Ok(Expect::Failure(failure)),
         };
         let tried_before = self.trials(at).len();
-        for candidate in &problem.candidates {
-            let tried = self.try_candidate(at, decl, candidate, problem.constraints);
+        for candidate in self.trial_order(at, start, &problem.candidates) {
+            let tried = self.try_candidate(at, decl, &candidate, problem.constraints);
             match self.unless_deferred(at, tried_before, tried)? {
-                Tried::Held => return Ok(Expect::Value(Out::Solution(candidate.clone()))),
+                Tried::Held => return Ok(Expect::Value(Out::Solution(candidate))),
                 Tried::Failed => {}
                 Tried::Ended(failure) => return Ok(Expect::Failure(failure)),
             }
         }
         Ok(Expect::Failure(Failure::OfKind {
-            kind: toy::Solve::ID,
+            kind: ToyKind::Solve(start).id(),
             code: toy::NO_CANDIDATE_HOLDS,
         }))
+    }
+
+    /// The order the solve at `at`, started as `start` says, tries
+    /// `candidates` in: the problem's, except that a warm-started solve
+    /// handed a told solution that is one of them tries that one first, as
+    /// `warm::WarmSolve` tries last time's. A warm-started solve with
+    /// nothing handed is noted as worked out at its cold value.
+    fn trial_order(
+        &mut self,
+        at: &ModelPath,
+        start: Start,
+        candidates: &[Vec<Part>],
+    ) -> Vec<Vec<Part>> {
+        let first = match (start, self.handed.get(at)) {
+            (Start::Cold, _) => None,
+            (Start::Warm, Some(Expect::Value(Out::Solution(told)))) => {
+                candidates.iter().find(|candidate| *candidate == told)
+            }
+            (Start::Warm, Some(_)) => None,
+            (Start::Warm, None) => {
+                self.unhanded_warm.insert(at.clone());
+                None
+            }
+        };
+        let rest = candidates
+            .iter()
+            .filter(|candidate| Some(*candidate) != first);
+        first.into_iter().chain(rest).cloned().collect()
     }
 
     /// What trying one candidate of the view-opener at `at` gave. On a
@@ -1511,6 +1682,18 @@ fn sight(outcome: Expect) -> Sight {
         Typed::Value(value) => Sight::Int(value),
         Typed::Absent => Sight::Absent,
         Typed::Failure(failure) => Sight::Failed(failure),
+    }
+}
+
+/// Whether `told` is within a warm node's tolerance `tolerance` of its
+/// cold value `cold`: an i64 within `tolerance` of a cold i64, or else the
+/// cold outcome itself, since a warm node's class of outcome never moves.
+fn within_tolerance(cold: &Expect, told: &Expect, tolerance: i64) -> bool {
+    match (cold, told) {
+        (Expect::Value(Out::Int(cold)), Expect::Value(Out::Int(told))) => {
+            told.abs_diff(*cold) <= tolerance.unsigned_abs()
+        }
+        _ => cold == told,
     }
 }
 

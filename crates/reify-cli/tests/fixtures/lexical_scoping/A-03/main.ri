@@ -1,0 +1,7 @@
+import libp
+
+fn first_t(x: Gs<Int>) -> Length { x[0].t }
+
+structure def S {
+    let one = 1.0
+}

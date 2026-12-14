@@ -845,22 +845,29 @@ const DATUM_CONSTRUCTOR: NamedList = named!(reify_compiler::DATUM_CONSTRUCTOR_NA
 const ORIENTATION_DISPATCH: NamedList = named!(reify_stdlib::ORIENTATION_DISPATCH_NAMES);
 const GEOMETRY_DISPATCH: NamedList = named!(reify_stdlib::GEOMETRY_DISPATCH_NAMES);
 const DIRECTION_DISPATCH: NamedList = named!(reify_stdlib::DIRECTION_DISPATCH_NAMES);
+const AXIS_LINE_ROTATION_DISPATCH: NamedList =
+    named!(reify_stdlib::AXIS_LINE_ROTATION_DISPATCH_NAMES);
 
 /// Every name the compiler types as an orientation producer or decomposer is
-/// evaluated by reify-stdlib's orientation or geometry dispatcher (the rigid
-/// motion half lives in `eval_geometry`), and every name `eval_orientation`
-/// evaluates is typed by one of those two compiler families.
+/// evaluated by reify-stdlib's orientation, geometry or axis-line rotation
+/// dispatcher (the rigid motion half lives in `eval_geometry`), and every name
+/// `eval_orientation` or `eval_axis_line_rotation` evaluates is typed by one of
+/// those two compiler families.
 #[test]
 fn orientation_families_agree_with_stdlib_dispatchers() {
     let compiler = [ORIENTATION_TYPED, ORIENTATION_DECOMPOSER];
     let mut findings = names_on_one_side_only(
         "compiler-only",
         &compiler,
-        &[ORIENTATION_DISPATCH, GEOMETRY_DISPATCH],
+        &[
+            ORIENTATION_DISPATCH,
+            GEOMETRY_DISPATCH,
+            AXIS_LINE_ROTATION_DISPATCH,
+        ],
     );
     findings.extend(names_on_one_side_only(
         "eval-only",
-        &[ORIENTATION_DISPATCH],
+        &[ORIENTATION_DISPATCH, AXIS_LINE_ROTATION_DISPATCH],
         &compiler,
     ));
     assert!(

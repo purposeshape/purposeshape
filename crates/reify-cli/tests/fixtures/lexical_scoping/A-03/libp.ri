@@ -1,0 +1,5 @@
+module libp
+
+import libq
+
+pub type Gs<T> = List<Plate>

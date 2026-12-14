@@ -618,9 +618,9 @@ fn classify_cylinder_face_role(nz: f64) -> Role {
 ///
 /// The kernel REJECTS `inner_r >= outer_r` before building anything
 /// (`kernel-occt/src/lib.rs:2632-2636`), so any tube reaching the seeder has
-/// two strictly distinct wall radii. `Bnd_Box`'s tolerance inflation (~1e-7)
-/// is symmetric across both faces, so it cancels in a wall-vs-wall comparison
-/// rather than needing a budgeted epsilon. The sort is STABLE, so an exact tie
+/// two strictly distinct wall radii. The bounding box of an analytic wall is
+/// exact, so a wall-vs-wall comparison sees the full radius gap and needs no
+/// budgeted epsilon. The sort is STABLE, so an exact tie
 /// falls back to TopExp construction order — the tiebreak convention the module
 /// rustdoc already documents for primitive `local_index` (PRD line 66) — and
 /// uses [`f64::total_cmp`] so the comparator is total and a NaN extent from a
@@ -1041,7 +1041,7 @@ pub(crate) fn parse_bbox_xyz_min(value: &Value) -> Result<(f64, f64, f64), Query
 /// This is the discriminator [`classify_revolved_face_roles`] ranks a tube's
 /// two lateral walls by. Reading the MIN corner alone is sound for them because
 /// both are full 360° revolutions centred on the z axis, so
-/// `|xmin| == |ymin| == r` up to `Bnd_Box`'s symmetric ~1e-7 tolerance gap —
+/// `|xmin| == |ymin| == r` (the bounding box of an analytic wall is exact) —
 /// which is also why no `parse_bbox_xyz_max` exists.
 ///
 /// Visibility: `pub` — widened so the integration test
@@ -1342,16 +1342,13 @@ mod tests {
     //
     // The literal values below are MEASURED from a real OCCT 7.8 tube
     // (outer_r = 10mm, inner_r = 5mm, height = 20mm): 4 faces — outer wall
-    // (nz = 0, bbox |xmin| = 0.0100001), top annulus (nz = +1), bottom annulus
-    // (nz = -1), bore (nz = 0, bbox |xmin| = 0.0050001). The `…0001` tails are
-    // `Bnd_Box`'s ~1e-7 tolerance inflation, kept verbatim so the fixture
-    // matches what the kernel actually returns.
+    // (nz = 0, bbox |xmin| = 0.010), top annulus (nz = +1), bottom annulus
+    // (nz = -1), bore (nz = 0, bbox |xmin| = 0.005).
 
-    /// Measured radial extent of the tube's OUTER wall (outer_r = 10mm plus
-    /// `Bnd_Box`'s symmetric ~1e-7 gap).
-    const PROBE_OUTER_EXTENT: f64 = 0.0100001;
-    /// Measured radial extent of the tube's BORE (inner_r = 5mm plus the gap).
-    const PROBE_BORE_EXTENT: f64 = 0.0050001;
+    /// Measured radial extent of the tube's OUTER wall (outer_r = 10mm).
+    const PROBE_OUTER_EXTENT: f64 = 0.010;
+    /// Measured radial extent of the tube's BORE (inner_r = 5mm).
+    const PROBE_BORE_EXTENT: f64 = 0.005;
 
     /// Assert no two entries share a `(role, local_index)` pair.
     ///

@@ -34,7 +34,7 @@ Every leaf's G3 premises bind to a filed upstream task (DAG-direction: producer 
 | `UndefCause` to extend | `reify-ir` `value.rs::UndefCause`; CLI `format_undef_cause` exhaustive | PASS |
 | #6307's port files exist on the branch | `task/6307`: `connector_param_underdetermined_e2e.rs`, `underdetermined_support.rs`, `instance_path_underdetermined_e2e.rs`, `auto_binding_sites_remaining_resolution.rs`, `examples/auto_binding_sites.ri` (`git diff --stat main...task/6307`) | PASS |
 | #6307's acceptance content survives the branch | all eleven #6307 sources committed as `tests/prd-gate/fixtures/auto_reach_conn_*.ri`; full test file at `task/6307` tip `42795f734b`, `crates/reify-eval/tests/harness_engine/connector_param_underdetermined_e2e.rs` | PASS |
-| delivered | `crates/reify-eval/src/auto_reach.rs` exists; `INV-EVAL-7` row in `docs/invariants.md`; `ReachNotDrivable` in `reify-ir/src/value.rs` | check (yaml) |
+| delivered | `crates/reify-eval/src/auto_reach.rs` exists; `INV-EVAL-7` row in `docs/invariants.md`; `ReachNotDrivable` in `reify-ir/src/value.rs` or `reify-ir/src/value/` (widened by #11702 for kernel-interface α₄ #8933's value/ move) | check (yaml) |
 
 ### β2 — the decline gate from the relation
 | Capability | Evidence | Verdict |

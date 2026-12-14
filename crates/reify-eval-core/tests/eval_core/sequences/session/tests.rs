@@ -464,6 +464,102 @@ fn solve_after_edit(changes: Vec<(Key, Option<Val>)>) -> Reach {
     check(&case, &toy_core).unwrap_or_else(|mismatch| panic!("{mismatch}"))
 }
 
+/// Root scope "r" holding a warm-started solve s of the int unknown n over
+/// the candidates n = 0, 1 and 2, whose one constraint is the cell k, n
+/// plus the input "off" set to `off`.
+fn warm_solve_over_off(off: i64) -> Inputs {
+    let read = |name: &str| declarer([step(name)]);
+    inputs([
+        (root("r"), declaration(scope("r.m"))),
+        (
+            named("r.m"),
+            members([
+                (
+                    step("s"),
+                    warm_solve(input("problem"), [read("n")], [read("k")]),
+                ),
+                (step("n"), solved_int(read("s"), 0)),
+                (step("k"), cell([read("n"), input("off")])),
+            ]),
+        ),
+        (named("off"), int(off)),
+        (
+            named("problem"),
+            problem((0..3).map(|n| vec![Part::Int(n)]), 1),
+        ),
+    ])
+}
+
+/// The warm-started solve answers n = 1 cold with "off" at -1; with "off"
+/// at 0 it tries n = 1 first, which holds, though the cold solve answers
+/// n = 0; with "off" back at -1, beside an input nothing reads, the first
+/// answer is found again. Each is checked, the solved part against the
+/// solution handed to the reference, and each shape counted.
+#[test]
+fn a_warm_started_solve_varied_and_found_again_after_a_revert_is_checked_and_counted() {
+    let demand = || vec![r(&["s"]), r(&["n"])];
+    let on = |on| HostEvent::Evaluate {
+        on,
+        paths: demand(),
+        budget: None,
+        then: Then::End,
+    };
+    let reverted = HostEvent::Edit {
+        from: 1,
+        changes: vec![
+            (named("off"), Some(int(-1))),
+            (named("unread"), Some(int(1))),
+        ],
+    };
+    let case = Case {
+        inputs: warm_solve_over_off(-1),
+        events: vec![on(0), set(0, "off", 0), on(1), reverted, on(2)],
+    };
+    let reach = check(&case, &toy_core).unwrap_or_else(|mismatch| panic!("{mismatch}"));
+    let counts = [
+        (Shape::WarmSolveVaried, 1),
+        (Shape::WarmSolveFoundAgain, 1),
+        (Shape::HandedWarmSolveRead, 3),
+    ];
+    for (shape, count) in counts {
+        assert_eq!(reach.count(shape), count, "{shape:?}: {reach:?}");
+    }
+}
+
+/// Shrunk from seed 38 of G0 with warm-started solves (leaf π, step-12):
+/// the outer solve of a nested group, warm-started, runs cold on snapshot
+/// 0, given nothing, and claims its result deterministic; on snapshot 1,
+/// where the inner solve answers otherwise, it starts from snapshot 0's
+/// solution. A core asked latest first, handed only the warm results not
+/// claimed deterministic, warm-started snapshot 0 from snapshot 1's answer
+/// and answered n otherwise: the order check is handed every result of
+/// the warm kinds, the cold first one included. The fault was the test
+/// bed's, not the core's.
+#[rustfmt::skip]
+#[test]
+fn a_warm_solve_that_ran_cold_first_is_handed_to_the_order_check() {
+    let case = Case {
+        inputs: inputs([
+            (root("r0"), declaration(scope("s7"))),
+            (named("f6"), flag(true)),
+            (named("nest.held7"), members([(step("c"), cell([declarer([step("k")]), input("nest.offset5")])), (step("inner"), solve(input("nest.problem6"), [declarer([step("k")])], [declarer([step("c")])])), (step("k"), solved_int(declarer([step("inner")]), 0))])),
+            (named("nest.members11"), members([(step("d"), scope("nest.held7")), (step("defer"), cell([declarer([step("n")]), declarer([step("d"), step("k")]), input("nest.offset9")])), (step("n"), solved_int(declarer([step("solve")]), 0)), (step("solve"), warm_solve(input("nest.problem10"), [declarer([step("n")])], [declarer([step("defer")])]))])),
+            (named("nest.offset5"), int(-2)),
+            (named("nest.offset9"), int(-4)),
+            (named("nest.problem10"), problem([vec![Part::Int(2)], vec![Part::Int(4)]], 1)),
+            (named("nest.problem6"), problem([vec![Part::Int(1)], vec![Part::Int(2)]], 1)),
+            (named("s7"), members([(step("m1"), guard(input("f6"), "s9"))])),
+            (named("s9"), members([(reify_eval_core::Step::new(reify_eval_core::Space::Named("toy.solve"), reify_eval_core::StepKey::Name("nest".into())), scope("nest.members11"))])),
+        ]),
+        events: vec![
+            HostEvent::Evaluate { on: 0, paths: vec![path("r0", [step("m1"), reify_eval_core::Step::new(reify_eval_core::Space::Named("toy.solve"), reify_eval_core::StepKey::Name("nest".into())), step("n")])], budget: None, then: Then::End },
+            HostEvent::Edit { from: 0, changes: vec![(named("nest.offset5"), Some(int(0)))] },
+            HostEvent::Evaluate { on: 1, paths: vec![path("r0", [step("m1"), reify_eval_core::Step::new(reify_eval_core::Space::Named("toy.solve"), reify_eval_core::StepKey::Name("nest".into())), step("solve")])], budget: None, then: Then::End },
+        ],
+    };
+    if let Err(mismatch) = check(&case, &toy_core) { panic!("{mismatch}") }
+}
+
 /// With "w" at 0, k reads another content for the input w, which its
 /// trials rested on: the solve runs again, and is n = 1.
 #[test]
@@ -837,7 +933,7 @@ fn resolved_and_call_runs_unbounded(case: &Case) -> (u64, u64) {
     let HostEvent::Evaluate { paths, .. } = &case.events[0] else {
         unreachable!("the case evaluates once")
     };
-    let mut core = toy_core(Store::default());
+    let mut core = toy_core(Store::default(), &toy::World::default());
     let snapshot = core.snapshot(to_core(&case.inputs));
     let demand = Demand::of(paths.iter().map(ModelPath::to_core));
     let request = core.evaluate(&snapshot, demand, Budget::unlimited());
@@ -970,7 +1066,7 @@ impl Kind for ZeroCell {
     const VERSION: u32 = toy::Cell::VERSION;
 
     async fn run(_cx: &Cx) -> Produced<i64> {
-        Produced::Outcome(Outcome::of(0))
+        Produced::Deterministic(Outcome::of(0))
     }
 }
 
@@ -987,7 +1083,8 @@ impl Kind for OutsideCell {
     }
 }
 
-fn with_cell_kind<K: Kind>(store: Store) -> Core {
+/// A core of `K` and scopes on `store`; it has no kernel, so no world.
+fn with_cell_kind<K: Kind>(store: Store, _: &toy::World) -> Core {
     Builder::new()
         .kind::<K>()
         .and_then(|builder| builder.kind::<toy::Scope>())
@@ -1094,12 +1191,12 @@ impl Kind for CountingCell {
                 ran.0 - 1
             })
             .await;
-        Produced::Outcome(Outcome::of(before))
+        Produced::Deterministic(Outcome::of(before))
     }
 }
 
-fn counting_core(store: Store) -> Core {
-    let mut core = with_cell_kind::<CountingCell>(store);
+fn counting_core(store: Store, world: &toy::World) -> Core {
+    let mut core = with_cell_kind::<CountingCell>(store, world);
     core.add_resource(|| Ran(0));
     core
 }

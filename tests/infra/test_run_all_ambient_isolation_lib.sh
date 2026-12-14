@@ -173,9 +173,8 @@ assert "green happy-path: emits the hostile-green PASS line" \
 # starvation (task 6353).
 #
 # The sentinel is assembled from a SPLIT literal, so neither this file nor the
-# fake ever carries the contiguous token: test_slot_timeout_marker.sh scans
-# sibling tests/infra suites for exactly that anchored shape, and this suite's
-# own stdout is re-emitted into the merge-gate verify log.
+# fake ever carries the contiguous token: this suite's own stdout is
+# re-emitted into the merge-gate verify log.
 # ---------------------------------------------------------------------------
 echo ""
 echo "--- Sub-case D: hostile-red target carrying a sentinel (FAIL line must not re-emit it column-anchored) ---"
@@ -235,10 +234,7 @@ assert "D2: the FAIL line does not re-emit the captured sentinel \`^[[:blank:]]*
 # ===========================================================================
 # run_all_injected_env_keys <runner> (task 7234): the behavioural derivation of
 # which env vars a runner injects into a member it spawns. Driven here against
-# FAKE runners — never one named after the real runner, and never a variable
-# bound to its path: test_slot_timeout_marker.sh Section F reads either as a
-# derivation EDGE and would promote this unit test to a deadline-capable
-# roster member.
+# FAKE runners.
 # ===========================================================================
 
 # _line_count <text> -> number of non-empty lines. Lets an assert description

@@ -1,0 +1,8 @@
+module lib
+
+enum Grade { Soft, Hard }
+
+pub trait Has {
+    param g : Grade
+    let code = match g { Soft => 1.0, Hard => 2.0 }
+}

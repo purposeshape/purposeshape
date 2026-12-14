@@ -2,7 +2,7 @@
 //! compiles on its own, kept beside the member table, which names each unit
 //! by its id; and how the table lowering compiles a member's units.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
 use reify_ast::{Expr, KeyedSubMemberEntry, MemberDecl, SubDecl, WhereClause};
@@ -11,7 +11,7 @@ use reify_core::{
     DefinitionName, Diagnostic, DiagnosticCode, DiagnosticLabel, ModuleName, PathName, SourceSpan,
     Type, ValueCellId,
 };
-use reify_ir::{CompiledExpr, CompiledExprKind, CompiledFunction, DeterminacyPredicateKind};
+use reify_ir::{CellDependency, CompiledExpr, CompiledFunction, DeterminacyPredicateKind};
 
 use crate::constructor_auto::ConstructorAuto;
 use crate::constructor_sites::ConstructorSites;
@@ -43,6 +43,13 @@ pub struct Unit {
     /// through one that does.
     pub functions: Arc<[CompiledFunction]>,
     pub(crate) unresolved_call: Option<String>,
+    pub(crate) indistinguishable_functions: Option<String>,
+    /// The unit's expression, where a report about what it reads points.
+    pub(crate) span: SourceSpan,
+    /// The references `tree` reads, by `references_read`'s rule, as the unit
+    /// was built: a tree rewritten later leaves it stale, which
+    /// [`Units::debug_assert_reads_current`] catches.
+    pub(crate) read_references: HashSet<ValueCellId>,
 }
 
 impl PartialEq for Unit {
@@ -86,22 +93,7 @@ impl Unit {
     /// of a `constrained` predicate, which reads the guards of the
     /// constraints that can read its subject and never the subject itself.
     pub(crate) fn reads(&self, id: &ValueCellId) -> bool {
-        let mut reads = false;
-        self.tree.walk(&mut |node| {
-            reads = reads
-                || match &node.kind {
-                    CompiledExprKind::DeterminacyPredicate {
-                        kind: DeterminacyPredicateKind::Constrained,
-                        ..
-                    } => false,
-                    CompiledExprKind::DeterminacyPredicate { cell, .. }
-                    | CompiledExprKind::ValueRef(cell)
-                    | CompiledExprKind::CrossSubGeometryRef(cell) => cell == id,
-                    CompiledExprKind::Lambda { captures, .. } => captures.contains(id),
-                    _ => false,
-                };
-        });
-        reads
+        self.read_references.contains(id)
     }
 
     /// The name of a call in the tree or in a reached function's body that
@@ -111,6 +103,27 @@ impl Unit {
     pub fn unresolved_call(&self) -> Option<&str> {
         self.unresolved_call.as_deref()
     }
+
+    /// The name two functions written in source that the tree reaches
+    /// share, with the same parameter types, declared by different modules.
+    /// reify-expr looks a call up by name and argument types, so it would
+    /// call one of them for both.
+    pub fn indistinguishable_functions(&self) -> Option<&str> {
+        self.indistinguishable_functions.as_deref()
+    }
+}
+
+/// The references `tree` reads other than as the subject of a `constrained`
+/// predicate. A reference also read any other way is read.
+pub(crate) fn references_read(tree: &CompiledExpr) -> HashSet<ValueCellId> {
+    let subject_of_constrained = CellDependency::Determinacy(DeterminacyPredicateKind::Constrained);
+    let mut read = HashSet::new();
+    tree.for_each_dependency(|id, dependency| {
+        if dependency != subject_of_constrained {
+            read.insert(id.clone());
+        }
+    });
+    read
 }
 
 /// A definition's units, in id order.
@@ -150,6 +163,20 @@ impl Units {
 
     pub fn is_empty(&self) -> bool {
         self.units.is_empty()
+    }
+
+    /// Panics, where debug assertions are on, at a unit whose read set is no
+    /// longer what its tree reads: a tree rewritten after the unit was built,
+    /// which [`Unit::reads`] would answer for from the old tree.
+    pub(crate) fn debug_assert_reads_current(&self) {
+        for (id, unit) in self.iter() {
+            debug_assert!(
+                unit.read_references == references_read(&unit.tree),
+                "a unit's read set is what its tree reads, but the tree of unit {} was \
+                 rewritten after the unit was built",
+                id.index()
+            );
+        }
     }
 }
 
@@ -212,6 +239,8 @@ pub(crate) enum Reader {
     Count(String),
     /// What a forall block ranges over, a range or a list of values.
     ForallRange,
+    /// The placement of the sub of this name.
+    Placement(String),
     /// The condition of a guard: of the member or argument this reader names,
     /// or of a form that names nothing, a `where` block say, when `None`.
     Guard(Option<Box<Reader>>),
@@ -232,6 +261,7 @@ impl Reader {
                 "what a forall block of `{}` ranges over",
                 instance.name().as_str()
             ),
+            Reader::Placement(sub) => format!("the placement of `{sub}`"),
             Reader::Guard(Some(guarded)) => format!("the guard of {}", guarded.words(instance)),
             Reader::Guard(None) => format!("a guard of `{}`", instance.name().as_str()),
             Reader::InBraces { sub, reader } => match &**reader {
@@ -273,6 +303,9 @@ pub(crate) struct UnitFrame {
     /// What a forall block's variable names, when the unit is the block's
     /// constraint.
     pub(crate) element: Option<ElementOf>,
+    /// The definition of each subject a definition types, by its name, when
+    /// the unit is written in a purpose's body; empty elsewhere.
+    pub(crate) subjects: BTreeMap<String, DefinitionName>,
 }
 
 /// The units one definition's table lowering compiles, each given the id of
@@ -425,7 +458,10 @@ pub(crate) fn own_unit(
 /// Why a constraint whose expression, written at `span`, is of type `ty` has
 /// no unit: it is not a `Bool`. The poison `Error` gives no report, since the
 /// expression compiler reported its cause.
-fn constraint_type_problem(ty: &Type, span: SourceSpan) -> Result<(), Option<Diagnostic>> {
+pub(crate) fn constraint_type_problem(
+    ty: &Type,
+    span: SourceSpan,
+) -> Result<(), Option<Diagnostic>> {
     match ty {
         Type::Bool => Ok(()),
         Type::Error => Err(None),
@@ -447,6 +483,8 @@ pub(crate) struct WrittenInstance<'d> {
     pub(crate) of: &'d str,
     /// The name the instance's definition is written with.
     pub(crate) definition: &'d str,
+    /// Where that sub, or that collection, is written.
+    pub(crate) span: SourceSpan,
     /// The arguments written in the call's parentheses, each
     /// `(parameter, value)`; a keyed entry writes none.
     pub(crate) call: &'d [(String, Expr)],
@@ -463,6 +501,7 @@ impl<'d> WrittenInstance<'d> {
         Self {
             of: &sub.name,
             definition: &sub.structure_name,
+            span: sub.span,
             call: &sub.args,
             assignments: sub.guarded_spec_param_overrides().collect(),
             members: sub.body.as_deref(),
@@ -474,6 +513,7 @@ impl<'d> WrittenInstance<'d> {
         Self {
             of: &collection.name,
             definition: element_written(collection),
+            span: collection.span,
             call: &[],
             assignments: entry.guarded_param_overrides().collect(),
             members: Some(&entry.overrides),

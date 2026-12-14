@@ -18,7 +18,7 @@
 // interior mutability that does NOT participate in `PartialEq`/`Ord`/`Hash`/
 // `content_hash`. `BTreeMap<Value, _>` (notably `Value::Map`) therefore preserves
 // its ordering invariants, but `clippy::mutable_key_type` still fires. See
-// `value.rs::SampledField` for the full rationale.
+// `value/sampled_field.rs::SampledField` for the full rationale.
 #![allow(clippy::mutable_key_type)]
 
 pub mod annotation;
@@ -27,13 +27,16 @@ pub mod boundary_attachment;
 pub mod color;
 pub mod completeness;
 pub mod constraint;
+pub mod datum_projection;
 pub mod dense_sdf;
 pub mod direction;
 pub mod direction_decode;
 pub mod expr;
 pub mod geometry;
 mod geometry_id;
+pub mod honored_set;
 pub mod indeterminate;
+pub mod joint_kind;
 pub mod kernel_validation;
 pub mod node_traits;
 pub mod persistent;
@@ -87,7 +90,7 @@ pub use solve_termination::{
     ResidualSource, RowBlame, SolveFailureCause, SolveStall,
 };
 pub use expr::{
-    BinOp, CompiledExpr, CompiledExprKind, CompiledFnBody, CompiledFunction, CompiledMatchArm,
+    BinOp, CellDependency, CompiledExpr, CompiledExprKind, CompiledFnBody, CompiledFunction, CompiledMatchArm,
     CompiledPattern, CtorGeometryLet, DeterminacyPredicateKind, ResolvedFunction, SelectorKind, TAG_AD_HOC_SELECTOR,
     TAG_BIN_OP, TAG_CONDITIONAL, TAG_DETERMINACY_PREDICATE, TAG_FUNCTION_CALL, TAG_INDEX_ACCESS,
     TAG_LAMBDA, TAG_LIST_LITERAL, TAG_LITERAL, TAG_MAP_LITERAL, TAG_MATCH, TAG_META_ACCESS,
@@ -112,10 +115,15 @@ pub use geometry::{
     ShapeRelease, TopologyExtraction, TopologyTessellation, VolumeMeshing, VoxelSurfacing,
     Voxelization, has_capability, unsupported_attributed_volume_meshing,
 };
+pub use honored_set::{
+    HonoredSetDeclaration, HonoredSetPartitionError, IgnoredParam, InapplicableParam,
+    ParamNotApplicable, ParamNotHonored,
+};
 pub use indeterminate::{
     ComputeFailureKind, IndeterminateReason, RefusedOperation, StructuralReason, TransientReason,
     UnresolvableSelectors,
 };
+pub use joint_kind::JointKind;
 pub use kernel_validation::{
     BOX_DIMENSIONS_MUST_BE_FINITE_POSITIVE, SPHERE_RADIUS_MUST_BE_FINITE_POSITIVE,
     check_length_field, non_length_kernel_field_message, non_numeric_kernel_field_message,

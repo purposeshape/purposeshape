@@ -10,7 +10,7 @@
 //! `vals_a: &[JointValue]` / `vals_b_initial: &[JointValue]` instead of the
 //! prior `&[f64]`.  Multi-DOF joints (planar / spherical / cylindrical) can now
 //! participate in closed-chain Newton solves; the Newton state remains a flat
-//! `Vec<f64>` internally, with [`JointKind::flat_len`](crate::loop_closure_value::JointKind::flat_len)
+//! `Vec<f64>` internally, with [`JointKind::storage_width`](crate::loop_closure_value::JointKind::storage_width)
 //! driving the storage width and a per-iteration `renormalize_quaternion`
 //! projecting Sphere slots back onto S³.  `StartStrategy::WarmStart(Vec<f64>)`
 //! still carries an already-flattened vector (Newton-state coordinates, not
@@ -418,7 +418,7 @@ where
 /// invariants `post_step` enforces.
 ///
 /// PRD §5.3 "redundant Lagrangian coordinates" trick: a Sphere slot has 4
-/// stored components (`flat_len = 4`) but only 3 manifold DOF; the Newton
+/// stored components (`storage_width = 4`) but only 3 manifold DOF; the Newton
 /// step is taken in storage space (`x += δx`); `post_step` projects each
 /// Sphere slot back to S³ so the iterate stays on-manifold.
 pub fn newton_solve_with_projection<F, P>(
@@ -648,7 +648,7 @@ pub fn solve_loop_closure(
 
     // Resolve initial x0 from the strategy.  Inputs are validated above, so
     // each branch is infallible: WarmStart carries an already-flattened
-    // Newton state of length `Σ free_shapes[k].flat_len()`; Midpoint
+    // Newton state of length `Σ free_shapes[k].storage_width()`; Midpoint
     // builds the flat state by flattening the per-kind midpoint surfaces.
     let x0: Vec<f64> = match strategy {
         StartStrategy::WarmStart(v) => v.clone(),
@@ -686,7 +686,7 @@ pub fn solve_loop_closure(
         let mut reg = vec![0.0; total_width];
         let mut cursor = 0;
         for &k in &free_shapes {
-            let width = k.flat_len();
+            let width = k.storage_width();
             if matches!(k, crate::loop_closure_value::JointKind::Spherical) {
                 for r in &mut reg[cursor..cursor + width] {
                     *r = SPHERE_TIKHONOV_DAMPING;
@@ -727,7 +727,7 @@ pub fn solve_loop_closure(
             if i >= vals_b_scratch.len() {
                 return None;
             }
-            let width = free_shapes_vec[k].flat_len();
+            let width = free_shapes_vec[k].storage_width();
             let chunk = &x[cursor..cursor + width];
             let jv = crate::loop_closure_value::JointValue::from_slice(
                 free_shapes_vec[k],
@@ -764,7 +764,7 @@ pub fn solve_loop_closure(
     let post_step = move |x: &mut [f64]| {
         let mut cursor = 0;
         for &k in &free_shapes_proj {
-            let width = k.flat_len();
+            let width = k.storage_width();
             if matches!(k, crate::loop_closure_value::JointKind::Spherical) {
                 let chunk = &mut x[cursor..cursor + width];
                 let norm_sq = chunk.iter().map(|v| v * v).sum::<f64>();
@@ -831,29 +831,14 @@ pub(crate) fn free_joint_shapes(
 }
 
 /// Free DOF a `free_b` joint of `kind` contributes to the over/under-constrained
-/// pre-check in `solve_loop_closure_with_diagnostics`: its [`motion_dof`] when
-/// it is a driving joint, none otherwise (a coupling's motion is its parent's).
-/// Summed across `free_b` it balances against the 6-component loop residual:
-/// `< 6` = over-constrained, `== 6` = well-posed, `> 6` = under-constrained.
+/// pre-check in `solve_loop_closure_with_diagnostics`: its
+/// [`JointKind::motion_dof`](crate::loop_closure_value::JointKind::motion_dof)
+/// when it is a driving joint, none otherwise (a coupling's motion is its
+/// parent's). Summed across `free_b` it balances against the 6-component loop
+/// residual: `< 6` = over-constrained, `== 6` = well-posed, `> 6` =
+/// under-constrained.
 fn dof_count_for_balance(kind: crate::loop_closure_value::JointKind) -> usize {
-    if crate::loop_closure::is_driving_kind(kind) {
-        motion_dof(kind)
-    } else {
-        0
-    }
-}
-
-/// Manifold DOF of a joint's motion.  Differs from `JointKind::flat_len`
-/// (storage width) for `Spherical` (3 manifold DOF vs 4 quaternion storage
-/// components) and `Fixed` (0 DOF vs a 1-element sentinel slot).
-fn motion_dof(kind: crate::loop_closure_value::JointKind) -> usize {
-    use crate::loop_closure_value::JointKind;
-    match kind {
-        JointKind::Prismatic | JointKind::Revolute | JointKind::Coupling => 1,
-        JointKind::Fixed => 0,
-        JointKind::Cylindrical => 2,
-        JointKind::Planar | JointKind::Spherical => 3,
-    }
+    if kind.is_driving() { kind.motion_dof() } else { 0 }
 }
 
 /// A typed loop-closure chain pair extracted from a v0.2 Mechanism Map.
@@ -1354,7 +1339,7 @@ pub fn solve_loop_closure_with_diagnostics(
 ///
 /// Checks: every `free_b` index addresses a valid joint in `chain_b` AND a
 /// valid initial value in `vals_b_initial`, that joint is not a recognised
-/// non-driving kind (`loop_closure::is_driving_kind`), the `WarmStart` vector
+/// non-driving kind (`JointKind::is_driving`), the `WarmStart` vector
 /// length equals the flat Newton-state width (`flat_width` of the free joints'
 /// kinds), and `Midpoint`'s joint-range lookup succeeds for
 /// each free joint.  The diagnostic wrapper short-circuits on DOF balance only
@@ -1383,7 +1368,7 @@ fn validate_loop_closure_inputs(
             ));
         }
         if let Some(kind) = crate::loop_closure::joint_kind(&chain_b[i])
-            && !crate::loop_closure::is_driving_kind(kind)
+            && !kind.is_driving()
         {
             return Some(format!(
                 "free_b index {i} addresses a non-driving joint (kind {kind:?}) — fixed and \
@@ -1394,7 +1379,7 @@ fn validate_loop_closure_inputs(
     match strategy {
         StartStrategy::WarmStart(v) => {
             // KCC-γ step-12: WarmStart carries the flat Newton state — its
-            // length is `Σ_{k ∈ free_b} JointKind::flat_len(chain_b[k].kind)`,
+            // length is `Σ_{k ∈ free_b} JointKind::storage_width(chain_b[k].kind)`,
             // NOT `free_b.len()`.  Compute the expected width here so a
             // single-DOF chain still validates as len == free_b.len() and a
             // multi-DOF chain validates against the wider Newton state.
@@ -1408,7 +1393,7 @@ fn validate_loop_closure_inputs(
             };
             if v.len() != expected {
                 return Some(format!(
-                    "WarmStart length {} != Newton state width {} (sum of JointKind::flat_len over free_b)",
+                    "WarmStart length {} != Newton state width {} (sum of JointKind::storage_width over free_b)",
                     v.len(),
                     expected,
                 ));
@@ -3094,7 +3079,7 @@ mod tests {
         let vals_b_initial = vec![JointValue::Planar([0.0, 0.0, 0.0])];
         let free_b = vec![0];
         // WarmStart payload is the flat Newton state (length = sum of
-        // free-joint `flat_len` widths).  Planar has flat_len=3, so the
+        // free-joint `storage_width` widths).  Planar has storage_width=3, so the
         // warm-start vector has 3 components.
         let strategy = StartStrategy::WarmStart(vec![0.0, 0.0, 0.0]);
         let cfg = NewtonConfig {
@@ -3128,7 +3113,7 @@ mod tests {
                     residual_norm < cfg.tol_pos_m + cfg.tol_rot_rad,
                     "expected residual_norm below combined tol, got {residual_norm}"
                 );
-                assert_eq!(x.len(), 3, "planar has flat_len=3 free components");
+                assert_eq!(x.len(), 3, "planar has storage_width=3 free components");
                 // x = [tx, ty, theta] of the planar joint; check the
                 // converged solution matches the chain_a target.
                 assert!(
@@ -3190,7 +3175,7 @@ mod tests {
 
         match outcome {
             NewtonOutcome::Converged { x, .. } => {
-                assert_eq!(x.len(), 4, "sphere has flat_len=4 stored components");
+                assert_eq!(x.len(), 4, "sphere has storage_width=4 stored components");
                 // After convergence the Newton-state quaternion should be
                 // (approximately) unit-norm; the per-step renormalization
                 // projects the iterate back to S³ each closure evaluation.

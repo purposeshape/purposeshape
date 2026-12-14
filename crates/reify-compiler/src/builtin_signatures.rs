@@ -64,7 +64,8 @@
 //!   joint ctors and the 13 PRB flexure ctors (direction-typing ζ-a), and the
 //!   direction of the four directional selectors plus arity-2 `angle`'s
 //!   `a`/`b` (direction-typing θ-b), the axes of `orient_axis_angle`,
-//!   `orient_look_at` and `orient_basis` (direction-typing θ-a), rotate's and
+//!   `orient_look_at` and `orient_basis` (direction-typing θ-a), the `dir` of
+//!   the axis-line rotations `rotation_about` and `c2_about`, rotate's and
 //!   rotate_around's axis and mirror's normal (direction-typing ι-a), and the
 //!   direction of `revolve` / `revolve_full` / `extrude_infinite` /
 //!   `extrude_infinite_symmetric` (direction-typing ι-b), and `half_space`'s
@@ -314,7 +315,7 @@ pub(crate) enum ExpectedArg {
         /// [`ExpectedArg::Direction`] slot is hinted only for a `Vector3` (see
         /// [`direction_mismatch_hint`]).
         ///
-        /// NOT [`crate::conformance::dimensioned_scalar_migration_hint`], and
+        /// NOT [`crate::conformance::walker::dimensioned_scalar_migration_hint`], and
         /// deliberately so. That generator serves the DIMENSIONED struct-ctor /
         /// fn-param slots (task 5627, decisions D4-6) and is COMPUTED from the
         /// dimension: for LENGTH it renders "pass a dimensioned Length literal
@@ -1134,10 +1135,19 @@ pub(crate) fn builtin_arg_slots(name: &str, arg_count: usize) -> &'static [Check
                 ]
             }
         }
+        // The axis-line rotations conjugate orient_axis_angle by a pivot. The
+        // pivot (arg0) is a composite Point3 value with no slot kind (the
+        // ORIGIN-vs-DIRECTION rule). Unlike `rotate_around`'s pivot it has no
+        // build gate either: these are pure value builtins, so a pivot that is
+        // not a Point3<Length> evaluates to a silent Undef. The angle is
+        // unslotted, read exactly as orient_axis_angle reads it. One accepted
+        // arity each, so guarded.
+        "rotation_about" if arg_count == 3 => const { &[direction_arg(1, "dir")] },
+        "c2_about" if arg_count == 2 => const { &[direction_arg(1, "dir")] },
 
         // ── frame_at(o, x: Direction, z: Direction) ──────────────────────────
         // arg0: the origin, unchecked (arg0 is never a slot).
-        // args1-2: x / z → Direction, names per units.rs's frame_at row.
+        // args1-2: x / z → Direction, names per builtin_families.rs's frame_at row.
         // Single-form, so arity-agnostic.
         "frame_at" => const { &[direction_arg(1, "x"), direction_arg(2, "z")] },
 
@@ -1525,7 +1535,7 @@ fn direction_mismatch_hint(actual: &Type) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::units::{GEOMETRY_FUNCTION_NAMES, GEOMETRY_TOPOLOGY_SELECTOR_NAMES};
+    use crate::builtin_families::{GEOMETRY_FUNCTION_NAMES, GEOMETRY_TOPOLOGY_SELECTOR_NAMES};
     use reify_core::direction::DIRECTION_MIGRATION_HINT;
     use reify_core::{DimensionVector, Severity, SourceSpan, Type, identity::ValueCellId};
     use reify_ir::CompiledExpr;
@@ -1558,7 +1568,7 @@ mod tests {
     ///   parallel one-entry checker. It is a list helper, never a selector.
     ///
     /// - `linear_pattern`, `linear_pattern_2d` — CSG producers registered in
-    ///   `GEOMETRY_FUNCTION_NAMES` (units.rs), gaining LENGTH `spacing` slots in
+    ///   `GEOMETRY_FUNCTION_NAMES` (builtin_families.rs), gaining LENGTH `spacing` slots in
     ///   task 5652. They must **not** be moved into
     ///   `GEOMETRY_TOPOLOGY_SELECTOR_NAMES` merely to satisfy that invariant:
     ///   `expr.rs::infer_type`'s `NoUserFunctions` ladder consults
@@ -1610,10 +1620,10 @@ mod tests {
     ///
     /// - The PRD 3 leaf ζ ANGLE producers — `rotate`, `arc` and `draft`. The
     ///   same story once more: all three are CSG/curve producers registered in
-    ///   `GEOMETRY_FUNCTION_NAMES` (`crates/reify-compiler/src/units.rs`), none
+    ///   `GEOMETRY_FUNCTION_NAMES` (`crates/reify-compiler/src/builtin_families.rs`), none
     ///   is a topology selector, and none may be moved into
     ///   `GEOMETRY_TOPOLOGY_SELECTOR_NAMES` to satisfy the subset assertion —
-    ///   `topology_selector_result_type` (`units.rs`) has no entry for any of
+    ///   `topology_selector_result_type` (`builtin_families.rs`) has no entry for any of
     ///   them, so slice membership would turn every `rotate(…)` / `arc(…)` /
     ///   `draft(…)` call into a panic on `expr.rs`'s
     ///   `topology_selector_result_type(name).expect(…)`. The other ANGLE-slotted
@@ -1634,13 +1644,13 @@ mod tests {
     ///   unchanged.
     ///
     /// - The direction-typing σ datum constructor `frame_at`, a member of
-    ///   `units.rs`'s `DATUM_CONSTRUCTOR_NAMES` typed by
+    ///   `builtin_families.rs`'s `DATUM_CONSTRUCTOR_NAMES` typed by
     ///   `datum_constructor_result_type`, not a topology selector. Moving it
     ///   into `GEOMETRY_TOPOLOGY_SELECTOR_NAMES` would route it through
     ///   `expr.rs`'s `topology_selector_result_type(name).expect(…)`, which has
     ///   no entry for it.
     ///
-    /// - direction-typing θ-b's arity-2 `angle(a, b)`, a `units.rs`
+    /// - direction-typing θ-b's arity-2 `angle(a, b)`, a `builtin_families.rs`
     ///   `GEOMETRY_QUERY_NAMES` member typed by `geometry_query_result_type`,
     ///   not a topology selector. Moving it into
     ///   `GEOMETRY_TOPOLOGY_SELECTOR_NAMES` would route it through `expr.rs`'s
@@ -1731,6 +1741,11 @@ mod tests {
         "orient_axis_angle",
         "orient_look_at",
         "orient_basis",
+        // The axis-line rotations (assembly-derivation A-η), typed by the same
+        // ORIENTATION_TYPED_FN_NAMES, not topology selectors; their `dir` is a
+        // Direction slot.
+        "rotation_about",
+        "c2_about",
     ];
 
     // ── builtin_arg_slots table contract (step-1) ────────────────────────────
@@ -1849,11 +1864,12 @@ mod tests {
         }
     }
 
-    /// The three SO(3) constructors slot their axes as Direction (θ-a), each
-    /// only at its one accepted arity.
+    /// The three SO(3) constructors slot their axes as Direction (θ-a), and
+    /// the two axis-line rotations their `dir`, each only at its one accepted
+    /// arity.
     #[test]
     fn orientation_constructors_slot_their_directions_only_at_their_arity() {
-        let expected: [(&str, usize, Vec<CheckableArg>); 3] = [
+        let expected: [(&str, usize, Vec<CheckableArg>); 5] = [
             ("orient_axis_angle", 2, vec![direction_slot(0, "axis")]),
             (
                 "orient_look_at",
@@ -1869,6 +1885,8 @@ mod tests {
                     direction_slot(2, "z_axis"),
                 ],
             ),
+            ("rotation_about", 3, vec![direction_slot(1, "dir")]),
+            ("c2_about", 2, vec![direction_slot(1, "dir")]),
         ];
         for (name, arity, slots) in expected {
             assert_eq!(
@@ -4308,6 +4326,13 @@ mod tests {
         "orient_axis_angle",
         "orient_look_at",
         "orient_basis",
+        // The axis-line rotations (assembly-derivation A-η): pure eval builtins
+        // with no lowering arm. MEASURED: the probe reports the full {0..=14}
+        // window for each, like the θ-a constructors. Each arm carries an
+        // explicit `if arg_count ==` guard (3, 2), so neither relies on this
+        // exemption for its safety.
+        "rotation_about",
+        "c2_about",
     ];
 
     /// Names that legitimately accept MORE THAN ONE arity while being served by

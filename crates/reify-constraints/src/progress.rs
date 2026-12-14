@@ -30,7 +30,7 @@ pub enum SolverKind {
 
 impl SolverKind {
     /// The kind's wire tag.
-    // G-allow: wire tag for the solver-progress channel's solver_kind; consumer is the GUI hop forwarding the solve kind's progress (#10551, #10610); exercised by tests/nelder_mead_progress.rs
+    // G-allow: wire tag of the old engine's Nelder-Mead progress; the new engine does not host this solver's loop (docs/prds/solve-on-the-core.md §5.9), so no production caller is coming and it goes with the old path at the switch (#10551); exercised by tests/nelder_mead_progress.rs
     pub fn tag(self) -> &'static str {
         match self {
             SolverKind::NelderMead => "nelder-mead",

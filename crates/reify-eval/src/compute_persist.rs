@@ -1744,16 +1744,17 @@ mod tests {
     // `Diagnostic::error` in compute_targets/{elastic_static,buckling}.rs sits
     // on a `ComputeOutcome::Failed` arm, and only the `Completed` arm reaches
     // `persistent_write`, so no fixture on main can produce a persisted
-    // Error-severity solver diagnostic. Task #7079 is what will make this shape
-    // reachable from real input.
+    // Error-severity solver diagnostic. `E_PARAM_NOT_HONORED` (introduced by
+    // #7079) is no exception: it fails the solve through `into_failed`.
 
     /// The Error-severity diagnostic the stub trampolines emit on a Completed
     /// outcome.
     ///
     /// `FeaLoadKindUnsupported` is the workspace's existing Error-severity
     /// "declared, and explicitly not honored rather than silently no-op'd"
-    /// code, which makes it the closest present-day stand-in for the
-    /// `E_PARAM_NOT_HONORED` task #7079 will mint on exactly this shape.
+    /// code. `E_PARAM_NOT_HONORED` (introduced by #7079) fails the solve
+    /// through `into_failed` and so never reaches `persistent_write`, which
+    /// leaves this code the stub's stand-in for the shape.
     fn unhonored_param_error() -> reify_core::Diagnostic {
         reify_core::Diagnostic::error("solver: unsupported FEA load kind 'TractionLoad'")
             .with_code(reify_core::DiagnosticCode::FeaLoadKindUnsupported)
@@ -1962,11 +1963,12 @@ mod tests {
     /// accepted and then ignored, which makes it the live analogue of the
     /// trampoline param-drop class this task exists to keep audible.
     ///
-    /// Task #7079 will add `E_PARAM_NOT_HONORED` / `W_PARAM_NOT_APPLICABLE` to
-    /// that same class, naming this code as its doc-block precedent. Its
-    /// INV-PD-1 is checked only on a COLD run; a warm run gets whatever this
-    /// replay path hands it and nothing else. The codes #7079 mints therefore
-    /// ride exactly this path, with no further change needed here.
+    /// `W_PARAM_NOT_APPLICABLE` (introduced by #7079, with this code as its
+    /// doc-block precedent) belongs to the same class and rides a Completed
+    /// outcome, and so this replay path: INV-PD-1 is checked only on a COLD
+    /// run, and a warm run gets whatever this path hands it, with no further
+    /// change needed here. `E_PARAM_NOT_HONORED` fails the solve instead, so
+    /// it is never persisted.
     ///
     /// The diagnostic is built locally rather than by calling the emitter:
     /// widening `buckling_unsupported_option_diagnostics`'s visibility to reach

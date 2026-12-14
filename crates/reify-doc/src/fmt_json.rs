@@ -44,7 +44,7 @@ pub fn render_json(model: &DocModel, compact: bool) -> String {
 mod tests {
     use super::render_json;
     use crate::expr_text::ExprText;
-    use crate::model::{DocModel, ItemDoc, ItemHeader, ItemKind, ModuleDoc};
+    use crate::model::{DocModel, ItemDoc, ItemHeader, ItemKind, ModuleDoc, ParamDoc, PortDoc};
 
     /// Build a small `DocModel` with one `ModuleDoc` containing a single
     /// `Trait` item.  Used by all formatter tests below.
@@ -252,6 +252,62 @@ mod tests {
         assert!(
             !output.contains(r#""name":"Vel<"#),
             "`name` must not absorb the type params in: {output}"
+        );
+    }
+
+    /// The Dimension and Kind columns' data reaches JSON consumers through the
+    /// model's serde derive, with no formatter code of its own.
+    #[test]
+    fn render_json_carries_param_dimension_and_port_kind() {
+        let model = DocModel {
+            modules: vec![ModuleDoc {
+                path: "m".to_string(),
+                doc: None,
+                items: vec![ItemDoc {
+                    header: ItemHeader {
+                        name: "Shaft".to_string(),
+                        doc: None,
+                        is_pub: true,
+                        annotations: vec![],
+                        pragmas: vec![],
+                    },
+                    kind: ItemKind::Structure {
+                        params: vec![ParamDoc {
+                            name: "length".to_string(),
+                            doc: None,
+                            type_repr: "Length".to_string(),
+                            dimension: Some("length".to_string()),
+                            default_repr: None,
+                            annotations: vec![],
+                        }],
+                        ports: vec![PortDoc {
+                            name: "head".to_string(),
+                            kind: Some("mechanical".to_string()),
+                            direction: "out".to_string(),
+                            type_name: "MechanicalPort".to_string(),
+                            members: vec![],
+                        }],
+                        constraints: vec![],
+                        sub_components: vec![],
+                        realizations: vec![],
+                        meta: vec![],
+                    },
+                }],
+                annotations: vec![],
+                pragmas: vec![],
+                cross_refs: Default::default(),
+            }],
+        };
+
+        let output = render_json(&model, false);
+
+        assert!(
+            output.contains(r#""dimension": "length""#),
+            "expected the param's dimension in: {output}"
+        );
+        assert!(
+            output.contains(r#""kind": "mechanical""#),
+            "expected the port's kind in: {output}"
         );
     }
 }

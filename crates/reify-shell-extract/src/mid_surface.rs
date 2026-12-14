@@ -83,10 +83,9 @@ impl Default for MidSurfaceOptions {
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq)]
 pub enum MidSurfaceError {
-    /// A structural validation error produced by the shared
-    /// [`crate::grid_validation::validate_regular3d`] check. Covers
-    /// unsupported grid kind, axis-vector length mismatch, and empty
-    /// axis-grid — see [`GridValidationError`] variants for details.
+    /// The input grid violates the shared Regular3D structural invariant set
+    /// checked by [`crate::grid_validation::validate_regular3d`]; see
+    /// [`GridValidationError`] for the conditions.
     GridValidation(GridValidationError),
     /// A voxel in `mask.voxels` lies outside the SDF grid extent
     /// `[0, nx) × [0, ny) × [0, nz)`. Voxels outside this range would
@@ -458,11 +457,12 @@ const TRI_TABLE: [[i8; 16]; 256] = [
 /// # Errors
 ///
 /// Returns [`MidSurfaceError`] if:
-/// - `sdf.kind != Regular3D`
-/// - Any of `sdf.bounds_min / bounds_max / spacing / axis_grids` has length ≠ 3
-/// - Any `sdf.axis_grids[i]` is empty
-/// - `mask.spacing[i]` or `mask.origin[i]` differs from the SDF values by more
-///   than `options.grid_alignment_tolerance`
+/// - `sdf` violates the shared Regular3D structural invariant set
+///   ([`MidSurfaceError::GridValidation`]; see [`GridValidationError`])
+/// - `mask.spacing[i]` or `mask.origin[i]` is not within
+///   `options.grid_alignment_tolerance` of the SDF value, including when
+///   either value or the tolerance is NaN
+///   (see [`MidSurfaceError::MaskGridMismatch`])
 /// - `mask.voxels` contains an index outside `[0, nx) × [0, ny) × [0, nz)`
 ///   (see [`MidSurfaceError::MaskVoxelOutOfBounds`])
 ///
@@ -507,20 +507,21 @@ pub fn extract_mid_surface(
     mask: &MedialMask,
     options: &MidSurfaceOptions,
 ) -> Result<MidSurfaceMesh, MidSurfaceError> {
-    // (1) Structural Regular3D validation: kind, axis-vector lengths, non-empty
-    // axis grids. The `?` converts GridValidationError → MidSurfaceError via
-    // the From impl above, preserving the existing variant names and PartialEq
-    // contract for all callers.
+    // (1) Structural Regular3D validation (kind, axis-vector lengths, non-empty
+    // axes, axis geometry, flat-data length). The `?` wraps the error in
+    // MidSurfaceError::GridValidation via the From impl above.
     validate_regular3d(sdf)?;
 
-    // (2) Mask must be aligned with the SDF grid within tolerance.
+    // (2) Mask must be aligned with the SDF grid within tolerance. Accept
+    // only on a positive comparison, so a NaN in the mask or the tolerance
+    // is a mismatch rather than slipping past a `> tol` test that NaN fails.
     let sdf_spacing = [sdf.spacing[0], sdf.spacing[1], sdf.spacing[2]];
     let sdf_origin = [sdf.bounds_min[0], sdf.bounds_min[1], sdf.bounds_min[2]];
     let tol = options.grid_alignment_tolerance;
     for i in 0..3 {
-        if (sdf_spacing[i] - mask.spacing[i]).abs() > tol
-            || (sdf_origin[i] - mask.origin[i]).abs() > tol
-        {
+        let aligned = (sdf_spacing[i] - mask.spacing[i]).abs() <= tol
+            && (sdf_origin[i] - mask.origin[i]).abs() <= tol;
+        if !aligned {
             return Err(MidSurfaceError::MaskGridMismatch {
                 sdf_spacing,
                 mask_spacing: mask.spacing,
@@ -648,13 +649,15 @@ pub fn extract_mid_surface(
                         let ia = (i as i32) + (off_a[0] as i32);
                         let ja = (j as i32) + (off_a[1] as i32);
                         let ka = (k as i32) + (off_a[2] as i32);
-                        // Direct integer-index lookup at the mask corner —
-                        // infallible by construction: corner indices lie in
-                        // [0, nx)×[0, ny)×[0, nz) because (a) mask voxels were
-                        // validated by MaskVoxelOutOfBounds above, so the in-mask
-                        // corner is guaranteed in-bounds, and (b) the per-cell loop
-                        // bounds (i < nx-1, off ∈ {0,1}) keep the out-of-mask
-                        // corner in [0, nx) too.  Skips the 8-corner trilinear
+                        // Direct integer-index lookup at the mask corner. The
+                        // read is in range because (a) the corner index lies in
+                        // [0, nx)×[0, ny)×[0, nz) — the in-mask corner by the
+                        // MaskVoxelOutOfBounds check above, the out-of-mask
+                        // corner by the per-cell loop bounds (i < nx-1,
+                        // off ∈ {0,1}) — and (b) validate_regular3d (step 1)
+                        // proved `data.len() == nx * ny * nz`. (b) is the
+                        // load-bearing precondition: without it a short `data`
+                        // buffer panics here. Skips the 8-corner trilinear
                         // collapse that `sample_at_world` would perform at this
                         // grid-aligned point.
                         let mask_corner_idx = if mask_set.contains(&[ia, ja, ka]) {
@@ -692,6 +695,7 @@ pub fn extract_mid_surface(
 mod tests {
     use super::*;
     use crate::grid_validation::GridValidationError;
+    use crate::grid_validation::test_fields::{minimal_3d_field, one_d_field, two_d_field};
     use crate::medial::MedialMask;
     use reify_ir::value::{InterpolationKind, SampledField, SampledGridKind};
     use std::sync::atomic::AtomicBool;
@@ -710,55 +714,6 @@ mod tests {
             axis_grids: vec![vec![0.0], vec![0.0], vec![0.0]],
             interpolation: InterpolationKind::Linear,
             data: vec![1.0],
-            oob_emitted: AtomicBool::new(false),
-        }
-    }
-
-    /// Build a Regular1D SampledField (for rejection tests).
-    fn one_d_field() -> SampledField {
-        SampledField {
-            name: "test-1d".to_string(),
-            kind: SampledGridKind::Regular1D,
-            bounds_min: vec![0.0],
-            bounds_max: vec![2.0],
-            spacing: vec![1.0],
-            axis_grids: vec![vec![0.0, 1.0, 2.0]],
-            interpolation: InterpolationKind::Linear,
-            data: vec![1.0, -1.0, 1.0],
-            oob_emitted: AtomicBool::new(false),
-        }
-    }
-
-    /// Build a Regular2D SampledField over a 3×3 grid (for rejection tests).
-    fn two_d_field() -> SampledField {
-        SampledField {
-            name: "test-2d".to_string(),
-            kind: SampledGridKind::Regular2D,
-            bounds_min: vec![0.0, 0.0],
-            bounds_max: vec![2.0, 2.0],
-            spacing: vec![1.0, 1.0],
-            axis_grids: vec![vec![0.0, 1.0, 2.0], vec![0.0, 1.0, 2.0]],
-            interpolation: InterpolationKind::Linear,
-            data: vec![1.0; 9],
-            oob_emitted: AtomicBool::new(false),
-        }
-    }
-
-    /// Minimal valid Regular3D field: 3×3×3 at unit spacing, all φ = +1.
-    fn minimal_3d_field() -> SampledField {
-        SampledField {
-            name: "test-3x3x3".to_string(),
-            kind: SampledGridKind::Regular3D,
-            bounds_min: vec![0.0, 0.0, 0.0],
-            bounds_max: vec![2.0, 2.0, 2.0],
-            spacing: vec![1.0, 1.0, 1.0],
-            axis_grids: vec![
-                vec![0.0, 1.0, 2.0],
-                vec![0.0, 1.0, 2.0],
-                vec![0.0, 1.0, 2.0],
-            ],
-            interpolation: InterpolationKind::Linear,
-            data: vec![1.0; 27],
             oob_emitted: AtomicBool::new(false),
         }
     }
@@ -903,6 +858,54 @@ mod tests {
         );
     }
 
+    /// T13: a data buffer one sample short is a typed error. The mask voxel
+    /// [2, 2, 2] makes the marching-cubes loop read exactly the missing last
+    /// sample, so without the data-length check this read panics.
+    #[test]
+    fn extract_mid_surface_rejects_short_data_buffer() {
+        let mut sdf = minimal_3d_field();
+        sdf.data.pop();
+        let mask = MedialMask {
+            spacing: [1.0, 1.0, 1.0],
+            origin: [0.0, 0.0, 0.0],
+            voxels: vec![[2, 2, 2]],
+        };
+        let err = extract_mid_surface(&sdf, &mask, &MidSurfaceOptions::default())
+            .expect_err("short data buffer must be rejected");
+        assert_eq!(
+            err,
+            MidSurfaceError::GridValidation(GridValidationError::DataLengthMismatch {
+                expected: 27,
+                found: 26,
+            })
+        );
+    }
+
+    /// T13: NaN SDF spacing is a typed error, not an empty mesh. NaN passes
+    /// the mask-alignment comparison, so only the shared axis-geometry check
+    /// catches it.
+    #[test]
+    fn extract_mid_surface_rejects_nan_spacing() {
+        let mut sdf = minimal_3d_field();
+        sdf.spacing[0] = f64::NAN;
+        let mask = MedialMask {
+            spacing: [1.0, 1.0, 1.0],
+            origin: [0.0, 0.0, 0.0],
+            voxels: vec![],
+        };
+        match extract_mid_surface(&sdf, &mask, &MidSurfaceOptions::default()) {
+            Err(MidSurfaceError::GridValidation(GridValidationError::InvalidAxisGeometry {
+                axis: 0,
+                spacing,
+                ..
+            })) if spacing.is_nan() => {}
+            other => panic!(
+                "expected GridValidation(InvalidAxisGeometry {{ axis: 0, spacing: NaN, .. }}), \
+                 got {other:?}"
+            ),
+        }
+    }
+
     // ── Step 7: mask-alignment tests ─────────────────────────────────────────
 
     /// Mask with wrong spacing → `MaskGridMismatch`.
@@ -948,6 +951,39 @@ mod tests {
         match err {
             MidSurfaceError::MaskGridMismatch { .. } => {}
             other => panic!("expected MaskGridMismatch, got {other:?}"),
+        }
+    }
+
+    /// A NaN in the mask's spacing or origin, or in the alignment tolerance,
+    /// is a mismatch: NaN never proves the two grids align. `matches!`
+    /// because the NaN fields defeat `assert_eq!`.
+    #[test]
+    fn extract_mid_surface_rejects_nan_mask_alignment() {
+        let aligned = MedialMask {
+            spacing: [1.0, 1.0, 1.0],
+            origin: [0.0, 0.0, 0.0],
+            voxels: vec![],
+        };
+        let default_options = MidSurfaceOptions::default();
+        let nan_tolerance = MidSurfaceOptions {
+            grid_alignment_tolerance: f64::NAN,
+        };
+        let mut nan_spacing = aligned.clone();
+        nan_spacing.spacing[0] = f64::NAN;
+        let mut nan_origin = aligned.clone();
+        nan_origin.origin[1] = f64::NAN;
+        let cases = [
+            ("NaN mask spacing", nan_spacing, default_options),
+            ("NaN mask origin", nan_origin, default_options),
+            ("NaN tolerance", aligned, nan_tolerance),
+        ];
+        let sdf = minimal_3d_field();
+        for (case, mask, options) in cases {
+            let result = extract_mid_surface(&sdf, &mask, &options);
+            assert!(
+                matches!(result, Err(MidSurfaceError::MaskGridMismatch { .. })),
+                "{case}: expected MaskGridMismatch, got {result:?}"
+            );
         }
     }
 

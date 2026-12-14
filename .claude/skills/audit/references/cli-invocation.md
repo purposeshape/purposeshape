@@ -327,7 +327,10 @@ on a non-zero exit. Rollout sequence:
 `docs/architecture-audit/f-infra-design.md` §11.1.4. (The freshness guard's own
 rc-0 advisory escapes that silence by ALSO going to the journal and a sentinel
 file — see the table below. `REIFY_AUDIT_PREDONE_WARN_ONLY`'s downgraded
-finding does not; it is still stderr-only.)
+finding does not; it is still stderr-only.) Every `--pre-done` run prints the
+effective value as `reify-audit: pre-done posture: refusal=<refuse|warn-only>`,
+resolved once by the binary from `REIFY_AUDIT_PREDONE_WARN_ONLY` (only `1`
+selects `warn-only`).
 
 **A blocked done-flip is not always a finding.** Since task 7139 the predone
 wrapper's BINARY FRESHNESS guard no longer blocks on staleness. If you are
@@ -379,12 +382,27 @@ matters because the outage that motivated 7139 produced three escalations
 (esc-7042-2, esc-6315-2, esc-6120-5) that all misattributed it to stale
 `metadata.files` or the `done_provenance` ancestor check. A real P5 refusal
 exits with the High COUNT and says `pre-done gate:` — an infrastructure
-refusal exits `125` and leads with one of the tokens above.
+refusal exits `125` and carries one of the tokens above, right after the
+freshness posture line.
 
 `REIFY_AUDIT_FRESHNESS_STRICT` and `REIFY_AUDIT_PREDONE_WARN_ONLY` gate
 DIFFERENT things and are not substitutes: the former is binary-freshness
 policy (fall open vs refuse), the latter is a FINDING's severity
-(`High` → advisory `Low`). Neither affects the other.
+(`High` → advisory `Low`). Neither affects the other. Each run states both
+effective values on stderr, ahead of the findings array: the binary's
+`reify-audit: pre-done posture: refusal=<refuse|warn-only>` line, and
+`reify-audit: freshness posture: freshness=<strict|fail-open>`, printed once
+per run by the predone wrapper through the freshness library from
+`REIFY_AUDIT_FRESHNESS_STRICT`. Both survive the hook's 2000-char head clip in
+a refusal's echo; like any rc-0 stderr, neither reaches the MCP caller on a
+passing flip. `scripts/deploy-reify-audit-predone-hook.sh`'s step-6 probe
+runs the wrapper with each knob exactly as `fused-memory.service`'s
+Environment property (unit plus drop-ins) sets it, never with the deploying
+shell's value, so the two lines it quotes are the live hook's postures as set
+in the unit or its drop-ins (an `EnvironmentFile=` or user-manager assignment,
+such as `systemctl --user set-environment` or environment.d, is not
+reflected): it is where to confirm the break-glass is armed or disarmed after
+a unit edit (docs/architecture-audit/f-infra-design.md §11.1.4 step 3).
 
 **Never refuses on incomplete evidence.** Every git leg fail-safes to
 `false`/empty, which on this path would converge on a blocking `High`, so four

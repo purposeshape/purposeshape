@@ -832,14 +832,20 @@ std::unique_ptr<OcctShape> make_offset_curve_on_surface(
 
 // --- Draft ---
 
+/// Draft every draftable face about the neutral plane through (ox, oy, oz)
+/// with normal (nx, ny, nz); the normal is also the pull direction.
 std::unique_ptr<OcctShape> draft_shape(const OcctShape& shape, double angle_rad,
-    const OcctShape& plane_shape);
+    double ox, double oy, double oz,
+    double nx, double ny, double nz);
 
 /// Apply `BRepOffsetAPI_DraftAngle` to a curated subset of faces, identified
-/// by 0-based canonical-order face indices (same order as `get_faces`).
+/// by 0-based canonical-order face indices (same order as `get_faces`), about
+/// the same neutral plane as `draft_shape`.
 /// Requires non-empty `face_indices`; the all-faces path uses `draft_shape`.
 std::unique_ptr<OcctShape> draft_faces_shape(const OcctShape& shape, double angle_rad,
-    const OcctShape& plane_shape, const rust::Vec<uint32_t>& face_indices);
+    double ox, double oy, double oz,
+    double nx, double ny, double nz,
+    const rust::Vec<uint32_t>& face_indices);
 
 // --- Wire helpers / Loft ---
 
@@ -1025,7 +1031,20 @@ Point3 query_centroid(const OcctShape& shape);
 /// enclosed volume, so volume-properties would default to the origin).
 Point3 query_face_centroid(const OcctShape& shape);
 
+/// Tight axis-aligned box (`BRepBndLib::AddOptimal` without triangulation or
+/// shape tolerance): exact on analytic faces, a ≈1e-7 m residual on torus and
+/// B-spline faces, and independent of tessellation history. The user-visible
+/// `GeometryQuery::BoundingBox`. A shape with a face that has no surface (a
+/// triangulation-only face, as OCCT's STEP reader builds from AP242 tessellated
+/// geometry), or one `AddOptimal` leaves void, gets `query_bbox_conservative`'s
+/// box instead, read from the triangulation.
 BBox query_bbox(const OcctShape& shape);
+
+/// Axis-aligned box guaranteed to enclose `shape`, enlarged by every
+/// sub-shape tolerance (`BRepBndLib::Add`). Cheap on curved faces, so the
+/// topology selectors filter with it (`GeometryQuery::ConservativeBoundingBox`);
+/// never a user-visible measurement.
+BBox query_bbox_conservative(const OcctShape& shape);
 
 double query_distance(const OcctShape& shape1, const OcctShape& shape2);
 

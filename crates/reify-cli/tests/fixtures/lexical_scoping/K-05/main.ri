@@ -1,0 +1,8 @@
+import libc
+
+unit blip : Length = 1.0
+
+structure def S {
+    param w : Length = 50mm
+    constraint BigU(v: w)
+}

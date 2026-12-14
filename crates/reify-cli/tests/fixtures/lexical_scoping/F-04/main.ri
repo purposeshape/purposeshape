@@ -1,0 +1,8 @@
+import amod
+import nmod
+
+structure def Entry {
+    let a = api(1.0)
+    sub s : S
+    let b = s.v
+}

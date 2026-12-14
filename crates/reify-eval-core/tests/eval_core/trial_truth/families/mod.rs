@@ -22,31 +22,27 @@ pub(crate) mod opener_met;
 pub(crate) mod shape;
 pub(crate) mod shared;
 
-mod tests {
-    use super::call::a_call_declaring_a_child;
-    use super::cells::cells_over_the_unknowns;
-    use super::count::a_count_on_trial;
-    use super::failure::a_failure_by_value;
-    use super::guard::a_guard_on_trial;
-    use super::instance::an_instance_given_an_argument;
-    use super::opener_inside_an_instance::an_opener_inside_an_instance;
-    use super::opener_met::an_opener_met_under_the_trial;
-    use super::shape::a_shape_under_the_trial;
-    use crate::trial_truth::template::{Family, Fillings};
+use crate::trial_truth::template::Family;
 
-    fn every_family() -> Vec<Family> {
-        vec![
-            cells_over_the_unknowns(),
-            a_guard_on_trial(),
-            a_count_on_trial(),
-            a_failure_by_value(),
-            a_call_declaring_a_child(),
-            an_instance_given_an_argument(),
-            a_shape_under_the_trial(),
-            an_opener_met_under_the_trial(),
-            an_opener_inside_an_instance(),
-        ]
-    }
+/// Every family of the check.
+pub(crate) fn every_family() -> Vec<Family> {
+    vec![
+        cells::cells_over_the_unknowns(),
+        guard::a_guard_on_trial(),
+        count::a_count_on_trial(),
+        failure::a_failure_by_value(),
+        call::a_call_declaring_a_child(),
+        instance::an_instance_given_an_argument(),
+        shape::a_shape_under_the_trial(),
+        opener_met::an_opener_met_under_the_trial(),
+        opener_inside_an_instance::an_opener_inside_an_instance(),
+    ]
+}
+
+mod tests {
+    use super::every_family;
+    use super::failure::a_failure_by_value;
+    use crate::trial_truth::template::Fillings;
 
     #[test]
     fn the_gate_plays_one_of_the_fillings_of_a_failure_by_value_dividing_by_a_and_by_b() {

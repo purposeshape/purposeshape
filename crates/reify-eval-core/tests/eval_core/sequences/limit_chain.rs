@@ -6,12 +6,12 @@
 //! it by one cuts a node the generator's drawn paths reach within the
 //! latest snapshot's settings.
 //!
-//! The choice does not move with the solve feature, so that turning it on
-//! leaves the chain as it was: it is searched among the places the drawn
-//! paths reach, which no solve node reads, in a reference without the
-//! children setting, and a node's children are compared with that setting
-//! with a solve group left out, one member more of the level it is drawn
-//! at.
+//! The choice does not move with the solve or the warm feature, so that
+//! turning either on leaves the chain as it was: it is searched among the
+//! places the drawn paths reach, which no solve or warm node reads, in a
+//! reference without the children setting, and a node's children are
+//! compared with that setting with a solve group and a warm pair left out,
+//! members more of the level they are drawn at.
 
 use reify_eval_core::Limit;
 
@@ -22,6 +22,7 @@ use super::inherited_shapes::places_reached;
 use super::reference::Reference;
 use super::rng::XorShift64Star;
 use super::solve_draws::is_group_step;
+use super::warm_draws::is_warm_step;
 
 /// The chain on the latest snapshot `latest`, of `inputs`, whose
 /// evaluations demand the generator's `drawn` paths and `instance_solve`,
@@ -196,13 +197,16 @@ fn fullest(reference: &mut Reference, nodes: &[&ModelPath], setting: Option<u64>
 }
 
 /// How many children the node at `place` declares in `reference`, a solve
-/// group among its members left out.
+/// group and a warm pair among its members left out.
 fn children(reference: &mut Reference, place: &ModelPath) -> u64 {
     let groups = match reference.answer(place) {
         Ok(Expected {
             outcome: Expect::Value(Out::Members(members)),
             ..
-        }) => members.keys().filter(|at| is_group_step(at)).count(),
+        }) => members
+            .keys()
+            .filter(|at| is_group_step(at) || is_warm_step(at))
+            .count(),
         _ => 0,
     };
     let groups = u64::try_from(groups).expect("a count of members fits in a u64");

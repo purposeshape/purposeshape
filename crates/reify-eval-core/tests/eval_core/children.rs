@@ -238,7 +238,7 @@ impl Kind for Both {
 
     async fn run(cx: &Cx) -> Produced<Members> {
         let own = Step::new(OWN, StepKey::Name("a".into()));
-        Produced::Outcome(match cx.child::<i64>(own, constant_cell(2)).await {
+        Produced::Deterministic(match cx.child::<i64>(own, constant_cell(2)).await {
             Outcome::Value(_) => Outcome::of(toy::members([("a", constant_cell(1))])),
             Outcome::Failure(failure) => Outcome::Failure(failure),
             Outcome::Absent => Outcome::Absent,
@@ -344,10 +344,10 @@ impl Kind for ScopeFirst {
             .bind("members", Binding::Constant(toy::input_of(seven())));
         match cx.child::<Members>(declared_step(), scope).await {
             Outcome::Value(_) => {}
-            Outcome::Failure(failure) => return Produced::Outcome(Outcome::Failure(failure)),
-            Outcome::Absent => return Produced::Outcome(Outcome::Absent),
+            Outcome::Failure(failure) => return Produced::Deterministic(Outcome::Failure(failure)),
+            Outcome::Absent => return Produced::Deterministic(Outcome::Absent),
         }
-        Produced::Outcome(match cx.read::<i64>(&Ref::binding("x")).await {
+        Produced::Deterministic(match cx.read::<i64>(&Ref::binding("x")).await {
             Outcome::Value(x) => Outcome::of(*x + 1),
             other => other,
         })
@@ -367,7 +367,7 @@ impl Kind for OrZero {
     const VERSION: u32 = 1;
 
     async fn run(cx: &Cx) -> Produced<i64> {
-        Produced::Outcome(match cx.read::<i64>(&Ref::binding("y")).await {
+        Produced::Deterministic(match cx.read::<i64>(&Ref::binding("y")).await {
             Outcome::Failure(_) => Outcome::of(0),
             other => other,
         })
@@ -398,10 +398,10 @@ impl Kind for ChildWithX {
         for read in cx.read_all::<i64>(&wanted).await {
             match read {
                 Outcome::Value(value) => sum += *value,
-                other => return Produced::Outcome(other),
+                other => return Produced::Deterministic(other),
             }
         }
-        Produced::Outcome(Outcome::of(sum))
+        Produced::Deterministic(Outcome::of(sum))
     }
 
     fn content(out: &i64) -> Option<Hash128> {
@@ -542,10 +542,10 @@ impl Kind for SumOrZero {
             match read {
                 Outcome::Value(value) => sum += *value,
                 Outcome::Failure(_) => {}
-                Outcome::Absent => return Produced::Outcome(Outcome::Absent),
+                Outcome::Absent => return Produced::Deterministic(Outcome::Absent),
             }
         }
-        Produced::Outcome(Outcome::of(sum))
+        Produced::Deterministic(Outcome::of(sum))
     }
 
     fn content(out: &i64) -> Option<Hash128> {
@@ -567,7 +567,7 @@ impl Kind for OffsetChildWithX {
     async fn run(cx: &Cx) -> Produced<i64> {
         let offset = match cx.read::<i64>(&Ref::binding("offset")).await {
             Outcome::Value(offset) => *offset,
-            other => return Produced::Outcome(other),
+            other => return Produced::Deterministic(other),
         };
         let child = Declaration::new(SumOrZero::ID)
             .bind("k", Binding::Passed(Ref::binding("k")))
@@ -581,10 +581,10 @@ impl Kind for OffsetChildWithX {
         for read in cx.read_all::<i64>(&wanted).await {
             match read {
                 Outcome::Value(value) => sum += *value,
-                other => return Produced::Outcome(other),
+                other => return Produced::Deterministic(other),
             }
         }
-        Produced::Outcome(Outcome::of(sum))
+        Produced::Deterministic(Outcome::of(sum))
     }
 
     fn content(out: &i64) -> Option<Hash128> {
@@ -780,13 +780,13 @@ impl<const N: usize> Kind for Made<N> {
     async fn run(cx: &Cx) -> Produced<i64> {
         let side = match cx.read::<i64>(&Ref::binding("side")).await {
             Outcome::Value(side) => *side,
-            other => return Produced::Outcome(other),
+            other => return Produced::Deterministic(other),
         };
         let factor = i64::try_from(N + 1).expect("a small factor");
         let made = cx
             .exclusive(move |_: &mut Kernel<N>, _| side * factor)
             .await;
-        Produced::Outcome(Outcome::of(made))
+        Produced::Deterministic(Outcome::of(made))
     }
 }
 
@@ -811,10 +811,10 @@ impl Kind for Three {
         for read in cx.read_all::<i64>(&children).await {
             match read {
                 Outcome::Value(value) => sum += *value,
-                other => return Produced::Outcome(other),
+                other => return Produced::Deterministic(other),
             }
         }
-        Produced::Outcome(Outcome::of(sum))
+        Produced::Deterministic(Outcome::of(sum))
     }
 }
 
@@ -870,7 +870,7 @@ impl Kind for Twice {
         let first = cx.read::<Declaration>(&Ref::binding("first")).await;
         let second = cx.read::<Declaration>(&Ref::binding("second")).await;
         let (Outcome::Value(first), Outcome::Value(second)) = (first, second) else {
-            return Produced::Outcome(Outcome::Absent);
+            return Produced::Deterministic(Outcome::Absent);
         };
         let together = cx.read::<bool>(&Ref::binding("together")).await;
         let reads = if matches!(together, Outcome::Value(together) if *together) {
@@ -889,10 +889,10 @@ impl Kind for Twice {
         for read in reads {
             match read {
                 Outcome::Value(value) => sum += *value,
-                other => return Produced::Outcome(other),
+                other => return Produced::Deterministic(other),
             }
         }
-        Produced::Outcome(Outcome::of(sum))
+        Produced::Deterministic(Outcome::of(sum))
     }
 
     fn content(out: &i64) -> Option<Hash128> {
@@ -1075,7 +1075,7 @@ impl Kind for Spin {
     async fn run(cx: &Cx) -> Produced<i64> {
         let work = match cx.read::<i64>(&Ref::binding("work")).await {
             Outcome::Value(work) => *work,
-            other => return Produced::Outcome(other),
+            other => return Produced::Deterministic(other),
         };
         let mut done = 0;
         loop {
@@ -1084,7 +1084,7 @@ impl Kind for Spin {
                     kind: Spin::ID,
                     code: OUT_OF_WORK,
                 };
-                return Produced::Outcome(Outcome::Failure(out));
+                return Produced::Deterministic(Outcome::Failure(out));
             }
             done += 1;
         }
@@ -1224,7 +1224,7 @@ impl Kind for Same {
 
     async fn run(cx: &Cx) -> Produced<Members> {
         let child = cx.child::<i64>(Step::named("a"), constant_cell(1)).await;
-        Produced::Outcome(match child {
+        Produced::Deterministic(match child {
             Outcome::Value(_) => Outcome::of(toy::members([("a", constant_cell(1))])),
             Outcome::Failure(failure) => Outcome::Failure(failure),
             Outcome::Absent => Outcome::Absent,

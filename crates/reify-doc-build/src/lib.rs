@@ -10,6 +10,8 @@
 
 pub mod build;
 pub mod cross_refs;
+mod dimension_text;
+mod port_kind;
 
 pub use build::build_doc_model;
 pub use build::build_stdlib_doc_model;

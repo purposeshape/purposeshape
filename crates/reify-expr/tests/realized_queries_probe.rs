@@ -15,7 +15,8 @@ use reify_expr::{
     CellRead, EvalContext, Evaluated, MakeRequest, OpenRequest, PendingReader, RealizedAnswer,
     RealizedQueries, UncalledFunction, eval_expr, eval_expr_or_pending,
 };
-use reify_ir::realized_query::{DatumMember, RealizedQueryKind, SelectorCoercion};
+use reify_ir::datum_projection::FeatureDatumMember;
+use reify_ir::realized_query::{RealizedQueryKind, SelectorCoercion};
 use reify_ir::value::{GeometryHandleRef, LeafQuery, SelectorValue};
 use reify_ir::{
     CompiledExpr, CompiledExprKind, CompiledMatchArm, CompiledPattern, CtorGeometryLet,
@@ -53,7 +54,7 @@ impl RealizedQueries for StubWorld {
     }
 }
 
-fn feature_datum(member: DatumMember) -> RealizedQueryKind {
+fn feature_datum(member: FeatureDatumMember) -> RealizedQueryKind {
     RealizedQueryKind::FeatureDatum(member)
 }
 
@@ -155,7 +156,7 @@ fn a_datum_of_a_geometry_handle_is_the_worlds_answer() {
     assert_eq!(got, axis_value());
     assert_eq!(
         world.calls(),
-        vec![(feature_datum(DatumMember::Axis), vec![handle()])]
+        vec![(feature_datum(FeatureDatumMember::Axis), vec![handle()])]
     );
 }
 
@@ -171,7 +172,10 @@ fn a_datum_of_a_selector_is_the_worlds_answer() {
     assert_eq!(got, plane_value());
     assert_eq!(
         world.calls(),
-        vec![(feature_datum(DatumMember::Plane), vec![face_selector()])]
+        vec![(
+            feature_datum(FeatureDatumMember::Plane),
+            vec![face_selector()]
+        )]
     );
 }
 
@@ -649,7 +653,7 @@ fn a_ctor_field_member_reading_a_datum_asks_the_world() {
     assert_eq!(instance.fields.get("ax"), Some(&axis_value()));
     assert_eq!(
         world.calls(),
-        vec![(feature_datum(DatumMember::Axis), vec![handle()])]
+        vec![(feature_datum(FeatureDatumMember::Axis), vec![handle()])]
     );
 }
 

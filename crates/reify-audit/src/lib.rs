@@ -52,6 +52,9 @@ pub mod poldcore;
 pub mod pattern_flag;
 /// The run's status-source handle and the scaffolding the status lanes share.
 pub mod task_rows;
+/// The source-shape recognisers (cfg gates, test regions, G-allow markers,
+/// test paths) every structural detector reads through.
+pub mod source_shape;
 /// Crate-internal: shared text-scanning primitives for the structural
 /// detectors. Not part of the detector API surface — the detectors are.
 pub(crate) mod scan_util;
@@ -99,30 +102,6 @@ pub use jcodemunch_ops::{
 pub use jcodemunch_ops::MockJCodemunchOps;
 pub use kind::Pattern;
 pub use model::{
-    AuditContext, DoneProvenance, EvidenceRef, Finding, Severity, Subject, TaskMetadata,
+    AuditContext, DoneProvenance, EvidenceRef, Finding, PreDonePosture, Severity, Subject,
+    TaskMetadata,
 };
-
-// -----------------------------------------------------------------------
-// Shared path predicate
-// -----------------------------------------------------------------------
-
-/// Returns `true` when the path looks like a test file.
-///
-/// The crate's *single* canonical test-path predicate. A non-test caller of
-/// a `done`-task symbol proves the symbol is genuinely consumed (P1), and
-/// test-shaped paths are skipped when scanning for stub markers (P2).
-/// Defining it once here makes every detector's test-path semantics
-/// compiler-guaranteed identical instead of relying on a hand-synced copy
-/// (the prior P1/P2 duplication could silently diverge under a one-sided
-/// edit). Private to the crate root, so all detector submodules reach it via
-/// `crate::is_test_path`.
-fn is_test_path(p: &str) -> bool {
-    // `tests/` with and without a leading slash covers both repo-root paths
-    // (e.g. `tests/foo.rs`) and nested paths (e.g. `crates/x/tests/foo.rs`).
-    p.starts_with("tests/")
-        || p.contains("/tests/")
-        || p.ends_with("_test.rs")
-        || p.contains("__tests__/")
-        || p.contains(".test.")  // JS/TS: foo.test.ts
-        || p.contains(".spec.")  // JS/TS: foo.spec.ts
-}

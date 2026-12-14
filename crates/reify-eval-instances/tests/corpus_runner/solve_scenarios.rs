@@ -3,10 +3,10 @@
 //! test solver of decision D8, driven through `Host` over sources the second
 //! output compiles.
 
-use reify_core::{DefinitionName, DimensionVector};
+use reify_core::{DefinitionName, DimensionVector, PathStep};
 use reify_eval_instances::{
-    AnswerFailure, Host, HostAnswer, InstanceFailure, Loaded, MemberKinds, Settings,
-    TestCandidates, Totals, Unbuilt, VerdictAnswer,
+    AnswerFailure, ChildInstancesAnswer, Host, HostAnswer, InstanceFailure, Loaded, MemberKinds,
+    ProblemAnswer, Settings, TestCandidates, Totals, Unbuilt, VerdictAnswer,
 };
 use reify_ir::Value;
 
@@ -521,5 +521,92 @@ fn a_guarded_braces_default_reads_its_constructor_auto_at_its_owner() {
             ("Asm.h/auto[p#0.t]", HostAnswer::Value(mm(3.0))),
             ("Asm.h.pt", HostAnswer::Value(mm(3.0))),
         ],
+    );
+}
+
+/// Every step list `problem` holds: its unknowns, constraints and
+/// objectives with their guards, and its children's guards and counts.
+fn problem_paths(problem: &ProblemAnswer) -> Vec<&[PathStep]> {
+    let unknowns = problem.unknowns.iter().flat_map(|unknown| {
+        std::iter::once(unknown.at.as_slice())
+            .chain(unknown.guards.iter().map(Vec::as_slice))
+            .chain(unknown.given_under.as_deref())
+    });
+    let constraints = problem.constraints.iter().flat_map(|constraint| {
+        std::iter::once(constraint.at.as_slice()).chain(constraint.guards.iter().map(Vec::as_slice))
+    });
+    let objectives = problem
+        .objectives
+        .iter()
+        .flat_map(|objective| objective.guards.iter().map(Vec::as_slice));
+    let children = problem.children.iter().flat_map(|child| {
+        let count = match &child.instances {
+            ChildInstancesAnswer::Counted { count } => Some(count.as_slice()),
+            ChildInstancesAnswer::One { .. } | ChildInstancesAnswer::Keyed(_) => None,
+        };
+        child.guards.iter().map(Vec::as_slice).chain(count)
+    });
+    unknowns
+        .chain(constraints)
+        .chain(objectives)
+        .chain(children)
+        .collect()
+}
+
+/// Scenario S4 (PRD 5.6 item 10): a purpose only checks. The only value
+/// `Bracket`'s own constraints allow, 2 mm, violates the purpose it
+/// applies, and is decided as it would be without the purpose line; its
+/// own constraints hold and the purpose's is violated. `Bracket`'s problem
+/// lists nothing at or below `/purpose[0]`: exclusion by path.
+#[test]
+fn scenario_s4() {
+    const SOURCE: &str = "purpose robust(subject : Structure) { constraint subject.t >= 3mm }\n\
+                          structure def Bracket { param t : Length = auto   constraint t >= 1mm \
+                            constraint t <= 2mm   purpose robust(self) }\n";
+    let solving = candidates(&[("Bracket.t", &[mm(3.0), mm(2.0)])]);
+
+    assert_in_both_orders(
+        SOURCE,
+        "Bracket",
+        &solving_kinds(),
+        Some(&solving),
+        &[
+            ("Bracket.t", HostAnswer::Value(mm(2.0))),
+            ("Bracket/constraint[0]", satisfied()),
+            ("Bracket/constraint[1]", satisfied()),
+            (
+                "Bracket/purpose[0]/constraint[0]",
+                HostAnswer::Verdict(VerdictAnswer::Violated),
+            ),
+        ],
+    );
+
+    let [HostAnswer::Problem(problem)] = &answers(
+        SOURCE,
+        "Bracket",
+        &solving_kinds(),
+        Some(&solving),
+        &["Bracket/problem"],
+    )[..] else {
+        panic!("Bracket's problem is answered");
+    };
+    let purpose = PathStep::Purpose(0);
+    for at in problem_paths(problem) {
+        assert!(
+            !at.contains(&purpose),
+            "{at:?} is at or below `/purpose[0]`, in {problem:?}"
+        );
+    }
+    let constraints: Vec<&[PathStep]> = problem
+        .constraints
+        .iter()
+        .map(|constraint| constraint.at.as_slice())
+        .collect();
+    assert_eq!(
+        constraints,
+        [
+            &[PathStep::Constraint(0)][..],
+            &[PathStep::Constraint(1)][..]
+        ]
     );
 }

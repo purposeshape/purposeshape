@@ -1,0 +1,12 @@
+module lib
+
+structure def Inner { param a : Real = 7.0 }
+
+pub trait Holder {
+    let q = Inner()
+}
+structure def Local : Holder { }
+structure def LocalEntry {
+    let lq = l.q
+    sub l = Local()
+}

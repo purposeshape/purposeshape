@@ -112,6 +112,12 @@ REIFY_PSI_GATE_MAX_WAIT
 # HOSTILE_LOOP_KEYS.
 REIFY_RUN_ALL_LEDGERS_IN_MAIN_CHECKOUT
 
+# Stops scripts/lib_native_ld_path.sh prepending a FreeCAD-snap OCCT dir on a verify
+# host (esc-8638-3). Live source: the yaml verify_env block; this row co-lands with it.
+# Members that exercise the snap root set the var themselves. LEDGER-DRIFT coverage
+# only, not in HOSTILE_LOOP_KEYS.
+REIFY_NATIVE_LD_SNAP_DIR
+
 # Sweep-gated delta-conditional release-pass skip activation flag
 # (merge-gate-riders ζ / task 5280, PRD §5.3): exported into verify_env
 # (dark-factory-orchestrator.yaml) so verify.sh's _RELEASE_DELTA_SKIP decision

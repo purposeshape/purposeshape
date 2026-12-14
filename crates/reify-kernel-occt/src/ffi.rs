@@ -993,7 +993,8 @@ pub mod ffi {
 
         // --- Draft ---
         /// Apply a draft angle to every draftable face, relative to the
-        /// neutral plane taken from `plane_shape`'s first planar face.
+        /// neutral plane through `(ox, oy, oz)` with normal `(nx, ny, nz)`.
+        /// The normal is also the pull direction.
         ///
         /// `angle_rad` is SI radians, unscaled — consumed by
         /// `BRepOffsetAPI_DraftAngle::Add`, which takes radians. See
@@ -1001,11 +1002,17 @@ pub mod ffi {
         fn draft_shape(
             shape: &OcctShape,
             angle_rad: f64,
-            plane_shape: &OcctShape,
+            ox: f64,
+            oy: f64,
+            oz: f64,
+            nx: f64,
+            ny: f64,
+            nz: f64,
         ) -> Result<UniquePtr<OcctShape>>;
 
         /// Apply `BRepOffsetAPI_DraftAngle` to the curated face subset
-        /// identified by 0-based canonical-order face indices. Requires
+        /// identified by 0-based canonical-order face indices, about the same
+        /// neutral plane and pull direction as `draft_shape`. Requires
         /// non-empty `face_indices`; the all-faces path uses `draft_shape`.
         ///
         /// `angle_rad` is SI radians, unscaled, exactly as in `draft_shape` —
@@ -1013,7 +1020,12 @@ pub mod ffi {
         fn draft_faces_shape(
             shape: &OcctShape,
             angle_rad: f64,
-            plane_shape: &OcctShape,
+            ox: f64,
+            oy: f64,
+            oz: f64,
+            nx: f64,
+            ny: f64,
+            nz: f64,
             face_indices: &Vec<u32>,
         ) -> Result<UniquePtr<OcctShape>>;
 
@@ -1301,7 +1313,15 @@ pub mod ffi {
         /// `BRepKind::Face`, since `query_centroid` (volume-based) returns
         /// the origin for isolated faces with zero enclosed volume.
         fn query_face_centroid(shape: &OcctShape) -> Result<Point3>;
+        /// Tight box (`BRepBndLib::AddOptimal`, no triangulation, no shape
+        /// tolerance): exact on analytic faces, a ≈1e-7 m residual on torus and
+        /// B-spline faces, independent of tessellation history. A shape with a
+        /// surfaceless (triangulation-only) face gets the
+        /// `query_bbox_conservative` box instead.
         fn query_bbox(shape: &OcctShape) -> Result<BBox>;
+        /// Tolerance-enlarged enclosing box (`BRepBndLib::Add`): the
+        /// topology selectors' `GeometryQuery::ConservativeBoundingBox`.
+        fn query_bbox_conservative(shape: &OcctShape) -> Result<BBox>;
 
         fn query_distance(shape1: &OcctShape, shape2: &OcctShape) -> Result<f64>;
 

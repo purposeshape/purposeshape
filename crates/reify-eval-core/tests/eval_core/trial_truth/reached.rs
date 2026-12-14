@@ -541,7 +541,7 @@ impl Shown<'_> {
     fn waits_on_a_section(&self, place: &ModelPath) -> bool {
         let is_shape = |path: &ModelPath| {
             let answer = self.trial.answer(path);
-            answer.is_some_and(|answer| answer.node == Some(ToyKind::Shape))
+            answer.is_some_and(|answer| matches!(answer.node, Some(ToyKind::Shape(_))))
         };
         self.own.contains(place) && worked_out_from(self.trial, place).iter().any(is_shape)
     }

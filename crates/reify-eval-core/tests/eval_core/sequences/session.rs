@@ -7,13 +7,18 @@
 //! on a snapshot, and a fresh core asked for the same paths in another
 //! order answers the same (the order check). The core runs in the debug
 //! mode, and a final answer it re-derives otherwise from its snapshot's
-//! index fails the run (check 3). A request whose demand is replaced is
+//! index fails the run (check 3), as does a claim of determinism its re-run
+//! finds false (contract 5.6). A request whose demand is replaced is
 //! owed an answer at each path it then demands, and is told nothing more
 //! at a path it dropped; a path dropped and demanded again is told, and
-//! checked, again. What the run reached is counted, so a test can show it
-//! is not vacuous.
+//! checked, again. A warm result, a warm node's or a warm-started
+//! solve's, depends on what was there last time (contract 5.7), so the
+//! session hands each snapshot's reference the warm answers the core told
+//! there before comparing (`warm_told`). What the run reached is counted,
+//! so a test can show it is not vacuous.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::num::NonZeroU64;
 
 use reify_eval_core::{
     Answer, Budget, Core, Demand, Erased, Event, Failure, Kind, Link, Path, Ref, Request,
@@ -22,13 +27,13 @@ use reify_eval_core::{
 
 use super::case::{Case, HostEvent, Then};
 use super::charge::charged;
-use super::design::{Inputs, Key, ModelPath, ModelRef, ToyKind, Val, to_core};
+use super::design::{Claim, Inputs, Key, ModelPath, ModelRef, ToyKind, Val, to_core};
 use super::dropped_shapes;
 use super::edited_trials;
 use super::expected::{Expect, Expected, Out};
 use super::flag_shapes;
 use super::fresh::{Answered, FreshMismatch, Order, fresh_check};
-use super::inherited_shapes::{self, Side, changed_keys};
+use super::inherited_shapes::{self, Side, changed_keys, places_reached};
 use super::limit_shapes;
 use super::mismatch::{Mismatch, SeenRederived};
 use super::nested_shapes;
@@ -39,8 +44,10 @@ use super::trials_rested_on::{
     Member, RestedOn, SolveAt, at_sibling_instances, before_view, declared_otherwise, edit_shapes,
 };
 use super::unfinished_shapes::{self, LiveThere};
+use super::warm_told::{Reverted, WarmTold, warm_reads};
 use crate::probe::{Log, Probe};
 use crate::toy;
+use crate::warm;
 
 /// What the cell at `cell` reads at `at`, the ref it is blocked by: one of
 /// its bindings, or the element "from"/[i] its "pick" reads i for.
@@ -136,6 +143,15 @@ fn trial_shapes(reference: &Reference, solve: &ModelPath) -> BTreeSet<Shape> {
     reached
 }
 
+/// Whether the node at `place` is a shape in its non-deterministic mode
+/// with a value, as `reference` answers it.
+fn is_nondeterministic_shape_value(reference: &mut Reference, place: &ModelPath) -> bool {
+    reference.answer(place).is_ok_and(|answer| {
+        answer.node == Some(ToyKind::Shape(Claim::NotDeterministic))
+            && matches!(answer.outcome, Expect::Value(_))
+    })
+}
+
 /// Whether `read` is the failure of a limit setting.
 fn is_limit_failure(read: &Expect) -> bool {
     matches!(
@@ -144,46 +160,60 @@ fn is_limit_failure(read: &Expect) -> bool {
     )
 }
 
-/// A core with every honest toy kind and the toy kernel, built on
-/// `store`, in the debug mode: every final answer it tells is re-derived
-/// from its snapshot's index (check 3).
-pub fn toy_core(store: Store) -> Core {
-    core_with_probe::<Probe>(store)
+/// A core with every honest toy kind, the warm kinds and a toy kernel in
+/// `world`, built on `store`, in the debug mode: every final answer it
+/// tells is re-derived from its snapshot's index (check 3), and every body
+/// that claims its result deterministic is run again to check the claim.
+pub fn toy_core(store: Store, world: &toy::World) -> Core {
+    core_with_probe::<Probe>(store, world)
 }
 
 /// `toy_core` with `P` registered in the probe's place, so that a core
 /// built with another probe differs from it in that one kind.
-pub fn core_with_probe<P: Kind<Out = Log>>(store: Store) -> Core {
-    toy::ungated(
+pub fn core_with_probe<P: Kind<Out = Log>>(store: Store, world: &toy::World) -> Core {
+    toy::ungated_in(
         toy::with_every_kind()
             .kind::<P>()
-            .expect("the probe's id is not a toy kind's")
-            .debug_mode()
+            .and_then(|builder| builder.kind::<warm::Warm>())
+            .and_then(|builder| builder.kind::<warm::WarmSolve>())
+            .expect("the probe's and the warm kinds' ids are not a toy kind's")
+            .rerun_claims(NonZeroU64::MIN)
             .on_store(store),
         &toy::Watch::default(),
+        world,
     )
 }
+
+/// How a check builds a core: on a store, with any resource that holds
+/// what a result names in a world.
+pub type MakeCore = dyn Fn(Store, &toy::World) -> Core;
 
 /// Which check asked a fresh core.
 #[derive(Clone, Copy)]
 enum FreshCheck {
     /// Check 2: on the session core's selection, in the session's order.
     Selection,
-    /// The order check: on an empty store, latest first.
+    /// The order check: on the session core's results of the warm kinds,
+    /// latest first.
     Order,
 }
 
-/// Runs `case` on a core `make_core` builds on an empty store, checking
-/// after every host event; then check 2 and the order check, each on a
-/// core `make_core` builds on the store that check names.
-pub fn check(case: &Case, make_core: &dyn Fn(Store) -> Core) -> Result<Reach, Mismatch> {
-    let mut session = Session::new(case, make_core(Store::default()));
+/// Runs `case` on a core `make_core` builds on an empty store in a world
+/// of its own, checking after every host event; then check 2 and the
+/// order check, each on a core `make_core` builds on the store that check
+/// names. Check 2's core is in the session's world, so a result it is
+/// handed that holds a thing inside a resource (a box on the toy kernel)
+/// names a thing its own resource reaches (`Core::selected_store`); the
+/// order check's is in a world of its own.
+pub fn check(case: &Case, make_core: &MakeCore) -> Result<Reach, Mismatch> {
+    let world = toy::World::default();
+    let mut session = Session::new(case, make_core(Store::default(), &world));
     for (at, event) in case.events.iter().enumerate() {
         session.host_event(at, event)?;
     }
     session.finish(case.events.len())?;
-    session.fresh_check(FreshCheck::Selection, make_core)?;
-    session.fresh_check(FreshCheck::Order, make_core)?;
+    session.fresh_check(FreshCheck::Selection, make_core, &world)?;
+    session.fresh_check(FreshCheck::Order, make_core, &toy::World::default())?;
     Ok(session.reach)
 }
 
@@ -199,8 +229,8 @@ struct Opened {
     budget: Option<u64>,
     /// Whether it was the first request opened on its core snapshot.
     first_on_snapshot: bool,
-    /// How many Solve bodies the core had started when a request was
-    /// first opened on its core snapshot.
+    /// How many solve bodies, cold or warm-started, the core had started
+    /// when a request was first opened on its core snapshot.
     solve_runs_at_first_open: u64,
     /// Whether the core ended it when its budget ran out.
     ended_by_budget: bool,
@@ -279,7 +309,7 @@ struct Session {
     /// and then dropped from a demand is still named by it.
     demanded: BTreeMap<Path, ModelPath>,
     /// Every core snapshot a request has been opened on, with how many
-    /// Solve bodies the core had started when the first was. Model
+    /// solve bodies the core had started when the first was. Model
     /// snapshots with equal inputs are one core snapshot, with one index.
     opened_on: BTreeMap<SnapshotId, u64>,
     /// The first final answer at each path of each snapshot, in order.
@@ -287,6 +317,8 @@ struct Session {
     answered: BTreeSet<(usize, Path)>,
     /// Every solve answer checked, in order.
     told_solves: Vec<ToldSolve>,
+    /// The warm answers handed to the references.
+    warm_told: WarmTold,
     /// The last host event at which the core took a turn.
     turned_at: Option<usize>,
     reach: Reach,
@@ -312,6 +344,7 @@ impl Session {
             first: Vec::new(),
             answered: BTreeSet::new(),
             told_solves: Vec::new(),
+            warm_told: WarmTold::default(),
             turned_at: None,
             reach: Reach::default(),
         }
@@ -411,9 +444,10 @@ impl Session {
         demanded
     }
 
-    /// How many Solve bodies the core has started.
+    /// How many solve bodies, cold or warm-started, the core has started.
     fn solve_runs(&self) -> u64 {
-        self.core.counters().body_runs(toy::Solve::ID)
+        let counters = self.core.counters();
+        counters.body_runs(toy::Solve::ID) + counters.body_runs(warm::WarmSolve::ID)
     }
 
     /// After the last event: runs what is left, checks it, and ends every
@@ -427,36 +461,96 @@ impl Session {
             self.close(request, Then::End);
         }
         self.core.drain();
-        let rederived = self.core.counters().answers_rederived();
+        self.take_events(at)?;
+        let counters = self.core.counters();
+        let (rederived, reruns) = (counters.answers_rederived(), counters.determinism_reruns());
         self.reach.reached_times(Shape::AnswerRederived, rederived);
+        self.reach.reached_times(Shape::DeterminismRerun, reruns);
         Ok(())
     }
 
     /// A fresh core asked for every answered path gives the same answers.
-    /// Check 2 builds it on the session core's selection and asks in the
-    /// session's order. Every result is treated as deterministic until leaf
-    /// ο, so none is selected; ο selects those that are not. The order
-    /// check builds it on an empty store and asks latest first.
+    /// Check 2 builds it on the session core's selection of the results
+    /// not claimed deterministic (PRD 5.5 check 2) and asks in the
+    /// session's order, so its answers are those of an evaluation handed
+    /// the results the session's run gave. The order check asks latest
+    /// first, on a core handed only the session's results of the kinds that
+    /// start from what was there last time, warm nodes' and warm-started
+    /// solves', claimed deterministic or not: such a result depends on what
+    /// was there before it, so a core asked in another order would make
+    /// others by design (contract 5.7), even where the session's run was
+    /// given nothing and ran cold, the first at its path, which a core
+    /// asked latest first would start from a later answer. It is handed no
+    /// other result, and no shape, which would hold a box in a kernel world
+    /// its own never issued.
     fn fresh_check(
         &mut self,
         check: FreshCheck,
-        make_core: &dyn Fn(Store) -> Core,
+        make_core: &MakeCore,
+        world: &toy::World,
     ) -> Result<(), Mismatch> {
+        let (mut seeded_shapes, mut seeded_solves, mut seeded_warm) = (0_u64, 0_u64, 0_u64);
         let (core, order) = match check {
-            FreshCheck::Selection => (
-                make_core(self.core.selected_store(|_| false)),
-                Order::Session,
-            ),
-            FreshCheck::Order => (make_core(Store::default()), Order::Reverse),
+            FreshCheck::Selection => {
+                let selected = self.core.selected_store(|result| {
+                    let kept = !result.deterministic();
+                    seeded_shapes += u64::from(kept && result.kind() == toy::NondetShape::ID);
+                    seeded_solves += u64::from(kept && result.kind() == toy::Solve::ID);
+                    seeded_warm += u64::from(kept && result.kind() == warm::Warm::ID);
+                    kept
+                });
+                (make_core(selected, world), Order::Session)
+            }
+            FreshCheck::Order => {
+                let warm_results = self.core.selected_store(|result| {
+                    [warm::Warm::ID, warm::WarmSolve::ID].contains(&result.kind())
+                });
+                (make_core(warm_results, world), Order::Reverse)
+            }
         };
         let snapshots: Vec<_> = self.models.iter().map(to_core).collect();
         let compared = fresh_check(core, order, &snapshots, &self.first, Seen::of_answer)
             .map_err(|mismatch| self.fresh_mismatch(check, mismatch))?;
-        if let FreshCheck::Order = check {
-            let compared = u64::try_from(compared).expect("a count fits u64");
-            self.reach.reached_times(Shape::OrderComparison, compared);
+        let compared = u64::try_from(compared).expect("a count fits u64");
+        match check {
+            FreshCheck::Order => {
+                self.reach.reached_times(Shape::OrderComparison, compared);
+            }
+            FreshCheck::Selection => {
+                if seeded_shapes > 0 {
+                    let downstream = self.downstream_of_nondeterministic_shapes();
+                    self.reach
+                        .reached_times(Shape::SeededNondeterministicShapeRead, downstream);
+                }
+                if seeded_solves > 0 {
+                    self.reach
+                        .reached_times(Shape::SeededNondeterministicSolve, compared);
+                }
+                if seeded_warm > 0 {
+                    self.reach.reached_times(Shape::SeededWarm, compared);
+                }
+            }
         }
         Ok(())
+    }
+
+    /// How many of the paths the session answered read, directly or
+    /// through what they read, a value of a shape in its non-deterministic
+    /// mode, as the reference decides it.
+    fn downstream_of_nondeterministic_shapes(&mut self) -> u64 {
+        let answered: Vec<(usize, ModelPath)> = self
+            .first
+            .iter()
+            .map(|first| (first.snapshot, self.model_path(&first.path)))
+            .collect();
+        let downstream = answered.into_iter().filter(|(snapshot, path)| {
+            let reference = self.reference(*snapshot);
+            let read = places_reached(reference, std::slice::from_ref(path));
+            read.iter()
+                .filter(|place| *place != path)
+                .any(|place| is_nondeterministic_shape_value(reference, place))
+        });
+        u64::try_from(downstream.count()).expect("a count fits u64")
     }
 
     /// `mismatch`, found by `check`, at the model path the session
@@ -514,6 +608,15 @@ impl Session {
             .get(path)
             .cloned()
             .expect("an answered path was demanded")
+    }
+
+    /// The index of the first snapshot the session made that the core
+    /// knows as `id`.
+    fn snapshot_index(&self, id: SnapshotId) -> usize {
+        self.snapshots
+            .iter()
+            .position(|snapshot| snapshot.id() == id)
+            .expect("the core tells only of snapshots this session made")
     }
 
     fn snapshot(&self, at: usize, index: usize) -> &Snapshot {
@@ -619,7 +722,9 @@ impl Session {
     }
 
     fn take_events(&mut self, at: usize) -> Result<(), Mismatch> {
-        for event in self.core.take_events() {
+        let events = self.core.take_events();
+        self.hand_warm(at, &events)?;
+        for event in events {
             match event {
                 Event::Answered {
                     request,
@@ -641,10 +746,77 @@ impl Session {
                         rederived: SeenRederived::of(rederived),
                     });
                 }
+                Event::ClaimFailed {
+                    snapshot,
+                    path,
+                    kind,
+                    failure,
+                } => {
+                    return Err(Mismatch::ClaimFailed {
+                        event: at,
+                        snapshot: self.snapshot_index(snapshot),
+                        path,
+                        kind,
+                        failure,
+                    });
+                }
                 Event::Progress { .. } => {}
             }
         }
         Ok(())
+    }
+
+    /// Hands each snapshot's reference the warm answers among `events`, told
+    /// after event `at`, before any of them is compared (`warm_told`).
+    fn hand_warm(&mut self, at: usize, events: &[Event]) -> Result<(), Mismatch> {
+        for event in events {
+            let Event::Answered {
+                request,
+                path,
+                answer,
+                ..
+            } = event
+            else {
+                continue;
+            };
+            let Some(opened) = self.requests.get(request) else {
+                continue;
+            };
+            let snapshot = opened.snapshot;
+            let Some(model_path) = opened.demanded.get(path).cloned() else {
+                continue;
+            };
+            let reverted = self.reverted(snapshot);
+            let model = &self.models[snapshot];
+            let reference =
+                self.references[snapshot].get_or_insert_with(|| Reference::new(model.clone()));
+            let at_snapshot = (snapshot, reverted);
+            self.warm_told
+                .hand(reference, at_snapshot, &model_path, answer, &mut self.reach)
+                .map_err(|outside| Mismatch::OutsideTolerance {
+                    event: at,
+                    snapshot,
+                    path: model_path,
+                    cold: outside.cold,
+                    told: outside.told,
+                })?;
+        }
+        Ok(())
+    }
+
+    /// Where the edit that made `snapshot` set every input the edit before
+    /// it changed back to its value before, and changed something else, so
+    /// that `snapshot` is not the one before both: those two edits.
+    fn reverted(&self, snapshot: usize) -> Option<Reverted> {
+        let between = self.edited_from[snapshot]?;
+        let before = self.edited_from[between]?;
+        let (models, earlier) = (&self.models, &self.models[before]);
+        let moved = changed_keys(earlier, &models[between]);
+        let back = moved
+            .iter()
+            .all(|key| models[snapshot].get(key) == earlier.get(key));
+        let new = models[snapshot] != *earlier && models[snapshot] != models[between];
+        (back && new && !moved.is_empty()).then_some(Reverted { before, between })
     }
 
     /// Accepts the core's end of `request` after event `at` only as the end
@@ -783,21 +955,28 @@ impl Session {
                 snapshot,
                 invalid,
             })?;
-        let (core, reference) = (
-            Seen::of_answer(answer),
-            Seen::of_expected(&expected.outcome),
-        );
-        if core != reference {
-            return Err(Mismatch::Reference {
-                event: at,
-                snapshot,
-                path: model_path,
-                core: Box::new(core),
-                reference: Box::new(reference),
-            });
+        let core = Seen::of_answer(answer);
+        let warm = warm_reads(self.reference(snapshot), &model_path);
+        if !warm.unhanded {
+            let reference = Seen::of_expected(&expected.outcome);
+            if core != reference {
+                return Err(Mismatch::Reference {
+                    event: at,
+                    snapshot,
+                    path: model_path,
+                    core: Box::new(core),
+                    reference: Box::new(reference),
+                });
+            }
+            self.reach.answer_checked(snapshot);
+            if warm.handed {
+                self.reach.reached(Shape::HandedWarmRead);
+            }
+            if warm.handed_solve {
+                self.reach.reached(Shape::HandedWarmSolveRead);
+            }
+            self.census(snapshot, &model_path, &expected);
         }
-        self.reach.answer_checked(snapshot);
-        self.census(snapshot, &model_path, &expected);
         if late_for_left_live {
             self.reach.reached(Shape::LeftLiveAnswer);
         }
@@ -813,7 +992,7 @@ impl Session {
                 seen: core,
             });
         }
-        if expected.node == Some(ToyKind::Solve) {
+        if matches!(expected.node, Some(ToyKind::Solve(_))) {
             self.opened(request).told_solve = true;
             if first {
                 self.rested_on_census(snapshot, &model_path);
@@ -1010,10 +1189,10 @@ impl Session {
                 }
             }
             (Some(ToyKind::Collection), Expect::Value(_)) => reached.push(Shape::CollectionValue),
-            (Some(ToyKind::Shape), Expect::Value(_)) => reached.push(Shape::BoxValue),
+            (Some(ToyKind::Shape(_)), Expect::Value(_)) => reached.push(Shape::BoxValue),
             (Some(ToyKind::Measure), Expect::Value(_)) => reached.push(Shape::MeasureValue),
             (Some(ToyKind::Call), Expect::Value(_)) => reached.push(Shape::CallValue),
-            (Some(ToyKind::Solve), Expect::Value(_)) => reached.push(Shape::SolveValue),
+            (Some(ToyKind::Solve(_)), Expect::Value(_)) => reached.push(Shape::SolveValue),
             (Some(ToyKind::Solved(_)), Expect::Value(_)) => reached.push(Shape::SolvedPart),
             (_, Expect::Failure(Failure::WrongType { .. })) => reached.push(Shape::WrongType),
             (Some(ToyKind::Cell), Expect::Failure(Failure::OfKind { kind, code }))
@@ -1021,8 +1200,8 @@ impl Session {
             {
                 reached.push(Shape::DivisionByZero)
             }
-            (Some(ToyKind::Solve), Expect::Failure(Failure::OfKind { kind, code }))
-                if *kind == toy::Solve::ID && *code == toy::NO_CANDIDATE_HOLDS =>
+            (Some(ToyKind::Solve(start)), Expect::Failure(Failure::OfKind { kind, code }))
+                if *kind == ToyKind::Solve(start).id() && *code == toy::NO_CANDIDATE_HOLDS =>
             {
                 reached.push(Shape::SolveFoundNoCandidate)
             }
@@ -1066,7 +1245,7 @@ impl Session {
                 reached.extend(below_call(reference, &parent, path, &expected.outcome));
             }
         }
-        if expected.node == Some(ToyKind::Solve) {
+        if matches!(expected.node, Some(ToyKind::Solve(_))) {
             reached.extend(trial_shapes(reference, path));
             reached.extend(nested_shapes::shapes(reference, path));
         }

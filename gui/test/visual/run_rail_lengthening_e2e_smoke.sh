@@ -30,7 +30,8 @@
 #
 # LIVE-ONLY — not CI/verify-gated. The deterministic gates that DO run in CI are
 # gui/test/visual/railLengtheningGate.test.ts (this driver's whole decision
-# function, as pure data) and
+# function, as pure data), gui/test/visual/railLengtheningRun.test.ts (the
+# per-PRD-row verdict the driver prints at the end of a run) and
 # gui/src-tauri/src/tests/debug_boundary_tests.rs::write_tool_payload_carries_a_flipped_constraint_status
 # (that a constraint-status flip survives the write-tool payload, headlessly).
 

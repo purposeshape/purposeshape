@@ -228,6 +228,49 @@ shapes! {
     /// A final answer the debug mode re-derived from its snapshot's index
     /// (check 3 of PRD 5.5), so a run shows check 3 ran.
     AnswerRederived,
+    /// A body that claimed its result deterministic, which the debug mode
+    /// ran again to check the claim (contract 5.6).
+    DeterminismRerun,
+    /// A path check 2 compared whose answer reads, directly or through
+    /// what it reads, a value of a shape in its non-deterministic mode,
+    /// where the session core's selection held such shapes: the fresh core
+    /// answered it handed the shapes the session's run made (contract 11,
+    /// G0; PRD 5.5 check 2).
+    SeededNondeterministicShapeRead,
+    /// A path check 2 compared where the session core's selection held a
+    /// solve's result not claimed deterministic: a view-opener whose trials
+    /// took a result not claimed deterministic, which the fresh core was
+    /// handed (contract 5.6; Leo's ruling of esc-10571-3).
+    SeededNondeterministicSolve,
+    /// A warm answer the core told that differs from the node's cold value:
+    /// its run was given last time's answer and started from it (contract
+    /// 5.7), within the node's tolerance (PRD 5.5 check 1).
+    WarmVaried,
+    /// A warm answer the core told equal to the one told last at its path,
+    /// though the node's cold value changed: last time's result returned
+    /// again (contract 5.6, last bullet).
+    WarmReturnedAgain,
+    /// An answer check 1 compared whose reads reach, directly or through
+    /// what they read, a warm node handed the answer the core told there.
+    HandedWarmRead,
+    /// A path check 2 compared where the session core's selection held a
+    /// warm result not claimed deterministic, which the fresh core was
+    /// handed (PRD 5.5 check 2).
+    SeededWarm,
+    /// A warm-started solve's answer the core told that differs from the
+    /// cold solve's: its run tried last time's solution first, and it held
+    /// (contract 5.6, 5.7).
+    WarmSolveVaried,
+    /// A warm-started solve's answer told on a snapshot whose edit moved
+    /// back the inputs the edit before it moved, equal to the answer told
+    /// there on the snapshot before both: the earlier result found again
+    /// though a warm run between filed one beside it (contract 6; PRD 13.1
+    /// point 7).
+    WarmSolveFoundAgain,
+    /// An answer check 1 compared whose reads reach, directly or through
+    /// what they read, a warm-started solve handed the answer the core told
+    /// there.
+    HandedWarmSolveRead,
     /// A read through a probe's view of a declared node that did not depend
     /// on the view's own substitution.
     ViewReadDidNotDepend,

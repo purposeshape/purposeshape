@@ -44,6 +44,14 @@ pub enum SourceUnitNames<'s> {
         lets: &'s BTreeMap<String, Type>,
         writer: &'s CompilationScope<'s>,
     },
+    /// The unit is written in a purpose's body, and the compile scope holds
+    /// the purpose's value parameters and `let`s. A name in `subjects` (a
+    /// subject's name to its declared kind as written: a definition, a trait
+    /// or `Structure`) is a place, the instance the purpose is applied to;
+    /// nothing in a purpose is `self` (PRD D10(e)).
+    Purpose {
+        subjects: &'s BTreeMap<String, String>,
+    },
 }
 
 #[doc(hidden)]

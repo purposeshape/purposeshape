@@ -15,10 +15,12 @@
 //! `objective_score` disagrees with the optimum actually achieved, and the
 //! ranking can prefer the wrong start.
 //!
-//! Placement: `reify-constraints` is absent from the consolidatable-crates list
-//! in `tests/infra/harness-layout-lib.sh`, so a new top-level test file here
-//! does not trip `check-harness-baseline-registration.sh`. The same file under
-//! `crates/reify-eval/tests/` WOULD red the merge gate.
+//! Placement: `reify-constraints` keeps cargo's test autodiscovery (it is not
+//! one of the `autotests = false` crates of
+//! docs/contributor/harness-layout-contract.md), so a new top-level test file
+//! here is an ordinary test target. The same file under
+//! `crates/reify-eval/tests/` WOULD red: a new standalone the registration
+//! step refuses.
 //!
 //! Layering: precise-argmin assertions belong at this level, with explicitly
 //! bounded autos (the sibling suites `cost_robustness_tradeoff_blend.rs` and

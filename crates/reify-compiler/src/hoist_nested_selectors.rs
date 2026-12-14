@@ -155,14 +155,14 @@ fn hoist_field(
 }
 
 /// A `FunctionCall` whose name types as `Type::Selector(_)` per
-/// [`crate::units::topology_selector_result_type`] — i.e. one of the kernel-free
+/// [`crate::builtin_families::topology_selector_result_type`] — i.e. one of the kernel-free
 /// leaf/predicate selector ctors or the four named-leaf ctors
 /// (`face`/`edge`/`vertex`/`solid_body`). Relational selectors (`adjacent_faces`,
 /// `shared_edges`, `split`, …) type as `List<Geometry>` and are NOT hoisted.
 fn is_hoistable_selector_ctor(expr: &CompiledExpr) -> bool {
     if let CompiledExprKind::FunctionCall { function, .. } = &expr.kind {
         matches!(
-            crate::units::topology_selector_result_type(&function.name),
+            crate::builtin_families::topology_selector_result_type(&function.name),
             Some(reify_core::Type::Selector(_))
         )
     } else {

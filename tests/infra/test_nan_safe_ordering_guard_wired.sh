@@ -345,7 +345,7 @@ assert "hI1: ...and prints a diagnostic naming the stale scope" \
 # decision 9 exists to stop.
 #
 # The shape below is read verbatim from `impl Ord for SampledField` in
-# crates/reify-ir/src/value.rs, where two live instances sit (the nested
+# crates/reify-ir/src/value/sampled_field.rs, where two live instances sit (the nested
 # `cmp_floats` helper and the `axis_grids` leg). BOTH are outside the covered
 # scope, so the gate is green on the real tree and this over-flag costs the
 # tree nothing today — it would cost exactly two annotations if reify-ir were
@@ -453,7 +453,7 @@ HK_EXCLUDED=(
     'crates/reify-eval/src/engine_build.rs'
     'crates/reify-eval/src/persistent_cache/eviction.rs'
     'crates/reify-eval/src/warm_pool.rs'
-    'crates/reify-ir/src/value.rs'
+    'crates/reify-ir/src/value/sampled_field.rs'
 )
 
 _hk_i=0
