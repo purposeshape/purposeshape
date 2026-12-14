@@ -18,21 +18,6 @@ use crate::trim_kinds::{self, ShapeFrom};
 /// The kinds whose body runs the tests of a shape made from another count.
 const MADE_FROM: [KindId; 3] = [NondetShape::ID, ShapeFrom::ID, Measure::ID];
 
-/// Root scope "root" with m, a shape of side 2 that `m` declares; f, a
-/// shape made from m; and g, a measure of f.
-fn made_from(m: Declaration) -> Vec<(InputKey, Input)> {
-    let mut inputs = vec![toy::named("side", 2_i64)];
-    inputs.extend(toy::root_scope(
-        "root",
-        toy::members([
-            ("m", m),
-            ("f", trim_kinds::shape_from(toy::sibling(&["m"]))),
-            ("g", toy::measure(toy::sibling(&["f"]))),
-        ]),
-    ));
-    inputs
-}
-
 /// The i64 a request for `at` alone on a new snapshot of `inputs` is told,
 /// run until no section is; the request is then ended, and the snapshot
 /// and what was told dropped, so that nothing the host holds keeps a
@@ -51,7 +36,7 @@ fn trimming_a_nonce_result_leaves_its_dependents_reclaimable() {
     let watch = Watch::default();
     let mut core = toy::ungated(trim_kinds::with_shapes_from(), &watch);
     let g = toy::member("g");
-    let inputs = made_from(toy::nondet_shape("side"));
+    let inputs = trim_kinds::made_from(toy::nondet_shape("side"));
     assert_eq!(told_and_let_go(&mut core, inputs.clone(), &g), 512);
     core.drain();
     assert_eq!(
@@ -82,7 +67,7 @@ fn remade_nondeterministic_result_gets_new_content_and_downstream_reruns() {
     let (watch, world) = (Watch::default(), World::default());
     let mut core = toy::ungated_in(trim_kinds::with_shapes_from(), &watch, &world);
     let i = toy::member("g");
-    let inputs = made_from(toy::nondet_shape("side"));
+    let inputs = trim_kinds::made_from(toy::nondet_shape("side"));
     let first = told_and_let_go(&mut core, inputs.clone(), &i);
     let before = Work::of(&core, &MADE_FROM);
     assert_eq!(told_and_let_go(&mut core, inputs.clone(), &i), first);

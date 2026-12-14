@@ -3,7 +3,7 @@
 //! a store holds beside what the toy kernel holds.
 
 use reify_eval_core::{
-    Binding, Builder, Core, Cx, Declaration, Kind, KindId, Outcome, Produced, Ref,
+    Binding, Builder, Core, Cx, Declaration, Input, InputKey, Kind, KindId, Outcome, Produced, Ref,
 };
 
 use crate::toy::{self, BoxShape, Filed, ToyKernel, Watch};
@@ -65,6 +65,21 @@ pub fn with_shapes_from() -> Builder {
 pub fn stored(core: &Core, kinds: &[KindId]) -> u64 {
     let filed = Filed::in_store(core);
     kinds.iter().map(|kind| filed.of(*kind)).sum()
+}
+
+/// Root scope "root" with m, a shape of side 2 that `m` declares; f, a
+/// shape made from m; and g, a measure of f.
+pub fn made_from(m: Declaration) -> Vec<(InputKey, Input)> {
+    let mut inputs = vec![toy::named("side", 2_i64)];
+    inputs.extend(toy::root_scope(
+        "root",
+        toy::members([
+            ("m", m),
+            ("f", shape_from(toy::sibling(&["m"]))),
+            ("g", toy::measure(toy::sibling(&["f"]))),
+        ]),
+    ));
+    inputs
 }
 
 /// What `core`'s store holds now in units of a request's store budget:

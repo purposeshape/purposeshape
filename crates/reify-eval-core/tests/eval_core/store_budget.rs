@@ -7,12 +7,13 @@
 use std::ops::RangeInclusive;
 
 use reify_eval_core::{
-    Answer, Budget, Builder, Core, Cx, Declaration, Erased, Event, Failure, Hash128, Input,
-    InputKey, Kind, KindId, Outcome, Path, Produced, RequestError, RequestId, Turn,
+    Answer, Budget, Builder, Core, Cx, Declaration, Erased, Event, Failure, Hash128, Held, Input,
+    InputKey, Kind, KindId, Outcome, Path, Previous, Produced, Ref, Release, RequestError,
+    RequestId, Turn,
 };
 
 use crate::toy::{self, BoxShape, Cell, Contented, Measure, Shape, Watch, Work};
-use crate::trim_kinds;
+use crate::trim_kinds::{self, ShapeFrom};
 use crate::warm::{self, Warm};
 
 /// A budget bounding only the store, at `units`.
@@ -749,4 +750,294 @@ fn a_trial_result_found_outside_views_is_trimmed_as_one_reached_there() {
         .iter()
         .sum();
     assert_eq!(old_runs, 1, "the one old cell reached longest ago went");
+}
+
+/// A request on a new, empty snapshot with a store budget `units` below
+/// what the store holds, opened and at once ended: the trim its opening
+/// makes, and no more.
+fn trim_by(core: &mut Core, units: u64) {
+    let units = trim_kinds::units(core, &[]) - units;
+    let snapshot = core.snapshot([]);
+    let nothing: [&Path; 0] = [];
+    let request = core.evaluate(&snapshot, toy::demand(nothing), store_budget(units));
+    core.end(request);
+    core.drain();
+    assert_eq!(store_endings(&core.take_events()), []);
+}
+
+/// What trimming m, the oldest result nothing holds, takes with it, in
+/// trim_kinds' model of f made from m and g measuring f, answered on a
+/// snapshot the host dropped: the boxes the kernel holds after a drain,
+/// the stored results of f's kind and g's, and the body runs of m's kind,
+/// f's and g's when g is then demanded again. The test holds the inputs,
+/// so the root scope's value, which is theirs, is kept.
+fn trimming_m(m: Declaration, m_kind: KindId) -> (usize, [u64; 2], [u64; 3]) {
+    let watch = Watch::default();
+    let mut core = toy::ungated(trim_kinds::with_shapes_from(), &watch);
+    let inputs = trim_kinds::made_from(m);
+    let g = [toy::member("g")];
+    assert_eq!(filed_and_let_go(&mut core, inputs.clone(), &g), [512]);
+    let trimmed = core.counters().results_trimmed();
+    trim_by(&mut core, 1);
+    assert!(core.counters().results_trimmed() > trimmed);
+    let left = (
+        watch.live_boxes(),
+        [ShapeFrom::ID, Measure::ID].map(|kind| trim_kinds::stored(&core, &[kind])),
+    );
+    let kinds = [m_kind, ShapeFrom::ID, Measure::ID];
+    let before = Work::of(&core, &kinds);
+    assert_eq!(filed_and_let_go(&mut core, inputs, &g), [512]);
+    let runs = Work::of(&core, &kinds).since(&before);
+    (left.0, left.1, kinds.map(|kind| runs.runs_of(kind)))
+}
+
+#[test]
+fn trimming_a_result_whose_content_carries_a_nonce_trims_every_result_whose_key_holds_it() {
+    assert_eq!(
+        trimming_m(toy::nondet_shape("side"), toy::NondetShape::ID),
+        (0, [0, 0], [1, 1, 1]),
+        "f's key holds m's nonce, and g's holds f's content, made of f's key: no lookup can \
+         find either again, so both go with m, and their boxes are released"
+    );
+    assert_eq!(
+        trimming_m(toy::shape("side"), Shape::ID),
+        (1, [1, 1], [1, 0, 0]),
+        "m claimed deterministic has the same content when remade, so f and g stay and are found"
+    );
+}
+
+/// Reads the i64 at "target": handed last time's value, it returns that
+/// value again; otherwise it answers the target. Its value is not hashed
+/// by value, and it never claims it deterministic, as a warm start whose
+/// result may differ from run to run.
+struct OpaqueWarm;
+
+impl Kind for OpaqueWarm {
+    type Out = i64;
+    const ID: KindId = KindId("budget.opaque_warm");
+    const VERSION: u32 = 1;
+
+    async fn run(cx: &Cx) -> Produced<i64> {
+        let target = match toy::read_int(cx, "target").await {
+            Ok(Some(target)) => target,
+            Ok(None) => return Produced::NotDeterministic(Outcome::Absent),
+            Err(failure) => return Produced::NotDeterministic(Outcome::Failure(failure)),
+        };
+        match cx.previous::<i64, ()>() {
+            Some(Previous {
+                outcome: Outcome::Value(last),
+                ..
+            }) => Produced::NotDeterministic(Outcome::Value(last)),
+            _ => Produced::NotDeterministic(Outcome::of(target)),
+        }
+    }
+}
+
+#[test]
+fn a_content_returned_again_at_a_second_key_cascades_nothing_while_that_key_holds_it() {
+    let mut core = toy::with_scope()
+        .kind::<OpaqueWarm>()
+        .expect("distinct kinds")
+        .build();
+    let mut inputs = vec![toy::named("target", 1_i64)];
+    inputs.extend(toy::root_scope(
+        "root",
+        toy::members([
+            (
+                "p",
+                Declaration::new(OpaqueWarm::ID).bind("target", toy::input("target")),
+            ),
+            ("r", toy::cell_over([toy::sibling(&["p"])])),
+        ]),
+    ));
+    let r = [toy::member("r")];
+    assert_eq!(filed_and_let_go(&mut core, inputs.clone(), &r), [1]);
+    let moved = toy::with_changed(&inputs, &[toy::named("target", 2_i64)]);
+    let runs = core.counters().body_runs(Cell::ID);
+    assert_eq!(
+        filed_and_let_go(&mut core, moved, &r),
+        [1],
+        "p returns its last value again, with its content, so r is found"
+    );
+    assert_eq!(core.counters().body_runs(Cell::ID), runs);
+    assert_eq!(trim_kinds::stored(&core, &[OpaqueWarm::ID, Cell::ID]), 3);
+
+    let trimmed = core.counters().results_trimmed();
+    trim_by(&mut core, 1);
+    assert_eq!(
+        (
+            core.counters().results_trimmed() - trimmed,
+            trim_kinds::stored(&core, &[Cell::ID])
+        ),
+        (1, 1),
+        "the first p goes alone: the second p still holds the content r's key read"
+    );
+    trim_by(&mut core, 1);
+    assert_eq!(
+        (
+            core.counters().results_trimmed() - trimmed,
+            trim_kinds::stored(&core, &[OpaqueWarm::ID, Cell::ID])
+        ),
+        (3, 0),
+        "with the second p goes the last holder of that content, and r with it"
+    );
+}
+
+/// A solid of the edge kernel: its edges, by number, in the order the
+/// kernel built them.
+#[derive(Debug)]
+struct Solid(Vec<u32>);
+
+impl Release<EdgeKernel> for Solid {
+    fn release(self, _kernel: &mut EdgeKernel) {}
+}
+
+/// A resource whose solids each carry the edges 0, 1 and 2: rotated by
+/// one more place on each build in its non-deterministic mode, as a
+/// mesher's output order may differ from run to run, and never rotated in
+/// its deterministic one.
+struct EdgeKernel {
+    builds: u32,
+}
+
+/// What an edge solid kind answers: the solid, held in the edge kernel.
+#[derive(Debug)]
+struct Part(Held<EdgeKernel, Solid>);
+
+/// Builds a solid on the edge kernel once it has read the i64 at "side",
+/// claiming it deterministic as `DETERMINISTIC` says; its value is not
+/// hashed by value.
+struct EdgeSolid<const DETERMINISTIC: bool>;
+
+impl<const DETERMINISTIC: bool> Kind for EdgeSolid<DETERMINISTIC> {
+    type Out = Part;
+    const ID: KindId = if DETERMINISTIC {
+        KindId("budget.edge_solid")
+    } else {
+        KindId("budget.edge_solid.nondeterministic")
+    };
+    const VERSION: u32 = 1;
+
+    async fn run(cx: &Cx) -> Produced<Part> {
+        let _ = toy::read_int(cx, "side").await;
+        let solid = cx
+            .exclusive(|kernel: &mut EdgeKernel, section| {
+                kernel.builds += 1;
+                let turn = if DETERMINISTIC { 0 } else { kernel.builds };
+                section.hold(Solid((0..3).map(|edge| (edge + turn) % 3).collect()))
+            })
+            .await;
+        let part = Outcome::of(Part(solid));
+        if DETERMINISTIC {
+            Produced::Deterministic(part)
+        } else {
+            Produced::NotDeterministic(part)
+        }
+    }
+}
+
+/// Answers the part it reads at "part", passed along as it is: the value
+/// it read, not hashed by value.
+struct Pass;
+
+impl Kind for Pass {
+    type Out = Part;
+    const ID: KindId = KindId("budget.pass");
+    const VERSION: u32 = 1;
+
+    async fn run(cx: &Cx) -> Produced<Part> {
+        Produced::Deterministic(cx.read::<Part>(&Ref::binding("part")).await)
+    }
+}
+
+/// Reads the part at "part" and, in a section on the edge kernel, names
+/// its first edge.
+struct FirstEdge;
+
+impl Kind for FirstEdge {
+    type Out = i64;
+    const ID: KindId = KindId("budget.first_edge");
+    const VERSION: u32 = 1;
+
+    async fn run(cx: &Cx) -> Produced<i64> {
+        let part = match cx.read::<Part>(&Ref::binding("part")).await {
+            Outcome::Value(part) => part,
+            Outcome::Failure(failure) => return Produced::Deterministic(Outcome::Failure(failure)),
+            Outcome::Absent => return Produced::Deterministic(Outcome::Absent),
+        };
+        let edge = cx
+            .exclusive(move |_: &mut EdgeKernel, _| i64::from(part.0.0[0]))
+            .await;
+        Produced::Deterministic(Outcome::of(edge))
+    }
+
+    fn content(out: &i64) -> Option<Hash128> {
+        Some(out.content())
+    }
+}
+
+/// The edge each request named and how many times the first-edge kind
+/// ran, with k an edge solid of `kind`: root scope "root" with k; b,
+/// passing k along; and e, the first edge of b. The first request answers
+/// e on a snapshot then dropped; then a request whose store budget makes
+/// k leave the store opens and ends, on a snapshot after an unrelated
+/// edit; then e is answered there again. The test holds the inputs, so the
+/// root scope's value, which is theirs, is kept.
+fn named_edges(k_kind: KindId) -> ([i64; 2], u64) {
+    let mut core = toy::with_scope()
+        .kind::<EdgeSolid<true>>()
+        .and_then(|builder| builder.kind::<EdgeSolid<false>>())
+        .and_then(|builder| builder.kind::<Pass>())
+        .and_then(|builder| builder.kind::<FirstEdge>())
+        .expect("distinct kinds")
+        .build();
+    core.add_resource(|| EdgeKernel { builds: 0 });
+    let mut inputs = vec![toy::named("side", 1_i64), toy::named("unrelated", 1_i64)];
+    inputs.extend(toy::root_scope(
+        "root",
+        toy::members([
+            (
+                "k",
+                Declaration::new(k_kind).bind("side", toy::input("side")),
+            ),
+            (
+                "b",
+                Declaration::new(Pass::ID).bind("part", toy::sibling(&["k"])),
+            ),
+            (
+                "e",
+                Declaration::new(FirstEdge::ID).bind("part", toy::sibling(&["b"])),
+            ),
+        ]),
+    ));
+    let e = [toy::member("e")];
+    let [first] = filed_and_let_go(&mut core, inputs.clone(), &e)[..] else {
+        panic!("one edge named");
+    };
+    trim_by(&mut core, 1);
+    let runs = core.counters().body_runs(FirstEdge::ID);
+    let edited = toy::with_changed(&inputs, &[toy::named("unrelated", 2_i64)]);
+    let [again] = filed_and_let_go(&mut core, edited, &e)[..] else {
+        panic!("one edge named");
+    };
+    (
+        [first, again],
+        core.counters().body_runs(FirstEdge::ID) - runs,
+    )
+}
+
+#[test]
+fn looking_inside_a_passed_opaque_value_is_a_recorded_read() {
+    assert_eq!(
+        named_edges(EdgeSolid::<false>::ID),
+        ([1, 2], 1),
+        "k is remade with its edges in another order, so e runs again and names the new k's \
+         first edge"
+    );
+    assert_eq!(
+        named_edges(EdgeSolid::<true>::ID),
+        ([0, 0], 0),
+        "k remade claimed deterministic has the same content, so e is found, naming the edge \
+         it named"
+    );
 }
