@@ -2561,12 +2561,12 @@ structure def ElasticOptions {
 }
 ```
 
-Every param has a default, so a bare `ElasticOptions()` is the standard setup; override knobs by name, e.g. `ElasticOptions(adaptive: true, target_accuracy: 0.02)`. The constraints cover every knob, including the ones `solve_elastic_static` does not read today:
+Every param has a default, so a bare `ElasticOptions()` is the standard setup; override knobs by name, e.g. `ElasticOptions(adaptive: true, target_accuracy: 0.02)`. The constraints cover every knob, including the ones `solve_elastic_static` does not read today. Where a row below says `E_PARAM_NOT_HONORED`, setting that knob to anything but its declared default fails the solve with that error, naming the task that owns honoring it; spelled at its default the knob is silent:
 
 | Knob | Meaning | Read by `solve_elastic_static` today? |
 |---|---|---|
-| `element_order` | P1 or P2 tetrahedra | **No** — the static solve always assembles P1. `BucklingOptions` and `ModalOptions` declare their own `element_order`, which those solvers honour. |
-| `mesh_size` | target mesh edge length; `none` = solver's choice | **No** |
+| `element_order` | P1 or P2 tetrahedra | **No** — the static solve always assembles P1, and a non-default value is refused with `E_PARAM_NOT_HONORED`. `BucklingOptions` and `ModalOptions` declare their own `element_order`, which those solvers honour. |
+| `mesh_size` | target mesh edge length; `none` = solver's choice | **No** — a non-default value is refused with `E_PARAM_NOT_HONORED` |
 | `max_iter` | conjugate-gradient (CG) iteration cap | **Yes**, on every route (tet and shell). A solve that exhausts it fails with `E_FEA_CG_CAP_EXHAUSTED` rather than return an unconverged result |
 | `cg_tolerance` | CG relative-residual convergence threshold (`‖r‖/‖f‖`) | **Yes**, on every route |
 | `threads` | worker-thread count; `none` = host CPU count | **Yes**; small problems run single-threaded whatever the value |
@@ -2574,13 +2574,13 @@ Every param has a default, so a bare `ElasticOptions()` is the standard setup; o
 | `shell_voxel_size` | voxel size for medial-axis extraction; `none` = solver's choice | **No** — any value is discarded |
 | `shell_branch_prune_ratio` | medial-axis branch-pruning threshold | **No effect on the result** — read only by the shell route's medial-axis extraction step, which today runs on a stand-in slab rather than the body |
 | `shell_force` | shell routing: `Off` solid, `Auto` classify by `shell_threshold`, `On` shell | **Yes**, as `shell_threshold` |
-| `force_tet` | disable hex/wedge promotion | **No** — the static solve meshes tetrahedra only |
-| `require_hex_wedge` | make a fall-back to tetrahedra an error | **No** — see `force_tet` |
+| `force_tet` | disable hex/wedge promotion | **No** — the static solve meshes tetrahedra only, and a non-default value is refused with `E_PARAM_NOT_HONORED` |
+| `require_hex_wedge` | make a fall-back to tetrahedra an error | **No** — see `force_tet`; a non-default value is refused with `E_PARAM_NOT_HONORED` |
 | `deterministic` | single-threaded, fixed-order reductions: bit-identical results across runs and machines | **Yes** |
 | `target_accuracy` | relative energy-norm error target of the adaptive loop | **Yes**, with `adaptive: true`; a non-default value without it draws a warning |
 | `max_refinement_iterations` | refinement-iteration cap; `0` = coarse pass only | **Yes**, as `target_accuracy` |
 | `max_dofs` | degrees-of-freedom cap on a refined mesh | **Yes**, as `target_accuracy` |
-| `target_quantity_of_interest` | goal-oriented error-estimation hook | **No**, by design — `QoIDescriptor` is an empty stub |
+| `target_quantity_of_interest` | goal-oriented error-estimation hook | **No** — `QoIDescriptor` has no variants yet, so `none` is its only value |
 | `adaptive` | opt into a-posteriori adaptive refinement | **Yes**, on the solid route with an isotropic material; any other material draws a warning and gets a single solve. The shell route ignores it. |
 
 The declarations depart from PRD `docs/prds/v0_3/structural-analysis-fea.md` in two ways. The PRD's `Integer` (e.g. `iterations : Integer`) is spelled `Int`, Reify's builtin name. And the PRD's defaults for `mesh_size` (an automatic size) and `threads` (`num_cpus::get()`, every hardware thread) cannot be written as `.ri` defaults, so both ship as `Option<T> = none`, meaning "no preference": the solver picks the value (for `threads`, the host CPU count).

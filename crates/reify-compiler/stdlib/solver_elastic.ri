@@ -3,7 +3,8 @@
 // Provides the configuration and result types consumed/produced by the v0.3
 // linear-isotropic FEA solver:
 //   - `ElementOrder`    — enum selecting first- vs second-order tetrahedral elements
-//   - `ElasticOptions`  — solver-input knobs (mesh size, iteration cap, tolerance, threads)
+//   - `ElasticOptions`  — solver-input knobs (iteration cap, tolerance, threads, shell
+//                         routing, adaptive refinement)
 //   - `ElasticResult`   — solver-output container (displacement, stress, max von Mises,
 //                         convergence flag, iteration count)
 //
@@ -135,11 +136,12 @@ enum ConvergenceStatus {
 // descriptor — the future driver of goal-oriented (rather than global energy-
 // norm) a-posteriori error estimation. In v0.4 it is a STUB: an EMPTY enum with
 // no variants, surfaced only as the optional
-// `ElasticOptions.target_quantity_of_interest : Option<QoIDescriptor>` hook,
-// which the v0.4 solver ACCEPTS BUT IGNORES. Declaring the (empty) type now is
-// cheap future-proofing: when DWR lands in v0.5+ its first variants are added
-// here and the existing `target_quantity_of_interest` plumbing becomes the DWR
-// driver without breaking any v0.4 call site.
+// `ElasticOptions.target_quantity_of_interest : Option<QoIDescriptor>` hook.
+// With no variants, `none` is the only value that hook can take, and
+// `solve_elastic_static` declares the param but does not yet honor it. Declaring
+// the (empty) type now is cheap future-proofing: when DWR lands in v0.5+ its
+// first variants are added here and the existing `target_quantity_of_interest`
+// plumbing becomes the DWR driver without breaking any v0.4 call site.
 // PRD reference: docs/prds/v0_4/a-posteriori-error-estimation.md
 // (§"DWR future-proofing").
 enum QoIDescriptor {}
@@ -147,36 +149,37 @@ enum QoIDescriptor {}
 // ── ElasticOptions ───────────────────────────────────────────────────────────
 
 // `ElasticOptions` is the configuration object passed to the FEA solver.
-// All sixteen params have sensible defaults so a bare `ElasticOptions()`
+// Every param has a sensible default so a bare `ElasticOptions()`
 // instantiation compiles and yields the standard solver setup; callers
 // override individual fields at construction (e.g.,
 // `ElasticOptions(cg_tolerance: 0.00000001, max_iter: 50000)`).
 //
+// A param marked DECLARED BUT NOT YET HONORED below is refused by
+// `solve_elastic_static` when set to anything but its declared default: the
+// solve fails with E_PARAM_NOT_HONORED naming the param and the task that owns
+// honoring it. Spelled at its default, such a param is silent. The declaration
+// `ELASTIC_STATIC_HONORED_SET` in
+// crates/reify-eval/src/compute_targets/stdlib_inputs/elastic_options.rs is the
+// one statement of which params the solve honors and who owns the rest.
+//
 // Param semantics:
-//   element_order          — P1 (linear) vs P2 (quadratic) tetrahedral elements.
-//                            See `ElementOrder` enum doc for the trade-off.
-//                            P2 hex/wedge substitution: when `element_order =
-//                            P2` is set and a body qualifies for hex/wedge
-//                            promotion (the sweep classifier returns `Some(_)`
-//                            and `force_tet = false`), the meshing path
-//                            produces P1 hex/wedge instead of P2 (P2 hex/wedge
-//                            is deferred to v0.4+). The runtime emits a per-
-//                            body info-level diagnostic:
-//                              "Body <label> qualified for hex/wedge meshing;
-//                               P1 hex used despite `element_order = P2`
-//                               (P2 hex deferred). Accuracy for thin geometry
-//                               is comparable to P2 tet."
-//                            Under `force_tet = true` no hex/wedge is produced
-//                            and no diagnostic fires. See `force_tet` below and
-//                            PRD `docs/prds/v0_3/hex-wedge-meshing.md` task
-//                            #10, §"ElasticOptions.element_order = P2
-//                            interaction".
-//   mesh_size              — target characteristic mesh edge length. `none`
-//                            (default) asks the solver to derive an appropriate
-//                            size from the per-purpose tolerancing chain; an
-//                            explicit `some(<L>)` value pins the mesh density
-//                            (use for refinement studies or reproducing a
-//                            specific run).
+//   element_order          — DECLARED BUT NOT YET HONORED by
+//                            `solve_elastic_static`, which always assembles P1.
+//                            Intended as P1 (linear) vs P2 (quadratic)
+//                            tetrahedral elements; see `ElementOrder` enum doc
+//                            for the trade-off. `BucklingOptions` and
+//                            `ModalOptions` declare their own `element_order`,
+//                            which those solvers honor. Intended P2 hex/wedge
+//                            interaction: PRD `docs/prds/v0_3/hex-wedge-
+//                            meshing.md` task #10, §"ElasticOptions.element_order
+//                            = P2 interaction".
+//   mesh_size              — DECLARED BUT NOT YET HONORED by
+//                            `solve_elastic_static`. Intended as the target
+//                            characteristic mesh edge length: `none` (default)
+//                            asks the solver to derive an appropriate size from
+//                            the per-purpose tolerancing chain; an explicit
+//                            `some(<L>)` value would pin the mesh density (for
+//                            refinement studies or reproducing a specific run).
 //   max_iter               — the conjugate-gradient iteration cap, on every
 //                            elastic_static route (tet and shell). Exhausting
 //                            it FAILS the solve with E_FEA_CG_CAP_EXHAUSTED:
@@ -240,19 +243,24 @@ enum QoIDescriptor {}
 //                            3-D solid formulation for all bodies; `On`
 //                            forces shell formulation for all bodies.
 //                            See `ShellForce` enum doc.
-//   force_tet              — when `true`, disables hex/wedge promotion entirely
-//                            and forces a pure tetrahedral mesh. Default `false`
-//                            (promotion is automatic when detection succeeds).
-//                            Useful for debugging or A/B accuracy studies at
-//                            equal DOF count. PRD `docs/prds/v0_3/hex-wedge-
-//                            meshing.md` task #9, §"Two opposing escape hatches".
-//                            Mutual exclusion: `!(force_tet && require_hex_wedge)`
-//                            is enforced by a structure-level constraint.
-//   require_hex_wedge      — when `true`, upgrades any tet fall-back to a hard
-//                            error ("tell me if my geometry doesn't qualify").
-//                            Default `false` (fall-back to tets is silent).
-//                            Designed for thin-body performance-tuning workflows
-//                            where the caller needs confirmation that hex/wedge
+//   force_tet              — DECLARED BUT NOT YET HONORED by
+//                            `solve_elastic_static`, which meshes tetrahedra
+//                            only. Intended as: when `true`, disables hex/wedge
+//                            promotion entirely and forces a pure tetrahedral
+//                            mesh; default `false` (promotion automatic when
+//                            detection succeeds). For debugging or A/B accuracy
+//                            studies at equal DOF count. PRD `docs/prds/v0_3/
+//                            hex-wedge-meshing.md` task #9, §"Two opposing
+//                            escape hatches". Mutual exclusion:
+//                            `!(force_tet && require_hex_wedge)` is enforced by
+//                            a structure-level constraint.
+//   require_hex_wedge      — DECLARED BUT NOT YET HONORED by
+//                            `solve_elastic_static`, which meshes tetrahedra
+//                            only. Intended as: when `true`, upgrades any tet
+//                            fall-back to a hard error ("tell me if my geometry
+//                            doesn't qualify"); default `false` (fall-back to
+//                            tets is silent). For thin-body performance-tuning
+//                            workflows that need confirmation that hex/wedge
 //                            elements were actually generated. PRD `docs/prds/
 //                            v0_3/hex-wedge-meshing.md` task #9, §"Two opposing
 //                            escape hatches". Mutual exclusion: same constraint
@@ -298,16 +306,16 @@ enum QoIDescriptor {}
 //                            number-literal grammar is `\d+(\.\d+)?`, so the
 //                            PRD's `5_000_000` must be `5000000` here. PRD
 //                            §Budget knobs.
-//   target_quantity_of_interest — optional dual-weighted-residual (DWR)
-//                            quantity-of-interest descriptor for future
-//                            goal-oriented (rather than global energy-norm)
-//                            error estimation. `none` (default) selects the
-//                            global energy-norm estimator. In v0.4 this is a
-//                            future-proofing hook only: `QoIDescriptor` is an
-//                            empty stub enum and any value is ACCEPTED BUT
-//                            IGNORED; DWR lands in v0.5+. See the
-//                            `QoIDescriptor` enum doc above and PRD
-//                            §"DWR future-proofing".
+//   target_quantity_of_interest — DECLARED BUT NOT YET HONORED by
+//                            `solve_elastic_static`. Intended as the optional
+//                            dual-weighted-residual (DWR) quantity-of-interest
+//                            descriptor for goal-oriented (rather than global
+//                            energy-norm) error estimation. `none` (default)
+//                            selects the global energy-norm estimator.
+//                            `QoIDescriptor` is an empty stub enum, so `none` is
+//                            the only value it can take today; DWR lands in
+//                            v0.5+. See the `QoIDescriptor` enum doc above and
+//                            PRD §"DWR future-proofing".
 structure def ElasticOptions {
     param element_order : ElementOrder = ElementOrder.P1
     param mesh_size : Option<Length> = none
