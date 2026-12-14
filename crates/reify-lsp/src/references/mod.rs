@@ -9,8 +9,8 @@
 //! collection is therefore a scope-aware walk over the parsed AST.
 //!
 //! Three public entry points:
-//! - [`collect_references`] — every span (declaration ∪ uses) of the binding under
-//!   the cursor, scoped to a single entity body.
+//! - [`collect_references`] — every span (declaration ∪ uses) of the local
+//!   binding under the cursor, scoped to the binding unit that holds it.
 //! - [`prepare_rename`] — the rename target token + placeholder, or `None` when the
 //!   cursor is not on a renameable local value-member binding.
 //! - [`compute_rename`] — a [`WorkspaceEdit`](tower_lsp::lsp_types::WorkspaceEdit)
@@ -22,8 +22,8 @@
 //! navigation.
 //!
 //! Layers — every import points downward:
-//! - `local` — value-member reference resolution within one entity body; on
-//!   decl_oracle's member-scope helper.
+//! - `local` — the reference set of the local binding the cursor resolves to;
+//!   on `crate::cursor` and its binding model.
 //! - `rename` — single-file rename and occurrence highlight; on `local`.
 //! - `decl_uses` — every use site of a declaration name in one document; on
 //!   `crate::decl_name_uses`, which holds the per-declaration fan-out.

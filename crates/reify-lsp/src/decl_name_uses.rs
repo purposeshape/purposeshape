@@ -453,7 +453,7 @@ fn collect_type_name_uses_in_expr(
 /// POSITION within `ty`, recursing through the whole type expression.
 ///
 /// WHY THIS LIVES IN THE DECLARATION-NAME TRAVERSAL AND NOT IN
-/// `collect_uses`/`collect_idents_in_expr`. `local::collect_references_at` is a
+/// `collect_uses`/`collect_idents_in_expr`. `local::reference_set` is a
 /// VALUE-BINDING machine: it collects param/let/sub/port BINDINGS, collects
 /// uses, then keeps only the uses whose `resolve_use(...)` is the selected
 /// binding. A top-level declaration name is not a binding, so a type-position

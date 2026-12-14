@@ -343,8 +343,17 @@ impl<'a> BindingUnit<'a> {
     /// [`Self::bindings`] registers expression binders from.
     pub(crate) fn uses(&self, name: &str) -> Vec<SourceSpan> {
         let mut out = Vec::new();
-        collect_prototype_uses(self.members(), name, 0, &mut out);
-        self.for_each_expr(&mut |expr| collect_idents_in_expr(expr, name, &mut out));
+        match self.body {
+            UnitBody::Members { members, .. } => collect_uses(members, name, 0, &mut out),
+            UnitBody::Function(_)
+            | UnitBody::Constraint(_)
+            | UnitBody::Joint(_)
+            | UnitBody::Field(_)
+            | UnitBody::Unit(_)
+            | UnitBody::Default(_) => {
+                self.for_each_expr(&mut |expr| collect_idents_in_expr(expr, name, &mut out))
+            }
+        }
         out
     }
 }
@@ -488,30 +497,6 @@ fn opened_binders<'a>(expr: &'a Expr, source: &str) -> Vec<OpenedBinder<'a>> {
         | ExprKind::TraitStaticCall { .. }
         | ExprKind::VariantConstruct { .. }
         | ExprKind::InterpolatedString(_) => Vec::new(),
-    }
-}
-
-/// Push each derived sub's prototype token (`a` in `mirror of a`) naming
-/// `name`: a use of the sibling sub, though no expression.
-fn collect_prototype_uses(
-    members: &[MemberDecl],
-    name: &str,
-    depth: usize,
-    out: &mut Vec<SourceSpan>,
-) {
-    if depth > MAX_MEMBER_NESTING_DEPTH {
-        return;
-    }
-    for member in members {
-        if let MemberDecl::Sub(sub) = member
-            && let Some(derivation) = &sub.derivation
-            && derivation.prototype.name == name
-        {
-            out.push(derivation.prototype.span);
-        }
-        for child in member.child_scopes() {
-            collect_prototype_uses(child, name, depth + 1, out);
-        }
     }
 }
 
@@ -689,15 +674,6 @@ fn member_span(member: &MemberDecl) -> Option<SourceSpan> {
         MemberDecl::Sketch(s) => Some(s.span),
         MemberDecl::Fn(_) | MemberDecl::AssociatedType(_) | MemberDecl::MetaBlock(_) => None,
     }
-}
-
-/// The binding the cursor at `offset` selects: the one whose declaring token
-/// it is on, else the one a use at `offset` resolves to.
-pub(crate) fn select_binding(bindings: &[Binding<'_>], offset: usize) -> Option<usize> {
-    bindings
-        .iter()
-        .position(|b| contains(b.decl_token, offset))
-        .or_else(|| resolve_use(offset, bindings))
 }
 
 /// The binding a use at `offset` resolves to.

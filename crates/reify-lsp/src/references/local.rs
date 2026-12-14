@@ -1,17 +1,13 @@
-//! Value-member (param/let/auto/sub/port) reference resolution within one
-//! entity body: binding collection, scope-aware use resolution, and the
-//! `.member`-segment refusal.
+//! Reference sets of local value bindings: the binding the cursor resolves
+//! to, and every use in its binding unit that resolves to that same binding.
 
 use reify_ast::ParsedModule;
 use reify_core::SourceSpan;
 use tower_lsp::lsp_types::{Location, Position, Range, Url};
 
-use crate::convert::{find_word_at_offset, position_to_offset, span_to_range};
-use crate::cursor::bindings::{
-    BindingKind, collect_bindings, collect_uses, resolve_use, select_binding,
-};
-use crate::cursor::{CursorTarget, resolve_cursor};
-use crate::decl_oracle::innermost_member_scope_at;
+use crate::convert::{position_to_offset, span_to_range};
+use crate::cursor::bindings::{Binding, BindingKind, resolve_use, unit_at};
+use crate::cursor::{CursorTarget, ValueBinding, resolve_cursor};
 
 /// The kind of symbol a [`ReferenceSet`] resolves to.
 ///
@@ -109,12 +105,13 @@ pub struct RenameTarget {
     pub placeholder: String,
 }
 
-/// Collect every reference to the binding under the cursor, scoped to a single
-/// entity body.
+/// Collect every reference to the local binding under the cursor: a binding's
+/// own token, or a use [`resolve_cursor`] resolves to a local binding.
 ///
-/// Returns `None` when the cursor is not on an identifier that resolves to a
-/// local value-member binding. When `include_declaration` is `true` the
-/// declaration name-token span is merged into `references`.
+/// Returns `None` for every other cursor target: a module-level name, a
+/// declaration name, a member segment, a keyword, a comment or string, or
+/// nothing. When `include_declaration` is `true` the declaration name-token
+/// span is merged into `references`.
 pub fn collect_references(
     source: &str,
     parsed: &ParsedModule,
@@ -122,8 +119,8 @@ pub fn collect_references(
     include_declaration: bool,
 ) -> Option<ReferenceSet> {
     let offset = position_to_offset(source, pos);
-    let (_word_start, word) = find_word_at_offset(source, offset)?;
-    collect_references_at(source, parsed, offset, word, include_declaration)
+    let (binding, _token) = local_binding_at(parsed, source, offset)?;
+    reference_set(source, parsed, offset, &binding, include_declaration)
 }
 
 /// Map the [`ReferenceSet`] under the cursor to LSP [`Location`]s in `uri`.
@@ -131,13 +128,10 @@ pub fn collect_references(
 /// The thin LSP-facing wrapper over [`collect_references`] (task β, 4202). It
 /// takes an **already-resolved** [`ParsedModule`] — fed by the handler from the
 /// per-document parse cache (`DocumentState::parsed_module`, one parse per edit),
-/// mirroring `rename::compute_document_highlights` — runs the scope-aware collection,
-/// then maps each name-token [`SourceSpan`] to a [`Location`] via
-/// [`span_to_range`], paired with the document `uri`. Returns `None` when the
-/// cursor is not on an identifier that resolves to a local value-member binding
-/// (propagated from [`collect_references`]). The LSP `context.include_declaration`
-/// flag is passed straight through. Single-file: no spawn_blocking, no cross-file
-/// FS I/O.
+/// mirroring `rename::compute_document_highlights`. Returns `None` when the
+/// cursor is not on a local binding (propagated from [`collect_references`]).
+/// The LSP `context.include_declaration` flag is passed straight through.
+/// Single-file: no spawn_blocking, no cross-file FS I/O.
 pub fn compute_references(
     source: &str,
     parsed: &ParsedModule,
@@ -146,95 +140,79 @@ pub fn compute_references(
     include_declaration: bool,
 ) -> Option<Vec<Location>> {
     let refset = collect_references(source, parsed, pos, include_declaration)?;
-    Some(
-        refset
-            .references
-            .iter()
-            .map(|&span| Location {
-                uri: uri.clone(),
-                range: span_to_range(source, span),
-            })
-            .collect(),
-    )
+    Some(locations_of(source, uri, &refset))
 }
 
-/// Reference collection from an **already-resolved** cursor (`offset` + the
-/// identifier `word` under it).
+/// The spans of `refset` as [`Location`]s in `uri`.
+pub(super) fn locations_of(source: &str, uri: &Url, refset: &ReferenceSet) -> Vec<Location> {
+    refset
+        .references
+        .iter()
+        .map(|&span| Location {
+            uri: uri.clone(),
+            range: span_to_range(source, span),
+        })
+        .collect()
+}
+
+/// The local binding the cursor at `offset` is on, and the token under the
+/// cursor; `None` for every other cursor target.
+pub(super) fn local_binding_at<'a>(
+    parsed: &'a ParsedModule,
+    source: &'a str,
+    offset: usize,
+) -> Option<(Binding<'a>, SourceSpan)> {
+    match resolve_cursor(parsed, source, offset) {
+        CursorTarget::ValueUse {
+            binding: ValueBinding::Local(binding),
+            token,
+        } => Some((binding, token)),
+        CursorTarget::ValueUse {
+            binding: ValueBinding::ModuleLevel { .. },
+            token: _,
+        }
+        | CursorTarget::DeclName { .. }
+        | CursorTarget::MemberSegment { .. }
+        | CursorTarget::TypeUse { .. }
+        | CursorTarget::Keyword { .. }
+        | CursorTarget::Trivia(_)
+        | CursorTarget::None => None,
+    }
+}
+
+/// The reference set of `binding`, which the cursor at `offset` resolved to.
 ///
-/// Factored out of [`collect_references`] so `rename::prepare_rename` can reuse the
-/// `position_to_offset` + `find_word_at_offset` lookup it has already performed,
-/// instead of recomputing the cursor word a second time per request.
-pub(super) fn collect_references_at(
+/// The query is confined to the binding unit holding the cursor — an entity
+/// body, a function, a constraint or joint declaration — so a same-named
+/// binding of any other unit is never visited. Every use of the name in the
+/// unit is kept exactly when it resolves to `binding` by the same rule the
+/// cursor uses, so a shadowed binding and its shadower get disjoint sets.
+pub(super) fn reference_set(
     source: &str,
     parsed: &ParsedModule,
     offset: usize,
-    word: &str,
+    binding: &Binding,
     include_declaration: bool,
 ) -> Option<ReferenceSet> {
-    // Confine the entire query to a single entity body — the innermost member
-    // scope containing the cursor: a top-level entity body, or a structure
-    // nested in a purpose. `members` is the ONLY member list handed to both
-    // `collect_bindings` (declaration resolution) and `collect_uses` (the
-    // occurrence walk) below, so a same-named binding declared in any other
-    // structure/occurrence/trait/purpose is never visited or included. This is
-    // Invariant 1 (no cross-scope false positives) at the entity boundary, pinned
-    // by `collect_references_cross_structure_isolation`.
-    let scope = innermost_member_scope_at(&parsed.declarations, offset)?;
-    let members = scope.members;
-
-    // AST-aware member-segment guard (task-4346): on the `.member` segment of a
-    // `MemberAccess` (the `.diameter` in `h.diameter`) refuse, rather than
-    // resolve to a same-named local binding. The cursor classification owns
-    // the segment rule, so all four producers (find-references, prepare_rename,
-    // compute_rename, compute_document_highlights) inherit it from here.
-    if matches!(
-        resolve_cursor(parsed, source, offset),
-        CursorTarget::MemberSegment { .. }
-    ) {
-        return None;
-    }
-
-    // Collect every binding of `word` reachable in this entity — the flat body and
-    // every nested `where`/`else` branch — each tagged with its scope region and
-    // depth. Registration mirrors CompilationScope (params before lets before
-    // autos; last registration wins, so a later `let` shadows an earlier same-named
-    // `param`), and a guarded binding shadows an outer one within its branch
-    // region. See crates/reify-compiler/src/scope.rs as the source of truth for
-    // precedence.
-    let bindings = collect_bindings(members, scope.owner, word, source);
-    if bindings.is_empty() {
-        // The cursor word does not name a local value-member binding (e.g. a type
-        // name, builtin, keyword, or cross-module symbol) — no references here.
-        return None;
-    }
-
-    // Which binding does the cursor select? Its own declaration token if the cursor
-    // sits on a declaration, else the active binding for a use at this offset.
-    let selected = select_binding(&bindings, offset)?;
-    let declaration = bindings[selected].decl_token;
-    let kind = RefSymbolKind::from(bindings[selected].kind);
-
-    // Collect every use of `word`, then keep only the uses that resolve to the
-    // selected binding. Partitioning by resolved binding makes a shadowed param and
-    // the shadowing let yield disjoint reference sets.
-    let mut uses = Vec::new();
-    collect_uses(members, word, 0, &mut uses);
-    let mut references: Vec<SourceSpan> = uses
+    let unit = unit_at(parsed, offset)?;
+    let bindings = unit.bindings(binding.name, source);
+    let selected = bindings
+        .iter()
+        .position(|b| b.decl_token == binding.decl_token)?;
+    let mut references: Vec<SourceSpan> = unit
+        .uses(binding.name)
         .into_iter()
         .filter(|u| resolve_use(u.start as usize, &bindings) == Some(selected))
         .collect();
-
-    // When requested, merge the declaration name-token span into the set; it is
-    // first in source so it sorts to the front of the ascending output.
     if include_declaration {
-        references.push(declaration);
+        references.push(binding.decl_token);
     }
     references.sort_by_key(|s| s.start);
 
     Some(ReferenceSet {
-        name: word.to_string(),
-        kind,
-        declaration,
+        name: binding.name.to_string(),
+        kind: RefSymbolKind::from(binding.kind),
+        declaration: binding.decl_token,
         references,
     })
 }

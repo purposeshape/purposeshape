@@ -1,5 +1,6 @@
 use super::*;
 use crate::convert::offset_to_position;
+use crate::references::prepare_rename;
 use crate::references::test_support::apply_edits;
 use crate::test_fixtures::{NAMED_DECL_SNIPPETS, occurrences, parse_one_clean, span_of};
 use reify_ast::MemberDecl;

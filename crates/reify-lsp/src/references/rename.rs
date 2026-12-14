@@ -5,51 +5,33 @@
 use std::collections::HashMap;
 
 use reify_ast::ParsedModule;
-use reify_core::SourceSpan;
 use reify_syntax::{Keyword, lookup_keyword};
 use tower_lsp::lsp_types::{
     DocumentHighlight, DocumentHighlightKind, Position, TextEdit, Url, WorkspaceEdit,
 };
 
-use crate::convert::{find_word_at_offset, position_to_offset, span_to_range};
+use crate::convert::{position_to_offset, span_to_range};
 
-use super::local::{RefSymbolKind, RenameTarget, collect_references, collect_references_at};
+use super::local::{RefSymbolKind, RenameTarget, collect_references, local_binding_at};
 
 /// Compute the rename target for the symbol under the cursor.
 ///
-/// Conservative: returns `Some` only when the cursor resolves to a renameable
-/// local value-member binding (`Param`/`Let`/`Auto`/`Sub`/`Port`); `None`
-/// otherwise (keywords, literals, builtins, type names, structure names, and
-/// imported/cross-module symbols).
+/// Conservative: returns `Some` only when the cursor resolves to a local
+/// binding of a renameable kind ([`is_renameable`]: the value members
+/// `Param`/`Let`/`Auto`/`Sub`/`Port`); `None` otherwise (other binders,
+/// keywords, literals, comments and strings, builtins, type names, structure
+/// names, and imported/cross-module symbols).
 pub fn prepare_rename(source: &str, parsed: &ParsedModule, pos: Position) -> Option<RenameTarget> {
-    // Resolve the cursor word ONCE and reuse it for both the renameability gate
-    // and the returned range. Going through `collect_references_at` (rather than
-    // the public `collect_references`) avoids mapping the position to an
-    // offset/word a second time per request.
     let offset = position_to_offset(source, pos);
-    let (word_start, word) = find_word_at_offset(source, offset)?;
-
-    // collect_references is the renameability gate. It returns None for anything
-    // that does not resolve to a local value-member binding — keywords, numeric/
-    // quantity literals, builtins/function names, type names, structure/
-    // declaration names, and imported/cross-module symbols all fail to resolve —
-    // which yields every Invariant-4 refusal for free.
-    let refset = collect_references_at(source, parsed, offset, word, true)?;
-    if !is_renameable(refset.kind) {
+    let (binding, token) = local_binding_at(parsed, source, offset)?;
+    if !is_renameable(RefSymbolKind::from(binding.kind)) {
         return None;
     }
-
-    // The rename target is the identifier token UNDER THE CURSOR (a use token, or
-    // the declaration name-token when the cursor is on the declaration). Both are
-    // name-token spans, so span_to_range over the cursor word gives the range the
-    // editor should highlight and pre-fill.
-    let range = span_to_range(
-        source,
-        SourceSpan::new(word_start as u32, (word_start + word.len()) as u32),
-    );
+    // The rename target is the identifier token UNDER THE CURSOR: a use token,
+    // or the declaration name-token when the cursor is on the declaration.
     Some(RenameTarget {
-        range,
-        placeholder: word.to_string(),
+        range: span_to_range(source, token),
+        placeholder: binding.name.to_string(),
     })
 }
 
@@ -156,7 +138,7 @@ pub fn compute_rename(
 /// Compute the occurrence-highlight set for the symbol under the cursor.
 ///
 /// Delegates to [`collect_references`] with `include_declaration = true` and maps
-/// each name-token [`SourceSpan`] through [`span_to_range`] into a
+/// each name-token [`SourceSpan`](reify_core::SourceSpan) through [`span_to_range`] into a
 /// [`DocumentHighlight`] tagged [`DocumentHighlightKind::TEXT`] (read/write-agnostic
 /// — this foundation phase does not distinguish read from write occurrences).
 /// Returns `None` when the cursor does not resolve to a local value-member binding
