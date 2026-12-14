@@ -7,6 +7,10 @@
 //! Inside a `forall v in coll` body the bound variable parses to
 //! [`PortRoot::Element`], kept distinct from a source-written `coll[0]`, and
 //! only [`PortPath::at_element`] turns it into a concrete element.
+//!
+//! [`Endpoint`] says what a path denotes: an own port, members below a name, or
+//! one element of a sub. Both connect entry points check that, never the
+//! printed name.
 
 use reify_ast::{Expr, ExprKind};
 use reify_ir::MemberKey;
@@ -86,8 +90,8 @@ impl PortPath {
 
     /// The port name every element's endpoint shares, with an
     /// [`PortRoot::Element`] root rendered as `coll_sub[var]`, so it never names
-    /// one element. The bracket form keeps the sub-member lookup's indexer
-    /// stripping working. A literal index is rendered as written.
+    /// one element: the name diagnostics print for the bound element. A literal
+    /// index is rendered as written.
     pub(crate) fn at_bound_variable(&self, coll_sub: &str, var: &str) -> String {
         let root = self
             .root
@@ -106,6 +110,100 @@ impl PortPath {
             .chain(self.members.iter().cloned())
             .collect::<Vec<_>>()
             .join(".")
+    }
+}
+
+/// What a connect endpoint denotes, decided from its [`PortPath`] alone, and
+/// the name diagnostics print for it.
+#[derive(Debug, Clone)]
+pub(crate) struct Endpoint {
+    target: EndpointTarget,
+    name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum EndpointTarget {
+    /// A port of the entity being compiled: `p`, or `self.p`.
+    OwnPort(String),
+    /// Members below a bare name: a sub, a whole collection, or an own port.
+    NamedMember { root: String, members: Vec<String> },
+    /// Members of one element of a sub: `vents[0].m`, `vents["k"].m`, or the
+    /// `forall` element.
+    ElementMember { sub: String, members: Vec<String> },
+    /// One element of a sub, with no port named below it.
+    Element,
+}
+
+impl Endpoint {
+    /// A source-written endpoint outside any `forall` binding, or `None` for a
+    /// shape outside the grammar.
+    pub(crate) fn written(expr: &Expr) -> Option<Endpoint> {
+        let path = PortPath::parse(expr, None)?;
+        Some(Endpoint {
+            target: classify(path.root.fixed_anchor()?, &path.members),
+            name: path.port_name()?,
+        })
+    }
+
+    /// A `forall v in coll_sub` body's endpoint, its bound element named
+    /// `coll_sub[var]`.
+    pub(crate) fn bound(path: &PortPath, coll_sub: &str, var: &str) -> Endpoint {
+        let anchor = path
+            .root
+            .fixed_anchor()
+            .unwrap_or(Anchor::ElementOf(coll_sub));
+        Endpoint {
+            target: classify(anchor, &path.members),
+            name: path.at_bound_variable(coll_sub, var),
+        }
+    }
+
+    pub(crate) fn target(&self) -> &EndpointTarget {
+        &self.target
+    }
+
+    pub(crate) fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub(crate) fn into_name(self) -> String {
+        self.name
+    }
+}
+
+/// What an endpoint's members hang off.
+enum Anchor<'a> {
+    /// A bare name.
+    Name(&'a str),
+    /// One element of this sub.
+    ElementOf(&'a str),
+}
+
+impl PortRoot {
+    /// The anchor, or `None` for [`PortRoot::Element`], which only a caller
+    /// naming the collection can resolve.
+    fn fixed_anchor(&self) -> Option<Anchor<'_>> {
+        match self {
+            PortRoot::Element => None,
+            PortRoot::Literal { sub, .. } => Some(Anchor::ElementOf(sub)),
+            PortRoot::Named(name) => Some(Anchor::Name(name)),
+        }
+    }
+}
+
+fn classify(anchor: Anchor, members: &[String]) -> EndpointTarget {
+    match (anchor, members) {
+        (Anchor::Name(port), []) => EndpointTarget::OwnPort(port.to_string()),
+        (Anchor::Name("self"), [port]) => EndpointTarget::OwnPort(port.clone()),
+        (Anchor::Name(root), _) => EndpointTarget::NamedMember {
+            root: root.to_string(),
+            members: members.to_vec(),
+        },
+        (Anchor::ElementOf(_), []) => EndpointTarget::Element,
+        (Anchor::ElementOf(sub), _) => EndpointTarget::ElementMember {
+            sub: sub.to_string(),
+            members: members.to_vec(),
+        },
     }
 }
 
