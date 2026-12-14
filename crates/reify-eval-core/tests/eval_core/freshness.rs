@@ -2,8 +2,8 @@
 //! answer is not final, and what becomes of such an answer.
 
 use reify_eval_core::{
-    Answer, Budget, Builder, Core, Cx, Declaration, Event, Failure, Hash128, Input, InputKey, Kind,
-    KindId, Outcome, Path, Produced, Request, Snapshot, Turn,
+    Answer, Binding, Budget, Builder, Core, Cx, Declaration, Event, Failure, Hash128, Input,
+    InputKey, Kind, KindId, Outcome, Path, Produced, Request, Snapshot, Turn,
 };
 
 use crate::slow::{self, ITERATIONS, SPENT, Slow};
@@ -495,6 +495,148 @@ fn a_partial_published_under_a_view_is_told_to_nobody() {
     let request = fresh.evaluate(&snapshot, toy::demand([&solved]), Budget::unlimited());
     fresh.run();
     let fresh_told = toy::got(toy::the_answer(&fresh.take_events(), &request, &solved));
+    assert_eq!(told, fresh_told);
+    fresh.end(request);
+}
+
+/// Whether what `value` names is below `BOUND`.
+fn below_bound(value: Binding) -> Declaration {
+    Declaration::new(Below::ID)
+        .bind("value", value)
+        .bind("bound", toy::constant(BOUND))
+}
+
+/// The inputs of contract Example 7 as toy kinds, with "n" set to 420 and
+/// "unrelated", which nothing reads, to 1: root scopes R and Q, identical
+/// instances, each of `p`, slow over "n", which publishes 350 before it
+/// answers 420; `peak`, a cell over p; `verdict`, whether peak is below
+/// `BOUND`; and `extra` with it.
+fn example_7(extra: &[(&str, Declaration)]) -> Vec<(InputKey, Input)> {
+    let members = || {
+        let mut members = toy::members([
+            ("p", slow::slow(toy::input("n"))),
+            ("peak", toy::cell_over([toy::sibling(&["p"])])),
+            ("verdict", below_bound(toy::sibling(&["peak"]))),
+        ]);
+        members.0.extend(toy::members(extra.iter().cloned()).0);
+        members
+    };
+    let mut inputs = vec![toy::named("n", 420_i64), toy::named("unrelated", 1_i64)];
+    inputs.extend(toy::root_scope("R", members()));
+    inputs.extend(toy::root_scope("Q", members()));
+    inputs
+}
+
+/// The bool of each intermediate answer among `events` that went to
+/// `request`, with its path.
+fn shown_bool(events: &[Event], request: &Request) -> Vec<(Path, Outcome<bool>)> {
+    toy::intermediates(events, request.id())
+        .into_iter()
+        .map(|(path, outcome)| (path, outcome.downcast()))
+        .collect()
+}
+
+#[test]
+fn reader_of_an_emitted_partial_is_recomputed_when_the_input_becomes_final() {
+    let (mut core, keeper) = toy::gated(builder(), &Watch::default());
+    let [peak, verdict] = ["peak", "verdict"].map(of_r);
+    let s = core.snapshot(example_7(&[]));
+    let watching = core.evaluate(&s, toy::demand([&verdict]), Budget::unlimited());
+    assert_eq!(core.turn(), Turn::SectionsRunning(1));
+    let events = core.take_events();
+    let partial_verdict = (verdict.clone(), Outcome::of(350 < BOUND));
+    assert_eq!(shown_bool(&events, &watching), vec![partial_verdict]);
+    let peeking = core.evaluate(&s, toy::demand([&peak]), Budget::unlimited());
+    assert_eq!(core.turn(), Turn::SectionsRunning(1));
+    let events = core.take_events();
+    assert_eq!(
+        shown_i64(&events, &peeking),
+        vec![(peak.clone(), Outcome::of(350))]
+    );
+    let filed = Filed::in_store(&core);
+    assert_eq!((filed.of(Cell::ID), filed.of(Below::ID)), (0, 0));
+
+    keeper.let_one_through();
+    core.run();
+    let events = core.take_events();
+    let told = toy::the_answer(&events, &watching, &verdict).downcast::<bool>();
+    assert_eq!(told, Answer::Final(Outcome::of(420 < BOUND)));
+    let told = toy::the_answer(&events, &peeking, &peak).downcast::<i64>();
+    assert_eq!(told, Answer::Final(Outcome::of(420)));
+    core.end(watching);
+    core.end(peeking);
+
+    let s2 = toy::edited(&s, [toy::named("unrelated", 2_i64)]);
+    let kinds = [Slow::ID, Cell::ID, Below::ID];
+    let before = toy::Work::of(&core, &kinds);
+    let told = toy::answer_alone_and_end(&mut core, &s2, &verdict).downcast::<bool>();
+    assert_eq!(told, Answer::Final(Outcome::of(420 < BOUND)));
+    let [q_p, q_peak, q_verdict] = ["p", "peak", "verdict"].map(|name| toy::below("Q", &[name]));
+    let told = toy::answers_to(&mut core, &s2, &[&q_p, &q_peak, &q_verdict]);
+    let ints: Vec<_> = told[..2].iter().cloned().map(toy::got).collect();
+    assert_eq!(ints, [Got::Int(420), Got::Int(420)]);
+    let told = told[2].clone().downcast::<bool>();
+    assert_eq!(told, Answer::Final(Outcome::of(420 < BOUND)));
+    let runs = toy::Work::of(&core, &kinds).since(&before).runs();
+    assert_eq!(
+        runs, 0,
+        "no body runs for S2 or for the identical instances"
+    );
+}
+
+#[test]
+fn a_reader_whose_display_would_wait_on_unanswered_work_is_shown_nothing_and_starts_no_work() {
+    let asked_later = toy::cell(&["unrelated"]);
+    let over = |terms: &[&str]| toy::cell_over(terms.iter().map(|term| toy::sibling(&[term])));
+    let resolved_while_held = |reader: Declaration| {
+        let extra = [("later", asked_later.clone()), ("reader", reader)];
+        let (mut core, keeper) = toy::gated(builder(), &Watch::default());
+        let s = core.snapshot(example_7(&extra));
+        let reading = of_r("reader");
+        let request = core.evaluate(&s, toy::demand([&reading]), Budget::unlimited());
+        assert_eq!(core.turn(), Turn::SectionsRunning(1));
+        let shown = shown_i64(&core.take_events(), &request);
+        let resolved = core.counters().paths_resolved();
+        keeper.let_one_through();
+        core.run();
+        core.end(request);
+        (shown, resolved)
+    };
+    let (shown, resolved) = resolved_while_held(over(&["peak", "later"]));
+    assert_eq!(shown, vec![], "its display would wait on `later`");
+    let (shown, resolved_without_later) = resolved_while_held(over(&["peak"]));
+    assert_eq!(shown, vec![(of_r("reader"), Outcome::of(350))]);
+    assert_eq!(
+        resolved, resolved_without_later,
+        "the display resolved no path"
+    );
+}
+
+#[test]
+fn readers_that_read_each_other_through_a_partial_end_their_display() {
+    let over = |terms: &[&str]| toy::cell_over(terms.iter().map(|term| toy::sibling(&[term])));
+    let extra = [("a", over(&["peak", "b"])), ("b", over(&["peak", "a"]))];
+    let [a, b] = ["a", "b"].map(of_r);
+    let (mut core, keeper) = toy::gated(builder(), &Watch::default());
+    let s = core.snapshot(example_7(&extra));
+    let request = core.evaluate(&s, toy::demand([&a, &b]), Budget::unlimited());
+    assert_eq!(core.turn(), Turn::SectionsRunning(1));
+    keeper.let_one_through();
+    core.run();
+    let events = core.take_events();
+    let told: Vec<_> = [&a, &b]
+        .map(|path| toy::got(toy::answer_at(&events, &request, path)))
+        .to_vec();
+    core.end(request);
+
+    let mut fresh = toy::ungated(builder(), &Watch::default());
+    let s = fresh.snapshot(example_7(&extra));
+    let request = fresh.evaluate(&s, toy::demand([&a, &b]), Budget::unlimited());
+    fresh.run();
+    let events = fresh.take_events();
+    let fresh_told: Vec<_> = [&a, &b]
+        .map(|path| toy::got(toy::answer_at(&events, &request, path)))
+        .to_vec();
     assert_eq!(told, fresh_told);
     fresh.end(request);
 }
