@@ -27,19 +27,15 @@ const Message_ProgressScope* innermost_named(const Message_ProgressScope& scope)
 
 ReifyBooleanProgress::ReifyBooleanProgress(const BooleanProgressPort& port) : port_(port) {}
 
-bool ReifyBooleanProgress::cancelled() {
-    return UserBreak();
+bool ReifyBooleanProgress::cancelled() const {
+    return break_latched_.load(std::memory_order_relaxed) || port_.is_cancelled();
 }
 
 Standard_Boolean ReifyBooleanProgress::UserBreak() {
-    if (break_latched_.load(std::memory_order_relaxed)) {
-        return Standard_True;
-    }
     if (port_.cancel_requested()) {
         break_latched_.store(true, std::memory_order_relaxed);
-        return Standard_True;
     }
-    return Standard_False;
+    return break_latched_.load(std::memory_order_relaxed);
 }
 
 void ReifyBooleanProgress::Show(const Message_ProgressScope& scope, const Standard_Boolean is_force) {

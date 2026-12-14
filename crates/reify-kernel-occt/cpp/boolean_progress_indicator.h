@@ -30,11 +30,14 @@ class ReifyBooleanProgress : public Message_ProgressIndicator {
 public:
     explicit ReifyBooleanProgress(const BooleanProgressPort& port);
 
-    // Whether a break has been seen, or is being requested now.
-    bool cancelled();
+    // Whether a break has been seen, or the op has been cancelled since. Not a
+    // poll: the port does not count it.
+    bool cancelled() const;
 
 protected:
-    // Called concurrently from OCCT worker threads with no lock held.
+    // Called concurrently from OCCT worker threads with no lock held. Every
+    // call is one poll of the port, latched or not, so a test-fixtures probe
+    // sees how long a broken-off Build keeps running.
     Standard_Boolean UserBreak() override;
 
     // Called under the indicator's own mutex, so it must never call back into

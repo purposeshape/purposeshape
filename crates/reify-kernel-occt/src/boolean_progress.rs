@@ -8,9 +8,10 @@
 //!
 //! In OCCT's parallel mode `cancel_requested` is polled from TBB worker threads
 //! with no lock held, so the port is `Send + Sync` and the poll touches only
-//! atomics. Both callbacks cross the cxx boundary, where a panic aborts, so
-//! neither may panic.
+//! atomics. Every callback crosses the cxx boundary, where a panic aborts, so
+//! none may panic.
 
+#[cfg(feature = "test-fixtures")]
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
@@ -19,9 +20,16 @@ use reify_ir::{OpControl, OpProgress};
 pub struct BooleanProgressPort {
     control: OpControl,
     started: Instant,
+    #[cfg(feature = "test-fixtures")]
+    probe: PollProbe,
+}
+
+/// Counts a Build's cancel polls and, when armed, cancels the port's control
+/// at one of them.
+#[cfg(feature = "test-fixtures")]
+#[derive(Default)]
+struct PollProbe {
     polls: AtomicU64,
-    /// The poll at which the port cancels its own control; `None` outside the
-    /// test-fixtures probe.
     cancel_at_poll: Option<u64>,
 }
 
@@ -47,8 +55,8 @@ impl BooleanProgressPort {
         Self {
             control,
             started: Instant::now(),
-            polls: AtomicU64::new(0),
-            cancel_at_poll: None,
+            #[cfg(feature = "test-fixtures")]
+            probe: PollProbe::default(),
         }
     }
 
@@ -61,15 +69,19 @@ impl BooleanProgressPort {
             BreakProbe::CancelAfterPolls(poll) => Some(poll),
         };
         Self {
-            cancel_at_poll,
+            probe: PollProbe {
+                polls: AtomicU64::new(0),
+                cancel_at_poll,
+            },
             ..Self::for_control(control)
         }
     }
 
-    /// How many times the op polled for a cancel.
+    /// How many times a Build polled for a cancel, counting the polls made
+    /// after its break latched.
     #[cfg(feature = "test-fixtures")]
     pub(crate) fn polls(&self) -> u64 {
-        self.polls.load(Ordering::Relaxed)
+        self.probe.polls.load(Ordering::Relaxed)
     }
 
     /// A port over a fresh control no caller holds: never cancelled, never read.
@@ -77,13 +89,17 @@ impl BooleanProgressPort {
         Self::for_control(OpControl::new())
     }
 
-    /// Count one poll, then answer whether the op's control has been cancelled.
+    /// Whether the op's control has been cancelled. Not a poll: it is never
+    /// counted, and never cancels.
+    pub(crate) fn is_cancelled(&self) -> bool {
+        self.control.is_cancelled()
+    }
+
+    /// One cancel poll from inside a running Build.
     pub(crate) fn cancel_requested(&self) -> bool {
-        let poll = self.polls.fetch_add(1, Ordering::Relaxed) + 1;
-        if self.cancel_at_poll == Some(poll) {
-            self.control.cancel.cancel();
-        }
-        self.control.cancel.is_cancelled()
+        #[cfg(feature = "test-fixtures")]
+        self.probe.count_poll(&self.control);
+        self.is_cancelled()
     }
 
     /// Store one progress snapshot of the running Build. `phase` is the OCCT
@@ -96,5 +112,15 @@ impl BooleanProgressPort {
             fraction,
             elapsed: self.started.elapsed(),
         });
+    }
+}
+
+#[cfg(feature = "test-fixtures")]
+impl PollProbe {
+    fn count_poll(&self, control: &OpControl) {
+        let poll = self.polls.fetch_add(1, Ordering::Relaxed) + 1;
+        if self.cancel_at_poll == Some(poll) {
+            control.cancel.cancel();
+        }
     }
 }

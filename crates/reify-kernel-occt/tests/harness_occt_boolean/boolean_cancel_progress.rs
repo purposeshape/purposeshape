@@ -7,8 +7,9 @@
 //! timing.
 //!
 //! A mid-Build cancel is made deterministic by `execute_with_history_probed`:
-//! its port counts the Build's cancel polls and cancels the control at a
-//! chosen one, so the latch flips at a known point inside the Build.
+//! its port counts every cancel poll the Build makes, before and after its
+//! break latches, and cancels the control at a chosen one, so the latch flips
+//! at a known point inside the Build.
 
 #![cfg(feature = "test-fixtures")]
 
@@ -160,7 +161,7 @@ fn mid_build_cancel_returns_cancelled_and_the_kernel_stays_healthy() {
         let control = OpControl::new();
         reset_boolean_pass_count();
 
-        let (outcome, _) = kernel.execute_with_history_probed(
+        let (outcome, cancelled_polls) = kernel.execute_with_history_probed(
             &difference,
             &control,
             BreakProbe::CancelAfterPolls(polls / 2),
@@ -172,6 +173,12 @@ fn mid_build_cancel_returns_cancelled_and_the_kernel_stays_healthy() {
         );
         assert!(control.is_cancelled());
         assert_eq!(boolean_pass_count(), 0, "a cancelled Build completes no pass");
+        assert!(
+            cancelled_polls < polls,
+            "a Build cancelled at poll {} of {polls} must stop early, but polled {cancelled_polls} \
+             times in all",
+            polls / 2
+        );
 
         let (after, _) = kernel
             .execute_with_history(&difference)
@@ -223,8 +230,12 @@ fn pattern_build_cancels_mid_fuse() {
     });
 }
 
+/// How far below 1.0 an unwound Build's position may land: its scope
+/// portions are summed in floating point.
+const UNWOUND_ROUNDING: f64 = 1e-9;
+
 #[test]
-fn no_publication_after_a_cancelled_return() {
+fn no_publication_once_the_break_latches() {
     serially(|| {
         let (polls, _) = observed_polls_and_volume();
         let mut kernel = OcctKernel::new();
@@ -237,16 +248,17 @@ fn no_publication_after_a_cancelled_return() {
             BreakProbe::CancelAfterPolls(polls / 2),
         );
         assert!(matches!(outcome, Err(GeometryError::Cancelled)));
-        let sequence_at_return = control.progress.latest().map(|(sequence, _)| sequence);
 
-        kernel
-            .execute_with_history(&difference)
-            .expect("an unrelated uncontrolled op must complete");
-
-        assert_eq!(
-            control.progress.latest().map(|(sequence, _)| sequence),
-            sequence_at_return,
-            "nothing may publish into a cancelled op's cell after it returned"
+        // The cancelled Build's scopes close as it unwinds, driving its
+        // position to 1.0 up to the rounding of summed scope portions; only a
+        // publication after the latch could store that.
+        let (_, last) = control
+            .progress
+            .latest()
+            .expect("a Build cancelled halfway must have published before its break");
+        assert!(
+            1.0 - last.fraction > UNWOUND_ROUNDING,
+            "nothing may publish once the break latched, but the last snapshot is {last:?}"
         );
     });
 }

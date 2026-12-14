@@ -542,6 +542,7 @@ pub mod ffi {
         type BooleanProgressPort;
 
         fn cancel_requested(self: &BooleanProgressPort) -> bool;
+        fn is_cancelled(self: &BooleanProgressPort) -> bool;
         fn publish_progress(
             self: &BooleanProgressPort,
             fraction: f64,

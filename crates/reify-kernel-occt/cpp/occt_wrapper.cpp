@@ -1050,7 +1050,8 @@ void build_bop_algorithm(BRepAlgoAPI_BuilderAlgo& op, const char* failure_messag
                          BooleanBuildProgress& progress) {
     op.SetRunParallel(t_boolean_run_parallel);
     op.Build(progress.start());
-    // Before IsDone(): a broken-off Build can report done with a wrong result.
+    // The one post-Build cancel check, before IsDone(): a broken-off Build can
+    // report done with a wrong result.
     progress.throw_if_cancelled(failure_message);
     if (!op.IsDone()) {
         throw std::runtime_error(failure_message);
@@ -1113,7 +1114,6 @@ TopoDS_Shape run_binary_boolean(BRepAlgoAPI_BooleanOperation& op,
     const TopoDS_Shape framed_right = frame.enter(right);
     build_boolean_pass(op, single_shape_list(framed_left), single_shape_list(framed_right),
                        failure_message, progress);
-    progress.throw_if_cancelled(failure_message);
     return frame.leave(normalize_boolean_result(op.Shape(), operand_pair(framed_left, framed_right)));
 }
 
@@ -1170,7 +1170,6 @@ TopoDS_Shape fuse_shape_list(const TopTools_ListOfShape& shapes, BooleanBuildPro
     BRepAlgoAPI_Fuse fuse;
     const char* failure_message = "fuse_shape_list: BRepAlgoAPI_Fuse failed (IsDone=false)";
     build_boolean_pass(fuse, args, tools, failure_message, progress);
-    progress.throw_if_cancelled(failure_message);
     // Behaviour-identical to the inline block this replaced (task 5213): the
     // unwrap rule now lives once, in `normalize_boolean_result`, shared with the
     // three binary boolean ops (task 7054).
@@ -1523,7 +1522,6 @@ std::unique_ptr<BooleanOpHistory> run_binary_boolean_with_history(
     if (frame.is_identity()) {
         build_boolean_pass(op, single_shape_list(left.shape), single_shape_list(right.shape),
                            failure_message, progress);
-        progress.throw_if_cancelled(failure_message);
         return extract_boolean_history(op, left, right);
     }
     OcctShape framed_left;
@@ -1532,7 +1530,6 @@ std::unique_ptr<BooleanOpHistory> run_binary_boolean_with_history(
     framed_right.shape = frame.enter(right.shape);
     build_boolean_pass(op, single_shape_list(framed_left.shape),
                        single_shape_list(framed_right.shape), failure_message, progress);
-    progress.throw_if_cancelled(failure_message);
     auto history = extract_boolean_history(op, framed_left, framed_right);
     auto world_result = std::make_unique<OcctShape>();
     world_result->shape = frame.leave(history->result->shape);
