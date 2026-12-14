@@ -136,6 +136,7 @@ pub(crate) enum EndpointTarget {
     /// A port of the entity being compiled: `p`, or `self.p`.
     OwnPort(String),
     /// Members below a bare name: a sub, a whole collection, or an own port.
+    /// A leading `self` is not the root: `self.a.p` hangs off `a`.
     NamedMember { root: String, members: Vec<String> },
     /// Members of one element of a sub: `vents[0].m`, `vents["k"].m`, or the
     /// `forall` element.
@@ -193,6 +194,10 @@ fn classify(anchor: Anchor, members: &[String]) -> EndpointTarget {
     match (anchor, members) {
         (Anchor::Name(port), []) => EndpointTarget::OwnPort(port.to_string()),
         (Anchor::Name("self"), [port]) => EndpointTarget::OwnPort(port.clone()),
+        (Anchor::Name("self"), [root, below @ ..]) => EndpointTarget::NamedMember {
+            root: root.clone(),
+            members: below.to_vec(),
+        },
         (Anchor::Name(root), _) => EndpointTarget::NamedMember {
             root: root.to_string(),
             members: members.to_vec(),
@@ -364,6 +369,27 @@ mod tests {
                 "hub.feed".to_string()
             )
         );
+    }
+
+    /// The grammar parses one member today; a deeper path built directly shows
+    /// the `self` fold is not limited to it.
+    #[test]
+    fn members_below_self_hang_off_the_first_of_them_at_any_depth() {
+        let path = PortPath {
+            root: PortRoot::Named("self".to_string()),
+            members: members(&["a", "p"]),
+        };
+
+        let endpoint = Endpoint::bound(&path, "vents", "v");
+
+        assert_eq!(
+            endpoint.target(),
+            &EndpointTarget::NamedMember {
+                root: "a".to_string(),
+                members: members(&["p"]),
+            }
+        );
+        assert_eq!(endpoint.name(), "self.a.p");
     }
 
     #[test]
