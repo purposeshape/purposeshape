@@ -112,6 +112,89 @@ Payloads shipped in v0.6; these bounds apply to the current surface.
   `docs/prds/v0_6/data-carrying-enums.md` §10. That §10 also defers generic payloads —
   superseded: generics shipped in v0.6 (see Declaration above).
 
+## Naming an enum after a stdlib type (shadowing)
+<!-- ENUM-SHADOWING-SECTION -->
+<!-- SYNC: crates/reify-compiler/tests/harness_doc_chunks/enums_chunk_shadowing_smoke.rs strict-compiles every sample here, checks the quoted diagnostic equals the emitted one, and checks every row of the name table collides. -->
+
+Can your enum be called `Fit`, `Material` or `Appearance` when the stdlib already has a
+structure of that name? Yes. An `enum N` declared in your module **shadows** a stdlib
+`structure def N` in every declared-type position of that module: params, lets, fn
+signatures, members of your own traits, fields, enum payload fields and type aliases. With
+`enum Fit` declared, `param fit : Fit` means your enum everywhere in the module, and the
+stdlib `Fit` structure (`std.tolerancing`) can no longer be named as a type there:
+```reify
+import std.tolerancing
+
+enum Fit { Close, Medium, Coarse }
+
+structure def Hole {
+    param fit : Fit = Fit.Close
+    param nominal : Length = 5mm
+    let clearance = match fit {
+        Close => 0.2mm,
+        Medium => 0.5mm,
+        Coarse => 1.0mm
+    }
+}
+```
+
+A generic enum shadows too, so it cannot be written bare: with `enum Fit<T>` declared,
+`param fit : Fit` is the arity error "enum `Fit` expects 1 type argument, found 0". Write
+the applied form, `param fit : Fit<Length>`.
+
+**The one collision: a stdlib trait that obliges the stdlib type.** When a stdlib trait has a
+member typed by the structure your enum shadows, your enum cannot meet it, and a structure
+conforming to that trait fails `reify check` with one Error (code
+`ShadowedNameTraitObligation`). Leaving the member out does not avoid it, because the trait's
+own default is typed by the stdlib structure:
+```reify-invalid
+import std.materials.appearance
+
+enum Appearance { Matte, Glossy }
+
+structure def Widget : Visual {
+    param size : Length = 1mm
+}
+```
+`reify check` reports:
+```text
+structure 'Widget' cannot conform to trait 'Visual': member 'appearance' must have structure type 'Appearance' from module 'std.materials.appearance', but enum 'Appearance' declared in this module shadows that name; rename the local enum
+```
+Writing the member out, as `param appearance : Appearance = Appearance.Matte`, draws the same
+Error. The stdlib names a trait obliges this way, and so the only ones that can collide:
+
+| Name | Trait | Import | Member | If omitted |
+|---|---|---|---|---|
+| `Appearance` | `Visual` | `std.materials.appearance` | `appearance` | the same Error (member is defaulted) |
+| `Material` | `Physical` | `std.structural.physical` | `material` | the same Error (member is required) |
+| `ThreadSpec` | `ThreadedPort` | `std.ports.mechanical` | `thread_spec` | the same Error (member is required) |
+| `Provenance` | `Input` | `std.io` | `provenance` | the same Error (member is required) |
+| `Coating` | `SurfaceTreated` | `std.surface_finish` | `coating` | the same Error (member is defaulted) |
+| `Treatment` | `SurfaceTreated` | `std.surface_finish` | `treatment` | the same Error (member is defaulted) |
+
+**The fix is to rename the local enum**, as the Error says. Pick a name the imported std
+module does not declare itself: `std.materials.appearance` has an `enum Finish`, so naming
+yours `Finish` trades this Error for the same-kind stdlib shadowing Error.
+```reify
+import std.materials.appearance
+
+enum Sheen { Matte, Glossy }
+
+structure def Widget : Visual {
+    param sheen : Sheen = Sheen.Matte
+}
+```
+A qualified reference to the std name, which would let both meanings live in one module, is
+not available yet (#5505).
+
+Limits of the rule:
+
+- Only a bare name in a **type** position means your enum. In a value or constructor position,
+  `Fit(...)` still builds the stdlib structure; whether the two should agree is tracked by
+  #6959.
+- An enum imported from another of your own modules does not shadow a stdlib structure your
+  file also imports (#5969).
+
 ## Option Type
 
 `Option<T>` with `some(value)` / `none` is compiler-intrinsic, not an enum — it has

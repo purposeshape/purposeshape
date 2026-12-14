@@ -428,9 +428,8 @@ pub(crate) fn table_rows(section: &str) -> Vec<Vec<String>> {
     }
 
     fn is_delimiter(row: &[String]) -> bool {
-        row.iter().all(|cell| {
-            cell.contains('-') && cell.chars().all(|c| c == '-' || c == ':')
-        })
+        row.iter()
+            .all(|cell| cell.contains('-') && cell.chars().all(|c| c == '-' || c == ':'))
     }
 
     let mut rows: Vec<Vec<String>> = Vec::new();

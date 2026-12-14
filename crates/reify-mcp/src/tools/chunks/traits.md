@@ -122,6 +122,11 @@ let wide : Length = Defaultable::scaled(3.0)
 
 Nominal + structural hybrid. Explicit trait declaration (`: BoltShaped`) is primary. Conformance is interleaved with determinacy — a fully `undef` structure trivially conforms; full conformance only verifiable when all relevant parameters are determined.
 
+Conforming to a stdlib trait can fail with "... shadows that name; rename the local enum". That
+means an enum in your module reuses the name of a stdlib structure the trait's member is typed
+by. The rule, the affected names and the fix are in the `enums` topic, section "Naming an enum
+after a stdlib type (shadowing)".
+
 ## Overloading
 
 Entity definition overloading is NOT supported. Function (`fn`) overloading by parameter types IS permitted since argument types are always statically known.
