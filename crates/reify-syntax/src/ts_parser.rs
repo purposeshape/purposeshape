@@ -3,7 +3,6 @@
 //! Parses source text into tree-sitter CST, then lowers to the `ParsedModule` AST.
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
 
 use reify_ast::*;
 use reify_core::{ContentHash, ModulePath, PortDirection, SourceSpan, SpannedIdent};
@@ -25,6 +24,7 @@ use member_list::{
     PRAGMA, PURPOSE_BODY, PragmaPolicy, SKETCH_BODY, SPECIALIZATION_BODY, STRUCTURE_BODY,
     TRAIT_BODY,
 };
+use scope::FileScope;
 
 use crate::member_continuation::{MemberBody, is_significant_child, member_bodies};
 
@@ -38,11 +38,11 @@ pub fn parse(source: &str, module_path: ModulePath) -> ParsedModule {
     parse_with_prelude_enums(source, module_path, &[])
 }
 
-/// Parse source text into a `ParsedModule`, pre-seeding the lowering's
-/// `known_enums` set with the supplied prelude enum names.
+/// Parse source text into a `ParsedModule`, pre-seeding the file's `FileScope`
+/// enum names with the supplied prelude enum names.
 ///
 /// The disambiguation in `lower_member_access` resolves `Type.Variant` to
-/// `EnumAccess` when `Type` is in `known_enums`, otherwise to `MemberAccess`.
+/// `EnumAccess` when `Type` is a known enum of the `FileScope`, otherwise to `MemberAccess`.
 /// Pre-seeding from a prelude lets the parser recognise stdlib/prelude enums
 /// (e.g. `CorrosionClass.C5`) as `EnumAccess` even though their declarations
 /// live outside the current source file.
@@ -68,7 +68,8 @@ pub fn parse_with_prelude_enums<'a>(
     let tree = ts_parser.parse(source, None).expect("Failed to parse");
     let root = tree.root_node();
 
-    let mut lowering = Lowering::with_prelude_enums(source, prelude_enum_names);
+    let scope = FileScope::collect(root, source, prelude_enum_names);
+    let mut lowering = Lowering::with_scope(source, scope);
     let debris = lowering.lower_source_file(root);
 
     // INV-SF-7 (#7094): report member-list bodies where a member silently
@@ -138,26 +139,9 @@ struct Lowering<'a> {
     declarations: Vec<Declaration>,
     /// Interior mutability so that `&self` expression-lowering methods can emit diagnostics.
     errors: RefCell<Vec<ParseError>>,
-    /// Enum names collected in the first pass for disambiguation.
-    known_enums: HashSet<&'a str>,
-    /// Module-namespace bindings introduced by this file's `import`
-    /// declarations, collected in the SAME order-independent first pass as
-    /// `known_enums` (task 5495 μ): one D-7 qualifier per import whose
-    /// `ImportKind::binding()` is `Namespace`. See `collect_import_bindings` for
-    /// why entity bindings do not qualify a call.
-    /// Read by `lower_namespaced_call`'s qualifier gate.
-    namespace_bindings: HashSet<String>,
-    /// The local names this file's imports bind as entities (the `Entities` arm
-    /// of `ImportKind::binding()`), each mapped to the `ImportKind` that bound
-    /// it so a diagnostic can be worded by the form written (task 5495 μ).
-    /// Populated by the same `collect_import_bindings` pass.
-    ///
-    /// This map is what lets `lower_namespaced_call` tell "this name is bound,
-    /// but as an entity" from "this name is not bound at all". Both are
-    /// rejections, but only the latter is fixed by declaring an import: telling
-    /// an author who wrote `import a.b.Widget` to "declare one as `import
-    /// <path>.Widget`" hands back the line they already wrote.
-    entity_bindings: HashMap<String, ImportKind>,
+    /// The file's pass-1 scope, frozen before lowering starts: its enum names and the
+    /// names its imports bind.
+    scope: FileScope<'a>,
     /// Module-level pragmas collected during source-file lowering.
     module_pragmas: Vec<Pragma>,
     /// Structured module path from a top-of-file `module a.b.c` declaration.
@@ -166,31 +150,23 @@ struct Lowering<'a> {
 }
 
 impl<'a> Lowering<'a> {
-    /// Test-only constructor — equivalent to `with_prelude_enums(source, &[])`.
+    /// Test-only constructor — equivalent to `with_scope(source, FileScope::default())`,
+    /// a lowering whose file scope is empty.
     /// Production callers go through `parse` / `parse_with_prelude_enums`,
-    /// which use `with_prelude_enums` directly.
+    /// which collect the file's [`FileScope`] and use `with_scope` directly.
     #[cfg(test)]
     fn new(source: &'a str) -> Self {
-        Self::with_prelude_enums(source, &[])
+        Self::with_scope(source, FileScope::default())
     }
 
-    /// Construct a lowering context whose `known_enums` set is pre-seeded
-    /// with `prelude_enum_names`.  The first-pass collector in
-    /// `lower_source_file` then unions the current source's own enum names
-    /// into the same set.  `HashSet::insert` deduplicates any overlap
-    /// silently — see `parse_with_prelude_enums` for the full contract.
-    fn with_prelude_enums(source: &'a str, prelude_enum_names: &[&'a str]) -> Self {
-        let mut known_enums: HashSet<&'a str> = HashSet::new();
-        for &name in prelude_enum_names {
-            known_enums.insert(name);
-        }
+    /// Construct a lowering context over `source` that reads the already-collected `scope`
+    /// — see `parse_with_prelude_enums` for how the prelude enum names join it.
+    fn with_scope(source: &'a str, scope: FileScope<'a>) -> Self {
         Self {
             source,
             declarations: Vec::new(),
             errors: RefCell::new(Vec::new()),
-            known_enums,
-            namespace_bindings: HashSet::new(),
-            entity_bindings: HashMap::new(),
+            scope,
             module_pragmas: Vec::new(),
             declared_module_path: None,
         }
@@ -708,22 +684,8 @@ impl<'a> Lowering<'a> {
         &mut self,
         node: tree_sitter::Node<'t>,
     ) -> Vec<tree_sitter::Node<'t>> {
-        // First pass: collect enum names for disambiguation of member_access
-        // vs EnumAccess in expressions, and the module-namespace bindings this
-        // file's imports introduce. This enables order-independent declarations.
-        let mut cursor = node.walk();
-        for child in node.children(&mut cursor) {
-            if child.kind() == "enum_declaration"
-                && let Some(name_node) = child.child_by_field_name("name")
-            {
-                self.known_enums.insert(self.node_text(name_node));
-            }
-            if child.kind() == "import_declaration" {
-                self.collect_import_bindings(child);
-            }
-        }
-
-        // Second pass: lower all declarations.
+        // Lower all declarations. The file's enum names and import bindings were already
+        // collected into `self.scope`, which keeps declarations order-independent.
         // Annotations immediately before a declaration are accumulated in
         // `pending.annotations` and drained into the declaration's `annotations` field.
         // `#cfg(...)` pragmas immediately before an import are accumulated in
@@ -908,82 +870,6 @@ impl<'a> Lowering<'a> {
         }
     }
 
-    /// Record the module-namespace binding, if any, that one
-    /// `import_declaration` introduces (task 5495 μ; PRD
-    /// `docs/prds/v0_6/stdlib-namespace.md` D-7).
-    ///
-    /// D-7 defines the qualifier of a qualified reference as the import's
-    /// binding name — the alias if `as` was used, else the final path segment
-    /// (`import a.b as pp` binds `pp`, `import a.b` binds `b`). Whether an import
-    /// binds a namespace or entities, and each name it binds, come from
-    /// `ImportKind::binding` (reify-ast); this function applies D-7's qualifier
-    /// rule to the namespace case.
-    ///
-    /// An import whose binding is `Entities` deliberately contributes NO
-    /// qualifier: it binds ENTITY names, not module namespaces. `Widget.mk()`
-    /// (from `import a.b.Widget`) is a method call on an entity — syntax Reify
-    /// does not have, and a hard parse error before μ — so letting those names
-    /// qualify would reopen a narrower version of the very hole this gate closes.
-    ///
-    /// Those names are still recorded, in `entity_bindings`, each under its
-    /// `local_name()` (the name the AUTHOR WRITES) and mapped to the
-    /// `ImportKind` that bound it. They must not qualify a call, but they are
-    /// not UNBOUND either, and the two cases need different remedies: only the
-    /// wholly-unbound one is fixed by declaring an import. Both maps are filled
-    /// from the same `lower_import` call, so a name can never be classified one
-    /// way here and another way by the import system.
-    ///
-    /// The classification is obtained by CALLING `lower_import` and asking the
-    /// returned `ImportKind` for its `binding()`, rather than re-deriving
-    /// Module-vs-Entity from the CST: the uppercase-final-segment heuristic
-    /// then has exactly one implementation and this gate cannot drift from what
-    /// the import system actually binds. The second call is pure —
-    /// `lower_import` pushes no diagnostic — so no error is duplicated by
-    /// lowering the node twice.
-    ///
-    /// Called from `lower_source_file`'s FIRST pass, the same order-independent
-    /// pass that seeds `known_enums`, so an `import parts as pp` written after
-    /// the structure that uses `pp.Pulley()` still binds.
-    ///
-    /// **A refused import binds too.** This pass does not ask whether the second
-    /// pass will accept the import. One whose CST carries a nested fault is refused
-    /// there with a single `invalid import:` diagnostic, yet the names its
-    /// recoverable parts declare (`pp` in `import a.1.b as pp`, `C` in
-    /// `import a.b.{C D}`) are recorded here. Skipping them would report each use of
-    /// `pp` a second time as unbound, advising the author to declare
-    /// `import <path> as pp`, which is the very line being refused. The bindings
-    /// are best effort, which is safe because the module already carries an error.
-    ///
-    /// **Per-file by construction: nothing outside the file seeds these
-    /// bindings.** `known_enums` takes an external seed
-    /// (`parse_with_prelude_enums`) because enum names are pub DEFS, which cross
-    /// module boundaries; a namespace binding never does. The qualifier is the
-    /// importing file's OWN binding name (docs/prds/v0_6/stdlib-namespace.md
-    /// NS-Q1 / D-7), and a `pub import` re-exports its target's pub defs, not
-    /// its binding (docs/prds/v0_6/resolution-unification.md D-7). So `import
-    /// std.prelude` binds `prelude` alone: what the facade re-exports is reached
-    /// as `prelude.Name` or unqualified, never as `units.Name`.
-    fn collect_import_bindings(&mut self, node: tree_sitter::Node) {
-        let Some(import) = self.lower_import(node) else {
-            return;
-        };
-        match import.kind.binding() {
-            ImportBinding::Namespace { alias } => {
-                let qualifier = alias.or_else(|| import.path.rsplit('.').next());
-                if let Some(qualifier) = qualifier.filter(|q| !q.is_empty()) {
-                    self.namespace_bindings.insert(qualifier.to_string());
-                }
-            }
-            ImportBinding::Entities(entities) => {
-                let local_names = entities.iter().map(EntityBinding::local_name);
-                for name in local_names.filter(|n| !n.is_empty()) {
-                    self.entity_bindings
-                        .insert(name.to_string(), import.kind.clone());
-                }
-            }
-        }
-    }
-
     /// How a diagnostic should describe the NON-namespace binding an import made
     /// for a name, per `ImportKind` (task 5495 μ).
     ///
@@ -992,7 +878,7 @@ impl<'a> Lowering<'a> {
     /// be told `W` is their own alias, not hunt for a `W` in the module.
     ///
     /// Total over all five kinds rather than `unreachable!` on the two
-    /// namespace-binding ones: `collect_import_bindings` never records those
+    /// namespace-binding ones: [`FileScope::collect`] never records those
     /// here, but a diagnostic path is the last place that should be able to
     /// panic if that ever changes.
     fn entity_binding_note(kind: &ImportKind) -> String {
@@ -1021,7 +907,7 @@ impl<'a> Lowering<'a> {
     /// not in fact wrong. The heuristic predates μ; μ is the first feature that
     /// turns it into a user-visible hard error. Resolving module-vs-entity from
     /// the actual module graph instead of from capitalisation is ν's (task 5505)
-    /// — see the `entity_bindings` note and PRD D-7.
+    /// — see [`FileScope`]'s `entity_bindings` note and PRD D-7.
     ///
     /// `Destructured` gets NO caveat: `import a.b.{C, D}` names its entities
     /// explicitly, so capitalisation played no part and mentioning it would be
@@ -1043,84 +929,11 @@ impl<'a> Lowering<'a> {
     }
 
     fn lower_import(&self, node: tree_sitter::Node) -> Option<ImportDecl> {
-        let is_pub = self.has_pub_keyword(node);
-
-        // Extract the dot-separated path segments from import_path node
-        let path_node = node.child_by_field_name("path")?;
-        let mut segments = Vec::new();
-        let mut cursor = path_node.walk();
-        for child in path_node.children(&mut cursor) {
-            if child.kind() == "identifier" {
-                segments.push(self.node_text(child).to_string());
-            }
-        }
-
-        // Determine the ImportKind based on optional suffix nodes
-        let items_node = node.child_by_field_name("items");
-        let alias_node = node.child_by_field_name("alias");
-
-        let (path, kind) = if let Some(items) = items_node {
-            // Destructured: `import a.b.{C, D}` — canonical per the
-            // `import_path` production in `docs/reify-language-spec.md` §15
-            // "Grammar Summary".
-            //
-            // The `items`/`alias` FIELDS are what select the ImportKind here,
-            // which is why the brace list stays a field on `import_declaration`
-            // rather than folding into `import_path` as the spec EBNF nests it.
-            let path = segments.join(".");
-            let mut names = Vec::new();
-            let mut items_cursor = items.walk();
-            for child in items.children(&mut items_cursor) {
-                if child.kind() == "identifier" {
-                    names.push(self.node_text(child).to_string());
-                }
-            }
-            (path, ImportKind::Destructured(names))
-        } else if let Some(alias) = alias_node {
-            let alias_name = self.node_text(alias).to_string();
-            // Check if the last segment looks like an entity (starts with uppercase)
-            if segments.len() >= 2
-                && segments
-                    .last()
-                    .is_some_and(|s| s.starts_with(|c: char| c.is_uppercase()))
-            {
-                // EntityAliased: `import a.b.Entity as Alias`
-                let entity = segments.pop().unwrap();
-                let path = segments.join(".");
-                (
-                    path,
-                    ImportKind::EntityAliased {
-                        entity,
-                        alias: alias_name,
-                    },
-                )
-            } else {
-                // Aliased: `import a.b as x`
-                let path = segments.join(".");
-                (path, ImportKind::Aliased { alias: alias_name })
-            }
-        } else {
-            // No items, no alias — check if last segment is an entity (uppercase)
-            if segments.len() >= 2
-                && segments
-                    .last()
-                    .is_some_and(|s| s.starts_with(|c: char| c.is_uppercase()))
-            {
-                // Entity: `import a.b.Entity`
-                let entity = segments.pop().unwrap();
-                let path = segments.join(".");
-                (path, ImportKind::Entity(entity))
-            } else {
-                // Module: `import a.b`
-                let path = segments.join(".");
-                (path, ImportKind::Module)
-            }
-        };
-
+        let (path, kind) = scope::classify_import(node, self.source)?;
         Some(ImportDecl {
             path,
             kind,
-            is_pub,
+            is_pub: self.has_pub_keyword(node),
             span: self.span(node),
             content_hash: self.content_hash(node),
             annotations: vec![],
@@ -5323,8 +5136,8 @@ impl<'a> Lowering<'a> {
     /// exit 1` before μ, and measured as exit 0 after it, because the compiler
     /// has no unknown-function diagnostic behind `ExprKind::FunctionCall`.
     /// Lowering is the first layer that knows the import set
-    /// (`namespace_bindings`, seeded by `collect_import_bindings` in
-    /// `lower_source_file`'s order-independent first pass), so the gate lives
+    /// ([`FileScope::binds_namespace`], collected by [`FileScope::collect`] before any
+    /// declaration is lowered), so the gate lives
     /// here rather than on any of the three grammar surfaces — none of which
     /// knows the imports, and restricting the callee inline would reintroduce the
     /// reduce-reduce ambiguity with `member_access` described above.
@@ -5375,9 +5188,9 @@ impl<'a> Lowering<'a> {
         }
 
         let qualifier = self.node_text(object);
-        if !self.namespace_bindings.contains(qualifier) {
+        if !self.scope.binds_namespace(qualifier) {
             let callee_text = self.node_text(callee);
-            let message = match self.entity_bindings.get(qualifier) {
+            let message = match self.scope.entity_binding(qualifier) {
                 // Bound — but as an ENTITY name, so "declare an import" is not
                 // the remedy: one IS declared. Handing `import a.b.Widget` back
                 // the advice "declare one as `import <path>.Widget`" is worse
@@ -5674,7 +5487,7 @@ impl<'a> Lowering<'a> {
     ///   `Name { field: value, ... }` — ≥1 named field, optional trailing comma.
     ///
     /// The lowered node carries the variant name and a Vec of (field_name, Expr)
-    /// in source-declaration order.  No `known_enums` gating — whether `Name` is
+    /// in source-declaration order.  No [`FileScope::is_known_enum`] gating — whether `Name` is
     /// a real enum variant, and whether the supplied fields match the variant's
     /// declared payload, is resolved by the `variant_construct` compiler checker
     /// (task δ #3942): it emits VariantMissingField / VariantUnknownField /
@@ -5727,7 +5540,7 @@ impl<'a> Lowering<'a> {
         // If so, produce EnumAccess instead of MemberAccess.
         if object_node.kind() == "identifier" {
             let object_text = self.node_text(object_node);
-            if self.known_enums.contains(object_text) {
+            if self.scope.is_known_enum(object_text) {
                 let variant = self.node_text(member_node).to_string();
                 return Some(Expr {
                     kind: ExprKind::EnumAccess {
