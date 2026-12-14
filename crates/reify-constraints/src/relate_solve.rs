@@ -135,11 +135,16 @@ impl RelationInstance {
             .collect()
     }
 
-    /// The single-metric view every one-metric relation reads: the last metric
-    /// operand. Each such relation carries exactly one, so first and last agree.
+    /// The single-metric view every one-metric relation reads; see [`single_metric`].
     pub fn metric(&self) -> Option<f64> {
-        self.metrics().last().copied()
+        single_metric(&self.metrics())
     }
+}
+
+/// The single-metric view of a relation's metric list: its last entry. Each
+/// one-metric relation carries exactly one, so first and last agree.
+fn single_metric(metrics: &[f64]) -> Option<f64> {
+    metrics.last().copied()
 }
 
 /// A rigid-body pose — the witness config at which the partition Jacobian is
@@ -619,7 +624,7 @@ fn relation_residual_rows(
             datums.push((val, moving));
         }
     }
-    let rows = residual_dispatch(rel.kind, &datums, rel.metric(), &rel.metrics());
+    let rows = residual_dispatch(rel.kind, &datums, &rel.metrics());
     if unposable {
         unposable_datum_rows(rows)
     } else {
@@ -647,9 +652,10 @@ fn unposable_datum_rows(rows: Vec<ResidualRow>) -> Vec<ResidualRow> {
 /// tangent frames are always built from the anchor so they stay fixed under the
 /// Frame perturbation (the Jacobian would otherwise pick up spurious rotation).
 ///
-/// `scalar` is the single-metric view ([`RelationInstance::metric`]) the
-/// one-radius arms read; `scalars` is the full metric list
-/// ([`RelationInstance::metrics`]), which only `tangent`'s two-radius combos need.
+/// `scalars` is the full metric list ([`RelationInstance::metrics`]), which only
+/// `tangent`'s two-radius combos read whole; every one-metric arm reads its
+/// [`single_metric`] view. Taking the list once keeps the solver's hot path to
+/// one operand walk per evaluation.
 ///
 /// The OWNING binding of the registry's Relation group (I-REG-2): what each
 /// relation measures at runtime. The match is exhaustive, so a new Relation row
@@ -657,12 +663,12 @@ fn unposable_datum_rows(rows: Vec<ResidualRow>) -> Vec<ResidualRow> {
 fn residual_dispatch(
     kind: RelationKind,
     datums: &[(Value, bool)],
-    scalar: Option<f64>,
     scalars: &[f64],
 ) -> Vec<ResidualRow> {
     let Some((a, b)) = pick_ab(datums) else {
         return Vec::new();
     };
+    let scalar = single_metric(scalars);
     match kind {
         RelationKind::Concentric => axis_coincidence_residual(a, b),
         RelationKind::Flush => plane_coincidence_residual(a, b),
