@@ -227,12 +227,12 @@ structure def Assembly { sub b = Bearing<auto: Seal>() }
 /// The containment guard's NARROWNESS, pinned at the diagnostics
 /// pipeline rather than only on the predicate.
 ///
-/// The predicate-level test above proves
-/// `eval_guard::compiled_graph_has_unrepresentable_cell` answers `false` for a
-/// non-`auto:` compile error. It cannot prove the CALL SITE asks it: a
+/// The predicate's own unit tests, which live with it in `reify-eval`, prove
+/// `reify_eval::first_unrepresentable_cell` answers `None` for a
+/// non-`auto:` compile error. They cannot prove the CALL SITE asks it: a
 /// future edit widening that site to `reify check`'s blanket
 /// `compiled.diagnostics.iter().any(|d| d.severity == Severity::Error)`
-/// gate would leave that test green and silently stop every eval-time
+/// gate would leave them green and silently stop every eval-time
 /// diagnostic on any document carrying a compile error. This test is the
 /// wiring-level half — it goes RED on exactly that edit.
 ///
@@ -320,7 +320,7 @@ fn failed_auto_resolution_with_unused_type_param_still_yields_eval_diagnostics()
 /// cell_type TypeParam(\"T\")", `crates/reify-eval/src/engine_eval.rs`).
 /// The root-cause fix is owned by task **#6851**; this test locks the
 /// LSP-side containment
-/// ([`super::eval_guard::compiled_graph_has_unrepresentable_cell`]),
+/// ([`super::eval_guard::skip_reason`]),
 /// which skips the eval/check pass so the language server survives and
 /// still reports the compile-stage error.
 ///
