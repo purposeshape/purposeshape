@@ -198,9 +198,10 @@ Limits of the rule:
 - Only a bare name in a **type** position means your enum. In a value or constructor position,
   `Fit(...)` still builds the stdlib structure; whether the two should agree is tracked by
   #6959.
-- Only your own enums shadow, and only stdlib structures. A stdlib enum never retypes a
-  structure; a `structure def N` declared in your module still wins over your own `enum N`;
-  and a structure imported from one of your modules wins over an enum imported from another.
+- Only your own enums shadow, and a structure at least as close to your module always wins.
+  A stdlib enum never retypes a structure; a `structure def N` declared in your module wins
+  over your own `enum N`, local or imported; and a structure imported from one of your modules
+  wins over an enum imported from another.
 
 ## Option Type
 
