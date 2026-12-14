@@ -17,7 +17,7 @@ use std::fmt;
 use std::iter;
 
 use reify_core::{DefinitionName, Diagnostic, InstancePath};
-use reify_eval_instances::{CoreReport, Settings, TestCandidates};
+use reify_eval_instances::{BodyRuns, CoreReport, Settings, TestCandidates};
 use reify_eval_source::DefinitionList;
 
 use crate::compile_step::{compile_problems_at, compiled, entry_file, no_entry_file};
@@ -51,8 +51,18 @@ struct EditedStep {
     program: Program,
     /// The edited sessions' answers, in each of `ORDERS`.
     session: [Answers; 2],
+    /// The body runs this edit cost each edited session, its load and its
+    /// asks, in each of `ORDERS`.
+    runs: [BodyRuns; 2],
     /// A fresh evaluation's answers, in each of `ORDERS`.
     fresh: [Answers; 2],
+}
+
+/// What one session answered after one edit, and the body runs that edit
+/// cost it: its load and its asks.
+struct SessionEdit {
+    answers: Answers,
+    runs: BodyRuns,
 }
 
 /// The entry file at one step: what it compiles to, what compiling it
@@ -126,7 +136,8 @@ pub fn edit_sequence(entry: &LoadedEntry) -> Result<EditSequence, Problem> {
                 edit,
                 fresh: [rows_fresh, reverse_fresh],
                 program,
-                session: [rows_order, reverse],
+                session: [rows_order.answers, reverse.answers],
+                runs: [rows_order.runs, reverse.runs],
             }
         })
         .collect();
@@ -244,7 +255,7 @@ fn session(
     settings: &Settings,
     candidates: Option<&TestCandidates>,
     order: Order,
-) -> (Vec<Answers>, Vec<CoreReport>) {
+) -> (Vec<SessionEdit>, Vec<CoreReport>) {
     let (first, edited) = programs
         .split_first()
         .expect("a sequence starts from the source as written");
@@ -258,14 +269,19 @@ fn session(
         candidates,
     );
     ask(&mut host, &loaded, order.arranged(paths).into_iter());
-    let answers = edited
+    let edits = edited
         .iter()
         .map(|program| {
+            let before = host.body_runs();
             loaded = loaded.edit(&program.definitions, &kinds, &program.roots, settings);
-            ask(&mut host, &loaded, order.arranged(paths).into_iter())
+            let answers = ask(&mut host, &loaded, order.arranged(paths).into_iter());
+            SessionEdit {
+                answers,
+                runs: host.body_runs().since(&before),
+            }
         })
         .collect();
-    (answers, host.reports().to_vec())
+    (edits, host.reports().to_vec())
 }
 
 /// What a fresh evaluation of `program` with `candidates` asked in `order`
@@ -411,9 +427,12 @@ fn every_entry_with_edits_answers_its_rows_after_each_edit() {
 /// and 144 mm² after edit 1, 22 mm and 484 mm² after edit 2): so exactly
 /// two cell runs leaves none for `Pair.a`'s cells, and after edit 2 exactly
 /// two instance runs, `Pair`, whose body declares its children again, and
-/// `Pair.b`, whose declaration changed, leaves none for `Pair.a`. Edit 1
-/// changes a literal, which leaves every member table alone (C3); edit 2
-/// changes `Pair`'s member table.
+/// `Pair.b`, whose declaration changed, leaves none for `Pair.a`. Neither
+/// edit runs a member table: edit 1 changes a literal, which leaves every
+/// member table alone (C3), and edit 2 changes `Pair`'s member table input
+/// alone, which `Pair`'s root instance reads directly; the one member table
+/// node read here is `Peg`'s, which both subs read through the definition
+/// table, and no edit changes it.
 #[test]
 fn an_edited_default_re_runs_only_the_cells_that_read_it() {
     const ENTRY: &str = "argument-and-default-edits-match-fresh-evaluation";
@@ -422,7 +441,7 @@ fn an_edited_default_re_runs_only_the_cells_that_read_it() {
     const INSTANCE: &str = "instances.instance";
     let expected: [&[(&str, u64)]; 2] = [
         &[(CELL, 2), (MEMBER_TABLE, 0)],
-        &[(CELL, 2), (MEMBER_TABLE, 1), (INSTANCE, 2)],
+        &[(CELL, 2), (MEMBER_TABLE, 0), (INSTANCE, 2)],
     ];
 
     let (ready, _) = ready_entries();
@@ -442,6 +461,7 @@ fn an_edited_default_re_runs_only_the_cells_that_read_it() {
     let mut problems = Vec::new();
     for (step, kinds) in sequence.steps.iter().zip(expected) {
         for (order, runs) in ORDERS.iter().zip(&step.runs) {
+            println!("after edit {}, asked in {order}: {runs:?}", step.edit);
             for &(kind, count) in kinds {
                 let ran = runs.of_kind(kind);
                 if ran != count {
