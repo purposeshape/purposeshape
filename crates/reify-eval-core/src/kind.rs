@@ -46,4 +46,12 @@ pub trait Kind: 'static {
     fn steps(_out: &Self::Out) -> impl Iterator<Item = Step> {
         std::iter::empty()
     }
+
+    /// What a result whose value is `out` costs the store, in the unit of
+    /// a request's store memory budget (contract 7.6): one unit unless the
+    /// kind says otherwise. A failure or an absent outcome costs one unit,
+    /// whatever its kind.
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
 }

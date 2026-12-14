@@ -115,8 +115,9 @@ pub enum ClaimFailure {
     EndedOutside(OutsideFailure),
 }
 
-/// Why the core ended a request. The core ends a request only when its
-/// paths budget runs out; a ring of waits, which would leave a request
+/// Why the core ended a request. The core ends a request only when one of
+/// its budgets runs out: its paths budget, or its store budget, where
+/// trimming cannot meet it; a ring of waits, which would leave a request
 /// waiting for ever, answers "cycle" at every node of it instead (contract
 /// 7.7) and ends no request.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -125,4 +126,11 @@ pub enum RequestError {
     /// allows (contract 7.6). Nothing is stored for it: work only this
     /// request needed is dropped, and the answers it was told stay final.
     PathsBudgetExhausted { budget: u64 },
+    /// The store held more than the request's store budget, `budget` units,
+    /// allows once everything nothing live holds was trimmed (contract 5.5,
+    /// 7.6): what is kept alone exceeds it. Of two live requests the store
+    /// exceeds, the one with the tighter budget is ended first. Work only
+    /// this request needed is dropped, and the answers it was told stay
+    /// final.
+    StoreBudgetExhausted { budget: u64 },
 }

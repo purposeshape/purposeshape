@@ -27,15 +27,28 @@ impl Keepers {
 }
 
 /// Removes every result in `store` that is not kept, with what leads only
-/// to it, and returns how many it removed. Which are kept is decided
-/// before any is removed.
+/// to it, and returns how many it removed.
 pub(crate) fn unkept(store: &mut Store, keepers: &Keepers) -> u64 {
+    within(store, keepers, 0)
+}
+
+/// Removes results that are not kept, in trim order, with what leads only
+/// to them, until `store` costs at most `budget` units or none is left;
+/// returns how many it removed. Which are kept is decided before any is
+/// removed.
+pub(crate) fn within(store: &mut Store, keepers: &Keepers, budget: u64) -> u64 {
     let holders = store_holders(store);
-    let gone: Vec<_> = store
-        .results()
-        .filter(|(_, result)| !is_kept(result, &holders, keepers))
-        .map(|(key, _)| key)
-        .collect();
+    let mut over = store.size().saturating_sub(budget);
+    let mut gone = Vec::new();
+    for (key, result) in store.results() {
+        if over == 0 {
+            break;
+        }
+        if !is_kept(result, &holders, keepers) {
+            over = over.saturating_sub(result.size);
+            gone.push(key);
+        }
+    }
     store.remove_results(gone)
 }
 

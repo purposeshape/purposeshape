@@ -3,7 +3,7 @@
 //! on (contract 6), or to the result filed there. Each entry knows the key
 //! it was reached from. It owns its results until they are trimmed (5.5).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, btree_map};
 use std::sync::Arc;
 
 use crate::content::Content;
@@ -16,9 +16,10 @@ use crate::rested_on::RestedOn;
 use crate::wanted::Wanted;
 
 /// A result as the store holds it: the kind that produced it, its outcome,
-/// its content, what its body claimed of it and the state its run kept
+/// its content, what its body claimed of it, the state its run kept
 /// beside it (contract 5.7), which is not part of its content and goes
-/// with it.
+/// with it, and what it costs the store (`Kind::size`; one unit for a
+/// failure or an absent outcome).
 #[derive(Clone)]
 pub struct StoredResult {
     pub(crate) kind: KindId,
@@ -26,6 +27,7 @@ pub struct StoredResult {
     pub(crate) content: Content,
     pub(crate) claim: Claim,
     pub(crate) kept: Option<KeptState>,
+    pub(crate) size: u64,
 }
 
 impl StoredResult {
@@ -66,9 +68,16 @@ struct Entry {
 #[derive(Default)]
 pub struct Store {
     tree: BTreeMap<Key, Entry>,
+    /// What the results filed cost, summed.
+    size: u64,
 }
 
 impl Store {
+    /// What the results filed cost the store, summed (contract 7.6).
+    pub(crate) fn size(&self) -> u64 {
+        self.size
+    }
+
     pub(crate) fn probe(&self, key: Key) -> Option<&Stored> {
         self.tree.get(&key).map(|entry| &entry.stored)
     }
@@ -123,7 +132,7 @@ impl Store {
             displaced = records.drain(..past).collect();
         }
         for record in displaced {
-            self.tree.remove(&record.key_after(viewed_at));
+            self.remove_result(record.key_after(viewed_at));
         }
         Some(self.file_result(after, Some(viewed_at), result))
     }
@@ -132,18 +141,34 @@ impl Store {
     /// returns the result kept there: the first filed, or `result` where
     /// what is filed there is no result.
     fn file_result(&mut self, key: Key, parent: Option<Key>, result: StoredResult) -> StoredResult {
-        let stored = &self
-            .tree
-            .entry(key)
-            .or_insert_with(|| Entry {
-                parent,
-                stored: Stored::Result(result.clone()),
-            })
-            .stored;
-        match stored {
-            Stored::Result(kept) => kept.clone(),
-            Stored::Next(_) | Stored::RestedOn(_) => result,
+        match self.tree.entry(key) {
+            btree_map::Entry::Vacant(vacant) => {
+                self.size += result.size;
+                vacant.insert(Entry {
+                    parent,
+                    stored: Stored::Result(result.clone()),
+                });
+                result
+            }
+            btree_map::Entry::Occupied(filed) => match &filed.get().stored {
+                Stored::Result(kept) => kept.clone(),
+                Stored::Next(_) | Stored::RestedOn(_) => result,
+            },
         }
+    }
+
+    /// Removes the result at `key`, if one is filed there, and gives its
+    /// entry's parent; what leads to it stays.
+    fn remove_result(&mut self, key: Key) -> Option<Option<Key>> {
+        let Some(Entry {
+            parent,
+            stored: Stored::Result(result),
+        }) = self.tree.remove(&key)
+        else {
+            return None;
+        };
+        self.size -= result.size;
+        Some(parent)
     }
 
     /// Files each request of `passed` at its key, in order, returning the
@@ -159,6 +184,7 @@ impl Store {
 
     pub(crate) fn clear(&mut self) {
         self.tree.clear();
+        self.size = 0;
     }
 
     /// Each result filed, with its key, in key order.
@@ -180,11 +206,7 @@ impl Store {
         let mut leads_to = self.children();
         let mut removed = 0;
         for key in keys {
-            let Some(Entry {
-                parent,
-                stored: Stored::Result(_),
-            }) = self.tree.remove(&key)
-            else {
+            let Some(parent) = self.remove_result(key) else {
                 continue;
             };
             removed += 1;
@@ -245,6 +267,7 @@ impl Store {
             if !keep(result) {
                 continue;
             }
+            selected.size += result.size;
             selected.tree.insert(*key, entry.clone());
             let mut parent = entry.parent;
             while let Some(at) = parent.filter(|at| !selected.tree.contains_key(at)) {

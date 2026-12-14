@@ -30,7 +30,14 @@ impl Core {
     /// resolves is charged to every live request whose demand needs it. A
     /// request that needs more paths than its budget allows is ended, told
     /// as one `Event::Ended` with `RequestError::PathsBudgetExhausted`, and
-    /// the work no other live request waits on is dropped.
+    /// the work no other live request waits on is dropped. A store budget
+    /// (`Budget::with_store_memory`) bounds the whole store while the
+    /// request is live, whichever request filed what: when the request
+    /// opens and after each result is filed, the store trims what nothing
+    /// live holds (`trim`) until it fits; a request whose budget it still
+    /// exceeds is ended, the tightest first, told as one `Event::Ended`
+    /// with `RequestError::StoreBudgetExhausted`, as a paths budget ends
+    /// one.
     ///
     /// A request keeps its demand, and what its answers read, until the
     /// host or its budget ends it or its demand is replaced

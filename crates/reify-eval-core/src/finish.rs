@@ -100,12 +100,17 @@ pub(crate) fn filed(
         claim,
         nonces,
     );
+    let size = match &outcome {
+        Outcome::Value(value) => kind.size(&**value),
+        Outcome::Failure(_) | Outcome::Absent => 1,
+    };
     let result = StoredResult {
         kind: declaration.kind(),
         outcome: outcome.clone(),
         content,
         claim,
         kept: kept_state.clone(),
+        size,
     };
     let (views, kept) = if !opened_view {
         (Views::NoneOpened, Some(store.file(chain, result)))
