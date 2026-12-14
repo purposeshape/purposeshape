@@ -8,6 +8,7 @@ use reify_ast::*;
 use reify_core::{ContentHash, ModulePath, PortDirection, SourceSpan, SpannedIdent};
 
 mod detached_unit;
+mod diag;
 mod fault_diagnosis;
 mod member_list;
 mod scope;
