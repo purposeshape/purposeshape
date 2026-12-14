@@ -1,4 +1,5 @@
 use super::*;
+use crate::decl_oracle::name_token_span;
 use crate::test_fixtures::test_uri;
 use tower_lsp::lsp_types::Url;
 

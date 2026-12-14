@@ -2,7 +2,7 @@ use reify_ast::{Declaration, ImportBinding, ImportKind, find_named_member_span};
 use reify_core::{ModulePath, SourceSpan};
 use tower_lsp::lsp_types::{Location, Position, Range, Url};
 
-use crate::decl_oracle::{innermost_member_scope_at, module_name_from_uri, name_token_span};
+use crate::decl_oracle::{decl_name_token, innermost_member_scope_at, module_name_from_uri};
 use crate::convert::{find_word_at_offset, position_to_offset, span_to_range};
 
 /// Compute go-to-definition for the symbol at the given position.
@@ -186,27 +186,6 @@ fn resolve_decl_name(
         });
     }
     None
-}
-
-/// The byte span of a top-level declaration's own NAME TOKEN, narrowed from the
-/// `(name, statement span)` pair its kind yields — or `None` when that token
-/// cannot be located inside the declaration's span.
-///
-/// The crate's one narrow-and-refuse rule for a declaration name, shared by BOTH
-/// goto-def scans — the same-file [`resolve_decl_name`] and the cross-file
-/// [`decl_name_span_in`], which select a declaration by different kind lists but
-/// narrow its token the same way.
-///
-/// Narrowing uses [`crate::decl_oracle::name_token_span`] — whole-word, bounded to
-/// the declaration's own span, UTF-8-boundary-snapping. Its ZERO-WIDTH fallback
-/// (the name is absent within the span, e.g. a recovered AST node) becomes
-/// `None`: a zero-width `Location` is never a useful jump target, and an empty
-/// span is an exact discriminator because a declaration name is never the empty
-/// string. What refusing costs each consumer is enumerated on
-/// [`decl_name_span_in`].
-fn decl_name_token(source: &str, name: &str, decl_span: SourceSpan) -> Option<SourceSpan> {
-    let token = name_token_span(source, decl_span, name);
-    (!token.is_empty()).then_some(token)
 }
 
 /// Compute go-to-definition with cross-file import resolution.

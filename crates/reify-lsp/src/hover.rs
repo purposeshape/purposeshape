@@ -1,11 +1,9 @@
-use reify_ast::{
-    ChainDecl, Declaration, ForallConnectBody, ForallConnectDecl, MemberDecl, ParsedModule,
-    walk_all_member_bodies,
-};
+use reify_ast::{Declaration, ParsedModule};
 use tower_lsp::lsp_types::{Hover, HoverContents, MarkupContent, MarkupKind, Position, Url};
 
 use crate::analysis::{AnalysisContext, format_value};
 use crate::convert::{find_word_at_offset, position_to_offset};
+use crate::cursor::is_keyword_use;
 use crate::decl_oracle::decl_name_and_span;
 
 /// Compute hover information for the symbol at the given position.
@@ -537,55 +535,6 @@ fn keyword_description(word: &str) -> Option<&'static str> {
         .iter()
         .find(|(kw, _)| *kw == word)
         .map(|(_, desc)| *desc)
-}
-
-/// Whether `word`, read at byte offset `start`, is the keyword it spells rather
-/// than an identifier that happens to share its spelling.
-///
-/// Every keyword in [`KEYWORD_DESCRIPTIONS`] is a reserved word and answers by
-/// spelling alone, except `chain`: the grammar reads it as the keyword only at
-/// the head of a chain statement and leaves it an ordinary identifier everywhere
-/// else (`sub chain = Pipe()`). The parsed module settles it, since a chain
-/// statement starts at `start` or it does not. Completion's
-/// `CONTEXTUAL_BODY_KEYWORDS` names the words that need this.
-///
-/// A half-typed statement (`chain a ->`) lowers to no chain, so it gets no
-/// description until it parses. The concrete syntax tree would cover it, but
-/// this crate only sees the AST.
-fn is_keyword_use(parsed: &ParsedModule, word: &str, start: usize) -> bool {
-    match word {
-        "chain" => chain_statement_starts_at(parsed, start),
-        _ => true,
-    }
-}
-
-/// Whether a `chain` statement, bare or as the body of a `forall`, starts at
-/// byte offset `start`: where its keyword sits.
-fn chain_statement_starts_at(parsed: &ParsedModule, start: usize) -> bool {
-    parsed
-        .declarations
-        .iter()
-        .flat_map(Declaration::member_scopes)
-        .any(|scope| {
-            let mut found = false;
-            walk_all_member_bodies(scope.members, &mut |member| {
-                found |= chain_statement_of(member)
-                    .is_some_and(|chain| chain.span.start as usize == start);
-            });
-            found
-        })
-}
-
-/// The chain statement `member` is, or carries as its `forall` body.
-fn chain_statement_of(member: &MemberDecl) -> Option<&ChainDecl> {
-    match member {
-        MemberDecl::Chain(chain)
-        | MemberDecl::ForallConnect(ForallConnectDecl {
-            body: ForallConnectBody::Chain(chain),
-            ..
-        }) => Some(chain),
-        _ => None,
-    }
 }
 
 #[cfg(test)]

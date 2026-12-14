@@ -1,5 +1,6 @@
 use super::*;
 use crate::convert::offset_to_position;
+use reify_ast::MemberDecl;
 use crate::references::derived_fixture::parse_derived_fixture;
 use crate::test_fixtures::{PURPOSE_NESTED_MEMBERS, find_sub, occurrences, span_of};
 use reify_core::ModulePath;

@@ -175,6 +175,32 @@ pub(crate) fn purpose_nested_decl_names(
         .map(|scope| (scope.owner, scope.span))
 }
 
+/// The byte span of a top-level declaration's own NAME TOKEN, narrowed from the
+/// `(name, statement span)` pair its kind yields — or `None` when that token
+/// cannot be located inside the declaration's span.
+///
+/// The crate's one narrow-and-refuse rule for a declaration name, shared by the
+/// cursor's declaration-name classification and BOTH goto-def scans — the
+/// same-file `goto_def::resolve_decl_name` and the cross-file
+/// `goto_def::decl_name_span_in`, which select a declaration by different kind
+/// lists but narrow its token the same way.
+///
+/// Narrowing uses [`name_token_span`] — whole-word, bounded to
+/// the declaration's own span, UTF-8-boundary-snapping. Its ZERO-WIDTH fallback
+/// (the name is absent within the span, e.g. a recovered AST node) becomes
+/// `None`: a zero-width `Location` is never a useful jump target, and an empty
+/// span is an exact discriminator because a declaration name is never the empty
+/// string. What refusing costs each consumer is enumerated on
+/// `goto_def::decl_name_span_in`.
+pub(crate) fn decl_name_token(
+    source: &str,
+    name: &str,
+    decl_span: SourceSpan,
+) -> Option<SourceSpan> {
+    let token = name_token_span(source, decl_span, name);
+    (!token.is_empty()).then_some(token)
+}
+
 /// Narrow a member-statement span down to the span of just its NAME identifier
 /// token.
 ///
@@ -198,7 +224,7 @@ pub(crate) fn purpose_nested_decl_names(
 /// The crate's single name-token locator; no second implementation of this
 /// search exists. Consumers disagree only on how they treat the empty-span
 /// fallback, which is what makes that fallback the risky thing to change:
-/// `goto_def::decl_name_token` maps it to `None` (a zero-width jump target is
+/// [`decl_name_token`] maps it to `None` (a zero-width jump target is
 /// useless), `name_selection_range` degrades it to the declaration start, and
 /// `references/` propagates it into the rename/references span set.
 pub fn name_token_span(source: &str, member_span: SourceSpan, name: &str) -> SourceSpan {
