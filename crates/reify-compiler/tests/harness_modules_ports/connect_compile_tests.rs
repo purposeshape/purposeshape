@@ -2981,7 +2981,11 @@ structure def Asm {
     let errors = reify_test_support::errors_only(&module);
     let asm = template_named(&module, "Asm");
 
-    assert_eq!(errors.len(), 1, "expected exactly one error, got {errors:?}");
+    assert_eq!(
+        errors.len(),
+        1,
+        "expected exactly one error, got {errors:?}"
+    );
     assert!(
         errors[0]
             .message
@@ -3112,15 +3116,12 @@ fn compile_connect_endpoint_naming_a_whole_collection_is_refused() {
     }
 
     let one_occurrence = [
-        (LIST_VENTS, "connect vents[0].outlet -> hub.feed"),
-        (LIST_VENTS, "forall v in vents: connect v.outlet -> hub.feed"),
-        (
-            LIST_VENTS,
-            "sub one = Vent()\n    connect one.outlet -> hub.feed",
-        ),
+        "connect vents[0].outlet -> hub.feed",
+        "forall v in vents: connect v.outlet -> hub.feed",
+        "sub one = Vent()\n    connect one.outlet -> hub.feed",
     ];
-    for (vents_decl, asm_lines) in one_occurrence {
-        let module = compile_source(&whole_collection_source(vents_decl, asm_lines));
+    for asm_lines in one_occurrence {
+        let module = compile_source(&whole_collection_source(LIST_VENTS, asm_lines));
         let errors = reify_test_support::errors_only(&module);
         assert!(errors.is_empty(), "`{asm_lines}`: got {errors:?}");
     }

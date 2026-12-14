@@ -56,6 +56,16 @@ impl PortRoot {
             PortRoot::Named(name) => Some(name.clone()),
         }
     }
+
+    /// The anchor, or `None` for [`PortRoot::Element`], which only a caller
+    /// naming the collection can resolve.
+    fn fixed_anchor(&self) -> Option<Anchor<'_>> {
+        match self {
+            PortRoot::Element => None,
+            PortRoot::Literal { sub, .. } => Some(Anchor::ElementOf(sub)),
+            PortRoot::Named(name) => Some(Anchor::Name(name)),
+        }
+    }
 }
 
 impl PortPath {
@@ -177,18 +187,6 @@ enum Anchor<'a> {
     Name(&'a str),
     /// One element of this sub.
     ElementOf(&'a str),
-}
-
-impl PortRoot {
-    /// The anchor, or `None` for [`PortRoot::Element`], which only a caller
-    /// naming the collection can resolve.
-    fn fixed_anchor(&self) -> Option<Anchor<'_>> {
-        match self {
-            PortRoot::Element => None,
-            PortRoot::Literal { sub, .. } => Some(Anchor::ElementOf(sub)),
-            PortRoot::Named(name) => Some(Anchor::Name(name)),
-        }
-    }
 }
 
 fn classify(anchor: Anchor, members: &[String]) -> EndpointTarget {
