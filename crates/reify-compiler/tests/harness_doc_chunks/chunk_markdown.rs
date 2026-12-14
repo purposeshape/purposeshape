@@ -1,5 +1,5 @@
 //! How a chunk's markdown divides into fenced code blocks, the sections those
-//! fences cannot end, and the catalogue tables a section carries.
+//! fences cannot end, and the tables a section carries.
 
 use std::collections::HashSet;
 
@@ -405,6 +405,52 @@ pub(crate) fn catalogue_table_names(rows: &[Vec<String>]) -> Vec<String> {
         }
     }
     out
+}
+
+/// Every DATA row of every `|`-leading pipe table in `section`, in document
+/// order, as its full list of cells — each trimmed, with its backticks removed.
+/// Each table's delimiter row (cells of `-`/`:` runs) and the header row
+/// directly above it are dropped. A sibling of [`catalogue_table_rows`], not a
+/// generalisation of it: that scan reads only the first cell, for catalogues
+/// whose rows name registry entries, while this one is for tables whose LATER
+/// columns are claims a smoke test verifies (the trait, module and member a
+/// name collides through), so it must keep every cell.
+pub(crate) fn table_rows(section: &str) -> Vec<Vec<String>> {
+    fn cells(line: &str) -> Option<Vec<String>> {
+        let inner = line.trim().strip_prefix('|')?;
+        let inner = inner.strip_suffix('|').unwrap_or(inner);
+        Some(
+            inner
+                .split('|')
+                .map(|cell| cell.replace('`', "").trim().to_string())
+                .collect(),
+        )
+    }
+
+    fn is_delimiter(row: &[String]) -> bool {
+        row.iter().all(|cell| {
+            cell.contains('-') && cell.chars().all(|c| c == '-' || c == ':')
+        })
+    }
+
+    let mut rows: Vec<Vec<String>> = Vec::new();
+    let mut previous_line_was_row = false;
+    for line in section.lines() {
+        match cells(line) {
+            Some(row) if is_delimiter(&row) => {
+                if previous_line_was_row {
+                    rows.pop();
+                }
+                previous_line_was_row = false;
+            }
+            Some(row) => {
+                rows.push(row);
+                previous_line_was_row = true;
+            }
+            None => previous_line_was_row = false,
+        }
+    }
+    rows
 }
 
 // ---------------------------------------------------------------------------
