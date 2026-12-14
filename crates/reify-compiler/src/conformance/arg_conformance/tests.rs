@@ -1784,8 +1784,8 @@ fn enum_table(names: &[&str]) -> Vec<reify_ir::EnumDef> {
 ///
 /// It is a REGRESSION fence, not a new capability: the pairing was silent
 /// before `Type::Enum(_)` was promoted, and the first cut of family 4 made
-/// it a spurious `ArgTypeMismatch` because `enum_payload_compatible` matches
-/// only a bare `Type::Enum` on the supplied side. Routing both sides through
+/// it a spurious `ArgTypeMismatch` because the payload-field enum predicate of
+/// that time matched only a bare `Type::Enum` on the supplied side. Routing both sides through
 /// [`crate::type_compat::base_enum_name`] restored the acceptance
 /// symmetrically. `Severity` here is `Error` (this entry point is the
 /// fn-call path), which is exactly why the false positive mattered: it

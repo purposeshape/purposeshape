@@ -5,6 +5,7 @@ use std::collections::HashSet;
 use reify_core::{Diagnostic, DiagnosticCode, DiagnosticLabel, SourceSpan, Type};
 use reify_ir::CompiledExpr;
 
+use crate::builtin_families::is_geometry_function;
 use crate::conformance::call_promotion::{
     extract_function_call_name, promote_function_call_to_structure_ref,
 };
@@ -12,7 +13,6 @@ use crate::conformance::realization_let_env::RealizationLetEnv;
 use crate::conformance::walk_ctx::{WalkCtx, diag_at};
 use crate::geometry_traits_inference::{GeometryTrait, infer_traits_for_expr_in_env};
 use crate::trait_bounds::{satisfies_trait_bound, trait_satisfies};
-use crate::units::is_geometry_function;
 
 /// Emit `DiagnosticCode::GeometryUnbounded` for a geometry-typed argument
 /// at a `param g : Bounded`-shaped call site whose inferred trait set lacks

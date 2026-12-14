@@ -708,7 +708,8 @@ fn one_op_per_variant() -> Vec<(&'static str, GeometryOp)> {
                 target: GeometryHandleId(1),
                 faces: vec![],
                 angle: Value::angle(0.1),
-                plane: GeometryHandleId(2),
+                plane_origin: [0.0, 0.0, 0.0],
+                plane_normal: [0.0, 0.0, 1.0],
             },
         ),
         (
@@ -1031,20 +1032,27 @@ fn parents_mut_leaves_non_parent_handles_untouched() {
     let GeometryOp::Draft {
         target,
         faces,
-        plane,
+        plane_origin,
+        plane_normal,
         ..
     } = with_parents_rewritten(GeometryOp::Draft {
         target: h(1),
         faces: vec![h(10)],
         angle: Value::angle(0.1),
-        plane: h(12),
+        plane_origin: [0.0, 0.0, -0.01],
+        plane_normal: [0.0, 0.0, 1.0],
     })
     else {
         panic!("expected Draft");
     };
     assert_eq!(
-        (target, faces, plane),
-        (rewritten_target, vec![h(10)], h(12))
+        (target, faces, plane_origin, plane_normal),
+        (
+            rewritten_target,
+            vec![h(10)],
+            [0.0, 0.0, -0.01],
+            [0.0, 0.0, 1.0]
+        )
     );
 
     let GeometryOp::OffsetCurve {
@@ -1371,7 +1379,7 @@ fn chamfer_asymmetric_records_fields() {
 }
 
 /// δ / contract: `GeometryOp::Draft` records a curated `faces` selection
-/// alongside `target`/`angle`/`plane`. A non-empty list names the specific
+/// alongside `target`/`angle`/the neutral plane. A non-empty list names the specific
 /// faces to draft; an empty list is the all-draftable back-compat path
 /// (legacy 3-arg `draft(solid, angle, plane)`).
 ///
@@ -1383,7 +1391,8 @@ fn draft_records_curated_faces_selection() {
         target: GeometryHandleId(1),
         faces: vec![GeometryHandleId(2)],
         angle: Value::angle(0.05),
-        plane: GeometryHandleId(3),
+        plane_origin: [0.0, 0.0, 0.0],
+        plane_normal: [0.0, 0.0, 1.0],
     };
     match curated {
         GeometryOp::Draft { faces, .. } => {
@@ -1401,7 +1410,8 @@ fn draft_records_curated_faces_selection() {
         target: GeometryHandleId(1),
         faces: vec![],
         angle: Value::angle(0.05),
-        plane: GeometryHandleId(3),
+        plane_origin: [0.0, 0.0, 0.0],
+        plane_normal: [0.0, 0.0, 1.0],
     };
     match all_faces {
         GeometryOp::Draft { faces, .. } => {

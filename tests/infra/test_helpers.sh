@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Shared test helpers for reify shell test files.
-# Provides assert() and test_summary() with PASS/FAIL counters, plus the
-# infrastructure verdict: assert_infra_input() and test_summary_infra_unavailable().
+# Provides assert() and test_summary() with PASS/FAIL counters, end-of-suite
+# finalizers (test_register_finalizer), plus the infrastructure verdict:
+# assert_infra_input() and test_summary_infra_unavailable().
 #
 # assert()'s output shape: "  PASS: <desc>" / "  FAIL: <desc>", where line 1 is
 # byte-identical (parsed by run_all.sh's cause_hint) and any line 2+ of a
@@ -19,6 +20,7 @@ _REIFY_TEST_HELPERS_SH_SOURCED=1
 
 PASS=0
 FAIL=0
+_TEST_FINALIZERS=()
 
 # Emits "<label><desc>" with line 1 byte-identical and lines 2+ carrying the
 # same `  | ` prefix assert already applies to a failing checker's captured
@@ -98,7 +100,28 @@ assert() {
     return 0
 }
 
+# test_register_finalizer <fn> — <fn> is a no-argument checker (0 = pass).
+# test_summary asserts each registered checker, in registration order, before it
+# prints Results, on every path that reaches test_summary: the ordinary end,
+# test_summary_infra_unavailable, and a suite's `_skip`. So a suite-wide detector
+# observes the whole run wherever it is registered. No EXIT trap is involved,
+# per the rule in the warm-lane section below. An undefined or empty name is
+# refused here, at the line that is wrong.
+test_register_finalizer() {
+    local fn="${1:-}"
+    if [ -z "$fn" ] || ! declare -F "$fn" >/dev/null; then
+        echo "ERROR: test_register_finalizer: '$fn' is not a defined function" >&2
+        return 1
+    fi
+    _TEST_FINALIZERS+=("$fn")
+}
+
 test_summary() {
+    local _fin_fn _fin_pending=(${_TEST_FINALIZERS[@]+"${_TEST_FINALIZERS[@]}"})
+    _TEST_FINALIZERS=()
+    for _fin_fn in ${_fin_pending[@]+"${_fin_pending[@]}"}; do
+        assert "end-of-suite: $_fin_fn" "$_fin_fn"
+    done
     echo ""
     echo "Results: $PASS passed, $FAIL failed"
     if [ "$FAIL" -gt 0 ]; then
@@ -153,7 +176,8 @@ assert_infra_input() {
 # suite's, including pool's guarded `sudo umount`s and thin/gc's _BGPIDS kill
 # loop. Instead init_isolated_lane_root appends its root to the caller's
 # existing _TMPDIRS array, the one integration point that composes with every
-# existing cleanup() body unmodified.
+# existing cleanup() body unmodified, and registers the litter guard as
+# end-of-suite finalizers that test_summary runs (test_register_finalizer).
 # ─────────────────────────────────────────────────────────────────────────────
 
 # Inert scalar defaults. _SHARED_TRASH_DIR is the machine-shared path this whole
@@ -171,7 +195,8 @@ _LANE_LITTER_PREFIX=""
 # init_isolated_lane_root <stem> — MAIN-SHELL ONLY. Mints the single per-run
 # grandparent for every lane this suite creates, and registers it in the
 # caller's _TMPDIRS so the caller's own cleanup()/`trap cleanup EXIT` reclaims
-# it. Call once, immediately AFTER `trap cleanup EXIT`.
+# it. Call once, immediately AFTER `trap cleanup EXIT`. It also registers the
+# litter guard and its liveness control as end-of-suite finalizers.
 #
 # <stem> names the root (and, via it, everything nested inside), so any litter a
 # suite does produce stays attributable to that suite by mktemp prefix.
@@ -210,6 +235,9 @@ init_isolated_lane_root() {
     _LANE_LITTER_PREFIX="$stem"
     _SHARED_TRASH_SNAPSHOT="$_LANE_ROOT/.shared-trash-snapshot"
     _list_trash_entries "$_SHARED_TRASH_DIR" > "$_SHARED_TRASH_SNAPSHOT" || return 1
+    # Defined further down; they exist by the time this runs.
+    test_register_finalizer assert_shared_trash_litter_detector_live || return 1
+    test_register_finalizer assert_no_shared_trash_litter || return 1
     return 0
 }
 
@@ -245,6 +273,33 @@ make_isolated_lane() {
     fi
     parent="$(mktemp -d "$_LANE_ROOT/${prefix}-XXXXXX")" || return 1
     mktemp -d "$parent/${_LANE_LITTER_PREFIX:-$prefix}-lane-XXXXXX"
+}
+
+# _make_base <tag> [sidecar-line... | --no-sidecar] — mktemps a seed BASE parent
+# under $_LANE_ROOT and echoes it. It writes <parent>/.warm-base-meta: by default
+# the empty RUSTFLAGS=/INVOCATION= guard pair seed-warm-lane.sh validates, else
+# the given lines verbatim, or nothing under --no-sidecar. <parent>/target is
+# left to the caller, since absent-base, symlink and gen-dir fixtures each need
+# control of it. Subshell-safe and registered nowhere, for the reason
+# make_isolated_lane gives above.
+_make_base() {
+    local tag="${1:-}" parent
+    if [ -z "${_LANE_ROOT:-}" ]; then
+        echo "ERROR: _make_base: _LANE_ROOT is empty — call init_isolated_lane_root <stem> first" >&2
+        return 1
+    fi
+    if [ -z "$tag" ]; then
+        echo "ERROR: _make_base requires a <tag> argument" >&2
+        return 1
+    fi
+    shift
+    parent="$(mktemp -d "$_LANE_ROOT/${tag}-base-XXXXXX")" || return 1
+    if [ "$#" -eq 0 ]; then
+        printf '%s\n' RUSTFLAGS= INVOCATION= > "$parent/.warm-base-meta" || return 1
+    elif [ "$#" -ne 1 ] || [ "$1" != "--no-sidecar" ]; then
+        printf '%s\n' "$@" > "$parent/.warm-base-meta" || return 1
+    fi
+    printf '%s\n' "$parent"
 }
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -415,8 +470,8 @@ _assert_no_shared_trash_litter() {
     return 1
 }
 
-# assert_no_shared_trash_litter — the globals form a suite asserts at the end of
-# its run. FAILS LOUDLY on uninitialized state rather than passing vacuously: a
+# assert_no_shared_trash_litter — the globals form, run at the end of the suite
+# as a finalizer init_isolated_lane_root registers. FAILS LOUDLY on uninitialized state rather than passing vacuously: a
 # suite that forgot to call init_isolated_lane_root would otherwise report a
 # false all-clear forever, which is exactly the dead instrument this guard
 # exists to prevent.
@@ -475,31 +530,26 @@ assert_shared_trash_litter_detector_live() {
 # ─────────────────────────────────────────────────────────────────────────────
 # CANONICAL WIRING CONTRACT for the shared-trash litter guard (task 5612).
 #
-# This comment is the SINGLE source of the rationale. The seven warm-lane suites
-# that arm the guard (test_seed_warm_lane.sh plus test_warm_lane_pool.sh,
-# test_warm_lane_ref_visibility.sh, test_thin_warm_lane.sh,
-# test_warm_lane_gc.sh, test_refresh_warm_base.sh,
-# test_target_per_lane_independence.sh) carry a one-line pointer HERE rather
-# than a copy — a copy would rot independently in seven places the first time
-# any of this changed, which is the same duplication hazard the promotion of
-# make_isolated_lane itself was meant to end.
+# This comment is the SINGLE source of the rationale. Every caller of
+# init_isolated_lane_root carries at most a one-line pointer HERE rather than a
+# copy, which would rot independently the first time any of this changed.
 #
-# TO ARM A SUITE, two edits:
-#   1. `init_isolated_lane_root <stem>` immediately AFTER `trap cleanup EXIT`.
-#      It appends its per-run root to _TMPDIRS, so it MUST run after that
-#      file's own `_TMPDIRS=()` — a call placed before would register into an
-#      array the assignment then wipes, leaking the root and every lane under
-#      it. The helper refuses to run when _TMPDIRS is undeclared, so that
-#      ordering mistake is a loud error, not a silent leak. The root is a plain
-#      _TMPDIRS entry, so an existing cleanup() reclaims it unmodified.
-#      <stem> must be that suite's own dominant mktemp stem and shared with no
-#      other suite: it is what makes litter attributable to THIS suite instead
-#      of flaking on a concurrent worktree's.
-#   2. Both asserts, on a path the suite ALWAYS reaches. A suite with an
-#      early-exit skip path (a substrate gate that calls test_summary and exits)
-#      must arm them BEFORE that gate, or they are dead on precisely the runs
-#      that take it. Re-assert the litter check after any later block that runs
-#      the real seed, so those lanes are covered too.
+# TO ARM A SUITE, one edit: `init_isolated_lane_root <stem>` immediately AFTER
+# `trap cleanup EXIT`.
+#   - It appends its per-run root to _TMPDIRS, so it MUST run after that file's
+#     own `_TMPDIRS=()`: a call placed before would register into an array the
+#     assignment then wipes, leaking the root and every lane under it. The
+#     helper refuses to run when _TMPDIRS is undeclared, so that ordering
+#     mistake is a loud error, not a silent leak. The root is a plain _TMPDIRS
+#     entry, so an existing cleanup() reclaims it unmodified.
+#   - <stem> must be that suite's own dominant mktemp stem and shared with no
+#     other suite: it is what makes litter attributable to THIS suite instead
+#     of flaking on a concurrent worktree's.
+#   - It registers assert_shared_trash_litter_detector_live and then
+#     assert_no_shared_trash_litter as end-of-suite finalizers. test_summary
+#     runs them on every path that reaches it, a substrate gate's `_skip` early
+#     exit included, so they observe the whole run, placement cannot matter,
+#     and no suite hand-places either assert.
 #
 # WHY BOTH ASSERTS, ALWAYS. assert_no_shared_trash_litter alone can realistically
 # only ever report "clean" — indistinguishable from a checker that stopped

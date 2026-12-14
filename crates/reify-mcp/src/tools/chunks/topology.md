@@ -27,10 +27,10 @@
      exposed outside reify-eval.
 
      The Result and Eval columns are transcribed from
-     crates/reify-compiler/src/units.rs::topology_selector_result_type and from the eval dispatch
-     in crates/reify-eval/src/geometry_ops.rs. NOTHING IN THIS HARNESS CHECKS THEM — they are
-     UNPINNED prose, and a result-type change in units.rs will not turn this table red. Re-read
-     both sources before relying on a cell.
+     crates/reify-compiler/src/builtin_families.rs::topology_selector_result_type and from the eval
+     dispatch in crates/reify-eval/src/geometry_ops.rs. NOTHING IN THIS HARNESS CHECKS THEM — they
+     are UNPINNED prose, and a result-type change in builtin_families.rs will not turn this table
+     red. Re-read both sources before relying on a cell.
 
      The `TOPOLOGY-SECTION` marker on the line above is what scopes the scan, matched
      byte-exactly — NOT this heading's wording. Keep it directly under the heading it opens; the

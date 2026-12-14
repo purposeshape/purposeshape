@@ -25,6 +25,7 @@ pub(crate) mod containment_graph;
 /// Re-export the shared forward-adjacency helper at the crate root so `reify-eval`
 /// can call it without knowing the private module layout.
 pub use containment_graph::sub_component_forward_adjacency;
+mod builtin_families;
 mod builtin_registry;
 mod builtin_signatures;
 mod call_table;
@@ -141,6 +142,7 @@ pub use written_types::WrittenTypes;
 // Re-export submodule items for internal cross-module access via `use super::*;`
 pub(crate) use annotations::*;
 pub(crate) use arg_check::*;
+pub(crate) use builtin_families::*;
 pub(crate) use conformance::*;
 pub(crate) use connect::*;
 #[allow(unused_imports)]
@@ -176,7 +178,6 @@ pub(crate) use traits::*;
 #[allow(unused_imports)]
 pub(crate) use type_compat::*;
 pub(crate) use type_resolution::*;
-pub(crate) use units::*;
 // The cross-crate re-exports below (name families and result-type fns,
 // widened from `pub(crate)`) exist so `reify-eval`'s
 // `registry_drift_tests` module can compare the compiler-side builtin-name
@@ -187,13 +188,13 @@ pub(crate) use units::*;
 // pins against the reify-stdlib dispatchers' exported name lists read the
 // orientation and datum-constructor families here too.
 pub use orientation_signatures::{ORIENTATION_DECOMPOSER_FN_NAMES, ORIENTATION_TYPED_FN_NAMES};
-pub use units::{
+pub use builtin_families::{
     DATUM_CONSTRUCTOR_NAMES, DYNAMICS_CONSTRUCTOR_NAMES, DYNAMICS_QUERY_NAMES, FEA_ENVELOPE_NAMES,
     FIELD_OP_NAMES, GEOMETRY_FUNCTION_NAMES, GEOMETRY_KINEMATIC_QUERY_NAMES,
-    GEOMETRY_QUERY_HELPER_NAMES, GEOMETRY_QUERY_NAMES, GEOMETRY_TOPOLOGY_SELECTOR_NAMES, UnitEntry,
-    UnitRegistry, UnitResolveError, WHOLE_HANDLE_GEOMETRY_QUERY_NAMES, geometry_query_result_type,
-    resolve_unit_expr, topology_selector_result_type,
+    GEOMETRY_QUERY_HELPER_NAMES, GEOMETRY_QUERY_NAMES, GEOMETRY_TOPOLOGY_SELECTOR_NAMES,
+    WHOLE_HANDLE_GEOMETRY_QUERY_NAMES, geometry_query_result_type, topology_selector_result_type,
 };
+pub use units::{UnitEntry, UnitRegistry, UnitResolveError, resolve_unit_expr};
 /// Closed-world builtin-name membership oracle (task #5371).
 ///
 /// `pub` so reify-lsp can gate an "unknown function" hint on the same oracle

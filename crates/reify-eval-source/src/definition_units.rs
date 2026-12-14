@@ -23,7 +23,7 @@ use crate::reference_table::{self, ForbiddenReads, MemberView, Roots, Standing, 
 use crate::specialisation_reports::report_unrepeated;
 use crate::structure_names::StructureNames;
 use crate::subject_reads::{self, SubjectCheck};
-use crate::unit::{PendingUnit, Reader, Unit, Units};
+use crate::unit::{self, PendingUnit, Reader, Unit, Units};
 use crate::unit_content::{self, FunctionContents};
 use crate::uses;
 use crate::value_member_reads::{self, WalkedFunctions};
@@ -219,7 +219,6 @@ fn finished<'m>(
     let (references, standings) =
         reference_table::typed(&compiled.references, &roots, index, &mut reports);
     reference_table::missing_reads(&compiled.missing_members, &roots, index, &mut reports);
-    value_member_reads::private_lets(&compiled.expr, &standings, &roots, index, &mut reports);
     let text = index
         .modules
         .module(frame.text.as_ref())
@@ -229,20 +228,17 @@ fn finished<'m>(
                 frame.instance.name().as_str()
             )
         });
-    let walked = unit_content::content(
-        &compiled.expr,
-        &references,
-        &roots,
-        text,
-        index.modules,
-        functions,
-    );
-    walked_functions.private_lets(&walked.reached, index.modules, index, span);
+    value_member_reads::private_lets(&compiled.expr, &standings, text, index, &mut reports);
     let sites = ConstructorSites::new(&compiled.expr, &compiled.instance_requests, constructs);
+    let tree = sites.named_in(compiled.expr);
+    let walked = unit_content::content(&tree, &references, &roots, text, index.modules, functions);
+    walked_functions.private_lets(&walked.reached, index.modules, index, span);
+    let read_references = unit::references_read(&tree);
     Unit {
         content: walked.content,
         references,
-        tree: sites.named_in(compiled.expr),
+        tree,
+        read_references,
         sites,
         functions: reached.of_unit(&walked.reached),
         unresolved_call: walked.unresolved_call,

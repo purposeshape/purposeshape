@@ -23,7 +23,7 @@ use std::collections::{HashMap, HashSet};
 ///
 /// `CompiledExpr::collect_value_refs` is not a drop-in substitute: it uses
 /// dependency semantics, defined once on reify-ir's
-/// `CompiledExpr::try_for_each_value_ref`, which disagree with these rules on
+/// `CompiledExpr::for_each_dependency`, which disagree with these rules on
 /// more than one variant.
 ///
 /// Child traversal is `CompiledExpr::walk`'s — when new `CompiledExprKind`

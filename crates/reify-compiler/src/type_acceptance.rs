@@ -6,7 +6,7 @@
 use reify_core::{DimensionVector, Type};
 use reify_ir::EnumDef;
 
-use crate::type_compat::{base_enum_name, type_compatible};
+use crate::type_compat::{base_enum_name, enum_types_compatible, type_compatible};
 
 /// What [`conformance_accepts`] decides for one leaf param/arg type pair.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -90,7 +90,7 @@ pub(crate) fn conformance_accepts<'t>(
         // Spec §4.9 Known limitation (#8101): a Geometry field accepts any argument.
         Type::Geometry => ArgVerdict::Unverifiable,
         _ => match base_enum_name(param, enum_defs) {
-            Some(param_enum) => enum_verdict(param, param_enum, arg, enum_defs),
+            Some(_) => enum_verdict(param, arg, enum_defs),
             None => scalar_family_or_unexamined(param, arg),
         },
     }
@@ -294,14 +294,11 @@ fn datum_verdict(param: &Type, arg: &Type) -> ArgVerdict<'static> {
     }
 }
 
-/// Spec §4.9 enum row: generic arguments are not compared, so the same base enum is accepted.
-fn enum_verdict(
-    param: &Type,
-    param_enum: &str,
-    arg: &Type,
-    enum_defs: &[EnumDef],
-) -> ArgVerdict<'static> {
-    if base_enum_name(arg, enum_defs) == Some(param_enum) {
+/// Spec §4.9 enum rows: the same base enum is accepted when the generic arguments both
+/// sides spell agree, argument by argument (PRD generic-enum-type-arg-retention §7 C-2,
+/// [`enum_types_compatible`]).
+fn enum_verdict(param: &Type, arg: &Type, enum_defs: &[EnumDef]) -> ArgVerdict<'static> {
+    if enum_types_compatible(param, arg, enum_defs) {
         ArgVerdict::Accept
     } else {
         by_type_compatible(param, arg, ParamFamily::Enum)
@@ -1126,9 +1123,39 @@ mod tests {
     }
 
     #[test]
-    fn enum_ignores_generic_arguments_and_rejects_other_enums() {
+    fn enum_compares_spelled_generic_arguments_and_rejects_other_enums() {
         let choice = || Type::Enum("Choice".to_string());
         assert_rows(&[
+            (
+                "applied param <- applied arg, same argument",
+                choice_of(length()),
+                choice_of(length()),
+                ArgVerdict::Accept,
+            ),
+            (
+                "applied param <- applied arg, argument disagrees",
+                choice_of(length()),
+                choice_of(mass()),
+                ArgVerdict::Reject(ParamFamily::Enum),
+            ),
+            (
+                "applied param <- applied arg, unbound placeholder argument",
+                choice_of(length()),
+                choice_of(Type::unbound_placeholder("T")),
+                ArgVerdict::Accept,
+            ),
+            (
+                "applied param <- applied arg, user type param argument",
+                choice_of(length()),
+                choice_of(Type::TypeParam("U".to_string())),
+                ArgVerdict::Accept,
+            ),
+            (
+                "applied param <- applied arg, Int widens to Real",
+                choice_of(real()),
+                choice_of(Type::Int),
+                ArgVerdict::Accept,
+            ),
             (
                 "applied param <- bare arg",
                 choice_of(length()),

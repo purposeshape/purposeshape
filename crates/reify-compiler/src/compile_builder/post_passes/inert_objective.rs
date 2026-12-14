@@ -113,25 +113,9 @@ fn is_wholly_transparent(expr: &CompiledExpr) -> bool {
     transparent
 }
 
-/// Every value cell a template declares, including the ones a `where` clause
-/// parks in a guarded group.
-///
-/// A guarded `auto` lands in `guarded_groups[*].members` / `.else_members` and
-/// *not* in `value_cells` (`guards.rs`), so indexing `value_cells` alone would
-/// read a guarded `auto` as an unknown cell and make its objective look
-/// falsely inert.
-fn declared_cells(template: &TopologyTemplate) -> impl Iterator<Item = &ValueCellDecl> {
-    template.value_cells.iter().chain(
-        template
-            .guarded_groups
-            .iter()
-            .flat_map(|g| g.members.iter().chain(g.else_members.iter())),
-    )
-}
-
 /// Does this template declare an `auto` cell anywhere — top-level or guarded?
 fn declares_any_auto(template: &TopologyTemplate) -> bool {
-    declared_cells(template).any(|d| d.kind.is_auto())
+    template.all_value_cells().any(|d| d.kind.is_auto())
 }
 
 /// Could this template's objective be INHERITED by some descendant, and govern
@@ -203,7 +187,7 @@ fn auto_override_possible(
     let closure_members: HashSet<&str> = closure.iter().map(|id| id.member.as_str()).collect();
 
     for other in all_templates {
-        for decl in declared_cells(other) {
+        for decl in other.all_value_cells() {
             if !decl.kind.is_auto() || !closure_members.contains(decl.id.member.as_str()) {
                 continue;
             }
@@ -360,7 +344,7 @@ pub(crate) fn inert_objective_finding(
     }
 
     let cells: HashMap<&ValueCellId, &ValueCellDecl> =
-        declared_cells(template).map(|d| (&d.id, d)).collect();
+        template.all_value_cells().map(|d| (&d.id, d)).collect();
 
     // (3) — the cells the author actually named, sorted and deduplicated.
     let mut named: Vec<ValueCellId> = objective

@@ -366,11 +366,7 @@ fn registered(own: &TopologyTemplate) -> impl Iterator<Item = Registered<'_>> {
         .iter()
         .filter(|cell| !cell.id.member.starts_with("__"))
         .map(Registered::Cell);
-    let guarded = own
-        .guarded_groups
-        .iter()
-        .flat_map(|group| group.member_decls())
-        .map(Registered::GuardedCell);
+    let guarded = own.guarded_member_decls().map(Registered::GuardedCell);
     let subs = own.sub_components.iter().map(Registered::Sub);
     let realizations = own
         .realizations
@@ -395,14 +391,7 @@ pub(crate) fn template_cell_type<'t>(
     name: &str,
 ) -> Option<&'t Type> {
     let cells = template
-        .value_cells
-        .iter()
-        .chain(
-            template
-                .guarded_groups
-                .iter()
-                .flat_map(|g| g.member_decls()),
-        )
+        .all_value_cells()
         .chain(template.ports.iter().flat_map(|port| &port.members));
     cells
         .filter(|cell| cell.id.member == name)

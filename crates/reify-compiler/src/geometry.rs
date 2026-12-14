@@ -35,6 +35,7 @@ use crate::arg_check::{
     check_arg_count_at_least, check_arg_count_exact, check_arg_count_exact_form,
     push_labeled_arg_count_error,
 };
+use crate::builtin_families::is_geometry_function;
 use crate::expr::compile_expr;
 use crate::geometry_boolean::compile_boolean_op;
 use crate::geometry_curve::compile_curve_op;
@@ -46,7 +47,6 @@ use crate::types::{
     BooleanOp, CompiledConstraint, CompiledGeometryOp, GeomRef, ModifyKind, PatternKind,
     PrimitiveKind, ProfileKind, SurfaceKind, SweepKind, TransformKind,
 };
-use crate::units::is_geometry_function;
 
 /// Returns `true` iff `expr` should be lowered as a geometry realization (a
 /// `GeomRef` or equivalent solid-geometry node) rather than as a plain value
@@ -250,7 +250,7 @@ pub(crate) fn is_geometry_let(
             // NOTE: "intersect" (selector combinator) ≠ "intersection" (CSG); they
             // are distinct names. "intersect" is never a geometry function so it
             // cannot reach this arm — but including it in the guard keeps this list
-            // in sync with `units.rs`'s selector_composition_result_type (which
+            // in sync with `builtin_families.rs`'s selector_composition_result_type (which
             // handles "union"|"intersect"|"difference"). "intersection" is the CSG
             // name and is intentionally absent: a call like `intersection(faces(b),…)`
             // is a misuse of the CSG op, not a selector composition; routing it to
