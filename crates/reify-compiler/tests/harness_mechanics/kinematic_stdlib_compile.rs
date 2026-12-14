@@ -903,15 +903,17 @@ fn a_seeded_joint_kind_disagreement_is_reported() {
     module.templates[prismatic].trait_bounds = vec!["Joint".to_owned()];
     let planar = structure(&module, "Planar");
     module.templates.remove(planar);
+    let coupling = structure(&module, "Coupling");
+    module.templates[coupling].trait_bounds = vec!["HasMotion".to_owned()];
 
     let disagreements = joint_kind_declaration_disagreements(&module);
     assert_eq!(
         disagreements.len(),
-        3,
+        4,
         "expected one disagreement per seeded structure, got:\n{}",
         disagreements.join("\n")
     );
-    for name in ["Fixed", "Prismatic", "Planar"] {
+    for name in ["Fixed", "Prismatic", "Planar", "Coupling"] {
         assert_eq!(
             disagreements.iter().filter(|d| d.contains(name)).count(),
             1,
