@@ -4,6 +4,8 @@
 //! trimming what nothing live holds; a request whose budget is still
 //! exceeded ends, the tightest first, and every other request goes on.
 
+use std::ops::RangeInclusive;
+
 use reify_eval_core::{
     Answer, Budget, Builder, Core, Cx, Declaration, Erased, Event, Failure, Hash128, Input,
     InputKey, Kind, KindId, Outcome, Path, Produced, RequestError, RequestId, Turn,
@@ -544,4 +546,207 @@ fn trimmed_shapes_released_once_and_slider_session_stays_bounded() {
         deterministic_fillets, 1,
         "the remade fillet is claimed deterministic"
     );
+}
+
+/// Root scope "r": s, a toy solve of the problem at "problem" over t,
+/// whose one constraint is k; t, s's solved part; b, a toy shape of side
+/// t; m, a measure of b; and k, a cell over m and the input "offset".
+fn solve_over_shapes(candidates: RangeInclusive<i64>, offset: i64) -> Vec<(InputKey, Input)> {
+    let mut inputs = toy::root_scope(
+        "r",
+        toy::members([
+            (
+                "s",
+                toy::solve(
+                    toy::input("problem"),
+                    [toy::sibling(&["t"])],
+                    [toy::sibling(&["k"])],
+                ),
+            ),
+            ("t", toy::solved_int(toy::sibling(&["s"]), 0)),
+            (
+                "b",
+                Declaration::new(Shape::ID).bind("side", toy::sibling(&["t"])),
+            ),
+            ("m", toy::measure(toy::sibling(&["b"]))),
+            (
+                "k",
+                toy::cell_over([toy::sibling(&["m"]), toy::input("offset")]),
+            ),
+        ]),
+    )
+    .to_vec();
+    inputs.push(toy::named("problem", toy::ints(candidates, 1)));
+    inputs.push(toy::named("offset", offset));
+    inputs
+}
+
+/// What the solve over shapes' store budget allows.
+const TRIALS_BUDGET: u64 = 8;
+
+#[test]
+fn results_reached_only_from_trials_are_trimmed_first_and_released() {
+    let watch = Watch::default();
+    let builder = toy::with_solve()
+        .kind::<Shape>()
+        .and_then(|builder| builder.kind::<Measure>())
+        .expect("distinct kinds");
+    let mut core = toy::ungated(builder, &watch);
+    let (t, m) = (toy::below("r", &["t"]), toy::below("r", &["m"]));
+    let snapshot = core.snapshot(solve_over_shapes(1..=12, -300));
+    let request = core.evaluate(
+        &snapshot,
+        toy::demand([&t, &m]),
+        store_budget(TRIALS_BUDGET),
+    );
+    core.run();
+    core.drain();
+    let events = core.take_events();
+
+    assert_eq!(store_endings(&events), []);
+    assert_eq!(
+        toy::told_i64(&events, &request, &[t, m.clone()]),
+        [7, 343],
+        "7 is the first side whose volume reaches 300"
+    );
+    assert!(
+        watch.sides_in_order().len() >= 7,
+        "each trial made its box: {:?}",
+        watch.sides_in_order()
+    );
+    trim_kinds::assert_kernel_holds_what_is_stored(&core, &watch, &[Shape::ID]);
+    assert!(
+        trim_kinds::units(&core, &[]) <= TRIALS_BUDGET,
+        "the trials' shapes and measures, reached only from trials, were trimmed"
+    );
+    core.end(request);
+    let runs = Work::of(&core, &[Shape::ID, Measure::ID]);
+    let again = core.evaluate(&snapshot, toy::demand([&m]), Budget::unlimited());
+    core.run();
+    assert_eq!(toy::told_i64(&core.take_events(), &again, &[m]), [343]);
+    assert_eq!(
+        Work::of(&core, &[Shape::ID, Measure::ID])
+            .since(&runs)
+            .runs(),
+        0,
+        "the told volume and its box stay while the snapshot's index points at them"
+    );
+}
+
+/// Root scope "r": s, a toy solve of the problem at "problem" over t,
+/// whose one constraint is k; t, s's solved part; and k, a cell over t and
+/// the input "offset". Its candidates are 1 to 8, and with offset -7 the
+/// trials at 1 to 6 fail and the one at 7 holds.
+fn solve_over_cells() -> Vec<(InputKey, Input)> {
+    let mut inputs = toy::root_scope(
+        "r",
+        toy::members([
+            (
+                "s",
+                toy::solve(
+                    toy::input("problem"),
+                    [toy::sibling(&["t"])],
+                    [toy::sibling(&["k"])],
+                ),
+            ),
+            ("t", toy::solved_int(toy::sibling(&["s"]), 0)),
+            (
+                "k",
+                toy::cell_over([toy::sibling(&["t"]), toy::input("offset")]),
+            ),
+        ]),
+    )
+    .to_vec();
+    inputs.push(toy::named("problem", toy::ints(1..=8, 1)));
+    inputs.push(toy::named("offset", -7_i64));
+    inputs
+}
+
+/// How many cell bodies a request for a root cell over the constants
+/// `terms` runs on a new snapshot: none where the store holds the result
+/// of a cell that read those values, whatever it was declared over.
+fn cell_runs_to_find(core: &mut Core, terms: &[i64]) -> u64 {
+    let probe = toy::cell_over(terms.iter().map(|term| toy::constant(*term)));
+    let runs = core.counters().body_runs(Cell::ID);
+    filed_and_let_go(core, vec![toy::root("probe", probe)], &[toy::at("probe")]);
+    core.counters().body_runs(Cell::ID) - runs
+}
+
+/// The values of the old cells, each filed outside any view by a snapshot
+/// dropped before the solve.
+const OLD: [i64; 5] = [1000, 1001, 1002, 1003, 1004];
+
+/// A core whose store holds the old cells, unkept.
+fn with_old_cells() -> Core {
+    let mut core = toy::with_solve().build();
+    let (inputs, paths) = cells(OLD.len(), OLD[0]);
+    assert_eq!(filed_and_let_go(&mut core, inputs, &paths), OLD);
+    core
+}
+
+#[test]
+fn a_store_budget_trims_results_reached_only_from_trials_before_older_ones_reached_outside_views() {
+    let mut core = with_old_cells();
+    let t = toy::below("r", &["t"]);
+    let budget = trim_kinds::units(&core, &[]) + 5;
+    let snapshot = core.snapshot(solve_over_cells());
+    let request = core.evaluate(&snapshot, toy::demand([&t]), store_budget(budget));
+    assert_eq!(core.turn(), Turn::Idle);
+    let events = core.take_events();
+    assert_eq!(store_endings(&events), []);
+    assert_eq!(toy::told_i64(&events, &request, &[t]), [7]);
+    let trimmed = core.counters().results_trimmed();
+    assert!(
+        (1..7).contains(&trimmed),
+        "fewer results trimmed than the seven trials filed: {trimmed}"
+    );
+    core.end(request);
+
+    for old in OLD {
+        assert_eq!(
+            cell_runs_to_find(&mut core, &[old]),
+            0,
+            "the old cell {old} stays"
+        );
+    }
+    assert_eq!(
+        cell_runs_to_find(&mut core, &[1, -7]),
+        1,
+        "the first trial's constraint, reached only from its trial, went"
+    );
+}
+
+#[test]
+fn a_trial_result_found_outside_views_is_trimmed_as_one_reached_there() {
+    let mut core = with_old_cells();
+    let (t, k) = (toy::below("r", &["t"]), toy::below("r", &["k"]));
+    assert_eq!(
+        filed_and_let_go(&mut core, solve_over_cells(), &[t, k]),
+        [7, 0],
+        "k at 7, which the accepted trial computed, is found outside the view"
+    );
+    let units = trim_kinds::units(&core, &[]);
+    let trimmed = core.counters().results_trimmed();
+    let snapshot = core.snapshot([]);
+    let nothing: [&Path; 0] = [];
+    let request = core.evaluate(&snapshot, toy::demand(nothing), store_budget(units - 7));
+    core.end(request);
+    assert_eq!(store_endings(&core.take_events()), []);
+    assert_eq!(
+        core.counters().results_trimmed() - trimmed,
+        7,
+        "the six constraints reached only from trials, then the result reached outside views \
+         longest ago"
+    );
+
+    assert_eq!(
+        cell_runs_to_find(&mut core, &[7, -7]),
+        0,
+        "k at 7, found outside the view since, is not trimmed as one reached only from trials"
+    );
+    let old_runs: u64 = OLD
+        .map(|old| cell_runs_to_find(&mut core, &[old]))
+        .iter()
+        .sum();
+    assert_eq!(old_runs, 1, "the one old cell reached longest ago went");
 }
