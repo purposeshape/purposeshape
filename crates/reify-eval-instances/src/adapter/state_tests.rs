@@ -22,6 +22,7 @@ use reify_core::{Type, ValueCellId};
 use reify_ir::{CompiledExpr, CompiledExprKind, DeterminacyPredicateKind, Value};
 
 use crate::cause::Class;
+use crate::constrained::{NodeAnswer, node_answer};
 use crate::core_seam::Answered;
 
 /// What `present(x)` reads, from what the read of `x` gave: true for any
@@ -40,25 +41,18 @@ pub(crate) fn presence(answered: &Answered) -> Option<(Value, Option<Class>)> {
     }
 }
 
-/// What a read of a `constrained` node gave: its `Bool` as is; undefined of
-/// its class; false where the holder is absent, since no constraint of it is
-/// present; undefined of the guard's class where the holder's presence is
-/// undetermined. `None` where the node failed, which blocks the reader.
+/// What a read of a `constrained` node gave, as [`node_answer`] reads it:
+/// a known answer as a `Bool`, an undetermined one as undefined of its
+/// class. `None` where the node failed, which blocks the reader.
 ///
 /// # Panics
 ///
-/// On any other answer: the node answers a `Bool` cell or fails.
+/// As [`node_answer`] does, on an answer no `constrained` node gives.
 pub(crate) fn constrained(answered: &Answered) -> Option<(Value, Option<Class>)> {
-    match answered {
-        Answered::Value(Value::Bool(holds), _) => Some((Value::Bool(*holds), None)),
-        Answered::Value(Value::Undef, _) => Some((Value::Undef, Some(Class::Other))),
-        Answered::Undefined(undefined) => Some((Value::Undef, Some(undefined.class()))),
-        Answered::Absent => Some((Value::Bool(false), None)),
-        Answered::PresenceUndetermined(class) => Some((Value::Undef, Some(*class))),
-        Answered::Failed => None,
-        Answered::Value(..) | Answered::NotACell => {
-            panic!("a `constrained` node answers a Bool cell or fails, not {answered:?}")
-        }
+    match node_answer(answered) {
+        NodeAnswer::Known(holds) => Some((Value::Bool(holds), None)),
+        NodeAnswer::Undetermined(class) => Some((Value::Undef, Some(class))),
+        NodeAnswer::Failed => None,
     }
 }
 
