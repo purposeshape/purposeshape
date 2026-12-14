@@ -17,6 +17,7 @@
 //! | I11 | a recursion, or its levels written out | `recursion` |
 //! | I12 | nothing outside an instance steers it | `outside_an_instance` |
 //! | I13 | a purpose changes no value | `added_purpose` |
+//! | I14 | a member under a false guard changes nothing outside itself | `false_guard` |
 //! | C2 | a value of equal content made another way | `equal_content` |
 //!
 //! I5, one instance in any role, compares places of one program and counts
@@ -26,6 +27,7 @@ pub mod added_purpose;
 pub mod braces_constraint;
 pub mod equal_content;
 pub mod extracted_let;
+pub mod false_guard;
 pub mod function_call;
 pub mod guard_spelling;
 pub mod member_order;
