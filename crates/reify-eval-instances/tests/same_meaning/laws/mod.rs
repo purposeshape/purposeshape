@@ -19,11 +19,13 @@
 //! | I13 | a purpose changes no value | `added_purpose` |
 //! | I14 | a member under a false guard changes nothing outside itself | `false_guard` |
 //! | I15 | adding a member nobody reads changes nothing | `unread_member` |
+//! | I16 | a constraint that does not bear leaves the rest stable | `added_constraint` |
 //! | C2 | a value of equal content made another way | `equal_content` |
 //!
 //! I5, one instance in any role, compares places of one program and counts
 //! body runs, so it is not a pair of programs: `crate::places` walks it.
 
+pub mod added_constraint;
 pub mod added_purpose;
 pub mod braces_constraint;
 pub mod equal_content;

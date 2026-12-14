@@ -6,8 +6,8 @@ use reify_ir::Value;
 use crate::asked::asked;
 use crate::judge::{Side, broken};
 use crate::laws::{
-    added_purpose, braces_constraint, equal_content, extracted_let, false_guard, function_call,
-    guard_spelling, member_order, naming_a_value, naming_an_unknown, operand_order,
+    added_constraint, added_purpose, braces_constraint, equal_content, extracted_let, false_guard,
+    function_call, guard_spelling, member_order, naming_a_value, naming_an_unknown, operand_order,
     outside_an_instance, quantifier, recursion, unread_member,
 };
 use crate::pair::{Added, Held, LeftOut, Pair};
@@ -99,6 +99,11 @@ fn a_member_under_a_false_guard_changes_nothing_outside_itself() {
 #[test]
 fn adding_a_member_nobody_reads_changes_nothing() {
     walked(&unread_member::LAW);
+}
+
+#[test]
+fn a_constraint_that_does_not_bear_leaves_the_rest_stable() {
+    walked(&added_constraint::LAW);
 }
 
 #[test]
