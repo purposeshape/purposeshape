@@ -2405,7 +2405,7 @@ mod liveness {
 // G-allow owner-cite liveness resolver — resolve_g_allow_owner_liveness
 // -----------------------------------------------------------------------
 //
-// These tests drive `ptodo::resolve_g_allow_owner_liveness` directly against
+// These tests drive `ptodo::g_allow::resolve_g_allow_owner_liveness` directly against
 // an in-memory status census. They pin:
 // - g-allow-orphaned (High) for terminal owner cites
 // - no finding for genuinely-live owner cites
@@ -2427,7 +2427,7 @@ mod g_allow_liveness {
         let statuses = statuses(&[("3429", "cancelled")]);
 
         let cited = vec![marker("src/x.rs", 10, &[3429], "// G-allow: marker text")];
-        let findings = reify_audit::ptodo::resolve_g_allow_owner_liveness(&statuses, &cited);
+        let findings = reify_audit::ptodo::g_allow::resolve_g_allow_owner_liveness(&statuses, &cited);
 
         assert_eq!(findings.len(), 1, "one g-allow-orphaned; got {findings:?}");
         let f = &findings[0];
@@ -2451,7 +2451,7 @@ mod g_allow_liveness {
         let statuses = statuses(&[("4444", "done")]);
 
         let cited = vec![marker("src/y.rs", 5, &[4444], "// G-allow: done task cite")];
-        let findings = reify_audit::ptodo::resolve_g_allow_owner_liveness(&statuses, &cited);
+        let findings = reify_audit::ptodo::g_allow::resolve_g_allow_owner_liveness(&statuses, &cited);
 
         assert_eq!(findings.len(), 1, "got {findings:?}");
         assert_eq!(findings[0].severity(), Severity::High);
@@ -2466,7 +2466,7 @@ mod g_allow_liveness {
         let statuses = statuses(&[("4743", "pending")]);
 
         let cited = vec![marker("src/p.rs", 1, &[4743], "// G-allow: live owner")];
-        let findings = reify_audit::ptodo::resolve_g_allow_owner_liveness(&statuses, &cited);
+        let findings = reify_audit::ptodo::g_allow::resolve_g_allow_owner_liveness(&statuses, &cited);
 
         assert!(findings.is_empty(), "live owner must yield no finding; got {findings:?}");
     }
@@ -2478,7 +2478,7 @@ mod g_allow_liveness {
         let statuses = statuses(&[]);
 
         let cited = vec![marker("src/c.rs", 5, &[99999], "// G-allow: absent id")];
-        let findings = reify_audit::ptodo::resolve_g_allow_owner_liveness(&statuses, &cited);
+        let findings = reify_audit::ptodo::g_allow::resolve_g_allow_owner_liveness(&statuses, &cited);
 
         assert_eq!(findings.len(), 1, "got {findings:?}");
         assert_eq!(findings[0].severity(), Severity::Medium);
@@ -2498,7 +2498,7 @@ mod g_allow_liveness {
         let statuses = statuses(&[("4743", "pending"), ("4444", "done")]);
 
         let cited = vec![marker("src/m.rs", 3, &[4743, 4444], "// G-allow: mixed owner marker")];
-        let findings = reify_audit::ptodo::resolve_g_allow_owner_liveness(&statuses, &cited);
+        let findings = reify_audit::ptodo::g_allow::resolve_g_allow_owner_liveness(&statuses, &cited);
 
         // Exactly one finding: for the done owner #4444. The pending #4743 is live.
         assert_eq!(findings.len(), 1, "expected exactly one g-allow-orphaned for #4444; got {findings:?}");
