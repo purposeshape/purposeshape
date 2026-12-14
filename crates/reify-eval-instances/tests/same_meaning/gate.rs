@@ -7,7 +7,7 @@ use crate::asked::asked;
 use crate::judge::{Side, broken};
 use crate::laws::{
     braces_constraint, equal_content, extracted_let, function_call, guard_spelling, member_order,
-    naming_a_value, naming_an_unknown, operand_order, quantifier, recursion,
+    naming_a_value, naming_an_unknown, operand_order, outside_an_instance, quantifier, recursion,
 };
 use crate::pair::{Added, Held, LeftOut, Pair};
 use crate::places;
@@ -78,6 +78,11 @@ fn a_quantifier_answers_as_its_unrolled_form() {
 #[test]
 fn a_recursion_answers_as_its_levels_written_out() {
     walked(&recursion::LAW);
+}
+
+#[test]
+fn nothing_outside_an_instance_steers_it() {
+    walked(&outside_an_instance::LAW);
 }
 
 #[test]

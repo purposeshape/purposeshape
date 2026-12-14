@@ -15,6 +15,7 @@
 //! | I9 | member order, definition order and renaming | `member_order` |
 //! | I10 | a quantifier, or its unrolled form | `quantifier` |
 //! | I11 | a recursion, or its levels written out | `recursion` |
+//! | I12 | nothing outside an instance steers it | `outside_an_instance` |
 //! | C2 | a value of equal content made another way | `equal_content` |
 //!
 //! I5, one instance in any role, compares places of one program and counts
@@ -29,6 +30,7 @@ pub mod member_order;
 pub mod naming_a_value;
 pub mod naming_an_unknown;
 pub mod operand_order;
+pub mod outside_an_instance;
 pub mod quantifier;
 pub mod recursion;
 
