@@ -309,6 +309,11 @@ new `DiagnosticCode` (INV-SF-2/-6). It fires for redeclared **and** omitted memb
 a given (structure, member) collision exactly **one** Error is emitted. The one-Error
 count is over conformance diagnostics; a bare generic member's annotation also carries
 its own §3.9.2 arity Error, which conformance currently repeats (owned by #11978).
+*As landed (refreshed 2026-12-14):* when `N` is in M's shadow set as a `pub enum` imported
+from another user module (#5969), M has no `enum N` declaration, so the Error carries the
+primary label only, and its message still says the enum is "declared in this module" and
+to "rename the local enum". Correct provenance and remedy for an imported shadowing enum
+are owned by #11704.
 
 **C3 — Conservation.** Modules with no shadowed obligation name are byte-identical in
 diagnostics and lowering: no shadowing → unchanged; shadowing without conformance to an
