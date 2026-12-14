@@ -3,15 +3,18 @@
 //! solve that tries last time's solution first. Each returns a result that
 //! is not deterministic once `previous` gave it something, and each states
 //! its tolerance: what any of its results may be, given what it read.
+//! Beside them, the host-side helpers the tests of what was there last
+//! time share: `told`, the answers to a request, and `not_deterministic`,
+//! how many results of a kind are not claimed deterministic.
 
 use std::sync::Arc;
 
 use reify_eval_core::{
-    Binding, Builder, Cx, Declaration, Failure, Hash128, Kind, KindId, Outcome, Previous, Produced,
-    Ref,
+    Binding, Builder, Core, Cx, Declaration, Failure, Hash128, Kind, KindId, Outcome, Path,
+    Previous, Produced, Ref, Snapshot,
 };
 
-use crate::toy::{self, Contented, Problem, Solution};
+use crate::toy::{self, Contented, Got, Problem, Solution};
 
 /// The code of the warm kind's failure when its tolerance is negative.
 pub const NEGATIVE_TOLERANCE: &str = "negative tolerance";
@@ -176,4 +179,27 @@ pub fn with_warm() -> Builder {
         .kind::<Warm>()
         .and_then(|builder| builder.kind::<WarmSolve>())
         .expect("toy kind ids are distinct")
+}
+
+/// The answers at `paths` to a fresh request on `snapshot`, ended once at
+/// rest.
+pub fn told(core: &mut Core, snapshot: &Snapshot, paths: &[&Path]) -> Vec<Got> {
+    let (request, events) = toy::evaluate_to_idle(core, snapshot, paths);
+    let told = paths
+        .iter()
+        .map(|path| toy::got(toy::answer_at(&events, &request, path)))
+        .collect();
+    core.end(request);
+    told
+}
+
+/// How many results of `kind` that are not claimed deterministic `core`'s
+/// store holds.
+pub fn not_deterministic(core: &Core, kind: KindId) -> usize {
+    let mut count = 0;
+    let _ = core.selected_store(|result| {
+        count += usize::from(result.kind() == kind && !result.deterministic());
+        false
+    });
+    count
 }

@@ -5,9 +5,9 @@
 //! view-opener several tests share; fold.rs holds the fold several tests
 //! share; logged.rs holds the wrapper kind that logs runs; constant.rs
 //! holds the constant kind the edited snapshots share; warm.rs holds the
-//! toy kinds that start from what was there last time; each other module
-//! holds the tests of one subject, with any kind only one of its tests
-//! uses.
+//! toy kinds that start from what was there last time, and the host-side
+//! helpers the tests of that subject share; each other module holds the
+//! tests of one subject, with any kind only one of its tests uses.
 
 mod belonging;
 mod bindings;

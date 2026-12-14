@@ -4,12 +4,12 @@
 //! ruled answer, and its doc names the option Leo picked.
 
 use reify_eval_core::{
-    Builder, Core, Cx, Declaration, Failure, Hash128, Input, InputKey, Kind, KindId, Outcome, Path,
-    Previous, Produced, Ref, Snapshot, Value, Wanted,
+    Builder, Cx, Declaration, Failure, Hash128, Input, InputKey, Kind, KindId, Outcome, Path,
+    Previous, Produced, Ref, Value, Wanted,
 };
 
 use crate::toy::{self, Contented, Got};
-use crate::warm::{self, Warm};
+use crate::warm::{self, Warm, not_deterministic, told};
 
 /// How far the target of a `Drift` may move from the target kept beside
 /// last time's result before it answers anew.
@@ -121,29 +121,6 @@ fn builder() -> Builder {
         .expect("toy kind ids are distinct")
 }
 
-/// The answers at `paths` to a fresh request on `snapshot`, ended once at
-/// rest.
-fn told(core: &mut Core, snapshot: &Snapshot, paths: &[&Path]) -> Vec<Got> {
-    let (request, events) = toy::evaluate_to_idle(core, snapshot, paths);
-    let told = paths
-        .iter()
-        .map(|path| toy::got(toy::answer_at(&events, &request, path)))
-        .collect();
-    core.end(request);
-    told
-}
-
-/// How many results of `kind` that are not claimed deterministic `core`'s
-/// store holds.
-fn not_deterministic(core: &Core, kind: KindId) -> usize {
-    let mut count = 0;
-    let _ = core.selected_store(|result| {
-        count += usize::from(result.kind() == kind && !result.deterministic());
-        false
-    });
-    count
-}
-
 /// Q-C12, within tolerance of what, ruled (Leo, 2026-12-13, esc-10572-4,
 /// "Kind's duty + check"): a result may be returned again only where it is
 /// within the kind's tolerance of a result computed cold from what this run
@@ -184,11 +161,15 @@ fn q_c12_a_result_returned_again_is_compared_with_the_returning_run() {
             .collect::<Vec<_>>()
     };
     let along = |values: [i64; 4]| values.map(Got::Int).to_vec();
-    assert_eq!(column(0), along([100, 100, 100, 100]), "reading A drifts");
+    assert_eq!(
+        column(0),
+        along([100, 100, 100, 100]),
+        "Drift<false> breaks the duty: 100 throughout, 30 from the cold 130"
+    );
     assert_eq!(
         column(1),
         along([100, 100, 120, 120]),
-        "reading B is expressible"
+        "Drift<true> keeps the duty: it answers anew at 120"
     );
 
     let reporting = toy::edited(&snapshot, [toy::named("report", true)]);

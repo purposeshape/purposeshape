@@ -18,7 +18,7 @@ use reify_eval_core::{
 use crate::toy::{
     self, BoxHandle, BoxShape, CallSite, Calls, Contented, Got, Part, ToyKernel, Watch, Work,
 };
-use crate::warm::{self, WarmSolve};
+use crate::warm::{self, WarmSolve, not_deterministic, told};
 
 /// The base of the fields a `Seen` result packs into one i64.
 const SHIFT: i64 = 10_000;
@@ -350,18 +350,6 @@ fn builder() -> Builder {
         .expect("toy kind ids are distinct")
 }
 
-/// The answers at `paths` to a fresh request on `snapshot`, ended once at
-/// rest.
-fn told(core: &mut Core, snapshot: &Snapshot, paths: &[&Path]) -> Vec<Got> {
-    let (request, events) = toy::evaluate_to_idle(core, snapshot, paths);
-    let told = paths
-        .iter()
-        .map(|path| toy::got(toy::answer_at(&events, &request, path)))
-        .collect();
-    core.end(request);
-    told
-}
-
 /// What the `Seen` run that answered `at` on `snapshot` was given, the
 /// request ended once at rest.
 fn sight(core: &mut Core, snapshot: &Snapshot, at: &Path) -> Sight {
@@ -369,17 +357,6 @@ fn sight(core: &mut Core, snapshot: &Snapshot, at: &Path) -> Sight {
         Got::Int(packed) => Sight::of(packed),
         other => panic!("a seen result, not {other:?}"),
     }
-}
-
-/// How many results of `kind` that are not claimed deterministic `core`'s
-/// store holds.
-fn not_deterministic(core: &Core, kind: KindId) -> usize {
-    let mut count = 0;
-    let _ = core.selected_store(|result| {
-        count += usize::from(result.kind() == kind && !result.deterministic());
-        false
-    });
-    count
 }
 
 /// The answers at `paths` of a fresh core built on the results `core`'s
