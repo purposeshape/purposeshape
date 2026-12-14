@@ -1,5 +1,10 @@
 // #8879: module-local variants named like prelude ones (`Converged`, `Ok`) must
 // bind to the local `Mine`, not to the prelude's `ConvergenceStatus` / `Result`.
+// The two imports put `Result` and `ConvergenceStatus` in scope, so the names
+// really collide; `e` and `s` are witnesses that resolve to those prelude enums.
+import std.prelude
+import std.solver.elastic
+
 enum Mine {
     Converged { x: Length },
     Ok { value: Length },
@@ -10,4 +15,6 @@ structure Widget {
     let c = Converged { x: 1mm }
     let r : Mine = Ok { value: 3mm }
     let v = match r { Ok { value: v } => v, Converged { x: x } => x, Other => 0mm }
+    let e = Err { error: "bad" }
+    let s : ConvergenceStatus = Converged { final_indicator: 0.5 }
 }
