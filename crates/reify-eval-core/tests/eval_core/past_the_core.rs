@@ -340,3 +340,68 @@ fn a_core_dropped_while_a_section_runs_releases_what_the_section_made_before_the
     );
     assert_ne!(kernel, thread::current().id());
 }
+
+/// With nothing held, dropping the core waits for the kernel's thread, so
+/// the shape is released and dropped and the kernel torn down, all on that
+/// thread, before the drop returns (contract 5.5). This is O11's
+/// per-resource test, here for the telling kernel.
+#[test]
+fn a_core_dropped_once_its_host_let_go_of_every_answer_releases_and_tears_down_its_kernel_before_the_drop_returns()
+ {
+    let (mut core, told) = telling_core();
+    let snapshot = core.snapshot([shape_root("shape", 1)]);
+    let request = core.evaluate(&snapshot, toy::roots(&["shape"]), Budget::unlimited());
+    core.drain();
+    let events = core.take_events();
+    let kernel = toy::the_value::<Kept>(&events, &request, &toy::at("shape")).made_on;
+    assert_ne!(kernel, thread::current().id());
+
+    drop(events);
+    drop(core);
+    let heard: Vec<_> = told.try_iter().collect();
+    assert_eq!(
+        heard,
+        on(
+            kernel,
+            &[Told::Released(1), Told::Dropped(1), Told::TornDown]
+        )
+    );
+    assert_eq!(
+        told.try_recv(),
+        Err(TryRecvError::Disconnected),
+        "the kernel and every shape are gone"
+    );
+}
+
+/// A store taken from the core holds the shape, so the kernel stays on its
+/// thread past the core until the store goes; then the shape is released
+/// there and the kernel torn down after it. This pins contract 5.5's
+/// "unless a store taken from the core still holds its things".
+#[test]
+fn a_shape_in_a_store_taken_from_its_core_is_released_on_its_kernel_s_thread_when_the_store_goes() {
+    let (mut core, told) = telling_core();
+    let snapshot = core.snapshot([shape_root("shape", 1)]);
+    let request = core.evaluate(&snapshot, toy::roots(&["shape"]), Budget::unlimited());
+    core.drain();
+    let events = core.take_events();
+    let kernel = toy::the_value::<Kept>(&events, &request, &toy::at("shape")).made_on;
+    assert_ne!(kernel, thread::current().id());
+
+    drop(events);
+    let store = core.into_store();
+    assert_eq!(
+        told.try_recv(),
+        Err(TryRecvError::Empty),
+        "the store holds the shape, so the kernel stays"
+    );
+
+    drop(store);
+    let heard: Vec<_> = told.iter().collect();
+    assert_eq!(
+        heard,
+        on(
+            kernel,
+            &[Told::Released(1), Told::Dropped(1), Told::TornDown]
+        )
+    );
+}
