@@ -12,6 +12,7 @@
 use crate::caller_lookup::CallerLookups;
 use crate::git_ops::covers;
 use crate::kind::{Kind, UnexaminedScope};
+use crate::model::PreDonePosture;
 use crate::task_rows::DbUse;
 use crate::{
     AuditContext, ChangedSymbol, DoneProvenance, EvidenceRef, Finding, GitCommit, GitError,
@@ -1065,6 +1066,7 @@ fn check_pre_done_landing(
             &absent,
             &[],
             Some("git degraded: MAIN_BASE did not resolve"),
+            ctx.pre_done_posture(),
         ));
     }
 
@@ -1176,7 +1178,13 @@ fn check_pre_done_landing(
     let advisory = degraded.as_deref().or(truncated.then_some(
         "incomplete: sibling scan hit PRE_DONE_SIBLING_SCAN_CAP before exhausting candidates",
     ));
-    Some(pre_done_refusal(meta, &still_absent, &contributing, advisory))
+    Some(pre_done_refusal(
+        meta,
+        &still_absent,
+        &contributing,
+        advisory,
+        ctx.pre_done_posture(),
+    ))
 }
 
 /// One-fork probe that `MAIN_BASE` resolves in this repository:
@@ -1196,13 +1204,14 @@ fn main_base_resolves(ctx: &AuditContext) -> bool {
 /// truncated scan). When it is `Some`, the finding is forced to `Low` and
 /// labelled — it is emitted for operator visibility but must not block a
 /// done-flip, because the corroborating commit may simply be one we never
-/// looked at. When it is `None` the severity is the armed one, subject to the
-/// [`pre_done_refusal_severity`] break-glass.
+/// looked at. When it is `None` the severity follows `posture`, the run's
+/// [`PreDonePosture`] break-glass.
 fn pre_done_refusal(
     meta: &TaskMetadata,
     still_absent: &[String],
     contributing: &[&GitCommit],
     advisory: Option<&str>,
+    posture: PreDonePosture,
 ) -> Finding {
     // Cite the commits we DID inspect alongside the absent set, so an operator
     // reading the refusal payload can inspect immediately rather than
@@ -1221,17 +1230,10 @@ fn pre_done_refusal(
     // Mark a downgraded refusal so an operator reading a Low in a log can tell
     // it apart from a naturally-Low rescue, and can tell the two downgrade
     // reasons (break-glass vs incomplete evidence) apart from each other.
-    let (severity, prefix) = match advisory {
-        Some(reason) => (Severity::Low, format!("[advisory — {reason}] ")),
-        None => {
-            let armed = pre_done_refusal_severity();
-            let prefix = if armed == Severity::High {
-                String::new()
-            } else {
-                "[warn-only] ".to_string()
-            };
-            (armed, prefix)
-        }
+    let (severity, prefix) = match (advisory, posture) {
+        (Some(reason), _) => (Severity::Low, format!("[advisory — {reason}] ")),
+        (None, PreDonePosture::Refuse) => (Severity::High, String::new()),
+        (None, PreDonePosture::WarnOnly) => (Severity::Low, "[warn-only] ".to_string()),
     };
 
     Finding::for_task(
@@ -1266,43 +1268,6 @@ fn pre_done_refusal(
 /// the call site in [`check_pre_done_landing`]). The worst case is therefore
 /// 50 × ~57 ms ≈ 2.9 s, not the ~5.7 s two forks per sibling would cost.
 const PRE_DONE_SIBLING_SCAN_CAP: usize = 50;
-
-/// Break-glass: `REIFY_AUDIT_PREDONE_WARN_ONLY=1` downgrades the pre-done
-/// landing refusal from High to Low, so it can no longer block a done-flip;
-/// the finding is still produced, and only the exit code — which counts Highs
-/// — changes.
-///
-/// Why this exists: the gate is fail-closed production infrastructure that had
-/// never emitted a finding until this task. Without it, backing a misfire out
-/// means reinstalling an older binary or unsetting the hook command entirely.
-/// Mirrors the house `REIFY_MAIN_GATE_BYPASS` / `REIFY_STASH_GUARD_BYPASS`
-/// convention. Default is ARMED.
-///
-/// # Two limits to know BEFORE relying on it
-///
-/// 1. It is not cheaper than the outage it prevents. The value is read from
-///    the hook subprocess's environment, which it inherits from fused-memory
-///    (`create_subprocess_exec`, no `env=` kwarg), so setting it means editing
-///    `~/.config/systemd/user/fused-memory.service` and restarting
-///    fused-memory — the same red-tier restart. It has to be decided before
-///    exposure, not reached for mid-incident.
-/// 2. On the LIVE hook path it makes the gate silent, not advisory.
-///    dark-factory's `pre_done_hook.py` launches with `stdout=PIPE,
-///    stderr=PIPE` and surfaces the captured stderr only on a NON-zero exit;
-///    warn-only exits 0 by construction, so the `[warn-only]` line is captured
-///    and discarded. An observational soak has to run this binary out-of-band.
-///    Rollout sequence: `docs/architecture-audit/f-infra-design.md` §11.1.4.
-///
-/// Deliberately scoped to THIS finding only. It must not widen into a general
-/// P5 mute: no sweep finding and no pre-existing High path in [`check_one`]
-/// consults it.
-fn pre_done_refusal_severity() -> Severity {
-    if std::env::var("REIFY_AUDIT_PREDONE_WARN_ONLY").is_ok_and(|v| v == "1") {
-        Severity::Low
-    } else {
-        Severity::High
-    }
-}
 
 /// Per-task corroboration. Returns `Some(Finding)` if the task is
 /// phantom-done, `None` if the provenance corroborates cleanly.
