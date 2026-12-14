@@ -1260,3 +1260,23 @@ fn compute_rename_cross_file_rejects_invalid_new_names() {
         );
     }
 }
+
+// --- task #9325: a declaration name inside a comment is no reference ---
+
+#[test]
+fn cross_file_producers_refuse_a_declaration_name_inside_a_comment() {
+    let source = "structure Bolt {\n    param d : Length = 1mm // mentions Bolt here\n}";
+    let parsed = parse_one_clean(source, "test");
+    let in_comment = crate::test_fixtures::word_occurrences(source, "Bolt")[1];
+    let pos = offset_to_position(source, in_comment as u32);
+    let uri = Url::parse("file:///test.ri").unwrap();
+    let no_import = |_: &str| -> Option<(Url, String)> { None };
+    assert_eq!(
+        prepare_rename_cross_file(source, &parsed, &uri, pos, &no_import),
+        None
+    );
+    assert_eq!(
+        compute_references_cross_file(source, &parsed, &uri, pos, true, &[], &no_import),
+        None
+    );
+}

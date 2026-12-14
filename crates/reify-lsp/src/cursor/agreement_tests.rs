@@ -36,6 +36,8 @@ struct Row {
     class: Class,
     /// Where go-to-definition lands, if anywhere.
     goto: Option<Site>,
+    /// The reference set (declaration included), ascending, if any.
+    refs: Option<&'static [Site]>,
 }
 
 const MEMBER_SOURCE: &str = "\
@@ -83,6 +85,7 @@ const ROWS: &[Row] = &[
             delta: 0,
             len: "param diameter : Length = 8mm".len(),
         }),
+        refs: None,
     },
     Row {
         label: "incomplete named argument `Bolt(length: `",
@@ -94,6 +97,7 @@ const ROWS: &[Row] = &[
         },
         class: Class::None,
         goto: None,
+        refs: None,
     },
     Row {
         label: "lambda param shadowing a top-level fn",
@@ -109,6 +113,18 @@ const ROWS: &[Row] = &[
             delta: 1,
             len: 4,
         }),
+        refs: Some(&[
+            Site {
+                marker: "|area|",
+                delta: 1,
+                len: 4,
+            },
+            Site {
+                marker: "| area",
+                delta: 2,
+                len: 4,
+            },
+        ]),
     },
     Row {
         label: "declaration name inside a comment",
@@ -120,6 +136,7 @@ const ROWS: &[Row] = &[
         },
         class: Class::Comment,
         goto: None,
+        refs: None,
     },
     Row {
         label: "declaration name inside a string literal",
@@ -131,6 +148,7 @@ const ROWS: &[Row] = &[
         },
         class: Class::String,
         goto: None,
+        refs: None,
     },
 ];
 
@@ -248,5 +266,63 @@ fn hover_agrees_with_the_cursor_target() {
                 assert_eq!(markdown, None, "{}", row.label);
             }
         }
+    }
+}
+
+/// The byte ranges of `locations` in `source`, ascending.
+fn offsets_of(
+    source: &str,
+    ranges: impl Iterator<Item = tower_lsp::lsp_types::Range>,
+) -> Vec<(usize, usize)> {
+    let mut offsets: Vec<(usize, usize)> = ranges
+        .map(|range| {
+            (
+                position_to_offset(source, range.start),
+                position_to_offset(source, range.end),
+            )
+        })
+        .collect();
+    offsets.sort_unstable();
+    offsets
+}
+
+#[test]
+fn references_agree_with_the_cursor_target() {
+    for row in ROWS {
+        let parsed = row.parse();
+        let position = offset_to_position(row.source, row.offset() as u32);
+        let expected = row.refs.map(|sites| {
+            sites
+                .iter()
+                .map(|site| site.range(row.source))
+                .collect::<Vec<_>>()
+        });
+
+        let single = crate::references::collect_references(row.source, &parsed, position, true)
+            .map(|set| {
+                set.references
+                    .iter()
+                    .map(|span| (span.start as usize, span.end as usize))
+                    .collect::<Vec<_>>()
+            });
+        assert_eq!(single, expected, "{}: single-file references", row.label);
+
+        let no_import = |_: &str| -> Option<(tower_lsp::lsp_types::Url, String)> { None };
+        let cross = crate::references::compute_references_cross_file(
+            row.source,
+            &parsed,
+            &test_uri(),
+            position,
+            true,
+            &[],
+            &no_import,
+        )
+        .map(|locations| offsets_of(row.source, locations.into_iter().map(|l| l.range)));
+        assert_eq!(cross, expected, "{}: cross-file references", row.label);
+
+        let highlights =
+            crate::references::compute_document_highlights(row.source, &parsed, position)
+                .map(|highlights| offsets_of(row.source, highlights.into_iter().map(|h| h.range)));
+        assert_eq!(highlights, expected, "{}: document highlights", row.label);
     }
 }

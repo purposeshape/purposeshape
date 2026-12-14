@@ -1455,3 +1455,64 @@ structure S {
         "the guard of each port form is a use of `armed`"
     );
 }
+
+// --- task #9325: references follow the cursor's binding model ---
+
+/// The reference set (declaration included) at the `nth` whole-word
+/// occurrence of `word` in the parse-clean `source`.
+fn refs_at_word(source: &str, word: &str, nth: usize) -> Option<ReferenceSet> {
+    let parsed = reify_compiler::parse_with_stdlib(source, ModulePath::single("test"));
+    assert!(
+        parsed.errors.is_empty(),
+        "fixture must parse clean: {:?}",
+        parsed.errors
+    );
+    let at = crate::test_fixtures::word_occurrences(source, word)[nth];
+    collect_references(source, &parsed, offset_to_position(source, at as u32), true)
+}
+
+/// The name-token spans of the whole-word occurrences `nths` of `word`.
+fn word_spans(source: &str, word: &str, nths: &[usize]) -> Vec<SourceSpan> {
+    let all = crate::test_fixtures::word_occurrences(source, word);
+    nths.iter()
+        .map(|&n| SourceSpan::new(all[n] as u32, (all[n] + word.len()) as u32))
+        .collect()
+}
+
+#[test]
+fn references_on_a_fn_param_use_are_the_param_and_its_uses() {
+    // #7607 case 1: inside `f`, `area` is f's parameter, not `fn area`.
+    let source = "fn f(area: Length) -> Length { area }\nfn area(x: Length) -> Length { x }";
+    let set = refs_at_word(source, "area", 1).expect("f's body `area` has references");
+    assert_eq!(set.kind, RefSymbolKind::FnParam);
+    assert_eq!(set.declaration, SourceSpan::new(5, 9));
+    assert_eq!(set.references, word_spans(source, "area", &[0, 1]));
+}
+
+#[test]
+fn references_on_a_quantifier_variable_are_its_predicate_uses_only() {
+    let source =
+        "structure S {\n    param x : Real = 0\n    constraint forall x in [x, 2]: x > 0\n}";
+    let variable = refs_at_word(source, "x", 3).expect("the predicate `x` has references");
+    assert_eq!(variable.kind, RefSymbolKind::QuantifierVar);
+    assert_eq!(variable.references, word_spans(source, "x", &[1, 3]));
+    let param = refs_at_word(source, "x", 0).expect("the param `x` has references");
+    assert_eq!(param.kind, RefSymbolKind::Param);
+    assert_eq!(
+        param.references,
+        word_spans(source, "x", &[0, 2]),
+        "the collection is outside the variable's region; the predicate is inside it"
+    );
+}
+
+#[test]
+fn references_on_an_entity_param_exclude_a_shadowing_lambda_body() {
+    let source = "structure S {\n    param x : Real = 1\n    let f = |x| x * 2\n    let y = x\n}";
+    let param = refs_at_word(source, "x", 0).expect("the param `x` has references");
+    assert_eq!(param.kind, RefSymbolKind::Param);
+    assert_eq!(
+        param.references,
+        word_spans(source, "x", &[0, 3]),
+        "the lambda body's `x` is the lambda parameter, not the entity param"
+    );
+}
