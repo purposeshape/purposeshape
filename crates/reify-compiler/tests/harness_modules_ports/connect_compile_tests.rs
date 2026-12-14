@@ -3057,3 +3057,71 @@ fn compile_connect_endpoint_rooted_at_an_undeclared_name_is_an_undefined_port() 
         );
     }
 }
+
+const LIST_VENTS: &str = "sub vents : List<Vent>\n    constraint vents.count == 2";
+const KEYED_VENTS: &str = "sub vents : Keyed<Vent> {\n        \"a\" => { area = 5mm }\n    }";
+
+/// #7659's fixture: `S` holding `vents` as `vents_decl` declares it, a plain
+/// `sub hub = Hub()`, and `asm_lines`.
+fn whole_collection_source(vents_decl: &str, asm_lines: &str) -> String {
+    format!(
+        r#"
+trait Flow {{}}
+structure def Vent {{
+    param area : Length = 1mm
+    port outlet : out Flow {{}}
+}}
+structure def Hub {{ port feed : in Flow {{}} }}
+structure def S {{
+    {vents_decl}
+    sub hub = Hub()
+    {asm_lines}
+}}
+"#
+    )
+}
+
+/// `vents.outlet` on a List or Keyed sub names N occurrences' ports at once, so
+/// it names no single port: one coded refusal sending the author to the
+/// per-element `forall` form, and no connection or `connect_compat_*` literal,
+/// which is the phantom Satisfied #7659 measured. Indexing one element,
+/// writing the suggested `forall`, and dotting a plain sub all stay clean.
+#[test]
+fn compile_connect_endpoint_naming_a_whole_collection_is_refused() {
+    for vents_decl in [LIST_VENTS, KEYED_VENTS] {
+        let module = compile_source(&whole_collection_source(
+            vents_decl,
+            "connect vents.outlet -> hub.feed",
+        ));
+        let errors = reify_test_support::errors_only(&module);
+        assert_eq!(errors.len(), 1, "`{vents_decl}`: got {errors:?}");
+        assert_eq!(
+            errors[0].code,
+            Some(DiagnosticCode::ConnectEndpointNotAnOccurrence)
+        );
+        for expected in ["'vents.outlet'", "forall v in vents", "v.outlet"] {
+            assert!(
+                errors[0].message.contains(expected),
+                "`{vents_decl}`: the refusal should name {expected}, got: {}",
+                errors[0].message
+            );
+        }
+        let s = template_named(&module, "S");
+        assert!(s.connections.is_empty(), "`{vents_decl}`");
+        assert_eq!(connect_compat_literals(s), Vec::<bool>::new());
+    }
+
+    let one_occurrence = [
+        (LIST_VENTS, "connect vents[0].outlet -> hub.feed"),
+        (LIST_VENTS, "forall v in vents: connect v.outlet -> hub.feed"),
+        (
+            LIST_VENTS,
+            "sub one = Vent()\n    connect one.outlet -> hub.feed",
+        ),
+    ];
+    for (vents_decl, asm_lines) in one_occurrence {
+        let module = compile_source(&whole_collection_source(vents_decl, asm_lines));
+        let errors = reify_test_support::errors_only(&module);
+        assert!(errors.is_empty(), "`{asm_lines}`: got {errors:?}");
+    }
+}
