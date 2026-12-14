@@ -1,6 +1,12 @@
 # Instances on the core: capability manifest
 
-**PRD:** `docs/prds/instances-on-the-core.md`. Written when the PRD was decomposed, on 2026-11-26, into tasks #10634 to #10666; each leaf's task id follows its label. This file is generated from its twin, `docs/prds/instances-on-the-core.capability-manifest.yaml`, which the scheduler reads; change the twin and generate this file again, never this file alone. The leaf whose completion delivers the PRD's goal is φ, the integration gate.
+**Status:** SHIPPED. All decomposition leaves of the PRD have landed — α #10634, β #10635, χ #10636, γ₁ #10637, γ₂ #10638, γ₃ #10639, ζ₁ #10640, ζ₂ #10641, δ₁ #10642, δ₂ #10643, ε₁ #10644, ε₂ #10645, η #10646, θ₁ #10647, θ₂ #10648, ι #10649, κ₁ #10650, κ₂ #10651, κ₃ #10652, λ #10653, μ₀ #10654, μ₁ #10655, μ₂ #10656, ν #10657, ξ #10658, ο #10659, π #10660, ρ #10661, σ #10662, τ #10663, υ #10664, φ #10665. The closing leaf is ω #10666. Shipped-status recorded 2026-12-14.
+
+**The body below is the AS-AUTHORED design record.** The evidence pointers, their resolution at main `4f334348e2` on 2026-11-26, the statuses of the core tasks read on that day and the counts of entries each word releases are dated pre-implementation measurements, retained as provenance for how the decomposition was bound to evidence; they are not current statements of fact. For the entries and their built words the maintained copy is the corpus tree `crates/reify-eval-instances/tests/corpus/`.
+
+**Live and as-authored.** LIVE, and maintained: this capability manifest as a statement of which capability each leaf delivered (with its `.yaml` sidecar), the corpus tree `crates/reify-eval-instances/tests/corpus/` and `docs/instance-kinds-design.md`; the PRD's header names the PRD sections that stay live. AS-AUTHORED: the dated evidence statements in the sections below, and the frozen catalogue `docs/prds/instances-on-the-core.corpus.md`.
+
+**PRD:** `docs/prds/instances-on-the-core.md`. Written when the PRD was decomposed, on 2026-11-26, into tasks #10634 to #10666; each leaf's task id follows its label. This file is generated from its twin, `docs/prds/instances-on-the-core.capability-manifest.yaml`, which the scheduler reads; change the twin and generate this file again, never this file alone. The three-part header above (status, as-authored paragraph, live and as-authored map) is not generated from the twin; keep it when regenerating the body. The leaf whose completion delivers the PRD's goal is φ, the integration gate.
 
 ## What this manifest is
 
