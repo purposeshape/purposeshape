@@ -5418,6 +5418,9 @@ pub enum DiagnosticCode {
     /// collection (`vents.outlet`) and the remedy is a per-element `connect`.
     /// The connect is refused, so no connection is compiled for it.
     ///
+    /// The second output, `reify-eval-source`, refuses the same shape (a
+    /// collection with no element) as `ConnectEndNotAPort`.
+    ///
     /// PRD-prose mnemonic: `E_ConnectEndpointNotAnOccurrence` (severity
     /// convention: `E_*` → Error).
     ConnectEndpointNotAnOccurrence,
