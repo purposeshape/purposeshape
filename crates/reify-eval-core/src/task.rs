@@ -13,11 +13,11 @@ use crate::declaration::Declaration;
 use crate::declared_children::{ChildDeclarations, DeclaredChildren, RunDeclarers};
 use crate::dependence::Dependence;
 use crate::erased_kind::{Body, ErasedKind};
-use crate::index::{Declared, Index, LastAnswer, NodeKey, Place, Reads, StateId};
+use crate::index::{Declared, Index, LastAnswer, LastResult, NodeKey, Place, Reads, StateId};
 use crate::job::Product;
 use crate::key::{Chain, Key};
 use crate::mailbox::{Mailbox, Posted, Reply};
-use crate::outcome::{Erased, Outcome};
+use crate::outcome::Erased;
 use crate::previous::KeptState;
 use crate::produced::Produced;
 use crate::record::Answers;
@@ -47,19 +47,8 @@ pub(crate) struct Finished {
     /// Whether its body asked what it was given from last time and was
     /// given something (contract 5.7).
     pub used_previous: bool,
-    /// Last time's answer at its path, where its run was given it.
+    /// Last time's answer at its path, where its run was handed it.
     pub last: Option<LastResult>,
-}
-
-/// Last time's answer at a run's path, as the run was given it: its
-/// outcome, which the run may return again; the content that answer had,
-/// which a result returning it keeps; and the state kept beside it, which
-/// stays beside a result returning it where the run kept none (contract
-/// 5.6, 5.7, as ruled, esc-10572-4).
-pub(crate) struct LastResult {
-    pub outcome: Outcome<Erased>,
-    pub content: Content,
-    pub state: Option<KeptState>,
 }
 
 pub(crate) struct Task {
@@ -118,12 +107,8 @@ impl Task {
             run_declarers,
         } = declared;
         let last_reads = previous.as_ref().map(|last| read_contents(&last.reads));
-        let last = previous.as_ref().map(|last| LastResult {
-            outcome: last.given.outcome.clone(),
-            content: last.content,
-            state: last.given.state.clone(),
-        });
-        let mailbox = Arc::new(Mailbox::new(previous.map(|last| last.given)));
+        let last = previous.map(|last| last.result);
+        let mailbox = Arc::new(Mailbox::new(last.as_ref().map(|last| last.given.clone())));
         let cancel = Cancel::default();
         let body = kind.start(Cx::new(Arc::clone(&mailbox), cancel.clone()));
         Self {

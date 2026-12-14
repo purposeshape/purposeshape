@@ -9,7 +9,7 @@ use crate::dependence::Dependence;
 use crate::erased_kind::ErasedKind;
 use crate::event::{ClaimFailure, RequestId};
 use crate::hash::Hash128;
-use crate::index::{Entry, Indexes, NodeKey, Views};
+use crate::index::{Entry, Indexes, LastResult, NodeKey, Views};
 use crate::kinds::Kinds;
 use crate::limits::Limits;
 use crate::nonce::Nonces;
@@ -19,7 +19,7 @@ use crate::previous::{self, KeptState};
 use crate::produced::Claim;
 use crate::requests::Requests;
 use crate::store::{Store, StoredResult};
-use crate::task::{Finished, LastResult};
+use crate::task::Finished;
 use crate::waits::Waits;
 
 /// Where a finished body's node is: its path, among the core's paths, in
@@ -166,8 +166,8 @@ fn content_and_state(
     nonces: &mut Nonces,
 ) -> (Content, Option<KeptState>) {
     match last {
-        Some(last) if previous::returned_again(outcome, &last.outcome) => {
-            (last.content, kept.or_else(|| last.state.clone()))
+        Some(last) if previous::returned_again(outcome, &last.given.outcome) => {
+            (last.content, kept.or_else(|| last.given.state.clone()))
         }
         _ => (
             Content::of_produced(outcome, kind, key, nonces.unique(claim)),

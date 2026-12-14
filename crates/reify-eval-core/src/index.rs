@@ -846,13 +846,20 @@ impl Last {
     }
 }
 
-/// What a run is given from the last final answer at its path (contract
-/// 5.7): its outcome and the state kept beside it; and that answer's
-/// content, which a result returning it again keeps (contract 5.6), and
-/// what it read in its own state.
-pub(crate) struct LastAnswer {
+/// What a run is handed from the last final answer at its path (contract
+/// 5.6, 5.7, as ruled, esc-10572-4): its outcome and the state kept beside
+/// it, which its body is given and which stays beside a result returning
+/// it again where the run kept none; and that answer's content, which such
+/// a result keeps.
+pub(crate) struct LastResult {
     pub given: Given,
     pub content: Content,
+}
+
+/// The last final answer at a run's path (contract 5.7): what the run is
+/// handed, and what that answer read in its own state.
+pub(crate) struct LastAnswer {
+    pub result: LastResult,
     pub reads: Reads,
 }
 
@@ -1037,8 +1044,10 @@ impl Indexes {
         }
         let last = self.last.get(&key.path)?;
         Some(LastAnswer {
-            given: last.pointer.given()?,
-            content: last.content,
+            result: LastResult {
+                given: last.pointer.given()?,
+                content: last.content,
+            },
             reads: Arc::clone(&last.reads),
         })
     }
