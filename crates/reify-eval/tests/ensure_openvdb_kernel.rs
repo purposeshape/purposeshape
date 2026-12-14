@@ -8,11 +8,9 @@
 //!
 //! ## Test structure
 //!
-//! - `#[cfg(has_openvdb)]` — real assertion: baseline has no OpenVDB, one
-//!   call adds it and returns `true`, `default_kernel_name` is unchanged
-//!   (OCCT, not "openvdb"), a second call is idempotent.
-//! - `#[cfg(not(has_openvdb))]` — skip-stub: `ensure_openvdb_kernel` returns
-//!   `false` (registry lacks "openvdb" when the adapter is absent).
+//! `#[cfg(has_openvdb)]` — baseline has no OpenVDB, one call adds it and
+//! returns `true`, `default_kernel_name` is unchanged (OCCT, not "openvdb"),
+//! a second call is idempotent.
 
 // Anchor: ensure the linker passes the reify_kernel_openvdb rlib unconditionally
 // so the `inventory::submit!` registration fires at binary startup.
@@ -105,28 +103,3 @@ fn ensure_openvdb_kernel_adds_openvdb_and_leaves_default_unchanged() {
     );
 }
 
-/// `cfg(not(has_openvdb))`: skip-stub.
-///
-/// When the OpenVDB adapter is absent (no `has_openvdb` cfg), the registry
-/// does not contain "openvdb" → `ensure_openvdb_kernel` returns `false`
-/// (graceful C1/D5 degradation).
-#[cfg(not(has_openvdb))]
-#[test]
-fn ensure_openvdb_kernel_returns_false_without_openvdb() {
-    use reify_constraints::SimpleConstraintChecker;
-
-    eprintln!(
-        "skipping ensure_openvdb_kernel positive assertions: \
-         has_openvdb cfg not set — stub-mode build; \
-         ensure_openvdb_kernel() must return false (C1/D5 degradation)"
-    );
-
-    let checker = SimpleConstraintChecker;
-    let mut engine = reify_eval::Engine::with_registered_kernel(reify_eval::SolverPosture::SolverFree, Box::new(checker));
-    let result = engine.ensure_openvdb_kernel();
-    assert!(
-        !result,
-        "stub mode: ensure_openvdb_kernel() must return `false` when the \
-         OpenVDB adapter is absent from the registry (C1/D5 graceful degradation)"
-    );
-}

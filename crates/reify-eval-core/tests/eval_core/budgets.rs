@@ -70,8 +70,12 @@ fn shared_exponential_tree_ends_by_paths_budget_not_node_budget() {
     assert_eq!(core.counters().paths_resolved(), 10_000);
     assert_eq!(
         core.counters().body_runs(Fold::ID),
-        41,
-        "one fold per level of the leftmost descent; every other is found by content"
+        13,
+        "the leftmost descent is made by lookups following the request each fold above \
+         has in flight (contract 10), so no fold runs on the way down; folds then run \
+         bottom up, one per level, as the lookup there misses, each reading its right \
+         sum, which is found by content through a subtree twice as large as the last; \
+         the paths run out after the 13 deepest levels"
     );
     for kind in [Cell::ID, Guard::ID, Positive::ID] {
         let runs = core.counters().body_runs(kind);

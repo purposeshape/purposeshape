@@ -19,8 +19,7 @@ pub mod as_printed_material;
 pub mod as_printed_material_r0;
 /// Task 4092: pure boundary-condition resolution helpers bridging a typed
 /// predicate topology selector and the realized tet mesh's per-node
-/// `BoundaryAssociation` (`resolve_selector_faces` / `build_face_anchors` /
-/// `boundary_node_set`).
+/// `BoundaryAssociation` (`build_face_anchors` / `boundary_node_set`).
 pub mod bc_resolve;
 pub mod buckling;
 /// Task 4654 (R3a): carried-topology bundle for result values — the kernel-free
@@ -41,9 +40,14 @@ pub mod fea_diagnostics;
 pub mod form_find;
 /// Task 9219: the LoadCase sweep shared by the multi-case trampolines.
 mod load_cases;
+/// Task 8690 (S15 ε): the one `ElasticResult` builder and its strict inverse.
+pub(crate) mod elastic_result;
 /// Task 8693 (S15 ζ): the one `ModalResult` / `Mode` builder pair.
 pub(crate) mod modal_result;
 pub mod multi_case;
+/// Task 7189: coordinate-addressed `PointSupport` targets and their
+/// resolution to FE nodes on the mesh a static or modal solve runs on.
+pub(crate) mod point_support;
 pub mod shell_solve;
 /// Task 8674 (S15 α): the decode of a compute trampoline's stdlib inputs, and
 /// the one point where a decode error becomes a `Failed` outcome.
@@ -210,7 +214,7 @@ pub(crate) fn sampled_rotation_field(sf: SampledField) -> Value {
 /// Derive the `rotation` [`SampledField`] from the `curl` one: ω = ∇×u / 2.
 ///
 /// Halves every `data` entry onto a `"rotation"` field on curl's grid (see
-/// [`sampled_field_on_grid_of`]), so the rotation channel shares the curl
+/// [`SampledField::with_data`]), so the rotation channel shares the curl
 /// channel's Regular3D grid exactly — no extra BVH resample pass, and
 /// bit-identical node coordinates.
 ///
@@ -223,18 +227,14 @@ pub(crate) fn sampled_rotation_field(sf: SampledField) -> Value {
 ///
 /// `rotation` carries no information beyond `curl`, so every path that wraps
 /// a curl slab derives it here — the live tet solve and
-/// `value_from_elastic_result`'s persistent-cache reconstruction — and it is
+/// `elastic_result_parts_from_persisted`'s persistent-cache reconstruction — and it is
 /// never written to the compute-contract `ElasticResult`. Persisting it would
 /// store a second copy of the curl data that could disagree with the first.
 /// As a consequence, cache entries written before the channel existed still
 /// reconstruct with a correct `.rotation`. [`shear_angles_sf_from_gradient`]
 /// follows the same rule.
 pub(crate) fn rotation_sf_from_curl(curl_sf: &SampledField) -> SampledField {
-    sampled_field_on_grid_of(
-        curl_sf,
-        "rotation",
-        curl_sf.data.iter().map(|c| c / 2.0).collect(),
-    )
+    curl_sf.with_data("rotation", curl_sf.data.iter().map(|c| c / 2.0).collect())
 }
 
 /// Derive the `shear_angles` [`SampledField`] from the stride-9 row-major
@@ -242,7 +242,7 @@ pub(crate) fn rotation_sf_from_curl(curl_sf: &SampledField) -> SampledField {
 /// (γ_yz, γ_zx, γ_xy) with γ_ij = g_ij + g_ji = 2·ε_ij.
 ///
 /// A linear projection of each node's ∇u, so it lands on gradient's grid (see
-/// [`sampled_field_on_grid_of`]) with no extra BVH pass. Derived at wrap time
+/// [`SampledField::with_data`]) with no extra BVH pass. Derived at wrap time
 /// and persisted nowhere, for the same reason as [`rotation_sf_from_curl`].
 ///
 /// `None` when `grad_sf.data` is not stride-9: the slab may come from a decoded
@@ -257,26 +257,7 @@ pub(crate) fn shear_angles_sf_from_gradient(grad_sf: &SampledField) -> Option<Sa
         .chunks_exact(9)
         .flat_map(|g| [g[5] + g[7], g[6] + g[2], g[1] + g[3]])
         .collect();
-    Some(sampled_field_on_grid_of(grad_sf, "shear_angles", shears))
-}
-
-/// A new `data` payload named `name` on `source`'s grid: every grid-metadata
-/// field is carried through verbatim, without cloning `source.data`.
-///
-/// The one constructor behind every wrap-time derived channel. The exhaustive
-/// struct literal makes a new [`SampledField`] field a compile error here.
-fn sampled_field_on_grid_of(source: &SampledField, name: &str, data: Vec<f64>) -> SampledField {
-    SampledField {
-        name: name.to_string(),
-        kind: source.kind,
-        bounds_min: source.bounds_min.clone(),
-        bounds_max: source.bounds_max.clone(),
-        spacing: source.spacing.clone(),
-        axis_grids: source.axis_grids.clone(),
-        interpolation: source.interpolation,
-        data,
-        oob_emitted: std::sync::atomic::AtomicBool::new(false),
-    }
+    Some(grad_sf.with_data("shear_angles", shears))
 }
 
 /// Wrap a [`SampledField`] as a `shear_angles` `Value::Field`.

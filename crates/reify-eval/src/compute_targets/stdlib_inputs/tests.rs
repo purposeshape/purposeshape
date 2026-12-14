@@ -347,6 +347,109 @@ fn an_undef_vec3_or_component_is_unresolved() {
     }
 }
 
+// ── the point reader ─────────────────────────────────────────────────────
+
+fn point_at(components: Vec<Value>) -> Result<[f64; 3], InputDecodeError> {
+    read_point3(
+        &Value::Point(components),
+        "PointSupport",
+        Some("at"),
+        &length_spec(),
+    )
+}
+
+/// `result` is a `WrongShape` at `PointSupport.at`; returns what it expected.
+fn point_wrong_shape(result: Result<[f64; 3], InputDecodeError>) -> &'static str {
+    match result {
+        Err(InputDecodeError {
+            input: "PointSupport",
+            field: Some("at"),
+            failure: DecodeFailure::WrongShape { expected, .. },
+        }) => expected,
+        other => panic!("expected WrongShape at PointSupport.at, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_point3_reads_exactly_three_length_components_of_a_point() {
+    let length = |m| scalar(m, DimensionVector::LENGTH);
+    assert_eq!(
+        point_at(vec![length(0.01), length(-0.02), length(0.005)]),
+        Ok([0.01, -0.02, 0.005])
+    );
+}
+
+#[test]
+fn an_undef_point3_is_unresolved() {
+    assert_eq!(
+        read_point3(&Value::Undef, "PointSupport", Some("at"), &length_spec()),
+        Err(InputDecodeError::new(
+            "PointSupport",
+            Some("at"),
+            DecodeFailure::Unresolved,
+        ))
+    );
+}
+
+#[test]
+fn a_vector_or_list_is_not_a_point3() {
+    let components = vec![
+        scalar(0.0, DimensionVector::LENGTH),
+        scalar(0.0, DimensionVector::LENGTH),
+        scalar(0.0, DimensionVector::LENGTH),
+    ];
+    for value in [Value::Vector(components.clone()), Value::List(components)] {
+        assert_eq!(
+            point_wrong_shape(read_point3(
+                &value,
+                "PointSupport",
+                Some("at"),
+                &length_spec(),
+            )),
+            "Point3",
+            "{value:?}"
+        );
+    }
+}
+
+#[test]
+fn a_point_of_the_wrong_arity_is_a_wrong_shape() {
+    let length = |m| scalar(m, DimensionVector::LENGTH);
+    for components in [
+        vec![length(0.0), length(0.0)],
+        vec![length(0.0), length(0.0), length(0.0), length(0.0)],
+    ] {
+        assert_eq!(point_wrong_shape(point_at(components)), "Point3");
+    }
+}
+
+#[test]
+fn a_non_finite_point3_component_is_a_wrong_shape() {
+    for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        let components = vec![
+            scalar(0.0, DimensionVector::LENGTH),
+            scalar(0.0, DimensionVector::LENGTH),
+            scalar(bad, DimensionVector::LENGTH),
+        ];
+        assert_eq!(
+            point_wrong_shape(point_at(components)),
+            "a finite number",
+            "{bad}"
+        );
+    }
+}
+
+#[test]
+fn a_wrong_dimension_point3_component_is_rejected() {
+    let err = point_at(vec![
+        scalar(0.0, DimensionVector::LENGTH),
+        scalar(0.0, DimensionVector::FORCE),
+        scalar(0.0, DimensionVector::LENGTH),
+    ])
+    .expect_err("a Force component is refused at a Length point");
+    assert_rejected_at(&err, "PointSupport.at", "Length");
+}
+
 #[test]
 fn a_list_reads_every_entry_through_the_spec() {
     let times = Value::List(vec![

@@ -1,9 +1,8 @@
 //! CXX bridge to the OpenVDB C++ wrapper.
 //!
-//! Gated on `cfg(has_openvdb)` — only compiled when `/opt/reify-deps` (or an
-//! override via `OPENVDB_INCLUDE_DIR`/`OPENVDB_LIB_DIR`) is detected by
-//! `build.rs`. When the cfg is not set, the stub kernel in `kernel.rs` is the
-//! only `OpenVdbKernel` implementation, and this module is absent.
+//! `build.rs` locates `/opt/reify-deps` (or an override via
+//! `OPENVDB_INCLUDE_DIR` / `OPENVDB_LIB_DIR`) and fails the build when
+//! libopenvdb is missing.
 //!
 //! # Namespace
 //!

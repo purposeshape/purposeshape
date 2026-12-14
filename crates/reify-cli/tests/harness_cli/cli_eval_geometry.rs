@@ -448,8 +448,10 @@ fn eval_error_lines(stderr: &str) -> Vec<&str> {
 
 /// One failing geometry op prints exactly one `error:` line, in the bridge
 /// fault's user-visible text (task 9304; #5346 item 2 did not reproduce, so
-/// this is a characterization pin). Exit status is asserted unconditionally;
-/// the line assertions only when the OCCT kernel is compiled in.
+/// this is a characterization pin). The fault is a `KernelFailure`, whose
+/// Display carries the detail but never the bridge op. Exit status is asserted
+/// unconditionally; the line assertions only when the OCCT kernel is compiled
+/// in.
 #[test]
 fn eval_single_failing_geometry_op_prints_exactly_one_error_line() {
     let path = common::fixture_path("eval_single_geometry_failure.ri");
@@ -464,8 +466,8 @@ fn eval_single_failing_geometry_op_prints_exactly_one_error_line() {
         eprintln!("skipping error-line assertions: OCCT unavailable (stub-mode build)");
         return;
     }
-    let expected = "error: geometry error: geometry operation failed: \
-                    OCCT make_fillet_with_history: unexpected: BRepFilletAPI_MakeFillet failed";
+    let expected = "error: geometry error: geometry kernel operation failed: \
+                    unexpected: BRepFilletAPI_MakeFillet failed";
     assert_eq!(eval_error_lines(&stderr), [expected], "stderr: {stderr}");
 }
 
@@ -489,10 +491,10 @@ fn eval_two_failing_geometry_ops_print_one_error_line_each() {
     let mut lines = eval_error_lines(&stderr);
     lines.sort_unstable();
     let expected = [
-        "error: geometry error: geometry operation failed: \
-         OCCT make_chamfer_with_history: unexpected: BRepFilletAPI_MakeChamfer failed",
-        "error: geometry error: geometry operation failed: \
-         OCCT make_fillet_with_history: unexpected: BRepFilletAPI_MakeFillet failed",
+        "error: geometry error: geometry kernel operation failed: \
+         unexpected: BRepFilletAPI_MakeChamfer failed",
+        "error: geometry error: geometry kernel operation failed: \
+         unexpected: BRepFilletAPI_MakeFillet failed",
     ];
     assert_eq!(lines, expected, "stderr: {stderr}");
 }

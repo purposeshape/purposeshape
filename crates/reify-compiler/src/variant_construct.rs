@@ -40,8 +40,8 @@ use reify_core::{Diagnostic, DiagnosticCode, DiagnosticLabel, SourceSpan};
 use reify_ir::{CompiledExpr, CompiledExprKind, EnumDef, Value, VariantPayload};
 
 use crate::expr::make_poison_literal;
-use crate::type_compat::{enum_payload_compatible, type_compatible};
-use crate::type_resolution::substitute_type_params;
+use crate::type_compat::{enum_types_compatible, type_compatible};
+use crate::type_resolution::{nameable_enums, substitute_type_params};
 use crate::type_unification::{type_mentions_conflicted_param, unify};
 
 /// Resolve, field-check, and build a brace-form variant construction
@@ -59,8 +59,9 @@ pub(crate) fn compile_variant_construct(
     diagnostics: &mut Vec<Diagnostic>,
     expected_type: Option<&Type>,
 ) -> CompiledExpr {
-    // Resolve the enum that declares a variant named `variant_name`.
-    let resolved = enum_defs.iter().find_map(|e| {
+    // Resolve the enum that declares a variant named `variant_name`; spelling a
+    // variant is spelling its enum, so only the module's nameable enums count.
+    let resolved = nameable_enums(enum_defs).find_map(|e| {
         e.variants
             .iter()
             .find(|v| v.name == variant_name)
@@ -294,7 +295,7 @@ pub(crate) fn compile_variant_construct(
     // Recursive/applied-field tolerance (task γ #4031 step-8): a CONCRETE
     // substituted type that is enum-shaped (`Type::Enum(n)` or
     // `Type::Applied { name: n, .. }`) is additionally checked against
-    // [`enum_payload_compatible`], which accepts a supplied `Type::Enum(n)`
+    // [`enum_types_compatible`], which accepts a supplied `Type::Enum(n)`
     // of the SAME base name. This covers the pinned-recursive case (e.g. a
     // `Tree<Length>`-pinned `Node` field substitutes to concrete
     // `Type::Applied { "Tree", [Length] }`) where the supplied child's
@@ -321,7 +322,7 @@ pub(crate) fn compile_variant_construct(
                 continue;
             }
             if !type_compatible(&substituted, &value.result_type)
-                && !enum_payload_compatible(&substituted, &value.result_type, enum_defs)
+                && !enum_types_compatible(&substituted, &value.result_type, enum_defs)
             {
                 diagnostics.push(
                     Diagnostic::error(format!(

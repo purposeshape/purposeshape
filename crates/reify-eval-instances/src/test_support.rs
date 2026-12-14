@@ -1,6 +1,7 @@
 //! What this crate's unit tests share: a source compiled by the second
-//! output, and the kind contract's rule for `steps`, that a result's steps
-//! are exactly those `declares` gives a declaration for, each once.
+//! output, the sources the tests of more than one module compile, and the
+//! kind contract's rule for `steps`, that a result's steps are exactly those
+//! `declares` gives a declaration for, each once.
 
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -10,13 +11,36 @@ use reify_eval_core::{Kind, Step};
 use reify_eval_source::{Argument, DefinitionList, Member, MemberKind, Unit, compile_entry};
 
 use crate::step_map;
-use crate::written_arguments::WrittenArguments;
+use crate::written_arguments::{WrittenArguments, WrittenFor};
 use crate::written_braces::WrittenBraces;
+
+/// A definition with an unknown of its own, `t`, and subs that write
+/// `auto` for `len` in either form, a value for `len`, and a value for `t`.
+pub(crate) const UNKNOWNS: &str = "structure def Beam { param len : Length = 1mm  param t : Length \
+                                   = auto }\nstructure def Asm { sub a : Beam { len = auto }  sub \
+                                   b = Beam(len: auto)  sub c : Beam { len = 4mm }  sub d : Beam \
+                                   { t = 3mm } }\n";
 
 /// The definition list of `source`, compiled as an entry file.
 pub(crate) fn compiled(source: &str) -> DefinitionList {
     compile_entry(Path::new("/nonexistent/unit-test.ri"), source)
         .unwrap_or_else(|refusal| panic!("the second output lowers {source:?}: {refusal:?}"))
+        .definitions
+}
+
+/// The definition list of `entry`, compiled as the entry file `main.ri` of a
+/// fresh directory that holds each `(file name, source)` of `imported` beside
+/// it.
+pub(crate) fn compiled_with_imports(entry: &str, imported: &[(&str, &str)]) -> DefinitionList {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    for (file, source) in imported {
+        std::fs::write(dir.path().join(file), source)
+            .unwrap_or_else(|e| panic!("{file} written: {e}"));
+    }
+    let main = dir.path().join("main.ri");
+    std::fs::write(&main, entry).expect("main.ri written");
+    compile_entry(&main, entry)
+        .unwrap_or_else(|refusal| panic!("the second output lowers {entry:?}: {refusal:?}"))
         .definitions
 }
 
@@ -45,6 +69,11 @@ pub(crate) fn member_of<'d>(
         .unwrap_or_else(|| panic!("{definition} declares {member}"))
 }
 
+/// The sub `sub`, as what arguments are written for.
+pub(crate) fn written_for(sub: &str) -> WrittenFor {
+    WrittenFor::member(PathName::new(sub).expect("an identifier"), None)
+}
+
 /// What the sub `sub` of the entry definition `definition` writes for its
 /// instance, as the instance is given it: its arguments, and its braces
 /// where it is written with them.
@@ -60,7 +89,7 @@ pub(crate) fn written_by(
         table,
     });
     (
-        WrittenArguments::new(writer, member.arguments.clone()),
+        WrittenArguments::new(writer, written_for(sub), member.arguments.clone()),
         braces,
     )
 }
@@ -81,7 +110,7 @@ pub(crate) fn arguments_changed(
         .find(|argument| argument.parameter.as_str() == parameter)
         .unwrap_or_else(|| panic!("{definition}.{sub} writes {parameter}"));
     change(argument);
-    WrittenArguments::new(in_entry(definition), arguments)
+    WrittenArguments::new(in_entry(definition), written_for(sub), arguments)
 }
 
 /// The unit of the member `member` of the entry definition `definition`.

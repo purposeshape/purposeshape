@@ -10,13 +10,9 @@
 //! the same templated C++ helpers used by extrude / revolve are reused
 //! verbatim — sweep is single-parent like those ops.
 //!
-//! Mirrors the structure of `extrude_with_history_integration.rs`: gated
-//! on `OCCT_AVAILABLE` and `#![cfg(has_occt)]` so non-OCCT builds skip
-//! without linker errors.
+//! Mirrors the structure of `extrude_with_history_integration.rs`.
 
-#![cfg(has_occt)]
-
-use reify_kernel_occt::{OCCT_AVAILABLE, OcctKernelHandle};
+use reify_kernel_occt::OcctKernelHandle;
 use reify_ir::{GeometryHandleId, GeometryOp, GeometryQuery};
 
 /// 10×10mm rectangular face profile, expressed in SI metres.
@@ -67,10 +63,6 @@ fn make_straight_spine(kernel: &mut OcctKernelHandle) -> GeometryHandleId {
 /// until the FFI primitive + Rust handle method ship.
 #[test]
 fn sweep_with_history_reports_caps_and_swept_face_records() {
-    if !OCCT_AVAILABLE {
-        return;
-    }
-
     let mut kernel = OcctKernelHandle::spawn();
     let profile_id = make_rect_profile(&mut kernel);
     let spine_id = make_straight_spine(&mut kernel);

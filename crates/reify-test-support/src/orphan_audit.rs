@@ -20,14 +20,15 @@ fn build_audit_command(script: &Path, scope: &str, repo_root: &Path) -> Command 
 /// scope.
 ///
 /// [`run_orphan_audit`]'s `Option<serde_json::Value>` return collapses
-/// `ExcludedScope` and `EnvUnavailable` to `None`, so every existing call
-/// site's `let Some(..) else { return; }`/`else { return; }` shape keeps
-/// compiling and behaving identically.
+/// `ExcludedScope`, and `EnvUnavailable` unless [`REQUIRE_ORPHAN_AUDIT_VAR`] is
+/// set, to `None`, so every existing call site's
+/// `let Some(..) else { return; }`/`else { return; }` shape keeps compiling.
 ///
 /// Deliberately module-private rather than re-exported: as of task 5698 no
 /// caller needs to discriminate a legitimate skip from a hard failure — all
 /// 9 existing external call sites use [`run_orphan_audit`] and tolerate both
-/// as `None` — so this finer-grained outcome type stays private (reachable
+/// as `None` (`EnvUnavailable` only while [`REQUIRE_ORPHAN_AUDIT_VAR`] is
+/// unset) — so this finer-grained outcome type stays private (reachable
 /// from this module's own tests via `use super::*`) until a real external
 /// consumer appears. Promote it and `run_orphan_audit_detailed` back to
 /// `pub` at that point rather than speculatively ahead of one.
@@ -40,8 +41,8 @@ enum OrphanAudit {
     /// empty stdout. Carries the [`SkipNote`] [`run_orphan_audit`] prints.
     ExcludedScope(SkipNote),
     /// The environment cannot satisfy the script's prerequisites (missing
-    /// `python3`/`git`, the script itself absent, or `repo_root` not inside a
-    /// git work tree). Carries the [`SkipNote`] [`run_orphan_audit`] prints.
+    /// `python3`/`git`, or `repo_root` not inside a git work tree). Carries
+    /// the [`SkipNote`] [`run_orphan_audit`] prints.
     EnvUnavailable(SkipNote),
 }
 
@@ -50,6 +51,22 @@ enum OrphanAudit {
 /// process's stderr to such a skip matches the string this module actually
 /// produces, not a copy of it.
 pub const ORPHAN_AUDIT_SKIP_MARKER: &str = "skipping orphan audit";
+
+/// The environment variable that makes an environment skip a failure: when it
+/// is set (non-empty and not `0`), [`run_orphan_audit`] panics where it would
+/// otherwise skip because the environment cannot run the audit.
+/// `scripts/reify_verify/environment.py` exports it for every verify role.
+pub const REQUIRE_ORPHAN_AUDIT_VAR: &str = "REIFY_REQUIRE_ORPHAN_AUDIT";
+
+fn orphan_audit_required() -> bool {
+    required_from(std::env::var(REQUIRE_ORPHAN_AUDIT_VAR).ok().as_deref())
+}
+
+/// Whether a [`REQUIRE_ORPHAN_AUDIT_VAR`] value requires the audit: set,
+/// non-empty and not `0`.
+fn required_from(value: Option<&str>) -> bool {
+    value.is_some_and(|v| !v.is_empty() && v != "0")
+}
 
 /// Why [`run_orphan_audit`] declined to return an envelope for `scope`,
 /// rendered as the one stderr line it prints — so every skip, whichever
@@ -225,15 +242,13 @@ enum ChildRepoRootFailure {
 /// without touching the real repo or the real script location. Mirrors why
 /// [`build_audit_command`] was split out one layer down.
 fn run_orphan_audit_at(script: &Path, repo_root: &Path, scope: &str) -> OrphanAudit {
-    // Graceful skip: check the script itself exists. (Moved here from
-    // run_orphan_audit_detailed in task 5698 step 6 so this seam is
-    // self-contained when called directly with a script path that caller
-    // never probed — see missing_script_is_env_unavailable.)
+    // Hard failure, never a skip: see missing_script_panics_naming_the_path.
     if !script.exists() {
-        return OrphanAudit::EnvUnavailable(SkipNote::new(
-            scope,
-            format!("scripts/audit-orphan-producers.sh not found at {script:?}"),
-        ));
+        panic!(
+            "scripts/audit-orphan-producers.sh not found at {script:?} for scope {scope:?}. \
+             The script is tracked in the repo, so its absence means it was moved or \
+             renamed or the repo root resolved wrongly — never an environment condition."
+        );
     }
 
     // Repo-root premise probe (task 5698 step 6): assert that a child spawned
@@ -338,22 +353,46 @@ fn run_orphan_audit_at(script: &Path, repo_root: &Path, scope: &str) -> OrphanAu
 ///
 /// A thin `Option`-collapsing wrapper over the private `run_orphan_audit_detailed`,
 /// kept with this exact signature so every existing call site's
-/// `else { return; }`/`let Some(..) else` shape keeps compiling and behaving
-/// identically. `run_orphan_audit_detailed` and the `OrphanAudit` enum it
+/// `else { return; }`/`let Some(..) else` shape keeps compiling; which outcomes
+/// collapse is the skip policy below. `run_orphan_audit_detailed` and the `OrphanAudit` enum it
 /// returns are deliberately NOT part of this crate's public surface — see
 /// `OrphanAudit`'s own doc for why — so this is currently the only way
 /// external code can reach this functionality.
 ///
-/// Collapses both the excluded-scope and environment-unavailable outcomes to
-/// `None`, after printing the outcome's note, which always carries
-/// [`ORPHAN_AUDIT_SKIP_MARKER`], to stderr. Returns `Some(json)` on a
-/// well-formed envelope. Panics exactly when `run_orphan_audit_detailed`
-/// would panic: empty output for a scope that is NOT excluded, or a resolved
-/// repo root that disagrees with what the audit child itself would compute.
+/// Returns `Some(json)` on a well-formed envelope.
+///
+/// This is the one home of the skip policy every caller inherits:
+/// - an excluded scope prints its note, which always carries
+///   [`ORPHAN_AUDIT_SKIP_MARKER`], to stderr and returns `None` whether or not
+///   [`REQUIRE_ORPHAN_AUDIT_VAR`] is set — it is a legitimate outcome;
+/// - an environment that cannot run the audit does the same, unless
+///   [`REQUIRE_ORPHAN_AUDIT_VAR`] is set (non-empty and not `0`), as verify
+///   sets it: then the skip panics, naming the variable and carrying the note.
+///
+/// Otherwise panics exactly when `run_orphan_audit_detailed` would panic: a
+/// missing audit script, empty output for a scope that is NOT excluded, or a
+/// resolved repo root that disagrees with what the audit child itself would
+/// compute.
 pub fn run_orphan_audit(scope: &str) -> Option<serde_json::Value> {
-    match run_orphan_audit_detailed(scope) {
+    settle(run_orphan_audit_detailed(scope), orphan_audit_required())
+}
+
+/// [`run_orphan_audit`]'s skip policy over an already-computed `outcome`, with
+/// whether the audit is `required` passed in rather than read from the
+/// environment.
+fn settle(outcome: OrphanAudit, required: bool) -> Option<serde_json::Value> {
+    match outcome {
         OrphanAudit::Envelope(v) => Some(v),
-        OrphanAudit::ExcludedScope(note) | OrphanAudit::EnvUnavailable(note) => {
+        OrphanAudit::ExcludedScope(note) => {
+            eprintln!("{note}");
+            None
+        }
+        OrphanAudit::EnvUnavailable(note) if required => panic!(
+            "{REQUIRE_ORPHAN_AUDIT_VAR} is set, so the orphan audit must run, but the \
+             environment cannot run it: {note}. Install the missing tooling, or unset \
+             {REQUIRE_ORPHAN_AUDIT_VAR} outside the gate."
+        ),
+        OrphanAudit::EnvUnavailable(note) => {
             eprintln!("{note}");
             None
         }
@@ -361,22 +400,13 @@ pub fn run_orphan_audit(scope: &str) -> Option<serde_json::Value> {
 }
 
 /// [`run_orphan_audit`] over the wide `crates/reify-*/src` corpus, run once per
-/// test process and cached. Only that scope sees cross-crate callers.
-///
-/// `None` when the environment cannot run the audit, unless
-/// `REIFY_REQUIRE_ORPHAN_AUDIT` is set (non-empty, not `0`): then the skip is a
-/// panic.
+/// test process and cached. Only that scope sees cross-crate callers. The skip
+/// policy is [`run_orphan_audit`]'s.
 pub fn wide_orphan_audit() -> Option<&'static serde_json::Value> {
     static AUDIT: std::sync::OnceLock<Option<serde_json::Value>> = std::sync::OnceLock::new();
-    let audit = AUDIT.get_or_init(|| run_orphan_audit("crates/reify-*/src"));
-    let required = std::env::var("REIFY_REQUIRE_ORPHAN_AUDIT")
-        .is_ok_and(|flag| !flag.is_empty() && flag != "0");
-    assert!(
-        audit.is_some() || !required,
-        "REIFY_REQUIRE_ORPHAN_AUDIT is set but the orphan audit could not run \
-         (python3, git, or scripts/audit-orphan-producers.sh missing)."
-    );
-    audit.as_ref()
+    AUDIT
+        .get_or_init(|| run_orphan_audit("crates/reify-*/src"))
+        .as_ref()
 }
 
 /// Resolve the on-disk path to `scripts/audit-orphan-producers.sh` and the
@@ -423,7 +453,7 @@ fn resolve_script_and_root() -> (PathBuf, PathBuf) {
 ///
 /// Every REAL invocation of the audit goes through [`run_orphan_audit`],
 /// which wraps this same command with the graceful-skip protocol
-/// (`python3`/`git` presence, script-on-disk, `repo_root`-is-a-git-work-tree,
+/// (`python3`/`git` presence, `repo_root`-is-a-git-work-tree,
 /// `EXCLUDE_CRATES` membership), the repo-root premise probe, and the
 /// empty-stdout hard failure. Spawning this command directly buys none of
 /// those — it is for a caller that needs the command ITSELF, unexecuted, to
@@ -442,7 +472,6 @@ pub fn audit_command(scope: &str) -> Command {
 /// environment cannot satisfy the script's prerequisites:
 /// - `python3` is absent from `PATH`
 /// - `git` is absent from `PATH`
-/// - `scripts/audit-orphan-producers.sh` does not exist on disk
 /// - **As of task 5698**: the resolved `repo_root` is not inside a git work
 ///   tree at all (e.g. a source tarball with no `.git`) — genuinely
 ///   environmental, unlike the DIFFERENT-work-tree case below.
@@ -459,6 +488,9 @@ pub fn audit_command(scope: &str) -> Command {
 ///
 /// # Panics
 ///
+/// - When `scripts/audit-orphan-producers.sh` does not exist on disk. The
+///   script is tracked, so its absence is a move, a rename or a wrong root,
+///   never an environmental condition.
 /// - On a spawn error, or malformed JSON output — both always indicate a bug
 ///   in the audit script or its invocation, never an environmental
 ///   condition.
@@ -513,9 +545,9 @@ fn run_orphan_audit_detailed(scope: &str) -> OrphanAudit {
         Err(e) => panic!("unexpected error probing git: {e}"),
     }
 
-    // The script-existence check now lives in run_orphan_audit_at itself
-    // (task 5698 step 6), so that seam is self-contained when called
-    // directly — see missing_script_is_env_unavailable.
+    // The script-existence check lives in run_orphan_audit_at itself, so that
+    // seam is self-contained when called directly — see
+    // missing_script_panics_naming_the_path.
     run_orphan_audit_at(&script, &repo_root, scope)
 }
 
@@ -762,42 +794,31 @@ mod tests {
         );
     }
 
-    /// RED premise (task 5698 step 5): `run_orphan_audit_at` does not yet
-    /// check that `script` exists before spawning it — that check currently
-    /// lives only in [`run_orphan_audit_detailed`], one layer up. Calling the
-    /// seam directly with a nonexistent script hits the spawn's
-    /// `unwrap_or_else` panic ("failed to invoke") instead of gracefully
-    /// returning `EnvUnavailable`, so this test pins that the documented
-    /// graceful-skip protocol survives the move of that check down into the
-    /// seam (task 5698 step 6).
+    /// The audit script is tracked in the repo, so its absence is a moved or
+    /// renamed script or a wrongly resolved root — never an environment skip.
     #[test]
-    fn missing_script_is_env_unavailable() {
+    fn missing_script_panics_naming_the_path() {
         let (_script, repo_root) = resolve_script_and_root();
-        let result = run_orphan_audit_at(
-            Path::new("/nonexistent/audit-orphan-producers.sh"),
-            &repo_root,
-            "crates/reify-audit/src",
+        let message = panic_message_of(|| {
+            run_orphan_audit_at(
+                Path::new("/nonexistent/audit-orphan-producers.sh"),
+                &repo_root,
+                "crates/reify-audit/src",
+            )
+        });
+        assert!(
+            message.contains("/nonexistent/audit-orphan-producers.sh"),
+            "expected the panic to name the offending script path, got: {message:?}"
         );
-        match result {
-            OrphanAudit::EnvUnavailable(note) => {
-                let line = note.to_string();
-                assert!(
-                    line.contains(ORPHAN_AUDIT_SKIP_MARKER),
-                    "expected the skip note to carry ORPHAN_AUDIT_SKIP_MARKER, got: {line:?}"
-                );
-                assert!(
-                    line.contains("crates/reify-audit/src"),
-                    "expected the skip note to name its scope, got: {line:?}"
-                );
-                assert!(
-                    line.contains("/nonexistent/audit-orphan-producers.sh"),
-                    "expected the skip note to name the offending script path, got: {line:?}"
-                );
-            }
-            other => {
-                panic!("expected EnvUnavailable for a nonexistent script path, got: {other:?}")
-            }
-        }
+        assert!(
+            message.contains("crates/reify-audit/src"),
+            "expected the panic to name its scope, got: {message:?}"
+        );
+        assert!(
+            !message.contains(ORPHAN_AUDIT_SKIP_MARKER),
+            "a missing script is a hard failure, so its panic must not read as a skip \
+             (ORPHAN_AUDIT_SKIP_MARKER), got: {message:?}"
+        );
     }
 
     /// [`run_orphan_audit_at`]'s repo-root premise probe classifies a plain,
@@ -810,14 +831,10 @@ mod tests {
     #[test]
     fn repo_root_outside_any_git_work_tree_is_a_marked_env_unavailable_skip() {
         let (script, _) = resolve_script_and_root();
-        if !script.exists() {
-            eprintln!(
-                "orphan_audit: skipping \
-                 repo_root_outside_any_git_work_tree_is_a_marked_env_unavailable_skip \
-                 — resolved script {script:?} not found on disk"
-            );
-            return;
-        }
+        assert!(
+            script.exists(),
+            "resolved audit script {script:?} not found on disk"
+        );
 
         let dir = crate::temp_dirs::prefixed_tempdir("orphan-audit-no-git-root-");
         let result = run_orphan_audit_at(&script, dir.path(), "crates/reify-audit/src");
@@ -843,6 +860,66 @@ mod tests {
                 "expected EnvUnavailable for a repo_root outside any git work tree, \
                  got: {other:?}"
             ),
+        }
+    }
+
+    fn env_unavailable() -> OrphanAudit {
+        OrphanAudit::EnvUnavailable(SkipNote::new(
+            "crates/reify-audit/src",
+            "python3 not on PATH",
+        ))
+    }
+
+    #[test]
+    fn settle_returns_the_envelope_whether_or_not_required() {
+        let envelope = serde_json::json!({"orphan_count": 0});
+        for required in [false, true] {
+            assert_eq!(
+                settle(OrphanAudit::Envelope(envelope.clone()), required),
+                Some(envelope.clone()),
+                "required={required}"
+            );
+        }
+    }
+
+    #[test]
+    fn settle_skips_an_excluded_scope_even_when_required() {
+        let excluded = OrphanAudit::ExcludedScope(SkipNote::new(
+            "crates/reify-test-support/src",
+            "the scope is in EXCLUDE_CRATES",
+        ));
+        assert_eq!(settle(excluded, true), None);
+    }
+
+    #[test]
+    fn settle_skips_an_unavailable_environment_when_not_required() {
+        assert_eq!(settle(env_unavailable(), false), None);
+    }
+
+    #[test]
+    fn settle_panics_on_an_unavailable_environment_when_required() {
+        let message = panic_message_of(|| settle(env_unavailable(), true));
+        assert!(
+            message.contains(REQUIRE_ORPHAN_AUDIT_VAR),
+            "expected the panic to name {REQUIRE_ORPHAN_AUDIT_VAR}, got: {message:?}"
+        );
+        assert!(
+            message.contains(ORPHAN_AUDIT_SKIP_MARKER),
+            "expected the panic to carry the skip note, got: {message:?}"
+        );
+    }
+
+    #[test]
+    fn required_from_table() {
+        let cases: &[(Option<&str>, bool)] = &[
+            (None, false),
+            (Some(""), false),
+            (Some("0"), false),
+            (Some("1"), true),
+            (Some("yes"), true),
+        ];
+        for (value, expected) in cases {
+            assert_eq!(required_from(*value), *expected, "required_from({value:?})");
         }
     }
 
@@ -1052,6 +1129,43 @@ mod tests {
         );
     }
 
+    /// Verify exports [`REQUIRE_ORPHAN_AUDIT_VAR`] with a value that requires
+    /// the audit. The name has a home on each side of the Rust/Python
+    /// boundary, and the Python-side tests only watch theirs, so this asks
+    /// verify's own export table for the Rust-side name — the same
+    /// duplication-pinning pattern as
+    /// `exclude_crates_const_matches_audit_script_declaration`.
+    #[test]
+    fn verify_exports_require_orphan_audit_var_as_required() {
+        let (_script, repo_root) = resolve_script_and_root();
+        let output = Command::new("python3")
+            .args([
+                "-I",
+                "-B",
+                "-c",
+                "import sys; sys.path.insert(0, sys.argv[1]); \
+                 from reify_verify.environment import UNCONDITIONAL_EXPORTS; \
+                 print(dict(UNCONDITIONAL_EXPORTS).get(sys.argv[2], ''), end='')",
+            ])
+            .arg(repo_root.join("scripts"))
+            .arg(REQUIRE_ORPHAN_AUDIT_VAR)
+            .output()
+            .unwrap_or_else(|e| panic!("failed to run python3: {e}"));
+        assert!(
+            output.status.success(),
+            "reading reify_verify.environment.UNCONDITIONAL_EXPORTS failed: {:?}\n{}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let exported = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            required_from(Some(&exported)),
+            "verify exports {REQUIRE_ORPHAN_AUDIT_VAR}={exported:?}, which run_orphan_audit \
+             does not treat as required: the gate's require-flag is disarmed. A rename on \
+             either side does this, so rename both together."
+        );
+    }
+
     /// Ties [`EXCLUDE_CRATES`] to the gate that keeps its premise true: every
     /// excluded crate must be named by a `scripts/crate-strata.json` crate rule
     /// that forbids it from EVERY stratum, and no `exceptions[]` row may excuse
@@ -1175,7 +1289,8 @@ mod tests {
     ///
     /// Post-5698 the four `None`-yielding branches no longer all converge on
     /// the same outcome: `ExcludedScope` and `EnvUnavailable` still both
-    /// collapse to `None` through [`run_orphan_audit`] (pinned by the second
+    /// collapse to `None` through [`run_orphan_audit`], `EnvUnavailable` only
+    /// while [`REQUIRE_ORPHAN_AUDIT_VAR`] is unset (pinned by the second
     /// assertion below, which is what all 9 existing call sites' `else {
     /// return; }`/`let Some(..) else` shape depends on) — but a wrong-tree or
     /// otherwise-empty result for a scope NOT in `EXCLUDE_CRATES` now panics
@@ -1201,10 +1316,9 @@ mod tests {
                     "expected the excluded-scope note to name its scope, got: {line:?}"
                 );
             }
-            // Graceful-skip convention: missing python3/git/script/repo-root
-            // is environmentally legitimate and indistinguishable here from
-            // the excluded-scope case once collapsed through
-            // `run_orphan_audit`; skip rather than fail.
+            // Graceful-skip convention: python3 / git / repo-root absent
+            // is environmentally legitimate, and without them this test
+            // cannot reach the excluded-scope branch; skip rather than fail.
             OrphanAudit::EnvUnavailable(note) => {
                 eprintln!(
                     "orphan_audit: skipping run_orphan_audit_on_excluded_crate_is_named_not_erased — {note}"
@@ -1254,7 +1368,7 @@ mod tests {
     #[test]
     fn run_orphan_audit_on_self_scope_returns_well_formed_envelope() {
         let Some(json) = run_orphan_audit("crates/reify-audit/src") else {
-            // python3 / git / script absent — skip gracefully
+            // python3 / git absent — skip gracefully
             return;
         };
 
@@ -1333,29 +1447,15 @@ mod tests {
     /// PASSES on arrival: this pins an existing property of
     /// [`resolve_script_and_root`] at its new home rather than driving new
     /// behaviour — the relocation is the point, not a fresh RED.
-    ///
-    /// The script's absence is a graceful skip, not a hard assertion: this
-    /// module treats "the script does not exist on disk" as environmentally
-    /// legitimate everywhere else (a packaged crate or a source tarball with
-    /// no `scripts/` tree) — see [`run_orphan_audit_at`]'s missing-script
-    /// `EnvUnavailable` branch and `missing_script_is_env_unavailable` above.
-    /// Hard-asserting here would turn that same environmental condition into
-    /// a red unit test instead. The hard assertions this test exists for —
-    /// that a root resolving an EXISTING script also holds both crates'
-    /// manifests — only make sense once the script is confirmed present.
     #[test]
     fn audit_command_names_an_existing_script_under_a_root_holding_both_crates() {
         let cmd = audit_command("crates/reify-audit/src");
 
         let script = Path::new(cmd.get_program());
-        if !script.exists() {
-            eprintln!(
-                "orphan_audit: skipping \
-                 audit_command_names_an_existing_script_under_a_root_holding_both_crates \
-                 — resolved script {script:?} not found on disk"
-            );
-            return;
-        }
+        assert!(
+            script.exists(),
+            "audit_command's resolved script {script:?} not found on disk"
+        );
 
         let root = cmd
             .get_current_dir()

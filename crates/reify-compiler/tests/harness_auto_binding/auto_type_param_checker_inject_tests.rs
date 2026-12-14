@@ -234,9 +234,7 @@ fn compile_program_checked_parity() {
     let stem = "test_checker_inject_cfg";
     let parsed = parse_auto_source(CELL_DEP_SEAL_SOURCE, stem);
     let mut stub = reify_compiler::compile_with_stdlib(&parsed);
-    if let Some(diag) =
-        reify_compiler::check_module_path_decl(parsed.declared_module_path.as_ref(), &parsed.path)
-    {
+    if let Some(diag) = reify_compiler::check_module_path_decl(&parsed) {
         stub.diagnostics.push(diag);
     }
     let dir = tempfile::TempDir::new().expect("tempdir");

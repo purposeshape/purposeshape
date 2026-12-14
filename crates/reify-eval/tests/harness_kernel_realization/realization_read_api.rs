@@ -351,8 +351,8 @@ fn probe_observes_arc_shared_content_ptr_eq() {
 /// Build a [`RealizationReadHandle`] with `None` content (honest degradation).
 ///
 /// This is the externally-visible form of BRep-only or not-yet-hydrated
-/// handles that the projection store emits on a stub build
-/// (cfg(not(has_openvdb)) or no-kernel-registered path).
+/// handles that the projection store emits when no openvdb kernel is
+/// registered or the handle is missing.
 fn none_content_handle() -> RealizationReadHandle {
     RealizationReadHandle::new(
         RealizationNodeId::new("none-content", 0),
@@ -917,9 +917,6 @@ fn first_realization_id_and_hash(engine: &Engine) -> (RealizationNodeId, Content
 /// feeds shell-extract is owned by #5119 (the shell route still feeds a
 /// synthetic slab).
 ///
-/// Under `cfg(not(has_openvdb))` honest degradation: slab fallback Completes
-/// (no panic, no fabricated value).
-///
 /// RED until step-16 adds `first_realization_id_and_hash`.
 #[test]
 fn ri_box_realizes_with_nonzero_hash_and_shell_extract_consumes_real_openvdb_sdf() {
@@ -979,23 +976,6 @@ fn ri_box_realizes_with_nonzero_hash_and_shell_extract_consumes_real_openvdb_sdf
             max_x > 1.0,
             "mid-surface max_x must be > 1.0 mm for real panel [0,4]² footprint; \
              got {max_x:.4}. If max_x ≤ 1.0, the slab fallback was used instead."
-        );
-    }
-
-    // cfg(not(has_openvdb)): slab fallback Completes (honest degradation).
-    #[cfg(not(has_openvdb))]
-    {
-        let slab = Value::SampledField(slab_field());
-        let outcome = shell_extract_compute_fn(
-            &[stdlib_default_instance("ElasticOptions"), slab],
-            &[],
-            &Value::Undef,
-            None,
-            &CancellationHandle::new(),
-        );
-        assert!(
-            matches!(outcome, ComputeOutcome::Completed { .. }),
-            "expected slab fallback Completed on cfg(not(has_openvdb)); got: {outcome:?}"
         );
     }
 }

@@ -15,7 +15,8 @@ SeedWiringFailsClosed runs a COPY of the seed beside a failing or absent
 relocation helper.
 
 RelocatorCli drives scripts/relocate-depinfo-paths.py as a CLI over synthetic
-records written by encode_depinfo, a fixture writer of cargo 1.96's encoding.
+records written by cargo_depinfo_fixture.encode_depinfo, a fixture writer of
+cargo 1.96's encoding.
 
 WHAT RUNS THIS: run_all.sh discovers `test_*.sh` only, so the discovered member
 is the thin wrapper tests/infra/test_seed_depinfo_relocation.sh.
@@ -25,7 +26,6 @@ import json
 import os
 import re
 import shutil
-import struct
 import sys
 import tempfile
 import unittest
@@ -33,6 +33,7 @@ from pathlib import Path
 
 INFRA_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(INFRA_DIR))
+from cargo_depinfo_fixture import encode_depinfo  # noqa: E402
 from seed_warm_lane_harness import SEED, Pool, run, write_file  # noqa: E402
 
 REPO_ROOT = INFRA_DIR.parents[1]
@@ -169,32 +170,6 @@ class SeedWiringFailsClosed(unittest.TestCase):
 
     def test_a_missing_helper_aborts_the_seed(self):
         self.assert_seed_refused_naming_the_helper()
-
-
-def u32(value):
-    return struct.pack("<I", value)
-
-
-def sized(text):
-    data = text.encode()
-    return u32(len(data)) + data
-
-
-def encode_depinfo(files, env=()):
-    """cargo 1.96's dep-info bytes. `files` holds (path_type, path, checksum)
-    with checksum None or (file_length, digest); `env` holds (key, value or
-    None)."""
-    parts = [u32(1), b"\xff", b"\x01", u32(len(files))]
-    for path_type, path, checksum in files:
-        parts += [bytes([path_type]), sized(path)]
-        if checksum is None:
-            parts.append(b"\x00")
-        else:
-            parts += [b"\x01", struct.pack("<Q", checksum[0]), sized(checksum[1])]
-    parts.append(u32(len(env)))
-    for key, value in env:
-        parts += [sized(key), b"\x00" if value is None else b"\x01" + sized(value)]
-    return b"".join(parts)
 
 
 FIXTURE_NS = 1_600_000_000 * 10 ** 9

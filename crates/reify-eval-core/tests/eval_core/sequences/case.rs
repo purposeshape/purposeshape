@@ -1,7 +1,9 @@
 //! A case: a design's initial inputs and the host events run on it.
 //! Snapshot 0 holds the initial inputs, each edit adds the next snapshot,
 //! and every event names the snapshot it acts on by its index, so an edit
-//! or an evaluation can start from any earlier snapshot.
+//! or an evaluation can start from any earlier snapshot. A replacement of
+//! a request's demand names the request by the index of the event that
+//! opened it.
 
 use super::design::{Inputs, Key, ModelPath, Val};
 
@@ -34,6 +36,10 @@ pub enum HostEvent {
         turns: u8,
         then: Then,
     },
+    /// The request the Evaluate or the Drive at event `of` opened has its
+    /// demand replaced by `paths`, and the core runs until it is idle;
+    /// nothing happens if that request has ended.
+    Replace { of: usize, paths: Vec<ModelPath> },
 }
 
 impl Case {
@@ -57,17 +63,98 @@ impl Case {
             match event {
                 HostEvent::Edit { from, .. } if *from < made => made += 1,
                 HostEvent::Evaluate { on, .. } | HostEvent::Drive { on, .. } if *on < made => {}
+                HostEvent::Replace { .. } => {}
                 _ => return false,
             }
         }
         true
     }
 
+    /// Whether every Replace names an Evaluate or a Drive before it.
+    pub fn names_opened_requests(&self) -> bool {
+        let opens = |event: &HostEvent| {
+            matches!(event, HostEvent::Evaluate { .. } | HostEvent::Drive { .. })
+        };
+        self.events
+            .iter()
+            .enumerate()
+            .all(|(at, event)| match event {
+                HostEvent::Replace { of, .. } => *of < at && opens(&self.events[*of]),
+                _ => true,
+            })
+    }
+
+    /// The case with each input `drop_key` holds for taken out, initially
+    /// and from every edit, and each demanded path `drop_path` holds for
+    /// taken out of every event: the case without what one feature drew.
+    pub fn without(
+        &self,
+        drop_key: impl Fn(&Key) -> bool,
+        drop_path: impl Fn(&ModelPath) -> bool,
+    ) -> Case {
+        let kept = |paths: &[ModelPath]| -> Vec<ModelPath> {
+            paths
+                .iter()
+                .filter(|path| !drop_path(path))
+                .cloned()
+                .collect()
+        };
+        let inputs = self
+            .inputs
+            .iter()
+            .filter(|(key, _)| !drop_key(key))
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect();
+        let events = self
+            .events
+            .iter()
+            .map(|event| match event {
+                HostEvent::Edit { from, changes } => HostEvent::Edit {
+                    from: *from,
+                    changes: changes
+                        .iter()
+                        .filter(|(key, _)| !drop_key(key))
+                        .cloned()
+                        .collect(),
+                },
+                HostEvent::Evaluate {
+                    on,
+                    paths,
+                    budget,
+                    then,
+                } => HostEvent::Evaluate {
+                    on: *on,
+                    paths: kept(paths),
+                    budget: *budget,
+                    then: *then,
+                },
+                HostEvent::Drive {
+                    on,
+                    paths,
+                    turns,
+                    then,
+                } => HostEvent::Drive {
+                    on: *on,
+                    paths: kept(paths),
+                    turns: *turns,
+                    then: *then,
+                },
+                HostEvent::Replace { of, paths } => HostEvent::Replace {
+                    of: *of,
+                    paths: kept(paths),
+                },
+            })
+            .collect();
+        Case { inputs, events }
+    }
+
     /// Every path an event demands.
     pub fn demanded(&self) -> impl Iterator<Item = &ModelPath> {
         self.events.iter().flat_map(|event| match event {
             HostEvent::Edit { .. } => [].iter(),
-            HostEvent::Evaluate { paths, .. } | HostEvent::Drive { paths, .. } => paths.iter(),
+            HostEvent::Evaluate { paths, .. }
+            | HostEvent::Drive { paths, .. }
+            | HostEvent::Replace { paths, .. } => paths.iter(),
         })
     }
 }
@@ -127,6 +214,13 @@ mod tests {
         }
     }
 
+    fn replace(of: usize) -> HostEvent {
+        HostEvent::Replace {
+            of,
+            paths: vec![path("d", [])],
+        }
+    }
+
     #[test]
     fn events_on_snapshots_made_before_them_name_made_snapshots() {
         let events = vec![
@@ -161,5 +255,34 @@ mod tests {
         let snapshots = started.snapshots();
         let seen: Vec<_> = snapshots.iter().map(x).collect();
         assert_eq!(seen, [Some(int(1)), Some(int(2)), None, Some(int(3))]);
+    }
+
+    #[test]
+    fn a_replace_naming_an_earlier_evaluate_or_drive_names_an_opened_request() {
+        assert!(case(vec![evaluate(0), replace(0)]).names_opened_requests());
+        let events = vec![
+            drive(0),
+            edit(0, Some(1)),
+            evaluate(1),
+            replace(0),
+            replace(2),
+        ];
+        assert!(case(events).names_opened_requests());
+    }
+
+    #[test]
+    fn a_replace_naming_a_later_event_itself_an_edit_or_a_replace_names_none() {
+        assert!(!case(vec![replace(1), evaluate(0)]).names_opened_requests());
+        assert!(!case(vec![replace(0)]).names_opened_requests());
+        assert!(!case(vec![edit(0, Some(1)), replace(0)]).names_opened_requests());
+        assert!(!case(vec![evaluate(0), replace(0), replace(1)]).names_opened_requests());
+    }
+
+    #[test]
+    fn a_replace_names_no_snapshot_and_demands_its_paths() {
+        let replaced = case(vec![evaluate(0), replace(0), edit(0, None), drive(1)]);
+        assert!(replaced.names_made_snapshots());
+        let demanded: Vec<_> = replaced.demanded().cloned().collect();
+        assert_eq!(demanded, [path("c", []), path("d", []), path("c", [])]);
     }
 }

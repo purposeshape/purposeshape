@@ -3,6 +3,7 @@
 use std::collections::{HashMap, HashSet};
 
 use reify_core::Type;
+use reify_core::overload::merge_modulo_placeholders;
 
 /// Returns `true` when `t` (or any type nested within it) is a
 /// `Type::TypeParam` whose name is a member of `conflicted`.
@@ -138,6 +139,16 @@ pub(crate) struct TypeArgConflict {
 /// Pure and side-effect-free apart from mutating `subst`: it takes no
 /// diagnostics sink, leaving emission to the call site.
 ///
+/// **R1 placeholders** ([`Type::unbound_placeholder`], PRD
+/// docs/prds/v0_6/generic-enum-type-arg-retention.md §6 R1(c)) unify with
+/// anything, another placeholder included, and never conflict. A declared-side
+/// placeholder binds nothing. A binding and an incoming type that agree once
+/// placeholder slots are read as unknown, at any depth, become their
+/// [`merge_modulo_placeholders`]: each slot keeps its known side, so a
+/// placeholder binding yields to any other incoming type and an incoming
+/// placeholder never displaces a binding. User type params keep the conflict
+/// rule. Pinned by the `unify_*placeholder*` tests in `type_unification/tests.rs`.
+///
 /// **β note — `Applied` vs `StructureRef` (task 4602):** `Applied{"C", [T]}`
 /// unified against a bare `StructureRef("C")` hits the
 /// `(Type::Applied { .. }, _) => Ok(())` fallthrough arm and binds **nothing**
@@ -151,6 +162,10 @@ pub(crate) fn unify(
     subst: &mut HashMap<String, Type>,
 ) -> Result<(), TypeArgConflict> {
     match (declared, arg) {
+        // An R1 placeholder is no type parameter of the generic being
+        // instantiated, so it binds nothing.
+        (placeholder, _) if placeholder.is_unbound_placeholder() => Ok(()),
+
         // Type-parameter leaf: bind if absent; re-bind to the same type is Ok;
         // re-bind to a different type conflicts — EXCEPT when exactly one side
         // is itself a bare `TypeParam` (an ERASED/unknown type). An erased
@@ -176,33 +191,32 @@ pub(crate) fn unify(
         // still hard-conflict even when one of them is such a headed type.
         // `type_unification/tests.rs::unify_concrete_vs_headed_concrete_still_conflicts`
         // pins that boundary with a negative-path proof.
-        (Type::TypeParam(p), _) => match subst.get(p) {
-            None => {
+        (Type::TypeParam(p), _) => {
+            let Some(existing) = subst.get(p) else {
                 subst.insert(p.clone(), arg.clone());
-                Ok(())
+                return Ok(());
+            };
+            // Identity and R1 at any depth: one walk decides that the two
+            // sides agree and builds the binding they agree on.
+            if let Some(merged) = merge_modulo_placeholders(existing, arg) {
+                subst.insert(p.clone(), merged);
+                return Ok(());
             }
-            Some(existing) if existing == arg => Ok(()),
-            // Erased existing yields to concrete incoming: upgrade the binding.
-            Some(existing)
-                if matches!(existing, Type::TypeParam(_))
-                    && !matches!(arg, Type::TypeParam(_)) =>
-            {
-                subst.insert(p.clone(), arg.clone());
-                Ok(())
+            match (existing, arg) {
+                // Erased existing yields to concrete incoming: upgrade the binding.
+                (Type::TypeParam(_), incoming) if !matches!(incoming, Type::TypeParam(_)) => {
+                    subst.insert(p.clone(), arg.clone());
+                    Ok(())
+                }
+                // Concrete existing absorbs an erased incoming: keep the concrete.
+                (known, Type::TypeParam(_)) if !matches!(known, Type::TypeParam(_)) => Ok(()),
+                _ => Err(TypeArgConflict {
+                    param: p.clone(),
+                    existing: existing.clone(),
+                    incoming: arg.clone(),
+                }),
             }
-            // Concrete existing absorbs an erased incoming: keep the concrete.
-            Some(existing)
-                if !matches!(existing, Type::TypeParam(_))
-                    && matches!(arg, Type::TypeParam(_)) =>
-            {
-                Ok(())
-            }
-            Some(existing) => Err(TypeArgConflict {
-                param: p.clone(),
-                existing: existing.clone(),
-                incoming: arg.clone(),
-            }),
-        },
+        }
 
         // Single-inner-Type constructors: recurse on the child.
         (Type::List(d), Type::List(a))

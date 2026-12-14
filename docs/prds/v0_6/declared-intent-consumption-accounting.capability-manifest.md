@@ -10,7 +10,7 @@ PASS verdict; any FAIL blocks the batch. Authored at decompose time, 2026-07-24.
 **Probe environment:** `target/debug/reify` (debug binary built 2026-07-22 —
 all cited source anchors re-verified on main `0d70ef1d5b` 2026-07-24 by direct
 read); `tree-sitter` from `tree-sitter-reify/`; committed fixtures under
-`docs/prds/v0_6/fixtures/dic_*.ri`.
+`tests/prd-gate/fixtures/dic_*.ri` (moved there by #6431).
 
 **D3 workflow note (2026-07-24):** the decompose-verify workflow (run
 `wf_64a00407-b28`) launched over all seven leaves but 16/22 agents failed on

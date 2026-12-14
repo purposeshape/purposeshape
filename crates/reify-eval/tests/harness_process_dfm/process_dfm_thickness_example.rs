@@ -131,14 +131,6 @@ fn example_emits_min_wall_and_min_feature_warning() {
     assert_dfm_diagnostic_count(&result, "W_DFM_MIN_FEATURE", 1);
 }
 
-/// Skip-stub: `has_openvdb` is not set in this build environment.
-/// Compile coverage is provided by `examples_smoke.rs` (kernel-independent).
-#[cfg(not(has_openvdb))]
-#[test]
-fn example_emits_min_wall_and_min_feature_warning() {
-    eprintln!("SKIP: has_openvdb not set — skipping DFM thickness Warning e2e test");
-}
-
 // ── step-3 / step-4: Error slice ─────────────────────────────────────────────
 
 /// Asserts that exactly one `E_DFM_MIN_WALL` and one `E_DFM_MIN_FEATURE`
@@ -165,13 +157,6 @@ fn example_emits_min_wall_and_min_feature_error() {
 
     assert_dfm_diagnostic_count(&result, "E_DFM_MIN_WALL", 1);
     assert_dfm_diagnostic_count(&result, "E_DFM_MIN_FEATURE", 1);
-}
-
-/// Skip-stub for `cfg(not(has_openvdb))`.
-#[cfg(not(has_openvdb))]
-#[test]
-fn example_emits_min_wall_and_min_feature_error() {
-    eprintln!("SKIP: has_openvdb not set — skipping DFM thickness Error e2e test");
 }
 
 // ── step-5 / step-6: Info + conformer slice ───────────────────────────────────
@@ -212,9 +197,3 @@ fn example_emits_info_thickness_and_conformer_is_silent() {
     assert_dfm_diagnostic_count(&result, "_DFM_MIN_FEATURE", 3);
 }
 
-/// Skip-stub for `cfg(not(has_openvdb))`.
-#[cfg(not(has_openvdb))]
-#[test]
-fn example_emits_info_thickness_and_conformer_is_silent() {
-    eprintln!("SKIP: has_openvdb not set — skipping DFM thickness Info+conformer e2e test");
-}

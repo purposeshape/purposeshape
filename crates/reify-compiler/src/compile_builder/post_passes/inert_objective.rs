@@ -113,25 +113,9 @@ fn is_wholly_transparent(expr: &CompiledExpr) -> bool {
     transparent
 }
 
-/// Every value cell a template declares, including the ones a `where` clause
-/// parks in a guarded group.
-///
-/// A guarded `auto` lands in `guarded_groups[*].members` / `.else_members` and
-/// *not* in `value_cells` (`guards.rs`), so indexing `value_cells` alone would
-/// read a guarded `auto` as an unknown cell and make its objective look
-/// falsely inert.
-fn declared_cells(template: &TopologyTemplate) -> impl Iterator<Item = &ValueCellDecl> {
-    template.value_cells.iter().chain(
-        template
-            .guarded_groups
-            .iter()
-            .flat_map(|g| g.members.iter().chain(g.else_members.iter())),
-    )
-}
-
 /// Does this template declare an `auto` cell anywhere — top-level or guarded?
 fn declares_any_auto(template: &TopologyTemplate) -> bool {
-    declared_cells(template).any(|d| d.kind.is_auto())
+    template.all_value_cells().any(|d| d.kind.is_auto())
 }
 
 /// Could this template's objective be INHERITED by some descendant, and govern
@@ -203,7 +187,7 @@ fn auto_override_possible(
     let closure_members: HashSet<&str> = closure.iter().map(|id| id.member.as_str()).collect();
 
     for other in all_templates {
-        for decl in declared_cells(other) {
+        for decl in other.all_value_cells() {
             if !decl.kind.is_auto() || !closure_members.contains(decl.id.member.as_str()) {
                 continue;
             }
@@ -360,7 +344,7 @@ pub(crate) fn inert_objective_finding(
     }
 
     let cells: HashMap<&ValueCellId, &ValueCellDecl> =
-        declared_cells(template).map(|d| (&d.id, d)).collect();
+        template.all_value_cells().map(|d| (&d.id, d)).collect();
 
     // (3) — the cells the author actually named, sorted and deduplicated.
     let mut named: Vec<ValueCellId> = objective
@@ -836,9 +820,10 @@ mod inert_objective_tests {
 
     // ── POSITIVE: the two target fixtures ───────────────────────────────────
 
-    /// `docs/prds/v0_6/fixtures/dic_min_no_autos.ri` — a declared objective in a
-    /// scope with NO auto params at all. Every cell it reads is a literal-backed
-    /// `param`, so no solver variable can ever move the cost: structurally inert.
+    /// `tests/prd-gate/fixtures/dic_min_no_autos.ri` (pg-drift:allow — prose only; nothing compiled reads it)
+    /// — a declared objective in a scope with NO auto params at all. Every cell
+    /// it reads is a literal-backed `param`, so no solver variable can ever move
+    /// the cost: structurally inert.
     #[test]
     fn objective_over_literal_param_with_no_autos_is_inert() {
         let t = no_autos_template();
@@ -862,8 +847,9 @@ mod inert_objective_tests {
         );
     }
 
-    /// `docs/prds/v0_6/fixtures/dic_min_unread.ri` — the scope HAS an auto (`a`,
-    /// bounded by constraints), but the objective reads only the concrete `k`.
+    /// `tests/prd-gate/fixtures/dic_min_unread.ri` (pg-drift:allow — prose only; nothing compiled reads it)
+    /// — the scope HAS an auto (`a`, bounded by constraints), but the objective
+    /// reads only the concrete `k`.
     /// The presence of an unrelated auto must NOT rescue the objective: the
     /// question is reachability from the objective, not scope-level auto count.
     #[test]

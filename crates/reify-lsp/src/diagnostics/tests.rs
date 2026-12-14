@@ -36,11 +36,11 @@ use std::sync::{
 };
 
 /// Compile `parsed` exactly the way the LSP's SINGLE-FILE route compiles
-/// it — `program::compile_single_file(parsed, &CfgSet::host_default(),
-/// &SimpleConstraintChecker)`, strict stdlib visibility with the real
-/// checker (task #6798, PRD leaf pi) — rather than the compile-time
-/// `CompileTimeIndeterminateChecker` stub: the route of every file-backed
-/// document that follows no import.
+/// it — `document_compile::compile_import_free_file(parsed,
+/// &CfgSet::host_default())`, strict stdlib visibility with the real
+/// checker (task #6798, PRD leaf pi) plus the module-header check — rather
+/// than the compile-time `CompileTimeIndeterminateChecker` stub: the route
+/// of every file-backed document that follows no import.
 ///
 /// The canonical production compile is `document_compile::compile_document`,
 /// the call `compute_diagnostics_with_state` itself makes; this helper is
@@ -57,10 +57,9 @@ use std::sync::{
 /// ([`assert_bt8_fixture_still_diverges`]), which intentionally compile
 /// both ways to prove the stub and the real checker still diverge.
 fn compile_like_production(parsed: &reify_ast::ParsedModule) -> reify_compiler::CompiledModule {
-    reify_compiler::program::compile_single_file(
+    super::document_compile::compile_import_free_file(
         parsed,
         &reify_compiler::cfg::CfgSet::host_default(),
-        &SimpleConstraintChecker,
     )
 }
 

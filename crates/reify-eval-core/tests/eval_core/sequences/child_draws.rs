@@ -166,6 +166,10 @@ mod tests {
                 turns,
                 then,
             },
+            HostEvent::Replace { of, paths } => HostEvent::Replace {
+                of,
+                paths: outside_paths(&paths),
+            },
         });
         Case {
             inputs: inputs

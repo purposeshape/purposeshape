@@ -4,7 +4,7 @@ use reify_core::{
     ConstraintNodeId, ContentHash, Diagnostic, DiagnosticCode, DiagnosticLabel, DimensionVector,
     KernelId, RealizationNodeId, SourceSpan, Type, ValueCellId,
 };
-use reify_ir::{CompiledExpr, ConstraintDomain, ObjectiveSet};
+use reify_ir::{CompiledExpr, ConstraintDomain, ObjectiveSet, ReflectiveQueryKind};
 
 use crate::port_path::PortPath;
 
@@ -280,8 +280,8 @@ pub struct CompiledPurposeLet {
 pub struct ResolvedSchemaQuery {
     /// The purpose parameter name this query was on (e.g., "subject").
     pub param_name: String,
-    /// The kind of schema query (e.g., "params", "geometric_params", "ports").
-    pub query_kind: String,
+    /// The schema query resolved.
+    pub query_kind: ReflectiveQueryKind,
     /// The resolved ValueCellIds from the bound entity's TopologyTemplate.
     pub resolved_ids: Vec<ValueCellId>,
 }
@@ -692,6 +692,8 @@ pub struct TopologyTemplate {
     pub relations: Vec<CompiledExpr>,
     pub ports: Vec<CompiledPort>,
     pub connections: Vec<CompiledConnection>,
+    /// Parent-first: every group comes before any group nested in it, so a
+    /// group's `parent_guard` names the `guard_value_cell` of an earlier entry.
     pub guarded_groups: Vec<CompiledGuardedGroup>,
     /// ValueCellIds whose boolean value controls topology (guard cells).
     pub structure_controlling: HashSet<ValueCellId>,
@@ -806,6 +808,53 @@ impl TopologyTemplate {
     pub fn version(&self) -> u32 {
         crate::annotations::annotation_version(&self.annotations)
     }
+
+    /// Every guarded group's [`CompiledGuardedGroup::member_decls`], in group
+    /// order. Guard cells are not included.
+    pub fn guarded_member_decls(&self) -> impl Iterator<Item = &ValueCellDecl> {
+        self.guarded_groups
+            .iter()
+            .flat_map(CompiledGuardedGroup::member_decls)
+    }
+
+    /// The template's declared value cells: `value_cells`, then
+    /// [`Self::guarded_member_decls`]. Port members (`ports[].members`) are
+    /// not included.
+    pub fn all_value_cells(&self) -> impl Iterator<Item = &ValueCellDecl> {
+        self.value_cells.iter().chain(self.guarded_member_decls())
+    }
+
+    /// Every constraint of the template, each with the guard it is conditional
+    /// on: the top-level `constraints` (unguarded), then for each guarded group
+    /// its `constraints` ([`GuardArm::Where`]) and `else_constraints`
+    /// ([`GuardArm::Else`]). Port constraints (`ports[].constraints`) are not
+    /// included.
+    // G-allow: consumed by S27 ζ #8771 (guard-aware fea-not-evaluated hint); exercised by guard_compilation.rs
+    pub fn all_constraints(&self) -> impl Iterator<Item = TemplateConstraint<'_>> {
+        let top_level = self
+            .constraints
+            .iter()
+            .map(|constraint| TemplateConstraint {
+                constraint,
+                guard: None,
+            });
+        let guarded = self.guarded_groups.iter().flat_map(|group| {
+            [
+                (GuardArm::Where, &group.constraints),
+                (GuardArm::Else, &group.else_constraints),
+            ]
+            .into_iter()
+            .flat_map(move |(arm, constraints)| {
+                constraints
+                    .iter()
+                    .map(move |constraint| TemplateConstraint {
+                        constraint,
+                        guard: Some(ConstraintGuard { group, arm }),
+                    })
+            })
+        });
+        top_level.chain(guarded)
+    }
 }
 
 /// Compute the monomorphized template name for a generic instantiation.
@@ -871,6 +920,9 @@ pub(crate) struct PreludeRegistries<'r, 't> {
     /// from the prelude). Suppresses the prelude fallback for a name the
     /// module owns; see property 1 of [`resolve_sub_target_template`].
     pub(crate) local_entity_names: &'r HashSet<String>,
+    /// Each imported trait's defining-module enum names, by trait name, which
+    /// that trait's default code may spell.
+    pub(crate) trait_home_enums: &'r HashMap<String, HashSet<String>>,
 }
 
 /// Resolve a **sub-target** template by name: module-local first, stdlib
@@ -1159,9 +1211,13 @@ impl SubComponentDecl {
 /// A compiled guarded group — a set of members/constraints active only when a guard condition is true.
 #[derive(Debug, Clone)]
 pub struct CompiledGuardedGroup {
-    /// The compiled guard condition expression.
+    /// The compiled guard condition expression. Its value selects a branch:
+    /// `true` selects `members`, `false` selects `else_members`, and any other
+    /// value selects neither — undef, as for a nested group whose enclosing
+    /// branch is inactive.
     pub guard_expr: CompiledExpr,
-    /// Synthetic ValueCellId for the guard (Bool, Let kind).
+    /// Synthetic ValueCellId for the guard (Bool, Let kind). Holds the value of
+    /// `guard_expr`, with the same three-valued branch selection.
     pub guard_value_cell: ValueCellId,
     /// Members active when guard is true.
     pub members: Vec<ValueCellDecl>,
@@ -1171,7 +1227,8 @@ pub struct CompiledGuardedGroup {
     pub else_members: Vec<ValueCellDecl>,
     /// Constraints active when guard is false (else branch).
     pub else_constraints: Vec<CompiledConstraint>,
-    /// Parent guard ValueCellId for nested guards (None for top-level guards).
+    /// The enclosing group's `guard_value_cell` for a nested group, whichever
+    /// branch of it the group sits in (None for top-level guards).
     /// Used to suppress false-positive cross-guard diagnostics when
     /// inner guard members reference outer guard members.
     pub parent_guard: Option<ValueCellId>,
@@ -1194,9 +1251,31 @@ impl<'a> GuardedGroupCell<'a> {
     }
 }
 
+/// Which arm of a `where`/`else` group something was declared in: `Where` is
+/// active when the guard is true, `Else` when it is false.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum GuardArm {
+    Where,
+    Else,
+}
+
+/// The guard a guarded-group constraint is conditional on.
+#[derive(Debug, Clone, Copy)]
+pub struct ConstraintGuard<'a> {
+    pub group: &'a CompiledGuardedGroup,
+    pub arm: GuardArm,
+}
+
+/// A template constraint with its guard; `guard: None` means top-level and
+/// unconditional.
+#[derive(Debug, Clone, Copy)]
+pub struct TemplateConstraint<'a> {
+    pub constraint: &'a CompiledConstraint,
+    pub guard: Option<ConstraintGuard<'a>>,
+}
+
 impl CompiledGuardedGroup {
     /// The declared members of both branches: `members`, then `else_members`.
-    // G-allow: SPOT for the hand-written members+else_members chains in reify-compiler/reify-eval/reify-lsp; their migration is debt: ticket tkt_0RX6HCDSPKGE6ZSK86ZYBXY3GW
     pub fn member_decls(&self) -> impl Iterator<Item = &ValueCellDecl> {
         self.members.iter().chain(&self.else_members)
     }
@@ -2116,6 +2195,21 @@ pub fn is_material_param_type(ty: &Type) -> bool {
     matches!(ty, Type::StructureRef(n) | Type::TraitObject(n) if n == MATERIAL_TYPE_NAME)
 }
 
+/// The single decision of which value cells a reflective purpose query admits, used by
+/// `compile_purpose` and the engine's activation fallback.
+pub fn reflective_query_admits(
+    kind: ReflectiveQueryKind,
+    cell_kind: &ValueCellKind,
+    cell_type: &Type,
+) -> bool {
+    matches!(cell_kind, ValueCellKind::Param | ValueCellKind::Auto { .. })
+        && match kind {
+            ReflectiveQueryKind::Params => true,
+            ReflectiveQueryKind::GeometricParams => is_geometric_param_type(cell_type),
+            ReflectiveQueryKind::MaterialParams => is_material_param_type(cell_type),
+        }
+}
+
 #[cfg(test)]
 mod kind_display_tests {
     //! Display-impl round-trip tests for op-kind enums.
@@ -2242,8 +2336,13 @@ mod reflective_param_type_predicate_tests {
     //! boundary, independent of the parse/compile pipeline. They are the
     //! ground-truth complement to the integration tests in
     //! `purpose_compile_tests.rs` and `purpose_activation.rs`.
-    use super::{MATERIAL_TYPE_NAME, is_geometric_param_type, is_material_param_type};
+    use super::{
+        MATERIAL_TYPE_NAME, ValueCellKind, is_geometric_param_type, is_material_param_type,
+        reflective_query_admits,
+    };
     use reify_core::{DimensionVector, Type};
+    use reify_ir::ReflectiveQueryKind;
+    use strum::IntoEnumIterator;
 
     // ── is_geometric_param_type ───────────────────────────────────────────────
 
@@ -2362,6 +2461,59 @@ mod reflective_param_type_predicate_tests {
             !is_material_param_type(&Type::length()),
             "Length must be excluded"
         );
+    }
+
+    // ── reflective_query_admits ───────────────────────────────────────────────
+
+    /// Which value cells each reflective query admits: only param and auto
+    /// cells, further filtered by the kind's type predicate.
+    #[test]
+    fn reflective_query_admits_matches_kind_cell_kind_and_type() {
+        use ReflectiveQueryKind::{GeometricParams, MaterialParams, Params};
+        let strict = ValueCellKind::Auto { free: false };
+        let free = ValueCellKind::Auto { free: true };
+        let material = || Type::StructureRef(MATERIAL_TYPE_NAME.to_string());
+        let rows: Vec<(ReflectiveQueryKind, ValueCellKind, Type, bool)> = vec![
+            (Params, ValueCellKind::Param, Type::length(), true),
+            (Params, strict, Type::dimensionless_scalar(), true),
+            (Params, free, Type::Bool, true),
+            (Params, ValueCellKind::Let, Type::length(), false),
+            (GeometricParams, ValueCellKind::Param, Type::length(), true),
+            (GeometricParams, strict, Type::angle(), true),
+            (
+                GeometricParams,
+                ValueCellKind::Param,
+                Type::dimensionless_scalar(),
+                false,
+            ),
+            (GeometricParams, ValueCellKind::Param, material(), false),
+            (GeometricParams, ValueCellKind::Let, Type::length(), false),
+            (MaterialParams, ValueCellKind::Param, material(), true),
+            (
+                MaterialParams,
+                strict,
+                Type::TraitObject(MATERIAL_TYPE_NAME.to_string()),
+                true,
+            ),
+            (MaterialParams, ValueCellKind::Param, Type::length(), false),
+            (MaterialParams, ValueCellKind::Let, material(), false),
+        ];
+
+        for (kind, cell_kind, cell_type, expected) in &rows {
+            assert_eq!(
+                reflective_query_admits(*kind, cell_kind, cell_type),
+                *expected,
+                "{kind:?} on a {cell_kind:?} cell of type {cell_type:?}"
+            );
+        }
+        for kind in ReflectiveQueryKind::iter() {
+            for admitted in [true, false] {
+                assert!(
+                    rows.iter().any(|(k, _, _, e)| *k == kind && *e == admitted),
+                    "{kind:?} needs a row with expected = {admitted}"
+                );
+            }
+        }
     }
 }
 

@@ -17,7 +17,7 @@ use std::fmt;
 use std::iter;
 
 use reify_core::{DefinitionName, Diagnostic, InstancePath};
-use reify_eval_instances::{Host, MemberKinds, Settings};
+use reify_eval_instances::{Settings, TestCandidates};
 use reify_eval_source::DefinitionList;
 
 use crate::compile_step::{compile_problems_at, compiled, entry_file, no_entry_file};
@@ -29,6 +29,7 @@ use crate::evaluate_step::{
 };
 use crate::ready::ready_entries;
 use crate::seeded::seeded;
+use crate::solving::{entry_candidates, load, solving_host_and_kinds};
 use crate::written_units::WrittenModule;
 
 /// What an entry's edits were asked, and how each step answered.
@@ -103,8 +104,10 @@ pub fn edit_sequence(entry: &LoadedEntry) -> Result<EditSequence, Problem> {
         .collect::<Result<Vec<_>, _>>()?;
     let paths = asked_paths(&row_paths, &programs);
     let settings = settings(entry);
+    let candidates = entry_candidates(entry)?;
+    let solving = candidates.as_ref();
     let [in_rows_order, in_reverse] =
-        ORDERS.map(|order| session(&programs, &paths, &settings, order));
+        ORDERS.map(|order| session(&programs, &paths, &settings, solving, order));
     let steps = programs
         .into_iter()
         .skip(1)
@@ -112,7 +115,7 @@ pub fn edit_sequence(entry: &LoadedEntry) -> Result<EditSequence, Problem> {
         .zip(1..)
         .map(|((program, (rows_order, reverse)), edit)| EditedStep {
             edit,
-            fresh: ORDERS.map(|order| fresh(&program, &paths, &settings, order)),
+            fresh: ORDERS.map(|order| fresh(&program, &paths, &settings, solving, order)),
             program,
             session: [rows_order, reverse],
         })
@@ -218,20 +221,28 @@ fn asked_paths(row_paths: &[&InstancePath], programs: &[Program]) -> Vec<Instanc
 }
 
 /// What one session asked in `order` answered after each edit. It loads the
-/// first program and asks every path, then loads each next program as an
-/// edit of the snapshot before it and asks every path again.
+/// first program with `candidates` and asks every path, then loads each
+/// next program as an edit of the snapshot before it, which keeps them, and
+/// asks every path again.
 fn session(
     programs: &[Program],
     paths: &[InstancePath],
     settings: &Settings,
+    candidates: Option<&TestCandidates>,
     order: Order,
 ) -> Vec<Answers> {
     let (first, edited) = programs
         .split_first()
         .expect("a sequence starts from the source as written");
-    let kinds = MemberKinds::built();
-    let mut host = Host::new();
-    let mut loaded = host.load(&first.definitions, &kinds, &first.roots, settings);
+    let (mut host, kinds) = solving_host_and_kinds();
+    let mut loaded = load(
+        &mut host,
+        &first.definitions,
+        &kinds,
+        &first.roots,
+        settings,
+        candidates,
+    );
     ask(&mut host, &loaded, order.arranged(paths).into_iter());
     edited
         .iter()
@@ -242,12 +253,20 @@ fn session(
         .collect()
 }
 
-/// What a fresh evaluation of `program` asked in `order` answers.
-fn fresh(program: &Program, paths: &[InstancePath], settings: &Settings, order: Order) -> Answers {
+/// What a fresh evaluation of `program` with `candidates` asked in `order`
+/// answers.
+fn fresh(
+    program: &Program,
+    paths: &[InstancePath],
+    settings: &Settings,
+    candidates: Option<&TestCandidates>,
+    order: Order,
+) -> Answers {
     asked_fresh(
         &program.definitions,
         &program.roots,
         settings,
+        candidates,
         order.arranged(paths).into_iter(),
     )
 }

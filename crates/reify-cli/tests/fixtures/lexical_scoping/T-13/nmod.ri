@@ -1,0 +1,3 @@
+module nmod
+import pmod
+pub structure def S { param e : E = E.B }

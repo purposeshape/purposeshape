@@ -1,0 +1,10 @@
+tests = "a `purpose Name(args)` line written in a purpose's body is a compile error."
+rule = "PRD decision D2; PRD D13 item 23; PRD section 5.7."
+provenance = "task 10657 (instances-on-the-core ν), rejection added by the leaf that builds it; PRD D2 and D13 item 23."
+needs = ["compile-error", "purpose", "grammar-purpose"]
+answer_basis = "stated (PRD D2 and D13 item 23: a purpose is applied only by a member line of a structure definition, never from a purpose's body)."
+note = "the member line `purpose robust(subject)` needs grammar-purpose (readings E33)."
+
+[[expect]]
+compile_error = "a purpose applied in the body of purpose `strict`; apply a purpose only in a structure definition"
+code = "PurposeApplicationMisplaced"

@@ -3,7 +3,8 @@
 //! declared roots (declared_roots.rs); every path the rows name is asked;
 //! each answer is compared with its row; and the paths asked again in
 //! reverse order on a fresh host must answer alike. An entry's
-//! `[settings]` bound the snapshot it is loaded into.
+//! `[settings]` bound the snapshot it is loaded into, and its
+//! `[candidates]` are what the test solver tries (solving.rs).
 //!
 //! Each path is a request of its own, so the order of asking is real. A
 //! row after an edit is checked by edit_sequence.rs; a `roots` row is
@@ -15,7 +16,7 @@
 use std::collections::HashMap;
 
 use reify_core::{DefinitionName, InstancePath, PathStep};
-use reify_eval_instances::{DemandError, Host, HostAnswer, Loaded, MemberKinds, Settings};
+use reify_eval_instances::{DemandError, Host, HostAnswer, Loaded, Settings, TestCandidates};
 use reify_eval_source::DefinitionList;
 
 use crate::answer_check;
@@ -25,6 +26,7 @@ use crate::declared_roots::{declared_roots, has_roots_row, roots_row_problems};
 use crate::expectation::Form;
 use crate::ready::ready_entries;
 use crate::seeded::seeded;
+use crate::solving::{entry_candidates, load, solving_host_and_kinds};
 
 /// What asking one path gave.
 pub type Asked = Result<HostAnswer, DemandError>;
@@ -51,6 +53,13 @@ pub fn evaluate_problems(entry: &LoadedEntry) -> Vec<Problem> {
             return problems;
         }
     };
+    let candidates = match entry_candidates(entry) {
+        Ok(candidates) => candidates,
+        Err(refused) => {
+            problems.push(refused);
+            return problems;
+        }
+    };
     problems.extend(roots_row_problems(entry, &definitions, None));
     if rows.is_empty() {
         return problems;
@@ -64,8 +73,21 @@ pub fn evaluate_problems(entry: &LoadedEntry) -> Vec<Problem> {
         .collect();
     let paths: Vec<&InstancePath> = rows_paths.into_iter().chain(&summaries).collect();
     let settings = settings(entry);
-    let forward = asked_fresh(&definitions, &roots, &settings, paths.iter().copied());
-    let reverse = asked_fresh(&definitions, &roots, &settings, paths.iter().rev().copied());
+    let solving = candidates.as_ref();
+    let forward = asked_fresh(
+        &definitions,
+        &roots,
+        &settings,
+        solving,
+        paths.iter().copied(),
+    );
+    let reverse = asked_fresh(
+        &definitions,
+        &roots,
+        &settings,
+        solving,
+        paths.iter().rev().copied(),
+    );
     problems.extend(
         answer_problems(&paths, &rows, [&forward, &reverse])
             .into_iter()
@@ -175,16 +197,17 @@ pub fn settings(entry: &LoadedEntry) -> Settings {
     }
 }
 
-/// Each of `paths` asked in the order given, on a fresh host loaded under
-/// `settings`.
+/// Each of `paths` asked in the order given, on a fresh solving host
+/// loaded under `settings` with `candidates`.
 pub fn asked_fresh<'p>(
     definitions: &DefinitionList,
     roots: &[DefinitionName],
     settings: &Settings,
+    candidates: Option<&TestCandidates>,
     paths: impl Iterator<Item = &'p InstancePath>,
 ) -> Answers {
-    let mut host = Host::new();
-    let loaded = host.load(definitions, &MemberKinds::built(), roots, settings);
+    let (mut host, kinds) = solving_host_and_kinds();
+    let loaded = load(&mut host, definitions, &kinds, roots, settings, candidates);
     ask(&mut host, &loaded, paths)
 }
 

@@ -79,7 +79,7 @@ tasks:
       paths:
       - docs/invariants.md
   - name: reach-not-drivable-cause
-    binding: UndefCause gains ReachNotDrivable for an auto whose only reachers are undrivable (replaces the misattributed solve failed infeasible).
+    binding: 'UndefCause gains ReachNotDrivable for an auto whose only reachers are undrivable (replaces the misattributed solve failed infeasible). CORRECTED 2026-12-10 by #11702: kernel-interface α₄ (#8933) moves value.rs into the crates/reify-ir/src/value/ directory module; delivered_check.paths names both shapes and a grep row matches when any path matches. Pattern and expect unchanged.'
     verdict: PASS
     delivered_check:
       kind: grep
@@ -87,6 +87,7 @@ tasks:
       expect: present
       paths:
       - crates/reify-ir/src/value.rs
+      - crates/reify-ir/src/value
 - label: β2
   task_id: 9370
   title: 'auto-reach-relation β2: E_EVAL_UNRESOLVED and the post-geometry decline set from the relation (absorbs #6649)'

@@ -3,15 +3,17 @@
 render_text is `--print-plan`: byte-identical to scripts/verify.sh's print
 loop. render_json is `--print-plan=json`: one JSON record per text section
 item, each with "v": 1, and each env and step record's `render` the exact text
-line render_text prints for it. Every line it returns is printed with a trailing newline; the narrowing
-header keeps the closure's text verbatim, so it spans several physical lines
-when affected_crates printed one crate per line (PRD §2.4 defect 7).
+line render_text prints for it. Every line it returns is one physical line,
+printed with a trailing newline; the narrowing header comma-joins its crate
+lists, so it stays one line however many crates the closure holds (PRD §2.4
+defect 7).
 
 render_step is the one producer of a step's text. The kind decides the
 loader-path scrub: a TOOL step's text starts with it, a CARGO or BUILTIN
 step's never does, and the node lane carries it inside its own braces. A
 SENTINEL step's text is the token the executor intercepts; the text plan
-prints its annotation in its place.
+prints its annotation in its place. A step that defers its failure is preceded
+by DEFERRED_FAILURE_NOTE, the one exception to COMMANDS_MARKER's rule.
 """
 
 import json
@@ -25,7 +27,6 @@ from reify_verify.plan import (
     Cargo,
     CargoEnvMissing,
     CargoEnvSourced,
-    CargoTestRun,
     Chain,
     Command,
     ConfirmRecorded,
@@ -35,6 +36,7 @@ from reify_verify.plan import (
     HeadStamp,
     InfraLeafLoop,
     JobserverUnset,
+    Launcher,
     Marker,
     NextestFlags,
     NextestRun,
@@ -62,6 +64,10 @@ ENVIRONMENT_MARKER = (
     "command overrides it inline — see the LD_LIBRARY_PATH scrub on non-cargo lines) ---"
 )
 COMMANDS_MARKER = "# --- commands (executed in order; '&&' semantics — stop on first failure) ---"
+DEFERRED_FAILURE_NOTE = (
+    "# deferred failure (an exception to '&&'): if the command below fails, the commands that also "
+    "defer still run, and the run stops with the first such failure before the next command that does not"
+)
 EMPTY_PLAN = "# (no commands — nothing to verify for this action/scope)"
 LD_SCRUB = 'export LD_LIBRARY_PATH="${REIFY_AMBIENT_LD_LIBRARY_PATH-}"; '
 KILL_AFTER = "timeout --kill-after=60"
@@ -110,7 +116,6 @@ def _header_data(header: PlanHeader) -> dict:
         "profiles": [profile.value for profile in header.profiles],
         "scope": header.scope.value,
         "include_infra": int(header.include_infra),
-        "nextest": int(header.nextest),
         "role": header.role.value,
     }
 
@@ -142,6 +147,7 @@ def _step_data(index: int, step: Step) -> dict:
         "executes": step.kind.execution.value,
         "command": to_data(step.command, tagged=True),
         "annotation": list(step.annotation),
+        "defers_failure": step.defers_failure,
         "render": render_step(step),
     }
 
@@ -149,7 +155,8 @@ def _step_data(index: int, step: Step) -> dict:
 def _step_lines(step: Step) -> tuple[str, ...]:
     if step.kind is StepKind.SENTINEL:
         return step.annotation
-    return (*step.annotation, render_step(step))
+    note = (DEFERRED_FAILURE_NOTE,) if step.defers_failure else ()
+    return (*note, *step.annotation, render_step(step))
 
 
 def render_step(step: Step) -> str:
@@ -191,12 +198,6 @@ def render_command(command: Command) -> str:
             return _infra_leaf_loop(command)
         case NextestRun():
             return _nextest_run(command)
-        case CargoTestRun():
-            return (
-                f"{KILL_AFTER} {command.wall} {command.prio}cargo test "
-                f"{_test_target(command.selector, command.release, command.features)}"
-                f" -- --test-threads={command.test_threads}"
-            )
         case ConfirmRecorded():
             return _confirm_recorded(command)
         case SlotFdClosed(body=body):
@@ -215,10 +216,21 @@ def render_command(command: Command) -> str:
 def _script(script: Script) -> str:
     env = "".join(f"{name}={value} " for name, value in script.env)
     timed = f"{KILL_AFTER} {script.wall} " if script.wall else ""
-    program = f"bash {script.path}" if script.via_bash else f"./{script.path}"
+    program = _launch(script)
     args = "".join(f" {arg}" for arg in script.args)
     redirect = " 2>&1" if script.stderr_to_stdout else ""
     return f"{env}{timed}{program}{args}{redirect}"
+
+
+def _launch(script: Script) -> str:
+    match script.launcher:
+        case Launcher.EXEC:
+            return f"./{script.path}"
+        case Launcher.BASH:
+            return f"bash {script.path}"
+        case Launcher.PYTHON:
+            return f"python3 -I -B {script.path}"
+    raise TypeError(f"_launch: not a Launcher: {script.launcher!r}")
 
 
 def _cargo(cargo: Cargo) -> str:
@@ -263,7 +275,7 @@ def _filter_fragments(flags: NextestFlags) -> tuple[str, str]:
 
     Without retry ids the heavy expression is double-quoted after the target;
     with them it joins the ids' expression single-quoted after the threads,
-    since nextest unions several -E. A heavy-only pass runs ignored tests
+    since nextest unions several -E. A pass that runs ignored tests does so
     either way.
     """
     heavy = {
@@ -271,7 +283,7 @@ def _filter_fragments(flags: NextestFlags) -> tuple[str, str]:
         HeavyPartition.EXCLUDED: f"not ({flags.heavy_filter})",
         HeavyPartition.ONLY: f"({flags.heavy_filter})",
     }[flags.heavy]
-    run_ignored = " --run-ignored all" if flags.heavy is HeavyPartition.ONLY else ""
+    run_ignored = " --run-ignored all" if flags.run_ignored else ""
     if not flags.retry_ids:
         return (f' -E "{heavy}"{run_ignored}' if heavy else ""), ""
     ids = " | ".join(f"test(={test_id})" for test_id in flags.retry_ids)
@@ -361,8 +373,7 @@ def _header(plan: Plan) -> tuple[str, ...]:
     lines = [
         f"# verify.sh plan — action={header.action.value} "
         f"profile={header.profile_selection.value} scope={header.scope.value} "
-        f"include_infra={int(header.include_infra)} nextest={int(header.nextest)} "
-        f"role={header.role.value}",
+        f"include_infra={int(header.include_infra)} role={header.role.value}",
     ]
     if plan.selective_infra_note:
         lines.append(
@@ -377,9 +388,13 @@ def _header(plan: Plan) -> tuple[str, ...]:
     )
     lines.append(
         f"# narrowing — NARROW_ACTIVE={int(narrowing.narrow_active)} "
-        f"affected={narrowing.affected_text} closure={narrowing.closure.text} "
+        f"affected={_crate_list(narrowing.affected)} closure={_crate_list(narrowing.closure.words)} "
         f"from_diff={int(narrowing.closure.from_diff)}"
     )
     if plan.heavy_partition is not None:
         lines.append(f"# heavy partition — HEAVY={plan.heavy_partition.value}")
     return tuple(lines)
+
+
+def _crate_list(words: tuple[str, ...]) -> str:
+    return ",".join(words)

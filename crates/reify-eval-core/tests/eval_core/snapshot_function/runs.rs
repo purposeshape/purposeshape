@@ -1,0 +1,1127 @@
+//! The run checks over one session whose runs are logged: rules R0 to R7
+//! of `family::Rule`, that no work is done that a fresh evaluation would
+//! not do, and none twice. Each is asserted on the families that say so
+//! and counted on the others. What they are and why:
+//! .claude/skills/eval-core-no-extra-work/SKILL.md.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use reify_eval_core::{Kind, KindId, Turn};
+
+use super::driver::{Counts, Driver, HeldDemand, Index, Played, Told, kinds_counted};
+use super::family::{Asks, EditId, Family, Rule, SnapshotNo, Sort};
+use super::fresh::{Answered, Fresh, HeldPair, held_by, pair_of};
+use super::judge::{Fault, QuietWork};
+use super::meaning::Meaning;
+use super::moves::{Move, On, RequestNo, Step, in_words};
+use super::reached::{Count, Reached};
+use crate::sequences::design::ModelPath;
+use crate::toy::{self, Cell, Shape, Solve};
+
+/// What a walk keeps across its sessions for the run checks: what fresh
+/// cores file, and the held demands R0 has judged.
+pub struct Oracle {
+    fresh: Fresh,
+    calibrated: BTreeSet<HeldPair>,
+}
+
+impl Oracle {
+    /// For the walks of `family`.
+    pub fn of(family: &Family) -> Self {
+        Self {
+            fresh: Fresh::of(family),
+            calibrated: BTreeSet::new(),
+        }
+    }
+}
+
+/// One kind's bodies, at a moment of a logged session.
+#[derive(Debug, Clone, Copy)]
+struct KindRuns {
+    kind: KindId,
+    started: u64,
+    completed: u64,
+    alive: u64,
+    dropped: u64,
+}
+
+impl KindRuns {
+    fn of(counts: &Counts, kind: KindId) -> Self {
+        let runs = counts.runs.as_ref().expect("a judged session is logged");
+        let (started, logged) = (counts.work.runs_of(kind), runs.of(kind));
+        // Dropped is started less completed less alive, which counts a
+        // body dropped before its first poll too; the log's own does not.
+        let dropped = started - logged.completed - logged.alive();
+        Self {
+            kind,
+            started,
+            completed: logged.completed,
+            alive: logged.alive(),
+            dropped,
+        }
+    }
+}
+
+/// One session's run checks, given each step as it is played and called
+/// at the rest that opens the closing probe.
+pub struct RunsCheck {
+    /// Whether a step so far took demand away: an `End`, a `Replace`, a
+    /// `Forget`, or a request the core ended for its budget.
+    caused: bool,
+    /// Whether the core was quiet after the last step (R5).
+    quiet: bool,
+    /// Whether the host knew the core idle after the last step.
+    known_idle: bool,
+    /// Whether, after the last step, the core was known idle and each live
+    /// request had been told all it demands.
+    settled: bool,
+    /// Each snapshot whose index inherited and has since reached an idle
+    /// rest while a request was live on it.
+    confirmed: BTreeSet<SnapshotNo>,
+    /// The paths told on each snapshot.
+    told_on: BTreeMap<SnapshotNo, BTreeSet<ModelPath>>,
+    /// An `Open` R7 judges at the run that follows it at once.
+    solve_asked: Option<SolveAsked>,
+    /// An `Open` from idle that made an index that did not inherit, until
+    /// the next step.
+    uninherited: Option<Uninherited>,
+    need: Need,
+    /// Pairs of requests, each with a path untold, live after a step that
+    /// left sections running.
+    two_demands: BTreeSet<[HeldDemand; 2]>,
+    /// `Open`s that inherited from a source that itself inherited.
+    ticks_from_an_inheriting_source: u64,
+}
+
+impl Default for RunsCheck {
+    fn default() -> Self {
+        Self {
+            caused: false,
+            quiet: true,
+            known_idle: true,
+            settled: true,
+            confirmed: BTreeSet::new(),
+            told_on: BTreeMap::new(),
+            solve_asked: None,
+            uninherited: None,
+            need: Need::default(),
+            two_demands: BTreeSet::new(),
+            ticks_from_an_inheriting_source: 0,
+        }
+    }
+}
+
+/// An `Open` from settled that asked a solve's path again on a snapshot
+/// an edit made: the solve bodies the family says start, and the body runs
+/// before it.
+struct SolveAsked {
+    edit: EditId,
+    said: u64,
+    before: toy::Work,
+}
+
+/// An `Open` from idle on an index that did not inherit: its request, the
+/// body runs before it, and, where the family has a joining group of
+/// solves, the solve results filed before it.
+struct Uninherited {
+    request: RequestNo,
+    before: toy::Work,
+    solves_filed: Option<u64>,
+}
+
+/// The stretches of need of each box (R6), by volume.
+#[derive(Default)]
+struct Need {
+    /// Each live request's demand as it was held at the session's most
+    /// recent turn, wait or run, unless replaced since.
+    held_at_turn: BTreeMap<RequestNo, Asks>,
+    open: BTreeSet<i64>,
+    opened: BTreeMap<i64, u64>,
+    /// The volumes of the boxes each demand needs on each snapshot, as
+    /// `Judging::volumes_needed` gives them, once asked.
+    needs: BTreeMap<(SnapshotNo, Asks), BTreeSet<i64>>,
+}
+
+impl RunsCheck {
+    /// Takes in `played`, made on `driver`: R3, R5 and R7, and the
+    /// account the rest's rules read.
+    pub fn step(
+        &mut self,
+        played: &Played,
+        driver: &Driver,
+        meaning: &mut Meaning,
+        reached: &mut Reached,
+        steps: &[Step],
+    ) -> Result<(), Fault> {
+        if !driver.logs_runs() {
+            return Ok(());
+        }
+        let mut judging = Judging::new(driver, meaning, reached, steps);
+        self.told_on_each(played, driver);
+        let cause = is_cause(played);
+        self.caused |= cause;
+        judging.dropped_for(cause, played);
+        judging.lost(played, self.caused)?;
+        self.confirmations(played, driver);
+        let entered_quiet = self.quiet;
+        self.quiet = self.is_quiet(driver);
+        judging.quiet(played, entered_quiet, self.quiet)?;
+        self.need.follow(played, &mut judging);
+        self.two_demands(played, driver);
+        let solve_asked = self.solve_asked.take();
+        judging.solve_asked_again(solve_asked, played)?;
+        self.ran_after_an_uninherited_open(played, &mut judging);
+        self.opened(played, &mut judging);
+        self.known_idle = driver.known_idle();
+        self.settled = driver.settled();
+        Ok(())
+    }
+
+    /// At the rest that opens the closing probe, on `driver`: R0 for each
+    /// held demand the walk has not judged, R1, R2, R4 and R6.
+    pub fn at_rest_before_the_probe(
+        &self,
+        driver: &Driver,
+        meaning: &mut Meaning,
+        oracle: &mut Oracle,
+        reached: &mut Reached,
+        steps: &[Step],
+    ) -> Result<(), Fault> {
+        if !driver.logs_runs() {
+            return Ok(());
+        }
+        let mut judging = Judging::new(driver, meaning, reached, steps);
+        let held = driver.held_demands();
+        let pairs = held_by(driver);
+        for (held, pair) in held.iter().zip(&pairs) {
+            if oracle.calibrated.insert(pair.clone()) {
+                let cold = oracle.fresh.cold(std::slice::from_ref(pair)).clone();
+                judging.calibrated(*held, pair, &cold)?;
+            }
+        }
+        let at_rest = Rest {
+            counts: driver.counts(),
+            filed: driver.filed(),
+            fresh: oracle.fresh.cold(&pairs).clone(),
+        };
+        judging.each_completion_files(&at_rest)?;
+        judging.nothing_past_fresh(&at_rest, &oracle.fresh, &pairs, self.caused)?;
+        if !self.caused {
+            judging.exactly_the_bodies_needed(&at_rest)?;
+            self.exact_session(&at_rest, &mut judging, oracle);
+        }
+        judging.ran_together(&at_rest);
+        self.need.judged(&mut judging)
+    }
+
+    /// Notes each path `played` told, on the snapshot of its request.
+    fn told_on_each(&mut self, played: &Played, driver: &Driver) {
+        for told in &played.told {
+            let Told::Answered { request, path, .. } = told else {
+                continue;
+            };
+            let Some(live) = played.live(*request) else {
+                continue;
+            };
+            if let Some(model) = driver.family().demanded(live.asks, path) {
+                let told = self.told_on.entry(live.on).or_default();
+                told.insert(model.clone());
+            }
+        }
+    }
+
+    /// Follows which inherited indexes have reached an idle rest with a
+    /// request live on them, where their confirmation has ended.
+    fn confirmations(&mut self, played: &Played, driver: &Driver) {
+        if let Some(opened) = played.opened
+            && opened.index != Index::Open
+        {
+            self.confirmed.remove(&opened.on);
+        }
+        if played.leaves_idle() {
+            self.confirmed.extend(driver.live().map(|live| live.on));
+        }
+    }
+
+    /// Whether the core is quiet (R5): every live request told all it
+    /// demands, each on a snapshot whose index did not inherit or has
+    /// since reached an idle rest with a request live on it.
+    fn is_quiet(&self, driver: &Driver) -> bool {
+        let mut live = driver.live();
+        live.all(|live| {
+            let confirmed =
+                driver.inherited(live.on).is_none() || self.confirmed.contains(&live.on);
+            driver.answered_in_full(live.request) && confirmed
+        })
+    }
+
+    /// Notes each pair of requests, each with a path untold, live after a
+    /// step that left sections running, while no cause has occurred.
+    fn two_demands(&mut self, played: &Played, driver: &Driver) {
+        let running = matches!(played.turned, Some(Turn::SectionsRunning(_)));
+        if self.caused || !running {
+            return;
+        }
+        let untold = driver
+            .live()
+            .filter(|live| !driver.answered_in_full(live.request));
+        let held: Vec<HeldDemand> = untold
+            .map(|live| HeldDemand {
+                on: live.on,
+                asks: live.asks,
+            })
+            .collect();
+        for (at, first) in held.iter().enumerate() {
+            for second in &held[at + 1..] {
+                self.two_demands.insert([*first, *second]);
+            }
+        }
+    }
+
+    /// Counts what a run straight after an `Open` from idle that made an
+    /// index that did not inherit reached.
+    fn ran_after_an_uninherited_open(&mut self, played: &Played, judging: &mut Judging) {
+        let Some(opened) = self.uninherited.take() else {
+            return;
+        };
+        if played.step != Step::Move(Move::Run) {
+            return;
+        }
+        found_again(&opened, played, judging);
+        joined_at_records(&opened, played, judging);
+    }
+
+    /// Notes what an `Open` in `played` starts: R7's judgment at the next
+    /// run, a store found again, a tick from an inheriting source.
+    fn opened(&mut self, played: &Played, judging: &mut Judging) {
+        let (Step::Move(Move::Open { on, .. }), Some(opened)) = (played.step, played.opened) else {
+            return;
+        };
+        let driver = judging.driver;
+        if let Some(from) = opened.inherited_from
+            && driver.inherited(from).is_some()
+        {
+            self.ticks_from_an_inheriting_source += 1;
+        }
+        if opened.inherited_from.is_none() && opened.index != Index::Open && self.known_idle {
+            let solves_joining = judging
+                .family
+                .one_computation()
+                .iter()
+                .any(|group| group.sort == Sort::Joining && group.kind == Solve::ID);
+            self.uninherited = Some(Uninherited {
+                request: opened.request,
+                before: played.before.work.clone(),
+                solves_filed: solves_joining.then(|| driver.filed().of(Solve::ID)),
+            });
+        }
+        let On::Edited { from, edit } = on else {
+            return;
+        };
+        let Some(said) = judging.family.solve_runs(edit) else {
+            return;
+        };
+        let demand = judging.family.paths(driver.request(opened.request).asks);
+        let nodes = judging
+            .meaning
+            .nodes_answered(driver.inputs(opened.on), demand);
+        let told_there = self.told_on.get(&from);
+        let asks_the_solve_again = demand.iter().any(|path| {
+            let told = told_there.is_some_and(|told| told.contains(path));
+            nodes.get(path) == Some(&Solve::ID) && told
+        });
+        if self.settled && asks_the_solve_again {
+            self.solve_asked = Some(SolveAsked {
+                edit,
+                said,
+                before: played.before.work.clone(),
+            });
+        }
+    }
+
+    /// Counts what an exact session R4 judged reached.
+    fn exact_session(&self, at_rest: &Rest, judging: &mut Judging, oracle: &mut Oracle) {
+        let held = judging.driver.held_demands();
+        let filed_any = judging.kinds.iter().any(|kind| at_rest.filed.of(*kind) > 0);
+        let snapshots: BTreeSet<SnapshotNo> = held.iter().map(|held| held.on).collect();
+        let reached = &mut *judging.reached;
+        reached.add_if(Count::ExactSession, filed_any);
+        reached.add_if(
+            Count::ExactSessionOverTwoSnapshots,
+            filed_any && snapshots.len() >= 2,
+        );
+        reached.add(
+            Count::TickFromAnInheritingSource,
+            self.ticks_from_an_inheriting_source,
+        );
+        let (mut one_run, mut on_two, mut under_a_trial) = (false, false, false);
+        for pair in &self.two_demands {
+            let alone = pair.map(|held| {
+                let alone = pair_of(judging.driver, held);
+                let answered = oracle.fresh.cold(&[alone]);
+                (
+                    answered.filed.of(Shape::ID),
+                    answered.started.runs_of(Solve::ID) > 0,
+                )
+            });
+            let boxes: u64 = alone.iter().map(|(boxes, _)| boxes).sum();
+            if boxes > at_rest.filed.of(Shape::ID) {
+                one_run = true;
+                on_two |= pair[0].on != pair[1].on;
+                under_a_trial |= alone[0].1 != alone[1].1;
+            }
+        }
+        let reached = &mut *judging.reached;
+        reached.add_if(Count::OneRunForTwoDemands, one_run);
+        reached.add_if(Count::OneRunForTwoDemandsOnTwoSnapshots, on_two);
+        reached.add_if(Count::OneRunForTwoDemandsOneUnderATrial, under_a_trial);
+    }
+}
+
+/// Counts a run, straight after an `Open` from idle that made an index
+/// that did not inherit, in which its request was told a path while no
+/// body of that path's kind started.
+fn found_again(opened: &Uninherited, played: &Played, judging: &mut Judging) {
+    let (driver, family) = (judging.driver, judging.family);
+    let live = driver.request(opened.request);
+    let demand = family.paths(live.asks);
+    let nodes = judging
+        .meaning
+        .nodes_answered(driver.inputs(live.on), demand);
+    let found = played.told.iter().any(|told| match told {
+        Told::Answered { request, path, .. } if *request == opened.request => {
+            let model = family.demanded(live.asks, path);
+            let kind = model.and_then(|model| nodes.get(model));
+            kind.is_some_and(|kind| {
+                played.after.work.runs_of(*kind) == opened.before.runs_of(*kind)
+            })
+        }
+        _ => false,
+    });
+    judging
+        .reached
+        .add_if(Count::FoundAgainWithoutInheriting, found);
+}
+
+/// Counts a run, straight after such an `Open` made with a solve's result
+/// filed, whose request reached two nodes of one joining group of solves,
+/// and over which one solve body started: the second lookup found no
+/// record that applied, and joined the first's run.
+fn joined_at_records(opened: &Uninherited, played: &Played, judging: &mut Judging) {
+    let Some(filed_before) = opened.solves_filed else {
+        return;
+    };
+    let (driver, family) = (judging.driver, judging.family);
+    let live = driver.request(opened.request);
+    let demand = family.paths(live.asks);
+    let nodes = judging
+        .meaning
+        .nodes_answered(driver.inputs(live.on), demand);
+    let two_reached = family.one_computation().iter().any(|group| {
+        let reached = group.paths.iter().filter(|path| nodes.contains_key(*path));
+        group.sort == Sort::Joining && group.kind == Solve::ID && reached.count() >= 2
+    });
+    let started = played.after.work.runs_of(Solve::ID) - opened.before.runs_of(Solve::ID);
+    judging.reached.add_if(
+        Count::SolveJoinedAtFailedRecords,
+        filed_before > 0 && two_reached && started == 1,
+    );
+}
+
+/// Whether `played` took demand away.
+fn is_cause(played: &Played) -> bool {
+    let moved = matches!(
+        played.step,
+        Step::Move(Move::End { .. } | Move::Replace { .. } | Move::Forget { .. })
+    );
+    let ended = played
+        .told
+        .iter()
+        .any(|told| matches!(told, Told::Ended { .. }));
+    moved || ended
+}
+
+/// What a session shows at the rest: its counts, its store, and what fresh
+/// evaluations of its held demands file.
+struct Rest {
+    counts: Counts,
+    filed: toy::Filed,
+    fresh: Answered,
+}
+
+impl Rest {
+    fn of(&self, kind: KindId) -> KindAtRest {
+        KindAtRest {
+            runs: KindRuns::of(&self.counts, kind),
+            filed: self.filed.of(kind),
+            fresh: self.fresh.filed.of(kind),
+        }
+    }
+}
+
+/// One kind at the rest: its bodies, the results of it the session's
+/// store holds, and those fresh evaluations of the held demands file.
+#[derive(Debug, Clone, Copy)]
+struct KindAtRest {
+    runs: KindRuns,
+    filed: u64,
+    fresh: u64,
+}
+
+/// One kind, as a cold core answering one held demand did it, beside the
+/// nodes of it the reference works out, one per computation (R0).
+#[derive(Debug, Clone, Copy)]
+struct ColdKind {
+    kind: KindId,
+    started: u64,
+    filed: u64,
+    worked_out: u64,
+}
+
+/// R0: a cold core asked `asked` on `on` filed one result per node the
+/// reference works out, and, where the kind is not exempt, started one
+/// body per result.
+fn unlike_the_reference(
+    on: SnapshotNo,
+    asked: &'static str,
+    cold: ColdKind,
+    exempt: bool,
+) -> Option<Fault> {
+    let ColdKind {
+        kind,
+        started,
+        filed,
+        worked_out,
+    } = cold;
+    let starts_differ = !exempt && started != filed;
+    (filed != worked_out || starts_differ).then_some(Fault::FreshUnlikeTheReference {
+        on,
+        asked,
+        kind,
+        started,
+        filed,
+        worked_out,
+    })
+}
+
+/// R1: fresh evaluations of the held demands file as many results of
+/// `kind` on the session's store as on an empty one; shapes are left out.
+fn filed_past_fresh(
+    kind: KindId,
+    on_the_session_s_store: u64,
+    on_an_empty_store: u64,
+) -> Option<Fault> {
+    let excess = kind != Shape::ID && on_the_session_s_store != on_an_empty_store;
+    excess.then_some(Fault::FiledPastFresh {
+        kind,
+        on_the_session_s_store,
+        on_an_empty_store,
+    })
+}
+
+/// R2: a kind not exempt has as many results filed as bodies completed.
+fn completed_without_filing(at_rest: KindAtRest, exempt: bool) -> Option<Fault> {
+    let KindAtRest { runs, filed, .. } = at_rest;
+    let differs = !exempt && runs.completed != filed;
+    differs.then_some(Fault::CompletedWithoutFiling {
+        kind: runs.kind,
+        completed: runs.completed,
+        filed,
+    })
+}
+
+/// R3: no body of the kind was dropped.
+fn run_lost(runs: KindRuns) -> Option<Fault> {
+    (runs.dropped > 0).then_some(Fault::RunLost {
+        kind: runs.kind,
+        started: runs.started,
+        completed: runs.completed,
+        alive: runs.alive,
+        dropped: runs.dropped,
+    })
+}
+
+/// R4: a kind not exempt started, completed and filed alike, and every
+/// kind filed what fresh evaluations of the held demands file.
+fn not_the_bodies_needed(at_rest: KindAtRest, exempt: bool) -> Option<Fault> {
+    let KindAtRest { runs, filed, fresh } = at_rest;
+    let each_once = exempt || (runs.started == runs.completed && runs.completed == filed);
+    (!each_once || filed != fresh).then_some(Fault::NotTheBodiesNeeded {
+        kind: runs.kind,
+        started: runs.started,
+        completed: runs.completed,
+        filed,
+        fresh,
+    })
+}
+
+/// R5, clause (i): no body of the kind is alive.
+fn alive_while_quiet(runs: KindRuns) -> Option<Fault> {
+    (runs.alive > 0).then_some(Fault::WorkWhileQuiet(QuietWork::Alive {
+        kind: runs.kind,
+        alive: runs.alive,
+    }))
+}
+
+/// R5, clause (ii): over a turn, a wait or a run entered quiet, `spent`
+/// started no body or section, resolved no path and probed no store.
+fn spent_while_quiet(spent: &Counts) -> Option<Fault> {
+    let work = &spent.work;
+    let did = work.runs() > 0 || spent.sections > 0 || work.resolved > 0 || work.lookups > 0;
+    did.then(|| {
+        Fault::WorkWhileQuiet(QuietWork::Spent {
+            started: work.runs(),
+            sections: spent.sections,
+            resolved: work.resolved,
+            lookups: work.lookups,
+        })
+    })
+}
+
+/// R7: as many solve bodies started after the edit `edit` as its family
+/// says.
+fn solve_runs_unlike_said(edit: &'static str, said: u64, started: u64) -> Option<Fault> {
+    (started != said).then_some(Fault::SolveRunsUnlikeSaid {
+        edit,
+        said,
+        started,
+    })
+}
+
+impl Need {
+    /// Follows the stretches of need through `played`: each opens at a
+    /// turn, wait or run during which a live request needs a box of its
+    /// volume, and closes after the first step after which no live request
+    /// carries it.
+    fn follow(&mut self, played: &Played, judging: &mut Judging) {
+        if let Step::Move(Move::Replace { request, .. }) = played.step {
+            self.held_at_turn.remove(&request);
+        }
+        let turning = matches!(played.step, Step::Move(Move::Turn | Move::Wait | Move::Run));
+        if turning {
+            let each = played.live.iter().map(|live| (live.request, live.asks));
+            self.held_at_turn = each.collect();
+            for live in &played.live {
+                for volume in self.needs(judging, live.on, live.asks).clone() {
+                    if self.open.insert(volume) {
+                        *self.opened.entry(volume).or_default() += 1;
+                    }
+                }
+            }
+        }
+        let driver = judging.driver;
+        let carriers = driver.live().filter(|live| {
+            let held = self.held_at_turn.get(&live.request);
+            held == Some(&live.asks)
+        });
+        let carriers: Vec<_> = carriers.map(|live| (live.on, live.asks)).collect();
+        let mut carried: BTreeSet<i64> = BTreeSet::new();
+        for (on, asks) in carriers {
+            carried.extend(self.needs(judging, on, asks));
+        }
+        self.open.retain(|volume| carried.contains(volume));
+    }
+
+    /// The volumes of the boxes `asks` needs on `on`.
+    fn needs(&mut self, judging: &mut Judging, on: SnapshotNo, asks: Asks) -> &BTreeSet<i64> {
+        let needs = self.needs.entry((on, asks));
+        needs.or_insert_with(|| judging.volumes_needed(on, asks))
+    }
+
+    /// R6, on a plain design: the boxes of each side made against the
+    /// stretches of need opened for it. As for P7, the reference's boxes
+    /// for a demand leave out those a trial makes, so a design with a view
+    /// is not judged.
+    fn judged(&self, judging: &mut Judging) -> Result<(), Fault> {
+        if !judging.family.design.is_plain() {
+            return Ok(());
+        }
+        let sides = judging.driver.watch().sides_in_order();
+        let Some(most) = most_past_need(&sides, &self.opened) else {
+            return Ok(());
+        };
+        let (family, steps) = (judging.family, judging.steps);
+        let session = || in_words(family, steps).steps;
+        judging.reached.boxes_past_need(most.past, session);
+        let fault = box_made_again(most);
+        judging
+            .reached
+            .add_if(Count::BoxMadeTwiceInOneNeed, fault.is_some());
+        judging.verdict(Rule::R6, fault)
+    }
+}
+
+/// The boxes of one side made against the stretches of need opened for
+/// its volume.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct PastNeed {
+    /// Boxes made less stretches opened.
+    past: i64,
+    side: i64,
+    made: u64,
+    intervals: u64,
+}
+
+/// Of the boxes made with `sides`, in order, the side made most often
+/// past the stretches of need `opened` for its volume; none where no box
+/// was made and no stretch opened.
+fn most_past_need(sides: &[i64], opened: &BTreeMap<i64, u64>) -> Option<PastNeed> {
+    let mut made: BTreeMap<i64, (i64, u64)> = BTreeMap::new();
+    for side in sides {
+        made.entry(side.pow(3)).or_insert((*side, 0)).1 += 1;
+    }
+    let volumes: BTreeSet<i64> = made.keys().chain(opened.keys()).copied().collect();
+    let past = volumes.iter().map(|volume| {
+        let (side, made) = made.get(volume).copied().unwrap_or((0, 0));
+        let intervals = opened.get(volume).copied().unwrap_or(0);
+        let past = i64::try_from(made).expect("a count fits i64")
+            - i64::try_from(intervals).expect("a count fits i64");
+        PastNeed {
+            past,
+            side,
+            made,
+            intervals,
+        }
+    });
+    past.max()
+}
+
+/// R6: no side's boxes outnumber the stretches of need opened for it.
+fn box_made_again(most: PastNeed) -> Option<Fault> {
+    let PastNeed {
+        past,
+        side,
+        made,
+        intervals,
+    } = most;
+    (past > 0).then_some(Fault::BoxMadeAgainInOneNeed {
+        side,
+        made,
+        intervals,
+    })
+}
+
+/// One session's steps judged on a driver, counted into a walk's counts.
+struct Judging<'a, 'f> {
+    family: &'f Family,
+    driver: &'a Driver<'f>,
+    meaning: &'a mut Meaning,
+    reached: &'a mut Reached,
+    /// The session's steps so far.
+    steps: &'a [Step],
+    /// The kinds whose bodies the session counts.
+    kinds: Vec<KindId>,
+}
+
+impl<'a, 'f> Judging<'a, 'f> {
+    fn new(
+        driver: &'a Driver<'f>,
+        meaning: &'a mut Meaning,
+        reached: &'a mut Reached,
+        steps: &'a [Step],
+    ) -> Self {
+        Self {
+            family: driver.family(),
+            driver,
+            meaning,
+            reached,
+            steps,
+            kinds: kinds_counted(),
+        }
+    }
+
+    /// Counts `rule` judged, and fails with `fault` where the family
+    /// asserts the rule.
+    fn verdict(&mut self, rule: Rule, fault: Option<Fault>) -> Result<(), Fault> {
+        self.reached.judged(rule, fault.is_some());
+        let Some(fault) = fault else {
+            return Ok(());
+        };
+        if self.family.asserts(rule) {
+            return Err(fault);
+        }
+        let (family, steps) = (self.family, self.steps);
+        let session = || in_words(family, steps).steps;
+        self.reached
+            .counted_fault(rule, || fault.to_string(), session);
+        Ok(())
+    }
+
+    /// The first of the kinds counted for which `found` finds a fault.
+    fn first_fault(&self, found: impl FnMut(&KindId) -> Option<Fault>) -> Option<Fault> {
+        self.kinds.iter().find_map(found)
+    }
+
+    /// The volumes of the boxes a fresh reference makes answering `asks`
+    /// on `on`.
+    fn volumes_needed(&mut self, on: SnapshotNo, asks: Asks) -> BTreeSet<i64> {
+        let demand = self.family.paths(asks);
+        let boxes = self.meaning.boxes_for(self.driver.inputs(on), demand);
+        boxes.values().copied().collect()
+    }
+
+    /// R0 over the held demand `held`, `pair`, which a cold core answered
+    /// as `cold`.
+    fn calibrated(
+        &mut self,
+        held: HeldDemand,
+        pair: &HeldPair,
+        cold: &Answered,
+    ) -> Result<(), Fault> {
+        let nodes = self.meaning.nodes_answered(&pair.inputs, &pair.demand);
+        let mut worked_out: BTreeMap<KindId, u64> = BTreeMap::new();
+        for kind in nodes.values() {
+            *worked_out.entry(*kind).or_default() += 1;
+        }
+        for group in self.family.one_computation() {
+            let answered = group.paths.iter().filter(|path| nodes.contains_key(*path));
+            let further = answered.count().saturating_sub(1);
+            *worked_out.entry(group.kind).or_default() -=
+                u64::try_from(further).expect("a count fits u64");
+        }
+        let family = self.family;
+        let asked = family.asked(held.asks);
+        let fault = self.first_fault(|kind| {
+            let cold = ColdKind {
+                kind: *kind,
+                started: cold.started.runs_of(*kind),
+                filed: cold.filed.of(*kind),
+                worked_out: worked_out.get(kind).copied().unwrap_or(0),
+            };
+            unlike_the_reference(held.on, asked, cold, family.exempts(*kind))
+        });
+        self.verdict(Rule::R0, fault)
+    }
+
+    /// R1: on a copy of the session's store, fresh evaluations of the held
+    /// demands `pairs` file what they file on an empty store, kind by kind
+    /// but shapes. Where no cause occurred and the store holds what they
+    /// file, it follows, and no second core is built.
+    fn nothing_past_fresh(
+        &mut self,
+        at_rest: &Rest,
+        fresh: &Fresh,
+        pairs: &[HeldPair],
+        caused: bool,
+    ) -> Result<(), Fault> {
+        let differs = |kind: &KindId| at_rest.filed.of(*kind) != at_rest.fresh.filed.of(*kind);
+        let fault = match caused || self.kinds.iter().any(differs) {
+            false => None,
+            true => {
+                let on_the_store = fresh.on_store(self.driver.store_without_shapes(), pairs);
+                self.first_fault(|kind| {
+                    let on_the_session_s_store = on_the_store.filed.of(*kind);
+                    let on_an_empty_store = at_rest.fresh.filed.of(*kind);
+                    filed_past_fresh(*kind, on_the_session_s_store, on_an_empty_store)
+                })
+            }
+        };
+        self.reached.add_if(Count::ExcessCounted, fault.is_some());
+        self.verdict(Rule::R1, fault)
+    }
+
+    /// R2: each kind not exempt has as many results filed as bodies
+    /// completed.
+    fn each_completion_files(&mut self, at_rest: &Rest) -> Result<(), Fault> {
+        let family = self.family;
+        let fault = self.first_fault(|kind| {
+            let kind_at_rest = at_rest.of(*kind);
+            completed_without_filing(kind_at_rest, family.exempts(*kind))
+        });
+        self.verdict(Rule::R2, fault)
+    }
+
+    /// R4, in a session with no cause: each kind not exempt started,
+    /// completed and filed alike, and every kind filed what fresh
+    /// evaluations of the held demands file.
+    fn exactly_the_bodies_needed(&mut self, at_rest: &Rest) -> Result<(), Fault> {
+        let family = self.family;
+        let fault = self.first_fault(|kind| {
+            let kind_at_rest = at_rest.of(*kind);
+            not_the_bodies_needed(kind_at_rest, family.exempts(*kind))
+        });
+        self.verdict(Rule::R4, fault)
+    }
+
+    /// Counts a session in which a kind that may run together completed
+    /// more bodies than it filed results.
+    fn ran_together(&mut self, at_rest: &Rest) {
+        let family = self.family;
+        let mut exempt = self.kinds.iter().filter(|kind| family.exempts(**kind));
+        let ran_together = exempt
+            .any(|kind| KindRuns::of(&at_rest.counts, *kind).completed > at_rest.filed.of(*kind));
+        self.reached.add_if(Count::RanTogether, ran_together);
+    }
+
+    /// Counts a step with a cause after which a body had been dropped.
+    fn dropped_for(&mut self, cause: bool, played: &Played) {
+        if !cause {
+            return;
+        }
+        let dropped = |counts: &Counts, kind: &KindId| KindRuns::of(counts, *kind).dropped;
+        let mut kinds = self.kinds.iter();
+        let rose = kinds.any(|kind| dropped(&played.after, kind) > dropped(&played.before, kind));
+        let mut kinds = self.kinds.iter();
+        let kept = kinds.any(|kind| KindRuns::of(&played.after, *kind).alive > 0);
+        self.reached.add_if(Count::DroppedForACause, rose);
+        self.reached
+            .add_if(Count::DroppedForACauseOthersKept, rose && kept);
+    }
+
+    /// R3, while no cause has occurred: no body was dropped.
+    fn lost(&mut self, played: &Played, caused: bool) -> Result<(), Fault> {
+        if caused {
+            return Ok(());
+        }
+        let fault = self.first_fault(|kind| run_lost(KindRuns::of(&played.after, *kind)));
+        self.verdict(Rule::R3, fault)
+    }
+
+    /// R5: a turn, wait or run entered quiet does nothing, and a step that
+    /// leaves the core quiet leaves no body alive.
+    fn quiet(&mut self, played: &Played, entered: bool, left: bool) -> Result<(), Fault> {
+        let turning = matches!(played.step, Step::Move(Move::Turn | Move::Wait | Move::Run));
+        if entered && turning {
+            let running = matches!(played.turned, Some(Turn::SectionsRunning(_)));
+            self.reached.add(Count::QuietTurn, 1);
+            self.reached
+                .add_if(Count::QuietTurnWithSectionsRunning, running);
+            let fault = spent_while_quiet(&played.after.since(&played.before));
+            self.verdict(Rule::R5, fault)?;
+        }
+        if !left {
+            return Ok(());
+        }
+        let fault = self.first_fault(|kind| alive_while_quiet(KindRuns::of(&played.after, *kind)));
+        self.verdict(Rule::R5, fault)
+    }
+
+    /// R7 at the run `played`, where it follows at once the `Open` that
+    /// asked the solve again.
+    fn solve_asked_again(
+        &mut self,
+        asked: Option<SolveAsked>,
+        played: &Played,
+    ) -> Result<(), Fault> {
+        let Some(asked) = asked.filter(|_| played.step == Step::Move(Move::Run)) else {
+            return Ok(());
+        };
+        let spent = played.after.work.since(&asked.before);
+        let started = spent.runs_of(Solve::ID);
+        let cells = spent.runs_of(Cell::ID);
+        self.reached
+            .add_if(Count::SolveNotRunAgain, asked.said == 0 && cells > 0);
+        let edit = self.family.edit(asked.edit).label;
+        let fault = solve_runs_unlike_said(edit, asked.said, started);
+        self.verdict(Rule::R7, fault)
+    }
+}
+
+mod tests {
+    use std::collections::BTreeMap;
+
+    use reify_eval_core::{Kind, KindId};
+
+    use super::{
+        ColdKind, KindAtRest, KindRuns, PastNeed, alive_while_quiet, box_made_again,
+        completed_without_filing, filed_past_fresh, most_past_need, not_the_bodies_needed,
+        run_lost, solve_runs_unlike_said, spent_while_quiet, unlike_the_reference,
+    };
+    use crate::snapshot_function::driver::Counts;
+    use crate::snapshot_function::family::{Rule, SnapshotNo};
+    use crate::snapshot_function::judge::{Check, Fault, QuietWork};
+    use crate::toy::{Cell, Shape};
+
+    /// Asserts that `found` is `expected`, a fault of `rule`.
+    fn assert_breaks(rule: Rule, found: Option<Fault>, expected: Fault) {
+        assert_eq!(expected.check(), Check::Runs(rule), "{expected}");
+        assert_eq!(found, Some(expected));
+    }
+
+    fn runs(kind: KindId, started: u64, completed: u64, alive: u64) -> KindRuns {
+        KindRuns {
+            kind,
+            started,
+            completed,
+            alive,
+            dropped: started - completed - alive,
+        }
+    }
+
+    #[test]
+    fn a_cold_core_starting_more_cell_bodies_than_it_files_breaks_r0_unless_cell_is_exempt() {
+        let cold = ColdKind {
+            kind: Cell::ID,
+            started: 3,
+            filed: 2,
+            worked_out: 2,
+        };
+        let on = SnapshotNo(1);
+        let expected = Fault::FreshUnlikeTheReference {
+            on,
+            asked: "[y]",
+            kind: Cell::ID,
+            started: 3,
+            filed: 2,
+            worked_out: 2,
+        };
+        assert_breaks(
+            Rule::R0,
+            unlike_the_reference(on, "[y]", cold, false),
+            expected,
+        );
+        assert_eq!(unlike_the_reference(on, "[y]", cold, true), None);
+        let filed_past = ColdKind { filed: 3, ..cold };
+        let exempt = unlike_the_reference(on, "[y]", filed_past, true);
+        assert!(
+            matches!(
+                exempt,
+                Some(Fault::FreshUnlikeTheReference { filed: 3, .. })
+            ),
+            "an exempt kind still files one result per node worked out: {exempt:?}"
+        );
+    }
+
+    #[test]
+    fn a_cell_filed_on_the_session_s_store_past_what_an_empty_one_files_breaks_r1() {
+        let expected = Fault::FiledPastFresh {
+            kind: Cell::ID,
+            on_the_session_s_store: 3,
+            on_an_empty_store: 2,
+        };
+        assert_breaks(Rule::R1, filed_past_fresh(Cell::ID, 3, 2), expected);
+        assert_eq!(
+            filed_past_fresh(Shape::ID, 3, 2),
+            None,
+            "shapes are left out"
+        );
+    }
+
+    #[test]
+    fn three_cell_bodies_completed_against_two_results_break_r2_unless_cell_is_exempt() {
+        let at_rest = KindAtRest {
+            runs: runs(Cell::ID, 3, 3, 0),
+            filed: 2,
+            fresh: 2,
+        };
+        let expected = Fault::CompletedWithoutFiling {
+            kind: Cell::ID,
+            completed: 3,
+            filed: 2,
+        };
+        assert_breaks(Rule::R2, completed_without_filing(at_rest, false), expected);
+        assert_eq!(completed_without_filing(at_rest, true), None);
+    }
+
+    #[test]
+    fn a_shape_body_started_and_neither_completed_nor_alive_breaks_r3() {
+        let expected = Fault::RunLost {
+            kind: Shape::ID,
+            started: 2,
+            completed: 1,
+            alive: 0,
+            dropped: 1,
+        };
+        assert_breaks(Rule::R3, run_lost(runs(Shape::ID, 2, 1, 0)), expected);
+        assert_eq!(run_lost(runs(Shape::ID, 2, 1, 1)), None);
+    }
+
+    #[test]
+    fn a_shape_filed_past_what_fresh_evaluations_file_breaks_r4_even_where_exempt() {
+        let at_rest = KindAtRest {
+            runs: runs(Shape::ID, 2, 2, 0),
+            filed: 2,
+            fresh: 1,
+        };
+        let expected = Fault::NotTheBodiesNeeded {
+            kind: Shape::ID,
+            started: 2,
+            completed: 2,
+            filed: 2,
+            fresh: 1,
+        };
+        assert_breaks(
+            Rule::R4,
+            not_the_bodies_needed(at_rest, false),
+            expected.clone(),
+        );
+        assert_breaks(Rule::R4, not_the_bodies_needed(at_rest, true), expected);
+        let exact = KindAtRest {
+            fresh: 2,
+            ..at_rest
+        };
+        assert_eq!(not_the_bodies_needed(exact, false), None);
+    }
+
+    #[test]
+    fn a_shape_body_alive_after_a_step_that_leaves_the_core_quiet_breaks_r5_i() {
+        let expected = Fault::WorkWhileQuiet(QuietWork::Alive {
+            kind: Shape::ID,
+            alive: 1,
+        });
+        assert_breaks(
+            Rule::R5,
+            alive_while_quiet(runs(Shape::ID, 1, 0, 1)),
+            expected,
+        );
+        assert_eq!(alive_while_quiet(runs(Shape::ID, 1, 1, 0)), None);
+    }
+
+    #[test]
+    fn a_section_started_over_a_turn_entered_quiet_breaks_r5_ii() {
+        let mut spent = Counts {
+            sections: 1,
+            ..Counts::default()
+        };
+        spent.work.lookups = 2;
+        let expected = Fault::WorkWhileQuiet(QuietWork::Spent {
+            started: 0,
+            sections: 1,
+            resolved: 0,
+            lookups: 2,
+        });
+        assert_breaks(Rule::R5, spent_while_quiet(&spent), expected);
+        let mut touched = Counts::default();
+        touched.work.touched = 4;
+        assert_eq!(spent_while_quiet(&touched), None, "entries touched pass");
+    }
+
+    #[test]
+    fn two_boxes_of_one_side_in_one_stretch_of_need_break_r6_and_one_in_none_does_too() {
+        let one_stretch = BTreeMap::from([(8, 1)]);
+        let twice = most_past_need(&[2, 2], &one_stretch);
+        let past = PastNeed {
+            past: 1,
+            side: 2,
+            made: 2,
+            intervals: 1,
+        };
+        assert_eq!(twice, Some(past));
+        let expected = Fault::BoxMadeAgainInOneNeed {
+            side: 2,
+            made: 2,
+            intervals: 1,
+        };
+        assert_breaks(Rule::R6, box_made_again(past), expected);
+        let unneeded = most_past_need(&[2, 3], &one_stretch).expect("boxes were made");
+        let expected = Fault::BoxMadeAgainInOneNeed {
+            side: 3,
+            made: 1,
+            intervals: 0,
+        };
+        assert_breaks(Rule::R6, box_made_again(unneeded), expected);
+        let once = most_past_need(&[2], &one_stretch).expect("a box was made");
+        assert_eq!(box_made_again(once), None);
+    }
+
+    #[test]
+    fn a_solve_body_started_where_the_family_says_none_breaks_r7() {
+        let expected = Fault::SolveRunsUnlikeSaid {
+            edit: "a := 2",
+            said: 0,
+            started: 1,
+        };
+        assert_breaks(Rule::R7, solve_runs_unlike_said("a := 2", 0, 1), expected);
+        assert_eq!(solve_runs_unlike_said("k := -2", 1, 1), None);
+    }
+}

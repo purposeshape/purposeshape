@@ -24,18 +24,15 @@
 //! spine, and their side-by-side form documents the ergonomic difference: the
 //! Sweep test needs three posing ops, the Pipe test needs none.
 //!
-//! Mirrors the OCCT-gated skeleton of `sweep_with_history_integration.rs` /
-//! `curve_constructors_integration.rs`: `#![cfg(has_occt)]` plus an
-//! `OCCT_AVAILABLE` early-return so non-OCCT builds skip cleanly.
+//! Mirrors the skeleton of `sweep_with_history_integration.rs` /
+//! `curve_constructors_integration.rs`.
 //!
 //! RED before the #5342 fix: the `Sweep` execute returns `Err` and the
 //! `.expect` panics before the volume assertion is ever reached. (Each test's
 //! own doc comment records its individual RED condition.)
 
-#![cfg(has_occt)]
-
 use reify_ir::{BRepKind, GeometryOp, GeometryQuery, Value};
-use reify_kernel_occt::{OCCT_AVAILABLE, OcctKernel};
+use reify_kernel_occt::OcctKernel;
 
 /// Sweep a centred circular profile (r = 3mm), posed perpendicular-ish to the
 /// helix start tangent, along a `helix(R = 24mm, pitch = 7mm, height = 63mm)`
@@ -49,10 +46,6 @@ use reify_kernel_occt::{OCCT_AVAILABLE, OcctKernel};
 /// so successive turns clear each other and the sweep does not self-intersect.
 #[test]
 fn helix_wire_sweeps_to_positive_volume_solid() {
-    if !OCCT_AVAILABLE {
-        return;
-    }
-
     let mut kernel = OcctKernel::new();
 
     // (a) Circle-face profile, r = 3mm, +Z normal, centred at origin.
@@ -182,10 +175,6 @@ fn helix_wire_sweeps_to_positive_volume_solid() {
 /// cross-section would perturb the swept volume far more than 0.02%.
 #[test]
 fn helix_wire_pipes_to_positive_volume_solid() {
-    if !OCCT_AVAILABLE {
-        return;
-    }
-
     let mut kernel = OcctKernel::new();
 
     // (a) Helix spine: R = 24mm, pitch = 7mm, height = 63mm (9 full turns) —

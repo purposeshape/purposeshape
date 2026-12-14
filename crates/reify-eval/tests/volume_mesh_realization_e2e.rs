@@ -627,24 +627,3 @@ fn tessellate_walk_draws_a_volume_mesh_demanded_body_as_its_box() {
     );
 }
 
-/// `cfg(not(has_gmsh))`: skip-stub.
-///
-/// When the gmsh adapter is absent (no `has_gmsh` cfg), the registry does not
-/// contain `"gmsh"` → `ensure_gmsh_kernel()` returns `false` (honest absence).
-#[cfg(not(has_gmsh))]
-#[test]
-fn ensure_gmsh_kernel_returns_false_without_gmsh() {
-    use reify_test_support::mocks::MockConstraintChecker;
-
-    eprintln!(
-        "skipping VolumeMesh-realization gmsh assertions: has_gmsh cfg not set \
-         (stub-mode build); ensure_gmsh_kernel() must return false"
-    );
-
-    let mut engine = reify_eval::Engine::new(reify_eval::SolverPosture::SolverFree, Box::new(MockConstraintChecker::new()), None);
-    assert!(
-        !engine.ensure_gmsh_kernel(),
-        "stub mode: ensure_gmsh_kernel() must return false when the gmsh adapter \
-         is absent from the registry (honest degradation)"
-    );
-}

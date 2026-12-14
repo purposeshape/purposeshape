@@ -33,9 +33,9 @@
 //! Safe to police: the one pre-existing `.ri` caller is
 //! `tests/prd-gate/fixtures/solver_unification_tangent_silent_accept.ri` (pg-drift:allow —
 //! reviewed: a prose mention only, and the only thing in any tracked `*.rs` that
-//! names this fixture. No compiled target reads it, so it is deliberately in
-//! NEITHER `_RUST_COUPLED_RI_FIXTURES` nor `_GUI_COUPLED_RI_FIXTURES` in
-//! `scripts/verify.sh`, and adding a row to either would be FALSE — task 6986),
+//! names this fixture. No compiled target reads it, so the marker deliberately
+//! keeps it out of the planner's derived Rust coupling, it is in no GUI pin
+//! list, and coupling it to either would be FALSE — task 6986),
 //! a PRD-evidence probe for this very silent no-solve — it calls
 //! `tangent(Axis, Axis)` and `tangent(Plane, Plane)`, both at arity 2, and pins
 //! today's exit-0 `All constraints satisfied.` This gate deliberately turns both

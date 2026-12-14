@@ -1,5 +1,11 @@
 # Capability manifest — occt-crate-internals (S11, review-all-reify-20261010)
 
+**Status:** **SHIPPED** — all decomposition leaves (α #8648, β #8659, γ1 #8652, γ2 #8666, ζ #8669, ε #8682, ι #8684, θ #8672, δ #8676, κ #9300, λ1 #9304, μ #9305, λ2 #9306) **landed**; ω #8688 is the PRD close. Shipped-status recorded 2026-12-09.
+
+**The body below is the AS-AUTHORED capability record.** The evidence block, the `binding` strings and the `verdict` / `delivered_check` columns are dated 2026-10-12 to 2026-10-20 *pre-implementation* measurements (main `8e6ffcac9d`), retained as provenance for why each leaf was shaped as it was — they are not current statements of fact. A "not yet" deliverable row describes the crate before its leaf landed. The PRD's LIVE vs AS-AUTHORED section map governs which parts of the design are still live. Do not refresh these rows; re-measure against main instead.
+
+**Rows cite task IDs, never task status.** Status is queryable from the task record and would rot here; the ID is immutable.
+
 PRD: `docs/prds/v0_6/occt-crate-internals.md`. Machine-readable twin: `docs/prds/v0_6/occt-crate-internals.capability-manifest.yaml` (schema v1, validated with dark-factory `shared.capability_manifest.parse_capability_manifest`: 14 tasks, 43 capabilities after the 2026-10-16 κ/λ1/λ2/μ blocks). Task ids stamped by `commit_planning` on 2026-10-12: α 8648, β 8659, γ1 8652, γ2 8666, ζ 8669, ε 8682, ι 8684, θ 8672, δ 8676, ω 8688.
 
 **Evidence** taken at main `8e6ffcac9d` (2026-10-12). The OCCT crate is unchanged since the record's `a030ee7528`. Behavioural probes used `target/debug/reify` (built 2026-10-11, after the last crate change) with `LD_LIBRARY_PATH=/opt/reify-deps/tbb-pin:/usr/lib/x86_64-linux-gnu:/opt/reify-deps/lib`. All three fixtures parse under the grammar gate: `tree-sitter parse --quiet`, isolated cache, rc=0.

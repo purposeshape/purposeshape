@@ -6,7 +6,7 @@
 #   Cycle B — CARGO_PRIO prefix-wrapping contract         (step-3 / step-4)
 #   Cycle C — PROFILE default by DF_VERIFY_ROLE            (task-4078 step-1 / step-2)
 #             merge+no-profile=>both; explicit --profile wins; task/unset=>debug
-#   Cycle D — offline role recognition + idle-class CARGO_PRIO + profile=release
+#   Cycle D — offline role recognition + idle-class CARGO_PRIO + profile=both
 #             (task 4913/A2 step-1 / step-2)
 #   Cycle E — offline positive heavy filter + --run-ignored all + jobserver detach
 #             (task 4913/A2 step-3 / step-4)
@@ -25,12 +25,6 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
     echo "ERROR: test_helpers.sh not found at $SCRIPT_DIR/test_helpers.sh"; exit 1; }
 source "$SCRIPT_DIR/test_helpers.sh"
 
-# For nextest_available_in_plan (the plan-header availability probe below).
-# Sourcing the lib installs no trap and builds no environment — only
-# nextest_absent_init does that, and this suite deliberately never calls it.
-[ -f "$SCRIPT_DIR/nextest_absent_lib.sh" ] || {
-    echo "ERROR: nextest_absent_lib.sh not found at $SCRIPT_DIR/nextest_absent_lib.sh"; exit 1; }
-source "$SCRIPT_DIR/nextest_absent_lib.sh"
 [ -f "$SCRIPT_DIR/plan_capture_lib.sh" ] || {
     echo "ERROR: plan_capture_lib.sh not found at $SCRIPT_DIR/plan_capture_lib.sh"; exit 1; }
 source "$SCRIPT_DIR/plan_capture_lib.sh"
@@ -273,7 +267,7 @@ assert "C3b: unset-role+no-profile: header shows profile=debug (unset defaults t
     _ "$C3B_FULL"
 
 # ---------------------------------------------------------------------------
-# Cycle D: offline role — recognition, idle-class CARGO_PRIO, profile=release
+# Cycle D: offline role — recognition, idle-class CARGO_PRIO, profile=both
 # (task 4913 / A2, step-1 / step-2)
 # ---------------------------------------------------------------------------
 echo ""
@@ -306,17 +300,17 @@ assert "offline/test/all: only cargo lines carry the nice/ionice prefix (non-car
     bash -c '! printf "%s\n" "$1" | grep -F "nice -n 19 ionice -c3 " | grep -vq "cargo"' \
     _ "$OFFLINE_CMDS"
 
-# (d) profile default: offline + no explicit --profile => release (single profile, not both)
-assert "offline+no-profile: header shows profile=release" \
-    bash -c 'printf "%s\n" "$1" | grep "^# verify.sh plan" | grep -q "profile=release"' \
+# (d) profile default: offline + no explicit --profile => both (a debug and a release pass, task 10837)
+assert "offline+no-profile: header shows profile=both" \
+    bash -c 'printf "%s\n" "$1" | grep "^# verify.sh plan" | grep -q "profile=both"' \
     _ "$OFFLINE_FULL"
 
 assert "offline+no-profile: a release test pass is present" \
     bash -c 'printf "%s\n" "$1" | grep -qE "cargo (test|nextest run).*--release"' \
     _ "$OFFLINE_CMDS"
 
-assert "offline+no-profile: no non-release (debug) --workspace pass present" \
-    bash -c '! printf "%s\n" "$1" | grep -E "cargo (test|nextest run) --workspace" | grep -qv -- "--release"' \
+assert "offline+no-profile: a non-release (debug) --workspace pass is present" \
+    bash -c 'printf "%s\n" "$1" | grep -E "cargo (test|nextest run) --workspace" | grep -qv -- "--release"' \
     _ "$OFFLINE_CMDS"
 
 # ---------------------------------------------------------------------------
@@ -355,76 +349,30 @@ esac
 POSITIVE_PATTERN='-E "('
 NEGATIVE_PATTERN='-E "not ('
 
-# nextest availability — reuse the Cycle D offline plan header, read back OUT of
-# the already-captured OFFLINE_FULL via the shared detector in
-# tests/infra/nextest_absent_lib.sh (task 5644), which is where the "same probe
-# idiom as the A4 test" now lives for all eight suites that carry it. No extra
-# verify.sh invocation; OFFLINE_FULL stays, since the Cycle D asserts read it.
-#
-# Reading availability out of a plan captured under DF_VERIFY_ROLE=offline is
-# sound because NEXTEST is role/knob-invariant. The old comment justified that by
-# saying NEXTEST is "computed once in verify.sh before role logic runs" — it is
-# not; verify.sh computes it AFTER DF_VERIFY_ROLE is defaulted. The invariance
-# holds for a checkable reason instead: that `NEXTEST=0; if cargo nextest
-# --version ...` probe derives NEXTEST from cargo-nextest resolvability ALONE
-# and never reads the role, and the plan header interpolates that same $NEXTEST.
-#
-# WHAT THE SHARED PATH TRADES — not a free robustness win. The old inline parse
-# had no `|| true`, so an empty OFFLINE_FULL aborted this suite under pipefail;
-# _nextest_absent_header_of is `|| true`-guarded, so the same empty capture now
-# answers "not available" and the suite carries on. That CONVERTS a loud abort
-# into a quiet skip of every assert in the nextest arm below — a move toward
-# vacuous green, not away from it.
-#
-# What makes that acceptable is NOT the guard — it is that an empty OFFLINE_FULL
-# still fails loudly elsewhere, unconditionally: the Cycle D assert
-# "offline+no-profile: header shows profile=release" greps OFFLINE_FULL outside
-# any NEXTEST_AVAILABLE branch, so it cannot be skipped by a wrong availability
-# answer. A false "not available" on a nextest-present host is caught by the
-# else arm below ("offline, nextest unavailable: plan has NO ..."), which then
-# fails against a plan that DOES carry the positive heavy filter. Neither check
-# is dead weight on a nextest-present host — together they are this probe's only
-# detectors of a wrong answer.
-NEXTEST_AVAILABLE=0
-if nextest_available_in_plan "$OFFLINE_FULL"; then
-    NEXTEST_AVAILABLE=1
-fi
-echo "(nextest available on this host: $NEXTEST_AVAILABLE)"
+echo ""
+echo "--- offline: expect positive heavy filter + --run-ignored all + --workspace --release ---"
 
-if [ "$NEXTEST_AVAILABLE" -eq 1 ]; then
-    echo ""
-    echo "--- nextest available: expect positive heavy filter + --run-ignored all + --workspace --release ---"
+assert "offline: plan contains $POSITIVE_PATTERN (positive heavy filter)" \
+    bash -c 'printf "%s\n" "$1" | grep -qF -- "$2"' \
+    _ "$OFFLINE_CMDS" "$POSITIVE_PATTERN"
 
-    assert "offline: plan contains $POSITIVE_PATTERN (positive heavy filter)" \
-        bash -c 'printf "%s\n" "$1" | grep -qF -- "$2"' \
-        _ "$OFFLINE_CMDS" "$POSITIVE_PATTERN"
+assert "offline: plan contains a real heavy atom ($HEAVY_ATOM)" \
+    bash -c 'printf "%s\n" "$1" | grep -qF -- "$2"' \
+    _ "$OFFLINE_CMDS" "$HEAVY_ATOM"
 
-    assert "offline: plan contains a real heavy atom ($HEAVY_ATOM)" \
-        bash -c 'printf "%s\n" "$1" | grep -qF -- "$2"' \
-        _ "$OFFLINE_CMDS" "$HEAVY_ATOM"
+assert "offline: plan contains --run-ignored all" \
+    bash -c 'printf "%s\n" "$1" | grep -qF -- "--run-ignored all"' \
+    _ "$OFFLINE_CMDS"
 
-    assert "offline: plan contains --run-ignored all" \
-        bash -c 'printf "%s\n" "$1" | grep -qF -- "--run-ignored all"' \
-        _ "$OFFLINE_CMDS"
+assert "offline: release pass uses --workspace (sole membership determinant is the heavy filter)" \
+    bash -c 'printf "%s\n" "$1" | grep -qE "cargo nextest run --workspace --release"' \
+    _ "$OFFLINE_CMDS"
 
-    assert "offline: release pass uses --workspace (sole membership determinant is the heavy filter)" \
-        bash -c 'printf "%s\n" "$1" | grep -qE "cargo nextest run --workspace --release"' \
-        _ "$OFFLINE_CMDS"
+assert "offline: plan does NOT contain the negated gate-exclude pattern $NEGATIVE_PATTERN" \
+    bash -c '! printf "%s\n" "$1" | grep -qF -- "$2"' \
+    _ "$OFFLINE_CMDS" "$NEGATIVE_PATTERN"
 
-    assert "offline: plan does NOT contain the negated gate-exclude pattern $NEGATIVE_PATTERN" \
-        bash -c '! printf "%s\n" "$1" | grep -qF -- "$2"' \
-        _ "$OFFLINE_CMDS" "$NEGATIVE_PATTERN"
-else
-    echo ""
-    echo "--- positive assertions SKIPPED (nextest not available on this host) ---"
-    echo "--- nextest unavailable: expect fallback cargo-test path NEVER emits $POSITIVE_PATTERN ---"
-
-    assert "offline, nextest unavailable: plan has NO $POSITIVE_PATTERN (cargo-test fallback has no -E support)" \
-        bash -c '! printf "%s\n" "$1" | grep -qF -- "$2"' \
-        _ "$OFFLINE_CMDS" "$POSITIVE_PATTERN"
-fi
-
-# Jobserver detach — nextest-independent, always run. offline draws from
+# Jobserver detach. offline draws from
 # neither the task nor merge FIFO (PRD §8 invariant): the full plan output
 # must contain NO CARGO_MAKEFLAGS export line, regardless of whether the
 # task/merge jobserver FIFOs exist on this host.

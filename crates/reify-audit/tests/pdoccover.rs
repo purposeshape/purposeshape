@@ -4,7 +4,7 @@
 //! Two test families:
 //!
 //! - **Hermetic fixture trees** — a `tempfile` tempdir as `project_root` with
-//!   synthetic `units.rs` / `chunks/*.md` / `pdoccover-baseline.txt` files, a
+//!   synthetic census-source / `chunks/*.md` / `pdoccover-baseline.txt` files, a
 //!   handed `TrackedFiles` listing, an in-memory rusqlite and a
 //!   `MockJCodemunchOps` (the `tests/pdssentinel.rs` harness). Only the file
 //!   *list* is synthetic; `check()` reads real content from disk. Every
@@ -13,21 +13,20 @@
 //!   editing chunk content cannot flip these RED.
 //!
 //! - **Brittle-parse floor guards** — run the pure scanners over the REAL
-//!   `crates/reify-compiler/src/units.rs` and `crates/reify-mcp/src/tools/
-//!   chunks/*.md` and assert conservative floors. Their job is to fail RED
+//!   `crates/reify-compiler/src/builtin_families.rs` and `crates/reify-mcp/src/
+//!   tools/chunks/*.md` and assert conservative floors. Their job is to fail RED
 //!   when a source refactor breaks extraction, instead of letting PDOCCOVER
 //!   silently pass clean on an empty census. They freeze no exact count.
 
 mod common;
 
-use reify_audit::pdoccover::{CHUNKS_PREFIX, DegenerateInputs, UNITS_PATH};
+use reify_audit::pdoccover::{CHUNKS_PREFIX, DegenerateInputs, REGISTRY_CENSUS_PATH};
 use reify_audit::pdoccover_baseline::{BASELINE_PATH, BaselineRow};
 use reify_audit::ratchet_ledger::Ledger;
 use reify_audit::{
     AuditContext, EvidenceRef, Finding, GitMethod, MockGitOps, MockJCodemunchOps, Pattern,
     Severity, TrackedFiles,
 };
-use rusqlite::Connection;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
@@ -44,14 +43,13 @@ fn repo_root() -> PathBuf {
     reify_test_support::workspace_root::workspace_root().to_path_buf()
 }
 
-/// Owns the mock seams so an [`AuditContext`] (which borrows all three) can be
+/// Owns the mock seams so an [`AuditContext`] (which borrows both) can be
 /// handed out without every test repeating the construction, plus the listing
 /// the detector is handed.
 ///
 /// Only the file *list* is synthetic — `check()` reads real content from disk
 /// under `project_root`, exactly as `pdssentinel::check` does.
 struct Harness {
-    conn: Connection,
     git: MockGitOps,
     jc: MockJCodemunchOps,
     tracked: TrackedFiles,
@@ -60,7 +58,6 @@ struct Harness {
 impl Harness {
     fn new(tracked: &[&str]) -> Self {
         Self {
-            conn: Connection::open_in_memory().expect("in-memory sqlite"),
             git: MockGitOps::new(),
             jc: MockJCodemunchOps::new(),
             tracked: TrackedFiles::new(tracked.iter().map(|p| p.to_string()).collect())
@@ -69,13 +66,13 @@ impl Harness {
     }
 
     fn ctx(&self, root: &Path) -> AuditContext<'_> {
-        AuditContext::new(root.to_path_buf(), &self.conn, &self.git, &self.jc)
+        AuditContext::new(root.to_path_buf(), &self.git, &self.jc)
     }
 }
 
 /// Fixture paths — the three real paths PDOCCOVER's omission lane reads,
 /// reproduced inside the tempdir so nothing here depends on the real tree.
-const FIX_UNITS: &str = "crates/reify-compiler/src/units.rs";
+const FIX_CENSUS: &str = REGISTRY_CENSUS_PATH;
 const FIX_CHUNK: &str = "crates/reify-mcp/src/tools/chunks/geometry.md";
 const FIX_BASELINE: &str = "crates/reify-audit/pdoccover-baseline.txt";
 
@@ -102,7 +99,7 @@ fn finding_category(f: &Finding) -> &'static str {
 /// - `beta_op`  — `// pdoccover:allow — <reason>` on its entry line;
 /// - `gamma_op` — listed in `pdoccover-baseline.txt`;
 /// - `delta_op` — bare, and therefore the ONLY offender.
-const FOUR_WAY_UNITS: &str = "\
+const FOUR_WAY_CENSUS: &str = "\
 //! Fixture registry for the PDOCCOVER omission lane.
 
 pub const GEOMETRY_FUNCTION_NAMES: &[&str] = &[
@@ -132,7 +129,7 @@ fn omission_lane_reports_only_the_bare_name() {
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path();
 
-    write_file(root, FIX_UNITS, FOUR_WAY_UNITS);
+    write_file(root, FIX_CENSUS, FOUR_WAY_CENSUS);
     write_file(root, FIX_CHUNK, ALPHA_CHUNK);
     write_file(
         root,
@@ -140,7 +137,7 @@ fn omission_lane_reports_only_the_bare_name() {
         "# PDOCCOVER ratchet baseline — one name per line.\n\ngamma_op\n",
     );
 
-    let h = Harness::new(&[FIX_UNITS, FIX_CHUNK, FIX_BASELINE]);
+    let h = Harness::new(&[FIX_CENSUS, FIX_CHUNK, FIX_BASELINE]);
     let findings = reify_audit::pdoccover::check(&h.ctx(root), &h.tracked);
 
     assert_eq!(
@@ -180,17 +177,17 @@ fn omission_lane_reports_only_the_bare_name() {
     assert!(
         f.evidence()
             .iter()
-            .any(|e| matches!(e, EvidenceRef::File { path } if path == FIX_UNITS)),
-        "evidence must point at the registry source {FIX_UNITS:?}; got {:?}",
+            .any(|e| matches!(e, EvidenceRef::File { path } if path == FIX_CENSUS)),
+        "evidence must point at the registry source {FIX_CENSUS:?}; got {:?}",
         f.evidence()
     );
 }
 
-/// A units file whose registry mixes identifier names with the unit SYMBOLS a
-/// units file plausibly carries — one of which occurs non-boundary-delimited in
+/// A census source whose registry mixes identifier names with unit SYMBOLS a
+/// name table could plausibly carry — one of which occurs non-boundary-delimited in
 /// the chunk below, which is the shape that used to take the whole detector
 /// down with `byte index is not a char boundary`.
-const NON_ASCII_UNITS: &str = "\
+const NON_ASCII_CENSUS: &str = "\
 //! Fixture registry mixing builtin names with non-identifier unit symbols.
 
 pub const GEOMETRY_FUNCTION_NAMES: &[&str] = &[
@@ -226,10 +223,10 @@ fn a_non_ascii_registry_and_chunk_are_scanned_not_panicked_on() {
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path();
 
-    write_file(root, FIX_UNITS, NON_ASCII_UNITS);
+    write_file(root, FIX_CENSUS, NON_ASCII_CENSUS);
     write_file(root, FIX_CHUNK, NON_ASCII_CHUNK);
 
-    let h = Harness::new(&[FIX_UNITS, FIX_CHUNK]);
+    let h = Harness::new(&[FIX_CENSUS, FIX_CHUNK]);
     let findings = reify_audit::pdoccover::check(&h.ctx(root), &h.tracked);
 
     let names: Vec<&str> = findings.iter().map(finding_name).collect();
@@ -250,11 +247,11 @@ fn omission_lane_tolerates_an_absent_baseline_file() {
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path();
 
-    write_file(root, FIX_UNITS, FOUR_WAY_UNITS);
+    write_file(root, FIX_CENSUS, FOUR_WAY_CENSUS);
     write_file(root, FIX_CHUNK, ALPHA_CHUNK);
     // No baseline file written, and none tracked.
 
-    let h = Harness::new(&[FIX_UNITS, FIX_CHUNK]);
+    let h = Harness::new(&[FIX_CENSUS, FIX_CHUNK]);
     let findings = reify_audit::pdoccover::check(&h.ctx(root), &h.tracked);
 
     let names: Vec<&str> = findings.iter().map(finding_name).collect();
@@ -280,11 +277,11 @@ fn omission_lane_tolerates_an_empty_baseline_file() {
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path();
 
-    write_file(root, FIX_UNITS, FOUR_WAY_UNITS);
+    write_file(root, FIX_CENSUS, FOUR_WAY_CENSUS);
     write_file(root, FIX_CHUNK, ALPHA_CHUNK);
     write_file(root, FIX_BASELINE, "");
 
-    let h = Harness::new(&[FIX_UNITS, FIX_CHUNK, FIX_BASELINE]);
+    let h = Harness::new(&[FIX_CENSUS, FIX_CHUNK, FIX_BASELINE]);
     let findings = reify_audit::pdoccover::check(&h.ctx(root), &h.tracked);
 
     let names: Vec<&str> = findings.iter().map(finding_name).collect();
@@ -312,7 +309,7 @@ fn omission_findings_are_deterministically_ordered() {
     // below would compare a constant vector to itself.
     write_file(
         root,
-        FIX_UNITS,
+        FIX_CENSUS,
         "\
 pub const GEOMETRY_FUNCTION_NAMES: &[&str] = &[
     \"zulu_op\",
@@ -330,7 +327,7 @@ pub const DYNAMICS_QUERY_NAMES: &[&str] = &[
     write_file(root, FIX_CHUNK, "# Geometry\n\n- `eta_op(shape)` — documented.\n");
     write_file(root, FIX_BASELINE, "eta_op\n");
 
-    let h = Harness::new(&[FIX_UNITS, FIX_CHUNK, FIX_BASELINE]);
+    let h = Harness::new(&[FIX_CENSUS, FIX_CHUNK, FIX_BASELINE]);
     let ctx = h.ctx(root);
     let findings = reify_audit::pdoccover::check(&ctx, &h.tracked);
 
@@ -424,7 +421,7 @@ fn fabrication_lane_reports_names_that_exist_nowhere() {
     // Oracle arm 1: a Rust registry literal.
     write_file(
         root,
-        FIX_UNITS,
+        FIX_CENSUS,
         "pub const GEOMETRY_FUNCTION_NAMES: &[&str] = &[\n    \"extrude\",\n];\n",
     );
     // Oracle arm 2: a `.ri` declaration with no Rust literal anywhere.
@@ -435,7 +432,7 @@ fn fabrication_lane_reports_names_that_exist_nowhere() {
     );
     write_file(root, FIX_STDLIB_CHUNK, FABRICATION_CHUNK);
 
-    let h = Harness::new(&[FIX_UNITS, FIX_RI, FIX_STDLIB_CHUNK]);
+    let h = Harness::new(&[FIX_CENSUS, FIX_RI, FIX_STDLIB_CHUNK]);
     let findings = reify_audit::pdoccover::check(&h.ctx(root), &h.tracked);
 
     let names: Vec<&str> = findings.iter().map(finding_name).collect();
@@ -551,12 +548,12 @@ fn reasonless_marker_survives_every_mention_side_filter() {
         let root = dir.path();
         write_file(
             root,
-            FIX_UNITS,
+            FIX_CENSUS,
             "pub const GEOMETRY_FUNCTION_NAMES: &[&str] = &[\n    \"extrude\",\n];\n",
         );
         write_file(root, FIX_STDLIB_CHUNK, chunk);
 
-        let h = Harness::new(&[FIX_UNITS, FIX_STDLIB_CHUNK]);
+        let h = Harness::new(&[FIX_CENSUS, FIX_STDLIB_CHUNK]);
         let findings = reify_audit::pdoccover::check(&h.ctx(root), &h.tracked);
 
         let got: Vec<(&str, &str)> = findings
@@ -585,7 +582,7 @@ fn reasonless_marker_on_a_filtered_line_still_subsumes_the_fabrication() {
     let root = dir.path();
     write_file(
         root,
-        FIX_UNITS,
+        FIX_CENSUS,
         "pub const GEOMETRY_FUNCTION_NAMES: &[&str] = &[\n    \"extrude\",\n];\n",
     );
     // `ghost_op(...)` is elided on the MARKED line (filter 5 drops it) and
@@ -598,7 +595,7 @@ fn reasonless_marker_on_a_filtered_line_still_subsumes_the_fabrication() {
          - `extrude(profile, height)` — real.\n",
     );
 
-    let h = Harness::new(&[FIX_UNITS, FIX_STDLIB_CHUNK]);
+    let h = Harness::new(&[FIX_CENSUS, FIX_STDLIB_CHUNK]);
     let findings = reify_audit::pdoccover::check(&h.ctx(root), &h.tracked);
 
     let got: Vec<(&str, &str)> = findings
@@ -664,12 +661,12 @@ fn reasonless_marker_costs_exactly_one_finding_per_marker_line() {
         let root = dir.path();
         write_file(
             root,
-            FIX_UNITS,
+            FIX_CENSUS,
             "pub const GEOMETRY_FUNCTION_NAMES: &[&str] = &[\n    \"extrude\",\n];\n",
         );
         write_file(root, FIX_STDLIB_CHUNK, chunk);
 
-        let h = Harness::new(&[FIX_UNITS, FIX_STDLIB_CHUNK]);
+        let h = Harness::new(&[FIX_CENSUS, FIX_STDLIB_CHUNK]);
         let findings = reify_audit::pdoccover::check(&h.ctx(root), &h.tracked);
 
         let got: Vec<(&str, &str)> = findings
@@ -724,7 +721,7 @@ fn reasonless_marker_subsumes_a_fabrication_it_names_only_as_a_receiver() {
     let root = dir.path();
     write_file(
         root,
-        FIX_UNITS,
+        FIX_CENSUS,
         "pub const GEOMETRY_FUNCTION_NAMES: &[&str] = &[\n    \"extrude\",\n];\n",
     );
     // Line 3 names `volume` only as a member-access RECEIVER (filter 1 drops
@@ -738,7 +735,7 @@ fn reasonless_marker_subsumes_a_fabrication_it_names_only_as_a_receiver() {
          - `extrude(profile, height)` — real; keeps the omission lane quiet.\n",
     );
 
-    let h = Harness::new(&[FIX_UNITS, FIX_STDLIB_CHUNK]);
+    let h = Harness::new(&[FIX_CENSUS, FIX_STDLIB_CHUNK]);
     let findings = reify_audit::pdoccover::check(&h.ctx(root), &h.tracked);
 
     let got: Vec<(&str, &str)> = findings
@@ -800,12 +797,12 @@ fn reasonless_marker_wins_over_fabrication_in_either_line_order() {
         let root = dir.path();
         write_file(
             root,
-            FIX_UNITS,
+            FIX_CENSUS,
             "pub const GEOMETRY_FUNCTION_NAMES: &[&str] = &[\n    \"extrude\",\n];\n",
         );
         write_file(root, FIX_STDLIB_CHUNK, chunk);
 
-        let h = Harness::new(&[FIX_UNITS, FIX_STDLIB_CHUNK]);
+        let h = Harness::new(&[FIX_CENSUS, FIX_STDLIB_CHUNK]);
         let findings = reify_audit::pdoccover::check(&h.ctx(root), &h.tracked);
 
         let cats: Vec<&str> = findings.iter().map(finding_category).collect();
@@ -841,7 +838,7 @@ fn fabrication_lane_dedupes_repeat_mentions_within_a_chunk() {
     // An allow-marked census entry: silent, and the tree is not degenerate.
     write_file(
         root,
-        FIX_UNITS,
+        FIX_CENSUS,
         "pub const GEOMETRY_FUNCTION_NAMES: &[&str] = &[\n    \
          \"filler_op\", // pdoccover:allow — fixture census\n];\n",
     );
@@ -861,7 +858,7 @@ let x = offset_surface(s, 1mm)
 ",
     );
 
-    let h = Harness::new(&[FIX_UNITS, FIX_STDLIB_CHUNK]);
+    let h = Harness::new(&[FIX_CENSUS, FIX_STDLIB_CHUNK]);
     let findings = reify_audit::pdoccover::check(&h.ctx(root), &h.tracked);
 
     assert_eq!(
@@ -902,13 +899,13 @@ fn baselined_name_that_is_documented_is_a_stale_baseline_entry() {
 
     write_file(
         root,
-        FIX_UNITS,
+        FIX_CENSUS,
         "pub const GEOMETRY_FUNCTION_NAMES: &[&str] = &[\n    \"alpha_op\",\n];\n",
     );
     write_file(root, FIX_CHUNK, ALPHA_CHUNK);
     write_file(root, FIX_BASELINE, "alpha_op\n");
 
-    let h = Harness::new(&[FIX_UNITS, FIX_CHUNK, FIX_BASELINE]);
+    let h = Harness::new(&[FIX_CENSUS, FIX_CHUNK, FIX_BASELINE]);
     let findings = reify_audit::pdoccover::check(&h.ctx(root), &h.tracked);
 
     assert_eq!(
@@ -954,13 +951,13 @@ fn allow_marked_name_that_is_documented_is_a_stale_allow_entry() {
 
     write_file(
         root,
-        FIX_UNITS,
+        FIX_CENSUS,
         "pub const GEOMETRY_FUNCTION_NAMES: &[&str] = &[\n    \
          \"alpha_op\", // pdoccover:allow — internal lowering shim\n];\n",
     );
     write_file(root, FIX_CHUNK, ALPHA_CHUNK);
 
-    let h = Harness::new(&[FIX_UNITS, FIX_CHUNK]);
+    let h = Harness::new(&[FIX_CENSUS, FIX_CHUNK]);
     let findings = reify_audit::pdoccover::check(&h.ctx(root), &h.tracked);
 
     assert_eq!(
@@ -982,8 +979,8 @@ fn allow_marked_name_that_is_documented_is_a_stale_allow_entry() {
     assert!(
         f.evidence()
             .iter()
-            .any(|e| matches!(e, EvidenceRef::File { path } if path == FIX_UNITS)),
-        "evidence must point at the registry source {FIX_UNITS:?}, where the \
+            .any(|e| matches!(e, EvidenceRef::File { path } if path == FIX_CENSUS)),
+        "evidence must point at the registry source {FIX_CENSUS:?}, where the \
          marker lives; got {:?}",
         f.evidence()
     );
@@ -1004,7 +1001,7 @@ fn reasonless_allow_marker_is_reported_and_confers_no_exemption() {
 
     write_file(
         root,
-        FIX_UNITS,
+        FIX_CENSUS,
         "pub const GEOMETRY_FUNCTION_NAMES: &[&str] = &[\n    \
          \"epsilon_op\", // pdoccover:allow\n    \
          \"zeta_op\", // pdoccover:allow —\n];\n",
@@ -1012,7 +1009,7 @@ fn reasonless_allow_marker_is_reported_and_confers_no_exemption() {
     // A chunk that documents nothing: both names are undocumented on the merits.
     write_file(root, FIX_CHUNK, SILENT_CHUNK);
 
-    let h = Harness::new(&[FIX_UNITS, FIX_CHUNK]);
+    let h = Harness::new(&[FIX_CENSUS, FIX_CHUNK]);
     let findings = reify_audit::pdoccover::check(&h.ctx(root), &h.tracked);
 
     let cats: Vec<&str> = findings.iter().map(finding_category).collect();
@@ -1056,13 +1053,13 @@ fn legacy_unprefixed_doccover_allow_confers_no_exemption() {
 
     write_file(
         root,
-        FIX_UNITS,
+        FIX_CENSUS,
         "pub const GEOMETRY_FUNCTION_NAMES: &[&str] = &[\n    \
          \"theta_op\", // doccover:allow — legacy unprefixed token\n];\n",
     );
     write_file(root, FIX_CHUNK, SILENT_CHUNK);
 
-    let h = Harness::new(&[FIX_UNITS, FIX_CHUNK]);
+    let h = Harness::new(&[FIX_CENSUS, FIX_CHUNK]);
     let findings = reify_audit::pdoccover::check(&h.ctx(root), &h.tracked);
 
     assert_eq!(
@@ -1093,7 +1090,7 @@ fn legacy_unprefixed_doccover_allow_confers_no_exemption() {
 
 /// The only registry name in the ledger fixtures, documented by every chunk
 /// below so the omission lane stays quiet unless a case says otherwise.
-const EXTRUDE_UNITS: &str =
+const EXTRUDE_CENSUS: &str =
     "pub const GEOMETRY_FUNCTION_NAMES: &[&str] = &[\n    \"extrude\",\n];\n";
 
 /// Documents `extrude` and mentions `ghost_op`, which no source declares.
@@ -1127,11 +1124,11 @@ fn cites_baseline(f: &Finding) -> bool {
 fn a_path_name_row_absorbs_its_fabrication() {
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path();
-    write_file(root, FIX_UNITS, EXTRUDE_UNITS);
+    write_file(root, FIX_CENSUS, EXTRUDE_CENSUS);
     write_file(root, FIX_STDLIB_CHUNK, GHOST_CHUNK);
     write_file(root, FIX_BASELINE, &format!("{GHOST_ROW}\n"));
 
-    let h = Harness::new(&[FIX_UNITS, FIX_STDLIB_CHUNK, FIX_BASELINE]);
+    let h = Harness::new(&[FIX_CENSUS, FIX_STDLIB_CHUNK, FIX_BASELINE]);
     let findings = reify_audit::pdoccover::check(&h.ctx(root), &h.tracked);
 
     assert!(
@@ -1146,11 +1143,11 @@ fn a_path_name_row_absorbs_its_fabrication() {
 fn a_path_name_row_whose_mention_is_gone_is_stale() {
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path();
-    write_file(root, FIX_UNITS, EXTRUDE_UNITS);
+    write_file(root, FIX_CENSUS, EXTRUDE_CENSUS);
     write_file(root, FIX_STDLIB_CHUNK, EXTRUDE_ONLY_CHUNK);
     write_file(root, FIX_BASELINE, &format!("{GHOST_ROW}\n"));
 
-    let h = Harness::new(&[FIX_UNITS, FIX_STDLIB_CHUNK, FIX_BASELINE]);
+    let h = Harness::new(&[FIX_CENSUS, FIX_STDLIB_CHUNK, FIX_BASELINE]);
     let findings = reify_audit::pdoccover::check(&h.ctx(root), &h.tracked);
 
     assert_eq!(
@@ -1170,13 +1167,13 @@ fn a_path_name_row_whose_mention_is_gone_is_stale() {
 fn a_path_name_row_absorbs_only_its_own_chunk() {
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path();
-    write_file(root, FIX_UNITS, EXTRUDE_UNITS);
+    write_file(root, FIX_CENSUS, EXTRUDE_CENSUS);
     write_file(root, FIX_CHUNK, "# Geometry\n\nNothing call-shaped here.\n");
     write_file(root, FIX_STDLIB_CHUNK, GHOST_CHUNK);
     let geometry_row = format!("{FIX_CHUNK}:ghost_op");
     write_file(root, FIX_BASELINE, &format!("{geometry_row}\n"));
 
-    let h = Harness::new(&[FIX_UNITS, FIX_CHUNK, FIX_STDLIB_CHUNK, FIX_BASELINE]);
+    let h = Harness::new(&[FIX_CENSUS, FIX_CHUNK, FIX_STDLIB_CHUNK, FIX_BASELINE]);
     let findings = reify_audit::pdoccover::check(&h.ctx(root), &h.tracked);
 
     assert_eq!(
@@ -1203,12 +1200,12 @@ fn a_path_name_row_absorbs_only_its_own_chunk() {
 fn a_path_name_row_for_a_name_the_oracle_now_vouches_for_is_stale() {
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path();
-    write_file(root, FIX_UNITS, EXTRUDE_UNITS);
+    write_file(root, FIX_CENSUS, EXTRUDE_CENSUS);
     write_file(root, FIX_RI, "pub fn ghost_op(x: Real) -> Real { x }\n");
     write_file(root, FIX_STDLIB_CHUNK, GHOST_CHUNK);
     write_file(root, FIX_BASELINE, &format!("{GHOST_ROW}\n"));
 
-    let h = Harness::new(&[FIX_UNITS, FIX_RI, FIX_STDLIB_CHUNK, FIX_BASELINE]);
+    let h = Harness::new(&[FIX_CENSUS, FIX_RI, FIX_STDLIB_CHUNK, FIX_BASELINE]);
     let findings = reify_audit::pdoccover::check(&h.ctx(root), &h.tracked);
 
     assert_eq!(
@@ -1223,11 +1220,11 @@ fn a_path_name_row_for_a_name_the_oracle_now_vouches_for_is_stale() {
 fn a_bare_row_for_a_name_no_registry_declares_is_stale() {
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path();
-    write_file(root, FIX_UNITS, EXTRUDE_UNITS);
+    write_file(root, FIX_CENSUS, EXTRUDE_CENSUS);
     write_file(root, FIX_STDLIB_CHUNK, EXTRUDE_ONLY_CHUNK);
     write_file(root, FIX_BASELINE, "vanished_op\n");
 
-    let h = Harness::new(&[FIX_UNITS, FIX_STDLIB_CHUNK, FIX_BASELINE]);
+    let h = Harness::new(&[FIX_CENSUS, FIX_STDLIB_CHUNK, FIX_BASELINE]);
     let findings = reify_audit::pdoccover::check(&h.ctx(root), &h.tracked);
 
     assert_eq!(
@@ -1249,14 +1246,14 @@ fn a_bare_row_for_an_allow_marked_name_is_stale() {
     let root = dir.path();
     write_file(
         root,
-        FIX_UNITS,
+        FIX_CENSUS,
         "pub const GEOMETRY_FUNCTION_NAMES: &[&str] = &[\n    \"extrude\",\n    \
          \"shim_op\", // pdoccover:allow — internal lowering shim\n];\n",
     );
     write_file(root, FIX_STDLIB_CHUNK, EXTRUDE_ONLY_CHUNK);
     write_file(root, FIX_BASELINE, "shim_op\n");
 
-    let h = Harness::new(&[FIX_UNITS, FIX_STDLIB_CHUNK, FIX_BASELINE]);
+    let h = Harness::new(&[FIX_CENSUS, FIX_STDLIB_CHUNK, FIX_BASELINE]);
     let findings = reify_audit::pdoccover::check(&h.ctx(root), &h.tracked);
 
     assert_eq!(
@@ -1273,14 +1270,14 @@ fn a_documented_allow_marked_and_baselined_name_reports_both_dead_channels_at_on
     let root = dir.path();
     write_file(
         root,
-        FIX_UNITS,
+        FIX_CENSUS,
         "pub const GEOMETRY_FUNCTION_NAMES: &[&str] = &[\n    \
          \"alpha_op\", // pdoccover:allow — internal lowering shim\n];\n",
     );
     write_file(root, FIX_CHUNK, ALPHA_CHUNK);
     write_file(root, FIX_BASELINE, "alpha_op\n");
 
-    let h = Harness::new(&[FIX_UNITS, FIX_CHUNK, FIX_BASELINE]);
+    let h = Harness::new(&[FIX_CENSUS, FIX_CHUNK, FIX_BASELINE]);
     let findings = reify_audit::pdoccover::check(&h.ctx(root), &h.tracked);
 
     assert_eq!(
@@ -1301,7 +1298,7 @@ fn a_documented_allow_marked_and_baselined_name_reports_both_dead_channels_at_on
 /// The eight `*_NAMES` registries the PRD names as the omission census corpus.
 ///
 /// A **floor**, not an exact set: fifteen are discovered on main today and
-/// more may be added. What this guard defends is that a `units.rs` refactor
+/// more may be added. What this guard defends is that a census-source refactor
 /// cannot make `extract_registries` silently stop finding them — which would
 /// leave PDOCCOVER passing clean on an empty census, the worst possible
 /// failure mode for a coverage detector.
@@ -1329,7 +1326,7 @@ const COVERAGE_OWNED_REGISTRIES: &[&str] = &["FIELD_OP_NAMES"];
 /// RED — only a parse regression that collapses the census does.
 const REGISTRY_NAME_FLOOR: usize = 60;
 
-/// `*_NAMES` declarations in the real `units.rs` that `extract_registries`
+/// `*_NAMES` declarations in the real census source that `extract_registries`
 /// legitimately does not model, each with the reason it is excluded.
 ///
 /// EMPTY today: all 12 production registries are plain `pub const X_NAMES:
@@ -1341,13 +1338,13 @@ const REGISTRY_NAME_FLOOR: usize = 60;
 /// (v) exists to make impossible — widen `registry_header` instead.
 const KNOWN_UNDISCOVERED_REGISTRY_IDENTS: &[&str] = &[];
 
-/// `extract_registries` over the REAL `crates/reify-compiler/src/units.rs`
+/// `extract_registries` over the REAL census source (`REGISTRY_CENSUS_PATH`)
 /// must (i) find every PRD-named registry, (ii) find a non-empty entry list
 /// for every registry it discovers, (iii) clear a conservative distinct-name
 /// floor, (iv) yield only identifier-shaped names, and (v) leave no
 /// declaration-shaped `*_NAMES` ident undiscovered and unclassified.
 ///
-/// Purpose: a `units.rs` refactor (a new declaration shape, a re-indent, a
+/// Purpose: a census-source refactor (a new declaration shape, a re-indent, a
 /// macro, an attribute) that breaks extraction fails RED here rather than
 /// yielding a silently false-clean coverage result.
 ///
@@ -1356,14 +1353,14 @@ const KNOWN_UNDISCOVERED_REGISTRY_IDENTS: &[&str] = &[];
 /// the others, since a missing registry makes nothing empty and nothing
 /// malformed, it just shrinks the census.
 #[test]
-fn registry_extraction_floor_guard_against_real_units_rs() {
-    let units_path = repo_root().join("crates/reify-compiler/src/units.rs");
-    let src = std::fs::read_to_string(&units_path).unwrap_or_else(|e| {
+fn registry_extraction_floor_guard_against_real_census_source() {
+    let census_path = repo_root().join(REGISTRY_CENSUS_PATH);
+    let src = std::fs::read_to_string(&census_path).unwrap_or_else(|e| {
         panic!(
-            "the real units.rs must be readable at {}; got: {e}. \
+            "the real census source must be readable at {}; got: {e}. \
              (If this file moved, the PDOCCOVER omission census moved with it \
-             and pdoccover::UNITS_PATH needs updating.)",
-            units_path.display()
+             and pdoccover::REGISTRY_CENSUS_PATH needs updating.)",
+            census_path.display()
         )
     });
 
@@ -1378,9 +1375,10 @@ fn registry_extraction_floor_guard_against_real_units_rs() {
         .collect();
     assert!(
         missing.is_empty(),
-        "extract_registries missed {} PRD-named registr{} in the real units.rs: \
-         {:?}. Found {} registr{}: {:?}. A declaration-shape change in units.rs \
-         broke extraction — fix the parser, do NOT relax this floor.",
+        "extract_registries missed {} PRD-named registr{} in the real census \
+         source: {:?}. Found {} registr{}: {:?}. A declaration-shape change in \
+         the census source broke extraction — fix the parser, do NOT relax this \
+         floor.",
         missing.len(),
         if missing.len() == 1 { "y" } else { "ies" },
         missing,
@@ -1396,7 +1394,7 @@ fn registry_extraction_floor_guard_against_real_units_rs() {
             regs.iter()
                 .any(|r| r.const_name == *owned && !r.entries.is_empty()),
             "coverage-owned registry {owned} is no longer extracted (with entries) \
-             from the real units.rs, so PDOCCOVER silently stopped checking its \
+             from the real census source, so PDOCCOVER silently stopped checking its \
              names against the chunks. Found: {found:?}"
         );
     }
@@ -1477,7 +1475,7 @@ fn registry_extraction_floor_guard_against_real_units_rs() {
         .collect();
     assert!(
         undiscovered.is_empty(),
-        "these `*_NAMES` declarations in the real units.rs were NOT discovered \
+        "these `*_NAMES` declarations in the real census source were NOT discovered \
          as registries: {undiscovered:?}. Every name in them has silently left \
          the omission census. Either widen `registry_header` to read the shape \
          (the usual answer), or — if a human has classified the declaration as \
@@ -1651,14 +1649,14 @@ fn chunk_call_mention_floor_guard_against_real_chunks() {
 /// Every `*_NAMES` registry file this guard reads. Not the fabrication lane's
 /// full oracle — see the guard's doc comment for why that is deliberate.
 ///
-/// `units.rs` is the omission census's own source. `math_signatures.rs` is the
+/// `REGISTRY_CENSUS_PATH` is the omission census's own source. `math_signatures.rs` is the
 /// other half of the registered-builtin population and is NOT in the omission
 /// census at all: `clamp`, `lerp` and `dot` are real, documented builtins
 /// declared only there (module header, "The existence oracle is deliberately
 /// asymmetric"), so a keyword colliding with one of them would be invisible to
-/// a units.rs-only guard.
+/// a census-source-only guard.
 const REGISTRY_CENSUS_SOURCES: &[&str] = &[
-    "crates/reify-compiler/src/units.rs",
+    REGISTRY_CENSUS_PATH,
     "crates/reify-compiler/src/math_signatures.rs",
 ];
 
@@ -1763,7 +1761,7 @@ fn mention_filter_drops_every_keyword_table_word() {
 ///
 /// Declared deliberately out of alphabetical order so a `check()` that happens
 /// to emit in declaration order cannot pass a same-order assertion by luck.
-const MIXED_UNITS: &str = "\
+const MIXED_CENSUS: &str = "\
 //! Fixture registry for the PDOCCOVER shared-derivation contract.
 
 pub const GEOMETRY_FUNCTION_NAMES: &[&str] = &[
@@ -1812,10 +1810,10 @@ fn ledger_of(h: &Harness, root: &Path) -> Ledger<BaselineRow> {
 fn live_debt_equals_the_debt_findings_of_an_unbaselined_run() {
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path();
-    write_file(root, FIX_UNITS, MIXED_UNITS);
+    write_file(root, FIX_CENSUS, MIXED_CENSUS);
     write_file(root, FIX_CHUNK, MIXED_CHUNK);
 
-    let h = Harness::new(&[FIX_UNITS, FIX_CHUNK]);
+    let h = Harness::new(&[FIX_CENSUS, FIX_CHUNK]);
     let ctx = h.ctx(root);
 
     let findings = reify_audit::pdoccover::check(&ctx, &h.tracked);
@@ -1849,12 +1847,12 @@ fn live_debt_equals_the_debt_findings_of_an_unbaselined_run() {
 fn live_debt_is_blind_to_the_committed_baseline() {
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path();
-    write_file(root, FIX_UNITS, MIXED_UNITS);
+    write_file(root, FIX_CENSUS, MIXED_CENSUS);
     write_file(root, FIX_CHUNK, MIXED_CHUNK);
     write_file(root, FIX_BASELINE, "# ledger\n\ngamma_op\nnot a row\n");
 
-    let unbaselined = ledger_of(&Harness::new(&[FIX_UNITS, FIX_CHUNK]), root);
-    let h = Harness::new(&[FIX_UNITS, FIX_CHUNK, FIX_BASELINE]);
+    let unbaselined = ledger_of(&Harness::new(&[FIX_CENSUS, FIX_CHUNK]), root);
+    let h = Harness::new(&[FIX_CENSUS, FIX_CHUNK, FIX_BASELINE]);
     let baselined = ledger_of(&h, root);
 
     assert!(
@@ -1877,10 +1875,10 @@ fn live_debt_is_blind_to_the_committed_baseline() {
 fn live_debt_excludes_documented_allowed_and_reasonless_marked_names() {
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path();
-    write_file(root, FIX_UNITS, MIXED_UNITS);
+    write_file(root, FIX_CENSUS, MIXED_CENSUS);
     write_file(root, FIX_CHUNK, MIXED_CHUNK);
 
-    let live = ledger_of(&Harness::new(&[FIX_UNITS, FIX_CHUNK]), root).live;
+    let live = ledger_of(&Harness::new(&[FIX_CENSUS, FIX_CHUNK]), root).live;
 
     for (name, why) in [
         ("alpha_op", "is documented in a chunk"),
@@ -1911,10 +1909,10 @@ fn live_debt_excludes_documented_allowed_and_reasonless_marked_names() {
 fn live_debt_carries_fabrications_as_path_name_rows() {
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path();
-    write_file(root, FIX_UNITS, MIXED_UNITS);
+    write_file(root, FIX_CENSUS, MIXED_CENSUS);
     write_file(root, FIX_CHUNK, MIXED_CHUNK);
 
-    let live = ledger_of(&Harness::new(&[FIX_UNITS, FIX_CHUNK]), root).live;
+    let live = ledger_of(&Harness::new(&[FIX_CENSUS, FIX_CHUNK]), root).live;
 
     assert!(
         live.contains(&fabricated(FIX_CHUNK, "phantom_op")),
@@ -1933,7 +1931,7 @@ fn live_debt_carries_fabrications_as_path_name_rows() {
 fn check_and_baseline_ledger_refuse_the_same_degenerate_trees() {
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path();
-    write_file(root, FIX_UNITS, MIXED_UNITS);
+    write_file(root, FIX_CENSUS, MIXED_CENSUS);
     write_file(root, FIX_CHUNK, MIXED_CHUNK);
     write_file(root, FIX_BASELINE, "phantom_op\n");
 
@@ -1942,16 +1940,16 @@ fn check_and_baseline_ledger_refuse_the_same_degenerate_trees() {
             &["README.md"][..],
             DegenerateInputs::EmptyCensus,
             "census-empty",
-            UNITS_PATH,
+            REGISTRY_CENSUS_PATH,
         ),
         (
             &[FIX_CHUNK, FIX_BASELINE][..],
             DegenerateInputs::EmptyCensus,
             "census-empty",
-            UNITS_PATH,
+            REGISTRY_CENSUS_PATH,
         ),
         (
-            &[FIX_UNITS, FIX_BASELINE][..],
+            &[FIX_CENSUS, FIX_BASELINE][..],
             DegenerateInputs::NoChunks,
             "no-chunks",
             CHUNKS_PREFIX,
@@ -2011,7 +2009,7 @@ const KNOWN_CATEGORIES: &[&str] = &[
 ///
 /// Deliberately NOT a zero-on-main guard: zero-on-main is the hard gate's job
 /// alone (`tests/infra/test_reify_audit_pdoccover.sh` against the committed
-/// ledger). A cargo copy of it would read chunks and `units.rs` this crate
+/// ledger). A cargo copy of it would read chunks and a census source this crate
 /// does not own, so a chunk edit that stales a ledger row would red the next
 /// unrelated reify-audit task rather than the change that caused it.
 ///
@@ -2027,9 +2025,8 @@ fn real_repo_smoke_findings_are_well_formed_and_deterministic() {
     let repo_root = repo_root().canonicalize().expect("canonicalize repo root");
 
     let git = reify_audit::RealGitOps::new(&repo_root);
-    let conn = Connection::open_in_memory().expect("in-memory sqlite");
     let jc = MockJCodemunchOps::new();
-    let ctx = AuditContext::new(repo_root.clone(), &conn, &git, &jc);
+    let ctx = AuditContext::new(repo_root.clone(), &git, &jc);
 
     // The listing check() is handed. A tree git cannot list (a
     // vendored/exported tree with no work-tree, or an empty index) has none,
@@ -2041,7 +2038,7 @@ fn real_repo_smoke_findings_are_well_formed_and_deterministic() {
         )
     });
     for required in [
-        "crates/reify-compiler/src/units.rs",
+        REGISTRY_CENSUS_PATH,
         "crates/reify-mcp/src/tools/chunks/stdlib.md",
     ] {
         assert!(
@@ -2062,17 +2059,17 @@ fn real_repo_smoke_findings_are_well_formed_and_deterministic() {
     // the ABSENCE of `pdoccover-baseline.txt`: the committed ledger absorbs the
     // residual. So: the census must be non-empty always, and the residual must
     // be non-empty only while nothing is ledgered.
-    let units_src = std::fs::read_to_string(repo_root.join(UNITS_PATH))
-        .expect("the real units.rs must be readable");
+    let census_src = std::fs::read_to_string(repo_root.join(REGISTRY_CENSUS_PATH))
+        .expect("the real census source must be readable");
     let census: std::collections::BTreeSet<String> =
-        reify_audit::pdoccover::extract_registries(&units_src)
+        reify_audit::pdoccover::extract_registries(&census_src)
             .iter()
             .flat_map(|r| r.entries.iter())
             .map(|e| e.name.clone())
             .collect();
     assert!(
         !census.is_empty(),
-        "the omission lane extracted an EMPTY census from the real units.rs — \
+        "the omission lane extracted an EMPTY census from the real census source — \
          it is scanning nothing, and would report clean no matter how far the \
          chunks drifted. This is the silent-false-clean mode the floor guards \
          exist to prevent."
@@ -2176,7 +2173,7 @@ fn real_repo_smoke_findings_are_well_formed_and_deterministic() {
 // file it lists, so two load-bearing code paths had no test: the census merge
 // arm (a name declared in several registries) and load_inputs' fail-safe
 // branches. Both are live on the real tree — `single` and `flat_map` are each
-// declared twice in units.rs — and both encode a stated contract.
+// declared twice in the census source — and both encode a stated contract.
 // ─────────────────────────────────────────────────────────────────────────────
 
 /// `delta_op` is declared in TWO registries — once bare, once with a
@@ -2184,7 +2181,7 @@ fn real_repo_smoke_findings_are_well_formed_and_deterministic() {
 /// exactly ONE finding, not one per declaration site.
 ///
 /// The contract: "reporting the same undocumented name twice would make the
-/// ratchet count depend on an internal `units.rs` factoring detail". Splitting
+/// ratchet count depend on an internal census-source factoring detail". Splitting
 /// or merging a registry must not move the number.
 #[test]
 fn a_name_declared_in_two_registries_yields_one_finding() {
@@ -2193,7 +2190,7 @@ fn a_name_declared_in_two_registries_yields_one_finding() {
 
     write_file(
         root,
-        FIX_UNITS,
+        FIX_CENSUS,
         "\
 pub const GEOMETRY_FUNCTION_NAMES: &[&str] = &[
     \"delta_op\",
@@ -2206,7 +2203,7 @@ pub const DYNAMICS_QUERY_NAMES: &[&str] = &[
     );
     write_file(root, FIX_CHUNK, SILENT_CHUNK);
 
-    let h = Harness::new(&[FIX_UNITS, FIX_CHUNK]);
+    let h = Harness::new(&[FIX_CENSUS, FIX_CHUNK]);
     let ctx = h.ctx(root);
     let findings = reify_audit::pdoccover::check(&ctx, &h.tracked);
 
@@ -2267,10 +2264,10 @@ pub const DYNAMICS_QUERY_NAMES: &[&str] = &[
     ] {
         let dir = tempfile::tempdir().expect("tempdir");
         let root = dir.path();
-        write_file(root, FIX_UNITS, src);
+        write_file(root, FIX_CENSUS, src);
         write_file(root, FIX_CHUNK, SILENT_CHUNK);
 
-        let h = Harness::new(&[FIX_UNITS, FIX_CHUNK]);
+        let h = Harness::new(&[FIX_CENSUS, FIX_CHUNK]);
         let ctx = h.ctx(root);
         let findings = reify_audit::pdoccover::check(&ctx, &h.tracked);
 
@@ -2293,9 +2290,9 @@ pub const DYNAMICS_QUERY_NAMES: &[&str] = &[
         // Provenance is FIRST-declaration-wins, so the reported line does not
         // depend on which registry happens to carry the marker.
         assert!(
-            findings[0].summary().contains(&format!("{UNITS_PATH}:2")),
+            findings[0].summary().contains(&format!("{REGISTRY_CENSUS_PATH}:2")),
             "[{label}] the finding must cite the FIRST declaration \
-             ({UNITS_PATH}:2); got {summaries:?}"
+             ({REGISTRY_CENSUS_PATH}:2); got {summaries:?}"
         );
 
         assert_eq!(
@@ -2309,7 +2306,7 @@ pub const DYNAMICS_QUERY_NAMES: &[&str] = &[
 /// Only TRACKED files participate. An untracked chunk sitting on disk must not
 /// document anything.
 ///
-/// The module header claims "a stray untracked `units.rs.orig` or a scratch
+/// The module header claims "a stray untracked `builtin_families.rs.orig` or a scratch
 /// chunk never perturbs the census" — this is what verifies it. Without the
 /// tracked-listing filter, an agent's scratch markdown in the chunks directory
 /// would silently satisfy the ratchet.
@@ -2318,7 +2315,7 @@ fn an_untracked_chunk_documents_nothing() {
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path();
 
-    write_file(root, FIX_UNITS, FOUR_WAY_UNITS);
+    write_file(root, FIX_CENSUS, FOUR_WAY_CENSUS);
     // On disk, and it DOES mention every name — but it is not tracked.
     write_file(
         root,
@@ -2328,7 +2325,7 @@ fn an_untracked_chunk_documents_nothing() {
 
     // The only TRACKED chunk documents nothing.
     write_file(root, FIX_CHUNK, SILENT_CHUNK);
-    let h = Harness::new(&[FIX_UNITS, FIX_CHUNK]);
+    let h = Harness::new(&[FIX_CENSUS, FIX_CHUNK]);
     let ctx = h.ctx(root);
     let findings = reify_audit::pdoccover::check(&ctx, &h.tracked);
 
@@ -2350,10 +2347,10 @@ fn an_untracked_chunk_documents_nothing() {
 fn pdoccover_reads_the_enumeration_it_is_handed() {
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path();
-    write_file(root, FIX_UNITS, FOUR_WAY_UNITS);
+    write_file(root, FIX_CENSUS, FOUR_WAY_CENSUS);
     write_file(root, FIX_CHUNK, SILENT_CHUNK);
 
-    let mut h = Harness::new(&[FIX_UNITS, FIX_CHUNK]);
+    let mut h = Harness::new(&[FIX_CENSUS, FIX_CHUNK]);
     h.git.fail(GitMethod::LsFiles);
     let findings = reify_audit::pdoccover::check(&h.ctx(root), &h.tracked);
 
@@ -2382,7 +2379,7 @@ fn a_tracked_but_missing_file_is_skipped_fail_safe() {
     let root = dir.path();
 
     // Nothing is written to disk at all; every path below is index-only.
-    let h = Harness::new(&[FIX_UNITS, FIX_CHUNK, FIX_BASELINE]);
+    let h = Harness::new(&[FIX_CENSUS, FIX_CHUNK, FIX_BASELINE]);
     let ctx = h.ctx(root);
 
     let findings = reify_audit::pdoccover::check(&ctx, &h.tracked);
@@ -2397,9 +2394,9 @@ fn a_tracked_but_missing_file_is_skipped_fail_safe() {
         "an unreadable census must be refused, never read as a clean ledger"
     );
 
-    // The inverse half: a readable units.rs over an unreadable chunk corpus is
+    // The inverse half: a readable census source over an unreadable chunk corpus is
     // the one `no-chunks:` finding, not every name reported undocumented.
-    write_file(root, FIX_UNITS, FOUR_WAY_UNITS);
+    write_file(root, FIX_CENSUS, FOUR_WAY_CENSUS);
     let findings = reify_audit::pdoccover::check(&ctx, &h.tracked);
     assert_eq!(
         findings.iter().map(finding_category).collect::<Vec<_>>(),

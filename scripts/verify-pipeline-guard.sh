@@ -45,7 +45,7 @@
 #                                   for requires-full-gate. Never route a diff
 #                                   on this subcommand's exit code.
 #                                   MATCHED SETS: the static load-bearing set
-#                                   (clauses 1-5 below) UNION the open-ended
+#                                   (clauses 1-3 below) UNION the open-ended
 #                                   tests/infra/*.{sh,py} glob UNION the
 #                                   ACTIVE-ROW KEYS of
 #                                   scripts/verify-pipeline-infra-tests.txt UNION
@@ -72,36 +72,6 @@
 # The load-bearing set is the union of:
 #   anchor:   scripts/verify.sh (always load-bearing)
 #   manifest: all non-comment/non-blank lines in scripts/verify-pipeline-paths.txt
-#   sourced:  scripts/<lib> for each 'source "$SCRIPT_DIR/<lib>"' line in verify.sh
-#             (auto-derived live; self-healing — future sourced libs are
-#             automatically load-bearing without any manifest edit)
-#   emitted:  every repo-relative *.sh path written LITERALLY in an add() /
-#             add_tool() plan-emission statement of verify.sh, whatever
-#             directory it lives in (scripts/, tests/, …): the gate scripts the
-#             bash plan runs but never `source`s (task 6320; the #4618/#4624 ->
-#             #4288 ambush class, doc-side analogue in 'doc-sync' below). It
-#             reads source text only, so a path assembled through a variable is
-#             invisible to it; the planner clause covers the Python plan's steps.
-#             This clause and 'sourced' are deleted at the S18 cutover (ζ), when
-#             the planner clause becomes the derivation.
-#   planner:  every path `verify.py --print-gates` prints — the gate path each
-#             of the Python planner's step emitters declares, and the planner's
-#             own inputs (its modules, scripts/verify.py,
-#             scripts/reify_path_attribution.py and the bash libs and data files
-#             it declares as seams). Derived by the planner from its
-#             declarations, so a new emitter or seam needs no edit here.
-#             Consulted LAZILY, after every other clause has missed, and FAILS
-#             CLOSED: when the printer exits non-zero, times out, prints no
-#             non-blank line or cannot be captured, each subcommand gives the
-#             answer that claims least. requires-full-gate exits 0 (full gate)
-#             and --list exits 1 with empty stdout, each after writing
-#             `verify-pipeline-guard.sh: --print-gates failed (<reason>) —
-#             requiring the full gate` to stderr (S18 κ #9100; PRD
-#             docs/prds/v0_6/verify-structured-plan-and-role-table.md D12).
-#             is-registered exits 1, after the same line ending
-#             `— registration not certified`: for it exit 0 is the permissive
-#             answer ("registered"), which would let its anti-drift consumers
-#             pass on a path no route was seen to register.
 #   doc-sync: docs cross-referenced by tests/infra doc-sync checks, from
 #             scripts/doc-sync-paths.txt (the doc-side analogue of the
 #             manifest source above — see that file's header for the
@@ -120,13 +90,28 @@
 #             wrapper, so the language of the file no longer tracks whether it
 #             is load-bearing — only the directory does. The regex, and why the
 #             extension set is CLOSED and not `test_`-prefixed: _INFRA_GLOB_ERE.
+#   planner:  every path `verify.py --print-gates` prints — the gate path each
+#             of the Python planner's step emitters declares (the gate scripts
+#             the plan runs but never sources: task 6320's #4618/#4624 ->
+#             #4288 ambush class), and the planner's own inputs (its modules,
+#             scripts/verify.py, scripts/reify_path_attribution.py and the bash
+#             libs and data files it declares as seams). Derived by the planner
+#             from its declarations, so a new emitter, lib or seam needs no
+#             edit here.
+#             Consulted LAZILY, after every other clause has missed, and FAILS
+#             CLOSED: when the printer exits non-zero, times out, prints no
+#             non-blank line or cannot be captured, each subcommand gives the
+#             answer that claims least. requires-full-gate exits 0 (full gate)
+#             and --list exits 1 with empty stdout, each after writing
+#             `verify-pipeline-guard.sh: --print-gates failed (<reason>) —
+#             requiring the full gate` to stderr (S18 κ #9100; PRD
+#             docs/prds/v0_6/verify-structured-plan-and-role-table.md D12).
+#             is-registered exits 1, after the same line ending
+#             `— registration not certified`: for it exit 0 is the permissive
+#             answer ("registered"), which would let its anti-drift consumers
+#             pass on a path no route was seen to register.
 #
 # Environment knobs:
-#   REIFY_VERIFY_PIPELINE_GUARD_VERIFY_SH — override path to the verify.sh that
-#             the sourced-lib clause (3) and the emitted-gate clause (4) read
-#             (testability / operator override; mirrors the REIFY_* knob idiom
-#             used throughout verify.sh and its libs). Read-only: the file is
-#             parsed, never run. Deleted with those clauses at ζ.
 #   REIFY_VERIFY_PIPELINE_GUARD_PRINT_GATES — a bash script the planner clause
 #             runs as `bash <it>` in place of `_print_gates_cmd`'s default
 #             (/usr/bin/python3 -I -B scripts/verify.py --print-gates); it
@@ -137,9 +122,8 @@
 #             planner must not hang it; on expiry the planner clause fails
 #             closed.
 #   REIFY_VERIFY_PIPELINE_GUARD_DOC_SYNC_PATHS — override path to the doc-sync
-#             manifest (testability / synthetic-injection + operator override;
-#             mirrors REIFY_VERIFY_PIPELINE_GUARD_VERIFY_SH above). Defaults to
-#             scripts/doc-sync-paths.txt.
+#             manifest (testability / synthetic-injection + operator override).
+#             Defaults to scripts/doc-sync-paths.txt.
 #   REIFY_VERIFY_PIPELINE_GUARD_INFRA_TESTS_MAP — override path to the
 #             citing-test map read by `is-registered` clause (iii)
 #             (testability / synthetic-injection + operator override; the exact
@@ -205,51 +189,6 @@ if [ -f "$_MANIFEST" ]; then
     done < "$_MANIFEST"
 fi
 
-# 3. Live sourced-lib derivation: append scripts/<lib> for each
-#    'source "$SCRIPT_DIR/<lib>"' statement in verify.sh.
-#    The anchored grep matches real source STATEMENTS only (not comment
-#    mentions), inheriting the same hardening as make_branch_fixture's preflight
-#    in tests/infra/test_verify_throughput.sh.
-#    REIFY_VERIFY_PIPELINE_GUARD_VERIFY_SH overrides the verify.sh path
-#    for testability (synthetic-lib injection) and operator use.
-_verify_sh="${REIFY_VERIFY_PIPELINE_GUARD_VERIFY_SH:-$SCRIPT_DIR/verify.sh}"
-if [ -f "$_verify_sh" ]; then
-    while IFS= read -r _lib; do
-        [ -z "$_lib" ] && continue
-        _SET="${_SET}"$'\n'"scripts/${_lib}"
-    done < <(grep -E '^[[:space:]]*source "\$SCRIPT_DIR/' "$_verify_sh" \
-             | sed -n 's|.*source "\$SCRIPT_DIR/\([^"]*\)".*|\1|p')
-fi
-
-# --- *.sh path extraction for the emitted-gate clause (4) -------------------
-# Reads candidate lines on stdin, writes one normalized repo-relative *.sh path
-# per match on stdout. `grep` exits 1 on no match, which is a legitimate empty
-# result here, not an error — clause 4 consumes this in a process substitution
-# whose status the enclosing shell never inspects.
-#
-#   (i) '(^|[^A-Za-z0-9_./-])' LEFT and '([^A-Za-z0-9_.-]|$)' RIGHT path
-#   boundaries. Without the left one, grep -o matches the 'scripts/x.sh' TAIL of
-#   an 'other/scripts/x.sh' and collapses it to the top-level 'scripts/x.sh',
-#   promoting an unrelated script. Without the right one — the character class
-#   contains '.' — a 'scripts/x.sha256sums' backtracks to a 'scripts/x.sh'
-#   match, the same over-match on the other side. Each class consumes one
-#   adjacent character, which the fully-anchored sed capture then strips along
-#   with any './' prefix. (The in-code infra-test glob carries the left property
-#   via its '^' anchor.)
-#
-#   (ii) The '+(/…)+' shape requires the path to be DIRECTORY-QUALIFIED, which
-#   is what keeps a bare basename inside a plan line's diagnostic string
-#   ("WARNING: sync_comments_test.sh not found") out of the derived set.
-#
-# Both properties are pinned by Pair E (c) in
-# tests/infra/test_verify_pipeline_guard.sh: the 'other/scripts/zzz-nested.sh'
-# and 'scripts/zzz-right.sha256sums' cases.
-_SH_PATH_ERE='(^|[^A-Za-z0-9_./-])(\./)?[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)+\.sh([^A-Za-z0-9_.-]|$)'
-_SH_PATH_NORMALIZE_SED='s|^[^A-Za-z0-9_./-]?(\./)?([A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)+\.sh)[^A-Za-z0-9_.-]?$|\2|'
-_extract_sh_paths() {
-    grep -oE "$_SH_PATH_ERE" | sed -E "$_SH_PATH_NORMALIZE_SED"
-}
-
 # INFRA-TEST GLOB — the open-ended clause's ONE regex, consulted by BOTH the
 # `requires-full-gate` and the `is-registered` arm of the dispatch below. It
 # used to live inline in each, the second carrying only a comment saying "same
@@ -275,46 +214,7 @@ _extract_sh_paths() {
 # tests/infra/test_verify_pipeline_guard.sh.
 _INFRA_GLOB_ERE='^tests/infra/[^/]*\.(sh|py)$'
 
-# 4. Live emitted-gate derivation (task 6320): append every repo-relative
-#    *.sh path invoked by verify.sh's EMITTED plan lines (add()/add_tool(),
-#    the only two PLAN+= sites). These gate scripts are never `source`d, so
-#    clause 3 cannot see them; without this clause a gate-script-only diff is
-#    fast-path eligible (measured exit 1 at HEAD fee75336ca for
-#    check-manifold-deps.sh and six siblings, while task 6243's two hand-added
-#    manifest rows were the only covered ones). Self-healing: a future emitted
-#    gate needs no verify-pipeline-paths.txt row.
-#    Ordered immediately after clause 3 because the two live verify.sh
-#    derivations share the $_verify_sh resolved just above, so the
-#    REIFY_VERIFY_PIPELINE_GUARD_VERIFY_SH override applies to both with no
-#    second env knob.
-#    NOT scripts/-only: tests/sync_comments_test.sh (grep `sync_comments_test.sh`
-#    in scripts/verify.sh) is an
-#    emitted gate of the identical ambush class living outside scripts/, and a
-#    prefix-restricted clause missed it (measured exit 1). Deriving any
-#    directory-qualified *.sh keeps the clause honest about the whole class.
-#    tests/infra/*.sh paths so derived (run_all.sh) are a harmless duplicate of
-#    the in-code infra-test glob clause at the dispatch site below — the set is
-#    sort -u'd here, and that clause matches by regex regardless.
-#    LIMITATION: literal paths only — see the header's 'emitted' bullet.
-if [ -f "$_verify_sh" ]; then
-    while IFS= read -r _gate; do
-        [ -z "$_gate" ] && continue
-        _SET="${_SET}"$'\n'"${_gate}"
-    #    The '^[[:space:]]*add(_tool)?[[:space:]]+' prefilter is a STATEMENT
-    #    anchor and load-bearing: it matches real plan-emission statements
-    #    only, never a '#'-prefixed comment mention — the same hardening clause
-    #    3's source-statement grep carries. The exclusion comes from the
-    #    leading-'add' anchor ALONE, which is why no quote character is
-    #    required: `add './scripts/x.sh'` is a live idiom (grep -E
-    #    "^\s*add(_tool)? '" scripts/verify.sh), pinned both ways in Pair E (c).
-    #    The path boundaries are _extract_sh_paths' (see its comment). (This
-    #    note sits at the tail of the loop body because bash admits no comment
-    #    between `done` and its `< <(...)` redirect.)
-    done < <(grep -E '^[[:space:]]*add(_tool)?[[:space:]]+' "$_verify_sh" \
-             | _extract_sh_paths)
-fi
-
-# 5. Doc-sync manifest: non-comment/non-blank lines from doc-sync-paths.txt —
+# 3. Doc-sync manifest: non-comment/non-blank lines from doc-sync-paths.txt —
 #    operational docs cross-referenced by tests/infra doc-sync checks (see
 #    that file's header for the full rationale and the tradeoff breadcrumb).
 #    REIFY_VERIFY_PIPELINE_GUARD_DOC_SYNC_PATHS overrides the manifest path
@@ -329,8 +229,8 @@ if [ -f "$_doc_sync_paths" ]; then
     done < "$_doc_sync_paths"
 fi
 
-# Sort and deduplicate the STATIC set — clauses 1-5 (a lib in both the
-# manifest and sourced is fine). The planner clause below is deliberately NOT
+# Sort and deduplicate the STATIC set — clauses 1-3 (a path in both
+# manifests is fine). The planner clause below is deliberately NOT
 # folded in: it forks, so it is consulted lazily, at the dispatch sites whose
 # answer depends on it.
 _SORTED_SET="$(printf '%s\n' "$_SET" | sort -u)"
@@ -413,7 +313,7 @@ print_gates_failure() {
 # ---------------------------------------------------------------------------
 #
 # Reify's SECOND registration cost point (task 4955). A row here does not route
-# the diff to the full --scope all gate; it makes verify.sh SELECT the row's
+# the diff to the full --scope all gate; it makes the planner SELECT the row's
 # guarding infra test at task scope. That is a first-class registration, just a
 # cheaper and more precise one — which is why `is-registered` counts it and
 # `requires-full-gate` deliberately does not.
@@ -424,15 +324,15 @@ print_gates_failure() {
 #
 # REIFY_VERIFY_PIPELINE_GUARD_INFRA_TESTS_MAP overrides the map path for
 # testability (synthetic-row injection) and operator use — the exact sibling of
-# the REIFY_VERIFY_PIPELINE_GUARD_DOC_SYNC_PATHS idiom at clause 5, and READ-ONLY
+# the REIFY_VERIFY_PIPELINE_GUARD_DOC_SYNC_PATHS idiom at clause 3, and READ-ONLY
 # (see the header entry).
 _infra_tests_map="${REIFY_VERIFY_PIPELINE_GUARD_INFRA_TESTS_MAP:-$SCRIPT_DIR/verify-pipeline-infra-tests.txt}"
 
 # registry_keys — print one active-row KEY per line (unsorted, possibly empty).
 #
-# THE PARSE BELOW IS A DELIBERATE MIRROR of verify.sh's select_infra_tests()
-# (grep `^select_infra_tests() {` in scripts/verify.sh) and MUST NOT DRIFT FROM
-# IT. Specifically: same active-row filter, same two-field `read`, and the same
+# THE PARSE BELOW IS A DELIBERATE MIRROR of the planner's reader,
+# scripts/reify_verify/selection.py::_map_rows, and MUST NOT DRIFT FROM IT.
+# Specifically: same active-row filter, same two-field split, and the same
 # requirement that BOTH fields be non-empty. A one-field row selects no test, so
 # treating it as a registration would let the anti-drift sweep pass on a path
 # whose "registration" buys nothing — the query point must not disagree with the
@@ -440,7 +340,7 @@ _infra_tests_map="${REIFY_VERIFY_PIPELINE_GUARD_INFRA_TESTS_MAP:-$SCRIPT_DIR/ver
 # second is a test-selection glob, not a registered artifact.
 #
 # A missing map degrades to "no keys" rather than erroring, the same
-# graceful-degradation shape select_infra_tests() and clause 5 already use.
+# graceful-degradation shape clause 3 already uses.
 registry_keys() {
     local _line _artifact _glob
     [ -f "$_infra_tests_map" ] || return 0
@@ -580,8 +480,8 @@ case "$_subcmd" in
         # that, and the captured string — not the exit status — is the verdict.
         # This is the same idiom requires-full-gate's greps already use.
         #
-        # (i) STATIC load-bearing set — clauses 1-5 (anchor, manifest,
-        #     sourced libs, emitted-gate source text, doc-sync docs). Reused
+        # (i) STATIC load-bearing set — clauses 1-3 (anchor, manifest,
+        #     doc-sync docs). Reused
         #     wholesale rather than re-derived, so this query and
         #     requires-full-gate can never disagree about the static set.
         _hit=$(printf '%s\n' "$_SORTED_SET" | grep -xF -m1 -- "$_query" 2>/dev/null || true)
@@ -617,8 +517,8 @@ case "$_subcmd" in
             exit 0
         fi
         printf 'is-registered: %s — NOT registered. Searched: the static load-bearing set\n' "$_query" >&2
-        printf '  (scripts/doc-sync-paths.txt, scripts/verify-pipeline-paths.txt and the live\n' >&2
-        printf '  verify.sh derivations), the tests/infra/*.{sh,py} glob, the active rows of\n' >&2
+        printf '  (the scripts/verify.sh anchor, scripts/verify-pipeline-paths.txt and\n' >&2
+        printf '  scripts/doc-sync-paths.txt), the tests/infra/*.{sh,py} glob, the active rows of\n' >&2
         printf "  scripts/verify-pipeline-infra-tests.txt and the planner's --print-gates set.\n" >&2
         exit 1
         ;;

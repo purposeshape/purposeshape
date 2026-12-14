@@ -33,15 +33,24 @@
 
 use std::cell::Cell;
 use std::io::Read;
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
 use crate::mcp_handshake::check_initialize_response;
+use crate::task_rows::{StatusSource, TaskStatuses};
 use crate::{DoneProvenance, TaskMetadata};
 
 const PROTOCOL_VERSION: &str = "2024-11-05";
 const CLIENT_NAME: &str = "reify-audit";
+/// The endpoint used when neither a flag nor `$FUSED_MEMORY_URL` names one.
+/// `/mcp` with no trailing slash: `/mcp/` answers a 307 redirect that drops
+/// the `mcp-session-id` header and breaks the handshake.
+const DEFAULT_URL: &str = "http://localhost:8002/mcp";
+/// `get_statuses` page size: fused-memory's documented-safe ceiling, the
+/// largest page that still fits the MCP tool-response envelope.
+const STATUS_PAGE_SIZE: u64 = 2000;
 /// Ceiling on any one POST, with or without a session budget.
 const HTTP_TIMEOUT_SECS: u64 = 30;
 
@@ -280,6 +289,132 @@ impl FusedMemoryClient {
         let v = self.call_tool("get_tasks", json!({"project_root": project_root}))?;
         tasks_from_get_tasks_reply(&v)
     }
+
+    /// Fetch every task's status, paging `get_statuses` to completion.
+    ///
+    /// Each page asks for [`STATUS_PAGE_SIZE`] from the running offset, and
+    /// the offset advances by the page size the server SERVED. A reply with no
+    /// `pagination` key is complete. A page that promises more but makes no
+    /// forward progress, and a merged census whose size differs from the
+    /// server's `pagination.total`, are refused as `Protocol` rather than
+    /// returned short.
+    fn get_statuses(&self, project_key: &str) -> Result<TaskStatuses, LoadError> {
+        let mut by_id: Vec<(String, String)> = Vec::new();
+        let mut offset: u64 = 0;
+        loop {
+            let reply = self.call_tool(
+                "get_statuses",
+                json!({
+                    "project_root": project_key,
+                    "page_size": STATUS_PAGE_SIZE,
+                    "offset": offset,
+                }),
+            )?;
+            let page = status_pairs_from_reply(&reply)?;
+            let page_len = page.len() as u64;
+            by_id.extend(page);
+            let Some(pagination) = reply.get("pagination") else {
+                return Ok(by_id.into_iter().collect());
+            };
+            let field = |key: &str| {
+                pagination.get(key).ok_or_else(|| {
+                    LoadError::Protocol(format!(
+                        "get_statuses: pagination without `{key}`: {pagination}"
+                    ))
+                })
+            };
+            let has_more = field("has_more")?.as_bool().ok_or_else(|| {
+                LoadError::Protocol(format!("get_statuses: non-bool `has_more`: {pagination}"))
+            })?;
+            if !has_more {
+                let total = field("total")?.as_u64().ok_or_else(|| {
+                    LoadError::Protocol(format!("get_statuses: non-integer `total`: {pagination}"))
+                })?;
+                let census: TaskStatuses = by_id.into_iter().collect();
+                if census.len() as u64 != total {
+                    return Err(LoadError::Protocol(format!(
+                        "get_statuses: incomplete census: the server reports {total} tasks \
+                         but its pages held {}",
+                        census.len()
+                    )));
+                }
+                return Ok(census);
+            }
+            let served = field("page_size")?.as_u64().unwrap_or(0);
+            if served == 0 || page_len == 0 {
+                return Err(LoadError::Protocol(format!(
+                    "get_statuses: a page at offset {offset} promises more but makes no \
+                     forward progress: {pagination}"
+                )));
+            }
+            offset += served;
+        }
+    }
+}
+
+/// The run's status source, read live: one paged `get_statuses` census of the
+/// project at `project_root`, or `Unavailable` naming `url` and the error.
+pub fn open_status_source(url: &str, project_root: &Path) -> StatusSource {
+    FusedMemoryClient::new(url)
+        .and_then(|client| client.get_statuses(&project_key(project_root)))
+        .map_or_else(
+            |e| StatusSource::Unavailable {
+                cause: format!("fused-memory at '{url}': {e}"),
+            },
+            StatusSource::Open,
+        )
+}
+
+/// The fused-memory endpoint: `$FUSED_MEMORY_URL`, else [`DEFAULT_URL`].
+pub fn default_url() -> String {
+    std::env::var("FUSED_MEMORY_URL").unwrap_or_else(|_| DEFAULT_URL.to_string())
+}
+
+/// The key fused-memory files a project's tasks under: the canonical absolute
+/// path of `project_root`, so `.` (a hook's inherited cwd) names the same
+/// project as its absolute spelling. A path that cannot be canonicalised is
+/// sent as given.
+pub fn project_key(project_root: &Path) -> String {
+    std::fs::canonicalize(project_root)
+        .unwrap_or_else(|_| project_root.to_path_buf())
+        .to_string_lossy()
+        .into_owned()
+}
+
+/// One `get_statuses` reply's `{"statuses": {id: status}}` → that census.
+///
+/// Shared by the live pages and the recorded reply a `--statuses-file`
+/// fixture holds, so the two cannot decode differently. An in-band server
+/// error, a missing or non-mapping `statuses` field and a non-string status
+/// are all refused as `Protocol`, never read as an empty or partial census.
+pub fn task_statuses_from_reply(v: &Value) -> Result<TaskStatuses, LoadError> {
+    status_pairs_from_reply(v).map(|pairs| pairs.into_iter().collect())
+}
+
+/// [`task_statuses_from_reply`]'s decode, as the page's `(id, status)` pairs
+/// so a paging loop can merge pages before it builds the census.
+fn status_pairs_from_reply(v: &Value) -> Result<Vec<(String, String)>, LoadError> {
+    if let Some(err) = v.get("error") {
+        let message = err.as_str().map_or_else(|| err.to_string(), String::from);
+        return Err(LoadError::Protocol(format!("get_statuses: {message}")));
+    }
+    let statuses = v
+        .get("statuses")
+        .and_then(Value::as_object)
+        .ok_or_else(|| {
+            LoadError::Protocol(format!(
+                "get_statuses: missing or non-mapping `statuses` field in response: {v}"
+            ))
+        })?;
+    statuses
+        .iter()
+        .map(|(id, status)| match status.as_str() {
+            Some(status) => Ok((id.clone(), status.to_string())),
+            None => Err(LoadError::Protocol(format!(
+                "get_statuses: task {id} has a non-string status: {status}"
+            ))),
+        })
+        .collect()
 }
 
 /// `get_tasks`' `{"tasks": [...]}` reply → every task and subtask, flattened.
@@ -379,6 +514,12 @@ fn task_metadata_from_wire(v: &Value) -> Option<TaskMetadata> {
         has_old_core_release: is_truthy(metadata.get("old_core_release")),
         has_deferred_watch: is_truthy(metadata.get("deferred_watch")),
         trigger_met: is_truthy(metadata.get("trigger_met")),
+        do_not_complete: metadata.get("do_not_complete") == Some(&Value::Bool(true)),
+        delivered_checks: metadata
+            .get("delivered_checks")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default(),
     })
 }
 
@@ -930,6 +1071,113 @@ mod tests {
             ],
             false,
         );
+    }
+
+    /// Strict, not `is_truthy`: only JSON `true` parks a task on its anchor,
+    /// the contract the pre-ε tasks.db read applied, so the parked-on-anchor
+    /// population does not change.
+    #[test]
+    fn wire_adapter_do_not_complete_is_only_json_true() {
+        let parked = |tm: &TaskMetadata| tm.do_not_complete;
+        assert_flag("do_not_complete", parked, &[Some(json!(true))], true);
+        assert_flag(
+            "do_not_complete",
+            parked,
+            &[
+                None,
+                Some(json!(null)),
+                Some(json!(false)),
+                Some(json!("true")),
+                Some(json!(1)),
+            ],
+            false,
+        );
+    }
+
+    #[test]
+    fn wire_adapter_carries_delivered_checks_rows_verbatim() {
+        let rows = json!([
+            {"paths": ["crates/a/src/lib.rs"], "command": "cargo test -p a"},
+            {"paths": ["tests/infra/test_b.sh"], "note": 7},
+        ]);
+        let wire = pending_task_wire(json!({"metadata": {"delivered_checks": rows.clone()}}));
+        let tm = task_metadata_from_wire(&wire).expect("pending decode");
+        assert_eq!(Value::Array(tm.delivered_checks), rows);
+    }
+
+    #[test]
+    fn wire_adapter_delivered_checks_absent_null_or_non_array_is_empty() {
+        for value in [
+            None,
+            Some(json!(null)),
+            Some(json!({"paths": []})),
+            Some(json!("x")),
+        ] {
+            let mut metadata = json!({});
+            if let Some(value) = &value {
+                metadata["delivered_checks"] = value.clone();
+            }
+            let tm = task_metadata_from_wire(&pending_task_wire(json!({ "metadata": metadata })))
+                .expect("pending decode");
+            assert!(
+                tm.delivered_checks.is_empty(),
+                "metadata.delivered_checks = {value:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn statuses_reply_decodes_the_id_to_status_mapping() {
+        let statuses =
+            task_statuses_from_reply(&json!({"statuses": {"1": "done", "2": "pending"}}))
+                .expect("a statuses mapping decodes");
+        assert_eq!(statuses.len(), 2);
+        assert_eq!(statuses.status("1"), Some("done"));
+        assert_eq!(statuses.status("2"), Some("pending"));
+        assert_eq!(statuses.status("3"), None);
+    }
+
+    /// A refusal the server answers in-band carries the server's message.
+    #[test]
+    fn statuses_reply_error_payload_is_a_protocol_error_naming_the_server_message() {
+        let reply = json!({
+            "error": "'/tmp/x' is not inside a git working tree",
+            "error_type": "ValidationError",
+        });
+        match task_statuses_from_reply(&reply) {
+            Err(LoadError::Protocol(m)) => {
+                assert!(m.contains("not inside a git working tree"), "message: {m}")
+            }
+            other => panic!("expected a Protocol error, got {other:?}"),
+        }
+    }
+
+    /// A server that answers, but not with a statuses mapping, is refused
+    /// rather than read as an empty census.
+    #[test]
+    fn statuses_reply_without_a_statuses_mapping_is_a_protocol_error() {
+        for reply in [
+            json!({"tasks": []}),
+            json!({"statuses": ["1", "done"]}),
+            json!({"statuses": null}),
+        ] {
+            assert!(
+                matches!(
+                    task_statuses_from_reply(&reply),
+                    Err(LoadError::Protocol(_))
+                ),
+                "reply {reply} must be refused"
+            );
+        }
+    }
+
+    #[test]
+    fn statuses_reply_non_string_status_is_a_protocol_error_naming_the_id() {
+        let reply = json!({"statuses": {"1": "done", "4444": 7}});
+        match task_statuses_from_reply(&reply) {
+            Err(LoadError::Protocol(m)) => assert!(m.contains("4444"), "message: {m}"),
+            other => panic!("expected a Protocol error, got {other:?}"),
+        }
     }
 
     /// Task #10532 as the store served it before it was held: two of its

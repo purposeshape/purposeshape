@@ -2,9 +2,6 @@
 //! capability descriptor declares (`(BooleanUnion | BooleanDifference |
 //! BooleanIntersection, Voxel)`) as level-set CSG on registered grids.
 //!
-//! Structure follows the `cfg(has_openvdb)` real-test / `cfg(not(has_openvdb))`
-//! skip-stub pattern of `tests/dense_sdf_ingest_tests.rs`.
-//!
 //! # Why the assertions are exact set relations
 //!
 //! Both operand spheres are sampled on ONE shared lattice (same grid centre,
@@ -15,7 +12,6 @@
 //! π(4R+d)(2R−d)²/12 ≈ 35 mm³ ≈ 280 voxels against ≈ 900 voxels per sphere, so
 //! every strict inequality below holds by hundreds of voxels.
 
-#[cfg(has_openvdb)]
 mod fixture {
     use reify_ir::{DenseSdfGrid, GeometryHandleId, GeometryKernel, ImplicitOptions};
     use reify_kernel_openvdb::OpenVdbKernel;
@@ -80,7 +76,6 @@ mod fixture {
     }
 }
 
-#[cfg(has_openvdb)]
 fn run(
     kernel: &mut reify_kernel_openvdb::OpenVdbKernel,
     op: &reify_ir::GeometryOp,
@@ -100,7 +95,6 @@ fn run(
     handle.id
 }
 
-#[cfg(has_openvdb)]
 #[test]
 fn voxel_union_of_overlapping_spheres_contains_both() {
     use fixture::*;
@@ -134,7 +128,6 @@ fn voxel_union_of_overlapping_spheres_contains_both() {
     }
 }
 
-#[cfg(has_openvdb)]
 #[test]
 fn voxel_intersection_of_overlapping_spheres_is_the_lens() {
     use fixture::*;
@@ -163,7 +156,6 @@ fn voxel_intersection_of_overlapping_spheres_is_the_lens() {
     }
 }
 
-#[cfg(has_openvdb)]
 #[test]
 fn voxel_difference_removes_the_subtrahend_from_the_minuend() {
     use fixture::*;
@@ -192,7 +184,6 @@ fn voxel_difference_removes_the_subtrahend_from_the_minuend() {
 
 /// OpenVDB's in-place `csgUnion`/`csgDifference`/`csgIntersection` always
 /// leave their B grid empty; a registered operand must survive every op.
-#[cfg(has_openvdb)]
 #[test]
 fn voxel_booleans_leave_their_operands_intact() {
     use fixture::*;
@@ -228,7 +219,6 @@ fn voxel_booleans_leave_their_operands_intact() {
 /// left's transform, so each result lives on the left's lattice, and operand
 /// order survives the alignment. Difference is the order-sensitive op: a
 /// resample of the wrong operand, or a swap after alignment, shows up there.
-#[cfg(has_openvdb)]
 #[test]
 fn voxel_booleans_across_mismatched_lattices_resample_right_onto_left() {
     use fixture::*;
@@ -291,7 +281,6 @@ fn voxel_booleans_across_mismatched_lattices_resample_right_onto_left() {
     assert_on_lattice(&mut kernel, ba, H_B, "Union(b, a)");
 }
 
-#[cfg(has_openvdb)]
 #[test]
 fn voxel_boolean_rejects_unknown_operand() {
     use fixture::*;
@@ -310,7 +299,6 @@ fn voxel_boolean_rejects_unknown_operand() {
     }
 }
 
-#[cfg(has_openvdb)]
 #[test]
 fn voxel_boolean_rejects_mesh_handle_operand() {
     use fixture::*;
@@ -343,7 +331,6 @@ fn voxel_boolean_rejects_mesh_handle_operand() {
 
 /// A fog volume (an imported density field, say) is not a level set, so the
 /// CSG refuses it on either side, naming the side and the grid class.
-#[cfg(has_openvdb)]
 #[test]
 fn voxel_boolean_rejects_fog_volume_operand() {
     use fixture::*;
@@ -384,8 +371,3 @@ fn voxel_boolean_rejects_fog_volume_operand() {
     }
 }
 
-#[cfg(not(has_openvdb))]
-#[test]
-fn voxel_boolean_tests_skipped_without_cfg() {
-    println!("voxel_boolean_tests: has_openvdb cfg not set, skipping voxel Boolean tests");
-}

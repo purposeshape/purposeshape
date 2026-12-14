@@ -8,9 +8,7 @@ use crate::new_file_template::new_file_template;
 fn parse_as(src: &str, stem: &str) -> (Vec<String>, Option<String>) {
     let parsed = reify_compiler::parse_with_stdlib(src, ModulePath::single(stem));
     let errors = parsed.errors.iter().map(|e| format!("{e:?}")).collect();
-    let module_diag =
-        reify_compiler::check_module_path_decl(parsed.declared_module_path.as_ref(), &parsed.path)
-            .map(|d| format!("{d:?}"));
+    let module_diag = reify_compiler::check_module_path_decl(&parsed).map(|d| format!("{d:?}"));
     (errors, module_diag)
 }
 

@@ -84,8 +84,8 @@ fn edges_at_height_box_top_z_5mm_returns_four() {
     // four vertical edges spanning [-5e-3, +5e-3]. Filtering by
     // z = +5e-3 must select exactly those top four.
     //
-    // Tolerance is 1e-6 m (1 µm): the kernel's `BoundingBox` query is
-    // built on OCCT's `BRepBndLib::Add`, which enlarges the box by the
+    // Tolerance is 1e-6 m (1 µm): the selector's `ConservativeBoundingBox`
+    // query is built on OCCT's `BRepBndLib::Add`, which enlarges the box by the
     // shape's geometric tolerance (typically ~1e-7 for freshly-built
     // primitives — see also `query_edge_tangent_returns_unit_vector_along_axis`
     // in `topology_extract_integration.rs` which uses extent_tol=1e-6

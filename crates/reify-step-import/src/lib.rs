@@ -4,8 +4,8 @@
 //! (`docs/prds/v0_6/step-assembly-import.md` §5 C3, D11). The compiler never
 //! links a kernel: hosts (the CLI and the GUI) install this provider.
 //!
-//! In a build without OCCT no provider can be constructed: `new` and
-//! `with_clock` return `ForeignError::Unavailable`.
+//! `new` and `with_clock` return `ForeignError::Unavailable` when the linked
+//! OCCT's SONAME is unrecorded or is not a reader version.
 
 mod clock;
 #[cfg(has_occt)]
@@ -93,17 +93,6 @@ impl StepImportProvider {
             previous,
         })
         .map_err(ForeignError::Generate)
-    }
-
-    #[cfg(not(has_occt))]
-    fn generate(
-        &self,
-        _req: &ForeignImport,
-        _previous: Option<&GeneratedModule>,
-    ) -> Result<Generation, ForeignError> {
-        Err(ForeignError::Unavailable {
-            detail: format!("OCCT {} is not linked into this build", self.occt_soname),
-        })
     }
 }
 

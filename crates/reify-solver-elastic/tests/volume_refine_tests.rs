@@ -530,10 +530,10 @@ fn refine_marked_elements_errors_on_out_of_range_tet_index() {
 /// under a uniform 0.5 field, the refinement under 0.125 (4x finer) on every
 /// carrier tet whose centroid has x < 0.5 and 0.5 elsewhere.
 ///
-/// Skipped at runtime when libgmsh is not present (`GMSH_AVAILABLE = false`):
-/// on stub builds `refine_with_size_field` returns `GmshUnavailable`.
+/// The `GMSH_AVAILABLE` skip guard is vestigial: the constant is always true
+/// since kernel-interface β₁ (#8935), and β₃ #8957 deletes it.
 ///
-/// Assertions when gmsh IS available:
+/// Assertions:
 /// (a) Both calls return `Ok`.
 /// (b) The refined mesh has strictly more tets with centroid x < 0.5.
 /// (c) Over the FAR unmarked band, centroid x >= `FAR_BAND_MIN_X` (0.75), the

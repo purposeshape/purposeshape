@@ -157,6 +157,36 @@ _write_stub() {
     chmod +x "$path"
 }
 
+# A recording launcher stages its record in "$record$_RECORD_STAGING_SUFFIX" and
+# renames it into place, so the record never exists half-written.
+_RECORD_STAGING_SUFFIX=.tmp
+
+# _write_recording_launcher <path> <record-env-var> <value-expr>
+#
+# Writes a launcher stub that records <value-expr> (evaluated by the stub) at
+# the path held in env var <record-env-var>, then stays alive. The record is
+# published by rename(2) within one directory, so it becomes visible only when
+# complete: a reader keyed on its existence never sees a partial one.
+_write_recording_launcher() {
+    local path="$1" var="$2" value="$3"
+    _write_stub "$path" \
+        "printf '%s' $value > \"\$$var$_RECORD_STAGING_SUFFIX\"" \
+        "mv -f \"\$$var$_RECORD_STAGING_SUFFIX\" \"\$$var\"" \
+        'exec sleep 20'
+}
+
+# _write_ready_on_record_curl <path> <record-env-var>
+#
+# Writes a curl stub that reports the debug server ready once the record at the
+# path held in env var <record-env-var> exists, which the launcher stub above
+# makes equivalent to "fully written".
+_write_ready_on_record_curl() {
+    local path="$1" var="$2"
+    _write_stub "$path" \
+        "[ -e \"\$$var\" ] && exit 0" \
+        'exit 7'
+}
+
 # _smoke_arm_run <bindir> <runner> <port> <wait_ms> [EXTRA=VAL ...]
 #
 # Runs the real runner with:
@@ -346,21 +376,18 @@ _arm_c() {
 # ===========================================================================
 # ARM D — the launcher is handed a vite port of its own.
 #
-# The curl stub reports ready only once the launcher has written its env dump,
-# closing the same launcher-first-line race ARM C's pidfile wait closes: the
-# runner must not tear the launcher down before it has recorded what it saw.
+# The curl stub reports ready once the launcher's record EXISTS, which its
+# atomic publication makes equivalent to fully written, closing the same
+# launcher-first-line race ARM C's pidfile wait closes: the runner must not
+# tear the launcher down before it has recorded what it saw.
 # ===========================================================================
 _arm_d() {
     local label="$1" runner="$2" bin
     _new_bindir; bin="$_BINDIR"
     local dump="$bin/vite-port"
 
-    _write_stub "$bin/stub_launcher.sh" \
-        'printf "%s" "${REIFY_VITE_PORT:-}" > "$_VITE_DUMP"' \
-        'exec sleep 20'
-    _write_stub "$bin/curl" \
-        '[ -e "$_VITE_DUMP" ] && exit 0' \
-        'exit 7'
+    _write_recording_launcher "$bin/stub_launcher.sh" _VITE_DUMP '"${REIFY_VITE_PORT:-}"'
+    _write_ready_on_record_curl "$bin/curl" _VITE_DUMP
     _write_stub "$bin/node" 'exit 0'
 
     # --- D1: no caller value, so the lifecycle allocates one ---
@@ -425,8 +452,8 @@ done
 # --no-fixture as the explicit alternative to --fixture and then hands the
 # launcher NO file argument. Driven through a throwaway runner that sources
 # the real lib, since no committed runner passes every argument shape.
-# The curl stub reports ready only once the launcher has recorded its argc
-# (ARM D's race closure).
+# The launcher records its argc through _write_recording_launcher, ready-gated
+# by _write_ready_on_record_curl (ARM D's race closure).
 # ===========================================================================
 echo ""
 echo "--- e2e_smoke_run: --fixture / --no-fixture ---"
@@ -451,12 +478,8 @@ _arm_e() {
     _new_bindir; bin="$_BINDIR"
     dump="$bin/launcher-argc"
 
-    _write_stub "$bin/stub_launcher.sh" \
-        'printf "%s" "$#" > "$_ARGC_DUMP"' \
-        'exec sleep 20'
-    _write_stub "$bin/curl" \
-        '[ -e "$_ARGC_DUMP" ] && exit 0' \
-        'exit 7'
+    _write_recording_launcher "$bin/stub_launcher.sh" _ARGC_DUMP '"$#"'
+    _write_ready_on_record_curl "$bin/curl" _ARGC_DUMP
     _write_stub "$bin/node" 'exit 0'
 
     local name=(--name arm_e_lifecycle)
@@ -509,7 +532,7 @@ _arm_e() {
             bash -c 'printf "%s\n" "$1" | grep -qF "usage: e2e_smoke_run"' _ "$_ARM_OUT"
 
         assert "ARM E ($shape of --fixture/--no-fixture): the launcher is never started" \
-            bash -c '! [ -e "$1" ]' _ "$dump"
+            bash -c '! [ -e "$1" ] && ! [ -e "$1$2" ]' _ "$dump" "$_RECORD_STAGING_SUFFIX"
     done
 }
 

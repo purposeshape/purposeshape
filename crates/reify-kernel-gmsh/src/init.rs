@@ -17,8 +17,6 @@
 //! to keep going when it cannot be put back ([`lock`]).
 //!
 //! Readback-side companion: `crate::tet_readback`.
-//!
-//! Only compiled when `cfg(has_gmsh)` is set by `build.rs`.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock};

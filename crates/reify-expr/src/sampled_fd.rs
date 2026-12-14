@@ -56,8 +56,6 @@
 // those tasks land.  Suppress dead-code lint for the whole module.
 #![allow(dead_code)]
 
-use std::sync::atomic::AtomicBool;
-
 use reify_ir::{SampledField, SampledGridKind};
 
 /// Finite-difference operation to apply to a [`SampledField`].
@@ -131,7 +129,7 @@ pub(crate) fn sampled_differential(sf: &SampledField, op: DifferentialOp) -> Sam
             // Totality: return zero-filled degenerate field on stride mismatch.
             let out_stride = n_axes;
             if in_stride != 1 {
-                return clone_geometry(sf, vec![0.0f64; grid_count * out_stride]);
+                return sf.with_data(sf.name.clone(), vec![0.0f64; grid_count * out_stride]);
             }
             let ax_strides = compute_axis_strides(&dims);
             let mut mi = vec![0usize; n_axes];
@@ -151,7 +149,7 @@ pub(crate) fn sampled_differential(sf: &SampledField, op: DifferentialOp) -> Sam
                 }
                 increment_mi(&mut mi, &dims);
             }
-            clone_geometry(sf, data)
+            sf.with_data(sf.name.clone(), data)
         }
         DifferentialOp::Laplacian => {
             // Scalar input (stride 1) → scalar output (stride 1).
@@ -160,7 +158,7 @@ pub(crate) fn sampled_differential(sf: &SampledField, op: DifferentialOp) -> Sam
             // (PRD §6). Higher-order boundary treatment deferred to η per PRD §10.
             // Totality: return zero-filled degenerate field on stride mismatch.
             if in_stride != 1 {
-                return clone_geometry(sf, vec![0.0f64; grid_count]);
+                return sf.with_data(sf.name.clone(), vec![0.0f64; grid_count]);
             }
             let ax_strides = compute_axis_strides(&dims);
             let mut mi = vec![0usize; n_axes];
@@ -182,7 +180,7 @@ pub(crate) fn sampled_differential(sf: &SampledField, op: DifferentialOp) -> Sam
                 *slot = lap;
                 increment_mi(&mut mi, &dims);
             }
-            clone_geometry(sf, data)
+            sf.with_data(sf.name.clone(), data)
         }
         DifferentialOp::Divergence => {
             // Vector input (stride = axis count n) → scalar output (stride 1).
@@ -190,7 +188,7 @@ pub(crate) fn sampled_differential(sf: &SampledField, op: DifferentialOp) -> Sam
             // input via first_diff_flat(..., data_stride=in_stride, comp=c).
             // Totality: return zero-filled degenerate field on stride mismatch.
             if in_stride != n_axes {
-                return clone_geometry(sf, vec![0.0f64; grid_count]);
+                return sf.with_data(sf.name.clone(), vec![0.0f64; grid_count]);
             }
             let ax_strides = compute_axis_strides(&dims);
             let mut mi = vec![0usize; n_axes];
@@ -212,7 +210,7 @@ pub(crate) fn sampled_differential(sf: &SampledField, op: DifferentialOp) -> Sam
                 *slot = div;
                 increment_mi(&mut mi, &dims);
             }
-            clone_geometry(sf, data)
+            sf.with_data(sf.name.clone(), data)
         }
         DifferentialOp::Curl => {
             // Curl is only defined for Regular3D + stride-3 vector fields.
@@ -225,7 +223,7 @@ pub(crate) fn sampled_differential(sf: &SampledField, op: DifferentialOp) -> Sam
                 // ζ will call Curl only on validated Regular3D + stride-3 inputs;
                 // any other caller is a caller-side contract violation surfaced
                 // at the ζ dispatch layer, not here.
-                return clone_geometry(sf, vec![0.0f64; grid_count * 3]);
+                return sf.with_data(sf.name.clone(), vec![0.0f64; grid_count * 3]);
             }
 
             // curl = ∇×F with components:
@@ -260,7 +258,7 @@ pub(crate) fn sampled_differential(sf: &SampledField, op: DifferentialOp) -> Sam
                         );
                 increment_mi(&mut mi, &dims);
             }
-            clone_geometry(sf, data)
+            sf.with_data(sf.name.clone(), data)
         }
     }
 }
@@ -277,7 +275,8 @@ fn axis_dims(sf: &SampledField) -> Vec<usize> {
 /// `axis_strides[a] = ∏_{b > a} dims[b]`.  Combined with the flat node index
 /// `g`, a neighbour at `mi[a] ± 1` on axis `a` sits at flat index
 /// `g ± axis_strides[a]`.  This lets the FD kernels address neighbours without
-/// rebuilding a multi-index Vec on every call.
+/// rebuilding a multi-index Vec on every call.  For three axes these are the
+/// strides of [`SampledField::flat_index_3d`].
 fn compute_axis_strides(dims: &[usize]) -> Vec<usize> {
     let n = dims.len();
     if n == 0 {
@@ -303,50 +302,6 @@ fn increment_mi(mi: &mut [usize], dims: &[usize]) {
         }
         mi[axis] = 0;
     }
-}
-
-/// Row-major flat index from a multi-index `mi` over dimensions `dims`.
-/// Axis 0 is the outermost (slowest-varying) index.
-///
-/// Matches `SampledField::data` layout: for 3-D [i, j, k] with dims [nx, ny, nz]
-/// `flat_index = i * ny * nz + j * nz + k`.
-///
-/// Kept as a reference implementation; the hot-path kernels use
-/// [`compute_axis_strides`] + direct flat arithmetic instead.
-fn flat_index(mi: &[usize], dims: &[usize]) -> usize {
-    let mut idx = 0usize;
-    let mut stride = 1usize;
-    for axis in (0..dims.len()).rev() {
-        idx += mi[axis] * stride;
-        stride *= dims[axis];
-    }
-    idx
-}
-
-/// Decode a flat grid index `g` back into a multi-index over `dims`.
-///
-/// Kept as a reference implementation; the hot-path maintains a running
-/// multi-index via [`increment_mi`] instead.
-fn decode_index(g: usize, dims: &[usize]) -> Vec<usize> {
-    let n = dims.len();
-    let mut mi = vec![0usize; n];
-    let mut remaining = g;
-    for axis in (0..n).rev() {
-        mi[axis] = remaining % dims[axis];
-        remaining /= dims[axis];
-    }
-    mi
-}
-
-/// `flat_index` with one axis component overridden to `new_val`.
-///
-/// Kept as a reference implementation; the hot-path kernels address neighbours
-/// by adding/subtracting a precomputed `axis_stride` from the flat node index
-/// instead.
-fn flat_index_with(mi: &[usize], dims: &[usize], axis: usize, new_val: usize) -> usize {
-    let mut mi2 = mi.to_vec();
-    mi2[axis] = new_val;
-    flat_index(&mi2, dims)
 }
 
 // ─── finite-difference kernels ───────────────────────────────────────────────
@@ -434,120 +389,6 @@ fn second_diff_flat(
     }
 }
 
-/// Central/one-sided first difference along `axis`, reading component `comp`
-/// from interleaved `data[node * stride + comp]`.
-///
-/// **Reference implementation** using multi-index Vec addressing — kept for
-/// documentation.  The hot-path uses [`first_diff_flat`] instead.
-///
-/// Returns 0.0 when `dims[axis] < 2` (mirrors `medial::gradient_at_index` for
-/// singleton axes).
-fn first_diff_along_axis(
-    data: &[f64],
-    dims: &[usize],
-    spacing: &[f64],
-    mi: &[usize],
-    axis: usize,
-    stride: usize,
-    comp: usize,
-) -> f64 {
-    let n = dims[axis];
-    if n < 2 {
-        return 0.0;
-    }
-    let h = spacing[axis];
-    let i = mi[axis];
-
-    if i == 0 {
-        // forward (one-sided)
-        let p0 = flat_index_with(mi, dims, axis, 0) * stride + comp;
-        let p1 = flat_index_with(mi, dims, axis, 1) * stride + comp;
-        (data[p1] - data[p0]) / h
-    } else if i == n - 1 {
-        // backward (one-sided)
-        let pm = flat_index_with(mi, dims, axis, n - 2) * stride + comp;
-        let pp = flat_index_with(mi, dims, axis, n - 1) * stride + comp;
-        (data[pp] - data[pm]) / h
-    } else {
-        // central
-        let pm = flat_index_with(mi, dims, axis, i - 1) * stride + comp;
-        let pp = flat_index_with(mi, dims, axis, i + 1) * stride + comp;
-        (data[pp] - data[pm]) / (2.0 * h)
-    }
-}
-
-/// Central/one-sided second difference along `axis`, reading component `comp`
-/// from interleaved `data[node * stride + comp]`.
-///
-/// **Reference implementation** using multi-index Vec addressing — kept for
-/// documentation.  The hot-path uses [`second_diff_flat`] instead.
-///
-/// Returns 0.0 when `dims[axis] < 3`.
-///
-/// Boundary: one-sided 3-point form `(f[0] - 2·f[1] + f[2]) / h²` at the
-/// lower boundary and `(f[n-1] - 2·f[n-2] + f[n-3]) / h²` at the upper
-/// boundary.  For `f = ax²` this equals `2a` everywhere, making the Laplacian
-/// exact on quadratic inputs (see PRD §6).  Higher-order boundary treatment
-/// (ghost-node) is deferred to η per PRD §10.
-fn second_diff_along_axis(
-    data: &[f64],
-    dims: &[usize],
-    spacing: &[f64],
-    mi: &[usize],
-    axis: usize,
-    stride: usize,
-    comp: usize,
-) -> f64 {
-    let n = dims[axis];
-    if n < 3 {
-        return 0.0;
-    }
-    let h = spacing[axis];
-    let h2 = h * h;
-    let i = mi[axis];
-
-    if i == 0 {
-        // one-sided lower: (f[0] - 2·f[1] + f[2]) / h²
-        let p0 = flat_index_with(mi, dims, axis, 0) * stride + comp;
-        let p1 = flat_index_with(mi, dims, axis, 1) * stride + comp;
-        let p2 = flat_index_with(mi, dims, axis, 2) * stride + comp;
-        (data[p0] - 2.0 * data[p1] + data[p2]) / h2
-    } else if i == n - 1 {
-        // one-sided upper: (f[n-1] - 2·f[n-2] + f[n-3]) / h²
-        let pa = flat_index_with(mi, dims, axis, n - 3) * stride + comp;
-        let pb = flat_index_with(mi, dims, axis, n - 2) * stride + comp;
-        let pc = flat_index_with(mi, dims, axis, n - 1) * stride + comp;
-        (data[pc] - 2.0 * data[pb] + data[pa]) / h2
-    } else {
-        // central: (f[i+1] - 2·f[i] + f[i-1]) / h²
-        let pm = flat_index_with(mi, dims, axis, i - 1) * stride + comp;
-        let p0 = flat_index_with(mi, dims, axis, i) * stride + comp;
-        let pp = flat_index_with(mi, dims, axis, i + 1) * stride + comp;
-        (data[pp] - 2.0 * data[p0] + data[pm]) / h2
-    }
-}
-
-// ─── output-field construction ───────────────────────────────────────────────
-
-/// Clone the grid geometry from `sf` and substitute a new data buffer.
-///
-/// Reuses the projection pattern from `field_reductions::project_von_mises_sampled`:
-/// clone `name/kind/bounds_min/bounds_max/spacing/axis_grids/interpolation`,
-/// substitute `data`, fresh `oob_emitted: AtomicBool::new(false)`.
-fn clone_geometry(sf: &SampledField, data: Vec<f64>) -> SampledField {
-    SampledField {
-        name: sf.name.clone(),
-        kind: sf.kind,
-        bounds_min: sf.bounds_min.clone(),
-        bounds_max: sf.bounds_max.clone(),
-        spacing: sf.spacing.clone(),
-        axis_grids: sf.axis_grids.clone(),
-        interpolation: sf.interpolation,
-        data,
-        oob_emitted: AtomicBool::new(false),
-    }
-}
-
 // ─── tests ───────────────────────────────────────────────────────────────────
 
 #[cfg(test)]
@@ -610,8 +451,9 @@ mod tests {
         }
     }
 
-    /// Build a uniform Regular3D scalar field over `nx × ny × nz` nodes with
-    /// uniform spacing `h`, where `data[i*ny*nz + j*nz + k] = f(x,y,z)`.
+    /// Build a uniform Regular3D scalar field over `nx × ny × nz` nodes from
+    /// the origin with uniform spacing `h`, holding `f(x, y, z)` at every node
+    /// in [`SampledField::from_fn_3d`]'s layout.
     fn make_3d_scalar(
         nx: usize,
         ny: usize,
@@ -619,28 +461,9 @@ mod tests {
         h: f64,
         f: impl Fn(f64, f64, f64) -> f64,
     ) -> SampledField {
-        let xs: Vec<f64> = (0..nx).map(|i| i as f64 * h).collect();
-        let ys: Vec<f64> = (0..ny).map(|j| j as f64 * h).collect();
-        let zs: Vec<f64> = (0..nz).map(|k| k as f64 * h).collect();
-        let mut data = Vec::with_capacity(nx * ny * nz);
-        for &x in &xs {
-            for &y in &ys {
-                for &z in &zs {
-                    data.push(f(x, y, z));
-                }
-            }
-        }
-        SampledField {
-            name: "test-3d".to_string(),
-            kind: SampledGridKind::Regular3D,
-            bounds_min: vec![0.0, 0.0, 0.0],
-            bounds_max: vec![(nx - 1) as f64 * h, (ny - 1) as f64 * h, (nz - 1) as f64 * h],
-            spacing: vec![h, h, h],
-            axis_grids: vec![xs, ys, zs],
-            interpolation: InterpolationKind::Linear,
-            data,
-            oob_emitted: AtomicBool::new(false),
-        }
+        SampledField::from_fn_3d("test-3d", [0.0; 3], [h; 3], [nx, ny, nz], |[x, y, z]| {
+            f(x, y, z)
+        })
     }
 
     // ── step-1: gradient of an affine scalar field is exact ──────────────────
@@ -649,7 +472,7 @@ mod tests {
     /// Central and first-order one-sided first differences are both
     /// algebraically exact for affine functions on a uniform grid.
     ///
-    /// Also verifies that `clone_geometry` preserves `name` and resets
+    /// Also verifies that the output field preserves `name` and resets
     /// `oob_emitted` (suggestion 4 — single test locks the full constructor
     /// contract).
     #[test]
@@ -668,11 +491,11 @@ mod tests {
         assert_eq!(out.bounds_max, sf.bounds_max);
         assert_eq!(out.interpolation, sf.interpolation);
 
-        // clone_geometry contract: name preserved, oob_emitted reset (suggestion 4)
-        assert_eq!(out.name, sf.name, "clone_geometry must preserve name");
+        // Output-field contract: name preserved, oob_emitted reset (suggestion 4)
+        assert_eq!(out.name, sf.name, "sampled_differential must preserve name");
         assert!(
             !out.oob_emitted.load(Ordering::Relaxed),
-            "clone_geometry must reset oob_emitted to false"
+            "sampled_differential must reset oob_emitted to false"
         );
 
         // Gradient exact at every node

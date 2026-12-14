@@ -1,4 +1,5 @@
-"""execute — one gate invocation run: its plan's steps dispatched by kind, in order, stopping at the first failure (PRD D10).
+"""execute — one gate invocation run: its plan's steps dispatched by kind, in order, stopping at the first failure,
+except that a step deferring its failure lets the run go on (PRD D10).
 
 run plans through build.plan_or_refused in execute mode. A refusal prints its
 lines and returns its code. Otherwise the planning diagnostics go to fd 2 and
@@ -15,6 +16,14 @@ environment:
 - MAIN_SHELL, echoed: the node lane's start runs render.node_lane_command in
   the background, its stdin /dev/null, and goes on; its join waits for the
   lane and fails as a rendered step does, naming the join.
+
+A step that defers its failure (Step.defers_failure, a test pass of a role
+that does not fail fast) does not end the run: the first such status is held
+and the steps that also defer still run, so every pass of the test region
+runs. The run ends with the held status before the next step that does not
+defer starts, so a held failure ends the run as any failure does, and the
+cleanup lets the slot go. Each failing step still prints its own FAILED
+line, and a held failure prints no `all checks passed`.
 
 Only step.kind and the step's record route a step; no text of its render
 does.
@@ -47,6 +56,7 @@ from reify_verify.diagnostics import emit
 from reify_verify.holder import Holder
 from reify_verify.invocation import Invocation
 from reify_verify.journal import Journal, NoJournal, RunFacts, open_journal
+from reify_verify.journalplan import JournalStep
 from reify_verify.nextest import NextestConfig
 from reify_verify.plan import (
     Execution,
@@ -183,7 +193,7 @@ def _plan_and_run(
     state.verdict = background_verdict(planned.plan.header, steps_env, repo_root)
     with gate:
         state.journal = open_journal(
-            tuple(render.render_step(step) for step in planned.plan.steps),
+            tuple(JournalStep(render.render_step(step), step.phase) for step in planned.plan.steps),
             _run_facts(planned, env, started_at),
             steps_env,
             repo_root,
@@ -276,12 +286,18 @@ def _run_plan(planned: build.Planned, live: Live, journal: Journal | NoJournal) 
     if not plan.steps:
         emit((_nothing_to_verify(plan),))
         return 0
+    held = 0
     for index, step in enumerate(plan.steps):
+        if held and not step.defers_failure:
+            return held
         journal.step_began(index)
         status = _run_step(step, live, journal.step_env(index))
         journal.step_ended(index, status)
-        if status != 0:
+        if status and not step.defers_failure:
             return status
+        held = held or status
+    if held:
+        return held
     emit((_all_checks_passed(plan),))
     return 0
 

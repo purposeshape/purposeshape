@@ -56,7 +56,7 @@
 - **Rule B** (which made instances a summary reads): `constraints-checked-on-every-sub-and-value`, `instances-made-via-function-and-lambda-counted`, `argument-made-instance-counted-once`, `instance-made-in-count-cell-counted`, `selecting-builtin-makes-no-instance`, `two-calls-one-function-two-instances`, `inline-or-wrapped-constructor-same-answer`, `value-verdicts-counted-once-at-made-instance`, `nested-and-listed-made-instances-counted-once`, `instance-made-in-guard-condition-counted`, `or-operand-constructor-call-makes-instance`, `unwrap-or-default-read-makes-instance`.
 - **Rule C** (what makes a trial point infeasible): `index-past-end-under-trial-infeasible`, `trial-independent-undefined-input-is-model-fault`, `input-absent-at-every-trial-left-open`, `index-past-end-on-trial-rejects-candidate`.
 - **Rule D** (the default roots): `a-sub-type-use-removes-default-root`, `unrelated-definitions-are-each-a-root`, `collection-element-type-counts-as-use`, `constructor-call-counts-as-use`, `inferred-member-type-from-function-counts-as-use`, `function-body-construction-does-not-count-as-use`, `file-of-only-tests-has-no-root`, `recursive-groups-judged-as-one`, `mutually-typed-pair-are-both-roots`, `imported-definitions-are-never-roots`, `test-use-through-function-does-not-count`, `member-type-and-type-argument-count-as-uses`, `test-definitions-and-test-uses-ignored`, `construction-in-purpose-body-does-not-count`, `constructor-in-member-lambda-counts-as-use`, `generic-without-type-default-is-not-root`, `generic-only-file-has-no-root`, `imported-definition-checked-on-each-instance`, `guarded-sub-and-block-per-instance`, `recursion-guard-read-per-level`.
-- **Rule E** (one name declared under several guards): `collection-and-sub-under-one-name-rejected`, `where-else-name-is-one-unguarded-member`, `match-arm-subs-created-per-instance`, `name-under-overlapping-guards-all-cases`, `let-and-sub-under-one-name-rejected`, `nested-where-else-arms-give-one-member`, `separate-wheres-read-without-guard`, `arm-only-member-read-across-instance`, `unguarded-and-guarded-declaration-of-one-name`, `one-name-with-failed-guard-is-blocked`.
+- **Rule E** (one name declared under several guards): `collection-and-sub-under-one-name-rejected`, `where-else-name-is-one-unguarded-member`, `match-arm-subs-created-per-instance`, `name-under-overlapping-guards-all-cases`, `let-and-sub-under-one-name-rejected`, `nested-where-else-arms-give-one-member`, `separate-wheres-read-without-guard`, `arm-only-member-read-across-instance`, `unguarded-and-guarded-declaration-of-one-name`, `one-name-with-failed-guard-is-blocked`. Added after the freeze, by Leo's ruling of 2026-12-01 (esc-10648-3): `one-name-twice-under-one-guard-rejected`, `one-name-twice-in-one-block-rejected`, `one-name-twice-unguarded-rejected`, `one-name-under-one-guard-chain-rejected`.
 - **Rule F** (the kinds of step in a path, and their text): `undefined-argument-reported-by-arguments-verdict`, `forall-block-gives-one-verdict-per-element`, `keyed-forall-verdicts-addressed-by-key`, `two-calls-one-function-two-instances`, `two-autos-in-one-expression-two-unknowns`, `path-text-name-index-key-resolves-instance-values`, `constraint-braces-purpose-paths-by-position`, `made-open-as-value-paths`, `unnamed-steps-name-their-nodes`, `path-text-round-trips-one-to-one`, `constraint-identity-is-its-position`, `keyed-entry-autos-have-distinct-paths`, `braces-guard-and-definition-guard-distinct-paths`, `mid-expression-opens-numbered-by-member-read`.
 - **Rule G** (the parameter row's control) is the GUI's. It has no entry here and waits for the session layer (task 10551).
 
@@ -1633,11 +1633,13 @@ structure def Top {
 
 ### name-under-overlapping-guards-all-cases
 
-- Tests: one name under several guards compiles, and is present only when one guard is true and every other is false; two true is a failure; all false is absent; anything else is presence undetermined.
-- Rule: rule E (first and second bullets); decision 12 ("More than one declaration of a name present at once is a failure"); readings C11, B2, B4 and E28.
-- Provenance: logic-3 R6 (one true and one undefined gave the true arm under draft 3; both undefined gave "absent"; taken: rule E); logic-1 doubts (one name under exclusive guards). design rule E; logic-3 R6. language-2 B7(c); logic-3 R6. language-1 L14 (first model); language-2 probe n3.ri.
+Changed after the freeze, by Leo's ruling of 2026-12-01 (esc-10648-3), which made its pairs `c` and `d` a compile error as first written; the maintained copy is in the corpus tree, `crates/reify-eval-instances/tests/corpus/one-name-several-guards/`. Every expected answer is unchanged.
+
+- Tests: one name under several guards whose conditions differ compiles, and is present only when one guard is true and every other is false; two true is a failure; all false is absent; anything else is presence undetermined.
+- Rule: rule E (first and second bullets); decision 12 ("More than one declaration of a name present at once is a failure"); readings C11 (with its ruled exception: one name declared twice in the same context is a compile error, Leo 2026-12-01, esc-10648-3), B2, B4 and E28.
+- Provenance: logic-3 R6 (one true and one undefined gave the true arm under draft 3; both undefined gave "absent"; taken: rule E); logic-1 doubts (one name under exclusive guards). design rule E; logic-3 R6. language-2 B7(c); logic-3 R6. language-1 L14 (first model); language-2 probe n3.ri. Leo's ruling esc-10648-3 (2026-12-01): two declarations under the same condition are a compile error, so pairs `c` and `d`, first written under one condition each, are written under two different conditions with the same values; their old shapes are the entry `one-name-twice-under-one-guard-rejected`.
 - Needs: instance, guard, one-name, compile-error, summary
-- Answer basis: traced. `a`: one true, one undefined: undetermined. `b`: `u` and `not u` both undefined: undetermined. `c`: two true: `failure ambiguous-declaration` (readings B2). `d`: both false: absent. `e`: one true, one false: present with `v` 1 mm. Summary (readings B4, E28): two undetermined presences, never counted as failed, and one failure. The compile row is readings C11: same-name declarations under guards compile whether or not the guards can be proved exclusive (spec 6.4's restriction to provably exclusive guards is to be amended); all five pairs give the same kind of node. Today's compiler accepts them too (run).
+- Answer basis: traced. `a`: one true, one undefined: undetermined. `b`: `u` and `not u` both undefined: undetermined. `c`: `yes` and `also`, two different conditions both true: `failure ambiguous-declaration` (readings B2). `d`: `no` and `nope`, two different conditions both false: absent. `e`: one true, one false: present with `v` 1 mm. Summary (readings B4, E28): two undetermined presences, never counted as failed, and one failure. The compile row is readings C11: same-name declarations under guards whose conditions differ compile whether or not the guards can be proved exclusive (spec 6.4); all five pairs give the same kind of node, and no pair is in the same context. Two declarations in the same context, under one condition, in one block or with no guard, are a compile error by the ruling (esc-10648-3), which spec 6.4 now states. Today's compiler accepts them too (run).
 - Today: run `dupguard.ri`: two guarded `sub a` compile; no `a` is printed (a guarded sub that is not recursive is never created, task 8414).
 
 ```ri
@@ -1646,7 +1648,9 @@ structure def P {
 }
 structure def Asm {
     param yes : Bool = true
+    param also : Bool = true
     param no : Bool = false
+    param nope : Bool = false
     param u : Bool
     sub a : P where yes {
         v = 1mm
@@ -1663,13 +1667,13 @@ structure def Asm {
     sub c : P where yes {
         v = 1mm
     }
-    sub c : P where yes {
+    sub c : P where also {
         v = 2mm
     }
     sub d : P where no {
         v = 1mm
     }
-    sub d : P where no {
+    sub d : P where nope {
         v = 2mm
     }
     sub e : P where yes {
@@ -1862,6 +1866,116 @@ structure def Asm {
 | Asm.r1 | failure cycle |
 | Asm.s | failure blocked |
 | Asm/summary | summary violated 0 undetermined 0 failed 4 |
+
+### one-name-twice-under-one-guard-rejected
+
+Added after the freeze, by Leo's ruling of 2026-12-01 (esc-10648-3); the maintained copy is in the corpus tree, `crates/reify-eval-instances/tests/corpus/one-name-several-guards/`.
+
+- Tests: one name declared twice under guards with the same condition is a compile error, whether the condition is true or false.
+- Rule: rule E; readings C11's ruled exception: one name declared twice in the same context is a compile error, and two guards with the same condition are the same context (Leo 2026-12-01, esc-10648-3).
+- Provenance: Leo's ruling, esc-10648-3, 2026-12-01. These are the pairs `c` (two `where yes`) and `d` (two `where no`) that `name-under-overlapping-guards-all-cases` held before the ruling.
+- Needs: compile-error, guard, one-name
+- Answer basis: stated: the ruling. Same context means two declarations in one guarded block, two under guards with the same condition (the same expression once compiled), or two with no guard. `c` is declared twice under `yes` and `d` twice under `no`: each pair is in one context. The code is `OneNameDeclaredTwiceInOneContext`.
+
+```ri
+structure def P {
+    param v : Length = 1mm
+}
+structure def Asm {
+    param yes : Bool = true
+    param no : Bool = false
+    sub c : P where yes {
+        v = 1mm
+    }
+    sub c : P where yes {
+        v = 2mm
+    }
+    sub d : P where no {
+        v = 1mm
+    }
+    sub d : P where no {
+        v = 2mm
+    }
+}
+```
+
+| Path | Expect |
+|---|---|
+| (compile) | error: `c` is declared twice under the same guards; declare it once, or under guards whose conditions differ |
+
+### one-name-twice-in-one-block-rejected
+
+Added after the freeze, by Leo's ruling of 2026-12-01 (esc-10648-3); the maintained copy is in the corpus tree, `crates/reify-eval-instances/tests/corpus/one-name-several-guards/`.
+
+- Tests: one name declared twice in one guarded block is a compile error.
+- Rule: rule E; readings C11's ruled exception: one name declared twice in the same context is a compile error, and one guarded block is one context (Leo 2026-12-01, esc-10648-3).
+- Provenance: Leo's ruling, esc-10648-3, 2026-12-01.
+- Needs: compile-error, guard, one-name
+- Answer basis: stated: the ruling. Same context means two declarations in one guarded block, two under guards with the same condition (the same expression once compiled), or two with no guard. Both `k` are written in the block `where g`, under no guard of their own. The code is `OneNameDeclaredTwiceInOneContext`.
+
+```ri
+structure def Asm {
+    param g : Bool = true
+    where g {
+        let k : Length = 1mm
+        let k : Length = 2mm
+    }
+}
+```
+
+| Path | Expect |
+|---|---|
+| (compile) | error: `k` is declared twice under the same guards; declare it once, or under guards whose conditions differ |
+
+### one-name-twice-unguarded-rejected
+
+Added after the freeze, by Leo's ruling of 2026-12-01 (esc-10648-3); the maintained copy is in the corpus tree, `crates/reify-eval-instances/tests/corpus/one-name-several-guards/`.
+
+- Tests: one name declared twice with no guard is a compile error.
+- Rule: rule E; readings C11's ruled exception: one name declared twice in the same context is a compile error, and two declarations with no guard are one context (Leo 2026-12-01, esc-10648-3).
+- Provenance: Leo's ruling, esc-10648-3, 2026-12-01.
+- Needs: compile-error, guard, one-name
+- Answer basis: stated: the ruling. Same context means two declarations in one guarded block, two under guards with the same condition (the same expression once compiled), or two with no guard. Neither `k` has a guard of its own or an enclosing one. The code is `OneNameDeclaredTwiceInOneContext`.
+
+```ri
+structure def Asm {
+    let k : Length = 1mm
+    let k : Length = 2mm
+}
+```
+
+| Path | Expect |
+|---|---|
+| (compile) | error: `k` is declared twice under the same guards; declare it once, or under guards whose conditions differ |
+
+### one-name-under-one-guard-chain-rejected
+
+Added after the freeze, by Leo's ruling of 2026-12-01 (esc-10648-3); the maintained copy is in the corpus tree, `crates/reify-eval-instances/tests/corpus/one-name-several-guards/`.
+
+- Tests: one name declared twice under the same chain of guards is a compile error, whether a guard of the chain is written as a block or as a trailing `where`.
+- Rule: rule E; readings C11's ruled exception: one name declared twice in the same context is a compile error, and for nested guards the same context is the same whole chain (Leo 2026-12-01, esc-10648-3).
+- Provenance: Leo's ruling, esc-10648-3, 2026-12-01.
+- Needs: compile-error, guard, one-name
+- Answer basis: stated: the ruling. Same context means two declarations in one guarded block, two under guards with the same condition (the same expression once compiled; for nested guards, the whole chain), or two with no guard. The first `k` is under `a` and then `b`, written as nested blocks; the second is under `a` and then `b`, written as a block with a trailing guard. The chains are equal. The code is `OneNameDeclaredTwiceInOneContext`.
+
+```ri
+structure def Asm {
+    param a : Bool = true
+    param b : Bool = true
+    where a {
+        where b {
+            let k : Length = 1mm
+        }
+    }
+    where a {
+        let k : Length = 2mm where b
+    }
+}
+```
+
+| Path | Expect |
+|---|---|
+| (compile) | error: `k` is declared twice under the same guards; declare it once, or under guards whose conditions differ |
 
 
 ---
@@ -4079,6 +4193,35 @@ structure def RigB { let f = Flange(d: self.m.shaft_d)   sub m : Motor { mount =
 
 ---
 
+### sub-and-value-alike-when-a-constraint-fails-whatever-the-unknown
+
+Added after the freeze, on Leo's word of 2026-12-01; the maintained copy is in the corpus tree, `crates/reify-eval-instances/tests/corpus/unknowns/`.
+
+- Tests: an instance whose constraint is violated whatever its owner's unknown is answers alike whether the owner holds it as a sub or makes it as a structure value: the unknown is decided alike, and the constraint is violated in both.
+- Rule: Leo's word of 2026-12-01 ("The two forms must answer the same"); Part 6.1 ("It makes no difference how the instance holding the constraint came to exist").
+- Provenance: the note Leo's word of 2026-12-01 added to task 10655 (instances-on-the-core μ₁), from the /team session on which undecided questions to answer now; the model is the one that note gives.
+- Needs: instance, constraint, made, braces, unknown, solve-real
+- Answer basis: stated: Leo's word of 2026-12-01, "The essential Is that when the design is broken the user gets told about it in a way that they can't miss. IMO, it's also desirable to have uniformity [...] exactly which way we handle it uniformly matters less as far as I can see." So `AsmV.u` is whatever `AsmS.u` is, and `Plate`'s `w >= 2mm`, violated by its default 1 mm whatever `t` is, is violated in each form. Which answer the two forms share is open: the value of `u` and both summaries, owner task 10610, whose solve design takes how a constraint comes to count for a solve as its first item. The braces assignment `t = u` reads the bare name `u`, which Part 4's rule for names in the braces resolves in the writer, so the entry needs `braces`.
+- Note: predicted by reading only, under the test solver's rule (the first candidate under which no constraint that depended on the trial is violated, undetermined or failed): in `AsmS` the plate is declared from source, its constraint is not flagged as depending, and 20 mm is taken with one violated verdict; in `AsmV` the plate is declared by the cell `d` after it has read `u`, so the core flags its constraint as depending, every candidate is rejected, and `u` is not decided. That is the difference this entry holds open; it needs `solve-real`, so no test solver has to pass it.
+- Candidates: AsmS.u: 10mm, 20mm. AsmV.u: 10mm, 20mm. 10 mm breaks `u == 20mm`; 20 mm meets it. Plate's own constraint is violated under both.
+
+```ri
+structure def Plate { param t : Length   param w : Length = 1mm   constraint w >= 2mm }
+structure def AsmS { let u : Length = auto   constraint u == 20mm   sub d : Plate { t = u }   constraint self.d.t <= 30mm }
+structure def AsmV { let u : Length = auto   constraint u == 20mm   let d = Plate(t: u)   constraint d.t <= 30mm }
+```
+
+| Path | Expect |
+|---|---|
+| AsmV.u | same-as AsmS.u |
+| AsmS.d/constraint[0] | verdict violated |
+| AsmV.d/made[0]/constraint[0] | verdict violated |
+| AsmS.u | open |
+| AsmS/summary | open |
+| AsmV/summary | open |
+
+---
+
 ### use-site-autos-solved-with-child-bounds
 
 - Tests: two `auto`s written at the use sites of two siblings are unknowns of the parent, decided together by the parent's constraints and both children's bounds, and the children's bounds are checked on the instances.
@@ -5041,6 +5184,30 @@ structure def Asm {
 | Asm.e/open.c | same-as Asm.p.c |
 | Asm.x | same-as Asm.p.c |
 
+### constrained-counts-read-in-constraint-guard
+
+Added after the freeze, by Leo's ruling of 2026-12-13 (esc-11507-2); the maintained copy is in the corpus tree, `crates/reify-eval-instances/tests/corpus/determinacy-tests/`.
+
+- Tests: a parameter read only in a constraint's guard is constrained where that guard holds: the guard is part of what the constraint can read.
+- Rule: PRD D3, with Leo's ruling of 2026-12-13 (esc-11507-2): a constraint's guard is part of what it can read, its own guard's reads and those of the groups enclosing it included; readings B7.
+- Provenance: esc-11507-2, the model the ruling was given on. The question was raised by the architect of #10661 ρ (esc-10661-1), whose built relation already counted a guard's reads.
+- Needs: instance, guard, state-tests
+- Answer basis: stated: PRD D3 with the ruling of 2026-12-13 (readings B7). `p` is 5 mm, so the guard `p > 0mm` holds and the constraint is present. Its expression reads only `w`, but its guard reads `p`, so it can read `p`, and `constrained(p)` is true. A reading in which a guard's read did not count would give false, since no other constraint reads `p`. A guarded constraint is an implication that truly restricts `p`: with `w` = 1 mm it holds only for `p <= 0mm`.
+- Today: read in code, not run: the old engine's `constrained(x)` is true only for a cell that is `auto` or provisional (`DeterminacyPredicateKind::Constrained` in `crates/reify-expr/src/lib.rs`), so `Bracket.c` is false today.
+
+```ri
+structure def Bracket {
+    param p : Length = 5mm
+    param w : Length = 3mm
+    constraint w >= 2mm where p > 0mm
+    let c = constrained(p)
+}
+```
+
+| Path | Expect |
+|---|---|
+| Bracket.c | value true |
+
 
 ---
 
@@ -5578,14 +5745,14 @@ Rule F is settled by building, so this text may change. Use it uniformly.
    The summary reads its instance's verdicts and cells, the cells that are not members included (a guard's condition, a count, a placement, an unknown with no name), and whatever those cells made. Its result has four groups (constraints; everything at or below a purpose instance; verdicts on arguments; cells, members and instances that failed or whose presence is undetermined). The three counts of an expectation are the sums over the groups, and an expectation may name a group.
 5. **The built-in verdict on arguments** (`/arguments`): every instance has one; with no arguments it is satisfied. It is undetermined when the value of some argument is undefined and that argument is not the literal `undef`. An explicit `undef` does not make it undetermined. An argument that is an unknown left undefined by a failed solve makes it undetermined, and so does an argument whose own guard is undefined. When an argument's cell is a failure, the verdict is `failure blocked`. It never takes part in a solve.
 6. **An argument given to a parameter that is absent** (the parameter is under a false guard): ruled by Leo as recommended (PRD D10(a)). The `/arguments` verdict is violated, and its message says to put the assignment under the same guard; it is undetermined with the guard's class when the parameter's presence is undetermined.
-7. **`constrained(p)`**: ruled by Leo as recommended (PRD D3). True when some present constraint written in the text of the definition of the instance that holds `p`, or of a definition below it, can read `p` according to the source. A constraint a definition writes in the braces of its own sub counts; one that the declarer of the instance writes in its braces does not, and neither does a purpose's. Entries pin the value, and pin with `same-as` what the design requires: the sub, the made instance and the opened value answer the same.
+7. **`constrained(p)`**: ruled by Leo as recommended (PRD D3). True when some present constraint written in the text of the definition of the instance that holds `p`, or of a definition below it, can read `p` according to the source. A constraint a definition writes in the braces of its own sub counts; one that the declarer of the instance writes in its braces does not, and neither does a purpose's. A constraint's guard is part of what it can read: what its own guard reads and what the guards of the groups enclosing it read, so a parameter read only in a guard is constrained where that guard holds (Leo, 2026-12-13, esc-11507-2). Entries pin the value, and pin with `same-as` what the design requires: the sub, the made instance and the opened value answer the same.
 8. **More forms.** `same-as <path>`: the two paths answer the same. `undetermined-because partial` or `undetermined-because other`, on the path of an undetermined verdict or of a member whose presence is undetermined: partial when every root cause is a root's parameter with no value or a literal `undef`; other for a read of something not there, an operation with no value, a failed solve.
 9. **More bullets an entry may carry.** `- Settings: depth of a path = <n>` (a limit that changes answers). `- Candidates: <unknown's path>: <v1>, <v2>, ...` for each unknown the test solver decides; the lists of one owner are tried in step, the k-th value of each together; the list must hold at least one value that a wrong reading would take first, so that the entry shows what bears. `- Edits:` a numbered sequence; each edit applies to the text the one before it left.
 10. **The default roots** are written on one row: `(file) | roots A, B`, compared as a set.
 
 ### C. Compile stage
 
-11. **Same-name declarations under guards compile**, whether or not the guards can be proved exclusive (spec 6.4's restriction is to be amended). Rule E gives the run-time answers. The exception is two declarations that give different kinds of node (a collection and a single sub): a compile error.
+11. **Same-name declarations under guards compile**, whether or not the guards can be proved exclusive (spec 6.4's restriction is to be amended). Rule E gives the run-time answers. The exception is two declarations that give different kinds of node (a collection and a single sub): a compile error. **Ruled exception, Leo 2026-12-01 (esc-10648-3):** two declarations of one name in the same context are a compile error too, `OneNameDeclaredTwiceInOneContext`. The same context is one guarded block, or guards whose conditions are the same expression once compiled (the whole chain, for nested guards), or no guard. Under conditions that differ the declarations compile, and rule E answers them at run time. An unguarded declaration beside a guarded one is in two contexts, and two traits' declarations of one cell with one type stay one member (spec 8.8, #10880). Spec 6.4 now states this.
 12. **A read, from another instance, of a member that only some `match` arms' definitions have compiles.** At run time it is undefined where the chosen arm's definition lacks the member.
 13. **`t = t / 2` in a sub's braces compiles** and is a run-time `failure cycle` at the parameter's cell (`Asm.p.t`). In the call form, `sub p = Plate(t: t / 2)`, ruled by Leo as recommended (PRD D10(g)): the argument is the caller's expression and reads the parent's `t`.
 14. **A ring of `let`s inside one definition compiles** and is a run-time `failure cycle` on each cell of the ring, with `failure blocked` on what reads them.

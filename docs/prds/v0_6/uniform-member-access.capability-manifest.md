@@ -1,6 +1,6 @@
 # Capability manifest — uniform-member-access
 
-Mechanizes G3+G6 for `docs/prds/v0_6/uniform-member-access.md` (per `.claude/skills/prd/project.md` → *Capability Manifest — reify evidence forms*). Probes run 2026-07-24 against main `ef6863e770` (debug binary, user-module-only fixtures — no stdlib-embedding staleness exposure); fixtures committed at `docs/prds/v0_6/fixtures/member_*.ri`. Machine-readable sidecar: `uniform-member-access.capability-manifest.yaml` (stamped by `commit_planning`). D3 adversarial verification: `scripts/prd-decompose-verify.mjs` run `wf_ffb35317-a74` (this decompose session).
+Mechanizes G3+G6 for `docs/prds/v0_6/uniform-member-access.md` (per `.claude/skills/prd/project.md` → *Capability Manifest — reify evidence forms*). Probes run 2026-07-24 against main `ef6863e770` (debug binary, user-module-only fixtures — no stdlib-embedding staleness exposure); fixtures committed at `tests/prd-gate/fixtures/member_*.ri` (moved there by #6431). Machine-readable sidecar: `uniform-member-access.capability-manifest.yaml` (stamped by `commit_planning`). D3 adversarial verification: `scripts/prd-decompose-verify.mjs` run `wf_ffb35317-a74` (this decompose session).
 
 Grammar gate: **N/A batch-wide** — every target shape parses today (all probes reached semantic diagnostics, never parse errors); `grammar_confirmed=true` on every task.
 
@@ -77,6 +77,6 @@ Grammar gate: **N/A batch-wide** — every target shape parses today (all probes
 
 | Capability | Evidence | Verdict |
 |---|---|---|
-| all 12 rows' fixtures committed + probed | §2 of the PRD (this manifest's probe corpus) | PASS |
+| all 12 rows' fixtures committed + probed | §2 of the PRD (this manifest's probe corpus); fixtures at `tests/prd-gate/fixtures/member_*.ri` (moved there by #6431) | PASS (decompose-time premise; `delivered_check` is `kind: manual` since #8092 — already true on main, so a grep or path check would gate nothing, and the retired filename grep could never match file content) |
 | negative rows (7, 10, 11) are rejection-mechanism-backed | rows 10/11 assert NEW diagnostics delivered by β/α (upstream in-batch); row 7 extends live `E_PRIV_MEMBER_ACCESS` | PASS |
 | drift-guard rule acknowledged | any new gate-resident `tests/infra/test_*.sh` / wallclock assertion carries same-diff registration (overlay §Gate-test drift-guard); nextest heavy/smoke classification same-diff for kernel-bound e2e | recorded |

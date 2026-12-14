@@ -27,7 +27,7 @@ impl Kind for Echo {
     const VERSION: u32 = 1;
 
     async fn run(cx: &Cx) -> Produced<i64> {
-        Produced::Outcome(cx.read::<i64>(&Ref::binding("of")).await)
+        Produced::Deterministic(cx.read::<i64>(&Ref::binding("of")).await)
     }
 
     fn content(out: &i64) -> Option<Hash128> {
@@ -155,7 +155,7 @@ impl Kind for UnderThree {
     async fn run(cx: &Cx) -> Produced<SawProbe> {
         let view = cx.suppose(Substitution::of([(Ref::binding("n"), toy::supposed(3))]));
         let viewed = view.read::<i64>(&Ref::binding("probe")).await;
-        Produced::Outcome(Outcome::of(SawProbe {
+        Produced::Deterministic(Outcome::of(SawProbe {
             absent: matches!(viewed.outcome, Outcome::Absent),
             depended: viewed.depended,
         }))
@@ -225,7 +225,7 @@ impl Kind for Big {
     const VERSION: u32 = 1;
 
     async fn run(cx: &Cx) -> Produced<i64> {
-        Produced::Outcome(match cx.read::<i64>(&Ref::binding("src")).await {
+        Produced::Deterministic(match cx.read::<i64>(&Ref::binding("src")).await {
             Outcome::Value(src) => Outcome::of(*src * 1000),
             other => other,
         })
@@ -846,93 +846,32 @@ fn an_edit_to_an_input_no_kept_answer_read_costs_no_work() {
     }
 }
 
-/// How many paths a fresh core built by `builder` resolves answering
-/// `paths` on a snapshot of `inputs`.
-fn fresh_resolved(builder: Builder, inputs: Vec<(InputKey, Input)>, paths: &[Path]) -> u64 {
-    let mut fresh = builder.build();
-    let snapshot = fresh.snapshot(inputs);
-    toy::answers_to(&mut fresh, &snapshot, &refs(paths));
-    fresh.counters().paths_resolved()
-}
-
-/// R's members: box, a shape of side "side"; c, a cell over the input a;
-/// and e, a cell over the input b.
-fn box_and_cells() -> Vec<(InputKey, Input)> {
-    let mut inputs = vec![
-        toy::named("side", 2_i64),
-        toy::named("a", 1_i64),
-        toy::named("b", 1_i64),
-    ];
-    inputs.extend(toy::root_scope(
-        "R",
-        toy::members([
-            ("box", toy::shape("side")),
-            ("c", toy::cell(&["a"])),
-            ("e", toy::cell(&["b"])),
-        ]),
-    ));
-    inputs
-}
-
-fn with_box() -> Builder {
-    toy::with_toys().kind::<Scope>().expect("distinct kinds")
-}
-
-/// PRD 12.2, μ₁: while a request on the snapshot an edit was made from
-/// still wants a node, the new snapshot inherits nothing (leaf ξ₁ builds
-/// that case): S2 resolves every path a fresh evaluation does.
+/// PRD 12.2, ξ₃: a snapshot whose limit settings differ from those of the
+/// snapshot it was edited from inherits what the live request there kept
+/// (contract 4.4, 7.6). Where no kept path's check comes out otherwise,
+/// the edit costs the body runs, store lookups and paths resolved of the
+/// same edit with the settings left as they were; the entries touched are
+/// not compared, since looking for paths whose check changed touches each
+/// inherited entry.
 #[test]
-fn nothing_is_inherited_while_a_request_on_the_source_is_unfinished() {
-    let watch = toy::Watch::default();
-    let (mut core, keeper) = toy::gated(with_box(), &watch);
-    let paths = [
-        toy::below("R", &["box"]),
-        toy::below("R", &["c"]),
-        toy::below("R", &["e"]),
-    ];
-    let s1 = core.snapshot(box_and_cells());
-    let first = core.evaluate(&s1, toy::demand(&paths), Budget::unlimited());
-    assert_eq!(core.turn(), Turn::SectionsRunning(1));
-    keeper.entered();
-
-    let before = core.counters().paths_resolved();
-    let changed = vec![toy::named("a", 2_i64)];
-    let s2 = edited(&s1, changed.clone());
-    let cells = [paths[1].clone(), paths[2].clone()];
-    let second = core.evaluate(&s2, toy::demand(&cells), Budget::unlimited());
-    assert_eq!(core.turn(), Turn::SectionsRunning(1), "S1's box is held");
-    let told = told_i64(&core.take_events(), &second, &cells);
-    let resolved = core.counters().paths_resolved() - before;
-    core.end(first);
-    core.end(second);
-    keeper.open();
-    core.drain();
-
-    let s2_inputs = with_changed(&box_and_cells(), &changed);
-    assert_eq!(told, fresh_i64(with_box(), s2_inputs.clone(), &cells));
-    assert_eq!(resolved, fresh_resolved(with_box(), s2_inputs, &cells));
-}
-
-/// PRD 12.2, μ₁: a snapshot whose limit settings differ from those of the
-/// snapshot it was edited from inherits nothing (leaf ξ₃ builds that
-/// case).
-#[test]
-fn nothing_is_inherited_across_a_limit_setting_change() {
-    let mut core = toy::with_scope().build();
+fn a_limit_setting_change_inherits_what_its_check_leaves_alone() {
     let (mut inputs, names) = own_arguments(3);
     inputs.push(toy::limit(Limit::Depth, 10));
     let paths = members_of_r(&names);
     let changed = vec![toy::limit(Limit::Depth, 20), toy::named("a0", 7_i64)];
     let s2_inputs = with_changed(&inputs, &changed);
-    let (work, told, _) = edit_once(&mut core, inputs, &paths, changed, &paths);
+    let mut core = toy::with_scope().build();
+    let (work, told, _) = edit_once(&mut core, inputs.clone(), &paths, changed, &paths);
+    assert_eq!(told, fresh_i64(toy::with_scope(), s2_inputs, &paths));
 
+    let mut twin = toy::with_scope().build();
+    let argument_alone = vec![toy::named("a0", 7_i64)];
+    let (alone, _, _) = edit_once(&mut twin, inputs, &paths, argument_alone, &paths);
     assert_eq!(
-        told,
-        fresh_i64(toy::with_scope(), s2_inputs.clone(), &paths)
-    );
-    assert_eq!(
-        work.resolved,
-        fresh_resolved(toy::with_scope(), s2_inputs, &paths)
+        (work.runs(), work.lookups, work.resolved),
+        (alone.runs(), alone.lookups, alone.resolved),
+        "body runs, store lookups and paths resolved, with the depth setting \
+         changed and without: {work:?}, {alone:?}"
     );
 }
 

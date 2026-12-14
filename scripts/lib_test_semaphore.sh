@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
 # scripts/lib_test_semaphore.sh — N-slot counting semaphore for the TEST-EXECUTION phase.
 #
-# Designed to be sourced by callers (e.g. verify.sh/β) that need to hold a
-# test-run slot across multiple passes, AND directly executable as a wrapper
-# (the main-guard at the end enables `./scripts/lib_test_semaphore.sh cmd...`).
+# The verify executor holds its test-run slot through the --hold arm below
+# (scripts/reify_verify/holder.py::HOLDER).  Run directly,
+# `./scripts/lib_test_semaphore.sh cmd...` wraps a single command (the
+# main-guard at the end).  The functions are also sourceable, for a caller
+# that holds the slot itself.
 #
 # FUNCTIONS (defined when sourced):
 #   test_semaphore_acquire [--admission-exempt 0|1]
@@ -56,7 +58,7 @@
 #   REIFY_CLOCK_HEARTBEAT_SECS        interval between @@REIFY_CLOCK_HEARTBEAT@@ emissions
 #                                     (default 30s; set to a small value in tests)
 #
-# β-side contract (when verify.sh holds the slot across multiple passes):
+# Sourcing caller's contract (holding the slot across multiple passes):
 #   source this lib, call test_semaphore_acquire or test_semaphore_run.
 #   When holding the slot across passes via acquire/release, each pass MUST
 #   run with FD 9 closed: `<cmd> 9<&-`. test_semaphore_run already does this.
@@ -83,7 +85,7 @@ _REIFY_LIB_TEST_SEMAPHORE_SH_SOURCED=1
 
 # Source the shared slot-acquire core (mechanism-only; contains slot_acquire
 # and slot_emit_event).  CWD-independent via BASH_SOURCE resolution so this
-# works whether sourced by verify.sh (from REPO_ROOT) or run directly.
+# works whether sourced or run directly, from any CWD.
 _TEST_SEMAPHORE_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 [ -f "$_TEST_SEMAPHORE_LIB_DIR/lib_slot_acquire.sh" ] || { echo "lib_test_semaphore.sh: ERROR — scripts/lib_slot_acquire.sh not found next to lib_test_semaphore.sh" >&2; return 1 2>/dev/null || exit 1; }
 source "$_TEST_SEMAPHORE_LIB_DIR/lib_slot_acquire.sh"
@@ -180,7 +182,7 @@ test_semaphore_acquire() {
     fi
 
     # Preflight: flock is required for slot acquisition.  The main-guard also
-    # checks this for direct-exec usage, but the sourced path (verify.sh/β) must
+    # checks this for direct-exec usage, but the sourced path must
     # fail fast here too — without this check a missing flock causes every
     # `flock -xn 9` to return 127 (treated as "slot busy"), spinning until
     # REIFY_TEST_SEMAPHORE_WAIT (default 1800s) elapses with no diagnostic.

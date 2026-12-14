@@ -32,14 +32,12 @@ use std::collections::{BTreeMap, HashSet};
 
 use reify_eval::{DispatchPlan, NO_OPTIONS, dispatcher, kernel_registry};
 use reify_ir::{CapabilityDescriptor, GeometryKernel, KernelId, Operation, ReprKind};
-#[cfg(not(has_openvdb))]
-use reify_ir::{GeometryError, GeometryHandleId};
 use reify_kernel_openvdb::register::openvdb_capability_descriptor;
 use reify_kernel_openvdb::OpenVdbKernel;
 
 /// Proves that `reify_eval::kernel_registry::registry()` contains `"openvdb"`
 /// when the openvdb adapter is linked in (i.e. the `inventory::submit!` in
-/// `register.rs` fires unconditionally in this task's stub-only build).
+/// `register.rs` fires).
 ///
 /// Then asserts that calling `dispatcher::dispatch(...)` for
 /// `(BooleanUnion, Voxel)` with `{Voxel}` as the available-repr set produces
@@ -204,16 +202,14 @@ fn openvdb_dispatches_two_stage_chain_brep_to_voxel() {
 ///   to [`assert_two_stage_brep_to_voxel_plan`]).
 /// - **EXECUTION**: calling `GeometryKernel::ingest_mesh` on a freshly constructed
 ///   `OpenVdbKernel` with a valid closed cube mesh (the primitive the β executor drives
-///   for the Mesh→Voxel leg of the two-stage chain) returns:
-///   - `Ok(handle)` under `cfg(has_openvdb)` — the voxel grid is produced.
-///   - `Err(GeometryError::OperationFailed(_))` under `cfg(not(has_openvdb))` — the stub
-///     gracefully degrades.
+///   for the Mesh→Voxel leg of the two-stage chain) returns `Ok(handle)` — the
+///   voxel grid is produced.
 ///
 /// # Contract documented
 ///
 /// β's executor drives `ingest_mesh` (not trait-`execute()`) to voxelise the interchange mesh
 /// into the OpenVDB kernel. This test makes that positive primitive contract visible from green
-/// CI. The graceful-degradation path for stub builds preserves the prior test's guarantee.
+/// CI.
 ///
 /// Renamed from `openvdb_two_stage_chain_terminal_op_execute_degrades_gracefully` (a stale pin
 /// asserting trait-execute degradation) — replaced with the positive Mesh→Voxel
@@ -236,18 +232,9 @@ fn openvdb_two_stage_chain_voxelize_primitive_executes() {
     let r = GeometryKernel::ingest_mesh(&mut k, &cube);
 
     // Under the real kernel: ingest_mesh must succeed (voxelises the closed mesh).
-    #[cfg(has_openvdb)]
     assert!(
         r.is_ok(),
-        "ingest_mesh must succeed for a valid closed box under cfg(has_openvdb), got {:?}",
-        r,
-    );
-
-    // Under the stub kernel: ingest_mesh degrades gracefully (no FFI available).
-    #[cfg(not(has_openvdb))]
-    assert!(
-        matches!(r, Err(GeometryError::OperationFailed(_))),
-        "ingest_mesh must degrade to OperationFailed on the stub kernel, got {:?}",
+        "ingest_mesh must succeed for a valid closed box, got {:?}",
         r,
     );
 }
@@ -324,15 +311,11 @@ fn openvdb_dispatches_voxel_to_mesh_conversion_stage() {
 /// executor calls for a `(Voxel, Mesh)` MarchingCubes stage:
 ///
 /// (a) `realize_mesh_from_voxel(handle, iso_level, adaptive)` must surface
-///     the grid via marching cubes — `Ok(mesh)` with non-empty vertices under
-///     `cfg(has_openvdb)`, or `Err(GeometryError::OperationFailed(_))` on the
-///     stub (C-4 graceful degradation — no per-kernel opt-out needed).
+///     the grid via marching cubes — `Ok(mesh)` with non-empty vertices.
 /// (b) `surface_options_content_hash(iso_level, adaptive)` is the seam's
-///     intermediate-cache-key producer: under `cfg(has_openvdb)` two distinct
-///     `iso_level` values must hash to DISTINCT, non-`NO_OPTIONS` keys (C-2
-///     options threading, ESC-3433-117 non-zero domain tag); the stub
-///     inherits the trait's default `NO_OPTIONS` unconditionally (same C-4
-///     degradation, zero per-impl edits).
+///     intermediate-cache-key producer: two distinct `iso_level` values must
+///     hash to DISTINCT, non-`NO_OPTIONS` keys (C-2 options threading,
+///     ESC-3433-117 non-zero domain tag).
 ///
 /// RED: `realize_mesh_from_voxel` / `surface_options_content_hash` do not
 /// exist on `GeometryKernel` yet (compile error).
@@ -344,10 +327,9 @@ fn openvdb_realize_mesh_from_voxel_and_options_hash_thread_correctly() {
     let mut k = OpenVdbKernel::new();
     let ingest = GeometryKernel::ingest_mesh(&mut k, &cube);
 
-    #[cfg(has_openvdb)]
     {
         let handle = ingest
-            .expect("ingest_mesh must succeed for a valid closed box under cfg(has_openvdb)")
+            .expect("ingest_mesh must succeed for a valid closed box")
             .id;
 
         let mesh = GeometryKernel::realize_mesh_from_voxel(&k, handle, 0.0, false)
@@ -376,37 +358,4 @@ fn openvdb_realize_mesh_from_voxel_and_options_hash_thread_correctly() {
         );
     }
 
-    #[cfg(not(has_openvdb))]
-    {
-        assert!(
-            matches!(ingest, Err(GeometryError::OperationFailed(_))),
-            "ingest_mesh must degrade to OperationFailed on the stub kernel, got {:?}",
-            ingest,
-        );
-
-        // No real grid handle exists on the stub; realize_mesh_from_voxel must
-        // still degrade gracefully (C-4) for an arbitrary handle.
-        let degraded =
-            GeometryKernel::realize_mesh_from_voxel(&k, GeometryHandleId(1), 0.0, false);
-        assert!(
-            matches!(degraded, Err(GeometryError::OperationFailed(_))),
-            "realize_mesh_from_voxel must degrade to OperationFailed on the stub kernel, \
-             got {:?}",
-            degraded,
-        );
-
-        // The stub inherits the trait's default NO_OPTIONS unconditionally —
-        // no per-kernel override needed (C-4 degradation, zero per-impl edits).
-        assert_eq!(
-            GeometryKernel::surface_options_content_hash(&k, 0.0, false),
-            NO_OPTIONS,
-            "surface_options_content_hash must default to NO_OPTIONS on the stub kernel"
-        );
-        assert_eq!(
-            GeometryKernel::surface_options_content_hash(&k, 0.5, false),
-            NO_OPTIONS,
-            "surface_options_content_hash must default to NO_OPTIONS on the stub kernel \
-             regardless of iso_level (no options threading without a real override)"
-        );
-    }
 }

@@ -2,9 +2,9 @@
 //! offset curve, zone slab (planar and curved faces), and draft (whole-shape and curated
 //! faces).
 
-#![cfg(has_occt)]
-
-use crate::support::{assert_ungated_fields_are_bare, parse_centroid_json};
+use crate::support::{
+    assert_operation_fails_with, assert_ungated_fields_are_bare, parse_centroid_json,
+};
 use reify_ir::{GeometryError, GeometryHandle, GeometryHandleId, GeometryOp, GeometryQuery, Value};
 use reify_kernel_occt::OcctKernel;
 
@@ -340,20 +340,13 @@ fn draft_angle_on_box() {
             size_z: Value::Real(20.0),
         })
         .unwrap();
-    // Create a plane reference (small flat box at z=0)
-    let plane_h = kernel
-        .execute(&GeometryOp::Box {
-            size_x: Value::Real(100.0),
-            size_y: Value::Real(100.0),
-            size_z: Value::Real(0.1),
-        })
-        .unwrap();
-    // Apply Draft with angle ~5.7 degrees (0.1 rad)
+    // Apply Draft with angle ~5.7 degrees (0.1 rad) about the box's base plane
     let draft_h = kernel.execute(&GeometryOp::Draft {
         target: box_h.id,
         faces: vec![],
         angle: Value::angle(0.1),
-        plane: plane_h.id,
+        plane_origin: BASE_PLANE.origin,
+        plane_normal: BASE_PLANE.normal,
     });
     // Draft is complex and may fail for certain shapes - we just verify it
     // either succeeds with a positive volume or returns an expected error
@@ -367,7 +360,7 @@ fn draft_angle_on_box() {
                 other => panic!("expected Value::Real, got {:?}", other),
             }
         }
-        Err(GeometryError::OperationFailed(_)) => {
+        Err(GeometryError::KernelFailure { .. }) => {
             // Acceptable: Draft is finicky with some shapes
         }
         Err(other) => panic!("unexpected error: {:?}", other),
@@ -387,10 +380,22 @@ fn volume_of(kernel: &mut OcctKernel, handle: &GeometryHandle) -> f64 {
     }
 }
 
-/// Build the shared draft fixture: a 20×20×20 box target and a
-/// 100×100×0.1 flat box as the neutral plane (same pattern as
-/// `draft_angle_on_box`). Returns (target_handle, plane_handle).
-fn build_draft_fixture(kernel: &mut OcctKernel) -> (GeometryHandle, GeometryHandle) {
+/// A draft neutral plane: a datum, as `GeometryOp::Draft` carries it.
+#[derive(Clone, Copy)]
+struct DraftPlane {
+    origin: [f64; 3],
+    normal: [f64; 3],
+}
+
+/// The base plane of a centred 20×20×20 box, pulling +Z.
+const BASE_PLANE: DraftPlane = DraftPlane {
+    origin: [0.0, 0.0, -10.0],
+    normal: [0.0, 0.0, 1.0],
+};
+
+/// Build the shared draft fixture: a 20×20×20 box target and its base plane
+/// as the neutral plane (same pattern as `draft_angle_on_box`).
+fn build_draft_fixture(kernel: &mut OcctKernel) -> (GeometryHandle, DraftPlane) {
     let target_h = kernel
         .execute(&GeometryOp::Box {
             size_x: Value::Real(20.0),
@@ -398,14 +403,7 @@ fn build_draft_fixture(kernel: &mut OcctKernel) -> (GeometryHandle, GeometryHand
             size_z: Value::Real(20.0),
         })
         .unwrap();
-    let plane_h = kernel
-        .execute(&GeometryOp::Box {
-            size_x: Value::Real(100.0),
-            size_y: Value::Real(100.0),
-            size_z: Value::Real(0.1),
-        })
-        .unwrap();
-    (target_h, plane_h)
+    (target_h, BASE_PLANE)
 }
 
 /// Dimensioning a Draft fixture's angle does not change the geometry OCCT
@@ -415,7 +413,7 @@ fn build_draft_fixture(kernel: &mut OcctKernel) -> (GeometryHandle, GeometryHand
 /// A CHARACTERIZATION pin, expected green against unchanged production
 /// code: the OCCT Draft arm reads its angle via `extract_f64`, a thin
 /// wrapper over `Value::as_f64`, so this closes at actual OCCT output what
-/// `reify_ir::value::tests::angle_and_real_agree_bit_exactly_under_as_f64`
+/// `reify_ir::value::value_type::tests::angle_and_real_agree_bit_exactly_under_as_f64`
 /// pins at the `Value` layer.
 ///
 /// Draft is finicky, so this sweeps up to two CURATED faces — never the
@@ -460,7 +458,8 @@ fn draft_angle_dimensioned_matches_bare_real_volume() {
             // both arms into one and deletes the comparison. δ (5780) owns
             // `draft`, but not this site.
             angle: Value::Real(angle_rad),
-            plane: plane.id,
+            plane_origin: plane.origin,
+            plane_normal: plane.normal,
         };
         assert_ungated_fields_are_bare(&draft_bare);
         let bare = kernel.execute(&draft_bare);
@@ -468,7 +467,8 @@ fn draft_angle_dimensioned_matches_bare_real_volume() {
             target: target.id,
             faces: vec![face],
             angle: Value::angle(angle_rad),
-            plane: plane.id,
+            plane_origin: plane.origin,
+            plane_normal: plane.normal,
         });
 
         match (bare, dimensioned) {
@@ -520,11 +520,11 @@ fn draft_angle_dimensioned_matches_bare_real_volume() {
             // Same failure from both forms is itself the D2 signal, but it
             // measures nothing about the geometry — try the other face.
             (
-                Err(GeometryError::OperationFailed(_)),
-                Err(GeometryError::OperationFailed(_)),
+                Err(GeometryError::KernelFailure { .. }),
+                Err(GeometryError::KernelFailure { .. }),
             ) => {}
             // Both forms failed the SAME way, but not with the tolerated
-            // `OperationFailed`. The dimension tag is EXONERATED here — it
+            // `KernelFailure`. The dimension tag is EXONERATED here — it
             // changed nothing — so blaming D2 would be a misdiagnosis of
             // what is really a broken fixture. Named separately for exactly
             // that reason (the `compared > 0` guard below exists to stop the
@@ -575,7 +575,7 @@ fn draft_angle_dimensioned_matches_bare_real_volume() {
 #[test]
 fn execute_draft_curated_faces_honored() {
     let mut kernel = OcctKernel::new();
-    let (target_h, plane_h) = build_draft_fixture(&mut kernel);
+    let (target_h, plane) = build_draft_fixture(&mut kernel);
 
     let undrafted_vol = volume_of(&mut kernel, &target_h);
 
@@ -589,7 +589,8 @@ fn execute_draft_curated_faces_honored() {
         target: target_h.id,
         faces: vec![faces[0]],
         angle: Value::angle(std::f64::consts::PI / 60.0),
-        plane: plane_h.id,
+        plane_origin: plane.origin,
+        plane_normal: plane.normal,
     });
 
     // Draft with just the LAST face (a different face → different result if
@@ -598,15 +599,19 @@ fn execute_draft_curated_faces_honored() {
         target: target_h.id,
         faces: vec![*faces.last().unwrap()],
         angle: Value::angle(std::f64::consts::PI / 60.0),
-        plane: plane_h.id,
+        plane_origin: plane.origin,
+        plane_normal: plane.normal,
     });
 
     // At least one draft must succeed.
     let (curated_h, other_h) = match (result_f0, result_fn) {
         (Ok(h0), Ok(hn)) => (h0, Some(hn)),
-        (Ok(h0), Err(GeometryError::OperationFailed(_))) => (h0, None),
-        (Err(GeometryError::OperationFailed(_)), Ok(hn)) => (hn, None),
-        (Err(GeometryError::OperationFailed(a)), Err(GeometryError::OperationFailed(b))) => {
+        (Ok(h0), Err(GeometryError::KernelFailure { .. })) => (h0, None),
+        (Err(GeometryError::KernelFailure { .. }), Ok(hn)) => (hn, None),
+        (
+            Err(a @ GeometryError::KernelFailure { .. }),
+            Err(b @ GeometryError::KernelFailure { .. }),
+        ) => {
             panic!("both curated single-face drafts failed: {a:?} / {b:?}");
         }
         (Err(a), _) | (_, Err(a)) => panic!("unexpected error: {:?}", a),
@@ -640,14 +645,15 @@ fn execute_draft_curated_faces_honored() {
 #[test]
 fn execute_draft_empty_faces_is_all_faces_back_compat() {
     let mut kernel = OcctKernel::new();
-    let (target_h, plane_h) = build_draft_fixture(&mut kernel);
+    let (target_h, plane) = build_draft_fixture(&mut kernel);
     let undrafted_vol = volume_of(&mut kernel, &target_h);
 
     let result = kernel.execute(&GeometryOp::Draft {
         target: target_h.id,
         faces: vec![],
         angle: Value::angle(std::f64::consts::PI / 60.0),
-        plane: plane_h.id,
+        plane_origin: plane.origin,
+        plane_normal: plane.normal,
     });
 
     match result {
@@ -658,7 +664,7 @@ fn execute_draft_empty_faces_is_all_faces_back_compat() {
                 "all-faces draft volume ({vol}) must differ from undrafted box ({undrafted_vol})"
             );
         }
-        Err(GeometryError::OperationFailed(_)) => {
+        Err(GeometryError::KernelFailure { .. }) => {
             // Acceptable: draft_shape is finicky with some shapes
         }
         Err(other) => panic!("unexpected error: {:?}", other),
@@ -671,7 +677,7 @@ fn execute_draft_empty_faces_is_all_faces_back_compat() {
 #[test]
 fn execute_draft_foreign_face_handle_returns_error() {
     let mut kernel = OcctKernel::new();
-    let (target_h, plane_h) = build_draft_fixture(&mut kernel);
+    let (target_h, plane) = build_draft_fixture(&mut kernel);
 
     // Build a second box and extract its faces — these are foreign to `target`.
     let second_box = kernel
@@ -690,7 +696,8 @@ fn execute_draft_foreign_face_handle_returns_error() {
         target: target_h.id,
         faces: vec![foreign_face],
         angle: Value::angle(std::f64::consts::PI / 60.0),
-        plane: plane_h.id,
+        plane_origin: plane.origin,
+        plane_normal: plane.normal,
     });
     match result {
         Err(GeometryError::OperationFailed(_)) => {}
@@ -706,12 +713,13 @@ fn execute_draft_foreign_face_handle_returns_error() {
 #[test]
 fn draft_faces_empty_selection_returns_error() {
     let mut kernel = OcctKernel::new();
-    let (target_h, plane_h) = build_draft_fixture(&mut kernel);
+    let (target_h, plane) = build_draft_fixture(&mut kernel);
     // Calling draft_faces directly with &[] must be rejected.
     let result = kernel.draft_faces(
         target_h.id,
         std::f64::consts::PI / 60.0,
-        plane_h.id,
+        plane.origin,
+        plane.normal,
         &[],
     );
     match result {
@@ -721,64 +729,47 @@ fn draft_faces_empty_selection_returns_error() {
     }
 }
 
+/// (e) DEGENERATE NEUTRAL-PLANE NORMAL: a zero-length or non-finite
+/// `plane_normal` is rejected on the Rust side with `OperationFailed`, on
+/// both the all-faces and curated arms of `execute`, and on the
+/// `OcctKernel::draft_faces` entry that bypasses `execute`'s Draft arm.
 #[test]
-fn draft_uses_plane_shape_not_hardcoded_z() {
-    // Verify that draft_shape extracts the neutral plane from plane_shape
-    // rather than using a hardcoded Z-up direction. We test this by
-    // drafting with a non-planar shape as plane — after the fix, this
-    // should error with "does not contain a planar face" because the
-    // code actually tries to extract the plane from the shape.
-    // Currently FAILS because draft_shape ignores plane_shape, so a
-    // sphere (non-planar) is accepted and draft proceeds with Z-up.
+fn execute_draft_rejects_a_degenerate_plane_normal() {
     let mut kernel = OcctKernel::new();
+    let (target_h, plane) = build_draft_fixture(&mut kernel);
+    let faces = kernel
+        .extract_faces(target_h.id)
+        .expect("extract_faces must succeed");
 
-    // Target box
-    let box_h = kernel
-        .execute(&GeometryOp::Box {
-            size_x: Value::Real(20.0),
-            size_y: Value::Real(20.0),
-            size_z: Value::Real(20.0),
-        })
-        .unwrap();
-
-    // Use a sphere as the "plane" — a sphere has no planar faces.
-    // After fix: should get an explicit error about non-planar face.
-    // Before fix: plane_shape is ignored, so draft either succeeds
-    // with Z-up or fails for unrelated reasons.
-    let sphere_h = kernel
-        .execute(&GeometryOp::Sphere {
-            radius: Value::Real(10.0),
-        })
-        .unwrap();
-
-    let result = kernel.execute(&GeometryOp::Draft {
-        target: box_h.id,
-        faces: vec![],
-        angle: Value::angle(0.05),
-        plane: sphere_h.id,
-    });
-
-    // After the fix, we expect an OperationFailed error whose message
-    // mentions "planar" — the code should detect that the sphere's
-    // face is not planar and throw an explicit error.
-    match result {
-        Err(GeometryError::OperationFailed(msg)) => {
-            assert!(
-                msg.contains("planar"),
-                "expected error about non-planar face, got: {msg}"
-            );
-        }
-        Ok(_) => {
-            panic!(
-                "draft with sphere as plane should fail \
-                 (sphere has no planar faces), but succeeded"
-            );
-        }
-        Err(other) => {
-            panic!(
-                "expected OperationFailed with 'planar' message, got: {:?}",
-                other
-            );
+    let degenerate_normals = [
+        (
+            [0.0, 0.0, 0.0],
+            "draft plane normal must not be zero-length",
+        ),
+        (
+            [f64::NAN, 0.0, 1.0],
+            "draft plane normal must be a finite non-zero vector",
+        ),
+    ];
+    for (normal, expected) in degenerate_normals {
+        for selection in [vec![], vec![faces[0]]] {
+            let result = kernel.execute(&GeometryOp::Draft {
+                target: target_h.id,
+                faces: selection,
+                angle: Value::angle(std::f64::consts::PI / 60.0),
+                plane_origin: plane.origin,
+                plane_normal: normal,
+            });
+            assert_operation_fails_with(result, expected);
         }
     }
+
+    let direct = kernel.draft_faces(
+        target_h.id,
+        std::f64::consts::PI / 60.0,
+        plane.origin,
+        [0.0, 0.0, 0.0],
+        &[faces[0]],
+    );
+    assert_operation_fails_with(direct, "draft plane normal must not be zero-length");
 }

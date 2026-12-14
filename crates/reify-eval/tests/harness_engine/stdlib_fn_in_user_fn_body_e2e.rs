@@ -7,8 +7,8 @@
 //! diagnostic. Each test therefore compares a wrapped value with its direct
 //! twin and guards the twin against being Undef itself.
 //!
-//! Lives under `harness_engine/` for the anti-re-accretion reason recorded in
-//! `dimensioned_ctor_migration_si_values.rs`.
+//! Placement: `harness_engine`'s row of the WHICH HARNESS table in
+//! `docs/contributor/harness-layout-contract.md`.
 
 use reify_core::ValueCellId;
 use reify_eval::EvalResult;

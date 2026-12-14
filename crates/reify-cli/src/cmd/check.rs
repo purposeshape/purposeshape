@@ -279,8 +279,9 @@ pub(crate) fn cmd_check(args: &[String]) -> ExitCode {
                 // Registry-driven (§3.3 "registry not ad-hoc"), idempotent,
                 // leaves `default_kernel_name` = OCCT (realize_solid_sdf
                 // tessellates via default, voxelizes via openvdb_kernel_name).
-                // cfg(not(has_openvdb)) → registry lacks "openvdb" → returns
-                // false → no-op (C1/D5: Indeterminate, no false violation).
+                // A registry that lacks "openvdb" (the kernel is not linked
+                // into this binary) → returns false → no-op (C1/D5:
+                // Indeterminate, no false violation).
                 engine.ensure_openvdb_kernel();
             }
             // `check()` runs `measure_gdt_conformance` (overrides the matching

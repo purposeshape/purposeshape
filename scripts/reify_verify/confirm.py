@@ -5,7 +5,9 @@ one still-failing test id. So run makes fds 1 and 2 a private log before it
 resolves any other knob, and everything the runner starts writes there: the
 planner's and the generator's diagnostics, and each step's output. Only the
 answer reaches the caller, through the fds saved before the log took theirs:
-the ids, sorted, on stdout, and exit 100; nothing, and exit 0; or one
+the ids, sorted, on stdout, each followed by its profile's confirm_id_suffix
+(a debug id by ` (debug profile)`, a release id bare), and exit 100;
+nothing, and exit 0; or one
 `verify.sh: ERROR — confirm refused: …` line on stderr, and exit 64, a line
 the consumer already discards. A seam that fails while the run's env is built
 leaves the line verify prints for a planning seam in the log alone, and exit
@@ -19,6 +21,11 @@ retry supplies, runs only the CARGO steps of its test region, and reads the
 failing ids from the JUnit report they leave. A step's failure is part of
 the answer, never the end of the run; a report missing afterwards is a
 refusal, since printing nothing would claim a clean tree.
+
+A profile's refusal discards no id another profile confirmed: those ids are
+the answer, and the refusal is one WARNING line in the log alone, since the
+caller reads every line beside exit 100 as an id. Only when no profile
+confirmed an id is the first refusal the answer.
 
 The steps run under the run's planning env without BASH_ENV/ENV, which the
 confirm overrides never reach, in verify's process group, with no teardown
@@ -34,7 +41,7 @@ from pathlib import Path
 
 from reify_verify import bashcall, build, environment, gitcall, knobs, render, retry, stepproc
 from reify_verify.bashcall import ScriptCall
-from reify_verify.diagnostics import ERROR, emit
+from reify_verify.diagnostics import ERROR, WARNING, emit
 from reify_verify.invocation import Action, Invocation, PlanFormat, Scope
 from reify_verify.nextest import generate_config
 from reify_verify.plan import (
@@ -55,6 +62,7 @@ DEFAULT_LOG = "target/reify-confirm-failed.log"
 SCRATCH_DIR = "confirm-child"
 IDS_PIPELINE = "grep . | sort -u"
 LOG_MODE = 0o666
+LEFT_OUT = f"{WARNING}confirm: the answer leaves this profile out: "
 
 
 @dataclass(frozen=True)
@@ -169,26 +177,33 @@ def _head_tree(repo_root: Path, env: Mapping[str, str]) -> str:
 
 
 def _answer(confirm_run: ConfirmRun) -> Confirmed | Refusal:
-    """The ids still failing in each profile tested, or the first profile's refusal."""
+    """The ids still failing in each profile tested, each refusal written to the log; the first refusal when
+    no profile confirmed an id."""
+    answers = tuple(_confirm_profile(confirm_run, recorded) for recorded in _recordings(confirm_run))
+    refusals = tuple(answer for answer in answers if isinstance(answer, Refusal))
+    ids = "".join(answer for answer in answers if not isinstance(answer, Refusal))
+    if refusals and not ids:
+        return refusals[0]
+    emit(tuple(f"{LEFT_OUT}{refusal.reason}" for refusal in refusals))
+    return Confirmed(ids)
+
+
+def _recordings(confirm_run: ConfirmRun) -> Iterator[Recorded]:
+    """Each tested profile's recording: the --profile given, else the role's default profiles."""
     invocation = confirm_run.invocation
     selection = invocation.profile_arg or ROLE_TABLE[invocation.role].default_profile
-    ids = []
     for profile in selection.profiles:
         policy = PROFILE_TABLE[profile]
-        recorded = Recorded(
+        yield Recorded(
             profile,
             str(knobs.resolve(policy.confirm_manifest, confirm_run.raw_env).value),
             str(knobs.resolve(policy.confirm_sidecar, confirm_run.raw_env).value),
         )
-        answer = _confirm_profile(confirm_run, recorded)
-        if isinstance(answer, Refusal):
-            return answer
-        ids.append(answer)
-    return Confirmed("".join(ids))
 
 
 def _confirm_profile(confirm_run: ConfirmRun, recorded: Recorded) -> str | Refusal:
-    """The profile's still-failing ids, each line ended; '' when it recorded none."""
+    """The profile's still-failing ids, each followed by the profile's confirm_id_suffix and its line
+    ended; '' when it recorded none. The manifest and the subset filter keep the bare ids nextest names."""
     repo_root, profile = confirm_run.repo_root, recorded.profile.value
     if not _records_ids(repo_root / recorded.manifest):
         return ""
@@ -207,8 +222,8 @@ def _confirm_profile(confirm_run: ConfirmRun, recorded: Recorded) -> str | Refus
     os.write(2, extracted.stderr.encode("utf-8", "surrogateescape"))
     if extracted.returncode != 0:
         return Refusal(f"unreadable report — could not parse {confirm_run.junit} (see {confirm_run.log})")
-    ids = extracted.stdout.rstrip("\n")
-    return f"{ids}\n" if ids else ""
+    suffix = PROFILE_TABLE[recorded.profile].confirm_id_suffix
+    return "".join(f"{test_id}{suffix}\n" for test_id in extracted.stdout.splitlines() if test_id)
 
 
 def _records_ids(manifest: Path) -> bool:

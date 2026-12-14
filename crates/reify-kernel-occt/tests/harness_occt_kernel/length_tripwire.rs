@@ -2,8 +2,6 @@
 //! reported (and, when armed, panic in debug), dimensioned ones are not, and the
 //! deliberately-ungated fields stay ungated.
 
-#![cfg(has_occt)]
-
 use crate::support::{assert_ungated_fields_are_bare, make_box_20_10_5};
 use reify_ir::{GeometryHandleId, GeometryOp, Value};
 use reify_kernel_occt::OcctKernel;
@@ -123,7 +121,8 @@ fn ungated_fixture_guard_reds_on_a_dimensioned_draft_angle() {
         target: GeometryHandleId(1),
         faces: vec![],
         angle: Value::angle(0.05),
-        plane: GeometryHandleId(1),
+        plane_origin: [0.0, 0.0, 0.0],
+        plane_normal: [0.0, 0.0, 1.0],
     });
 }
 
@@ -233,7 +232,8 @@ fn occt_non_length_fields_stay_ungated() {
         // the arm above, but δ's (5780): `draft` is δ's migration
         // target.
         angle: Value::Real(0.05),
-        plane: target,
+        plane_origin: [0.0, 0.0, 0.0],
+        plane_normal: [0.0, 0.0, 1.0],
     };
     assert_ungated_fields_are_bare(&circular_pattern);
     assert_ungated_fields_are_bare(&draft);

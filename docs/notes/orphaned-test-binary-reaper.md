@@ -33,32 +33,35 @@ such trap killed the cargo subtree.
 
 ## Two-Layer Fix
 
-### Layer A — In-process process-group teardown (verify.sh)
+### Layer A — In-process session teardown (the verify executor)
 
-`scripts/verify.sh` now routes all `cargo nextest run` and `cargo test` plan steps
-through `reaper_run_in_pgroup` from `scripts/lib_proc_reaper.sh`.
+`scripts/verify.sh` execs the Python planner and executor (`scripts/verify.py`, the
+`scripts/reify_verify/` package), which owns Layer A:
 
-`reaper_run_in_pgroup` uses the `set -m; { set +e; eval cmd; } &; PGID=$!; set +m`
-idiom (the backgrounding of `portable_timeout()` in `scripts/lib_portable.sh`) to run
-each cargo pass as its own **process-group leader**.  The PGID is tracked in a module
-array so `reaper_teardown` can SIGTERM → grace → SIGKILL the entire group atomically
-via `kill -- -<pgid>`.
+- `scripts/reify_verify/stepproc.py::spawn` starts each plan step, and the node lane,
+  as the leader of a session of its own, so a session holds everything the step
+  started, including the process groups `timeout` makes for itself.
+- `scripts/reify_verify/execute.py::SignalGate` installs TERM, INT and HUP handlers
+  before planning. The run's cleanup runs once on every way out and calls
+  `Live.close`, which tears down the unjoined node lane's session and the running
+  step's, lane first.
+- `scripts/reify_verify/teardown.py::tear_down` finds each live member of those
+  sessions through `/proc/<pid>/stat`, SIGTERMs every process group it finds, waits
+  up to `REIFY_REAPER_GRACE_SECS`, then rescans and SIGKILLs, so a group made during
+  the grace is caught too.
 
-The line runs with errexit off and returns its own exit status (task 10313). On bash
-5.2 a bare async `eval cmd &` under the caller's `set -e` exits 1 for any failing
-command, whatever its code, and keeps errexit live mid-line, so a `timeout` wall
-cutoff surfaced as a silent exit 1. The explicit `set +e` gives every plan line
-PRD `verify-structured-plan-and-role-table` D10's semantics (the line's own operators
-decide) whatever the caller's context, per its §3 premise 5, which fixes its §2.4
-defects 1 (status collapse) and 2 (the offline confirm wrapper skipping its recorder
-on a red pass).
-
-`reaper_teardown` is called:
-- From `_verify_cleanup` (which runs on EXIT).
-- From explicit `trap '_verify_cleanup; exit N' INT TERM HUP`.
+Each plan line's own operators decide its status (PRD
+`verify-structured-plan-and-role-table` D10), which fixes that PRD's §2.4 defects 1
+(status collapse) and 2 (the offline confirm wrapper skipping its recorder on a red
+pass).
 
 This closes the **graceful-cancel window** — the orchestrator typically SIGTERMs
 before escalating, so Layer A catches the common case.
+
+Provenance: until the S18 cutover (ζ #9112) Layer A was bash. `verify.sh` routed every
+cargo pass through `reaper_run_in_pgroup` from `scripts/lib_proc_reaper.sh` and called
+`reaper_teardown` from `_verify_cleanup` and its INT/TERM/HUP traps. S18 σ (#9116)
+deleted those bash functions, and `reap-orphans` is the lib's only content.
 
 ### Layer B — Host-wide orphan reaper (SIGKILL case)
 
@@ -86,9 +89,9 @@ verify run**.
 
 | File | Role |
 |---|---|
-| `scripts/lib_proc_reaper.sh` | Sourceable lib + direct-exec main-guard (`reap-orphans` subcommand) |
+| `scripts/lib_proc_reaper.sh` | Layer B: direct-exec `reap-orphans` subcommand |
 | `scripts/reap-orphaned-test-binaries.sh` | Thin cron/seam entry-point wrapper |
-| `scripts/verify.sh` | Source + executor routing + _verify_cleanup + traps |
+| `scripts/reify_verify/stepproc.py`, `execute.py`, `teardown.py` | Per-step sessions, signal handlers + cleanup, session teardown |
 | `tests/infra/test_proc_reaper.sh` | Unit + integration tests |
 
 ---
@@ -97,8 +100,8 @@ verify run**.
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `REIFY_REAPER_GRACE_SECS` | `10` | SIGTERM→SIGKILL grace in in-process teardown |
-| `REIFY_PROC_REAPER_DISABLE` | — | Set to `1` to bypass in-process teardown (break-glass) |
+| `REIFY_REAPER_GRACE_SECS` | `10` | SIGTERM→SIGKILL grace in the verify executor's teardown (Layer A) |
+| `REIFY_PROC_REAPER_DISABLE` | — | Set to `1` to bypass the verify executor's teardown (Layer A, break-glass) |
 | `REIFY_REAPER_DEPS_GLOB` | `*/target/debug/deps/* */target/release/deps/*` | Glob for candidate exe paths |
 | `REIFY_REAPER_MIN_AGE_SECS` | `7200` | Minimum age in seconds for host-wide sweep |
 | `REIFY_REAPER_ORPHAN_PPIDS` | `1` | Space-separated PPIDs considered orphan parents |
@@ -109,7 +112,7 @@ verify run**.
 
 ## Cross-Repo Seam Contract
 
-Reify ships Layer A (verify.sh in-process teardown) and Layer B's primitive
+Reify ships Layer A (the verify executor's in-process teardown) and Layer B's primitive
 (`scripts/reap-orphaned-test-binaries.sh`).  The durable SIGKILL fix requires the
 **killer** — the orchestrator's cancel/timeout handler — to target the verify process
 group and/or run the reaper sweep after a cancel.  This is a dark-factory change.
@@ -117,7 +120,7 @@ group and/or run the reaper sweep after a cancel.  This is a dark-factory change
 **Dark-factory is expected to wire:**
 
 1. **On cancel/timeout:** `kill -- -<verify_pgid>` (targeting the verify.sh process
-   group, not just verify.sh's own PID) — makes Layer A's teardown trap fire even
+   group, not just verify.sh's own PID) — makes Layer A's signal-handled teardown run even
    for orchestrator-issued kills, without needing an external reaper.
 
 2. **Periodic sweep (cron or post-cancel hook):**
@@ -126,7 +129,7 @@ group and/or run the reaper sweep after a cancel.  This is a dark-factory change
    ```
    With appropriate `REIFY_REAPER_*` knobs (e.g. `REIFY_REAPER_UID=$(id -u)`).
    This is the **only mechanism** that catches orphans from true SIGKILL to the
-   verify parent — Layer A's traps cannot run after SIGKILL.
+   verify parent — Layer A's signal handlers cannot run after SIGKILL.
 
 This seam is the same class as the cpu-governance α/β/γ↔ζ seam and the warm-lane
 D8/D10 seam — reify ships the primitive and the contract; dark-factory wires the
@@ -139,24 +142,17 @@ invocation.
 `tests/infra/test_proc_reaper.sh` (auto-discovered by `tests/infra/run_all.sh`)
 covers:
 
-- **Part 1:** `reaper_kill_pgroup` — structural (uses `kill -- -<pgid>` form), kills
-  leader AND child in one group, ESRCH-safe on stale PGID.
 - **Part 2:** `reap-orphans` — positive (kills matching orphan), negative (PPID not
   in set / age below threshold / not under deps glob / dry-run).
-- **Part 3:** `reaper_run_in_pgroup` / `reaper_teardown` — exit-code propagation,
-  SIGTERM teardown kills entire group, idempotent double-teardown. Test 3a-rc: under
-  the caller's `set -euo pipefail` a failing line keeps its own status (`timeout`'s
-  124, an external 7, the selective-infra leaf and the confirm-wrapper shapes) on both
-  the pgroup and `REIFY_PROC_REAPER_DISABLE=1` arms, and the confirm wrapper's
-  recorder runs from a bare `set -e` caller too.
-- **Part 4:** Structural verify.sh wiring — sources lib, routes cargo passes through
-  pgroup runner, TERM trap, `_verify_cleanup` calls teardown, no plan-churn.
 - **Part 5:** End-to-end SIGKILL proof — parent SIGKILLed; orphan survives; wrapper
   script reaps it.
 - **Part 9:** esc-5020 run_all false-kill rule-out — reconstructs the live
   `run_all.sh` pool topology and asserts the reaper spares an ancestry-intact
   deps-glob child, with a non-vacuity companion proving the same fixture IS
   reaped once its PPID is in the orphan set. See below.
+
+Layer A is tested by `tests/infra/test_verify_plan_structure.py` TestExecutorTeardown
+and `tests/infra/test_verify_executor_contract.py` TestSignals.
 
 ---
 
@@ -194,10 +190,12 @@ that point is the reaper's intended purpose, not a false-kill.
 Host overload does not weaken this: the host-wide `ps` scan is bounded by
 `REIFY_REAPER_PS_TIMEOUT` (default 15s) and **skips the sweep cycle on
 timeout** (esc-4889-94) instead of proceeding on partial data, so under load
-the reaper becomes more conservative, not less. `run_all.sh` never sources
-`lib_proc_reaper.sh`, so Layer A teardown is never in play for it — only the
-Layer-B host-wide sweep can observe run_all processes at all, and it is
-gated as above.
+the reaper becomes more conservative, not less. Layer A tears down only the step
+sessions of the verify run that is itself being torn down, including a run_all
+that run started (`scripts/reify_verify/stepproc.py::spawn`,
+`teardown.py::tear_down`); that is intended teardown, not a false kill. The
+only mechanism that could false-kill a live run_all is therefore the Layer-B
+sweep, gated as above.
 
 **Rejected fix — session/pgid-trace exclusion.** The escalation proposed
 sparing any process whose session/pgid traces back to a live run_all

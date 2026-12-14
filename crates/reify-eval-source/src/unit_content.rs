@@ -1,8 +1,11 @@
 //! What a unit of source means, as one hash: the content a unit is compared
-//! and keyed by. It holds no definition name and no source position: the
-//! compiled tree's hash covers neither, its references are local to it, and
-//! a read of the instance itself, with a trait call dispatched on it, is
-//! hashed by meaning, not by the conformer's name. It holds the body of every
+//! and keyed by. It holds no name of the definition the unit belongs to and
+//! no source position: the compiled tree's hash covers neither, its
+//! references are local to it, and a read of the instance itself, with a
+//! trait call dispatched on it, is hashed by meaning, not by the conformer's
+//! name. Each constructor call, in the unit's tree or in a function it
+//! reaches, is hashed by the definition it resolves to (its path text), since
+//! the instance it makes declares that definition. It holds the body of every
 //! function the unit reaches, since editing one changes what the unit
 //! computes (docs/prds/instances-on-the-core.md Part 11, item 5).
 
@@ -10,12 +13,13 @@ use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
-use reify_compiler::{TopologyTemplate, assoc_fn_symbol};
+use reify_compiler::{TopologyTemplate, assoc_fn_symbol, is_known_builtin};
 use reify_core::hash::ContentHash;
 use reify_core::{DefinitionName, InstancePath, PathName, PathStep, Type, ValueCellId};
 use reify_ir::{CompiledExpr, CompiledExprKind, CompiledFunction};
 
 use crate::module_context::{ModuleContext, ModuleSet};
+use crate::reached_functions::{Reached, named_in};
 use crate::reference_table::{
     ElementOf, InstanceQuery, Reference, ReferenceRead, ReferenceRoot, ReferenceTable, Roots,
 };
@@ -35,13 +39,32 @@ impl UnitContent {
     }
 }
 
-/// The content of the unit whose compiled tree is `tree`, whose references
-/// are `references`, whose roots are `roots` and whose text is `text`'s,
-/// among `modules`. A function the tree reaches, calling it or through a
-/// function that does, is folded in once, in the order a depth-first walk in
-/// tree order first calls it; a call with no body here, a built-in's, is the
-/// built-in code's version. A function's content is taken from `functions`,
-/// computed there the first time any unit reaches it.
+/// What the walk of a unit's tree and of the functions it reaches finds.
+pub(crate) struct Walked<'p, 'm> {
+    pub(crate) content: UnitContent,
+    /// The functions folded, each with its declaring module, in fold order.
+    pub(crate) reached: Vec<Reached<'p, 'm>>,
+    /// The name of the first call, in walk order, that the existing compile
+    /// left a built-in's call although no built-in has its name and the
+    /// module it is written in binds a function written in source of that
+    /// name: a call of the function itself, or of one declared after it,
+    /// in its body (#7686).
+    pub(crate) unresolved_call: Option<String>,
+}
+
+/// The content of the unit whose named tree is `tree`, whose references are
+/// `references`, whose roots are `roots` and whose text is `text`'s, among
+/// `modules`. `tree` must be the unit's named tree, the output of
+/// [`ConstructorSites::named_in`](crate::constructor_sites::ConstructorSites::named_in):
+/// each constructor node in it names the definition it resolves to by path
+/// text, so its hash covers that definition. A reached function's body is
+/// named here, as its declaring module binds each name.
+///
+/// A function the tree reaches, calling it or through a function that does,
+/// is folded in once, in the order a depth-first walk in tree order first
+/// calls it; a call with no body here, a built-in's, is the built-in code's
+/// version. A function's content is taken from `functions`, computed there
+/// the first time any unit reaches it.
 pub(crate) fn content<'p, 'm>(
     tree: &CompiledExpr,
     references: &ReferenceTable,
@@ -49,7 +72,7 @@ pub(crate) fn content<'p, 'm>(
     text: &'p ModuleContext<'m>,
     modules: &ModuleSet<'p, 'm>,
     functions: &mut FunctionContents<'m>,
-) -> UnitContent {
+) -> Walked<'p, 'm> {
     let own = InstanceReads::of_unit(references, roots, modules);
     let mut callees = Callees {
         modules,
@@ -57,6 +80,8 @@ pub(crate) fn content<'p, 'm>(
         functions,
         folded: HashSet::new(),
         contents: Vec::new(),
+        reached: Vec::new(),
+        unresolved_call: None,
     };
     callees.visit(tree, text);
     let parts = [
@@ -66,7 +91,11 @@ pub(crate) fn content<'p, 'm>(
     .into_iter()
     .chain(references.iter().map(reference_content))
     .chain(callees.contents);
-    UnitContent(ContentHash::combine_all(parts))
+    Walked {
+        content: UnitContent(ContentHash::combine_all(parts)),
+        reached: callees.reached,
+        unresolved_call: callees.unresolved_call,
+    }
 }
 
 /// The content of each function the units of one lowering reach, with its
@@ -85,11 +114,18 @@ pub(crate) struct FunctionContents<'m> {
 }
 
 impl<'m> FunctionContents<'m> {
-    fn body(&mut self, function: &'m CompiledFunction) -> Rc<FunctionBody> {
+    /// The body of `function`, which `declaring` declares, with each
+    /// constructor in it naming the definition `declaring` binds its name to.
+    /// A function has one declaring module, so its address keys the body.
+    fn body(
+        &mut self,
+        function: &'m CompiledFunction,
+        declaring: &ModuleContext<'_>,
+    ) -> Rc<FunctionBody> {
         Rc::clone(
             self.bodies
                 .entry(ByAddress(function))
-                .or_insert_with(|| Rc::new(FunctionBody::of(function))),
+                .or_insert_with(|| Rc::new(FunctionBody::of(named_in(function, declaring)))),
         )
     }
 
@@ -149,18 +185,31 @@ struct Callees<'s, 'p, 'm> {
     functions: &'s mut FunctionContents<'m>,
     folded: HashSet<ByAddress<'m, CompiledFunction>>,
     contents: Vec<ContentHash>,
+    reached: Vec<Reached<'p, 'm>>,
+    unresolved_call: Option<String>,
 }
 
 impl<'p, 'm> Callees<'_, 'p, 'm> {
     /// Fold each function `expr`, written in `module`'s text, calls, and
-    /// those its body reaches in turn.
+    /// those its body reaches in turn, noting the first call left unresolved.
     fn visit(&mut self, expr: &CompiledExpr, module: &'p ModuleContext<'m>) {
+        if let CompiledExprKind::FunctionCall { function, .. } = &expr.kind
+            && self.unresolved_call.is_none()
+            && !is_known_builtin(&function.name)
+            && !self
+                .modules
+                .functions_called(module, &function.name)
+                .is_empty()
+        {
+            self.unresolved_call = Some(function.name.clone());
+        }
         if let CompiledExprKind::UserFunctionCall { function_name, .. } = &expr.kind {
             for (function, declaring) in self.modules.functions_called(module, function_name) {
                 if !self.folded.insert(ByAddress(function)) {
                     continue;
                 }
-                let body = self.functions.body(function);
+                self.reached.push((function, declaring));
+                let body = self.functions.body(function, declaring);
                 self.contents
                     .push(self.functions.content(function, &body, self.own));
                 for written in body.expressions() {
@@ -181,20 +230,23 @@ struct FunctionBody {
 }
 
 impl FunctionBody {
-    fn of(function: &CompiledFunction) -> Self {
+    fn of(function: CompiledFunction) -> Self {
+        let CompiledFunction {
+            param_defaults,
+            body,
+            ..
+        } = function;
         Self {
-            defaults: function
-                .param_defaults
-                .iter()
-                .map(|default| default.clone().map(without_copied_members))
+            defaults: param_defaults
+                .into_iter()
+                .map(|default| default.map(without_copied_members))
                 .collect(),
-            lets: function
-                .body
+            lets: body
                 .let_bindings
-                .iter()
-                .map(|(name, value)| (name.clone(), without_copied_members(value.clone())))
+                .into_iter()
+                .map(|(name, value)| (name, without_copied_members(value)))
                 .collect(),
-            result: without_copied_members(function.body.result_expr.clone()),
+            result: without_copied_members(body.result_expr),
         }
     }
 
@@ -299,7 +351,7 @@ impl<'m> InstanceReads<'m> {
                         ElementOf::Instance(definition) => definition,
                         ElementOf::Value(_) => return None,
                     },
-                    ReferenceRoot::Binder(_) => return None,
+                    ReferenceRoot::Subject(name) => roots.subjects.get(name.as_str())?,
                 };
                 Some((reference.id.clone(), template_of(definition, modules)))
             })
@@ -450,8 +502,10 @@ fn root_content(root: &ReferenceRoot) -> ContentHash {
     match root {
         ReferenceRoot::Instance => ContentHash::of_u64(0),
         ReferenceRoot::Writer => ContentHash::of_u64(1),
-        ReferenceRoot::Binder(id) => ContentHash::of_u64(2).combine(id_content(id)),
         ReferenceRoot::Element => ContentHash::of_u64(3),
+        ReferenceRoot::Subject(name) => {
+            ContentHash::of_u64(4).combine(ContentHash::of_str(name.as_str()))
+        }
     }
 }
 

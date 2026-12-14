@@ -42,7 +42,9 @@
 //!
 //! Reference: `docs/architecture-audit/f-infra-design.md` §5 P2.
 
+use crate::cite_grammar::canonical_cite_occurrences;
 use crate::ptodo;
+use crate::source_shape::{CfgGate, TEST_OR_TEST_FEATURE};
 use crate::task_rows::is_terminal_status;
 use crate::kind::Kind;
 use crate::{AuditContext, EvidenceRef, Finding, GitOps, Severity, TaskMetadata};
@@ -172,62 +174,19 @@ fn is_code_ext(path: &str) -> bool {
         || lower.ends_with(".jsx")
 }
 
-/// Returns `true` when `trimmed_lower` (already lowercased, leading whitespace
-/// stripped) is a `#[cfg(...)]` attribute that enables a **test-only** code path.
-///
-/// Matches:
-/// - `#[cfg(test)]`
-/// - `#[cfg(any(test, ...))]`
-/// - `#[cfg(feature = "test-...")]` (feature name starting with "test")
-///
-/// Does **not** match:
-/// - `#[cfg(not(test))]` — production-only guard; explicitly excluded so that
-///   genuine production stubs following such an attribute are still flagged.
-/// - Attributes where "test" appears only as a substring of another word in a
-///   feature name, e.g. `#[cfg(feature = "fastest")]`: the token-boundary check
-///   requires `test` to be preceded by `(`, `,`, or space on the left and
-///   followed by `)`, `,`, or space on the right.
-fn is_test_cfg_attr(trimmed_lower: &str) -> bool {
-    if !trimmed_lower.starts_with("#[cfg(") {
-        return false;
-    }
-    // #[cfg(not(test))] guards production-only code — must NOT suppress.
-    if trimmed_lower.contains("not(test") {
-        return false;
-    }
-    // Token-boundary check: "test" must appear as a standalone cfg-predicate
-    // identifier, not as a substring of another word (e.g. "fastest").
-    // Valid left boundaries: '(', ',', ' '.
-    // Valid right boundaries: ')', ',', ' '.
-    let b = trimmed_lower.as_bytes();
-    let pat = b"test";
-    let mut i = 0;
-    while i + 4 <= b.len() {
-        if &b[i..i + 4] == pat {
-            let left_ok = i == 0 || matches!(b[i - 1], b'(' | b',' | b' ');
-            let right_ok = i + 4 == b.len() || matches!(b[i + 4], b')' | b',' | b' ');
-            if left_ok && right_ok {
-                return true;
-            }
-        }
-        i += 1;
-    }
-    // Also match feature="test-..." (feature name starting with "test", with or
-    // without spaces around `=`), e.g. #[cfg(feature="test-support")].
-    trimmed_lower.contains("feature = \"test") || trimmed_lower.contains("feature=\"test")
-}
-
 /// Scan a single file's added-line stream for stub markers, returning
 /// `(line_no, content, label)` for each match.
 ///
-/// Implements positional `#[cfg(test)]` gating: once a line whose trimmed
-/// form is recognised as a test-cfg attribute (see [`is_test_cfg_attr`]), all
+/// Implements positional `#[cfg(test)]` gating: once a line opens with an
+/// attribute [`TEST_OR_TEST_FEATURE`] admits (the bare `test` predicate,
+/// `any(..)` / `all(..)` holding it, or a `feature = "test…"` gate), all
 /// subsequent lines in that file's stream are suppressed. Lines before the gate
 /// are still flagged (genuine production stubs). Safe because `diff_added_lines`
 /// returns lines in file order and Rust convention places test modules last.
 ///
-/// `#[cfg(not(test))]` (production-only guard) does **not** trigger the gate,
-/// so genuine production stubs following it remain detected.
+/// A negated gate — `#[cfg(not(test))]`, `#[cfg(not(feature =
+/// "test-fixtures"))]` — guards production code, so it does **not** trigger
+/// the gate, and genuine production stubs following it remain detected.
 ///
 /// A line carrying PTODO's `ptodo:allow` escape is a reviewed, intentional
 /// marker and is never reported.
@@ -246,8 +205,7 @@ fn scan_file_added_lines(added: &[(usize, String)]) -> Vec<(usize, String, &'sta
     let mut in_cfg_test = false;
     for (line_no, content) in added {
         if !in_cfg_test {
-            let trimmed_lower = content.trim_start().to_lowercase();
-            if is_test_cfg_attr(&trimmed_lower) {
+            if TEST_OR_TEST_FEATURE.admits(CfgGate::classify(content.trim_start())) {
                 in_cfg_test = true;
                 continue;
             }
@@ -267,7 +225,7 @@ fn scan_file_added_lines(added: &[(usize, String)]) -> Vec<(usize, String, &'sta
 /// PTODO's liveness lane reads the same cite grammar against the same
 /// terminal set.
 fn cites_live_owner(line: &str, introducer: &str, tasks: &HashMap<String, TaskMetadata>) -> bool {
-    ptodo::canonical_cite_occurrences(line).any(|(_, id)| {
+    canonical_cite_occurrences(line).any(|(_, id)| {
         let id = id.to_string();
         id != introducer
             && tasks
@@ -460,7 +418,7 @@ pub fn check(ctx: &AuditContext) -> Vec<Finding> {
         //   `git diff main..task/<id> -- <p1> <p2> ...` invocation.
         //   Reference: docs/architecture-audit/f-infra-design.md §5 P2.
         for path in &meta.files {
-            if crate::is_test_path(path) { continue; }
+            if crate::source_shape::is_test_path(path) { continue; }
             if !is_code_ext(path) { continue; }
             if path.starts_with(ptodo::AUDIT_CRATE_PREFIX) { continue; }
 

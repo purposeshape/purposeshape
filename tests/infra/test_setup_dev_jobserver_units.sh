@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
-# Grep-the-source checks that scripts/setup-dev.sh's reify-jobserver units and
-# scripts/verify.sh's owner probe agree with scripts/jobserver-balancer.py.
+# Grep-the-source checks that scripts/setup-dev.sh's reify-jobserver units
+# agree with scripts/jobserver-balancer.py, and that the balancer stamps the
+# boot id verify's owner probe compares (verify's half:
+# tests/infra/test_verify_plan_structure.py TestJobserverOwnerProbe).
 # Hermetic: no systemctl, no daemon. Block numbers follow
 # test_jobserver_balancer.sh's sequence.
 
@@ -17,9 +19,8 @@ source "$SCRIPT_DIR/test_helpers.sh"
 
 SETUP_DEV="$REPO_ROOT/scripts/setup-dev.sh"
 BALANCER="$REPO_ROOT/scripts/jobserver-balancer.py"
-VERIFY_SH="$REPO_ROOT/scripts/verify.sh"
 
-echo "=== setup-dev.sh / verify.sh jobserver source checks ==="
+echo "=== setup-dev.sh / jobserver-balancer.py jobserver source checks ==="
 
 # ──────────────────────────────────────────────────────────────────────────────
 # Block 5: setup-dev.sh reify-jobserver.service unit rewrite (test-5)
@@ -155,21 +156,19 @@ assert "setup-dev.sh ExecStartPre/ExecStopPost reference the .owner.tmp sidecar 
 # Block 23: boot_id proc-path coherence guard (test-23, task 5146 review
 #   comment 4, round 3)
 #
-#   verify.sh's _jobserver_owner_live() reads /proc/sys/kernel/random/boot_id
-#   as an inline literal, while jobserver-balancer.py names the same path via
-#   the BOOT_ID_PROC_PATH constant. Both MUST read the same file for the "-"
+#   jobserver-balancer.py names /proc/sys/kernel/random/boot_id via the
+#   BOOT_ID_PROC_PATH constant, and verify's owner probe compares a stamp's
+#   boot id against the same file. Both MUST read the same file for the "-"
 #   fail-open sentinel and the boot-id comparison to stay coherent across
-#   this cross-language contract — there is no compiler/typechecker to
-#   enforce it, so a plain grep-the-source guard (Block 5 pattern) is the
-#   only thing that would catch one side silently drifting from the other.
+#   this cross-language contract. The balancer's half is pinned here (Block 5
+#   pattern); verify's half is behavioural, in
+#   tests/infra/test_verify_plan_structure.py TestJobserverOwnerProbe (a stamp
+#   carrying that file's boot id is live, another boot id is stale).
 # ──────────────────────────────────────────────────────────────────────────────
 echo ""
 echo "--- Block 23: boot_id proc-path coherence guard (grep-the-source) ---"
 
 assert "jobserver-balancer.py BOOT_ID_PROC_PATH literal is /proc/sys/kernel/random/boot_id" \
     bash -c "grep -Ev '^[[:space:]]*#' '$BALANCER' | grep -qF '/proc/sys/kernel/random/boot_id'"
-
-assert "verify.sh _jobserver_owner_live() reads the same /proc/sys/kernel/random/boot_id path" \
-    bash -c "grep -Ev '^[[:space:]]*#' '$VERIFY_SH' | grep -qF '/proc/sys/kernel/random/boot_id'"
 
 test_summary

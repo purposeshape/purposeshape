@@ -1,7 +1,8 @@
 //! What an instance tells a solve, from source alone (PRD 5.6 item 5):
 //! its unknowns with the guards each is present under, the `auto`
 //! parameters its declarer gives under a guard, its constraints (those
-//! written in its braces included), its objectives, what its constraints
+//! written in its braces included) with what each gives, one verdict or a
+//! forall block's per element, its objectives, what its constraints
 //! can read from outside, and its children as data. Every step is the core
 //! step below the problem's own instance, so a problem holds no path
 //! (contract 5.4).
@@ -10,9 +11,10 @@ use std::hash::{Hash, Hasher};
 
 use reify_core::{AutoSite, DefinitionName, PathKey, PathName};
 use reify_eval_core::{Hash128, InputKey, Step};
-use reify_eval_source::{Argument, MemberTable, Sense};
+use reify_eval_source::{Argument, BranchCondition, MemberTable, Sense};
 
 use crate::content::{content_of, hash_arguments, hash_table};
+use crate::guards::GuardTest;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
 pub(crate) struct Problem {
@@ -29,23 +31,52 @@ impl Problem {
     }
 }
 
-/// A guard cell, by the core steps from the problem's instance down to it:
-/// one step for the instance's own, more for one its child holds.
+/// A guard cell, by the core steps from the problem's instance down to it,
+/// one step for the instance's own, more for one its child holds; and the
+/// condition under which it holds.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct GuardAt {
     pub(crate) steps: Vec<Step>,
+    pub(crate) condition: BranchCondition,
 }
 
 impl GuardAt {
-    /// The instance's own guard cell at `step`.
+    /// The instance's own guard cell at `step`, holding where it is true.
     pub(crate) fn own(step: Step) -> Self {
-        Self { steps: vec![step] }
+        Self::holding(vec![step])
     }
 
-    /// The guard cell at `step` of the child at `child`.
-    pub(crate) fn of_child(child: &[Step], step: Step) -> Self {
+    /// The guard cell at `steps`, holding where it is true.
+    pub(crate) fn holding(steps: Vec<Step>) -> Self {
         Self {
-            steps: child.iter().cloned().chain([step]).collect(),
+            steps,
+            condition: BranchCondition::GuardTrue,
+        }
+    }
+
+    /// The instance's own guard cell `test` reads, holding as it says.
+    pub(crate) fn tested(test: GuardTest) -> Self {
+        Self {
+            steps: vec![test.guard],
+            condition: test.condition,
+        }
+    }
+
+    /// The test this guard is: its cell's step, the last of `steps`, read
+    /// under its condition.
+    ///
+    /// # Panics
+    ///
+    /// If it has no step: a guard cell is a step or more below its
+    /// instance.
+    pub(crate) fn test(&self) -> GuardTest {
+        GuardTest {
+            guard: self
+                .steps
+                .last()
+                .expect("a guard cell is a step or more below its instance")
+                .clone(),
+            condition: self.condition.clone(),
         }
     }
 }
@@ -65,8 +96,8 @@ pub(crate) struct ProblemUnknown {
 pub(crate) enum UnknownAt {
     /// A named unknown, the member at this step.
     Member(Step),
-    /// An `auto` written as an argument, with no name of its own until its
-    /// node is built (#10655).
+    /// An `auto` written as an argument, the cell at `/auto[site]` of the
+    /// instance that wrote it.
     Argument(AutoSite),
 }
 
@@ -74,6 +105,19 @@ pub(crate) enum UnknownAt {
 pub(crate) struct ProblemConstraint {
     pub(crate) at: Step,
     pub(crate) guards: Vec<GuardAt>,
+    pub(crate) shape: ConstraintShape,
+}
+
+/// What a constraint gives: one verdict, or, for a forall block, one
+/// verdict per element of what it ranges over, each a constraint at that
+/// element's step below the block.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum ConstraintShape {
+    Verdict,
+    /// A forall block over a collection.
+    OverCollection,
+    /// A forall block over a range or a list of values.
+    OverValues,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -95,20 +139,22 @@ pub(crate) struct OutsideReads {
     pub(crate) writer: Vec<PathName>,
 }
 
-/// A sub or a collection the instance declares, as written: nothing of it
-/// is evaluated.
+/// A sub, a collection or a typed connect's connector the instance
+/// declares, as written: nothing of it is evaluated.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct ProblemChild {
-    pub(crate) member: PathName,
+    /// The child's step below the instance: a member's, or a connector's
+    /// `/connect[k]`.
+    pub(crate) at: Step,
     pub(crate) definition: DefinitionName,
     pub(crate) guards: Vec<GuardAt>,
     pub(crate) instances: ChildInstances,
 }
 
-/// The instances a child member declares.
+/// The instances a child declares.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ChildInstances {
-    /// A single sub, with what its declarer writes for it.
+    /// A single sub or a connector, with what its declarer writes for it.
     One {
         arguments: Vec<Argument>,
         braces: Option<MemberTable>,

@@ -58,6 +58,16 @@ export const SUBJECT_BASENAME = "printer.ri";
 /** Where the tracked original lives, relative to the repo root. */
 export const PRINTER_RELPATH = "prj/printer_v01/printer.ri";
 
+/**
+ * The `tool` a failure names when the offending reading is the subject's source
+ * as read from DISK. The live driver reads the copy it owns with a plain file
+ * read, not through an engine tool: PRD §7 B2 and B7 are claims about what is ON
+ * DISK, and that read is the observation itself. This module does no I/O (see
+ * the PLAIN ESM paragraph above), so it is handed the text and names its
+ * producer here, once.
+ */
+export const SUBJECT_SOURCE_ON_DISK = "disk";
+
 /** The cell edit 1 rewrites — a `param` of `CoreXY` with a default literal. */
 export const Y_RAIL_LEN_CELL = "CoreXY.y_rail_len";
 /** The cell edit 2 rewrites. */
@@ -255,10 +265,12 @@ export const PIN_ABSENT = "absent";
 /**
  * @typedef {'outage'|'shape'|'vacuity'|'subject'|'stale'|'value'|'constraint'
  *           |'canonical'|'coverage'|'reload'|'rejection'|'read-order'} RailGateFailureGate
- *   Which gate rejected the run. Load-bearing beyond labelling: `outage`,
- *   `shape`, `vacuity` and `read-order` mean the invariant was never TESTED, while
- *   `value` and `constraint` mean it was tested and violated. A caller that cannot
+ *   Which gate rejected the run. Load-bearing beyond labelling: some kinds mean
+ *   the invariant was never TESTED (`outage`, `shape`, `vacuity`, `subject`,
+ *   `read-order`), the rest that it was tested and violated. A caller that cannot
  *   tell those apart reports a debug-tool outage as an AI-write-path regression.
+ *   {@link PRD_ROW_OF_GATE} is the one table of which is which, and of the PRD
+ *   §7 row each tested kind is evidence about.
  *
  * @typedef {object} RailGateFailure
  * @property {RailGateFailureGate} gate
@@ -269,6 +281,21 @@ export const PIN_ABSENT = "absent";
  * @property {unknown} [expected] Gate-specific; absent for `outage`, where the
  *                               tool failed and nothing was expected of its value.
  */
+
+/**
+ * The PRD §7 row every observation exercises: B1, the viewport and property
+ * panel following the AI edit. Its gates are {@link BASE_GATES}.
+ */
+export const BASE_PRD_ROW = "B1";
+
+/** The row a failure kind maps to when its reading could not be used; see {@link PRD_ROW_OF_GATE}. */
+export const NEVER_TESTED = "never-tested";
+
+/** The B1 gates {@link checkRailLengtheningGate} grades on every observation. */
+const BASE_GATES = Object.freeze(["value", "constraint", "stale"]);
+
+/** The kinds that mean the reading was unusable, so nothing was tested. `read-order` is EXTRA_GATES'. */
+const UNUSABLE_READING_GATES = Object.freeze(["outage", "shape", "vacuity", "subject"]);
 
 /** Shape-expectation tokens — see {@link SHAPE_PROSE}. */
 const ARRAY = "array";
@@ -392,6 +419,14 @@ export function formatFailures(failures) {
           `flip across the write-tool payload (INV-GUI-2)`
         );
       case "canonical":
+        // The one canonical record about the whole file rather than a literal
+        // in it: checkSourceOnDisk's empty source.
+        if (f.expected === NON_EMPTY_STRING) {
+          return (
+            `${failurePath(f)} is ${describeValue(f.observed)} — the subject's .ri read back EMPTY ` +
+            `from disk, so whatever wrote it last truncated the design (INV-GUI-3)`
+          );
+        }
         return (
           `${failurePath(f)} is ${describeValue(f.observed)}, expected ` +
           `${describeValue(f.expected)} — the AI edit did not land in the SOURCE, so the value ` +
@@ -612,12 +647,36 @@ export function findEditableParams(source, cellNames) {
 // `write_on_engine_and_refresh_baseline` — says the debug path DISCARDS the
 // delta and pushes the full `GuiState` instead. So no debug tool can hand a
 // delta to a predicate here, and B4 is asserted where `compute_delta` and
-// `last_state` both are, against the real write seam: `debug_server::tests::
+// `last_state` both are, against the real write seam: `tests::debug_protocol_tests::
 // write_tools::write_helper_refreshes_the_delta_baseline`.
 //
 // Each predicate below returns a plain failure LIST rather than a verdict, so
 // {@link checkRailLengtheningGate} can fold them all into one `{ok, failures}`
 // and the driver keeps a single decision seam and a single rendering site.
+
+/**
+ * Grade the subject's source as read from disk ({@link SUBJECT_SOURCE_ON_DISK}).
+ *
+ * A non-string is a read that could not be used (`shape`). An EMPTY string is
+ * not: the driver reads its own copy with a plain file read, so "" is what is on
+ * disk, and a write that truncated the design is the worst B2 regression there
+ * is. It is graded `canonical`, the row's own kind, rather than `shape`, which
+ * would file it under no row at all.
+ *
+ * @param {unknown} source
+ * @returns {RailGateFailure[]}
+ */
+function checkSourceOnDisk(source) {
+  if (typeof source !== "string") {
+    return [shapeFailure(SUBJECT_SOURCE_ON_DISK, "source", source, NON_EMPTY_STRING)];
+  }
+  if (source.length === 0) {
+    return [
+      { gate: "canonical", tool: SUBJECT_SOURCE_ON_DISK, field: "source", observed: source, expected: NON_EMPTY_STRING },
+    ];
+  }
+  return [];
+}
 
 /**
  * PRD §7 B2 — the AI edit is canonical ON DISK (INV-GUI-3).
@@ -631,7 +690,7 @@ export function findEditableParams(source, cellNames) {
  *
  * The no-op half is asserted as source BYTE-IDENTITY either side of the save,
  * not by reading a flag: `reify_save_file`'s envelope is a bare
- * `{success: true}` (debug_server.rs `reify_save_file_envelope`) and carries no
+ * `{success: true}` (debug_protocol.rs `reify_save_file_envelope`) and carries no
  * "changed" field to read instead.
  *
  * @param {{source?: unknown, expected?: unknown, saveFile?: unknown,
@@ -643,9 +702,8 @@ export function checkSourceCanonical(observed) {
   /** @type {RailGateFailure[]} */
   const failures = [];
 
-  if (typeof src.source !== "string" || src.source.length === 0) {
-    failures.push(shapeFailure("reify_open_file", "source", src.source, NON_EMPTY_STRING));
-  }
+  const sourceFailures = checkSourceOnDisk(src.source);
+  failures.push(...sourceFailures);
 
   // A B2 reading with nothing to compare is a VACUITY, not a pass: without this
   // a missing, null or array-valued `expected` drops the entire literal-
@@ -658,8 +716,10 @@ export function checkSourceCanonical(observed) {
     );
   }
 
+  // Compared only on a source that was read and holds text: every literal is
+  // absent from an empty file, and listing each would bury the one cause.
   const declarations = scanDeclarations(src.source);
-  for (const [cell, want] of Object.entries(expected ?? {})) {
+  for (const [cell, want] of sourceFailures.length > 0 ? [] : Object.entries(expected ?? {})) {
     const found = declarations.get(cell);
     // One reading, three reasons it can differ: wrong literal, wrong keyword,
     // or not there at all. Reporting them in the same slot keeps the record
@@ -673,7 +733,7 @@ export function checkSourceCanonical(observed) {
     if (reading !== want) {
       failures.push({
         gate: "canonical",
-        tool: "reify_open_file",
+        tool: SUBJECT_SOURCE_ON_DISK,
         field: `source[${cell}]`,
         observed: reading,
         expected: want,
@@ -879,9 +939,10 @@ export function checkIdempotentReload(observed) {
  * message — an empty one is a refusal the caller cannot act on or diagnose.
  *
  * The atomicity half needs BOTH sources to be real readings before comparing
- * them: `undefined !== undefined` is false, so a `reify_open_file` answer that
- * is well-shaped but carries no `source` string graded a full B7 pass having
- * observed the file on neither side.
+ * them: `undefined !== undefined` is false, so a disk read that came back with
+ * no `source` string graded a full B7 pass having observed the file on neither
+ * side. An EMPTY string IS a reading (see {@link checkSourceOnDisk}), so a
+ * refusal that emptied the file is a moved source, graded `rejection`.
  *
  * @param {{tool?: unknown, error?: unknown, sourceBefore?: unknown,
  *          sourceAfter?: unknown}} observed
@@ -916,7 +977,7 @@ export function checkRejectionAtomicity(observed) {
     ["sourceBefore", src.sourceBefore],
     ["sourceAfter", src.sourceAfter],
   ])) {
-    if (typeof value !== "string" || value.length === 0) {
+    if (typeof value !== "string") {
       failures.push(shapeFailure(tool, field, value, NON_EMPTY_STRING));
       bothRead = false;
     }
@@ -942,11 +1003,6 @@ const EXTRAS_THUNK = "a thunk — see observeThenExtras";
 /** The {@link RailGateInputs} field a read-order problem is parked in. */
 const READ_ORDER = "readOrder";
 
-/** `err`'s message, or a description of whatever non-Error was thrown. */
-function throwReason(err) {
-  return err instanceof Error && typeof err.message === "string" ? err.message : describeValue(err);
-}
-
 /** A marker the verdict renders as a `read-order` record. */
 function readOrderMarker(field, observed) {
   return { [READ_ORDER]: { field, observed } };
@@ -961,14 +1017,15 @@ function readOrderMarker(field, observed) {
  *     gradePhase(phase, subject, {sourceCanonical: await readSourceCanonical(…)})
  *
  * issues every read inside the literal FIRST, and `readSourceCanonical`'s chain
- * is `reify_open_file` -> `reify_save_file` -> `reify_open_file`. The first of
- * those reaches `open_path_into_engine` (debug_server.rs:1525), which re-reads
- * the file from disk and refreshes the baseline — a full reload. Every reading
- * the phase then takes describes a freshly reloaded engine, so PRD §7 B1 ("the
- * viewport and property panel follow WITHOUT a file reload") passes no matter
- * what the AI write did. The failure is silent and in the direction that PASSES.
+ * is disk read -> `reify_save_file` -> disk read. The save WRITES the file, and
+ * the FS watcher (watcher.rs, a pure path/time debouncer with no content
+ * hashing) reloads the engine on any write, byte-identical or not. Every reading
+ * the phase then takes describes an engine that save just reloaded, so PRD §7 B1
+ * ("the viewport and property panel follow WITHOUT a file reload") passes no
+ * matter what the AI write did. The failure is silent and in the direction that
+ * PASSES.
  *
- THIS DOCBLOCK IS THE ONE HOME of that reasoning. Five other sites depend on it
+ * THIS DOCBLOCK IS THE ONE HOME of that reasoning. Five other sites depend on it
  * — `formatFailures`' `read-order` message, this module's suite, the driver's
  * `observePhase`/`gradePhase`, `./smokeDriverConventions.ts`'s
  * `awaited-extras-literal` and `docs/debug-mcp-recipe.md` §2 — and each states
@@ -980,11 +1037,13 @@ function readOrderMarker(field, observed) {
  * can execute. `awaited-extras-literal` catches the source spelling; neither is
  * complete alone. Heuristic 10: enforced where it can be, stated where it must be.
  *
- * NEVER REJECTS, for any pair of arguments — a rejecting thunk, a non-thunk, a
- * symbol — because the caller holding the result is a live driver whose job is
- * to REPORT. Each problem becomes a {@link READ_ORDER} marker that
- * {@link checkRailLengtheningGate} turns into a `read-order` record, so the
- * disarmed spelling reds the run instead of quietly reordering it.
+ * REJECTS exactly when a thunk rejects or throws, with that thunk's own reason
+ * unchanged; a rejecting `observe` means the extras are never gathered. A thunk
+ * that ran and failed is a failed READ, which the caller classifies (the live
+ * driver stops the run), and calling it `read-order` would name the wrong
+ * subsystem. Every SPELLING problem — a non-thunk `observe` or extras — still
+ * becomes a {@link READ_ORDER} marker that {@link checkRailLengtheningGate}
+ * turns into a `read-order` record, so the disarmed spelling reds the run.
  *
  * @param {() => unknown} observe       Takes the phase's own readings.
  * @param {(() => unknown) | undefined} [gatherExtras]  Extra readings, or
@@ -996,12 +1055,7 @@ export async function observeThenExtras(observe, gatherExtras) {
   if (typeof observe !== "function") {
     return readOrderMarker("observe", describeValue(observe));
   }
-  let inputs;
-  try {
-    inputs = await observe();
-  } catch (err) {
-    return readOrderMarker("observe", `a thunk that threw: ${throwReason(err)}`);
-  }
+  const inputs = await observe();
 
   if (gatherExtras === undefined) return { ...asObject(inputs) };
   if (typeof gatherExtras !== "function") {
@@ -1009,14 +1063,10 @@ export async function observeThenExtras(observe, gatherExtras) {
     // thunk form produces, leaving the reordering to be noticed by nobody.
     return { ...asObject(inputs), ...readOrderMarker("extras", typeof gatherExtras) };
   }
-  try {
-    // The await-then-await IS the contract. A `Promise.all` here, or hoisting
-    // either call above this line, reinstates the interleaving described above.
-    const extras = await gatherExtras();
-    return { ...asObject(inputs), ...asObject(extras) };
-  } catch (err) {
-    return { ...asObject(inputs), ...readOrderMarker("extras", `a thunk that threw: ${throwReason(err)}`) };
-  }
+  // The await-then-await IS the contract. A `Promise.all` here, or hoisting
+  // either call above this line, reinstates the interleaving described above.
+  const extras = await gatherExtras();
+  return { ...asObject(inputs), ...asObject(extras) };
 }
 
 /**
@@ -1055,13 +1105,26 @@ export function checkReadOrder(observed) {
  * rather than the subject. It rides the same "a supplied reading is what asks to
  * be graded" mechanism because that is precisely its shape — a clean run parks
  * no marker and the row never fires.
+ *
+ * `gate` is the failure kind the row's predicate reports a violation under, and
+ * `row` the PRD §7 row that violation is evidence about — the one statement of
+ * either, from which {@link PRD_ROW_OF_GATE} and {@link PRD_ROW_OF_REQUIRES} are
+ * derived.
+ *
+ * `observedAfter` marks a row whose action the phase's own observation comes
+ * AFTER, so that phase's base-gate failures are evidence about the row as well
+ * as about {@link BASE_PRD_ROW}. Only B7 is: the driver makes its refused writes
+ * and then observes, so a cell or pin that moved is B7's engine half ("no
+ * partial mutation of … engine"), which {@link checkRejectionAtomicity} cannot
+ * see because it reads disk. B2's save comes after the observation
+ * ({@link observeThenExtras}), so B2's phase readings say nothing about it.
  */
 const EXTRA_GATES = Object.freeze({
-  sourceCanonical: { check: checkSourceCanonical, list: false },
-  fieldCoverage: { check: checkFieldCoverage, list: false },
-  idempotentReload: { check: checkIdempotentReload, list: false },
-  rejectionAtomicity: { check: checkRejectionAtomicity, list: true },
-  [READ_ORDER]: { check: checkReadOrder, list: false },
+  sourceCanonical: { check: checkSourceCanonical, list: false, gate: "canonical", row: "B2", observedAfter: false },
+  fieldCoverage: { check: checkFieldCoverage, list: false, gate: "coverage", row: "B3", observedAfter: false },
+  idempotentReload: { check: checkIdempotentReload, list: false, gate: "reload", row: "B5", observedAfter: false },
+  rejectionAtomicity: { check: checkRejectionAtomicity, list: true, gate: "rejection", row: "B7", observedAfter: true },
+  [READ_ORDER]: { check: checkReadOrder, list: false, gate: "read-order", row: NEVER_TESTED, observedAfter: false },
 });
 
 /**
@@ -1078,6 +1141,42 @@ const REQUIRABLE_ROWS = Object.freeze(Object.keys(EXTRA_GATES).filter((n) => n !
 /** Shape token for an unrecognised entry in `requires`. */
 const KNOWN_EXTRA = `one-of-${REQUIRABLE_ROWS.join("|")}`;
 
+/**
+ * Each name a run may promise in `requires` → the PRD §7 row it exercises.
+ * Derived from {@link EXTRA_GATES}, never kept by hand beside it.
+ */
+export const PRD_ROW_OF_REQUIRES = Object.freeze(
+  Object.fromEntries(REQUIRABLE_ROWS.map((name) => [name, EXTRA_GATES[name].row])),
+);
+
+/**
+ * The names in `requires` whose row also takes its phase's base-gate failures
+ * as evidence; see `observedAfter` on {@link EXTRA_GATES}, from which this is
+ * derived.
+ */
+export const REQUIRES_OBSERVED_AFTER = Object.freeze(
+  REQUIRABLE_ROWS.filter((name) => EXTRA_GATES[name].observedAfter),
+);
+
+/**
+ * Each {@link RailGateFailureGate} kind → the PRD §7 row a failure of that kind
+ * is evidence about, or {@link NEVER_TESTED}.
+ *
+ * The base gates every phase grades — the tracked cells, their freshness and the
+ * two pins — are {@link BASE_PRD_ROW}. They are also evidence about the row of
+ * any {@link REQUIRES_OBSERVED_AFTER} name their phase promises, which only a
+ * caller holding the phase can apply. A NEVER_TESTED kind means the reading
+ * could not be used at all (the tool failed, the payload was malformed, the scene
+ * was empty, the wrong file was graded, the reads were out of order), so it is
+ * evidence about no row, and a caller folding a run must not read any row of
+ * that observation as passing on it.
+ */
+export const PRD_ROW_OF_GATE = Object.freeze({
+  ...Object.fromEntries(BASE_GATES.map((gate) => [gate, BASE_PRD_ROW])),
+  ...Object.fromEntries(Object.values(EXTRA_GATES).map(({ gate, row }) => [gate, row])),
+  ...Object.fromEntries(UNUSABLE_READING_GATES.map((gate) => [gate, NEVER_TESTED])),
+});
+
 // ─── The verdict ─────────────────────────────────────────────────────────────
 
 /**
@@ -1092,7 +1191,8 @@ const KNOWN_EXTRA = `one-of-${REQUIRABLE_ROWS.join("|")}`;
  * @property {unknown} constraintCount   `engine_state.constraints.length`.
  * @property {unknown} dispatchCount     `demand_dispatch.dispatch_by_realization` entry count.
  * @property {unknown} activeFile        `store_state.editor.activeFile`.
- * @property {unknown} source            `reify_open_file.source`.
+ * @property {unknown} source            The subject's `.ri` text as read from disk
+ *                                       ({@link SUBJECT_SOURCE_ON_DISK}).
  * @property {unknown} cells             Cell id → {@link RailGateCellReading}.
  * @property {unknown} railSpanPinStatus Folded status of {@link RAIL_SPAN_PIN}.
  * @property {unknown} toolDockPinStatus Folded status of {@link TOOL_DOCK_PIN}.
@@ -1183,10 +1283,8 @@ export function checkRailLengtheningGate(inputs) {
     });
   }
 
-  // ── Gate 4: the source the engine handed back ───────────────────────────
-  if (typeof src.source !== "string" || src.source.length === 0) {
-    failures.push(shapeFailure("reify_open_file", "source", src.source, NON_EMPTY_STRING));
-  }
+  // ── Gate 4: the subject's source, as read from disk ─────────────────────
+  failures.push(...checkSourceOnDisk(src.source));
 
   // ── Gates 5-7: the three tracked cells ──────────────────────────────────
   const cells = asObject(src.cells) ?? {};
@@ -1368,15 +1466,19 @@ function cellReading(values, cell) {
  */
 
 /**
- * Flatten the four live debug-MCP payloads into the checker's input shape.
+ * Flatten the three live debug-MCP payloads, and the subject's source as read
+ * from disk, into the checker's input shape.
  *
  * Shapes read (note the casing seam — the frontend speaks camelCase, Rust speaks
  * snake_case):
  *   `engine_state`    → `{meshes: [...], values: [{cell_id, si_value, freshness, …}],
  *                         constraints: [{node_id, status, parameter_ids, …}], …}`
  *   `store_state`     → `{editor: {activeFile, dirtyFiles, openFiles}, …}`
- *   `reify_open_file` → `{success, source}`  (debug_server.rs reify_open_file_envelope)
  *   `demand_dispatch` → `{dispatch_by_realization, eval_set, full_scope}`
+ *   `source`          → the `.ri` text itself, a plain string — no envelope,
+ *                       because no tool produced it ({@link SUBJECT_SOURCE_ON_DISK}).
+ *                       An EMPTY string is not an extraction failure: it is what
+ *                       is on disk, and the verdict grades it ({@link checkSourceOnDisk}).
  *
  * An extraction failure means the invariant was NEVER TESTED — an outage, not a
  * pass. The undefined inputs it leaves behind are what make the verdict fail
@@ -1385,7 +1487,7 @@ function cellReading(values, cell) {
  * Never throws, for ANY argument, including `null`.
  *
  * @param {{phase?: unknown, engineState?: unknown, storeState?: unknown,
- *          openFile?: unknown, demandDispatch?: unknown}} payloads
+ *          source?: unknown, demandDispatch?: unknown}} payloads
  * @returns {RailGateExtraction}
  */
 export function extractGateInputs(payloads) {
@@ -1402,15 +1504,11 @@ export function extractGateInputs(payloads) {
   const store = usablePayload(src.storeState, "store_state", failures);
   const editor = store === null ? null : asObject(store["editor"]);
 
-  const opened = usablePayload(src.openFile, "reify_open_file", failures);
   let source;
-  if (opened !== null) {
-    const raw = opened["source"];
-    if (typeof raw !== "string" || raw.length === 0) {
-      failures.push(shapeFailure("reify_open_file", "source", raw, NON_EMPTY_STRING));
-    } else {
-      source = raw;
-    }
+  if (typeof src.source !== "string") {
+    failures.push(shapeFailure(SUBJECT_SOURCE_ON_DISK, "source", src.source, NON_EMPTY_STRING));
+  } else {
+    source = src.source;
   }
 
   const dispatch = usablePayload(src.demandDispatch, "demand_dispatch", failures);

@@ -82,7 +82,7 @@ fn rested_on_came_to_read(
 ) -> bool {
     let is_solve = earlier
         .answer(node)
-        .is_ok_and(|answer| answer.node == Some(ToyKind::Solve));
+        .is_ok_and(|answer| matches!(answer.node, Some(ToyKind::Solve(_))));
     let Some(rested_on) = is_solve.then(|| RestedOn::of(earlier, node)).flatten() else {
         return false;
     };
@@ -95,14 +95,20 @@ fn rested_on_came_to_read(
 /// Every input the answers at `demanded` read in `reference`, directly
 /// or through what they read.
 pub fn inputs_read(reference: &mut Reference, demanded: &[ModelPath]) -> BTreeSet<Key> {
-    for path in demanded {
-        let _judged_by_the_case_check = reference.answer(path);
-    }
-    let places = with_demand(read_from(reference, demanded), demanded);
+    let places = places_reached(reference, demanded);
     let read = places
         .iter()
         .flat_map(|place| reference.inputs_read_by(place));
     read.cloned().collect()
+}
+
+/// `demanded`, and every place the answers there read in `reference`,
+/// directly or through what they read.
+pub fn places_reached(reference: &mut Reference, demanded: &[ModelPath]) -> BTreeSet<ModelPath> {
+    for path in demanded {
+        let _judged_by_the_case_check = reference.answer(path);
+    }
+    with_demand(read_from(reference, demanded), demanded)
 }
 
 /// Each of `paths` whose work in `reference` reaches a place, with the
@@ -121,7 +127,7 @@ pub fn readers(reference: &mut Reference, paths: &[ModelPath]) -> Vec<(ModelPath
 
 /// The keys whose input differs between `earlier` and `later`, set,
 /// changed or removed.
-fn changed_keys(earlier: &Inputs, later: &Inputs) -> BTreeSet<Key> {
+pub fn changed_keys(earlier: &Inputs, later: &Inputs) -> BTreeSet<Key> {
     let keys = earlier.keys().chain(later.keys());
     keys.filter(|key| earlier.get(*key) != later.get(*key))
         .cloned()
@@ -273,11 +279,11 @@ mod tests {
     }
 
     #[test]
-    fn an_edit_of_a_limit_setting_inherits_nothing() {
+    fn an_edit_of_a_limit_setting_inherits() {
         let mut changes = g_and_d();
         changes.push((depth_limit(), Some(bound(5))));
         let reach = left_then_edited(Then::Leave, changes);
-        assert_eq!(reach.count(Shape::Inherited), 0, "{reach:?}");
+        assert_eq!(reach.count(Shape::Inherited), 1, "{reach:?}");
     }
 
     /// G0 at seed 126 of REIFY_EVAL_CORE_SEQUENCES=2000, shrunk: the

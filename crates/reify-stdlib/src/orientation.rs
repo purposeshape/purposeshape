@@ -5,7 +5,30 @@ use reify_ir::{DecodeDirectionError, UnitVec3, Value, decode_direction, quaterni
 
 use crate::helpers::{sanitize_value, tensor_components_f64, trig_input};
 
+/// The exact set of names `eval_orientation` evaluates: the dispatcher declines
+/// any name not listed here, so an arm without an entry is dead. reify-eval's
+/// `registry_drift_tests` pins this list against the compiler's orientation
+/// families.
+pub const ORIENTATION_DISPATCH_NAMES: &[&str] = &[
+    "orient_identity",
+    "orient_quaternion",
+    "orient_euler",
+    "orient_basis",
+    "orient_look_at",
+    "orient_log",
+    "orient_inverse",
+    "orient_compose",
+    "orient_to_euler",
+    "orient_to_axis_angle",
+    "orient_slerp",
+    "orient_exp",
+    "orient_axis_angle",
+];
+
 pub(crate) fn eval_orientation(name: &str, args: &[Value]) -> Option<Value> {
+    if !ORIENTATION_DISPATCH_NAMES.contains(&name) {
+        return None;
+    }
     Some(match name {
         "orient_identity" => {
             if args.is_empty() {
@@ -507,23 +530,28 @@ pub(crate) fn eval_orientation(name: &str, args: &[Value]) -> Option<Value> {
                 normalize_quaternion(half.cos(), s * vx, s * vy, s * vz).unwrap_or(Value::Undef),
             )
         }
-        "orient_axis_angle" => {
-            let Ok([[ax, ay, az]]) = classify_direction_args(args, &ORIENT_AXIS_ANGLE_PARAMS)
-            else {
-                return Some(Value::Undef);
-            };
-            let theta = match trig_input(&args[1]) {
-                Some(t) => t,
-                None => return Some(Value::Undef),
-            };
-            let half = theta / 2.0;
-            let c = half.cos();
-            let s = half.sin();
-            normalize_quaternion(c, s * ax, s * ay, s * az).unwrap_or(Value::Undef)
-        }
+        "orient_axis_angle" => axis_angle_orientation(args),
 
         _ => return None,
     })
+}
+
+/// The unit quaternion turning by `args[1]` about the Direction `args[0]`:
+/// `orient_axis_angle`'s whole evaluation, shared with `rotation_about` /
+/// `c2_about` so their rotation part is that builtin's exactly. `Value::Undef`
+/// for anything [`ORIENT_AXIS_ANGLE_PARAMS`] or the angle read rejects.
+pub(crate) fn axis_angle_orientation(args: &[Value]) -> Value {
+    let Ok([[ax, ay, az]]) = classify_direction_args(args, &ORIENT_AXIS_ANGLE_PARAMS) else {
+        return Value::Undef;
+    };
+    let theta = match trig_input(&args[1]) {
+        Some(t) => t,
+        None => return Value::Undef,
+    };
+    let half = theta / 2.0;
+    let c = half.cos();
+    let s = half.sin();
+    normalize_quaternion(c, s * ax, s * ay, s * az).unwrap_or(Value::Undef)
 }
 
 /// The call shape of a Direction-typed orientation constructor: its arity and
@@ -868,25 +896,38 @@ pub fn diagnose(name: &str, args: &[Value]) -> Option<reify_core::Diagnostic> {
 }
 
 /// The diagnostic for `builtin`'s Direction-argument classification: `None`
-/// unless it found a non-Direction. The message reuses
-/// [`DecodeDirectionError`]'s Display, so the wording and the shared
-/// `dir(x, y, z)` hint have one home.
+/// unless it found a non-Direction.
 fn direction_arg_diagnostic<const N: usize>(
     builtin: &str,
     classified: Result<[[f64; 3]; N], DirectionArgFault>,
 ) -> Option<reify_core::Diagnostic> {
     match classified {
-        Err(DirectionArgFault::NotADirection { param, error }) => Some(
-            reify_core::Diagnostic::error(format!("{builtin}: {param}: {error}"))
-                .with_code(reify_core::DiagnosticCode::ArgTypeMismatch),
-        ),
+        Err(DirectionArgFault::NotADirection { param, error }) => {
+            Some(non_direction_diagnostic(builtin, param, error))
+        }
         Ok(_) | Err(DirectionArgFault::WrongArity | DirectionArgFault::UndefArgument) => None,
     }
 }
 
+/// The Error `ArgTypeMismatch` for a non-Direction at `builtin`'s `param`. The
+/// message reuses [`DecodeDirectionError`]'s Display, so the wording and the
+/// shared `dir(x, y, z)` hint have one home for every Direction-taking
+/// builtin's eval-time check.
+pub(crate) fn non_direction_diagnostic(
+    builtin: &str,
+    param: &str,
+    error: DecodeDirectionError,
+) -> reify_core::Diagnostic {
+    reify_core::Diagnostic::error(format!("{builtin}: {param}: {error}"))
+        .with_code(reify_core::DiagnosticCode::ArgTypeMismatch)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{elementary_rotation_quat, normalize_quaternion, orientation_from_basis, quat_mul};
+    use super::{
+        ORIENTATION_DISPATCH_NAMES, elementary_rotation_quat, eval_orientation,
+        normalize_quaternion, orientation_from_basis, quat_mul,
+    };
     use crate::eval_builtin;
     use reify_core::DimensionVector;
     use reify_ir::Value;
@@ -3571,5 +3612,16 @@ mod tests {
             "the transform_exp ANGULAR arm must carry the same code as its \
              already-converged linear sibling"
         );
+    }
+
+    #[test]
+    fn every_listed_name_is_claimed_by_eval_orientation() {
+        for &name in ORIENTATION_DISPATCH_NAMES {
+            assert!(
+                eval_orientation(name, &[]).is_some(),
+                "ORIENTATION_DISPATCH_NAMES carries {name:?} but eval_orientation \
+                 has no arm for it"
+            );
+        }
     }
 }

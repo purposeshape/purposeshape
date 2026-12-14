@@ -21,25 +21,29 @@ mod eigen_options;
 mod elastic_material;
 mod elastic_options;
 mod fdm;
+mod honored_set;
 mod loads;
 mod supports;
 mod target;
 #[cfg(test)]
 pub(crate) mod test_support;
 
-pub(crate) use eigen_options::{
-    BucklingMode, BucklingOptions, DampingKind, MechanismModalOptions, ModalOptions,
-};
+pub(crate) use eigen_options::{BucklingOptions, DampingKind, MechanismModalOptions, ModalOptions};
 pub(crate) use elastic_material::{DensityNeed, material_density};
 pub(crate) use elastic_options::{
-    AdaptiveParams, ElasticOptions, ExecutionParams, ShellExtractOptions, ShellRouteParams,
+    AdaptiveParams, ELASTIC_STATIC_HONORED_SET, ElasticOptions, ExecutionParams,
+    ShellExtractOptions, ShellRouteParams,
 };
 pub(crate) use fdm::{AsPrintedOptions, FdmProcess};
+pub(crate) use honored_set::check_honored_set;
 pub(crate) use loads::{
     DecodedLoads, GravitySpec, LoadPath, LoadSpec, PointLoadSpec, PressureDirection,
     PressureLoadSpec, decode_loads,
 };
-pub(crate) use supports::{SupportSpec, decode_supports, support_structure_name};
+pub(crate) use supports::{
+    FaceSupportSpec, PartitionedSupports, SupportSpec, decode_supports, partition_supports,
+    support_structure_name,
+};
 pub(crate) use target::{Target, decode_optional_target, decode_target};
 
 /// A stdlib structure (or trait) a trampoline decodes from one input `Value`.
@@ -55,6 +59,20 @@ pub(crate) trait DecodeStdlibInput: Sized {
     /// other non-structure is not a structure.
     fn decode(value: &Value) -> Result<Self, InputDecodeError> {
         Self::decode_fields(structure_fields(value, Self::STRUCTURE)?)
+    }
+
+    /// The decode of the stdlib's zero-arg `STRUCTURE()`: every field at its
+    /// `.ri`-declared default (INV-PD-1 C3).
+    ///
+    /// # Panics
+    /// If the stdlib's own default does not decode.
+    fn declared_default() -> Self {
+        Self::decode(&honored_set::declared_default_value(Self::STRUCTURE)).unwrap_or_else(|err| {
+            panic!(
+                "INV-PD-1 C3: the stdlib's zero-arg {}() does not decode: {err}",
+                Self::STRUCTURE
+            )
+        })
     }
 }
 
@@ -118,6 +136,9 @@ pub(crate) enum DecodeFailure {
         got: String,
         supported: &'static [&'static str],
     },
+    /// INV-PD-1 C2: a declared param the trampoline ignores, set off its
+    /// declared default.
+    NotHonored(Box<reify_ir::honored_set::ParamNotHonored>),
 }
 
 /// Who honours a refused kind later: `task`, the live task that owns
@@ -174,13 +195,15 @@ impl InputDecodeError {
 
     /// The `Failed` outcome of `target` for this error: a value its
     /// position's spec refuses is `DimensionedArgRejected` in the shared
-    /// rejection wording, an unsupported kind `FeaLoadKindUnsupported`, any
+    /// rejection wording, an unsupported kind `FeaLoadKindUnsupported`, a
+    /// declared param left unhonored `ParamNotHonored` in its own wording, any
     /// other defined fault `ComputeInputMalformed`, and an unresolved input
     /// fails quietly, with no diagnostic.
     pub(crate) fn into_failed(self, target: &str) -> ComputeOutcome {
         let diagnostic = match &self.failure {
             DecodeFailure::Unresolved => None,
             DecodeFailure::Rejected(rejection) => Some(rejection.to_error(target)),
+            DecodeFailure::NotHonored(not_honored) => Some(not_honored.to_error()),
             DecodeFailure::UnsupportedKind { .. } => Some(
                 Diagnostic::error(format!("{target}: {self}"))
                     .with_code(DiagnosticCode::FeaLoadKindUnsupported),
@@ -205,8 +228,10 @@ impl InputDecodeError {
 /// rejection wording, which names its own path.
 impl std::fmt::Display for InputDecodeError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        if let DecodeFailure::Rejected(rejection) = &self.failure {
-            return write!(f, "{rejection}");
+        match &self.failure {
+            DecodeFailure::Rejected(rejection) => return write!(f, "{rejection}"),
+            DecodeFailure::NotHonored(not_honored) => return write!(f, "{not_honored}"),
+            _ => {}
         }
         f.write_str(self.input)?;
         if let Some(field) = self.field {
@@ -234,7 +259,7 @@ impl std::fmt::Display for InputDecodeError {
                 ": unknown variant {got:?}, expected one of {}",
                 supported.join(", ")
             ),
-            DecodeFailure::Rejected(_) => Ok(()),
+            DecodeFailure::Rejected(_) | DecodeFailure::NotHonored(_) => Ok(()),
         }
     }
 }
@@ -606,6 +631,54 @@ pub(crate) fn read_vec3(
             input,
             field,
             "Vector3",
+            format!("{other:?}"),
+        )),
+    }
+}
+
+/// A `Point3` at `input[.field]`: exactly three components of a
+/// `Value::Point`, each read through `spec` and finite. `Undef`, for the
+/// point or a component, is `Unresolved`, and a refused component is
+/// `Rejected`; a wrong container (not a Point, the wrong arity) or a
+/// non-finite component is a `WrongShape`.
+pub(crate) fn read_point3(
+    value: &Value,
+    input: &'static str,
+    field: Option<&'static str>,
+    spec: &ArgSpec,
+) -> Result<[f64; 3], InputDecodeError> {
+    let finite = |component: &Value| {
+        let si = read_number(component, input, field, spec)?;
+        if si.is_finite() {
+            Ok(si)
+        } else {
+            Err(InputDecodeError::wrong_shape(
+                input,
+                field,
+                "a finite number",
+                si.to_string(),
+            ))
+        }
+    };
+    match value {
+        Value::Point(components) => match components.as_slice() {
+            [x, y, z] => Ok([finite(x)?, finite(y)?, finite(z)?]),
+            _ => Err(InputDecodeError::wrong_shape(
+                input,
+                field,
+                "Point3",
+                format!("{} components", components.len()),
+            )),
+        },
+        Value::Undef => Err(InputDecodeError::new(
+            input,
+            field,
+            DecodeFailure::Unresolved,
+        )),
+        other => Err(InputDecodeError::wrong_shape(
+            input,
+            field,
+            "Point3",
             format!("{other:?}"),
         )),
     }

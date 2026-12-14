@@ -8,12 +8,12 @@
 //! what the binary alone can break: stdout purity, the exit-code contract, and
 //! that growth needs `--admit-new`.
 
+use reify_audit::pdoccover::REGISTRY_CENSUS_PATH;
 use reify_audit::pdoccover_baseline::{
     BASELINE_HEADER, BASELINE_PATH, BaselineRow, parse_baseline, render_baseline,
 };
 use reify_audit::{AuditContext, Finding, GitOps, MockJCodemunchOps, RealGitOps, TrackedFiles};
 use reify_test_support::test_package;
-use rusqlite::Connection;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -72,9 +72,8 @@ fn with_ctx<R>(root: &Path, f: impl FnOnce(&AuditContext<'_>, &TrackedFiles) -> 
     let tracked = git
         .ls_files()
         .unwrap_or_else(|e| panic!("the fixture must be a tree git can list: {e}"));
-    let conn = Connection::open_in_memory().expect("in-memory sqlite");
     let jc = MockJCodemunchOps::new();
-    let ctx = AuditContext::new(root.to_path_buf(), &conn, &git, &jc);
+    let ctx = AuditContext::new(root.to_path_buf(), &git, &jc);
     f(&ctx, &tracked)
 }
 
@@ -87,7 +86,6 @@ fn run_generator(root: &Path, extra: &[&str]) -> Output {
     cmd.output().expect("pdoccover-baseline-gen spawns")
 }
 
-const UNITS: &str = "crates/reify-compiler/src/units.rs";
 const CHUNK: &str = "crates/reify-mcp/src/tools/chunks/stdlib.md";
 
 /// A tree whose live debt and committed ledger overlap in every way:
@@ -100,7 +98,7 @@ const CHUNK: &str = "crates/reify-mcp/src/tools/chunks/stdlib.md";
 fn ledger_fixture() -> tempfile::TempDir {
     staged_fixture(&[
         (
-            UNITS,
+            REGISTRY_CENSUS_PATH,
             "pub const GEOMETRY_FUNCTION_NAMES: &[&str] = &[\n    \"kept_op\",\n    \
              \"new_op\",\n    \"stale_doc_op\",\n];\n",
         ),
@@ -156,7 +154,7 @@ fn the_generator_refuses_a_root_git_cannot_enumerate() {
     let not_a_repo = tempfile::tempdir().expect("tempdir");
     write_file(
         not_a_repo.path(),
-        UNITS,
+        REGISTRY_CENSUS_PATH,
         "pub const GEOMETRY_FUNCTION_NAMES: &[&str] = &[\n    \"kept_op\",\n];\n",
     );
     write_file(not_a_repo.path(), CHUNK, "# Stdlib\n");
@@ -349,7 +347,7 @@ fn committed_ledger(root: &Path) -> String {
 /// The ledger is tracked (PDOCCOVER ignores an untracked one), carries the
 /// generated preamble, and is in the exact form the generator renders — a
 /// property of the committed file alone. Whether its rows still match live
-/// debt reads chunks and `units.rs` this crate does not own, so that is the
+/// debt reads chunks and a census source this crate does not own, so that is the
 /// hard gate's ratchet (`tests/infra/test_reify_audit_pdoccover.sh`), not a
 /// cargo test here.
 #[test]

@@ -6,15 +6,12 @@
 use std::io::{self, Read, Write};
 
 use reify_compute_contract::StructuredComputeDetail;
-use reify_core::persistent_cache::PersistentlyCacheable;
+use reify_core::persistent_cache::{
+    MAX_F64_ELEMENTS, PersistentlyCacheable, check_len, read_f64_slab, write_f64_slab,
+};
 use serde::{Deserialize, Serialize};
 
 use super::diagnostics_wire;
-
-/// Shared f64-slab codec, imported from [`reify_compute_contract`]
-/// (task A / #4934). [`BucklingResultCache`]'s [`PersistentlyCacheable`] impl
-/// below is the sole remaining reify-eval consumer.
-use reify_compute_contract::{check_f64_vec_len, read_f64_slab, write_f64_slab};
 
 /// On-disk-layout version for [`BucklingResultCache`]. FORMAT_VERSION = 1.
 ///
@@ -98,17 +95,20 @@ struct BucklingResultHeader {
 /// 6. `ps_stress` f64 slab (ps_stress_len × 8 bytes).
 ///
 /// All slabs use the same NaN-safe little-endian raw f64 encoding as
-/// [`reify_compute_contract::ElasticResult`] (via [`write_f64_slab`] /
-/// [`read_f64_slab`] / [`check_f64_vec_len`] /
-/// [`reify_compute_contract::MAX_F64_ELEMENTS`]).
+/// [`reify_compute_contract::ElasticResult`] (via
+/// [`reify_core::persistent_cache::write_f64_slab`] /
+/// [`reify_core::persistent_cache::read_f64_slab`] /
+/// [`reify_core::persistent_cache::check_len`] /
+/// [`reify_core::persistent_cache::MAX_F64_ELEMENTS`]).
 ///
 /// # Hash-identity contract
 ///
 /// [`crate::compute_targets::buckling::value_from_buckling_result`] must
 /// reconstruct a `Value` whose `content_hash()` is bit-identical to the
-/// original trampoline output. This is guaranteed by reconstructing the
-/// `pre_stress` StructureInstance with **exactly 6 fields** (the trampoline's
-/// layout), not the 10-field layout of [`crate::compute_targets::elastic_static::value_from_elastic_result`].
+/// original trampoline output. The cold trampoline and
+/// `value_from_buckling_result` both build `pre_stress` with
+/// `build_elastic_result(&ElasticResultParts::single_shot(..))`
+/// (`compute_targets/elastic_result.rs`), which is what keeps the hash identical.
 #[derive(Debug, Clone, PartialEq)]
 pub struct BucklingResultCache {
     /// Buckling eigenvalues λ, one per mode. Length = n_modes.
@@ -224,9 +224,16 @@ impl PersistentlyCacheable for BucklingResultCache {
             bincode::deserialize_from(&mut decoder).map_err(io::Error::other)?;
 
         // Validate all slab lengths before allocation.
-        let n_modes_cap = check_f64_vec_len("buckling.eigenvalues", header.n_modes)?;
-        let stride_cap =
-            check_f64_vec_len("buckling.mode_shape_stride", header.mode_shape_stride)?;
+        let n_modes_cap = check_len(
+            "BucklingResultCache.eigenvalues",
+            header.n_modes,
+            MAX_F64_ELEMENTS,
+        )?;
+        let stride_cap = check_len(
+            "BucklingResultCache.mode_shape_stride",
+            header.mode_shape_stride,
+            MAX_F64_ELEMENTS,
+        )?;
         // Total mode_shapes slab = n_modes × stride; check for overflow and cap.
         let mode_shapes_total = header
             .n_modes
@@ -238,11 +245,21 @@ impl PersistentlyCacheable for BucklingResultCache {
                      (corrupted or tampered cache entry?)",
                 )
             })?;
-        let mode_shapes_cap =
-            check_f64_vec_len("buckling.mode_shapes_total", mode_shapes_total)?;
-        let ps_displacement_cap =
-            check_f64_vec_len("buckling.ps_displacement", header.ps_displacement_len)?;
-        let ps_stress_cap = check_f64_vec_len("buckling.ps_stress", header.ps_stress_len)?;
+        let mode_shapes_cap = check_len(
+            "BucklingResultCache.mode_shapes_total",
+            mode_shapes_total,
+            MAX_F64_ELEMENTS,
+        )?;
+        let ps_displacement_cap = check_len(
+            "BucklingResultCache.ps_displacement",
+            header.ps_displacement_len,
+            MAX_F64_ELEMENTS,
+        )?;
+        let ps_stress_cap = check_len(
+            "BucklingResultCache.ps_stress",
+            header.ps_stress_len,
+            MAX_F64_ELEMENTS,
+        )?;
 
         // Decode slabs in order.
         let eigenvalues = read_f64_slab(&mut decoder, n_modes_cap)?;
@@ -332,8 +349,8 @@ impl PersistentlyCacheable for BucklingResultCache {
 /// Upper bound on the encoded diagnostics block, enforced on both sides by
 /// [`check_diagnostics_block_len`].
 ///
-/// On read it is the same discipline as [`check_f64_vec_len`] on the slab
-/// lengths: a corrupt or tampered length frame must be rejected as
+/// On read it is [`check_len`](reify_core::persistent_cache::check_len), as
+/// on the slab lengths: a corrupt or tampered length frame must be rejected as
 /// `InvalidData` (which `read_entry` turns into a clean miss) rather than
 /// driving an unbounded allocation. On write it refuses a block the reader
 /// would reject, before any byte is written, so such an entry is never
@@ -342,18 +359,14 @@ impl PersistentlyCacheable for BucklingResultCache {
 /// id, so the block size is data dependent; 1 MiB still holds ~130k ids.
 const MAX_DIAGNOSTICS_BLOCK_BYTES: u64 = 1 << 20;
 
-/// Reject a diagnostics block longer than [`MAX_DIAGNOSTICS_BLOCK_BYTES`].
-fn check_diagnostics_block_len(len: u64) -> io::Result<()> {
-    if len > MAX_DIAGNOSTICS_BLOCK_BYTES {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!(
-                "diagnostics block length {len} exceeds MAX_DIAGNOSTICS_BLOCK_BYTES \
-                 ({MAX_DIAGNOSTICS_BLOCK_BYTES})"
-            ),
-        ));
-    }
-    Ok(())
+/// Reject a diagnostics block longer than [`MAX_DIAGNOSTICS_BLOCK_BYTES`],
+/// returning its length as `usize`.
+fn check_diagnostics_block_len(len: u64) -> io::Result<usize> {
+    check_len(
+        "WithDiagnostics.diagnostics_block",
+        len,
+        MAX_DIAGNOSTICS_BLOCK_BYTES,
+    )
 }
 
 /// A persistable value paired with the diagnostics and structured detail its
@@ -366,8 +379,9 @@ fn check_diagnostics_block_len(len: u64) -> io::Result<()> {
 /// (SPOT) that covers `ElasticResult`, `BucklingResultCache`,
 /// `ShellExtractionResult` and any future persistable target by construction,
 /// instead of three copies of the same encode/decode. On the elastic side a
-/// per-record field is also blocked outright: `elastic_result_from_value` is
-/// pinned by a hash-identity contract, so diagnostics must not enter the
+/// per-record field is also blocked outright: the builder pair in
+/// `compute_targets/elastic_result.rs` (`build_elastic_result` /
+/// `elastic_result_from_value`) is pinned by a hash-identity contract, so diagnostics must not enter the
 /// `Value` — and that bridge has no diagnostics to populate a field with
 /// anyway, since they arrive separately from the trampoline.
 ///
@@ -452,9 +466,8 @@ impl<V: PersistentlyCacheable> PersistentlyCacheable for WithDiagnostics<V> {
     fn deserialize_from_reader(r: &mut impl Read) -> io::Result<Self> {
         let mut len_frame = [0u8; 8];
         r.read_exact(&mut len_frame)?;
-        let block_len = u64::from_le_bytes(len_frame);
-        check_diagnostics_block_len(block_len)?;
-        let mut block = vec![0u8; block_len as usize];
+        let block_len = check_diagnostics_block_len(u64::from_le_bytes(len_frame))?;
+        let mut block = vec![0u8; block_len];
         r.read_exact(&mut block)?;
         let (diagnostics, structured_detail) = diagnostics_wire::decode_block(&block)?;
         let value = V::deserialize_from_reader(r)?;

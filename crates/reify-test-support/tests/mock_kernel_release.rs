@@ -2,19 +2,14 @@
 //! the trait object: a released handle is refused by every call that names it,
 //! even where a success was seeded for it, and a second release is an error.
 
+mod mock_kernel_fixtures;
+
+use mock_kernel_fixtures::{box_op, unit_tet};
 use reify_ir::{
     ExportError, ExportFormat, GeometryError, GeometryHandleId, GeometryKernel, GeometryOp,
     GeometryQuery, QueryError, TessError, Value,
 };
 use reify_test_support::mocks::{CountingMockKernel, MockGeometryKernel};
-
-fn box_op() -> GeometryOp {
-    GeometryOp::Box {
-        size_x: Value::Real(1.0),
-        size_y: Value::Real(2.0),
-        size_z: Value::Real(3.0),
-    }
-}
 
 #[test]
 fn released_handle_is_refused_and_a_second_release_is_an_error() {
@@ -79,6 +74,40 @@ fn released_handle_is_refused_and_a_second_release_is_an_error() {
     assert!(
         matches!(control, Ok(Value::Real(v)) if v == 7.0),
         "the live handle still answers its seeded value; got {control:?}"
+    );
+}
+
+#[test]
+fn released_handle_is_refused_as_an_operand_and_by_every_other_handle_taking_path() {
+    let mut kernel: Box<dyn GeometryKernel> =
+        Box::new(MockGeometryKernel::new().with_volume_mesh_output(unit_tet()));
+    let released = kernel.execute(&box_op()).expect("mock execute").id;
+    let live = kernel.execute(&box_op()).expect("mock execute").id;
+    let first = kernel.release(released);
+    assert!(first.is_ok(), "releasing {released:?}: {first:?}");
+
+    let union = kernel.execute(&GeometryOp::Union {
+        left: released,
+        right: live,
+    });
+    assert!(
+        matches!(union, Err(GeometryError::InvalidReference(id)) if id == released),
+        "a released operand is refused; got {union:?}"
+    );
+    let compound = kernel.make_compound(&[released]);
+    assert!(
+        matches!(compound, Err(GeometryError::InvalidReference(id)) if id == released),
+        "make_compound refuses a released input; got {compound:?}"
+    );
+    let surfaced = kernel.realize_mesh_from_voxel(released, 0.0, false);
+    assert!(
+        matches!(surfaced, Err(GeometryError::InvalidReference(id)) if id == released),
+        "realize_mesh_from_voxel refuses a released handle; got {surfaced:?}"
+    );
+    let volume_mesh = kernel.volume_mesh(released);
+    assert!(
+        matches!(volume_mesh, Err(QueryError::InvalidHandle(id)) if id == released),
+        "volume_mesh refuses a released handle; got {volume_mesh:?}"
     );
 }
 

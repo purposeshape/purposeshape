@@ -52,24 +52,28 @@ use super::*;
 // name-only precheck — see the ladder arm below for why the call site needs it.
 use crate::builtin_registry::{registry_owns, registry_result_type};
 use crate::datum_projection::{
-    datum_projection_result_type, datum_projection_unavailable_hint, DatumProjectionResolution,
-    DATUM_PROJECTION_MEMBERS,
+    DatumProjectionResolution, datum_projection_result_type, datum_projection_unavailable_hint,
 };
 use crate::operator_typing::{
     MulDivRefusal, add_sub_dimensioned_complex_reject, flatten_comparison_chain,
-    format_dimension_mismatch_diagnostic, infer_binop_type, infer_mul_div_result,
-    is_comparison_op, is_equatable_kind, is_mul_div_gradualism_skip, is_orderable_scalar,
-    is_syntactic_zero_literal, modulo_operands_are_int, mul_div_result_or_placeholder,
-    resolve_binop, resolve_unop,
+    format_dimension_mismatch_diagnostic, infer_binop_type, infer_mul_div_result, is_comparison_op,
+    is_equatable_kind, is_gradual_operand, is_orderable_scalar, is_syntactic_zero_literal,
+    modulo_operands_are_int, mul_div_result_or_placeholder, resolve_binop, resolve_unop,
 };
 use crate::overload_resolution::{
     OverloadResolution, format_fn_signature, provided_prefix_admits_padding,
     resolve_function_overload, try_default_padding,
 };
 use crate::trajectory_signatures::trajectory_scalar_intrinsic_result_type;
+use crate::type_resolution::nameable_enums;
 use crate::type_unification::unify;
+use crate::units::{unit_resolve_error_to_diagnostic, unit_to_scalar};
 use crate::source_unit_paths::{self, NotAPath};
-use reify_core::overload::{slot_matches_wildcard_tier, type_carries_type_param};
+use reify_core::overload::{
+    slot_matches_exact_tier, slot_matches_wildcard_tier, type_carries_type_param,
+};
+use reify_ir::ReflectiveQueryKind;
+use reify_ir::datum_projection::DatumMember;
 
 /// Return a `CompiledExpr` poison literal (`Value::Undef, Type::Error`) for
 /// use at any producer site that emits a `Severity::Error` diagnostic.
@@ -1151,26 +1155,6 @@ fn resolve_cluster_inner_member(
 /// Also used by the general method-call path to infer result types for collection methods.
 const COLLECTION_AGGREGATION_MEMBERS: &[&str] = &["count", "sum", "keys", "values"];
 
-/// Reflective aggregation member names for purpose subjects.
-///
-/// When a purpose body accesses `subject.<name>` where `subject` has type
-/// `StructureRef(_)` and `<name>` is in this list, the compiler emits an empty
-/// `ListLiteral` with `result_type = Type::List(Box::new(Type::dimensionless_scalar()))`.
-///
-/// Semantics:
-/// - Compile-time only: runtime expansion of the list elements against the bound
-///   entity's actual params is deferred to a follow-up task.
-/// - The empty list means `forall p in subject.params: ...` evaluates vacuously
-///   true at eval time, which is safe and anti-cascade-consistent.
-/// - `Type::dimensionless_scalar()` element type is future-proof; a later task can refine to
-///   `List<ParamRef>` without changing call-site patterns.
-///
-/// Deferred names (documented in `crates/reify-mcp/src/tools/chunks/purposes.md`
-/// but not yet exercised by `examples/m5_purpose.ri`): `sub_entities`, `ports`,
-/// `constraints`. Add them here and to the activation-time expansion when ready.
-const PURPOSE_REFLECTIVE_AGGREGATION_MEMBERS: &[&str] =
-    &["params", "geometric_params", "material_params"];
-
 /// Structural-query accessor names on `self` in entity scope.
 ///
 /// When a structure body accesses `self.<name>` where `<name>` is in this list
@@ -1219,24 +1203,24 @@ pub(crate) fn extract_auto_free(expr: &reify_ast::Expr) -> Option<bool> {
     }
 }
 
-/// Map a determinacy-intrinsic name to its reflective member name.
+/// Map a determinacy-intrinsic name to the reflective query it desugars over.
 ///
-/// Returns the `PurposeReflectiveAggregation` member name for the two
+/// Returns the `PurposeReflectiveAggregation` query kind for the two
 /// compiler-sugar intrinsics (task-4197 α):
 ///
-/// - `"AllParamsDetermined"`   → `Some("params")`
-/// - `"AllGeometryDetermined"` → `Some("geometric_params")`
+/// - `"AllParamsDetermined"`   → `Some(ReflectiveQueryKind::Params)`
+/// - `"AllGeometryDetermined"` → `Some(ReflectiveQueryKind::GeometricParams)`
 /// - anything else             → `None`
 ///
-/// This is the **single source of truth** for the intrinsic→member mapping.
+/// This is the **single source of truth** for the intrinsic→query mapping.
 /// It is consulted by:
-/// 1. `traits.rs::desugar_determinacy_intrinsic` — valid desugar in purpose bodies.
+/// 1. `traits.rs::try_desugar_determinacy_intrinsic` — valid desugar in purpose bodies.
 /// 2. `expr.rs::compile_expr_guarded` FunctionCall arm — scope guard that fires
 ///    for any intrinsic call that reaches `compile_expr` without desugaring.
-pub(crate) fn determinacy_intrinsic_member(name: &str) -> Option<&'static str> {
+pub(crate) fn determinacy_intrinsic_query(name: &str) -> Option<ReflectiveQueryKind> {
     match name {
-        "AllParamsDetermined" => Some("params"),
-        "AllGeometryDetermined" => Some("geometric_params"),
+        "AllParamsDetermined" => Some(ReflectiveQueryKind::Params),
+        "AllGeometryDetermined" => Some(ReflectiveQueryKind::GeometricParams),
         _ => None,
     }
 }
@@ -1577,15 +1561,17 @@ pub(crate) fn compile_expr_guarded_with_expected(
 
 /// The enum `object` names when `object.member` is an enum access: the
 /// parser's own rule (an identifier naming a known enum, then `.V`), applied
-/// with the compile env's bound enum set. The parser knows only the enum names
-/// it was seeded with, so an imported enum's `E.V` arrives here as a member
-/// access (PRD resolution-unification D-9).
+/// with the compile env's [`nameable_enums`]. The parser knows only the enum
+/// names it was seeded with, so an imported enum's `E.V` arrives here as a
+/// member access (PRD resolution-unification D-9).
 fn enum_access_type_name<'e>(
     object: &'e reify_ast::Expr,
     enum_defs: &[reify_ir::EnumDef],
 ) -> Option<&'e str> {
     match &object.kind {
-        reify_ast::ExprKind::Ident(name) if enum_defs.iter().any(|e| e.name == *name) => Some(name),
+        reify_ast::ExprKind::Ident(name) if nameable_enums(enum_defs).any(|e| e.name == *name) => {
+            Some(name)
+        }
         _ => None,
     }
 }
@@ -1599,8 +1585,7 @@ fn compile_enum_access(
     enum_defs: &[reify_ir::EnumDef],
     diagnostics: &mut Vec<Diagnostic>,
 ) -> CompiledExpr {
-    // Look up the enum type in the registry
-    if let Some(enum_def) = enum_defs.iter().find(|e| e.name == type_name) {
+    if let Some(enum_def) = nameable_enums(enum_defs).find(|e| e.name == type_name) {
         if enum_def.contains_variant(variant) {
             CompiledExpr::literal(
                 Value::enum_unit(type_name, variant),
@@ -2295,7 +2280,7 @@ fn compile_expr_guarded_with_expected_inner(
                     // `infer_mul_div_result` a second time.
                     //
                     // Gradualism: skip (no poison, no diagnostic) when either operand
-                    // matches `operator_typing::is_mul_div_gradualism_skip` — mirrors the
+                    // matches `operator_typing::is_gradual_operand` — mirrors the
                     // Cmp/logical guards' Error/TypeParam skip (PRD decision 3 / §8 row 8),
                     // extended to also defer on `Projection`/`ScalarParam` operands. See
                     // that predicate's doc for the full per-variant rationale, including
@@ -2316,8 +2301,8 @@ fn compile_expr_guarded_with_expected_inner(
                     // `E_DIMENSION_EXPONENT_OVERFLOW`; no operand of that pairing is a
                     // gradualism skip, since only concrete dimensions can overflow.
                     if let Some(Err(MulDivRefusal::OperandKinds)) = &mul_div_inferred
-                        && !is_mul_div_gradualism_skip(&compiled_left.result_type)
-                        && !is_mul_div_gradualism_skip(&compiled_right.result_type)
+                        && !is_gradual_operand(&compiled_left.result_type)
+                        && !is_gradual_operand(&compiled_right.result_type)
                     {
                         result_type = poison_arith_operand_kind(
                             diagnostics,
@@ -2522,7 +2507,7 @@ fn compile_expr_guarded_with_expected_inner(
             // (e.g. inside a structure or function body).  Emit
             // `E_DETERMINACY_INTRINSIC_SCOPE` and return a non-cascading poison
             // literal; do NOT fall through to overload resolution (invariant A3).
-            if determinacy_intrinsic_member(name).is_some() {
+            if determinacy_intrinsic_query(name).is_some() {
                 return make_poison_literal(
                     diagnostics,
                     Diagnostic::error(format!(
@@ -3254,8 +3239,8 @@ fn compile_expr_guarded_with_expected_inner(
                         });
                         if !is_settable_member {
                             diagnostics.push(
-                                crate::conformance::diag_at(
-                                    crate::conformance::CTOR_FIELD_CONFORMANCE_SEVERITY,
+                                crate::conformance::walk_ctx::diag_at(
+                                    crate::conformance::walk_ctx::CTOR_FIELD_CONFORMANCE_SEVERITY,
                                     format!(
                                         "E_CTOR_UNKNOWN_FIELD: unknown named argument '{}' \
                                          in call to '{}'; '{}' has no parameter with that name",
@@ -3329,8 +3314,8 @@ fn compile_expr_guarded_with_expected_inner(
                         "arguments"
                     };
                     diagnostics.push(
-                        crate::conformance::diag_at(
-                            crate::conformance::CTOR_FIELD_CONFORMANCE_SEVERITY,
+                        crate::conformance::walk_ctx::diag_at(
+                            crate::conformance::walk_ctx::CTOR_FIELD_CONFORMANCE_SEVERITY,
                             format!(
                                 "E_CTOR_ARITY: {}() expects at most {} {}, got {}",
                                 name,
@@ -3502,7 +3487,7 @@ fn compile_expr_guarded_with_expected_inner(
                     // task 4581 / esc-4120-17: BT1↔BT6 code uniformity. When the
                     // no-match is specifically a wrong-kind Selector→Selector param
                     // mismatch, tag with SelectorKindMismatch so both the composition
-                    // path (BT1, units.rs) and the param-binding path (BT6) carry the
+                    // path (BT1, builtin_families.rs) and the param-binding path (BT6) carry the
                     // same DiagnosticCode. Message and label are unchanged.
                     //
                     // task 5476 (PRD placeholder-type-eradication-ratchet §3.3 /
@@ -3708,6 +3693,12 @@ fn compile_expr_guarded_with_expected_inner(
                         expr.span,
                         diagnostics,
                     );
+                    math_signatures::check_min_max_arg_types(
+                        name,
+                        &compiled_args,
+                        expr.span,
+                        diagnostics,
+                    );
                     direction_operators::check_math_direction_operands(
                         name,
                         &compiled_args,
@@ -3819,13 +3810,7 @@ fn compile_expr_guarded_with_expected_inner(
                         // geo_equiv / angle / curvature / normal: the GHR-α /
                         // PRD §1 Phase-1 geometry-query family (task 3603).
                         //
-                        // curvature overload (task 4315): when the first
-                        // compiled arg is an inline `faces(...)[i]` form,
-                        // geometry_query_arg_aware_result_type returns
-                        // Some(Matrix{2,2,Curvature}); for a curve arg,
-                        // let-bound arg, or no arg it returns None and the
-                        // .or_else falls through to the default Scalar<Curvature>
-                        // below. All other names return None unconditionally.
+                        // curvature's Surface overload: see geometry_query_arg_aware_result_type.
                         //
                         // The per-name default table comes from
                         // `geometry_query_result_type`, which is the frozen
@@ -3868,8 +3853,9 @@ fn compile_expr_guarded_with_expected_inner(
                         // `measure_gdt_conformance` pass keys on an explicit
                         // `actual` binding, never this default — so the
                         // INVALID-handle sentinel is inert. Pinned disjoint from
-                        // the sibling families by the units.rs marker tests, so
-                        // this arm's position in the ladder is unobservable.
+                        // the sibling families by
+                        // `unresolved_function::tests::builtin_name_families_are_pairwise_disjoint`,
+                        // so this arm's position in the ladder is unobservable.
                         tolerancing_marker_result_type(name)
                             .expect("is_tolerancing_marker implies result type")
                     } else if is_geometry_function(name) {
@@ -3978,7 +3964,7 @@ fn compile_expr_guarded_with_expected_inner(
                         // variant with a best-effort `n` when the shape is not
                         // statically determinable. Both slices are pinned disjoint
                         // from the geometry/dynamics families AND from each other
-                        // (units.rs `builtin_name_families_are_pairwise_disjoint`),
+                        // (unresolved_function.rs `builtin_name_families_are_pairwise_disjoint`),
                         // so this arm's position in the ladder is unobservable.
                         // NOTE: `determinant(AffineMap)` → Real is served by the
                         // earlier `affine_map_algebra_result_type` arm above, so
@@ -4010,7 +3996,7 @@ fn compile_expr_guarded_with_expected_inner(
                         // strictly more correct.)
                         //
                         // The family is pinned disjoint from all sibling
-                        // families by the units.rs disjointness test, so this
+                        // families by the unresolved_function.rs disjointness test, so this
                         // arm's position in the ladder is unobservable.
                         joint_ctor_result_type(name, &compiled_args)
                     } else if is_flexure_typed_fn(name) {
@@ -4046,7 +4032,7 @@ fn compile_expr_guarded_with_expected_inner(
                         // exist.
                         //
                         // The family is pinned disjoint from all sibling families
-                        // by the units.rs disjointness test, so this arm's
+                        // by the unresolved_function.rs disjointness test, so this arm's
                         // position in the ladder is unobservable. The one hard
                         // requirement is that it precede the first-arg fallback.
                         flexure_joint_type()
@@ -4076,7 +4062,7 @@ fn compile_expr_guarded_with_expected_inner(
                         // nothing (PRD §7.3(6)).
                         //
                         // Folding parse into the analysis POSITION is
-                        // unobservable: `units.rs`'s
+                        // unobservable: `unresolved_function.rs`'s
                         // `builtin_name_families_are_pairwise_disjoint`
                         // pins every row name absent from every legacy sibling
                         // family slice, so at most one arm can ever claim a
@@ -4131,7 +4117,7 @@ fn compile_expr_guarded_with_expected_inner(
                         // on — so the `expect` is infallible here.
                         // The family is pinned disjoint from all sibling families
                         // by `builtin_name_families_are_pairwise_disjoint`
-                        // in `units.rs`, so arm position is unobservable.
+                        // in `unresolved_function.rs`, so arm position is unobservable.
                         fea_envelope_result_type(name).expect(
                             "is_fea_envelope_query guarantees fea_envelope_result_type is Some",
                         )
@@ -4161,16 +4147,18 @@ fn compile_expr_guarded_with_expected_inner(
                         // laplacian lives in `reify-expr`; fn_field/from_samples/
                         // restrict/compose arrive in tasks β/γ/δ.  The FIELD_OP
                         // family is pinned disjoint from all sibling families
-                        // (units.rs `builtin_name_families_are_pairwise_disjoint`),
+                        // (unresolved_function.rs `builtin_name_families_are_pairwise_disjoint`),
                         // so this arm's position in the ladder is unobservable.
                         t
                     } else if is_orientation_typed_fn(name) {
                         // Orientation / transform / frame constructor family
-                        // (task 5344) — 18 names, each with a FIXED nominal
+                        // (task 5344) — each name has a FIXED nominal
                         // result type. Eval dispatch is name-based in
                         // reify_stdlib (orientation::eval_orientation for
                         // orient_*, geometry::eval_geometry for the
-                        // frame/transform names); the call STAYS a FunctionCall.
+                        // frame/transform names, and
+                        // axis_line_rotation::eval_axis_line_rotation for
+                        // rotation_about / c2_about); the call STAYS a FunctionCall.
                         //
                         // Set the cell type up-front. This REPLACES the wrong
                         // first-arg fallback below, which mistyped every call
@@ -4193,7 +4181,7 @@ fn compile_expr_guarded_with_expected_inner(
                         // the frame_at exclusion; the two traps) are documented
                         // ONCE, on ORIENTATION_TYPED_FN_NAMES. The family is
                         // pinned disjoint from all sibling families by the
-                        // units.rs disjointness test, so this arm's position in
+                        // unresolved_function.rs disjointness test, so this arm's position in
                         // the ladder is unobservable.
                         orientation_typed_fn_result_type(name)
                     } else if is_orientation_decomposer_fn(name) {
@@ -4275,7 +4263,7 @@ fn compile_expr_guarded_with_expected_inner(
                         //
                         // Emitting here rather than inside the three resolvers
                         // keeps them pure `Option`-returning functions with no
-                        // `&mut Vec<Diagnostic>` threaded through `units.rs` and
+                        // `&mut Vec<Diagnostic>` threaded through `builtin_families.rs` and
                         // `list_helpers.rs`.
                         let arg_shape_expected =
                             crate::unresolved_function::arg_shape_expectation(name);
@@ -4595,11 +4583,12 @@ fn compile_expr_guarded_with_expected_inner(
                             // an otherwise-unresolved member naming an intrinsic
                             // self-datum (origin/frame/x/y/z/xy_plane/yz_plane/
                             // zx_plane) projects the structure's own identity frame.
-                            // Resolve the codomain via the η projection-table
-                            // StructureRef arm and lower to the SAME `MethodCall`
-                            // node shape β uses (receiver = the `__self`
-                            // StructureRef ref, method = member, no args) so
-                            // reify-eval's self-datum projection path dispatches it.
+                            // Resolve the codomain via the datum-projection
+                            // table's `ReceiverKind::StructureAnchor` rows and
+                            // lower to the SAME `MethodCall` node shape β uses
+                            // (receiver = the `__self` StructureRef ref, method =
+                            // member, no args) so reify-eval's self-datum
+                            // projection path dispatches it.
                             // Placed alongside STRUCTURAL_QUERY_ACCESSORS (the
                             // sibling built-in-on-self surface), before it — the two
                             // name sets are disjoint, so order is unobservable.
@@ -6659,9 +6648,9 @@ fn compile_expr_guarded_with_expected_inner(
                                     })
                         })
                         .collect();
-                    // Tiebreak: prefer candidates with ALL exact matches (no
-                    // wildcard relaxation), mirroring `resolve_function_overload`'s
-                    // exact-match tiebreak.
+                    // Tiebreak: prefer candidates with ALL exact matches (tier 1,
+                    // `slot_matches_exact_tier`), mirroring
+                    // `resolve_function_overload`'s exact-match tiebreak.
                     let exact: Vec<&AssocFnDispatchCandidate> = matches
                         .iter()
                         .copied()
@@ -6670,7 +6659,9 @@ fn compile_expr_guarded_with_expected_inner(
                                 .params
                                 .iter()
                                 .zip(arg_types.iter())
-                                .all(|(param_ty, arg_ty)| param_ty == arg_ty)
+                                .all(|(param, arg)| {
+                                    slot_matches_exact_tier(param, arg, c.is_generic())
+                                })
                         })
                         .collect();
                     let resolved = if exact.is_empty() { matches } else { exact };
@@ -7436,21 +7427,17 @@ fn member_access_on_structure_like(
         && !scope.is_entity_scope
         && let Some(param_root) = scope.purpose_param_root(&id.member)
     {
-        if PURPOSE_REFLECTIVE_AGGREGATION_MEMBERS.contains(&member) {
+        if let Some(query_kind) = ReflectiveQueryKind::from_member_name(member) {
             // Reflective-aggregation placeholder (task-2289).
             //
             // Emits the marker variant `PurposeReflectiveAggregation`,
             // which `Engine::activate_purpose` (in
             // `crates/reify-eval/src/engine_purposes.rs`) walks and
             // replaces with a populated `ListLiteral` of `ValueRef`s
-            // built from `CompiledPurpose.resolved_queries`. For the
-            // currently-resolved `params` query that yields the bound
-            // entity's param cells, flipping `forall p in
-            // subject.params: determined(p)` from a vacuous-true
-            // result to a real check. For `geometric_params`/
-            // `material_params` the activation walk currently emits an
-            // empty list (no resolved query — task-1904 follow-up
-            // territory), preserving today's vacuous-true behaviour.
+            // built from `CompiledPurpose.resolved_queries`. Each
+            // reflective query yields the bound entity's admitted cells,
+            // flipping `forall p in subject.params: determined(p)` from
+            // a vacuous-true result to a real check.
             //
             // The compile-time placeholder element type stays
             // `List<Real>`; activation refines each element's
@@ -7461,7 +7448,7 @@ fn member_access_on_structure_like(
             // `crates/reify-eval/tests/purpose_activation.rs`.
             return CompiledExpr::purpose_reflective_aggregation(
                 id.member.clone(),
-                member.to_string(),
+                query_kind,
                 Type::List(Box::new(Type::dimensionless_scalar())),
             );
         } else {
@@ -7646,17 +7633,18 @@ fn member_access_on_structure_like(
         // (`a.frame`, `a.origin`, `a.xy_plane`, …): origin/frame/x/y/z/
         // *_plane are NOT declared members of the sub's structure, but
         // every `StructureRef` carries the intrinsic identity-frame datums
-        // (the datum_projection `StructureRef` arm, η step-6). Resolve the
-        // codomain via that table and lower to the SAME cross-sub datum-
-        // access shape a declared member uses below (`IndexAccess { ValueRef
-        // (sub), Literal(String(member)) }`) — the node `reify-eval`'s
+        // (the datum-projection table's `ReceiverKind::StructureAnchor`
+        // rows, whose `SelfDatum` binding evaluates only `self.<datum>`).
+        // Resolve the codomain via those rows and lower to the SAME cross-sub
+        // datum-access shape a declared member uses below (`IndexAccess {
+        // ValueRef(sub), Literal(String(member)) }`) — the node `reify-eval`'s
         // `decode_operand` decodes as a sub datum and the relate-solve
         // grounds/places against (e.g. `ground(a)` → `fasten(a.frame,
         // self.frame)`). Placed BEFORE the "no member" poison so an
         // intrinsic datum is accepted; a user-declared member of the same
         // name still shadows (`member_known` is true → this is skipped and
-        // the declared-member path runs). TraitObject receivers do not
-        // match the `StructureRef` arm → `Unavailable` → unchanged.
+        // the declared-member path runs). TraitObject receivers have no
+        // `StructureAnchor` rows → `Unavailable` → unchanged.
         if !member_known
             && let DatumProjectionResolution::Resolved(datum_type) =
                 datum_projection_result_type(&compiled_obj.result_type, member)
@@ -7848,7 +7836,7 @@ fn member_access_on_type_param(
 /// Factored out of `member_access_on_datum` and `member_access_on_feature`
 /// (reviewer amendment, code_reuse_duplication): both callers guard entry
 /// with their own distinct receiver-kind condition
-/// (`DATUM_PROJECTION_MEMBERS.contains` for a datum receiver;
+/// (`DatumMember::from_name(member).is_some()` for a datum receiver;
 /// `!COLLECTION_AGGREGATION_MEMBERS.contains` for a feature receiver) but,
 /// once inside, resolved the projection via a byte-identical
 /// `match datum_projection_result_type(...)` — the pre-ε1-step-4 code shared
@@ -7879,7 +7867,7 @@ fn resolve_datum_projection_or_poison(
             if let Some(hint) =
                 datum_projection_unavailable_hint(&compiled_obj.result_type, member)
             {
-                message.push_str(&format!("; use {hint}"));
+                message.push_str(&format!("; use .{}", hint.as_str()));
             }
             make_poison_literal(
                 diagnostics,
@@ -7930,10 +7918,10 @@ fn member_access_on_datum(
     // `<datum>.<member>` where the receiver is a datum type
     // (Axis/Plane/Frame/Direction) — or a `Point`, which has no datum
     // projections — and `<member>` is a recognized datum-projection
-    // member name (`DATUM_PROJECTION_MEMBERS`). Consults the projection
-    // table (`datum_projection.rs`, the single source of truth) to
-    // type-check and lower the projection per the "implicit projection
-    // iff unique" rule.
+    // member name (a `DatumMember`). Consults the projection table
+    // (`reify_ir::datum_projection`, the single source of truth, through
+    // `datum_projection.rs`'s typing view) to type-check and lower the
+    // projection per the "implicit projection iff unique" rule.
     //
     // Placement: AFTER the StructureRef/TraitObject field-projection
     // branch above (a datum is neither) and BEFORE the collection-
@@ -7947,7 +7935,7 @@ fn member_access_on_datum(
     // becomes a `MethodCall` (method = projection name, no args); eval
     // dispatches the datum-projection method names on datum Values
     // (the projection member names are disjoint from count/sum/keys/values).
-    if DATUM_PROJECTION_MEMBERS.contains(&member) {
+    if DatumMember::from_name(member).is_some() {
         return resolve_datum_projection_or_poison(compiled_obj, member, span, diagnostics);
     }
     member_access_aggregation_or_unsupported(compiled_obj, member, span, diagnostics)
@@ -7969,7 +7957,7 @@ fn member_access_on_feature(
     // datum their trait bundle carries (`feature.axis : Axis`,
     // `.plane : Plane`, `.point : Point3<Length>`, `.dir : Direction`;
     // design §2.2). Whereas a β *datum* receiver only enters here for a
-    // recognized projection member (`DATUM_PROJECTION_MEMBERS`), a feature
+    // recognized projection member (a `DatumMember`), a feature
     // receiver enters for *any* non-aggregation member: a geometry/selector
     // has no other member-access semantics, so every such `.member` is a
     // feature→datum projection attempt and an unrecognized one
@@ -9161,7 +9149,7 @@ pub structure Rack {
     }
 
     /// RBD-β (task 3829, step-9). `body_mass_props` is a **name-recognised
-    /// compiler builtin** (registered in `units.rs` `DYNAMICS_QUERY_NAMES`),
+    /// compiler builtin** (registered in `builtin_families.rs` `DYNAMICS_QUERY_NAMES`),
     /// NOT a `pub fn`. With an empty template + function registry it must lower
     /// to a stdlib `FunctionCall` whose `result_type` is
     /// `StructureRef("MassProperties")` — set up-front by the `is_dynamics_query`
@@ -10322,7 +10310,7 @@ structure S {
     /// `scalar_param_order_comparison_in_generic_fn_is_accepted` (the Cmp
     /// guard's sibling regression for the same `std.fields::threshold<D, Q:
     /// Dimension>`-shaped body), but for the Mul/Div guard's own
-    /// `is_mul_div_gradualism_skip` check, which was previously exercised only
+    /// `is_gradual_operand` check, which was previously exercised only
     /// at the `infer_mul_div_result`/`mul_div_result_or_placeholder` unit
     /// level, never through the actual guard in `compile_binop`.
     #[test]
@@ -10517,10 +10505,10 @@ structure S {
     }
 
     /// (c) A datum receiver (`Axis`) accessed with a member that is neither a
-    /// recognized datum-projection member (`DATUM_PROJECTION_MEMBERS`) nor a
+    /// recognized datum-projection member (a `DatumMember`) nor a
     /// collection-aggregation member must fall through PAST the datum-
     /// projection arm entirely — that arm only fires for a RECOGNIZED member
-    /// (guard: `receiver_is_datum && DATUM_PROJECTION_MEMBERS.contains(...)`)
+    /// (guard: `DatumMember::from_name(member).is_some()`)
     /// — to the generic poison tail, NOT `DatumProjectionUnavailable` (that
     /// code is reserved for a recognized-but-inapplicable projection, e.g.
     /// `point.dir`). Proves the datum fall-through residual routes to the
@@ -10878,7 +10866,7 @@ structure def Probe { let x = takes_marker(5mm) }
     /// `Selector(Face)`. Same arity, non-generic, every other param equal — the
     /// exact shape `is_selector_kind_mismatch_nomatch` looks for. This pins the
     /// task 4581 / esc-4120-17 BT1↔BT6 code-uniformity contract, which is what
-    /// makes the composition path (`units.rs`) and this param-binding path report
+    /// makes the composition path (`builtin_families.rs`) and this param-binding path report
     /// one code. GREEN before #5476 and must stay GREEN after.
     #[test]
     fn selector_kind_mismatch_nomatch_keeps_its_own_code() {

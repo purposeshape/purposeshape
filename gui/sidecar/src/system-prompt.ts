@@ -11,7 +11,7 @@ function debugTool(name: string): string {
 }
 
 interface AdvertisedTool {
-  /** The bare tool_defs() name in gui/src-tauri/src/debug_server.rs. */
+  /** The bare tool_defs() name in gui/src-tauri/src/debug_protocol.rs. */
   readonly name: string;
   readonly summary: string;
 }

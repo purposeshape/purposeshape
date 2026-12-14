@@ -16,7 +16,7 @@
 //! keystroke. Hence two tiers:
 //!
 //! * **Per-call — [`spawn_on_large_stack`].** For work that does not go through
-//!   a lane: `debug_server::run_on_engine`'s engine closures, which still bypass
+//!   a lane: `debug_protocol::run_on_engine`'s engine closures, which still bypass
 //!   the evaluation queue (routing them through it is owned by #8954), and a
 //!   job that [`post`] or [`dispatch_async`] got back from a dead lane.
 //!   [`run_on_large_stack`] is its awaitable form, for compiler work that
@@ -511,13 +511,13 @@ pub(crate) static ENGINE_LANE: Lane = Lane::new(WORKER_THREAD_NAME);
 /// The ORDERED LSP lane: the state-mutating and lifecycle methods, plus any
 /// method `InProcessLsp::handle_request` does not recognise. Size 1 is a
 /// correctness requirement; see [`Lane`]'s ORDERING. Which methods is
-/// [`crate::lsp_bridge::lane_for_method`]'s to say.
+/// `reify_lsp::lsp_method::LspMethod::concurrency`'s to say.
 pub(crate) static LSP_LANE: Lane = Lane::new(LSP_WORKER_THREAD_NAME);
 
 /// The LSP QUERY POOL: the read-only query methods, on [`LSP_POOL_SIZE`]
 /// consumers. They may run concurrently because every one is read-only against
-/// server-side state. Which methods is [`crate::lsp_bridge::lane_for_method`]'s
-/// to say.
+/// server-side state. Which methods is
+/// `reify_lsp::lsp_method::LspMethod::concurrency`'s to say.
 pub(crate) static LSP_POOL: Lane = Lane::pool(LSP_POOL_THREAD_PREFIX, LSP_POOL_SIZE);
 
 /// Queue `job` on the persistent ENGINE lane WITHOUT waiting for it, so the

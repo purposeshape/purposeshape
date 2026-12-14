@@ -25,6 +25,18 @@ import adoption_ratchet as ar  # noqa: E402
 DISCOVERY_ROW = "inline-discovery-loop"
 RAW_CAPTURE_ROW = "raw-print-plan-capture"
 UNPIPED_CAPTURE_ROW = "unpiped-print-plan-capture"
+KERNEL_DOUBLE_EVAL_ROW = "bespoke-kernel-double-eval"
+KERNEL_DOUBLE_GEOMETRY_ROW = "bespoke-kernel-double-geometry"
+KERNEL_DOUBLE_MESH_MORPH_ROW = "bespoke-kernel-double-mesh-morph"
+EOF_TRASH_GUARD_ROW = "eof-trash-guard-call"
+SEED_BASE_MKTEMP_ROW = "seed-base-mktemp"
+Q_HOLDER_COPY_ROW = "q-holder-copy"
+# The crate each bespoke-kernel-double row scans.
+KERNEL_DOUBLE_ROW_CRATES = {
+    KERNEL_DOUBLE_EVAL_ROW: "reify-eval",
+    KERNEL_DOUBLE_GEOMETRY_ROW: "reify-geometry",
+    KERNEL_DOUBLE_MESH_MORPH_ROW: "reify-mesh-morph",
+}
 
 
 def parse(text):
@@ -335,6 +347,104 @@ class RealManifest(TempRoot):
         (result,) = ar.evaluate((row,), self.root)
         self.assertEqual(result.count, 2)
         self.assertEqual(result.violation is not None, row.ceiling < 2)
+
+    def kernel_double_rows(self):
+        return {pattern_id: self.real_row(pattern_id) for pattern_id in KERNEL_DOUBLE_ROW_CRATES}
+
+    def test_eof_trash_guard_row_holds_every_infra_shell_file_at_zero(self):
+        row = self.real_row(EOF_TRASH_GUARD_ROW)
+        self.assertEqual(row.path_glob, "tests/infra/*.sh")
+        self.assertEqual(row.ceiling, 0)
+
+    def test_eof_trash_guard_row_matches_every_hand_placed_shape(self):
+        pattern = self.real_row(EOF_TRASH_GUARD_ROW).pattern
+        for shape in ("    assert_no_shared_trash_litter",
+                      "    assert_shared_trash_litter_detector_live",
+                      'assert "TRASH2: x" assert_no_shared_trash_litter'):
+            with self.subTest(shape):
+                self.assertIsNotNone(pattern.search(shape))
+
+    def test_eof_trash_guard_row_ignores_definitions_registrations_and_captures(self):
+        pattern = self.real_row(EOF_TRASH_GUARD_ROW).pattern
+        for shape in ("assert_no_shared_trash_litter() {",
+                      "    test_register_finalizer assert_no_shared_trash_litter",
+                      '    _assert_no_shared_trash_litter "$_SHARED_TRASH_DIR" "$R8_SNAP" "$R8_STEM"',
+                      '_out_clean="$(assert_no_shared_trash_litter 2>&1)"; _rc_clean=$?'):
+            with self.subTest(shape):
+                self.assertIsNone(pattern.search(shape))
+
+    def test_seed_base_mktemp_row_holds_every_infra_shell_file_at_zero(self):
+        row = self.real_row(SEED_BASE_MKTEMP_ROW)
+        self.assertEqual(row.path_glob, "tests/infra/*.sh")
+        self.assertEqual(row.ceiling, 0)
+
+    def test_seed_base_mktemp_row_matches_every_historical_base_parent(self):
+        pattern = self.real_row(SEED_BASE_MKTEMP_ROW).pattern
+        for shape in ('B_BASE_PARENT="$(mktemp -d /tmp/test-seed-B-parent-XXXXXX)"',
+                      'J5_PARENT="$(mktemp -d /tmp/test-seed-J5-parent-XXXXXX)"',
+                      'SOAK_BASE_PARENT="$(mktemp -d /tmp/test-seed-lock-soak-base-XXXXXX)"'):
+            with self.subTest(shape):
+                self.assertIsNotNone(pattern.search(shape))
+
+    def test_seed_base_mktemp_row_ignores_the_constructor_and_other_mktemps(self):
+        pattern = self.real_row(SEED_BASE_MKTEMP_ROW).pattern
+        for shape in ('R2_BASE_PARENT="$(_make_base R2)"',
+                      'STUB_DIR="$(mktemp -d /tmp/test-seed-warm-lane-stub-XXXXXX)"'):
+            with self.subTest(shape):
+                self.assertIsNone(pattern.search(shape))
+
+    def test_q_holder_copy_row_holds_every_infra_shell_file_at_zero(self):
+        row = self.real_row(Q_HOLDER_COPY_ROW)
+        self.assertEqual(row.path_glob, "tests/infra/*.sh")
+        self.assertEqual(row.ceiling, 0)
+
+    def test_q_holder_copy_row_matches_the_historical_hand_copy(self):
+        pattern = self.real_row(Q_HOLDER_COPY_ROW).pattern
+        self.assertIsNotNone(pattern.search(
+            '( flock -x 9 && touch "$Q_READY1" && sleep 300 ) 9>"$Q_LOCK1" &'))
+
+    def test_q_holder_copy_row_ignores_the_helpers_own_holder(self):
+        pattern = self.real_row(Q_HOLDER_COPY_ROW).pattern
+        self.assertIsNone(pattern.search(
+            '    ( flock -x 9 && touch "$ready" && sleep 300 ) 9>"$lock" &'))
+
+    def test_kernel_double_rows_scan_one_crate_each_with_one_ere(self):
+        rows = self.kernel_double_rows()
+        for pattern_id, crate in KERNEL_DOUBLE_ROW_CRATES.items():
+            with self.subTest(pattern_id):
+                self.assertEqual(rows[pattern_id].path_glob, f"crates/{crate}/**/*.rs")
+        self.assertEqual(len({row.pattern.pattern for row in rows.values()}), 1)
+
+    def test_kernel_double_ere_matches_every_impl_shape(self):
+        pattern = self.real_row(KERNEL_DOUBLE_EVAL_ROW).pattern
+        for shape in ("impl GeometryKernel for Foo {",
+                      "    impl reify_ir::GeometryKernel for ExportRecordingKernel {",
+                      "impl<H: KernelAttributeHook> GeometryKernel for HookKernel<H> {",
+                      "impl<K: GeometryKernel + ?Sized> GeometryKernel for ObservingKernel<K> {"):
+            with self.subTest(shape):
+                self.assertIsNotNone(pattern.search(shape))
+
+    def test_kernel_double_ere_ignores_comments_other_traits_and_trait_objects(self):
+        pattern = self.real_row(KERNEL_DOUBLE_EVAL_ROW).pattern
+        for shape in ("// impl GeometryKernel for Foo {",
+                      "impl KernelAttributeHook for Foo {",
+                      "fn make() -> Box<dyn GeometryKernel> {",
+                      "let k: &dyn GeometryKernel = &kernel;"):
+            with self.subTest(shape):
+                self.assertIsNone(pattern.search(shape))
+
+    def test_adding_a_kernel_double_raises_its_crates_count(self):
+        for pattern_id, row in self.kernel_double_rows().items():
+            with self.subTest(pattern_id):
+                rel = f"crates/{KERNEL_DOUBLE_ROW_CRATES[pattern_id]}/src/lib.rs"
+                target = self.root / rel
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(REPO_ROOT / rel, target)
+                (before,) = ar.evaluate((row,), self.root)
+                with target.open("a") as fh:
+                    fh.write("impl GeometryKernel for Extra {\n")
+                (after,) = ar.evaluate((row,), self.root)
+                self.assertEqual(after.count, before.count + 1)
 
 
 class LiveTree(unittest.TestCase):

@@ -11,15 +11,14 @@
 //! the same way, so that a read of a `let` a sub's braces declare, from
 //! outside them, is reported as that (PRD D10(f)).
 //!
-//! The rule sees only what the walk types. A match arm's binder has no type
-//! here, so a read through it stands at nothing and is taken as written; and
-//! a member with no unit, one in an else branch or a match arm say, is not
-//! walked at all. A read of a private `let` along either path is therefore not
-//! reported yet: it is once the binder is typed, or the member has a unit,
-//! since both reach [`typed`]. A guarded member has its units, so its reads
-//! are walked.
+//! The rule sees only what the walk types: a member's units, wherever it is
+//! written, under a guard, in an else branch or in a match arm alike. A
+//! member with no unit, one the braces it is written in reject say, is not
+//! walked at all, so a read of a private `let` there is not reported. A
+//! member read the unit's tree keeps, of a value no place holds, is no
+//! reference; `crate::value_member_reads` checks it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use reify_compiler::{
     LocalReference, MissingMember, ReferenceRead as WrittenRead, ReferenceRoot as WrittenRoot,
@@ -29,7 +28,6 @@ use reify_core::{
     DefinitionName, Diagnostic, DiagnosticCode, DiagnosticLabel, ModuleName, PathElement, PathKey,
     PathName, PathStep, SourceSpan, Type, ValueCellId,
 };
-use reify_ir::{CompiledExpr, CompiledExprKind};
 
 use crate::module_context::identifier;
 
@@ -84,11 +82,12 @@ pub enum ReferenceRoot {
     Instance,
     /// The instance whose text wrote the sub's braces the unit is written in.
     Writer,
-    /// A binder of the unit's own expression.
-    Binder(ValueCellId),
     /// The element a forall block ranges over, which the block's variable
     /// names in its constraint's unit.
     Element,
+    /// The subject of this name of the purpose the unit is written in: the
+    /// place an application of the purpose binds it to.
+    Subject(PathName),
 }
 
 /// What a reference reads at the end of its steps.
@@ -119,10 +118,11 @@ pub(crate) enum Standing {
     Instance(DefinitionName),
     /// A collection of the definition's instances.
     Collection(DefinitionName),
-    /// A value of the definition: a cell holding a structure value, or a
-    /// binder bound to one.
+    /// A value of the definition: a cell holding a structure value.
     Value(DefinitionName),
-    /// A list of values of the definition.
+    /// A list of values of the definition: a cell holding a list, a set or
+    /// a keyed map of structure values. No step is taken into it: an
+    /// element of it is no place, and is read by the unit's tree.
     Values(DefinitionName),
     /// What the walk does not see into: a port, geometry, a cell typed by a
     /// trait or a type parameter, a cluster with several arms, anything
@@ -166,6 +166,10 @@ pub(crate) struct Roots<'r> {
     /// What a forall block's variable names, in the unit of the block's
     /// constraint.
     pub(crate) element: Option<&'r ElementOf>,
+    /// The definition of each subject, by its name, of the purpose the unit
+    /// is written in that a definition types; one typed `Structure` or a
+    /// trait is not here, and stands at what the walk does not see into.
+    pub(crate) subjects: &'r BTreeMap<String, DefinitionName>,
 }
 
 /// What a forall block's variable names.
@@ -179,10 +183,13 @@ pub(crate) enum ElementOf {
 }
 
 /// Where a unit's reads that it may not make are reported: the unit, in
-/// words, and its expression.
+/// words, and its expression; or, for a read a purpose's application makes
+/// through a subject (PRD 12.5), the application in words and its line,
+/// with the purpose's expression that reads as `read_in`.
 pub(crate) struct ForbiddenReads<'d> {
     pub(crate) reader: String,
     pub(crate) span: SourceSpan,
+    pub(crate) read_in: Option<SourceSpan>,
     pub(crate) diagnostics: &'d mut Vec<Diagnostic>,
 }
 
@@ -201,55 +208,57 @@ impl ForbiddenReads<'_> {
         );
     }
 
-    fn private_let(&mut self, name: &str, definition: &DefinitionName) {
-        self.diagnostics.push(
-            Diagnostic::error(format!(
-                "{} reads `{name}`, a `let` of `{}` that is not `pub`",
-                self.reader,
-                definition.name().as_str()
-            ))
-            .with_code(DiagnosticCode::PrivateLetReadFromAnotherDefinition)
-            .with_label(DiagnosticLabel::new(self.span, "this expression")),
-        );
+    /// A read of `definition`'s `let` `name`, which is not `pub`.
+    pub(crate) fn private_let(&mut self, name: &str, definition: &DefinitionName) {
+        let report = Diagnostic::error(format!(
+            "{} reads `{name}`, a `let` of `{}` that is not `pub`",
+            self.reader,
+            definition.name().as_str()
+        ))
+        .with_code(DiagnosticCode::PrivateLetReadFromAnotherDefinition);
+        let report = match self.read_in {
+            None => report.with_label(DiagnosticLabel::new(self.span, "this expression")),
+            Some(read_in) => report
+                .with_label(DiagnosticLabel::new(self.span, "this application"))
+                .with_label(DiagnosticLabel::new(read_in, "read here, in the purpose")),
+        };
+        self.diagnostics.push(report);
     }
 }
 
-/// The references of the unit `tree`, as the expression compiler wrote
-/// them, with their steps typed against `tables`. A step to a private `let`
-/// of an instance whose text the unit is not is reported to `private`; the
-/// reference is kept.
+/// What each reference of a unit, by its id, stands at once its steps are
+/// taken.
+pub(crate) type EndStandings = HashMap<ValueCellId, Standing>;
+
+/// The references of a unit, as the expression compiler wrote them, with
+/// their steps typed against `tables`, and what each stands at. A step to a
+/// private `let` of an instance whose text the unit is not is reported to
+/// `reports`; the reference is kept.
 pub(crate) fn typed(
     references: &[LocalReference],
-    tree: &CompiledExpr,
     roots: &Roots<'_>,
     tables: &impl Tables,
     reports: &mut ForbiddenReads<'_>,
-) -> ReferenceTable {
-    ReferenceTable {
-        references: references
-            .iter()
-            .map(|reference| {
-                let (root, walk) = walked(
-                    &reference.root,
-                    &reference.steps,
-                    tree,
-                    roots,
-                    tables,
-                    reports,
-                );
-                let mut steps = walk.steps;
-                if reads_as_value(&reference.read, &walk.standing) {
-                    steps.push(PathStep::AsValue);
-                }
-                Reference {
-                    id: reference.id.clone(),
-                    root,
-                    steps,
-                    read: read(&reference.read),
-                }
-            })
-            .collect(),
-    }
+) -> (ReferenceTable, EndStandings) {
+    let mut standings = EndStandings::new();
+    let references = references
+        .iter()
+        .map(|reference| {
+            let (root, walk) = walked(&reference.root, &reference.steps, roots, tables, reports);
+            let mut steps = walk.steps;
+            if reads_as_value(&reference.read, &walk.standing) {
+                steps.push(PathStep::AsValue);
+            }
+            standings.insert(reference.id.clone(), walk.standing);
+            Reference {
+                id: reference.id.clone(),
+                root,
+                steps,
+                read: read(&reference.read),
+            }
+        })
+        .collect();
+    (ReferenceTable { references }, standings)
 }
 
 /// Whether a reference read as `read`, whose walk ends at `standing`, reads
@@ -260,19 +269,18 @@ fn reads_as_value(read: &WrittenRead, standing: &Standing) -> bool {
         && matches!(standing, Standing::Instance(_) | Standing::Collection(_))
 }
 
-/// Report each of `missing`, the members the paths of the unit `tree` found
-/// missing, that is a `let` written in the braces of the sub its path's
-/// steps reach: only the members of those braces may read it. The steps are
-/// walked as [`typed`] walks a reference's.
+/// Report each of `missing`, the members the paths of a unit found missing,
+/// that is a `let` written in the braces of the sub its path's steps reach:
+/// only the members of those braces may read it. The steps are walked as
+/// [`typed`] walks a reference's.
 pub(crate) fn missing_reads(
     missing: &[MissingMember],
-    tree: &CompiledExpr,
     roots: &Roots<'_>,
     tables: &impl Tables,
     reports: &mut ForbiddenReads<'_>,
 ) {
     for path in missing {
-        let (_, walk) = walked(&path.root, &path.steps, tree, roots, tables, reports);
+        let (_, walk) = walked(&path.root, &path.steps, roots, tables, reports);
         if let Some(braces) = walk.braces_at
             && braces.lets.contains(&path.member)
         {
@@ -281,23 +289,15 @@ pub(crate) fn missing_reads(
     }
 }
 
-/// The walk of the steps `steps` from `root`, written in the unit `tree`.
+/// The walk of the steps `steps` from `root`.
 fn walked<'w, 'd, T: Tables>(
     root: &WrittenRoot,
     steps: &[SourceStep],
-    tree: &CompiledExpr,
     roots: &Roots<'_>,
     tables: &'w T,
     reports: &'w mut ForbiddenReads<'d>,
 ) -> (ReferenceRoot, Walk<'w, 'd, T>) {
-    let mut walk = Walk {
-        steps: Vec::new(),
-        standing: Standing::Opaque,
-        outside: false,
-        braces_at: None,
-        tables,
-        reports,
-    };
+    let mut walk = Walk::new(tables, reports);
     let mut steps = steps;
     let root = match root {
         WrittenRoot::Own => {
@@ -332,12 +332,6 @@ fn walked<'w, 'd, T: Tables>(
             steps = after;
             ReferenceRoot::Instance
         }
-        WrittenRoot::Binder { id } => {
-            walk.standing =
-                binder_type(tree, id).map_or(Standing::Opaque, |ty| tables.value(roots.text, &ty));
-            walk.outside = true;
-            ReferenceRoot::Binder(id.clone())
-        }
         WrittenRoot::Element => {
             let element = roots.element.unwrap_or_else(|| {
                 panic!(
@@ -352,11 +346,62 @@ fn walked<'w, 'd, T: Tables>(
             walk.outside = true;
             ReferenceRoot::Element
         }
+        WrittenRoot::Subject => {
+            let [SourceStep::Member(name), after @ ..] = steps else {
+                panic!("a read of a purpose's subject steps first to the subject")
+            };
+            walk.standing = roots
+                .subjects
+                .get(name)
+                .map_or(Standing::Opaque, |definition| {
+                    Standing::Instance(definition.clone())
+                });
+            // A purpose is another definition's text (PRD D13 item 14).
+            walk.outside = true;
+            steps = after;
+            ReferenceRoot::Subject(identifier(name))
+        }
     };
     for step in steps {
         walk.step(step);
     }
     (root, walk)
+}
+
+/// The walk of `steps`, a typed reference's, from `standing`, outside the
+/// instance whose text wrote them: a step to a private `let` is reported to
+/// `reports`, as [`typed`] reports it. The steps are those a walk from
+/// [`Standing::Opaque`] types, one to one with the steps written, so a
+/// reference rooted at a subject typed `Structure` or a trait is walked
+/// again from what an application binds the subject to; a step no such
+/// walk types ends it.
+pub(crate) fn rewalk(
+    standing: Standing,
+    steps: &[PathStep],
+    tables: &impl Tables,
+    reports: &mut ForbiddenReads<'_>,
+) {
+    let mut walk = Walk::new(tables, reports);
+    walk.standing = standing;
+    walk.outside = true;
+    for step in steps {
+        match step {
+            PathStep::Member(name) => walk.step(&SourceStep::Member(name.as_str().to_string())),
+            PathStep::Element(PathElement::Index(index)) => {
+                let written = i64::try_from(*index)
+                    .unwrap_or_else(|_| panic!("a typed index was written as an `i64`: {index}"));
+                walk.step(&SourceStep::Index(written));
+            }
+            PathStep::Element(PathElement::Key(key)) => {
+                walk.step(&SourceStep::Key(key.as_str().to_string()));
+            }
+            PathStep::Count(collection) => {
+                walk.step(&SourceStep::Member(collection.as_str().to_string()));
+                walk.step(&SourceStep::Count);
+            }
+            _ => return,
+        }
+    }
 }
 
 /// A sub written with braces that declare `let`s, as the last step of a walk
@@ -373,7 +418,8 @@ struct Walk<'w, 'd, T> {
     standing: Standing,
     /// Whether the walk stands outside the instance whose text the unit is:
     /// after any step (into a sub, a collection's element or an opened
-    /// value), at a binder, or at the instance root of braces.
+    /// value), at a forall block's element, or at the instance root of
+    /// braces.
     outside: bool,
     /// The sub the last step reached, when its braces declare `let`s.
     braces_at: Option<BracesAt>,
@@ -381,7 +427,19 @@ struct Walk<'w, 'd, T> {
     reports: &'w mut ForbiddenReads<'d>,
 }
 
-impl<T: Tables> Walk<'_, '_, T> {
+impl<'w, 'd, T: Tables> Walk<'w, 'd, T> {
+    /// A walk that has taken no step, standing at what it does not see into.
+    fn new(tables: &'w T, reports: &'w mut ForbiddenReads<'d>) -> Self {
+        Self {
+            steps: Vec::new(),
+            standing: Standing::Opaque,
+            outside: false,
+            braces_at: None,
+            tables,
+            reports,
+        }
+    }
+
     /// Take `step`. A count step is the step to its collection's count
     /// cell, which stands in for the step to the collection before it.
     fn step(&mut self, step: &SourceStep) {
@@ -409,10 +467,6 @@ impl<T: Tables> Walk<'_, '_, T> {
             (Standing::Collection(definition), SourceStep::Index(_) | SourceStep::Key(_)) => {
                 self.steps.push(as_written(step));
                 Standing::Instance(definition)
-            }
-            (Standing::Values(definition), SourceStep::Index(_) | SourceStep::Key(_)) => {
-                self.steps.push(as_written(step));
-                Standing::Value(definition)
             }
             _ => {
                 self.steps.push(as_written(step));
@@ -467,40 +521,4 @@ fn read(read: &WrittenRead) -> ReferenceRead {
             parameter: identifier(parameter),
         },
     }
-}
-
-/// The type `tree` gives the binder `id`: a typed lambda parameter's, or a
-/// quantifier's variable's, the element of what it ranges over. `None` for a
-/// binder the tree gives no type, a match arm's.
-fn binder_type(tree: &CompiledExpr, id: &ValueCellId) -> Option<Type> {
-    let found = match &tree.kind {
-        CompiledExprKind::Lambda { param_ids, .. } => {
-            let position = param_ids.iter().position(|param| param == id);
-            match (&tree.result_type, position) {
-                (Type::Function { params, .. }, Some(position)) => params.get(position).cloned(),
-                _ => None,
-            }
-        }
-        CompiledExprKind::Quantifier {
-            variable_id,
-            collection,
-            ..
-        } if variable_id == id => match &collection.result_type {
-            Type::List(element) | Type::Set(element) | Type::Keyed(element) => {
-                Some((**element).clone())
-            }
-            _ => None,
-        },
-        _ => None,
-    };
-    if found.is_some() {
-        return found;
-    }
-    let mut in_child = None;
-    tree.for_each_child(&mut |child| {
-        if in_child.is_none() {
-            in_child = binder_type(child, id);
-        }
-    });
-    in_child
 }

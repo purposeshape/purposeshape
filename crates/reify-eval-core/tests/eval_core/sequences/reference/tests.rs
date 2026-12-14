@@ -4,6 +4,7 @@ use reify_eval_core::{Declaration, Failure, Kind, Ref};
 
 use super::super::case::{HostEvent, Then};
 use super::super::design::*;
+use super::super::under_r::probed;
 use super::*;
 use crate::probe::{Log, Saw, Sight};
 use crate::toy;
@@ -331,20 +332,26 @@ fn a_shape_is_a_box_of_its_side_cubed_passing_absent_and_a_failure_through() {
     let design = kernel_r(held, int(3));
     assert_eq!(
         answer(&design, &at("r", &["s"])),
-        value(ToyKind::Shape, Out::Shape { volume: 27 })
+        value(
+            ToyKind::Shape(Claim::Deterministic),
+            Out::Shape { volume: 27 }
+        )
     );
     assert_eq!(
         answer(&kernel_r([], int(-2)), &at("r", &["s"])),
-        value(ToyKind::Shape, Out::Shape { volume: -8 })
+        value(
+            ToyKind::Shape(Claim::Deterministic),
+            Out::Shape { volume: -8 }
+        )
     );
     assert_eq!(
         answer(&design, &at("r", &["n"])),
-        absent(Some(ToyKind::Shape))
+        absent(Some(ToyKind::Shape(Claim::Deterministic)))
     );
     let (int, bool) = (type_name::<i64>(), type_name::<bool>());
     assert_eq!(
         answer(&design, &at("r", &["w"])),
-        failed(Some(ToyKind::Shape), int, bool)
+        failed(Some(ToyKind::Shape(Claim::Deterministic)), int, bool)
     );
     let by_zero = Failure::OfKind {
         kind: toy::Cell::ID,
@@ -353,9 +360,21 @@ fn a_shape_is_a_box_of_its_side_cubed_passing_absent_and_a_failure_through() {
     assert_eq!(
         answer(&design, &at("r", &["f"])),
         Ok(Expected {
-            node: Some(ToyKind::Shape),
+            node: Some(ToyKind::Shape(Claim::Deterministic)),
             outcome: Expect::Failure(by_zero),
         })
+    );
+}
+
+#[test]
+fn a_shape_in_its_non_deterministic_mode_is_the_same_box() {
+    let held = [(step("u"), nondet_shape(input("side")))];
+    assert_eq!(
+        answer(&kernel_r(held, int(3)), &at("r", &["u"])),
+        value(
+            ToyKind::Shape(Claim::NotDeterministic),
+            Out::Shape { volume: 27 }
+        )
     );
 }
 
@@ -989,12 +1008,14 @@ fn first_holding_r() -> Inputs {
 
 const SOLVED_INT: ToyKind = ToyKind::Solved(PartType::Int);
 
+const COLD_SOLVE: ToyKind = ToyKind::Solve(Start::Cold);
+
 #[test]
 fn a_solve_answers_its_first_holding_candidate_and_each_solved_part_reads_it() {
     let design = first_holding_r();
     assert_eq!(
         answer(&design, &at("r", &["s"])),
-        value(ToyKind::Solve, Out::Solution(vec![Part::Int(4)]))
+        value(COLD_SOLVE, Out::Solution(vec![Part::Int(4)]))
     );
     assert_eq!(answer(&design, &at("r", &["n"])), int_of(SOLVED_INT, 4));
     assert_eq!(answer(&design, &at("r", &["k"])), int_of(ToyKind::Cell, 1));
@@ -1050,7 +1071,7 @@ fn a_trial_sees_its_substitution_and_structure_follows_it() {
     let mut reference = Reference::new(design);
     assert_eq!(
         reference.answer(&s),
-        value(ToyKind::Solve, Out::Solution(candidates[1].clone()))
+        value(COLD_SOLVE, Out::Solution(candidates[1].clone()))
     );
     let [first, second] = reference.trials(&s) else {
         panic!("the first candidate fails its last constraint, the second holds")
@@ -1093,7 +1114,7 @@ fn a_constraint_reading_its_own_solve_makes_the_solve_a_cycle_and_is_blocked_by_
             .expect("the design is valid");
         assert_eq!(
             reference.answer(&at("r", &["s"])),
-            cycle(Some(ToyKind::Solve)),
+            cycle(Some(COLD_SOLVE)),
             "{first} first"
         );
         assert_eq!(
@@ -1127,7 +1148,7 @@ fn a_solve_s_own_path_in_a_trial_follows_the_structure_its_unknowns_give() {
     let mut reference = Reference::new(design);
     assert_eq!(
         reference.answer(&s),
-        value(ToyKind::Solve, Out::Solution(vec![Part::Flag(false)])),
+        value(COLD_SOLVE, Out::Solution(vec![Part::Flag(false)])),
         "f, which g reads, is the solve's unknown"
     );
     let [trial] = reference.trials(&s) else {
@@ -1163,7 +1184,7 @@ fn a_call_in_a_trial_declaring_the_trial_s_solve_again_reaches_the_solve() {
         let mut reference = Reference::new(design);
         assert_eq!(
             reference.answer(&s),
-            cycle(Some(ToyKind::Solve)),
+            cycle(Some(COLD_SOLVE)),
             "reading {reads}"
         );
         assert!(
@@ -1178,7 +1199,7 @@ fn a_call_in_a_trial_declaring_the_trial_s_solve_again_reaches_the_solve() {
 #[test]
 fn a_solve_none_of_whose_candidates_holds_fails_and_its_parts_are_blocked_by_it() {
     let no_candidate = Ok(Expected {
-        node: Some(ToyKind::Solve),
+        node: Some(COLD_SOLVE),
         outcome: Expect::Failure(Failure::OfKind {
             kind: toy::Solve::ID,
             code: toy::NO_CANDIDATE_HOLDS,
@@ -1197,6 +1218,44 @@ fn a_solve_none_of_whose_candidates_holds_fails_and_its_parts_are_blocked_by_it(
         assert_eq!(answer(&design, &at("r", &["s"])), no_candidate);
         assert_eq!(answer(&design, &at("r", &["n"])), blocked);
     }
+}
+
+/// With nothing handed, a warm-started solve means what the cold solve
+/// does, the first candidate in the problem's order that holds, and fails
+/// with its own kind's failure where none holds; its trials are the cold
+/// solve's.
+#[test]
+fn a_warm_started_solve_handed_nothing_answers_as_the_cold_solve_does() {
+    let warm_s = |design: &mut Inputs| {
+        let Some(Val::Members(held)) = design.get_mut(&named("r.m")) else {
+            panic!("the design holds r's members");
+        };
+        let cold = held.get_mut(&step("s")).expect("r holds the solve s");
+        cold.kind = ToyKind::Solve(Start::Warm);
+    };
+    let mut design = first_holding_r();
+    warm_s(&mut design);
+    let found = Out::Solution(vec![Part::Int(4)]);
+    assert_eq!(
+        answer(&design, &at("r", &["s"])),
+        value(ToyKind::Solve(Start::Warm), found)
+    );
+    assert_eq!(answer(&design, &at("r", &["n"])), int_of(SOLVED_INT, 4));
+    let trials = |design: &Inputs| {
+        let mut reference = Reference::new(design.clone());
+        let _ = reference.answer(&at("r", &["s"]));
+        reference.trials(&at("r", &["s"])).len()
+    };
+    assert_eq!(trials(&design), trials(&first_holding_r()));
+    design.insert(named("problem"), problem([vec![Part::Int(1)]], 1));
+    let no_candidate = Ok(Expected {
+        node: Some(ToyKind::Solve(Start::Warm)),
+        outcome: Expect::Failure(Failure::OfKind {
+            kind: crate::warm::WarmSolve::ID,
+            code: toy::NO_CANDIDATE_HOLDS,
+        }),
+    });
+    assert_eq!(answer(&design, &at("r", &["s"])), no_candidate);
 }
 
 #[test]
@@ -1219,7 +1278,7 @@ fn a_substitution_naming_no_place_of_its_own_fails_the_solve_once_a_trial_reads(
         assert_eq!(
             answer(&design, &at("r", &["s"])),
             Ok(Expected {
-                node: Some(ToyKind::Solve),
+                node: Some(COLD_SOLVE),
                 outcome: Expect::Failure(Failure::NotSupposable {
                     at: Ref::binding(at_ref),
                 }),
@@ -1229,7 +1288,7 @@ fn a_substitution_naming_no_place_of_its_own_fails_the_solve_once_a_trial_reads(
         design.insert(named("problem"), problem([candidate.clone()], 0));
         assert_eq!(
             answer(&design, &at("r", &["s"])),
-            value(ToyKind::Solve, Out::Solution(candidate)),
+            value(COLD_SOLVE, Out::Solution(candidate)),
             "with no constraint no trial reads, and no view opens"
         );
     }
@@ -1328,7 +1387,7 @@ fn an_inner_solve_declared_under_an_outer_trial_follows_each_outer_trial() {
     let mut reference = Reference::new(design.clone());
     assert_eq!(
         reference.answer(&s),
-        value(ToyKind::Solve, Out::Solution(vec![Part::Int(3)])),
+        value(COLD_SOLVE, Out::Solution(vec![Part::Int(3)])),
         "under n = 4 the element's m is 1, under n = 3 it is 2"
     );
     let [four, three] = reference.trials(&s) else {
@@ -1342,7 +1401,7 @@ fn an_inner_solve_declared_under_an_outer_trial_follows_each_outer_trial() {
         );
         assert_eq!(
             in_trial(trial, &t),
-            value(ToyKind::Solve, Out::Solution(vec![Part::Int(solved)])).ok(),
+            value(COLD_SOLVE, Out::Solution(vec![Part::Int(solved)])).ok(),
             "n = {n}"
         );
         assert_eq!(
@@ -1436,13 +1495,13 @@ fn independent_r() -> Inputs {
 #[test]
 fn an_inner_solve_independent_of_the_outer_trial_is_answered_in_the_snapshot() {
     let (s, t, j) = (at("r", &["s"]), at("r", &["d", "t"]), at("r", &["d", "j"]));
-    let solved_t = value(ToyKind::Solve, Out::Solution(vec![Part::Int(2)]));
+    let solved_t = value(COLD_SOLVE, Out::Solution(vec![Part::Int(2)]));
     for first in [&s, &t] {
         let mut reference = Reference::new(independent_r());
         reference.answer(first).expect("the design is valid");
         assert_eq!(
             reference.answer(&s),
-            value(ToyKind::Solve, Out::Solution(vec![Part::Int(3)])),
+            value(COLD_SOLVE, Out::Solution(vec![Part::Int(3)])),
             "{first:?} first"
         );
         assert_eq!(reference.answer(&t), solved_t, "{first:?} first");
@@ -1507,7 +1566,7 @@ fn two_solves_each_reading_the_other_s_unknown_answer_cycle_whichever_is_asked_f
         for solve in ["a", "b"] {
             assert_eq!(
                 reference.answer(&at("r", &[solve])),
-                cycle(Some(ToyKind::Solve)),
+                cycle(Some(COLD_SOLVE)),
                 "{solve}, {first:?} first"
             );
             let unknown = format!("{solve}u");
@@ -1550,7 +1609,7 @@ fn an_inner_following_solve_s_constraint_reading_the_outer_solve_makes_it_a_cycl
         reference.answer(first).expect("the design is valid");
         assert_eq!(
             reference.answer(&s),
-            cycle(Some(ToyKind::Solve)),
+            cycle(Some(COLD_SOLVE)),
             "{first:?} first"
         );
         assert_eq!(
@@ -1802,5 +1861,138 @@ fn a_probe_logs_a_node_that_answered_a_wrong_type_failure_naming_the_log_as_that
         logged(vec![trial.clone(), trial]),
         "wrong answered the failure of reading p's log as an i64, and nothing it read \
          depended on n"
+    );
+}
+
+/// Root scope r: n, a cell over "n0" = 1; f, a cell over "f0" = 0; the
+/// guard g on f over "g.m", whose member x is a cell over the constant 9;
+/// over_n, a cell over n; and the probe p over n, f and g/x, trying
+/// (2, true, 5) and (3, false, 6), which reads over_n, the input "i0" and
+/// g/x.
+fn probe_over_a_guard_r() -> Inputs {
+    let g_x = || declarer([step("g"), step("x")]);
+    let held = members([
+        (step("n"), cell([input("n0")])),
+        (step("f"), cell([input("f0")])),
+        (step("g"), guard(sibling("f"), "g.m")),
+        (step("over_n"), cell([sibling("n")])),
+        (
+            step("p"),
+            probe(
+                input("problem"),
+                [sibling("n"), sibling("f"), g_x()],
+                [sibling("over_n"), input("i0"), g_x()],
+            ),
+        ),
+    ]);
+    let candidates = [
+        vec![Part::Int(2), Part::Flag(true), Part::Int(5)],
+        vec![Part::Int(3), Part::Flag(false), Part::Int(6)],
+    ];
+    let mut design = solve_r(
+        held,
+        problem(candidates, 3),
+        &[("n0", 1), ("f0", 0), ("i0", 7)],
+    );
+    let x = members([(step("x"), cell([constant(int(9))]))]);
+    design.insert(named("g.m"), x);
+    design
+}
+
+/// What `trial` supposes, in the order `Trial::supposing` gives it.
+fn supposing(trial: &Trial) -> Vec<(ModelPath, Expect)> {
+    let supposing = trial.supposing();
+    supposing
+        .map(|(place, outcome)| (place.clone(), outcome.clone()))
+        .collect()
+}
+
+/// `supposed` in place order.
+fn in_place_order(mut supposed: Vec<(ModelPath, Expect)>) -> Vec<(ModelPath, Expect)> {
+    supposed.sort_by(|a, b| a.0.cmp(&b.0));
+    supposed
+}
+
+#[test]
+fn a_trial_supposing_gives_each_place_its_own_view_supposes_with_the_outcome_in_place_order() {
+    let p = at("r", &["p"]);
+    let reference = probed(&probe_over_a_guard_r(), &p);
+    let trials = reference.trials(&p);
+    assert_eq!(trials.len(), 2);
+    let expected = |n: i64, f: bool, x: i64| {
+        in_place_order(vec![
+            (at("r", &["n"]), Expect::Value(Out::Int(n))),
+            (at("r", &["f"]), Expect::Value(Out::Bool(f))),
+            (at("r", &["g", "x"]), Expect::Value(Out::Int(x))),
+        ])
+    };
+    assert_eq!(supposing(&trials[0]), expected(2, true, 5));
+    assert_eq!(supposing(&trials[1]), expected(3, false, 6));
+}
+
+#[test]
+fn a_trial_inside_a_trial_supposes_only_the_places_of_its_own_view() {
+    let log = at("r", &["log"]);
+    let reference = probed(&probes_inside_a_probe_r(), &log);
+    let q = path("r", [step("elems"), index(0), step("q")]);
+    let k = path("r", [step("elems"), index(0), step("k")]);
+    for outer in reference.trials(&log) {
+        let inner = outer.reference().trials(&q);
+        assert_eq!(inner.len(), 2, "q follows the outer trial");
+        assert_eq!(
+            supposing(&inner[0]),
+            vec![(k.clone(), Expect::Value(Out::Int(10)))],
+            "not the outer trial's n"
+        );
+        assert_eq!(
+            supposing(&inner[1]),
+            vec![(k.clone(), Expect::Value(Out::Int(20)))]
+        );
+    }
+}
+
+#[test]
+fn a_trial_read_places_name_each_constraint_s_place_and_none_for_a_settled_read() {
+    let p = at("r", &["p"]);
+    let reference = probed(&probe_over_a_guard_r(), &p);
+    for trial in reference.trials(&p) {
+        assert_eq!(
+            trial.read_places(),
+            [Some(at("r", &["over_n"])), None, Some(at("r", &["g", "x"]))],
+            "the input \"i0\" is a settled read"
+        );
+        let named: Vec<&ModelPath> = trial.read_places().iter().flatten().collect();
+        assert_eq!(named, trial.demand().iter().collect::<Vec<_>>());
+    }
+}
+
+#[test]
+fn a_trial_reference_gives_the_declaration_it_memoised_for_a_node_and_none_elsewhere() {
+    let p = at("r", &["p"]);
+    let reference = probed(&probe_over_a_guard_r(), &p);
+    let trials = reference.trials(&p);
+    let (g, x) = (at("r", &["g"]), at("r", &["g", "x"]));
+    let guard_on_f = guard(sibling("f"), "g.m");
+    for trial in trials {
+        assert_eq!(
+            trial.reference().declared(&g),
+            Some(&guard_on_f),
+            "a read reached below the guard"
+        );
+        assert_eq!(
+            trial.reference().declared(&at("r", &["never"])),
+            None,
+            "a path never resolved"
+        );
+    }
+    assert_eq!(
+        trials[0].reference().declared(&x),
+        Some(&cell([constant(int(9))])),
+        "f is supposed true: the guard declares x"
+    );
+    assert_eq!(
+        trials[1].reference().declared(&x),
+        None,
+        "f is supposed false: g/x is settled absent, without a node"
     );
 }

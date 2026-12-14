@@ -31,7 +31,7 @@ leaf's own deliverable.
 | capability | evidence | verdict | delivered check |
 |---|---|---|---|
 | tracked-ri-silent-set-measured | Of 867 tracked `.ri`, 16 have `root.has_error()` in the Rust runtime. 13 already print a parse error. Three are silent (rc 0): `examples/m9_trait_conformance.ri`, `examples/integration_corner_cases.ri`, `tests/prd-gate/fixtures/decl_passes_purpose_body_sub_swallowed.ri` | PASS | — |
-| clean-cst-errors-only-entry | Of the 851 tracked `.ri` with a clean CST, exactly one prints a parse error: `docs/prds/v0_6/fixtures/indexed_sub_instantiation_surface.ri` (#5482's interim rejection). Declared as `ErrorsOnly` (decompose-verify workflow, 2026-10-18) | PASS | — |
+| clean-cst-errors-only-entry | Of the 851 tracked `.ri` with a clean CST, exactly one prints a parse error: `tests/prd-gate/fixtures/indexed_sub_instantiation_surface.ri` (#5482's interim rejection). Declared as `ErrorsOnly` (decompose-verify workflow, 2026-10-18) | PASS | — |
 | examples-corrected-upstream | producer: #7809, upstream (esc-7809-5 corrections on `task/7809`). The two examples are evaluated by `m9_trait_conformance.rs` and `eval_invariant_corpus_sweep.rs` | PASS | — |
 | must-error-list | producer-self | PASS | grep `MUST_ERROR_RI_FIXTURES` present in `crates/reify-syntax/tests` |
 

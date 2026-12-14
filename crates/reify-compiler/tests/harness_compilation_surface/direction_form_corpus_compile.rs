@@ -99,7 +99,7 @@ const CORPUS: &[(&str, DirectionForms)] = &[
     ),
 ];
 
-/// Mirrors docs/prds/v0_6/fixtures/helix_sweep_dep_5342.ri's `Test` structure.
+/// Mirrors tests/prd-gate/fixtures/helix_sweep_dep_5342.ri's `Test` structure — pg-drift:allow — prose only, the source is inlined here.
 const HELIX_SWEEP_DEP_5342: &str = "structure def Test {
     let path = helix(2.15mm, 0.8mm, 10mm)
     aux let profile = translate(rotate(circle(0.4mm), dir(1.0, 0.0, 0.0), -90deg), 2.15mm, 0mm, 0mm)

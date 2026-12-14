@@ -3,12 +3,20 @@
 //! of its unit gave. A diagnostic keeps its code, severity and message and
 //! no span: a result holds no source position (contract 5.4), so a cell's
 //! result is shared by every place that reads equally.
+//!
+//! Beside a value that is exactly one the last round of its unit made,
+//! inline or returned through a function, a result keeps the class of the
+//! arguments that value was made with that had no value, taken together,
+//! so a read of such a parameter back out of the value is of that class
+//! (D10(h)). The value itself carries no class: a structure value stays
+//! equal by content (design 7.1). A cell that reads such a value from
+//! another cell keeps none.
 
 use reify_core::{Diagnostic, DiagnosticCode, Severity};
 use reify_eval_core::Hash128;
 use reify_ir::Value;
 
-use crate::cause::Undefined;
+use crate::cause::{Class, Undefined};
 use crate::content::content_of;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -17,6 +25,9 @@ pub(crate) struct CellResult {
     /// Why the value is undefined; present exactly when it is.
     pub(crate) undefined: Option<Undefined>,
     pub(crate) diagnostics: Vec<RuntimeDiagnostic>,
+    /// Where the value is one the cell made, the class of the arguments it
+    /// was made with that had no value; none otherwise.
+    pub(crate) made_with: Option<Class>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -55,6 +66,25 @@ impl CellResult {
                     message: diagnostic.message.clone(),
                 })
                 .collect(),
+            made_with: None,
+        }
+    }
+
+    /// The same result, its value one the cell made with arguments that had
+    /// no value of `class` taken together, where there is one.
+    ///
+    /// # Panics
+    ///
+    /// If a class is given for an undefined value, which no make answers.
+    pub(crate) fn made_with(self, class: Option<Class>) -> Self {
+        assert!(
+            class.is_none() || self.undefined.is_none(),
+            "a made value is defined: {:?}",
+            self.value
+        );
+        Self {
+            made_with: class,
+            ..self
         }
     }
 
@@ -68,6 +98,7 @@ impl CellResult {
             self.value.content_hash(),
             &self.undefined,
             &self.diagnostics,
+            self.made_with,
         ))
     }
 }

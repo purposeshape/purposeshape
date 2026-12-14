@@ -4361,10 +4361,12 @@ dependencies = [
  "reify-syntax",
  "reify-test-support",
  "reify-version",
+ "serde",
  "serde_json",
  "tar",
  "tempfile",
  "tokio",
+ "toml 0.8.2",
  "tower-lsp",
  "tracing",
  "workspace-feature-union",
@@ -4400,7 +4402,6 @@ name = "reify-compute-contract"
 version = "0.1.0"
 dependencies = [
  "bincode",
- "bytemuck",
  "reify-core",
  "reify-ir",
  "reify-solver-elastic",
@@ -4449,6 +4450,7 @@ dependencies = [
 name = "reify-core"
 version = "0.1.0"
 dependencies = [
+ "bytemuck",
  "serde",
  "serde_json",
  "strum 0.26.3",
@@ -4563,12 +4565,14 @@ dependencies = [
  "reify-ast",
  "reify-core",
  "reify-eval-core",
+ "reify-eval-instances",
  "reify-eval-source",
  "reify-expr",
  "reify-ir",
  "reify-syntax",
  "reify-test-support",
  "serde",
+ "tempfile",
  "toml 0.8.2",
  "tree-sitter",
  "tree-sitter-reify",
@@ -4583,8 +4587,11 @@ dependencies = [
  "reify-ast",
  "reify-compiler",
  "reify-core",
+ "reify-expr",
+ "reify-git-env",
  "reify-ir",
  "reify-syntax",
+ "reify-test-support",
  "tempfile",
  "workspace-feature-union",
 ]
@@ -4653,7 +4660,6 @@ dependencies = [
  "reify-core",
  "reify-ir",
  "reify-test-support",
- "syn 2.0.117",
  "workspace-feature-union",
 ]
 
@@ -4834,6 +4840,7 @@ dependencies = [
  "reify-test-support",
  "serde",
  "serde_json",
+ "strum 0.26.3",
  "tokio",
  "tower-lsp",
  "tracing",
@@ -4982,6 +4989,8 @@ dependencies = [
  "reify-ir",
  "reify-syntax",
  "serde_json",
+ "strum 0.26.3",
+ "syn 2.0.117",
  "tempfile",
  "tracing",
  "workspace-feature-union",

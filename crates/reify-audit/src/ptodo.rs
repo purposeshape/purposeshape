@@ -9,15 +9,16 @@
 //!   (mirroring P2's `line_matches_stub`/`scan_file_added_lines` split, no
 //!   `regex` dependency per design §12).
 //! - **Liveness lane (β)** — every canonical `#NNNN` cite the structural lane
-//!   treats as "tracked" is resolved against `.taskmaster/tasks/tasks.db`
-//!   (opened read-only): a cite whose status is terminal (done / cancelled) →
-//!   `orphaned`; a cite resolving to a non-terminal task with
-//!   `metadata.do_not_complete == true` (a permanently-parked anchor) →
-//!   `parked-on-anchor` (Medium, advisory); a cite absent from the DB →
-//!   `unknown-id`. Per §8.2 one genuinely-live cite (present, non-terminal,
-//!   ¬do_not_complete) suffices to track a marker. The lane degrades fail-soft
-//!   (§6.7): a missing/unreadable DB is skipped with a single stderr breadcrumb
-//!   while the structural lane still runs in full.
+//!   treats as "tracked" is resolved against the run's task-status census
+//!   (read once per run through the task API): a cite whose status is terminal
+//!   (done / cancelled) → `orphaned`; a cite resolving to a non-terminal task
+//!   whose corpus entry carries `do_not_complete` (a permanently-parked
+//!   anchor) → `parked-on-anchor` (Medium, advisory); a cite absent from the
+//!   census → `unknown-id`. Per §8.2 one genuinely-live cite (present,
+//!   non-terminal, ¬do_not_complete) suffices to track a marker. The lane
+//!   degrades fail-soft (§6.7): with no census it contributes nothing, the
+//!   dispatcher leaves one stderr breadcrumb, and the structural lane still
+//!   runs in full.
 //! - **Owner-position prose cites (lane δ-C)** — an ordinary `//` comment
 //!   naming a task as the owner of future work (`owned by #N`, `deferred to
 //!   task N`, `#N will …`, `until #N lands`) feeds that cite to β, while a
@@ -26,38 +27,36 @@
 //!
 //! A single precedence-correct `scan_file` pass feeds both lanes so they
 //! never drift. Only content reads (`AuditContext::read_relative`, which owns
-//! the fail-safe contract) and the read-only task-DB open touch IO, inside
-//! [`check`]; the tracked-file enumeration is the caller's, handed in as a
-//! [`TrackedFiles`].
+//! the fail-safe contract) touch IO, inside [`check`]; the tracked-file
+//! enumeration and the task facts are the caller's, handed in as a
+//! [`TrackedFiles`] and through the [`AuditContext`].
 //!
 //! Reference: `docs/prds/reify-audit-ptodo-detector.md` §8 (normative grammar),
 //! §6.7 (liveness degradation contract).
 
+mod deprecated_dir;
 mod ignore_attribute;
 
+pub use crate::cite_grammar::PRD_RELATIVE_MAX_ID;
+use crate::cite_grammar::{
+    canonical_cite_spans, extract_cites, has_canonical_cite, has_malformed_cite,
+    legacy_task_cite_occurrences,
+};
 use crate::ptodo_promise::is_owner_position;
+use deprecated_dir::{DeprecatedDir, deprecated_dir_of};
 use ignore_attribute::{IgnoreForm, extract_ignore_reason, ignore_attr};
 use crate::scan_util::{contains_word, is_word_byte};
+use crate::source_shape;
 use crate::kind::{Kind, PtodoKind, enum_with_all};
-use crate::{AuditContext, EvidenceRef, Finding, Severity, TrackedFiles};
-use rusqlite::OptionalExtension;
-use std::collections::HashSet;
-// §8.4 terminal set and the §6.3 membership test now live in the shared
-// task-DB scaffolding, which the PDCHECK lane reads too.
-use crate::task_rows::{is_terminal_status, path_present_in_tracked};
-use std::path::{Path, PathBuf};
+use crate::{AuditContext, EvidenceRef, Finding, Severity, TaskMetadata, TrackedFiles};
+use std::collections::{HashMap, HashSet};
+// §8.4 terminal set, the §6.3 membership test and the run's status census
+// live in the shared status-lane scaffolding, which the PDCHECK lane reads too.
+use crate::task_rows::{DbUse, TaskStatuses, is_terminal_status, path_present_in_tracked};
 
 // -----------------------------------------------------------------------
 // §8.1 marker recognition (pure, hand-rolled — no `regex` dep per design §12)
 // -----------------------------------------------------------------------
-
-/// `char`-level analogue of [`crate::scan_util::is_word_byte`] for the `\b`
-/// left-boundary check in [`has_malformed_cite`] (which scans `char`s to
-/// recognise Greek cites). Not a duplicate of the byte predicate — a Greek
-/// cite is multibyte, so that scan cannot be expressed over bytes.
-fn is_word_char(c: char) -> bool {
-    c.is_ascii_alphanumeric() || c == '_'
-}
 
 /// §8.1 comment markers — canonical regex `\b(TODO|FIXME|HACK)\b\s*[(:]`.
 ///
@@ -103,24 +102,17 @@ fn find_macro_stub(line: &str) -> bool {
     line.contains("todo!(") || line.contains("unimplemented!(")
 }
 
-/// §8.1 δ-A anchor (`.rs` only — gating in [`scan_file`]): an
-/// `#[allow(…dead_code…)]` attribute carrying a trailing `//` rationale.
-/// Returns the trimmed rationale text, or `None` when the line is not such an
-/// attribute or carries no rationale.
+/// §8.1 δ-A anchor (`.rs` only — gating in [`scan_file`]): the trailing `//`
+/// rationale of an attribute [`source_shape::allow_dead_code_attr`] accepts
+/// (`#[allow(…dead_code…)]`, or its `#[cfg_attr(_, allow(…))]` form), trimmed;
+/// `None` when the line is no such attribute or carries no rationale.
 ///
-/// A direct structural sibling of [`ignore_attr`]: `trim_start`, early-return
-/// on a doc-comment prefix, then prefix-strip and inspect.
-///
-/// **Ordering hazard.** The `///`/`//!` guard MUST fire before the `#[allow(`
-/// search. `crates/reify-core/src/diagnostics.rs:4046` is a doc comment reading
-/// ``/// This function is `#[allow(dead_code)]` pending the live wiring of`` —
-/// prose that merely mentions the attribute, with the real attribute 12 lines
-/// below. Without the guard, that doc paragraph would be reported as an
-/// allow-rationale.
-///
-/// The lint list is SCANNED for a whole `dead_code` token rather than
-/// string-equality-matched, so `#[allow(dead_code, unused_variables)]` is
-/// recognised while `#[allow(dead_codex)]` is not.
+/// The attribute grammar is `source_shape`'s: its doc-comment guard keeps
+/// prose that merely mentions the attribute (`crates/reify-core/src/
+/// diagnostics.rs`'s ``/// This function is `#[allow(dead_code)]` pending …``)
+/// from being reported as an allow-rationale, and its whole-token lint scan
+/// recognises `#[allow(dead_code, unused_variables)]` but not
+/// `#[allow(dead_codex)]`.
 ///
 /// Only the `//` rationale form is recognised; a `/* … */` trailing comment is
 /// out of scope (unmeasured in the live corpus, so unpinned by evidence).
@@ -136,519 +128,17 @@ fn find_macro_stub(line: &str) -> bool {
 /// not an attribute rationale). The plain-`//` preceding-line form has **zero**
 /// occurrences. Adding the lookback would therefore buy no signal while widening
 /// the anchor to doc-comment prose; revisit only if that count moves.
-fn allow_dead_code_attr(line: &str) -> Option<&str> {
-    let t = line.trim_start();
-    // Doc-comment prose mentioning the attribute is not the attribute.
-    if t.starts_with("///") || t.starts_with("//!") {
-        return None;
-    }
-    let rest = t.strip_prefix("#[allow(")?;
-    let (lints, after) = rest.split_once(")]")?;
-    // Whole-token scan of the lint list: split on the separators a lint list
-    // can use, so `dead_codex` and a `dead_code` mention in the comment cannot
-    // both be read as the lint.
-    if !lints
-        .split(|c: char| c == ',' || c.is_whitespace())
-        .any(|tok| tok == "dead_code")
-    {
-        return None;
-    }
-    let comment = after.trim_start().strip_prefix("//")?;
+fn allow_dead_code_rationale(line: &str) -> Option<&str> {
+    let comment = source_shape::allow_dead_code_attr(line)?
+        .trim_start()
+        .strip_prefix("//")?;
     let rationale = comment.trim();
     (!rationale.is_empty()).then_some(rationale)
 }
 
 // -----------------------------------------------------------------------
-// §8.2 citation resolution (canonical vs malformed)
-// -----------------------------------------------------------------------
-
-/// §8.2 PRD-relative families.  Which of the three registers a `#N` sits in is
-/// load-bearing in exactly ONE place — [`has_malformed_cite`] — so the
-/// recogniser reports the family rather than a bare boolean and the two
-/// questions cannot drift apart.
-///
-/// "Not a canonical cite" and "a botched citation" are different claims.  Only
-/// [`PrdCiteFamily::TaskCite`] spells an attempt to cite a task, so only it can
-/// be MALFORMED; a `§7#5` or `invariant #2` mention is an ordinary
-/// cross-reference into a document and asserts no tracking at all.  Treating
-/// the latter as `malformed-cite` would DEMOTE a marker that never claimed to
-/// be tracked from `untracked` (High, hard gate per §8.4) to Medium/advisory
-/// purely because its text names a PRD section or row — a demotion §6.6's
-/// `live ⊆ baseline` ratchet is as blind to as it is to a lost finding.  Pinned
-/// by `marker_with_prd_reference_only_is_untracked`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum PrdCiteFamily {
-    /// Families 1 and 2 — a glued PRD-artifact namespace (`§7#5`, `T#11`,
-    /// `OQ#1`) or a spaced PRD-local noun (`invariant #2`, `rows #1`,
-    /// `design decision #5`).  A cross-reference INTO a document.
-    Reference,
-    /// Family 3 — `task(s) #N`.  The one register whose spelling is a citation
-    /// attempt, and therefore the one that can be malformed.
-    TaskCite,
-}
-
-/// §8.2 upper bound on a PRD-relative `#N`: a document-local index is small.
-/// Governs all three families via the single early return in
-/// [`prd_relative_cite_family`], so a family added later inherits it.
-///
-/// Named rather than inlined so the recogniser and the premise check that
-/// justifies its accepted loss (`prd_relative_bound_covers_only_terminal_task_ids`)
-/// cannot drift apart.  The 99/100 STEP itself is pinned with literals in
-/// `prd_relative_cite_positives`/`_negatives`, deliberately independent of this
-/// const, so widening the bound reds those tests instead of moving silently.
-const PRD_RELATIVE_MAX_ID: u32 = 99;
-
-/// §8.2 PRD-relative index: `Some(family)` when the `#` at `cite_start` (with
-/// parsed value `id`) names an index INSIDE a PRD document — a task/invariant/
-/// row/open-question number local to some `docs/prds/**` file — rather than a
-/// canonical task id.  Inspects ONLY the bytes to the LEFT of the `#`.
-///
-/// CLAUDE.md's TODO-citation convention already bans this register
-/// ("PRD-relative indices (`task-5`) … resolve to `malformed-cite`"); this is
-/// the recogniser that implements it for the `#N` spelling.  Three families:
-///
-/// 1. **Glued PRD-artifact namespace** — `§7#5`, or an uppercase artifact
-///    abbreviation (`OQ`/`DD`/`Q`/`T`) with a left word boundary, so an
-///    identifier merely ENDING in one of those letters (`ELEMENT#3`) does not
-///    match.
-/// 2. **Spaced PRD-local noun** — exactly one space between the `#` and an
-///    `invariant(s)` / `row(s)` / `boundary` / `open-question` /
-///    `design_decision` token, or the two-word `design decision` (matched by
-///    its own arm, since `decision` alone is not PRD-local).  Both spellings
-///    of the last are live PRD idioms and both are pinned by
-///    `prd_relative_cite_positives`.
-/// 3. **`task(s)`** — exactly one space between the `#` and a `task`/`tasks`
-///    token.  This is the only family that reports
-///    [`PrdCiteFamily::TaskCite`]; the other two report
-///    [`PrdCiteFamily::Reference`].
-///
-/// The following properties are load-bearing; each is stated in the code below
-/// and pinned by a test. Deliberately uncounted — a count in the prose drifts
-/// the moment a bullet is added. Corpus measurements, the enumerated
-/// alternatives and the adoption ruling are owned by **PRD §8.2 / §16 Row 2**;
-/// only the decisions a reader must not silently break are restated here:
-///
-/// - **The `id <= 99` bound is UNIFORM across all three families**, applied
-///   once as an early return rather than per family. It is a property of the
-///   PRD-relative REGISTER — a document-local index is small — not of the
-///   `task` noun, so a fourth family added later inherits it. It keys on DIGIT
-///   COUNT, not on a `PRD` left-context window, because a window measurably
-///   fails in BOTH directions. Pinned by `prd_relative_cite_negatives`,
-///   including the 99/100 boundary itself.
-/// - **The bound DOES overlap the real id space; that loss is accepted, and the
-///   premise making it acceptable is CHECKED rather than dated.** Every
-///   master-tag id inside the bound is terminal, and the range is CLOSED (ids
-///   are allocated monotonically upward and the head is far past the bound), so
-///   a covered `task #42` cite could only ever have been an `orphaned` finding.
-///   That first half is a claim about DB STATE, not about this code, so
-///   `prd_relative_bound_covers_only_terminal_task_ids` re-establishes it
-///   against the real DB instead of trusting a dated comment.
-/// - **An UNBOUNDED family is fail-DANGEROUS in the one direction §6.6's
-///   ratchet cannot see.** A real task id in family-2 register
-///   (`invariant #5238`, `done`) is either DOWNGRADED to the Medium advisory
-///   `malformed-cite` or ERASED outright in the cite-anchored δ-B lane, purely
-///   on which noun precedes the `#` — and `live ⊆ baseline` catches a GAINED
-///   finding, never a LOST one. Pinned by
-///   `prd_relative_families_are_digit_bounded_end_to_end`.
-/// - **Classification is per-`#N`-OCCURRENCE, never per-line.** Live lines
-///   carry both idioms at once, so a per-line verdict would either drop a real
-///   cite or resurrect a PRD-relative one. Pinned by
-///   `prd_relative_cite_is_per_occurrence_not_per_line`.
-///
-/// Widening the family list is gated by §14/§16's methodology: a fresh
-/// live-corpus enumeration, a hand-inspected FP count and a dated §16 row.
-///
-/// The G-allow owner-cite lane's own narrower `PRD `-immediately-left check
-/// ([`is_g_allow_cite_exempt`] rule (c)) is deliberately NOT refactored to
-/// delegate here: it is a decoupled lane with its own `g-allow-orphaned`
-/// baseline exposure, and [`extract_g_allow_owner_cites`] never calls
-/// [`extract_cites`], so widening it would silently change which owner cites
-/// are exempt. Pinned by the `extract_g_allow_owner_cites_*` tests.
-fn prd_relative_cite_family(bytes: &[u8], cite_start: usize, id: u32) -> Option<PrdCiteFamily> {
-    // The shared digit bound, applied ONCE for all three families — see the
-    // "UNIFORM" and "fail-DANGEROUS" paragraphs above.  Placed here rather than
-    // inside a family arm so a family added later cannot forget it.
-    if id > PRD_RELATIVE_MAX_ID {
-        return None;
-    }
-
-    /// The token alphabet for the spaced-noun families:
-    /// [`crate::scan_util::is_word_byte`] plus `-`, so a hyphenated PRD noun
-    /// (`open-question`) is read as ONE token.
-    fn is_token_byte(b: u8) -> bool {
-        is_word_byte(b) || b == b'-'
-    }
-
-    /// The whole token ending at `end` (exclusive), scanning left over
-    /// [`is_token_byte`].  Returns the token slice and its start offset; the
-    /// token is empty when `end` is preceded by a non-token byte.
-    fn token_before(bytes: &[u8], end: usize) -> (&[u8], usize) {
-        let mut s = end;
-        while s > 0 && is_token_byte(bytes[s - 1]) {
-            s -= 1;
-        }
-        (&bytes[s..end], s)
-    }
-
-    let left = &bytes[..cite_start];
-
-    // ---- family 1: glued PRD-artifact namespace ------------------------
-    // `§<digits/dots>#N` — scan back over the section number, then require the
-    // section sign itself (U+00A7 = 0xC2 0xA7).
-    let mut s = left.len();
-    while s > 0 && (left[s - 1].is_ascii_digit() || left[s - 1] == b'.') {
-        s -= 1;
-    }
-    if s >= 2 && left[s - 2] == 0xC2 && left[s - 1] == 0xA7 {
-        return Some(PrdCiteFamily::Reference);
-    }
-    // `OQ#N` / `DD#N` / `Q#N` / `T#N` — an uppercase artifact abbreviation with
-    // a left word boundary.  All candidates are tried: `OQ#1` would fail the
-    // boundary check as `Q` (preceded by the word byte `O`) yet passes as `OQ`.
-    for abbrev in [b"OQ".as_slice(), b"DD".as_slice(), b"Q".as_slice(), b"T".as_slice()] {
-        if let Some(head) = left.strip_suffix(abbrev)
-            && head.last().is_none_or(|&b| !is_word_byte(b))
-        {
-            return Some(PrdCiteFamily::Reference);
-        }
-    }
-
-    // ---- families 2 and 3: exactly one space, then a PRD-local noun -----
-    // "Exactly one space" is the conservative reading: a wider separator rule
-    // would classify MORE cites as PRD-relative, and every such classification
-    // suppresses a cite, so the narrow form is the fail-safe direction.
-    if left.last() != Some(&b' ') || (left.len() >= 2 && left[left.len() - 2] == b' ') {
-        return None;
-    }
-    let (token, token_start) = token_before(left, left.len() - 1);
-
-    // Family 3 is matched FIRST and kept in its own table, because it is the
-    // one register that spells a citation ATTEMPT — see [`PrdCiteFamily`].
-    // It is safe under the shared bound only because of the hoisted `id > 99`
-    // early return at the top of this fn, which is not re-spelled per family.
-    if [b"task".as_slice(), b"tasks".as_slice()]
-        .iter()
-        .any(|n| token.eq_ignore_ascii_case(n))
-    {
-        return Some(PrdCiteFamily::TaskCite);
-    }
-
-    // Family 2's noun table.  Compared on the raw bytes (`eq_ignore_ascii_case`)
-    // rather than via a lowercased `String`, so classifying a cite allocates
-    // nothing — the `decision` arm below always did this, and the two halves
-    // now agree.  `design_decision` is the snake_case spelling of the two-word
-    // `design decision` handled by that arm; both are live PRD idioms.
-    const PRD_LOCAL_NOUNS: [&[u8]; 7] = [
-        b"invariant",
-        b"invariants",
-        b"row",
-        b"rows",
-        b"boundary",
-        b"open-question",
-        b"design_decision",
-    ];
-    if PRD_LOCAL_NOUNS.iter().any(|n| token.eq_ignore_ascii_case(n)) {
-        return Some(PrdCiteFamily::Reference);
-    }
-    // `design decision #5` — the bare noun `decision` is only PRD-local when
-    // `design` immediately qualifies it (one space, as above).
-    (token.eq_ignore_ascii_case(b"decision")
-        && token_start > 0
-        && left[token_start - 1] == b' '
-        && token_before(left, token_start - 1)
-            .0
-            .eq_ignore_ascii_case(b"design"))
-    .then_some(PrdCiteFamily::Reference)
-}
-
-/// §8.2 boolean face of [`prd_relative_cite_family`]: `true` when the `#N` is
-/// PRD-relative in ANY family.
-///
-/// This is the right question for the two halves of canonical-cite recognition
-/// ([`has_canonical_cite`] / [`extract_cites`]) — a `#N` in any of the three
-/// registers names a position inside a document, so none of them can anchor
-/// tracking.  [`has_malformed_cite`] deliberately asks the NARROWER question;
-/// see [`PrdCiteFamily`].
-fn prd_relative_cite(bytes: &[u8], cite_start: usize, id: u32) -> bool {
-    prd_relative_cite_family(bytes, cite_start, id).is_some()
-}
-
-/// The scan loop behind both §8.2 cite spellings ([`cite_occurrences`],
-/// [`legacy_task_cite_occurrences`]): every position where `cite_at` matches,
-/// as `(head, end, id)` in source order. A match resumes the scan at its `end`;
-/// a miss advances one byte.
-fn occurrences_by<'a>(
-    bytes: &'a [u8],
-    cite_at: impl Fn(&[u8], usize) -> Option<(usize, u32)> + 'a,
-) -> impl Iterator<Item = (usize, usize, u32)> + 'a {
-    let mut i = 0;
-    std::iter::from_fn(move || {
-        while i < bytes.len() {
-            let head = i;
-            i += 1;
-            if let Some((end, id)) = cite_at(bytes, head) {
-                i = end;
-                return Some((head, end, id));
-            }
-        }
-        None
-    })
-}
-
-/// §8.2 cite occurrences — the SINGLE `#`+digit-run scanner. Yields
-/// `(head, end, id)` for every numerically well-formed cite on the line, in
-/// source order: `head` the byte offset of the `#`, `end` one past the last
-/// digit — the [`occurrences_by`] span shape [`legacy_task_cite_occurrences`]
-/// shares.
-///
-/// [`has_canonical_cite`], [`extract_cites`] (both via
-/// [`canonical_cite_occurrences`]) and [`has_malformed_cite`]'s `#N` pass are
-/// all expressed over this one iterator, and the id after the `#` is read by
-/// [`digit_run_id`], so the grammar they share holds by CONSTRUCTION. It was
-/// previously three hand-rolled copies required to stay lock-step by three doc
-/// comments, which is a promise rather than a guarantee. The three callers now
-/// differ in exactly one thing: what each does with a [`prd_relative_cite`]
-/// occurrence — skip it, drop it, or report it.
-///
-/// A malformed run (a bare `#`, `#abc`, `#123456`) advances one byte, so a
-/// `#N` immediately after it is still seen.
-///
-/// The G-allow owner-cite lane deliberately does NOT scan through here — see
-/// [`extract_g_allow_owner_cites`], which carries its own exemption grammar.
-fn cite_occurrences(line: &str) -> impl Iterator<Item = (usize, usize, u32)> + '_ {
-    occurrences_by(line.as_bytes(), |bytes, head| {
-        (bytes[head] == b'#')
-            .then(|| digit_run_id(bytes, head + 1))
-            .flatten()
-    })
-}
-
-/// §8.2 task-id digit run — the ONE id grammar behind both cite spellings
-/// ([`cite_occurrences`]' `#N`, [`legacy_task_cite_at`]'s `task N`). The
-/// maximal ASCII digit run starting at `start`, as `(end, id)`, when it is
-/// 1..=5 digits long and its value is ≥1: a 6-digit number is *not* matched on
-/// its 5-digit prefix, and `0`/`00` is not a task id (ids start at 1). Each
-/// spelling adds its own boundary rules around the run, never inside it.
-fn digit_run_id(bytes: &[u8], start: usize) -> Option<(usize, u32)> {
-    let len = bytes
-        .get(start..)?
-        .iter()
-        .take_while(|b| b.is_ascii_digit())
-        .count();
-    if !(1..=5).contains(&len) {
-        return None;
-    }
-    let end = start + len;
-    let id = bytes[start..end]
-        .iter()
-        .fold(0u32, |acc, &d| acc * 10 + u32::from(d - b'0'));
-    (id >= 1).then_some((end, id))
-}
-
-/// §8.2 canonical cite spans: every [`cite_occurrences`] cite (`#` + a
-/// [`digit_run_id`]) that is NOT a PRD-relative index, yielded as
-/// `(head, end, id)` in source order.
-///
-/// A `#N` that [`prd_relative_cite`] recognises names a position inside a PRD
-/// document, not a task, so it cannot anchor tracking. The filter is applied
-/// per-OCCURRENCE, so a line carrying both idioms still yields the genuine
-/// cite. This is the ONE definition of a canonical task cite, shared by
-/// [`canonical_cite_occurrences`] and lane δ-C's [`promise_owner_cites`],
-/// which needs the whole span to read the text on both sides of the cite.
-fn canonical_cite_spans(line: &str) -> impl Iterator<Item = (usize, usize, u32)> + '_ {
-    cite_occurrences(line).filter(|&(head, _, id)| !prd_relative_cite(line.as_bytes(), head, id))
-}
-
-/// [`canonical_cite_spans`] as `(byte_offset_of_the_hash, id)`, for
-/// [`has_canonical_cite`], [`extract_cites`] and PPRDSTATUS's cite lane, which
-/// needs the offset to find the cite's adjacent status parenthetical.
-pub(crate) fn canonical_cite_occurrences(line: &str) -> impl Iterator<Item = (usize, u32)> + '_ {
-    canonical_cite_spans(line).map(|(head, _, id)| (head, id))
-}
-
-/// §8.2 canonical citation: `true` when the line carries at least one
-/// [`canonical_cite_occurrences`] cite. An all-PRD-relative (or all-zero) line
-/// falls through to the structural `untracked` / `malformed-cite`
-/// classification.
-fn has_canonical_cite(line: &str) -> bool {
-    canonical_cite_occurrences(line).next().is_some()
-}
-
-/// §8.2 cite extraction (β liveness lane): every canonical id on the line, in
-/// source order.
-///
-/// Expressed over [`canonical_cite_occurrences`], like [`has_canonical_cite`],
-/// so the two are lock-step by construction: a cite that is not canonical is
-/// also not extracted.
-fn extract_cites(line: &str) -> Vec<u32> {
-    canonical_cite_occurrences(line).map(|(_, id)| id).collect()
-}
-
-/// `true` when `c` is a Greek-block letter (U+0370..=U+03FF) — the banned
-/// Greek-cite alphabet (`task δ`, `task α`).
-fn is_greek(c: char) -> bool {
-    ('\u{0370}'..='\u{03FF}').contains(&c)
-}
-
-/// §8.2/§6.4 malformed citation: the case-insensitive token `task` immediately
-/// followed — after an optional single space — by a Greek letter, OR
-/// `task-`/`task_`/`task `+ ASCII digit (legacy forms), OR a `task(s) #N`
-/// sitting in PRD-relative left-context ([`PrdCiteFamily::TaskCite`]). Banned
-/// from day one; δ migrates valid cites to canonical `#NNNN`.
-///
-/// The `#N` register DELEGATES to [`prd_relative_cite_family`] rather than
-/// re-spelling its families, so this half of the §8.2 grammar cannot drift from
-/// the [`has_canonical_cite`] / [`extract_cites`] half. Without it, a marker
-/// line whose only cite is `task #N` loses its anchor and collapses into
-/// `untracked`, which §8.4 rates High (hard gate) where a malformed cite is
-/// Medium (advisory) — over-reporting an author who cited imprecisely.
-///
-/// **The delegation is deliberately NARROWER than `has_canonical_cite`'s**: it
-/// accepts only [`PrdCiteFamily::TaskCite`], never [`PrdCiteFamily::Reference`].
-/// A `§7#5` / `invariant #2` mention makes the `#N` unusable as an anchor (so
-/// canonical-cite recognition must reject it) without being a citation attempt
-/// (so it must not soften the verdict).
-///
-/// **The `#N` pass is SELF-SUFFICIENT, not precondition-dependent** — see the
-/// comment on its second conjunct below.
-///
-/// The `#N` register is scanned in a SEPARATE pass from the `char` loop: the
-/// Greek arm needs `char` indices (Greek letters are multi-byte) while
-/// [`prd_relative_cite`] takes a byte offset. Both passes are O(n) per line.
-///
-/// `is_g_allow_cite_exempt` rule (c) and [`extract_g_allow_owner_cites`] are
-/// deliberately NOT refactored to delegate here — see
-/// [`prd_relative_cite_family`]'s rustdoc for why that lane stays decoupled.
-fn has_malformed_cite(line: &str) -> bool {
-    // Pass 1 (§8.2 `task(s) #N` register): the shared [`cite_occurrences`]
-    // scan, with the verdict INVERTED relative to `has_canonical_cite` — the
-    // line is malformed when ANY occurrence lands in `task(s)` left-context
-    // AND no occurrence on the line is a genuine cite.
-    //
-    // The second conjunct is what makes this pass SELF-SUFFICIENT rather than
-    // dependent on a caller-side precondition. Arm (3) happens to consult this
-    // fn only after `has_canonical_cite` returned false, but nothing encodes
-    // that, and on a line carrying both idioms (`// TODO: see #4553; supersedes
-    // PRD task #10`) the unguarded form would DEMOTE a properly-tracked marker
-    // to the Medium advisory — the LOST direction §6.6's subset ratchet is blind
-    // to. A `debug_assert!` cannot express it: `malformed_cite_*` legitimately
-    // calls this fn on canonically-cited lines. Short-circuit order keeps the
-    // extra scan off the hot path. Pinned by
-    // `malformed_cite_prd_relative_is_self_sufficient`.
-    //
-    // `Reference` occurrences are deliberately NOT accepted here — see this
-    // fn's rustdoc and [`PrdCiteFamily`].
-    let bytes = line.as_bytes();
-    if cite_occurrences(line)
-        .any(|(at, _, id)| prd_relative_cite_family(bytes, at, id) == Some(PrdCiteFamily::TaskCite))
-        && !has_canonical_cite(line)
-    {
-        return true;
-    }
-
-    // Pass 2 (Greek + legacy `task-N`/`task_N`/`task N` registers), unchanged.
-    let chars: Vec<char> = line.chars().collect();
-    let n = chars.len();
-    let mut i = 0;
-    while i + 4 <= n {
-        let is_task = chars[i].eq_ignore_ascii_case(&'t')
-            && chars[i + 1].eq_ignore_ascii_case(&'a')
-            && chars[i + 2].eq_ignore_ascii_case(&'s')
-            && chars[i + 3].eq_ignore_ascii_case(&'k');
-        // Require a left word boundary so an embedded `task` (e.g. the one
-        // inside `multitask 5`) is not misread as a malformed cite — mirrors
-        // the `\b` logic in `find_comment_marker`.
-        let left_ok = i == 0 || !is_word_char(chars[i - 1]);
-        if is_task && left_ok {
-            let after = i + 4;
-            if after < n {
-                let c = chars[after];
-                // Greek immediately after `task`.
-                if is_greek(c) {
-                    return true;
-                }
-                // Digit form: `task` + (`-` | `_` | ` `) + ASCII digit.
-                if (c == '-' || c == '_' || c == ' ')
-                    && after + 1 < n
-                    && chars[after + 1].is_ascii_digit()
-                {
-                    return true;
-                }
-                // Greek after a single space: `task δ`.
-                if c == ' ' && after + 1 < n && is_greek(chars[after + 1]) {
-                    return true;
-                }
-            }
-        }
-        i += 1;
-    }
-    false
-}
-
-/// §8.2 legacy `task NNNN` spelling as a RESOLVABLE cite: every `task N`,
-/// `task-N`, `task_N` or `tasks N` (case-insensitive, word-bounded on both
-/// sides, `N` per [`digit_run_id`]), yielded as `(head, end, id)` in source order —
-/// `head` the byte offset of the `t`, `end` one past the last digit. Consumed
-/// only by lane δ-C (PRD §8.2, §21).
-///
-/// [`has_malformed_cite`]'s pass 2 is the deliberately BROADER recogniser of a
-/// citation ATTEMPT (any digit, no right boundary, no length cap) and stays
-/// separate, so the marker lanes' `malformed-cite` verdicts are unaffected by
-/// this stricter contract.
-fn legacy_task_cite_occurrences(line: &str) -> impl Iterator<Item = (usize, usize, u32)> + '_ {
-    occurrences_by(line.as_bytes(), legacy_task_cite_at)
-}
-
-/// The legacy cite starting exactly at `head`, as `(end, id)`; see
-/// [`legacy_task_cite_occurrences`] for the grammar. Byte-level, so it never
-/// slices inside a multi-byte character.
-fn legacy_task_cite_at(bytes: &[u8], head: usize) -> Option<(usize, u32)> {
-    if head > 0 && is_word_byte(bytes[head - 1]) {
-        return None;
-    }
-    let mut sep = head + 4;
-    if !bytes.get(head..sep)?.eq_ignore_ascii_case(b"task") {
-        return None;
-    }
-    if bytes
-        .get(sep)
-        .is_some_and(|b| b.eq_ignore_ascii_case(&b's'))
-    {
-        sep += 1;
-    }
-    if !matches!(bytes.get(sep), Some(b' ' | b'-' | b'_')) {
-        return None;
-    }
-    let (end, id) = digit_run_id(bytes, sep + 1)?;
-    (!bytes.get(end).is_some_and(|&b| is_word_byte(b))).then_some((end, id))
-}
-
-// -----------------------------------------------------------------------
 // G-allow owner-cite grammar
 // -----------------------------------------------------------------------
-
-/// Strip the `// G-allow:` prefix from a source line and return the trailing
-/// body when non-blank (mirrors `audit-orphan-producers.sh` `G_ALLOW_RE`
-/// `//\s*G-allow:\s*(.+)`, non-blank body). Leading whitespace on the line
-/// is tolerated; the returned body has both leading and trailing whitespace
-/// trimmed.
-///
-/// Returns `None` when:
-/// - the line (after stripping leading whitespace) is not a `// G-allow:`
-///   comment,
-/// - or the body after the prefix is blank (whitespace-only or absent).
-///
-/// The caller passes ONE source line at a time; the returned slice borrows
-/// from `line`.
-// G-allow: test-facing pub fn (sole external caller: tests/engine_seam_g_allow_cites_live.rs, a separate crate; must stay pub). Pure grammar — no IO.
-pub fn g_allow_marker_body(line: &str) -> Option<&str> {
-    let s = line.trim_start();
-    let s = s.strip_prefix("//")?;
-    let s = s.trim_start();
-    let s = s.strip_prefix("G-allow:")?;
-    let s = s.trim();
-    if s.is_empty() { None } else { Some(s) }
-}
 
 /// Extract the OWNER `#NNNN` task cites from a G-allow marker body (one
 /// `// G-allow:` line's body text, or a joined `const PINS` per-entry
@@ -1323,7 +813,7 @@ fn scan_file(content: &str, lang: SweptLang) -> Vec<(usize, LineClass, String)> 
                 out.push((line_no, LineClass::Structural(StructuralKind::Untracked), line.trim().to_string()));
             }
         } else if lang.is_rust()
-            && let Some(rationale) = allow_dead_code_attr(line)
+            && let Some(rationale) = allow_dead_code_rationale(line)
             && has_deferral_prose(rationale)
         {
             // (5) lane δ-A (.rs only): an #[allow(…dead_code…)] attribute whose
@@ -1372,7 +862,7 @@ fn scan_file(content: &str, lang: SweptLang) -> Vec<(usize, LineClass, String)> 
         } else if !has_canon && phantom_phrase(line) {
             // (6) phantom tracking — claim of tracking with no canonical cite.
             out.push((line_no, LineClass::Structural(StructuralKind::PhantomTracking), line.trim().to_string()));
-        } else if has_canon && phantom_phrase(line) && g_allow_marker_body(line).is_none() {
+        } else if has_canon && phantom_phrase(line) && source_shape::g_allow_body(line).is_none() {
             // (6′) discharged phantom tracking: the cite backs the claim, so β
             // re-checks it as arm (3) does (PRD §19(d)). A `// G-allow:` line
             // stays with its own lane, as in arm (7) choice (iii).
@@ -1381,7 +871,7 @@ fn scan_file(content: &str, lang: SweptLang) -> Vec<(usize, LineClass, String)> 
             && line.trim_start().starts_with("//")
             && has_canon
             && has_deferral_prose(line)
-            && g_allow_marker_body(line).is_none()
+            && source_shape::g_allow_body(line).is_none()
         {
             // (7) lane δ-B (.rs only): an ordinary FULL-LINE comment — no
             // TODO-family marker, no attribute — that both DEFERS work and
@@ -1403,7 +893,7 @@ fn scan_file(content: &str, lang: SweptLang) -> Vec<(usize, LineClass, String)> 
             // unchanged β liveness lane, leaving §8.3's taxonomy,
             // `STRUCTURAL_KINDS` and the §8.4 severity map untouched.
             //
-            // (iii) The `g_allow_marker_body` guard delegates the ENTIRE
+            // (iii) The `source_shape::g_allow_body` guard delegates the ENTIRE
             // `// G-allow:` register to its owner lane, which has its own
             // `g-allow-orphaned` kind; without it such a line emits TWO
             // findings under two kinds once its owner cite goes terminal. The
@@ -1432,7 +922,7 @@ fn scan_file(content: &str, lang: SweptLang) -> Vec<(usize, LineClass, String)> 
             out.push((line_no, LineClass::Cited(on_line_cites(line)), line.trim().to_string()));
         } else if lang.has_slash_line_comments()
             && line.trim_start().starts_with("//")
-            && g_allow_marker_body(line).is_none()
+            && source_shape::g_allow_body(line).is_none()
         {
             // (8) lane δ-C — PRD §8.1; appended last, cite-anchored.
             let ids = promise_owner_cites(line);
@@ -1491,40 +981,17 @@ fn dedup_in_place(ids: &mut Vec<u32>) {
 }
 
 // -----------------------------------------------------------------------
-// §6.7 liveness lane — task-DB path resolution
-// -----------------------------------------------------------------------
-
-/// §6.7 task-DB path resolution: the `REIFY_PTODO_TASKS_DB` env override (used
-/// verbatim when set and non-empty), else `<project_root>/.taskmaster/tasks/
-/// tasks.db`. `std::env::var_os` is a *read*, which is safe under edition 2024
-/// (unlike `set_var`); tests exercise the override only via subprocess env.
-// G-allow: pub for external test callers (tests/engine_seam_g_allow_cites_live.rs) that need the DB path for the live anti-drift guard. Mirrors the resolve_liveness/resolve_inverse pub-for-integration-test pattern.
-pub fn tasks_db_path(project_root: &Path) -> PathBuf {
-    if let Some(v) = std::env::var_os("REIFY_PTODO_TASKS_DB")
-        && !v.is_empty()
-    {
-        return PathBuf::from(v);
-    }
-    project_root.join(".taskmaster/tasks/tasks.db")
-}
-
-/// §6.7 read-only open of the task DB. `SQLITE_OPEN_READ_ONLY` never creates
-/// the file and errors when it is absent (the degradation trigger), and dodges
-/// the URI `file:…?mode=ro` path-escaping fragility on tempdir paths. An
-/// existing-but-unreadable DB surfaces later as a prepare error in
-/// [`resolve_liveness`], which also degrades.
-// G-allow: pub for external test callers (tests/engine_seam_g_allow_cites_live.rs) that open the real tasks.db for the live anti-drift guard. Mirrors the resolve_liveness/resolve_inverse pub-for-integration-test pattern.
-pub fn open_tasks_db(path: &Path) -> rusqlite::Result<rusqlite::Connection> {
-    rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
-}
-
-// -----------------------------------------------------------------------
 // §6.3 inverse lane — non-terminal tasks citing git-deleted metadata.files paths
 // -----------------------------------------------------------------------
 
 /// §6.3 inverse lane: for each non-terminal master task, check each cited
-/// `metadata.files` path. A path absent from `tracked` (not an exact tracked
-/// file and not a directory prefix of one) is checked for git history via
+/// `metadata.files` path. A path under a deprecated directory
+/// ([`deprecated_dir_of`]) is checked FIRST, reading no git and whatever the
+/// path's existence: it emits a Medium `task-cites-deprecated-dir` finding
+/// naming the glob, its standard and, as `File` evidence, the sanctioned
+/// directory that replaces it, and nothing else (PRD §22). Any other
+/// path absent from `tracked` (not an exact tracked file and not a directory
+/// prefix of one) is checked for git history via
 /// [`crate::GitOps::last_commit_for_path`], giving a three-way outcome:
 ///
 /// - `Some(commit)` **and** that commit renamed the path (per
@@ -1541,36 +1008,40 @@ pub fn open_tasks_db(path: &Path) -> rusqlite::Result<rusqlite::Connection> {
 /// [`crate::GitOps::rename_target_for_path`]) degrades to the deleted kind, so
 /// the lane never trades one misleading finding for another.
 ///
-/// Task selection, permissive metadata parse and the git memo live in
-/// [`crate::task_rows`], shared with the PDCHECK lane. Fail-soft on DB errors
-/// (propagated as `Err` so the caller's `and_then`-based degradation handles
-/// them alongside the liveness lane).
+/// The tasks considered are the corpus tasks the status census holds in a
+/// non-terminal status ([`TaskStatuses::is_non_terminal`]); a corpus task the
+/// census does not know is skipped. The terminal set and the git memo live in
+/// [`crate::task_rows`], shared with the PDCHECK lane.
 ///
 /// Findings are sorted by (task_id, path) for determinism; deleted paths are
 /// by definition absent from `tracked` so they never share a key with the
 /// structural/liveness (path, line) findings.
 // G-allow: test-facing thin pub fn (mirrors resolve_liveness's pattern). MUST stay `pub`: its sole callers are the tests/ptodo.rs integration test binary (a SEPARATE crate — cannot see crate-private items) and check() (same module); `pub(crate)` would break the integration test, `#[cfg(test)]` would hide it from the same external caller.
 pub fn resolve_inverse(
-    conn: &rusqlite::Connection,
+    statuses: &TaskStatuses,
+    corpus: &HashMap<String, TaskMetadata>,
     git: &dyn crate::GitOps,
-    tracked: &std::collections::HashSet<String>,
-) -> rusqlite::Result<Vec<Finding>> {
+    tracked: &HashSet<String>,
+) -> Vec<Finding> {
     let mut out: Vec<Finding> = Vec::new();
     let mut history = crate::task_rows::PathHistory::default();
 
-    for (id, metadata) in crate::task_rows::non_terminal_master_tasks(conn)? {
-        let files: Vec<String> = crate::task_rows::metadata_array(&metadata, "files")
-            .iter()
-            .filter_map(|v| v.as_str().map(|s| s.to_string()))
-            .collect();
-
-        for path in files {
-            if path_present_in_tracked(&path, tracked) {
+    for task in corpus
+        .values()
+        .filter(|task| statuses.is_non_terminal(&task.task_id))
+    {
+        let id = &task.task_id;
+        for path in &task.files {
+            if let Some(dir) = deprecated_dir_of(path) {
+                out.push(deprecated_dir_finding(id, path, dir));
+                continue;
+            }
+            if path_present_in_tracked(path, tracked) {
                 continue;
             }
             // Path absent from the tracked set — ask git. `None` → the path
             // never existed → presumed to-be-created → pass (no finding).
-            let Some((commit, rename_target)) = history.resolve(git, tracked, &path) else {
+            let Some((commit, rename_target)) = history.resolve(git, tracked, path) else {
                 continue;
             };
             // Did that same commit RENAME the path rather than delete it?
@@ -1620,7 +1091,24 @@ pub fn resolve_inverse(
     // from `tracked` so there is no cross-lane sort key collision.
     out.sort_by_cached_key(|f| (f.subject().sort_key(), cited_path(f)));
 
-    Ok(out)
+    out
+}
+
+/// Task `id` cites `path`, which lies under the deprecated directory `dir`.
+fn deprecated_dir_finding(id: &str, path: &str, dir: &DeprecatedDir) -> Finding {
+    let detail = format!(
+        "task #{id} cites '{path}' under deprecated directory '{glob}' (standard: {standard})",
+        glob = dir.glob,
+        standard = dir.standard,
+    );
+    Finding::for_task(
+        Kind::PTodo(PtodoKind::TaskCitesDeprecatedDir),
+        Severity::Medium,
+        id.to_string(),
+        detail,
+    )
+    .with_evidence(EvidenceRef::MetadataFiles { entries: vec![path.to_string()] })
+    .with_evidence(EvidenceRef::File { path: dir.sanctioned.to_string() })
 }
 
 /// The `metadata.files` entry an inverse-lane finding cites: the first entry
@@ -1638,34 +1126,27 @@ fn cited_path(finding: &Finding) -> String {
 
 /// Resolve G-allow OWNER cites for liveness, emitting distinct finding kinds.
 ///
-/// Per `(path, line, owner_cites, text)` input tuple, queries each owner cite
-/// against the master-tag `tasks` table:
+/// Per `(path, line, owner_cites, text)` input tuple, looks each owner cite up
+/// in the run's status census:
 ///
 /// - terminal (`is_terminal_status`) → `g-allow-orphaned` [`Severity::High`]
-/// - absent from DB → `g-allow-unknown-id` [`Severity::Medium`] (fail-soft;
-///   DB-sync race must not hard-fail verify)
+/// - absent from the census → `g-allow-unknown-id` [`Severity::Medium`]
+///   (fail-soft; a task-store sync race must not hard-fail verify)
 /// - live (present and non-terminal) → no finding
 ///
 /// **Every** terminal owner cite is flagged independently — there is no
 /// "one genuinely-live cite suffices" exception (unlike [`resolve_liveness`]).
 /// Owner semantics require ALL owner cites to be live.
-///
-/// A statement-prepare error is propagated as `Err`; callers degrade fail-soft.
 // G-allow: test-facing pub fn (sole external caller: tests/ptodo.rs + tests/engine_seam_g_allow_cites_live.rs — separate crates that cannot see crate-private items).
 pub fn resolve_g_allow_owner_liveness(
-    conn: &rusqlite::Connection,
+    statuses: &TaskStatuses,
     cited: &[(String, usize, Vec<u32>, String)],
-) -> rusqlite::Result<Vec<Finding>> {
-    let mut stmt =
-        conn.prepare("SELECT status FROM tasks WHERE tag = 'master' AND id = ?1")?;
+) -> Vec<Finding> {
     let mut out = Vec::new();
     for (path, line, owner_cites, text) in cited {
         for &id in owner_cites {
-            let status: Option<String> = stmt
-                .query_row(rusqlite::params![id], |row| row.get(0))
-                .optional()?;
-            match status {
-                Some(s) if is_terminal_status(&s) => {
+            match statuses.status(&id.to_string()) {
+                Some(s) if is_terminal_status(s) => {
                     out.push(liveness_finding(
                         path,
                         Severity::High,
@@ -1687,29 +1168,13 @@ pub fn resolve_g_allow_owner_liveness(
             }
         }
     }
-    Ok(out)
-}
-
-/// Parse the `metadata` TEXT column (a JSON string) from the `tasks` table and
-/// return `true` iff the key `"do_not_complete"` is present and set to `true`.
-///
-/// Contract: `NULL` metadata (i.e. `None`) → `false`; malformed JSON → `false`;
-/// key absent → `false`; `"do_not_complete": false` → `false`. Only the
-/// precise structured flag fires — bare `"deferred"` status and
-/// `"do_not_dispatch"` alone are both `false` (avoids false-positives on
-/// genuine paused/human-owned tasks).
-///
-/// Mirrors the `resolve_inverse` serde_json parse pattern (ptodo.rs, near
-/// `SELECT id, status, metadata FROM tasks WHERE tag='master'`).
-fn metadata_do_not_complete(metadata_opt: Option<&str>) -> bool {
-    metadata_opt
-        .and_then(|m| serde_json::from_str::<serde_json::Value>(m).ok())
-        .and_then(|v| v.get("do_not_complete").and_then(|b| b.as_bool()))
-        .unwrap_or(false)
+    out
 }
 
 /// §8.2/§8.3 liveness resolution: per cited marker, resolve each `#NNNN` id's
-/// status against the task DB and classify.
+/// status against the run's status census and classify. A cite's
+/// `do_not_complete` flag is read from its corpus entry, and is false when the
+/// corpus does not hold the task.
 ///
 /// §8.2 multi-cite rule — "one genuinely-live cite suffices for tracking":
 /// genuinely-live = present ∧ non-terminal ∧ ¬do_not_complete. If ANY cite
@@ -1718,56 +1183,31 @@ fn metadata_do_not_complete(metadata_opt: Option<&str>) -> bool {
 /// - present + terminal (done / cancelled) → `orphaned` (High; task η, #4559)
 /// - present + non-terminal + `do_not_complete == true` → `parked-on-anchor`
 ///   (Medium; task ι, #4644): permanently-parked anchor, "parked not promised"
-/// - absent → `unknown-id` (Medium; DB-sync race must not hard-fail verify)
+/// - absent → `unknown-id` (Medium; a task-store sync race must not hard-fail
+///   verify)
 ///
 /// All findings are [`Pattern::PTodo`](crate::Pattern::PTodo) findings located at the marker's line
 /// (see [`Finding::at_line`]).
-///
-/// A statement-prepare error (missing `tasks` table / corrupt DB) is propagated
-/// as `Err` so [`check`] degrades fail-soft (§6.7) instead of panicking.
 // G-allow: test-facing pub fn (mirrors resolve_inverse's pattern). MUST stay `pub` (not `pub(crate)`/`#[cfg(test)]`): its callers are check() (same module) and the tests/ptodo.rs integration test — a SEPARATE crate that cannot see crate-private or cfg(test)-gated items.
 pub fn resolve_liveness(
-    conn: &rusqlite::Connection,
+    statuses: &TaskStatuses,
+    corpus: &HashMap<String, TaskMetadata>,
     cited: &[(String, usize, Vec<u32>, String)],
-) -> rusqlite::Result<Vec<Finding>> {
-    // §6.7 normative (PRD `reify-audit-ptodo-detector.md` line 181, "rows
-    // filtered to `tag='master'`"): the reify task DB uses the single canonical
-    // `master` tag context, so a cite is resolved ONLY there. Consequence — an id
-    // that exists solely under a non-master tag is invisible to this query and
-    // classifies as `unknown-id` (neither tracked nor orphaned); this is the
-    // intended master-only semantics, pinned by the integration test
-    // `liveness::non_master_tag_resolves_as_unknown_id` (tests/ptodo.rs). Should a
-    // multi-tag task DB ever be introduced, revisit this filter alongside §8.2.
-    //
-    // Extend to read `metadata` alongside `status` so the parked-on-anchor lane
-    // (task ι, #4644) can call `metadata_do_not_complete` per cite. The extra
-    // column is nullable — a NULL metadata row decodes to `None`, which
-    // `metadata_do_not_complete(None)` maps to false (no finding).
-    let mut stmt = conn
-        .prepare("SELECT status, metadata FROM tasks WHERE tag = 'master' AND id = ?1")?;
+) -> Vec<Finding> {
     let mut out = Vec::new();
 
     for (path, line, ids, text) in cited {
         // Resolve every cite once; remember each id's (status, dnc) pair.
-        // `status` = None means the id is absent from the DB.
-        // `dnc`    = metadata_do_not_complete flag (false when status is None).
-        let mut resolved: Vec<(u32, Option<String>, bool)> = Vec::with_capacity(ids.len());
+        // `status` = None means the census does not hold the id.
+        // `dnc`    = the corpus entry's do_not_complete (false when absent).
+        let mut resolved: Vec<(u32, Option<&str>, bool)> = Vec::with_capacity(ids.len());
         let mut any_live = false;
         for &id in ids {
-            let row: Option<(String, Option<String>)> = stmt
-                .query_row(rusqlite::params![id], |row| {
-                    Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
-                })
-                .optional()?;
-            let (status, dnc) = match row {
-                Some((s, meta)) => {
-                    let dnc = metadata_do_not_complete(meta.as_deref());
-                    (Some(s), dnc)
-                }
-                None => (None, false),
-            };
+            let key = id.to_string();
+            let status = statuses.status(&key);
+            let dnc = corpus.get(&key).is_some_and(|task| task.do_not_complete);
             // Genuinely-live: present AND non-terminal AND not a parked anchor.
-            if status.as_deref().is_some_and(|s| !is_terminal_status(s)) && !dnc {
+            if status.is_some_and(|s| !is_terminal_status(s)) && !dnc {
                 any_live = true;
             }
             resolved.push((id, status, dnc));
@@ -1780,7 +1220,7 @@ pub fn resolve_liveness(
 
         for (id, status, dnc) in resolved {
             let finding = match status {
-                Some(s) if is_terminal_status(&s) => {
+                Some(s) if is_terminal_status(s) => {
                     // Present and terminal → orphaned.
                     // task η (#4559): orphaned is actionable source-marker debt → High.
                     liveness_finding(
@@ -1814,7 +1254,7 @@ pub fn resolve_liveness(
                     // debug/test builds while the release-mode audit sweep continues rather
                     // than aborting every running pattern. Fallback: skip this cite silently
                     // (emitting it as `unknown-id` would be confusing since that kind is
-                    // documented to mean "absent from the DB"; omission is the safer
+                    // documented to mean "absent from the census"; omission is the safer
                     // release-mode degradation).
                     debug_assert!(
                         false,
@@ -1825,8 +1265,8 @@ pub fn resolve_liveness(
                     continue;
                 }
                 // Absent → unknown-id.
-                // Stays Medium: a DB-sync race (freshly-filed cite not yet in tasks.db)
-                // must not hard-fail verify (PRD §8.4 D-unknown-id).
+                // Stays Medium: a sync race (a freshly-filed cite not yet in the
+                // census) must not hard-fail verify (PRD §8.4 D-unknown-id).
                 None => liveness_finding(
                     path,
                     Severity::Medium,
@@ -1839,15 +1279,15 @@ pub fn resolve_liveness(
         }
     }
 
-    Ok(out)
+    out
 }
 
 /// Build a PTODO liveness [`Finding`] of `kind` at `line` of `path`.
 ///
 /// `severity` is caller-supplied per-kind (task η, #4559): `orphaned` → High;
 /// `unknown-id` → Medium. The inverse-lane kinds (`task-cites-deleted-path`,
-/// `task-cites-renamed-path`) are always Medium and built directly in
-/// [`resolve_inverse`] without calling this helper.
+/// `task-cites-renamed-path`, `task-cites-deprecated-dir`) are always Medium
+/// and built in [`resolve_inverse`]'s lane without calling this helper.
 fn liveness_finding(
     path: &str,
     severity: Severity,
@@ -1873,7 +1313,7 @@ fn scan_g_allow_markers(content: &str) -> Vec<(usize, Vec<u32>, String)> {
     let mut out = Vec::new();
     for (i, line) in content.lines().enumerate() {
         let line_no = i + 1;
-        if let Some(body) = g_allow_marker_body(line) {
+        if let Some(body) = source_shape::g_allow_body(line) {
             let owners = extract_g_allow_owner_cites(body);
             if !owners.is_empty() {
                 out.push((line_no, owners, line.to_string()));
@@ -1905,36 +1345,15 @@ fn scan_g_allow_markers(content: &str) -> Vec<(usize, Vec<u32>, String)> {
 /// (a repo cannot have zero swept tracked files), so burning the debt down to
 /// zero can never make the floor fire. Rationale:
 /// `docs/prds/reify-audit-ptodo-detector.md` §6.6.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ScanStats {
     /// Swept, non-allowlisted tracked paths that were read successfully.
     pub files_scanned: usize,
     /// [`scan_file`]-classified marker lines across those files.
     pub markers_examined: usize,
-    /// Whether the DB-dependent lanes ran. It exists so the §6.6 ratchet can
-    /// PROVE it ran DB-absent (PRD §19).
-    pub tasks_db: TasksDbMode,
-}
-
-/// Whether [`check_with_stats`] resolved the task DB.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum TasksDbMode {
-    /// The §6.7 degrade path fired (the DB is missing, unreadable, or failed to
-    /// resolve), so no DB-dependent lane (β, ζ, G-allow) contributed.
-    #[default]
-    Absent,
-    /// The DB opened and all three DB-dependent lanes resolved.
-    Present,
-}
-
-impl TasksDbMode {
-    /// The token the scan-evidence line carries for this mode.
-    pub const fn as_token(self) -> &'static str {
-        match self {
-            TasksDbMode::Absent => "absent",
-            TasksDbMode::Present => "present",
-        }
-    }
+    /// Whether the status lanes (β, ζ, G-allow) read the run's status census.
+    /// It exists so the §6.6 ratchet can PROVE it ran DB-absent (PRD §19).
+    pub tasks_db: DbUse,
 }
 
 /// PTODO sweep (§5/§8) — see [`check_with_stats`], of which this is the
@@ -1956,18 +1375,18 @@ pub fn check(ctx: &AuditContext, tracked: &TrackedFiles) -> Vec<Finding> {
 ///
 /// That one pass feeds the structural (α) and liveness (β) lanes:
 /// [`LineClass::Structural`] lines become α structural findings;
-/// [`LineClass::Cited`] markers are resolved against the task DB by β.
+/// [`LineClass::Cited`] markers are resolved against the status census by β.
 /// For `.rs` files, [`scan_g_allow_markers`] additionally collects
 /// `// G-allow:` owner-cite lines for the G-allow owner-cite lane.
 ///
-/// The task DB is opened read-only at [`tasks_db_path`]; when it is absent or
-/// unreadable all three DB-backed lanes (β, ζ, G-allow) degrade together under
-/// the single §6.7 breadcrumb.  `g-allow-orphaned` (a cite to a terminal task)
-/// is a **hard gate** (`Severity::High`, non-zero exit) exactly mirroring PTODO
-/// orphaned (task η #4559).  `g-allow-unknown-id` stays `Severity::Medium`
-/// (DB-sync race — absent cite must not hard-fail verify).  When tasks.db is
-/// absent or unreadable the whole DB-backed lane degrades fail-soft (zero
-/// findings, one breadcrumb line on stderr).
+/// The three status lanes (β, ζ, G-allow) read the run's status census,
+/// [`AuditContext::status_source`](crate::AuditContext::status_source). When
+/// the run has none they contribute nothing and [`ScanStats::tasks_db`] stays
+/// [`DbUse::NotRead`]; the dispatcher, not this detector, reports that
+/// degradation. `g-allow-orphaned` (a cite to a terminal task) is a **hard
+/// gate** (`Severity::High`, non-zero exit) exactly mirroring PTODO orphaned
+/// (task η #4559). `g-allow-unknown-id` stays `Severity::Medium` (a sync race
+/// on a freshly-filed cite must not hard-fail verify).
 ///
 /// Findings are returned in deterministic `(path, line)` order across all
 /// path-keyed lanes; the ζ inverse lane appends as a trailing sorted block.
@@ -2031,37 +1450,20 @@ pub fn check_with_stats(ctx: &AuditContext, tracked: &TrackedFiles) -> (Vec<Find
         })
         .collect();
 
-    // β liveness lane + ζ inverse lane + G-allow advisory lane: open the task
-    // DB read-only; on success resolve all three so they degrade together under
-    // the single §6.7 breadcrumb.
-    // A missing/unreadable DB (open error) OR a prepare/probe failure on an
-    // existing-but-corrupt DB (resolve error) degrades all DB-backed lanes fail-soft.
-    // The exit class is untouched (Medium-neutral) — 125 is reserved for genuine
-    // arg/IO misconfig, never an absent optional substrate.
-    let db_path = tasks_db_path(ctx.project_root());
+    // β liveness lane + ζ inverse lane + G-allow advisory lane: all three read
+    // the run's status census, so they run or stay silent together.
     let mut inverse_findings: Vec<Finding> = Vec::new();
-    match open_tasks_db(&db_path).and_then(|conn| {
-        let live = resolve_liveness(&conn, &cited)?;
-        let inv = resolve_inverse(&conn, ctx.git(), &tracked_set)?;
-        let g_allow = resolve_g_allow_owner_liveness(&conn, &g_allow_cited)?;
-        Ok((live, inv, g_allow))
-    }) {
-        Ok((live, inv, g_allow)) => {
-            stats.tasks_db = TasksDbMode::Present;
-            path_keyed.extend(live);
-            // G-allow findings sort with the other path-keyed lanes.
-            // Severities flow through unchanged from
-            // resolve_g_allow_owner_liveness: g-allow-orphaned = Severity::High
-            // (hard gate, exactly like PTODO orphaned; task η #4559) and
-            // g-allow-unknown-id = Severity::Medium (DB-sync race, fail-soft;
-            // same reasoning as PTODO unknown-id staying Medium — PRD §8.4).
-            path_keyed.extend(g_allow);
-            inverse_findings = inv;
-        }
-        Err(_) => eprintln!(
-            "reify-audit: tasks.db unreachable at '{}' — PTODO liveness (β), inverse (ζ), and G-allow advisory lanes degraded; structural checks still run",
-            db_path.display()
-        ),
+    if let Some(statuses) = ctx.status_source().statuses() {
+        let corpus = ctx.task_metadata();
+        stats.tasks_db = DbUse::Read;
+        path_keyed.extend(resolve_liveness(statuses, corpus, &cited));
+        // G-allow findings sort with the other path-keyed lanes. Severities
+        // flow through unchanged: g-allow-orphaned = Severity::High (hard
+        // gate, exactly like PTODO orphaned; task η #4559) and
+        // g-allow-unknown-id = Severity::Medium (sync race, fail-soft; same
+        // reasoning as PTODO unknown-id staying Medium — PRD §8.4).
+        path_keyed.extend(resolve_g_allow_owner_liveness(statuses, &g_allow_cited));
+        inverse_findings = resolve_inverse(statuses, corpus, ctx.git(), &tracked_set);
     }
 
     // Deterministic merged order across structural + liveness + G-allow lanes:
@@ -2370,302 +1772,10 @@ mod tests {
     // §8.1 marker recognition — allow(dead_code) attributes (.rs, lane δ-A)
     // -------------------------------------------------------------------
 
-    /// Real in-tree shapes the δ-A anchor must recognise. The returned value is
-    /// the trailing `//` RATIONALE, never the whole line — matching prose
-    /// against the whole line would let the `dead_code` token inside the
-    /// attribute itself be read as comment text.
-    #[test]
-    fn allow_dead_code_attr_positives() {
-        // crates/reify-eval/src/engine_build.rs:12891 (shape).
-        assert_eq!(
-            allow_dead_code_attr(
-                "#[allow(dead_code)] // production wiring pending task #4744 (volume-mesh)"
-            ),
-            Some("production wiring pending task #4744 (volume-mesh)")
-        );
-        // Indented — the recogniser trims like `ignore_attr` does.
-        assert_eq!(
-            allow_dead_code_attr("    #[allow(dead_code)] // consumed by #4744 step-20"),
-            Some("consumed by #4744 step-20")
-        );
-        // Multi-lint list: the bracketed lints must be SCANNED, not
-        // string-equality-matched against `#[allow(dead_code)]`.
-        assert_eq!(
-            allow_dead_code_attr("#[allow(dead_code, unused_variables)] // pending #1234"),
-            Some("pending #1234")
-        );
-        // Whitespace inside the lint list, and extra spacing before the comment.
-        assert_eq!(
-            allow_dead_code_attr("#[allow( unused_variables , dead_code )]   // pending #1234"),
-            Some("pending #1234")
-        );
-    }
-
-    /// Negative pins. The `///`/`//!` case is the load-bearing one: it is
-    /// verbatim-shaped after `crates/reify-core/src/diagnostics.rs:4046`, a doc
-    /// comment that merely MENTIONS the attribute in backticks (the real
-    /// attribute is 12 lines below). Attributing that line to δ-A would report
-    /// a doc paragraph as an allow-rationale.
-    #[test]
-    fn allow_dead_code_attr_negatives() {
-        assert_eq!(
-            allow_dead_code_attr("/// This function is `#[allow(dead_code)]` pending the wiring"),
-            None
-        );
-        assert_eq!(
-            allow_dead_code_attr("//! module prose about `#[allow(dead_code)]` pending work"),
-            None
-        );
-        // Bare attribute, no trailing rationale → nothing to classify.
-        assert_eq!(allow_dead_code_attr("#[allow(dead_code)]"), None);
-        // Trailing whitespace only — still no rationale.
-        assert_eq!(allow_dead_code_attr("#[allow(dead_code)]   "), None);
-        // `dead_code` absent from the lint list.
-        assert_eq!(allow_dead_code_attr("#[allow(unused)]  // pending #1234"), None);
-        // `dead_code` appears only in the COMMENT, not the lint list.
-        assert_eq!(
-            allow_dead_code_attr("#[allow(deprecated)] // dead_code appears only in prose here"),
-            None
-        );
-        // Whole-token match: `dead_codex` is a different lint name.
-        assert_eq!(allow_dead_code_attr("#[allow(dead_codex)] // pending #1234"), None);
-        // Not an attribute line at all.
-        assert_eq!(allow_dead_code_attr("let x = 1; // pending #1234"), None);
-    }
-
     // -------------------------------------------------------------------
-    // §8.2 citation resolution — canonical `#NNNN`
+    // §8.2 cites as `scan_file` classifies them (the grammar's own tests
+    // live in `cite_grammar.rs`)
     // -------------------------------------------------------------------
-
-    #[test]
-    fn canonical_cite_positives() {
-        assert!(has_canonical_cite("// TODO(#42): x"));
-        assert!(has_canonical_cite("see #4553"));
-        assert!(has_canonical_cite("#1"));
-        assert!(has_canonical_cite("#12345 five digits"));
-    }
-
-    #[test]
-    fn canonical_cite_negatives() {
-        assert!(!has_canonical_cite("bare # alone"));
-        assert!(!has_canonical_cite("#abc not digits"));
-        // 6-digit run exceeds the 1..=5 window — not a 5-digit prefix match.
-        assert!(!has_canonical_cite("#123456 six digits"));
-        // Space between `#` and digits.
-        assert!(!has_canonical_cite("# 42"));
-        // All-zero runs (`#0`, `#00`) are not valid task ids (ids start at 1).
-        assert!(!has_canonical_cite("// TODO(#0): x"));
-        assert!(!has_canonical_cite("see #00 here"));
-    }
-
-    // -------------------------------------------------------------------
-    // §8.2 cite extraction (β liveness lane) — `extract_cites`
-    // -------------------------------------------------------------------
-
-    #[test]
-    fn extract_cites_collects_all_canonical_ids() {
-        // A single parenthesised cite.
-        assert_eq!(extract_cites("// TODO(#42): x"), vec![42]);
-        // Multiple bare cites in source order.
-        assert_eq!(extract_cites("see #1 and #200"), vec![1, 200]);
-        // Leading zeros are tolerated as long as the value is ≥1 (`#007` → 7).
-        assert_eq!(extract_cites("// TODO(#007): x"), vec![7]);
-    }
-
-    #[test]
-    fn extract_cites_rejects_non_cites() {
-        // `#` followed by non-digits → no cite.
-        assert_eq!(extract_cites("#abc"), Vec::<u32>::new());
-        // A bare `#` at line end → no cite.
-        assert_eq!(extract_cites("bare #"), Vec::<u32>::new());
-        // A 6-digit run exceeds the 1..=5 window (consistent with
-        // has_canonical_cite) → no cite (not a 5-digit prefix match).
-        assert_eq!(extract_cites("#123456"), Vec::<u32>::new());
-        // An all-zero run is not a valid task id (ids start at 1) → no cite, so
-        // `#0` falls through to the structural `untracked` classification.
-        assert_eq!(extract_cites("#0"), Vec::<u32>::new());
-        assert_eq!(extract_cites("// TODO(#00): x"), Vec::<u32>::new());
-    }
-
-    #[test]
-    fn canonical_cite_spans_run_from_hash_through_last_digit() {
-        let line = "// see #4553, #007 and #123456; PRD task #10";
-        let (h1, e1) = span_of(line, "#4553");
-        let (h2, e2) = span_of(line, "#007");
-        assert_eq!(
-            canonical_cite_spans(line).collect::<Vec<_>>(),
-            vec![(h1, e1, 4553), (h2, e2, 7)]
-        );
-    }
-
-    // -------------------------------------------------------------------
-    // §8.2 PRD-relative indices — the non-canonical `#N` register
-    //
-    // A PRD-relative `#N` (`PRD task #10`, `invariant #2`, `§7#5`) names an
-    // index INSIDE a PRD document, not a task id.  CLAUDE.md's TODO-citation
-    // convention already rules these out ("PRD-relative indices … resolve to
-    // `malformed-cite`"); these tests pin that the shared cite grammar
-    // implements it.  Measured basis for the population and the digit bound
-    // lives on `prd_relative_cite`.
-    // -------------------------------------------------------------------
-
-    /// Every measured PRD-relative form must be invisible to BOTH halves of the
-    /// cite grammar — `has_canonical_cite` false AND `extract_cites` empty —
-    /// because the two are required to stay lock-step.
-    ///
-    /// The first six are the class-(b) false positives lane δ-B would otherwise
-    /// report at High `orphaned` (all three ids resolve to REAL `done` tasks, so
-    /// each spuriously orphans); they are pinned VERBATIM from the live corpus.
-    /// The remainder are the sibling forms found by the same catalogue sweep.
-    #[test]
-    fn prd_relative_cite_positives() {
-        let lines = [
-            // ---- class (b), verbatim from the live corpus ----
-            // crates/reify-stdlib/src/fea.rs
-            "/// Diagnostic emission is deferred to PRD task #10 (Diagnostic mapping for",
-            // crates/reify-stdlib/src/fea.rs
-            "/// Diagnostic emission is deferred to PRD task #10.",
-            // crates/reify-stdlib/src/fea.rs
-            "///    is deferred to PRD task #10 (Diagnostic mapping for multi-case-",
-            // crates/reify-stdlib/src/fea.rs
-            "// Empty Map → Undef. Diagnostic emission deferred to PRD task #10",
-            // crates/reify-solver-elastic/src/boundary/dirichlet.rs
-            "/// a uniaxial-stretch scenario is deferred to the downstream PRD task #12",
-            // crates/reify-eval/src/geometry_ops.rs
-            "//   is not yet a hydrated Value::GeometryHandle (PRD invariant #2:",
-            // ---- sibling forms from the catalogue re-sweep ----
-            // Bare `invariant #N` needs no `PRD` token — all 52 repo-wide
-            // occurrences are single-digit PRD-local (engine_build.rs).
-            "///    `topology_attribute_table` debug_assert (invariant #4) never runs.",
-            "//! …) — all §7 rows #1 pinned end-to-end.",
-            // Glued PRD-artifact namespaces (`§X#N`, `Q#N`, `OQ#N`, `DD#N`, `T#N`).
-            "//! Step 3 tests: §7#5 positive path + all-three-kind parity + non-regression.",
-            "    // Repeatable per PRD §11 Open Q#4: each --purpose occurrence is one",
-            "/// returns a VALUE (Type::Feature), not a Selector — PRD D1 OQ#1.",
-            "/// subprocess (never FFI, PRD DD#4), composes a deterministic settings profile,",
-            "//! consumer (PRD T#11). Output is a [`crate::assembly::ElementStiffness`]",
-            // Spaced PRD-local nouns.
-            "//!   task μ (PRD §10 open-question #2).",
-            "//! lib.rs (see task 2035 design decision #5): both are used only by",
-            "// PRD docs/prds/v0_6/stdlib-namespace.md §7 boundary #3. The observable the PRD",
-            // Plural `tasks` under the ≤ 99 bound.
-            "/// until PRD tasks #10 land the engine",
-            // The snake_case spelling of the family-2 `design decision` noun,
-            // which the two-word case above does NOT exercise (that one is
-            // matched by the trailing `decision`-qualified-by-`design` arm,
-            // this one by the noun table itself).
-            "/// see design_decision #5 for the landed shape",
-            // The digit bound's own boundary, inclusive side: `#99` is the
-            // largest id the recogniser suppresses.  Its `#100` mirror is in
-            // `prd_relative_cite_negatives`.
-            "/// deferred to PRD task #99 (the last id inside the bound)",
-        ];
-        for line in lines {
-            assert!(
-                !has_canonical_cite(line),
-                "PRD-relative index must not be a canonical cite: {line}"
-            );
-            assert_eq!(
-                extract_cites(line),
-                Vec::<u32>::new(),
-                "PRD-relative index must extract no ids: {line}"
-            );
-        }
-    }
-
-    /// The mirror image: the rule must not suppress a single GENUINE cite.
-    /// Corpus-derived shapes plus synthetic four-digit controls — the
-    /// `#4553` family below is deliberately synthetic, because family 1 has
-    /// ZERO live four-digit exposure and pinning it is what makes the bound a
-    /// property rather than luck.
-    ///
-    /// Provenance comments name a FILE, never a line: nothing verifies a line
-    /// number here, and this test already caught one rotting (the
-    /// `detectors.rs` entry, whose prose this branch itself rewrote).
-    #[test]
-    fn prd_relative_cite_negatives() {
-        let cases: &[(&str, u32)] = &[
-            // crates/reify-compute-contract/src/elastic_result.rs
-            ("/// The `.ri` / gate exposure is deferred to consumer task #3787.", 3787),
-            // crates/reify-core/src/diagnostics.rs
-            ("/// — that wiring is blocked on VolumeMesh realization (task #2947), mirroring", 2947),
-            // crates/reify-eval/src/compute_targets/elastic_static.rs
-            ("/// resolution (deferred to P2 / task #4092): reads each support's raw", 4092),
-            // crates/reify-eval/src/engine_build.rs
-            ("/// deferred to task ζ (#3437, Manifold execute arm) + new cross-kernel", 3437),
-            // crates/reify-eval/src/detectors.rs — the class-(c) line this
-            // branch truth-corrected, quoted at its CURRENT text ("resolved
-            // by", not the pre-fix "deferred to"). The correction changed the
-            // prose, never the citation, which is what this case asserts.
-            ("// comment for that drift-risk trade-off (resolved by task μ, #5062).", 5062),
-            // crates/reify-eval/src/engine_edit.rs
-            ("//      not yet in any `diff_*` helper (tracked by #4686);", 4686),
-            // The three-digit legacy ids that must survive the `task #N ≤ 99`
-            // guard — the only genuine sub-4-digit `task #N` cites in the repo.
-            // crates/reify-compiler/src/stdlib_loader.rs
-            ("        // Reconstruction of lost work from task #333 per PRD §Slice B.", 333),
-            // crates/reify-lsp/tests/incremental_eval_benchmark.rs
-            ("//! Re-establishes the deliverable from task #479 that was lost when commit 00a86da53", 479),
-            // crates/reify-expr/tests/field_eval_tests.rs
-            ("/// where inner_field is None (a separate task #630 adds FieldSourceKind::Gradient", 630),
-            // The digit bound's own boundary, exclusive side.  `#99` (its
-            // mirror in `prd_relative_cite_positives`) is suppressed and `#100`
-            // is not: the single most load-bearing constant in the recogniser,
-            // pinned at the step rather than only at 2-vs-3 digits.
-            ("/// deferred to PRD task #100 (the first id outside the bound)", 100),
-            // ---- the digit bound must be UNIFORM across all three families ----
-            // The one tracked line repo-wide that puts a REAL task id in
-            // family-2 register: `git grep -nE '(invariants?|rows?|boundary)
-            // #[0-9]{3,}'` over ALL tracked files returns exactly this hit, and
-            // #5238 is `done` — terminal — and owns that very file.  An
-            // unbounded family does not merely mute such a cite: it DOWNGRADES
-            // a High `orphaned` finding on a marker line and ERASES the
-            // candidate outright on a δ-B one, both invisible to §6.6 — so the
-            // bound has to be pinned here.
-            // crates/reify-eval/tests/engine_eval_commit_migration.rs
-            ("/// This is the invariant #5238 nearly lost: both let evaluators used to emit", 5238),
-            // Synthetic four-digit forms for every family that carried no
-            // bound of its own.  Family 1 has ZERO live four-digit exposure
-            // (measure with the detector's own allowlisted crate excluded —
-            // `':!crates/reify-audit/*'` — or the five lines directly below
-            // match their own sweep), so pinning it here is what makes the
-            // shape a PROPERTY rather than luck.  Method and counts: PRD §16
-            // Row 2.
-            ("//! superseded by §7#4553 in the ratchet", 4553),
-            ("//! superseded by T#4553 in the ratchet", 4553),
-            ("//! superseded by Q#4553 in the ratchet", 4553),
-            ("//! superseded by OQ#4553 in the ratchet", 4553),
-            ("//! superseded by DD#4553 in the ratchet", 4553),
-            // Family 2 — every spaced PRD-local noun, four-digit.
-            ("/// see row #4553 for the landed shape", 4553),
-            ("/// see rows #4553 for the landed shape", 4553),
-            ("/// see boundary #4553 for the landed shape", 4553),
-            ("/// see open-question #4553 for the landed shape", 4553),
-            ("/// see design decision #4553 for the landed shape", 4553),
-        ];
-        for (line, id) in cases {
-            assert!(
-                has_canonical_cite(line),
-                "genuine cite must stay canonical: {line}"
-            );
-            assert_eq!(extract_cites(line), vec![*id], "genuine cite id: {line}");
-        }
-    }
-
-    /// Classification is per-`#N`-OCCURRENCE, never per-line: six live lines
-    /// carry BOTH idioms, so a per-line verdict would either lose a real cite or
-    /// resurrect a PRD-relative one.
-    #[test]
-    fn prd_relative_cite_is_per_occurrence_not_per_line() {
-        // crates/reify-mesh-morph/src/eligibility.rs
-        let co_cite = "/// visibility scheme (PRD task #11, task #2948) maintain separate counters";
-        assert!(has_canonical_cite(co_cite));
-        assert_eq!(extract_cites(co_cite), vec![2948]);
-        // crates/reify-mesh-morph/tests/chain_degradation.rs
-        let provenance = "//! Provenance: task #2951 (PRD task #14).";
-        assert!(has_canonical_cite(provenance));
-        assert_eq!(extract_cites(provenance), vec![2951]);
-    }
 
     /// The digit bound is a property of the PRD-relative REGISTER — a
     /// document-local index is small — NOT of the `task` noun.  Whether a `#N`
@@ -2718,81 +1828,6 @@ mod tests {
             vec![(1, LineClass::Cited(vec![5238]), control.to_string())],
             "family 3's existing bound must keep this line's cite canonical"
         );
-    }
-
-    // -------------------------------------------------------------------
-    // §8.2/§6.4 malformed citations — Greek / PRD-relative / legacy
-    // -------------------------------------------------------------------
-
-    #[test]
-    fn malformed_cite_positives() {
-        assert!(has_malformed_cite("// TODO(task δ): migrate")); // Greek
-        assert!(has_malformed_cite("tracked in task α")); // Greek, no space-after-paren
-        assert!(has_malformed_cite("// TODO(task-5): later")); // PRD-relative
-        assert!(has_malformed_cite("// TODO: see task 4553")); // legacy space form
-        assert!(has_malformed_cite("// TODO: see task_4553")); // legacy underscore form
-    }
-
-    #[test]
-    fn malformed_cite_negatives() {
-        // Canonical-only line must not be reported malformed (no `task` token).
-        assert!(!has_malformed_cite("// TODO(#4553): migrate"));
-        // Ordinary prose, no task+cite shape.
-        assert!(!has_malformed_cite("the multitasking scheduler runs"));
-        // A bare canonical cite.
-        assert!(!has_malformed_cite("resolved in #4553"));
-        // `task` embedded in a larger word (no left boundary) must NOT match,
-        // even when followed by a separator + digit (`multitask 5`).
-        assert!(!has_malformed_cite("// TODO: schedule multitask 5 jobs"));
-    }
-
-    /// A PRD-relative `task(s) #N` on a REAL marker line is a banned citation
-    /// form — the behaviour CLAUDE.md's TODO-citation convention already
-    /// mandates ("PRD-relative indices … resolve to `malformed-cite`") and
-    /// which §8.2's grammar missed for the `#N` spelling.
-    ///
-    /// The two OTHER families are the negative half, and the asymmetry is
-    /// deliberate: `§7#5` / `invariant #2` are cross-references into a
-    /// document, not citation attempts, so a marker carrying one and nothing
-    /// else never claimed to be tracked and must stay `untracked` (High) rather
-    /// than soften to the Medium advisory merely because its prose names a PRD
-    /// section.  See [`PrdCiteFamily`]; the end-to-end disposition is pinned by
-    /// `marker_with_prd_reference_only_is_untracked`.
-    ///
-    /// Every line here is a lone PRD-relative cite: a marker whose `#N` is NOT
-    /// in PRD-relative context (`// TODO(#10): …`) is `Cited` at arm (3) and
-    /// never consults this fn at all, so pinning such a line here would assert
-    /// a state the detector cannot reach.
-    ///
-    /// **Vacuous on the live corpus today, deliberately.** A sweep of every
-    /// marker-lane line (`#[ignore]`, TODO/FIXME/HACK, stub macro, δ-A) found
-    /// ZERO carrying a PRD-relative-shaped cite, under both a narrow and the
-    /// full rule.  That is why this arm is pinned hermetically here rather than
-    /// by a corpus assertion — and it is also why this change adds no new
-    /// `malformed-cite` finding to the live corpus.
-    #[test]
-    fn malformed_cite_prd_relative() {
-        // Family 3 — `task #N` under the ≤ 99 digit bound, the only register
-        // that spells a citation attempt.
-        assert!(has_malformed_cite("// TODO: wire the diagnostic per PRD task #10"));
-        assert!(has_malformed_cite("// FIXME: subsumed by PRD tasks #12"));
-        // Family 2 — a spaced PRD-local noun. NOT a citation attempt.
-        assert!(!has_malformed_cite("// FIXME: blocked on PRD invariant #2"));
-        // Family 1 — a glued PRD-artifact namespace. NOT a citation attempt.
-        assert!(!has_malformed_cite("// HACK: see §7#5"));
-        assert!(!has_malformed_cite("// HACK: see OQ#1"));
-        // Mirror image: a genuine cite is NOT malformed, and neither are the
-        // three-digit legacy ids the digit bound has to let through.
-        assert!(!has_malformed_cite("// TODO(#4092): real task"));
-        assert!(!has_malformed_cite(
-            "        // Reconstruction of lost work from task #333 per PRD §Slice B."
-        ));
-        assert!(!has_malformed_cite(
-            "//! Re-establishes the deliverable from task #479 that was lost when commit 00a86da53"
-        ));
-        assert!(!has_malformed_cite(
-            "/// where inner_field is None (a separate task #630 adds FieldSourceKind::Gradient"
-        ));
     }
 
     /// Pass 1 must stand on its own, not on a caller-side precondition.
@@ -2877,81 +1912,6 @@ mod tests {
                 vec![(1, StructuralKind::Untracked, line.to_string())],
                 "a PRD reference is not a citation attempt: {line}"
             );
-        }
-    }
-
-    // -------------------------------------------------------------------
-    // §8.2 legacy `task NNNN` spelling as a resolvable cite (lane δ-C)
-    // -------------------------------------------------------------------
-
-    /// The `(head, end)` byte span of `needle`'s first occurrence in `line`,
-    /// so the expected offsets below are exact without being hand-counted.
-    fn span_of(line: &str, needle: &str) -> (usize, usize) {
-        let head = line.find(needle).expect("needle present in line");
-        (head, head + needle.len())
-    }
-
-    fn legacy_cites(line: &str) -> Vec<(usize, usize, u32)> {
-        legacy_task_cite_occurrences(line).collect()
-    }
-
-    #[test]
-    fn legacy_task_cite_positives() {
-        for (line, needle, id) in [
-            ("// cite task 4578.", "task 4578", 4578),
-            ("/// Task 4262 will add", "Task 4262", 4262),
-            ("/// RED until task-3512 step-2 lands", "task-3512", 3512),
-            ("// see task_4578 here", "task_4578", 4578),
-            ("// tasks 4578 and", "tasks 4578", 4578),
-            ("κ — task 4578", "task 4578", 4578),
-        ] {
-            let (head, end) = span_of(line, needle);
-            assert_eq!(legacy_cites(line), vec![(head, end, id)], "{line}");
-        }
-    }
-
-    #[test]
-    fn legacy_task_cites_yield_in_source_order() {
-        let line = "// deferred to task 3477, then task-3558";
-        let (h1, e1) = span_of(line, "task 3477");
-        let (h2, e2) = span_of(line, "task-3558");
-        assert_eq!(legacy_cites(line), vec![(h1, e1, 3477), (h2, e2, 3558)]);
-    }
-
-    #[test]
-    fn canonical_and_legacy_cites_share_one_id_grammar() {
-        for (digits, want) in [
-            ("1", Some(1)),
-            ("007", Some(7)),
-            ("99999", Some(99_999)),
-            ("0", None),
-            ("00", None),
-            ("123456", None),
-        ] {
-            let canonical: Vec<u32> = cite_occurrences(&format!("// see #{digits} here"))
-                .map(|(_, _, id)| id)
-                .collect();
-            let legacy: Vec<u32> =
-                legacy_task_cite_occurrences(&format!("// see task {digits} here"))
-                    .map(|(_, _, id)| id)
-                    .collect();
-            assert_eq!(canonical, Vec::from_iter(want), "#{digits}");
-            assert_eq!(legacy, canonical, "task {digits}");
-        }
-    }
-
-    #[test]
-    fn legacy_task_cite_negatives() {
-        for line in [
-            "multitask 4578",
-            "task_4578_regression",
-            "task #4578",
-            "task 123456",
-            "task 0",
-            "task δ",
-            "taskforce 12",
-        ] {
-            assert_eq!(legacy_cites(line), vec![], "{line}");
         }
     }
 
@@ -3408,6 +2368,30 @@ mod tests {
         );
     }
 
+    /// #7066 A(1): a `///` G-allow marker is a G-allow marker for PTODO's
+    /// register exactly as it is for the orphan script, so its owner cite
+    /// enters the G-allow lane…
+    #[test]
+    fn scan_g_allow_markers_reads_a_triple_slash_marker() {
+        let content = "/// G-allow: consumer pending #4743\npub fn f() {}\n";
+        let markers = scan_g_allow_markers(content);
+        assert_eq!(markers.len(), 1, "got {markers:?}");
+        assert_eq!(markers[0].0, 1);
+        assert_eq!(markers[0].1, vec![4743_u32]);
+    }
+
+    /// …and, the G-allow register owning the line, δ-B / δ-C claim nothing
+    /// on it.
+    #[test]
+    fn scan_file_delegates_a_triple_slash_g_allow_line() {
+        let content = "/// G-allow: consumer pending #4743\npub fn f() {}\n";
+        assert_eq!(
+            scan_file(content, SweptLang::Rust),
+            vec![],
+            "a `///` G-allow line belongs to the G-allow lane, not δ-B/δ-C"
+        );
+    }
+
     /// Class (d), the seam: a `// G-allow:` line whose cites are ALL
     /// provenance-EXEMPT (rules (a)/(b)/(c)) yields no owner, so the G-allow
     /// lane skips it for having nothing to resolve and δ-B skips it for being a
@@ -3422,13 +2406,13 @@ mod tests {
         let line =
             "// G-allow: envelope assembly is deferred to #4092 (done); re-homed from cancelled #3429";
         // The owner lane is silent: every cite is provenance-exempt.
-        let body = g_allow_marker_body(line).expect("a G-allow body");
+        let body = source_shape::g_allow_body(line).expect("a G-allow body");
         assert_eq!(
             extract_g_allow_owner_cites(body),
             Vec::<u32>::new(),
             "both cites must be provenance-exempt for this to be the seam case"
         );
-        // …and so is δ-B, by the `g_allow_marker_body` guard.
+        // …and so is δ-B, by the `source_shape::g_allow_body` guard.
         assert_eq!(
             scan_file(line, SweptLang::Rust),
             vec![],
@@ -3754,110 +2738,6 @@ mod tests {
         assert_eq!(got, expected);
     }
 
-    // -------------------------------------------------------------------
-    // §6.7 task-DB path resolution (β liveness lane) — `tasks_db_path`
-    // -------------------------------------------------------------------
-
-    #[test]
-    fn tasks_db_path_defaults_under_project_root() {
-        // With REIFY_PTODO_TASKS_DB unset (the normal cargo-test env), the path
-        // resolves to <project_root>/.taskmaster/tasks/tasks.db. The env-override
-        // branch is covered end-to-end by the subprocess test (no unsafe set_var).
-        assert_eq!(
-            tasks_db_path(std::path::Path::new("/repo")),
-            std::path::PathBuf::from("/repo/.taskmaster/tasks/tasks.db"),
-        );
-    }
-
-    /// §8.2 PREMISE CHECK for [`PRD_RELATIVE_MAX_ID`] — runs wherever the real
-    /// task DB is reachable, graceful-skips where it is not.
-    ///
-    /// The bound suppresses EVERY `#N` with `N <= PRD_RELATIVE_MAX_ID` in a
-    /// PRD-relative register, without demanding a `PRD` token or any other
-    /// document context. Its safety is therefore not a property of the grammar:
-    /// it rests on a claim about DB state — every master-tag id inside the bound
-    /// is terminal, so nothing live can be lost — plus the closure argument that
-    /// ids are allocated monotonically upward and the head is far past the
-    /// bound. The grammar tests pin the 99/100 STEP; only this test re-
-    /// establishes the premise that makes the step's cost acceptable.
-    ///
-    /// It matters because the failure is SILENT and in the direction §6.6
-    /// cannot see. Reopen (or newly allocate under some tag) an id inside the
-    /// bound, and a genuine `task #42` cite stops anchoring: on a marker line it
-    /// is DEMOTED to the Medium advisory, and on a δ-B line — which is cite-
-    /// ANCHORED — the candidate is ERASED outright. The `live ⊆ baseline`
-    /// ratchet catches a GAINED finding and never a LOST one, so no other check
-    /// in this crate would report it.
-    ///
-    /// Mirrors the β liveness lane's own query exactly (`tag = 'master'`, and
-    /// [`is_terminal_status`] rather than a re-spelled `{done, cancelled}`), so
-    /// "terminal" here cannot drift from what the lane means by it. An id that
-    /// exists ONLY under a non-master tag is invisible to the lane too (it
-    /// resolves to `unknown-id`, Medium), so it is deliberately out of scope.
-    ///
-    /// NOT `#[ignore]`d: the skip is already handled by the body, which returns
-    /// early when the DB is absent or unopenable and fails loudly on a vacuous
-    /// (empty-result) one. `#[ignore]` on top of that would only mean the check
-    /// runs when someone remembers to type `--ignored` — so it runs for free in
-    /// a checkout carrying `.taskmaster/` (where the β liveness lane reads the
-    /// same DB) and is a no-op in a task worktree, where `.taskmaster/` is
-    /// untracked. Point it elsewhere with `REIFY_PTODO_TASKS_DB`.
-    ///
-    /// On failure the fix is NOT to widen this test: either re-terminate the id,
-    /// or narrow [`PRD_RELATIVE_MAX_ID`] / make the register demand a `PRD`
-    /// token, and re-measure per PRD §16 Row 2.
-    #[test]
-    fn prd_relative_bound_covers_only_terminal_task_ids() {
-        // `CARGO_MANIFEST_DIR` is <repo>/crates/reify-audit; the DB path itself
-        // honours REIFY_PTODO_TASKS_DB via the production resolver.
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let db = tasks_db_path(&root);
-        if !db.exists() {
-            eprintln!("ptodo: skipping §8.2 premise check — no task DB at {db:?}");
-            return;
-        }
-        let conn = match open_tasks_db(&db) {
-            Ok(c) => c,
-            Err(e) => {
-                eprintln!("ptodo: skipping §8.2 premise check — cannot open {db:?}: {e}");
-                return;
-            }
-        };
-        let mut stmt = conn
-            .prepare("SELECT id, status FROM tasks WHERE tag = 'master' AND id <= ?1")
-            .expect("prepare premise query");
-        let rows: Vec<(i64, String)> = stmt
-            .query_map([i64::from(PRD_RELATIVE_MAX_ID)], |r| {
-                Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
-            })
-            .expect("run premise query")
-            .collect::<rusqlite::Result<_>>()
-            .expect("read premise rows");
-
-        // A DB that answers but carries no covered id would make this test
-        // vacuously green and the premise unverified — fail instead of passing.
-        assert!(
-            !rows.is_empty(),
-            "§8.2 premise check is vacuous: no master-tag task id <= {PRD_RELATIVE_MAX_ID} \
-             in {db:?}. Either the DB is not the real one, or the id space no longer \
-             looks like the one the bound was derived from — re-measure before trusting it."
-        );
-
-        let live: Vec<String> = rows
-            .iter()
-            .filter(|(_, status)| !is_terminal_status(status))
-            .map(|(id, status)| format!("#{id} status={status}"))
-            .collect();
-        assert!(
-            live.is_empty(),
-            "§8.2 PRD-relative bound (id <= {PRD_RELATIVE_MAX_ID}) now covers \
-             NON-TERMINAL task id(s): {live:?}. A `task #N` cite to one of these \
-             is silently erased by `prd_relative_cite_family` — demoted on a \
-             marker line, dropped entirely on a δ-B line — and §6.6's subset \
-             ratchet cannot see the loss. See that fn's rustdoc and PRD §16 Row 2."
-        );
-    }
-
     #[test]
     fn classify_file_non_rust_skips_macro_and_ignore() {
         // Non-Rust: comment markers and phantom phrases still fire (all
@@ -3949,7 +2829,7 @@ mod tests {
     #[test]
     fn scan_file_discharged_phantom_g_allow_line_is_delegated() {
         let line = "// G-allow: wiring tracked separately as #5235 — no non-test caller until then";
-        assert!(g_allow_marker_body(line).is_some());
+        assert!(source_shape::g_allow_body(line).is_some());
         for lang in [SweptLang::Rust, SweptLang::SlashComment] {
             assert_eq!(scan_file(line, lang), vec![], "lang={lang:?}");
         }
@@ -4053,49 +2933,8 @@ mod tests {
     }
 
     // -------------------------------------------------------------------
-    // metadata_do_not_complete() — pure helper parser
+    // G-allow owner-cite grammar — extract_g_allow_owner_cites (the line grammar is source_shape::g_allow_body)
     // -------------------------------------------------------------------
-
-    /// Step-1 (RED): the helper does not exist yet → this test must fail to compile.
-    #[test]
-    fn metadata_do_not_complete_parsing() {
-        // None → false (no metadata)
-        assert!(!metadata_do_not_complete(None));
-        // Malformed JSON → false (graceful)
-        assert!(!metadata_do_not_complete(Some("{not json")));
-        // Valid JSON, key missing → false
-        assert!(!metadata_do_not_complete(Some(r#"{"files":[]}"#)));
-        // do_not_complete: true → true (the signal)
-        assert!(metadata_do_not_complete(Some(r#"{"do_not_complete":true}"#)));
-        // do_not_complete: false → false
-        assert!(!metadata_do_not_complete(Some(r#"{"do_not_complete":false}"#)));
-        // do_not_dispatch only (no do_not_complete) → false (FP guard)
-        assert!(!metadata_do_not_complete(Some(r#"{"do_not_dispatch":true}"#)));
-    }
-
-    // -------------------------------------------------------------------
-    // G-allow owner-cite grammar — g_allow_marker_body / extract_g_allow_owner_cites
-    // -------------------------------------------------------------------
-
-    #[test]
-    fn g_allow_marker_body_positives() {
-        assert_eq!(g_allow_marker_body("// G-allow: foo #1"), Some("foo #1"));
-        assert_eq!(g_allow_marker_body("    // G-allow: bar"), Some("bar"));
-        assert_eq!(
-            g_allow_marker_body("// G-allow: consumer pending task #4743 (volume-mesh §8)"),
-            Some("consumer pending task #4743 (volume-mesh §8)"),
-        );
-    }
-
-    #[test]
-    fn g_allow_marker_body_negatives() {
-        // blank body (whitespace-only or absent)
-        assert_eq!(g_allow_marker_body("// G-allow: "), None);
-        assert_eq!(g_allow_marker_body("// G-allow:"), None);
-        // non-marker lines
-        assert_eq!(g_allow_marker_body("// TODO: foo"), None);
-        assert_eq!(g_allow_marker_body("fn dispatch_volume_mesh()"), None);
-    }
 
     /// Real engine_build.rs marker body: consumer #4743 is OWNER; provenance
     /// #3429/#2947 exempt by rule (b) ("re-homed from cancelled", case-insensitive).

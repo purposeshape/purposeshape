@@ -46,8 +46,8 @@ class TestSelectorCopiesMatchReifyAudit(InClone):
     """selection.py's copies of reify-audit's predicates select what the Rust source reads.
 
     The corpora are derived as test_verify_scope.sh's PT-DRIFT, PDIAG-DRIFT
-    and PDOCCOVER-DRIFT derive them for bash's copies, so neither copy can
-    drift from ptodo.rs, pdiag.rs or pdoccover.rs alone. Each path that must
+    and PDOCCOVER-DRIFT derive them, so the copies cannot drift from
+    ptodo.rs, pdiag.rs or pdoccover.rs alone. Each path that must
     select a leaf runs alone; the paths that must not run together, since any
     one of them selecting it is the failure.
     """

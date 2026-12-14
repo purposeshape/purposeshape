@@ -108,6 +108,10 @@ impl Judged {
     /// argument's guard is `undetermined_guard` where that guard is
     /// undefined, at its ref and of its class; `Err` is what the body
     /// answers instead.
+    #[allow(
+        clippy::result_large_err,
+        reason = "the Err is the body's answer, returned at once by value as every helper here returns it"
+    )]
     fn add(
         &mut self,
         given: &Given,
@@ -132,10 +136,10 @@ impl Judged {
                 self.undetermined.push((at.clone(), undefined.class()))
             }
             Answered::PresenceUndetermined(class) => self.undetermined.push((at.clone(), class)),
-            Answered::Absent | Answered::Value(Value::Undef) => {
+            Answered::Absent | Answered::Value(Value::Undef, _) => {
                 self.undetermined.push((at.clone(), Class::Other));
             }
-            Answered::Value(_) => {}
+            Answered::Value(..) => {}
         }
         Ok(())
     }

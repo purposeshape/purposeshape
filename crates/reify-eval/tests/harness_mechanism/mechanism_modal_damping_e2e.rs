@@ -35,9 +35,10 @@
 //! `probes/mechanism_damping_probe.ri`, adapted to a `structure def` so its
 //! cells are addressable as `ValueCellId::new("MechanismDampingProbe", …)`
 //! (the form `printer_z_compliant_mount.ri` uses).  Inlined as a `&str` rather
-//! than committed as a fixture: a committed `.ri` read by a Rust test must be
-//! registered in `_RUST_COUPLED_RI_FIXTURES` in `scripts/verify.sh`, a
-//! verify-pipeline file that escalates this change to the full global gate.
+//! than committed as a fixture: when this file landed, a committed `.ri` read by
+//! a Rust test had to be listed in `scripts/verify.sh`, a verify-pipeline file
+//! that escalates a change to the full global gate. The planner now derives that
+//! coupling (`scripts/reify_verify/scope.py::derive_fixture_coupling`).
 
 use std::f64::consts::PI;
 

@@ -1817,7 +1817,7 @@ mod tests {
         for (i, row) in sweep_single_loop_free_rows(mech, j_a).iter().enumerate() {
             assert_eq!(
                 row.len(),
-                JointKind::Planar.flat_len(),
+                JointKind::Planar.storage_width(),
                 "snap {i}: planar free row must be the flat Newton state (x, y, θ)"
             );
             let expected = [(i as f64) / 4.0 + 0.25, 0.0, 0.0];

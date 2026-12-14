@@ -283,7 +283,7 @@ pub(crate) fn dfm_thickness_spec(v: &Value) -> Option<DfmThicknessSpec> {
 
     // Require `subject` to be a live `Value::GeometryHandle`.
     let subject_ref = match data.fields.get("subject") {
-        Some(gh) => reify_ir::value::GeometryHandleRef::from_geometry_handle(gh)?,
+        Some(gh) => gh.as_geometry_handle_ref()?,
         None => return None,
     };
 
@@ -3761,8 +3761,8 @@ mod unmeasured_reason_capability_tests {
         let mut engine = Engine::new(crate::SolverPosture::SolverFree, Box::new(SimpleConstraintChecker), None);
         if !engine.ensure_openvdb_kernel() {
             eprintln!(
-                "skipping stub-mode capability gate: OpenVDB is absent from this \
-                 binary's inventory registry (cfg(not(has_openvdb)))"
+                "skipping stub-mode capability gate: the registry lacks the OpenVDB \
+                 kernel (it is not linked into this binary)"
             );
             return;
         }

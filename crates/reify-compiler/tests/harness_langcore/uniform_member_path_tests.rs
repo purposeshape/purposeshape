@@ -35,7 +35,7 @@ fn si_length(result: &reify_eval::EvalResult, structure: &str, member: &str) -> 
 #[test]
 fn member_chain_scalar_fixture_evaluates_unchanged() {
     let result = eval_source(include_str!(
-        "../../../../docs/prds/v0_6/fixtures/member_chain_scalar.ri"
+        "../../../../tests/prd-gate/fixtures/member_chain_scalar.ri"
     ));
     // Inner(x: 7mm) → doubled = 14mm; the chain reads it through Mid.inner.
     assert!(
@@ -56,7 +56,7 @@ fn member_chain_scalar_fixture_evaluates_unchanged() {
 #[test]
 fn member_let_read_fixture_evaluates_unchanged() {
     let result = eval_source(include_str!(
-        "../../../../docs/prds/v0_6/fixtures/member_let_read.ri"
+        "../../../../tests/prd-gate/fixtures/member_let_read.ri"
     ));
     // Spec(major: 10mm) → tap = 10mm * 0.8 = 8mm.
     assert!(
@@ -76,7 +76,7 @@ fn member_let_read_fixture_evaluates_unchanged() {
 #[test]
 fn member_sub_geom_baseline_fixture_compiles_without_errors() {
     let module = compile_source(include_str!(
-        "../../../../docs/prds/v0_6/fixtures/member_sub_geom_baseline.ri"
+        "../../../../tests/prd-gate/fixtures/member_sub_geom_baseline.ri"
     ));
     let errors: Vec<&str> = module
         .diagnostics

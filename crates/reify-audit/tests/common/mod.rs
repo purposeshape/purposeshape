@@ -14,3 +14,4 @@ pub mod index_fixture;
 pub mod mcp_mock;
 pub mod findings;
 pub mod truncated_reply;
+pub mod task_store;

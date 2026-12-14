@@ -373,14 +373,13 @@ class TestCheckersDiscriminate(unittest.TestCase):
 
     def test_profile_derivation_is_load_bearing(self):
         rows = self.debug_wall_rows(self.max_heavy)
-        release_only = [row for row in rows if row.runs_heavy() and "debug" not in row.profiles]
-        self.assertGreaterEqual(len(release_only), 1)
-        release_only_roles = {row.role for row in release_only}
-        self.assertFalse(gap_roles(self.heavy_gaps(rows, self.heavy)) & release_only_roles)
-        forced_both = [
-            dataclasses.replace(row, profiles=("debug", "release")) for row in release_only
+        debug_bound = self.debug_bound_roles(rows, RoleRow.runs_heavy)
+        self.assertEqual(gap_roles(self.heavy_gaps(rows, self.heavy)), debug_bound, "premise")
+        release_only = [
+            dataclasses.replace(row, profiles=("release",)) for row in rows if row.role in debug_bound
         ]
-        self.assertEqual(gap_roles(self.heavy_gaps(forced_both, self.heavy)), release_only_roles)
+        gaps = self.heavy_gaps(release_only, self.heavy)
+        self.assertEqual(gaps, [], rendered(gaps))
 
     def test_an_atom_without_a_ceiling_fails_closed(self):
         missing = next(iter(self.heavy))

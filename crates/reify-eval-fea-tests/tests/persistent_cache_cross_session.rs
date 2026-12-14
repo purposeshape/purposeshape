@@ -413,7 +413,7 @@ fn cross_session_hit_returns_byte_identical_entry_and_does_not_rewrite_it() {
         assert!(
             first_diff.is_none(),
             "the `{field}` slab is not bit-identical across the cross-session hit \
-             (first differing index: {first_diff:?}); value_from_elastic_result must \
+             (first differing index: {first_diff:?}); elastic_result_parts_from_persisted must \
              reconstruct every sample exactly, not just to a tolerance",
         );
     }

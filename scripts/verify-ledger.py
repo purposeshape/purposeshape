@@ -2,18 +2,19 @@
 """verify-ledger.py — the verify instrumentation ledger.
 
 Owns everything scripts/verify.sh, tests/infra/run_all.sh and
-scripts/seed-warm-lane.sh record about a verify run: the phase taxonomy of
-plan lines, the per-run journal and the record composed from it, the sccache
-and concurrency snapshots taken at cargo step boundaries, the nextest JUnit
-build/execution split, the lane seed stamp, the infra-harness ancestry check
-the default ledger applies, and the append-only JSONL ledger.
-Callers only write numeric timing events and invoke these subcommands; they
-never interpret a command line themselves. Schema, activation rules and
-consumer rules: docs/notes/verify-instrumentation-ledger.md.
+scripts/seed-warm-lane.sh record about a verify run: the per-run journal and
+the record composed from it, the sccache and concurrency snapshots taken at
+cargo step boundaries, the nextest JUnit build/execution split, the lane seed
+stamp, the infra-harness ancestry check the default ledger applies, and the
+append-only JSONL ledger. Each plan step arrives tagged with its phase by the
+planner; the ledger reads the plan through reify_verify.journalplan, which
+refuses a tag that is not a reify_verify.phase value, and never interprets a
+command line. Callers only write numeric timing events and invoke these
+subcommands. Schema, activation rules and consumer rules:
+docs/notes/verify-instrumentation-ledger.md.
 """
 
 import argparse
-import enum
 import fcntl
 import json
 import math
@@ -34,6 +35,8 @@ from typing import NamedTuple
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from verify_events_lib import read_events  # noqa: E402  (imported after sys.path manipulation)
+from reify_verify.journalplan import read_plan  # noqa: E402
+from reify_verify.phase import Phase  # noqa: E402
 
 RECORD_SCHEMA = "reify.verify-run/1"
 LEDGER_FILE = "verify-runs.jsonl"
@@ -43,162 +46,17 @@ AGENT_START_LOG = ".reify-cargo-starts.jsonl"
 FINGERPRINT_PROFILES = ("debug", "release")
 
 
-class Phase(enum.StrEnum):
-    TEST_SLOT_ACQUIRE = "test_slot_acquire"
-    TEST_SLOT_RELEASE = "test_slot_release"
-    RELEASE_SKIP_MARKER = "release_skip_marker"
-    INFRA_POOL = "infra_pool"
-    INFRA_SELECTIVE = "infra_selective"
-    INFRA_STATIC = "infra_static"
-    GUI_FEATURE_NEXTEST = "gui_feature_nextest"
-    RELEASE_NEXTEST = "release_nextest"
-    DEBUG_NEXTEST = "debug_nextest"
-    GUI_FEATURE_CARGO_TEST = "gui_feature_cargo_test"
-    RELEASE_CARGO_TEST = "release_cargo_test"
-    DEBUG_CARGO_TEST = "debug_cargo_test"
-    CLIPPY = "clippy"
-    GUI_FEATURE_CHECK = "gui_feature_check"
-    CARGO_CHECK = "cargo_check"
-    RELEASE_PREBUILD = "release_prebuild"
-    CARGO_OTHER = "cargo_other"
-    PSI_GATE = "psi_gate"
-    COMPILE_GATE = "compile_gate"
-    GUI_NODE_LAUNCH = "gui_node_launch"
-    GUI_NODE_JOIN = "gui_node_join"
-    GUI_NODE = "gui_node"
-    POSTFLIGHT = "postflight"
-    BOOKKEEPING = "bookkeeping"
-    PREFLIGHT = "preflight"
-    OTHER = "other"
-
-
-NEXTEST_PHASES = frozenset(
-    {Phase.DEBUG_NEXTEST, Phase.RELEASE_NEXTEST, Phase.GUI_FEATURE_NEXTEST}
-)
-
-CARGO_PHASES = NEXTEST_PHASES | frozenset(
-    {
-        Phase.DEBUG_CARGO_TEST,
-        Phase.RELEASE_CARGO_TEST,
-        Phase.GUI_FEATURE_CARGO_TEST,
-        Phase.CLIPPY,
-        Phase.GUI_FEATURE_CHECK,
-        Phase.CARGO_CHECK,
-        Phase.RELEASE_PREBUILD,
-        Phase.CARGO_OTHER,
-    }
-)
-
-RELEASE_TEST_PHASES = frozenset({Phase.RELEASE_NEXTEST, Phase.RELEASE_CARGO_TEST})
-
-
-def _equals(token):
-    return lambda line: line == token
-
-
-def _contains(*needles):
-    return lambda line: all(needle in line for needle in needles)
-
-
-def _matches(pattern):
-    compiled = re.compile(pattern)
-    return lambda line: compiled.search(line) is not None
-
-
-def _all_of(*predicates):
-    return lambda line: all(predicate(line) for predicate in predicates)
-
-
-def _any_of(*predicates):
-    return lambda line: any(predicate(line) for predicate in predicates)
-
-
-_RELEASE_FLAG = _matches(r"(^|\s)--release(\s|$)")
-_GUI_FEATURE = _contains("--features gui")
-_NEXTEST = _contains("cargo nextest run")
-_CARGO_TEST = _matches(r"\bcargo test(\s|$)")
-
-# Ordered (phase, predicate) rules over one plan line; the first match wins,
-# so the most specific shape comes first.
-PHASE_RULES = (
-    (Phase.TEST_SLOT_ACQUIRE, _equals("@@SEMAPHORE_ACQUIRE@@")),
-    (Phase.TEST_SLOT_RELEASE, _equals("@@SEMAPHORE_RELEASE@@")),
-    (Phase.RELEASE_SKIP_MARKER, _contains("RELEASE-PASS: skipped (delta-clean)")),
-    (Phase.INFRA_POOL, _contains("bash tests/infra/run_all.sh")),
-    (Phase.INFRA_SELECTIVE, _contains("for _vt in tests/infra/")),
-    (Phase.GUI_FEATURE_NEXTEST, _all_of(_NEXTEST, _GUI_FEATURE)),
-    (Phase.RELEASE_NEXTEST, _all_of(_NEXTEST, _RELEASE_FLAG)),
-    (Phase.DEBUG_NEXTEST, _NEXTEST),
-    (Phase.GUI_FEATURE_CARGO_TEST, _all_of(_CARGO_TEST, _GUI_FEATURE)),
-    (Phase.RELEASE_CARGO_TEST, _all_of(_CARGO_TEST, _RELEASE_FLAG)),
-    (Phase.DEBUG_CARGO_TEST, _CARGO_TEST),
-    (Phase.CLIPPY, _contains("cargo clippy")),
-    (Phase.GUI_FEATURE_CHECK, _contains("cargo check -p reify-gui --features gui")),
-    (Phase.CARGO_CHECK, _matches(r"\bcargo check(\s|$)")),
-    (Phase.RELEASE_PREBUILD, _matches(r"\bcargo build --release(\s|$)")),
-    (Phase.CARGO_OTHER, _matches(r"(^|[\s;&|(])cargo\s+[a-z]")),
-    (Phase.PSI_GATE, _contains("scripts/verify.sh psi-gate")),
-    (Phase.COMPILE_GATE, _contains("scripts/verify.sh compile-gate")),
-    (Phase.GUI_NODE_LAUNCH, _contains("_VERIFY_NODE_BG_PID=$!")),
-    (Phase.GUI_NODE_JOIN, _contains('wait "$_VERIFY_NODE_BG_PID"')),
-    (Phase.GUI_NODE, _contains("npm ci")),
-    (Phase.INFRA_STATIC, _matches(r"\bbash (tests|scripts)/[\w./-]+\.sh")),
-    (Phase.POSTFLIGHT, _contains("./scripts/tree-sitter-freshness.sh check")),
-    (
-        Phase.BOOKKEEPING,
-        _any_of(
-            _contains("target/.reify-bin-sha"),
-            _contains("reify-verify-attempt.json"),
-            _contains("reify-audit binary missing"),
-        ),
-    ),
-    (Phase.PREFLIGHT, _matches(r"\./scripts/[\w.-]+\.sh")),
-)
-
-
-def phase_of(line):
-    for phase, predicate in PHASE_RULES:
-        if predicate(line):
-            return phase
-    return Phase.OTHER
-
-
-def classify_plan(lines):
-    entries = []
-    for index, line in enumerate(lines):
-        phase = phase_of(line)
-        entries.append(
-            {
-                "index": index,
-                "phase": phase.value,
-                "cargo": phase in CARGO_PHASES,
-                "nextest": phase in NEXTEST_PHASES,
-            }
-        )
-    return entries
-
-
-def split_nul(text):
-    parts = text.split("\0")
-    if parts and parts[-1] == "":
-        parts.pop()
-    return parts
-
-
 # ---------------------------------------------------------------------------
-# Journal: <journal>/plan.nul (verify.sh), meta.json (run-begin),
-# journal.jsonl (step events from verify.sh, observations from boundary),
-# step-<i>.run-all.jsonl (run_all.sh's copy of its C2 event records, through
-# lib_event_log.sh's EVENT_LOG_COPY_TO), errors.log (every instrument failure).
+# Journal: <journal>/plan.json (the executor, through reify_verify.journalplan),
+# meta.json (run-begin), journal.jsonl (step events from verify.sh,
+# observations from boundary), step-<i>.run-all.jsonl (run_all.sh's copy of
+# its C2 event records, through lib_event_log.sh's EVENT_LOG_COPY_TO),
+# errors.log (every instrument failure).
 # ---------------------------------------------------------------------------
 
 
 def journal_path(journal, name):
     return Path(journal) / name
-
-
-def read_plan(journal):
-    return split_nul(journal_path(journal, "plan.nul").read_text(encoding="utf-8"))
 
 
 def read_meta(journal):
@@ -310,6 +168,7 @@ def run_all_member(record):
 # ---------------------------------------------------------------------------
 
 VERIFY_ACTIONS = frozenset({"test", "lint", "typecheck", "all"})
+VERIFY_ENTRY_SCRIPTS = frozenset({"verify.sh", "verify.py"})
 
 
 def sccache_snapshot():
@@ -369,7 +228,7 @@ def is_verify_run(argv):
     if "--print-plan" in argv:
         return False
     for position, arg in enumerate(argv[:-1]):
-        if os.path.basename(arg) == "verify.sh" and argv[position + 1] in VERIFY_ACTIONS:
+        if os.path.basename(arg) in VERIFY_ENTRY_SCRIPTS and argv[position + 1] in VERIFY_ACTIONS:
             return True
     return False
 
@@ -582,7 +441,7 @@ def release_pass_of(meta):
     phases = {entry["phase"] for entry in meta["plan"]}
     if Phase.RELEASE_SKIP_MARKER in phases:
         decision = "skipped-delta-clean"
-    elif phases & RELEASE_TEST_PHASES:
+    elif Phase.RELEASE_NEXTEST in phases:
         decision = "planned"
     else:
         decision = "absent"
@@ -1247,16 +1106,17 @@ def phase_report_conflicts(args):
 # ---------------------------------------------------------------------------
 
 
-def cmd_classify(_args):
-    lines = split_nul(sys.stdin.read())
-    sys.stdout.write(json.dumps(classify_plan(lines)) + "\n")
-
-
 def cmd_run_begin(args):
-    lines = read_plan(args.journal)
-    plan = classify_plan(lines)
-    for entry, cmd in zip(plan, lines):
-        entry["cmd"] = cmd
+    plan = [
+        {
+            "index": index,
+            "phase": step.phase.value,
+            "cargo": step.phase.cargo_bearing,
+            "nextest": step.phase.nextest,
+            "cmd": step.cmd,
+        }
+        for index, step in enumerate(read_plan(args.journal))
+    ]
     meta = {
         "run_id": args.run_id,
         "role": args.role,
@@ -1329,10 +1189,7 @@ def build_parser():
     parser = argparse.ArgumentParser(prog="verify-ledger.py", description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest="command", required=True)
 
-    classify = sub.add_parser("classify", help="NUL-separated plan lines on stdin -> JSON phases")
-    classify.set_defaults(func=cmd_classify)
-
-    begin = sub.add_parser("run-begin", help="classify <journal>/plan.nul, write meta.json, print cargo step indices")
+    begin = sub.add_parser("run-begin", help="read <journal>/plan.json, write meta.json, print cargo step indices")
     begin.add_argument("--journal", required=True)
     begin.add_argument("--run-id", required=True)
     begin.add_argument("--role", required=True)

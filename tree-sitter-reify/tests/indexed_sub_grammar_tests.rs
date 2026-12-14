@@ -89,7 +89,7 @@ fn find_node_by_kind<'a>(
 /// The α target surface: the committed PRD fixture whose only parse blocker is
 /// the indexer clause.
 const SURFACE_FIXTURE: &str =
-    include_str!("../../docs/prds/v0_6/fixtures/indexed_sub_instantiation_surface.ri");
+    include_str!("../../tests/prd-gate/fixtures/indexed_sub_instantiation_surface.ri");
 
 /// Canonical indexed-sub source used by the CST-shape and corpus tests: indexer
 /// clause + named constructor args + an `at` pose.
@@ -142,7 +142,7 @@ fn assert_has_error(label: &str, source: &str) {
 #[test]
 fn indexed_sub_surface_fixture_parses_with_zero_error_nodes() {
     assert_parses_clean(
-        "docs/prds/v0_6/fixtures/indexed_sub_instantiation_surface.ri",
+        "tests/prd-gate/fixtures/indexed_sub_instantiation_surface.ri",
         SURFACE_FIXTURE,
     );
 }

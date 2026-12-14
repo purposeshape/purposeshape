@@ -1,0 +1,10 @@
+tests = "a purpose's body reads only the `pub` members of its subject: through a subject typed `Structure`, a read of a private `let` is a compile error at the application line, naming the purpose line that reads it."
+rule = "PRD section 12.5 (Leo, 2026-11-28: the error for a subject typed `Structure` or a trait is at the application line); PRD D13 item 14; readings E38."
+provenance = "task 10657 (instances-on-the-core ν), rejection added by the leaf that builds it; the twin of `purpose-read-of-private-let-rejected`, whose subject is typed `Plate`."
+needs = ["compile-error", "purpose", "grammar-purpose"]
+answer_basis = "stated (PRD 12.5 and D13 item 14). `subject : Structure` resolves `area` only where the purpose is applied to `self.p`, a `Plate`, whose `area` is a `let` without `pub`; so the error is at the line in `Asm` and names the line of `big_enough` that reads `area`."
+note = "the member line `purpose big_enough(self.p)` needs grammar-purpose (readings E33)."
+
+[[expect]]
+compile_error = "the purpose `big_enough`, applied in `Asm` to `self.p`, reads `area` (line 5), a `let` of `Plate` that is not `pub`"
+code = "PrivateLetReadFromAnotherDefinition"

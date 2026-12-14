@@ -132,9 +132,10 @@ phase2_scanners:
     triage: >
       Severity routes High→escalate, Medium→file task, Low→log; the
       tool never flips task status. Parse the JSON artifact under
-      data/audit-runs/ first — exit code 125 is overloaded (infra error
-      vs. literally 125 High findings). An empty ptodo-baseline.txt
-      means structural-only by construction, not a clean corpus.
+      data/audit-runs/ first — the exit code saturates at 124 High
+      findings (the array holds the count) and 125 is always an infra
+      error. An empty ptodo-baseline.txt means structural-only by
+      construction, not a clean corpus.
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Two gap registers are live:
@@ -175,7 +176,7 @@ subprojects:
 
     key_scenarios:
       - "A task branch lands via the merge queue: DF_VERIFY_ROLE=merge forces --scope all --profile both through hooks/pre-merge-commit, release-only tests actually execute, and the main-gate sentinel is marked only on success"
-      - "Native-dep absence is caught by scripts/check-manifold-deps.sh BEFORE cargo runs — because absence is otherwise SILENT: build.rs emits a warning and every #[cfg(has_<dep>)] item, the whole test surface included, stops compiling, so the suite reports ZERO tests rather than zero failures (the silent-vacuity rule). Presence is fatal for OCCT/Gmsh/OpenVDB; only OCCT's SONAME is pinned (7.8)"
+      - "Native-dep absence fails the build: every build.rs that detects OCCT/Gmsh/OpenVDB calls reify_build_utils::require, which panics naming the dep, its overrides and scripts/setup-dev.sh (kernel-interface β₁ #8935). scripts/check-manifold-deps.sh is the fast first failure BEFORE cargo runs (the fail-closed rule in its header). Presence is fatal for OCCT/Gmsh/OpenVDB; only OCCT's SONAME is pinned (7.8)"
       - "A docs-only change (docs/, *.md, *.yaml) lands directly on main through hooks/pre-commit → project-checks, which scopes docs to no heavy checks — but a .md under crates/ is CODE for landing purposes (include_str!'d chunks ran a 25k-test gate). TEMPORARY (Leo 2026-09-26): while the train CAS-retry fix is unlanded, route docs through the merge queue on a planning_mode docs-vehicle task instead, because any direct main move under an in-flight verify forces a full re-verify"
       - "Unattended writers (nightly legibility trickle/census) land via hook-gated `git commit --only`, never push, commit as `<writer-id>@automation.reify.invalid`, and a refused commit must not corrupt census-state or leave main dirty — docs/notes/unattended-writers-of-main.md, docs/legibility/landing-contract.md"
       - "A warm lane is reseeded CoW at ACQUIRE under a lane flock that refuses a live consumer; a released lane is thinned unless a live process still references its target/; only the _merge-verify lane's landed-commit target/ may advance the shared base"
@@ -348,8 +349,8 @@ subprojects:
         why: "Delivered largely as reify-kernel-conformance, an integration-test-only crate. A 'conformance test passes' claim was found vacuous once in this cluster (#4636 scan-exclusion test, de-vacuified 2026-09-19) — re-check assertion strength, not just colour."
       - decision: "Type::Selector(SelectorKind) / Value::Selector are real runtime types"
         why: "topology-selector-value-type.md's header still says 'deferred'; the code wins."
-      - decision: "Each kernel is detected at build time and fails OPEN to stubs; the verify preflight fails CLOSED"
-        why: "Fail-open build.rs is the sanctioned headless/partial-deps config. The silent-vacuity rule (check-manifold-deps.sh header) is what turns absence into a red gate. A new NativeDep variant must ship with a matching gate arm — tests/infra/test_occt_deps_preflight.sh pins this lexically AND behaviourally."
+      - decision: "Each kernel's native dep is required at build time: build.rs fails CLOSED, and the verify preflight fails first"
+        why: "Kernel-interface PRD R5 (β₁ #8935) deleted the stub arms, so there is no headless/partial-deps config. reify_build_utils::require is the one discovery entry; check-manifold-deps.sh (the fail-closed rule in its header) names a missing dep before any compile. A new NativeDep variant must ship with a matching gate arm — tests/infra/test_occt_deps_preflight.sh pins this lexically AND behaviourally."
       - decision: "CpSatSolver is pure-Rust backtracking, not OR-Tools; SolverRegistry is designed for substitution"
         why: "Named for spec alignment; sufficient at v0.1 sizes (integer domains ≤1000)."
       - decision: "Geometry values (Point, Vector, Frame) are mathematical objects; kernel shapes are opaque GeometryHandleIds"
@@ -615,7 +616,7 @@ subprojects:
     what_working_means:
       - "The app launches to app-layout (no stuck spinner), renders geometry, and the GTK thread stays responsive during a long evaluation"
       - "scripts/gui-test.sh (self-provisioning vitest runner) is green — a bare `cd gui && npm test` FAILS in a fresh lane at the pretest grammar build"
-      - "gui-only Rust (--features gui) IS executed on the merge gate via cargo nextest with no filterset, so debug_server/event_bus tests genuinely run — do not re-file this as a coverage gap. Residual: clippy runs WITHOUT --features gui (#5841)"
+      - "gui-only Rust (--features gui) IS executed on the merge gate via cargo nextest with no filterset, so debug_server/event_bus tests genuinely run — do not re-file this as a coverage gap. The gui-feature lint pass is clippy (`cargo clippy -p reify-gui --features gui --all-targets -- -D warnings`), so gui-gated Rust is lint-checked as well as executed"
 
     key_decisions:
       - decision: "SolidJS (not React); Tauri 2 + Three.js (not wgpu+egui); delta-based IPC"
@@ -638,12 +639,9 @@ subprojects:
       - what: "LSP-lane concurrency is serialized (one consumer per lane)"
         why: "Latency under parallel requests."
         tracking: "#6517; #7722"
-      - what: "Debug-server gating boundary PRD is committed but the debug_server module is still gated behind #[cfg(feature = \"gui\")] wholesale; debug/MCP engine closures bypass the eval queue"
-        why: "Leaves not landed."
-        tracking: "#6351 (deferred — confirm flip trigger), #6352 (pending)"
-      - what: "clippy does not run with --features gui, so gui-gated code is type-checked but not lint-checked"
-        why: "Residual of task 5076/6030."
-        tracking: "#5841 (deferred — confirm flip trigger)"
+      - what: "The debug-MCP protocol half is ungated in gui/src-tauri/src/debug_protocol.rs and only the axum/DebugBridge half of debug_server stays behind #[cfg(feature = \"gui\")], but no drift guard holds that boundary yet; debug/MCP engine closures bypass the eval queue"
+        why: "The boundary's drift-guard leaf has not landed, so a test added back inside debug_server.rs goes uncaught. The eval-queue bypass is a separate gap the boundary does not change."
+        tracking: "#6352 (pending)"
 
     exclude:
       - "gui/node_modules/, gui/sidecar/node_modules/ — third-party dependencies"

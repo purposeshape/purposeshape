@@ -21,7 +21,6 @@ use reify_audit::{
     AuditContext, DeadSymbol, EvidenceRef, MockGitOps, MockJCodemunchOps, Pattern,
     Severity, Subject, pdead_dead_code,
 };
-use rusqlite::Connection;
 use std::path::PathBuf;
 
 fn dead_sym(
@@ -56,7 +55,6 @@ mod tests {
     /// number, "confidence", and a signal string.
     #[test]
     fn confidence_filter_and_finding_shape() {
-        let conn = Connection::open_in_memory().expect("open in-memory sqlite");
         let git = MockGitOps::new();
         let mut jc = MockJCodemunchOps::new();
 
@@ -66,7 +64,7 @@ mod tests {
             dead_sym("sym-c", "certain_fn",  "function", "crates/reify-x/src/c.rs", 30, 0.9, vec!["no_callers"]),
         ]);
 
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc);
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc);
 
         let findings = pdead_dead_code::check(&ctx);
 
@@ -130,7 +128,6 @@ mod tests {
     /// same text as before the finding was located.
     #[test]
     fn a_dead_symbol_finding_is_located_at_its_file_line_and_name() {
-        let conn = Connection::open_in_memory().expect("open in-memory sqlite");
         let git = MockGitOps::new();
         let mut jc = MockJCodemunchOps::new();
         jc.set_dead_code(vec![dead_sym(
@@ -143,7 +140,7 @@ mod tests {
             vec!["no_callers"],
         )]);
 
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc);
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc);
 
         let findings = pdead_dead_code::check(&ctx);
         assert_eq!(findings.len(), 1, "got {findings:?}");
@@ -170,11 +167,10 @@ mod tests {
     /// Default-empty mock yields zero findings.
     #[test]
     fn empty_mock_yields_no_findings() {
-        let conn = Connection::open_in_memory().expect("open in-memory sqlite");
         let git = MockGitOps::new();
         let jc = MockJCodemunchOps::new();
 
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc);
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc);
 
         let findings = pdead_dead_code::check(&ctx);
         assert!(
@@ -195,7 +191,6 @@ mod tests {
     /// check() must yield exactly ONE finding citing live.rs.
     #[test]
     fn scope_excludes_stdlib_and_test_paths() {
-        let conn = Connection::open_in_memory().expect("open in-memory sqlite");
         let git = MockGitOps::new();
         let mut jc = MockJCodemunchOps::new();
 
@@ -206,7 +201,7 @@ mod tests {
             dead_sym("s4", "live_sym",     "function", "crates/reify-x/src/live.rs",         4, 0.9, vec!["no_callers"]),
         ]);
 
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc);
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc);
 
         let findings = pdead_dead_code::check(&ctx);
 
@@ -233,12 +228,11 @@ mod tests {
     #[test]
     fn a_failed_dead_code_query_reports_pdead_unexamined_not_clean() {
         const TIMEOUT: &str = "read body: timed out reading response";
-        let conn = Connection::open_in_memory().expect("open in-memory sqlite");
         let git = MockGitOps::new();
         let mut jc = MockJCodemunchOps::new();
         jc.fail_dead_code(TIMEOUT);
 
-        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &conn, &git, &jc);
+        let ctx = AuditContext::new(PathBuf::from("/tmp/fake-project"), &git, &jc);
 
         let findings = pdead_dead_code::check(&ctx);
         assert_eq!(

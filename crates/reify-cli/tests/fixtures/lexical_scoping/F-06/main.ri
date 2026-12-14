@@ -1,0 +1,8 @@
+import libd
+
+fn helper(x: Real) -> Real { x * 1000.0 }
+
+structure def S {
+    sub p = Plain()
+    let kk = p.k
+}

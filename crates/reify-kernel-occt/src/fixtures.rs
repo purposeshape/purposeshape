@@ -28,9 +28,10 @@ pub(crate) fn export_step_with_injected_fault(
     fault: StepGuardFault,
 ) -> Result<StepGuardProbeResult, ExportError> {
     let shape = store.get(handle)?;
-    ffi::ffi::export_step_with_injected_fault_for_test(shape, schema, fault)
-        .map_err(FfiFault::from)
-        .map_err(|e| ExportError::FormatError(e.to_string()))
+    Ok(
+        ffi::ffi::export_step_with_injected_fault_for_test(shape, schema, fault)
+            .map_err(FfiFault::from)?,
+    )
 }
 
 pub(crate) fn step_guard_probe(
@@ -40,9 +41,7 @@ pub(crate) fn step_guard_probe(
     fault: StepGuardFault,
 ) -> Result<StepGuardProbeResult, ExportError> {
     let shape = store.get(handle)?;
-    ffi::ffi::step_guard_probe_for_test(shape, schema, fault)
-        .map_err(FfiFault::from)
-        .map_err(|e| ExportError::FormatError(e.to_string()))
+    Ok(ffi::ffi::step_guard_probe_for_test(shape, schema, fault).map_err(FfiFault::from)?)
 }
 
 pub(crate) fn circle_face(store: &mut ShapeStore, radius: f64, z: f64) -> GeometryHandleId {
@@ -202,7 +201,6 @@ pub(crate) fn half_space(
     nz: f64,
 ) -> Result<GeometryHandleId, GeometryError> {
     let shape = ffi::ffi::make_half_space(px, py, pz, nx, ny, nz)
-        .map_err(FfiFault::from)
-        .map_err(|e| GeometryError::OperationFailed(e.to_string()))?;
+        .map_err(FfiFault::from)?;
     Ok(store.insert(shape, ReprPolicy::Fixed(BRepKind::Solid))?.id)
 }

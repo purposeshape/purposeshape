@@ -25,13 +25,14 @@ only novel "syntax" in this PRD is CLI flags, not grammar).
   (`crates/reify-eval/src/engine_admin.rs:2334`); tracer + formatter
   (`crates/reify-eval/src/undef_tracer.rs:50`, `format_undef_cause`).
 - `silent-baseline-real` (signal premise) → PASS. Probe: `reify eval` on
-  `fixtures/silent_undef_generate_geometry.ri` → `P.holes = [undef, undef,
+  `tests/prd-gate/fixtures/silent_undef_generate_geometry.ri` → `P.holes = [undef, undef,
   undef, undef]`, **no note**, exit 0; `reify check` → `All constraints
   satisfied.`, exit 0.
 - `census-gap-real` → PASS. `Value::is_undef` exists
   (`crates/reify-ir/src/value.rs:1591`); **no** `contains_undef` — a List of
   undef elements evades the notes loop's `v.is_undef()` filter (probe: the
-  printed `P.holes` produced no note even though the loop ran).
+  printed `P.holes` produced no note even though the loop ran). **[Amended 2026-12-10, #11702]**
+  delivered check `census-helper-added` widened from `crates/reify-ir/src/value.rs` to `crates/reify-ir/src/value.rs` + `crates/reify-ir/src/value`: kernel-interface α₄ (#8933) moves value.rs into a value/ directory module, and a grep row matches when any path matches.
 - `cli-skip-site` → PASS. Empty-cause `continue` in `cmd_eval`'s undef-notes
   loop (`crates/reify-cli/src/main.rs`, "if causes.is_empty() { continue; }"). **[Amended 2026-10-22, υ #8775 BLK-1]**
   delivered check `cli-empty-cause-loud` re-scoped from `crates/reify-cli/src/main.rs` to `crates/reify-cli/src`: its future home is `cmd_eval`'s undef-notes loop, which moved to `crates/reify-cli/src/cmd/eval.rs`.
@@ -44,7 +45,7 @@ only novel "syntax" in this PRD is CLI flags, not grammar).
 - `check-capture-gap-real` (signal premise) → PASS. grep: zero
   `set_capture_undef_causes` calls in `cmd_check` (only `cmd_eval`
   `main.rs:1570/1588`, LSP `analysis.rs:106`); probe: `reify check` on
-  `fixtures/silent_undef_unbound_param.ri` prints no undef information while
+  `tests/prd-gate/fixtures/silent_undef_unbound_param.ri` prints no undef information while
   `reify eval` prints `note: P.d is undef (because: P.w unbound)`.
 - `notes-machinery-upstream` → PASS. DAG-direction: α (backstop + census
   helper) is a hard prereq of β; the tracer/formatter substrate is landed.
@@ -57,7 +58,8 @@ only novel "syntax" in this PRD is CLI flags, not grammar).
 - `variant-slot-exists` → PASS. `UndefCause` enum
   (`crates/reify-ir/src/value.rs:3855`, 5 variants, `Eq+Hash`, side-map
   recorded — A1 transparency) — additive variant is enum-churn-free by the
-  same pattern task γ(#4323-era) used for `OpContractFailed`.
+  same pattern task γ(#4323-era) used for `OpContractFailed`. **[Amended 2026-12-10, #11702]**
+  delivered check `variant-added` widened from `crates/reify-ir/src/value.rs` to `crates/reify-ir/src/value.rs` + `crates/reify-ir/src/value`: kernel-interface α₄ (#8933) moves value.rs into a value/ directory module, and a grep row matches when any path matches. #6937, the backlog-sweep coalesce of γ+δ, carries the same two `variant-added` rows in its task metadata, widened the same way.
 - `silent-seam-real` (signal premise) → PASS. #5360's probe-anchored repro
   (2026-07-23, main `0408733da2`): 2-level nested-sub member read →
   `Parent.echo = undef` + `Parent.m.relay = undef`, zero diagnostics.
@@ -69,7 +71,8 @@ only novel "syntax" in this PRD is CLI flags, not grammar).
 
 ## δ — CollectionEvalFailed provenance
 
-- `variant-slot-exists` → PASS (same enum evidence as γ).
+- `variant-slot-exists` → PASS (same enum evidence as γ). **[Amended 2026-12-10, #11702]**
+  delivered check `variant-added` widened from `crates/reify-ir/src/value.rs` to `crates/reify-ir/src/value.rs` + `crates/reify-ir/src/value`: kernel-interface α₄ (#8933) moves value.rs into a value/ directory module, and a grep row matches when any path matches. #6937, the backlog-sweep coalesce of γ+δ, carries the same two `variant-added` rows in its task metadata, widened the same way.
 - `sink-substrate` → PASS. reify-expr undef-cause sink exists:
   `push_op_contract_failure` (`crates/reify-expr/src/lib.rs:620/2898`),
   `with_undef_cause_sink` (consumed in `engine_eval.rs`

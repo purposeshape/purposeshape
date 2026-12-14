@@ -3,9 +3,9 @@
 //! Tests for compiling where-clauses and guarded blocks into
 //! CompiledGuardedGroup entries in TopologyTemplate.
 
-use reify_compiler::{CompiledGuardedGroup, GuardedGroupCell};
+use reify_compiler::{CompiledGuardedGroup, GuardArm, GuardedGroupCell};
 use reify_core::*;
-use reify_ir::*;
+use reify_ir::{CompiledExpr, CompiledExprKind, Value};
 use reify_test_support::{
     assert_no_diagnostics, compile_first_template, try_get_value_cell_in_template,
 };
@@ -215,8 +215,8 @@ structure S {
 }
 
 /// Nested guards: `where a { where b { param x : Length = 1mm } }`
-/// should produce 2 guarded groups. The inner guard_expr should be
-/// AND(ValueRef(outer_guard), ValueRef(b)).
+/// should produce 2 guarded groups, outer first. The inner guard_expr is
+/// `if outer_guard then b else undef`.
 #[test]
 fn compile_nested_guards() {
     let source = r#"
@@ -251,22 +251,105 @@ structure S {
         "expected 2 guarded groups (outer + inner)"
     );
 
-    // Find the inner group (the one with x as a member)
-    let inner = template
+    let outer_index = template
         .guarded_groups
         .iter()
-        .find(|g| g.members.iter().any(|m| m.id.member == "x"))
+        .position(|g| g.parent_guard.is_none())
+        .expect("expected one top-level group");
+    let inner_index = template
+        .guarded_groups
+        .iter()
+        .position(|g| g.members.iter().any(|m| m.id.member == "x"))
         .expect("expected inner group with member x");
-
-    // Inner guard_expr should be BinOp::And
     assert!(
-        matches!(
-            &inner.guard_expr.kind,
-            CompiledExprKind::BinOp { op: BinOp::And, .. }
-        ),
-        "inner guard_expr should be AND conjunction, got {:?}",
-        inner.guard_expr.kind
+        outer_index < inner_index,
+        "guarded_groups is parent-first: outer at {outer_index}, inner at {inner_index}"
     );
+    let outer = &template.guarded_groups[outer_index];
+    let inner = &template.guarded_groups[inner_index];
+
+    assert_eq!(
+        inner.parent_guard.as_ref(),
+        Some(&outer.guard_value_cell),
+        "the inner group's parent_guard is the outer group's guard cell"
+    );
+    let (then_arm, else_arm) = gate_arms(&inner.guard_expr, &outer.guard_value_cell);
+    assert_reads(then_arm, &ValueCellId::new("S", "b"));
+    assert_undef_literal(else_arm);
+}
+
+/// The arms of a nested group's guard `if <enclosing> then <then> else <else>`.
+#[track_caller]
+fn gate_arms<'a>(
+    guard: &'a CompiledExpr,
+    enclosing: &ValueCellId,
+) -> (&'a CompiledExpr, &'a CompiledExpr) {
+    match &guard.kind {
+        CompiledExprKind::Conditional {
+            condition,
+            then_branch,
+            else_branch,
+        } => {
+            assert_reads(condition, enclosing);
+            (then_branch, else_branch)
+        }
+        other => panic!("a nested guard is a Conditional on its enclosing guard; got {other:?}"),
+    }
+}
+
+#[track_caller]
+fn assert_reads(expr: &CompiledExpr, cell: &ValueCellId) {
+    assert!(
+        matches!(&expr.kind, CompiledExprKind::ValueRef(id) if id == cell),
+        "expected a read of {cell}; got {:?}",
+        expr.kind
+    );
+}
+
+#[track_caller]
+fn assert_undef_literal(expr: &CompiledExpr) {
+    assert!(
+        matches!(&expr.kind, CompiledExprKind::Literal(Value::Undef)),
+        "expected the undef literal (neither nested branch); got {:?}",
+        expr.kind
+    );
+}
+
+/// A group nested in the ELSE branch is gated by the enclosing guard's false
+/// polarity: `if outer_guard then undef else d`.
+#[test]
+fn group_nested_in_else_branch_gated_by_else_polarity() {
+    let source = r#"
+structure S {
+    param on : Bool = true
+    param d : Bool = true
+    where on {
+        let t : Length = 1mm
+    } else {
+        where d {
+            let z : Length = 5mm
+        }
+    }
+}
+"#;
+
+    let (template, diagnostics) = compile_first_template(source);
+    assert_no_diagnostics(&diagnostics, "group nested in an else branch");
+
+    let outer = template
+        .guarded_groups
+        .iter()
+        .find(|g| g.parent_guard.is_none())
+        .expect("expected one top-level group");
+    let nested = template
+        .guarded_groups
+        .iter()
+        .find(|g| g.members.iter().any(|m| m.id.member == "z"))
+        .expect("expected the nested group with member z");
+
+    let (then_arm, else_arm) = gate_arms(&nested.guard_expr, &outer.guard_value_cell);
+    assert_undef_literal(then_arm);
+    assert_reads(else_arm, &ValueCellId::new("S", "d"));
 }
 
 /// Else block: `where cond { param a } else { param b }`
@@ -394,6 +477,124 @@ structure S {
         .collect();
     assert_eq!(guard_payloads.len(), 1);
     assert!(std::ptr::eq(guard_payloads[0], group));
+}
+
+#[test]
+fn all_value_cells_yields_value_cells_then_each_groups_members_then_else_members() {
+    let source = r#"
+structure S {
+    param cond : Bool = true
+    param flag : Bool = false
+    param top : Length = 1mm
+    where cond {
+        param a : Length = 1mm
+        param c : Length = 3mm
+    } else {
+        param b : Length = 2mm
+    }
+    where flag {
+        param d : Length = 4mm
+    } else {
+        param e : Length = 5mm
+    }
+}
+"#;
+
+    let (template, diagnostics) = compile_first_template(source);
+
+    let errors: Vec<_> = diagnostics
+        .iter()
+        .filter(|d| d.severity == Severity::Error)
+        .collect();
+    assert!(errors.is_empty(), "unexpected errors: {:?}", errors);
+    let declared: Vec<&str> = template
+        .value_cells
+        .iter()
+        .map(|d| d.id.member.as_str())
+        .filter(|name| !name.starts_with("__"))
+        .collect();
+    assert_eq!(declared, ["cond", "flag", "top"]);
+    assert_eq!(template.guarded_groups.len(), 2);
+
+    let guarded: Vec<&str> = template
+        .guarded_member_decls()
+        .map(|d| d.id.member.as_str())
+        .collect();
+    assert_eq!(guarded, ["a", "c", "b", "d", "e"]);
+
+    let all: Vec<&str> = template
+        .all_value_cells()
+        .map(|d| d.id.member.as_str())
+        .collect();
+    let expected: Vec<&str> = template
+        .value_cells
+        .iter()
+        .map(|d| d.id.member.as_str())
+        .chain(["a", "c", "b", "d", "e"])
+        .collect();
+    assert_eq!(all, expected);
+}
+
+#[test]
+fn all_constraints_yields_top_level_then_each_groups_where_then_else_constraints_with_their_guard()
+{
+    let source = r#"
+structure S {
+    param cond : Bool = true
+    param flag : Bool = false
+    param x : Length = 3mm
+    constraint x > 1mm
+    where cond {
+        constraint x > 2mm
+    } else {
+        constraint x < 10mm
+    }
+    where flag {
+        constraint x > 0mm
+    } else {
+        constraint x < 20mm
+    }
+}
+"#;
+
+    let (template, diagnostics) = compile_first_template(source);
+
+    let errors: Vec<_> = diagnostics
+        .iter()
+        .filter(|d| d.severity == Severity::Error)
+        .collect();
+    assert!(errors.is_empty(), "unexpected errors: {:?}", errors);
+    assert_eq!(template.constraints.len(), 1);
+    assert_eq!(template.guarded_groups.len(), 2);
+    let (first, second) = (&template.guarded_groups[0], &template.guarded_groups[1]);
+    for group in [first, second] {
+        assert_eq!(group.constraints.len(), 1);
+        assert_eq!(group.else_constraints.len(), 1);
+    }
+
+    let yielded: Vec<_> = template
+        .all_constraints()
+        .map(|item| {
+            (
+                &item.constraint.id,
+                item.guard.map(|g| (g.arm, std::ptr::from_ref(g.group))),
+            )
+        })
+        .collect();
+    let guard = |arm, group: &CompiledGuardedGroup| Some((arm, std::ptr::from_ref(group)));
+    assert_eq!(
+        yielded,
+        [
+            (&template.constraints[0].id, None),
+            (&first.constraints[0].id, guard(GuardArm::Where, first)),
+            (&first.else_constraints[0].id, guard(GuardArm::Else, first)),
+            (&second.constraints[0].id, guard(GuardArm::Where, second)),
+            (
+                &second.else_constraints[0].id,
+                guard(GuardArm::Else, second)
+            ),
+        ]
+    );
 }
 
 /// Reference safety: unguarded `let y = x` referencing guarded `param x` should

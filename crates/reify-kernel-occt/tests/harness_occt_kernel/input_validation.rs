@@ -1,8 +1,6 @@
 //! `OcctKernel::execute` rejects non-finite, zero, negative or degenerate primitive and
 //! transform parameters with a descriptive `GeometryError`.
 
-#![cfg(has_occt)]
-
 use crate::support::assert_operation_fails_with;
 use reify_ir::{
     BOX_DIMENSIONS_MUST_BE_FINITE_POSITIVE, GeometryError, GeometryHandle, GeometryHandleId,
@@ -722,8 +720,8 @@ fn execute_fillet_radius_too_large_returns_error() {
         radius: Value::Real(100.0),
     });
     match result {
-        Err(GeometryError::OperationFailed(_)) => {}
-        Err(other) => panic!("expected OperationFailed, got {:?}", other),
+        Err(GeometryError::KernelFailure { .. }) => {}
+        Err(other) => panic!("expected OCCT's KernelFailure, got {:?}", other),
         Ok(_) => panic!("expected error for too-large fillet radius"),
     }
 }

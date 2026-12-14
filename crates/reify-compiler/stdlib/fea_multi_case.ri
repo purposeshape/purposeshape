@@ -383,6 +383,16 @@ structure def PinnedSupport : Support {
     param target : Selector
 }
 
+// PointSupport constrains the three translations of every mesh node within
+// `radius` of `at` (the single nearest node when none is). The location is a
+// typed field, never a `target` (P4 D1 / coordinate-target-fea D1). A negative
+// `radius` is refused by the solver's decoder, not by a constraint here.
+// Semantics and limits: docs/notes/fea-point-supports.md.
+structure def PointSupport : Support {
+    param at     : Point3<Length>
+    param radius : Length = 0mm
+}
+
 // The direction a PressureLoad pushes: see its `direction` field below.
 enum PressureDirection {
     Normal,

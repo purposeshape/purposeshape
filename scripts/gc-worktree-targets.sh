@@ -3,8 +3,12 @@
 # sweep root that has not been built in the last MIN_AGE_HOURS.
 #
 # Usage: gc-worktree-targets.sh [MIN_AGE_HOURS]   (default 6)
-#   DRY_RUN=1                  report what would be removed; remove nothing.
-#   REIFY_GC_WORKTREE_DIR=DIR  sweep root (default /home/leo/src/reify/.worktrees).
+#   DRY_RUN=1                 report what would be removed; remove nothing.
+#   REIFY_WORKTREE_BASE=DIR   sweep root: the host's reify worktree base
+#                             (default $HOME/src/reify/.worktrees). The same
+#                             variable and default as
+#                             reify-merge-verify-trim.service, whose comment
+#                             states the installer interface.
 #
 # Designed to run via cron while the orchestrator is active. A target is kept
 # when any of these holds:
@@ -22,11 +26,11 @@
 #     wiping it whole forces a ~2h cold build.
 #
 # Self-contained: dark_factory's install_laptop_merge_verify_trim.sh copies
-# this file alone onto leo-laptop.
+# this file alone onto a verify host.
 
 set -euo pipefail
 
-WORKTREE_DIR="${REIFY_GC_WORKTREE_DIR:-/home/leo/src/reify/.worktrees}"
+WORKTREE_DIR="${REIFY_WORKTREE_BASE:-$HOME/src/reify/.worktrees}"
 MIN_AGE_HOURS="${1:-6}"
 DRY_RUN="${DRY_RUN:-}"
 readonly LANE_LOCK_HELD_RC=75

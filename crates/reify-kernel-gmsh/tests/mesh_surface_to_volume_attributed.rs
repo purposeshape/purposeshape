@@ -8,11 +8,11 @@
 //! [`reify_ir::VolumeMesh`]'s `boundary` field, so the realization-read path
 //! can surface it via `RealizationReadHandle::boundary()`.
 //!
-//! File-level gate: requires BOTH `has_gmsh` (real FFI build) AND the
-//! `mesh-morph` feature, because the attribution producer it wraps is itself
-//! `#[cfg(all(has_gmsh, feature = "mesh-morph"))]`. The self-dev-dep in
-//! `Cargo.toml` activates `mesh-morph` for all integration test binaries.
-#![cfg(all(has_gmsh, feature = "mesh-morph"))]
+//! File-level gate: requires the `mesh-morph` feature, because the
+//! attribution producer it wraps is itself `#[cfg(feature = "mesh-morph")]`.
+//! The self-dev-dep in `Cargo.toml` activates `mesh-morph` for all
+//! integration test binaries.
+#![cfg(feature = "mesh-morph")]
 
 // The shared size-option read-back. Declared by `#[path]`; see
 // `common/clamp_probe.rs` for why, and why one copy of the loop matters.
@@ -118,7 +118,7 @@ fn six_face_anchors() -> Vec<(GeometryHandleId, [f64; 3])> {
 /// `Mesh::weldedness(_).raw_welded` is `false` (the raw index buffer no
 /// longer references each distinct position exactly once) while the
 /// position-welded quotient stays the identical closed, consistently-wound
-/// cube (`Mesh::validate` still accepts it unchanged). Mirrors OCCT's
+/// cube (`Mesh::check_mesh_contract` still accepts it unchanged). Mirrors OCCT's
 /// per-face-block tessellation output (occt_wrapper.cpp:5847) — the shape
 /// the #4876 preflight (`preflight_watertight_surface`, mesh_boundary.rs)
 /// and the gmsh attributed producer actually consume.

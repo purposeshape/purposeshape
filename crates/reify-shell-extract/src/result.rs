@@ -29,28 +29,30 @@ use crate::mid_surface::MidSurfaceMesh;
 use crate::mid_surface_naming::{MidSurfaceAttributes, MidSurfaceEdgeRecord};
 use crate::segmentation::{RegionClassification, RegionInfo, SegmentationResult};
 use reify_core::diagnostics::{Diagnostic, DiagnosticLabel, Severity, SourceSpan};
+use reify_core::persistent_cache::{
+    MAX_F64_ELEMENTS, check_len, read_f64_slab, severity_from_u8, severity_to_u8, write_f64_slab,
+};
 use reify_ir::geometry::{AxisSign, CapKind, FeatureId, ModEntry, Role, TopologyAttribute};
 use serde::{Deserialize, Serialize};
 use std::io::{self, Read, Write};
 
 // ---- Bounds on length-prefix fields read from the on-disk header ----
 //
-// These guards mirror `reify_compute_contract::MAX_F64_ELEMENTS` and
-// prevent a corrupted or tampered cache entry from triggering a
-// gigabyte-scale `Vec::with_capacity` allocation during deserialization.
-// Sized for shell-extract producer outputs at workstation scale.
+// These guards mirror `reify_core::persistent_cache::MAX_F64_ELEMENTS` (the
+// imported f64 slab bound) and prevent a corrupted or tampered cache entry
+// from triggering a gigabyte-scale `Vec::with_capacity` allocation during
+// deserialization. Sized for shell-extract producer outputs at workstation
+// scale.
 
 /// Maximum number of vertices in a deserialized `MidSurfaceMesh`. Each
 /// vertex is 24 bytes on the slab (3 × `f64`), so 1 << 24 ≈ 16 M
 /// vertices ≈ 384 MiB. Mirrors the rationale in the rustdoc of
-/// `reify_compute_contract::MAX_F64_ELEMENTS`.
+/// `reify_core::persistent_cache::MAX_F64_ELEMENTS`.
 const MAX_VERTICES: u64 = 1 << 24;
 /// Maximum number of triangles in a deserialized `MidSurfaceMesh`. Each
 /// triangle is 12 bytes on the slab (3 × `u32`), so 1 << 24 ≈ 16 M
 /// triangles ≈ 192 MiB.
 const MAX_TRIANGLES: u64 = 1 << 24;
-/// Maximum length of per-vertex `f64` slabs (`thickness`).
-const MAX_F64_ELEMENTS: u64 = 1 << 24;
 /// Maximum length of `u32` label slabs (`vertex_labels`, `triangle_labels`).
 const MAX_U32_ELEMENTS: u64 = 1 << 24;
 /// Maximum voxels per region. Each voxel is 12 bytes on the slab (3 × `i32`).
@@ -94,24 +96,6 @@ fn bincode_options() -> impl bincode::Options + Copy {
         .with_fixint_encoding()
         .with_limit(MAX_HEADER_BYTES)
         .allow_trailing_bytes()
-}
-
-/// Convert a `u64` length prefix into a validated `usize`, returning
-/// `io::Error(InvalidData)` if it exceeds `max`. Mirrors
-/// `reify_compute_contract::check_f64_vec_len`. The cast is safe
-/// post-check because all `MAX_*` constants are ≤ `1 << 26`, well within
-/// `u32`.
-fn check_len(field: &str, len: u64, max: u64) -> io::Result<usize> {
-    if len > max {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!(
-                "ShellExtractionResult {field} length {len} exceeds limit {max} \
-                 (corrupted or tampered cache entry?)"
-            ),
-        ));
-    }
-    Ok(len as usize)
 }
 
 /// Bundled producer-half output of the shell-extract pipeline.
@@ -428,26 +412,6 @@ struct DiagnosticLabelOnDisk {
 
 // ---- In-memory ↔ on-disk conversion helpers ----
 
-fn severity_to_u8(s: Severity) -> u8 {
-    match s {
-        Severity::Info => 0,
-        Severity::Warning => 1,
-        Severity::Error => 2,
-    }
-}
-
-fn severity_from_u8(b: u8) -> io::Result<Severity> {
-    match b {
-        0 => Ok(Severity::Info),
-        1 => Ok(Severity::Warning),
-        2 => Ok(Severity::Error),
-        other => Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!("ShellExtractionResult unknown Severity discriminant {other}"),
-        )),
-    }
-}
-
 fn classification_to_u8(c: RegionClassification) -> u8 {
     match c {
         RegionClassification::ShellEligible => 0,
@@ -615,7 +579,7 @@ fn diagnostic_to_disk(d: &Diagnostic) -> DiagnosticOnDisk {
 }
 
 fn diagnostic_from_disk(d: &DiagnosticOnDisk) -> io::Result<Diagnostic> {
-    let severity = severity_from_u8(d.severity)?;
+    let severity = severity_from_u8("ShellExtractionResult.diagnostics.severity", d.severity)?;
     let mut out = match severity {
         Severity::Info => Diagnostic::info(d.message.clone()),
         Severity::Warning => Diagnostic::warning(d.message.clone()),
@@ -634,68 +598,14 @@ fn diagnostic_from_disk(d: &DiagnosticOnDisk) -> io::Result<Diagnostic> {
     Ok(out)
 }
 
-// ---- f64 / u32 / i32 slab read/write helpers ----
+// ---- u32 / [u32;3] / [f64;3] / [i32;3] slab read/write helpers ----
 //
-// Mirrors `reify_compute_contract::write_f64_slab` /
-// `reify_compute_contract::read_f64_slab`. On LE hosts a zero-copy
-// `bytemuck::cast_slice` reinterprets the typed slice as `&[u8]` without
-// copying; on BE hosts a manual per-element byte-swap path. Empty input
-// produces zero bytes. On-disk format is unconditionally LE regardless of
-// host byte order.
-
-fn write_f64_slab<W: Write>(w: &mut W, slab: &[f64]) -> io::Result<()> {
-    #[cfg(target_endian = "little")]
-    {
-        w.write_all(bytemuck::cast_slice::<f64, u8>(slab))
-    }
-    #[cfg(target_endian = "big")]
-    {
-        let byte_count = slab.len() * 8;
-        let mut buf: Vec<u8> = Vec::new();
-        buf.try_reserve_exact(byte_count).map_err(io::Error::other)?;
-        for v in slab {
-            buf.extend_from_slice(&v.to_le_bytes());
-        }
-        w.write_all(&buf)
-    }
-}
-
-fn read_f64_slab<R: Read>(r: &mut R, len: usize) -> io::Result<Vec<f64>> {
-    let mut vec: Vec<f64> = Vec::new();
-    vec.try_reserve_exact(len).map_err(io::Error::other)?;
-    #[cfg(target_endian = "little")]
-    {
-        let spare = vec.spare_capacity_mut();
-        // SAFETY: MaybeUninit<f64> has the same size (8 bytes) and no
-        // stricter alignment than u8; from_raw_parts_mut covers the same
-        // memory region; u8 has no validity invariants so &mut [u8] on
-        // uninit memory is sound; read_exact overwrites every byte.
-        let byte_slice: &mut [u8] =
-            unsafe { std::slice::from_raw_parts_mut(spare.as_mut_ptr() as *mut u8, len * 8) };
-        r.read_exact(byte_slice)?;
-        // SAFETY: capacity >= len; all len*8 bytes initialised by
-        // read_exact; f64 is Pod so any bit pattern is valid.
-        unsafe {
-            vec.set_len(len);
-        }
-    }
-    #[cfg(target_endian = "big")]
-    {
-        let bytes = len
-            .checked_mul(8)
-            .ok_or_else(|| io::Error::other("BE read: f64 slab byte size overflow"))?;
-        let mut byte_buf: Vec<u8> = Vec::new();
-        byte_buf.try_reserve_exact(bytes).map_err(io::Error::other)?;
-        byte_buf.resize(bytes, 0u8);
-        r.read_exact(&mut byte_buf)?;
-        for chunk in byte_buf.chunks_exact(8) {
-            vec.push(f64::from_le_bytes(
-                chunk.try_into().expect("chunks_exact(8) yields 8-byte slices"),
-            ));
-        }
-    }
-    Ok(vec)
-}
+// The plain f64 slab codec is `reify_core::persistent_cache`'s
+// (`write_f64_slab` / `read_f64_slab`); these follow its shape for the other
+// element types. On LE hosts a zero-copy `bytemuck::cast_slice` reinterprets
+// the typed slice as `&[u8]` without copying; on BE hosts a manual
+// per-element byte-swap path. Empty input produces zero bytes. On-disk format
+// is unconditionally LE regardless of host byte order.
 
 fn write_u32_slab<W: Write>(w: &mut W, slab: &[u32]) -> io::Result<()> {
     #[cfg(target_endian = "little")]
@@ -720,11 +630,12 @@ fn read_u32_slab<R: Read>(r: &mut R, len: usize) -> io::Result<Vec<u32>> {
     #[cfg(target_endian = "little")]
     {
         let spare = vec.spare_capacity_mut();
-        // SAFETY: see read_f64_slab; u32 is Pod, 4-byte aligned ≥ u8.
+        // SAFETY: see reify_core::persistent_cache::read_f64_slab; u32 is Pod,
+        // 4-byte aligned ≥ u8.
         let byte_slice: &mut [u8] =
             unsafe { std::slice::from_raw_parts_mut(spare.as_mut_ptr() as *mut u8, len * 4) };
         r.read_exact(byte_slice)?;
-        // SAFETY: see read_f64_slab.
+        // SAFETY: see reify_core::persistent_cache::read_f64_slab.
         unsafe {
             vec.set_len(len);
         }
@@ -773,11 +684,12 @@ fn read_u32x3_slab<R: Read>(r: &mut R, len: usize) -> io::Result<Vec<[u32; 3]>> 
     #[cfg(target_endian = "little")]
     {
         let spare = vec.spare_capacity_mut();
-        // SAFETY: [u32;3] is Pod (12 bytes, 4-byte aligned); see read_f64_slab.
+        // SAFETY: [u32;3] is Pod (12 bytes, 4-byte aligned);
+        // see reify_core::persistent_cache::read_f64_slab.
         let byte_slice: &mut [u8] =
             unsafe { std::slice::from_raw_parts_mut(spare.as_mut_ptr() as *mut u8, len * 12) };
         r.read_exact(byte_slice)?;
-        // SAFETY: see read_f64_slab.
+        // SAFETY: see reify_core::persistent_cache::read_f64_slab.
         unsafe {
             vec.set_len(len);
         }
@@ -826,11 +738,12 @@ fn read_f64x3_slab<R: Read>(r: &mut R, len: usize) -> io::Result<Vec<[f64; 3]>> 
     #[cfg(target_endian = "little")]
     {
         let spare = vec.spare_capacity_mut();
-        // SAFETY: [f64;3] is Pod (24 bytes, 8-byte aligned); see read_f64_slab.
+        // SAFETY: [f64;3] is Pod (24 bytes, 8-byte aligned);
+        // see reify_core::persistent_cache::read_f64_slab.
         let byte_slice: &mut [u8] =
             unsafe { std::slice::from_raw_parts_mut(spare.as_mut_ptr() as *mut u8, len * 24) };
         r.read_exact(byte_slice)?;
-        // SAFETY: see read_f64_slab.
+        // SAFETY: see reify_core::persistent_cache::read_f64_slab.
         unsafe {
             vec.set_len(len);
         }
@@ -879,11 +792,12 @@ fn read_i32x3_slab<R: Read>(r: &mut R, len: usize) -> io::Result<Vec<[i32; 3]>> 
     #[cfg(target_endian = "little")]
     {
         let spare = vec.spare_capacity_mut();
-        // SAFETY: [i32;3] is Pod (12 bytes, 4-byte aligned); see read_f64_slab.
+        // SAFETY: [i32;3] is Pod (12 bytes, 4-byte aligned);
+        // see reify_core::persistent_cache::read_f64_slab.
         let byte_slice: &mut [u8] =
             unsafe { std::slice::from_raw_parts_mut(spare.as_mut_ptr() as *mut u8, len * 12) };
         r.read_exact(byte_slice)?;
-        // SAFETY: see read_f64_slab.
+        // SAFETY: see reify_core::persistent_cache::read_f64_slab.
         unsafe {
             vec.set_len(len);
         }
@@ -1026,13 +940,28 @@ impl reify_core::persistent_cache::PersistentlyCacheable for ShellExtractionResu
         // on UnexpectedEof if a corrupt header claims more bytes than the
         // stream contains. The slab-length caps below provide additional
         // defense for the bulk-allocation paths that follow.
-        let vertices_cap = check_len("vertices", header.vertices_len, MAX_VERTICES)?;
-        let triangles_cap = check_len("triangles", header.triangles_len, MAX_TRIANGLES)?;
-        let thickness_cap = check_len("thickness", header.thickness_len, MAX_F64_ELEMENTS)?;
-        let vertex_labels_cap =
-            check_len("vertex_labels", header.vertex_labels_len, MAX_U32_ELEMENTS)?;
+        let vertices_cap = check_len(
+            "ShellExtractionResult.vertices",
+            header.vertices_len,
+            MAX_VERTICES,
+        )?;
+        let triangles_cap = check_len(
+            "ShellExtractionResult.triangles",
+            header.triangles_len,
+            MAX_TRIANGLES,
+        )?;
+        let thickness_cap = check_len(
+            "ShellExtractionResult.thickness",
+            header.thickness_len,
+            MAX_F64_ELEMENTS,
+        )?;
+        let vertex_labels_cap = check_len(
+            "ShellExtractionResult.vertex_labels",
+            header.vertex_labels_len,
+            MAX_U32_ELEMENTS,
+        )?;
         let triangle_labels_cap = check_len(
-            "triangle_labels",
+            "ShellExtractionResult.triangle_labels",
             header.triangle_labels_len,
             MAX_U32_ELEMENTS,
         )?;
@@ -1095,7 +1024,7 @@ impl reify_core::persistent_cache::PersistentlyCacheable for ShellExtractionResu
             .map_err(io::Error::other)?;
         for (i, ron) in header.regions.iter().enumerate() {
             let cap = check_len(
-                &format!("regions[{i}].voxels"),
+                &format!("ShellExtractionResult.regions[{i}].voxels"),
                 ron.voxels_len,
                 MAX_VOXELS_PER_REGION,
             )?;

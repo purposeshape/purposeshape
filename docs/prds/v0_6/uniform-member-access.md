@@ -28,7 +28,7 @@ Spawned 2026-07-24 from the threads/holes PRD session, where `difference(plate, 
 
 Engine-integration sub-check (`engine-integration-norm.md` §3): per-instance realization consumption plugs into the **op-execute** (§3.1) and **realization-kind dispatch** (§3.2) seams — instance-member geometry endpoints become ordinary realization references consumed by the existing boolean/transform op pipeline; no new in-engine seam is introduced.
 
-## 2. Substrate evidence (G3 baseline — probed 2026-07-24 against main `ef6863e770`, debug binary; fixtures committed at `docs/prds/v0_6/fixtures/member_*.ri`)
+## 2. Substrate evidence (G3 baseline — probed 2026-07-24 against main `ef6863e770`, debug binary; fixtures committed at `tests/prd-gate/fixtures/member_*.ri`, moved there by #6431)
 
 **Works today (regression floor — these must stay green):**
 - Named-arg AND positional ctor construction of structures (`let`/StructureInstance path); scalar member + derived-`let` reads (`member_let_read.ri`: `s.tap` = 8mm with ctor override threaded).

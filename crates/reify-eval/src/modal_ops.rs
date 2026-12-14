@@ -57,11 +57,13 @@ use crate::arg_acceptance::{
 use crate::compute_targets::modal_result::{
     ModalResultParts, ModeParts, build_modal_result, decode_modal_result_modes, placeholder_part,
 };
+use crate::compute_targets::point_support::{self, PointTarget, nearest_node};
 use crate::compute_targets::result_topology::carried_topology_from_result;
 use crate::compute_targets::stdlib_inputs::{
-    DampingKind, DecodeFailure, DecodeStdlibInput, InputDecodeError, MechanismModalOptions,
-    ModalOptions, SupportSpec, Target, positional, read_direction, read_list, read_positional,
-    required_direction, required_field, required_value, structure_fields, support_structure_name,
+    DampingKind, DecodeFailure, DecodeStdlibInput, FaceSupportSpec, InputDecodeError,
+    MechanismModalOptions, ModalOptions, PartitionedSupports, Target, partition_supports,
+    positional, read_direction, read_list, read_positional, required_direction, required_field,
+    required_value, structure_fields, support_structure_name,
 };
 use crate::topology_selectors::{nodes_for_faces, resolve_against_carried_topology};
 use crate::{CancellationHandle, ComputeOutcome, RealizationReadHandle};
@@ -1488,7 +1490,8 @@ pub(crate) fn run_modal_analysis(
     let mesh = build_beam_mesh(length, width, height);
 
     // ── (4) ModalOptions: eigen knobs, excitation direction, damping, BCs ────
-    let supports = match support_targets(&options.boundary_conditions) {
+    let PartitionedSupports { faces, points } = partition_supports(options.boundary_conditions);
+    let supports = match support_targets(&faces) {
         Ok(supports) => supports,
         Err(err) => return ModalTrampolineRun::decode_failed(err),
     };
@@ -1519,11 +1522,26 @@ pub(crate) fn run_modal_analysis(
         None => ModalMesh::P1(&mesh),
         Some((nodes, tets)) => ModalMesh::P2 { nodes, tets },
     };
+    // Task 7189: a point provably off the beam fails the solve rather than
+    // snapping to its nearest node. `h_max` comes from the P1 corners: P2
+    // promotion adds midpoints, never a longer edge, so it bounds the test on
+    // either node set. Modal has no rigid-body guard (coordinate-target-fea
+    // C5): an under-restrained model keeps W_ModalRigidBodyMode.
+    if !points.is_empty() {
+        let h_max = point_support::max_tet_edge_length(&mesh.nodes, &mesh.tets);
+        let off_body = point_support::off_body_errors(&points, modal_mesh.nodes(), h_max);
+        if !off_body.is_empty() {
+            return ModalTrampolineRun {
+                outcome: modal_failure(off_body),
+                reused_assembly: false,
+            };
+        }
+    }
     // BC selection reads only node coordinates, so it takes the order-correct node
     // slice directly (no half-populated `BeamMesh` sentinel): the P1 mesh nodes or
     // the promoted P2 node set, whichever `modal_mesh` carries.
     let DirichletRealization { bcs, diagnostics: bc_diagnostics } =
-        build_dirichlet_bcs(&supports, modal_mesh.nodes(), length, width, height);
+        build_dirichlet_bcs(&supports, &points, modal_mesh.nodes(), length, width, height);
     let eigen_opts = EigenSolverOptions {
         n_modes: options.n_modes,
         tol: options.tol,
@@ -3381,6 +3399,11 @@ fn plan_modal_damping(
 ///     including the two ends, is realized per-face exactly as in any other
 ///     configuration.
 ///
+///   • **`PointSupport`s** (task 7189) — the three translational DOFs of every
+///     node in each point's patch, unioned on top of the face realization.
+///     Points name no face, so they never enter `targets` and never give a
+///     face [`FaceCompany`]: adding one cannot re-realize a pinned end face.
+///
 /// **Why the kind matters here, even though a face-pin equals a face-clamp on a
 /// solid tet body** (`reify-solver-elastic/src/shell_boundary.rs:133-140`,
 /// `(Tet, Pinned) => (3, 3, PinnedOnTetEquivalentToFixed)`): that equivalence is
@@ -3423,6 +3446,7 @@ fn plan_modal_damping(
 /// is a reporting channel only.
 fn build_dirichlet_bcs(
     targets: &[(SupportKind, String)],
+    points: &[PointTarget],
     nodes: &[[f64; 3]],
     length: f64,
     width: f64,
@@ -3501,6 +3525,11 @@ fn build_dirichlet_bcs(
     if simply_supported {
         bcs.push(pin_pin_axial_anchor(nodes, height));
     }
+    bcs.extend(
+        point_support::point_support_dofs(points, nodes)
+            .into_iter()
+            .map(|dof| DirichletBc { dof, value: 0.0 }),
+    );
     DirichletRealization {
         bcs: normalize_bcs(bcs),
         diagnostics,
@@ -3772,65 +3801,6 @@ fn pin_pin_axial_anchor(nodes: &[[f64; 3]], height: f64) -> DirichletBc {
     }
 }
 
-/// Index of the mesh node nearest `target` in Euclidean distance.
-///
-/// Used by [`end_face_neutral_axis_node`] to place the beam-end anchors
-/// robustly — by coordinate, independent of `build_beam_mesh`'s internal node
-/// numbering (mirroring the unit tests' coordinate-based face selection).
-///
-/// Fail-closed, never panics (PRD `compute-fea-hardening.md` Resolved design
-/// decision 5): normalizes a non-finite squared distance to `+INFINITY` so a
-/// non-finite node/target coordinate can never win an [`f64::total_cmp`]
-/// pick, and emits a WARN as telemetry. Assumes coordinates stay within a
-/// non-overflowing range — an extreme but finite coordinate that overflows
-/// `dist2` to `+INFINITY` trips the same guard/WARN. See the tests below for
-/// the NaN-sign-bit and infinite-coordinate edge cases this covers.
-fn nearest_node(nodes: &[[f64; 3]], target: [f64; 3]) -> usize {
-    let dist2 = |p: &[f64; 3]| -> f64 {
-        let dx = p[0] - target[0];
-        let dy = p[1] - target[1];
-        let dz = p[2] - target[2];
-        dx * dx + dy * dy + dz * dz
-    };
-
-    // Latches on any non-finite dist2 (NaN, or +INFINITY from a non-finite
-    // or overflowing coordinate) for the WARN below, and normalizes NaN to
-    // +INFINITY so it can never win the total_cmp pick (see doc comment).
-    let saw_non_finite = std::cell::Cell::new(false);
-    let key = |p: &[f64; 3]| -> f64 {
-        let d = dist2(p);
-        if !d.is_finite() {
-            saw_non_finite.set(true);
-        }
-        if d.is_nan() { f64::INFINITY } else { d }
-    };
-
-    // Precompute each node's key once, rather than inside the `min_by`
-    // comparator (which would otherwise re-run it ~2(n-1) times over the
-    // node set for a single pick).
-    let nearest = nodes
-        .iter()
-        .enumerate()
-        .map(|(i, p)| (i, key(p)))
-        .min_by(|(_, a), (_, b)| a.total_cmp(b))
-        .map(|(i, _)| i)
-        .expect("beam mesh has at least one node");
-
-    if saw_non_finite.get() {
-        tracing::warn!(
-            target: "reify_eval::modal_ops",
-            reason = "non_finite_squared_distance",
-            n_nodes = nodes.len(),
-            "nearest_node: non-finite squared distance (non-finite or \
-             overflowing node/target coordinate); falling back to total_cmp \
-             for a deterministic nearest-node pick (a simply-supported BC \
-             anchor may be mis-placed)"
-        );
-    }
-
-    nearest
-}
-
 /// What a support actually constrains on its target face, after
 /// [`face_realization`] has interpreted the declared kind in context.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -4039,7 +4009,7 @@ fn face_realization(kind: SupportKind, target: &str, company: &FaceCompany) -> F
 /// The declared kind is what the author WROTE; what it constrains on a face
 /// is [`FaceRealization`], decided by [`face_realization`].
 fn support_targets(
-    supports: &[SupportSpec],
+    supports: &[FaceSupportSpec],
 ) -> Result<Vec<(SupportKind, String)>, InputDecodeError> {
     let mut targets = Vec::new();
     for support in supports {
@@ -4095,7 +4065,7 @@ mod tests {
     use std::collections::HashSet;
 
     use super::{
-        BeamMesh, DENSE_FALLBACK_MAX_DIM, DampingKind, FaceCompany,
+        BeamMesh, DENSE_FALLBACK_MAX_DIM, DampingKind, DirichletRealization, FaceCompany,
         FaceRealization,
         ModalAnalysisCache, ModalAssembly, SupportKind,
         ModalCoreResult, ModalDampingPlan, ModalMesh, ModalTrampolineRun, TransientCache,
@@ -4106,7 +4076,6 @@ mod tests {
         extract_loss_factor, face_company, face_realization,
         frobenius_norm,
         modal_convergence_warning,
-        nearest_node,
         nodal_shape,
         plan_modal_damping,
         resolve_location_node, rigid_body_mode_diagnostic, run_modal_analysis,
@@ -4121,7 +4090,9 @@ mod tests {
     use crate::compute_targets::modal_result::{
         ModalResultParts, ModeParts, build_modal_result, build_mode,
     };
+    use crate::compute_targets::point_support::PointTarget;
     use crate::{CancellationHandle, ComputeOutcome};
+    use reify_core::DiagnosticCode;
     /// The eigensolve fixtures (the 1-D Laplacian pencil and its closed form,
     /// the graded-`B` pencil, the singular Neumann `K`) come from the solver
     /// crate's `#[doc(hidden)] pub` test-support seam — the same seam this module
@@ -6902,9 +6873,8 @@ mod tests {
         supports: Vec<Value>,
     ) -> Result<Vec<(SupportKind, String)>, crate::compute_targets::stdlib_inputs::InputDecodeError>
     {
-        support_targets(&crate::compute_targets::stdlib_inputs::decode_supports(
-            &Value::List(supports),
-        )?)
+        use crate::compute_targets::stdlib_inputs::{decode_supports, partition_supports};
+        support_targets(&partition_supports(decode_supports(&Value::List(supports))?).faces)
     }
 
     /// A typed `target` the interim name read cannot realize — here the
@@ -7051,44 +7021,64 @@ mod tests {
             self.mesh.nodes.len()
         }
 
-        /// The DOF indices [`build_dirichlet_bcs`] constrains for `supports`,
+        /// What [`build_dirichlet_bcs`] realizes for the face `supports`,
         /// wrapped in `ModalOptions.boundary_conditions` exactly as the
-        /// trampoline presents them.
-        fn dof_set(&self, supports: Vec<Value>) -> HashSet<usize> {
+        /// trampoline presents them, plus the point supports `points`.
+        fn realize(&self, supports: Vec<Value>, points: &[PointTarget]) -> DirichletRealization {
             build_dirichlet_bcs(
                 &supports_of(supports).expect("these supports decode"),
+                points,
                 &self.mesh.nodes,
                 self.length,
                 self.width,
                 self.height,
             )
-            .bcs
-            .iter()
-            .map(|b| b.dof)
-            .collect()
+        }
+
+        /// The DOF indices [`build_dirichlet_bcs`] constrains for `supports`
+        /// and `points`.
+        fn dof_set_with_points(
+            &self,
+            supports: Vec<Value>,
+            points: &[PointTarget],
+        ) -> HashSet<usize> {
+            self.realize(supports, points)
+                .bcs
+                .iter()
+                .map(|b| b.dof)
+                .collect()
+        }
+
+        /// The DOF indices [`build_dirichlet_bcs`] constrains for `supports`.
+        fn dof_set(&self, supports: Vec<Value>) -> HashSet<usize> {
+            self.dof_set_with_points(supports, &[])
+        }
+
+        /// The `I_ModalPinnedFaceRealization` messages [`build_dirichlet_bcs`]
+        /// emits for `supports` and `points`, in emission order.
+        fn realization_notes_with_points(
+            &self,
+            supports: Vec<Value>,
+            points: &[PointTarget],
+        ) -> Vec<String> {
+            self.realize(supports, points)
+                .diagnostics
+                .into_iter()
+                .inspect(|d| {
+                    assert_eq!(
+                        d.severity,
+                        Severity::Info,
+                        "a BC-realization note must be advisory, never a Warning/Error: {d:?}",
+                    );
+                })
+                .map(|d| d.message)
+                .collect()
         }
 
         /// The `I_ModalPinnedFaceRealization` messages [`build_dirichlet_bcs`]
         /// emits for `supports`, in emission order.
         fn realization_notes(&self, supports: Vec<Value>) -> Vec<String> {
-            build_dirichlet_bcs(
-                &supports_of(supports).expect("these supports decode"),
-                &self.mesh.nodes,
-                self.length,
-                self.width,
-                self.height,
-            )
-            .diagnostics
-            .into_iter()
-            .inspect(|d| {
-                assert_eq!(
-                    d.severity,
-                    Severity::Info,
-                    "a BC-realization note must be advisory, never a Warning/Error: {d:?}",
-                );
-            })
-            .map(|d| d.message)
-            .collect()
+            self.realization_notes_with_points(supports, &[])
         }
 
         fn on_x_min(&self, n: usize) -> bool {
@@ -8229,9 +8219,9 @@ mod tests {
         // union emits those nodes' DOFs twice. This test reads the RAW
         // `Vec<DirichletBc>` rather than [`BcFixture::dof_set`], because a
         // `HashSet` of dofs is exactly what would hide the duplicates.
-        let targets = supports_of(vec![fixed_support("x_min"), fixed_support("y_min")])
-            .expect("these supports decode");
-        let bcs = build_dirichlet_bcs(&targets, &f.mesh.nodes, f.length, f.width, f.height).bcs;
+        let bcs = f
+            .realize(vec![fixed_support("x_min"), fixed_support("y_min")], &[])
+            .bcs;
 
         let mut seen = HashSet::new();
         let dups: Vec<usize> = bcs
@@ -8246,6 +8236,105 @@ mod tests {
             dups.len(),
             bcs.len(),
             dups,
+        );
+    }
+
+    // ── task 7189: point supports in the modal Dirichlet set ────────────────
+
+    /// A radius-0 `PointTarget` at `at` (SI metres), with no source span.
+    fn point_target(at: [f64; 3]) -> PointTarget {
+        PointTarget {
+            at,
+            radius: 0.0,
+            span: None,
+        }
+    }
+
+    fn xyz_dofs(node: usize) -> HashSet<usize> {
+        [3 * node, 3 * node + 1, 3 * node + 2].into()
+    }
+
+    /// A point support adds the three translational DOFs of its node to what
+    /// the face supports realize.
+    #[test]
+    fn build_dirichlet_bcs_adds_point_support_dofs() {
+        let f = BcFixture::new();
+        let at = [f.length, 0.0, f.height / 2.0];
+        let expected = &f.dof_set(vec![fixed_support("x_min")]) | &xyz_dofs(f.node_at(at));
+        assert_eq!(
+            f.dof_set_with_points(vec![fixed_support("x_min")], &[point_target(at)]),
+            expected
+        );
+    }
+
+    /// The #6663 trap: a point names no face, so it is never a pinned face's
+    /// company. `[Pinned x_min]` with a point keeps the lone-pinned realization
+    /// (and its note) and adds only the point's DOFs.
+    #[test]
+    fn build_dirichlet_bcs_point_support_never_re_realizes_a_pinned_face() {
+        let f = BcFixture::new();
+        let at = [f.length, 0.0, f.height / 2.0];
+        let points = [point_target(at)];
+        let alone = f.dof_set(vec![pinned_support("x_min")]);
+        assert_eq!(
+            f.dof_set_with_points(vec![pinned_support("x_min")], &points),
+            &alone | &xyz_dofs(f.node_at(at))
+        );
+        assert_eq!(
+            f.realization_notes_with_points(vec![pinned_support("x_min")], &points),
+            f.realization_notes(vec![pinned_support("x_min")]),
+        );
+    }
+
+    /// A point patch overlapping the clamped face leaves the raw Dirichlet
+    /// vector sorted and duplicate-free.
+    #[test]
+    fn build_dirichlet_bcs_stays_sorted_and_unique_when_a_point_overlaps_a_face() {
+        let f = BcFixture::new();
+        let on_face = point_target([0.0, 0.0, f.height / 2.0]);
+        let bcs = f.realize(vec![fixed_support("x_min")], &[on_face]).bcs;
+        assert!(
+            bcs.windows(2).all(|pair| pair[0].dof < pair[1].dof),
+            "the Dirichlet set must be strictly ascending by dof: {:?}",
+            bcs.iter().map(|b| b.dof).collect::<Vec<_>>()
+        );
+        assert_eq!(
+            bcs.iter().map(|b| b.dof).collect::<HashSet<_>>(),
+            f.dof_set(vec![fixed_support("x_min")]),
+            "a point on the clamped face adds nothing"
+        );
+    }
+
+    /// An off-body `PointSupport` fails the modal solve with one coded Error,
+    /// before any assembly, so no cache is reused.
+    #[test]
+    fn run_modal_analysis_fails_an_off_body_point_support() {
+        use crate::compute_targets::stdlib_inputs::test_support::point_support;
+
+        let mut inputs = modal_inputs(0.02, 0.05, 0.1, STEEL_DENSITY, 2, None);
+        inputs[4] = modal_options(vec![
+            ("n_modes".to_string(), Value::Int(2)),
+            (
+                "boundary_conditions".to_string(),
+                Value::List(vec![
+                    fixed_support("x_min"),
+                    point_support([0.01, 0.025, 5.0], 0.0),
+                ]),
+            ),
+            (
+                "reference_direction".to_string(),
+                reify_test_support::values::direction_val(0.0, 0.0, 1.0),
+            ),
+        ]);
+        let run = run_modal_analysis(&inputs, None, &CancellationHandle::new());
+        assert!(!run.reused_assembly, "a refused solve reuses no assembly");
+        let ComputeOutcome::Failed { diagnostics, .. } = &run.outcome else {
+            panic!("an off-body PointSupport must fail, got {:?}", run.outcome);
+        };
+        assert!(
+            diagnostics.iter().any(|d| d.severity == Severity::Error
+                && d.code == Some(DiagnosticCode::FeaPointOffBody)),
+            "expected a FeaPointOffBody Error: {diagnostics:#?}"
         );
     }
 
@@ -8273,119 +8362,6 @@ mod tests {
             expected,
             "pin-pin must be Z on every end-face node plus X@root, Y@root and Y@tip at the \
              end-face neutral-axis nodes — nothing more, nothing less",
-        );
-    }
-
-    /// step-1 (RED → GREEN in step-2): a NaN node coordinate must not win the
-    /// `min_by` pick. Node 0's distance² to `target` is NaN (poisoned by its
-    /// NaN x-coordinate); the true finite nearest is node 2 (dist² = 0.0 vs.
-    /// node 1's dist² = 16.0). Before the `total_cmp` swap,
-    /// `partial_cmp(...).unwrap_or(Ordering::Equal)` treats the NaN distance
-    /// as equal-to-everything and `min_by` returns the NaN node (index 0)
-    /// instead — this assertion is RED until step-2 lands. Also asserts
-    /// repeated calls are deterministic (not a silently-arbitrary pick).
-    #[test]
-    fn nearest_node_picks_true_finite_nearest_over_nan_deterministically() {
-        let nodes = [[f64::NAN, 0.0, 0.0], [5.0, 0.0, 0.0], [1.0, 0.0, 0.0]];
-        let target = [1.0, 0.0, 0.0];
-
-        assert_eq!(
-            nearest_node(&nodes, target),
-            2,
-            "true nearest node (dist² = 0.0) must win over the NaN-poisoned \
-             node 0, not be silently treated as equal-to-everything"
-        );
-
-        for _ in 0..3 {
-            assert_eq!(
-                nearest_node(&nodes, target),
-                2,
-                "repeated calls on the same NaN-containing input must yield \
-                 the identical index (deterministic, not arbitrary)"
-            );
-        }
-    }
-
-    /// step-1 (positive characterization): on all-finite node coordinates,
-    /// `nearest_node` still picks the true nearest node by Euclidean
-    /// distance — dist² = [3.61, 0.81, 0.01], so node 2 wins.
-    #[test]
-    fn nearest_node_picks_true_nearest_on_finite_nodes() {
-        let nodes = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [2.0, 0.0, 0.0]];
-        let target = [1.9, 0.0, 0.0];
-
-        assert_eq!(nearest_node(&nodes, target), 2);
-    }
-
-    /// step-3 (RED → GREEN in step-4): a non-finite node/target coordinate
-    /// must emit a WARN (telemetry only — the pick itself is already
-    /// deterministic via `total_cmp` after step-2). Clean, all-finite input
-    /// must stay quiet (no spurious warn).
-    #[test]
-    fn nearest_node_warns_once_on_non_finite_and_is_quiet_on_finite() {
-        use reify_test_support::warn_capturing_subscriber;
-
-        let (subscriber, capture) = warn_capturing_subscriber();
-        tracing::subscriber::with_default(subscriber, || {
-            let _ = super::nearest_node(&[[f64::NAN, 0.0, 0.0], [1.0, 0.0, 0.0]], [1.0, 0.0, 0.0]);
-        });
-        capture.assert_count_and_any_message_contains(1, "non-finite");
-
-        let (subscriber, capture) = warn_capturing_subscriber();
-        tracing::subscriber::with_default(subscriber, || {
-            let nodes = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [2.0, 0.0, 0.0]];
-            let _ = super::nearest_node(&nodes, [1.9, 0.0, 0.0]);
-        });
-        capture.assert_count(0);
-    }
-
-    /// Amendment (suggestion 1): a *negatively*-signed NaN node coordinate
-    /// (e.g. the x86_64 "real indefinite" QNaN bit pattern
-    /// `0xFFF8_0000_0000_0000`) must not win the pick either. `total_cmp`
-    /// alone ranks a negative-signed NaN below every finite value (and below
-    /// `-infinity`), so without the `key` helper's explicit NaN → `+INFINITY`
-    /// normalization, this exact case would select the poisoned node instead
-    /// of the true nearest — the fail-open the guard exists to prevent.
-    #[test]
-    fn nearest_node_picks_true_finite_nearest_over_negative_signed_nan() {
-        let neg_nan = f64::from_bits(0xFFF8_0000_0000_0000);
-        assert!(neg_nan.is_nan(), "fixture must actually be NaN");
-        assert!(
-            neg_nan.is_sign_negative(),
-            "fixture must be a negative-signed NaN"
-        );
-
-        let nodes = [[neg_nan, 0.0, 0.0], [5.0, 0.0, 0.0], [1.0, 0.0, 0.0]];
-        let target = [1.0, 0.0, 0.0];
-
-        assert_eq!(
-            nearest_node(&nodes, target),
-            2,
-            "true nearest node (dist² = 0.0) must win over a negative-signed \
-             NaN-poisoned node — total_cmp alone ranks negative NaN below \
-             every finite value, so an unguarded comparison would wrongly \
-             pick the poisoned node here"
-        );
-    }
-
-    /// Amendment (suggestion 2): non-finite `+infinity`/`-infinity` node
-    /// coordinates must not win the pick either, pinning the "non-finite
-    /// never wins" contract for the infinite case alongside the NaN cases
-    /// above.
-    #[test]
-    fn nearest_node_picks_true_finite_nearest_over_infinite_coordinates() {
-        let nodes = [
-            [f64::INFINITY, 0.0, 0.0],
-            [f64::NEG_INFINITY, 0.0, 0.0],
-            [1.0, 0.0, 0.0],
-        ];
-        let target = [1.0, 0.0, 0.0];
-
-        assert_eq!(
-            nearest_node(&nodes, target),
-            2,
-            "true finite nearest node must win over both +infinity and \
-             -infinity node coordinates"
         );
     }
 

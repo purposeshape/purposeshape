@@ -12,8 +12,6 @@ use reify_core::SourceSpan;
 
 use crate::decl_oracle::name_token_span;
 
-use super::walk::{for_each_child_scope, for_each_direct_subexpr, for_each_member_direct_expr};
-
 /// Collect every declaration-name reference to `name` within a SINGLE parsed
 /// document: the home declaration's name token (when `name` is declared in this
 /// document) plus each USE-SITE token in every top-level declaration, recursing
@@ -330,8 +328,7 @@ fn collect_trait_bound_uses(
 }
 
 /// Push the name-token span of each use site of `name` among `members`,
-/// recursing into nested member-list scopes (guarded branches, port bodies, sub
-/// specialization bodies / keyed overrides, match-arm members) exactly as
+/// recursing into every child scope `MemberDecl::child_scopes` yields, exactly as
 /// `collect_uses` does — depth-bounded by [`MAX_MEMBER_NESTING_DEPTH`] — so a
 /// use nested inside a `where`/port/sub block is not missed.
 ///
@@ -347,11 +344,12 @@ fn collect_trait_bound_uses(
 ///   sub's type arguments, an associated type's default, a `port`'s trait, an
 ///   associated function's whole signature and body);
 /// - a lambda parameter's type annotation anywhere in the member's own
-///   expressions, reached via [`for_each_member_direct_expr`].
+///   expressions, reached via `MemberDecl::for_each_direct_expr`.
 ///
-/// `MemberDecl::Fn` is walked here even though `for_each_member_direct_expr`
-/// yields nothing for it — see that function's doc comment for why the value
-/// walk stops at a fn body and the type walk does not.
+/// `MemberDecl::Fn` is walked here through its own arm even though
+/// `MemberDecl::for_each_direct_expr` yields nothing for it: the value walk stops
+/// at a fn body because the fn's params scope values, while a signature's TYPES
+/// are not scoped by them.
 fn collect_decl_name_uses_in_members(
     members: &[MemberDecl],
     source: &str,
@@ -418,7 +416,7 @@ fn collect_decl_name_uses_in_members(
             }
             // Expression-only members: any type reference they carry is a
             // lambda parameter annotation, collected below through
-            // `for_each_member_direct_expr` rather than arm by arm.
+            // `MemberDecl::for_each_direct_expr` rather than arm by arm.
             MemberDecl::Constraint(_)
             | MemberDecl::Minimize(_)
             | MemberDecl::Maximize(_)
@@ -431,12 +429,12 @@ fn collect_decl_name_uses_in_members(
             | MemberDecl::Relate(_)
             | MemberDecl::Sketch(_) => {}
         }
-        for_each_member_direct_expr(member, &mut |expr| {
+        member.for_each_direct_expr(&mut |expr| {
             collect_type_name_uses_in_expr(expr, source, name, out);
         });
-        for_each_child_scope(member, |child| {
+        for child in member.child_scopes() {
             collect_decl_name_uses_in_members(child, source, name, depth + 1, out);
-        });
+        }
     }
 }
 
@@ -484,7 +482,7 @@ fn collect_type_name_uses_in_expr(
             }
         }
     }
-    for_each_direct_subexpr(expr, &mut |child| {
+    expr.for_each_child(&mut |child| {
         collect_type_name_uses_in_expr(child, source, name, out);
     });
 }

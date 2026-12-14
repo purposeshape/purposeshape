@@ -41,7 +41,7 @@
 //! scheduling; see the fixture's own header.
 
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Command;
 
 use reify_compute_contract::ElasticResult;
 use reify_eval::persistent_cache::{
@@ -61,55 +61,9 @@ fn fixture_path() -> String {
     common::fixture_path("fea_cantilever_deterministic.ri")
 }
 
-/// A `reify eval --cache-dir <cache>` invocation, not yet spawned.
-///
-/// The `--cache-dir` FLAG is used rather than `REIFY_CACHE_DIR` because it has
-/// the highest precedence (the `--cache-dir` arm of `cmd::eval::cmd_eval`, whose
-/// `set_persistent_cache_dir` override runs after `configured_eval_engine` has
-/// applied env and config resolution), so nothing below is needed to steer the
-/// ENGINE at `cache`.
-///
-/// `sandbox` is a SECOND, throwaway tempdir, and it is what makes this test
-/// hermetic. `main` calls `cache::run_startup_sweep()` unconditionally before
-/// the dispatcher, and that sweep resolves its own root through
-/// `cache::resolve_cache_root_with_cli` — which does NOT see `--cache-dir` and
-/// falls through `$HOME/.config/reify/config.toml`, `<cwd>/.reify/config.toml`,
-/// and finally `$HOME/.cache`. `env_remove`-ing `XDG_CACHE_HOME` therefore does
-/// not suppress the sweep; with `HOME` still inherited it merely aims it at the
-/// developer's real `~/.cache/reify`, where it would delete `.tmp.*` older than
-/// 1 h and orphan engine-version dirs older than 30 days. So both vars are
-/// REDIRECTED into `sandbox` instead of removed: the sweep still runs (that is
-/// production behaviour and not this test's to disable), but every path it can
-/// reach — config layers included — is inside a tempdir.
-///
-/// The two `env_remove`s that remain are unrelated to the sweep: a stale
-/// dev-shell `REIFY_CACHE_MAX_BYTES` can fail max-bytes resolution outright,
-/// and `REIFY_CACHE_DIR` is removed so the `--cache-dir` precedence claim above
-/// is what is actually exercised rather than merely agreed with.
-///
-/// One exposure is deliberately left: `<cwd>/.reify/config.toml` is still read
-/// from the inherited cwd (no such file exists in this repo). Overriding the
-/// child's cwd would also move `.ri` include/stdlib resolution, which is a
-/// bigger blast radius than the read it would close.
+/// [`common::cache_eval_command`] on the deterministic cantilever fixture.
 fn eval_command(cache: &Path, sandbox: &Path) -> Command {
-    let mut cmd = Command::new(reify_test_support::test_package::bin_exe("reify"));
-    cmd.arg("eval")
-        .arg("--cache-dir")
-        .arg(cache)
-        .arg(fixture_path())
-        .env("HOME", sandbox)
-        .env("XDG_CACHE_HOME", sandbox.join("xdg-cache"))
-        .env_remove("REIFY_CACHE_DIR")
-        .env_remove("REIFY_CACHE_MAX_BYTES")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    cmd
-}
-
-/// A committed cache entry: a `.bin` file.
-fn is_bin(path: &Path) -> bool {
-    path.extension().is_some_and(|e| e == "bin")
+    common::cache_eval_command(Path::new(&fixture_path()), cache, sandbox)
 }
 
 /// A crashed-writer / in-flight leftover: a `.tmp.*` file.
@@ -160,7 +114,7 @@ fn bin_input_hash(bin: &Path) -> String {
 fn two_concurrent_reify_eval_processes_leave_one_entry_and_no_orphan_tempfiles() {
     let cache = tempdir().expect("cache tempdir must be creatable");
     // Throwaway $HOME/$XDG_CACHE_HOME so the children's unconditional startup
-    // sweep cannot reach outside these tempdirs; see `eval_command`.
+    // sweep cannot reach outside these tempdirs; see `common::cache_eval_command`.
     let sandbox = tempdir().expect("sandbox tempdir must be creatable");
 
     // ── (b) Both children in flight before either is waited on ──────────────
@@ -208,7 +162,7 @@ fn two_concurrent_reify_eval_processes_leave_one_entry_and_no_orphan_tempfiles()
         "the engine-version subdir must exist after two successful writers",
     );
 
-    let bins = common::files_under(&version_dir, is_bin);
+    let bins = common::files_under(&version_dir, common::is_cache_entry);
     assert_eq!(
         bins.len(),
         1,
@@ -271,8 +225,10 @@ fn two_concurrent_reify_eval_processes_leave_one_entry_and_no_orphan_tempfiles()
         "the solitary reference run must exit 0; stderr:\n{reference_stderr}",
     );
 
-    let reference_bins =
-        common::files_under(&reference_cache.path().join(ENGINE_VERSION_HASH), is_bin);
+    let reference_bins = common::files_under(
+        &reference_cache.path().join(ENGINE_VERSION_HASH),
+        common::is_cache_entry,
+    );
     assert_eq!(
         reference_bins.len(),
         1,

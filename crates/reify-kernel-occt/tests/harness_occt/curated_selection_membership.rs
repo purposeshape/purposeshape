@@ -8,8 +8,6 @@
 //! it rejects. `chamfer_asymmetric_edges_with_history` reads an empty
 //! selection as every edge, so it must agree with the explicit all-edge one.
 
-#![cfg(has_occt)]
-
 use reify_ir::{GeometryError, GeometryHandleId, GeometryOp, GeometryQuery, Value};
 use reify_kernel_occt::OcctKernel;
 
@@ -18,12 +16,15 @@ const MM: f64 = 1e-3;
 /// No kernel in this file mints this many handles.
 const UNISSUED: GeometryHandleId = GeometryHandleId(9_999);
 
-/// One curated-selection call's operands. `plane` is draft's neutral plane;
-/// no case here reaches it.
+/// Draft's neutral plane, as an origin and a unit normal. No case here
+/// reaches it: membership is rejected first.
+const DRAFT_PLANE_ORIGIN: [f64; 3] = [0.0, 0.0, 0.0];
+const DRAFT_PLANE_NORMAL: [f64; 3] = [0.0, 0.0, 1.0];
+
+/// One curated-selection call's operands.
 struct Call<'a> {
     parent: GeometryHandleId,
     selection: &'a [GeometryHandleId],
-    plane: GeometryHandleId,
 }
 
 type Entry = (
@@ -51,8 +52,14 @@ fn edge_entries() -> [Entry; 3] {
 fn face_entries() -> [Entry; 2] {
     [
         ("draft_faces", |k, c| {
-            k.draft_faces(c.parent, 0.05, c.plane, c.selection)
-                .map(|_| ())
+            k.draft_faces(
+                c.parent,
+                0.05,
+                DRAFT_PLANE_ORIGIN,
+                DRAFT_PLANE_NORMAL,
+                c.selection,
+            )
+            .map(|_| ())
         }),
         ("shell_solid_faces", |k, c| {
             k.shell_solid_faces(c.parent, MM, c.selection).map(|_| ())
@@ -154,7 +161,6 @@ fn foreign_sub_shape_is_rejected_alike_by_every_curated_entry_point() {
     let call = Call {
         parent: f.parent,
         selection: &edges,
-        plane: f.own_face,
     };
     let named = [f.foreign_edge, f.parent];
     assert_rejected_alike(
@@ -169,7 +175,6 @@ fn foreign_sub_shape_is_rejected_alike_by_every_curated_entry_point() {
     let call = Call {
         parent: f.parent,
         selection: &faces,
-        plane: f.own_face,
     };
     let named = [f.foreign_face, f.parent];
     assert_rejected_alike(
@@ -189,7 +194,6 @@ fn unknown_parent_enumeration_failure_is_reported_alike() {
     let call = Call {
         parent: UNISSUED,
         selection: &edges,
-        plane: f.own_face,
     };
     assert_rejected_alike(
         "unknown parent",
@@ -203,7 +207,6 @@ fn unknown_parent_enumeration_failure_is_reported_alike() {
     let call = Call {
         parent: UNISSUED,
         selection: &faces,
-        plane: f.own_face,
     };
     assert_rejected_alike(
         "unknown parent",

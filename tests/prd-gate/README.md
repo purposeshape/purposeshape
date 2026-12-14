@@ -12,8 +12,8 @@ here, in `tests/prd-gate/fixtures/`.** Cite it by **full repo-relative path**
 PRD prose and task `metadata.files`. Bare `fixtures/<name>.ri` and bare stems are
 unresolvable by machine and must not be used.
 
-`docs/prds/**/fixtures/` is **DEPRECATED**. It grew as a parallel convention and is
-being emptied by task #6431; do not add files there.
+`docs/prds/**/fixtures/` is **DEPRECATED**. It grew as a parallel convention and
+was emptied by task #6431; do not add files there.
 
 The other **four** tiers, keyed on *who consumes the file* rather than who motivated it:
 
@@ -25,21 +25,17 @@ The other **four** tiers, keyed on *who consumes the file* rather than who motiv
 | Purely one crate's test detail, not PRD evidence | `crates/<crate>/tests/fixtures/` | crate-local, no PRD coupling |
 | Language-spec conformance corpus | `crates/reify-spec-conformance/fixtures/<section>/` | run only by the spec-conformance suite's own harness (PRD `docs/prds/v0_6/spec-conformance-suite.md` D2); must-reject fixtures are chartered residents, so no repo-wide walker sweeps it — `corpus_no_bare_scalar` carries a registered exclusion arm |
 
-**A fixture read by a compiled test target does not get special placement — it gets
-registration.** Add its basename to `_RUST_COUPLED_RI_FIXTURES` in `scripts/verify.sh`
-(the list `decide_scope`'s prd-gate fixture arm reads) so an edit to it correctly
-escalates `pre-commit` to the heavy checks. You do not have to remember:
-`tests/infra/test_verify_scope.sh`'s PG-DRIFT scenario re-derives the coupled set from
-`git grep` over tracked sources and turns RED until the fixture is registered. This
-mechanism is the reason this directory is the standard — it exists here and nowhere else.
-
-From the S18 cutover (ζ #9112) there is no list to register in: both coupled sets are
-derived at plan time (PRD `docs/prds/v0_6/verify-structured-plan-and-role-table.md` D6,
-implemented in `scripts/reify_verify/scope.py`). The Rust set comes from tracked `*.rs`
-references, by PG-DRIFT's own predicate; the GUI set from
-`gui/src/__tests__/reifyGrammarCorpus.expected-clean.json`. Until then `scripts/verify.sh`
-is still the gate and classifies by its lists, and PG-DRIFT still reds an unregistered
-reference, so keep registering.
+**A fixture read by a compiled test target does not get special placement, and needs
+no registration.** The gate derives both coupled sets at plan time
+(`scripts/reify_verify/scope.py::derive_fixture_coupling`, PRD
+`docs/prds/v0_6/verify-structured-plan-and-role-table.md` D6), so an edit to a coupled
+fixture escalates `pre-commit` to the heavy checks. The Rust set is every fixture named
+on a tracked `*.rs` line that does not carry the reviewed `pg-drift:allow` marker; the
+GUI set is the fixtures pinned in `gui/src/__tests__/reifyGrammarCorpus.expected-clean.json`.
+`tests/infra/test_verify_scope_record.py`'s `TestDerivedFixtureCoupling` holds the
+derivation against the tree under test. This mechanism is the reason this directory is
+the standard — it exists here and nowhere else. (Before the S18 cutover, ζ #9112, the
+sets were hand-kept lists in `scripts/verify.sh`.)
 
 Note that fixtures here are **not** required to parse or to pass `reify check`: several
 are deliberately unparseable or deliberately failing, because they are *probe* inputs
@@ -47,11 +43,10 @@ whose expected observation is a rejection. Nothing in the repo compiles this dir
 wholesale.
 
 The tracked-`.ri` parse guard
-(`crates/reify-syntax/tests/harness_syntax/tracked_ri_parse_guard.rs`) skips this
+(`crates/reify-syntax/tests/harness_syntax_grammar/tracked_ri_parse_guard.rs`) skips this
 directory's undeclared fixtures unread, so adding a fixture stays inert. A fixture listed
 in its `MUST_ERROR_RI_FIXTURES` is read and must keep showing its declared fault; such a
-fixture is Rust-coupled, so it is registered in `scripts/verify.sh`'s
-`_RUST_COUPLED_RI_FIXTURES` like any other (PG-DRIFT reds otherwise).
+fixture is Rust-coupled through that reference, like any other.
 
 ## Committed-probe-set format (JSON)
 
@@ -218,7 +213,7 @@ in the probe set), `fixture_present` and `harness_failure`. The record contract 
 | `compiler-type-hygiene-probe-set.json` | §8 boundary-table integration gate (task λ/5070) — 7 rows, **all PASS**: grammar (`SpecLike<Foo>` parses) + 3 flipped POST-state rejections (`E_TYPE_ARG_ON_TRAIT` / `is undefined for operand kinds` / `must be a comparable kind`) + 3 end-to-end integration-fixture rows. Gated by `tests/infra/test_prd_gate_compiler_type_hygiene.sh` (all-PASS, tree-sitter skip-guarded). |
 | `struct-ctor-conformance-probe-set.json` | §7 boundary-row CLI gate for the struct-ctor field-type-conformance PRD (task δ/5306), and the backing for every `CTOR_CONFORMANCE_REJECTION_FIXTURES` entry in `harness_ctor_conformance_survey/disposition.rs` — **all PASS**, every one `probe_kind: check`, and every `present` one with `exit_code: 1`. δ's rows 1/2/3 are the α type surface (pose-vs-set, Int→String, disallow-string), rows 11/12 the ε structural codes (`E_CTOR_UNKNOWN_FIELD`, `E_CTOR_ARITY`); each of their `capability` strings states the PRE state (exit 0, "All constraints satisfied.") alongside the POST assertion. One further row asserts the coordinate-target-fea PRD's BT14 rejection (`coordinate_target_fea_pose_rejected.ri`, the ArgTypeMismatch naming `at`), and two exit-code-only rows back the v0.2-alpha migration note's constructor before-images, whose exact errors are `docs/releases/v0.2-alpha.md`'s. The set also backs the direction-typing PRD's §6 ctor/default rejection rows (B6, B8, the B9 vector case, the B10 `origin` case, the B21 String case and B22; task 9651), one probe per measured error line over the `direction_b*_rejected.ri` fixtures, and the rejection rows task 9651's corpus sweep declared: the PRD §4 study probes `direction_typing_p1_bad_{int,str}.ri`, ζ-a's `crates/reify-cli/tests/fixtures/joint_direction_axis_rejections.ri` and κ's `s15_pressure_direction_unknown.ri`. It also backs the naming-convergence P4 PRD's π rejection rows (`docs/prds/naming-convergence/P4-region-ref-fea-selector-unification.md`; task 4833): three probes, one per FEA region-target field, over `fea_region_target_pose_rejected.ri`. The two `direction_typing_p1_bad_*` files each also carry an `observation: absent` guard on `E_MODULE_PATH_MISMATCH`, pinning that their exit 1 comes from the Frame slot and not from a stale module line. Gated by `tests/infra/test_prd_gate_struct_ctor_conformance.sh` (all-PASS, reify-binary skip-guarded; no grammar probe, so no tree-sitter substrate guard). C3's span-at-the-offending-argument is NOT assertable here — `reify check` prints neither label nor span nor code — and stays a Rust-level assertion in `struct_ctor_field_conformance_tests.rs`. |
 | `generic-enum-type-arg-retention-beta-probe-set.json` | PRD `docs/prds/v0_6/generic-enum-type-arg-retention.md` leaf β (#8014) — 1 row, POST state (FAIL before β): overload tier-3 wildcard narrowing, `getar_wildcard_headed_arg_silent.ri` must exit 1 with "no matching overload for fl(". The binder-form row lives in the delta set: it needs δ's placeholder-typed binder (Leo, esc-8014-3, 2026-10-01). |
-| `generic-enum-type-arg-retention-gamma-probe-set.json` | Same PRD leaf γ (#8015) — 1 row, POST state (FAIL today): args-aware enum-compat oracle, `getar_result_arg_mismatch_assign_silent.ri` exits 1 with "argument 'b' has type". Row-scoped so γ's delivered check does not depend on δ. |
+| `generic-enum-type-arg-retention-gamma-probe-set.json` | Same PRD leaf γ (#8015) — 2 rows: POST state (FAIL before γ): args-aware enum-compat oracle, `getar_result_arg_mismatch_assign_silent.ri` exits 1 with "argument 'b' has type"; plus the B14 regression guard `getar_or_else_two_ok_clean.ri` (PASS before γ, must stay PASS through δ): exit 0, "All constraints satisfied.". Row-scoped so γ's delivered check does not depend on δ. |
 | `generic-enum-type-arg-retention-epsilon2-probe-set.json` | Same PRD leaf ε2 (#8016) — 2 rows: `getar_decl_match_applied_param_rejected.ri` POST exit 0 (FAIL today) + `getar_decl_match_let_construct_ok.ri` regression guard (PASS today, must stay). |
 | `generic-enum-type-arg-retention-alpha2-probe-set.json` | Same PRD leaf α2 (#8013) — 1 row, POST state (FAIL today): a bare `param r : Result` annotation is rejected with the arity diagnostic (R2). |
 | `generic-enum-type-arg-retention-delta-probe-set.json` | Same PRD leaf δ (#8018) — 5 rows, POST state (4 FAIL + 1 UNPROVABLE today): construction emits `Type::Applied` — S-1 `E_FALLBACK_TYPE`, S-3 "expects type", 4031 recursive conflict "bound to both", U-1 `getar_fn_param_rejects_construct.ri` exit 0 with `W.v = 0.001 m`, S-4 binder form `getar_wildcard_placeholder_binder_silent.ri` exits 1 "no matching overload for hb(" (moved from the beta set, esc-8014-3). |
@@ -333,6 +328,6 @@ python3 scripts/prd-capability-check.py tests/prd-gate/corpus-probe-set.json
 bash tests/infra/test_prd_gate_corpus.sh
 ```
 
-The gate is auto-discovered by `tests/infra/run_all.sh` and wired into CI via
-`verify.sh:983` under a 20-minute timeout.  `reify check` is compile-only (no OCCT
+The gate is auto-discovered by `tests/infra/run_all.sh`, which the verify planner runs
+as its infra pool (`scripts/reify_verify/build.py::_infra_pool`).  `reify check` is compile-only (no OCCT
 realization, no `LD_LIBRARY_PATH` needed); the whole gate runs in < 10 s.

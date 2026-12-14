@@ -1,11 +1,6 @@
 //! Root-cause guard: `classify_surfaces` must actually separate a box's
 //! planar faces into distinct B-rep entities (#6200).
 //!
-//! Only compiled / run when `cfg(has_gmsh)` is set by `build.rs`. On stub
-//! builds this file is empty and the test binary contains zero tests —
-//! preserving the all-OK posture of `cargo test -p reify-kernel-gmsh` on
-//! hosts without libgmsh.
-//!
 //! # Why a census guard, and not just the fill fraction
 //!
 //! `tests/volume_fill_fraction.rs` pins the SYMPTOM of #6200 (an incomplete
@@ -31,8 +26,6 @@
 //! over-decomposes (8 surfaces for 6 planar faces), which is why the
 //! assertions are lower bounds rather than exact pins — the property that
 //! matters is that the faces are SEPARATED at all.
-
-#![cfg(has_gmsh)]
 
 use reify_kernel_gmsh::CLASSIFY_FEATURE_ANGLE;
 use reify_test_support::mesh_fixtures::prismatic_box_mesh;
@@ -61,7 +54,7 @@ fn feature_angle_is_strictly_below_a_right_dihedral() {
     // a runtime `assert!` on it trips `clippy::assertions_on_constants`; the
     // `const` block pins the relationship at compile time instead. That is
     // strictly stronger here — a regression fails the build rather than waiting
-    // for this test to be RUN on a `has_gmsh` host. The message loses the
+    // for this test to be RUN. The message loses the
     // interpolated angle (a const panic takes a literal only); the offending
     // value is `meshable_region.rs`'s `CLASSIFY_FEATURE_ANGLE`.
     const {

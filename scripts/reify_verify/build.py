@@ -1,4 +1,4 @@
-"""build — one gate invocation planned: the stages, in scripts/verify.sh's order (PRD D1, D2).
+"""build — one gate invocation planned: the stages, in the order the pre-cutover bash verify.sh ran them (PRD D1, D2).
 
 plan_invocation runs the planning stages and returns either the Plan and the
 diagnostics bash prints on its way there, in bash's order, or a refusal: the
@@ -16,7 +16,8 @@ plan_invocation joins the diagnostics in stage order:
 - decide: the scope and the step environment, then the selection, the
   narrowing, the release-sensitive crate list and the release-delta skip,
   which bash reads and decides at load for every action;
-- probe: nextest availability, under the planning env, as bash's probe runs;
+- probe: nextest availability, under the planning env; an absent or broken
+  cargo-nextest refuses;
 - compose: the plan's inputs (the test region among them, when the plan runs
   the test family over the Rust crates), header and steps. A nextest config
   execute mode generated for the region is removed again if composing fails
@@ -49,6 +50,7 @@ from reify_verify import (
 from reify_verify.bashcall import BashCall, BashExport, PlannerInput
 from reify_verify.diagnostics import ERROR, WARNING, error_prefix
 from reify_verify.environment import (
+    NextestAbsent,
     NextestAvailable,
     NextestBroken,
     ProbeSleepFailed,
@@ -58,17 +60,18 @@ from reify_verify.gatepaths import COMPILE_GATE, GUI_CRATE_GUARD, RUN_ALL
 from reify_verify.invocation import Action, Invocation
 from reify_verify.narrowing import Narrowing
 from reify_verify.nextest import NextestConfig
+from reify_verify.phase import Phase
 from reify_verify.plan import (
     ArtifactAssertion,
     Cargo,
     Guarded,
     HeadStamp,
     InfraLeafLoop,
+    Launcher,
     NodeLaneJoin,
     NodeLaneStart,
     NodeProject,
     Packages,
-    Phase,
     Plan,
     PlanHeader,
     Refused,
@@ -150,7 +153,6 @@ LOAD_TIME_LIBS = (
     LoadTimeLib("scripts/lib_clock_stop.sh", LIB_SLOT_ACQUIRE),
     LoadTimeLib("scripts/lib_event_log.sh", LIB_SLOT_ACQUIRE),
     LoadTimeLib("scripts/cpu-admit.sh"),
-    LoadTimeLib("scripts/lib_proc_reaper.sh"),
     LoadTimeLib("scripts/heavy-test-filter-lib.sh"),
     LoadTimeLib("scripts/lib_git_env_scrub.sh"),
 )
@@ -210,10 +212,10 @@ def plan_invocation(
     if isinstance(decided, Refused):
         return Refused((*started.diagnostics, *decided.lines), decided.exit_code)
     diagnostics = (*started.diagnostics, *decided.diagnostics)
-    nextest = _probe(decided.step_env.planning, repo_root)
-    if isinstance(nextest, Refused):
-        return Refused((*diagnostics, *nextest.lines), nextest.exit_code)
-    composed = _compose(invocation, action, started, decided, nextest, env, repo_root)
+    unrunnable = _probe(decided.step_env.planning, repo_root)
+    if unrunnable is not None:
+        return Refused((*diagnostics, *unrunnable.lines), unrunnable.exit_code)
+    composed = _compose(invocation, action, started, decided, env, repo_root)
     if isinstance(composed, Refused):
         return Refused((*diagnostics, *composed.lines), composed.exit_code)
     return replace(composed, diagnostics=(*diagnostics, *composed.diagnostics))
@@ -299,15 +301,17 @@ def _decide(
     )
 
 
-def _probe(planning: Mapping[str, str], repo_root: Path) -> bool | Refused:
-    """Whether the plan runs nextest; a cargo-nextest that is installed yet never runs refuses."""
-    match environment.nextest_probe(planning, repo_root):
-        case NextestBroken() as broken:
-            return Refused((broken.error,), 1)
+def _probe(planning: Mapping[str, str], repo_root: Path) -> Refused | None:
+    """cargo-nextest must run: an absent or broken one refuses."""
+    match verdict := environment.nextest_probe(planning, repo_root):
+        case NextestAvailable():
+            return None
+        case NextestAbsent() | NextestBroken() as unrunnable:
+            return Refused((unrunnable.error,), 1)
         case ProbeSleepFailed(result=result) as failed:
             return Refused(result.stderr_lines, failed.exit_code)
-        case probe:
-            return isinstance(probe, NextestAvailable)
+        case _:
+            raise TypeError(f"_probe: not a NextestProbe: {verdict!r}")
 
 
 def _compose(
@@ -315,7 +319,6 @@ def _compose(
     action: Action,
     started: Started,
     decided: Decided,
-    nextest: bool,
     env: Mapping[str, str],
     repo_root: Path,
 ) -> Planned | Refused:
@@ -334,7 +337,6 @@ def _compose(
         profile_selection=invocation.profile_arg or role_policy.default_profile,
         scope=decided.decision.mode,
         include_infra=invocation.include_infra,
-        nextest=nextest,
         role=invocation.role,
     )
     region = None
@@ -437,7 +439,6 @@ def _region_inputs(
         prio=started.prio.prefix,
         test_threads=invocation.test_threads,
         heavy_filter=started.heavy_filter,
-        nextest=header.nextest,
         executing=invocation.plan_format is None,
         raw_env=env,
         planning_env=decided.step_env.planning,
@@ -482,8 +483,9 @@ class Walls:
     def resolve(cls, role_policy: RolePolicy, env: Mapping[str, str]) -> tuple["Walls", tuple[str, ...]]:
         """The walls, and one warning per malformed knob in bash's resolution order.
 
-        The release wall takes the role's default, so offline warns once
-        where bash warns twice (a D8 listed divergence).
+        Each test wall falls back to the role's test_wall_default, so offline
+        warns once for a malformed release knob where bash warned twice (a D8
+        listed divergence).
         """
         resolutions = {
             "test": test_wall(role_policy, Profile.DEBUG, env),
@@ -656,7 +658,7 @@ def _tool(phase: Phase, command, gate_path=None, guard_file=None) -> Step:
 
 STATIC_GATES = (
     Script("scripts/check-infra-classification-manifest.sh"),
-    Script("scripts/check-harness-baseline-registration.sh", ("--from-git",)),
+    Script("scripts/harness_layout.py", ("check-registration",), launcher=Launcher.PYTHON),
     Script("scripts/check-manifold-deps.sh"),
     Script("scripts/tree-sitter-generate.sh"),
     Script("scripts/tree-sitter-freshness.sh", ("ensure",)),
@@ -729,14 +731,14 @@ def _clippy(inputs: PlanInputs) -> tuple[Step, ...]:
 def _gui_feature_check(inputs: PlanInputs) -> tuple[Step, ...]:
     if not inputs.lints_rust:
         return ()
-    check = Cargo(
-        "check", Packages((narrowing.GUI_CRATE,)), ("--features", "gui", "--tests"),
+    clippy = Cargo(
+        "clippy", Packages((narrowing.GUI_CRATE,)), ("--features", "gui", "--all-targets", "--", "-D", "warnings"),
         inputs.walls.clippy, inputs.cargo_prio,
     )
     guard = GUI_CRATE_GUARD
     return (
         Step(
-            StepKind.CARGO, Phase.GUI_FEATURE_CHECK, guard.around(check), guard.setup.path,
+            StepKind.CARGO, Phase.GUI_FEATURE_CHECK, guard.around(clippy), guard.setup.path,
             guard.manifest,
         ),
     )
@@ -765,7 +767,7 @@ def _infra_checks(checks) -> tuple[Step, ...]:
         _tool(
             Phase.INFRA_STATIC,
             Guarded(
-                "-f", path, Script(path, wall=wall, via_bash=True),
+                "-f", path, Script(path, wall=wall, launcher=Launcher.BASH),
                 f"WARNING: {Path(path).name} not found, skipping",
             ),
             path,
@@ -807,7 +809,7 @@ def _infra_pool(inputs: PlanInputs) -> tuple[Step, ...]:
         return ()
     audit, cli = (_release_prebuild(inputs, package) for package in RELEASE_PREBUILDS)
     run_all = Script(
-        RUN_ALL.path, wall=RUN_ALL_POOL_WALL, via_bash=True, env=RUN_ALL_POOL_ENV,
+        RUN_ALL.path, wall=RUN_ALL_POOL_WALL, launcher=Launcher.BASH, env=RUN_ALL_POOL_ENV,
         stderr_to_stdout=True,
     )
     return (

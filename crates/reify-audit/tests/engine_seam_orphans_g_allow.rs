@@ -5,9 +5,9 @@
 //!   `cargo test -p reify-audit --test engine_seam_orphans_g_allow`
 //!
 //! The orphan-producer audit script (`scripts/audit-orphan-producers.sh`)
-//! enforces presence of a `// G-allow:` marker on the line immediately above
-//! each `pub fn`; this test asserts list membership (absent from `orphans[]`,
-//! present exactly once in `allowed[]`).
+//! enforces presence of a `// G-allow:` marker line in the attribute and
+//! comment block directly above each `pub fn`; this test asserts list
+//! membership (absent from `orphans[]`, present exactly once in `allowed[]`).
 //!
 //! The specific task number and norm citation live only in the source
 //! `// G-allow:` marker (single source of truth), so this test never carries
@@ -34,9 +34,8 @@
 //! assertion-(b) failure, confirm a real call edge was wired:
 //! `rg '\bFN_NAME\b' crates/reify-*/src`.
 //!
-//! Graceful skip: if `python3`, `git`, or the audit script are absent from
-//! PATH/disk the test prints a note to stderr and returns without failing.
-//! The shared helper is `reify_test_support::run_orphan_audit`.
+//! The skip policy (and its failure under `REIFY_REQUIRE_ORPHAN_AUDIT`, which
+//! verify sets) is `reify_test_support::run_orphan_audit`'s.
 
 use reify_test_support::run_orphan_audit;
 
@@ -104,8 +103,9 @@ fn engine_seam_orphans_are_g_allow_marked() {
         if in_orphans {
             failures.push(format!(
                 "  FAIL (a) `{fn_name}` ({file_suffix}): still listed as an orphan \
-                 — the `// G-allow:` marker may be missing or misplaced (must be \
-                 on the line immediately above `pub fn`, with no blank line)."
+                 — the `// G-allow:` marker may be missing or misplaced (it must be \
+                 a whole comment line in the attribute and comment block directly \
+                 above `pub fn`, with no blank or code line between)."
             ));
         }
 

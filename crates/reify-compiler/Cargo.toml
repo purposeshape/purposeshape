@@ -4,12 +4,13 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 description = "Name resolution and elaboration from ParsedModule to CompiledModule"
+autotests = false
 
 [features]
-# Exposes `__validate_annotations_for_parity_test` to the integration test in
-# tests/harness_result_annotation/annotation_schema_registry_parity.rs. Activated automatically by this
-# crate's own [dev-dependencies] self-pull below — never reaches downstream
-# crates or production builds.
+# Exposes src/lib.rs's `#[doc(hidden)]` test-support shims to this crate's own
+# integration tests. Activated automatically by this crate's own
+# [dev-dependencies] self-pull below — never reaches downstream crates or
+# production builds.
 test-support = []
 
 [dependencies]
@@ -46,9 +47,105 @@ tempfile.workspace = true
 # `reify_mcp::tools::language_chunks`. reify-mcp depends only on reify-core, so
 # no cycle.
 reify-mcp.workspace = true
-# Self-pull with the test-support feature so the integration test in
-# tests/harness_result_annotation/annotation_schema_registry_parity.rs can call
-# `__validate_annotations_for_parity_test`. Standard Rust pattern for
-# integration-test-visible internal shims; keeps the symbol out of the
+# Self-pull with the test-support feature so this crate's integration tests
+# can call src/lib.rs's `#[doc(hidden)]` test-support shims. Standard Rust
+# pattern for integration-test-visible internal shims; keeps them out of the
 # production public API.
 reify-compiler = { path = ".", features = ["test-support"] }
+
+# Test targets are declared, not discovered (autotests = false): docs/contributor/harness-layout-contract.md
+[[test]]
+name = "harness_auto_binding"
+path = "tests/harness_auto_binding/main.rs"
+
+[[test]]
+name = "harness_builtin_registry"
+path = "tests/harness_builtin_registry/main.rs"
+
+[[test]]
+name = "harness_compilation_surface"
+path = "tests/harness_compilation_surface/main.rs"
+
+[[test]]
+name = "harness_constructor_typing"
+path = "tests/harness_constructor_typing/main.rs"
+
+[[test]]
+name = "harness_ctor_conformance_survey"
+path = "tests/harness_ctor_conformance_survey/main.rs"
+
+[[test]]
+name = "harness_diagnostics_robustness"
+path = "tests/harness_diagnostics_robustness/main.rs"
+
+[[test]]
+name = "harness_doc_chunks"
+path = "tests/harness_doc_chunks/main.rs"
+
+[[test]]
+name = "harness_geometry_kinds"
+path = "tests/harness_geometry_kinds/main.rs"
+
+[[test]]
+name = "harness_geometry_solver"
+path = "tests/harness_geometry_solver/main.rs"
+
+[[test]]
+name = "harness_langcore"
+path = "tests/harness_langcore/main.rs"
+
+[[test]]
+name = "harness_mechanics"
+path = "tests/harness_mechanics/main.rs"
+
+[[test]]
+name = "harness_modules_ports"
+path = "tests/harness_modules_ports/main.rs"
+
+[[test]]
+name = "harness_modules_ports_name_resolution"
+path = "tests/harness_modules_ports_name_resolution/main.rs"
+
+[[test]]
+name = "harness_modules_ports_stdlib"
+path = "tests/harness_modules_ports_stdlib/main.rs"
+
+[[test]]
+name = "harness_patterns"
+path = "tests/harness_patterns/main.rs"
+
+[[test]]
+name = "harness_physical_modeling"
+path = "tests/harness_physical_modeling/main.rs"
+
+[[test]]
+name = "harness_relate"
+path = "tests/harness_relate/main.rs"
+
+[[test]]
+name = "harness_result_annotation"
+path = "tests/harness_result_annotation/main.rs"
+
+[[test]]
+name = "harness_statement_semantics"
+path = "tests/harness_statement_semantics/main.rs"
+
+[[test]]
+name = "harness_structure_declarations"
+path = "tests/harness_structure_declarations/main.rs"
+
+[[test]]
+name = "harness_traits"
+path = "tests/harness_traits/main.rs"
+
+[[test]]
+name = "harness_type_checking"
+path = "tests/harness_type_checking/main.rs"
+
+[[test]]
+name = "harness_units"
+path = "tests/harness_units/main.rs"
+
+[[test]]
+name = "harness_units_materials"
+path = "tests/harness_units_materials/main.rs"

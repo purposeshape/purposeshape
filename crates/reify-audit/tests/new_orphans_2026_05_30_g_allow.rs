@@ -73,59 +73,13 @@
 //! for them in this file when `G-allow pin(s) failed` appears unexpectedly.
 //!
 //! Audit invocation: the wide-scope audit is run ONCE per test binary and
-//! shared across all six per-file `#[test]` fns via `cached_audit()` (a
-//! process-wide `OnceLock`) — the whole-corpus `python3` sweep fires a single
-//! time, not once per pin.  Graceful skip: if `python3`, `git`, or the audit
-//! script are absent from PATH/disk the test prints a note to stderr and
-//! returns without failing.  The authoritative CI lane that owns this check
-//! MUST set `REIFY_REQUIRE_ORPHAN_AUDIT=1`, which promotes that skip to a hard
-//! failure so a dropped `// G-allow:` marker cannot hide on a minimal image.
-//! The shared helper is `reify_test_support::run_orphan_audit`.
+//! shared across every per-file pin `#[test]` via
+//! `reify_test_support::wide_orphan_audit` (a process-wide cache) — the
+//! whole-corpus `python3` sweep fires a single time, not once per pin.  The
+//! skip policy (and its failure under `REIFY_REQUIRE_ORPHAN_AUDIT`, which
+//! verify sets) is `reify_test_support::run_orphan_audit`'s.
 
-use std::sync::OnceLock;
-
-use reify_test_support::run_orphan_audit;
-
-/// The wide-scope orphan audit, run **once** per test binary and shared across
-/// every per-file pin `#[test]`.
-///
-/// # Why cache
-///
-/// Every pin test interrogates the same single fact — the current
-/// orphan/allowed classification of `crates/reify-*/src`. Calling
-/// `run_orphan_audit` once per `#[test]` would re-scan the entire corpus (≈1800
-/// `pub fn` across ≈390 files) six times for one logical query. A process-wide
-/// `OnceLock` pays that cost a single time; Rust's parallel test runner blocks
-/// the other test threads inside `get_or_init` until the first finishes, then
-/// they all read the cached envelope.
-///
-/// # Authoritative-lane enforcement (`REIFY_REQUIRE_ORPHAN_AUDIT`)
-///
-/// `run_orphan_audit` returns `None` — a graceful skip — when `python3`, `git`,
-/// or the audit script are absent. That keeps the suite green on minimal images
-/// but means a dropped `// G-allow:` marker would go UNDETECTED there, with only
-/// an easily-lost stderr note. The canonical CI lane that owns this check MUST
-/// set `REIFY_REQUIRE_ORPHAN_AUDIT` (to any non-empty value other than `0`);
-/// under that flag a missing-tooling skip is promoted to a hard panic so the
-/// regression cannot hide. With the flag unset the graceful skip is preserved
-/// for local/partial runs.
-fn cached_audit() -> Option<&'static serde_json::Value> {
-    static AUDIT: OnceLock<Option<serde_json::Value>> = OnceLock::new();
-    let audit = AUDIT.get_or_init(|| run_orphan_audit("crates/reify-*/src"));
-    if audit.is_none() {
-        let required = std::env::var("REIFY_REQUIRE_ORPHAN_AUDIT")
-            .map(|v| !v.is_empty() && v != "0")
-            .unwrap_or(false);
-        assert!(
-            !required,
-            "REIFY_REQUIRE_ORPHAN_AUDIT is set but the orphan audit could not run \
-             (python3, git, or scripts/audit-orphan-producers.sh missing). This is \
-             the authoritative G-allow-pin lane and must not skip silently — install \
-             the tooling or unset the flag."
-        );
-    }
-    audit.as_ref()
-}
+use reify_test_support::wide_orphan_audit;
 
 /// Shared assertion body for one slice of `(file_suffix, fn_name)` pins.
 ///
@@ -254,7 +208,7 @@ fn assert_pins_are_g_allow_marked(result: &serde_json::Value, pins: &[(&str, &st
 /// zero-caller orphans despite being live and tested.  PERMANENT bucket-1 pins.
 #[test]
 fn modal_ops_producers_are_g_allow_marked() {
-    let Some(result) = cached_audit() else {
+    let Some(result) = wide_orphan_audit() else {
         return;
     };
     const PINS: &[(&str, &str)] = &[
@@ -274,7 +228,7 @@ fn modal_ops_producers_are_g_allow_marked() {
 /// zero-caller orphan despite being live and tested.  PERMANENT bucket-1 pin.
 #[test]
 fn elastic_static_compute_producer_is_g_allow_marked() {
-    let Some(result) = cached_audit() else {
+    let Some(result) = wide_orphan_audit() else {
         return;
     };
     const PINS: &[(&str, &str)] = &[(
@@ -300,7 +254,7 @@ fn elastic_static_compute_producer_is_g_allow_marked() {
 /// callees and needs no marker while the collision masks it.
 #[test]
 fn degenerate_shell_producers_are_g_allow_marked() {
-    let Some(result) = cached_audit() else {
+    let Some(result) = wide_orphan_audit() else {
         return;
     };
     const PINS: &[(&str, &str)] = &[
@@ -337,7 +291,7 @@ fn degenerate_shell_producers_are_g_allow_marked() {
 /// no longer an orphan; pinning it would fail assertion (b).
 #[test]
 fn shell_assembly_producers_are_g_allow_marked() {
-    let Some(result) = cached_audit() else {
+    let Some(result) = wide_orphan_audit() else {
         return;
     };
     const PINS: &[(&str, &str)] = &[

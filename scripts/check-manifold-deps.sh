@@ -3,22 +3,22 @@
 # any expensive compile, each converting a silent or cryptic downstream
 # failure into a fast, actionable message.
 #
-# THE SILENT-VACUITY RULE — why the native-dep arms exist. Stated ONCE here,
-# and REFERENCED rather than restated by the kernel build.rs files and
-# tests/infra/test_occt_deps_preflight.sh:
+# THE FAIL-CLOSED RULE — why the native-dep arms are the FIRST failure, not
+# the only one. Stated ONCE here, and REFERENCED rather than restated by the
+# kernel build.rs files and tests/infra/test_occt_deps_preflight.sh:
 #
-#   A missing native dep is not merely cryptic, it is SILENT.
-#   `reify_build_utils::find(NativeDep::X)` returns None when EITHER the header
-#   dir or the lib dir is unresolved; that kernel's build.rs answers with a
-#   `cargo:warning` and a bare `return`, setting no `has_<dep>` cfg; and every
-#   `#[cfg(has_<dep>)]` item — the crate's whole test surface included — then
-#   stops being compiled AT ALL. The suite reports ZERO tests rather than zero
-#   failures, so a passing suite and a DELETED suite are indistinguishable from
-#   outside and the gate goes green over a kernel nothing exercised.
+#   Every build script that detects a native dep calls
+#   `reify_build_utils::require(NativeDep::X)` (kernel-interface β₁ #8935),
+#   which panics naming the dep, its `<DEP>_INCLUDE_DIR` / `<DEP>_LIB_DIR`
+#   overrides and `scripts/setup-dev.sh` when EITHER dir is unresolved. An
+#   absent dep therefore fails the build; it can no longer compile a crate
+#   with its `has_<dep>` surface silently removed and a suite that reports
+#   ZERO tests rather than zero failures.
 #
-#   The build.rs files stay deliberately fail-OPEN — their stub modules are a
-#   sanctioned, tested configuration — which is exactly why the GATE has to
-#   live out here instead.
+#   These arms stay as the FAST first failure: seconds before any multi-minute
+#   compile, one actionable message per dep. They also check what the build
+#   does not: OCCT's SONAME pin, the XDE toolkits, and the recorded gmsh /
+#   openvdb SONAMEs.
 #
 #   1. manifold prebuilt. The `[target.x86_64-unknown-linux-gnu.manifold]`
 #      override in .cargo/config.toml makes Cargo link prebuilt static libs
@@ -36,16 +36,14 @@
 #      fail-closed through NATIVE_DEP_ARMS: an unreadable table, a row with no
 #      arm, or an arm with no row reds the guard before arm 1 runs.
 #
-#      occt (task #6343). The rule above, plus a version pin: reify pins OCCT
+#      occt (task #6343). Presence, plus a version pin: reify pins OCCT
 #      nowhere else in-tree, so a distro upgrade that moves the version
-#      relinks the kernel with nothing louder than a `cargo:warning` — and the
-#      has_occt suite that would have caught the regression is exactly what
-#      disappears when OCCT goes missing. The XDE toolkits build.rs links for
+#      relinks the kernel with nothing louder than a `cargo:warning`. The XDE toolkits build.rs links for
 #      the STEP assembly reader (the row's xde_toolkits) are fatal when absent
 #      and recorded when present; gmsh loads its own 7.9 copies of them beside
 #      these in-process (hazard: docs/prds/v0_6/step-assembly-import.md §3.1).
 #
-#      gmsh (task #6493). The rule again, one dep over. PRESENCE is fatal; the
+#      gmsh (task #6493). Presence again, one dep over. PRESENCE is fatal; the
 #      resolved SONAME is RECORDED but deliberately NOT pinned to an accepted
 #      set — see dep_presence_arm's recording half for why OCCT's pin does not
 #      carry over.
@@ -242,12 +240,9 @@ esac
 
 # ---------- native-dep presence arms (tasks #6343, #6493, #8634) ----------
 #
-# See arm 3 in the file header for why absence must be fatal HERE: nothing
-# downstream can observe it. Note these gate the VERIFY PIPELINE, not
-# `cargo build` — dep-free stub builds stay sanctioned, and each kernel carries
-# real `cfg(not(has_<dep>))` stub modules for them (reify-kernel-occt's
-# src/stubs.rs has a `#[cfg(all(test, not(has_occt)))] mod tests` contract
-# suite).
+# See THE FAIL-CLOSED RULE in the file header: the build fails closed on an
+# absent dep anyway, so these arms are the fast first failure in front of it,
+# plus the checks the build does not make.
 #
 # Every helper takes a table ROW key (occt, gmsh, openvdb) and reads that
 # row's declarations through indirect expansion of its ${ROW^^}_<COLUMN>
@@ -278,10 +273,8 @@ esac
 # (there is no version constraint in any Cargo.toml, and nothing else in the
 # verify plan looks at OCCT at all), so a plain distro `apt upgrade` silently
 # relinks the kernel against a new OCCT. That is the exact event build.rs's
-# read_soname_version fallback anticipates — and if the move instead lands
-# reify in stub mode, the has_occt suite that would have caught the resulting
-# geometry regressions is deleted by the same cfg (the silent-vacuity rule in
-# this file's header), so it cannot be inferred from test results either.
+# read_soname_version fallback anticipates, and a suite that passes against
+# the new OCCT says nothing about which version it ran on.
 #
 # ON A LEGITIMATE BUMP: widening this array is the sanctioned response — but
 # only AFTER re-validating the OCCT-sensitive pins against the new version
@@ -368,9 +361,9 @@ dep_override() {
 # The build's resolution core in reify_build_utils applies the same rule to
 # the same row, with ONE deliberate, one-directional divergence: an override
 # must still CONTAIN the sentinel here, whereas the build takes an override
-# on trust. A guard's job is to reject every configuration that yields a stub
-# or an unverified link, so being a strict superset of the build's
-# silent-failure modes is correct — and it is what makes these arms
+# on trust. A guard's job is to reject every configuration that yields a
+# cryptic downstream failure or an unverified link, so being a strict superset
+# of the build's failure modes is correct — and it is what makes these arms
 # hermetically testable through the same env vars the build honours. The
 # strictness never rejects a real install: anything shipping the headers also
 # ships the unversioned dev symlink.
@@ -498,7 +491,7 @@ dep_presence_arm() {
     inc_resolved="$(dep_find_dir "$row" INCLUDE "$inc_ov" || true)"
     lib_resolved="$(dep_find_dir "$row" LIB "$lib_ov" || true)"
 
-    # Report BOTH halves before exiting, same rule as occt_arm: find() is None
+    # Report BOTH halves before exiting, same rule as occt_arm: require() fails
     # when EITHER is unresolved, so a reader whose host is missing both should
     # not have to fix one, re-run, and discover the other.
     local failed=0
@@ -538,8 +531,8 @@ dep_presence_arm() {
 
 # dep_hint <row> <conda-ver> <apt-ver> <subject> <surfaces-line>... — the
 # complete diagnostic block a presence-only arm prints just before it exits:
-# how to install the dep, then the silent-vacuity rule from this file's header,
-# rendered for the operator staring at the red gate. The `<dep>_hint` wrappers
+# how to install the dep, then why its absence is fatal, rendered for the
+# operator staring at the red gate. The `<dep>_hint` wrappers
 # below carry DATA ONLY. The dep and crate names are the row key, and the env
 # and cfg names come from the row.
 #
@@ -587,7 +580,7 @@ occt_arm() {
     inc_resolved="$(dep_find_dir occt INCLUDE "$inc_ov" || true)"
     lib_resolved="$(dep_find_dir occt LIB "$lib_ov" || true)"
 
-    # Report BOTH halves before exiting. find() is None when EITHER is
+    # Report BOTH halves before exiting. require() fails when EITHER is
     # unresolved, so a reader whose host is missing both should not have to
     # fix one, re-run, and discover the other.
     local failed=0
@@ -623,7 +616,7 @@ occt_arm() {
         err "manifold-deps guard: could not determine the OCCT SONAME from $soname_path"
         err "                     (first-level symlink target: '${soname_target:-<not a symlink>}';"
         err "                      expected $soname_prefix<version>)."
-        err "This is NOT a cosmetic gap. find() reports the dir as resolved — it only tests"
+        err "This is NOT a cosmetic gap. require() reports the dir as resolved — it only tests"
         err " existence — so has_occt IS set, and crates/reify-kernel-occt/build.rs falls"
         err " back to a HARD-CODED version for its dylib:+verbatim=libTK*.so.<ver> link"
         err " directives behind nothing but a cargo:warning. The build would link a version"

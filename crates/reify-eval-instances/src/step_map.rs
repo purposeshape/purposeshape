@@ -20,8 +20,29 @@
 //! member lists, `children`, `members` and `descendants`, and a
 //! collection's `descendants`, are in space `query`, apart from members of
 //! those names; no typed step names them, so a host cannot ask for one, and
-//! the reader reaches them only through a structural query. There is no
-//! `/braces` node: a typed `/braces` and the step after it are one core
+//! the reader reaches them only through a structural query. An instance a
+//! node's unit made, `/made[chain]`, is in space `made`, keyed by its
+//! chain, every index a site link (rule F has one kind of index); the list
+//! of what a node made, `/made`, is a fixed child. The instance a cell opens
+//! from the value it holds, `/open`, is a fixed child; one a node's unit
+//! opens from a value met in mid-expression, `/open[chain]`, is in space
+//! `open`, keyed by its chain as a made instance is. The solve's node,
+//! `/solves`, is a fixed child; an unknown with no name of its own,
+//! `/auto[site]`, a cell of the instance that wrote it, is in space `auto`,
+//! keyed by its site's rule-F text, which reify-core prints and parses back
+//! ([`auto`], [`auto_site`]). The test solver's candidates,
+//! `/test-candidates`, a child its body declares, is a fixed child no
+//! typed step names. Whether a member is constrained, `/constrained[name]`,
+//! is in space `constrained`, keyed by the member's name, apart from the
+//! member; no typed step names it, so a host cannot ask for one, and the
+//! reader reaches it only through a `constrained` state test. A purpose
+//! instance an instance applies is in space `purpose`, keyed by its
+//! position `k` among the instance's applications, apart from its
+//! constraints. A sub's placement cell, `/at[name]`, is in space `at`,
+//! keyed by the sub's name, apart from the member. A connector sub is in
+//! space `connect`, keyed by its connect's position `k` among the table's
+//! connects; one written in a sub's braces in space `braces-connect`.
+//! There is no `/braces` node: a typed `/braces` and the step after it are one core
 //! step, so the typed steps are mapped as a list.
 //! So a typed `/defs[Name]` is two core steps, `fixed:defs` then
 //! `definition:Name`. A kind reads a core step back to a typed name here,
@@ -33,8 +54,11 @@
 
 use std::str::FromStr;
 
-use reify_core::{DefinitionName, InstancePath, PathElement, PathKey, PathName, PathStep};
-use reify_eval_core::{Root, Space, Step, StepKey};
+use reify_core::{
+    AutoAnchor, AutoSite, AutoSiteSegment, DefinitionName, InstancePath, PathElement, PathKey,
+    PathName, PathStep,
+};
+use reify_eval_core::{Link, Root, Space, Step, StepKey};
 use reify_eval_source::InstanceQuery;
 
 const MEMBER: Space = Space::Named("member");
@@ -48,6 +72,14 @@ const BRACES_GUARD: Space = Space::Named("braces-guard");
 const ELEMENT: Space = Space::Named("element");
 const COUNT: Space = Space::Named("count");
 const QUERY: Space = Space::Named("query");
+const MADE: Space = Space::Named("made");
+const OPEN: Space = Space::Named("open");
+const AUTO: Space = Space::Named("auto");
+const CONSTRAINED: Space = Space::Named("constrained");
+const PURPOSE: Space = Space::Named("purpose");
+const AT: Space = Space::Named("at");
+const CONNECT: Space = Space::Named("connect");
+const BRACES_CONNECT: Space = Space::Named("braces-connect");
 
 /// The fixed child holding the definition table, by the word a typed path
 /// prints for it.
@@ -60,6 +92,28 @@ const ARGUMENTS_WORD: &str = "arguments";
 const AS_VALUE_WORD: &str = "as-value";
 /// The fixed child holding what an instance tells a solve.
 const PROBLEM_WORD: &str = "problem";
+/// The fixed child holding the list of what a node made.
+const MADE_LIST_WORD: &str = "made";
+/// The fixed child holding the instance a cell opens from its value.
+const OPEN_WORD: &str = "open";
+/// The fixed child holding the solve of an instance's unknowns.
+const SOLVES_WORD: &str = "solves";
+/// The test solver's candidates, a child its body declares.
+#[cfg(any(test, feature = "test-solver"))]
+const TEST_CANDIDATES_WORD: &str = "test-candidates";
+/// The structural query listing each sub's and collection's value.
+const CHILDREN_WORD: &str = "children";
+/// The structural query splicing a collection's elements in.
+const MEMBERS_WORD: &str = "members";
+/// The structural query listing values below, pre-order.
+const DESCENDANTS_WORD: &str = "descendants";
+
+/// The structural queries, in the order an instance declares their lists.
+const STRUCTURAL_QUERIES: [InstanceQuery; 3] = [
+    InstanceQuery::Children,
+    InstanceQuery::Members,
+    InstanceQuery::Descendants,
+];
 
 /// The member called `name`.
 pub(crate) fn member(name: &PathName) -> Step {
@@ -70,6 +124,20 @@ pub(crate) fn member(name: &PathName) -> Step {
 pub(crate) fn member_name(step: &Step) -> Option<PathName> {
     match (step.space(), step.key()) {
         (MEMBER, StepKey::Name(text)) => PathName::new(&**text).ok(),
+        _ => None,
+    }
+}
+
+/// Whether the member called `name` is constrained (D3).
+pub(crate) fn constrained(name: &PathName) -> Step {
+    Step::new(CONSTRAINED, StepKey::Name(name.as_str().into()))
+}
+
+/// The member name `step` is the `constrained` step of; none for a step of
+/// another space.
+pub(crate) fn constrained_name(step: &Step) -> Option<PathName> {
+    match (step.space(), step.key()) {
+        (CONSTRAINED, StepKey::Name(text)) => PathName::new(&**text).ok(),
         _ => None,
     }
 }
@@ -99,15 +167,157 @@ pub(crate) fn problem() -> Step {
     Step::new(FIXED, StepKey::Name(PROBLEM_WORD.into()))
 }
 
+/// The list of the instances a node's unit made.
+pub(crate) fn made_list() -> Step {
+    Step::new(FIXED, StepKey::Name(MADE_LIST_WORD.into()))
+}
+
+/// The instance a node's unit made at the call `chain` names.
+pub(crate) fn made(chain: &[u64]) -> Step {
+    Step::chain(MADE, chain.iter().map(|&index| Link::Site(index)))
+}
+
+/// The instance a cell opens from the value it holds.
+pub(crate) fn open() -> Step {
+    Step::new(FIXED, StepKey::Name(OPEN_WORD.into()))
+}
+
+/// The instance a node's unit opens, from a value met in mid-expression, at
+/// the member read `chain` names.
+pub(crate) fn open_chain(chain: &[u64]) -> Step {
+    Step::chain(OPEN, chain.iter().map(|&index| Link::Site(index)))
+}
+
+/// The solve of an instance's unknowns, which each unknown reads its
+/// decision below.
+pub(crate) fn solves() -> Step {
+    Step::new(FIXED, StepKey::Name(SOLVES_WORD.into()))
+}
+
+/// The test solver's candidates, a child its body declares, which no
+/// typed step names.
+#[cfg(any(test, feature = "test-solver"))]
+pub(crate) fn test_candidates() -> Step {
+    Step::new(FIXED, StepKey::Name(TEST_CANDIDATES_WORD.into()))
+}
+
+/// The unknown with no name of its own written at `site`, a cell of the
+/// instance that wrote it, keyed by the site's rule-F text.
+pub(crate) fn auto(site: &AutoSite) -> Step {
+    Step::new(AUTO, StepKey::Name(site_text(site).into()))
+}
+
+/// The steps, below the instance that declares the unknown at `site`, of
+/// the instance the constructor call holding that unknown makes: the
+/// anchor's member, and its element where the anchor is a keyed entry; the
+/// argument the call is written in, where it is one; then the call's
+/// chain. None for an `auto` written as a whole argument, which no call
+/// holds, or anchored at a `connect`.
+pub(crate) fn made_by(site: &AutoSite) -> Option<Vec<Step>> {
+    let AutoAnchor::Member { name, key } = site.anchor() else {
+        return None;
+    };
+    let (argument, chain) = match site.segments() {
+        [AutoSiteSegment::Chain(chain), AutoSiteSegment::Argument(_)] => (None, chain),
+        [
+            AutoSiteSegment::Argument(argument),
+            AutoSiteSegment::Chain(chain),
+            AutoSiteSegment::Argument(_),
+        ] => (Some(argument), chain),
+        _ => return None,
+    };
+    let anchor = key
+        .iter()
+        .map(|key| element(&PathElement::Key(key.clone())));
+    Some(
+        [member(name)]
+            .into_iter()
+            .chain(anchor)
+            .chain(argument.map(member))
+            .chain([made(chain.indices())])
+            .collect(),
+    )
+}
+
+/// The site the unknown `step` is the step of; none for a step of another
+/// space.
+pub(crate) fn auto_site(step: &Step) -> Option<AutoSite> {
+    match (step.space(), step.key()) {
+        (AUTO, StepKey::Name(text)) => site_of_text(text),
+        _ => None,
+    }
+}
+
+/// The definition an auto site's text is printed and parsed under, since
+/// reify-core prints a site only as a step of a path.
+fn site_host() -> InstancePath {
+    InstancePath::new(DefinitionName::new(
+        None,
+        PathName::new("Site").expect("an identifier"),
+    ))
+}
+
+/// What reify-core prints before a site's text and after it, as the one
+/// step of a path below [`site_host`].
+const SITE_OPEN: &str = "/auto[";
+const SITE_CLOSE: &str = "]";
+
+/// `site`'s rule-F text, as reify-core prints it in a path.
+fn site_text(site: &AutoSite) -> String {
+    let host = site_host();
+    let printed = host
+        .then(PathStep::Auto(site.clone()))
+        .expect("an auto step follows a definition")
+        .to_string();
+    printed
+        .strip_prefix(&host.to_string())
+        .and_then(|step| step.strip_prefix(SITE_OPEN))
+        .and_then(|step| step.strip_suffix(SITE_CLOSE))
+        .unwrap_or_else(|| panic!("reify-core prints an auto step as `/auto[site]`: {printed}"))
+        .to_owned()
+}
+
+/// The site whose rule-F text is `text`, parsed by reify-core; none where
+/// `text` is no site's.
+fn site_of_text(text: &str) -> Option<AutoSite> {
+    let path =
+        InstancePath::from_str(&format!("{}{SITE_OPEN}{text}{SITE_CLOSE}", site_host())).ok()?;
+    match path.steps() {
+        [PathStep::Auto(site)] => Some(site.clone()),
+        _ => None,
+    }
+}
+
 /// The list a structural query `query` reads of an instance, or, for
 /// descendants, of a collection.
 pub(crate) fn structural_query(query: InstanceQuery) -> Step {
-    let word = match query {
-        InstanceQuery::Children => "children",
-        InstanceQuery::Members => "members",
-        InstanceQuery::Descendants => "descendants",
-    };
-    Step::new(QUERY, StepKey::Name(word.into()))
+    Step::new(QUERY, StepKey::Name(query_word(query).into()))
+}
+
+/// The word a structural query's list is spelled by.
+fn query_word(query: InstanceQuery) -> &'static str {
+    match query {
+        InstanceQuery::Children => CHILDREN_WORD,
+        InstanceQuery::Members => MEMBERS_WORD,
+        InstanceQuery::Descendants => DESCENDANTS_WORD,
+    }
+}
+
+/// The structural query, among those an instance declares, whose list
+/// `step` is; none for a step of another space.
+pub(crate) fn structural_query_of(step: &Step) -> Option<InstanceQuery> {
+    match (step.space(), step.key()) {
+        (QUERY, StepKey::Name(word)) => STRUCTURAL_QUERIES
+            .into_iter()
+            .find(|query| query_word(*query) == &**word),
+        _ => None,
+    }
+}
+
+/// The lists of the structural queries, in the order an instance declares
+/// them.
+pub(crate) fn structural_query_steps() -> [Step; 3] {
+    STRUCTURAL_QUERIES.map(structural_query)
 }
 
 /// The member table of `definition`, below `defs`.
@@ -121,12 +331,18 @@ pub(crate) fn definition(definition: &DefinitionName) -> Step {
 /// The definition `step` is the step of; none for a step of another space.
 pub(crate) fn definition_name(step: &Step) -> Option<DefinitionName> {
     match (step.space(), step.key()) {
-        (DEFINITION, StepKey::Name(text)) => InstancePath::from_str(text)
-            .ok()
-            .filter(|path| path.steps().is_empty())
-            .map(|path| path.root().clone()),
+        (DEFINITION, StepKey::Name(text)) => definition_of_text(text),
         _ => None,
     }
+}
+
+/// The definition whose path text is `text`; none where `text` is not the
+/// path text of a definition alone.
+pub(crate) fn definition_of_text(text: &str) -> Option<DefinitionName> {
+    InstancePath::from_str(text)
+        .ok()
+        .filter(|path| path.steps().is_empty())
+        .map(|path| path.root().clone())
 }
 
 /// A definition's text: the path text of the definition alone, which
@@ -145,6 +361,64 @@ pub(crate) fn constraint(k: u64) -> Step {
 pub(crate) fn constraint_index(step: &Step) -> Option<u64> {
     match (step.space(), step.key()) {
         (CONSTRAINT, StepKey::Index(k)) => Some(*k),
+        _ => None,
+    }
+}
+
+/// The purpose instance at position `k` among an instance's applications.
+pub(crate) fn purpose(k: u64) -> Step {
+    Step::new(PURPOSE, StepKey::Index(k))
+}
+
+/// The position of the purpose instance `step` is the step of; none for a
+/// step of another space.
+pub(crate) fn purpose_index(step: &Step) -> Option<u64> {
+    match (step.space(), step.key()) {
+        (PURPOSE, StepKey::Index(k)) => Some(*k),
+        _ => None,
+    }
+}
+
+/// The placement cell of the sub called `sub`.
+pub(crate) fn at(sub: &PathName) -> Step {
+    Step::new(AT, StepKey::Name(sub.as_str().into()))
+}
+
+/// The sub whose placement cell `step` is the step of; none for a step of
+/// another space.
+pub(crate) fn at_name(step: &Step) -> Option<PathName> {
+    match (step.space(), step.key()) {
+        (AT, StepKey::Name(text)) => PathName::new(&**text).ok(),
+        _ => None,
+    }
+}
+
+/// The connector sub of the connect at position `k` among an instance's
+/// connects.
+pub(crate) fn connect(k: u64) -> Step {
+    Step::new(CONNECT, StepKey::Index(k))
+}
+
+/// The position of the connect whose connector sub `step` is the step of;
+/// none for a step of another space.
+pub(crate) fn connect_index(step: &Step) -> Option<u64> {
+    match (step.space(), step.key()) {
+        (CONNECT, StepKey::Index(k)) => Some(*k),
+        _ => None,
+    }
+}
+
+/// The connector sub of the connect at position `k` among those written in
+/// a sub's braces.
+pub(crate) fn braces_connect(k: u64) -> Step {
+    Step::new(BRACES_CONNECT, StepKey::Index(k))
+}
+
+/// The position of the braces connect whose connector sub `step` is the
+/// step of; none for a step of another space.
+pub(crate) fn braces_connect_index(step: &Step) -> Option<u64> {
+    match (step.space(), step.key()) {
+        (BRACES_CONNECT, StepKey::Index(k)) => Some(*k),
         _ => None,
     }
 }
@@ -268,12 +542,14 @@ pub(crate) fn core_steps(steps: &[PathStep]) -> Result<Vec<Step>, &PathStep> {
 
 /// The core step of `/braces` followed by `after`: `.name`, a braces
 /// member; `/constraint[k]`, a braces constraint; `/guard[k]`, a braces
-/// guard cell; none after any other step.
+/// guard cell; `/connect[k]`, a braces connector sub; none after any other
+/// step.
 pub(crate) fn braces_child(after: &PathStep) -> Option<Step> {
     match after {
         PathStep::Member(name) => Some(braces_member(name)),
         PathStep::Constraint(k) => Some(braces_constraint(*k)),
         PathStep::Guard(k) => Some(braces_guard(*k)),
+        PathStep::Connect(k) => Some(braces_connect(*k)),
         PathStep::Element(_)
         | PathStep::AsValue
         | PathStep::Defs(_)
@@ -306,20 +582,24 @@ fn step_steps(step: &PathStep) -> Option<Vec<Step>> {
         PathStep::Count(collection) => Some(vec![count(collection)]),
         PathStep::AsValue => Some(vec![as_value()]),
         PathStep::Problem => Some(vec![problem()]),
-        PathStep::Braces
-        | PathStep::Purpose(_)
-        | PathStep::At(_)
-        | PathStep::Auto(_)
-        | PathStep::MadeList
-        | PathStep::Made(_)
-        | PathStep::Open(_)
-        | PathStep::Solves => None,
+        PathStep::Made(chain) => Some(vec![made(chain.indices())]),
+        PathStep::MadeList => Some(vec![made_list()]),
+        PathStep::Open(None) => Some(vec![open()]),
+        PathStep::Open(Some(chain)) => Some(vec![open_chain(chain.indices())]),
+        PathStep::Solves => Some(vec![solves()]),
+        PathStep::Auto(site) => Some(vec![auto(site)]),
+        PathStep::Purpose(k) => Some(vec![purpose(*k)]),
+        PathStep::At(sub) => Some(vec![at(sub)]),
+        PathStep::Connect(k) => Some(vec![connect(*k)]),
+        PathStep::Braces => None,
     }
 }
 
 /// The typed steps of `step`, one of the steps a problem holds below its
 /// instance: a member, a constraint, a guard cell, a count cell, an
-/// element, or a braces member, constraint or guard cell, which is two.
+/// element, an unknown with no name of its own, a placement cell, a
+/// connector sub, or a braces member, constraint, guard cell or connector
+/// sub, which is two.
 /// Panics on any other, which no problem holds.
 pub(crate) fn typed(step: &Step) -> Vec<PathStep> {
     if let Some(name) = member_name(step) {
@@ -332,12 +612,20 @@ pub(crate) fn typed(step: &Step) -> Vec<PathStep> {
         vec![PathStep::Count(collection)]
     } else if let Some(element) = element_of(step) {
         vec![PathStep::Element(element)]
+    } else if let Some(site) = auto_site(step) {
+        vec![PathStep::Auto(site)]
     } else if let Some(name) = braces_member_name(step) {
         vec![PathStep::Braces, PathStep::Member(name)]
     } else if let Some(k) = braces_constraint_index(step) {
         vec![PathStep::Braces, PathStep::Constraint(k)]
     } else if let Some(k) = braces_guard_index(step) {
         vec![PathStep::Braces, PathStep::Guard(k)]
+    } else if let Some(sub) = at_name(step) {
+        vec![PathStep::At(sub)]
+    } else if let Some(k) = connect_index(step) {
+        vec![PathStep::Connect(k)]
+    } else if let Some(k) = braces_connect_index(step) {
+        vec![PathStep::Braces, PathStep::Connect(k)]
     } else {
         panic!("a problem holds no step of {step:?}'s space")
     }
@@ -345,15 +633,22 @@ pub(crate) fn typed(step: &Step) -> Vec<PathStep> {
 
 #[cfg(test)]
 mod tests {
+    use reify_eval_core::{Link, Space, StepKey};
+    use reify_eval_source::InstanceQuery;
+
     use reify_core::{
-        DefinitionName, InstancePath, ModuleName, PathElement, PathKey, PathName, PathStep,
+        AutoAnchor, AutoSite, AutoSiteSegment, CallChain, DefinitionName, InstancePath, ModuleName,
+        PathElement, PathKey, PathName, PathStep,
     };
 
     use super::{
-        arguments, as_value, braces_constraint, braces_constraint_index, braces_guard,
-        braces_guard_index, braces_member, braces_member_name, constraint, constraint_index,
-        core_steps, count, count_name, definition, definition_name, defs, element, element_of,
-        guard, guard_index, member, member_name, root, summary,
+        arguments, as_value, at, at_name, auto, auto_site, braces_connect, braces_connect_index,
+        braces_constraint, braces_constraint_index, braces_guard, braces_guard_index,
+        braces_member, braces_member_name, connect, connect_index, constrained, constrained_name,
+        constraint, constraint_index, core_steps, count, count_name, definition, definition_name,
+        defs, element, element_of, guard, guard_index, made, made_by, made_list, member,
+        member_name, open, open_chain, problem, purpose, purpose_index, root, solves,
+        structural_query, structural_query_of, structural_query_steps, summary, typed,
     };
 
     fn name(text: &str) -> PathName {
@@ -387,7 +682,8 @@ mod tests {
     }
 
     fn definitions() -> Vec<DefinitionName> {
-        vec![in_entry("Plate"), qualified()]
+        let specialised = in_entry("Bearing").with_type_arguments(vec![in_entry("GraphiteSeal")]);
+        vec![in_entry("Plate"), qualified(), specialised]
     }
 
     const POSITIONS: [u64; 3] = [0, 1, 7];
@@ -427,6 +723,50 @@ mod tests {
     fn a_member_step_reads_back_as_its_name() {
         for n in member_names() {
             assert_eq!(member_name(&member(&n)), Some(n.clone()), "{n:?}");
+        }
+    }
+
+    #[test]
+    fn a_constrained_step_reads_back_as_its_name_in_a_space_of_its_own() {
+        for n in member_names() {
+            let step = constrained(&n);
+            assert_eq!(constrained_name(&step), Some(n.clone()), "{n:?}");
+            assert_ne!(step, member(&n), "{n:?}");
+            assert_ne!(step, braces_member(&n), "{n:?}");
+            assert_eq!(member_name(&step), None, "{n:?}");
+            assert_eq!(braces_member_name(&step), None, "{n:?}");
+            assert_eq!(count_name(&step), None, "{n:?}");
+            assert_eq!(constrained_name(&member(&n)), None, "{n:?}");
+            assert_eq!(constrained_name(&count(&n)), None, "{n:?}");
+        }
+    }
+
+    #[test]
+    fn a_structural_query_step_reads_back_as_its_query_in_a_space_of_its_own() {
+        use InstanceQuery::{Children, Descendants, Members};
+        for step in structural_query_steps() {
+            let q = structural_query_of(&step).expect("a declared query step reads back");
+            assert_eq!(structural_query(q), step, "{q:?}");
+        }
+        assert_eq!(
+            structural_query_steps().map(|step| structural_query_of(&step)),
+            [Some(Children), Some(Members), Some(Descendants)]
+        );
+        assert_eq!(
+            structural_query_steps(),
+            [
+                structural_query(Children),
+                structural_query(Members),
+                structural_query(Descendants)
+            ]
+        );
+        for n in ["children", "members", "descendants"].map(name) {
+            for step in [member(&n), braces_member(&n), constrained(&n), count(&n)] {
+                assert_eq!(structural_query_of(&step), None, "{step:?}");
+            }
+        }
+        for step in [defs(), summary(), as_value(), problem(), solves()] {
+            assert_eq!(structural_query_of(&step), None, "{step:?}");
         }
     }
 
@@ -629,9 +969,315 @@ mod tests {
             );
         }
         assert_eq!(
-            core_steps(&[PathStep::Solves, PathStep::Member(t)]),
-            Err(&PathStep::Solves)
+            core_steps(&[PathStep::Braces, PathStep::Purpose(0)]),
+            Err(&PathStep::Braces)
         );
+        assert_eq!(
+            core_steps(&[PathStep::Braces, PathStep::At(t.clone())]),
+            Err(&PathStep::Braces)
+        );
+        assert_eq!(
+            core_steps(&[PathStep::At(t.clone()), PathStep::Member(t.clone())]),
+            Ok(vec![at(&t), member(&t)])
+        );
+    }
+
+    /// A sub's placement cell is in a space of its own, keyed by the sub's
+    /// name, so `/at[b]` is no member, count or constrained step of `b`.
+    #[test]
+    fn an_at_step_reads_back_as_its_sub_in_a_space_of_its_own() {
+        for n in member_names() {
+            let step = at(&n);
+            assert_eq!(step.space(), Space::Named("at"), "{n:?}");
+            assert_eq!(at_name(&step), Some(n.clone()), "{n:?}");
+            assert_eq!(
+                core_steps(&[PathStep::At(n.clone())]),
+                Ok(vec![step.clone()])
+            );
+            assert_eq!(typed(&step), [PathStep::At(n.clone())], "{n:?}");
+            for other in [member(&n), count(&n), constrained(&n), braces_member(&n)] {
+                assert_ne!(other, step, "{other:?}");
+                assert_eq!(at_name(&other), None, "{other:?}");
+            }
+            assert_eq!(member_name(&step), None, "{n:?}");
+            assert_eq!(count_name(&step), None, "{n:?}");
+        }
+    }
+
+    /// A connector sub is in a space of its own, keyed by its connect's
+    /// `k`; written in braces, `/braces` and `/connect[k]` are one core
+    /// step, as a braces constraint is.
+    #[test]
+    fn a_connect_step_reads_back_as_its_k_in_a_space_of_its_own() {
+        for k in POSITIONS {
+            let step = connect(k);
+            assert_eq!(step.space(), Space::Named("connect"), "{k}");
+            assert_eq!(connect_index(&step), Some(k));
+            assert_eq!(core_steps(&[PathStep::Connect(k)]), Ok(vec![step.clone()]));
+            assert_eq!(typed(&step), [PathStep::Connect(k)], "{k}");
+            let in_braces = braces_connect(k);
+            assert_eq!(braces_connect_index(&in_braces), Some(k));
+            assert_eq!(
+                core_steps(&[PathStep::Braces, PathStep::Connect(k)]),
+                Ok(vec![in_braces.clone()])
+            );
+            assert_eq!(
+                typed(&in_braces),
+                [PathStep::Braces, PathStep::Connect(k)],
+                "{k}"
+            );
+            assert_ne!(in_braces, step, "{k}");
+            assert_eq!(connect_index(&in_braces), None, "{k}");
+            assert_eq!(braces_connect_index(&step), None, "{k}");
+            for other in [
+                constraint(k),
+                guard(k),
+                purpose(k),
+                braces_constraint(k),
+                braces_guard(k),
+                element(&PathElement::Index(k)),
+            ] {
+                assert_ne!(other, step, "{other:?}");
+                assert_ne!(other, in_braces, "{other:?}");
+                assert_eq!(connect_index(&other), None, "{other:?}");
+                assert_eq!(braces_connect_index(&other), None, "{other:?}");
+            }
+        }
+        assert_eq!(
+            core_steps(&[PathStep::Connect(0), PathStep::Member(name("len"))]),
+            Ok(vec![connect(0), member(&name("len"))])
+        );
+    }
+
+    #[test]
+    fn at_connect_purpose_and_a_member_are_four_distinct_core_steps() {
+        let b = name("b");
+        let steps = [at(&b), connect(0), purpose(0), member(&b)];
+        for (i, one) in steps.iter().enumerate() {
+            for other in &steps[i + 1..] {
+                assert_ne!(one, other);
+            }
+        }
+    }
+
+    /// A purpose instance is in a space of its own, keyed by its `k`, so
+    /// `/purpose[0]` is no constraint, guard or element of position 0.
+    #[test]
+    fn a_purpose_step_reads_back_as_its_k_in_a_space_of_its_own() {
+        for k in POSITIONS {
+            let step = purpose(k);
+            assert_eq!(step.space(), Space::Named("purpose"), "{k}");
+            assert_eq!(purpose_index(&step), Some(k));
+            assert_eq!(core_steps(&[PathStep::Purpose(k)]), Ok(vec![step.clone()]));
+            for other in [
+                constraint(k),
+                guard(k),
+                braces_constraint(k),
+                braces_guard(k),
+                element(&PathElement::Index(k)),
+            ] {
+                assert_ne!(other, step, "{other:?}");
+                assert_eq!(purpose_index(&other), None, "{other:?}");
+            }
+            assert_eq!(constraint_index(&step), None, "{k}");
+            assert_eq!(guard_index(&step), None, "{k}");
+            assert_eq!(element_of(&step), None, "{k}");
+        }
+        for n in member_names() {
+            assert_eq!(purpose_index(&member(&n)), None, "{n:?}");
+        }
+        assert_eq!(
+            core_steps(&[PathStep::Purpose(0), PathStep::Constraint(0)]),
+            Ok(vec![purpose(0), constraint(0)])
+        );
+    }
+
+    #[test]
+    fn a_made_step_is_its_chain_of_sites_and_the_made_list_is_apart() {
+        for chain in [vec![0], vec![0, 0], vec![3, 1, 7]] {
+            let sites: Vec<Link> = chain.iter().map(|&index| Link::Site(index)).collect();
+            assert_eq!(
+                made(&chain).key(),
+                &StepKey::Chain(sites.into()),
+                "{chain:?}"
+            );
+            let typed = CallChain::new(chain.clone()).expect("a chain of one index or more");
+            assert_eq!(
+                core_steps(&[PathStep::Member(name("c")), PathStep::Made(typed)]),
+                Ok(vec![member(&name("c")), made(&chain)])
+            );
+        }
+        assert_ne!(made(&[0]), made(&[0, 0]));
+        assert_eq!(core_steps(&[PathStep::MadeList]), Ok(vec![made_list()]));
+        for other in [
+            made_list(),
+            as_value(),
+            member(&name("made")),
+            constraint(0),
+        ] {
+            assert_ne!(other, made(&[0]), "{other:?}");
+        }
+        assert_ne!(made_list(), member(&name("made")));
+    }
+
+    #[test]
+    fn an_open_step_is_a_fixed_child_or_a_chain_of_sites_apart_from_made() {
+        assert_eq!(
+            core_steps(&[PathStep::Member(name("c")), PathStep::Open(None)]),
+            Ok(vec![member(&name("c")), open()])
+        );
+        for chain in [vec![0], vec![2, 1]] {
+            let sites: Vec<Link> = chain.iter().map(|&index| Link::Site(index)).collect();
+            assert_eq!(
+                open_chain(&chain).key(),
+                &StepKey::Chain(sites.into()),
+                "{chain:?}"
+            );
+            let typed = CallChain::new(chain.clone()).expect("a chain of one index or more");
+            assert_eq!(
+                core_steps(&[PathStep::Open(Some(typed))]),
+                Ok(vec![open_chain(&chain)])
+            );
+            assert_ne!(open_chain(&chain), made(&chain));
+        }
+        for other in [
+            made_list(),
+            as_value(),
+            member(&name("open")),
+            open_chain(&[0]),
+        ] {
+            assert_ne!(other, open(), "{other:?}");
+        }
+    }
+
+    /// Sites anchored at a sub, plain, at a keyed entry, and at a keyed
+    /// entry whose key holds a quote and a bracket, each filling `len`.
+    fn sites() -> Vec<AutoSite> {
+        let anchored = |key: Option<&str>| {
+            AutoSite::new(
+                AutoAnchor::Member {
+                    name: name("a"),
+                    key: key.map(PathKey::new),
+                },
+                vec![AutoSiteSegment::Argument(name("len"))],
+            )
+            .expect("one segment")
+        };
+        vec![
+            anchored(None),
+            anchored(Some("k")),
+            anchored(Some("say \"hi\"]")),
+        ]
+    }
+
+    #[test]
+    fn an_auto_step_reads_back_as_its_site_and_maps_both_ways() {
+        for site in sites() {
+            let step = auto(&site);
+            assert_eq!(auto_site(&step), Some(site.clone()), "{site:?}");
+            assert_eq!(
+                core_steps(&[PathStep::Auto(site.clone())]),
+                Ok(vec![step.clone()])
+            );
+            assert_eq!(typed(&step), [PathStep::Auto(site.clone())]);
+            assert_eq!(member_name(&step), None, "{site:?}");
+            assert_eq!(element_of(&step), None, "{site:?}");
+        }
+        let [plain, keyed, quoted] = &sites()[..] else {
+            panic!("three sites");
+        };
+        assert_ne!(auto(plain), auto(keyed));
+        assert_ne!(auto(keyed), auto(quoted));
+        assert_eq!(auto_site(&member(&name("a"))), None);
+    }
+
+    /// The site of an `auto` anchored at the member `member`, with its key
+    /// where it is a keyed entry, then `segments`.
+    fn constructor_site(
+        member: &str,
+        key: Option<&str>,
+        segments: Vec<AutoSiteSegment>,
+    ) -> AutoSite {
+        AutoSite::new(
+            AutoAnchor::Member {
+                name: name(member),
+                key: key.map(PathKey::new),
+            },
+            segments,
+        )
+        .expect("a whole site")
+    }
+
+    fn chain(indices: &[u64]) -> AutoSiteSegment {
+        AutoSiteSegment::Chain(CallChain::new(indices.to_vec()).expect("an index or more"))
+    }
+
+    fn argument(text: &str) -> AutoSiteSegment {
+        AutoSiteSegment::Argument(name(text))
+    }
+
+    /// The instance made by the call holding a constructor `auto` is the
+    /// one the anchor's cell, or the cell of the argument written for it,
+    /// made at the site's chain; an `auto` written as a whole argument is
+    /// held by no call.
+    #[test]
+    fn the_instance_a_constructor_autos_call_makes_is_below_its_anchor() {
+        assert_eq!(
+            made_by(&constructor_site(
+                "d",
+                None,
+                vec![chain(&[0]), argument("t")]
+            )),
+            Some(vec![member(&name("d")), made(&[0])])
+        );
+        assert_eq!(
+            made_by(&constructor_site(
+                "d",
+                None,
+                vec![argument("p"), chain(&[0]), argument("t")]
+            )),
+            Some(vec![member(&name("d")), member(&name("p")), made(&[0])])
+        );
+        assert_eq!(
+            made_by(&constructor_site(
+                "both",
+                None,
+                vec![chain(&[1]), argument("t")]
+            )),
+            Some(vec![member(&name("both")), made(&[1])])
+        );
+        assert_eq!(
+            made_by(&constructor_site(
+                "vents",
+                Some("k"),
+                vec![argument("len"), chain(&[0]), argument("t")]
+            )),
+            Some(vec![
+                member(&name("vents")),
+                element(&PathElement::Key(PathKey::new("k"))),
+                member(&name("len")),
+                made(&[0]),
+            ])
+        );
+        assert_eq!(
+            made_by(&constructor_site("a", None, vec![argument("len")])),
+            None
+        );
+    }
+
+    #[test]
+    fn solves_is_a_fixed_child_apart_from_a_member_of_that_name() {
+        assert_eq!(core_steps(&[PathStep::Solves]), Ok(vec![solves()]));
+        for other in [
+            member(&name("solves")),
+            problem(),
+            summary(),
+            as_value(),
+            made_list(),
+        ] {
+            assert_ne!(other, solves(), "{other:?}");
+        }
+        assert_eq!(member_name(&solves()), None);
     }
 
     #[test]

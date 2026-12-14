@@ -3,7 +3,7 @@ use std::collections::{HashMap, HashSet};
 use reify_core::{
     ConstraintNodeId, Diagnostic, DiagnosticCode, DiagnosticLabel, Type, ValueCellId,
 };
-use reify_ir::{BinOp, CompiledExpr, CompiledExprKind, CompiledFunction};
+use reify_ir::{CompiledExpr, CompiledExprKind, CompiledFunction, Value};
 
 use crate::annotations::{
     extract_solver_hints, lower_annotations, validate_annotations, validate_solver_hint_collections,
@@ -16,6 +16,7 @@ use crate::member_cell_decls::{
     fixup_option_none_for_param, priv_flag_to_visibility, resolve_auto_let_cell_type,
 };
 use crate::scope::CompilationScope;
+use crate::sketch_unsupported;
 use crate::type_resolution::{TypeAliasRegistry, resolve_type_expr_with_aliases};
 use crate::types::{
     CompiledConstraint, CompiledGuardedGroup, GuardedDeclArm, ValueCellDecl, ValueCellKind,
@@ -215,15 +216,44 @@ pub(crate) fn register_guarded_names<'a>(
     }
 }
 
+/// Which branch of a guarded group: `members` (Then) or `else_members` (Else).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum GuardBranch {
+    Then,
+    Else,
+}
+
+/// The branch of an enclosing guarded group that a nested group sits in.
+#[derive(Clone, Copy)]
+pub(crate) struct EnclosingBranch<'a> {
+    pub(crate) guard: &'a ValueCellId,
+    pub(crate) branch: GuardBranch,
+}
+
+impl EnclosingBranch<'_> {
+    /// The guard of a group nested in this branch: `inner` where the branch is
+    /// active, undef (neither nested branch) elsewhere (spec §6.3, nesting).
+    pub(crate) fn gate(self, inner: CompiledExpr) -> CompiledExpr {
+        let enclosing = CompiledExpr::value_ref(self.guard.clone(), Type::Bool);
+        let neither = CompiledExpr::literal(Value::Undef, Type::Bool);
+        let (then_branch, else_branch) = match self.branch {
+            GuardBranch::Then => (inner, neither),
+            GuardBranch::Else => (neither, inner),
+        };
+        CompiledExpr::conditional(enclosing, then_branch, else_branch, Type::Bool)
+    }
+}
+
 /// Compile a block-level `where` guard into a CompiledGuardedGroup.
 ///
 /// Creates a synthetic guard ValueCell and compiles all members within the block.
-/// If `outer_guard` is Some, the guard expression becomes AND(outer_guard, inner_condition).
+/// A group nested in an `enclosing` branch takes the guard
+/// [`EnclosingBranch::gate`] builds from its own condition.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn compile_block_guard(
     entity_name: &str,
     g: &reify_ast::GuardedGroupDecl,
-    outer_guard: Option<&ValueCellId>,
+    enclosing: Option<EnclosingBranch<'_>>,
     scope: &mut CompilationScope,
     enum_defs: &[reify_ir::EnumDef],
     functions: &[CompiledFunction],
@@ -241,17 +271,19 @@ pub(crate) fn compile_block_guard(
 ) {
     let inner_condition = compile_expr(&g.condition, scope, enum_defs, functions, diagnostics);
 
-    // If there's an outer guard, conjoin: guard = outer && inner
-    let guard_expr = if let Some(outer_id) = outer_guard {
-        let outer_ref = CompiledExpr::value_ref(outer_id.clone(), Type::Bool);
-        CompiledExpr::binop(BinOp::And, outer_ref, inner_condition, Type::Bool)
-    } else {
-        inner_condition
+    let guard_expr = match enclosing {
+        Some(branch) => branch.gate(inner_condition),
+        None => inner_condition,
     };
 
     let guard_cell_id = ValueCellId::new(entity_name, format!("__guard_{}", guard_index));
     *guard_index += 1;
     structure_controlling.insert(guard_cell_id.clone());
+
+    // The groups nested in this one are pushed while its branches compile;
+    // inserting this group at `slot` afterwards puts it before them
+    // (`TopologyTemplate::guarded_groups` is parent-first).
+    let slot = guarded_groups.len();
 
     let mut members = Vec::new();
     let mut group_constraints = Vec::new();
@@ -260,7 +292,10 @@ pub(crate) fn compile_block_guard(
     compile_guarded_members(
         entity_name,
         &g.members,
-        &guard_cell_id,
+        EnclosingBranch {
+            guard: &guard_cell_id,
+            branch: GuardBranch::Then,
+        },
         scope,
         enum_defs,
         functions,
@@ -287,7 +322,10 @@ pub(crate) fn compile_block_guard(
         compile_guarded_members(
             entity_name,
             &g.else_members,
-            &guard_cell_id,
+            EnclosingBranch {
+                guard: &guard_cell_id,
+                branch: GuardBranch::Else,
+            },
             scope,
             enum_defs,
             functions,
@@ -315,15 +353,33 @@ pub(crate) fn compile_block_guard(
         scope.register_guarded(&m.id.member, m.cell_type.clone(), guard_cell_id.clone());
     }
 
-    guarded_groups.push(CompiledGuardedGroup {
-        guard_expr,
-        guard_value_cell: guard_cell_id,
-        members,
-        constraints: group_constraints,
-        else_members,
-        else_constraints,
-        parent_guard: outer_guard.cloned(),
-    });
+    guarded_groups.insert(
+        slot,
+        CompiledGuardedGroup {
+            guard_expr,
+            guard_value_cell: guard_cell_id,
+            members,
+            constraints: group_constraints,
+            else_members,
+            else_constraints,
+            parent_guard: enclosing.map(|branch| branch.guard.clone()),
+        },
+    );
+}
+
+/// Whether every group's `parent_guard` names the `guard_value_cell` of an
+/// EARLIER group, the parent-first order `TopologyTemplate::guarded_groups`
+/// keeps.
+pub(crate) fn parents_precede_nested(groups: &[CompiledGuardedGroup]) -> bool {
+    let mut seen: HashSet<&ValueCellId> = HashSet::with_capacity(groups.len());
+    groups.iter().all(|group| {
+        let parent_seen = group
+            .parent_guard
+            .as_ref()
+            .is_none_or(|parent| seen.contains(parent));
+        seen.insert(&group.guard_value_cell);
+        parent_seen
+    })
 }
 
 /// Compile members within a guarded block into ValueCellDecls and CompiledConstraints.
@@ -332,7 +388,7 @@ pub(crate) fn compile_block_guard(
 pub(crate) fn compile_guarded_members(
     entity_name: &str,
     ast_members: &[reify_ast::MemberDecl],
-    current_guard: &ValueCellId,
+    enclosing: EnclosingBranch<'_>,
     scope: &mut CompilationScope,
     enum_defs: &[reify_ir::EnumDef],
     functions: &[CompiledFunction],
@@ -350,7 +406,7 @@ pub(crate) fn compile_guarded_members(
     known_geometry_lets: &HashSet<&str>,
     known_selector_lets: &HashSet<&str>,
 ) {
-    let guard_ctx = Some(current_guard);
+    let guard_ctx = Some(enclosing.guard);
     for member in ast_members {
         match member {
             // A member-level `relate {}` nested inside a `where {}` guarded block
@@ -371,9 +427,7 @@ pub(crate) fn compile_guarded_members(
             // a SEPARATE member loop from entity.rs, so it rejects the block
             // itself — see `sketch_unsupported`.
             reify_ast::MemberDecl::Sketch(sketch) => {
-                diagnostics.push(crate::compile_builder::sketch_unsupported::diagnostic(
-                    sketch.span,
-                ));
+                diagnostics.push(sketch_unsupported::diagnostic(sketch.span));
             }
             reify_ast::MemberDecl::Param(param) => {
                 let id = ValueCellId::new(entity_name, &param.name);
@@ -550,11 +604,10 @@ pub(crate) fn compile_guarded_members(
                 *constraint_index += 1;
             }
             reify_ast::MemberDecl::GuardedGroup(nested) => {
-                // Nested guard: compile with current guard as outer
                 compile_block_guard(
                     entity_name,
                     nested,
-                    Some(current_guard),
+                    Some(enclosing),
                     scope,
                     enum_defs,
                     functions,

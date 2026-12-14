@@ -1178,9 +1178,6 @@ structure Kinematic {
 
 #[test]
 fn collect_snapshot_bind_pairs_stays_silent_for_empty_bind_list() {
-    // Inoculate against tracing's per-callsite Interest cache — see
-    // `prime_tracing_callsite_cache` in reify-test-support for why.
-    reify_test_support::prime_tracing_callsite_cache();
     // snapshot(m1, []) has an empty bind list — case (b) per the telemetry
     // refinement plan.  An empty list is valid stdlib usage and must NOT emit
     // a DEBUG event.
@@ -1235,9 +1232,6 @@ structure Kinematic {
 
 #[test]
 fn collect_snapshot_bind_pairs_stays_silent_for_one_arg_call() {
-    // Inoculate against tracing's per-callsite Interest cache — see
-    // `prime_tracing_callsite_cache` in reify-test-support for why.
-    reify_test_support::prime_tracing_callsite_cache();
     // Regression-pin for the args.len() < 2 carve-out.  A 1-arg snapshot()
     // call cannot contribute bind pairs and must NOT emit any telemetry at
     // the snapshot_bind_pairs target.
@@ -1298,9 +1292,6 @@ structure Kinematic {
 
 #[test]
 fn collect_snapshot_bind_pairs_emits_debug_when_args1_not_listliteral() {
-    // Inoculate against tracing's per-callsite Interest cache — see
-    // `prime_tracing_callsite_cache` in reify-test-support for why.
-    reify_test_support::prime_tracing_callsite_cache();
     // Regression-pin for case (a): snapshot() with a non-ListLiteral second
     // arg must emit exactly 1 DEBUG event at the snapshot_bind_pairs target.
     let mut session = make_session();
@@ -1349,9 +1340,6 @@ structure Kinematic {
 
 #[test]
 fn collect_snapshot_bind_pairs_emits_debug_when_list_has_no_valid_binds() {
-    // Inoculate against tracing's per-callsite Interest cache — see
-    // `prime_tracing_callsite_cache` in reify-test-support for why.
-    reify_test_support::prime_tracing_callsite_cache();
     // Regression-pin for case (c): non-empty bind list whose entries all fail
     // the bind(Ident, Ident) filter must emit exactly 1 DEBUG event.
     let mut session = make_session();
@@ -1387,9 +1375,6 @@ fn collect_snapshot_bind_pairs_emits_debug_when_list_has_no_valid_binds() {
 
 #[test]
 fn resolve_driving_params_emits_debug_for_param_checked_match() {
-    // Inoculate against tracing's per-callsite Interest cache — see
-    // `prime_tracing_callsite_cache` in reify-test-support for why.
-    reify_test_support::prime_tracing_callsite_cache();
     // Step 6 RED: SNAPSHOT_PARAM_BIND_SOURCE has bind(y_axis, y_pos) where
     // y_pos is a Param.  After step-7's impl, resolve_driving_params_from_ast
     // must emit exactly one DEBUG event when a Param-checked match resolves.
@@ -1692,7 +1677,7 @@ fn export_end_to_end() {
 // `EngineSession::export` is the single chokepoint every GUI export caller reaches.
 // There are THREE of them: `commands::export_impl` (the Tauri command the frontend
 // calls), `mcp_context::TauriToolContext::export` (the MCP tool context) and
-// `debug_server::reify_export_on_engine_and_refresh_baseline` (the `reify_export` AI
+// `debug_protocol::reify_export_on_engine_and_refresh_baseline` (the `reify_export` AI
 // write tool). That all three delegate is PINNED rather than asserted — one refusal
 // test per caller lives in `commands_tests.rs`, so a refactor giving any of them its
 // own build path goes red instead of silently reopening the bypass.
@@ -11074,10 +11059,6 @@ structure Kinematic {
 /// exactly 1 WARN at `reify_gui::engine::reserved_param_name`.
 #[test]
 fn get_mechanism_descriptors_emits_warn_for_user_param_matching_reserved_pattern() {
-    // Inoculate against tracing's per-callsite Interest cache — see
-    // `prime_tracing_callsite_cache` in reify-test-support for why.
-    reify_test_support::prime_tracing_callsite_cache();
-
     let mut session = make_session();
     session
         .load_from_source(RESERVED_PARAM_NAME_SOURCE, "kinematic")
@@ -11105,9 +11086,6 @@ fn get_mechanism_descriptors_emits_warn_for_user_param_matching_reserved_pattern
 /// warning — this test pins the no-false-positive contract.
 #[test]
 fn get_mechanism_descriptors_does_not_warn_for_normally_named_params() {
-    // Inoculate against tracing's per-callsite Interest cache.
-    reify_test_support::prime_tracing_callsite_cache();
-
     // SNAPSHOT_PARAM_BIND_SOURCE has `param y_pos: Length = 100mm` — no
     // __joint_* pattern match.
     let mut session = make_session();
@@ -11158,8 +11136,6 @@ structure Kinematic {
 /// AND emit exactly one DEBUG event at the `literal_bind` target.
 #[test]
 fn get_mechanism_descriptors_literal_bind_with_unsupported_unit_yields_none_and_logs_debug() {
-    reify_test_support::prime_tracing_callsite_cache();
-
     let mut session = make_session();
     // "50inch" may not parse as a valid Reify quantity — if load fails, skip the
     // test with a note rather than panicking.  If the source does load (the parser
@@ -17270,7 +17246,7 @@ fn gui_state_deserialises_without_display_panes_field() {
 
 // ── PRD-3 γ: collect_display_routing walk happy-path ─────────────────────────
 
-/// Inline multi-pane fixture — mirrors `docs/prds/v0_6/fixtures/multi_pane_surface.ri`.
+/// Inline multi-pane fixture — mirrors `tests/prd-gate/fixtures/multi_pane_surface.ri`. (pg-drift:allow — inline mirror; the file is never read)
 ///
 /// Four DisplayOutput subs over three box geometries:
 ///   da → pane 0, db → pane 1, dc → pane 1, dd → pane 0 (default).
@@ -22691,7 +22667,7 @@ fn whole_file_reload_resets_geometry_kernel_once_per_reload_slider_does_not() {
 
 
 /// `source_key_matches_path` is DIRECTIONAL, and both of its live call sites
-/// depend on that. `debug_server::filter_diagnostics_for_file` calls it
+/// depend on that. `debug_protocol::filter_diagnostics_for_file` calls it
 /// `(stamped_key, caller_path)`; `commands::update_source_target_matches_active`
 /// calls it `(caller_spelling, active_path)`. Both put the possibly-stem-only
 /// spelling first and the real filesystem path second — but only the second

@@ -24,8 +24,8 @@
 //! two independent reasons. It is not a fixture: it holds no geometry, it is a
 //! raw-FFI harness that takes geometry as an argument. And it structurally
 //! cannot move: its body calls `reify_kernel_gmsh::{ffi, init,
-//! CLASSIFY_FEATURE_ANGLE, CLASSIFY_CURVE_ANGLE}`, all `#[cfg(has_gmsh)]`
-//! crate-root items, while `reify-test-support` has no reify-kernel-gmsh edge.
+//! CLASSIFY_FEATURE_ANGLE, CLASSIFY_CURVE_ANGLE}`, all crate-root items,
+//! while `reify-test-support` has no reify-kernel-gmsh edge.
 //! Adding one would drag the gmsh FFI and its libgmsh link closure into
 //! `crates/reify-audit`'s PRODUCTION build graph — reify-audit carries
 //! reify-test-support as a normal dependency, not a dev-dependency — and would
@@ -103,17 +103,9 @@ pub fn subdivided_unit_cube_surface() -> Mesh {
 }
 
 // ---------------------------------------------------------------------------
-// Raw-FFI entity census (has_gmsh only)
+// Raw-FFI entity census
 // ---------------------------------------------------------------------------
 
-// GATED DELIBERATELY, and the gate is load-bearing — see the module docs above.
-// `ffi`, `init`, `CLASSIFY_FEATURE_ANGLE` and `CLASSIFY_CURVE_ANGLE` are all
-// `#[cfg(has_gmsh)]` at the crate root (`src/lib.rs`), while
-// `node_attachment_producer.rs` includes this module without a has_gmsh gate
-// (it is gated only on `feature = "mesh-morph"`). Un-gating either `use` or the
-// `fn` below compiles fine on a libgmsh host and silently breaks every
-// stub-host build.
-#[cfg(has_gmsh)]
 use reify_kernel_gmsh::{CLASSIFY_CURVE_ANGLE, CLASSIFY_FEATURE_ANGLE, ffi, init};
 
 /// Entity census after classify + createGeometry, as `(dim0, dim1, dim2)`.
@@ -143,7 +135,6 @@ use reify_kernel_gmsh::{CLASSIFY_CURVE_ANGLE, CLASSIFY_FEATURE_ANGLE, ffi, init}
 /// `entity_census_is_isolated_across_invocations` passes two different names
 /// for identical geometry and asserts one triple (measured `(8,14,8)` both
 /// times).
-#[cfg(has_gmsh)]
 pub fn entity_census(surface: &Mesh, model_name: &str) -> (usize, usize, usize) {
     let n_verts = surface.vertices.len() / 3;
     let n_tris = surface.indices.len() / 3;

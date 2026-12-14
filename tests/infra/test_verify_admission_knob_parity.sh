@@ -32,9 +32,13 @@
 # SCOPED DELIBERATELY to the admission knobs.  Most verify_env rows are
 # ACTIVATIONS that are *supposed* to differ from the script default (e.g.
 # REIFY_RELEASE_DELTA_SKIP, CARGO_HOME) -- a blanket parity rule over the
-# whole block would be wrong.  KNOB_TABLE below is the closed set, and
-# section (C) guards its COMPLETENESS so a future admission knob cannot be
-# added to the yaml without a parity row here.
+# whole block would be wrong.  KNOB_TABLE below is the closed set for the
+# test-run semaphore family, and section (C) guards its COMPLETENESS so a
+# future semaphore knob cannot be added to the yaml without a parity row here.
+# The PSI gate family (REIFY_PSI_GATE_*) is verify's own: its defaults are what
+# `verify.py --print-knobs` reports, and the same rule -- with its own
+# completeness and vacuity guards -- is
+# tests/infra/test_verify_plan_structure.py TestPsiGateKnobParity.
 #
 # NO SKIP PATH BY CONSTRUCTION: pure bash + awk + sed, no python/PyYAML.  A
 # guard that can silently degrade to SKIP is a guard that reads green while
@@ -42,7 +46,6 @@
 # (A)/(A2)/(C) sections this file otherwise mirrors in shape).
 #
 # Related: scripts/lib_test_semaphore.sh (WAIT/CONCURRENCY defaults),
-# scripts/verify.sh psi_gate() (MAX_WAIT default),
 # docs/prds/verify-admission-wait-clock-stop.md (the clock-stop seam),
 # docs/notes/verify-pipeline-knobs.md (operational digest).
 
@@ -60,7 +63,7 @@ ORCH_YAML="$REPO_ROOT/dark-factory-orchestrator.yaml"
 
 # verify_env_exports — parse KEY=VALUE from the yaml verify_env block: the awk
 # form of the parse contract stated in the docstring of
-# test_verify_env_ambient_isolation.py::verify_env_exports. Identical copies
+# orchestrator_verify_env.py::verify_env_exports. Identical copies
 # live in other members (`git grep -n '^verify_env_exports() {' -- tests/infra`);
 # change every copy and that function together.
 verify_env_exports() {
@@ -132,7 +135,6 @@ echo "--- (B) admission-knob parity (yaml verify_env vs script :- default) ---"
 KNOB_TABLE="
 REIFY_TEST_SEMAPHORE_CONCURRENCY scripts/lib_test_semaphore.sh
 REIFY_TEST_SEMAPHORE_WAIT scripts/lib_test_semaphore.sh
-REIFY_PSI_GATE_MAX_WAIT scripts/verify.sh
 "
 
 while read -r _knob _rel; do
@@ -161,19 +163,19 @@ while read -r _knob _rel; do
 done <<< "$KNOB_TABLE"
 
 # ---------------------------------------------------------------------------
-# (C) COMPLETENESS — every admission-family knob carried by verify_env has a
-#     KNOB_TABLE row above.  Without this, adding a 4th admission knob to the
+# (C) COMPLETENESS — every test-run semaphore knob carried by verify_env has
+#     a KNOB_TABLE row above.  Without this, adding a 3rd semaphore knob to the
 #     yaml would silently escape the parity rule.
-#     Families: the test-run semaphore and the PSI gate, i.e. exactly the two
-#     gates docs/prds/verify-admission-wait-clock-stop.md §1 names as the
-#     verify pipeline's admission waits.
+#     The other admission wait docs/prds/verify-admission-wait-clock-stop.md §1
+#     names, the PSI gate, is covered by test_verify_plan_structure.py
+#     TestPsiGateKnobParity.
 # ---------------------------------------------------------------------------
 echo ""
-echo "--- (C) KNOB_TABLE completeness over the admission families ---"
+echo "--- (C) KNOB_TABLE completeness over the test-run semaphore family ---"
 
 _ADMISSION_KEYS_IN_YAML="$(printf '%s\n' "$VERIFY_ENV_KV" \
     | sed -n 's/=.*//p' \
-    | grep -E '^REIFY_(TEST_SEMAPHORE|PSI_GATE)_' \
+    | grep -E '^REIFY_TEST_SEMAPHORE_' \
     | sort -u || true)"
 
 _TABLE_KEYS="$(printf '%s\n' "$KNOB_TABLE" | awk 'NF {print $1}' | sort -u)"
@@ -181,12 +183,12 @@ _TABLE_KEYS="$(printf '%s\n' "$KNOB_TABLE" | awk 'NF {print $1}' | sort -u)"
 _UNCOVERED="$(comm -23 <(printf '%s\n' "$_ADMISSION_KEYS_IN_YAML" | grep -v '^$' || true) \
                        <(printf '%s\n' "$_TABLE_KEYS"))"
 
-assert "C1: every REIFY_{TEST_SEMAPHORE,PSI_GATE}_* verify_env row has a KNOB_TABLE row (uncovered: ${_UNCOVERED:-none})" \
+assert "C1: every REIFY_TEST_SEMAPHORE_* verify_env row has a KNOB_TABLE row (uncovered: ${_UNCOVERED:-none})" \
     test -z "$_UNCOVERED"
 
 # Vacuity guard for (C): if the family regex ever stops matching anything, C1
 # passes trivially. Pin that the family is non-empty on the live yaml.
-assert "C2: the admission families are non-empty in verify_env (vacuity guard for C1)" \
+assert "C2: the test-run semaphore family is non-empty in verify_env (vacuity guard for C1)" \
     test -n "$_ADMISSION_KEYS_IN_YAML"
 
 test_summary

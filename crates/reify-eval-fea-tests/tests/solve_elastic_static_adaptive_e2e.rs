@@ -417,7 +417,7 @@ fn e2e_adaptive_budget_capped_reports_notconverged_max_iterations() {
 }
 
 /// (c) NON-ADAPTIVE CONTROL — must stay byte-identical to the pre-4902
-/// trivial defaults (`aposteriori_nonadaptive_default_fields`).
+/// trivial defaults (`AposterioriParts::single_shot`).
 ///
 /// This case is NOT expected to be RED before step-16 (the non-adaptive path
 /// is untouched), but is included here so the three cases live together and

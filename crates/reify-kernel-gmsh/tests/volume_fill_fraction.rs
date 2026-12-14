@@ -1,11 +1,6 @@
 //! Acceptance guard: `mesh_to_volume` must produce a COMPLETE
 //! tetrahedralization of the body it is handed (#6200).
 //!
-//! Only compiled / run when `cfg(has_gmsh)` is set by `build.rs`. On stub
-//! builds this file is empty and the test binary contains zero tests —
-//! preserving the all-OK posture of `cargo test -p reify-kernel-gmsh` on
-//! hosts without libgmsh.
-//!
 //! # What this pins
 //!
 //! A tet mesh can be structurally perfect — every element valid, every index
@@ -28,8 +23,6 @@
 //! split MORE, so it also changes how curved bodies are decomposed.
 //! `tessellated_cylinder_is_completely_tetrahedralized` covers that half,
 //! against the geometry-agnostic `surface_match_ratio` rather than the AABB.
-
-#![cfg(has_gmsh)]
 
 use reify_ir::{ElementOrderTag, GeometryKernel, Mesh};
 use reify_kernel_gmsh::fill_metrics::{TetFillReport, enclosed_volume_of_surface, tet_fill_report};

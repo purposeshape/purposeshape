@@ -3,6 +3,7 @@ use reify_core::diagnostics::SourceSpan;
 use reify_core::hash::ContentHash;
 use reify_core::identity::ValueCellId;
 use reify_core::ty::Type;
+use crate::reflective_query::ReflectiveQueryKind;
 use crate::value::Value;
 use std::ops::ControlFlow;
 
@@ -136,8 +137,8 @@ pub enum CompiledExprKind {
     PurposeReflectiveAggregation {
         /// The purpose-parameter name this query was on (e.g. `"subject"`).
         param_name: String,
-        /// The schema-query kind (e.g. `"params"`, `"geometric_params"`).
-        query_kind: String,
+        /// The schema query this placeholder names.
+        query_kind: ReflectiveQueryKind,
     },
     /// Activation-time post-expansion shape produced exclusively by
     /// `expand_purpose_reflective_placeholders`. Distinguished from `ListLiteral`
@@ -194,7 +195,7 @@ pub enum CompiledExprKind {
         /// declaration order.  These reference template-local `ValueCellId`s
         /// (`entity == type_name`) and are NOT children
         /// (`CompiledExpr::try_for_each_child`), so the child accessors and
-        /// every pass built on them (`walk`, `try_for_each_value_ref`,
+        /// every pass built on them (`walk`, `try_for_each_dependency`,
         /// `remap_entity`, `remap_cell`, …) skip them — those passes act on
         /// surrounding-scope refs only.
         lets: Vec<(String, CompiledExpr)>,
@@ -212,7 +213,7 @@ pub enum CompiledExprKind {
         /// restarts and identical across solves of the same geometry
         /// regardless of source position. Injected into the evaluated
         /// `Value::StructureInstance` as the `@@source_span` overlay key
-        /// (`StructureInstanceData::with_source_span`, value.rs), which is
+        /// (`StructureInstanceData::with_source_span`, value/value_type.rs), which is
         /// likewise excluded from value-level identity via `user_fields()`.
         span: Option<SourceSpan>,
     },
@@ -253,6 +254,17 @@ pub enum DeterminacyPredicateKind {
     Undetermined,
     Constrained,
     PartiallyDetermined,
+}
+
+/// How an expression depends on a cell it reports, as
+/// `CompiledExpr::for_each_dependency` sees it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum CellDependency {
+    /// The cell's value is read: a `ValueRef`, a `CrossSubGeometryRef`, or a
+    /// lambda capture, which is a value read whatever the lambda's body asks.
+    Value,
+    /// A determinacy predicate of this kind asks about the cell.
+    Determinacy(DeterminacyPredicateKind),
 }
 
 /// A pattern in a compiled match arm (γ §7.1).
@@ -649,6 +661,28 @@ impl CompiledExpr {
         }
     }
 
+    /// Create an `if condition then then_branch else else_branch` expression.
+    pub fn conditional(
+        condition: CompiledExpr,
+        then_branch: CompiledExpr,
+        else_branch: CompiledExpr,
+        result_type: Type,
+    ) -> Self {
+        let content_hash = ContentHash::of(&[TAG_CONDITIONAL])
+            .combine(condition.content_hash)
+            .combine(then_branch.content_hash)
+            .combine(else_branch.content_hash);
+        CompiledExpr {
+            kind: CompiledExprKind::Conditional {
+                condition: Box::new(condition),
+                then_branch: Box::new(then_branch),
+                else_branch: Box::new(else_branch),
+            },
+            result_type,
+            content_hash,
+        }
+    }
+
     /// Call `f` on each DIRECT child expression in evaluation order, stopping
     /// at the first `Break`. A child is a sub-expression evaluated in this
     /// node's scope; `StructureInstanceCtor.lets` are template-local and are
@@ -947,19 +981,7 @@ impl CompiledExpr {
                 let new_cond = condition.map_value_refs(f);
                 let new_then = then_branch.map_value_refs(f);
                 let new_else = else_branch.map_value_refs(f);
-                let content_hash = ContentHash::of(&[TAG_CONDITIONAL])
-                    .combine(new_cond.content_hash)
-                    .combine(new_then.content_hash)
-                    .combine(new_else.content_hash);
-                CompiledExpr {
-                    kind: CompiledExprKind::Conditional {
-                        condition: Box::new(new_cond),
-                        then_branch: Box::new(new_then),
-                        else_branch: Box::new(new_else),
-                    },
-                    result_type,
-                    content_hash,
-                }
+                CompiledExpr::conditional(new_cond, new_then, new_else, result_type)
             }
             CompiledExprKind::Match { discriminant, arms } => {
                 let new_disc = discriminant.map_value_refs(f);
@@ -1138,7 +1160,7 @@ impl CompiledExpr {
                 // that every ValueRef inside a let expr has entity == type_name.
                 // This makes the "no-traverse" contract visible and loud (rather than
                 // silently-wrong) if a future let ever captures a surrounding-scope ref.
-                // Walk + try_for_each_value_ref skip `lets` because lets are not
+                // Walk + try_for_each_dependency skip `lets` because lets are not
                 // children, so any cross-scope ref there would be missed by dependency
                 // analysis and remapping — this assert fires before that can happen.
                 #[cfg(debug_assertions)]
@@ -1200,24 +1222,21 @@ impl CompiledExpr {
     }
 
     /// Every cell this expression depends on, in visit order with duplicates
-    /// kept — the cells `try_for_each_value_ref` reports.
+    /// kept — the cells `try_for_each_dependency` reports.
     pub fn collect_value_refs(&self) -> Vec<ValueCellId> {
         let mut refs = Vec::new();
-        let _ = self.try_for_each_value_ref(&mut |id| {
-            refs.push(id.clone());
-            ControlFlow::Continue(())
-        });
+        self.for_each_dependency(|id, _| refs.push(id.clone()));
         refs
     }
 
     /// Whether this expression depends on a cell satisfying `f`, under the
-    /// dependency semantics of `try_for_each_value_ref`. Short-circuits on the
-    /// first match and allocates nothing.
+    /// dependency semantics of `try_for_each_dependency`. Short-circuits on
+    /// the first match and allocates nothing.
     ///
     /// This, not `walk`, is the reachability question a proof that a subtree
     /// cannot move with some set of cells must ask.
     pub fn contains_value_ref_matching(&self, mut f: impl FnMut(&ValueCellId) -> bool) -> bool {
-        self.try_for_each_value_ref(&mut |id| {
+        self.try_for_each_dependency(&mut |id, _| {
             if f(id) {
                 ControlFlow::Break(())
             } else {
@@ -1227,8 +1246,18 @@ impl CompiledExpr {
         .is_break()
     }
 
-    /// Report each cell this expression depends on to `f`, stopping at the
-    /// first `Break`.
+    /// Report each cell this expression depends on to `f`, with how it is
+    /// depended on, in visit order with duplicates kept — the cells
+    /// `collect_value_refs` returns.
+    pub fn for_each_dependency(&self, mut f: impl FnMut(&ValueCellId, CellDependency)) {
+        let _ = self.try_for_each_dependency(&mut |id, dependency| {
+            f(id, dependency);
+            ControlFlow::Continue(())
+        });
+    }
+
+    /// Report each cell this expression depends on to `f`, with how it is
+    /// depended on, stopping at the first `Break`.
     ///
     /// Dependency semantics, deliberately different from a `walk` over
     /// `ValueRef` nodes:
@@ -1236,31 +1265,40 @@ impl CompiledExpr {
     /// - a `Quantifier` depends on every ref in its `collection`, and on the
     ///   refs in its `predicate` other than its bound `variable_id` (hidden at
     ///   every depth below, including nested lambda captures);
-    /// - a `DeterminacyPredicate` depends on the `cell` it probes;
+    /// - a `DeterminacyPredicate` depends on the `cell` it probes, as
+    ///   `CellDependency::Determinacy` of its kind;
     /// - a `StructureInstanceCtor` depends on its `ordered_args` and
     ///   `defaults`, never on its template-local `lets`.
     ///
+    /// Every other dependency is a `CellDependency::Value`.
+    ///
     /// `dyn` because the quantifier arm recurses with a wrapping closure.
-    fn try_for_each_value_ref(
+    fn try_for_each_dependency(
         &self,
-        f: &mut dyn FnMut(&ValueCellId) -> ControlFlow<()>,
+        f: &mut dyn FnMut(&ValueCellId, CellDependency) -> ControlFlow<()>,
     ) -> ControlFlow<()> {
         match &self.kind {
-            CompiledExprKind::ValueRef(id) | CompiledExprKind::CrossSubGeometryRef(id) => f(id),
-            CompiledExprKind::DeterminacyPredicate { cell, .. } => f(cell),
-            CompiledExprKind::Lambda { captures, .. } => captures.iter().try_for_each(&mut *f),
+            CompiledExprKind::ValueRef(id) | CompiledExprKind::CrossSubGeometryRef(id) => {
+                f(id, CellDependency::Value)
+            }
+            CompiledExprKind::DeterminacyPredicate { kind, cell } => {
+                f(cell, CellDependency::Determinacy(*kind))
+            }
+            CompiledExprKind::Lambda { captures, .. } => captures
+                .iter()
+                .try_for_each(|id| f(id, CellDependency::Value)),
             CompiledExprKind::Quantifier {
                 variable_id,
                 collection,
                 predicate,
                 ..
             } => {
-                collection.try_for_each_value_ref(f)?;
-                predicate.try_for_each_value_ref(&mut |id| {
+                collection.try_for_each_dependency(f)?;
+                predicate.try_for_each_dependency(&mut |id, dependency| {
                     if id == variable_id {
                         ControlFlow::Continue(())
                     } else {
-                        f(id)
+                        f(id, dependency)
                     }
                 })
             }
@@ -1288,7 +1326,7 @@ impl CompiledExpr {
             | CompiledExprKind::StructureInstanceCtor { .. }
             | CompiledExprKind::VariantCtor { .. }
             | CompiledExprKind::ResolveSelector { .. } => {
-                self.try_for_each_child(&mut |child| child.try_for_each_value_ref(f))
+                self.try_for_each_child(&mut |child| child.try_for_each_dependency(f))
             }
         }
     }
@@ -1885,17 +1923,17 @@ impl CompiledExpr {
     /// populated list of `ValueRef`s against the bound entity's value cells.
     ///
     /// Hash tag byte: `TAG_PURPOSE_REFLECTIVE_AGGREGATION` (= `[25]`).
-    /// Combines the tag, then the param_name and query_kind strings, so two
-    /// structurally-equal placeholders share a hash and any field difference
-    /// produces a distinct hash.
+    /// Combines the tag, then the param_name and the query kind's source
+    /// spelling, so two structurally-equal placeholders share a hash and any
+    /// field difference produces a distinct hash.
     pub fn purpose_reflective_aggregation(
         param_name: String,
-        query_kind: String,
+        query_kind: ReflectiveQueryKind,
         result_type: Type,
     ) -> Self {
         let content_hash = ContentHash::of(&[TAG_PURPOSE_REFLECTIVE_AGGREGATION])
             .combine(ContentHash::of_str(&param_name))
-            .combine(ContentHash::of_str(&query_kind));
+            .combine(ContentHash::of_str(query_kind.as_str()));
         CompiledExpr {
             kind: CompiledExprKind::PurposeReflectiveAggregation {
                 param_name,
@@ -1912,27 +1950,6 @@ mod tests {
     use super::*;
     use reify_core::hash::ContentHash;
     use reify_core::identity::ValueCellId;
-
-    fn make_conditional(
-        condition: CompiledExpr,
-        then_branch: CompiledExpr,
-        else_branch: CompiledExpr,
-        result_type: Type,
-    ) -> CompiledExpr {
-        let hash = ContentHash::of(&[TAG_CONDITIONAL])
-            .combine(condition.content_hash)
-            .combine(then_branch.content_hash)
-            .combine(else_branch.content_hash);
-        CompiledExpr {
-            kind: CompiledExprKind::Conditional {
-                condition: Box::new(condition),
-                then_branch: Box::new(then_branch),
-                else_branch: Box::new(else_branch),
-            },
-            result_type,
-            content_hash: hash,
-        }
-    }
 
     fn make_function_call(name: &str, args: Vec<CompiledExpr>, result_type: Type) -> CompiledExpr {
         let hash = ContentHash::of(name.as_bytes());
@@ -1996,7 +2013,7 @@ mod tests {
         let cond = CompiledExpr::literal(Value::Bool(true), Type::Bool);
         let then_br = CompiledExpr::literal(Value::Int(1), Type::Int);
         let else_br = CompiledExpr::literal(Value::Int(2), Type::Int);
-        let expr = make_conditional(cond, then_br, else_br, Type::Int);
+        let expr = CompiledExpr::conditional(cond, then_br, else_br, Type::Int);
         let mut count = 0;
         expr.walk(&mut |_| count += 1);
         assert_eq!(count, 4);
@@ -2268,7 +2285,7 @@ mod tests {
             Type::length(),
         );
         let else_br = CompiledExpr::binop(BinOp::Gt, d, two_mm, Type::Bool);
-        let expr = make_conditional(condition, then_br, else_br, Type::Bool);
+        let expr = CompiledExpr::conditional(condition, then_br, else_br, Type::Bool);
         let mut refs = Vec::new();
         expr.walk(&mut |node| {
             if let CompiledExprKind::ValueRef(vid) = &node.kind {
@@ -2438,7 +2455,7 @@ mod tests {
             Type::List(Box::new(Type::dimensionless_scalar())),
         );
         let cond_else = CompiledExpr::list_literal(vec![], Type::List(Box::new(Type::dimensionless_scalar())));
-        let mut tree = make_conditional(
+        let mut tree = CompiledExpr::conditional(
             CompiledExpr::literal(Value::Bool(true), Type::Bool),
             cond_then,
             cond_else,
@@ -2531,7 +2548,7 @@ mod tests {
     fn purpose_reflective_aggregation_constructs_expected_kind() {
         let expr = CompiledExpr::purpose_reflective_aggregation(
             "subject".to_string(),
-            "params".to_string(),
+            ReflectiveQueryKind::Params,
             Type::List(Box::new(Type::dimensionless_scalar())),
         );
 
@@ -2541,7 +2558,7 @@ mod tests {
                 query_kind,
             } => {
                 assert_eq!(param_name, "subject");
-                assert_eq!(query_kind, "params");
+                assert_eq!(*query_kind, ReflectiveQueryKind::Params);
             }
             other => panic!("expected PurposeReflectiveAggregation, got {other:?}"),
         }
@@ -2554,7 +2571,7 @@ mod tests {
     fn purpose_reflective_aggregation_walk_has_no_children() {
         let expr = CompiledExpr::purpose_reflective_aggregation(
             "subject".to_string(),
-            "params".to_string(),
+            ReflectiveQueryKind::Params,
             Type::List(Box::new(Type::dimensionless_scalar())),
         );
         let mut count = 0;
@@ -2568,7 +2585,7 @@ mod tests {
     fn purpose_reflective_aggregation_has_no_value_refs() {
         let expr = CompiledExpr::purpose_reflective_aggregation(
             "subject".to_string(),
-            "params".to_string(),
+            ReflectiveQueryKind::Params,
             Type::List(Box::new(Type::dimensionless_scalar())),
         );
         assert!(expr.collect_value_refs().is_empty());
@@ -2898,22 +2915,22 @@ mod tests {
     fn purpose_reflective_aggregation_content_hash_is_structural() {
         let a = CompiledExpr::purpose_reflective_aggregation(
             "subject".to_string(),
-            "params".to_string(),
+            ReflectiveQueryKind::Params,
             Type::List(Box::new(Type::dimensionless_scalar())),
         );
         let b = CompiledExpr::purpose_reflective_aggregation(
             "subject".to_string(),
-            "params".to_string(),
+            ReflectiveQueryKind::Params,
             Type::List(Box::new(Type::dimensionless_scalar())),
         );
         let different_kind = CompiledExpr::purpose_reflective_aggregation(
             "subject".to_string(),
-            "geometric_params".to_string(),
+            ReflectiveQueryKind::GeometricParams,
             Type::List(Box::new(Type::dimensionless_scalar())),
         );
         let different_param = CompiledExpr::purpose_reflective_aggregation(
             "other".to_string(),
-            "params".to_string(),
+            ReflectiveQueryKind::Params,
             Type::List(Box::new(Type::dimensionless_scalar())),
         );
 
@@ -3312,7 +3329,7 @@ mod tests {
     // The construction-site `span` must be excluded from `content_hash` —
     // mirrors the existing `type_id` exclusion (cache-key stability across
     // Engine restarts) and the value-level `@@source_span` overlay exclusion
-    // in `StructureInstanceData::source_span` (value.rs). This test fails to
+    // in `StructureInstanceData::source_span` (value/value_type.rs). This test fails to
     // COMPILE on base because `structure_instance_ctor` accepts no `span`
     // parameter and the variant has no `span` field. Fails until step-4.
     #[test]

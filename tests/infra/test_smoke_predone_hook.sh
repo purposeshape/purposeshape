@@ -102,7 +102,8 @@ make_hook_target_stub "reify-audit-predone-wrapper.sh"   # correct wrapper wirin
 # "the raw binary ran the fixtures" from "the wrapper ran the fixtures" by name
 # alone. Reproduces just enough of reify-audit's contract for assertions 4a/4b:
 #   4a (known-pass fixture) → exit 0 with a JSON array on stderr
-#   4b (known-fail fixture) → exit 1 (non-zero, and specifically NOT 125, since
+#   4b (known-fail fixture) → exit 1 with one typed High finding on stderr
+#                              (non-zero, and specifically NOT 125, since
 #                              125 is the smoke script's infrastructure-error
 #                              sentinel)
 make_raw_audit_stub() {
@@ -111,7 +112,7 @@ make_raw_audit_stub() {
 echo "$(basename "$0") $*" >> "${REIFY_TEST_CALLS_FILE:-/dev/null}"
 for _arg in "$@"; do
     if [ "$_arg" = "smoke-fail-99992" ]; then
-        echo '[{"severity":"High","pattern":"P1"}]' >&2
+        echo '[{"pattern":"P5PhantomDone","kind":"phantom-done","severity":"High","subject":{"task":"smoke-fail-99992"},"subject_key":"smoke-fail-99992","summary":"smoke known-fail","detail":"smoke known-fail","evidence":[]}]' >&2
         exit 1
     fi
 done

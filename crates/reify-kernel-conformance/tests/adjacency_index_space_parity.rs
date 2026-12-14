@@ -9,38 +9,37 @@
 //! kernels by their outward direction, read off the bounding boxes so the
 //! mapping does not depend on either kernel's `FaceNormal` sign convention.
 
-#![cfg(has_occt)]
-
 mod common;
 #[path = "../../reify-kernel-manifold/tests/support/query_wire.rs"]
 mod query_wire;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use reify_ir::{GeometryHandleId, GeometryKernel, GeometryQuery, QueryError, Value};
+use reify_ir::{GeometryHandleId, GeometryKernel, GeometryQuery, KernelFault, QueryError, Value};
 use reify_kernel_manifold::ManifoldKernel;
 
 /// A face's outward direction on an axis-aligned box: `(axis, ±1)`.
 type Outward = (usize, i8);
 
 /// Largest bbox extent along a face's normal axis that still reads as flat.
-/// OCCT's `BRepBndLib::Add` enlarges a face bbox by the shape tolerance
-/// (1e-7 m by default) and the Manifold faces are exactly flat, while the
-/// smallest extent a box face spans is 10 mm.
+/// OCCT's bounding box of a planar face is exact and the Manifold faces are
+/// exactly flat, while the smallest extent a box face spans is 10 mm.
 const FLAT_TOL: f64 = 1e-6;
 
-/// Per-component agreement of the two kernels' shared-edge bboxes: OCCT's
-/// tolerance enlargement (≤ 1e-7 m) plus the f32 rounding of the ingested
-/// mesh coordinates (≲ 1e-9 m at 15 mm).
+/// Per-component agreement of the two kernels' shared-edge bboxes: the f32
+/// rounding of the ingested mesh coordinates (≲ 1e-9 m at 15 mm), with margin
+/// for OCCT's bounding-box residual (≤ 1e-7 m, on B-spline geometry only).
 const EDGE_BBOX_TOL: f64 = 1e-6;
 
 const BOX_FACE_COUNT: usize = 6;
 
-/// One kernel's view of the box: its read-only query seam and the handles
-/// `extract_faces` / `extract_edges` returned, in their enumeration order.
+/// One kernel's view of the box: its read-only query seam, the handles
+/// `extract_faces` / `extract_edges` returned, in their enumeration order,
+/// and the failure class that kernel rejects an out-of-range index with.
 struct BoxView<'k> {
     kernel: &'static str,
     query: &'k dyn Fn(&GeometryQuery) -> Result<Value, QueryError>,
+    is_out_of_range_rejection: fn(&Result<Value, QueryError>) -> bool,
     body: GeometryHandleId,
     faces: Vec<GeometryHandleId>,
     edges: Vec<GeometryHandleId>,
@@ -203,6 +202,12 @@ fn with_box_on_both_kernels(check: impl FnOnce(&BoxView, &BoxView)) {
         &BoxView {
             kernel: "occt",
             query: &occt_query,
+            is_out_of_range_rejection: |reply| {
+                matches!(
+                    reply,
+                    Err(QueryError::Kernel(KernelFault::ContractViolation { .. }))
+                )
+            },
             body: occt_body,
             faces: occt_faces,
             edges: occt_edges,
@@ -210,6 +215,7 @@ fn with_box_on_both_kernels(check: impl FnOnce(&BoxView, &BoxView)) {
         &BoxView {
             kernel: "manifold",
             query: &manifold_query,
+            is_out_of_range_rejection: |reply| matches!(reply, Err(QueryError::QueryFailed(_))),
             body: manifold_body,
             faces: manifold_faces,
             edges: manifold_edges,
@@ -308,8 +314,9 @@ fn face_indices_past_the_face_enumeration_are_rejected_on_both_kernels() {
             ] {
                 let reply = (view.query)(&query);
                 assert!(
-                    matches!(reply, Err(QueryError::QueryFailed(_))),
-                    "[{}] query({query:?}) must fail with QueryFailed; got {reply:?}",
+                    (view.is_out_of_range_rejection)(&reply),
+                    "[{}] query({query:?}) must be rejected in that kernel's own failure \
+                     class; got {reply:?}",
                     view.kernel,
                 );
             }

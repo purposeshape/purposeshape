@@ -5,8 +5,10 @@
 #![allow(clippy::mutable_key_type)]
 
 mod analysis;
+mod argument_origin;
 mod branch_signature;
 mod calculus;
+mod call_sites;
 mod complex;
 mod ctor_member_order;
 mod datum_projection;
@@ -18,7 +20,9 @@ mod dual_seeds;
 mod field_reductions;
 pub mod interp;
 pub mod kleene;
+mod making;
 mod non_differentiable;
+mod opening;
 mod option_recovery;
 mod reader;
 mod realized;
@@ -35,16 +39,20 @@ mod upstream_values_hash;
 // #6675, μ #6680, λ #6679) cannot drift into using both for the same type.
 // Same reasoning, and the same shape, as `reify_constraints`' private
 // `dual_jacobian`.
+pub use argument_origin::ArgumentOrigin;
 pub use branch_signature::{
     BranchChoice, BranchEntry, BranchRecord, CALLEE_MARKER, DEPENDENT_MARKER,
     RESERVED_PATH_SEGMENTS, KinkKind, KinkSite, ReductionKind, first_divergence,
 };
+pub use call_sites::{MadeAt, call_chains};
 pub use dual::{DualValue, Tangent};
 pub use dual_env::DualEnv;
 pub use dual_eval::{eval_dual, eval_dual_with_env, jacobian_row, jacobian_row_with_env};
 pub use dual_seeds::Seeds;
 pub use non_differentiable::NonDifferentiable;
-pub use reader::{CellRead, PendingReader};
+pub use reader::{
+    CellRead, MadeArgument, MakeRequest, OpenRequest, PendingReader, UncalledFunction,
+};
 pub use realized::{RealizedAnswer, RealizedQueries};
 pub use upstream_values_hash::realization_upstream_values_hash;
 
@@ -54,9 +62,12 @@ use std::sync::Arc;
 
 use reify_ast::QuantifierKind;
 use reify_core::{Diagnostic, DiagnosticCode, DimensionVector, FIELD_ENTITY_PREFIX, Rational, SourceSpan, Type, ValueCellId};
-use reify_core::overload::{slot_matches_head_tier, slot_matches_wildcard_tier};
+use reify_core::overload::{
+    slot_matches_exact_tier, slot_matches_head_tier, slot_matches_wildcard_tier,
+};
 use reify_core::scalar_tolerance::scalars_equal;
-use reify_ir::realized_query::{DatumMember, RealizedQueryKind, SelectorCoercion};
+use reify_ir::datum_projection::{FeatureDatumMember, ReceiverKind};
+use reify_ir::realized_query::{RealizedQueryKind, SelectorCoercion};
 use reify_ir::{BinOp, CompiledExpr, CompiledExprKind, CompiledFunction, CompiledPattern, CtorGeometryLet, DeterminacyPredicateKind, DeterminacyState, FieldSourceKind, InterpolationKind, PersistentMap, SampledField, SampledGridKind, SelectorKind, StructureInstanceData, StructureTypeId, UnOp, UndefCause, Value, ValueMap, quaternion_is_finite};
 
 use ctor_member_order::{CtorMember, ctor_member_order};
@@ -64,8 +75,14 @@ use datum_projection::{datum_vec3, eval_datum_projection, eval_self_datum_projec
 use reader::{CellReader, RoundReader};
 use scope_chain::{Frame, ScopeChain};
 
-/// Maximum recursion depth for user-defined function calls.
-const MAX_RECURSION_DEPTH: u32 = 256;
+/// Maximum evaluation nesting depth. Every child [`EvalContext`] frame adds one
+/// level, whichever evaluator opens it. For example: a lambda body, a user-function
+/// body or let-binding, a variant-bind arm, a constructor member initialiser, a
+/// `forall`/`exists` predicate evaluation, and the corresponding frames of the dual
+/// (automatic-differentiation) evaluator. A user-function call or lambda
+/// application made at this depth evaluates to `Value::Undef` instead of
+/// descending further.
+pub const MAX_RECURSION_DEPTH: u32 = 256;
 
 /// Narrow callback for point-in-region containment used by
 /// `sample(restrict(field, region), point)`.
@@ -200,25 +217,6 @@ impl<'a> EvalContext<'a> {
             values,
             functions: &[],
             recursion_depth: 0,
-            meta: None,
-            determinacy: None,
-            diagnostics: None,
-            undef_causes: None,
-            containment: None,
-            compute_dispatch: None,
-            symbolic_selector_ctor: None,
-            realized: None,
-            scope: ScopeChain::over(values),
-        }
-    }
-
-    /// Create a simple context with an explicit recursion depth — **test-only**.
-    #[doc(hidden)]
-    pub fn _test_at_depth(values: &'a ValueMap, depth: u32) -> Self {
-        Self {
-            values,
-            functions: &[],
-            recursion_depth: depth,
             meta: None,
             determinacy: None,
             diagnostics: None,
@@ -716,7 +714,7 @@ pub fn eval_expr(expr: &CompiledExpr, ctx: &EvalContext) -> Value {
                 // `eval_flat_map_dispatch` (`#[inline(never)]`) so its loop
                 // locals stay off this recursive frame.
                 "flat_map" if evaluated_args.len() == 2 => {
-                    eval_flat_map_dispatch(&evaluated_args, ctx)
+                    making::at_built_in_site(expr, &evaluated_args, ctx, eval_flat_map_dispatch)
                 }
                 // worst_case(mcr, lambda): dispatched here (not in
                 // `reify_stdlib::eval_builtin` → `eval_fea`) because applying
@@ -744,7 +742,7 @@ pub fn eval_expr(expr: &CompiledExpr, ctx: &EvalContext) -> Value {
                 // `eval_worst_case_dispatch` for the full dispatch contract
                 // and silent-Undef discipline.
                 "worst_case" if evaluated_args.len() == 2 => {
-                    eval_worst_case_dispatch(&evaluated_args, ctx)
+                    making::at_built_in_site(expr, &evaluated_args, ctx, eval_worst_case_dispatch)
                 }
                 // generate(n, |i| expr): free-function list combinator (task 3994,
                 // structural-query ζ). Dispatched here — not in
@@ -753,7 +751,7 @@ pub fn eval_expr(expr: &CompiledExpr, ctx: &EvalContext) -> Value {
                 // above. Body extracted into `eval_generate_dispatch`
                 // (`#[inline(never)]`) to keep this recursive frame small.
                 "generate" if evaluated_args.len() == 2 => {
-                    eval_generate_dispatch(&evaluated_args, ctx)
+                    making::at_built_in_site(expr, &evaluated_args, ctx, eval_generate_dispatch)
                 }
                 _ => {
                     // Composed-field call dispatch: a name in a composed lambda
@@ -969,7 +967,7 @@ pub fn eval_expr(expr: &CompiledExpr, ctx: &EvalContext) -> Value {
             // `std.option_recovery` is ever threaded into eval, gate on that
             // resolved binding here instead of the bare name.
             if function_name == "map_or" && args.len() == 3 {
-                return eval_map_or(args, ctx);
+                return eval_map_or(expr, args, ctx);
             }
             // map_err: ctx-aware Result arrow-type combinator (task
             // result-fallback Layer-B γ #4037), mirroring map_or above. Must
@@ -988,9 +986,9 @@ pub fn eval_expr(expr: &CompiledExpr, ctx: &EvalContext) -> Value {
             // threaded into eval, gate on that resolved binding here instead
             // of the bare name.
             if function_name == "map_err" && args.len() == 2 {
-                return eval_map_err(args, ctx);
+                return eval_map_err(expr, args, ctx);
             }
-            eval_user_function_call(function_name, args, ctx)
+            eval_user_function_call(expr, function_name, args, ctx)
         }
 
         CompiledExprKind::Lambda {
@@ -1041,7 +1039,9 @@ pub fn eval_expr(expr: &CompiledExpr, ctx: &EvalContext) -> Value {
             Value::Map(map)
         }
 
-        CompiledExprKind::IndexAccess { object, index } => eval_index_access(object, index, ctx),
+        CompiledExprKind::IndexAccess { object, index } => {
+            eval_index_access(expr, object, index, ctx)
+        }
 
         CompiledExprKind::MethodCall {
             object,
@@ -1203,7 +1203,7 @@ pub fn eval_expr(expr: &CompiledExpr, ctx: &EvalContext) -> Value {
             collection,
             predicate,
             ..
-        } => eval_quantifier(*kind, variable_id, collection, predicate, ctx),
+        } => eval_quantifier(expr, *kind, variable_id, collection, predicate, ctx),
 
         // Ad-hoc selector evaluation: @point(x,y,z) is handled here in the
         // pure-expression evaluator (no kernel required). @face("name") and
@@ -1242,6 +1242,11 @@ pub fn eval_expr(expr: &CompiledExpr, ctx: &EvalContext) -> Value {
         // identity is (name, version) per esc-3540-177 RULING 2+3).
         // Ordered args first, then the uncovered defaults, the geometry lets
         // and the lets in dependency order; see `eval_structure_instance_ctor`.
+        // Under the new engine's reader the call asks its store to make the
+        // instance instead (`making`).
+        CompiledExprKind::StructureInstanceCtor { .. } if ctx.reads_every_operand() => {
+            making::make_instance(expr, ctx)
+        }
         CompiledExprKind::StructureInstanceCtor {
             type_id,
             type_name,
@@ -1312,6 +1317,7 @@ pub fn eval_expr_or_pending(
     reader: &dyn PendingReader,
 ) -> Evaluated {
     let round = RoundReader::new(reader);
+    round.chain.enter_tree(expr);
     let value = eval_expr(expr, &ctx.reading_from(&round));
     if round.not_here_yet_count() == 0 {
         Evaluated::Value(value)
@@ -1540,14 +1546,10 @@ fn probe_feature_datum(
     mark: PendingMark,
     ctx: &EvalContext,
 ) -> Option<Value> {
-    if ctx.pending_since(mark) {
+    if ReceiverKind::of_value(obj) != Some(ReceiverKind::Feature) || ctx.pending_since(mark) {
         return None;
     }
-    let member = DatumMember::from_method(method)?;
-    if !matches!(obj, Value::GeometryHandle { .. } | Value::Selector(_)) {
-        return None;
-    }
-    let kind = RealizedQueryKind::FeatureDatum(member);
+    let kind = RealizedQueryKind::FeatureDatum(FeatureDatumMember::from_name(method)?);
     Some(ask_realized_world(&kind, std::slice::from_ref(obj), ctx))
 }
 
@@ -1639,8 +1641,16 @@ fn coerce_selector_in_world(
 /// `CompiledExpr::index_access` in `reify-compiler/src/expr.rs`.
 ///
 /// An index into a `Value::Selector` asks the realized world for that element.
+/// A member of a structure value that the value does not carry as a field is
+/// read by opening the value at `node` where `node` is a member read
+/// (`opening`), unless the object read a cell not here yet.
 #[inline(never)]
-fn eval_index_access(object: &CompiledExpr, index: &CompiledExpr, ctx: &EvalContext) -> Value {
+fn eval_index_access(
+    node: &CompiledExpr,
+    object: &CompiledExpr,
+    index: &CompiledExpr,
+    ctx: &EvalContext,
+) -> Value {
     let mark = ctx.pending_mark();
     let obj = eval_expr(object, ctx);
     let idx = eval_expr(index, ctx);
@@ -1663,9 +1673,11 @@ fn eval_index_access(object: &CompiledExpr, index: &CompiledExpr, ctx: &EvalCont
             items.get(i).cloned().unwrap_or(Value::Undef)
         }
         (Value::Map(entries), key) => entries.get(key).cloned().unwrap_or(Value::Undef),
-        (Value::StructureInstance(data), Value::String(k)) => {
-            data.fields.get(k).cloned().unwrap_or(Value::Undef)
-        }
+        (Value::StructureInstance(data), Value::String(k)) => match data.fields.get(k) {
+            Some(field) => field.clone(),
+            None if !ctx.pending_since(mark) => opening::open_member(node, &obj, k, ctx),
+            None => Value::Undef,
+        },
         _ => Value::Undef,
     }
 }
@@ -1770,9 +1782,10 @@ fn eval_ad_hoc_selector(
 /// - For a *generic* candidate a type-param-carrying param acts as a **wildcard**
 ///   (matches any arg type) — eval is type-erased (INV-2), so the concrete arg
 ///   binds the param positionally with no runtime type check.
-/// - **Exact-match-wins tie-break:** if any candidate matches ALL params by exact
-///   equality, generic wildcard matches are discarded first, so a concrete
-///   overload still beats a generic one (mirrors resolve_function_overload).
+/// - **Exact-match-wins tie-break:** if any candidate passes
+///   [`slot_matches_exact_tier`] at ALL params, generic wildcard matches are
+///   discarded first, so a concrete overload still beats a generic one
+///   (mirrors resolve_function_overload).
 ///
 /// # Three tie-break tiers
 ///
@@ -1780,13 +1793,14 @@ fn eval_ad_hoc_selector(
 /// their normative home (#5689) — this function and compile-side
 /// `resolve_function_overload` call the SAME
 /// [`slot_matches_wildcard_tier`] / [`slot_matches_head_tier`], so the two
-/// cannot disagree about whether a param slot accepts an arg. See that
+/// cannot disagree about whether a param slot accepts an arg; tier 1 is the
+/// shared [`slot_matches_exact_tier`] too. See that
 /// module's doc for the disjunct lists, their `is_generic` gating and the
 /// caller contract; do not restate them here.
 ///
 /// What is EVAL-SIDE policy, and therefore lives here:
 ///
-/// 1. **exact** — every param equal to its arg's `result_type`.
+/// 1. **exact** — every param slot passes [`slot_matches_exact_tier`].
 /// 2. **head-narrowed** — among the wildcard-eligible candidates of tier 3,
 ///    those that also pass [`slot_matches_head_tier`].
 /// 3. **wildcard** — those that pass [`slot_matches_wildcard_tier`].
@@ -1838,7 +1852,15 @@ pub fn find_matching_compiled_function<'a>(
     args: &[CompiledExpr],
 ) -> Option<&'a CompiledFunction> {
     let arity_match = |f: &&CompiledFunction| f.name == name && f.params.len() == args.len();
-    let exact = |((_, param_ty), arg): (&(String, Type), &CompiledExpr)| *param_ty == arg.result_type;
+    let exact = |f: &CompiledFunction| {
+        let is_generic = !f.type_params.is_empty();
+        f.params
+            .iter()
+            .zip(args.iter())
+            .all(|((_, param_ty), arg)| {
+                slot_matches_exact_tier(param_ty, &arg.result_type, is_generic)
+            })
+    };
 
     // Tier 3's predicate — the SAME function compile-side
     // `resolve_function_overload` applies. Disjuncts and their `is_generic`
@@ -1906,7 +1928,7 @@ pub fn find_matching_compiled_function<'a>(
     let mut first_wildcard = None;
     for f in fns.iter().filter(arity_match) {
         // Tier 1 wins wherever it appears in table order.
-        if f.params.iter().zip(args.iter()).all(exact) {
+        if exact(f) {
             return Some(f);
         }
         if first_head.is_none() && wildcard(&f) {
@@ -1939,11 +1961,9 @@ fn eval_compiled_function_with_values(
         scope.insert(ValueCellId::new(&func.name, param_name), arg_val.clone());
     }
     for (binding_name, binding_expr) in &func.body.let_bindings {
-        let val = {
-            let frame = ctx.scope.sealed_frame(&scope);
-            eval_expr(binding_expr, &ctx.with_frame(&frame))
-        };
-        scope.insert(ValueCellId::new(&func.name, binding_name), val);
+        let local = ValueCellId::new(&func.name, binding_name);
+        let val = making::function_local(&local, binding_expr, &scope, ctx);
+        scope.insert(local, val);
     }
     let frame = ctx.scope.sealed_frame(&scope);
     eval_expr(&func.body.result_expr, &ctx.with_frame(&frame))
@@ -1954,11 +1974,22 @@ fn eval_compiled_function_with_values(
 /// A function is not entered with a pending argument. Under the old engine's
 /// reader it is not entered with an undefined one either; under a reader that
 /// may answer "not here yet" it is (decision D10(d)), though an `@optimized`
-/// function is dispatched only when every argument is defined.
-fn eval_user_function_call(function_name: &str, args: &[CompiledExpr], ctx: &EvalContext) -> Value {
+/// function is dispatched only when every argument is defined. There the
+/// body is evaluated inside the call's site, each parameter keeping its
+/// argument's origin (`making::in_function_body`).
+fn eval_user_function_call(
+    call: &CompiledExpr,
+    function_name: &str,
+    args: &[CompiledExpr],
+    ctx: &EvalContext,
+) -> Value {
     // Evaluate arguments
     let mark = ctx.pending_mark();
-    let evaluated_args: Vec<Value> = args.iter().map(|a| eval_expr(a, ctx)).collect();
+    let evaluated_args: Vec<Value> = if ctx.reads_every_operand() {
+        making::evaluate_arguments(args, ctx)
+    } else {
+        args.iter().map(|a| eval_expr(a, ctx)).collect()
+    };
     if ctx.pending_since(mark) {
         return Value::Undef;
     }
@@ -1981,7 +2012,7 @@ fn eval_user_function_call(function_name: &str, args: &[CompiledExpr], ctx: &Eva
     // these result_types selects the same overload the compiler chose.
     let func = match find_matching_compiled_function(ctx.functions, function_name, args) {
         Some(f) => f,
-        None => return Value::Undef, // no matching function
+        None => return making::function_not_called(function_name, ctx),
     };
 
     // `@optimized` compute-dispatch hook (task #4880). See
@@ -1995,6 +2026,9 @@ fn eval_user_function_call(function_name: &str, args: &[CompiledExpr], ctx: &Eva
     }
 
     // Delegate scope-building and body evaluation to the shared helper.
+    if ctx.reads_every_operand() {
+        return making::in_function_body(call, func, &evaluated_args, ctx);
+    }
     eval_compiled_function_with_values(func, &evaluated_args, ctx)
 }
 
@@ -2154,6 +2188,7 @@ fn eval_variant_bind_arm(
 /// for every element, so one round asks for every cell, and the outcome is
 /// the same.
 fn eval_quantifier(
+    quantifier: &CompiledExpr,
     kind: QuantifierKind,
     variable_id: &ValueCellId,
     collection: &CompiledExpr,
@@ -2218,13 +2253,19 @@ fn eval_quantifier(
         _ => return Value::Undef, // not a collection
     };
 
+    // A make in the predicate is named by the quantifier's site and the
+    // element's index (`making`).
+    making::enter_iteration(quantifier, std::slice::from_ref(&coll_val), ctx);
     let mut fold = QuantifierFold::new(kind);
-    for elem in &elements {
+    for (index, elem) in elements.iter().enumerate() {
+        making::enter_element(index, ctx);
         let pred_val = eval_pred_for_value_elem(elem, variable_id, predicate, ctx);
+        making::leave(ctx);
         if fold.take(pred_val) && !ctx.reads_every_operand() {
             break;
         }
     }
+    making::leave(ctx);
     fold.outcome()
 }
 
@@ -2396,9 +2437,10 @@ fn interp_render(value: &Value) -> String {
 /// mass, ISO tolerancing, the orientation builtins (`orient_exp`'s
 /// rotation-vector dimension gate, #6080, and a non-Direction at
 /// `orient_axis_angle` / `orient_look_at` / `orient_basis`'s Direction
-/// positions), the `dir` direction constructor (`direction_diagnose`), and the
-/// joint LENGTH positions (`joints_diagnose`) — for a builtin call whose
-/// `result` is `Value::Undef`.
+/// positions), a non-Direction `dir` at `rotation_about` / `c2_about`
+/// (`axis_line_rotation_diagnose`), the `dir` direction constructor
+/// (`direction_diagnose`), and the joint LENGTH positions (`joints_diagnose`) —
+/// for a builtin call whose `result` is `Value::Undef`.
 ///
 /// Extracted from `eval_expr`'s `FunctionCall` arm — and marked
 /// `#[inline(never)]` — for the same stack-frame-shrinking reason as
@@ -2412,7 +2454,8 @@ fn interp_render(value: &Value) -> String {
 /// The classifiers' name families (stackup math builtins / `"linear_combine"` /
 /// the geometry-builtin family (`geometry_diagnose`) / dynamics /
 /// `"iso_it_tolerance"` / `"orient_exp"`, `"orient_axis_angle"`,
-/// `"orient_look_at"`, `"orient_basis"` / `"dir"` / `"transform_at"`,
+/// `"orient_look_at"`, `"orient_basis"` / `"rotation_about"`, `"c2_about"` /
+/// `"dir"` / `"transform_at"`,
 /// `"couple"`, `"screw"`, `"rack_and_pinion"`) are disjoint, so at most
 /// one classifier returns `Some` for any single `Undef`; each returns `None`
 /// for every other name or for valid input, making this a cheap no-op for
@@ -2454,6 +2497,9 @@ fn emit_undef_builtin_diagnostics(name: &str, args: &[Value], result: &Value, ct
         // orient_look_at / orient_basis's Direction positions at eval ->
         // ArgTypeMismatch.
         reify_stdlib::orientation_diagnose(name, args),
+        // A non-Direction `dir` that reaches rotation_about / c2_about at eval
+        // -> ArgTypeMismatch, worded as orient_axis_angle's.
+        reify_stdlib::axis_line_rotation_diagnose(name, args),
         // `dir`: dimensioned component -> DimensionedArgRejected; zero or
         // non-finite vector -> E_DegenerateDirection.
         reify_stdlib::direction_diagnose(name, args),
@@ -3515,9 +3561,11 @@ fn construct_field_op_recording_failure(
 /// not.  This mirrors Rust's own `Option::map_or` laziness. Under a reader that
 /// may answer "not here yet" every argument is evaluated up front instead (see
 /// [`CombinatorArg`]), and a pending one makes the call pending with `f` unapplied.
+/// `f` is applied at `call`'s site, outside which the arguments are evaluated
+/// (`making::apply_at_site`).
 ///
 /// Precondition: `args.len() == 3` (guaranteed by the caller's arity gate).
-fn eval_map_or(args: &[CompiledExpr], ctx: &EvalContext) -> Value {
+fn eval_map_or(call: &CompiledExpr, args: &[CompiledExpr], ctx: &EvalContext) -> Value {
     let mark = ctx.pending_mark();
     let subject = eval_expr(&args[0], ctx);
     let dflt = CombinatorArg::of(&args[1], ctx);
@@ -3527,7 +3575,9 @@ fn eval_map_or(args: &[CompiledExpr], ctx: &EvalContext) -> Value {
     }
     match subject {
         // some(x) -> f(x)
-        Value::Option(Some(inner)) => apply_lambda(&f.into_value(ctx), &[*inner], ctx),
+        Value::Option(Some(inner)) => {
+            making::apply_at_site(call, &f.into_value(ctx), &[*inner], ctx)
+        }
         // none -> dflt
         Value::Option(None) => dflt.into_value(ctx),
         // undef subject (Kleene INV-2) -> Undef
@@ -3582,10 +3632,11 @@ fn eval_map_or(args: &[CompiledExpr], ctx: &EvalContext) -> Value {
 /// mirroring `eval_map_or`'s laziness convention (the Ok-case never evaluates
 /// `f`, so a failing/side-effecting `f` expression never runs when unneeded).
 /// Under a reader that may answer "not here yet" `f` is evaluated up front, as
-/// in `eval_map_or`, and applied only to an `Err` payload.
+/// in `eval_map_or`, and applied only to an `Err` payload, at `call`'s site
+/// (`making::apply_at_site`).
 ///
 /// Precondition: `args.len() == 2` (guaranteed by the caller's arity gate).
-fn eval_map_err(args: &[CompiledExpr], ctx: &EvalContext) -> Value {
+fn eval_map_err(call: &CompiledExpr, args: &[CompiledExpr], ctx: &EvalContext) -> Value {
     let mark = ctx.pending_mark();
     let subject = eval_expr(&args[0], ctx);
     let f = CombinatorArg::of(&args[1], ctx);
@@ -3624,7 +3675,7 @@ fn eval_map_err(args: &[CompiledExpr], ctx: &EvalContext) -> Value {
                 .find(|(field, _)| field == "error")
                 .map(|(_, v)| v.clone())
                 .unwrap_or(Value::Undef);
-            let mapped = apply_lambda(&f, &[error_val], ctx);
+            let mapped = making::apply_at_site(call, &f, &[error_val], ctx);
             // Fresh single-field payload, mirroring `eval_ok_or`'s Err
             // construction — the `Err { error: E }` shape only ever carries
             // that one field, so there is no other-fields case to preserve.
@@ -3671,7 +3722,7 @@ impl<'e> CombinatorArg<'e> {
 /// Returns Undef if:
 /// - The value is not a Lambda
 /// - Argument count doesn't match param count
-/// - Recursion depth has reached MAX_RECURSION_DEPTH
+/// - Recursion depth has reached [`MAX_RECURSION_DEPTH`]
 pub fn apply_lambda(lambda: &Value, args: &[Value], ctx: &EvalContext) -> Value {
     match lambda {
         Value::Lambda {
@@ -3694,6 +3745,9 @@ pub fn apply_lambda(lambda: &Value, args: &[Value], ctx: &EvalContext) -> Value 
             }
 
             let frame = ctx.scope.sealed_frame(&eval_map);
+            if ctx.reads_every_operand() {
+                return making::in_lambda_body(body, &ctx.with_frame(&frame));
+            }
             eval_expr(body, &ctx.with_frame(&frame))
         }
         _ => Value::Undef,
@@ -3985,10 +4039,10 @@ fn as_printed_zone_params(params: &Value) -> Option<reify_fdm::ZoneProcessParams
 /// syntax (GR-040), so the compiler never emits an argument-bearing `MethodCall`,
 /// and the `eval_expr` site refuses one before calling this.
 fn eval_method_call(obj: &Value, method: &str, result_type: &Type) -> Value {
-    // Datum-projection member access (task 4382 β): `axis.dir`, `plane.normal`,
-    // `frame.x/.y/.z`, `frame.origin`, `frame.xy_plane/.yz_plane/.zx_plane`,
-    // `direction.x/.y/.z`. (`self.<datum>` is answered before its receiver is
-    // evaluated, by `eval_self_datum_projection` in `eval_expr`.)
+    // Datum-projection member access (task 4382 β): the Value-bound rows of
+    // the table in `reify_ir::datum_projection`. (`self.<datum>` is answered
+    // before its receiver is evaluated, by `eval_self_datum_projection` in
+    // `eval_expr`.)
     // Dispatched ONLY for datum receivers, so the collection/tensor arms below
     // (including the `"x"|"y"|"z"` Tensor arm) are unaffected for everything
     // else: a non-datum receiver yields `None` here and falls through.
@@ -7672,15 +7726,18 @@ mod tests {
         //   * after  task #10641: overflows at 2048 KiB, passes at 2304 KiB (in 64 KiB
         //     steps: overflows at 2176 KiB, passes at 2240 KiB; the tree before it,
         //     on the same toolchain, overflows at 2240 KiB and passes at 2304 KiB)
+        //   * task #10651, on its base and after it alike: overflows at 2368 KiB,
+        //     passes at 2432 KiB (64 KiB steps); the tasks between #10641 and it
+        //     had moved the requirement, and #10651's making call-outs keep it
         // i.e. adding `EvalContext::compute_dispatch` cost ~256 KiB across the chain
         // (< 1 KiB per level) and pushed the requirement just past the 2 MiB that Rust's
         // test harness gives a SPAWNED test thread — which is why this wrapper exists at
         // all, and why the figure quoted in those doc comments is now 3 MiB rather than
         // the platform default it used to name.
         //
-        // 3 MiB = ~33% over the measured 2.25 MiB requirement: enough that ordinary
-        // codegen drift does not redden the gate, tight enough that a further ~750 KiB
-        // (~3 KiB/level) regression does. If a toolchain bump reddens this, RE-MEASURE by
+        // 3 MiB = ~26% over the measured 2.375 MiB requirement: enough that ordinary
+        // codegen drift does not redden the gate, tight enough that a further ~640 KiB
+        // (~2.5 KiB/level) regression does. If a toolchain bump reddens this, RE-MEASURE by
         // bisecting the constant and move the figure here and in those comments
         // deliberately — do not just raise it.
         let handle = std::thread::Builder::new()

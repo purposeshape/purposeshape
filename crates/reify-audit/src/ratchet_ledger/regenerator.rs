@@ -84,11 +84,9 @@ impl<R: Ord + Clone, E: fmt::Display> Regenerator<R, E> {
             Ok(tracked) => tracked,
             Err(refused) => return refused,
         };
-        // A ratchet lane is structural: the task DB and jcodemunch are never
-        // read, but `AuditContext` requires both seams.
-        let conn = rusqlite::Connection::open_in_memory()
-            .expect("in-memory sqlite connection for AuditContext placeholder");
-        let ctx = AuditContext::new(args.project_root.clone(), &conn, &git, &NoopJCodemunchOps);
+        // A ratchet lane is structural: jcodemunch is never read, but
+        // `AuditContext` requires the seam.
+        let ctx = AuditContext::new(args.project_root.clone(), &git, &NoopJCodemunchOps);
 
         let ledger = match (self.derive)(&ctx, &tracked) {
             Ok(ledger) => ledger,

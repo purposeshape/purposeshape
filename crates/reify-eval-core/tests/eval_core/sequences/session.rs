@@ -7,10 +7,18 @@
 //! on a snapshot, and a fresh core asked for the same paths in another
 //! order answers the same (the order check). The core runs in the debug
 //! mode, and a final answer it re-derives otherwise from its snapshot's
-//! index fails the run (check 3). What the run reached is counted, so a
-//! test can show it is not vacuous.
+//! index fails the run (check 3), as does a claim of determinism its re-run
+//! finds false (contract 5.6). A request whose demand is replaced is
+//! owed an answer at each path it then demands, and is told nothing more
+//! at a path it dropped; a path dropped and demanded again is told, and
+//! checked, again. A warm result, a warm node's or a warm-started
+//! solve's, depends on what was there last time (contract 5.7), so the
+//! session hands each snapshot's reference the warm answers the core told
+//! there before comparing (`warm_told`). What the run reached is counted,
+//! so a test can show it is not vacuous.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::num::NonZeroU64;
 
 use reify_eval_core::{
     Answer, Budget, Core, Demand, Erased, Event, Failure, Kind, Link, Path, Ref, Request,
@@ -19,11 +27,14 @@ use reify_eval_core::{
 
 use super::case::{Case, HostEvent, Then};
 use super::charge::charged;
-use super::design::{Inputs, Key, ModelPath, ModelRef, ToyKind, Val, to_core};
+use super::design::{Claim, Inputs, Key, ModelPath, ModelRef, ToyKind, Val, to_core};
+use super::dropped_shapes;
+use super::edited_trials;
 use super::expected::{Expect, Expected, Out};
 use super::flag_shapes;
 use super::fresh::{Answered, FreshMismatch, Order, fresh_check};
-use super::inherited_shapes::{self, Side};
+use super::inherited_shapes::{self, Side, changed_keys, places_reached};
+use super::limit_shapes;
 use super::mismatch::{Mismatch, SeenRederived};
 use super::nested_shapes;
 use super::reach::{Reach, Shape};
@@ -32,8 +43,11 @@ use super::seen::Seen;
 use super::trials_rested_on::{
     Member, RestedOn, SolveAt, at_sibling_instances, before_view, declared_otherwise, edit_shapes,
 };
+use super::unfinished_shapes::{self, LiveThere};
+use super::warm_told::{Reverted, WarmTold, warm_reads};
 use crate::probe::{Log, Probe};
 use crate::toy;
+use crate::warm;
 
 /// What the cell at `cell` reads at `at`, the ref it is blocked by: one of
 /// its bindings, or the element "from"/[i] its "pick" reads i for.
@@ -129,6 +143,15 @@ fn trial_shapes(reference: &Reference, solve: &ModelPath) -> BTreeSet<Shape> {
     reached
 }
 
+/// Whether the node at `place` is a shape in its non-deterministic mode
+/// with a value, as `reference` answers it.
+fn is_nondeterministic_shape_value(reference: &mut Reference, place: &ModelPath) -> bool {
+    reference.answer(place).is_ok_and(|answer| {
+        answer.node == Some(ToyKind::Shape(Claim::NotDeterministic))
+            && matches!(answer.outcome, Expect::Value(_))
+    })
+}
+
 /// Whether `read` is the failure of a limit setting.
 fn is_limit_failure(read: &Expect) -> bool {
     matches!(
@@ -137,46 +160,60 @@ fn is_limit_failure(read: &Expect) -> bool {
     )
 }
 
-/// A core with every honest toy kind and the toy kernel, built on
-/// `store`, in the debug mode: every final answer it tells is re-derived
-/// from its snapshot's index (check 3).
-pub fn toy_core(store: Store) -> Core {
-    core_with_probe::<Probe>(store)
+/// A core with every honest toy kind, the warm kinds and a toy kernel in
+/// `world`, built on `store`, in the debug mode: every final answer it
+/// tells is re-derived from its snapshot's index (check 3), and every body
+/// that claims its result deterministic is run again to check the claim.
+pub fn toy_core(store: Store, world: &toy::World) -> Core {
+    core_with_probe::<Probe>(store, world)
 }
 
 /// `toy_core` with `P` registered in the probe's place, so that a core
 /// built with another probe differs from it in that one kind.
-pub fn core_with_probe<P: Kind<Out = Log>>(store: Store) -> Core {
-    toy::ungated(
+pub fn core_with_probe<P: Kind<Out = Log>>(store: Store, world: &toy::World) -> Core {
+    toy::ungated_in(
         toy::with_every_kind()
             .kind::<P>()
-            .expect("the probe's id is not a toy kind's")
-            .debug_mode()
+            .and_then(|builder| builder.kind::<warm::Warm>())
+            .and_then(|builder| builder.kind::<warm::WarmSolve>())
+            .expect("the probe's and the warm kinds' ids are not a toy kind's")
+            .rerun_claims(NonZeroU64::MIN)
             .on_store(store),
         &toy::Watch::default(),
+        world,
     )
 }
+
+/// How a check builds a core: on a store, with any resource that holds
+/// what a result names in a world.
+pub type MakeCore = dyn Fn(Store, &toy::World) -> Core;
 
 /// Which check asked a fresh core.
 #[derive(Clone, Copy)]
 enum FreshCheck {
     /// Check 2: on the session core's selection, in the session's order.
     Selection,
-    /// The order check: on an empty store, latest first.
+    /// The order check: on the session core's results of the warm kinds,
+    /// latest first.
     Order,
 }
 
-/// Runs `case` on a core `make_core` builds on an empty store, checking
-/// after every host event; then check 2 and the order check, each on a
-/// core `make_core` builds on the store that check names.
-pub fn check(case: &Case, make_core: &dyn Fn(Store) -> Core) -> Result<Reach, Mismatch> {
-    let mut session = Session::new(case, make_core(Store::default()));
+/// Runs `case` on a core `make_core` builds on an empty store in a world
+/// of its own, checking after every host event; then check 2 and the
+/// order check, each on a core `make_core` builds on the store that check
+/// names. Check 2's core is in the session's world, so a result it is
+/// handed that holds a thing inside a resource (a box on the toy kernel)
+/// names a thing its own resource reaches (`Core::selected_store`); the
+/// order check's is in a world of its own.
+pub fn check(case: &Case, make_core: &MakeCore) -> Result<Reach, Mismatch> {
+    let world = toy::World::default();
+    let mut session = Session::new(case, make_core(Store::default(), &world));
     for (at, event) in case.events.iter().enumerate() {
         session.host_event(at, event)?;
     }
     session.finish(case.events.len())?;
-    session.fresh_check(FreshCheck::Selection, make_core)?;
-    session.fresh_check(FreshCheck::Order, make_core)?;
+    session.fresh_check(FreshCheck::Selection, make_core, &world)?;
+    session.fresh_check(FreshCheck::Order, make_core, &toy::World::default())?;
     Ok(session.reach)
 }
 
@@ -192,32 +229,64 @@ struct Opened {
     budget: Option<u64>,
     /// Whether it was the first request opened on its core snapshot.
     first_on_snapshot: bool,
-    /// How many Solve bodies the core had started when a request was
-    /// first opened on its core snapshot.
+    /// How many solve bodies, cold or warm-started, the core had started
+    /// when a request was first opened on its core snapshot.
     solve_runs_at_first_open: u64,
     /// Whether the core ended it when its budget ran out.
     ended_by_budget: bool,
     /// Whether it was told the answer of a solve.
     told_solve: bool,
     /// What it inherited, as the first request on a snapshot edited from
-    /// one whose live requests were each answered in full.
+    /// one a live request was on.
     inheriting: Option<Inheriting>,
     demanded: BTreeMap<Path, ModelPath>,
     told: BTreeSet<Path>,
+    /// The paths it was told and then had dropped from its demand, each
+    /// with its model path; a path leaves it when demanded again.
+    dropped: BTreeMap<Path, ModelPath>,
 }
 
 impl Opened {
     fn answered_in_full(&self) -> bool {
         self.told.len() == self.demanded.len()
     }
+
+    /// Notes `demanded` as its demand, and gives back the paths it did not
+    /// demand before. What it was told at a path it no longer demands is
+    /// forgotten and noted as dropped, so a path demanded again is owed,
+    /// and checked, again, and what it is noted as keeping matches what
+    /// the core keeps.
+    fn replace_demand(&mut self, demanded: BTreeMap<Path, ModelPath>) -> Vec<Path> {
+        let gained = demanded
+            .keys()
+            .filter(|path| !self.demanded.contains_key(*path))
+            .cloned()
+            .collect();
+        let (kept, dropped): (BTreeSet<Path>, BTreeSet<Path>) = std::mem::take(&mut self.told)
+            .into_iter()
+            .partition(|path| demanded.contains_key(path));
+        for path in dropped {
+            let model = self.demanded[&path].clone();
+            self.dropped.insert(path, model);
+        }
+        self.dropped.retain(|path, _| !demanded.contains_key(path));
+        self.told = kept;
+        self.demanded = demanded;
+        gained
+    }
 }
 
 /// What a request that inherited took over: the snapshot its own was
-/// edited from, and the paths the live requests there demanded.
+/// edited from, and the paths told to the live requests there by the time
+/// it was opened; the paths told there and then dropped from a demand,
+/// which it took over only where those kept paths reach them; and the
+/// shapes of unfinished work there it reached.
 #[derive(Clone)]
 struct Inheriting {
     from: usize,
     kept: Vec<ModelPath>,
+    dropped: Vec<ModelPath>,
+    unfinished: BTreeSet<Shape>,
 }
 
 /// A solve answer the session checked.
@@ -236,8 +305,11 @@ struct Session {
     snapshots: Vec<Snapshot>,
     references: Vec<Option<Reference>>,
     requests: BTreeMap<RequestId, Opened>,
+    /// Every path a request has demanded, with its model path: a path told
+    /// and then dropped from a demand is still named by it.
+    demanded: BTreeMap<Path, ModelPath>,
     /// Every core snapshot a request has been opened on, with how many
-    /// Solve bodies the core had started when the first was. Model
+    /// solve bodies the core had started when the first was. Model
     /// snapshots with equal inputs are one core snapshot, with one index.
     opened_on: BTreeMap<SnapshotId, u64>,
     /// The first final answer at each path of each snapshot, in order.
@@ -245,6 +317,10 @@ struct Session {
     answered: BTreeSet<(usize, Path)>,
     /// Every solve answer checked, in order.
     told_solves: Vec<ToldSolve>,
+    /// The warm answers handed to the references.
+    warm_told: WarmTold,
+    /// The last host event at which the core took a turn.
+    turned_at: Option<usize>,
     reach: Reach,
 }
 
@@ -263,10 +339,13 @@ impl Session {
             snapshots: vec![initial],
             core,
             requests: BTreeMap::new(),
+            demanded: BTreeMap::new(),
             opened_on: BTreeMap::new(),
             first: Vec::new(),
             answered: BTreeSet::new(),
             told_solves: Vec::new(),
+            warm_told: WarmTold::default(),
+            turned_at: None,
             reach: Reach::default(),
         }
     }
@@ -295,6 +374,7 @@ impl Session {
             } => {
                 let request = self.open(at, *on, paths, false, *budget);
                 self.core.run();
+                self.turned_at = Some(at);
                 self.close(request, *then);
                 self.take_events(at)?;
                 self.complete(at, Some(request))?;
@@ -313,6 +393,7 @@ impl Session {
                 let request = self.open(at, *on, paths, *then == Then::Leave, None);
                 for _ in 0..*turns {
                     self.core.turn();
+                    self.turned_at = Some(at);
                 }
                 if *turns == 0 && *then == Then::End {
                     self.reach.reached(Shape::DriveZeroEnded);
@@ -320,12 +401,53 @@ impl Session {
                 self.close(request, *then);
                 self.take_events(at)
             }
+            HostEvent::Replace { of, paths } => self.replace(at, *of, paths),
         }
     }
 
-    /// How many Solve bodies the core has started.
+    /// Replaces the demand of the request event `of` opened with `paths`,
+    /// if it is still live, and runs the core until it is idle; counts a
+    /// path the request gained and was then told.
+    fn replace(&mut self, at: usize, of: usize, paths: &[ModelPath]) -> Result<(), Mismatch> {
+        let demanded = self.demand_of(paths);
+        let opened = self
+            .requests
+            .iter_mut()
+            .find(|(_, opened)| opened.event == of);
+        let Some((&request, opened)) = opened else {
+            return Ok(());
+        };
+        let Some(handle) = &opened.handle else {
+            return Ok(());
+        };
+        self.core
+            .replace_demand(handle, Demand::of(demanded.keys().cloned()));
+        let gained = opened.replace_demand(demanded);
+        self.core.run();
+        self.turned_at = Some(at);
+        self.take_events(at)?;
+        self.complete(at, None)?;
+        let told = &self.requests[&request].told;
+        if gained.iter().any(|path| told.contains(path)) {
+            self.reach.reached(Shape::ReplacedDemandGainedPath);
+        }
+        Ok(())
+    }
+
+    /// `paths`, each by the path the core knows it as, noted as demanded.
+    fn demand_of(&mut self, paths: &[ModelPath]) -> BTreeMap<Path, ModelPath> {
+        let demanded: BTreeMap<_, _> = paths
+            .iter()
+            .map(|path| (path.to_core(), path.clone()))
+            .collect();
+        self.demanded.extend(demanded.clone());
+        demanded
+    }
+
+    /// How many solve bodies, cold or warm-started, the core has started.
     fn solve_runs(&self) -> u64 {
-        self.core.counters().body_runs(toy::Solve::ID)
+        let counters = self.core.counters();
+        counters.body_runs(toy::Solve::ID) + counters.body_runs(warm::WarmSolve::ID)
     }
 
     /// After the last event: runs what is left, checks it, and ends every
@@ -339,36 +461,96 @@ impl Session {
             self.close(request, Then::End);
         }
         self.core.drain();
-        let rederived = self.core.counters().answers_rederived();
+        self.take_events(at)?;
+        let counters = self.core.counters();
+        let (rederived, reruns) = (counters.answers_rederived(), counters.determinism_reruns());
         self.reach.reached_times(Shape::AnswerRederived, rederived);
+        self.reach.reached_times(Shape::DeterminismRerun, reruns);
         Ok(())
     }
 
     /// A fresh core asked for every answered path gives the same answers.
-    /// Check 2 builds it on the session core's selection and asks in the
-    /// session's order. Every result is treated as deterministic until leaf
-    /// ο, so none is selected; ο selects those that are not. The order
-    /// check builds it on an empty store and asks latest first.
+    /// Check 2 builds it on the session core's selection of the results
+    /// not claimed deterministic (PRD 5.5 check 2) and asks in the
+    /// session's order, so its answers are those of an evaluation handed
+    /// the results the session's run gave. The order check asks latest
+    /// first, on a core handed only the session's results of the kinds that
+    /// start from what was there last time, warm nodes' and warm-started
+    /// solves', claimed deterministic or not: such a result depends on what
+    /// was there before it, so a core asked in another order would make
+    /// others by design (contract 5.7), even where the session's run was
+    /// given nothing and ran cold, the first at its path, which a core
+    /// asked latest first would start from a later answer. It is handed no
+    /// other result, and no shape, which would hold a box in a kernel world
+    /// its own never issued.
     fn fresh_check(
         &mut self,
         check: FreshCheck,
-        make_core: &dyn Fn(Store) -> Core,
+        make_core: &MakeCore,
+        world: &toy::World,
     ) -> Result<(), Mismatch> {
+        let (mut seeded_shapes, mut seeded_solves, mut seeded_warm) = (0_u64, 0_u64, 0_u64);
         let (core, order) = match check {
-            FreshCheck::Selection => (
-                make_core(self.core.selected_store(|_| false)),
-                Order::Session,
-            ),
-            FreshCheck::Order => (make_core(Store::default()), Order::Reverse),
+            FreshCheck::Selection => {
+                let selected = self.core.selected_store(|result| {
+                    let kept = !result.deterministic();
+                    seeded_shapes += u64::from(kept && result.kind() == toy::NondetShape::ID);
+                    seeded_solves += u64::from(kept && result.kind() == toy::Solve::ID);
+                    seeded_warm += u64::from(kept && result.kind() == warm::Warm::ID);
+                    kept
+                });
+                (make_core(selected, world), Order::Session)
+            }
+            FreshCheck::Order => {
+                let warm_results = self.core.selected_store(|result| {
+                    [warm::Warm::ID, warm::WarmSolve::ID].contains(&result.kind())
+                });
+                (make_core(warm_results, world), Order::Reverse)
+            }
         };
         let snapshots: Vec<_> = self.models.iter().map(to_core).collect();
         let compared = fresh_check(core, order, &snapshots, &self.first, Seen::of_answer)
             .map_err(|mismatch| self.fresh_mismatch(check, mismatch))?;
-        if let FreshCheck::Order = check {
-            let compared = u64::try_from(compared).expect("a count fits u64");
-            self.reach.reached_times(Shape::OrderComparison, compared);
+        let compared = u64::try_from(compared).expect("a count fits u64");
+        match check {
+            FreshCheck::Order => {
+                self.reach.reached_times(Shape::OrderComparison, compared);
+            }
+            FreshCheck::Selection => {
+                if seeded_shapes > 0 {
+                    let downstream = self.downstream_of_nondeterministic_shapes();
+                    self.reach
+                        .reached_times(Shape::SeededNondeterministicShapeRead, downstream);
+                }
+                if seeded_solves > 0 {
+                    self.reach
+                        .reached_times(Shape::SeededNondeterministicSolve, compared);
+                }
+                if seeded_warm > 0 {
+                    self.reach.reached_times(Shape::SeededWarm, compared);
+                }
+            }
         }
         Ok(())
+    }
+
+    /// How many of the paths the session answered read, directly or
+    /// through what they read, a value of a shape in its non-deterministic
+    /// mode, as the reference decides it.
+    fn downstream_of_nondeterministic_shapes(&mut self) -> u64 {
+        let answered: Vec<(usize, ModelPath)> = self
+            .first
+            .iter()
+            .map(|first| (first.snapshot, self.model_path(&first.path)))
+            .collect();
+        let downstream = answered.into_iter().filter(|(snapshot, path)| {
+            let reference = self.reference(*snapshot);
+            let read = places_reached(reference, std::slice::from_ref(path));
+            read.iter()
+                .filter(|place| *place != path)
+                .any(|place| is_nondeterministic_shape_value(reference, place))
+        });
+        u64::try_from(downstream.count()).expect("a count fits u64")
     }
 
     /// `mismatch`, found by `check`, at the model path the session
@@ -422,10 +604,19 @@ impl Session {
 
     /// The model path a request demanded as `path`.
     fn model_path(&self, path: &Path) -> ModelPath {
-        self.requests
-            .values()
-            .find_map(|opened| opened.demanded.get(path).cloned())
+        self.demanded
+            .get(path)
+            .cloned()
             .expect("an answered path was demanded")
+    }
+
+    /// The index of the first snapshot the session made that the core
+    /// knows as `id`.
+    fn snapshot_index(&self, id: SnapshotId) -> usize {
+        self.snapshots
+            .iter()
+            .position(|snapshot| snapshot.id() == id)
+            .expect("the core tells only of snapshots this session made")
     }
 
     fn snapshot(&self, at: usize, index: usize) -> &Snapshot {
@@ -442,17 +633,20 @@ impl Session {
         left_live: bool,
         budget: Option<u64>,
     ) -> RequestId {
-        let demanded: BTreeMap<_, _> = paths
-            .iter()
-            .map(|path| (path.to_core(), path.clone()))
-            .collect();
+        let demanded = self.demand_of(paths);
         let snapshot = self.snapshot(at, on).clone();
         let solve_runs = self.solve_runs();
         let first_on_snapshot = !self.opened_on.contains_key(&snapshot.id());
         let solve_runs_at_first_open = *self.opened_on.entry(snapshot.id()).or_insert(solve_runs);
-        let inheriting = first_on_snapshot.then(|| self.inheriting(on)).flatten();
-        if inheriting.is_some() {
+        let inheriting = first_on_snapshot
+            .then(|| self.inheriting(on, paths))
+            .flatten();
+        if let Some(inheriting) = &inheriting {
             self.reach.reached(Shape::Inherited);
+            for shape in &inheriting.unfinished {
+                self.reach.reached(*shape);
+            }
+            self.dropped_census(inheriting, on, paths);
         }
         let handle = self.core.evaluate(
             &snapshot,
@@ -473,31 +667,21 @@ impl Session {
             inheriting,
             demanded,
             told: BTreeSet::new(),
+            dropped: BTreeMap::new(),
         };
         self.requests.insert(id, opened);
         id
     }
 
-    /// What the first request on snapshot `on` inherits, read from the
-    /// session's own record: from the snapshot it was edited from, when a
-    /// live request is on that one, each live request there was answered
-    /// in full, and the two hold equal limit settings.
-    ///
-    /// The core has one more condition, which the record cannot see: the
-    /// source's own inherited entries must all be confirmed. A source
-    /// whose confirmation still runs, or was abandoned when its last live
-    /// request ended mid-way, gives nothing. Whether a confirmation ended
-    /// is not readable from what the requests were told: a request may be
-    /// unanswered because a fresh node is still being worked out, after
-    /// the confirmation ended. So this model can name an inheritance the
-    /// core did not make, and never misses one it made. That direction is
-    /// the one `within_budget` can stand. A missed inheritance would hold
-    /// a request that shared resolutions to a fresh evaluation's least,
-    /// and fail it. A wrongly named one only skips that check for the
-    /// request, and may count an inheritance shape the core did not
-    /// reach, and that only where the source itself inherited and its
-    /// confirmation did not end.
-    fn inheriting(&self, on: usize) -> Option<Inheriting> {
+    /// What the first request on snapshot `on`, demanding `paths`,
+    /// inherits, read from the session's own record: from the snapshot it
+    /// was edited from, when a live request is on that one, answered in
+    /// full or not, whatever limit settings the two hold. It takes over
+    /// the paths told by then to the live requests there: a demand not yet
+    /// answered keeps nothing, and a path dropped from one is not kept.
+    /// These are exactly the inheritances the core makes, its source's own
+    /// confirmation ended or not.
+    fn inheriting(&self, on: usize, paths: &[ModelPath]) -> Option<Inheriting> {
         let from = self.edited_from[on]?;
         let source = self.snapshots[from].id();
         let live: Vec<&Opened> = self
@@ -506,23 +690,25 @@ impl Session {
             .filter(|opened| opened.handle.is_some())
             .filter(|opened| self.snapshots[opened.snapshot].id() == source)
             .collect();
-        let limits = |inputs: &Inputs| -> Vec<(Key, Val)> {
-            let limits = inputs
-                .iter()
-                .filter(|(key, _)| matches!(key, Key::Limit(_)));
-            limits
-                .map(|(key, value)| (key.clone(), value.clone()))
-                .collect()
-        };
-        let inherits = !live.is_empty()
-            && live.iter().all(|opened| opened.answered_in_full())
-            && limits(&self.models[from]) == limits(&self.models[on]);
-        let kept = live
+        let inherits = !live.is_empty();
+        let kept = live.iter().flat_map(|opened| {
+            let told = opened.told.iter();
+            told.map(|path| opened.demanded[path].clone())
+        });
+        let dropped = live
             .iter()
-            .flat_map(|opened| opened.demanded.values().cloned());
+            .flat_map(|opened| opened.dropped.values().cloned());
+        let there = live.iter().map(|opened| LiveThere {
+            demanded: &opened.demanded,
+            told: &opened.told,
+            inherited: opened.inheriting.is_some(),
+            turned_since_opened: self.turned_at >= Some(opened.event),
+        });
         inherits.then(|| Inheriting {
             from,
             kept: kept.collect(),
+            dropped: dropped.collect(),
+            unfinished: unfinished_shapes::shapes(there, paths, from + 1 == on),
         })
     }
 
@@ -536,7 +722,9 @@ impl Session {
     }
 
     fn take_events(&mut self, at: usize) -> Result<(), Mismatch> {
-        for event in self.core.take_events() {
+        let events = self.core.take_events();
+        self.hand_warm(at, &events)?;
+        for event in events {
             match event {
                 Event::Answered {
                     request,
@@ -558,10 +746,77 @@ impl Session {
                         rederived: SeenRederived::of(rederived),
                     });
                 }
+                Event::ClaimFailed {
+                    snapshot,
+                    path,
+                    kind,
+                    failure,
+                } => {
+                    return Err(Mismatch::ClaimFailed {
+                        event: at,
+                        snapshot: self.snapshot_index(snapshot),
+                        path,
+                        kind,
+                        failure,
+                    });
+                }
                 Event::Progress { .. } => {}
             }
         }
         Ok(())
+    }
+
+    /// Hands each snapshot's reference the warm answers among `events`, told
+    /// after event `at`, before any of them is compared (`warm_told`).
+    fn hand_warm(&mut self, at: usize, events: &[Event]) -> Result<(), Mismatch> {
+        for event in events {
+            let Event::Answered {
+                request,
+                path,
+                answer,
+                ..
+            } = event
+            else {
+                continue;
+            };
+            let Some(opened) = self.requests.get(request) else {
+                continue;
+            };
+            let snapshot = opened.snapshot;
+            let Some(model_path) = opened.demanded.get(path).cloned() else {
+                continue;
+            };
+            let reverted = self.reverted(snapshot);
+            let model = &self.models[snapshot];
+            let reference =
+                self.references[snapshot].get_or_insert_with(|| Reference::new(model.clone()));
+            let at_snapshot = (snapshot, reverted);
+            self.warm_told
+                .hand(reference, at_snapshot, &model_path, answer, &mut self.reach)
+                .map_err(|outside| Mismatch::OutsideTolerance {
+                    event: at,
+                    snapshot,
+                    path: model_path,
+                    cold: outside.cold,
+                    told: outside.told,
+                })?;
+        }
+        Ok(())
+    }
+
+    /// Where the edit that made `snapshot` set every input the edit before
+    /// it changed back to its value before, and changed something else, so
+    /// that `snapshot` is not the one before both: those two edits.
+    fn reverted(&self, snapshot: usize) -> Option<Reverted> {
+        let between = self.edited_from[snapshot]?;
+        let before = self.edited_from[between]?;
+        let (models, earlier) = (&self.models, &self.models[before]);
+        let moved = changed_keys(earlier, &models[between]);
+        let back = moved
+            .iter()
+            .all(|key| models[snapshot].get(key) == earlier.get(key));
+        let new = models[snapshot] != *earlier && models[snapshot] != models[between];
+        (back && new && !moved.is_empty()).then_some(Reverted { before, between })
     }
 
     /// Accepts the core's end of `request` after event `at` only as the end
@@ -700,25 +955,35 @@ impl Session {
                 snapshot,
                 invalid,
             })?;
-        let (core, reference) = (
-            Seen::of_answer(answer),
-            Seen::of_expected(&expected.outcome),
-        );
-        if core != reference {
-            return Err(Mismatch::Reference {
-                event: at,
-                snapshot,
-                path: model_path,
-                core: Box::new(core),
-                reference: Box::new(reference),
-            });
+        let core = Seen::of_answer(answer);
+        let warm = warm_reads(self.reference(snapshot), &model_path);
+        if !warm.unhanded {
+            let reference = Seen::of_expected(&expected.outcome);
+            if core != reference {
+                return Err(Mismatch::Reference {
+                    event: at,
+                    snapshot,
+                    path: model_path,
+                    core: Box::new(core),
+                    reference: Box::new(reference),
+                });
+            }
+            self.reach.answer_checked(snapshot);
+            if warm.handed {
+                self.reach.reached(Shape::HandedWarmRead);
+            }
+            if warm.handed_solve {
+                self.reach.reached(Shape::HandedWarmSolveRead);
+            }
+            self.census(snapshot, &model_path, &expected);
         }
-        self.reach.answer_checked(snapshot);
-        self.census(snapshot, &model_path, &expected);
         if late_for_left_live {
             self.reach.reached(Shape::LeftLiveAnswer);
         }
         let first = self.answered.insert((snapshot, path.clone()));
+        if first && let Seen::Log(log) = &core {
+            self.edited_trials_census(at, snapshot, &model_path, log)?;
+        }
         if first {
             self.reach.path_answered();
             self.first.push(Answered {
@@ -727,7 +992,7 @@ impl Session {
                 seen: core,
             });
         }
-        if expected.node == Some(ToyKind::Solve) {
+        if matches!(expected.node, Some(ToyKind::Solve(_))) {
             self.opened(request).told_solve = true;
             if first {
                 self.rested_on_census(snapshot, &model_path);
@@ -749,9 +1014,51 @@ impl Session {
         Ok(())
     }
 
+    /// Compares the trials the probe at `probe` ran on snapshot `snapshot`,
+    /// whose log the core told after event `at`, with their edited
+    /// snapshots, and counts the shapes the compared reads reached
+    /// (catalogue C14). Check 1 has passed, so a later answer at the same
+    /// place is the same log and is not compared again.
+    fn edited_trials_census(
+        &mut self,
+        at: usize,
+        snapshot: usize,
+        probe: &ModelPath,
+        log: &Log,
+    ) -> Result<(), Mismatch> {
+        let Some(reference) = self.references[snapshot].as_ref() else {
+            unreachable!("check 1 answered the probe with the snapshot's reference")
+        };
+        let compared = edited_trials::compare(&self.models[snapshot], reference, probe, log);
+        let shapes = compared.map_err(|contradiction| Mismatch::EditedSnapshot {
+            event: at,
+            snapshot,
+            contradiction,
+        })?;
+        for shape in shapes {
+            self.reach.reached(shape);
+        }
+        Ok(())
+    }
+
+    /// Counts the shapes reached by the first request on `on`, demanding
+    /// `demanded`, which inherited `inheriting`, at the paths told on the
+    /// snapshot it inherited from and then dropped there, and not still
+    /// kept there.
+    fn dropped_census(&mut self, inheriting: &Inheriting, on: usize, demanded: &[ModelPath]) {
+        let changed = changed_keys(&self.models[inheriting.from], &self.models[on]);
+        let earlier = self.reference(inheriting.from);
+        let (dropped, kept) = (&inheriting.dropped, &inheriting.kept);
+        let reached = dropped_shapes::shapes(dropped, kept, demanded, &changed, earlier);
+        for shape in reached {
+            self.reach.reached(shape);
+        }
+    }
+
     /// Counts the shapes reached by the request on `on` demanding
     /// `demanded`, answered in full, which inherited `inheriting`, as the
-    /// reference decides them for both snapshots.
+    /// reference decides them for both snapshots: what inheriting turns on,
+    /// and what a limit setting changed across the inheritance does.
     fn inheritance_census(&mut self, inheriting: &Inheriting, on: usize, demanded: &[ModelPath]) {
         let from = inheriting.from;
         for path in &inheriting.kept {
@@ -764,17 +1071,32 @@ impl Session {
         let (Some(earlier), Some(later)) = (before[from].as_mut(), after[0].as_mut()) else {
             unreachable!("both references were made above, the earlier first")
         };
-        let earlier = Side {
-            inputs: &self.models[from],
-            reference: earlier,
-            demanded: &inheriting.kept,
-        };
-        let later = Side {
-            inputs: &self.models[on],
-            reference: later,
-            demanded,
-        };
-        for shape in inherited_shapes::shapes(earlier, later) {
+        let (earlier_inputs, later_inputs) = (&self.models[from], &self.models[on]);
+        let mut reached = inherited_shapes::shapes(
+            Side {
+                inputs: earlier_inputs,
+                reference: &mut *earlier,
+                demanded: &inheriting.kept,
+            },
+            Side {
+                inputs: later_inputs,
+                reference: &mut *later,
+                demanded,
+            },
+        );
+        reached.extend(limit_shapes::shapes(
+            Side {
+                inputs: earlier_inputs,
+                reference: earlier,
+                demanded: &inheriting.kept,
+            },
+            Side {
+                inputs: later_inputs,
+                reference: later,
+                demanded,
+            },
+        ));
+        for shape in reached {
             self.reach.reached(shape);
         }
     }
@@ -867,10 +1189,10 @@ impl Session {
                 }
             }
             (Some(ToyKind::Collection), Expect::Value(_)) => reached.push(Shape::CollectionValue),
-            (Some(ToyKind::Shape), Expect::Value(_)) => reached.push(Shape::BoxValue),
+            (Some(ToyKind::Shape(_)), Expect::Value(_)) => reached.push(Shape::BoxValue),
             (Some(ToyKind::Measure), Expect::Value(_)) => reached.push(Shape::MeasureValue),
             (Some(ToyKind::Call), Expect::Value(_)) => reached.push(Shape::CallValue),
-            (Some(ToyKind::Solve), Expect::Value(_)) => reached.push(Shape::SolveValue),
+            (Some(ToyKind::Solve(_)), Expect::Value(_)) => reached.push(Shape::SolveValue),
             (Some(ToyKind::Solved(_)), Expect::Value(_)) => reached.push(Shape::SolvedPart),
             (_, Expect::Failure(Failure::WrongType { .. })) => reached.push(Shape::WrongType),
             (Some(ToyKind::Cell), Expect::Failure(Failure::OfKind { kind, code }))
@@ -878,8 +1200,8 @@ impl Session {
             {
                 reached.push(Shape::DivisionByZero)
             }
-            (Some(ToyKind::Solve), Expect::Failure(Failure::OfKind { kind, code }))
-                if *kind == toy::Solve::ID && *code == toy::NO_CANDIDATE_HOLDS =>
+            (Some(ToyKind::Solve(start)), Expect::Failure(Failure::OfKind { kind, code }))
+                if *kind == ToyKind::Solve(start).id() && *code == toy::NO_CANDIDATE_HOLDS =>
             {
                 reached.push(Shape::SolveFoundNoCandidate)
             }
@@ -923,7 +1245,7 @@ impl Session {
                 reached.extend(below_call(reference, &parent, path, &expected.outcome));
             }
         }
-        if expected.node == Some(ToyKind::Solve) {
+        if matches!(expected.node, Some(ToyKind::Solve(_))) {
             reached.extend(trial_shapes(reference, path));
             reached.extend(nested_shapes::shapes(reference, path));
         }
@@ -964,1024 +1286,4 @@ impl Session {
     }
 }
 
-mod tests {
-    use reify_eval_core::{
-        Budget, Builder, Core, Cx, Demand, Kind, KindId, Outcome, OutsideFailure, Produced, Ref,
-        Store,
-    };
-
-    use super::super::case::{Case, HostEvent, Then};
-    use super::super::design::*;
-    use super::super::expected::Invalid;
-    use super::super::mismatch::Mismatch;
-    use super::super::reach::{Reach, Shape};
-    use super::super::seen::Seen;
-    use super::{check, toy_core};
-    use crate::toy;
-
-    /// Root scope "r" with a cell "a" over "x" and a cell "b" adding "a"
-    /// and "y".
-    fn design() -> Inputs {
-        inputs([
-            (root("r"), declaration(scope("r.m"))),
-            (
-                named("r.m"),
-                members([
-                    (step("a"), cell([input("x")])),
-                    (step("b"), cell([declarer([step("a")]), input("y")])),
-                ]),
-            ),
-            (named("x"), int(1)),
-            (named("y"), int(2)),
-        ])
-    }
-
-    fn r(steps: &[&str]) -> ModelPath {
-        path("r", steps.iter().map(|name| step(name)))
-    }
-
-    fn edit_x(from: usize, x: i64) -> HostEvent {
-        HostEvent::Edit {
-            from,
-            changes: vec![(named("x"), Some(int(x)))],
-        }
-    }
-
-    #[test]
-    fn answers_on_an_edited_snapshot_and_on_the_one_it_came_from_are_checked() {
-        let case = Case {
-            inputs: design(),
-            events: vec![
-                HostEvent::Evaluate {
-                    on: 0,
-                    paths: vec![r(&["a"]), r(&["b"])],
-                    budget: None,
-                    then: Then::End,
-                },
-                edit_x(0, 5),
-                HostEvent::Evaluate {
-                    on: 1,
-                    paths: vec![r(&["b"])],
-                    budget: None,
-                    then: Then::End,
-                },
-                HostEvent::Evaluate {
-                    on: 0,
-                    paths: vec![r(&["b"]), r(&[])],
-                    budget: None,
-                    then: Then::Leave,
-                },
-            ],
-        };
-        let reach = check(&case, &toy_core).unwrap_or_else(|mismatch| panic!("{mismatch}"));
-        assert!(reach.checked_on(0) > 0, "{reach:?}");
-        assert!(reach.checked_on(1) > 0, "{reach:?}");
-        assert_eq!(reach.answered(), 4, "a, b and the root on 0, b on 1");
-        assert_eq!(reach.order_compared(), reach.answered(), "{reach:?}");
-    }
-
-    fn driven_then_edited(then: Then) -> Case {
-        Case {
-            inputs: design(),
-            events: vec![
-                HostEvent::Drive {
-                    on: 0,
-                    paths: vec![r(&["b"])],
-                    turns: 0,
-                    then,
-                },
-                edit_x(0, 5),
-                HostEvent::Evaluate {
-                    on: 1,
-                    paths: vec![r(&["b"])],
-                    budget: None,
-                    then: Then::End,
-                },
-            ],
-        }
-    }
-
-    #[test]
-    fn a_request_left_live_unfinished_is_answered_and_checked_after_later_events() {
-        let case = driven_then_edited(Then::Leave);
-        let reach = check(&case, &toy_core).unwrap_or_else(|mismatch| panic!("{mismatch}"));
-        assert!(reach.count(Shape::LeftLiveAnswer) > 0, "{reach:?}");
-    }
-
-    #[test]
-    fn a_request_ended_unfinished_is_owed_no_answer() {
-        let case = driven_then_edited(Then::End);
-        let reach = check(&case, &toy_core).unwrap_or_else(|mismatch| panic!("{mismatch}"));
-        assert!(reach.count(Shape::DriveZeroEnded) > 0, "{reach:?}");
-    }
-
-    /// Root scope "r" holding the solve s of the int unknown n and the
-    /// flag unknown f, whose constraints are the member m of the guard g
-    /// on f, the element [2] of the collection col counting n, the call p
-    /// over n and the cell k, n - 3, which fails the first candidate's
-    /// trial; beside the solve `none` of a problem with no candidate.
-    fn solve_design() -> Inputs {
-        let s = || declarer([step("s")]);
-        let unknowns = [declarer([step("n")]), declarer([step("f")])];
-        let constraints = [
-            declarer([step("g"), step("m")]),
-            declarer([step("col"), index(2)]),
-            declarer([step("p")]),
-            declarer([step("k")]),
-        ];
-        let held = members([
-            (step("s"), solve(input("problem"), unknowns, constraints)),
-            (step("n"), solved_int(s(), 0)),
-            (step("f"), solved_flag(s(), 1)),
-            (step("g"), guard(declarer([step("f")]), "g.m")),
-            (step("col"), collection(declarer([step("n")]), input("el"))),
-            (step("p"), call([declarer([step("n")])], input("calls"))),
-            (step("k"), cell([declarer([step("n")]), input("minus")])),
-            (step("none"), solve(input("empty"), [], [])),
-        ]);
-        let candidates = [(2, false), (3, true)].map(|(n, f)| vec![Part::Int(n), Part::Flag(f)]);
-        inputs([
-            (root("r"), declaration(scope("r.m"))),
-            (named("r.m"), held),
-            (named("g.m"), members([(step("m"), cell([input("one")]))])),
-            (named("el"), declaration(cell([]))),
-            (
-                named("calls"),
-                calls_value([site(&[1], false, 0, cell([]))]),
-            ),
-            (named("minus"), int(-3)),
-            (named("one"), int(1)),
-            (named("problem"), problem(candidates, 4)),
-            (named("empty"), problem([], 0)),
-        ])
-    }
-
-    fn evaluate(paths: Vec<ModelPath>, budget: Option<u64>) -> HostEvent {
-        HostEvent::Evaluate {
-            on: 0,
-            paths,
-            budget,
-            then: Then::End,
-        }
-    }
-
-    #[test]
-    fn a_solve_over_a_cell_a_guard_a_collection_and_a_call_is_checked_and_each_trial_shape_counted()
-    {
-        let paths = vec![r(&["s"]), r(&["n"]), r(&["f"]), r(&["none"])];
-        let case = Case {
-            inputs: solve_design(),
-            events: vec![evaluate(paths, None)],
-        };
-        let reach = check(&case, &toy_core).unwrap_or_else(|mismatch| panic!("{mismatch}"));
-        let shapes = [
-            Shape::SolveValue,
-            Shape::SolveFoundNoCandidate,
-            Shape::SolvedPart,
-            Shape::TrialReachedCell,
-            Shape::TrialReachedGuard,
-            Shape::TrialReachedCollection,
-            Shape::TrialReachedCall,
-            Shape::TrialChangedGuard,
-            Shape::TrialChangedCount,
-        ];
-        for shape in shapes {
-            assert!(reach.count(shape) > 0, "{shape:?}: {reach:?}");
-        }
-    }
-
-    /// Root scope "r" holding the solve s of the int unknown n over the
-    /// candidates n = 1 and n = 4, whose one constraint is the cell k:
-    /// `k`.
-    fn one_unknown_solve(k: Decl) -> Inputs {
-        let held = members([
-            (
-                step("s"),
-                solve(
-                    input("problem"),
-                    [declarer([step("n")])],
-                    [declarer([step("k")])],
-                ),
-            ),
-            (step("n"), solved_int(declarer([step("s")]), 0)),
-            (step("k"), k),
-        ]);
-        inputs([
-            (root("r"), declaration(scope("r.m"))),
-            (named("r.m"), held),
-            (named("minus"), int(-3)),
-            (
-                named("problem"),
-                problem([1, 4].map(|n| vec![Part::Int(n)]), 1),
-            ),
-        ])
-    }
-
-    #[test]
-    fn a_solve_whose_trials_reach_their_own_solve_is_checked() {
-        let case = Case {
-            inputs: one_unknown_solve(cell([declarer([step("s")])])),
-            events: vec![evaluate(vec![r(&["s"]), r(&["k"]), r(&["n"])], None)],
-        };
-        let reach = check(&case, &toy_core).unwrap_or_else(|mismatch| panic!("{mismatch}"));
-        assert!(reach.count(Shape::Cycle) > 0, "{reach:?}");
-        assert!(reach.count(Shape::BlockedBy) > 0, "{reach:?}");
-    }
-
-    /// On a cold store the snapshot resolves r and r/s, and each of the two
-    /// trials r, r/k and the supposed r/n: eight paths, which a budget of
-    /// seven cannot hold and one of eight does. Found in the store after an
-    /// unrelated edit, the solve resolves r and r/s, and r in the view that
-    /// checks what its trials rested on: three paths, which a budget of
-    /// three holds, though a fresh reference resolves eight.
-    #[test]
-    fn a_budgeted_request_for_a_solve_is_judged_with_the_trials_resolutions() {
-        let k = cell([declarer([step("n")]), input("minus")]);
-        for (budget, shape) in [(7, Shape::EndedByBudget), (8, Shape::AnsweredWithinBudget)] {
-            let case = Case {
-                inputs: one_unknown_solve(k.clone()),
-                events: vec![evaluate(vec![r(&["s"])], Some(budget))],
-            };
-            let reach = check(&case, &toy_core).unwrap_or_else(|mismatch| panic!("{mismatch}"));
-            assert_eq!(reach.count(shape), 1, "budget {budget}: {reach:?}");
-        }
-        let case = Case {
-            inputs: one_unknown_solve(k),
-            events: vec![
-                evaluate(vec![r(&["s"])], None),
-                HostEvent::Edit {
-                    from: 0,
-                    changes: vec![(named("unrelated"), Some(int(1)))],
-                },
-                HostEvent::Evaluate {
-                    on: 1,
-                    paths: vec![r(&["s"])],
-                    budget: Some(3),
-                    then: Then::End,
-                },
-            ],
-        };
-        let reach = check(&case, &toy_core).unwrap_or_else(|mismatch| panic!("{mismatch}"));
-        assert_eq!(reach.count(Shape::AnsweredWithinBudget), 1, "{reach:?}");
-    }
-
-    /// Root scope "r" holding the solve s of the int unknown n over the
-    /// candidates n = 1 and n = 4, whose one constraint is the cell k: n,
-    /// the cell z and the input "w" added. z adds the member v, 2, of the
-    /// guard g on the input "flag", then n, so it reads n only while "flag"
-    /// reads true; it reads false, and "w" reads -3, so the solve is n = 4.
-    fn solve_resting_on_z_and_w() -> Inputs {
-        let held = members([
-            (
-                step("s"),
-                solve(
-                    input("problem"),
-                    [declarer([step("n")])],
-                    [declarer([step("k")])],
-                ),
-            ),
-            (step("n"), solved_int(declarer([step("s")]), 0)),
-            (
-                step("k"),
-                cell([declarer([step("n")]), declarer([step("z")]), input("w")]),
-            ),
-            (
-                step("z"),
-                cell([declarer([step("g"), step("v")]), declarer([step("n")])]),
-            ),
-            (step("g"), guard(input("flag"), "g.m")),
-        ]);
-        inputs([
-            (root("r"), declaration(scope("r.m"))),
-            (named("r.m"), held),
-            (
-                named("g.m"),
-                members([(step("v"), cell([constant(int(2))]))]),
-            ),
-            (named("flag"), flag(false)),
-            (named("w"), int(-3)),
-            (
-                named("problem"),
-                problem([1, 4].map(|n| vec![Part::Int(n)]), 1),
-            ),
-        ])
-    }
-
-    /// The solve of `solve_resting_on_z_and_w` evaluated, then evaluated
-    /// again on the snapshot `changes` make of it.
-    fn solve_after_edit(changes: Vec<(Key, Option<Val>)>) -> Reach {
-        let case = Case {
-            inputs: solve_resting_on_z_and_w(),
-            events: vec![
-                evaluate(vec![r(&["s"])], None),
-                HostEvent::Edit { from: 0, changes },
-                HostEvent::Evaluate {
-                    on: 1,
-                    paths: vec![r(&["s"]), r(&["n"])],
-                    budget: None,
-                    then: Then::End,
-                },
-            ],
-        };
-        check(&case, &toy_core).unwrap_or_else(|mismatch| panic!("{mismatch}"))
-    }
-
-    /// With "w" at 0, k reads another content for the input w, which its
-    /// trials rested on: the solve runs again, and is n = 1.
-    #[test]
-    fn an_edit_to_an_input_a_trial_read_beside_the_unknown_is_counted_as_a_member_changed() {
-        let reach = solve_after_edit(vec![(named("w"), Some(int(0)))]);
-        assert_eq!(reach.count(Shape::RestedOnMemberChanged), 1, "{reach:?}");
-        assert_eq!(reach.count(Shape::RestedOnUnchanged), 0, "{reach:?}");
-        assert_eq!(
-            reach.count(Shape::RestedOnMemberCameToDepend),
-            0,
-            "{reach:?}"
-        );
-        assert_eq!(reach.count(Shape::SolveFoundInStore), 0, "{reach:?}");
-    }
-
-    /// An input nothing reads: the trials rested on the same members, and
-    /// the solve is found in the store.
-    #[test]
-    fn an_edit_outside_what_the_trials_read_is_counted_unchanged_and_found_in_the_store() {
-        let reach = solve_after_edit(vec![(named("unrelated"), Some(int(1)))]);
-        assert_eq!(reach.count(Shape::RestedOnUnchanged), 1, "{reach:?}");
-        assert_eq!(reach.count(Shape::RestedOnMemberChanged), 0, "{reach:?}");
-        assert_eq!(
-            reach.count(Shape::RestedOnMemberCameToDepend),
-            0,
-            "{reach:?}"
-        );
-        assert_eq!(reach.count(Shape::SolveFoundInStore), 1, "{reach:?}");
-    }
-
-    /// With "flag" true, z, a member while it read only the absent v,
-    /// reads n under each trial: the solve runs again, and is n = 1.
-    #[test]
-    fn an_edit_after_which_a_member_reads_the_unknown_is_counted_as_a_member_come_to_depend() {
-        let reach = solve_after_edit(vec![(named("flag"), Some(flag(true)))]);
-        assert_eq!(
-            reach.count(Shape::RestedOnMemberCameToDepend),
-            1,
-            "{reach:?}"
-        );
-        assert_eq!(reach.count(Shape::RestedOnUnchanged), 0, "{reach:?}");
-        assert_eq!(reach.count(Shape::SolveFoundInStore), 0, "{reach:?}");
-    }
-
-    /// Root scope "r" over "r.m", holding a scope per entry of `arguments`
-    /// over the one members source "shared.m", each binding "argument" to
-    /// its value. "shared.m" holds the solve s of the int unknown n over
-    /// the candidates 0 to 10, whose one constraint is the cell k: n, the
-    /// passed argument and -10. So an instance binding 5 solves n = 5, and
-    /// one binding 2 solves n = 8.
-    fn sibling_instances(arguments: &[(&str, i64)]) -> Inputs {
-        let instances = arguments.iter().map(|(name, argument)| {
-            let mut instance = scope("shared.m");
-            let bound = constant(int(*argument));
-            instance.bindings.insert(String::from("argument"), bound);
-            (step(name), instance)
-        });
-        let k = cell([
-            declarer([step("n")]),
-            passed("argument", []),
-            constant(int(-10)),
-        ]);
-        let shared = members([
-            (
-                step("s"),
-                solve(
-                    input("problem"),
-                    [declarer([step("n")])],
-                    [declarer([step("k")])],
-                ),
-            ),
-            (step("n"), solved_int(declarer([step("s")]), 0)),
-            (step("k"), k),
-        ]);
-        inputs([
-            (root("r"), declaration(scope("r.m"))),
-            (named("r.m"), members(instances)),
-            (named("shared.m"), shared),
-            (
-                named("problem"),
-                problem((0..=10).map(|n| vec![Part::Int(n)]), 1),
-            ),
-        ])
-    }
-
-    #[test]
-    fn a_solve_at_a_sibling_instance_declared_otherwise_is_counted_after_an_earlier_request() {
-        let on_one_snapshot = Case {
-            inputs: sibling_instances(&[("a1", 5), ("a2", 2)]),
-            events: vec![
-                evaluate(vec![r(&["a1", "s"])], None),
-                evaluate(vec![r(&["a2", "s"])], None),
-            ],
-        };
-        let reach =
-            check(&on_one_snapshot, &toy_core).unwrap_or_else(|mismatch| panic!("{mismatch}"));
-        let shape = Shape::SolveAtSiblingDeclaredOtherwise;
-        assert_eq!(reach.count(shape), 1, "on one snapshot: {reach:?}");
-        let across_an_edit = Case {
-            inputs: sibling_instances(&[("a1", 5), ("a2", 2)]),
-            events: vec![
-                evaluate(vec![r(&["a1", "s"])], None),
-                HostEvent::Edit {
-                    from: 0,
-                    changes: vec![(named("unrelated"), Some(int(1)))],
-                },
-                HostEvent::Evaluate {
-                    on: 1,
-                    paths: vec![r(&["a2", "s"])],
-                    budget: None,
-                    then: Then::End,
-                },
-            ],
-        };
-        let reach =
-            check(&across_an_edit, &toy_core).unwrap_or_else(|mismatch| panic!("{mismatch}"));
-        assert_eq!(reach.count(shape), 1, "across an edit: {reach:?}");
-    }
-
-    /// One request demands both: they run concurrently, so neither lookup
-    /// meets the other's record.
-    #[test]
-    fn sibling_instances_demanded_in_one_request_are_not_counted() {
-        let case = Case {
-            inputs: sibling_instances(&[("a1", 5), ("a2", 2)]),
-            events: vec![evaluate(vec![r(&["a1", "s"]), r(&["a2", "s"])], None)],
-        };
-        let reach = check(&case, &toy_core).unwrap_or_else(|mismatch| panic!("{mismatch}"));
-        let shape = Shape::SolveAtSiblingDeclaredOtherwise;
-        assert_eq!(reach.count(shape), 0, "{reach:?}");
-    }
-
-    #[test]
-    fn a_sibling_instance_declared_alike_is_not_counted() {
-        let case = Case {
-            inputs: sibling_instances(&[("a1", 5), ("a3", 5)]),
-            events: vec![
-                evaluate(vec![r(&["a1", "s"])], None),
-                evaluate(vec![r(&["a3", "s"])], None),
-            ],
-        };
-        let reach = check(&case, &toy_core).unwrap_or_else(|mismatch| panic!("{mismatch}"));
-        let shape = Shape::SolveAtSiblingDeclaredOtherwise;
-        assert_eq!(reach.count(shape), 0, "{reach:?}");
-    }
-
-    #[test]
-    fn a_ring_is_counted_at_its_nodes_and_at_a_path_that_waited_on_it() {
-        let case = Case {
-            inputs: inputs([
-                (root("r"), declaration(scope("r.m"))),
-                (
-                    named("r.m"),
-                    members([
-                        (step("a"), cell([declarer([step("b")])])),
-                        (step("b"), cell([declarer([step("a")])])),
-                        (step("c"), cell([declarer([step("c"), step("x")])])),
-                    ]),
-                ),
-            ]),
-            events: vec![HostEvent::Evaluate {
-                on: 0,
-                paths: vec![r(&["a"]), r(&["b"]), r(&["c", "x"])],
-                budget: None,
-                then: Then::End,
-            }],
-        };
-        let reach = check(&case, &toy_core).unwrap_or_else(|mismatch| panic!("{mismatch}"));
-        assert!(reach.count(Shape::Cycle) > 0, "{reach:?}");
-        assert!(reach.count(Shape::CycleThroughStructure) > 0, "{reach:?}");
-    }
-
-    #[test]
-    fn limit_failures_a_cell_blocked_by_one_and_an_edit_of_a_limit_are_counted() {
-        let case = Case {
-            inputs: inputs([
-                (root("r"), declaration(scope("r.m"))),
-                (
-                    named("r.m"),
-                    members([
-                        (step("c"), collection(input("two"), input("e"))),
-                        (step("p"), picker(input("one"), declarer([step("c")]))),
-                    ]),
-                ),
-                (named("two"), int(2)),
-                (named("one"), int(1)),
-                (named("e"), declaration(cell([]))),
-                (depth_limit(), bound(1)),
-            ]),
-            events: vec![
-                HostEvent::Evaluate {
-                    on: 0,
-                    paths: vec![r(&["p"]), path("r", [step("c"), index(0)])],
-                    budget: None,
-                    then: Then::End,
-                },
-                HostEvent::Edit {
-                    from: 0,
-                    changes: vec![(children_limit(), Some(bound(1)))],
-                },
-                HostEvent::Evaluate {
-                    on: 1,
-                    paths: vec![r(&[]), r(&["p"])],
-                    budget: None,
-                    then: Then::End,
-                },
-            ],
-        };
-        let reach = check(&case, &toy_core).unwrap_or_else(|mismatch| panic!("{mismatch}"));
-        let shapes = [
-            Shape::TooDeep,
-            Shape::BlockedByLimit,
-            Shape::LimitEdited,
-            Shape::TooManyChildren,
-        ];
-        for shape in shapes {
-            assert!(reach.count(shape) > 0, "{shape:?}: {reach:?}");
-        }
-    }
-
-    #[test]
-    fn a_call_its_children_in_a_loop_and_on_each_branch_are_counted() {
-        let calls = calls_value([
-            site(&[1], true, 0, cell([])),
-            site(&[2], false, 1, cell([])),
-        ]);
-        let over = |flag| when(call([input("x")], input("k")), input(flag));
-        let case = Case {
-            inputs: inputs([
-                (root("r"), declaration(scope("r.m"))),
-                (
-                    named("r.m"),
-                    members([(step("p"), over("on")), (step("q"), over("off"))]),
-                ),
-                (named("k"), calls),
-                (named("x"), int(3)),
-                (named("on"), flag(true)),
-                (named("off"), flag(false)),
-            ]),
-            events: vec![HostEvent::Evaluate {
-                on: 0,
-                paths: vec![
-                    r(&["p"]),
-                    path("r", [step("p"), call_step(&[1], Some(0))]),
-                    path("r", [step("p"), call_step(&[2], None)]),
-                    path("r", [step("q"), call_step(&[1], Some(0))]),
-                ],
-                budget: None,
-                then: Then::End,
-            }],
-        };
-        let reach = check(&case, &toy_core).unwrap_or_else(|mismatch| panic!("{mismatch}"));
-        let shapes = [
-            (Shape::CallValue, 1),
-            (Shape::BodyDeclaredChild, 2),
-            (Shape::ChildDeclaredInLoop, 1),
-            (Shape::ChildOnTakenBranch, 2),
-            (Shape::ChildOnUntakenBranch, 1),
-        ];
-        for (shape, count) in shapes {
-            assert_eq!(reach.count(shape), count, "{shape:?}: {reach:?}");
-        }
-    }
-
-    /// Root scope "r1" whose one member is a call over "i2" with two
-    /// looping sites, the second declaring a call: demanding the first
-    /// site's child, with `budget`, as G0 found at seed 1362.
-    fn child_demanded_before_its_call_ran(budget: u64) -> Case {
-        let sites = calls_value([
-            site(&[2, 7], true, -2, cell([constant(int(0)), input("i4")])),
-            site(&[1], true, 2, call([constant(int(0))], input("k9"))),
-        ]);
-        Case {
-            inputs: inputs([
-                (root("r1"), declaration(scope("s7"))),
-                (named("i2"), int(0)),
-                (named("k8"), sites),
-                (
-                    named("s7"),
-                    members([(step("m0"), call([input("i2")], input("k8")))]),
-                ),
-            ]),
-            events: vec![HostEvent::Evaluate {
-                on: 0,
-                paths: vec![path("r1", [step("m0"), call_step(&[2, 7], Some(0))])],
-                budget: Some(budget),
-                then: Then::End,
-            }],
-        }
-    }
-
-    /// The child is answered once r1, its call and the child are resolved.
-    /// The call is dropped once it has declared the child, so its second
-    /// child is never resolved, and a budget of three is enough.
-    #[test]
-    fn a_child_demanded_before_its_call_ran_is_answered_within_the_paths_up_to_it() {
-        let case = child_demanded_before_its_call_ran(3);
-        let reach = check(&case, &toy_core).unwrap_or_else(|mismatch| panic!("{mismatch}"));
-        assert_eq!(reach.count(Shape::AnsweredWithinBudget), 1, "{reach:?}");
-    }
-
-    /// `child_demanded_before_its_call_ran`'s design with a member cell
-    /// "m1" reading the call's first child: demanding the cell, with
-    /// `budget`.
-    fn cell_reading_a_child_before_its_call_ran(budget: u64) -> Case {
-        let mut case = child_demanded_before_its_call_ran(budget);
-        let reader = cell([declarer([step("m0"), call_step(&[2, 7], Some(0))])]);
-        let Some(Val::Members(members)) = case.inputs.get_mut(&named("s7")) else {
-            unreachable!("the design's root scope holds its members at s7")
-        };
-        members.insert(step("m1"), reader);
-        let HostEvent::Evaluate { paths, .. } = &mut case.events[0] else {
-            unreachable!("the case evaluates once")
-        };
-        *paths = vec![path("r1", [step("m1")])];
-        case
-    }
-
-    /// The cell is answered once r1, the cell, the call and its first
-    /// child are resolved. The call is dropped once it has declared the
-    /// child, so its second child is never resolved, and a budget of four
-    /// is enough while one of three is not (found while tightening the
-    /// budget check).
-    #[test]
-    fn a_cell_reading_a_child_before_its_call_ran_is_answered_within_the_paths_up_to_it() {
-        let case = cell_reading_a_child_before_its_call_ran(4);
-        let reach = check(&case, &toy_core).unwrap_or_else(|mismatch| panic!("{mismatch}"));
-        assert_eq!(reach.count(Shape::AnsweredWithinBudget), 1, "{reach:?}");
-        let case = cell_reading_a_child_before_its_call_ran(3);
-        let reach = check(&case, &toy_core).unwrap_or_else(|mismatch| panic!("{mismatch}"));
-        assert_eq!(reach.count(Shape::EndedByBudget), 1, "{reach:?}");
-    }
-
-    #[test]
-    fn a_child_whose_own_paths_exceed_the_budget_ends_the_first_request() {
-        let case = child_demanded_before_its_call_ran(2);
-        let reach = check(&case, &toy_core).unwrap_or_else(|mismatch| panic!("{mismatch}"));
-        assert_eq!(reach.count(Shape::EndedByBudget), 1, "{reach:?}");
-    }
-
-    /// Root scope "r": a call "m0" over "i" whose one site [1] declares a
-    /// plain cell, a cell "m2" reading the cell "m3" and then the call, and
-    /// "m3", a cell over "i". One request for m0's child and m2, with
-    /// `budget`.
-    fn dropped_and_wanted_again(budget: u64) -> Case {
-        let m2 = cell([declarer([step("m3")]), declarer([step("m0")])]);
-        Case {
-            inputs: inputs([
-                (root("r"), declaration(scope("r.m"))),
-                (
-                    named("r.m"),
-                    members([
-                        (step("m0"), call([input("i")], input("k"))),
-                        (step("m2"), m2),
-                        (step("m3"), cell([input("i")])),
-                    ]),
-                ),
-                (named("i"), int(1)),
-                (named("k"), calls_value([site(&[1], false, 0, cell([]))])),
-            ]),
-            events: vec![HostEvent::Evaluate {
-                on: 0,
-                paths: vec![path("r", [step("m0"), call_step(&[1], None)]), r(&["m2"])],
-                budget: Some(budget),
-                then: Then::End,
-            }],
-        }
-    }
-
-    /// What a toy core counts answering `case`'s one request with no
-    /// budget: the paths it resolved and the call bodies it started.
-    fn resolved_and_call_runs_unbounded(case: &Case) -> (u64, u64) {
-        let HostEvent::Evaluate { paths, .. } = &case.events[0] else {
-            unreachable!("the case evaluates once")
-        };
-        let mut core = toy_core(Store::default());
-        let snapshot = core.snapshot(to_core(&case.inputs));
-        let demand = Demand::of(paths.iter().map(ModelPath::to_core));
-        let request = core.evaluate(&snapshot, demand, Budget::unlimited());
-        core.run();
-        core.end(request);
-        let counters = core.counters();
-        (counters.paths_resolved(), counters.body_runs(toy::Call::ID))
-    }
-
-    /// The reference resolves five paths: r, m0, its child, m2 and m3. The
-    /// core reaches m0's child before m2 reads m0, so it drops m0 there and
-    /// resolves it again for m2: six, with m0's body run twice. So a budget
-    /// of five may end the request, and one of six answers it.
-    #[test]
-    fn a_call_dropped_and_wanted_again_in_one_request_needs_one_resolution_more() {
-        assert_eq!(
-            resolved_and_call_runs_unbounded(&dropped_and_wanted_again(5)),
-            (6, 2),
-            "this test's premise moved, not the budget check: it needs the core's order \
-             of work to reach m0's child, dropping m0, before m2 reads m0"
-        );
-        let case = dropped_and_wanted_again(5);
-        let reach = check(&case, &toy_core).unwrap_or_else(|mismatch| panic!("{mismatch}"));
-        assert_eq!(reach.count(Shape::EndedByBudget), 1, "{reach:?}");
-        let case = dropped_and_wanted_again(6);
-        let reach = check(&case, &toy_core).unwrap_or_else(|mismatch| panic!("{mismatch}"));
-        assert_eq!(reach.count(Shape::AnsweredWithinBudget), 1, "{reach:?}");
-    }
-
-    /// Root cell "c" over two inputs, evaluated with `budgets` in turn.
-    fn sum_of_two_within(budgets: &[Option<u64>]) -> Case {
-        let evaluate = |budget| HostEvent::Evaluate {
-            on: 0,
-            paths: vec![path("c", [])],
-            budget,
-            then: Then::End,
-        };
-        Case {
-            inputs: inputs([
-                (root("c"), declaration(cell([input("a"), input("b")]))),
-                (named("a"), int(2)),
-                (named("b"), int(3)),
-            ]),
-            events: budgets.iter().copied().map(evaluate).collect(),
-        }
-    }
-
-    #[test]
-    fn a_request_the_core_ends_by_its_budget_is_owed_no_answer() {
-        let case = sum_of_two_within(&[Some(0)]);
-        let reach = check(&case, &toy_core).unwrap_or_else(|mismatch| panic!("{mismatch}"));
-        assert_eq!(reach.count(Shape::EndedByBudget), 1, "{reach:?}");
-        assert_eq!(reach.answered(), 0, "{reach:?}");
-    }
-
-    #[test]
-    fn a_request_within_its_budget_is_answered() {
-        let case = sum_of_two_within(&[Some(1)]);
-        let reach = check(&case, &toy_core).unwrap_or_else(|mismatch| panic!("{mismatch}"));
-        assert_eq!(reach.count(Shape::AnsweredWithinBudget), 1, "{reach:?}");
-        assert_eq!(reach.checked_on(0), 1, "{reach:?}");
-    }
-
-    #[test]
-    fn a_request_after_a_budget_end_on_the_same_snapshot_is_answered_and_checked() {
-        let case = sum_of_two_within(&[Some(0), None]);
-        let reach = check(&case, &toy_core).unwrap_or_else(|mismatch| panic!("{mismatch}"));
-        assert_eq!(reach.count(Shape::EndedByBudget), 1, "{reach:?}");
-        assert_eq!(reach.checked_on(0), 1, "{reach:?}");
-    }
-
-    /// Registered in place of the toy cell: reads its binding "extra",
-    /// which the reference's cell never reads, then runs the toy cell.
-    struct OverReadingCell;
-
-    impl Kind for OverReadingCell {
-        type Out = i64;
-        const ID: KindId = toy::Cell::ID;
-        const VERSION: u32 = toy::Cell::VERSION;
-
-        async fn run(cx: &Cx) -> Produced<i64> {
-            let _ = cx.read::<i64>(&Ref::binding("extra")).await;
-            <toy::Cell as Kind>::run(cx).await
-        }
-    }
-
-    #[test]
-    fn a_core_resolving_paths_the_demand_does_not_need_is_reported_against_the_budget() {
-        let over_reading = decl(
-            ToyKind::Cell,
-            [("0", input("y")), ("extra", declarer([step("a")]))],
-        );
-        let case = Case {
-            inputs: inputs([
-                (root("r"), declaration(scope("r.m"))),
-                (
-                    named("r.m"),
-                    members([(step("a"), cell([input("x")])), (step("b"), over_reading)]),
-                ),
-                (named("x"), int(1)),
-                (named("y"), int(2)),
-            ]),
-            events: vec![HostEvent::Evaluate {
-                on: 0,
-                paths: vec![r(&["b"])],
-                budget: Some(2),
-                then: Then::End,
-            }],
-        };
-        let expected = Mismatch::Budget {
-            event: 0,
-            snapshot: 0,
-            budget: 2,
-            needed: 2,
-            least: 2,
-            ended: true,
-        };
-        assert_eq!(
-            check(&case, &with_cell_kind::<OverReadingCell>),
-            Err(expected)
-        );
-    }
-
-    /// Registered in place of the toy cell: answers 0 whatever it binds.
-    struct ZeroCell;
-
-    impl Kind for ZeroCell {
-        type Out = i64;
-        const ID: KindId = toy::Cell::ID;
-        const VERSION: u32 = toy::Cell::VERSION;
-
-        async fn run(_cx: &Cx) -> Produced<i64> {
-            Produced::Outcome(Outcome::of(0))
-        }
-    }
-
-    /// Registered in place of the toy cell: fails outside the inputs.
-    struct OutsideCell;
-
-    impl Kind for OutsideCell {
-        type Out = i64;
-        const ID: KindId = toy::Cell::ID;
-        const VERSION: u32 = toy::Cell::VERSION;
-
-        async fn run(_cx: &Cx) -> Produced<i64> {
-            Produced::Outside(OutsideFailure::OutOfMemory { resource: "test" })
-        }
-    }
-
-    fn with_cell_kind<K: Kind>(store: Store) -> Core {
-        Builder::new()
-            .kind::<K>()
-            .and_then(|builder| builder.kind::<toy::Scope>())
-            .expect("the kind ids are distinct")
-            .on_store(store)
-            .build()
-    }
-
-    fn sum_of_two() -> Case {
-        Case {
-            inputs: inputs([
-                (root("c"), declaration(cell([input("a"), input("b")]))),
-                (named("a"), int(2)),
-                (named("b"), int(3)),
-            ]),
-            events: vec![
-                edit_x(0, 1),
-                HostEvent::Evaluate {
-                    on: 1,
-                    paths: vec![path("c", [])],
-                    budget: None,
-                    then: Then::End,
-                },
-            ],
-        }
-    }
-
-    #[test]
-    fn a_cell_that_answers_zero_is_reported_against_the_reference() {
-        let found = check(&sum_of_two(), &with_cell_kind::<ZeroCell>);
-        let expected = Mismatch::Reference {
-            event: 1,
-            snapshot: 1,
-            path: path("c", []),
-            core: Box::new(Seen::Int(0)),
-            reference: Box::new(Seen::Int(5)),
-        };
-        assert_eq!(found, Err(expected));
-    }
-
-    #[test]
-    fn a_pending_answer_is_reported_against_the_reference() {
-        let found = check(&sum_of_two(), &with_cell_kind::<OutsideCell>);
-        let pending = OutsideFailure::OutOfMemory { resource: "test" };
-        let expected = Mismatch::Reference {
-            event: 1,
-            snapshot: 1,
-            path: path("c", []),
-            core: Box::new(Seen::Pending(pending)),
-            reference: Box::new(Seen::Int(5)),
-        };
-        assert_eq!(found, Err(expected));
-    }
-
-    /// Root scope "r" with the one member "a" declared `a`, and an
-    /// Evaluate of "a".
-    fn evaluate_a(a: Decl) -> Case {
-        Case {
-            inputs: inputs([
-                (root("r"), declaration(scope("r.m"))),
-                (named("r.m"), members([(step("a"), a)])),
-            ]),
-            events: vec![HostEvent::Evaluate {
-                on: 0,
-                paths: vec![r(&["a"])],
-                budget: None,
-                then: Then::End,
-            }],
-        }
-    }
-
-    #[test]
-    fn an_answer_on_a_case_the_reference_cannot_judge_is_reported_invalid() {
-        let mut case = evaluate_a(cell([input("big"), input("big")]));
-        case.inputs.insert(named("big"), int(i64::MAX));
-        let found = check(&case, &with_cell_kind::<ZeroCell>);
-        let expected = Mismatch::Invalid {
-            event: 0,
-            snapshot: 0,
-            invalid: Invalid::Overflow { path: r(&["a"]) },
-        };
-        assert_eq!(found, Err(expected));
-    }
-
-    /// A resource that counts the cells run on its core.
-    struct Ran(i64);
-
-    /// Registered in place of the toy cell: reads its term "0", so that
-    /// cells over different terms are different results in the store, then
-    /// answers how many cells ran on its core before it, so its answer
-    /// depends on the order of requests.
-    struct CountingCell;
-
-    impl Kind for CountingCell {
-        type Out = i64;
-        const ID: KindId = toy::Cell::ID;
-        const VERSION: u32 = toy::Cell::VERSION;
-
-        async fn run(cx: &Cx) -> Produced<i64> {
-            let _ = cx.read::<i64>(&Ref::binding("0")).await;
-            let before = cx
-                .exclusive(|ran: &mut Ran, _| {
-                    ran.0 += 1;
-                    ran.0 - 1
-                })
-                .await;
-            Produced::Outcome(Outcome::of(before))
-        }
-    }
-
-    fn counting_core(store: Store) -> Core {
-        let mut core = with_cell_kind::<CountingCell>(store);
-        core.add_resource(|| Ran(0));
-        core
-    }
-
-    #[test]
-    fn an_answer_that_depends_on_the_order_of_requests_is_reported_at_its_model_path() {
-        let evaluate = |name| HostEvent::Evaluate {
-            on: 0,
-            paths: vec![path(name, [])],
-            budget: None,
-            then: Then::End,
-        };
-        let case = Case {
-            inputs: inputs([
-                (root("c0"), declaration(cell([]))),
-                (root("c1"), declaration(cell([input("one")]))),
-                (named("one"), int(1)),
-            ]),
-            events: vec![evaluate("c0"), evaluate("c1")],
-        };
-        let expected = Mismatch::Order {
-            snapshot: 0,
-            path: path("c1", []),
-            session: Box::new(Seen::Int(1)),
-            fresh: Box::new(Seen::Int(0)),
-        };
-        assert_eq!(check(&case, &counting_core), Err(expected));
-    }
-
-    #[test]
-    fn an_answer_that_depends_on_history_is_reported_by_the_fresh_core_check() {
-        let case = Case {
-            inputs: inputs([
-                (root("c0"), declaration(cell([]))),
-                (root("c1"), declaration(cell([input("one")]))),
-                (named("one"), int(1)),
-            ]),
-            events: vec![
-                HostEvent::Drive {
-                    on: 0,
-                    paths: vec![path("c0", [])],
-                    turns: 1,
-                    then: Then::End,
-                },
-                HostEvent::Evaluate {
-                    on: 0,
-                    paths: vec![path("c1", [])],
-                    budget: None,
-                    then: Then::End,
-                },
-            ],
-        };
-        let expected = Mismatch::Fresh {
-            snapshot: 0,
-            path: path("c1", []),
-            session: Box::new(Seen::Int(1)),
-            fresh: Box::new(Seen::Int(0)),
-        };
-        assert_eq!(check(&case, &counting_core), Err(expected));
-    }
-}
+mod tests;

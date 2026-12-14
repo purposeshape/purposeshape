@@ -98,7 +98,6 @@ use reify_audit::pdiag::{
 };
 use reify_audit::{AuditContext, GitOps, MockJCodemunchOps, RealGitOps, Severity, TrackedFiles};
 use reify_test_support::test_package;
-use rusqlite::Connection;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -166,9 +165,8 @@ fn with_live_ctx<R>(root: &Path, f: impl FnOnce(&AuditContext, &TrackedFiles) ->
     let tracked = git
         .ls_files()
         .unwrap_or_else(|e| panic!("cannot enumerate the checkout at {root:?}: {e}"));
-    let conn = Connection::open_in_memory().expect("in-memory sqlite");
     let jc = MockJCodemunchOps::new();
-    let ctx = AuditContext::new(root.to_path_buf(), &conn, &git, &jc);
+    let ctx = AuditContext::new(root.to_path_buf(), &git, &jc);
     f(&ctx, &tracked)
 }
 

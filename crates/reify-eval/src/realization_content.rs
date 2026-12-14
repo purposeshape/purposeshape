@@ -306,8 +306,8 @@ impl crate::Engine {
                                 }
                             }
                             _ => {
-                                // No openvdb kernel registered (cfg(not(has_openvdb))
-                                // stub build or missing handle) — honest degradation.
+                                // No openvdb kernel registered or handle missing —
+                                // honest degradation.
                                 let handle =
                                     RealizationReadHandle::new(node_id.clone(), content_hash, None);
                                 let diag = Diagnostic::warning(format!(
@@ -1402,30 +1402,4 @@ mod tests {
         );
     }
 
-    /// δ DEGRADATION (cfg(not(has_openvdb)) stub build): the Voxel/Sdf arm
-    /// must return `None + 1 diag` even when `with_registered_kernels` is used
-    /// (openvdb is not registered in stub builds so the kernel lookup fails).
-    #[cfg(not(has_openvdb))]
-    #[test]
-    fn project_voxel_stub_build_returns_none_no_fabricated_field() {
-        use reify_test_support::mocks::MockConstraintChecker;
-
-        let mut engine = Engine::with_registered_kernels(crate::SolverPosture::SolverFree, Box::new(MockConstraintChecker::new()));
-        let mut graph = EvaluationGraph::default();
-        let r0 = RealizationNodeId::new("stub-voxel", 0);
-        let h = ContentHash::of_str("stub-hash");
-        seed_realization(&mut graph, r0.clone(), h, ReprKind::Voxel);
-
-        let (read_handle, diags) = engine.project_realization_read_handle(&r0, &graph);
-
-        assert!(
-            read_handle.sdf().is_none(),
-            "cfg(not(has_openvdb)) Voxel projection must return None — no fabricated field"
-        );
-        assert_eq!(
-            diags.len(),
-            1,
-            "cfg(not(has_openvdb)) Voxel projection must emit exactly 1 diagnostic; got {diags:?}"
-        );
-    }
 }

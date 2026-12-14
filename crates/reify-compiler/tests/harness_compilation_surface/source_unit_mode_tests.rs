@@ -21,7 +21,7 @@ use reify_compiler::{
     TopologyTemplate,
 };
 use reify_core::{Diagnostic, DiagnosticCode, Severity, Type, ValueCellId};
-use reify_ir::CompiledExprKind;
+use reify_ir::{CompiledExpr, CompiledExprKind, Value};
 
 /// Parse `text` as one expression, by wrapping it in a throwaway definition.
 ///
@@ -295,6 +295,48 @@ fn every_value_ref(tree: &reify_ir::CompiledExpr) -> Vec<ValueCellId> {
     ids
 }
 
+/// `expr` as a member read the tree keeps: its object and the member's name.
+fn member_read(expr: &CompiledExpr) -> Option<(&CompiledExpr, &str)> {
+    let CompiledExprKind::IndexAccess { object, index } = &expr.kind else {
+        return None;
+    };
+    match &index.kind {
+        CompiledExprKind::Literal(Value::String(member)) => Some((object, member)),
+        _ => None,
+    }
+}
+
+/// A unit whose one reference reads `path` of its own definition, and whose
+/// tree reads `member` of what `object` gives over that reference: a member
+/// read the tree keeps.
+fn assert_tree_member_read(
+    text: &str,
+    unit: &CompiledSourceUnit,
+    path: Vec<SourceStep>,
+    member: &str,
+    object: impl Fn(&CompiledExpr, &ValueCellId) -> bool,
+) {
+    let table: Vec<_> = unit.references.iter().map(shape).collect();
+    assert_eq!(table, vec![own_value(path)], "{text}");
+    let Some((read, name)) = member_read(&unit.expr) else {
+        panic!("{text}: expected a member read, got {:?}", unit.expr);
+    };
+    assert_eq!(name, member, "{text}");
+    assert!(object(read, &unit.references[0].id), "{text}: {read:?}");
+}
+
+/// Whether `expr` reads the reference `id`.
+fn reads(expr: &CompiledExpr, id: &ValueCellId) -> bool {
+    matches!(&expr.kind, CompiledExprKind::ValueRef(read) if read == id)
+}
+
+/// Whether `expr` is the literal index `position` into a read of `id`.
+fn indexes(expr: &CompiledExpr, id: &ValueCellId, position: i64) -> bool {
+    matches!(&expr.kind, CompiledExprKind::IndexAccess { object, index }
+        if reads(object, id)
+            && matches!(index.kind, CompiledExprKind::Literal(Value::Int(n)) if n == position))
+}
+
 fn quantifier_variable(tree: &reify_ir::CompiledExpr) -> ValueCellId {
     match &tree.kind {
         CompiledExprKind::Quantifier { variable_id, .. } => variable_id.clone(),
@@ -556,7 +598,12 @@ fn member_reads_through_subs_and_cells_are_references() {
         &real,
     );
     expect_reference("d.w", members(&["d", "w"]), &real);
-    expect_reference("d.t", members(&["d", "t"]), &real);
+    // A parameter is a field the value carries: a member read the tree keeps,
+    // over the read of the cell that holds the value.
+    let (unit, diagnostics) = compile_unit("d.t", &scope, &module);
+    assert!(errors_of(&diagnostics).is_empty(), "{diagnostics:?}");
+    assert_tree_member_read("d.t", &unit, members(&["d"]), "t", reads);
+    assert_eq!(unit.expr.result_type, real);
     expect_reference("p.(Rated::rating)", members(&["p", "rating"]), &real);
 
     // A list collection's count is the read of its count cell (see
@@ -1456,7 +1503,9 @@ fn nodes_where(
 }
 
 /// PRD §5.7 row "`tool.body` on a value": a geometry member of a value is
-/// read by opening the value, so it is a reference, not a field.
+/// read by opening the value. Opened by the cell that holds it, the read is
+/// a reference, not a field; a value that no place holds (a list's element,
+/// a binder's) is opened by the member read the tree keeps.
 #[test]
 fn geometry_member_of_a_value_is_a_reference() {
     let module = compile_clean(GEOMETRY_OF_A_VALUE_SOURCE);
@@ -1477,23 +1526,24 @@ fn geometry_member_of_a_value_is_a_reference() {
         assert_eq!(ty, &Type::Geometry, "{text}");
     }
 
-    // Through a literal index into a cell that holds a list of values.
+    // Through a literal index into a cell that holds a list of values: an
+    // element of a list of values is no place, so the index and the member
+    // are nodes of the tree, over the read of the list.
     let (unit, diagnostics) = compile_unit("tools[0].body", &scope, &module);
     assert!(errors_of(&diagnostics).is_empty(), "{diagnostics:?}");
-    let (reference, ty) = sole_reference(&unit);
-    assert_eq!(
-        shape(reference),
-        own_value(steps(&[
-            member("tools"),
-            SourceStep::Index(0),
-            member("body")
-        ]))
+    assert_tree_member_read(
+        "tools[0].body",
+        &unit,
+        members(&["tools"]),
+        "body",
+        |object, id| indexes(object, id, 0),
     );
-    assert_eq!(ty, &Type::Geometry);
+    assert_eq!(unit.expr.result_type, Type::Geometry);
 
     // Through a binder that holds an element of a list of values (a
-    // quantifier's: a lambda's parameter is untyped here), the read opens the
-    // value the binder holds.
+    // quantifier's: a lambda's parameter is untyped here): a binder is no
+    // place, so each read is a member read of the binder the tree keeps, and
+    // the only reference is the list's.
     let (unit, diagnostics) = compile_unit(
         "forall x in tools: volume(x.body) == volume(x.body)",
         &scope,
@@ -1501,28 +1551,15 @@ fn geometry_member_of_a_value_is_a_reference() {
     );
     assert!(errors_of(&diagnostics).is_empty(), "{diagnostics:?}");
     let binder = quantifier_variable(&unit.expr);
-    let opened: Vec<_> = unit
-        .references
-        .iter()
-        .filter(|r| r.root != ReferenceRoot::Own)
-        .collect();
-    assert_eq!(
-        opened.iter().map(|r| shape(r)).collect::<Vec<_>>(),
-        vec![(
-            ReferenceRoot::Binder { id: binder },
-            members(&["body"]),
-            ReferenceRead::Value
-        )]
-    );
-    let opened_id = opened[0].id.clone();
-    let reads = nodes_where(
-        &unit.expr,
-        |node| matches!(&node.kind, CompiledExprKind::ValueRef(id) if id == &opened_id),
-    );
-    assert_eq!(reads.len(), 2, "{:?}", unit.expr);
+    let table: Vec<_> = unit.references.iter().map(shape).collect();
+    assert_eq!(table, vec![own_value(members(&["tools"]))]);
+    let opened = nodes_where(&unit.expr, |node| {
+        member_read(node).is_some_and(|(object, member)| reads(object, &binder) && member == "body")
+    });
+    assert_eq!(opened.len(), 2, "{:?}", unit.expr);
     assert!(
-        reads.iter().all(|read| read.result_type == Type::Geometry),
-        "{reads:?}"
+        opened.iter().all(|read| read.result_type == Type::Geometry),
+        "{opened:?}"
     );
 
     // A parameter is a field the value carries: today's projection.
@@ -1572,6 +1609,80 @@ fn geometry_member_of_a_value_is_a_reference() {
         matches!(&object.kind, CompiledExprKind::IndexAccess { .. }),
         "{object:?}"
     );
+}
+
+const VALUES_SOURCE: &str = "
+trait Sized {
+    param d : Real
+}
+structure def Plate {
+    param t : Real = 3
+    pub let area = t * 2
+}
+structure def Asm {
+    param x : Sized
+    let ps = [Plate(t: 1), Plate(t: 2)]
+}
+";
+
+/// What no place holds is read by the tree: an element of a list of values,
+/// a binder's value, and a member of a cell typed by a trait or a type
+/// parameter (whose definition only the value knows). Each is a member read,
+/// or an index, the tree keeps over the read of the cell.
+#[test]
+fn reads_into_values_no_place_holds_are_kept_by_the_tree() {
+    let module = compile_clean(VALUES_SOURCE);
+    let registry = template_registry(&module);
+    let mut scope = definition_scope(&module, &registry, "Asm");
+    let real = Type::dimensionless_scalar();
+    let sized = HashMap::from([("d".to_string(), real.clone())]);
+    scope.trait_member_types.insert("Sized".to_string(), sized);
+    scope
+        .type_param_bounds
+        .insert("T".to_string(), vec!["Sized".to_string()]);
+    scope.register("y", Type::TypeParam("T".to_string()));
+
+    let (unit, diagnostics) = compile_unit("ps[0]", &scope, &module);
+    assert!(errors_of(&diagnostics).is_empty(), "{diagnostics:?}");
+    let table: Vec<_> = unit.references.iter().map(shape).collect();
+    assert_eq!(table, vec![own_value(members(&["ps"]))]);
+    assert!(
+        indexes(&unit.expr, &unit.references[0].id, 0),
+        "{:?}",
+        unit.expr
+    );
+    assert_eq!(unit.expr.result_type, Type::StructureRef("Plate".into()));
+
+    for (text, member) in [("ps[0].area", "area"), ("ps[1].t", "t")] {
+        let (unit, diagnostics) = compile_unit(text, &scope, &module);
+        assert!(
+            errors_of(&diagnostics).is_empty(),
+            "{text}: {diagnostics:?}"
+        );
+        let position = if member == "area" { 0 } else { 1 };
+        assert_tree_member_read(text, &unit, members(&["ps"]), member, |object, id| {
+            indexes(object, id, position)
+        });
+    }
+
+    let (unit, diagnostics) = compile_unit("forall q in ps: q.area > 0", &scope, &module);
+    assert!(errors_of(&diagnostics).is_empty(), "{diagnostics:?}");
+    let binder = quantifier_variable(&unit.expr);
+    let table: Vec<_> = unit.references.iter().map(shape).collect();
+    assert_eq!(table, vec![own_value(members(&["ps"]))]);
+    let opened = nodes_where(&unit.expr, |node| {
+        member_read(node).is_some_and(|(object, member)| reads(object, &binder) && member == "area")
+    });
+    assert_eq!(opened.len(), 1, "{:?}", unit.expr);
+
+    for (text, cell) in [("x.d", "x"), ("y.d", "y")] {
+        let (unit, diagnostics) = compile_unit(text, &scope, &module);
+        assert!(
+            errors_of(&diagnostics).is_empty(),
+            "{text}: {diagnostics:?}"
+        );
+        assert_tree_member_read(text, &unit, members(&[cell]), "d", reads);
+    }
 }
 
 const PRIV_SOURCE: &str = "
@@ -1842,4 +1953,170 @@ fn an_inline_geometry_query_is_refused_only_by_the_existing_mode() {
 
     let (_, named) = compile_existing("volume(b)", &scope, &module);
     assert!(!has_error_code(&named, refused), "{named:?}");
+}
+
+const PURPOSE_SOURCE: &str = "
+trait Rated {
+    param rating : Length
+}
+structure def Plate {
+    param t : Length = 3mm
+}
+purpose thin(subject : Structure, limit : Length) {
+    let margin = limit - 1mm
+    constraint subject.t < limit
+}
+";
+
+/// The scope a purpose's expressions compile in on the second output: the
+/// purpose's value parameter and `let` are its own cells; its subjects are
+/// none, and are named by the mode instead (PRD D10(e), readings B5).
+fn purpose_scope<'a>(registry: &'a HashMap<String, &'a TopologyTemplate>) -> CompilationScope<'a> {
+    let mut scope = CompilationScope::new("thin");
+    scope.set_template_registry(registry);
+    let length = Type::length();
+    scope.register("limit", length.clone());
+    scope.register("margin", length.clone());
+    scope.trait_member_types.insert(
+        "Rated".to_string(),
+        HashMap::from([("rating".to_string(), length)]),
+    );
+    scope
+}
+
+/// Compile `text` in a purpose whose subjects are `subjects` (a name to its
+/// declared kind, as written).
+fn compile_in_purpose(
+    text: &str,
+    subjects: &[(&str, &str)],
+    scope: &CompilationScope,
+    module: &CompiledModule,
+) -> (CompiledSourceUnit, Vec<Diagnostic>) {
+    let subjects: std::collections::BTreeMap<String, String> = subjects
+        .iter()
+        .map(|(name, kind)| ((*name).to_string(), (*kind).to_string()))
+        .collect();
+    let names = SourceUnitNames::Purpose {
+        subjects: &subjects,
+    };
+    compile_unit_named(&parse_expr(text), names, scope, module)
+}
+
+fn subject_value(path: &[&str]) -> (ReferenceRoot, Vec<SourceStep>, ReferenceRead) {
+    (ReferenceRoot::Subject, members(path), ReferenceRead::Value)
+}
+
+/// PRD D10(e), 5.4: a purpose's subject is a place, so a read of it is a
+/// reference rooted at the subject, with the subject's name as its first
+/// step. Below a subject typed by a definition, hops type against its
+/// template; below `Structure` or a trait the steps are recorded as written.
+#[test]
+fn a_purposes_subject_roots_its_reads_at_the_subject() {
+    let module = compile_clean(PURPOSE_SOURCE);
+    let registry = template_registry(&module);
+    let scope = purpose_scope(&registry);
+
+    // (a) A subject typed by a definition.
+    let (unit, diagnostics) =
+        compile_in_purpose("subject.t", &[("subject", "Plate")], &scope, &module);
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    let (reference, ty) = sole_reference(&unit);
+    assert_eq!(shape(reference), subject_value(&["subject", "t"]));
+    assert_eq!(ty, &Type::length());
+
+    // (b) A subject typed `Structure`: the member is recorded as written.
+    let (unit, diagnostics) = compile_in_purpose(
+        "subject.t < 4mm",
+        &[("subject", "Structure")],
+        &scope,
+        &module,
+    );
+    assert!(errors_of(&diagnostics).is_empty(), "{diagnostics:?}");
+    let table: Vec<_> = unit.references.iter().map(shape).collect();
+    assert_eq!(table, vec![subject_value(&["subject", "t"])]);
+    assert_eq!(unit.expr.result_type, Type::Bool);
+
+    // (c) A subject typed by a trait: a member the trait declares is typed as
+    // the trait declares it.
+    let (unit, diagnostics) =
+        compile_in_purpose("subject.rating", &[("subject", "Rated")], &scope, &module);
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    let (reference, ty) = sole_reference(&unit);
+    assert_eq!(shape(reference), subject_value(&["subject", "rating"]));
+    assert_eq!(ty, &Type::length());
+
+    // (d) A value parameter and a `let` are the purpose's own cells.
+    for name in ["limit", "margin"] {
+        let (unit, diagnostics) =
+            compile_in_purpose(name, &[("subject", "Structure")], &scope, &module);
+        assert!(diagnostics.is_empty(), "{name}: {diagnostics:?}");
+        let (reference, _) = sole_reference(&unit);
+        assert_eq!(shape(reference), own_value(members(&[name])), "{name}");
+    }
+
+    // `self` names nothing in a purpose: no reference at all, so neither the
+    // subject nor an own root.
+    let (unit, _) = compile_in_purpose("self", &[("subject", "Structure")], &scope, &module);
+    assert!(unit.references.is_empty(), "{:?}", unit.references);
+}
+
+/// Design decision 11: a reflective query on a subject (`subject.params`) is
+/// the existing compile's, and stays unbuilt on the new engine: it is no
+/// reference rooted at the subject, and it is no error.
+#[test]
+fn a_reflective_query_on_a_subject_is_left_to_the_existing_compile() {
+    let module = compile_clean(PURPOSE_SOURCE);
+    let registry = template_registry(&module);
+    let scope = purpose_scope(&registry);
+
+    for (text, kind) in [
+        ("subject.params", "Structure"),
+        ("subject.geometric_params", "Plate"),
+    ] {
+        let (unit, diagnostics) = compile_in_purpose(text, &[("subject", kind)], &scope, &module);
+        assert!(
+            errors_of(&diagnostics).is_empty(),
+            "{text}: {diagnostics:?}"
+        );
+        assert!(
+            unit.references
+                .iter()
+                .all(|r| r.root != ReferenceRoot::Subject),
+            "{text}: {:?}",
+            unit.references
+        );
+        assert!(
+            matches!(
+                unit.expr.kind,
+                CompiledExprKind::PurposeReflectiveAggregation { .. }
+            ),
+            "{text}: {:?}",
+            unit.expr
+        );
+    }
+}
+
+/// PRD §10 C4: the existing compile of a purpose is unchanged by the mode: a
+/// subject's member is the per-parameter stamp `<purpose>::<param>`, and no
+/// read is local.
+#[test]
+fn the_existing_compile_of_a_purpose_is_unchanged() {
+    let module = compile_clean(PURPOSE_SOURCE);
+    let thin = module
+        .compiled_purposes
+        .iter()
+        .find(|p| p.name == "thin")
+        .expect("the purpose `thin` is compiled");
+    let [constraint] = thin.constraints.as_slice() else {
+        panic!("one constraint: {:?}", thin.constraints);
+    };
+    let refs = constraint.expr.collect_value_refs();
+    assert!(
+        refs.contains(&ValueCellId::new("thin::subject", "t")),
+        "{refs:?}"
+    );
+    assert!(
+        refs.iter().all(|id| id.entity != LOCAL_REFERENCE_ENTITY),
+        "{refs:?}"
+    );
 }

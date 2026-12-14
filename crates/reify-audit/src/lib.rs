@@ -12,9 +12,10 @@
 //! and §10 (T-1 single-crate, narrow-lock-friendly), all side effects are
 //! abstracted behind three seams:
 //!
-//! 1. **`&rusqlite::Connection`** — production opens
-//!    `data/orchestrator/runs.db`; tests use [`rusqlite::Connection::open_in_memory`]
-//!    seeded with the schema embedded in `tests/p5.rs`.
+//! 1. **[`task_rows::RunsDb`]** — the context's runs.db handle. Production
+//!    opens `<project-root>/data/orchestrator/runs.db` read-only; tests hand
+//!    [`task_rows::RunsDb::from_connection`] an in-memory connection seeded
+//!    with the schema in `tests/common/schema.rs`.
 //! 2. **[`GitOps`] trait** — production uses [`RealGitOps`] which shells out
 //!    to `git`; tests use [`MockGitOps`] (gated behind the `test-support`
 //!    feature) with HashMap-backed canned answers.
@@ -49,9 +50,11 @@ pub mod plinecite;
 pub mod plinecite_baseline;
 pub mod poldcore;
 pub mod pattern_flag;
-/// Crate-internal: shared scaffolding for the lanes that read the task DB.
-/// Not part of the detector API surface — the lanes are.
-pub(crate) mod task_rows;
+/// The run's status-source handle and the scaffolding the status lanes share.
+pub mod task_rows;
+/// The source-shape recognisers (cfg gates, test regions, G-allow markers,
+/// test paths) every structural detector reads through.
+pub mod source_shape;
 /// Crate-internal: shared text-scanning primitives for the structural
 /// detectors. Not part of the detector API surface — the detectors are.
 pub(crate) mod scan_util;
@@ -60,6 +63,9 @@ pub(crate) mod scan_util;
 pub(crate) mod comment_lex;
 /// Crate-internal: PTODO lane δ-C's owner-position grammar for task cites.
 pub(crate) mod ptodo_promise;
+/// Crate-internal: the §8.2 cite grammar PTODO and PPRDSTATUS share. Not part
+/// of the detector API surface — the detectors are.
+pub(crate) mod cite_grammar;
 /// Crate-internal: the old-core hold list's format, invariants and matching rule.
 pub(crate) mod old_core_hold;
 /// Not a detector: public only so the live-serve test harnesses decode MCP
@@ -96,30 +102,6 @@ pub use jcodemunch_ops::{
 pub use jcodemunch_ops::MockJCodemunchOps;
 pub use kind::Pattern;
 pub use model::{
-    AuditContext, DoneProvenance, EvidenceRef, Finding, Severity, Subject, TaskMetadata,
+    AuditContext, DoneProvenance, EvidenceRef, Finding, PreDonePosture, Severity, Subject,
+    TaskMetadata,
 };
-
-// -----------------------------------------------------------------------
-// Shared path predicate
-// -----------------------------------------------------------------------
-
-/// Returns `true` when the path looks like a test file.
-///
-/// The crate's *single* canonical test-path predicate. A non-test caller of
-/// a `done`-task symbol proves the symbol is genuinely consumed (P1), and
-/// test-shaped paths are skipped when scanning for stub markers (P2).
-/// Defining it once here makes every detector's test-path semantics
-/// compiler-guaranteed identical instead of relying on a hand-synced copy
-/// (the prior P1/P2 duplication could silently diverge under a one-sided
-/// edit). Private to the crate root, so all detector submodules reach it via
-/// `crate::is_test_path`.
-fn is_test_path(p: &str) -> bool {
-    // `tests/` with and without a leading slash covers both repo-root paths
-    // (e.g. `tests/foo.rs`) and nested paths (e.g. `crates/x/tests/foo.rs`).
-    p.starts_with("tests/")
-        || p.contains("/tests/")
-        || p.ends_with("_test.rs")
-        || p.contains("__tests__/")
-        || p.contains(".test.")  // JS/TS: foo.test.ts
-        || p.contains(".spec.")  // JS/TS: foo.spec.ts
-}

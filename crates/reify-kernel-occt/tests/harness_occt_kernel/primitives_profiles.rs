@@ -1,8 +1,6 @@
 //! Primitive solids and planar profiles through `OcctKernel::execute`: tube, torus, cone,
 //! wedge and compound, and the rectangle, circle, polygon and ellipse profiles.
 
-#![cfg(has_occt)]
-
 use crate::support::{assert_operation_fails_with, assert_volume_near};
 use reify_ir::{BRepKind, ExportFormat, GeometryError, GeometryOp, GeometryQuery, Value};
 use reify_kernel_occt::OcctKernel;
@@ -142,9 +140,6 @@ fn torus_nonfinite_or_zero_radius_returns_error() {
 
 /// step-1 (RED) — `make_compound` primitive.
 ///
-/// Gated on `has_occt` because compound assembly and STEP export
-/// require the real OCCT kernel.
-///
 /// Asserts:
 /// (a) `make_compound(&[id_a, id_b])` returns `Ok` with a handle whose
 ///     `repr` field is `Some(BRepKind::Compound)`.
@@ -156,7 +151,6 @@ fn torus_nonfinite_or_zero_radius_returns_error() {
 ///
 /// Fails to compile until step-2 adds `GeometryKernel::make_compound` and
 /// the OCCT override.
-#[cfg(has_occt)]
 #[test]
 fn make_compound_two_boxes_and_empty_err() {
     let mut kernel = OcctKernel::new();
@@ -224,7 +218,6 @@ fn make_compound_two_boxes_and_empty_err() {
 ///
 /// RED on base: `builder.Add(compound, shape)` twice with the same shape →
 /// STEP deduplication → 1 `MANIFOLD_SOLID_BREP`, not 2.
-#[cfg(has_occt)]
 #[test]
 fn make_compound_same_handle_twice_yields_two_solids() {
     let mut kernel = OcctKernel::new();
@@ -264,7 +257,6 @@ fn make_compound_same_handle_twice_yields_two_solids() {
 // --- Cone tests (task-4156) ---
 
 #[test]
-#[cfg(has_occt)]
 fn kernel_cone_frustum_volume_matches_closed_form() {
     // Frustum: bottom_r=0.010, top_r=0.005, height=0.020.
     // Volume = (π/3)·h·(r1²+r1·r2+r2²)
@@ -286,7 +278,6 @@ fn kernel_cone_frustum_volume_matches_closed_form() {
 }
 
 #[test]
-#[cfg(has_occt)]
 fn kernel_cone_pointed_volume_matches_closed_form() {
     // Pointed cone: bottom_r=0.010, top_r=0.0, height=0.020.
     // Volume = (π/3)·h·r1² ≈ 2.094e-6 m³.
@@ -306,7 +297,6 @@ fn kernel_cone_pointed_volume_matches_closed_form() {
 }
 
 #[test]
-#[cfg(has_occt)]
 fn kernel_cone_negative_radius_returns_error() {
     let mut kernel = OcctKernel::new();
     let result = kernel.execute(&GeometryOp::Cone {
@@ -322,7 +312,6 @@ fn kernel_cone_negative_radius_returns_error() {
 }
 
 #[test]
-#[cfg(has_occt)]
 fn kernel_cone_both_zero_radii_returns_error() {
     let mut kernel = OcctKernel::new();
     let result = kernel.execute(&GeometryOp::Cone {
@@ -338,7 +327,6 @@ fn kernel_cone_both_zero_radii_returns_error() {
 }
 
 #[test]
-#[cfg(has_occt)]
 fn kernel_cone_negative_top_radius_returns_error() {
     let mut kernel = OcctKernel::new();
     let result = kernel.execute(&GeometryOp::Cone {
@@ -354,7 +342,6 @@ fn kernel_cone_negative_top_radius_returns_error() {
 }
 
 #[test]
-#[cfg(has_occt)]
 fn kernel_cone_non_positive_height_returns_error() {
     let mut kernel = OcctKernel::new();
     // height == 0 is a degenerate flat disk — must be rejected.
@@ -380,7 +367,6 @@ fn kernel_cone_non_positive_height_returns_error() {
 ///
 /// RED until step-4 adds GeometryOp::Wedge and wires the execute arm.
 #[test]
-#[cfg(has_occt)]
 fn kernel_wedge_volume_and_face_count_match_expected() {
     let mut kernel = OcctKernel::new();
     let handle = kernel
@@ -409,7 +395,6 @@ fn kernel_wedge_volume_and_face_count_match_expected() {
 /// top_width=0 is valid (degenerate triangular-prism wedge — analogous to
 /// cone with top_radius=0). Should succeed with 5 faces.
 #[test]
-#[cfg(has_occt)]
 fn kernel_wedge_zero_top_width_degenerate_succeeds() {
     let mut kernel = OcctKernel::new();
     let result = kernel.execute(&GeometryOp::Wedge {
@@ -688,7 +673,7 @@ fn ellipse_profile_nonpositive_axis_returns_error() {
 /// rejects (MakePolygon.IsDone() or MakeFace.IsDone() fails, or the GProp Mass()<=0
 /// guard fires).  Exercising this through OcctKernel::execute() confirms that the
 /// kernel-level PolygonProfile arm correctly propagates the C++ rejection as
-/// OperationFailed rather than panicking or returning Ok with an invalid handle.
+/// KernelFailure rather than panicking or returning Ok with an invalid handle.
 ///
 /// The FFI-level analogue is make_polygon_face_ffi_collinear_points_returns_err;
 /// this test adds coverage at the kernel-execute layer.
@@ -700,8 +685,8 @@ fn polygon_profile_collinear_points_returns_error() {
         points: vec![[0.0, 0.0], [0.01, 0.0], [0.02, 0.0]],
     });
     match result {
-        Err(GeometryError::OperationFailed(_)) => {}
-        Ok(_) => panic!("expected OperationFailed for collinear polygon points, got Ok"),
-        Err(other) => panic!("expected OperationFailed, got {:?}", other),
+        Err(GeometryError::KernelFailure { .. }) => {}
+        Ok(_) => panic!("expected KernelFailure for collinear polygon points, got Ok"),
+        Err(other) => panic!("expected KernelFailure, got {:?}", other),
     }
 }

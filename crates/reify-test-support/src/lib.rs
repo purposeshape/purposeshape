@@ -22,6 +22,8 @@ pub mod finite_difference;
 pub mod fixtures;
 pub mod ignore_hygiene;
 pub mod kernel_assertions;
+pub mod kernel_capabilities;
+pub mod kernel_doubles;
 pub mod lsp_fixtures;
 pub mod mesh_fixtures;
 pub mod mocks;
@@ -64,6 +66,8 @@ pub mod workspace_sweep;
 // - `ctor_conformance_debt`
 // - `design_files`
 // - `examples_corpus`
+// - `kernel_capabilities`
+// - `kernel_doubles`
 // - `mesh_fixtures`, all but `mesh_aabb`, which is re-exported by name below
 // - `result_parity`
 // - `rust_fixture_scan`

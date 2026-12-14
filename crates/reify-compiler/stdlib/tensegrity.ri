@@ -16,6 +16,7 @@
 //   - `TensegrityWire`     — emitted wire record: kind tag + endpoint geometry
 //   - `TensegritySurface`  — emitted facet record: kind + indices + corner coords (α / T4)
 //   - `FormFindResult`     — form-finding output container (T1a/T1b)
+//   - `TensegrityLoadResult` — `tensegrity_load` output container (T3b)
 //
 // Open typed-element-groups seam (Design Decision 2 — LANDED in task-α):
 //   `struts`, `cables`, and `surfaces` are explicit named fields on `Tensegrity`.
@@ -541,4 +542,36 @@ pub fn membrane_load(
     membrane_poisson    : Real
 ) -> MembraneLoadResult {
     MembraneLoadResult()
+}
+
+// ── TensegrityLoadResult ──────────────────────────────────────────────────────
+//
+// Output container of `tensegrity_load`: per-node displacements, per-member
+// forces and load-induced deltas (struts-then-cables order), per-member slack
+// flags, and a convergence flag. Built only by the trampoline, so no defaults.
+structure def TensegrityLoadResult {
+    param displacements       : List<Vector3<Length>>
+    param member_forces       : List<Force>
+    param member_force_deltas : List<Force>
+    param slack               : List<Bool>
+    param converged           : Bool
+}
+
+// ── tensegrity_load ───────────────────────────────────────────────────────────
+//
+// Strut/cable load analysis with a tension-only active set (PRD
+// docs/prds/v0_6/tensegrity-structures.md §6, leaf T3b). Dispatches to the
+// `solver::tensegrity_load` trampoline, whose module doc
+// (crates/reify-eval/src/compute_targets/tensegrity_load.rs) states the input
+// contract. The body is the never-run inline fallback, as for `membrane_load`.
+@optimized("solver::tensegrity_load")
+pub fn tensegrity_load(
+    structure      : Tensegrity,
+    prestress      : List<Force>,
+    youngs_modulus : Pressure,
+    area           : Area,
+    loads          : List<Vector3<Force>>,
+    supports       : List<Int>
+) -> TensegrityLoadResult {
+    TensegrityLoadResult()
 }

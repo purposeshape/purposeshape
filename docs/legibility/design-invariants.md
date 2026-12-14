@@ -68,6 +68,8 @@ requires a census row in the same change.**
 |---|---|---|
 | trampoline-consumed `structure_def` params | PDROP (`trampoline-param-drop-closure.md`) | chartered |
 | result fields + engine-attached undeclared fields | PVAC (`result-field-vacuity-closure.md`) | chartered |
+| Rust-written result key sets of the C3 builders (ElasticResult, ModalResult/Mode, MassProperties: the fields each builder writes into its `.ri`-declared result structure; parity tests per builder, listed under INV-PD-2's **Enforcement**) | item:crates/reify-test-support/src/result_parity.rs::key_set_parity | shipped |
+| Rust-written result key sets of every Rust-minted result structure outside the C3 builders (the PVAC producer family; census handle and owner: `docs/prds/v0_6/result-field-vacuity-closure.md` §2.5; MultiCaseResult / MultiCaseBucklingResult join the C3 builders with τ #9291) | convention | unenforced |
 | placeholder-typed public signatures | PTYPE (`placeholder-type-eradication-ratchet.md`) | chartered |
 | TODO/stub/ignore owners | PTODO | shipped |
 | dead public symbols | PDEAD | shipped |
@@ -77,6 +79,7 @@ requires a census row in the same change.**
 | `dimensionless_scalar()` reintroduction | PDSSENTINEL | shipped |
 | layer-rule imports | PLAYER retired; crate layering is gated on declared Cargo edges by `scripts/assert-crate-dag.sh` and `scripts/assert-crate-strata.py` (`docs/notes/jcodemunch-player-determination.md`) | retired (task 6116) |
 | intra-crate module import cycles | module_scc_ratchet (INV-ARCH-1; reify-compiler excluded until S7 κ) | shipped |
+| tracked integration-test files are cargo test targets (INV-TEST-1) | `scripts/harness_layout.py check` (registered, test-entry-shape) via `tests/infra/test_harness_layout.sh` at every tier, plus the task-tier selector; the standalone set's growth held by the `check-registration` planner step | shipped (registration half); member half chartered (#9404) |
 | code-less `Diagnostic::error`/`warning` sites | PDIAG | shipped |
 | PRD terminal-status markers | PPRDSTATUS (#6346) | chartered |
 | old-core hold edge on tasks listing held files; holder state | POLDCORE | shipped |
@@ -86,6 +89,9 @@ requires a census row in the same change.**
 | whether a declared knob should exist at all | convention-only — deliberately unaudited (`trampoline-param-drop-closure.md` §11) | unenforced |
 | obligations O1–O10 on a node body of `reify-eval-core` (`docs/evaluation-core-contract.md` §2.2) | O4's lending: the compiler, its evidence kept by leaf χ's must-not-compile test (#10554); O9: the core fails the run; O2 and O8: the debug mode's sampled re-run (leaf ο, #10571); O3: the two-places test (leaf δ, #10557); convention-only: O1, O5, O6, O7, the two obligations PRD 13.2 point 29 adds to O4 (a resource type hands out no shared ownership of itself; a section blocks on nothing a body or the host must supply) and O10 (wrap what is made inside a resource) — `docs/prds/evaluation-core.md` §14 | chartered; the convention-only obligations unenforced (leaf ω, #10578, refreshes this row) |
 | the waiting entries of the instances-on-the-core corpus and its needs vocabulary (`crates/reify-eval-instances/tests/corpus/`) | the corpus validity test (`crates/reify-eval-instances/tests/corpus_runner/validity.rs`): a word outside the vocabulary is refused, and the waiting entries counted under every owner of an unbuilt word must equal `waiting.toml` | shipped |
+| lowering dispatch tables / MemberListSpec member sets (crates/reify-syntax/src/ts_parser/member_list.rs) | grammar_contract_tests (ε #9348) | convention-only until ε |
+| check-surface constructs S12 retires or freezes: prose verdict-grammar producers and the LSP's rebuilt-message skip-set, `realization_belongs_to`, guard-branch `Bool` arms, inline trait/template registry inserts, the GUI's free-string diagnostic codes, `"DFMSeverity"` recognition | `tests/infra/test_check_surface_ratchets.py` (rows C3, C4, C5, C8, C9, C11, C13 of `check-surface-subject-and-measurement-context.md` §8; red above a row's baseline, STALE below; C3 and C4 frozen with no lowering leaf) | shipped |
+| the known-failures baseline of the cross-module lexical-scoping cells (`crates/reify-cli/tests/fixtures/lexical_scoping/known_failures.toml`; `docs/prds/v0_6/cross-module-lexical-scoping.md` §7) | the cell harness member `crates/reify-cli/tests/harness_cli/cli_lexical_scoping_cells.rs`: a baselined cell that meets its expectation, or an unbaselined cell that misses it, fails the member naming the row; a row's owner must be a `#NNNN` task number and a row may not name a control; whether the owner is live is convention-only | shipped; owner liveness unenforced |
 
 ## INV-SF-1 `undef-has-provenance`
 
@@ -623,8 +629,24 @@ sets are disjoint and their union equals the `structure_def`'s
 declared field set; a written-but-undeclared field is itself a
 finding. A degraded field holds `Undef` (with an `UndefCause` where
 the channel exists, INV-SF-1) — never a plausible well-formed fake.
-Enforcement: `reify-audit --pattern PVAC`, which also reds on
-dead/absent owners.
+
+**Enforcement**: planned:#7102; test:crates/reify-eval/src/compute_targets/elastic_result/tests.rs::build_elastic_result_mints_a_registry_free_instance_writing_the_declared_fields; test:crates/reify-eval/tests/harness_fea_solver_e2e/elastic_result_parity.rs::elastic_result_written_equals_declared; test:crates/reify-eval/src/compute_targets/buckling.rs::rehydrated_pre_stress_writes_every_declared_elastic_result_field; test:crates/reify-eval/src/compute_targets/modal_result/tests.rs::built_modal_results_write_exactly_the_declared_fields; test:crates/reify-eval/src/modal_ops.rs::free_vibration_modal_result_writes_exactly_the_declared_fields; test:crates/reify-eval/src/modal_ops.rs::mechanism_modal_result_writes_exactly_the_declared_fields; test:crates/reify-eval/tests/harness_dynamics/mass_properties_parity.rs::mass_properties_written_equals_declared; planned:#7100
+
+The static half is PVAC (#7102, chartered; not yet a `reify-audit`
+pattern), which will also red on dead or absent owners; per the S15 OQ1
+ruling (`plans/review-all-program-reify-20261012.md`, §Resolved
+decisions — pass 1 open questions), PVAC, not the parity tests, is
+INV-PD-2's static gate. The runtime half
+covers the C3 builders only: each test above asserts, through
+`key_set_parity` in `crates/reify-test-support/src/result_parity.rs`,
+that the fields its Rust builder writes equal the fields the Engine's
+registry declares. **LIVE**: `key_set_parity` admits an undeclared
+write only from its interim list `UNDECLARED_WRITES` (today
+`ModalResult.topology`, under #7097), and it reds on an entry that has
+gone stale; no check covers an entry's owner liveness until #7102
+lands. **AS-AUTHORED**: PVAC's registry is the one undeclared-write
+home, and `UNDECLARED_WRITES` is interim until PVAC β (#7100) replaces
+it, so there is no second list.
 
 **Checkable design question(s)**: Does this feature declare a result
 field its producer leaves empty or sentinel — and if so, which bucket,

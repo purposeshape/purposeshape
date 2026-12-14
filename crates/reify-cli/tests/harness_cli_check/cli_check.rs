@@ -423,7 +423,8 @@ fn check_strict_all_satisfied_still_exits_success() {
 }
 
 /// (4) `check bracket_indeterminate.ri` (no flag) → success + byte-identical
-/// legacy line; explicit opt-in guard.
+/// legacy line; explicit opt-in guard. Also DIC δ's R4: a transient-only
+/// indeterminate keeps today's green exit and summary.
 #[test]
 fn check_indeterminate_without_strict_unchanged() {
     let (status, stdout, stderr) =
@@ -480,13 +481,15 @@ fn check_strict_purpose_indeterminate_exits_failure() {
 // ── task 5418 DIC δ: the recorded indeterminate reason is rendered ────────────
 
 /// B9: the strict detail and the per-constraint line both name the reason the
-/// checker recorded for the inert connect — never the old guessed header.
+/// checker recorded — never the old guessed header. The subject is
+/// indeterminate by design: `tolerance` divides by a zero param. R4 (no
+/// `--strict` stays green) is test (4) above, on the same fixture.
 #[test]
-fn check_strict_inert_connect_renders_the_recorded_reason() {
+fn check_strict_renders_the_recorded_reason() {
     let (status, stdout, stderr) = common::run_with_args(&[
         "check",
         "--strict",
-        &common::fixture_path("dic_inert_connect.ri"),
+        &common::fixture_path("bracket_indeterminate.ri"),
     ]);
 
     assert!(
@@ -495,7 +498,7 @@ fn check_strict_inert_connect_renders_the_recorded_reason() {
          {stdout}\nstderr: {stderr}"
     );
     assert!(
-        stderr.contains("frame_align_a_b: operator undefined for these operand kinds"),
+        stderr.contains("Bracket#constraint[1]: undefined inputs: Bracket.tolerance"),
         "the strict detail must name the recorded reason, got stderr: {stderr}"
     );
     assert!(
@@ -503,29 +506,41 @@ fn check_strict_inert_connect_renders_the_recorded_reason() {
         "the guessed reason must be gone, got stderr: {stderr}"
     );
     assert!(
-        stdout.contains("INDETERMINATE frame_align_a_b: operator undefined for these operand kinds"),
+        stdout.contains("INDETERMINATE Bracket#constraint[1]: undefined inputs: Bracket.tolerance"),
         "the per-constraint line must name the recorded reason, got stdout: {stdout}"
     );
     assert!(
-        stdout.contains("OK connect_compat_a_b"),
-        "the satisfied connect constraint is reported unchanged, got stdout: {stdout}"
+        stdout.contains("OK Bracket#constraint[0]"),
+        "the satisfied constraint is reported unchanged, got stdout: {stdout}"
     );
 }
 
-/// R4: without `--strict` the inert connect keeps today's green exit and summary.
+// ── task 5419 DIC ε: an inert @face connect is refused at compile time ────────
+
+/// B10: the @face connect's frame alignment is undefined on every run, so it
+/// is refused at compile time, naming both selector operands. That the refused
+/// alignment is never checked is pinned on the engine surface: `reify check`
+/// prints no constraint line at all after a compile error.
 #[test]
-fn check_inert_connect_without_strict_is_unchanged() {
+fn check_inert_connect_is_refused_at_compile_time() {
     let (status, stdout, stderr) =
         common::run_with_args(&["check", &common::fixture_path("dic_inert_connect.ri")]);
 
     assert!(
-        status.success(),
-        "reify check (no --strict) must exit 0.\nstdout: {stdout}\nstderr: {stderr}"
+        !status.success(),
+        "reify check must fail on the refused frame alignment.\nstdout: {stdout}\nstderr: \
+         {stderr}"
     );
-    assert!(
-        stdout.contains("No constraints violated (1 indeterminate)."),
-        "the legacy summary must be unchanged, got: {stdout}"
-    );
+    for expected in [
+        "E_CONSTRAINT_INERT",
+        r#"a @ face("top")"#,
+        r#"b @ face("bottom")"#,
+    ] {
+        assert!(
+            stderr.contains(expected),
+            "the refusal must name {expected}, got stderr: {stderr}"
+        );
+    }
 }
 
 // --- B10 LEAF: W_UNDERDETERMINED on `reify check` (task κ #4019, PRD §3.6/§10.2) ---

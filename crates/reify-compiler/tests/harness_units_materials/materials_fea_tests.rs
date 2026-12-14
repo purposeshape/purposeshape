@@ -916,9 +916,10 @@ fn abs_plastic_structure_conforms_with_correct_property_values_and_provenance() 
 /// is explicit that fixtures there are "not required to parse or to pass
 /// `reify check`" and that "nothing in the repo compiles this directory
 /// wholesale" — so an unread fixture is inert, and the sanctioned way to make
-/// one genuinely gated is to name it from a compiled test target and register
-/// its basename in `scripts/verify.sh`'s `_RUST_COUPLED_RI_FIXTURES`. Path
-/// resolution follows `harness_units/torque_unit_tests.rs`'s
+/// one genuinely gated is to name it from a compiled test target, from which
+/// the planner derives its coupling
+/// (`scripts/reify_verify/scope.py::derive_fixture_coupling`). Path resolution
+/// follows `harness_units/torque_unit_tests.rs`'s
 /// `prd_gate_fixture_unit_nm_torque_immediate_compiles_clean` verbatim.
 ///
 /// Read-only input: this test must never edit either fixture.

@@ -13,12 +13,9 @@ fn main() {
     //   - OpenVDB via `reify-eval → reify-kernel-openvdb` (since task 3576)
 
     // A build-script cfg does not propagate to dependents, so this crate
-    // detects OpenVDB itself, as `crates/reify-cli/build.rs` does. It is
+    // requires OpenVDB itself, as `crates/reify-cli/build.rs` does. It is
     // feature-independent: the default-feature lib tests gate on it too.
-    println!("cargo::rustc-check-cfg=cfg(has_openvdb)");
-    if reify_build_utils::find(reify_build_utils::NativeDep::OpenVdb).is_some() {
-        println!("cargo:rustc-cfg=has_openvdb");
-    }
+    reify_build_utils::require(reify_build_utils::NativeDep::OpenVdb);
 
     #[cfg(feature = "gui")]
     {

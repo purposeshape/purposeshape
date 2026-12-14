@@ -186,6 +186,8 @@ soft ordering preference for the kind-specific message, not a hard dep).
   (4811) / **P2** (4828 τA).
 - **Coordinate / `Value::Frame` FEA loads** (point-load-at-coordinate) → **named future follow-up
   (D2)** — not built; no consumer today; needs a `frame→FE-node` resolver + a frame-target surface.
+  The support side is realized by #7189 as a distinct `PointSupport` kind with a typed `at` field
+  (`docs/notes/fea-point-supports.md`); target fields remain set-only per D1.
 
 ## 7. Open questions (tactical — non-blocking)
 

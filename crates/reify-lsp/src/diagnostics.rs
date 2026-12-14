@@ -170,10 +170,11 @@ impl DiagnosticsResult {
 /// `compile_stage` compiles via `document_compile::compile_document`
 /// under strict stdlib visibility: a program compile
 /// (`program::compile_program_with_parsed_entry`) for a file-backed entry that
-/// follows an import, `program::compile_single_file` for a file-backed one
+/// follows an import, `document_compile::compile_import_free_file` (the
+/// single-file compile plus the module-header check) for a file-backed one
 /// that follows none, and `program::compile_detached_entry` for a document
 /// with no file, with the same real `SimpleConstraintChecker` every way. That
-/// matches `reify check`'s compile path (`parse_and_compile` /
+/// checker matches `reify check`'s compile path (`parse_and_compile` /
 /// `program::compile_program_with_parsed_entry` in
 /// `crates/reify-cli/src/main.rs`) and the GUI (`compile_buffer` in
 /// `gui/src-tauri/src/engine.rs`) instead of the compile-time
@@ -753,6 +754,9 @@ fn constraint_violated_message(entry: &reify_eval::ConstraintCheckEntry) -> Stri
 /// [`auto_type_param_fixtures`] for why they live outside this module.
 #[cfg(test)]
 pub(crate) mod auto_type_param_fixtures;
+
+#[cfg(test)]
+mod module_header_tests;
 
 #[cfg(test)]
 mod multi_file_tests;

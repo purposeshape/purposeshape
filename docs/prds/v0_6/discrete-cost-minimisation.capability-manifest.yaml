@@ -30,7 +30,7 @@ tasks:
       - crates/reify-constraints/src/registry.rs
       expect: present
   - name: let-indirection-baseline-bug-real
-    binding: 'signal premise — probe 2026-07-24: reify eval fixtures/discrete_let_cont.ri
+    binding: 'signal premise — probe 2026-07-24: reify eval tests/prd-gate/fixtures/discrete_let_cont.ri
       exit 0, W_UNDERDETERMINED "not touched by any constraint", all undef'
     verdict: PASS
     delivered_check:

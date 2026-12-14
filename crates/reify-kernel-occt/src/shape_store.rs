@@ -63,9 +63,7 @@ pub(crate) enum ReprPolicy {
 /// or thicken result is still OCCT's COMPOUND wrapper, so C++ code branching
 /// on `ShapeType()` sees COMPOUND where `repr_of` says Solid.
 pub(crate) fn brep_kind_of_shape(shape: &ffi::ffi::OcctShape) -> Result<BRepKind, GeometryError> {
-    let kind = ffi::ffi::body_shape_kind(shape)
-        .map_err(FfiFault::from)
-        .map_err(|e| GeometryError::OperationFailed(e.to_string()))?;
+    let kind = ffi::ffi::body_shape_kind(shape).map_err(FfiFault::from)?;
     BRepKind::try_from(kind)
 }
 
@@ -168,7 +166,9 @@ impl ShapeStore {
     }
 
     /// Look up a shape by handle ID: the one read path, so every shape the
-    /// kernel hands to OCCT has passed its null checks.
+    /// kernel hands to OCCT has passed its null checks. An absent id is
+    /// `InvalidReference`; a resident one whose shape is null or wraps null
+    /// topology is `CorruptHandle`.
     ///
     /// Propagate with `?`; see reify-ir's `From<GeometryError>` impls for the
     /// mapping.
@@ -177,19 +177,17 @@ impl ShapeStore {
             .entries
             .get(&id.0)
             .ok_or(GeometryError::InvalidReference(id))?;
-        let shape = entry.shape.as_ref().ok_or_else(|| {
-            GeometryError::OperationFailed(format!("shape handle {id:?} is null"))
-        })?;
+        let shape = entry
+            .shape
+            .as_ref()
+            .ok_or(GeometryError::CorruptHandle(id))?;
         // Reject a NON-null wrapper around null (IsNull) topology. Such a shape
         // passes the null-UniquePtr check above yet dereferences to a null
         // TShape, which crashes the unguarded OCCT geometry-query FFI (e.g.
         // query_volume's ShapeType() fallback -> hardware SIGSEGV). Refuse
         // loudly — no silent zero/origin fallback.
         if ffi::ffi::shape_is_null(shape) {
-            return Err(GeometryError::OperationFailed(format!(
-                "shape handle {:?} wraps null/empty topology (IsNull)",
-                id
-            )));
+            return Err(GeometryError::CorruptHandle(id));
         }
         Ok(shape)
     }
@@ -243,14 +241,11 @@ impl ShapeStore {
                 SubShapeKind::Face => ffi::ffi::get_faces(shape),
                 SubShapeKind::Vertex => ffi::ffi::get_vertices(shape),
             }
-            .map_err(FfiFault::from)
-            .map_err(|e| QueryError::QueryFailed(e.to_string()))?;
+            .map_err(FfiFault::from)?;
             let len = ffi::ffi::shape_vec_len(&vec);
             let mut buf = Vec::with_capacity(len);
             for i in 0..len {
-                let sub = ffi::ffi::shape_vec_at(&vec, i)
-                    .map_err(FfiFault::from)
-                    .map_err(|e| QueryError::QueryFailed(e.to_string()))?;
+                let sub = ffi::ffi::shape_vec_at(&vec, i).map_err(FfiFault::from)?;
                 buf.push(sub);
             }
             buf
@@ -401,11 +396,8 @@ mod tests {
         assert!(store.get(box_id).is_ok());
 
         match store.get(GeometryHandleId(42)) {
-            Err(GeometryError::OperationFailed(msg)) => assert!(
-                msg.to_lowercase().contains("null"),
-                "error should mention null, got: {msg}"
-            ),
-            Err(other) => panic!("expected OperationFailed, got {other:?}"),
+            Err(GeometryError::CorruptHandle(id)) => assert_eq!(id, GeometryHandleId(42)),
+            Err(other) => panic!("expected CorruptHandle(42), got {other:?}"),
             Ok(_) => panic!("expected error for null shape, got Ok"),
         }
 
@@ -423,8 +415,8 @@ mod tests {
     fn insert_refuses_a_shape_it_cannot_name_a_kind_for() {
         const UNKNOWN_SOURCE: GeometryHandleId = GeometryHandleId(999_999);
         type ErrorMatcher = fn(&GeometryError) -> bool;
-        fn names_null_shape(err: &GeometryError) -> bool {
-            matches!(err, GeometryError::OperationFailed(msg) if msg.contains("null/empty topology"))
+        fn is_contract_violation(err: &GeometryError) -> bool {
+            matches!(err, GeometryError::ContractViolation { .. })
         }
         fn is_unknown_source(err: &GeometryError) -> bool {
             matches!(err, GeometryError::InvalidReference(id) if *id == UNKNOWN_SOURCE)
@@ -435,7 +427,7 @@ mod tests {
                 "null shape under Classify",
                 ffi::ffi::make_null_shape_for_test(),
                 ReprPolicy::Classify,
-                names_null_shape,
+                is_contract_violation,
             ),
             (
                 "Inherit from an unknown source",

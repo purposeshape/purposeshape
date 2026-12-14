@@ -108,6 +108,17 @@ def refuse_fail_fast_recording(owner: str, records: bool, fail_fast: bool) -> No
         )
 
 
+def refuse_unscoped_run_ignored(owner: str, heavy_only: bool, run_ignored: bool) -> None:
+    """Ignored tests run only in a heavy-only pass: the heavy filterset names the #[ignore]d
+    studies the offline lane exists to run, and anywhere else `--run-ignored all` would run
+    every ignored test in the workspace."""
+    if run_ignored and not heavy_only:
+        raise ValueError(
+            f"{owner}: ignored tests run only in a heavy-only pass "
+            f"(heavy_only={heavy_only}, run_ignored={run_ignored})"
+        )
+
+
 @dataclass(frozen=True)
 class RolePolicy:
     default_profile: ProfileSelection
@@ -115,9 +126,10 @@ class RolePolicy:
     force_scope_all: bool
     jobserver: JobserverPool
     heavy: HeavyFilter
+    runs_ignored_in: tuple[Profile, ...]
     fail_fast: bool
     records_confirm_manifest: bool
-    release_wall_default: str
+    test_wall_default: str | None
     release_selector: ReleaseSelector
     infra_tier: InfraTier
     attempt_sidecar: bool
@@ -127,12 +139,15 @@ class RolePolicy:
     admission_exempt: bool
 
     def __post_init__(self):
-        if not knobs.is_duration(self.release_wall_default):
+        if self.test_wall_default is not None and not knobs.is_duration(self.test_wall_default):
             raise ValueError(
-                f"RolePolicy.release_wall_default {self.release_wall_default!r} "
+                f"RolePolicy.test_wall_default {self.test_wall_default!r} "
                 "is not a duration"
             )
         refuse_fail_fast_recording("RolePolicy", self.records_confirm_manifest, self.fail_fast)
+        refuse_unscoped_run_ignored(
+            "RolePolicy", self.heavy is HeavyFilter.ONLY, bool(self.runs_ignored_in)
+        )
 
 
 @dataclass(frozen=True)
@@ -143,6 +158,7 @@ class ProfilePolicy:
     confirm_manifest: knobs.Knob
     confirm_sidecar: knobs.Knob
     retry_filter_env: knobs.Knob
+    confirm_id_suffix: str
 
 
 ROLE_TABLE: Mapping[Role, RolePolicy] = MappingProxyType(
@@ -153,9 +169,10 @@ ROLE_TABLE: Mapping[Role, RolePolicy] = MappingProxyType(
             force_scope_all=False,
             jobserver=JobserverPool.TASK,
             heavy=HeavyFilter.EXCLUDE_ELIGIBLE,
+            runs_ignored_in=(),
             fail_fast=True,
             records_confirm_manifest=False,
-            release_wall_default=knobs.TEST_TIMEOUT_RELEASE.default,
+            test_wall_default=None,
             release_selector=ReleaseSelector.RELEASE_SENSITIVE,
             infra_tier=InfraTier.SELECTIVE,
             attempt_sidecar=False,
@@ -170,9 +187,10 @@ ROLE_TABLE: Mapping[Role, RolePolicy] = MappingProxyType(
             force_scope_all=True,
             jobserver=JobserverPool.MERGE,
             heavy=HeavyFilter.EXCLUDE_ELIGIBLE,
+            runs_ignored_in=(),
             fail_fast=True,
             records_confirm_manifest=False,
-            release_wall_default=knobs.TEST_TIMEOUT_RELEASE.default,
+            test_wall_default=None,
             release_selector=ReleaseSelector.RELEASE_SENSITIVE,
             infra_tier=InfraTier.WHOLESALE,
             attempt_sidecar=True,
@@ -182,14 +200,15 @@ ROLE_TABLE: Mapping[Role, RolePolicy] = MappingProxyType(
             admission_exempt=True,
         ),
         Role.OFFLINE: RolePolicy(
-            default_profile=ProfileSelection.RELEASE,
+            default_profile=ProfileSelection.BOTH,
             prio_class=IDLE_PRIO,
             force_scope_all=False,
             jobserver=JobserverPool.NONE,
             heavy=HeavyFilter.ONLY,
+            runs_ignored_in=(Profile.RELEASE,),
             fail_fast=False,
             records_confirm_manifest=True,
-            release_wall_default="13h",
+            test_wall_default="13h",
             release_selector=ReleaseSelector.WORKSPACE,
             infra_tier=InfraTier.SELECTIVE,
             attempt_sidecar=False,
@@ -204,9 +223,10 @@ ROLE_TABLE: Mapping[Role, RolePolicy] = MappingProxyType(
             force_scope_all=True,
             jobserver=JobserverPool.TASK,
             heavy=HeavyFilter.NONE,
+            runs_ignored_in=(),
             fail_fast=True,
             records_confirm_manifest=False,
-            release_wall_default=knobs.TEST_TIMEOUT_RELEASE.default,
+            test_wall_default=None,
             release_selector=ReleaseSelector.RELEASE_SENSITIVE,
             infra_tier=InfraTier.WHOLESALE,
             attempt_sidecar=False,
@@ -227,6 +247,7 @@ PROFILE_TABLE: Mapping[Profile, ProfilePolicy] = MappingProxyType(
             confirm_manifest=knobs.CONFIRM_MANIFEST_DEBUG,
             confirm_sidecar=knobs.CONFIRM_SIDECAR_DEBUG,
             retry_filter_env=knobs.RETRY_NEXTEST_FILTER_FILE_DEBUG,
+            confirm_id_suffix=" (debug profile)",
         ),
         Profile.RELEASE: ProfilePolicy(
             cargo_release_flag="--release",
@@ -235,6 +256,7 @@ PROFILE_TABLE: Mapping[Profile, ProfilePolicy] = MappingProxyType(
             confirm_manifest=knobs.CONFIRM_MANIFEST_RELEASE,
             confirm_sidecar=knobs.CONFIRM_SIDECAR_RELEASE,
             retry_filter_env=knobs.RETRY_NEXTEST_FILTER_FILE_RELEASE,
+            confirm_id_suffix="",
         ),
     }
 )
@@ -252,9 +274,8 @@ _check_keys(PROFILE_TABLE, Profile, "PROFILE_TABLE")
 
 
 def test_wall(role_policy: RolePolicy, profile: Profile, env: Mapping[str, str]) -> knobs.Resolution:
-    """A test pass's outer wall; the role's release_wall_default replaces the release default."""
-    default = role_policy.release_wall_default if profile is Profile.RELEASE else None
-    return knobs.resolve(PROFILE_TABLE[profile].wall_knob, env, default)
+    """A test pass's outer wall: the profile's knob, whose default the role's test_wall_default replaces."""
+    return knobs.resolve(PROFILE_TABLE[profile].wall_knob, env, role_policy.test_wall_default)
 
 
 @dataclass(frozen=True)

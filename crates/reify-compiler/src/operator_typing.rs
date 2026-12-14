@@ -324,7 +324,7 @@ fn complex_complex_dimension_mismatch(left: &Type, right: &Type) -> bool {
 /// `Type::Error`/`Type::TypeParam` operands, and a `Complex` wrapping a
 /// non-`Scalar` (unresolved) quantity, match none of the three rows above,
 /// so gradualism holds structurally with no separate skip-set (contrast the
-/// broader Mul/Div `is_mul_div_gradualism_skip`).
+/// broader shared `is_gradual_operand`).
 ///
 /// Pure and unit-tested in `operator_typing/tests.rs` (the
 /// `add_sub_dimensioned_complex_reject_*`/`is_dimensioned_complex_*` tests);
@@ -589,7 +589,7 @@ pub(crate) fn infer_mul_div_result(
         // and `Type::Applied`/`Type::StructureRef`/`Type::Union` nominal
         // struct/union types) has no runtime-intentional arm and is
         // INTENTIONALLY `Err(OperandKinds)`: none of these are in the
-        // `is_mul_div_gradualism_skip` deferred set below, so they correctly
+        // `is_gradual_operand` deferred set below, so they correctly
         // poison + emit `E_ArithOperandKind` rather than silently mistyping to
         // `Int`.
         _ => Err(MulDivRefusal::OperandKinds),
@@ -699,7 +699,7 @@ pub(crate) fn infer_binop_type(op: BinOp, left: &Type, right: &Type) -> Type {
         // result type and the runtime-supported/unsupported partition (β2,
         // INV-COMP-3) — see `infer_mul_div_result`'s doc. An `Err` collapses via
         // `mul_div_result_or_placeholder`, which propagates an
-        // `is_mul_div_gradualism_skip` operand (`Error`/`TypeParam`/
+        // `is_gradual_operand` operand (`Error`/`TypeParam`/
         // `Projection`/`ScalarParam`) unchanged — so an unresolved or poisoned
         // operand survives arithmetic instead of leaking downstream as a
         // spuriously-concrete `Int` a later guard could misjudge — and
@@ -713,13 +713,12 @@ pub(crate) fn infer_binop_type(op: BinOp, left: &Type, right: &Type) -> Type {
     }
 }
 
-/// The Mul/Div "gradualism" skip-set: operand kinds that must be deferred
-/// rather than adjudicated as runtime-unsupported. Single source of truth for
-/// two decisions that previously lived in two independently-maintained copies
-/// — the `expr.rs` operand-kind guard's skip check, and this file's
-/// `mul_div_result_or_placeholder` `None`-collapse cascade below — kept in
-/// lockstep only by convention until amendment round 4 factored both out to
-/// this one predicate.
+/// The operand-gradualism set: operand types too unresolved, or already
+/// poisoned, to adjudicate, so a check defers on them instead of rejecting.
+/// Shared by the Mul/Div operand-kind guard (the `expr.rs` skip check and this
+/// file's `mul_div_result_or_placeholder` cascade below) and the `min`/`max`
+/// argument check (`math_signatures::check_min_max_arg_types`): a change here
+/// changes every one of them.
 ///
 /// Matches four variants, each deferred for a different reason:
 /// - `Type::Error` — already-poisoned (anti-cascade); takes priority over the
@@ -743,10 +742,9 @@ pub(crate) fn infer_binop_type(op: BinOp, left: &Type, right: &Type) -> Type {
 ///
 /// `Type::Applied`/`Type::StructureRef`/`Type::Union` are deliberately NOT in
 /// this set: they are concrete nominal/structural types the runtime has no
-/// `eval_mul`/`eval_div` arm for regardless of substitution, so hard-erroring
-/// on them (rather than silently mistyping to `Int`, the pre-β2 behavior) is
-/// this task's purpose.
-pub(crate) fn is_mul_div_gradualism_skip(ty: &Type) -> bool {
+/// `eval_mul`/`eval_div` arm (nor numeric `min`/`max`) for regardless of
+/// substitution, so every consumer rejects them rather than deferring.
+pub(crate) fn is_gradual_operand(ty: &Type) -> bool {
     matches!(
         ty,
         Type::Error | Type::TypeParam(_) | Type::Projection { .. } | Type::ScalarParam(_)
@@ -761,7 +759,7 @@ pub(crate) fn is_mul_div_gradualism_skip(ty: &Type) -> bool {
 /// `Ok(ty)` passes through unchanged. `Err(DimensionOverflow)` is
 /// `Type::Error`. `Err(OperandKinds)` collapses to the pre-β2
 /// `Type::Int` placeholder (which the `expr.rs` guard then poisons to
-/// `Type::Error`), EXCEPT when an operand matches `is_mul_div_gradualism_skip`
+/// `Type::Error`), EXCEPT when an operand matches `is_gradual_operand`
 /// above — then that operand's own type propagates unchanged instead, so an
 /// unresolved/poisoned operand survives arithmetic rather than leaking
 /// downstream as a spuriously-concrete `Int` a later guard could misjudge.
@@ -785,9 +783,9 @@ pub(crate) fn mul_div_result_or_placeholder(
         Err(MulDivRefusal::OperandKinds) => {
             if left.is_error() || right.is_error() {
                 Type::Error
-            } else if is_mul_div_gradualism_skip(left) {
+            } else if is_gradual_operand(left) {
                 left.clone()
-            } else if is_mul_div_gradualism_skip(right) {
+            } else if is_gradual_operand(right) {
                 right.clone()
             } else {
                 Type::Int

@@ -102,7 +102,7 @@ def escalation_arguments(findings):
     The subject is the fixed "audit": each finding is keyed by a repo path, and
     a path cannot mint an escalation id (severity-routing.md §1).
     """
-    docs = list(dict.fromkeys(finding["task_id"] for finding in findings))
+    docs = list(dict.fromkeys(finding["subject_key"] for finding in findings))
     return {
         "task_id": "audit",
         "agent_role": "audit",
@@ -112,7 +112,7 @@ def escalation_arguments(findings):
             f"PRD doc(s) — book a docs-truth triage sitting: {SITTING}"
         ),
         "detail": json.dumps(
-            [{"path": finding["task_id"], "summary": finding["summary"]} for finding in findings]
+            [{"path": finding["subject_key"], "summary": finding["summary"]} for finding in findings]
         ),
         "suggested_action": SUGGESTED_ACTION,
         "terminal_state_is_the_bug": True,

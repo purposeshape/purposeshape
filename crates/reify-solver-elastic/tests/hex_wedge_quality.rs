@@ -29,19 +29,12 @@
 //!   `require_hex_wedge` diagnostic surface (the "diagnostics" claims in the
 //!   task description); added by PRD task #2989:
 //!   `crates/reify-eval/src/engine_build.rs#dispatch_volume_mesh_tests` (L4488+)
-//!
-//! # Gmsh gating
-//!
-//! Libgmsh-dependent assertions are gated on `reify_kernel_gmsh::GMSH_AVAILABLE`.
-//! Stub builds assert `Err(Mesh2dError::GmshUnavailable)` and early-return,
-//! following the pattern in `tests/mesh_swept_profile_2d_tests.rs`.
 
 use std::f64::consts::PI;
 
-use reify_kernel_gmsh::GMSH_AVAILABLE;
 use reify_solver_elastic::{
-    Mesh2d, Mesh2dError, Mesh2dOptions, ProfileBoundary, SweepElementTarget, SweepError,
-    SweepParams, SweptConnectivity, SweptMesh3d, check_sweep_through_thickness, derive_layer_count,
+    Mesh2d, Mesh2dOptions, ProfileBoundary, SweepElementTarget, SweepError, SweepParams,
+    SweptConnectivity, SweptMesh3d, check_sweep_through_thickness, derive_layer_count,
     mesh_swept_profile_2d, sweep_2d_mesh_to_3d,
 };
 
@@ -156,11 +149,10 @@ fn through_thickness_must_pass(layers: usize, min_layers: usize) {
 ///
 /// Profiles a 100×100 square with `HexPreferred`; sweeps 2 mm along Z.
 /// Asserts:
-/// - On Gmsh builds: quad 2D mesh → hex 3D connectivity with
+/// - Quad 2D mesh → hex 3D connectivity with
 ///   `indices.len() == 8 * n_base_quads * K` and vertex buffer
 ///   `len == 3 * (K+1) * n_base_vertices`.
 /// - Through-thickness: `check_sweep_through_thickness(K, 2).is_none()`.
-/// - On stub builds: `Err(GmshUnavailable)` early-return.
 #[test]
 fn extruded_plate_hex_mesh_succeeds_with_expected_element_count() {
     let boundary = rect_boundary(100.0, 100.0);
@@ -171,14 +163,6 @@ fn extruded_plate_hex_mesh_succeeds_with_expected_element_count() {
     };
 
     let result = mesh_swept_profile_2d(&boundary, SweepElementTarget::HexPreferred, &options);
-
-    if !GMSH_AVAILABLE {
-        match result {
-            Err(Mesh2dError::GmshUnavailable) => {}
-            other => panic!("stub build: expected Err(GmshUnavailable), got {other:?}"),
-        }
-        return;
-    }
 
     let report = result.expect("extruded plate: mesh_swept_profile_2d failed");
 
@@ -225,8 +209,6 @@ fn extruded_plate_hex_mesh_succeeds_with_expected_element_count() {
 /// disc meridian can be aspect-ratio-difficult for the recombiner, so both
 /// outcomes are valid.  The test asserts element-count consistency for whichever
 /// variant is produced, plus the through-thickness contract.
-///
-/// On stub builds: `Err(GmshUnavailable)` early-return.
 #[test]
 fn revolved_disc_hex_or_wedge_mesh_succeeds() {
     // Meridian rectangle: 50 mm wide (radial), 2 mm tall (axial).
@@ -241,14 +223,6 @@ fn revolved_disc_hex_or_wedge_mesh_succeeds() {
     };
 
     let result = mesh_swept_profile_2d(&boundary, SweepElementTarget::HexPreferred, &options);
-
-    if !GMSH_AVAILABLE {
-        match result {
-            Err(Mesh2dError::GmshUnavailable) => {}
-            other => panic!("stub build: expected Err(GmshUnavailable), got {other:?}"),
-        }
-        return;
-    }
 
     let report = result.expect("revolved disc: mesh_swept_profile_2d failed");
 
@@ -290,8 +264,6 @@ fn revolved_disc_hex_or_wedge_mesh_succeeds() {
 /// test `sweep_linear_equals_extrude_same_axis_length` in `sweep.rs` only
 /// covers a hand-rolled 3-vertex triangle; a regression that special-cases
 /// `SweepLinear` in any allocation or transform path would surface here.
-///
-/// On stub builds: `Err(GmshUnavailable)` early-return.
 #[test]
 fn simple_linear_sweep_byte_identical_to_extrude_on_meshed_profile() {
     let boundary = rect_boundary(10.0, 5.0);
@@ -302,14 +274,6 @@ fn simple_linear_sweep_byte_identical_to_extrude_on_meshed_profile() {
     };
 
     let result = mesh_swept_profile_2d(&boundary, SweepElementTarget::HexPreferred, &options);
-
-    if !GMSH_AVAILABLE {
-        match result {
-            Err(Mesh2dError::GmshUnavailable) => {}
-            other => panic!("stub build: expected Err(GmshUnavailable), got {other:?}"),
-        }
-        return;
-    }
 
     let report = result.expect("linear sweep test: mesh_swept_profile_2d failed");
 
@@ -389,8 +353,6 @@ fn simple_linear_sweep_byte_identical_to_extrude_on_meshed_profile() {
 /// **Scope note:** The Phase A classifier-rejection case (post-sweep modify ops
 /// applied to an otherwise-swept body) is explicitly deferred to:
 /// `crates/reify-eval/src/sweep_classifier.rs#tests`
-///
-/// On stub builds: `Err(GmshUnavailable)` early-return.
 #[test]
 fn drilled_plate_phase_b_positive_case_succeeds() {
     // Outer ring: CCW 100×100 square.
@@ -407,14 +369,6 @@ fn drilled_plate_phase_b_positive_case_succeeds() {
     };
 
     let result = mesh_swept_profile_2d(&boundary, SweepElementTarget::HexPreferred, &options);
-
-    if !GMSH_AVAILABLE {
-        match result {
-            Err(Mesh2dError::GmshUnavailable) => {}
-            other => panic!("stub build: expected Err(GmshUnavailable), got {other:?}"),
-        }
-        return;
-    }
 
     let report = result.expect("drilled plate: mesh_swept_profile_2d failed");
 

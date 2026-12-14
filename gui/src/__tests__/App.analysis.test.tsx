@@ -213,6 +213,7 @@ describe('App side-panel entry list (β #9063)', () => {
     try {
       progressCb!({ solver_kind: 'cg', iter: 1, residual: 0.5 });
       await vi.advanceTimersByTimeAsync(1000);
+      progressCb!({ solver_kind: 'cg', iter: 2, residual: 0.4 });
 
       const overlay = screen.getByTestId('solver-progress-overlay');
       const sidePanel = screen.getByTestId('side-panel');
@@ -334,16 +335,17 @@ describe('App SolverProgressOverlay integration', () => {
     // Overlay absent before any tick
     expect(screen.queryByTestId('solver-progress-overlay')).toBeNull();
 
-    // Switch to fake timers so the debounce setTimeout uses the fake clock
+    // Switch to fake timers so the store reads the fake clock
     vi.useFakeTimers();
     try {
       progressCb!({ solver_kind: 'cg', iter: 1, residual: 0.5 });
 
-      // Still absent — debounce has not expired yet
+      // Still absent — the solve has not yet run for a second
       expect(screen.queryByTestId('solver-progress-overlay')).toBeNull();
 
-      // Advance past the 1000ms debounce
+      // A tick a second later proves the solve is still running
       await vi.advanceTimersByTimeAsync(1000);
+      progressCb!({ solver_kind: 'cg', iter: 2, residual: 0.4 });
 
       expect(screen.queryByTestId('solver-progress-overlay')).toBeTruthy();
     } finally {
@@ -367,6 +369,7 @@ describe('App SolverProgressOverlay integration', () => {
     try {
       progressCb!({ solver_kind: 'cg', iter: 1, residual: 0.5 });
       await vi.advanceTimersByTimeAsync(1000);
+      progressCb!({ solver_kind: 'cg', iter: 2, residual: 0.4 });
 
       expect(screen.queryByTestId('solver-progress-overlay')).toBeTruthy();
 

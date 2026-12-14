@@ -5,8 +5,8 @@
 //!
 //! Every match is wildcard-free and every struct pattern names all its fields,
 //! so a new AST variant or field is a compile error here rather than a
-//! silently unwalked position (the forcing function of
-//! `reify-lsp/src/references/walk.rs`).
+//! silently unwalked position (the forcing function of reify-ast's
+//! `Expr::for_each_child` / `MemberDecl::for_each_direct_expr`).
 
 use std::collections::{HashMap, HashSet};
 
