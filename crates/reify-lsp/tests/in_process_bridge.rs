@@ -6,6 +6,10 @@
 //! (`ReifyLanguageServer::state()`, `NotificationSink`): a probe sink that
 //! records whether the `state` write lock was free when a log line arrived.
 //! See `log_message_is_never_called_while_the_state_write_lock_is_held`.
+//!
+//! These tests carry no wall-clock deadline of their own: a hung test is caught
+//! and named by nextest's per-test `slow-timeout` in `.config/nextest.toml`
+//! `[profile.default]`.
 
 use reify_lsp::bridge::InProcessLsp;
 use reify_lsp::lsp_method::{LspMethod, UnsupportedLspMethod};
@@ -14,7 +18,6 @@ use reify_test_support::assert_warn_count;
 use reify_test_support::warn_counting_guard;
 use serde_json::json;
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Duration;
 use tokio::sync::RwLock;
 use tower_lsp::lsp_types::{
     Diagnostic, DidChangeTextDocumentParams, InitializeParams, MessageType,
@@ -170,63 +173,6 @@ fn completion_items(response: &serde_json::Value) -> &[serde_json::Value] {
         "completion response should be CompletionResponse::Array (JSON array) or \
          CompletionResponse::List (JSON object with \"items\" field), got: {response}"
     );
-}
-
-/// Default hang-guard timeout in seconds, applied to all async bridge tests via the `hang_guard!` macro.
-///
-/// Fifteen seconds is long enough to absorb CPU contention when the full workspace
-/// test suite (~13.6k tests) runs concurrently — several bridge tests drive the
-/// synchronous reify compiler (`did_open → compute_diagnostics_with_state`) plus
-/// `parse_with_stdlib` (via `spawn_blocking`), which together can exceed a tighter
-/// budget under load even though each completes correctly in isolation — and short
-/// enough that a genuine infinite hang still surfaces quickly.  All call sites
-/// reference this constant so that a single change here adjusts the timeout
-/// project-wide.  (Raised from 5s after `goto_definition_returns_location` flaked
-/// at 5.683s under full-suite load — see esc-4406-54.)
-const HANG_GUARD_SECS: u64 = 15;
-
-/// Ergonomic wrapper around [`with_hang_guard`] that supplies the default timeout.
-///
-/// `hang_guard!(future)` expands to `with_hang_guard(HANG_GUARD_SECS, future).await`.
-/// `hang_guard!(secs, future)` expands to `with_hang_guard(secs, future).await`.
-///
-/// The two-arg form exists for tests that need a custom timeout; most tests should
-/// use the single-arg form, which references the project-wide [`HANG_GUARD_SECS`]
-/// constant so that all default-timeout sites can be tuned in one place.
-macro_rules! hang_guard {
-    ($future:expr) => {
-        with_hang_guard(HANG_GUARD_SECS, $future).await
-    };
-    ($secs:expr, $future:expr) => {
-        with_hang_guard($secs, $future).await
-    };
-}
-
-/// Wrap `f` in a timeout and panic with a descriptive message if the timeout fires.
-///
-/// This helper guards all async bridge tests against infinite hangs: a future
-/// that blocks forever (e.g. waiting on a channel that never receives) will be
-/// detected within `seconds` seconds and surface as a panic rather than causing
-/// the test suite to hang silently.
-///
-/// Most tests use this via the [`hang_guard!`] macro, which supplies the default
-/// [`HANG_GUARD_SECS`] timeout and includes `.await`. Call this function directly
-/// only when a custom timeout is needed (e.g. `panics_on_timeout`).
-///
-/// The `#[track_caller]` attribute auto-derives the caller's file:line location,
-/// which appears in the panic message to make hangs immediately attributable to
-/// the specific test that timed out.
-///
-/// # Panics
-///
-/// Panics with `"{caller} must not hang (timed out after {seconds}s)"` if
-/// `f` does not complete within `seconds` seconds, where `{caller}` is the
-/// auto-derived file:line of the call site.
-async fn with_hang_guard<F: std::future::Future<Output = ()>>(seconds: u64, f: F) {
-    let caller = std::panic::Location::caller();
-    tokio::time::timeout(Duration::from_secs(seconds), f)
-        .await
-        .unwrap_or_else(|_| panic!("{caller} must not hang (timed out after {seconds}s)"));
 }
 
 /// Assert that `result` is either `Ok(val)` or a well-defined non-empty `Err`.
@@ -1111,35 +1057,6 @@ async fn downstream_ops_after_malformed_initialize_without_initialized() {
         && !val.is_null()
     {
         let _items = completion_items(&val);
-    }
-}
-
-/// Unit tests for the `with_hang_guard` helper.
-mod hang_guard_tests {
-    use super::*;
-
-    /// A future that completes immediately should not panic.
-    #[tokio::test]
-    async fn completes_fast_future() {
-        hang_guard!(async {});
-    }
-
-    /// A future that exceeds the timeout should panic with "must not hang".
-    #[tokio::test]
-    #[should_panic(expected = "must not hang")]
-    async fn panics_on_timeout() {
-        with_hang_guard(1, tokio::time::sleep(Duration::from_secs(60))).await;
-    }
-
-    /// The panic message must include the caller's file name so hangs are
-    /// immediately attributable to a specific test location.
-    ///
-    /// Uses `#[should_panic(expected = "in_process_bridge.rs")]` to verify
-    /// that the auto-derived caller location appears in the panic message.
-    #[tokio::test]
-    #[should_panic(expected = "in_process_bridge.rs")]
-    async fn timeout_panic_reports_caller_location() {
-        with_hang_guard(1, tokio::time::sleep(Duration::from_secs(60))).await;
     }
 }
 
