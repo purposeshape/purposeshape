@@ -170,7 +170,7 @@ fn loop_closure_machinery_solves_planar_in_loop_e2e() {
     let chain_b = vec![joint_b];
     let vals_b_initial = vec![JointValue::Planar([0.0, 0.0, 0.0])];
     let free_b = vec![0];
-    // Planar flat_len = 3 (storage = manifold DOF for planar); warm-start
+    // Planar storage_width = 3 (storage = manifold DOF for planar); warm-start
     // vector matches.
     let strategy = StartStrategy::WarmStart(vec![0.0, 0.0, 0.0]);
     let cfg = NewtonConfig::default();
@@ -212,8 +212,8 @@ fn loop_closure_machinery_solves_planar_in_loop_e2e() {
                 residual_norm < cfg.tol_pos_m + cfg.tol_rot_rad,
                 "expected residual_norm below combined tol, got {residual_norm}"
             );
-            // (d) Planar flat_len = 3 (storage = manifold DOF for planar).
-            assert_eq!(x.len(), 3, "planar has flat_len=3 free components");
+            // (d) Planar storage_width = 3 (storage = manifold DOF for planar).
+            assert_eq!(x.len(), 3, "planar has storage_width=3 free components");
 
             // (e) Recompose chain_a / chain_b at the converged x via the
             // widened `chain_transform` (called internally by

@@ -36,6 +36,7 @@ pub mod geometry;
 mod geometry_id;
 pub mod honored_set;
 pub mod indeterminate;
+pub mod joint_kind;
 pub mod kernel_validation;
 pub mod node_traits;
 pub mod persistent;
@@ -122,6 +123,7 @@ pub use indeterminate::{
     ComputeFailureKind, IndeterminateReason, RefusedOperation, StructuralReason, TransientReason,
     UnresolvableSelectors,
 };
+pub use joint_kind::JointKind;
 pub use kernel_validation::{
     BOX_DIMENSIONS_MUST_BE_FINITE_POSITIVE, SPHERE_RADIUS_MUST_BE_FINITE_POSITIVE,
     check_length_field, non_length_kernel_field_message, non_numeric_kernel_field_message,
