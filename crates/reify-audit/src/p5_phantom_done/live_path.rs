@@ -522,4 +522,33 @@ mod tests {
         );
         assert_eq!(h2_inert_skip_breadcrumb(&live, &[&cross]), None);
     }
+
+    /// The run-level finding fires only when some swept task is one H2 would
+    /// have queried: a cross-crate task with a provenance commit.
+    #[test]
+    fn run_unexamined_finding_fires_only_when_a_swept_task_reaches_h2() {
+        let cross = cross_crate_meta("1");
+        let single_crate = TaskMetadata {
+            files: vec!["crates/reify-eval/src/lib.rs".to_string()],
+            ..cross_crate_meta("2")
+        };
+        let no_commit = TaskMetadata {
+            done_provenance: None,
+            ..cross_crate_meta("3")
+        };
+
+        let finding = run_unexamined_finding([&single_crate, &cross], "seam unbound")
+            .expect("a swept cross-crate task reaches H2");
+        assert_eq!(
+            finding.kind(),
+            Kind::P5LivePathUnexamined(UnexaminedScope::Run)
+        );
+        assert!(finding.detail().contains("seam unbound"), "got {finding:?}");
+        assert_eq!(
+            run_unexamined_finding([&single_crate], "seam unbound"),
+            None
+        );
+        assert_eq!(run_unexamined_finding([&no_commit], "seam unbound"), None);
+        assert_eq!(run_unexamined_finding([], "seam unbound"), None);
+    }
 }
