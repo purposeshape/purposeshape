@@ -868,8 +868,10 @@ fn emit_curation_use_offset(name: &str, call_span: SourceSpan, diagnostics: &mut
 #[cfg(test)]
 mod tests {
     use super::*;
+    use reify_builtins::RelationKind;
     use reify_core::{DiagnosticCode, SourceSpan, Type};
     use reify_ir::{CompiledExpr, Value};
+    use strum::IntoEnumIterator;
 
     /// Independent fixture — the 10 pure relation names. Deliberately does NOT
     /// reference [`RELATION_FN_NAMES`] so a drift in that slice is caught against
@@ -894,6 +896,103 @@ mod tests {
     /// signature checks; the value is `Value::Undef` (relations stay Undef in γ).
     fn arg(ty: Type) -> CompiledExpr {
         CompiledExpr::literal(Value::Undef, ty)
+    }
+
+    // ── RelationSig table and kind resolution (#8741) ────────────────────────
+
+    /// An independent restatement of the relation table, one arm per kind and no
+    /// `_` arm, so a new relation row cannot compile here without a policy.
+    fn expected_sig(k: RelationKind) -> RelationSig {
+        let projected = |datum, planes_redirect_to| OperandPolicy::Projected {
+            datum,
+            planes_redirect_to,
+        };
+        let length = || MetricSlot {
+            index: 2,
+            dimension: DimensionVector::LENGTH,
+            type_name: "Length",
+        };
+        let (operands, metric_slot) = match k {
+            RelationKind::Coincident | RelationKind::On | RelationKind::Fasten => {
+                (OperandPolicy::Unpoliced, None)
+            }
+            RelationKind::Parallel | RelationKind::Antiparallel | RelationKind::Perpendicular => {
+                (projected(ExpectedDatum::Direction, None), None)
+            }
+            RelationKind::Concentric => (projected(ExpectedDatum::Axis, None), None),
+            RelationKind::Flush => (projected(ExpectedDatum::Plane, None), None),
+            RelationKind::Offset => (projected(ExpectedDatum::Plane, None), Some(length())),
+            RelationKind::Angle => (
+                projected(ExpectedDatum::Direction, None),
+                Some(MetricSlot {
+                    index: 2,
+                    dimension: DimensionVector::ANGLE,
+                    type_name: "Angle",
+                }),
+            ),
+            RelationKind::Distance => (
+                projected(ExpectedDatum::Point, Some(RelationKind::Offset)),
+                Some(length()),
+            ),
+            RelationKind::Tangent => (OperandPolicy::TangentPair, None),
+        };
+        RelationSig {
+            operands,
+            metric_slot,
+        }
+    }
+
+    #[test]
+    fn relation_sig_is_total_and_carries_each_relations_policy() {
+        for k in RelationKind::iter() {
+            assert_eq!(relation_sig(k), expected_sig(k), "relation_sig({k:?})");
+        }
+    }
+
+    #[test]
+    fn every_metric_slot_is_reachable_at_its_rows_arity() {
+        for k in RelationKind::iter() {
+            if let Some(slot) = relation_sig(k).metric_slot {
+                assert!(
+                    reify_builtins::row_for(k.into())
+                        .arity
+                        .matches(slot.index + 1),
+                    "{k:?}: metric slot {} lies beyond the row's arity",
+                    slot.index
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn relation_call_resolves_a_relation_only_at_its_rows_arity() {
+        for k in RelationKind::iter() {
+            let row = reify_builtins::row_for(k.into());
+            for argc in 0..=5 {
+                let args: Vec<CompiledExpr> = (0..argc).map(|_| arg(Type::Axis)).collect();
+                assert_eq!(
+                    relation_call(row.name, &args),
+                    row.arity.matches(argc).then_some(k),
+                    "relation_call({:?}, argc {argc})",
+                    row.name
+                );
+            }
+        }
+        let two = [arg(Type::Axis), arg(Type::Axis)];
+        for name in ["volume", "", "Concentric"] {
+            assert_eq!(relation_call(name, &two), None, "{name:?} is no relation");
+        }
+    }
+
+    #[test]
+    fn relation_named_finds_each_relation_row_at_any_arity() {
+        for k in RelationKind::iter() {
+            let name = reify_builtins::row_for(k.into()).name;
+            assert_eq!(relation_named(name), Some(k), "relation_named({name:?})");
+        }
+        for name in ["volume", "", "Concentric"] {
+            assert_eq!(relation_named(name), None, "{name:?} is no relation");
+        }
     }
 
     // ── Name-family contract (step-3 RED / step-4 GREEN) ─────────────────────
