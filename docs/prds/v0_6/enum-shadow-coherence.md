@@ -36,6 +36,12 @@ Leo's rulings (2026-08-20, this session):
    `stdlib-namespace.md` (landed in this PRD's commit), not a slice authored inside either.
 4. **Value/ctor-position asymmetry is deferred but must stay tracked** (§7, D7).
 5. **#5429 landed first** (merge `bc8f74a4d4`); this PRD's substrate is current main.
+6. **(2026-12-13, esc-6955-5) A generic local enum shadows like a plain one.** A local
+   enum shadows a prelude name the same way whether or not it is generic, and a bare
+   generic name is the spec §3.9.2 arity error, reported loudly. S1's generic filter is
+   withdrawn; #8013's binder row (in
+   crates/reify-compiler/tests/harness_patterns/generic_enum_pattern_binder_tests.rs)
+   stands.
 
 ## §1 — Goal, consumers, user-observable surface (G1)
 
@@ -116,10 +122,10 @@ references** (stdlib-namespace μ #5495 grammar + ν #5505 resolution). This PRD
 namespace program deliberately did not plan) — see D6.
 
 **Small items (from the #5429 review verdict).** S1: `build_local_enum_shadow_set` admits
-**generic** enums, and the override collapses a bare generic-enum name to arity-erased
-`Type::Enum(N)`, bypassing `resolve_enum_type_with_args`' arity/`Type::Applied` handling
-(latent — no live stdlib generic collision; `Result<T,E>` is the generic prelude enum the
-guard tests protect). S2: the test `applied_form_is_not_shadowed` asserts
+**generic** enums, and the override collapsed a bare generic-enum name to arity-erased
+`Type::Enum(N)` (latent — no live stdlib generic collision). Superseded: #8013 routed a
+bare shadowed name through `resolve_ambient_bare_enum`'s arity check, so a bare generic
+name is no longer arity-erased, and per ruling 6 generic enums stay in the shadow set. S2: the test `applied_form_is_not_shadowed` asserts
 `!matches!(result, Some(Type::Enum(_)))` where its documented contract is
 `result.is_none()` — `Some(Type::Error)` would pass. S3: the
 `seen_entity_names` structure/occurrence filter idiom now has a 4th copy
@@ -197,9 +203,9 @@ names, whose subtraction would empty the shadow set for exactly the motivating c
 - **M1 — Scope hoist (reify-compiler `lib.rs`)**: D1; rewrites the placement comment that
   currently justifies the pre-payload install; R4 fixture + harness tests pin payload
   positions lowering `Enum` for shadowed names.
-- **M2 — Shadow-set hygiene (`enums_phase`, `type_resolution`)**: S1 — filter
-  `.filter(|e| e.type_params.is_empty())` in `build_local_enum_shadow_set` + a test
-  pinning that a bare generic-enum name is not collapsed; S2 — strengthen
+- **M2 — Shadow-set hygiene (`enums_phase`, `type_resolution`)**: S1 — keep generic
+  enums in the set (ruling 6), with a test pinning that bare use is the arity error and
+  the applied form keeps `Type::Applied`; S2 — strengthen
   `applied_form_is_not_shadowed` case (a) to `assert!(result.is_none())`; S3 — extract a
   shared `CompilationCtx` helper for the local structure/occurrence name set (the
   local-only half; an explicit chained variant covers the three prelude-inclusive sites),
@@ -235,7 +241,7 @@ names, whose subtraction would empty the shadow set for exactly the motivating c
 ## §5 — Contract (B+H-lite)
 
 **C1 — Module-wide meaning.** For a module M whose shadow set contains `N` (module-local
-non-generic `enum N`, no same-module `structure/occurrence N`): every declared-type
+`enum N`, generic or not, no same-module `structure/occurrence N`): every declared-type
 position lowered during M's compile through `resolve_type_expr_with_aliases_kinded` —
 params, lets, fn signatures, local trait members, constraint defs, fields, **and
 enum-variant payload fields** — resolves bare `N` to `Type::Enum(N)`. Known exclusions,
@@ -251,7 +257,9 @@ the prelude module declaring `structure N`; primary label on the conformance sit
 secondary label on M's `enum N` declaration; remedy text. Severity **Error**, carries the
 new `DiagnosticCode` (INV-SF-2/-6). It fires for redeclared **and** omitted members
 (D3), replacing — never duplicating — the generic mismatch diagnostic at those sites: for
-a given (structure, member) collision exactly **one** Error is emitted.
+a given (structure, member) collision exactly **one** Error is emitted. The one-Error
+count is over conformance diagnostics; a bare generic member's annotation also carries
+its own §3.9.2 arity Error.
 
 **C3 — Conservation.** Modules with no shadowed obligation name are byte-identical in
 diagnostics and lowering: no shadowing → unchanged; shadowing without conformance to an
@@ -274,7 +282,7 @@ not an excavation.
 | 4 | shadowing, no obligated conformance (`enum Appearance`, no `: Visual`) | γ | clean; `param x : Appearance` lowers `Enum` (C3) |
 | 5 | payload/binder coherence (`shadow_payload_binder.ri`) | α | `reify check` exits 0 (today: `no matching overload for use_fit(Fit)`); payload field lowers `Enum("Fit")` |
 | 6 | renamed enum + prelude-typed conformance | γ | clean — the documented remedy works |
-| 7 | generic local enum sharing a prelude structure name, bare type use | β | name **not** shadowed: resolves to the structure; applied form still reaches `resolve_enum_type_with_args` (S1/S2 pins) |
+| 7 | generic local enum sharing a prelude structure name, bare type use | β | shadowed like a non-generic enum: bare `Fit` gives exactly one arity Error ("enum `Fit` expects 1 type argument, found 0", spec §3.9.2), and applied `Fit<Length>` lowers to `Type::Applied`. Pins: `generic_local_enum_shadows_prelude_structure` in crates/reify-compiler/tests/harness_langcore/enum_ctor_param_binding_tests.rs, and #8013's binder row in crates/reify-compiler/tests/harness_patterns/generic_enum_pattern_binder_tests.rs |
 | 8 | `member_enum_ctor.ri` + existing conformance/cross-sub suites | α β γ | green, byte-identical diagnostics (C3 regression floor) |
 | 9 | one-Error property | γ | rows 1–3 emit exactly one Error each — the generic mismatch diagnostic does not co-fire (C2) |
 
@@ -303,8 +311,8 @@ use existing syntax; validated against the checker 2026-08-20).
   `Enum("Fit")`; boundary rows 5, 8. Deps: none.
 - **β — #6395 — Shadow-set hygiene: generic filter, assertion strength, shared filter
   helper** (M2). Intermediate → γ (γ's predicate consults the set β finalizes). Crates:
-  reify-compiler. Signal: boundary row 7 pins (bare generic-enum name not collapsed;
-  applied path preserved); the four filter-idiom sites collapse onto the shared helper
+  reify-compiler. Signal: boundary row 7 pins (a generic local enum shadows like a
+  plain one: bare use is the arity Error, applied use keeps `Type::Applied`; ruling 6); the four filter-idiom sites collapse onto the shared helper
   (grep shows one definition). Deps: α (same-file adjacency; keeps locks serial).
 - **γ — #6396 — Obligation-aware conformance diagnostics** (M3+M4, D2/D3).
   **LEAF — the headline.**
