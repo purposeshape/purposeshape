@@ -1,5 +1,7 @@
 //! The walk: every law, and the places of one definition.
 
+use reify_ir::Value;
+
 use crate::asked::asked;
 use crate::judge::{Side, broken};
 use crate::laws::{
@@ -115,4 +117,68 @@ fn two_designs_that_differ_are_told_apart() {
         run,
     };
     assert_eq!(broken(&pair, &side(&left), &side(&right)).len(), 3);
+}
+
+/// What runs is judged too: a right program that runs a solve the left
+/// does not breaks `NoMoreSolves`, and two programs whose bodies differ by
+/// kind break `SameBodyRuns`, while each program against itself breaks
+/// neither.
+#[test]
+fn solve_and_body_run_counts_are_judged() {
+    let judged = |left: &Program, right: &Program, held: Vec<Held>| {
+        let pair = Pair {
+            what: "a judge test".to_owned(),
+            left: left.clone(),
+            right: right.clone(),
+            held,
+            left_out: LeftOut::nothing(),
+        };
+        let run = |program: &Program, paths: Vec<&_>| {
+            let compiled = program.compiled().expect("the program compiles");
+            asked(&compiled, paths).expect("the core reports nothing")
+        };
+        let left = run(&pair.left, pair.held.iter().flat_map(Held::left_paths).collect());
+        let right = run(
+            &pair.right,
+            pair.held.iter().flat_map(Held::right_paths).collect(),
+        );
+        let side = |run| Side {
+            default_roots: &[],
+            run,
+        };
+        broken(&pair, &side(&left), &side(&right))
+    };
+
+    let bounds = "constraint n >= 3   constraint n <= 3";
+    let given = Program::new(
+        format!("structure def Asm {{ param n : Int = 3   {bounds} }}\n"),
+        &["Asm"],
+    );
+    let solved = Program::new(
+        format!("structure def Asm {{ param n : Int = auto   {bounds} }}\n"),
+        &["Asm"],
+    )
+    .trying("Asm.n", &[Value::Int(3)]);
+    let solves = || vec![Held::at("Asm.n"), Held::at("Asm/summary"), Held::NoMoreSolves];
+    let added_solve = judged(&given, &solved, solves());
+    assert_eq!(added_solve.len(), 1, "{added_solve:?}");
+    assert!(judged(&solved, &given, solves()).is_empty());
+
+    let program = |member: &str| {
+        Program::new(
+            format!(
+                "structure def Tag {{ param k : Int = 7 }}\nstructure def Asm {{ {member} }}\n"
+            ),
+            &["Asm"],
+        )
+    };
+    let (sub, cell) = (program("sub s : Tag"), program("let s = 7"));
+    let runs = || vec![Held::at("Asm/summary"), Held::SameBodyRuns];
+    let by_kind = judged(&sub, &cell, runs());
+    assert_eq!(by_kind.len(), 1, "{by_kind:?}");
+    assert!(
+        by_kind[0].contains("instances.instance"),
+        "the message names a kind whose runs differ: {by_kind:?}"
+    );
+    assert!(judged(&sub, &sub, runs()).is_empty());
 }
