@@ -317,6 +317,17 @@ shapes! {
     /// depending on its view, which a fresh core on the unedited snapshot
     /// answered alike.
     EditedTrialReadDidNotDepend,
+    /// A final or pending answer at a node other than a slow one, told to
+    /// a request shown an intermediate answer there before: a reader shown
+    /// what a slow node's partial gives it (contract 9).
+    ReaderShownBeforeFinal,
+    /// A progress note told to a request for a path it does not demand: a
+    /// slow node a path it demands needs (contract 9, 2.4).
+    ProgressForUndemandedPath,
+    /// An intermediate answer told at a path of a snapshot, equal to the
+    /// one shown there on the snapshot it was edited from: what the edited
+    /// snapshot's work met was the earlier run in flight (contract 10).
+    ShownOnEditedSnapshot,
 }
 
 /// What a run reached.

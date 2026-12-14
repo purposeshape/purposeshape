@@ -66,6 +66,13 @@ pub enum Mismatch {
         snapshot: usize,
         path: ModelPath,
     },
+    /// An intermediate answer at a path of a request already told its
+    /// final or pending answer there, or ended by its budget (contract 9).
+    ShownAfterFinal {
+        event: usize,
+        snapshot: usize,
+        path: ModelPath,
+    },
     /// The core ended a request otherwise than by the budget it was given.
     Ended {
         event: usize,
@@ -178,6 +185,7 @@ pub enum MismatchKind {
     Unanswered,
     Unasked,
     Twice,
+    ShownAfterFinal,
     Ended,
     AnsweredAfterEnd,
     Budget,
@@ -199,6 +207,7 @@ impl Mismatch {
             Mismatch::Unanswered { .. } => MismatchKind::Unanswered,
             Mismatch::Unasked { .. } => MismatchKind::Unasked,
             Mismatch::Twice { .. } => MismatchKind::Twice,
+            Mismatch::ShownAfterFinal { .. } => MismatchKind::ShownAfterFinal,
             Mismatch::Ended { .. } => MismatchKind::Ended,
             Mismatch::AnsweredAfterEnd { .. } => MismatchKind::AnsweredAfterEnd,
             Mismatch::Budget { .. } => MismatchKind::Budget,
@@ -255,6 +264,15 @@ impl fmt::Display for Mismatch {
                 f,
                 "after event {event}, a second answer at {path:?} on snapshot {snapshot} to one \
                  request"
+            ),
+            Mismatch::ShownAfterFinal {
+                event,
+                snapshot,
+                path,
+            } => write!(
+                f,
+                "after event {event}, an intermediate answer at {path:?} on snapshot {snapshot} \
+                 to a request already told its answer there"
             ),
             Mismatch::Ended {
                 event,

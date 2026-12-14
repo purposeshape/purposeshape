@@ -74,6 +74,10 @@
 //! each solve met inside no trial starts cold or from last time's solution
 //! (`warm_solve_draws`, leaf π), every Evaluate demands each warm-started
 //! one drawn before it, and the revert tail follows every other event.
+//! With slow on, a scope's members at times hold a slow node, a cell
+//! reading it and a second slow node reading it (`slow_draws`, leaf σ),
+//! drawn the same way, and every evaluation, Drive and Replace demands the
+//! readers and some of the nodes drawn before it.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::iter;
@@ -96,6 +100,7 @@ use super::on_trial_draws::OnTrialDraws;
 use super::probe_draws::{Parts, ProbeDraws};
 use super::reference::Reference;
 use super::rng::XorShift64Star;
+use super::slow_draws::{SlowDraws, is_slow_step};
 use super::solve_draws::{SolveDraws, is_group_step, is_instances_root};
 use super::warm_draws::{WarmDraws, is_warm_step};
 use super::warm_solve_draws::Starts;
@@ -189,6 +194,10 @@ pub struct Features {
     /// last time's solution, demanded by every Evaluate, and the revert
     /// tail after every other event (`warm_solve_draws`, leaf π).
     pub warm_solve: bool,
+    /// At times, a slow node, a cell reading it and a second slow node
+    /// reading it among a scope's members (`slow_draws`, leaf σ), the
+    /// readers demanded by every evaluation.
+    pub slow: bool,
 }
 
 impl Features {
@@ -216,6 +225,7 @@ impl Features {
             limit_changes: false,
             warm: false,
             warm_solve: false,
+            slow: false,
         }
     }
 
@@ -240,6 +250,7 @@ impl Features {
             limit_changes: true,
             warm: true,
             warm_solve: true,
+            slow: true,
             ..Self::structure()
         }
     }
@@ -282,6 +293,7 @@ pub fn generate(seed: u64, features: Features, events: usize) -> Case {
         ),
         on_trial: OnTrialDraws::new(seed),
         warm: WarmDraws::new(seed),
+        slow: SlowDraws::new(seed),
         starts: Starts::new(seed, features.solve && features.warm_solve),
     };
     let inputs = generator.design();
@@ -330,7 +342,7 @@ impl Level {
     /// # Panics
     ///
     /// If `held` holds a member at a step no ordinal of the level gives,
-    /// outside its solve group and its warm pair.
+    /// outside its solve group, its warm pair and its slow draws.
     fn siblings(&self, held: &BTreeMap<Step, Decl>) -> Vec<Sibling> {
         let present: Vec<Sibling> = (0..self.ordinals)
             .filter_map(|ordinal| {
@@ -340,7 +352,7 @@ impl Level {
             .collect();
         let drawn = held
             .keys()
-            .filter(|at| !is_group_step(at) && !is_warm_step(at));
+            .filter(|at| !is_group_step(at) && !is_warm_step(at) && !is_slow_step(at));
         assert_eq!(
             present.len(),
             drawn.count(),
@@ -403,6 +415,8 @@ struct Generator {
     on_trial: OnTrialDraws,
     /// The warm feature's draws, from a stream of their own.
     warm: WarmDraws,
+    /// The slow feature's draws, from a stream of their own.
+    slow: SlowDraws,
     /// The warm-solve feature's draws, from a stream of their own.
     starts: Starts,
 }
@@ -501,6 +515,7 @@ impl Generator {
             ToyKind::Solve(_) | ToyKind::Solved(_) => unreachable!("no solve is drawn here"),
             ToyKind::Probe => unreachable!("no probe is drawn here"),
             ToyKind::Warm => unreachable!("a warm node is drawn only in a warm pair"),
+            ToyKind::Slow => unreachable!("a slow node is drawn only by the slow draws"),
         }
     }
 
@@ -543,6 +558,7 @@ impl Generator {
             ToyKind::Solve(_) | ToyKind::Solved(_) => unreachable!("no solve is drawn here"),
             ToyKind::Probe => unreachable!("no probe is drawn here"),
             ToyKind::Warm => unreachable!("a warm node is drawn only in a warm pair"),
+            ToyKind::Slow => unreachable!("a slow node is drawn only by the slow draws"),
         }
     }
 
@@ -838,6 +854,13 @@ impl Generator {
                 .collect();
             held.extend(self.warm.pair(&level.at, &cells, &self.ints));
         }
+        if self.features.slow && kind == ToyKind::Scope {
+            let cells: Vec<Step> = of_kind(&earlier, ToyKind::Cell)
+                .into_iter()
+                .map(member_step)
+                .collect();
+            held.extend(self.slow.draw(&level.at, &cells, &self.ints));
+        }
         if self.features.solve && !self.solve.drawn() {
             let (at, group) = self.solve.group(&level.at, needed, &mut self.starts);
             held.insert(at, group);
@@ -1001,12 +1024,17 @@ impl Generator {
     }
 
     /// Pushes `event`, with the warm feature on demanding every warm node
-    /// and reader drawn so far if it demands anything, demanding every
+    /// and reader drawn so far if it demands anything, with the slow
+    /// feature on demanding what the slow draws demand, demanding every
     /// warm-started solve drawn so far if it is an Evaluate, and the
     /// snapshot it makes if it is an Edit.
     fn push(&self, snapshots: &mut Vec<Inputs>, events: &mut Vec<HostEvent>, event: HostEvent) {
         let event = match self.features.warm {
             true => self.warm.demanding(event),
+            false => event,
+        };
+        let event = match self.features.slow {
+            true => self.slow.demanding(event),
             false => event,
         };
         push(snapshots, events, self.starts.demanding(event));

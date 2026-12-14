@@ -36,6 +36,7 @@ pub mod seen;
 pub(crate) mod session;
 mod shrink;
 pub(crate) mod single_view_reads;
+mod slow_draws;
 mod solve_draws;
 mod trials_rested_on;
 pub(crate) mod under_r;

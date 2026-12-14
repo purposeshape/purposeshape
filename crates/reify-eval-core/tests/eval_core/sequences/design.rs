@@ -12,6 +12,7 @@ use reify_eval_core::{
 };
 
 use crate::probe::Probe;
+use crate::slow;
 use crate::toy;
 pub use crate::toy::call_step;
 use crate::warm;
@@ -29,6 +30,7 @@ pub enum ToyKind {
     Solved(PartType),
     Probe,
     Warm,
+    Slow,
 }
 
 /// What a shape claims of its result: the toy shape claims it
@@ -211,6 +213,7 @@ impl ToyKind {
             ToyKind::Solved(PartType::Flag) => toy::Solved::<bool>::ID,
             ToyKind::Probe => Probe::ID,
             ToyKind::Warm => warm::Warm::ID,
+            ToyKind::Slow => slow::Slow::ID,
         }
     }
 }
@@ -393,6 +396,11 @@ pub fn warm(target: Bind, tolerance: i64) -> Decl {
         ToyKind::Warm,
         [("target", target), ("tolerance", constant(int(tolerance)))],
     )
+}
+
+/// A slow node converging on what `n` names (`slow::Slow`).
+pub fn slow(n: Bind) -> Decl {
+    decl(ToyKind::Slow, [("n", n)])
 }
 
 /// A measure of the box `shape` names.

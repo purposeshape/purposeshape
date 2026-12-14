@@ -816,6 +816,7 @@ impl Reference {
             ToyKind::Solved(part_type) => self.solved(path, &decl, part_type)?,
             ToyKind::Probe => self.probe(path, &decl)?,
             ToyKind::Warm => self.warm(path, &decl)?,
+            ToyKind::Slow => self.slow(path, &decl)?,
         };
         let outcome = self.within_children(path, decl.kind, outcome);
         Ok(self.answered(Some(decl.kind), outcome))
@@ -1154,6 +1155,19 @@ impl Reference {
                 self.unhanded_warm.insert(at.clone());
                 cold
             }
+        })
+    }
+
+    /// A slow node's final value: the int at "n"; absent there is its
+    /// answer, and a failure makes it blocked by the binding. Its partial
+    /// results and progress have no meaning here.
+    fn slow(&mut self, at: &ModelPath, decl: &Rc<Decl>) -> Result<Expect, Halt> {
+        Ok(match typed_int(self.read_binding(at, decl, "n")?) {
+            Typed::Value(n) => Expect::Value(Out::Int(n)),
+            Typed::Absent => Expect::Absent,
+            Typed::Failure(_) => Expect::Failure(Failure::BlockedBy {
+                at: bare("n").to_core(),
+            }),
         })
     }
 

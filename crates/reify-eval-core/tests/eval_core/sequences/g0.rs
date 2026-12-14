@@ -22,7 +22,10 @@
 //! result again, with cells reading them, drawn by `warm_draws`, and
 //! solves met inside no trial started from last time's solution, edited
 //! and edited back so that the earlier result is found again beside one a
-//! warm run filed, drawn by `warm_solve_draws`) in
+//! warm run filed, drawn by `warm_solve_draws`, and slow nodes, which
+//! report progress, publish a partial result and do their last step on the
+//! toy kernel, with cells and other slow nodes reading them, drawn by
+//! `slow_draws`) in
 //! designs that may hold rings of waits and limit settings, with
 //! evaluations that may be given a paths budget, and requests left live on
 //! a snapshot an edit is then evaluated on, so that the new snapshot
@@ -43,7 +46,9 @@
 //! answer told from its snapshot's index and agrees), the order check and
 //! the budget check, and the edited-snapshot comparison, run on every
 //! probe's first answer on each snapshot (`edited_trials`, catalogue C14),
-//! and together reach every shape the census names, so
+//! comparing final answers only: an intermediate answer is recorded, never
+//! compared, and must come before the request's final or pending answer at
+//! its path (contract 9), and together reach every shape the census names, so
 //! the run is not vacuous.
 //! REIFY_EVAL_CORE_SEQUENCES=N widens the run to seeds 1..=N outside the
 //! gate (PRD 5.5), and the widened run reports, on one line, its seeds, how

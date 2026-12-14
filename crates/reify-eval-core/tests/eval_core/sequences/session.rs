@@ -21,7 +21,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU64;
 
 use reify_eval_core::{
-    Answer, Budget, Core, Demand, Erased, Event, Failure, Kind, Link, Path, Ref, Request,
+    Answer, Budget, Core, Demand, Erased, Event, Failure, Kind, Link, Outcome, Path, Ref, Request,
     RequestError, RequestId, Snapshot, SnapshotId, Space, Step, StepKey, Store,
 };
 
@@ -46,6 +46,7 @@ use super::trials_rested_on::{
 use super::unfinished_shapes::{self, LiveThere};
 use super::warm_told::{Reverted, WarmTold, warm_reads};
 use crate::probe::{Log, Probe};
+use crate::slow;
 use crate::toy;
 use crate::warm;
 
@@ -176,7 +177,8 @@ pub fn core_with_probe<P: Kind<Out = Log>>(store: Store, world: &toy::World) -> 
             .kind::<P>()
             .and_then(|builder| builder.kind::<warm::Warm>())
             .and_then(|builder| builder.kind::<warm::WarmSolve>())
-            .expect("the probe's and the warm kinds' ids are not a toy kind's")
+            .and_then(|builder| builder.kind::<slow::Slow>())
+            .expect("the probe's, the warm kinds' and slow's ids are not a toy kind's")
             .rerun_claims(NonZeroU64::MIN)
             .on_store(store),
         &toy::Watch::default(),
@@ -241,6 +243,8 @@ struct Opened {
     inheriting: Option<Inheriting>,
     demanded: BTreeMap<Path, ModelPath>,
     told: BTreeSet<Path>,
+    /// The paths it was told an intermediate answer at (contract 9).
+    shown: BTreeSet<Path>,
     /// The paths it was told and then had dropped from its demand, each
     /// with its model path; a path leaves it when demanded again.
     dropped: BTreeMap<Path, ModelPath>,
@@ -319,6 +323,9 @@ struct Session {
     told_solves: Vec<ToldSolve>,
     /// The warm answers handed to the references.
     warm_told: WarmTold,
+    /// What was shown, as an intermediate answer, at each snapshot's model
+    /// paths: the latest outcome told there.
+    shown: BTreeMap<(usize, ModelPath), Seen>,
     /// The last host event at which the core took a turn.
     turned_at: Option<usize>,
     reach: Reach,
@@ -345,6 +352,7 @@ impl Session {
             answered: BTreeSet::new(),
             told_solves: Vec::new(),
             warm_told: WarmTold::default(),
+            shown: BTreeMap::new(),
             turned_at: None,
             reach: Reach::default(),
         }
@@ -667,6 +675,7 @@ impl Session {
             inheriting,
             demanded,
             told: BTreeSet::new(),
+            shown: BTreeSet::new(),
             dropped: BTreeMap::new(),
         };
         self.requests.insert(id, opened);
@@ -729,6 +738,12 @@ impl Session {
                 Event::Answered {
                     request,
                     path,
+                    answer: Answer::Intermediate(outcome),
+                    ..
+                } => self.shown(at, request, path, outcome)?,
+                Event::Answered {
+                    request,
+                    path,
                     answer,
                     ..
                 } => self.answered(at, request, path, answer)?,
@@ -760,10 +775,57 @@ impl Session {
                         failure,
                     });
                 }
-                Event::Progress { .. } => {}
+                Event::Progress { request, path, .. } => self.progress(request, &path),
             }
         }
         Ok(())
+    }
+
+    /// Records the intermediate answer `outcome` `request` was told at
+    /// `path` after event `at` (contract 9). It is never compared with the
+    /// reference, nor is it the request's answer there: it must come
+    /// before the request's final or pending answer at the path.
+    fn shown(
+        &mut self,
+        at: usize,
+        request: RequestId,
+        path: Path,
+        outcome: Outcome<Erased>,
+    ) -> Result<(), Mismatch> {
+        let opened = self.opened(request);
+        let snapshot = opened.snapshot;
+        let Some(model_path) = opened.demanded.get(&path).cloned() else {
+            return Err(Mismatch::Unasked {
+                event: at,
+                snapshot,
+                path,
+            });
+        };
+        if opened.told.contains(&path) || opened.ended_by_budget {
+            return Err(Mismatch::ShownAfterFinal {
+                event: at,
+                snapshot,
+                path: model_path,
+            });
+        }
+        opened.shown.insert(path);
+        let seen = Seen::of_answer(Answer::Final(outcome));
+        let parent = self.edited_from[snapshot].map(|from| (from, model_path.clone()));
+        if parent.is_some_and(|parent| self.shown.get(&parent) == Some(&seen)) {
+            self.reach.reached(Shape::ShownOnEditedSnapshot);
+        }
+        self.shown.insert((snapshot, model_path), seen);
+        Ok(())
+    }
+
+    /// Counts a progress note told to `request` for `path`, where the
+    /// request does not demand that path: the note of a node its demand
+    /// needs (contract 9, 2.4).
+    fn progress(&mut self, request: RequestId, path: &Path) {
+        let opened = self.opened(request);
+        if !opened.demanded.contains_key(path) {
+            self.reach.reached(Shape::ProgressForUndemandedPath);
+        }
     }
 
     /// Hands each snapshot's reference the warm answers among `events`, told
@@ -779,6 +841,9 @@ impl Session {
             else {
                 continue;
             };
+            if let Answer::Intermediate(_) = answer {
+                continue;
+            }
             let Some(opened) = self.requests.get(request) else {
                 continue;
             };
@@ -908,6 +973,13 @@ impl Session {
         Ok(())
     }
 
+    /// Whether the node at `path` on `snapshot` is declared, and not a
+    /// slow node: shown intermediate, it read a partial.
+    fn is_reader(&mut self, snapshot: usize, path: &ModelPath) -> bool {
+        let declared = self.reference(snapshot).declaration_at(path);
+        matches!(declared, Ok(Some(decl)) if decl.kind != ToyKind::Slow)
+    }
+
     fn opened(&mut self, request: RequestId) -> &mut Opened {
         self.requests
             .get_mut(&request)
@@ -947,6 +1019,7 @@ impl Session {
                 path: model_path,
             });
         }
+        let was_shown = opened.shown.contains(&path);
         let expected = self
             .reference(snapshot)
             .answer(&model_path)
@@ -979,6 +1052,9 @@ impl Session {
         }
         if late_for_left_live {
             self.reach.reached(Shape::LeftLiveAnswer);
+        }
+        if was_shown && self.is_reader(snapshot, &model_path) {
+            self.reach.reached(Shape::ReaderShownBeforeFinal);
         }
         let first = self.answered.insert((snapshot, path.clone()));
         if first && let Seen::Log(log) = &core {

@@ -7,8 +7,8 @@ use reify_eval_core::{Limit, Link, Space, Step, StepKey};
 use super::case::{Case, HostEvent, Then};
 use super::design::{
     Bind, Decl, Key, ModelPath, PartType, Site, Start, ToyKind, Val, call, cell, collection,
-    constraint, guard, measure, nondet_shape, picker, probe, scope, shape, solve, solved_flag,
-    solved_int, unknown, warm, warm_solve,
+    constraint, guard, measure, nondet_shape, picker, probe, scope, shape, slow, solve,
+    solved_flag, solved_int, unknown, warm, warm_solve,
 };
 use crate::toy;
 
@@ -240,6 +240,11 @@ fn decl_text(decl: &Decl) -> String {
         && *decl == warm(target.clone(), tolerance)
     {
         return format!("warm({}, {tolerance})", bind_text(&target));
+    }
+    if let Some(n) = bound("n")
+        && *decl == slow(n.clone())
+    {
+        return format!("slow({})", bind_text(&n));
     }
     let bindings = decl
         .bindings
