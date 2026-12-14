@@ -27,6 +27,7 @@ mod port_scenarios;
 mod problem_scenarios;
 mod ready;
 mod scenario_builders;
+mod scenario_inventory;
 mod seeded;
 mod solve_scenarios;
 mod solving;
