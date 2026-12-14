@@ -243,9 +243,17 @@ scripts/drop-canon-invocation-files.py  tests/infra/test_verify_ledger_lane_seed
 scripts/drop-canon-invocation-files.py  tests/infra/test_hooks_armed_guard.sh
 # Task 11508: scripts/seed_timing_record.py, the codec of the REIFY_SEED_TIMING
 # record seed-warm-lane.sh writes on stderr at the end of every successful seed,
-# pinned by a .py suite behind a thin .sh wrapper.
+# pinned by a .py suite behind a thin .sh wrapper. Its SeedEmitsOneRecord class
+# runs the REAL seed (and so the dropper after its clone) through the shared
+# seed harness, and joins each record to the lane seed stamp verify-ledger.py
+# writes.
 scripts/seed_timing_record.py    tests/infra/test_seed_timing_record.sh
 tests/infra/test_seed_timing_record.py    tests/infra/test_seed_timing_record.sh
+scripts/seed-warm-lane.sh    tests/infra/test_seed_timing_record.sh
+tests/infra/seed_warm_lane_harness.py    tests/infra/test_seed_timing_record.sh
+tests/infra/refresh_warm_base_harness.py    tests/infra/test_seed_timing_record.sh
+scripts/drop-canon-invocation-files.py    tests/infra/test_seed_timing_record.sh
+scripts/verify-ledger.py    tests/infra/test_seed_timing_record.sh
 # Task 11573: canon_cache_fixture.py's shared helpers (process_gone's reap
 # race), pinned by a .py suite behind a thin .sh wrapper. An edit to the fixture
 # also selects every suite that imports it.

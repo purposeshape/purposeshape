@@ -7,7 +7,9 @@ on stderr at the end of every successful seed (task 11508).
 Every case drives the codec through its CLI: `emit` (what the seed calls) and
 `extract` (what an analysis runs over a log). Records fed to `extract` are made
 by `emit`, never typed as JSON literals, so producer and reader meet only
-through the module's own grammar.
+through the module's own grammar. SeedEmitsOneRecord runs the REAL seed through
+the shared fixture tests/infra/seed_warm_lane_harness.py and reads its stderr
+with `extract`.
 
 WHAT RUNS THIS: run_all.sh discovers `test_*.sh` only, so the discovered member
 is the thin wrapper tests/infra/test_seed_timing_record.sh.
@@ -18,8 +20,13 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
+
+INFRA_DIR = Path(__file__).resolve().parent
+sys.path.insert(0, str(INFRA_DIR))
+import seed_warm_lane_harness as seed_harness  # noqa: E402  (imported after sys.path manipulation)
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 CODEC = REPO_ROOT / "scripts" / "seed_timing_record.py"
@@ -215,6 +222,77 @@ class ExtractTests(CodecPresent):
         stderr_lines = result.stderr.decode().splitlines()
         self.assertEqual([line.split(": ", 1)[0] for line in stderr_lines],
                          [f"{log}:3", f"{log}:4"], diag(result))
+
+
+class SeedEmitsOneRecord(unittest.TestCase):
+    """The REAL seed-warm-lane.sh ends every successful seed with one record on
+    stderr, and a refused seed with none. Pool built as
+    test_drop_canon_invocation_files.py SeedStep builds its pool: a hand-made
+    built target and no cargo."""
+
+    def setUp(self):
+        self.assertTrue(CODEC.is_file(), f"{CODEC} is missing")
+        self.tmp = scratch(self)
+        self.pool = seed_harness.Pool(self.tmp, "build-root-playing-merge-verify")
+        self.pool.write_build_root({"tracked.txt": "v1\n"})
+        self.pool.commit_build_root()
+        built = self.tmp / "built-target"
+        seed_harness.write_file(built / "debug" / "base_artifact.a", "base artifact\n")
+        self.pool.stamp_gen(built)
+
+    def seed_diag(self, result):
+        return (f"\n--- seed exit {result.returncode} ---\n--- stdout ---\n{result.stdout}"
+                f"\n--- stderr ---\n{result.stderr}")
+
+    def records_of(self, result):
+        """The records `extract` reads from the seed's stderr, as decoded JSON."""
+        found = codec("extract", stdin=result.stderr.encode())
+        self.assertEqual(found.returncode, 0, diag(found) + self.seed_diag(result))
+        return [json.loads(line) for line in found.stdout.decode().splitlines()]
+
+    def the_one_record(self, result):
+        self.assertEqual(result.returncode, 0, self.seed_diag(result))
+        carrying = [line for line in result.stderr.splitlines() if PREFIX in line]
+        self.assertEqual(len(carrying), 1, self.seed_diag(result))
+        records = self.records_of(result)
+        self.assertEqual(len(records), 1, self.seed_diag(result))
+        return records[0]
+
+    def test_a_fresh_checkout_seed_ends_with_one_record_inside_its_own_run(self):
+        lane = self.pool.add_lane("_lane-1")
+        before = time.time()
+        result = self.pool.seed(lane)
+        after = time.time()
+        record = self.the_one_record(result)
+        self.assertEqual(result.stdout, f"{lane / 'target'}\n")
+        self.assertEqual(
+            (record["lane"], record["base"], record["base_gen"], record["mode"]),
+            (os.path.realpath(lane), os.path.realpath(self.pool.gen), 1, "fresh-checkout"))
+        self.assertLessEqual(before, record["started_at"])
+        self.assertLessEqual(record["started_at"], record["clone_started_at"])
+        self.assertGreaterEqual(record["clone_secs"], 0)
+        clone_end = record["clone_started_at"] + record["clone_secs"]
+        seed_end = record["started_at"] + record["seed_secs"]
+        self.assertLessEqual(clone_end, seed_end)
+        self.assertLessEqual(seed_end, after + 1e-6)
+
+    def test_the_record_joins_the_lane_seed_stamp_exactly(self):
+        lane = self.pool.add_lane("_lane-1")
+        record = self.the_one_record(self.pool.seed(lane))
+        stamp = json.loads(Path(f"{os.path.realpath(lane)}.seed-stamp.json").read_text())
+        self.assertEqual((stamp["lane_dir"], stamp["started_at"]), (record["lane"], record["started_at"]))
+
+    def test_a_reset_in_place_seed_ends_with_one_record_of_its_mode(self):
+        lane = self.pool.add_lane("_lane-2")
+        record = self.the_one_record(self.pool.seed(lane, mode="--reset-in-place"))
+        self.assertEqual(record["mode"], "reset-in-place")
+
+    def test_a_refused_seed_emits_no_record(self):
+        lane = self.pool.add_lane("_lane-3")
+        result = self.pool.seed(lane, gen=self.tmp / "no-such-base" / "target.gen.9")
+        self.assertNotEqual(result.returncode, 0, self.seed_diag(result))
+        self.assertEqual([line for line in result.stderr.splitlines() if PREFIX in line], [],
+                         self.seed_diag(result))
 
 
 if __name__ == "__main__":
