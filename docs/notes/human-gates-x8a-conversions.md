@@ -40,7 +40,7 @@ Leo, ruling on seat X8a of the 2026-11-01 portfolio review, verbatim:
 | 7087 | DELEGATE | pending; waits on 7079 | `x_preauthorised_spawn`, §"#7087: standing rule" | that section's escape rows |
 | 7700 | DELEGATE | blocked; esc-7700-1 pending at L2 since 2026-12-09T12:06Z | not converted, §"Not converted" | esc-7700-1 as filed |
 | 8500 | DELEGATE | pending; waits on 8495 | `x_preauthorised_spawn`, §"#8500: standing rule" | that section's escape rows |
-| 8519 | DELEGATE | pending; waits on 5197 | `x_preauthorised_spawn`, §"#8519: standing rule" | that section's escape row |
+| 8519 | DELEGATE | pending; waits on 5197 | `x_preauthorised_spawn`, §"#8519: standing rule" | that section's escape rows |
 | 9617 | DELEGATE | pending; waits on 11508 and dark_factory 7858 | not converted, §"Not converted" | its next escalation, which Leo's 2026-12-08 ruling asks for |
 
 Every converted gate keeps one more route to Leo: a direct ruling Leo makes on the gate after
@@ -110,10 +110,10 @@ never a routing side-effect. Gates per landed merge stays pooled over every runn
 gates rather than timing them.
 
 What still pages Leo:
-- any non-zero exit: a savings or coverage regression, an insufficient sample, or unreadable input;
-- a runner timeout;
-- the named runner falling under the sample floor. That insufficient sample means routing has moved
-  merges off the baseline runner, so the baseline needs a human re-basing.
+- any non-zero exit: a savings or coverage regression, unreadable input, or an insufficient sample.
+  When the named runner falls under the sample floor, that insufficient sample means routing has
+  moved merges off the baseline runner, so the baseline needs a human re-basing;
+- a runner timeout.
 
 A pass sets the gate done, with the JSON verdict in `done_provenance`.
 
