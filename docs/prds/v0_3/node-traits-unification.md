@@ -236,6 +236,8 @@ pub fn should_continue(&self, node_id: &NodeId, in_dirty_cone: bool, priority: P
 
 ### B5 — `WARM_STARTABLE` ↔ `WarmStartable` registry gate (M-013, Phase 3 task ζ)
 
+**[Retired 2026-12-14, #9270]** The coextension gate (`assert_warm_startable_coextensive`), `WarmStartableRegistry` (with `from_inventory`) and the `WarmStartableRegistration` inventory submissions in reify-kernel-occt and reify-solver-elastic were deleted. The gate ran only at scheduler init, that scheduler was deleted by #5065 (c1b8dba3f7), so it ran nowhere; and `NodeKind::Resolution` declares `WARM_STARTABLE` with no producer, so it would have failed had it run. An executor that consumes `WARM_STARTABLE` re-introduces the check at its own registration point (#4958 agenda item 4). The rest of this section is the historical design.
+
 ```rust
 // crates/reify-runtime/src/scheduler.rs (Phase 3 task ζ)
 #[cfg(debug_assertions)]

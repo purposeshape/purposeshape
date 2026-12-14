@@ -835,7 +835,7 @@ Traits inform priority assignment but do not replace it. Traits are static decla
 
 ### 7.6.1 Trait/Policy Bridges (GR-038)
 
-Traits and per-instance policy are bridged to the scheduler by five named functions specified in `docs/prds/v0_3/node-traits-unification.md` §5. The canonical kind enum is `NodeKind` (mirrors `NodeId`'s 5 variants: `Value`, `Constraint`, `Realization`, `Resolution`, `Compute`); `default_traits` is keyed on `NodeKind` (the earlier `NodeArchKind`/`default_traits(NodeArchKind)` surface from `node-trait-composition.md` is retired under GR-038 direction C′).
+Traits and per-instance policy are bridged to the scheduler by the named functions specified in `docs/prds/v0_3/node-traits-unification.md` §5; B5 is retired (see its row). The canonical kind enum is `NodeKind` (mirrors `NodeId`'s 5 variants: `Value`, `Constraint`, `Realization`, `Resolution`, `Compute`); `default_traits` is keyed on `NodeKind` (the earlier `NodeArchKind`/`default_traits(NodeArchKind)` surface from `node-trait-composition.md` is retired under GR-038 direction C′).
 
 | Bridge | Symbol | Role |
 |---|---|---|
@@ -843,7 +843,7 @@ Traits and per-instance policy are bridged to the scheduler by five named functi
 | B2 | `traits_to_priority(NodeTraits) -> Priority` | Maps trait set to scheduling priority (`IMMEDIATE → P1Fast`, `COMMITTABLE → P1Slow`, else `P3Speculative`). |
 | B3 | `default_overrides(NodeKind, NodeTraits) -> NodeCommitmentOverride` | Kind+traits-derived policy default (precedence level 4 of §7.3); encodes "absent `COMMITTABLE` → always cancellable" from the §7.6 table. |
 | B4 | `CommitmentTracker::should_continue` `P0Interactive`/`P1Fast` early-return | Enforces §7.5 "P0/P1-fast never cancelled" as code. |
-| B5 | `WarmStartableRegistry` + scheduler-init coextension assert | Debug-build invariant: `WARM_STARTABLE` declaration ↔ registered `WarmStartable` impl. |
+| B5 | Retired (#9270); was `WarmStartableRegistry` + scheduler-init coextension assert | Deleted: the gate ran only at init of the scheduler #5065 deleted, so it ran nowhere. |
 | B6 | `CacheStore::write_intermediate` PROGRESSIVE invariant guard | Debug-build invariant: only `PROGRESSIVE`-tagged nodes write `Freshness::Intermediate`; emits `W_PROGRESSIVE_INVARIANT_VIOLATED` diagnostic in release. |
 
 The trait resolution chain (per `NodeId`) is `instance > type > kind-default`; the policy chain is the 5-level chain enumerated in §7.3. The two chains run in parallel and do not interact except through B3, which reads the resolved trait set when computing the kind-derived policy default.
