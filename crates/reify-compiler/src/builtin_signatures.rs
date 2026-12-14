@@ -225,7 +225,7 @@
 //!
 //! [`builtin_arg_slots`] is keyed on `(name, arity)`, not `name` alone, and
 //! guards only genuinely overloaded names.  The rule, its rationale and the
-//! `relation_signatures::relation_operand_datum` precedent are documented there;
+//! `relation_signatures::relation_call` precedent are documented there;
 //! the concrete false positive it prevents is on that function's `fillet` /
 //! `chamfer` arms.
 //!
@@ -470,9 +470,10 @@ const fn direction_arg(index: usize, name: &'static str) -> CheckableArg {
 /// on `(name, arity)` rather than `name` alone because a builtin's positional
 /// layout is stable only *within* one overload: for an overloaded name, index
 /// `i` denotes a different parameter in each form.  Precedent:
-/// [`crate::relation_signatures::relation_operand_datum`], which discriminates
-/// `"offset" if args.len() == 3` / `"angle" if args.len() == 3` for the same
-/// reason.  The concrete false positive this prevents is documented on the
+/// [`crate::relation_signatures::relation_call`], which resolves a relation
+/// only at an argument count its registry row admits, so the arity-2 `offset`
+/// and `angle` forms are never policed as relations, for the same reason.  The
+/// concrete false positive this prevents is documented on the
 /// `fillet` / `chamfer` arms below.
 ///
 /// **Rule: guard only genuinely overloaded names.**  Non-overloaded arms stay
