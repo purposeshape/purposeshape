@@ -1,9 +1,7 @@
-//! The smallest models of the questions leaf π brings to Leo (questions
-//! Q-C12 and Q-C13 of docs/prds/evaluation-core.md; PRD section 6: the
-//! contract's text does not say what should happen). Each test pins what
-//! the core does today and asserts only that; its doc states both readings
-//! and what each gives on its model. None chooses an answer: a ruling may
-//! turn a pin into its opposite.
+//! The models on which Leo ruled questions Q-C12 and Q-C13 of
+//! docs/prds/evaluation-core.md on 2026-12-13 (esc-10572-4; contract 5.6,
+//! 5.7 and Part C), and the tests that ruling asked for. Each test pins the
+//! ruled answer, and its doc names the option Leo picked.
 
 use reify_eval_core::{
     Builder, Core, Cx, Declaration, Failure, Hash128, Input, InputKey, Kind, KindId, Outcome, Path,
@@ -114,11 +112,12 @@ fn drift<const REKEEPS: bool>() -> Declaration {
         .bind("report", toy::input("report"))
 }
 
-/// Every kind `warm::with_warm` has, and the drifting kinds.
+/// Every kind `warm::with_warm` has, the drifting kinds and `Marker`.
 fn builder() -> Builder {
     warm::with_warm()
         .kind::<Drift<false>>()
         .and_then(|builder| builder.kind::<Drift<true>>())
+        .and_then(|builder| builder.kind::<Marker>())
         .expect("toy kind ids are distinct")
 }
 
@@ -145,25 +144,24 @@ fn not_deterministic(core: &Core, kind: KindId) -> usize {
     count
 }
 
-/// Q-C12, within tolerance of what. Two drifting kinds, tolerance 15,
-/// driven along L = 100, 110, 120, 130, then asked to report what they
-/// are given.
+/// Q-C12, within tolerance of what, ruled (Leo, 2026-12-13, esc-10572-4,
+/// "Kind's duty + check"): a result may be returned again only where it is
+/// within the kind's tolerance of a result computed cold from what this run
+/// read (contract 5.6). The duty is the kind's, and the core cannot check
+/// it. Two drifting kinds, tolerance 15, driven along L = 100, 110, 120,
+/// 130, then asked to report what they are given.
 ///
-/// Reading A (each run compares with the run before; the state kept beside
-/// a result returned again is the returning run's, contract 5.7 as
-/// written): `Drift<false>` answers 100 at every step, 30 from the cold
-/// answer 130, and a chain of small edits carries it any distance.
-/// Reading B (compare with what the returned result was first computed
-/// from): the core would keep previous's state beside a result returned
-/// again, or `previous` would report the reads of the run that first
-/// computed it; `Drift<false>` then answers anew at 120.
-///
-/// Today: a kind can follow either reading, since what it keeps is its
-/// own choice (`Drift<true>` re-keeps the state it was given and answers
-/// anew at 120), but `previous` reports the returning run's kept state,
-/// and `changed` the returning run's reads: asked at L = 130 after
-/// returning 100 again there, it reports nothing changed, where reading B's
-/// reads (L = 100) would report a change.
+/// `Drift<false>` breaks the duty: it compares with the target the run
+/// before it kept, so it answers 100 at every step, 30 from the cold 130,
+/// and a chain of small edits carries it any distance. `Drift<true>` keeps
+/// the duty: it re-keeps the target its result was computed for and
+/// compares with that, so it answers anew at 120, and every answer stays
+/// within 15 of the cold one. The mechanism stands as ruled: `previous`
+/// reports the state kept beside the result, here the returning run's, and
+/// `changed` the returning run's reads, so asked at L = 130 after returning
+/// 100 again there it reports nothing changed. The debug-mode check that
+/// re-runs a sample cold and asks the kind whether it was within tolerance
+/// is task #11889.
 #[test]
 fn q_c12_a_result_returned_again_is_compared_with_the_returning_run() {
     let mut core = builder().build();
@@ -216,15 +214,14 @@ fn x(value: impl Value + Contented) -> (InputKey, Input) {
     toy::named("x", value)
 }
 
-/// Q-C13 (a), does an absent answer or a failure count as last. A warm
-/// node of tolerance 2 over "x": x = 100, then x absent (or of another
-/// type, a failure), then x = 101.
-///
-/// Today (the plain text, "the most recent final answer"): `previous` in
-/// the last run gives the absent answer (or the failure), so that run is
-/// cold and answers 101, its result not claimed deterministic since it was
-/// given something. Under the other reading (only a value counts as
-/// last), it is given the 100 result and returns it again, answering 100.
+/// Q-C13 (a), ruled (Leo, 2026-12-13, esc-10572-4, "Counts, as built"):
+/// an absent answer or a failure is a final answer, so it counts as last.
+/// A warm node of tolerance 2 over "x": x = 100, then x absent (or of
+/// another type, a failure), then x = 101. `previous` in the last run gives
+/// the absent answer (or the failure), so that run is cold and answers 101,
+/// its result not claimed deterministic since it was given something. Had
+/// only a value counted as last, it would have been given the 100 result
+/// and returned it again, answering 100.
 #[test]
 fn q_c13a_an_absent_answer_or_a_failure_counts_as_last() {
     let gaps = [
@@ -254,6 +251,103 @@ fn q_c13a_an_absent_answer_or_a_failure_counts_as_last() {
         );
         assert_eq!(not_deterministic(&core, Warm::ID), 1, "{gap:?}");
     }
+}
+
+/// The state a `Marker` run keeps where its read of "target" fails.
+const FAILURE_MARK: i64 = 7;
+
+/// Reads the i64 at "target". Where that read fails, it keeps
+/// `FAILURE_MARK` and answers the failure. Otherwise it answers what
+/// `previous` handed it: 1 where last time's outcome was a failure and 0
+/// otherwise, plus ten times the state kept beside it (0 for none). Its
+/// result is claimed deterministic only where `previous` gave nothing.
+struct Marker;
+
+impl Kind for Marker {
+    type Out = i64;
+    const ID: KindId = KindId("test.question.marker");
+    const VERSION: u32 = 1;
+
+    async fn run(cx: &Cx) -> Produced<i64> {
+        match toy::read_int(cx, "target").await {
+            Ok(Some(_)) => {}
+            Ok(None) => return Produced::Deterministic(Outcome::Absent),
+            Err(failure) => {
+                cx.keep(FAILURE_MARK);
+                return Produced::Deterministic(Outcome::Failure(failure));
+            }
+        }
+        let Some(Previous { outcome, state }) = cx.previous::<i64, i64>() else {
+            return Produced::Deterministic(Outcome::of(0_i64));
+        };
+        let failed = i64::from(matches!(outcome, Outcome::Failure(_)));
+        let kept = state.map_or(0, |kept| *kept);
+        Produced::NotDeterministic(Outcome::of(kept * 10 + failed))
+    }
+
+    fn content(out: &i64) -> Option<Hash128> {
+        Some(out.content())
+    }
+}
+
+/// Q-C13 (a) as ruled: the next run is handed the failure and the state the
+/// failing run kept beside it. S1: "x" is not an i64, so the run fails and
+/// keeps `FAILURE_MARK`. S2: x = 5; the run is handed that failure and that
+/// state.
+#[test]
+fn state_kept_by_a_run_that_answers_a_failure_reaches_the_next_run_through_previous() {
+    let mut core = builder().build();
+    let m = toy::at("m");
+    let s1 = core.snapshot([
+        toy::root(
+            "m",
+            Declaration::new(Marker::ID).bind("target", toy::input("x")),
+        ),
+        x(true),
+    ]);
+    assert_eq!(
+        told(&mut core, &s1, &[&m]),
+        [Got::Failed(Failure::BlockedBy {
+            at: Ref::binding("target"),
+        })]
+    );
+    let s2 = toy::edited(&s1, [x(5_i64)]);
+    assert_eq!(
+        told(&mut core, &s2, &[&m]),
+        [Got::Int(FAILURE_MARK * 10 + 1)],
+        "handed the failure, with the state kept beside it"
+    );
+}
+
+/// Q-C12 as ruled (contract 5.6): a kind's answers stay within its
+/// tolerance of a cold one over any chain of edits, not merely of the
+/// answer before. The toy `Warm` kind keeps that duty: along a chain of
+/// edits each smaller than its tolerance t = 5 that carries x from 100 to
+/// 132, every answer is within t of x, the value a cold run gives for that
+/// snapshot; and some answer is not x, so the chain used `previous`.
+#[test]
+fn warm_answers_stay_within_tolerance_of_cold_along_a_chain_of_small_edits() {
+    const TOLERANCE: i64 = 5;
+    let mut core = builder().build();
+    let w = toy::at("w");
+    let mut snapshot = core.snapshot([
+        toy::root("w", warm::warm(toy::input("x"), TOLERANCE)),
+        x(100_i64),
+    ]);
+    let mut not_cold = 0;
+    for target in (100_i64..=132).step_by(4) {
+        snapshot = toy::edited(&snapshot, [x(target)]);
+        let answer = match told(&mut core, &snapshot, &[&w]).as_slice() {
+            [Got::Int(answer)] => *answer,
+            other => panic!("a warm value at x = {target}, not {other:?}"),
+        };
+        assert!(
+            warm::within(answer, target, TOLERANCE),
+            "at x = {target} the answer {answer} is beyond {TOLERANCE} of the cold value"
+        );
+        not_cold += usize::from(answer != target);
+    }
+    assert!(not_cold > 0, "the chain returned or warm-started a result");
 }
 
 /// Root scope "r": the toy solve s of the problem at "problem" over the
