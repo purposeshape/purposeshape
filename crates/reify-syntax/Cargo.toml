@@ -18,6 +18,7 @@ reify-ast.workspace = true
 reify-core.workspace = true
 reify-git-env.workspace = true
 reify-test-support.workspace = true
+serde_json.workspace = true
 
 # Test targets are declared, not discovered (autotests = false): docs/contributor/harness-layout-contract.md
 [[test]]

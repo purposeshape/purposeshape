@@ -11,6 +11,12 @@ pub fn language() -> LanguageFn {
     unsafe { LanguageFn::from_raw(tree_sitter_reify) }
 }
 
+/// The node-types.json generated with the linked parser (build.rs writes it to $OUT_DIR/src).
+pub const NODE_TYPES: &str = include_str!(concat!(env!("OUT_DIR"), "/src/node-types.json"));
+
+/// The grammar.json generated with the linked parser.
+pub const GRAMMAR_JSON: &str = include_str!(concat!(env!("OUT_DIR"), "/src/grammar.json"));
+
 #[cfg(test)]
 mod tests {
     use super::*;
