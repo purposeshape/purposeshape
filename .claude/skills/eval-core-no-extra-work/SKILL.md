@@ -22,13 +22,13 @@ cargo test -p reify-eval-core --test eval_core snapshot_function -- --nocapture
 
 The first line is the verify environment of `dark-factory-orchestrator.yaml` (`verify_env`): in a warm worktree a bare `cargo` recompiles every dependency.
 
-One command runs both skills' checks: 26 walks, 55,928 sessions, 230,814 moves, 618,459 answers compared. Over them R1 and R2 are judged once a session in 46,424 sessions, R3 on 157,000 steps, R4 on 9,890 sessions, R5 470,000 times, R6 on 6,853 sessions, R7 on 67 pairs of steps, R0 on 225 held demands. After the build, in the dev profile, a passing run took 360 CPU-seconds and 189 s on 32 cores at a load average of 120 to 146 (2026-12-10). What the run checks add to that is under "What the run checks cost".
+One command runs both skills' checks: 36 walks, 62,842 sessions, 265,741 moves, 709,439 answers compared (2026-12-14). Over them R1 and R2 are judged once a session in 53,338 sessions, R3 on 207,324 steps, R4 on 13,227 sessions, R5 559,776 times, R6 on 7,261 sessions, R7 on 67 pairs of steps, R0 on 311 held demands. After the build, in the dev profile, a passing run took 399 CPU-seconds and 217 s on 32 cores at a load average of about 110 to 140 (2026-12-14); with 26 walks it had taken 360 CPU-seconds and 189 s at a load average of 120 to 146 (2026-12-10). What the run checks add to that is under "What the run checks cost".
 
-A passing run ends `test result: ok. 116 passed; 0 failed; 31 ignored`. Twenty-six of the tests that passed are the walks, each printing one line that begins with its family's name and `sessions:`; the others are unit tests of the check. The 31 ignored are the wider walks. On a loaded host it takes 3 to 10 minutes of wall time, so run it in the background or with a long timeout, to a log file.
+A passing run ends `test result: ok. 133 passed; 0 failed; 41 ignored`. Thirty-six of the tests that passed are the walks, each printing one line that begins with its family's name and `sessions:`; the others are unit tests of the check. The 41 ignored are the wider walks. On a loaded host it takes 3 to 10 minutes of wall time, so run it in the background or with a long timeout, to a log file.
 
 `--nocapture` prints, after each walk's counts, a line "the run checks:" with how many times each rule was judged and how many times it failed where the family only counts it, and for those the first session and fault. A walk whose runs are judged less far than its longest sessions says so in its line: "(the runs judged up to 4 moves of 5)".
 
-The wider walks (`snapshot_function_wider.rs`, 31 tests, `#[ignore]`d) judge the same rules one move longer. The offline deep-test lane runs them in release after merges; by hand:
+The wider walks (`snapshot_function_wider.rs`, 41 tests, `#[ignore]`d) judge the same rules one move longer. The offline deep-test lane runs them in release after merges; by hand:
 
 ```
 cargo test --release -p reify-eval-core --test eval_core snapshot_function_wider -- --ignored --nocapture
@@ -98,7 +98,7 @@ The rules never bound starts by "one per computation" in a session with a cause:
 
 ## Families, and what each is judged for
 
-Each family is one design (`families.rs`) with what it says of its work (`family.rs`): its one-computation groups, the rules asserted on it, and, with a solve, R7's number per edit. "Exempt" is the kind of a group that may run together. The first twelve are the families of `eval-core-snapshot-function`, whose table has their designs and what else they are for; the last six were added for this property.
+Each family is one design (`families.rs`) with what it says of its work (`family.rs`): its one-computation groups, the rules asserted on it, and, with a solve, R7's number per edit. "Exempt" is the kind of a group that may run together. The first eighteen are the families of `eval-core-snapshot-function`, whose table has their designs and what else they are for; the last six were added for this property.
 
 | Family | One computation | Asserted | Counted, and why |
 |---|---|---|---|
@@ -114,6 +114,12 @@ Each family is one design (`families.rs`) with what it says of its work (`family
 | a call declaring its child | none | R1, R5 | R0, R2, R3, R4: a call is dropped as it declares the child its last waiter waits through, and runs again when wanted (contract 10) |
 | a solve, its solved part, and a probe | `[t]` with itself on a second snapshot, passers. Exempt: the solved part | R1 to R5, R7 (`k := -2` → 1 solve body, `u := 1` → 0) | R0: the reference works every path of a trial out afresh, the core shares what did not depend |
 | a ring that an input opens | none | R1, R5 | R0, R2, R3, R4: a ring's bodies are discarded, and breaking a ring through a lookup starts bodies again (F1 below) |
+| a call past a children setting, and its reader | none | R1, R5 | R0 on all 12 held demands it judged, R2 and R4 in 1 session each: not read |
+| a call reading another call's child | none | R1, R5 | R0 on 8 held demands, R3 on 544 steps, R4 in 104 sessions: asked `[r]`, a cold core starts two call bodies, files one and drops the other, a call dropped as it declares the child its last waiter waits through (contract 10), as in "a call declaring its child" |
+| a grandchild under a call declaring its child only when on | none | R1, R5 | |
+| a member reading through its scope's binding | none | R0 to R5 | |
+| a solve whose trials read a member past a depth setting | none | R1, R5 | R0 on all 12 held demands it judged: the reference works every path of a trial out afresh, as in "a solve, its solved part, and a probe". R2 and R4 in 2 sessions each: not read |
+| two solves on a ring while g is present | none | R1, R5 | R0 on all 12 held demands it judged: the reference works every path of a trial out afresh, as in "a solve, its solved part, and a probe". R3 on 1,370 steps, R4 in 256 sessions: not read; their first failing sessions are on snapshot 1, where g is absent and the solves are no ring |
 | two shapes of one side | `[s1, s2]`, joining | R0 to R6 | |
 | a sibling no demand reaches | none | R0 to R5 | |
 | twins asked reader first | `[q0, q]`, twins. Exempt: cell | R0 to R5 | cells' duplicate completions: 116 sessions, REQUIRED above zero |
@@ -132,7 +138,7 @@ The six new designs:
 | two instances of one solve | `i0`, `i1` scopes of `{ s = solve(t; c0), t = solved_int(s), c0 = cell[t, off] }` | chain, 3 moves after `open [i0/t]; run` (224); requests, 3 moves (349) | at a key holding records of which none applies, the second instance's lookup joins the first's run: `open [i0/t]; run; end request 1; open [i0/t, i1/t] on off := -4; run` |
 | a trial that makes a box | `w = solved_int(s)`, `s = solve(w; c)`, `c = cell[w, m]`, `m = measure(b)`, `b = shape(side)` | chain with turns, waits and ends, 3 moves after `open [w]; turn` (140) | a lookup in the snapshot joins a run under a trial (`open [b]; turn`: one shape body for both) |
 
-New counts a walk's gate test may require (`reached.rs`), beside the older ones: an exact session, and one over two snapshots (R4 judged with something filed); one run for two demands, on two snapshots, with one under a trial; a filed result found again without inheriting; a run dropped for a cause, and one where another run was kept; a turn entered quiet, and one with sections still running; ran together; a solve not run again beside a cell that ran; a solve joined at failed records; a tick whose source itself inherited. Each gate test lists those its walk must reach, and a unit test beside each new walk says which named sessions the walk enumerates. The walks of the first twelve families are in `gate.rs`, those of the six new families in `gate_runs.rs`, and what both share (`GateWalk`) in `gate_walk.rs`. The two-shapes walks and the joined measure walk also require the older count "a run in flight joined".
+New counts a walk's gate test may require (`reached.rs`), beside the older ones: an exact session, and one over two snapshots (R4 judged with something filed); one run for two demands, on two snapshots, with one under a trial; a filed result found again without inheriting; a run dropped for a cause, and one where another run was kept; a turn entered quiet, and one with sections still running; ran together; a solve not run again beside a cell that ran; a solve joined at failed records; a tick whose source itself inherited. Each gate test lists those its walk must reach, and a unit test beside each new walk says which named sessions the walk enumerates. The walks of the first eighteen families are in `gate.rs`, those of the six new families in `gate_runs.rs`, and what both share (`GateWalk`) in `gate_walk.rs`. The two-shapes walks and the joined measure walk also require the older count "a run in flight joined".
 
 ## Coverage record
 
@@ -267,7 +273,7 @@ A run check prints the rule, the kind and every number it compared, then the ses
 - **Reader-first at every depth** (#11515): when it lands, assert R4 and R6 on "a picker leaving an arm over a shape" and drop that walk's requirement that they fail.
 - **A new kind in the design model**: say in each family that uses it whether two of its nodes can be one computation and of which sort. A kind whose body waits on another node can be passed.
 - **A new family** states its groups, the rules it asserts and, with a solve, R7's number per edit. Its first run on the unbroken tree decides each asserted rule, and one that fails there is a finding or a missing declaration, never a reason to weaken the rule. Choose its inputs so that the result it exists to catch has a key of its own.
-- **A new walk** goes in `gate.rs` if its family is one of the first twelve and in `gate_runs.rs` if it is one of the six added here; `gate_walk.rs` holds what both share, and neither gate file imports the other. Only the tests under `snapshot_function::gate::` have the merge gate's 1,800 s ceiling and its priority; a walk in `gate_runs.rs` has the default 1,200 s, so keep those small. Give it a twin in `snapshot_function_wider.rs`, run that twin once before landing, and time both against the rule under "What the run checks cost".
+- **A new walk** goes in `gate.rs` if its family is one of the eighteen of `eval-core-snapshot-function` and in `gate_runs.rs` if it is one of the six added here; `gate_walk.rs` holds what both share, and neither gate file imports the other. Only the tests under `snapshot_function::gate::` have the merge gate's 1,800 s ceiling and its priority; a walk in `gate_runs.rs` has the default 1,200 s, so keep those small. Give it a twin in `snapshot_function_wider.rs`, run that twin once before landing, and time both against the rule under "What the run checks cost".
 - **A new way to take demand away** is a cause: add it to `runs.rs::is_cause`, or R3 and R4 will judge sessions they should not.
 - **A change to what is filed, or the store being trimmed** (#10573): "results filed" stops being "distinct computations completed". R1, R2 and R4 need another instrument then.
 - **Cost**: the run checks add about four tenths to a walk's CPU time: the per-step judging, and R1's second core in each session with a cause. They may not make a test the slowest of its tier ("What the run checks cost"). Shorten how far a walk's runs are judged before weakening a rule, and give the reason in that section's table.
