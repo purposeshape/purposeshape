@@ -1,0 +1,98 @@
+//! One design written two ways: the two programs, the map between their
+//! paths, and what the law that pairs them does not claim.
+
+use reify_core::InstancePath;
+
+use crate::program::{Program, path};
+
+pub struct Pair {
+    /// What was chosen to make this pair, for a failure's first line.
+    pub what: String,
+    pub left: Program,
+    pub right: Program,
+    pub held: Vec<Held>,
+    pub left_out: LeftOut,
+}
+
+/// One thing a law holds of a pair's answers.
+#[derive(Debug, Clone)]
+pub enum Held {
+    /// The left program at `left` and the right at `right` answer alike.
+    Alike {
+        left: InstancePath,
+        right: InstancePath,
+    },
+    /// The verdicts the left program gives at `each`, taken together, are
+    /// the verdict the right gives at `whole`.
+    Together {
+        each: Vec<InstancePath>,
+        whole: InstancePath,
+    },
+    /// The two programs have the same default roots, the left's named as
+    /// `renamed` names them.
+    SameDefaultRoots { renamed: Vec<(String, String)> },
+}
+
+impl Held {
+    /// Both programs answer alike at the path `text` spells.
+    pub fn at(text: &str) -> Held {
+        Held::between(text, text)
+    }
+
+    /// The left program at `left` answers as the right at `right`.
+    pub fn between(left: &str, right: &str) -> Held {
+        Held::Alike {
+            left: path(left),
+            right: path(right),
+        }
+    }
+
+    pub fn together(each: &[String], whole: &str) -> Held {
+        Held::Together {
+            each: each.iter().map(|text| path(text)).collect(),
+            whole: path(whole),
+        }
+    }
+
+    /// The paths this asks of the left program.
+    pub fn left_paths(&self) -> Vec<&InstancePath> {
+        match self {
+            Held::Alike { left, .. } => vec![left],
+            Held::Together { each, .. } => each.iter().collect(),
+            Held::SameDefaultRoots { .. } => Vec::new(),
+        }
+    }
+
+    /// The paths this asks of the right program.
+    pub fn right_paths(&self) -> Vec<&InstancePath> {
+        match self {
+            Held::Alike { right, .. } => vec![right],
+            Held::Together { whole, .. } => vec![whole],
+            Held::SameDefaultRoots { .. } => Vec::new(),
+        }
+    }
+}
+
+/// What a law does not claim of a pair, so the judge does not compare it.
+#[derive(Debug, Clone, Default)]
+pub struct LeftOut {
+    /// The class of an undetermined verdict or presence, and so how a
+    /// summary splits its undetermined by class.
+    pub class: bool,
+    /// Cells the right program has and the left has not. A summary of the
+    /// right counts each of them that failed, beside what the left counts.
+    pub added_cells: Vec<InstancePath>,
+}
+
+impl LeftOut {
+    pub fn nothing() -> Self {
+        Self::default()
+    }
+
+    pub fn class() -> Self {
+        Self {
+            class: true,
+            added_cells: Vec::new(),
+        }
+    }
+}
