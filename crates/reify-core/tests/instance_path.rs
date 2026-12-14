@@ -3,8 +3,8 @@
 //! that breaks an invariant cannot be held.
 
 use reify_core::{
-    AutoAnchor, AutoSite, AutoSiteSegment, CallChain, DefinitionName, InstancePath,
-    InstancePathError, ModuleName, PathElement, PathKey, PathName, PathStep,
+    AutoAnchor, AutoSite, AutoSiteSegment, CallChain, ChainLink, DefinitionName, ElementKey,
+    InstancePath, InstancePathError, ModuleName, PathElement, PathKey, PathName, PathStep,
 };
 
 fn name(text: &str) -> PathName {
@@ -53,9 +53,25 @@ fn a_module_name_has_at_least_one_segment() {
 }
 
 #[test]
-fn a_call_chain_has_at_least_one_index() {
+fn a_call_chain_has_at_least_one_link() {
     assert_eq!(CallChain::new(vec![]), Err(InstancePathError::EmptyChain));
-    assert_eq!(chain(&[0, 2]).indices(), &[0, 2]);
+    assert_eq!(
+        CallChain::of_links(vec![]),
+        Err(InstancePathError::EmptyChain)
+    );
+    assert_eq!(
+        chain(&[2, 5]).links(),
+        &[ChainLink::Number(2), ChainLink::Number(5)]
+    );
+    let element = ChainLink::Element(ElementKey::new(0xfeed));
+    let links = vec![ChainLink::Number(0), element, ChainLink::Number(1)];
+    assert_eq!(
+        CallChain::of_links(links.clone())
+            .expect("three links")
+            .links(),
+        links.as_slice()
+    );
+    assert_eq!(ElementKey::new(0xfeed).bits(), 0xfeed);
 }
 
 #[test]

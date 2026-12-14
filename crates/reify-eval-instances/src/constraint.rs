@@ -38,7 +38,6 @@ impl Kind for ConstraintKind {
             Ended::Unsupplied(unbuilt) => {
                 core_seam::failed(kind_ids::CONSTRAINT, &InstanceFailure::NotBuilt(unbuilt))
             }
-            Ended::Failed(failure) => core_seam::failed(kind_ids::CONSTRAINT, &failure),
         }
     }
 

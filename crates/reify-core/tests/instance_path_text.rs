@@ -7,9 +7,9 @@
 use std::collections::HashMap;
 
 use reify_core::{
-    AutoAnchor, AutoSite, AutoSiteSegment, CallChain, DefinitionName, InstancePath,
-    InstancePathError, ModuleName, PathElement, PathKey, PathName, PathStep, PathTextError,
-    PathTextProblem,
+    AutoAnchor, AutoSite, AutoSiteSegment, CallChain, ChainLink, DefinitionName, ElementKey,
+    InstancePath, InstancePathError, ModuleName, PathElement, PathKey, PathName, PathStep,
+    PathTextError, PathTextProblem,
 };
 
 fn n(text: &str) -> PathName {
@@ -336,6 +336,61 @@ fn scenario_h1() {
     }
 }
 
+/// An element link, a set's member in an iteration over the set, is `@` and
+/// its key's 32 lowercase hexadecimal digits, leading zeros kept, wherever a
+/// chain is written: `/made[...]`, `/open[...]` and an auto site's `#chain`.
+#[test]
+fn an_element_link_is_at_and_its_key_s_32_lowercase_hex_digits() {
+    let asm = || entry("Asm");
+    let one = ChainLink::Element(ElementKey::new(1));
+    let wide = ChainLink::Element(ElementKey::new(0x0123_4567_89ab_cdef_fedc_ba98_7654_3210));
+    let links = |links: Vec<ChainLink>| CallChain::of_links(links).expect("a non-empty chain");
+    let rows: Vec<(&str, InstancePath)> = vec![
+        (
+            "Asm/made[0,@00000000000000000000000000000001,1]",
+            path(
+                asm(),
+                vec![PathStep::Made(links(vec![
+                    ChainLink::Number(0),
+                    one,
+                    ChainLink::Number(1),
+                ]))],
+            ),
+        ),
+        (
+            "Asm/open[@0123456789abcdeffedcba9876543210,0]",
+            path(
+                asm(),
+                vec![PathStep::Open(Some(links(vec![
+                    wide,
+                    ChainLink::Number(0),
+                ])))],
+            ),
+        ),
+        (
+            "Asm/auto[let#0,@00000000000000000000000000000001,1.t]",
+            path(
+                asm(),
+                vec![auto(
+                    on("let"),
+                    vec![
+                        AutoSiteSegment::Chain(links(vec![
+                            ChainLink::Number(0),
+                            one,
+                            ChainLink::Number(1),
+                        ])),
+                        arg("t"),
+                    ],
+                )],
+            ),
+        ),
+    ];
+    for (text, built) in rows {
+        assert_eq!(text.parse::<InstancePath>().as_ref(), Ok(&built), "{text}");
+        assert_eq!(built.to_string(), text);
+    }
+}
+
 /// A connector sub, `/connect[k]`, is told apart from the auto anchor
 /// `connect[k]` inside `/auto[...]` and from a member named `connect`.
 #[test]
@@ -472,6 +527,11 @@ choices!(ANCHORS, anchor_kind, AutoAnchor {
     AutoAnchor::Connect(_) => |rng| Some(AutoAnchor::Connect(draw_number(rng))),
 });
 
+choices!(LINKS, link_kind, ChainLink {
+    ChainLink::Number(_) => |rng| Some(ChainLink::Number(draw_number(rng))),
+    ChainLink::Element(_) => |rng| Some(ChainLink::Element(draw_element_key(rng))),
+});
+
 choices!(SEGMENTS, segment_kind, AutoSiteSegment {
     AutoSiteSegment::Argument(_) => |rng| Some(AutoSiteSegment::Argument(draw_name(rng))),
     AutoSiteSegment::Chain(_) => |rng| Some(AutoSiteSegment::Chain(draw_chain(rng))),
@@ -494,6 +554,7 @@ struct Coverage {
     elements: [u32; ELEMENTS.len()],
     anchors: [u32; ANCHORS.len()],
     segments: [u32; SEGMENTS.len()],
+    links: [u32; LINKS.len()],
 }
 
 impl Coverage {
@@ -505,14 +566,24 @@ impl Coverage {
             match step {
                 PathStep::Defs(definition) => self.record_definition(definition),
                 PathStep::Element(element) => self.elements[element_kind(element)] += 1,
+                PathStep::Made(chain) | PathStep::Open(Some(chain)) => self.record_chain(chain),
                 PathStep::Auto(site) => {
                     self.anchors[anchor_kind(site.anchor())] += 1;
                     for segment in site.segments() {
                         self.segments[segment_kind(segment)] += 1;
+                        if let AutoSiteSegment::Chain(chain) = segment {
+                            self.record_chain(chain);
+                        }
                     }
                 }
                 _ => {}
             }
+        }
+    }
+
+    fn record_chain(&mut self, chain: &CallChain) {
+        for link in chain.links() {
+            self.links[link_kind(link)] += 1;
         }
     }
 
@@ -525,13 +596,14 @@ impl Coverage {
     }
 
     fn assert_every_choice_drawn(&self) {
-        let groups: [(&str, &[u32]); 6] = [
+        let groups: [(&str, &[u32]); 7] = [
             ("root kind", &self.roots),
             ("type arguments (none, some)", &self.specialisations),
             ("step kind", &self.steps),
             ("element kind", &self.elements),
             ("anchor kind", &self.anchors),
             ("segment kind", &self.segments),
+            ("chain link kind", &self.links),
         ];
         for (group, counts) in groups {
             for (choice, count) in counts.iter().enumerate() {
@@ -574,9 +646,21 @@ fn draw_key(rng: &mut Rng) -> PathKey {
     PathKey::new(fragments.concat())
 }
 
+/// An element key: the smallest and largest (every digit written), and
+/// arbitrary ones.
+fn draw_element_key(rng: &mut Rng) -> ElementKey {
+    match rng.below(4) {
+        0 => ElementKey::new(0),
+        1 => ElementKey::new(u128::MAX),
+        _ => ElementKey::new(u128::from(rng.next()) << 64 | u128::from(rng.next())),
+    }
+}
+
 fn draw_chain(rng: &mut Rng) -> CallChain {
-    let indices = (0..=rng.below(3)).map(|_| draw_number(rng)).collect();
-    CallChain::new(indices).expect("at least one index")
+    let links = (0..=rng.below(3))
+        .map(|_| draw(rng, LINKS).expect("every link draws"))
+        .collect();
+    CallChain::of_links(links).expect("at least one link")
 }
 
 /// How deep a drawn definition's type arguments nest.
@@ -684,6 +768,12 @@ fn text_that_is_not_canonical_is_refused_where_it_goes_wrong() {
         ("Asm/made[0,]", 11),
         ("Asm/made[,0]", 9),
         ("Asm/made[0, 1]", 11),
+        ("Asm/made[0,@0000000000000000000000000000001]", 11),
+        ("Asm/made[@0000000000000000000000000000000A]", 9),
+        ("Asm/open[@0000000000000000000000000000000g]", 9),
+        ("Asm/made[@]", 9),
+        ("Asm/made[@000000000000000000000000000000001]", 9),
+        ("Asm/auto[a#0,@1.t]", 13),
         ("Asm/auto[a]", 3),
         ("Asm/auto[a#0]", 3),
         ("Asm/auto[a#0#1.t]", 3),
@@ -733,4 +823,18 @@ fn a_refusal_says_what_went_wrong() {
         refusal("Asm/auto[a]").problem(),
         &PathTextProblem::Invalid(InstancePathError::EmptyAutoSite)
     );
+    for text in [
+        "Asm/made[0,@0000000000000000000000000000001]",
+        "Asm/made[@0000000000000000000000000000000A]",
+        "Asm/open[@0000000000000000000000000000000g]",
+        "Asm/made[@]",
+        "Asm/made[@000000000000000000000000000000001]",
+        "Asm/auto[a#0,@1.t]",
+    ] {
+        assert_eq!(
+            refusal(text).problem(),
+            &PathTextProblem::ExpectedElementKey,
+            "`{text}`"
+        );
+    }
 }

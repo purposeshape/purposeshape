@@ -18,7 +18,7 @@
 //! at `/open[chain]` below that node's own place, the chain naming the
 //! member read ([`Open`]); it is never in the node's list of what it made.
 
-use reify_core::{DefinitionName, PathName};
+use reify_core::{CallChain, DefinitionName, PathName};
 use reify_eval_core::{Declaration, Ref, Step};
 use reify_expr::OpenRequest;
 use reify_ir::{MATERIALIZED_ANNOTATIONS_KEY, SOURCE_SPAN_KEY, StructureInstanceData, Value};
@@ -89,7 +89,7 @@ fn opened(
 /// the member read of it.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Open {
-    pub(crate) chain: Vec<u64>,
+    pub(crate) chain: CallChain,
     declaration: Declaration,
     member: PathName,
 }
@@ -105,7 +105,7 @@ impl Open {
     /// compile wrote, of a structure value, so either is an earlier stage's
     /// fault.
     pub(crate) fn of_request(
-        chain: &[u64],
+        chain: &CallChain,
         request: &OpenRequest,
         undefined_fields: Class,
     ) -> Self {
@@ -118,7 +118,7 @@ impl Open {
             )
         });
         Self {
-            chain: chain.to_vec(),
+            chain: chain.clone(),
             declaration,
             member,
         }

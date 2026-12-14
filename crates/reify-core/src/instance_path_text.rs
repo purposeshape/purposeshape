@@ -7,8 +7,9 @@ use std::fmt::{self, Write as _};
 use std::str::FromStr;
 
 use crate::instance_path::{
-    AutoAnchor, AutoSite, AutoSiteSegment, CallChain, DefinitionName, InstancePath,
-    InstancePathError, ModuleName, PathElement, PathKey, PathName, PathStep, is_name_char,
+    AutoAnchor, AutoSite, AutoSiteSegment, CallChain, ChainLink, DefinitionName, ElementKey,
+    InstancePath, InstancePathError, ModuleName, PathElement, PathKey, PathName, PathStep,
+    is_name_char,
 };
 
 const MODULE_SEPARATOR: &str = "::";
@@ -18,6 +19,12 @@ const MODULE_SEPARATOR: &str = "::";
 const TYPE_ARGUMENTS_OPEN: char = '<';
 const TYPE_ARGUMENT_SEPARATOR: &str = ",";
 const TYPE_ARGUMENTS_CLOSE: &str = ">";
+
+/// What opens an element link in a chain, `@` and then its key in exactly
+/// [`ELEMENT_KEY_DIGITS`] lowercase hexadecimal digits, leading zeros kept,
+/// so each key has one spelling.
+const ELEMENT_LINK: &str = "@";
+const ELEMENT_KEY_DIGITS: usize = 32;
 
 /// Declares `Word`, so the printer's text of each word and the parser's
 /// reading of it come from one row. `connect` is also the anchor word of a
@@ -186,11 +193,19 @@ fn write_key(f: &mut fmt::Formatter<'_>, key: &PathKey) -> fmt::Result {
 }
 
 fn write_chain(f: &mut fmt::Formatter<'_>, chain: &CallChain) -> fmt::Result {
-    for (position, index) in chain.indices().iter().enumerate() {
+    for (position, link) in chain.links().iter().enumerate() {
         if position > 0 {
             f.write_char(',')?;
         }
-        write!(f, "{index}")?;
+        match link {
+            ChainLink::Number(number) => write!(f, "{number}")?,
+            ChainLink::Element(key) => write!(
+                f,
+                "{ELEMENT_LINK}{:0width$x}",
+                key.bits(),
+                width = ELEMENT_KEY_DIGITS
+            )?,
+        }
     }
     Ok(())
 }
@@ -321,11 +336,27 @@ impl<'t> Parser<'t> {
 
     fn chain(&mut self) -> Parsed<CallChain> {
         let start = self.at;
-        let mut indices = vec![self.number()?];
+        let mut links = vec![self.link()?];
         while self.eat(",") {
-            indices.push(self.number()?);
+            links.push(self.link()?);
         }
-        CallChain::new(indices).map_err(|e| PathTextError::at(start, PathTextProblem::Invalid(e)))
+        CallChain::of_links(links)
+            .map_err(|e| PathTextError::at(start, PathTextProblem::Invalid(e)))
+    }
+
+    /// A number, or `@` and an element's key.
+    fn link(&mut self) -> Parsed<ChainLink> {
+        let start = self.at;
+        if !self.eat(ELEMENT_LINK) {
+            return Ok(ChainLink::Number(self.number()?));
+        }
+        let digits = self.run(|c| c.is_ascii_digit() || matches!(c, 'a'..='f'));
+        let refused = || PathTextError::at(start, PathTextProblem::ExpectedElementKey);
+        if digits.len() != ELEMENT_KEY_DIGITS {
+            return Err(refused());
+        }
+        let bits = u128::from_str_radix(digits, 16).map_err(|_| refused())?;
+        Ok(ChainLink::Element(ElementKey::new(bits)))
     }
 
     fn key(&mut self) -> Parsed<PathKey> {
@@ -573,6 +604,8 @@ pub enum PathTextProblem {
     Empty,
     ExpectedIdentifier,
     ExpectedNumber,
+    /// `@` not followed by exactly 32 lowercase hexadecimal digits.
+    ExpectedElementKey,
     ExpectedIndexOrKey,
     NonCanonicalNumber,
     NumberOutOfRange,
@@ -591,6 +624,10 @@ impl fmt::Display for PathTextProblem {
             Self::Empty => write!(f, "the text is empty"),
             Self::ExpectedIdentifier => write!(f, "expected a name"),
             Self::ExpectedNumber => write!(f, "expected a number"),
+            Self::ExpectedElementKey => write!(
+                f,
+                "an element link is `@` and exactly 32 lowercase hexadecimal digits"
+            ),
             Self::ExpectedIndexOrKey => write!(f, "expected an index or a quoted key"),
             Self::NonCanonicalNumber => write!(f, "a number is written without leading zeros"),
             Self::NumberOutOfRange => write!(f, "the number does not fit in 64 bits"),

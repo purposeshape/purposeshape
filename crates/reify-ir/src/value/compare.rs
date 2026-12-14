@@ -1,5 +1,6 @@
-//! `Value`'s equality, total order and content hash: one contract, `a == b` ⇔ `a.cmp(&b) == Equal`, which the hash follows bar NaN payloads.
+//! `Value`'s equality, total order and content hashes: one contract, `a == b` ⇔ `a.cmp(&b) == Equal`, which `content_hash` follows bar NaN payloads and `exact_content_hash` follows bar the printed forms its doc names; the order, too, reads a `Field`'s types by their printed form where `==` compares them as types.
 
+use reify_core::ElementKey;
 use reify_core::hash::ContentHash;
 use reify_core::identity::ValueCellId;
 
@@ -58,7 +59,9 @@ impl Value {
     /// **Caller guidance**: when performing a content-addressed lookup for a
     /// NaN-bearing `Value`, treat a hash-hit as "possibly equal" and re-check
     /// `PartialEq` if exact bit-pattern identity of the NaN payload matters.
-    /// See `nan_payload_hash_equality_invariant_exception` for the invariant
+    /// A key that must follow equality itself, such as one naming a set's
+    /// member, is `exact_content_hash`. See
+    /// `nan_payload_hash_equality_invariant_exception` for the invariant
     /// exception test.
     ///
     /// **Known intentional exception — incremental cache**: the incremental
@@ -70,6 +73,30 @@ impl Value {
     /// downstream nodes, so collapsing them via the canonical hash is the
     /// correct behaviour there, not a bug.
     pub fn content_hash(&self) -> ContentHash {
+        self.hash_with(NanPayloads::Merged)
+    }
+
+    /// The content hash with every NaN payload kept, which keys a set's
+    /// members ([`Value::element_key`]). It tells apart two values `==`
+    /// tells apart, bar a 128-bit collision and two printed forms that are
+    /// not one to one, where `==` compares what they print: a `Field`'s
+    /// types, which a structure, a type parameter and a trait object of one
+    /// name print alike, and a lambda's parameter and capture cells, which
+    /// print as `entity.member` and so alike for two cells whose names hold
+    /// a `.`. A NaN-free value hashes as under `content_hash`.
+    pub fn exact_content_hash(&self) -> ContentHash {
+        self.hash_with(NanPayloads::Kept)
+    }
+
+    /// The key this value stands at as an element of a set in a call chain:
+    /// its `exact_content_hash`, a function of the value alone and the same
+    /// in every run, which tells two members of one set apart as far as that
+    /// hash does. The one place the key is made.
+    pub fn element_key(&self) -> ElementKey {
+        ElementKey::new(self.exact_content_hash().0)
+    }
+
+    fn hash_with(&self, nan: NanPayloads) -> ContentHash {
         // Content-hash tag registry (first byte of every ContentHash payload):
         // 0=Bool, 1=Int, 2=Real, 3=String, 4=Scalar, 5=Undef, 6=Enum, 7=List,
         // 8=Set, 9=Map, 10=Satisfaction(reserved), 11=Option, 12=Lambda, 13=Field,
@@ -88,13 +115,7 @@ impl Value {
             Value::Real(r) => {
                 let mut buf = [0u8; 9];
                 buf[0] = 2;
-                // Canonicalize NaN → collapses payload differences (see method doc for
-                // invariant exception). Preserve -0.0 (PartialEq uses to_bits).
-                let bits = if r.is_nan() {
-                    f64::NAN.to_bits() // canonical NaN
-                } else {
-                    r.to_bits()
-                };
+                let bits = nan.bits(*r);
                 buf[1..].copy_from_slice(&bits.to_le_bytes());
                 ContentHash::of(&buf)
             }
@@ -103,13 +124,7 @@ impl Value {
                 si_value,
                 dimension,
             } => {
-                // Canonicalize NaN → collapses payload differences (see method doc for
-                // invariant exception). Preserve -0.0 (PartialEq uses to_bits).
-                let bits = if si_value.is_nan() {
-                    f64::NAN.to_bits()
-                } else {
-                    si_value.to_bits()
-                };
+                let bits = nan.bits(*si_value);
                 let mut buf = [0u8; 9];
                 buf[0] = 4;
                 buf[1..].copy_from_slice(&bits.to_le_bytes());
@@ -131,7 +146,7 @@ impl Value {
                     h = h.combine(ContentHash::of(&(entries.len() as u64).to_le_bytes()));
                     for (name, val) in entries {
                         h = h.combine(ContentHash::of_str(name));
-                        h = h.combine(val.content_hash());
+                        h = h.combine(val.hash_with(nan));
                     }
                 }
                 h
@@ -140,7 +155,7 @@ impl Value {
                 let mut h = ContentHash::of(&[7]);
                 h = h.combine(ContentHash::of(&(items.len() as u64).to_le_bytes()));
                 for item in items {
-                    h = h.combine(item.content_hash());
+                    h = h.combine(item.hash_with(nan));
                 }
                 h
             }
@@ -148,7 +163,7 @@ impl Value {
                 let mut h = ContentHash::of(&[8]);
                 h = h.combine(ContentHash::of(&(items.len() as u64).to_le_bytes()));
                 for item in items {
-                    h = h.combine(item.content_hash());
+                    h = h.combine(item.hash_with(nan));
                 }
                 h
             }
@@ -156,14 +171,14 @@ impl Value {
                 let mut h = ContentHash::of(&[9]);
                 h = h.combine(ContentHash::of(&(entries.len() as u64).to_le_bytes()));
                 for (k, v) in entries {
-                    h = h.combine(k.content_hash()).combine(v.content_hash());
+                    h = h.combine(k.hash_with(nan)).combine(v.hash_with(nan));
                 }
                 h
             }
             Value::Option(inner) => match inner {
                 // Tag [11] — tag [10] is exclusively reserved for Satisfaction
                 None => ContentHash::of(&[11, 0]),
-                Some(v) => ContentHash::of(&[11, 1]).combine(v.content_hash()),
+                Some(v) => ContentHash::of(&[11, 1]).combine(v.hash_with(nan)),
             },
             Value::Field {
                 domain_type,
@@ -175,7 +190,7 @@ impl Value {
                 h = h.combine(ContentHash::of_str(&format!("{}", domain_type)));
                 h = h.combine(ContentHash::of_str(&format!("{}", codomain_type)));
                 h = h.combine(ContentHash::of_str(&format!("{:?}", source)));
-                h = h.combine(lambda.content_hash());
+                h = h.combine(lambda.hash_with(nan));
                 h
             }
             Value::Lambda {
@@ -192,7 +207,7 @@ impl Value {
                 h = h.combine(body.content_hash);
                 for (id, val) in sorted_captures(captures) {
                     h = h.combine(ContentHash::of_str(&format!("{}", id)));
-                    h = h.combine(val.content_hash());
+                    h = h.combine(val.hash_with(nan));
                 }
                 h
             }
@@ -200,7 +215,7 @@ impl Value {
                 let mut h = ContentHash::of(&[14]);
                 h = h.combine(ContentHash::of(&(items.len() as u64).to_le_bytes()));
                 for item in items {
-                    h = h.combine(item.content_hash());
+                    h = h.combine(item.hash_with(nan));
                 }
                 h
             }
@@ -208,7 +223,7 @@ impl Value {
                 let mut h = ContentHash::of(&[18]);
                 h = h.combine(ContentHash::of(&(items.len() as u64).to_le_bytes()));
                 for item in items {
-                    h = h.combine(item.content_hash());
+                    h = h.combine(item.hash_with(nan));
                 }
                 h
             }
@@ -216,23 +231,14 @@ impl Value {
                 let mut h = ContentHash::of(&[19]);
                 h = h.combine(ContentHash::of(&(items.len() as u64).to_le_bytes()));
                 for item in items {
-                    h = h.combine(item.content_hash());
+                    h = h.combine(item.hash_with(nan));
                 }
                 h
             }
             Value::Complex { re, im, dimension } => {
-                // tag=15; NaN canonicalization for both re and im → collapses payload differences
-                // (see method doc for invariant exception); combine with dimension hash
-                let re_bits = if re.is_nan() {
-                    f64::NAN.to_bits()
-                } else {
-                    re.to_bits()
-                };
-                let im_bits = if im.is_nan() {
-                    f64::NAN.to_bits()
-                } else {
-                    im.to_bits()
-                };
+                // tag=15; combine with dimension hash
+                let re_bits = nan.bits(*re);
+                let im_bits = nan.bits(*im);
                 let mut buf = [0u8; 17];
                 buf[0] = 15;
                 buf[1..9].copy_from_slice(&re_bits.to_le_bytes());
@@ -240,15 +246,8 @@ impl Value {
                 ContentHash::of(&buf).combine(dimension.content_hash())
             }
             Value::Orientation { w, x, y, z } => {
-                // tag=16; NaN canonicalization for all 4 components → collapses payload
-                // differences (see method doc for invariant exception)
-                let canon = |v: &f64| -> u64 {
-                    if v.is_nan() {
-                        f64::NAN.to_bits()
-                    } else {
-                        v.to_bits()
-                    }
-                };
+                // tag=16
+                let canon = |v: &f64| nan.bits(*v);
                 let mut buf = [0u8; 33];
                 buf[0] = 16;
                 buf[1..9].copy_from_slice(&canon(w).to_le_bytes());
@@ -260,8 +259,8 @@ impl Value {
             Value::Frame { origin, basis } => {
                 // tag=20; combine origin and basis content hashes
                 ContentHash::of(&[20])
-                    .combine(origin.content_hash())
-                    .combine(basis.content_hash())
+                    .combine(origin.hash_with(nan))
+                    .combine(basis.hash_with(nan))
             }
             Value::Transform {
                 rotation,
@@ -269,20 +268,20 @@ impl Value {
             } => {
                 // tag=21; combine rotation and translation content hashes
                 ContentHash::of(&[21])
-                    .combine(rotation.content_hash())
-                    .combine(translation.content_hash())
+                    .combine(rotation.hash_with(nan))
+                    .combine(translation.hash_with(nan))
             }
             Value::Plane { origin, normal } => {
                 // tag=22; combine origin and normal content hashes
                 ContentHash::of(&[22])
-                    .combine(origin.content_hash())
-                    .combine(normal.content_hash())
+                    .combine(origin.hash_with(nan))
+                    .combine(normal.hash_with(nan))
             }
             Value::Axis { origin, direction } => {
                 // tag=23; combine origin and direction content hashes
                 ContentHash::of(&[23])
-                    .combine(origin.content_hash())
-                    .combine(direction.content_hash())
+                    .combine(origin.hash_with(nan))
+                    .combine(direction.hash_with(nan))
             }
             Value::Direction(u) => {
                 // tag=30; UnitVec3 holds no NaN, so plain bits suffice.
@@ -297,8 +296,8 @@ impl Value {
             Value::BoundingBox { min, max } => {
                 // tag=24; combine min and max content hashes
                 ContentHash::of(&[24])
-                    .combine(min.content_hash())
-                    .combine(max.content_hash())
+                    .combine(min.hash_with(nan))
+                    .combine(max.hash_with(nan))
             }
             Value::Range {
                 lower,
@@ -313,11 +312,11 @@ impl Value {
                 let mut h = ContentHash::of(&[17, lower_inclusive as u8, upper_inclusive as u8]);
                 match lower {
                     None => h = h.combine(ContentHash::of(&[0])),
-                    Some(v) => h = h.combine(ContentHash::of(&[1])).combine(v.content_hash()),
+                    Some(v) => h = h.combine(ContentHash::of(&[1])).combine(v.hash_with(nan)),
                 }
                 match upper {
                     None => h = h.combine(ContentHash::of(&[0])),
-                    Some(v) => h = h.combine(ContentHash::of(&[1])).combine(v.content_hash()),
+                    Some(v) => h = h.combine(ContentHash::of(&[1])).combine(v.hash_with(nan)),
                 }
                 h
             }
@@ -328,7 +327,7 @@ impl Value {
                 for row in rows {
                     h = h.combine(ContentHash::of(&(row.len() as u64).to_le_bytes()));
                     for elem in row {
-                        h = h.combine(elem.content_hash());
+                        h = h.combine(elem.hash_with(nan));
                     }
                 }
                 h
@@ -343,13 +342,7 @@ impl Value {
                 let hash_floats = |slice: &[f64]| -> ContentHash {
                     let mut hh = ContentHash::of(&(slice.len() as u64).to_le_bytes());
                     for f in slice {
-                        // Canonicalize NaN payloads — match Value::Real / Value::Scalar policy.
-                        let bits = if f.is_nan() {
-                            f64::NAN.to_bits()
-                        } else {
-                            f.to_bits()
-                        };
-                        hh = hh.combine(ContentHash::of(&bits.to_le_bytes()));
+                        hh = hh.combine(ContentHash::of(&nan.bits(*f).to_le_bytes()));
                     }
                     hh
                 };
@@ -381,7 +374,7 @@ impl Value {
                 h = h.combine(ContentHash::of(&(entries.len() as u64).to_le_bytes()));
                 for (k, v) in entries {
                     h = h.combine(ContentHash::of_str(k));
-                    h = h.combine(v.content_hash());
+                    h = h.combine(v.hash_with(nan));
                 }
                 h
             }
@@ -400,29 +393,46 @@ impl Value {
             }
             Value::AffineMap { linear, translation } => {
                 // tag=29; 97-byte buffer: 1 tag + 9×8 linear (row-major) + 3×8 translation.
-                // NaN payload canonicalized (collapses bit-pattern differences; see doc).
-                // neg-zero preserved via to_bits() (PartialEq uses bit-identity).
                 let mut buf = [0u8; 97];
                 buf[0] = 29;
                 let mut offset = 1usize;
                 for row in linear.iter() {
                     for &v in row.iter() {
-                        let bits = if v.is_nan() { f64::NAN.to_bits() } else { v.to_bits() };
+                        let bits = nan.bits(v);
                         buf[offset..offset + 8].copy_from_slice(&bits.to_le_bytes());
                         offset += 8;
                     }
                 }
                 for &v in translation.iter() {
-                    let bits = if v.is_nan() { f64::NAN.to_bits() } else { v.to_bits() };
+                    let bits = nan.bits(v);
                     buf[offset..offset + 8].copy_from_slice(&bits.to_le_bytes());
                     offset += 8;
                 }
                 ContentHash::of(&buf)
             }
-            Value::Selector(sv) => sv.content_hash(), // tag=30; see SelectorValue::content_hash
+            // tag=30; Selector equality IS this hash, so both policies keep it.
+            Value::Selector(sv) => sv.content_hash(),
             // tag=31: next free after Selector=30; content_hash_bytes is the frozen FeatureId encoding
             Value::Feature(fid) => ContentHash::of(&[31]).combine(ContentHash::of(&fid.content_hash_bytes())),
             Value::Undef => ContentHash::of(&[5]),
+        }
+    }
+}
+
+/// How a hash treats a NaN's payload: `content_hash` merges every NaN into
+/// the canonical one, `exact_content_hash` keeps each NaN's own bits. Either
+/// way `-0.0` and `+0.0` hash apart, as `==` tells them apart.
+#[derive(Clone, Copy)]
+enum NanPayloads {
+    Merged,
+    Kept,
+}
+
+impl NanPayloads {
+    fn bits(self, f: f64) -> u64 {
+        match self {
+            NanPayloads::Merged if f.is_nan() => f64::NAN.to_bits(),
+            NanPayloads::Merged | NanPayloads::Kept => f.to_bits(),
         }
     }
 }
