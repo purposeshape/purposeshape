@@ -8,6 +8,7 @@ use reify_core::units::LENGTH_MIGRATION_HINT;
 
 use crate::analysis::AnalysisContext;
 use crate::convert::position_to_offset;
+use crate::cursor::{CursorTarget, resolve_cursor, typing_anchor};
 
 /// The syntactic context at the cursor position, used to filter completions.
 #[derive(Debug)]
@@ -25,52 +26,44 @@ pub enum CursorContext {
         /// Name of the enclosing structure, if any.
         structure_name: Option<String>,
     },
-    /// Cursor is immediately after a `.` — member access.
+    /// The word being typed is a member segment (`part.dia`, or a bare
+    /// caret after `part.`): the cursor target is a member segment.
     DotAccess,
-    /// Cursor is in a type annotation position (after `:` in a declaration).
+    /// The word being typed is in a type position (after a declaration's
+    /// `:`): the cursor target is a declaration-name use.
     TypePosition,
+    /// The caret is inside a comment or a string literal; no completions.
+    Trivia,
 }
 
 /// Determine the syntactic context at the given cursor position.
+///
+/// The cursor target of the word being typed decides first: a member segment
+/// is [`CursorContext::DotAccess`], a declaration-name use is
+/// [`CursorContext::TypePosition`], a comment or string is
+/// [`CursorContext::Trivia`]. Any other target falls through to the enclosing
+/// declaration and the line's `=` / `constraint` shape.
 // G-allow: same-file caller only; audit counts cross-file refs
 pub fn determine_context(source: &str, position: Position, ctx: &AnalysisContext) -> CursorContext {
     let offset = position_to_offset(source, position);
 
-    // Check if cursor is inside a structure/occurrence span
-    let enclosing = ctx.enclosing_decl_name_at(offset);
-
-    if enclosing.is_none() {
-        return CursorContext::TopLevel;
+    match resolve_cursor(&ctx.parsed, source, typing_anchor(source, offset)) {
+        CursorTarget::MemberSegment { .. } => return CursorContext::DotAccess,
+        CursorTarget::TypeUse { .. } => return CursorContext::TypePosition,
+        CursorTarget::Trivia(_) => return CursorContext::Trivia,
+        CursorTarget::DeclName { .. }
+        | CursorTarget::ValueUse { .. }
+        | CursorTarget::Keyword { .. }
+        | CursorTarget::None => {}
     }
 
-    let structure_name = enclosing.unwrap().to_string();
+    let Some(structure_name) = ctx.enclosing_decl_name_at(offset) else {
+        return CursorContext::TopLevel;
+    };
+    let structure_name = structure_name.to_string();
 
     // Extract the current line prefix (text from start of line to cursor)
     let line_prefix = extract_line_prefix(source, offset);
-
-    // Check for DotAccess: scan backward through whitespace for a '.'
-    {
-        let trimmed = line_prefix.trim_end();
-        if trimmed.ends_with('.') {
-            return CursorContext::DotAccess;
-        }
-    }
-
-    // TypePosition: the cursor follows the declaration's name/type separator, i.e. the
-    // first ':' on the line, with no '=' or '(' before it (else it is a named argument)
-    // and no '=' after it. Must precede Expression since 'param x: ' has no '=' yet.
-    {
-        let trimmed = line_prefix.trim_start();
-        if starts_with_decl_keyword(trimmed)
-            && let Some(colon_pos) = line_prefix.find(':')
-        {
-            let before_colon = &line_prefix[..colon_pos];
-            let after_colon = &line_prefix[colon_pos + 1..];
-            if !before_colon.contains(['=', '(']) && !after_colon.contains('=') {
-                return CursorContext::TypePosition;
-            }
-        }
-    }
 
     // Check for Expression: cursor after '=' on the line, or inside a constraint expression
     {
@@ -109,16 +102,6 @@ fn extract_line_prefix(source: &str, offset: usize) -> &str {
     &source[start..offset]
 }
 
-/// Check if a trimmed line starts with a declaration keyword (param, let, sub).
-fn starts_with_decl_keyword(trimmed: &str) -> bool {
-    for kw in &["param", "let", "sub"] {
-        if trimmed.starts_with(kw) && trimmed[kw.len()..].starts_with(|c: char| c.is_whitespace()) {
-            return true;
-        }
-    }
-    false
-}
-
 /// Compute completion items for the given position.
 ///
 /// Returns context-sensitive completions based on the cursor position:
@@ -127,6 +110,7 @@ fn starts_with_decl_keyword(trimmed: &str) -> bool {
 /// - Expression: expr keywords, members, builtins, structures, types
 /// - DotAccess: member names only
 /// - TypePosition: type names and structure names only
+/// - Trivia (inside a comment or string literal): nothing
 // G-allow: LSP public API entry point; production caller uses the _in_context/_with_parsed/_from_parsed variant
 pub fn compute_completions(source: &str, uri: &Url, position: Position) -> Vec<CompletionItem> {
     let ctx = AnalysisContext::new(source, uri);
@@ -190,6 +174,7 @@ pub fn compute_completions_in_context(
             push_type_alias_names(&mut items, ctx);
             push_entity_names(&mut items, ctx);
         }
+        CursorContext::Trivia => {}
     }
 
     items

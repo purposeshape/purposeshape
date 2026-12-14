@@ -11,7 +11,8 @@ use tree_sitter::Node;
 /// `:` into an ERROR node the lowering discards.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LexicalContext {
-    /// Inside a line, block or doc comment.
+    /// Inside a line, block or doc comment. A line comment runs to the end
+    /// of its line, so a caret at that end is inside it too.
     Comment,
     /// Inside a string literal, or inside the literal text of an interpolated
     /// string (an interpolation hole is code).
@@ -46,7 +47,7 @@ pub fn lexical_context_at(source: &str, offset: usize) -> LexicalContext {
 
     if let Some(trivia) = leaves
         .iter()
-        .find(|leaf| leaf.start_byte() <= offset && offset < leaf.end_byte())
+        .find(|leaf| holds(**leaf, offset))
         .and_then(|leaf| trivia_of(*leaf))
     {
         return trivia;
@@ -94,6 +95,15 @@ fn leaves_of(root: Node<'_>) -> Vec<Node<'_>> {
             }
         }
     }
+}
+
+/// Whether `offset` falls inside `leaf`'s text. A line comment also holds its
+/// end byte: the newline (or end of file) it stops before is where its text
+/// is still being typed.
+fn holds(leaf: Node<'_>, offset: usize) -> bool {
+    let end = leaf.end_byte();
+    leaf.start_byte() <= offset
+        && (offset < end || (offset == end && leaf.kind() == "line_comment"))
 }
 
 /// `Comment` or `String` when `leaf` is comment or string-literal text.

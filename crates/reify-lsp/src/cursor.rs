@@ -45,7 +45,13 @@ pub(crate) enum CursorTarget<'a> {
     /// A keyword, in a position where it is one.
     Keyword { word: &'a str },
     /// Inside a comment or a string literal.
-    Trivia(Trivia),
+    Trivia(
+        #[cfg_attr(
+            not(test),
+            expect(dead_code, reason = "no feature tells the two apart") // debt: ticket tkt_0RY4Q6Y1CHDWN893DY6NDFSEW4
+        )]
+        Trivia,
+    ),
     /// Nothing a feature can act on.
     None,
 }
