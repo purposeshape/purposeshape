@@ -213,6 +213,12 @@ impl Task {
         self.mailbox.take_progress()
     }
 
+    /// The partial result the body last published since this was last
+    /// asked, if any.
+    pub fn take_partial(&self) -> Option<Arc<Erased>> {
+        self.mailbox.take_partial()
+    }
+
     /// What the body asked for when it was last suspended.
     pub fn take_posted(&mut self) -> Posted {
         let posted = self.mailbox.take_posted();

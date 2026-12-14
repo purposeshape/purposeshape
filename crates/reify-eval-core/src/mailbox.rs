@@ -105,6 +105,9 @@ pub(crate) struct Mailbox {
     /// The notes of progress the body made since the core last took them,
     /// in order: notes, which ask nothing of the core.
     progress: Mutex<Vec<Arc<dyn Any + Send + Sync>>>,
+    /// The partial result the body last published since the core last
+    /// took one: a note, a later one replacing an earlier one.
+    partial: Mutex<Option<Arc<Erased>>>,
 }
 
 /// An item a body read, as a note of what changed is filed under: a ref,
@@ -136,6 +139,7 @@ impl Mailbox {
             kept: Mutex::new(None),
             changed: Mutex::new(BTreeMap::new()),
             progress: Mutex::new(Vec::new()),
+            partial: Mutex::new(None),
         }
     }
 
@@ -192,6 +196,18 @@ impl Mailbox {
     /// order.
     pub fn take_progress(&self) -> Vec<Arc<dyn Any + Send + Sync>> {
         mem::take(&mut *lock(&self.progress))
+    }
+
+    /// Notes `partial` as the partial result the body publishes, in place
+    /// of one it published since the core last took one.
+    pub fn emit(&self, partial: Arc<Erased>) {
+        *lock(&self.partial) = Some(partial);
+    }
+
+    /// The partial result the body last published since this was last
+    /// asked, if any.
+    pub fn take_partial(&self) -> Option<Arc<Erased>> {
+        lock(&self.partial).take()
     }
 
     /// Notes that the body dropped the handle of its view `ordinal`, so

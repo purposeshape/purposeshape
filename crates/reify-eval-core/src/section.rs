@@ -8,6 +8,7 @@ use std::sync::mpsc::Sender;
 use crate::cancel::Cancel;
 use crate::held::{Held, Release, ReleaseHome};
 use crate::job::Report;
+use crate::outcome::Value;
 use crate::reach::ResourceMark;
 
 pub(crate) struct SectionParts {
@@ -44,6 +45,16 @@ impl<R: 'static> Section<R> {
         let report = Report::Progress {
             serial: self.parts.serial,
             note: Arc::new(note),
+        };
+        let _ = self.parts.reports.send(report);
+    }
+
+    /// Publishes `partial` as the result so far of this section's node, as
+    /// `Cx::emit` does, while the section still runs.
+    pub fn emit<T: Value>(&self, partial: T) {
+        let report = Report::Partial {
+            serial: self.parts.serial,
+            partial: Arc::new(partial),
         };
         let _ = self.parts.reports.send(report);
     }

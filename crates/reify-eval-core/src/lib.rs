@@ -28,6 +28,7 @@ mod host;
 mod in_progress;
 mod index;
 mod input;
+mod intermediate;
 mod job;
 mod kept;
 mod key;

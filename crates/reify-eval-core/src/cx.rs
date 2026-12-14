@@ -122,6 +122,18 @@ impl Cx {
         self.mailbox.keep(Arc::new(state));
     }
 
+    /// Publishes `partial` as this node's result so far, while the body
+    /// still works (contract 2.3, 9). The core shows it, and what is
+    /// computed from it, as intermediate, and stores none of it; a body's
+    /// read never sees it. A later `emit` in the same turn of the body
+    /// replaces an earlier one, and one made as the body ends is superseded
+    /// by its result. A partial of another type than the kind's result ends
+    /// the run with a failure naming both types. It asks nothing of the
+    /// core.
+    pub fn emit<T: Value>(&self, partial: T) {
+        self.mailbox.emit(Arc::new(partial));
+    }
+
     /// Tells every live request whose demand needs this node `note`, while
     /// the body still works (contract 2.3, 9): an iteration count, a
     /// residual. It is never recorded or stored, so no answer or key

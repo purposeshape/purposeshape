@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::sync::mpsc::Sender;
 
 use crate::failure::ResourceDeath;
+use crate::outcome::Erased;
 
 /// What a section returned, erased on its way back to the body.
 pub(crate) type Product = Box<dyn Any + Send>;
@@ -27,6 +28,11 @@ pub(crate) enum Report {
     Progress {
         serial: u64,
         note: Arc<dyn Any + Send + Sync>,
+    },
+    /// A partial result the section published (contract 9).
+    Partial {
+        serial: u64,
+        partial: Arc<Erased>,
     },
     Finished {
         serial: u64,

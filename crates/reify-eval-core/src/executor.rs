@@ -32,6 +32,7 @@ use crate::finish;
 use crate::in_progress::InProgress;
 use crate::index::{self, Declared, Entry, Indexes, NodeKey, StateId};
 use crate::input::{Input, InputKey};
+use crate::intermediate::Intermediates;
 use crate::job::Report;
 use crate::kept::{self, Source};
 use crate::key::Key;
@@ -140,6 +141,9 @@ pub(crate) struct Executor {
     /// The read each body or lookup waiting on its reads has outstanding,
     /// kept until every node it awaits is answered and dropped with it.
     readings: BTreeMap<NodeKey, Reading>,
+    /// The latest intermediate outcome of each node in progress that has
+    /// one (contract 9).
+    intermediates: Intermediates,
     ready: ReadyQueue<NodeKey>,
     requests: Requests,
     counters: Counters,
@@ -177,6 +181,7 @@ impl Executor {
             restarted: Vec::new(),
             in_progress: InProgress::default(),
             readings: BTreeMap::new(),
+            intermediates: Intermediates::default(),
             ready: ReadyQueue::default(),
             requests: Requests::new(core),
             counters: Counters::default(),
@@ -427,7 +432,8 @@ impl Executor {
 
     /// Tells the request the answer at `key`, which it demands, at once
     /// where it is already answered in the snapshot; otherwise the request
-    /// wants it until it is answered. A path inherited and not yet
+    /// wants it until it is answered, and is told at once the intermediate
+    /// outcome the node shows, if it shows one. A path inherited and not yet
     /// confirmed waits for the end of the confirmation, which confirms it
     /// with the rest or leaves it to be worked out (contract 4.4). A
     /// request its budget has ended is told nothing more.
@@ -440,6 +446,10 @@ impl Executor {
             return self.tell(request, key, answer);
         }
         self.requests.want(request, key);
+        if let Some(shown) = self.intermediates.of(key) {
+            let answer = Answer::Intermediate(shown.clone());
+            self.tell(request, key, answer);
+        }
         if !self.confirming.is_unconfirmed(key, &self.indexes) {
             self.ensure(key);
         }
@@ -537,6 +547,7 @@ impl Executor {
             }
             match work {
                 Work::Answered(key, entry) => {
+                    self.intermediates.forget(key);
                     let limits = self.indexes.of(key.state).limits();
                     let entry = limit_check::children(entry, limits, &self.kinds);
                     let (kinds, indexes, paths) = (&self.kinds, &self.indexes, &self.paths);
@@ -564,6 +575,7 @@ impl Executor {
                     self.pass_on(key, answer, answered, &mut queue);
                 }
                 Work::Confirmed(key, entry) => {
+                    self.intermediates.forget(key);
                     let answer = Answer::Final(entry.outcome.clone());
                     let touched = self.indexes.confirm(key, entry, &self.paths);
                     self.counters.count_index_entries_touched(touched);
@@ -1016,6 +1028,7 @@ impl Executor {
         self.resolving.remove(&key);
         self.deferring.remove(&key);
         self.waits.forget(key);
+        self.intermediates.forget(key);
         let task = self.remove_reader(key);
         self.confirming.dropped(key, &self.indexes);
         task
@@ -1354,6 +1367,15 @@ impl Executor {
                 return self.end_outside(key, OutsideFailure::BodyPanicked { message });
             }
         };
+        if let Some(partial) = task.take_partial()
+            && !self.publish(key, partial)
+        {
+            return;
+        }
+        let task = self
+            .tasks
+            .get_mut(&key)
+            .expect("publishing a partial that does not end the run leaves the body");
         for view in task.take_dropped_views() {
             self.close(view);
         }
@@ -2009,6 +2031,40 @@ impl Executor {
         rederive::rederive(key, entry, &self.kinds, &self.store, index, &mut self.paths)
     }
 
+    /// Takes `partial`, a partial result the run at `key` published while
+    /// it still works (contract 9): of another type than its kind's
+    /// result, it ends the run with a failure naming both types, and
+    /// `false` is returned. Otherwise, in a snapshot's own state, the node
+    /// shows it as intermediate; under a view nobody is told of it.
+    fn publish(&mut self, key: NodeKey, partial: Arc<Erased>) -> bool {
+        let declaration = self.tasks.get(&key).map(|task| task.declaration().kind());
+        let Some(kind) = declaration.and_then(|kind| self.kinds.get(kind)) else {
+            return true;
+        };
+        if !kind.is_out(&*partial) {
+            let failure = Failure::WrongType {
+                expected: kind.out_name(),
+                found: partial.type_name(),
+            };
+            self.finish(key, Outcome::Failure(failure), Claim::default());
+            return false;
+        }
+        if key.state.view.is_none() {
+            self.show(key, Outcome::Value(partial));
+        }
+        true
+    }
+
+    /// Makes `outcome` the intermediate outcome the node at `key` shows,
+    /// and tells it to every live request that wants the node.
+    fn show(&mut self, key: NodeKey, outcome: Outcome<Erased>) {
+        self.intermediates.set(key, outcome.clone());
+        let wanting: Vec<_> = self.requests.wanting(&key).collect();
+        for request in wanting {
+            self.tell(request, key, Answer::Intermediate(outcome.clone()));
+        }
+    }
+
     /// Delivers the earliest finished section, blocking until one has
     /// finished; `false` if no section is running.
     fn deliver_one(&mut self) -> bool {
@@ -2080,6 +2136,11 @@ impl Executor {
                 let (waits, requests, paths) = (&self.waits, &self.requests, &self.paths);
                 progress::tell(key, vec![note], waits, requests, paths, &mut self.events);
             }
+            Report::Partial { serial, partial } => {
+                if let Some(key) = self.waiting_on(serial) {
+                    self.publish(key, partial);
+                }
+            }
             Report::Finished { serial, product } => self.in_flight.arrived(serial, product),
             Report::Released => self.resources.acknowledge_release(),
         }
@@ -2119,6 +2180,7 @@ impl Drop for Executor {
         self.lookups.clear();
         self.confirming = Confirming::default();
         self.readings.clear();
+        self.intermediates.clear();
         self.indexes.clear();
         self.store.clear();
         self.events.clear();
