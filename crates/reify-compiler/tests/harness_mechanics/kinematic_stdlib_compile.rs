@@ -14,9 +14,11 @@
 //!
 //! Mirrors the `dynamics_stdlib_compile.rs` helper trio and discipline.
 
+use std::collections::HashMap;
+
 use reify_compiler::*;
 use reify_core::*;
-use reify_ir::CompiledExprKind;
+use reify_ir::{CompiledExprKind, JointKind};
 
 // ─── helpers ──────────────────────────────────────────────────────────────────
 
@@ -826,6 +828,97 @@ fn coupling_and_fixed_are_declared_without_driving_joint() {
          and NOT HasMotion (no motion dimension); got trait_bounds: {:?}",
         fixed.trait_bounds
     );
+}
+
+// ─── JointKind ⇔ kinematic.ri declarations ───────────────────────────────────
+//
+// reify_ir::JointKind names each kind's structure and says whether it drives;
+// kinematic.ri declares those structures and their conformances. The L2
+// joint-bound check reads conformance through satisfies_trait_bound (which
+// walks refinements), so the comparison uses the same predicate.
+
+fn joint_kind_declaration_disagreements(module: &CompiledModule) -> Vec<String> {
+    let traits: HashMap<String, &CompiledTrait> = module
+        .trait_defs
+        .iter()
+        .map(|t| (t.name.clone(), t))
+        .collect();
+    let mut disagreements = Vec::new();
+    for kind in JointKind::ALL {
+        let name = kind.nominal_type_name();
+        let Some(template) = module
+            .templates
+            .iter()
+            .find(|t| t.name == name && t.entity_kind == EntityKind::Structure)
+        else {
+            disagreements.push(format!(
+                "{kind:?}: std/kinematic has no `structure def {name}`"
+            ));
+            continue;
+        };
+        if !satisfies_trait_bound(&template.trait_bounds, "Joint", &traits) {
+            disagreements.push(format!(
+                "{kind:?}: structure {name} does not satisfy Joint (bounds {:?})",
+                template.trait_bounds
+            ));
+        }
+        let declared_driving =
+            satisfies_trait_bound(&template.trait_bounds, "DrivingJoint", &traits);
+        if declared_driving != kind.is_driving() {
+            disagreements.push(format!(
+                "{kind:?}: structure {name} satisfies DrivingJoint = {declared_driving}, \
+                 but JointKind::is_driving = {}",
+                kind.is_driving()
+            ));
+        }
+    }
+    disagreements
+}
+
+#[test]
+fn every_joint_kind_is_declared_with_its_driving_conformance() {
+    let disagreements = joint_kind_declaration_disagreements(load_stdlib_module());
+    assert!(
+        disagreements.is_empty(),
+        "reify_ir::JointKind and std/kinematic disagree:\n{}",
+        disagreements.join("\n")
+    );
+}
+
+#[test]
+fn a_seeded_joint_kind_disagreement_is_reported() {
+    let mut module = load_stdlib_module().clone();
+    let structure = |module: &CompiledModule, name: &str| -> usize {
+        module
+            .templates
+            .iter()
+            .position(|t| t.name == name && t.entity_kind == EntityKind::Structure)
+            .unwrap_or_else(|| panic!("std/kinematic should declare `structure def {name}`"))
+    };
+    let fixed = structure(&module, "Fixed");
+    module.templates[fixed]
+        .trait_bounds
+        .push("DrivingJoint".to_owned());
+    let prismatic = structure(&module, "Prismatic");
+    module.templates[prismatic].trait_bounds = vec!["Joint".to_owned()];
+    let planar = structure(&module, "Planar");
+    module.templates.remove(planar);
+
+    let disagreements = joint_kind_declaration_disagreements(&module);
+    assert_eq!(
+        disagreements.len(),
+        3,
+        "expected one disagreement per seeded structure, got:\n{}",
+        disagreements.join("\n")
+    );
+    for name in ["Fixed", "Prismatic", "Planar"] {
+        assert_eq!(
+            disagreements.iter().filter(|d| d.contains(name)).count(),
+            1,
+            "expected exactly one disagreement naming {name}, got:\n{}",
+            disagreements.join("\n")
+        );
+    }
 }
 
 // ─── JointBinding and Twist marker structures (task 4310 γ) ──────────────────
