@@ -1050,12 +1050,8 @@ pub(crate) fn affine_map_algebra_result_type(
 ///
 /// **`curvature` overload note**: the default `Curve`→`Scalar<Curvature>`
 /// overload is registered here.  The `Surface`→`Matrix<2,2,Curvature>`
-/// overload is handled by the arg-aware structural dispatcher
-/// [`geometry_query_arg_aware_result_type`] (task 4315): when the first
-/// compiled arg is an inline `faces(...)[i]` IndexAccess, that fn returns
-/// `Some(Matrix{2,2,Curvature})` before this table is consulted.  A
-/// curvature call whose surface arg arrives via a let-binding or parameter
-/// still falls through to this `Scalar<Curvature>` default.
+/// overload, for an indexed face selector, is resolved before this table is
+/// consulted: see [`geometry_query_arg_aware_result_type`].
 ///
 /// Call-site dispatch is in `expr.rs::infer_type` (the `else if
 /// is_geometry_query(name)` arm, immediately after the topology-selector
@@ -1547,9 +1543,9 @@ pub(crate) fn field_op_result_type(
 /// - `intersects(a, b)`      → `Bool`
 /// - `geo_equiv(a, b)`       → `Bool`
 /// - `angle(a, b)`           → `Scalar<Angle>`
-/// - `curvature(curve, t)`   → `Scalar<Curvature>` (default; Surface overload
-///   `curvature(faces(...)[i], pt)` → `Matrix<2,2,Curvature>` handled by
-///   [`geometry_query_arg_aware_result_type`] — task 4315)
+/// - `curvature(curve, t)`   → `Scalar<Curvature>` (default; the Surface
+///   overload, for an indexed face selector, see
+///   [`geometry_query_arg_aware_result_type`])
 ///
 /// KGQ-ζ Phase 6 addition (task 3615):
 /// - `normal(surface, point)` → `Direction`, a unit direction (direction-typing C4).
@@ -1598,39 +1594,26 @@ pub fn geometry_query_result_type(name: &str) -> Option<reify_core::Type> {
     })
 }
 
-/// The set of face-producing topology-selector names: calling one returns a
-/// `List<Geometry>` of **surface** sub-handles.
+/// The face-yielding topology selectors that are NOT `Selector`-typed: each
+/// returns a `List<Geometry>` of **surface** sub-handles, so its indexed form
+/// is never `ResolveSelector`-wrapped and cannot be classified by type. Read by
+/// the surface detector behind [`geometry_query_arg_aware_result_type`].
 ///
-/// This is the Surface-yielding subset of [`GEOMETRY_TOPOLOGY_SELECTOR_NAMES`]
-/// (edges / edges_by_length / edges_parallel_to / edges_at_height / shared_edges
-/// are excluded — they yield curve sub-handles). Used by the structural surface
-/// detector in [`geometry_query_arg_aware_result_type`].
+/// A `Selector(Face)`-typed selector must not be listed here: it is classified
+/// by its type. Pinned by the `face_producing_selector_names_are_list_typed`
+/// test.
 ///
 /// **Invariant:** every entry here MUST also appear in
-/// `GEOMETRY_TOPOLOGY_SELECTOR_NAMES`; the converse need not hold (the curve
-/// selectors are legitimately absent). Structurally enforced by the
+/// `GEOMETRY_TOPOLOGY_SELECTOR_NAMES`; the converse need not hold. Structurally
+/// enforced by the
 /// `face_producing_selector_names_is_subset_of_geometry_topology_selector_names`
 /// test.
 const FACE_PRODUCING_SELECTOR_NAMES: &[&str] = &["adjacent_faces"];
 
-/// Returns `true` iff `arg.kind` is an `IndexAccess` whose `object` resolves to
-/// a `FunctionCall` whose `function.name` is in [`FACE_PRODUCING_SELECTOR_NAMES`].
-///
-/// Structural surface detection — mirrors the `math_fn_result_type` precedent
-/// of inspecting the COMPILED-ARG STRUCTURE rather than the undifferentiated
-/// first-arg type (which would be `Type::Geometry` for both faces and edges
-/// after index access, offering no discrimination). Called by
-/// [`geometry_query_arg_aware_result_type`].
-///
-/// **Two object shapes (task 4118 γ).** After step-12 inserts the
-/// `Selector → List<Geometry>` coercion, a re-typed face selector is wrapped in
-/// a `ResolveSelector` coercion node between the `IndexAccess` object and the
-/// selector `FunctionCall`:
-/// `IndexAccess{ object: ResolveSelector{ FunctionCall{faces} } }`. The detector
-/// unwraps that node to reach the inner `FunctionCall`. Still-`List<Geometry>`
-/// selectors (e.g. `adjacent_faces`, which has no `Selector` re-typing and so no
-/// coercion) keep the bare `IndexAccess{ FunctionCall }` shape, handled by the
-/// fallback that inspects `object` directly.
+/// Whether `arg` is an indexed face selector: an `IndexAccess` whose object is
+/// either a `ResolveSelector` over a `Selector(Face)`-typed expression, or a
+/// bare call named in [`FACE_PRODUCING_SELECTOR_NAMES`]. The rule and its
+/// reasons are stated on [`geometry_query_arg_aware_result_type`].
 fn is_surface_producing_arg(arg: &reify_ir::CompiledExpr) -> bool {
     use reify_ir::CompiledExprKind;
     let CompiledExprKind::IndexAccess { object, .. } = &arg.kind else {
@@ -1651,32 +1634,34 @@ fn is_surface_producing_arg(arg: &reify_ir::CompiledExpr) -> bool {
 ///
 /// Currently handles only the **curvature Surface→Matrix<2,2,Curvature>**
 /// overload: when `name == "curvature"` AND the first compiled arg is an
-/// inline `faces(...)[i]` form (detected via structural inspection by
-/// [`is_surface_producing_arg`]), returns
+/// indexed face selector (detected by [`is_surface_producing_arg`]), returns
 /// `Some(Type::Matrix{m:2, n:2, quantity:Scalar<Curvature>})`.
 ///
 /// For every other `(name, arg)` combination — including curvature with a
-/// let-bound solid, a curve IndexAccess, or no arg at all — returns `None`
-/// so the caller falls through to [`geometry_query_result_type`]'s default.
+/// let-bound handle, an indexed edge selector, or no arg at all — returns
+/// `None` so the caller falls through to [`geometry_query_result_type`]'s
+/// default.
 ///
-/// ## Design — why structural inspection?
+/// ## Design — what is an indexed face selector?
 ///
-/// There is no `Type`-level Surface/Curve distinction:
-/// `topology_selector_result_type` returns `Type::List(Geometry)` for BOTH
-/// `faces()` and `edges()`, so a type-based discriminator would see identical
-/// types for surface and curve sub-handles. The structural approach (checking
-/// which selector the IndexAccess wraps) is the only available signal at the
-/// `CompiledExpr` dispatch point, exactly as `math_fn_result_type` uses
-/// `CompiledExprKind::ListLiteral` length rather than the undifferentiated
-/// `Type::List` to recover the vector dimension.
+/// Indexing yields `Type::Geometry` for faces and edges alike, so the arg's
+/// own type cannot tell them apart; the indexed object can. An `IndexAccess`
+/// arg is a face when its object is either
+/// - a `ResolveSelector` over a `Selector(Face)`-typed expression: any
+///   Face-kind ctor (`faces`, `face`, `extremal_by_bbox`, …), a composition of
+///   them, or a let-bound selector. The compiler's IndexAccess arm inserts
+///   that coercion for every `Selector`-typed object, and the kind lives in
+///   the type, so no name list is consulted; or
+/// - a bare call to a List-typed face selector named in
+///   [`FACE_PRODUCING_SELECTOR_NAMES`]. Such a selector is never wrapped, and
+///   `List<Geometry>` does not tell its faces from `shared_edges`' edges.
 ///
 /// ## Scope boundary
 ///
-/// Only the **inline** `faces(...)[i]` form is detected. A curvature call
-/// whose surface arg arrives via a let-binding or parameter (a `ValueRef`)
-/// degrades to `Scalar<Curvature>`. Threading `Type::Surface` / `Type::Curve`
-/// through the type system is a large cross-cutting change deferred to a
-/// future task.
+/// An un-indexed handle reached through a let-binding or parameter
+/// (`let f = faces(b)[0]`, typed `Geometry`) carries no kind and still
+/// degrades to `Scalar<Curvature>`. An indexed let-bound selector
+/// (`let fs = faces(b)`, then `fs[0]`) does not.
 ///
 /// ## Wiring
 ///
