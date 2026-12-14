@@ -192,7 +192,7 @@ mod tests {
 
     use reify_ir::Value;
 
-    use super::{StandIn, presence, rewritten};
+    use super::{StandIn, constrained, presence, rewritten};
     use crate::cause::{Class, Undefined};
     use crate::core_seam::Answered;
     use crate::test_support::{compiled, member_unit};
@@ -220,6 +220,35 @@ mod tests {
             Some((Value::Undef, Some(Class::Partial)))
         );
         assert_eq!(presence(&Answered::Failed), None);
+    }
+
+    #[test]
+    #[should_panic(expected = "a `constrained` node answers a Bool cell or fails")]
+    fn an_undefined_value_with_no_cause_is_no_answer_of_a_constrained_node() {
+        constrained(&Answered::Value(Value::Undef, None));
+    }
+
+    #[test]
+    fn constrained_maps_each_answer_of_the_node() {
+        assert_eq!(
+            constrained(&Answered::Value(Value::Bool(true), None)),
+            Some((Value::Bool(true), None))
+        );
+        assert_eq!(
+            constrained(&Answered::Absent),
+            Some((Value::Bool(false), None)),
+            "no constraint of an absent instance is present"
+        );
+        let undefined = Undefined::literal();
+        assert_eq!(
+            constrained(&Answered::Undefined(undefined.clone())),
+            Some((Value::Undef, Some(undefined.class())))
+        );
+        assert_eq!(
+            constrained(&Answered::PresenceUndetermined(Class::Partial)),
+            Some((Value::Undef, Some(Class::Partial)))
+        );
+        assert_eq!(constrained(&Answered::Failed), None);
     }
 
     const SOURCE: &str = "structure def Node { param inp : Bool = false  pub let out : Bool = inp }\n\
