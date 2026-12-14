@@ -722,7 +722,11 @@ purpose all_geometry_written(subject : Structure) {
     constraint forall __p in subject.geometric_params: determined(__p)
 }
 purpose guarded(subject : Structure, limit : Length) {
-    where limit > 1mm { constraint AllParamsDetermined(subject) }
+    where limit > 1mm {
+        constraint AllParamsDetermined(subject)
+    } else {
+        constraint AllGeometryDetermined(subject)
+    }
 }
 ";
 
@@ -752,7 +756,8 @@ fn constraint_unit<'o>(output: &'o SourceOutput, purpose: &str) -> &'o Unit {
 
 /// Task 4197 (α): in a purpose's body, `AllParamsDetermined(s)` and
 /// `AllGeometryDetermined(s)` of a subject `s` mean exactly the reflective
-/// `forall` they abbreviate, at the top of the body and inside a group.
+/// `forall` they abbreviate, at the top of the body and in either arm of a
+/// group.
 #[test]
 fn a_purposes_determinacy_intrinsic_is_the_reflective_forall_it_abbreviates() {
     let output = accepted(Path::new("intrinsics.ri"), DETERMINACY_INTRINSICS);
@@ -776,14 +781,16 @@ fn a_purposes_determinacy_intrinsic_is_the_reflective_forall_it_abbreviates() {
         .iter()
         .find(|member| member.kind == MemberKind::GuardedGroup)
         .expect("the where-group");
-    let constraint = the_constraint(&group.branches[0]);
-    assert_eq!(
-        guarded
-            .units
-            .get(constraint.unit.expect("the guarded constraint has a unit")),
-        constraint_unit(&output, "all_params"),
-        "a guarded intrinsic means what a top-level one does"
-    );
+    for (branch, top_level) in [(0, "all_params"), (1, "all_geometry")] {
+        let constraint = the_constraint(&group.branches[branch]);
+        assert_eq!(
+            guarded
+                .units
+                .get(constraint.unit.expect("the guarded constraint has a unit")),
+            constraint_unit(&output, top_level),
+            "an intrinsic in branch {branch} means what a top-level one does"
+        );
+    }
 }
 
 /// The intrinsic's argument is a subject of the purpose; a value parameter,
