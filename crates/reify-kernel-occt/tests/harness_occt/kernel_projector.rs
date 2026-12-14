@@ -1,13 +1,18 @@
-//! mesh-morph's `KernelProjector` projecting through `OcctKernelHandle`'s
-//! `GeometryKernel` overrides (`closest_point_on_shape` / `vertex_point`).
+//! mesh-morph's `KernelProjector` projecting through a real `OcctKernelHandle`.
 //!
-//! Each `Projector` method must reach the matching OCCT primitive on the real
-//! kernel and carry the kernel's own error text through unchanged.
+//! These tests pin what the OCCT handle answers through the `Projector`
+//! boundary: box-face and box-edge witnesses at the expected distance, exact
+//! box-corner coordinates, and the kernel's own error text carried through
+//! unchanged. Which `GeometryKernel` method each `Projector` method calls is
+//! not observable here, since a vertex's closest point is the vertex itself;
+//! reify-mesh-morph's in-crate test
+//! `kernel_projector_routes_face_edge_to_closest_point_and_vertex_to_vertex_point`
+//! owns that routing contract.
 
-use reify_ir::{GeometryHandleId, GeometryKernel, GeometryOp, Value};
+use reify_ir::{GeometryHandleId, GeometryKernel, GeometryOp, QueryError, Value};
 use reify_kernel_occt::OcctKernelHandle;
-use reify_mesh_morph::Projector;
 use reify_mesh_morph::boundary::KernelProjector;
+use reify_mesh_morph::{Projector, ProjectorPayload};
 
 const UNKNOWN_HANDLE: GeometryHandleId = GeometryHandleId(999);
 
@@ -111,47 +116,46 @@ fn kernel_projector_vertex_position_returns_exact_box_corner_coordinates() {
     );
 }
 
+#[track_caller]
+fn assert_preserves_kernel_error(
+    kernel: Result<[f64; 3], QueryError>,
+    projector: Result<[f64; 3], ProjectorPayload>,
+) {
+    let kernel_error = kernel
+        .expect_err("the kernel should reject an unknown handle")
+        .to_string();
+    let payload = projector.expect_err("the projector should reject an unknown handle");
+
+    assert_eq!(payload.message(), kernel_error);
+    assert!(
+        kernel_error.contains(&UNKNOWN_HANDLE.0.to_string()),
+        "got {kernel_error:?}"
+    );
+}
+
 #[test]
 fn kernel_projector_project_onto_face_unknown_handle_preserves_kernel_error_text() {
     let handle = OcctKernelHandle::spawn();
-    let kernel_error = GeometryKernel::closest_point_on_shape(&handle, UNKNOWN_HANDLE, [0.0; 3])
-        .expect_err("the kernel should reject an unknown handle")
-        .to_string();
-
-    let payload = KernelProjector(&handle)
-        .project_onto_face(UNKNOWN_HANDLE, [0.0; 3])
-        .expect_err("the projector should reject an unknown handle");
-
-    assert_eq!(payload.message(), kernel_error);
-    assert!(kernel_error.contains("999"), "got {kernel_error:?}");
+    assert_preserves_kernel_error(
+        GeometryKernel::closest_point_on_shape(&handle, UNKNOWN_HANDLE, [0.0; 3]),
+        KernelProjector(&handle).project_onto_face(UNKNOWN_HANDLE, [0.0; 3]),
+    );
 }
 
 #[test]
 fn kernel_projector_project_onto_edge_unknown_handle_preserves_kernel_error_text() {
     let handle = OcctKernelHandle::spawn();
-    let kernel_error = GeometryKernel::closest_point_on_shape(&handle, UNKNOWN_HANDLE, [0.0; 3])
-        .expect_err("the kernel should reject an unknown handle")
-        .to_string();
-
-    let payload = KernelProjector(&handle)
-        .project_onto_edge(UNKNOWN_HANDLE, [0.0; 3])
-        .expect_err("the projector should reject an unknown handle");
-
-    assert_eq!(payload.message(), kernel_error);
-    assert!(kernel_error.contains("999"), "got {kernel_error:?}");
+    assert_preserves_kernel_error(
+        GeometryKernel::closest_point_on_shape(&handle, UNKNOWN_HANDLE, [0.0; 3]),
+        KernelProjector(&handle).project_onto_edge(UNKNOWN_HANDLE, [0.0; 3]),
+    );
 }
 
 #[test]
 fn kernel_projector_vertex_position_unknown_handle_preserves_kernel_error_text() {
     let handle = OcctKernelHandle::spawn();
-    let kernel_error = GeometryKernel::vertex_point(&handle, UNKNOWN_HANDLE)
-        .expect_err("the kernel should reject an unknown handle")
-        .to_string();
-
-    let payload = KernelProjector(&handle)
-        .vertex_position(UNKNOWN_HANDLE)
-        .expect_err("the projector should reject an unknown handle");
-
-    assert_eq!(payload.message(), kernel_error);
-    assert!(kernel_error.contains("999"), "got {kernel_error:?}");
+    assert_preserves_kernel_error(
+        GeometryKernel::vertex_point(&handle, UNKNOWN_HANDLE),
+        KernelProjector(&handle).vertex_position(UNKNOWN_HANDLE),
+    );
 }

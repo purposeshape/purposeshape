@@ -51,6 +51,6 @@ reify-test-support.workspace = true
 # `cfg(test)` from the parent crate, so `cfg(test)` alone cannot reach the
 # gated `unit_cube_mesh` and `manifold_factory_for_test` API surface).
 # Same pattern used by:
-#   crates/reify-eval/Cargo.toml:21  (reify-eval activating test-instrumentation)
+#   crates/reify-eval/Cargo.toml (reify-eval activating test-instrumentation)
 #   crates/reify-kernel-occt/Cargo.toml (reify-kernel-occt activating test-fixtures)
 reify-kernel-manifold = { path = ".", features = ["test-fixtures"] }
