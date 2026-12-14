@@ -49,3 +49,20 @@ impl TryFrom<String> for Plan {
             })
     }
 }
+
+#[test]
+fn each_plan_round_trips_through_its_name_and_an_unknown_name_is_refused_naming_every_plan() {
+    for &plan in Plan::ALL {
+        assert_eq!(plan.to_string(), plan.name());
+        assert_eq!(Plan::try_from(plan.name().to_string()), Ok(plan));
+    }
+
+    let refusal = Plan::try_from("geometry".to_string()).unwrap_err();
+    assert!(
+        refusal.contains("`geometry`")
+            && Plan::ALL
+                .iter()
+                .all(|plan| refusal.contains(&format!("`{plan}`"))),
+        "an unknown plan is refused naming it and every plan sharing the corpus, got: {refusal}"
+    );
+}
