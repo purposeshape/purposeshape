@@ -846,6 +846,7 @@ The plan above was filed on 2026-12-13 by a team: three seats drafted the task r
 - **Leaf ρ's escalation** carries four lists: unknowns that answer "none found" by a setting's limit; unknowns it cannot put in a class; unknowns the old engine decides and the sweep does not (section 16); and sources whose answer changes by a ruling.
 - **Gate θ₁ also brings** the three statements 5.13 marks "after θ₁", and the decisions of section 7 that rest on a PROPOSED statement of the specification (D6; D13 points 4 and 5).
 - **Citations of #10610 in source,** the design milestone that closes with this decomposition, are re-pointed by the leaf that edits each file: β in the instance crate, γ₁ in `sub_placement.rs`, λ in `reify-constraints`, α in the corpus's prose.
+- **Added on 2026-12-14, by Leo's ruling of escalation esc-11874-3.** Gate θ₂ (#11858) also brings the language specification's 9.3 on a strict `auto` bounded on one side, with whether that compile-time error stays on the new engine, and its 8.9, category 3 of the candidate errors; leaf μ (#11849) adds an entry for a one-sided `auto` that the compiler cannot prove; the decision task #11864 carries a fifth question, a warning of possible loops from declarations. Task #11874 made the contract and language-specification changes he approved that day.
 
 ## 13. Every item of the specification, and the leaf that builds it
 
