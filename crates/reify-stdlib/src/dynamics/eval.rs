@@ -657,7 +657,7 @@ fn snapshot_inverse_dynamics(
     // ── per-body motion subspaces (drive DOF counts + the τ reshape) ──
     let mut subspaces: Vec<Vec<SpatialVector6>> = Vec::with_capacity(n);
     for &at in &at_joints {
-        subspaces.push(motion_subspace_columns(at)?);
+        subspaces.push(motion_subspace_columns(at).ok()?);
     }
     let dof_counts: Vec<usize> = subspaces.iter().map(|s| s.len()).collect();
 
@@ -1264,7 +1264,7 @@ fn closed_chain_inverse_dynamics(
     // ── per-body motion subspaces and DOF counts ──────────────────────────────
     let mut subspaces: Vec<Vec<SpatialVector6>> = Vec::with_capacity(n_tree);
     for &at in &at_joints {
-        subspaces.push(motion_subspace_columns(at)?);
+        subspaces.push(motion_subspace_columns(at).ok()?);
     }
     let dof_counts: Vec<usize> = subspaces.iter().map(|s| s.len()).collect();
 
@@ -2827,11 +2827,11 @@ mod tests {
     //
     // Two mechanisms, because the assertions split by joint kind:
     //   • COUPLING body → snapshot-level (a)/(b). A coupling has NO single motion
-    //     subspace (`motion_subspace_columns` → None, joints.rs:1019, "out of
-    //     scope for v0.3"), so the end-to-end RNEA cannot run for it — assertion
-    //     (c) lives on the fixed mechanism instead.
+    //     subspace (`Joint::motion_subspace` → Err(JointError::Unsupported)), so
+    //     the end-to-end RNEA cannot run for it — assertion (c) lives on the
+    //     fixed mechanism instead.
     //   • FIXED body → end-to-end (c). `fixed` is 0-DOF and RNEA-supported
-    //     (`motion_subspace_columns` → Some(empty), joints.rs:1018), so the full
+    //     (`Joint::motion_subspace` → Ok(empty)), so the full
     //     per-sample seam recovers to `Some`. It is still non-driving, so the
     //     same pre-step-12 bind-guard regression collapses its snapshot.
     //

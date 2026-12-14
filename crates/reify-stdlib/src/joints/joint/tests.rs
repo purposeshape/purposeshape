@@ -6,7 +6,7 @@ use super::{FieldShape, Joint, JointField, JointParseError};
 use crate::eval_builtin;
 use crate::test_fixtures::{
     angle_range_0_to_pi, axis_x_unit, axis_y_unit, axis_z_unit, cylindrical_z_joint,
-    length_range_0_to_1m, offset_prismatic_x, planar_xy_joint, spherical_joint,
+    length_range_0_to_1m, offset_prismatic_x, planar_xy_joint, spherical_joint, translation_bits,
 };
 
 fn parse(joint: &Value) -> Joint {
@@ -700,4 +700,35 @@ fn every_parse_error_names_its_kind_or_field_when_displayed() {
             assert!(shown.contains(word), "{shown:?} should name {word:?}");
         }
     }
+}
+
+// ── transforms ──────────────────────────────────────────────────────────────
+
+#[test]
+fn basis_direction_axes_give_bitwise_identical_transforms() {
+    let joint = eval_builtin(
+        "prismatic",
+        &[direction_val(0.0, 0.0, 1.0), length_range_0_to_1m()],
+    );
+    let transform = eval_builtin("transform_at", &[joint, Value::length(-2.0)]);
+    assert_eq!(
+        translation_bits(&transform),
+        [0.0, 0.0, 1.0].map(|c: f64| (-2.0 * c).to_bits()),
+        "a signed-basis Direction scales the distance exactly as the vec3 basis did"
+    );
+
+    let joint = eval_builtin(
+        "revolute",
+        &[direction_val(0.0, 0.0, 1.0), angle_range_0_to_pi()],
+    );
+    let half_pi = std::f64::consts::FRAC_PI_2;
+    let transform = eval_builtin("transform_at", &[joint, Value::angle(half_pi)]);
+    let Value::Transform { rotation, .. } = &transform else {
+        panic!("expected a Transform, got {transform:?}");
+    };
+    assert_eq!(
+        **rotation,
+        super::axis_angle_quaternion(0.0, 0.0, 1.0, half_pi),
+        "a signed-basis Direction feeds the rotation unchanged"
+    );
 }

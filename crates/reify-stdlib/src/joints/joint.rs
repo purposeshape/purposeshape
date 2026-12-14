@@ -8,8 +8,13 @@ use std::fmt;
 use std::ops::Range;
 
 use reify_core::DimensionVector;
-use reify_ir::{JointKind, UnitVec3, Value, decode_direction};
+use reify_ir::{JointKind, UnitVec3, Value, decode_direction, quaternion_is_finite};
 
+use crate::dynamics::spatial::SpatialVector6;
+use crate::geometry::compose_transforms;
+use crate::helpers::trig_input;
+use crate::loop_closure::length_component;
+use crate::loop_closure_value::JointValue;
 use crate::orientation::normalize_quaternion;
 
 /// A parsed joint. Ranges are SI `lo..hi`; `origin` is the joint's validated
@@ -348,6 +353,309 @@ impl Joint {
             Joint::Spherical { .. } => JointKind::Spherical,
         }
     }
+
+    fn origin(&self) -> Option<&Value> {
+        match self {
+            Joint::Prismatic { origin, .. }
+            | Joint::Revolute { origin, .. }
+            | Joint::Coupling { origin, .. }
+            | Joint::Fixed { origin }
+            | Joint::Cylindrical { origin, .. }
+            | Joint::Planar { origin, .. }
+            | Joint::Spherical { origin, .. } => origin.as_ref(),
+        }
+    }
+
+    /// Read `transform_at`'s raw motion argument in this joint's motion shape:
+    /// a LENGTH for a prismatic, an ANGLE (or bare radians) for a revolute, the
+    /// parent's reading for a coupling, any number for a fixed joint,
+    /// `[length, length, angle]` for a planar, `[length, angle]` for a
+    /// cylindrical, and a finite non-zero Orientation for a spherical.
+    pub(crate) fn read_motion_arg(&self, motion: &Value) -> Result<JointValue, JointError> {
+        let refused = || JointError::MotionValue {
+            kind: self.kind(),
+            got: Box::new(motion.clone()),
+        };
+        let length = |v: &Value| length_component(v).ok().flatten().ok_or_else(refused);
+        let angle = |v: &Value| trig_input(v).ok_or_else(refused);
+        match self {
+            Joint::Prismatic { .. } => Ok(JointValue::Scalar(length(motion)?)),
+            Joint::Revolute { .. } => Ok(JointValue::Scalar(angle(motion)?)),
+            Joint::Coupling { parent, .. } => parent.read_motion_arg(motion).map_err(|_| refused()),
+            Joint::Fixed { .. } => motion.as_f64().map(JointValue::Scalar).ok_or_else(refused),
+            Joint::Planar { .. } => match motion {
+                Value::List(items) if items.len() == 3 => Ok(JointValue::Planar([
+                    length(&items[0])?,
+                    length(&items[1])?,
+                    angle(&items[2])?,
+                ])),
+                _ => Err(refused()),
+            },
+            Joint::Cylindrical { .. } => match motion {
+                Value::List(items) if items.len() == 2 => {
+                    Ok(JointValue::Cyl([length(&items[0])?, angle(&items[1])?]))
+                }
+                _ => Err(refused()),
+            },
+            Joint::Spherical { .. } => match motion {
+                Value::Orientation { w, x, y, z }
+                    if quaternion_is_finite(*w, *x, *y, *z)
+                        && normalize_quaternion(*w, *x, *y, *z).is_some() =>
+                {
+                    Ok(JointValue::Sphere([*w, *x, *y, *z]))
+                }
+                _ => Err(refused()),
+            },
+        }
+    }
+
+    /// The joint's rigid-body Transform at motion value `q`: its motion, then
+    /// its `origin` composed before it (`origin ∘ motion`).
+    pub(crate) fn transform(&self, q: &JointValue) -> Result<Value, JointError> {
+        let motion = self.motion_transform(q)?;
+        match self.origin() {
+            None => Ok(motion),
+            Some(origin) => self.defined(compose_transforms(origin, &motion)),
+        }
+    }
+
+    fn motion_transform(&self, q: &JointValue) -> Result<Value, JointError> {
+        let kind = self.kind();
+        let finite = |values: &[f64]| {
+            if values.iter().all(|v| v.is_finite()) {
+                Ok(())
+            } else {
+                Err(JointError::NonFinite { kind })
+            }
+        };
+        match (self, q) {
+            (Joint::Prismatic { axis, .. }, JointValue::Scalar(distance)) => {
+                finite(&[*distance])?;
+                Ok(rigid(
+                    identity_rotation(),
+                    scaled(axis.components(), *distance),
+                ))
+            }
+            (Joint::Revolute { axis, .. }, JointValue::Scalar(theta)) => {
+                finite(&[*theta])?;
+                let [x, y, z] = axis.components();
+                Ok(rigid(axis_angle_quaternion(x, y, z, *theta), [0.0; 3]))
+            }
+            (
+                Joint::Coupling {
+                    parent,
+                    ratio,
+                    offset,
+                    ..
+                },
+                JointValue::Scalar(v),
+            ) => {
+                let coupled = ratio * v + offset;
+                finite(&[*v, coupled])?;
+                parent.transform(&JointValue::Scalar(coupled))
+            }
+            (Joint::Fixed { .. }, JointValue::Scalar(_)) => {
+                Ok(rigid(identity_rotation(), [0.0; 3]))
+            }
+            (Joint::Planar { axis_x, axis_y, .. }, JointValue::Planar([x, y, theta])) => {
+                finite(&[*x, *y, *theta])?;
+                let [nx, ny, nz] = cross(axis_x.components(), axis_y.components());
+                let t_x = rigid(identity_rotation(), scaled(axis_x.components(), *x));
+                let t_y = rigid(identity_rotation(), scaled(axis_y.components(), *y));
+                let t_theta = rigid(axis_angle_quaternion(nx, ny, nz, *theta), [0.0; 3]);
+                let t_xy = self.defined(compose_transforms(&t_x, &t_y))?;
+                self.defined(compose_transforms(&t_xy, &t_theta))
+            }
+            // Translation along n and rotation about n commute, so the result
+            // is built directly as {R(n, θ), d·n} with no compose round-trip.
+            (Joint::Cylindrical { axis, .. }, JointValue::Cyl([distance, theta])) => {
+                finite(&[*distance, *theta])?;
+                let [x, y, z] = axis.components();
+                Ok(rigid(
+                    axis_angle_quaternion(x, y, z, *theta),
+                    scaled(axis.components(), *distance),
+                ))
+            }
+            (Joint::Spherical { .. }, JointValue::Sphere([w, x, y, z])) => {
+                let rotation =
+                    normalize_quaternion(*w, *x, *y, *z).ok_or(JointError::NonFinite { kind })?;
+                Ok(rigid(rotation, [0.0; 3]))
+            }
+            (_, other) => Err(JointError::MotionShape {
+                kind,
+                got: other.clone(),
+            }),
+        }
+    }
+
+    fn defined(&self, transform: Value) -> Result<Value, JointError> {
+        if transform.is_undef() {
+            Err(JointError::NonFinite { kind: self.kind() })
+        } else {
+            Ok(transform)
+        }
+    }
+
+    /// The motion-subspace matrix S (Featherstone 2008 §5.1): one `[ω; v]`
+    /// column per motion DOF, in the joint's motion-value order. A coupling's
+    /// motion is derived from its parent, so it has no subspace of its own.
+    pub(crate) fn motion_subspace(&self) -> Result<Vec<SpatialVector6>, JointError> {
+        let angular = |a: [f64; 3]| SpatialVector6::from_angular_linear(a, [0.0; 3]);
+        let linear = |l: [f64; 3]| SpatialVector6::from_angular_linear([0.0; 3], l);
+        Ok(match self {
+            Joint::Prismatic { axis, .. } => vec![linear(axis.components())],
+            Joint::Revolute { axis, .. } => vec![angular(axis.components())],
+            Joint::Coupling { .. } => {
+                return Err(JointError::Unsupported {
+                    kind: JointKind::Coupling,
+                    operation: JointOperation::MotionSubspace,
+                });
+            }
+            Joint::Fixed { .. } => Vec::new(),
+            Joint::Cylindrical { axis, .. } => {
+                vec![linear(axis.components()), angular(axis.components())]
+            }
+            Joint::Planar { axis_x, axis_y, .. } => vec![
+                linear(axis_x.components()),
+                linear(axis_y.components()),
+                angular(cross(axis_x.components(), axis_y.components())),
+            ],
+            // Axis-isotropic: the body-frame basis, whose sign convention the
+            // `spherical_analytic_jacobian_matches_transform_log_convention`
+            // regression pins against `transform_log`.
+            Joint::Spherical { .. } => vec![
+                angular([1.0, 0.0, 0.0]),
+                angular([0.0, 1.0, 0.0]),
+                angular([0.0, 0.0, 1.0]),
+            ],
+        })
+    }
+
+    /// The joint's local analytic Jacobian columns (dpose/dq). They equal the
+    /// motion subspace for every kind but a coupling, whose columns are its
+    /// parent's scaled by the ratio.
+    pub(crate) fn jacobian_columns(&self) -> Result<Vec<SpatialVector6>, JointError> {
+        let Joint::Coupling { parent, ratio, .. } = self else {
+            return self.motion_subspace();
+        };
+        parent
+            .motion_subspace()?
+            .into_iter()
+            .map(|column| {
+                let column = column.as_array().map(|c| ratio * c);
+                if column.iter().all(|c| c.is_finite()) {
+                    Ok(SpatialVector6::from_array(column))
+                } else {
+                    Err(JointError::NonFinite {
+                        kind: JointKind::Coupling,
+                    })
+                }
+            })
+            .collect()
+    }
+}
+
+/// The operation a joint kind does not support.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum JointOperation {
+    MotionSubspace,
+}
+
+/// Why a joint operation failed.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum JointError {
+    Parse(JointParseError),
+    /// A raw motion argument that is not the joint's motion shape.
+    MotionValue {
+        kind: JointKind,
+        got: Box<Value>,
+    },
+    /// A typed motion value whose shape is not the joint's.
+    MotionShape {
+        kind: JointKind,
+        got: JointValue,
+    },
+    /// Only a fixed joint has a transform without a motion value.
+    MissingMotion {
+        kind: JointKind,
+    },
+    Unsupported {
+        kind: JointKind,
+        operation: JointOperation,
+    },
+    /// The motion produced a non-finite or degenerate result.
+    NonFinite {
+        kind: JointKind,
+    },
+}
+
+impl From<JointParseError> for JointError {
+    fn from(e: JointParseError) -> Self {
+        JointError::Parse(e)
+    }
+}
+
+impl fmt::Display for JointError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            JointError::Parse(e) => e.fmt(f),
+            JointError::MotionValue { kind, got } => {
+                write!(f, "{} joint cannot be driven by {got:?}", kind.as_str())
+            }
+            JointError::MotionShape { kind, got } => write!(
+                f,
+                "{} joint cannot be driven by the motion value {got:?}",
+                kind.as_str()
+            ),
+            JointError::MissingMotion { kind } => {
+                write!(f, "{} joint needs a motion value", kind.as_str())
+            }
+            JointError::Unsupported { kind, operation } => {
+                write!(f, "{} joint has no {operation:?}", kind.as_str())
+            }
+            JointError::NonFinite { kind } => {
+                write!(f, "{} joint motion is not finite", kind.as_str())
+            }
+        }
+    }
+}
+
+fn identity_rotation() -> Value {
+    Value::Orientation {
+        w: 1.0,
+        x: 0.0,
+        y: 0.0,
+        z: 0.0,
+    }
+}
+
+fn rigid(rotation: Value, translation: [f64; 3]) -> Value {
+    Value::Transform {
+        rotation: Box::new(rotation),
+        translation: Box::new(Value::Vector(translation.map(Value::length).to_vec())),
+    }
+}
+
+fn scaled(unit: [f64; 3], distance: f64) -> [f64; 3] {
+    unit.map(|c| distance * c)
+}
+
+fn cross(u: [f64; 3], v: [f64; 3]) -> [f64; 3] {
+    [
+        u[1] * v[2] - u[2] * v[1],
+        u[2] * v[0] - u[0] * v[2],
+        u[0] * v[1] - u[1] * v[0],
+    ]
+}
+
+/// The unit quaternion rotating by `theta` radians about the unit axis
+/// `(nax, nay, naz)`, renormalised to absorb sin/cos drift; `Value::Undef`
+/// only for non-finite inputs. Mirrors `orient_axis_angle`.
+fn axis_angle_quaternion(nax: f64, nay: f64, naz: f64, theta: f64) -> Value {
+    let half = theta / 2.0;
+    let c = half.cos();
+    let s = half.sin();
+    normalize_quaternion(c, s * nax, s * nay, s * naz).unwrap_or(Value::Undef)
 }
 
 /// The fields of one joint Map, read on behalf of its `kind` so every error

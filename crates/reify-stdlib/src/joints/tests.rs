@@ -3,7 +3,7 @@ use super::{JOINT_KINDS, diagnose, is_joint_value};
 use crate::eval_builtin;
 use crate::test_fixtures::{
     angle_range_0_to_pi, axis_x_unit, axis_y_unit, axis_z_unit, cylindrical_z_joint,
-    length_range_0_to_1m, planar_xy_joint, spherical_joint,
+    length_range_0_to_1m, planar_xy_joint, spherical_joint, translation_bits,
 };
 use reify_core::{DiagnosticCode, DimensionVector};
 use reify_ir::{JointKind, Value};
@@ -1118,16 +1118,6 @@ fn axial_ctors_reject_the_vector_shapes_the_old_validator_accepted() {
     assert!(planar_vector_y.is_undef(), "a Vector axis_y must be Undef");
 }
 
-fn translation_bits(transform: &Value) -> [u64; 3] {
-    let Value::Transform { translation, .. } = transform else {
-        panic!("expected a Transform, got {transform:?}");
-    };
-    let Value::Vector(comps) = translation.as_ref() else {
-        panic!("expected a Vector translation, got {translation:?}");
-    };
-    std::array::from_fn(|i| comps[i].as_f64().expect("numeric component").to_bits())
-}
-
 #[test]
 fn prismatic_translation_is_the_direction_components_times_the_distance() {
     let axis = direction_val(1.0, 1.0, 0.0);
@@ -1141,35 +1131,6 @@ fn prismatic_translation_is_the_direction_components_times_the_distance() {
         translation_bits(&transform),
         expected,
         "one normalisation: the stored unit components scale the distance exactly"
-    );
-}
-
-#[test]
-fn basis_direction_axes_give_bitwise_identical_transforms() {
-    let joint = eval_builtin(
-        "prismatic",
-        &[direction_val(0.0, 0.0, 1.0), length_range_0_to_1m()],
-    );
-    let transform = eval_builtin("transform_at", &[joint, Value::length(-2.0)]);
-    assert_eq!(
-        translation_bits(&transform),
-        [0.0, 0.0, 1.0].map(|c: f64| (-2.0 * c).to_bits()),
-        "a signed-basis Direction scales the distance exactly as the vec3 basis did"
-    );
-
-    let joint = eval_builtin(
-        "revolute",
-        &[direction_val(0.0, 0.0, 1.0), angle_range_0_to_pi()],
-    );
-    let half_pi = std::f64::consts::FRAC_PI_2;
-    let transform = eval_builtin("transform_at", &[joint, Value::angle(half_pi)]);
-    let Value::Transform { rotation, .. } = &transform else {
-        panic!("expected a Transform, got {transform:?}");
-    };
-    assert_eq!(
-        **rotation,
-        super::axis_angle_quaternion(0.0, 0.0, 1.0, half_pi),
-        "a signed-basis Direction feeds the rotation unchanged"
     );
 }
 
@@ -6608,8 +6569,8 @@ fn one_arg_transform_at_of_a_mounted_fixed_joint_is_its_origin() {
         &[Value::length(0.2), Value::length(0.0), Value::length(0.0)],
     );
     let mounted = super::set_mount_origin(eval_builtin("fixed", &[]), &pivot);
-    let one_arg = eval_builtin("transform_at", &[mounted.clone()]);
-    let two_arg = eval_builtin("transform_at", &[mounted.clone(), Value::Real(0.0)]);
+    let one_arg = eval_builtin("transform_at", std::slice::from_ref(&mounted));
+    let two_arg = eval_builtin("transform_at", &[mounted, Value::Real(0.0)]);
     assert!(!two_arg.is_undef(), "{two_arg:?}");
     assert_eq!(one_arg, two_arg);
     assert_transform_approx(

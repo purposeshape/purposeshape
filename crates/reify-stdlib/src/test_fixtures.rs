@@ -48,6 +48,18 @@ pub(crate) fn identity_transform_value() -> Value {
     }
 }
 
+/// The IEEE-754 bits of a `Value::Transform`'s three translation components,
+/// for bit-exact comparisons.
+pub(crate) fn translation_bits(transform: &Value) -> [u64; 3] {
+    let Value::Transform { translation, .. } = transform else {
+        panic!("expected a Transform, got {transform:?}");
+    };
+    let Value::Vector(comps) = translation.as_ref() else {
+        panic!("expected a Vector translation, got {translation:?}");
+    };
+    std::array::from_fn(|i| comps[i].as_f64().expect("numeric component").to_bits())
+}
+
 pub(crate) fn planar_xy_joint() -> Value {
     eval_builtin(
         "planar",
