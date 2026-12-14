@@ -677,6 +677,7 @@ UNIT_MAIN = f"{UNIT_DIR}/main.rs"
 UNIT_MEMBER = f"{UNIT_DIR}/m.rs"
 UNIT_SOURCES = (UNIT_MAIN, UNIT_MEMBER)
 UNIT_FILES = ((UNIT_MAIN, "mod m;\n"), (UNIT_MEMBER, ""))
+BUILD_ROOT_STAMP = ".reify-build-root"
 
 
 def set_mtime(path: Path, ns: int) -> None:
@@ -848,6 +849,23 @@ class TestDepInfo(DepInfoCase):
         repo.write(f"{UNIT_DIR}/scratch.rs", "")
         write_dep_info(self.target(repo), "harness_a", UNIT_SOURCES)
         self.assert_clean(self.layout(repo))
+
+    def test_an_absolute_prerequisite_under_the_stamped_build_root_is_in_the_workspace(self):
+        """canon_run.py builds a stamped target at the canonical path its stamp names, so a member
+        rustc read by an absolute path is recorded there; the engine runs outside that mount."""
+        repo = self.fixture()
+        built_at = "/nonexistent-reify-canon/ws"
+        self.target(repo).mkdir()
+        (self.target(repo) / BUILD_ROOT_STAMP).write_text(f"{built_at}\n")
+        write_dep_info(self.target(repo), "harness_a", (UNIT_MAIN, f"{built_at}/{UNIT_MEMBER}"))
+        self.assert_clean(self.layout(repo))
+
+    def test_an_unreadable_build_root_stamp_is_unreadable(self):
+        repo = self.fixture()
+        stamp = self.target(repo) / BUILD_ROOT_STAMP
+        stamp.mkdir(parents=True)
+        write_dep_info(self.target(repo), "harness_a", UNIT_SOURCES)
+        self.assert_unavailable(self.layout(repo), str(stamp))
 
     def test_an_undecodable_dep_info_is_unreadable(self):
         repo = self.fixture()

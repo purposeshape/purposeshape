@@ -54,6 +54,7 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from canon_run import STAMP_NAME, Refusal, read_stamp  # noqa: E402  (after sys.path manipulation)
 from rust_lexed_source import LexError, Source, lex_files  # noqa: E402  (after sys.path manipulation)
 
 CAP_CODE_LINES = 12000
@@ -792,15 +793,28 @@ def parse_dep_info(text: str) -> tuple[str, ...] | None:
     return prerequisites if closed.issuperset(prerequisites) else None
 
 
-def normalise_prerequisite(entry: str, workspace_root: str) -> str:
-    """A dep-info entry made lexically normal, and workspace-relative when it lies inside the workspace."""
+def workspace_spellings(workspace_root: str, target_dir: Path) -> tuple[str, ...]:
+    """The workspace root as a build recorded it, then as cargo metadata names it: a target dir that
+    canon_run.py stamped was built at the canonical path its stamp names, where the tree is mounted."""
+    try:
+        built_at = read_stamp(target_dir)
+    except Refusal as error:
+        raise InputError(str(target_dir / STAMP_NAME), str(error)) from error
+    return (workspace_root,) if built_at is None else (built_at, workspace_root)
+
+
+def normalise_prerequisite(entry: str, workspace_roots: tuple[str, ...]) -> str:
+    """A dep-info entry made lexically normal, and workspace-relative when it lies under a spelling of the
+    workspace root."""
     normal = posixpath.normpath(entry)
     if not posixpath.isabs(normal):
         return normal
-    try:
-        return PurePosixPath(normal).relative_to(workspace_root).as_posix()
-    except ValueError:
-        return normal
+    for workspace_root in workspace_roots:
+        try:
+            return PurePosixPath(normal).relative_to(workspace_root).as_posix()
+        except ValueError:
+            continue
+    return normal
 
 
 @dataclass(frozen=True)
@@ -820,7 +834,7 @@ def _read_candidate(path: Path) -> tuple[str, int]:
         raise InputError(str(path), str(error)) from error
 
 
-def locate_dep_info(deps_dir: Path, unit: Unit, workspace_root: str) -> DepInfo | None:
+def locate_dep_info(deps_dir: Path, unit: Unit, workspace_roots: tuple[str, ...]) -> DepInfo | None:
     """The newest complete `<unit>-*.d` whose first prerequisite is the unit's main.rs."""
     found = []
     for candidate in deps_dir.glob(f"{unit.name}-*.d"):
@@ -828,7 +842,7 @@ def locate_dep_info(deps_dir: Path, unit: Unit, workspace_root: str) -> DepInfo 
         prerequisites = parse_dep_info(text)
         if prerequisites is None:
             continue
-        normal = tuple(dict.fromkeys(normalise_prerequisite(entry, workspace_root) for entry in prerequisites))
+        normal = tuple(dict.fromkeys(normalise_prerequisite(entry, workspace_roots) for entry in prerequisites))
         if normal and normal[0] == unit.src_path:
             found.append(DepInfo(candidate, mtime_ns, normal))
     return max(found, key=lambda dep_info: dep_info.mtime_ns, default=None)
@@ -854,9 +868,9 @@ def _mtimes(root: Path, paths: tuple[str, ...]) -> dict[str, int | None]:
     return mtimes
 
 
-def prove_fresh(root: Path, deps_dir: Path, unit: Unit, workspace_root: str) -> DepInfo | Violation:
+def prove_fresh(root: Path, deps_dir: Path, unit: Unit, workspace_roots: tuple[str, ...]) -> DepInfo | Violation:
     """The unit's dep-info when it is fresh, else the first of dep-info-missing, -missing-file and -stale."""
-    dep_info = locate_dep_info(deps_dir, unit, workspace_root)
+    dep_info = locate_dep_info(deps_dir, unit, workspace_roots)
     if dep_info is None:
         return Violation(unit.crate, unit.name, unit.src_path, Reason.DEP_INFO_MISSING)
     detail = (("dep_info", _shown(dep_info.path, root)),)
@@ -965,9 +979,11 @@ def dep_info_report(root: Path, target_dir: Path | None, *, with_passes: bool) -
     `measure`'s PASS read-out of every unit within the cap."""
     metadata = read_metadata(root)
     tracked = tracked_files(root)
-    deps_dir = (target_dir or Path(metadata.target_directory)) / "debug" / "deps"
+    target = target_dir or Path(metadata.target_directory)
+    workspace_roots = workspace_spellings(metadata.workspace_root, target)
+    deps_dir = target / "debug" / "deps"
     units = harness_units(metadata.packages)
-    proofs = {unit: prove_fresh(root, deps_dir, unit, metadata.workspace_root) for unit in units}
+    proofs = {unit: prove_fresh(root, deps_dir, unit, workspace_roots) for unit in units}
     measures = measure_units(root, {unit: proof for unit, proof in proofs.items() if isinstance(proof, DepInfo)})
     return Report(
         dep_info_violations(proofs, tracked) + cap_violations(measures),
