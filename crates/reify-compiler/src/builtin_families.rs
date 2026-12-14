@@ -1594,10 +1594,14 @@ pub fn geometry_query_result_type(name: &str) -> Option<reify_core::Type> {
     })
 }
 
-/// The face-yielding topology selectors that are NOT `Selector`-typed: each
-/// returns a `List<Geometry>` of **surface** sub-handles, so its indexed form
-/// is never `ResolveSelector`-wrapped and cannot be classified by type. Read by
-/// the surface detector behind [`geometry_query_arg_aware_result_type`].
+/// The `List<Geometry>`-typed face selectors that the surface detector behind
+/// [`geometry_query_arg_aware_result_type`] classifies by name. Such a selector
+/// returns **surface** sub-handles, but its indexed form is never
+/// `ResolveSelector`-wrapped, so it cannot be classified by type.
+///
+/// The list holds only `adjacent_faces`. `siblings_of_face` and
+/// `ancestor_faces_of_edge` also yield face sub-handles as `List<Geometry>`
+/// but are not yet classified; that gap is owned by #11894.
 ///
 /// A `Selector(Face)`-typed selector must not be listed here: it is classified
 /// by its type. Pinned by the `face_producing_selector_names_are_list_typed`
@@ -1661,7 +1665,9 @@ fn is_surface_producing_arg(arg: &reify_ir::CompiledExpr) -> bool {
 /// An un-indexed handle reached through a let-binding or parameter
 /// (`let f = faces(b)[0]`, typed `Geometry`) carries no kind and still
 /// degrades to `Scalar<Curvature>`. An indexed let-bound selector
-/// (`let fs = faces(b)`, then `fs[0]`) does not.
+/// (`let fs = faces(b)`, then `fs[0]`) does not. An indexed
+/// `siblings_of_face(..)` or `ancestor_faces_of_edge(..)` also still degrades,
+/// since neither is in [`FACE_PRODUCING_SELECTOR_NAMES`] (owned by #11894).
 ///
 /// ## Wiring
 ///
