@@ -6,7 +6,9 @@
 //! share; logged.rs holds the wrapper kind that logs runs; constant.rs
 //! holds the constant kind the edited snapshots share; warm.rs holds the
 //! toy kinds that start from what was there last time, and the host-side
-//! helpers the tests of that subject share; each other module holds the
+//! helpers the tests of that subject share; trim_kinds.rs holds the kind
+//! and the census the tests of trimming and of the store's budget share;
+//! each other module holds the
 //! tests of one subject, with any kind only one of its tests uses.
 
 mod belonging;
@@ -63,6 +65,8 @@ mod t_model;
 mod toy;
 mod trial_truth;
 mod trial_truth_wider;
+mod trim_kinds;
+mod trimming;
 mod two_places;
 mod views;
 mod warm;

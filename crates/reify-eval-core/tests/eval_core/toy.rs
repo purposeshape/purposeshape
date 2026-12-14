@@ -1358,6 +1358,11 @@ impl World {
     fn boxes(&self) -> MutexGuard<'_, Boxes> {
         self.boxes.lock().expect("no holder panics")
     }
+
+    /// The boxes alive in the world, whichever of its kernels made them.
+    pub fn live_boxes(&self) -> usize {
+        self.boxes().volumes.len()
+    }
 }
 
 #[derive(Default)]
