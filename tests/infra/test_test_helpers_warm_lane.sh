@@ -249,6 +249,112 @@ _wl_n="$(ls -A "$_WL_TMP" | wc -l)"
 if [ "$_wl_n" -eq 0 ]; then ok=true; else ok=false; fi
 check "WL-h3: ... and mktemps nothing into a bare/empty path (got $_wl_n entries under \$TMPDIR)" "$ok"
 
+echo ""
+echo "--- Warm-lane isolation: _make_base <tag> [sidecar-line...|--no-sidecar] contract ---"
+
+# (WL-m1) Without init there is no run root to mint under: refuse, mint nothing.
+cat > "$_WL_DIR/base-no-init.sh" <<'PROBE'
+set -uo pipefail
+source "$1"
+_TMPDIRS=()
+_make_base t
+PROBE
+_wl_run "$_WL_DIR/base-no-init.sh"
+if [ "$_WL_RC" -ne 0 ]; then ok=true; else ok=false; fi
+check "WL-m1: _make_base fails when init_isolated_lane_root was never called (rc=$_WL_RC)" "$ok"
+
+if [[ "$_WL_ERR" == *init_isolated_lane_root* ]]; then ok=true; else ok=false; fi
+check "WL-m1: ... naming init_isolated_lane_root in a stderr diagnostic (got: $(_wl_flat "$_WL_ERR"))" "$ok"
+
+_wl_n="$(ls -A "$_WL_TMP" | wc -l)"
+if [ "$_wl_n" -eq 0 ]; then ok=true; else ok=false; fi
+check "WL-m1: ... and mints nothing under \$TMPDIR (got $_wl_n entries)" "$ok"
+
+# (WL-m2) An empty tag is refused and mints no parent.
+cat > "$_WL_DIR/base-no-tag.sh" <<'PROBE'
+set -uo pipefail
+source "$1"
+_TMPDIRS=()
+init_isolated_lane_root teststem || { echo "init-failed"; exit 9; }
+declare -F _make_base >/dev/null || { echo "_make_base-undefined"; exit 7; }
+_rc=0
+_make_base '' >/dev/null || _rc=$?
+_dirs="$(find "$_LANE_ROOT" -mindepth 1 -maxdepth 1 -type d | wc -l)"
+printf 'refused=%s dirs=%s\n' "$([ "$_rc" -ne 0 ] && echo yes || echo no)" "$_dirs"
+PROBE
+_wl_run "$_WL_DIR/base-no-tag.sh"
+if [ "$_WL_RC" -eq 0 ] && [ "$_WL_OUT" = "refused=yes dirs=0" ]; then ok=true; else ok=false; fi
+check "WL-m2: _make_base with an empty tag fails and mints no parent under \$_LANE_ROOT (rc=$_WL_RC got: $(_wl_flat "$_WL_OUT$_WL_ERR"))" "$ok"
+
+# (WL-m3) The default base parent: under the run root, tag-named, holding only
+# the default guard sidecar, and registered nowhere (subshell-safe).
+cat > "$_WL_DIR/base-default.sh" <<'PROBE'
+set -uo pipefail
+source "$1"
+_TMPDIRS=()
+init_isolated_lane_root teststem || { echo "init-failed"; exit 9; }
+_before="${#_TMPDIRS[@]}"
+P="$(_make_base B1)" || { echo "make-failed"; exit 8; }
+_after="${#_TMPDIRS[@]}"
+[ -d "$P" ]               || { echo "parent-not-a-dir"; exit 1; }
+[ "$P" != "/tmp" ]        || { echo "parent-is-bare-tmp"; exit 1; }
+[ "$P" != "${TMPDIR%/}" ] || { echo "parent-is-bare-tmpdir"; exit 1; }
+case "$P" in "$_LANE_ROOT"/*) ;; *) echo "parent-not-under-lane-root"; exit 1 ;; esac
+case "$(basename "$P")" in B1-*) ;; *) echo "basename-lacks-tag:$(basename "$P")"; exit 1 ;; esac
+cmp -s "$P/.warm-base-meta" <(printf 'RUSTFLAGS=\nINVOCATION=\n') || { echo "sidecar-not-default"; exit 1; }
+[ "$(ls -A "$P")" = ".warm-base-meta" ] || { echo "parent-holds:$(ls -A "$P" | tr '\n' ' ')"; exit 1; }
+[ "$_before" = "$_after" ] || { echo "tmpdirs-grew:$_before->$_after"; exit 1; }
+echo OK
+PROBE
+_wl_run "$_WL_DIR/base-default.sh"
+if [ "$_WL_RC" -eq 0 ] && [ "$_WL_OUT" = "OK" ]; then ok=true; else ok=false; fi
+check "WL-m3: _make_base B1 echoes a B1- parent under \$_LANE_ROOT holding only the default RUSTFLAGS=/INVOCATION= sidecar (no target/), and appends nothing to _TMPDIRS (rc=$_WL_RC got: $(_wl_flat "$_WL_OUT$_WL_ERR"))" "$ok"
+
+# (WL-m4) Explicit sidecar lines replace the default verbatim.
+cat > "$_WL_DIR/base-lines.sh" <<'PROBE'
+set -uo pipefail
+source "$1"
+_TMPDIRS=()
+init_isolated_lane_root teststem || { echo "init-failed"; exit 9; }
+P="$(_make_base B2 RUSTFLAGS=old-flags INVOCATION= BASE_COMMIT=shaX)" || { echo "make-failed"; exit 8; }
+cmp -s "$P/.warm-base-meta" <(printf 'RUSTFLAGS=old-flags\nINVOCATION=\nBASE_COMMIT=shaX\n') \
+    || { echo "sidecar:$(tr '\n' '|' < "$P/.warm-base-meta")"; exit 1; }
+echo OK
+PROBE
+_wl_run "$_WL_DIR/base-lines.sh"
+if [ "$_WL_RC" -eq 0 ] && [ "$_WL_OUT" = "OK" ]; then ok=true; else ok=false; fi
+check "WL-m4: _make_base with explicit lines writes exactly those lines as the sidecar (rc=$_WL_RC got: $(_wl_flat "$_WL_OUT$_WL_ERR"))" "$ok"
+
+# (WL-m5) --no-sidecar leaves the parent empty.
+cat > "$_WL_DIR/base-no-sidecar.sh" <<'PROBE'
+set -uo pipefail
+source "$1"
+_TMPDIRS=()
+init_isolated_lane_root teststem || { echo "init-failed"; exit 9; }
+P="$(_make_base B3 --no-sidecar)" || { echo "make-failed"; exit 8; }
+[ -d "$P" ] || { echo "parent-not-a-dir"; exit 1; }
+[ -z "$(ls -A "$P")" ] || { echo "parent-holds:$(ls -A "$P" | tr '\n' ' ')"; exit 1; }
+echo OK
+PROBE
+_wl_run "$_WL_DIR/base-no-sidecar.sh"
+if [ "$_WL_RC" -eq 0 ] && [ "$_WL_OUT" = "OK" ]; then ok=true; else ok=false; fi
+check "WL-m5: _make_base --no-sidecar mints an empty parent (rc=$_WL_RC got: $(_wl_flat "$_WL_OUT$_WL_ERR"))" "$ok"
+
+# (WL-m6) Two calls with one tag get distinct parents.
+cat > "$_WL_DIR/base-distinct.sh" <<'PROBE'
+set -uo pipefail
+source "$1"
+_TMPDIRS=()
+init_isolated_lane_root teststem || { echo "init-failed"; exit 9; }
+A="$(_make_base B4)" || { echo "make-failed"; exit 8; }
+B="$(_make_base B4)" || { echo "make-failed"; exit 8; }
+[ "$A" != "$B" ] || { echo "same-parent:$A"; exit 1; }
+echo OK
+PROBE
+_wl_run "$_WL_DIR/base-distinct.sh"
+if [ "$_WL_RC" -eq 0 ] && [ "$_WL_OUT" = "OK" ]; then ok=true; else ok=false; fi
+check "WL-m6: two _make_base calls with the same tag return distinct parents (rc=$_WL_RC got: $(_wl_flat "$_WL_OUT$_WL_ERR"))" "$ok"
+
 # ==============================================================================
 # Warm-lane shared-trash runtime detector (tasks 5590/5612)
 #
@@ -957,5 +1063,62 @@ else
     ok=false
 fi
 check "WL-j18: _wl_classify_new_trash called as a plain statement visibly mutates _wl_new_real in the caller's shell, not silently discarded as inside \$( ) (#6299)" "$ok"
+
+echo ""
+echo "--- Warm-lane isolation: init_isolated_lane_root arms the litter guard as end-of-suite finalizers (D13) ---"
+
+# _wl_line_of <ERE> <text> — 1-based number of the first line of <text> matching
+# <ERE>, or 0.
+_wl_line_of() {
+    awk -v re="$1" '$0 ~ re { print NR; found = 1; exit } END { if (!found) print 0 }' <<<"$2"
+}
+
+# (WL-k1) A clean run: init alone arms both checks, with no hand-placed assert.
+cat > "$_WL_DIR/finalizer-clean.sh" <<'PROBE'
+set -uo pipefail
+source "$1"
+_TMPDIRS=()
+_SHARED_TRASH_DIR="$TMPDIR/fake-trash"
+init_isolated_lane_root teststem || { echo "init-failed"; exit 9; }
+test_summary
+PROBE
+_wl_run "$_WL_DIR/finalizer-clean.sh"
+_wl_live_at="$(_wl_line_of '^  PASS: .*assert_shared_trash_litter_detector_live' "$_WL_OUT")"
+_wl_guard_at="$(_wl_line_of '^  PASS: .*assert_no_shared_trash_litter' "$_WL_OUT")"
+_wl_results_at="$(_wl_line_of '^Results:' "$_WL_OUT")"
+if [ "$_WL_RC" -eq 0 ] && [ "$_wl_live_at" -gt 0 ] && [ "$_wl_live_at" -lt "$_wl_guard_at" ] \
+    && [ "$_wl_guard_at" -lt "$_wl_results_at" ]; then ok=true; else ok=false; fi
+check "WL-k1: after init_isolated_lane_root, test_summary alone PASSes the liveness control and then the litter guard, before Results (rc=$_WL_RC lines $_wl_live_at/$_wl_guard_at/$_wl_results_at got: $(_wl_flat "$_WL_OUT$_WL_ERR"))" "$ok"
+
+# (WL-k2) Litter produced after init is caught with no hand-placed call.
+cat > "$_WL_DIR/finalizer-litter.sh" <<'PROBE'
+set -uo pipefail
+source "$1"
+_TMPDIRS=()
+_SHARED_TRASH_DIR="$TMPDIR/fake-trash"
+init_isolated_lane_root teststem || { echo "init-failed"; exit 9; }
+mkdir -p "$_SHARED_TRASH_DIR/teststem-lane-abcdef.4242"
+test_summary
+PROBE
+_wl_run "$_WL_DIR/finalizer-litter.sh"
+if [ "$_WL_RC" -eq 1 ] && [[ "$_WL_OUT$_WL_ERR" == *teststem-lane-abcdef.4242* ]] \
+    && grep -q '^  FAIL: .*assert_no_shared_trash_litter' <<<"$_WL_OUT"; then ok=true; else ok=false; fi
+check "WL-k2: litter attributable to the stem, made after init, FAILs the end-of-suite litter guard and is named (rc=$_WL_RC got: $(_wl_flat "$_WL_OUT$_WL_ERR"))" "$ok"
+
+# (WL-k3) The substrate-gate shape: an early `_skip` still reaches the guard.
+cat > "$_WL_DIR/finalizer-skip.sh" <<'PROBE'
+set -uo pipefail
+source "$1"
+_skip() { test_summary; exit 0; }
+_TMPDIRS=()
+_SHARED_TRASH_DIR="$TMPDIR/fake-trash"
+init_isolated_lane_root teststem || { echo "init-failed"; exit 9; }
+mkdir -p "$_SHARED_TRASH_DIR/teststem-lane-abcdef.4242"
+_skip
+PROBE
+_wl_run "$_WL_DIR/finalizer-skip.sh"
+if [ "$_WL_RC" -eq 1 ] && [[ "$_WL_OUT$_WL_ERR" == *teststem-lane-abcdef.4242* ]] \
+    && grep -q '^  FAIL: .*assert_no_shared_trash_litter' <<<"$_WL_OUT"; then ok=true; else ok=false; fi
+check "WL-k3: a suite that ends through a _skip early exit still runs the litter guard and fails on its litter (rc=$_WL_RC got: $(_wl_flat "$_WL_OUT$_WL_ERR"))" "$ok"
 
 test_summary

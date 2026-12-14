@@ -102,5 +102,6 @@ pub use jcodemunch_ops::{
 pub use jcodemunch_ops::MockJCodemunchOps;
 pub use kind::Pattern;
 pub use model::{
-    AuditContext, DoneProvenance, EvidenceRef, Finding, Severity, Subject, TaskMetadata,
+    AuditContext, DoneProvenance, EvidenceRef, Finding, PreDonePosture, Severity, Subject,
+    TaskMetadata,
 };
