@@ -4,10 +4,13 @@
 //! Three layers, deliberately separated:
 //!
 //! **(a) End-to-end cell types.** One `.ri` fixture binds all 7 α seed calls
-//! and each cell's compile-time type is pinned. These pass BEFORE the swap
-//! (via the legacy `is_parse_typed_fn` / `is_analysis_typed_fn` ladder arms)
-//! and must still pass AFTER it — that is the point. They are the regression
-//! pin proving the registry swap is type-preserving, NOT the RED signal.
+//! and each cell's compile-time type is pinned. Every pin except `plr`
+//! passes BEFORE the swap (via the legacy `is_parse_typed_fn` /
+//! `is_analysis_typed_fn` ladder arms) and must still pass AFTER it — that
+//! is the point. They are the regression pin proving the registry swap is
+//! type-preserving, NOT the RED signal. `plr` instead pins the type #8021
+//! corrected: `Result<Length, String>`, where the legacy ladder gave a
+//! headless `Result`.
 //!
 //! **(b) The registry path itself.** Asserted against
 //! `reify_compiler::__registry_result_type_for_test`, the `test-support`-gated

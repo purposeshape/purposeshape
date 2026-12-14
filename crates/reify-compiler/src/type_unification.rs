@@ -170,17 +170,17 @@ pub(crate) fn unify(
         // re-bind to a different type conflicts — EXCEPT when exactly one side
         // is itself a bare `TypeParam` (an ERASED/unknown type). An erased
         // binding is provisional: a bare `TypeParam` arg carries no concrete
-        // information (it arises inside generic fn bodies, or leaks out of
-        // composing generics over a headless-`Enum` builtin — as the
-        // `or_else(parse_length_r(x), parse_length_r(y))` chain of task #4038 δ
-        // did, with erased-arg result `Applied{"Result", [T, E]}`, while
-        // parse_length_r was registered headless, until #8021 registered it as
-        // `Result<Length, String>`). Binding a
-        // param to such an erased arg must not later HARD-conflict with the
-        // real concrete arg for the same param: concrete information wins, the
-        // erased side yields. Two differing CONCRETE bindings (a genuine
-        // type-arg conflict) and two differing ERASED bindings (e.g. `pair(a:A,
-        // b:B)` with distinct generic params) still conflict as before.
+        // information. It arises inside generic fn bodies, and in generics
+        // composed over bare-`Enum` values such as variant constructor results
+        // before δ (#8018): `or_else(Ok { value: 5mm }, Ok { value: 6mm })`
+        // types as the leaky `Applied{"Result", [T, E]}`. Task #4038 δ met
+        // that leak through `parse_length_r`, registered headless until #8021
+        // gave it its args. Binding a param to such an erased arg must not
+        // later HARD-conflict with the real concrete arg for the same param:
+        // concrete information wins, the erased side yields. Two differing
+        // CONCRETE bindings (a genuine type-arg conflict) and two differing
+        // ERASED bindings (e.g. `pair(a:A, b:B)` with distinct generic params)
+        // still conflict as before.
         //
         // Design precedent: this mirrors the existing generic-body-permissive
         // posture (task 4232 γ D4, `fn_generic_body_permissive_tests.rs`) of
