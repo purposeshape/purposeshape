@@ -17,6 +17,7 @@ use crate::failure::{ResourceDeath, panic_message};
 use crate::held::{ReleaseHome, ThingsMade};
 use crate::job::{Job, Report, SectionFault, SectionRun};
 use crate::mailbox::SectionJob;
+use crate::past_core::WaitingPastCore;
 use crate::reach::{ResourceMark, ResourceReach};
 use crate::section::SectionParts;
 
@@ -236,8 +237,9 @@ impl<R> State<R> {
 /// later section `Dead` with what killed it and each release `Released`,
 /// running neither. Every job is answered, so the core never waits on a
 /// report that will not come. After `Stop` it serves on while anything it
-/// made is unreleased, and then drops its resource, or what is left of a
-/// dead one, after the last release.
+/// made is unreleased, counted among the resources waiting past their core
+/// until its last release, and then drops its resource, or what is left of
+/// a dead one; it stops being counted before it drops it.
 fn serve<R: 'static>(
     mark: ResourceMark,
     make: impl FnOnce() -> R,
@@ -247,8 +249,8 @@ fn serve<R: 'static>(
 ) {
     mark.serve_here::<R>();
     let mut state = State::made(make);
-    let mut stopped = false;
-    while !(stopped && made.all_released()) {
+    let mut past_core: Option<WaitingPastCore> = None;
+    while !(past_core.is_some() && made.all_released()) {
         let Ok(job) = jobs.recv() else {
             break;
         };
@@ -283,11 +285,12 @@ fn serve<R: 'static>(
                 let _ = reports.send(Report::Released);
             }
             Job::Stop(acknowledge) => {
-                stopped = true;
+                past_core = Some(WaitingPastCore::begin());
                 drop(acknowledge);
             }
         }
     }
+    drop(past_core);
     let _ = guarded(move || drop(state));
 }
 
