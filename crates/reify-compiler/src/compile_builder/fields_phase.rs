@@ -7,15 +7,18 @@
 //! `ctx.resolution_trait_names` out and returns it, mirroring
 //! `phase_constraint_defs` and `phase_entities`. No cross-field dependency
 //! ordering is needed — the subsequent field composition check runs as a
-//! post-pass.
+//! post-pass. [`build_field_registry`] is the one field registry the entity
+//! scope and both composed-field post-passes read.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use reify_ast::FieldDef;
 
 use crate::call_table::CallTable;
 use crate::compile_builder::ctx::CompilationCtx;
 use crate::functions::compile_field;
+use crate::name_env;
+use crate::types::{CompiledField, CompiledModule};
 
 /// Run phase-9 (fields). Compiles each `field_def` into a `CompiledField`
 /// pushed onto `ctx.fields`.
@@ -36,4 +39,17 @@ pub(crate) fn phase_fields(
         );
         ctx.fields.push(compiled);
     }
+}
+
+/// Build the field registry: every name bound by [`name_env`] (NS-P1: local,
+/// then imports, then std modules, first wins). Every local field binds; a
+/// prelude module contributes only its `pub` fields.
+pub(crate) fn build_field_registry<'a>(
+    local: &'a [CompiledField],
+    prelude: &[&'a CompiledModule],
+) -> HashMap<&'a str, &'a CompiledField> {
+    name_env::bind(local, prelude.iter().copied())
+        .winners()
+        .map(|field| (field.name.as_str(), field))
+        .collect()
 }

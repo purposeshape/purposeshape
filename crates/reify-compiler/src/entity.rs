@@ -511,7 +511,7 @@ pub(crate) fn compile_entity(
     trait_registry: &HashMap<String, &CompiledTrait>,
     structure_names: &HashSet<String>,
     trait_names: &HashSet<String>,
-    field_registry: &HashMap<String, &CompiledField>,
+    field_registry: &HashMap<&str, &CompiledField>,
     constraint_def_registry: &HashMap<String, &CompiledConstraintDef>,
     unit_registry: &UnitRegistry,
     alias_registry: &TypeAliasRegistry,
@@ -688,14 +688,14 @@ pub(crate) fn compile_entity(
     // Register field names into the scope so expressions can reference fields
     // (e.g., `sample(my_field, point)`). Fields use the FIELD_ENTITY_PREFIX.
     for (field_name, field) in field_registry {
-        let field_id = ValueCellId::new(FIELD_ENTITY_PREFIX, field_name);
+        let field_id = ValueCellId::new(FIELD_ENTITY_PREFIX, *field_name);
         let field_type = Type::Field {
             domain: Box::new(field.domain_type.clone()),
             codomain: Box::new(field.codomain_type.clone()),
         };
         scope
             .names
-            .insert(field_name.clone(), (field_id, field_type, None));
+            .insert(field_name.to_string(), (field_id, field_type, None));
     }
 
     // First pass: register all param and let names (and ports, subs, guarded
