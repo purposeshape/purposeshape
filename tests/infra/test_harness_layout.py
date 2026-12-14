@@ -983,7 +983,11 @@ class TestMeasure(DepInfoCase):
 PLANNER = ("/usr/bin/python3", "-I", "-B", "scripts/verify.py")
 PLANNED_ROLES = {"task", "merge", "background", "offline"}
 ENGINE_PATH = "scripts/harness_layout.py"
+LEXER_PATH = "scripts/rust_lexed_source.py"
 REG_RENDER_TAIL = f"python3 -I -B {ENGINE_PATH} check-registration"
+DEP_INFO_RENDER_TAIL = f"python3 -I -B {ENGINE_PATH} check-dep-info"
+# Ground truth, not read from the policy: the roles whose debug pass builds every test target.
+DEP_INFO_ROLES = {"merge", "background"}
 DEPS_PREFLIGHT = "scripts/check-manifold-deps.sh"
 PROBE_SOURCE = "crates/reify-eval/src/zz_9403_probe.rs"
 PROBE_DOC = "docs/notes/zz_9403_probe.md"
@@ -1033,14 +1037,21 @@ def scripts_of(command: dict):
                     yield from scripts_of(item)
 
 
-def is_registration(step: dict) -> bool:
-    command = step["command"]
-    return (
-        command.get("type") == "Script"
-        and command.get("path") == ENGINE_PATH
-        and command.get("args") == ["check-registration"]
-        and command.get("launcher") == "python"
-    )
+def runs_engine(subcommand: str):
+    def predicate(step: dict) -> bool:
+        command = step["command"]
+        return (
+            command.get("type") == "Script"
+            and command.get("path") == ENGINE_PATH
+            and command.get("args") == [subcommand]
+            and command.get("launcher") == "python"
+        )
+
+    return predicate
+
+
+is_registration = runs_engine("check-registration")
+is_dep_info_check = runs_engine("check-dep-info")
 
 
 def first_index(steps: list[dict], predicate) -> int | None:
@@ -1058,7 +1069,8 @@ def runs_script(path: str, args=None):
 
 
 class TestPlannerSeams(unittest.TestCase):
-    """BT14: the planner emits check-registration wherever the old diff gate ran, before the costly poles."""
+    """BT14: the planner emits check-registration wherever the old diff gate ran, before the costly poles,
+    and check-dep-info right after the debug nextest pass of the roles whose pass builds every test target."""
 
     def roles(self) -> set[str]:
         result = planner(["--print-role-policy"])
@@ -1087,6 +1099,29 @@ class TestPlannerSeams(unittest.TestCase):
                     index = first_index(steps, later)
                     if index is not None:
                         self.assertLess(step["index"], index)
+
+    def test_merge_and_background_plan_the_dep_info_check_right_after_the_debug_pass(self):
+        roles = self.roles()
+        self.assertTrue(DEP_INFO_ROLES <= roles, roles)
+        for role in sorted(roles):
+            with self.subTest(role=role):
+                steps = plan_steps(["all", "--scope", "all", "--profile", "both"], DF_VERIFY_ROLE=role)
+                checks = [step for step in steps if is_dep_info_check(step)]
+                if role not in DEP_INFO_ROLES:
+                    self.assertEqual(checks, [])
+                    continue
+                self.assertEqual(len(checks), 1, [step["gate_path"] for step in steps])
+                (step,) = checks
+                self.assertEqual((step["kind"], step["phase"]), ("tool", "postflight"))
+                self.assertTrue(step["render"].startswith(LD_SCRUB), step["render"])
+                self.assertTrue(step["render"].endswith(DEP_INFO_RENDER_TAIL), step["render"])
+                debug = [later["index"] for later in steps if later["phase"] == "debug_nextest"]
+                self.assertEqual(len(debug), 1, debug)
+                self.assertEqual(step["index"], debug[0] + 1)
+
+    def test_a_release_only_merge_plans_no_dep_info_check(self):
+        steps = plan_steps(["all", "--scope", "all", "--profile", "release"], DF_VERIFY_ROLE="merge")
+        self.assertFalse(any(is_dep_info_check(step) for step in steps))
 
     def staged_plan(self, path: str) -> list[dict]:
         scratch = tempfile.TemporaryDirectory(prefix="harness-layout-index-")
@@ -1117,16 +1152,18 @@ class TestPlannerSeams(unittest.TestCase):
         self.assertFalse(any(is_registration(step) for step in steps))
         self.assertIsNone(first_index(steps, runs_script(DEPS_PREFLIGHT)))
 
-    def test_the_engine_requires_the_full_gate(self):
-        result = subprocess.run(
-            ["bash", "scripts/verify-pipeline-guard.sh", "requires-full-gate", ENGINE_PATH],
-            cwd=REPO_ROOT,
-            env=planner_env(),
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+    def test_the_engine_and_the_lexer_module_require_the_full_gate(self):
+        for path in (ENGINE_PATH, LEXER_PATH):
+            with self.subTest(path=path):
+                result = subprocess.run(
+                    ["bash", "scripts/verify-pipeline-guard.sh", "requires-full-gate", path],
+                    cwd=REPO_ROOT,
+                    env=planner_env(),
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
 
 if __name__ == "__main__":
