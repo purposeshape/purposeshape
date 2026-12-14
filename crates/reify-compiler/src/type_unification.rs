@@ -171,9 +171,11 @@ pub(crate) fn unify(
         // is itself a bare `TypeParam` (an ERASED/unknown type). An erased
         // binding is provisional: a bare `TypeParam` arg carries no concrete
         // information (it arises inside generic fn bodies, or leaks out of
-        // composing generics over a headless-`Enum` builtin — the
-        // `or_else(parse_length_r(x), parse_length_r(y))` chain in task #4038 δ,
-        // whose erased-arg result is `Applied{"Result", [T, E]}`). Binding a
+        // composing generics over a headless-`Enum` builtin — as the
+        // `or_else(parse_length_r(x), parse_length_r(y))` chain of task #4038 δ
+        // did, with erased-arg result `Applied{"Result", [T, E]}`, while
+        // parse_length_r was registered headless, until #8021 registered it as
+        // `Result<Length, String>`). Binding a
         // param to such an erased arg must not later HARD-conflict with the
         // real concrete arg for the same param: concrete information wins, the
         // erased side yields. Two differing CONCRETE bindings (a genuine

@@ -109,8 +109,10 @@ fn unify_concrete_vs_headed_concrete_still_conflicts() {
     // Boundary lock (reviewer_comprehensive #1, task #4038 δ amendment):
     // the erased-vs-concrete relaxation above is scoped to a bare
     // `TypeParam` leaf ONLY. A HEADED type that merely carries a nested
-    // type-param — e.g. the leaky `Applied{"Result",[A,B]}` produced by a
-    // chained `or_else(parse_length_r(x), parse_length_r(y))` — is NOT a
+    // type-param — e.g. the leaky `Applied{"Result",[A,B]}` that a chained
+    // `or_else(parse_length_r(x), parse_length_r(y))` produced while
+    // parse_length_r was registered headless, until #8021 registered it as
+    // `Result<Length, String>`; built by hand below — is NOT a
     // bare `TypeParam` at its own head, so binding it against an existing
     // CONCRETE binding for a different type must still hard-conflict.
     // Without this guard a genuinely-wrong program (e.g. passing a
