@@ -5,6 +5,10 @@
 //! its kernel and its control, drives the kernel on the test thread (so the
 //! per-thread pass counter and parallelism mode apply to it), and asserts no
 //! timing.
+//!
+//! A mid-Build cancel is made deterministic by `execute_with_history_probed`:
+//! its port counts the Build's cancel polls and cancels the control at a
+//! chosen one, so the latch flips at a known point inside the Build.
 
 #![cfg(feature = "test-fixtures")]
 
@@ -15,7 +19,7 @@ use reify_ir::{
     OpControl, Value,
 };
 use reify_kernel_occt::{
-    BooleanParallelism, OcctKernel, boolean_pass_count, reset_boolean_pass_count,
+    BooleanParallelism, BreakProbe, OcctKernel, boolean_pass_count, reset_boolean_pass_count,
     with_boolean_parallelism,
 };
 
@@ -171,5 +175,120 @@ fn controlled_pattern_op_is_refused_when_cancelled() {
             "a cancelled control must refuse the pattern fuse as Cancelled, got {outcome:?}"
         );
         assert_eq!(boolean_pass_count(), 0, "a refused pattern must run no fuse");
+    });
+}
+
+/// The Difference's polls with nothing cancelled, and its volume, on a fresh kernel.
+fn observed_polls_and_volume() -> (u64, f64) {
+    let mut kernel = OcctKernel::new();
+    let difference = perforation(&mut kernel);
+    let (outcome, polls) =
+        kernel.execute_with_history_probed(&difference, &OpControl::new(), BreakProbe::Observe);
+    let (shape, _) = outcome.expect("a Difference that is only observed must complete");
+    (polls, volume(&kernel, &shape))
+}
+
+#[test]
+fn mid_build_cancel_returns_cancelled_and_the_kernel_stays_healthy() {
+    serially(|| {
+        let (polls, uncontrolled_volume) = observed_polls_and_volume();
+        assert!(
+            polls >= 4,
+            "the Build must poll for a break often enough to cancel inside it, polled {polls}"
+        );
+
+        let mut kernel = OcctKernel::new();
+        let difference = perforation(&mut kernel);
+        let control = OpControl::new();
+        reset_boolean_pass_count();
+
+        let (outcome, _) = kernel.execute_with_history_probed(
+            &difference,
+            &control,
+            BreakProbe::CancelAfterPolls(polls / 2),
+        );
+
+        assert!(
+            matches!(outcome, Err(GeometryError::Cancelled)),
+            "a cancel mid-Build must answer Cancelled, got {outcome:?}"
+        );
+        assert!(control.is_cancelled());
+        assert_eq!(boolean_pass_count(), 0, "a cancelled Build completes no pass");
+
+        let (after, _) = kernel
+            .execute_with_history(&difference)
+            .expect("the kernel must stay healthy after a cancel");
+        assert_eq!(volume(&kernel, &after), uncontrolled_volume);
+    });
+}
+
+#[test]
+fn mid_build_cancel_is_cancelled_in_parallel_mode() {
+    with_boolean_parallelism(BooleanParallelism::Parallel, || {
+        let mut kernel = OcctKernel::new();
+        let difference = perforation(&mut kernel);
+        let control = OpControl::new();
+
+        let (outcome, _) = kernel.execute_with_history_probed(
+            &difference,
+            &control,
+            BreakProbe::CancelAfterPolls(1),
+        );
+
+        assert!(
+            matches!(outcome, Err(GeometryError::Cancelled)),
+            "a parallel Build cancelled at its first poll must answer Cancelled, never a \
+             solid, got {outcome:?}"
+        );
+        kernel
+            .execute_with_history(&difference)
+            .expect("the kernel must stay healthy after a parallel cancel");
+    });
+}
+
+#[test]
+fn pattern_build_cancels_mid_fuse() {
+    serially(|| {
+        let mut kernel = OcctKernel::new();
+        let first_hole = corner_hole(&mut kernel);
+
+        let (outcome, _) = kernel.execute_with_history_probed(
+            &hole_grid_op(first_hole),
+            &OpControl::new(),
+            BreakProbe::CancelAfterPolls(1),
+        );
+
+        assert!(
+            matches!(outcome, Err(GeometryError::Cancelled)),
+            "a pattern fuse cancelled at its first poll must answer Cancelled, got {outcome:?}"
+        );
+    });
+}
+
+#[test]
+fn no_publication_after_a_cancelled_return() {
+    serially(|| {
+        let (polls, _) = observed_polls_and_volume();
+        let mut kernel = OcctKernel::new();
+        let difference = perforation(&mut kernel);
+        let control = OpControl::new();
+
+        let (outcome, _) = kernel.execute_with_history_probed(
+            &difference,
+            &control,
+            BreakProbe::CancelAfterPolls(polls / 2),
+        );
+        assert!(matches!(outcome, Err(GeometryError::Cancelled)));
+        let sequence_at_return = control.progress.latest().map(|(sequence, _)| sequence);
+
+        kernel
+            .execute_with_history(&difference)
+            .expect("an unrelated uncontrolled op must complete");
+
+        assert_eq!(
+            control.progress.latest().map(|(sequence, _)| sequence),
+            sequence_at_return,
+            "nothing may publish into a cancelled op's cell after it returned"
+        );
     });
 }
