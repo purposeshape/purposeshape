@@ -3419,26 +3419,11 @@ std::unique_ptr<OcctShape> make_offset_curve_on_surface(
 // above (INV-AD-4; #6184; that block is scoped to the rotation/revolution
 // entry points, so draft cites it rather than being covered by it).
 std::unique_ptr<OcctShape> draft_shape(const OcctShape& shape, double angle_rad,
-    const OcctShape& plane_shape) {
+    double ox, double oy, double oz,
+    double nx, double ny, double nz) {
     return wrap_occt_call("draft_shape", [&]() {
-        // Extract the neutral plane from plane_shape's first face
-        gp_Dir pull_dir;
-        gp_Pln neutral_plane;
-        {
-            TopExp_Explorer face_ex(plane_shape.shape, TopAbs_FACE);
-            if (!face_ex.More()) {
-                throw std::runtime_error("draft_shape: plane_shape has no faces");
-            }
-            TopoDS_Face plane_face = TopoDS::Face(face_ex.Current());
-            Handle(Geom_Surface) surface = BRep_Tool::Surface(plane_face);
-            Handle(Geom_Plane) geom_plane = Handle(Geom_Plane)::DownCast(surface);
-            if (geom_plane.IsNull()) {
-                throw std::runtime_error(
-                    "draft_shape: plane_shape does not contain a planar face");
-            }
-            neutral_plane = geom_plane->Pln();
-            pull_dir = neutral_plane.Axis().Direction();
-        }
+        gp_Dir pull_dir(nx, ny, nz);
+        gp_Pln neutral_plane(gp_Pnt(ox, oy, oz), pull_dir);
 
         BRepOffsetAPI_DraftAngle drafter(shape.shape);
 
@@ -3464,11 +3449,10 @@ std::unique_ptr<OcctShape> draft_shape(const OcctShape& shape, double angle_rad,
 
 /// Apply `BRepOffsetAPI_DraftAngle` to a CURATED subset of faces identified
 /// by 0-based canonical-order indices (matching the `get_faces` / TopExp
-/// `MapShapes(TopAbs_FACE)` order). Mirrors `draft_shape`'s neutral-plane
-/// and pull-dir extraction from `plane_shape`'s first planar face, then
-/// uses the same per-face `AddDone / Remove` skip pattern for only the
-/// selected faces. Throws on empty `face_indices` (defense-in-depth) and
-/// on any out-of-range index.
+/// `MapShapes(TopAbs_FACE)` order). Uses `draft_shape`'s neutral plane and
+/// pull direction (the plane normal), then the same per-face
+/// `AddDone / Remove` skip pattern for only the selected faces. Throws on
+/// empty `face_indices` (defense-in-depth) and on any out-of-range index.
 ///
 /// The all-faces path uses `draft_shape`; this function requires
 /// `face_indices` to be non-empty.
@@ -3477,7 +3461,9 @@ std::unique_ptr<OcctShape> draft_shape(const OcctShape& shape, double angle_rad,
 /// `BRepOffsetAPI_DraftAngle::Add`, exactly as in `draft_shape` — see the
 /// ANGULAR UNIT CONTRACT on `rotate_shape` above (INV-AD-4; #6184).
 std::unique_ptr<OcctShape> draft_faces_shape(const OcctShape& shape, double angle_rad,
-    const OcctShape& plane_shape, const rust::Vec<uint32_t>& face_indices) {
+    double ox, double oy, double oz,
+    double nx, double ny, double nz,
+    const rust::Vec<uint32_t>& face_indices) {
     return wrap_occt_call("draft_faces_shape", [&]() {
         if (face_indices.size() == 0) {
             throw std::runtime_error(
@@ -3485,25 +3471,8 @@ std::unique_ptr<OcctShape> draft_faces_shape(const OcctShape& shape, double angl
                 "(the all-faces path uses draft_shape)");
         }
 
-        // Extract the neutral plane and pull direction from plane_shape's
-        // first planar face — identical to draft_shape.
-        gp_Dir pull_dir;
-        gp_Pln neutral_plane;
-        {
-            TopExp_Explorer face_ex(plane_shape.shape, TopAbs_FACE);
-            if (!face_ex.More()) {
-                throw std::runtime_error("draft_faces_shape: plane_shape has no faces");
-            }
-            TopoDS_Face plane_face = TopoDS::Face(face_ex.Current());
-            Handle(Geom_Surface) surface = BRep_Tool::Surface(plane_face);
-            Handle(Geom_Plane) geom_plane = Handle(Geom_Plane)::DownCast(surface);
-            if (geom_plane.IsNull()) {
-                throw std::runtime_error(
-                    "draft_faces_shape: plane_shape does not contain a planar face");
-            }
-            neutral_plane = geom_plane->Pln();
-            pull_dir = neutral_plane.Axis().Direction();
-        }
+        gp_Dir pull_dir(nx, ny, nz);
+        gp_Pln neutral_plane(gp_Pnt(ox, oy, oz), pull_dir);
 
         // Build the canonical 1-based face map. TopExp::MapShapes is
         // deterministic for a given shape, matching the order that

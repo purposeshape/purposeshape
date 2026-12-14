@@ -900,7 +900,9 @@ impl OcctKernel {
     }
 
     /// Apply `BRepOffsetAPI_DraftAngle` to a curated subset of faces of
-    /// `target` at `angle_rad` radians, using `plane` as the neutral plane.
+    /// `target` at `angle_rad` radians, about the neutral plane through
+    /// `plane_origin` with unit normal `plane_normal` (also the pull
+    /// direction), as in [`reify_ir::GeometryOp::Draft`].
     ///
     /// `faces` must be non-empty (defense-in-depth; the all-faces path is
     /// the `GeometryOp::Draft { faces: vec![], .. }` execute arm which calls
@@ -914,10 +916,18 @@ impl OcctKernel {
         &mut self,
         target: GeometryHandleId,
         angle_rad: f64,
-        plane: GeometryHandleId,
+        plane_origin: [f64; 3],
+        plane_normal: [f64; 3],
         faces: &[GeometryHandleId],
     ) -> Result<GeometryHandle, GeometryError> {
-        execute::draft_faces(&mut self.store, target, angle_rad, plane, faces)
+        execute::draft_faces(
+            &mut self.store,
+            target,
+            angle_rad,
+            plane_origin,
+            plane_normal,
+            faces,
+        )
     }
 
     /// Apply `BRepOffsetAPI_MakeThickSolid` to the curated face subset
