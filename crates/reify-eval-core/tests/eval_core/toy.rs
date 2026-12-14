@@ -1745,6 +1745,26 @@ impl Filed {
     pub fn of(&self, kind: KindId) -> u64 {
         self.by_kind.get(&kind).copied().unwrap_or(0)
     }
+
+    /// These results and `more`, kind by kind.
+    pub fn and(&self, more: &Filed) -> Filed {
+        let mut by_kind = self.by_kind.clone();
+        for (kind, count) in &more.by_kind {
+            *by_kind.entry(*kind).or_default() += count;
+        }
+        Filed { by_kind }
+    }
+
+    /// What `before` held of each kind that these results no longer do.
+    pub fn gone_since(&self, before: &Filed) -> Filed {
+        let gone = before.by_kind.iter().map(|(kind, count)| {
+            let gone = count.saturating_sub(self.of(*kind));
+            (*kind, gone)
+        });
+        Filed {
+            by_kind: gone.filter(|(_, gone)| *gone > 0).collect(),
+        }
+    }
 }
 
 /// A copy of `core`'s store to build another core on: every result but

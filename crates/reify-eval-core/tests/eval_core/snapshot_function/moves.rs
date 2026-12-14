@@ -29,6 +29,8 @@ pub enum Move {
     },
     /// The host drops its value of a snapshot.
     Forget { snapshot: SnapshotNo },
+    /// `core.trim`.
+    Trim,
 }
 
 /// The snapshot an `Open` is on: one the host holds, or the one an edit of
@@ -115,6 +117,7 @@ fn step_in_words(family: &Family, made: &mut Made, opened: &mut usize, step: Ste
             format!("replace the demand of {request} with {asked}")
         }
         Step::Move(Move::Forget { snapshot }) => format!("drop the host's value of {snapshot}"),
+        Step::Move(Move::Trim) => String::from("trim the store"),
         Step::Probe(snapshot) => {
             format!("open {} for every compared path on {snapshot}", open())
         }
@@ -142,6 +145,8 @@ pub struct Alphabet {
     pub ends_what_a_budget_ended: bool,
     pub replace: bool,
     pub forget: bool,
+    /// Whether the host may trim the store (leaf ρ).
+    pub trim: bool,
     /// The most requests live at once.
     pub most_live: usize,
     /// The most snapshots a session makes, the initial one among them.
@@ -185,6 +190,7 @@ impl Alphabet {
             ends_what_a_budget_ended: false,
             replace: false,
             forget: false,
+            trim: false,
             most_live: 3,
             most_snapshots: 4,
         }

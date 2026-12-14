@@ -45,6 +45,8 @@ pub enum Count {
     PausedConfirmationResumed,
     /// Requests opened on inputs that had an index earlier and have none.
     IndexMadeAgain,
+    /// A `Trim` that removed a result from the store (leaf ρ).
+    Trimmed,
     /// Edits onto a snapshot that has an index, which inherits nothing.
     EditOntoIndexedSnapshot,
     BudgetEndBesideLiveRequest,
@@ -133,7 +135,7 @@ pub enum Count {
 }
 
 impl Count {
-    pub const ALL: [Count; 41] = [
+    pub const ALL: [Count; 42] = [
         Count::Sessions,
         Count::Moves,
         Count::AnswersCompared,
@@ -145,6 +147,7 @@ impl Count {
         Count::EndThatMattered,
         Count::PausedConfirmationResumed,
         Count::IndexMadeAgain,
+        Count::Trimmed,
         Count::EditOntoIndexedSnapshot,
         Count::BudgetEndBesideLiveRequest,
         Count::BudgetEndInsideEvaluate,
@@ -192,6 +195,7 @@ impl fmt::Display for Count {
             Count::EndThatMattered => "an end that mattered",
             Count::PausedConfirmationResumed => "a paused confirmation resumed",
             Count::IndexMadeAgain => "an index dropped and made again",
+            Count::Trimmed => "a trim that removed a result",
             Count::EditOntoIndexedSnapshot => "an edit onto a snapshot that has an index",
             Count::BudgetEndBesideLiveRequest => "a budget end beside a live request",
             Count::BudgetEndInsideEvaluate => "a budget end inside evaluate",
@@ -573,6 +577,9 @@ impl Census {
         if let Step::Move(Move::End { request }) = played.step {
             counting.ended_by_host(request);
         }
+        let trimmed = played.after.trimmed > played.before.trimmed;
+        let trim = matches!(played.step, Step::Move(Move::Trim));
+        counting.reached.add_if(Count::Trimmed, trim && trimmed);
         counting.ends_answered();
     }
 }
