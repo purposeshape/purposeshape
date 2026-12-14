@@ -6,6 +6,7 @@ use tower_lsp::lsp_types::{Hover, HoverContents, MarkupContent, MarkupKind, Posi
 
 use crate::analysis::{AnalysisContext, format_value};
 use crate::convert::{find_word_at_offset, position_to_offset};
+use crate::decl_oracle::decl_name_and_span;
 
 /// Compute hover information for the symbol at the given position.
 ///
@@ -26,6 +27,12 @@ pub fn compute_hover(source: &str, uri: &Url, position: Position) -> Option<Hove
 /// Word/offset resolution runs here because it depends only on `source` and
 /// `position`.
 ///
+/// Each symbol class has its own `hover_*` function, tried in a fixed order;
+/// the first that answers renders the hover. The order is the precedence
+/// between classes that share a spelling: a member of the enclosing
+/// declaration wins over a top-level name, and a structure or occurrence wins
+/// over any other declaration of the same name.
+///
 /// Returns `None` if there is nothing to show at the given position.
 pub fn compute_hover_in_context(
     ctx: &AnalysisContext,
@@ -34,214 +41,266 @@ pub fn compute_hover_in_context(
 ) -> Option<Hover> {
     let offset = position_to_offset(source, position);
     let (word_start, word) = find_word_at_offset(source, offset)?;
-
-    // Determine the enclosing structure so member lookup is scoped correctly
     let enclosing = ctx.enclosing_decl_name_at(offset);
 
-    // Try member lookup first.
-    //
-    // Unlike goto_def.rs, which falls back to an unscoped lookup
-    // (`find_member_decl(word, None)`) when the scoped search misses — as a
-    // navigation convenience — hover intentionally stays scoped. Cross-structure
-    // member references are not valid in the Reify language, so showing
-    // type/value info from a foreign structure's member would be misleading.
-    // If scoped lookup returns None, we fall through to structure names,
-    // fn/trait/enum names, and keywords — which is the correct behavior.
-    //
-    // See test: hover_no_fallback_to_other_structure_member
-    if let Some(info) = ctx.find_member_decl(word, enclosing) {
-        let kind_str = match info.kind {
-            reify_compiler::ValueCellKind::Param => "param",
-            reify_compiler::ValueCellKind::Let => "let",
-            reify_compiler::ValueCellKind::Auto { free: true } => "auto(free)",
-            reify_compiler::ValueCellKind::Auto { free: false } => "auto",
-        };
-        let type_str = info.cell_type.to_string();
+    hover_member(ctx, word, enclosing)
+        .or_else(|| hover_match_arm_cluster(ctx, word, enclosing))
+        .or_else(|| hover_entity(ctx, word))
+        .or_else(|| hover_declaration_name(ctx, word))
+        .or_else(|| hover_relation_builtin(ctx, word, enclosing))
+        .or_else(|| hover_keyword(&ctx.parsed, word, word_start))
+        .map(make_hover_markdown)
+}
 
-        // Try to get the evaluated value using the member's owning declaration
-        let value_str = ctx
-            .get_value(info.decl_name, word)
-            .map(|v| format!(" = {}", format_value(v)));
+/// A member (param, let or auto) of the declaration enclosing the cursor,
+/// with its evaluated value, doc comment and undef cause line.
+///
+/// Intentionally scoped to `enclosing`. goto_def.rs falls back to an unscoped
+/// lookup when the scoped search misses, as a navigation convenience, but
+/// cross-structure member references are not valid in Reify, so a foreign
+/// structure's type and value would mislead here. A scoped miss falls through
+/// to the later classes. See test `hover_no_fallback_to_other_structure_member`.
+///
+/// The undef cause line (PRD ζ §4.4 / invariants S3/S4) appears only for an
+/// undef cell, including a propagated-undef let, which traces to its root
+/// causes; a determined cell has an empty trace and gets none.
+fn hover_member(ctx: &AnalysisContext, word: &str, enclosing: Option<&str>) -> Option<String> {
+    let info = ctx.find_member_decl(word, enclosing)?;
+    let kind_str = match info.kind {
+        reify_compiler::ValueCellKind::Param => "param",
+        reify_compiler::ValueCellKind::Let => "let",
+        reify_compiler::ValueCellKind::Auto { free: true } => "auto(free)",
+        reify_compiler::ValueCellKind::Auto { free: false } => "auto",
+    };
+    let type_str = info.cell_type.to_string();
+    let value_str = ctx
+        .get_value(info.decl_name, word)
+        .map(|v| format!(" = {}", format_value(v)))
+        .unwrap_or_default();
 
-        let mut md = format!(
-            "```reify\n{kind_str} {word}: {type_str}{}\n```",
-            value_str.unwrap_or_default()
-        );
-        if let Some(doc) = info.doc {
-            md.push_str("\n\n");
-            md.push_str(doc);
-        }
-
-        // Append the undef cause line when present (PRD ζ §4.4 / invariants S3/S4).
-        // `undef_cause_line` returns None for determined cells (empty trace), Some
-        // for undef cells — including propagated-undef lets (traces to root causes).
-        if let Some(cause_line) = ctx.undef_cause_line(info.decl_name, word) {
-            md.push_str("\n\n");
-            md.push_str(&cause_line);
-        }
-
-        return Some(make_hover_markdown(md));
+    let mut md = signature_block(&format!("{kind_str} {word}: {type_str}{value_str}"));
+    if let Some(doc) = info.doc {
+        push_section(&mut md, doc);
     }
-
-    // Try match-arm cluster member lookup (task #3567).
-    //
-    // Cluster subs live in `sub_components`, not `value_cells`/`guarded_groups`,
-    // so `find_member_decl` always misses them and returns None above.  This
-    // fallback synthesises the union type from the cluster's arm_types and
-    // renders it so the user sees `Union<HexHead | SocketHead>` on hover.
-    // Intentionally scoped: only the `enclosing` template is searched (same
-    // scoping contract as the `find_member_decl` call above).
-    if let Some(union_ty) = ctx.find_match_arm_group_union(word, enclosing) {
-        let type_str = union_ty.to_string();
-        let md = format!("```reify\nsub {word}: {type_str}\n```\n\nmatch-arm cluster");
-        return Some(make_hover_markdown(md));
+    if let Some(cause_line) = ctx.undef_cause_line(info.decl_name, word) {
+        push_section(&mut md, &cause_line);
     }
+    Some(md)
+}
 
-    // Try structure/occurrence name
-    for entity in ctx.entity_names() {
-        if entity.name == word {
-            let mut md = format!(
-                "```reify\n{kind} {name}\n```\n\n{params} params, {lets} lets, {constraints} constraints",
-                kind = entity.kind,
-                name = entity.name,
-                params = entity.params,
-                lets = entity.lets,
-                constraints = entity.constraints,
-            );
-            if let Some(doc) = ctx.find_entity_doc(entity.name) {
-                md.push_str("\n\n");
-                md.push_str(doc);
-            }
-            return Some(make_hover_markdown(md));
-        }
+/// A match-arm cluster member (task #3567), rendered with the union of its
+/// arm types, e.g. `Union<HexHead | SocketHead>`.
+///
+/// Cluster subs live in `sub_components`, not `value_cells`/`guarded_groups`,
+/// so [`hover_member`] always misses them. Scoped to `enclosing` under the
+/// same contract as [`hover_member`].
+fn hover_match_arm_cluster(
+    ctx: &AnalysisContext,
+    word: &str,
+    enclosing: Option<&str>,
+) -> Option<String> {
+    let union_ty = ctx.find_match_arm_group_union(word, enclosing)?;
+    let mut md = signature_block(&format!("sub {word}: {union_ty}"));
+    push_section(&mut md, "match-arm cluster");
+    Some(md)
+}
+
+/// A structure or occurrence name: its kind, member counts and doc comment.
+fn hover_entity(ctx: &AnalysisContext, word: &str) -> Option<String> {
+    let entity = ctx
+        .entity_names()
+        .into_iter()
+        .find(|entity| entity.name == word)?;
+    let mut md = signature_block(&format!("{} {}", entity.kind, entity.name));
+    push_section(
+        &mut md,
+        &format!(
+            "{} params, {} lets, {} constraints",
+            entity.params, entity.lets, entity.constraints
+        ),
+    );
+    if let Some(doc) = ctx.find_entity_doc(entity.name) {
+        push_section(&mut md, doc);
     }
+    Some(md)
+}
 
-    // Try fn/trait/enum names
-    for decl in &ctx.parsed.declarations {
-        match decl {
-            reify_ast::Declaration::Function(f) if f.name == word => {
-                let params_str: Vec<String> = f
-                    .params
-                    .iter()
-                    .map(|p| format!("{}: {}", p.name, p.type_expr))
-                    .collect();
-                let ret = f
-                    .return_type
-                    .as_ref()
-                    .map(|t| format!(" -> {}", t))
-                    .unwrap_or_default();
-                let mut md = format!(
-                    "```reify\nfn {}({}){}\n```",
-                    f.name,
-                    params_str.join(", "),
-                    ret
-                );
-                if let Some(doc) = ctx.find_entity_doc(word) {
-                    md.push_str("\n\n");
-                    md.push_str(doc);
-                }
-                return Some(make_hover_markdown(md));
-            }
-            reify_ast::Declaration::Trait(t) if t.name == word => {
-                let mut md = format!("```reify\ntrait {}\n```", t.name);
-                if !t.refinements.is_empty() {
-                    md = format!(
-                        "```reify\ntrait {} : {}\n```",
-                        t.name,
-                        t.refinements
-                            .iter()
-                            .map(|r| r.name.as_str())
-                            .collect::<Vec<_>>()
-                            .join(" + ")
-                    );
-                }
-                if let Some(doc) = ctx.find_entity_doc(word) {
-                    md.push_str("\n\n");
-                    md.push_str(doc);
-                }
-                return Some(make_hover_markdown(md));
-            }
-            reify_ast::Declaration::Enum(e) if e.name == word => {
-                let mut md = format!("```reify\nenum {}\n```", e.name);
-                md.push_str(&format!("\n\n{} variants", e.variants.len()));
-                if let Some(doc) = ctx.find_entity_doc(word) {
-                    md.push_str("\n\n");
-                    md.push_str(doc);
-                }
-                return Some(make_hover_markdown(md));
-            }
-            reify_ast::Declaration::TypeAlias(t) if t.name == word => {
-                let mut md = format!("```reify\n{}\n```", format_type_alias_signature(t));
-                // Surface the compiler's resolved type additively, but only when it
-                // adds information. `resolved_type` is `None` for entity-named aliases
-                // (`type F = Fit`, #6259) and for parameterized aliases — expected, not
-                // exceptional — and its Display coincides with the source spelling for
-                // aliases like `type Nickname = Bool`, where the line would be noise.
-                if let Some(resolved) = ctx
-                    .find_type_alias(&t.name)
-                    .and_then(|a| a.resolved_type.as_ref())
-                {
-                    let resolved_str = resolved.to_string();
-                    if resolved_str != t.type_expr.to_string() {
-                        md.push_str(&format!("\n\nresolves to `{resolved_str}`"));
-                    }
-                }
-                if let Some(doc) = ctx.find_entity_doc(word) {
-                    md.push_str("\n\n");
-                    md.push_str(doc);
-                }
-                return Some(make_hover_markdown(md));
-            }
-            reify_ast::Declaration::Unit(u) if u.name == word => {
-                let mut md = format!("```reify\n{}\n```", format_unit_signature(u));
-                // Surface the compiler's SI conversion additively, but only when it
-                // adds information. The signature line is identical for
-                // `unit hoopm : Length` and `unit hoopm : Length = 0.001`, so a
-                // non-unity factor or any offset is information the signature does
-                // not carry; a factor of exactly 1 with no offset is not, and the
-                // line would be noise. Same rule as the TypeAlias arm's
-                // resolves-to line above. `find_unit` returning None is expected
-                // for a prelude-duplicate name -- the signature still renders.
-                if let Some(unit) = ctx.find_unit(&u.name)
-                    && let Some(line) = format_si_conversion(unit)
-                {
-                    md.push_str(&format!("\n\n{line}"));
-                }
-                return Some(make_hover_markdown(md));
-            }
-            _ => {}
-        }
+/// The name of a top-level declaration, rendered by the first declaration of
+/// that name that [`render_declaration`] renders.
+///
+/// Which name a declaration declares comes from
+/// [`crate::decl_oracle::decl_name_and_span`], the crate's one answer to it.
+fn hover_declaration_name(ctx: &AnalysisContext, word: &str) -> Option<String> {
+    ctx.parsed
+        .declarations
+        .iter()
+        .filter(|decl| decl_name_and_span(decl).is_some_and(|(name, _)| name == word))
+        .find_map(|decl| render_declaration(ctx, decl))
+}
+
+/// The hover for a declaration's name, or `None` for a kind hover does not
+/// render.
+///
+/// Exhaustive with no `_` arm, so a new [`Declaration`] variant fails to
+/// compile here until it is given a renderer or named as unrendered.
+fn render_declaration(ctx: &AnalysisContext, decl: &Declaration) -> Option<String> {
+    match decl {
+        Declaration::Structure(s) => hover_entity(ctx, &s.name),
+        Declaration::Occurrence(o) => hover_entity(ctx, &o.name),
+        Declaration::Function(f) => Some(render_fn(f)),
+        Declaration::Trait(t) => Some(render_trait(t)),
+        Declaration::Enum(e) => Some(render_enum(e)),
+        Declaration::TypeAlias(t) => Some(render_type_alias(ctx, t)),
+        Declaration::Unit(u) => Some(render_unit(ctx, u)),
+        Declaration::Field(_)
+        | Declaration::Purpose(_)
+        | Declaration::Constraint(_)
+        | Declaration::Joint(_) => None,
+        // They declare no name of their own (see `decl_name_and_span`).
+        Declaration::Import(_) | Declaration::Module(_) | Declaration::Default(_) => None,
     }
+}
 
-    // Try relation builtin (geometric-relations γ, task 4383): surface the ΔDOF
-    // contract. A relation call (`offset(pa, pb, 5mm)`, `concentric(a, b)`) is
-    // not a member, structure, user fn, or keyword, so it reaches this branch.
-    // The gate admits both the pure relation names AND the arity-gated shared
-    // verbs `angle`/`distance`, whose arity-3 DRIVE forms (`distance(a, b, δ)` /
-    // `angle(a, b, θ)`) are relations too. The arg-aware `relation_contract`
-    // returns `None` for the arity-2 DERIVE forms, so those fall through to the
-    // query hover below — keeping the gate and the contract function in agreement
-    // about what counts as a relation. Scoped to the enclosing declaration so the
-    // operand types come from the right call site.
-    if (reify_compiler::relation_signatures::is_relation_typed_fn(word)
-        || reify_compiler::relation_signatures::is_relation_shared_verb(word))
-        && let Some(contract) = ctx.relation_contract(word, enclosing)
+/// `fn name(p: T, …) -> R`, then the doc comment.
+fn render_fn(f: &reify_ast::FnDef) -> String {
+    let ret = f
+        .return_type
+        .as_ref()
+        .map(|t| format!(" -> {t}"))
+        .unwrap_or_default();
+    let mut md = signature_block(&format!(
+        "fn {}({}){ret}",
+        f.name,
+        format_fn_params(&f.params)
+    ));
+    if let Some(doc) = &f.doc {
+        push_section(&mut md, doc);
+    }
+    md
+}
+
+/// `trait Name`, or `trait Name : A + B` when it refines other traits, then
+/// the doc comment.
+fn render_trait(t: &reify_ast::TraitDecl) -> String {
+    let refinements = if t.refinements.is_empty() {
+        String::new()
+    } else {
+        let names: Vec<&str> = t.refinements.iter().map(|r| r.name.as_str()).collect();
+        format!(" : {}", names.join(" + "))
+    };
+    let mut md = signature_block(&format!("trait {}{refinements}", t.name));
+    if let Some(doc) = &t.doc {
+        push_section(&mut md, doc);
+    }
+    md
+}
+
+/// `enum Name`, its variant count, then the doc comment.
+fn render_enum(e: &reify_ast::EnumDecl) -> String {
+    let mut md = signature_block(&format!("enum {}", e.name));
+    push_section(&mut md, &format!("{} variants", e.variants.len()));
+    if let Some(doc) = &e.doc {
+        push_section(&mut md, doc);
+    }
+    md
+}
+
+/// The alias signature, the compiler's resolved type, then the doc comment.
+///
+/// The resolved type is added only when it adds information. `resolved_type`
+/// is `None` for entity-named aliases (`type F = Fit`, #6259) and for
+/// parameterized aliases, which is expected, not exceptional; and its Display
+/// coincides with the source spelling for aliases like `type Nickname = Bool`,
+/// where the line would be noise.
+fn render_type_alias(ctx: &AnalysisContext, t: &reify_ast::TypeAliasDecl) -> String {
+    let mut md = signature_block(&format_type_alias_signature(t));
+    if let Some(resolved) = ctx
+        .find_type_alias(&t.name)
+        .and_then(|a| a.resolved_type.as_ref())
     {
-        let md = format!("```reify\n{contract}\n```");
-        return Some(make_hover_markdown(md));
+        let resolved_str = resolved.to_string();
+        if resolved_str != t.type_expr.to_string() {
+            push_section(&mut md, &format!("resolves to `{resolved_str}`"));
+        }
     }
+    if let Some(doc) = &t.doc {
+        push_section(&mut md, doc);
+    }
+    md
+}
 
-    // Try keyword. This arm runs last, so a contextual keyword's spelling alone
-    // is not enough: an identifier the lookups above do not resolve (a sub, a
-    // loop variable, a `.field` segment) lands here too.
-    if let Some(desc) = keyword_description(word)
-        && is_keyword_use(&ctx.parsed, word, word_start)
+/// The unit signature, then the compiler's SI conversion.
+///
+/// The conversion is added only when it adds information, the same rule as
+/// [`render_type_alias`]'s resolves-to line. The signature line is identical
+/// for `unit hoopm : Length` and `unit hoopm : Length = 0.001`, so a non-unity
+/// factor or any offset is information it does not carry; a factor of exactly
+/// 1 with no offset is not. `find_unit` returning `None` is expected for a
+/// prelude-duplicate name, and the signature still renders.
+fn render_unit(ctx: &AnalysisContext, u: &reify_ast::UnitDecl) -> String {
+    let mut md = signature_block(&format_unit_signature(u));
+    if let Some(unit) = ctx.find_unit(&u.name)
+        && let Some(line) = format_si_conversion(unit)
     {
-        let md = format!("**{word}** — {desc}");
-        return Some(make_hover_markdown(md));
+        push_section(&mut md, &line);
     }
+    md
+}
 
-    None
+/// A relation builtin call (geometric-relations γ, task 4383), rendered as its
+/// ΔDOF contract, e.g. `offset(Plane,Plane,Length) -> Relation removes 3`.
+///
+/// The gate admits both the pure relation names AND the arity-gated shared
+/// verbs `angle`/`distance`, whose arity-3 DRIVE forms (`distance(a, b, δ)` /
+/// `angle(a, b, θ)`) are relations too. The arg-aware `relation_contract`
+/// returns `None` for the arity-2 DERIVE forms, so those fall through to
+/// [`hover_keyword`], keeping the gate and the contract function in agreement
+/// about what counts as a relation. Scoped to `enclosing` so the operand types
+/// come from the right call site.
+fn hover_relation_builtin(
+    ctx: &AnalysisContext,
+    word: &str,
+    enclosing: Option<&str>,
+) -> Option<String> {
+    let is_relation_name = reify_compiler::relation_signatures::is_relation_typed_fn(word)
+        || reify_compiler::relation_signatures::is_relation_shared_verb(word);
+    if !is_relation_name {
+        return None;
+    }
+    let contract = ctx.relation_contract(word, enclosing)?;
+    Some(signature_block(&contract))
+}
+
+/// A keyword's description.
+///
+/// This class runs last, so a contextual keyword's spelling alone is not
+/// enough: an identifier the earlier classes do not resolve (a sub, a loop
+/// variable, a `.field` segment) lands here too, and [`is_keyword_use`]
+/// settles whether it is the keyword.
+fn hover_keyword(parsed: &ParsedModule, word: &str, word_start: usize) -> Option<String> {
+    let desc = keyword_description(word)?;
+    is_keyword_use(parsed, word, word_start).then(|| format!("**{word}** — {desc}"))
+}
+
+/// A hover's header: `signature` in a fenced `reify` code block.
+fn signature_block(signature: &str) -> String {
+    format!("```reify\n{signature}\n```")
+}
+
+/// Append `section` to a hover as its own paragraph.
+fn push_section(md: &mut String, section: &str) {
+    md.push_str("\n\n");
+    md.push_str(section);
+}
+
+/// Render a parameter list as `a: A, b: B`, each type in the author's own
+/// spelling.
+fn format_fn_params(params: &[reify_ast::FnParam]) -> String {
+    let entries: Vec<String> = params
+        .iter()
+        .map(|p| format!("{}: {}", p.name, p.type_expr))
+        .collect();
+    entries.join(", ")
 }
 
 /// Render a type-alias declaration's signature line, e.g. `type Speed = Length / Time`.

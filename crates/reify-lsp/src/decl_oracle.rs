@@ -1,7 +1,7 @@
 //! Syntax-only oracles over a parsed module's declarations: the module name a
 //! URI implies, the declaration and the member scope enclosing an offset, the
 //! name a declaration declares and where its name token sits. Read by
-//! analysis, goto-def, references and the document outline.
+//! analysis, goto-def, hover, references and the document outline.
 
 use reify_ast::{Declaration, MemberScope, ParsedModule, ScopeOrigin};
 use reify_core::SourceSpan;
@@ -97,7 +97,8 @@ fn span_contains(span: SourceSpan, offset: usize) -> bool {
 /// CONSUMERS — same-file go-to-definition (`goto_def::resolve_decl_name`, task
 /// 6388) and the document outline ([`crate::symbols::compute_document_symbols_from_parsed`],
 /// migrated onto this pair by #6972, which is what let that function drop its
-/// own wildcard). Both are READ-ONLY surfaces, where admitting a kind too
+/// own wildcard), and declaration-name hover (`hover::hover_declaration_name`,
+/// task 8773). All three are READ-ONLY surfaces, where admitting a kind too
 /// generously costs precision, not correctness.
 ///
 /// The deliberate NON-consumers are the two rename/references oracles,
