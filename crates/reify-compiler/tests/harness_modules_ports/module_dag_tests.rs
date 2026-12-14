@@ -5,9 +5,13 @@ use crate::common;
 use std::collections::BTreeSet;
 use std::fs;
 
+use reify_compiler::cfg::CfgSet;
 use reify_compiler::module_dag::{ModuleDag, ModuleResolver};
+use reify_compiler::program::compile_program;
 use reify_compiler::stdlib_loader;
-use reify_core::{DiagnosticCode, Severity};
+use reify_core::{Diagnostic, DiagnosticCode, Severity};
+use reify_ir::Satisfaction;
+use reify_test_support::mocks::MockConstraintChecker;
 
 // ── Step 19: Circular import detection ────────────────────────────
 
@@ -1728,20 +1732,50 @@ fn compile_project_ignores_an_on_disk_stdlib_directory() {
     }
 }
 
+/// The Project regime (`ModuleDag::new`, under `compile_project*`) and the
+/// Program regime (`compile_program`) each report an unknown std path as one
+/// coded [`DiagnosticCode::UnknownStdModule`] Error naming the dotted path.
 #[test]
 fn an_unknown_std_path_is_the_coded_unknown_std_module_error_in_every_regime() {
     let _tmp = tempfile::tempdir().unwrap();
     let dir = _tmp.path().to_path_buf();
-
     let resolver = ModuleResolver::new(&dir);
+
     let mut dag = ModuleDag::new();
-    let diags = dag
+    let project_diags = dag
         .compile_module("std.nonexistent", &resolver)
         .expect_err("the embedded stdlib has no std.nonexistent");
+    assert_eq!(
+        project_diags.len(),
+        1,
+        "Project regime: exactly one diagnostic, got {project_diags:#?}"
+    );
+    assert_one_unknown_std_module_error(&project_diags, "Project");
 
-    assert_eq!(diags.len(), 1, "exactly one diagnostic, got {diags:#?}");
-    let d = &diags[0];
-    assert_eq!(d.severity, Severity::Error);
-    assert_eq!(d.code, Some(DiagnosticCode::UnknownStdModule), "got {d:?}");
-    assert!(d.message.contains("std.nonexistent"), "got {d:?}");
+    let program = compile_program(
+        &dir.join("main.ri"),
+        "module main\nimport std.nonexistent\n",
+        &resolver,
+        &CfgSet::default(),
+        &MockConstraintChecker::new().with_default(Satisfaction::Indeterminate),
+    );
+    assert_one_unknown_std_module_error(&program.entry().diagnostics, "Program");
+}
+
+fn assert_one_unknown_std_module_error(diags: &[Diagnostic], regime: &str) {
+    let unknown: Vec<&Diagnostic> = diags
+        .iter()
+        .filter(|d| d.code == Some(DiagnosticCode::UnknownStdModule))
+        .collect();
+    assert_eq!(
+        unknown.len(),
+        1,
+        "{regime} regime: exactly one UnknownStdModule diagnostic, got {diags:#?}"
+    );
+    let d = unknown[0];
+    assert_eq!(d.severity, Severity::Error, "{regime} regime: got {d:?}");
+    assert!(
+        d.message.contains("std.nonexistent"),
+        "{regime} regime: got {d:?}"
+    );
 }
