@@ -5391,7 +5391,7 @@ pub enum DiagnosticCode {
     /// PRD-prose mnemonic: `E_ChainPortNotUnique` (severity convention:
     /// `E_*` → Error).
     ChainPortNotUnique,
-    /// Origin: `crates/reify-compiler/src/connect.rs::resolve_chain_endpoint`
+    /// Origin: `crates/reify-compiler/src/connect.rs::denotes_one_occurrence`
     /// (spec §6.2 "a chain element must denote exactly one occurrence").
     ///
     /// Canonical message: `"chain element '<name>' names a whole collection,
@@ -5406,6 +5406,21 @@ pub enum DiagnosticCode {
     /// PRD-prose mnemonic: `E_ChainElementNotAnOccurrence` (severity
     /// convention: `E_*` → Error).
     ChainElementNotAnOccurrence,
+    /// Origin: `crates/reify-compiler/src/connect.rs::check_connect_endpoints`
+    /// (a connect endpoint must denote one occurrence).
+    ///
+    /// Canonical message: `"connect endpoint '<name>' names a whole
+    /// collection, not one occurrence; connect its elements, e.g. 'forall v in
+    /// <sub>: connect v.<member> ...'"`.
+    ///
+    /// Distinct from `ChainElementNotAnOccurrence`: the same rule, but at the
+    /// `connect` entry point, where the endpoint dots a member onto the
+    /// collection (`vents.outlet`) and the remedy is a per-element `connect`.
+    /// The connect is refused, so no connection is compiled for it.
+    ///
+    /// PRD-prose mnemonic: `E_ConnectEndpointNotAnOccurrence` (severity
+    /// convention: `E_*` → Error).
+    ConnectEndpointNotAnOccurrence,
     /// Origin: `crates/reify-compiler/src/connect.rs::compile_frame_alignment`
     /// (introduced by #5419, DIC ε; INV-SF-4).
     ///

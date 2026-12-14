@@ -381,7 +381,7 @@ fn denotes_one_occurrence(
     let Some(ChainElementSub::Bare(sub)) = chain_element_sub(elem) else {
         return true;
     };
-    if is_own_port(ctx, sub) || !names_many_occurrences(ctx, sub) {
+    if !names_whole_collection(ctx, sub) {
         return true;
     }
     diagnostics.push(
@@ -501,6 +501,14 @@ fn names_many_occurrences(ctx: &ConnectContext, sub: &str) -> bool {
     ctx.scope.collection_sub_names.contains(sub) || ctx.scope.keyed_sub_keys.contains_key(sub)
 }
 
+/// Whether `name`, written bare in a `chain` element or as the root of a
+/// `connect` endpoint, denotes many occurrences rather than one: it names a
+/// collection or keyed sub and no own port, since own ports take precedence
+/// over a same-named sub.
+fn names_whole_collection(ctx: &ConnectContext, name: &str) -> bool {
+    !is_own_port(ctx, name) && names_many_occurrences(ctx, name)
+}
+
 /// The enclosing entity's own port declared as `name`.
 fn find_own_port<'c>(ctx: &'c ConnectContext, name: &str) -> Option<&'c CompiledPort> {
     ctx.ports.iter().find(|p| p.name == name)
@@ -522,13 +530,25 @@ fn own_compiled_port<'c>(ctx: &'c ConnectContext, endpoint: &Endpoint) -> Option
     }
 }
 
+/// What the endpoint checks concluded about one connect.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum EndpointCheck {
+    /// An endpoint denotes no single occurrence, so the connect is not
+    /// compiled: no connection, no `connect_compat_*` constraint.
+    Refused,
+    /// The connect is compiled, its `connect_compat_*` constraint carrying
+    /// this direction verdict.
+    Directions(bool),
+}
+
 /// The endpoint checks every connect gets, wherever it is compiled: each
-/// endpoint names something that exists, and the two declared directions suit
-/// the operator.
+/// endpoint denotes one occurrence, names something that exists, and the two
+/// declared directions suit the operator.
 ///
-/// Returns the direction verdict, which the `connect_compat_*` constraint
-/// carries. An endpoint whose declaration this compile cannot see passes (see
-/// `endpoint_direction`).
+/// A whole-collection endpoint refuses the connect before the other checks
+/// run, so the author gets the one precise remedy, as `chain_hops` does. An
+/// endpoint whose declaration this compile cannot see passes the direction
+/// check (see `endpoint_direction`).
 pub(crate) fn check_connect_endpoints(
     ctx: &ConnectContext,
     left: &Endpoint,
@@ -536,9 +556,52 @@ pub(crate) fn check_connect_endpoints(
     right: &Endpoint,
     span: SourceSpan,
     diagnostics: &mut Vec<Diagnostic>,
-) -> bool {
+) -> EndpointCheck {
+    if report_whole_collection_endpoints(ctx, left, right, span, diagnostics) {
+        return EndpointCheck::Refused;
+    }
     report_undefined_endpoints(ctx, left, right, span, diagnostics);
-    directions_compatible(ctx, left, operator, right, span, diagnostics)
+    EndpointCheck::Directions(directions_compatible(
+        ctx,
+        left,
+        operator,
+        right,
+        span,
+        diagnostics,
+    ))
+}
+
+/// Report each endpoint, left then right, that dots a member onto a whole
+/// collection or keyed sub (`vents.outlet`), returning whether any did.
+fn report_whole_collection_endpoints(
+    ctx: &ConnectContext,
+    left: &Endpoint,
+    right: &Endpoint,
+    span: SourceSpan,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> bool {
+    let mut refused = false;
+    for endpoint in [left, right] {
+        if let EndpointTarget::NamedMember { root, members } = endpoint.target()
+            && names_whole_collection(ctx, root)
+        {
+            diagnostics.push(
+                Diagnostic::error(format!(
+                    "connect endpoint '{}' names a whole collection, not one occurrence; \
+                     connect its elements, e.g. 'forall v in {root}: connect v.{} ...'",
+                    endpoint.name(),
+                    members.join(".")
+                ))
+                .with_code(DiagnosticCode::ConnectEndpointNotAnOccurrence)
+                .with_label(DiagnosticLabel::new(
+                    span,
+                    "names a collection, not one occurrence",
+                )),
+            );
+            refused = true;
+        }
+    }
+    refused
 }
 
 /// Report each endpoint, left then right, that names nothing that exists — see
@@ -675,7 +738,11 @@ pub(crate) fn compile_connection(
     let left_compiled = own_compiled_port(ctx, &left);
     let right_compiled = own_compiled_port(ctx, &right);
 
-    let compatible = check_connect_endpoints(ctx, &left, operator, &right, span, diagnostics);
+    let EndpointCheck::Directions(compatible) =
+        check_connect_endpoints(ctx, &left, operator, &right, span, diagnostics)
+    else {
+        return;
+    };
 
     // Asymmetric LocatedPort check: warn when exactly one side of a connection
     // satisfies LocatedPort (directly or via refinement chain). Sub-component

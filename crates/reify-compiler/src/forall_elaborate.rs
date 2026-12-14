@@ -79,8 +79,8 @@ use reify_ir::{CompiledExpr, CompiledExprKind, CompiledFunction, Value};
 
 use crate::ast_substitution::substitute_expr;
 use crate::connect::{
-    ConnectAccumulator, ConnectContext, ConnectInput, PendingConnectAutoParam, chain_hops,
-    check_connect_endpoints, compile_connection,
+    ConnectAccumulator, ConnectContext, ConnectInput, EndpointCheck, PendingConnectAutoParam,
+    chain_hops, check_connect_endpoints, compile_connection,
 };
 use crate::entity::expand_constraint_inst;
 use crate::expr::compile_expr;
@@ -940,9 +940,10 @@ pub(crate) fn elaborate_forall_connect(
 }
 
 /// Capture a deferred-count `forall ... : connect ...` body as a runtime
-/// `CompiledForallTemplate`, or `None` (after one info diagnostic) when an
-/// endpoint falls outside the `PortPath` grammar. What the capture keeps from
-/// `compile_connection`, and what it drops, is listed on
+/// `CompiledForallTemplate`, or `None` when an endpoint falls outside the
+/// `PortPath` grammar (after one info diagnostic) or the endpoint checks
+/// refuse the connect, as they refuse it in `compile_connection`. What the
+/// capture keeps from `compile_connection`, and what it drops, is listed on
 /// `CompiledForallBody::Connect`.
 fn capture_deferred_connect(
     ctx: &ConnectContext,
@@ -983,14 +984,16 @@ fn capture_deferred_connect(
         }
     };
 
-    let directions_compatible = check_connect_endpoints(
+    let EndpointCheck::Directions(directions_compatible) = check_connect_endpoints(
         ctx,
         &Endpoint::bound(&left, &sub_name, &decl.variable),
         cd.operator,
         &Endpoint::bound(&right, &sub_name, &decl.variable),
         decl.span,
         diagnostics,
-    );
+    ) else {
+        return None;
+    };
 
     // The runtime re-emission in `engine_edit.rs` does not replicate
     // `compile_connection`'s connector-spec handling: no `connector_sub`, no
