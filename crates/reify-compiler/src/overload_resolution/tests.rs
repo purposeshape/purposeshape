@@ -867,10 +867,12 @@ fn overload_non_generic_concrete_fn_still_requires_exact_match() {
 }
 
 /// Regression lock (task #4038 δ, esc-4038-2): the CHAINED
-/// `fallback(or_else(parse_length_r(x), parse_length_r(y)), dflt)` case.
+/// `fallback(or_else(parse_length_r(x), parse_length_r(y)), dflt)` case, as it
+/// typed while parse_length_r was registered headless, until #8021 registered
+/// it as `Result<Length, String>`. The test builds that leaky type by hand.
 ///
 /// `or_else<T,E>(Result<T,E>, Result<T,E>)` over two headless-`Enum("Result")`
-/// subjects binds neither `T` nor `E`, so its result type leaks out as
+/// subjects bound neither `T` nor `E`, so its result type leaked out as
 /// `Applied{"Result", [TypeParam("T"), TypeParam("E")]}` (a HEADED type
 /// carrying nested type-params). That leaky arg then flows into the outer
 /// `fallback(...)` overload set — `fallback<T>(Option<T>, T)` and
