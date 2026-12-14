@@ -40,6 +40,7 @@ struct Row {
 
 const MEMBER_SOURCE: &str = "\
 structure Bolt {
+    /// The shank diameter.
     param diameter : Length = 8mm
 }
 structure Holder {
@@ -199,5 +200,53 @@ fn goto_def_agrees_with_the_cursor_target() {
         });
         let expected = row.goto.as_ref().map(|site| site.range(row.source));
         assert_eq!(landed, expected, "{}", row.label);
+    }
+}
+
+#[test]
+fn hover_agrees_with_the_cursor_target() {
+    for row in ROWS {
+        let ctx = crate::analysis::AnalysisContext::new(row.source, &test_uri());
+        let position = offset_to_position(row.source, row.offset() as u32);
+        let markdown =
+            crate::hover::compute_hover_in_context(&ctx, row.source, position).map(|hover| {
+                match hover.contents {
+                    tower_lsp::lsp_types::HoverContents::Markup(markup) => markup.value,
+                    other => panic!("{}: hover must be markdown, got {other:?}", row.label),
+                }
+            });
+        match row.class {
+            Class::MemberSegment => {
+                let markdown = markdown.unwrap_or_else(|| panic!("{}: no hover", row.label));
+                assert!(
+                    markdown.starts_with("```reify\nparam diameter: ")
+                        && markdown.contains("The shank diameter."),
+                    "{}: must render Bolt's member, got {markdown}",
+                    row.label
+                );
+                assert!(
+                    !markdown.contains(" = "),
+                    "{}: must show neither Holder's own member's value nor a \
+                     template default as the instance's value, got {markdown}",
+                    row.label
+                );
+            }
+            Class::LambdaParam => {
+                let markdown = markdown.unwrap_or_else(|| panic!("{}: no hover", row.label));
+                assert!(
+                    markdown.contains("area") && markdown.contains("lambda parameter"),
+                    "{}: must render the lambda binder, got {markdown}",
+                    row.label
+                );
+                assert!(
+                    !markdown.contains("fn area("),
+                    "{}: must not render the shadowed top-level fn, got {markdown}",
+                    row.label
+                );
+            }
+            Class::Comment | Class::String | Class::None => {
+                assert_eq!(markdown, None, "{}", row.label);
+            }
+        }
     }
 }

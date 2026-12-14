@@ -1784,3 +1784,59 @@ fn hover_on_generic_and_multi_param_decls_renders_full_signature() {
         );
     }
 }
+
+// --- task #9325: hover dispatches on the cursor target ---
+
+/// The hover markdown at the start of the `nth` occurrence of `word`.
+fn hover_on_occurrence(source: &str, word: &str, nth: usize) -> Option<String> {
+    let sites = occurrences(source, word);
+    let site = *sites
+        .get(nth)
+        .unwrap_or_else(|| panic!("{word:?} occurs {} times in {source:?}", sites.len()));
+    hover_markdown(source, offset_to_position(source, site as u32))
+}
+
+#[test]
+fn hover_on_a_fn_param_use_renders_the_param_not_a_same_named_fn() {
+    // #7607 case 1: inside `f`, `area` is f's parameter.
+    let source = "fn f(area: Length) -> Length { area }\nfn area(x: Length) -> Length { x }";
+    let md = hover_on_occurrence(source, "area", 1).expect("hover on f's body `area`");
+    assert!(
+        md.contains("area: Length"),
+        "should render the parameter, got: {md}"
+    );
+    assert!(
+        !md.contains("fn area("),
+        "must not render the shadowed top-level fn, got: {md}"
+    );
+}
+
+#[test]
+fn hover_on_a_declaration_name_inside_a_comment_returns_none() {
+    let source = "structure Bracket {\n    param d : Length = 1mm // mentions Bracket here\n}";
+    assert_eq!(hover_on_occurrence(source, "Bracket", 1), None);
+}
+
+#[test]
+fn hover_on_a_fn_call_use_renders_the_fn_signature() {
+    let source = "fn area(x: Length) -> Length { x }\nstructure S {\n    let v = area(2mm)\n}";
+    let md = hover_on_occurrence(source, "area", 1).expect("hover on the callee");
+    assert!(
+        md.contains("fn area(x: Length) -> Length"),
+        "a module-level call renders the fn, got: {md}"
+    );
+}
+
+#[test]
+fn hover_on_a_member_shadowed_by_a_later_let_renders_the_let() {
+    let source = "structure S {\n    param x : Length = 1mm\n    let x = 2mm\n    let y = x\n}";
+    let md = hover_on_occurrence(source, "x", 2).expect("hover on the use of `x`");
+    assert!(
+        md.contains("let x"),
+        "the use resolves to the later let, got: {md}"
+    );
+    assert!(
+        !md.contains("param x"),
+        "must not render the shadowed param, got: {md}"
+    );
+}
