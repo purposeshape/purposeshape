@@ -94,6 +94,9 @@ mod boolean_parallelism;
 pub use boolean_parallelism::{
     BooleanParallelism, boolean_parallelism, parallel_bop_build_count, with_boolean_parallelism,
 };
+#[cfg(feature = "test-fixtures")]
+#[doc(hidden)]
+pub use boolean_progress::BreakProbe;
 mod step_document;
 mod topological_weld;
 #[cfg(feature = "test-fixtures")]
@@ -1213,6 +1216,22 @@ impl OcctKernel {
     ) -> Result<(GeometryHandle, AttributeHistory), GeometryError> {
         let port = BooleanProgressPort::for_control(control.clone());
         self.execute_with_history_through(op, control, &port)
+    }
+
+    /// [`Self::execute_with_history_controlled`] with its cancel polls counted
+    /// and, per `probe`, one of them cancelling `control`: a deterministic
+    /// mid-Build cancel. Returns the outcome and the poll count.
+    #[cfg(feature = "test-fixtures")]
+    #[doc(hidden)]
+    pub fn execute_with_history_probed(
+        &mut self,
+        op: &GeometryOp,
+        control: &OpControl,
+        probe: BreakProbe,
+    ) -> (Result<(GeometryHandle, AttributeHistory), GeometryError>, u64) {
+        let port = BooleanProgressPort::probed(control.clone(), probe);
+        let outcome = self.execute_with_history_through(op, control, &port);
+        (outcome, port.polls())
     }
 
     fn execute_with_history_through(
