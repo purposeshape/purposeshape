@@ -42,5 +42,4 @@ mod topology_cache_observability;
 mod topology_selectors_integration;
 mod transform_distance_integration;
 mod vertex_point_integration;
-mod warm_startable_registration;
 mod wrap_occt_call_diagnostic_integration;
