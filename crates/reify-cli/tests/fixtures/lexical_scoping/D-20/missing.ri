@@ -1,0 +1,11 @@
+module missing
+pub trait Sized {
+    param w : Real
+    let twice = w * 2.0
+    let derived = extra * 3.0
+}
+structure def Pad : Sized {
+    param w : Real = 5.0
+}
+structure def Entry { sub p : Pad
+  let b = p.derived }

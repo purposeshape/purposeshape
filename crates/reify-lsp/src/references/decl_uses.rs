@@ -115,9 +115,9 @@ pub(super) fn collect_decl_name_uses_in_decl(
         // A purpose has THREE child regions, not one. `members` is the obvious
         // one; `structures` (a `structure def` lexically nested in the body,
         // kept out of `members` by task 4639) and `defaults` (kept out by task
-        // 4496) are sibling vecs that no member walk can reach, which is why
-        // `entity_members` — whose contract is a single `&[MemberDecl]` — is
-        // NOT the place to close this and is deliberately left alone.
+        // 4496) are sibling vecs. This arm walks its regions itself because
+        // `Declaration::member_scopes` yields member lists only, not the type
+        // params, trait bounds or `defaults` this collector also reads.
         //
         // `PurposeParam.entity_kind` is deliberately not a use site: it is an
         // entity-KIND keyword (`Structure`, `Occurrence`), not a reference to a

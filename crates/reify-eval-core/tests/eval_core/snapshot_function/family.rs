@@ -15,6 +15,7 @@ use reify_eval_core::{KindId, Link, Path, StepKey};
 
 use crate::sequences::design::{Bind, Decl, Inputs, Key, ModelPath, ToyKind, Val};
 
+#[derive(Clone)]
 pub struct Family {
     pub name: &'static str,
     /// The inputs of the initial snapshot.
@@ -116,12 +117,14 @@ impl Design {
 }
 
 /// Input changes under a label; a value of none removes the input.
+#[derive(Clone)]
 pub struct Edit {
     pub label: &'static str,
     pub changes: Vec<(Key, Option<Val>)>,
 }
 
 /// Paths under a label; there may be none.
+#[derive(Clone)]
 pub struct Demand {
     pub label: &'static str,
     pub paths: Vec<ModelPath>,

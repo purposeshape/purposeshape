@@ -1,5 +1,15 @@
 use super::*;
 
+/// A mesh with no vertices, normals or boundary, for tests whose subject is the connectivity alone.
+fn mesh_with(connectivity: VolumeConnectivity) -> VolumeMesh {
+    VolumeMesh {
+        vertices: vec![],
+        connectivity,
+        normals: None,
+        boundary: None,
+    }
+}
+
 /// Verify the v0.3 `VolumeMesh` struct and `ElementOrderTag` enum round-trip
 /// through both P1 (4-node tetrahedron) and P2 (10-node tetrahedron) element
 /// orders, and that `Clone` + `Debug` derives are intact so the type can be
@@ -166,14 +176,8 @@ fn volume_mesh_connectivity_accessors_distinguish_tet_hex_wedge() {
 /// for each element family: P1 tet = 4, P2 tet = 10, hex = 8, wedge = 6.
 #[test]
 fn volume_mesh_nodes_per_element_reports_correct_stride_per_family() {
-    let with_connectivity = |connectivity: VolumeConnectivity| VolumeMesh {
-        vertices: vec![],
-        connectivity,
-        normals: None,
-        boundary: None,
-    };
     assert_eq!(
-        with_connectivity(VolumeConnectivity::Tet {
+        mesh_with(VolumeConnectivity::Tet {
             indices: vec![],
             order: ElementOrderTag::P1,
         })
@@ -182,7 +186,7 @@ fn volume_mesh_nodes_per_element_reports_correct_stride_per_family() {
         "P1 tet: 4 corner nodes/element"
     );
     assert_eq!(
-        with_connectivity(VolumeConnectivity::Tet {
+        mesh_with(VolumeConnectivity::Tet {
             indices: vec![],
             order: ElementOrderTag::P2,
         })
@@ -191,12 +195,12 @@ fn volume_mesh_nodes_per_element_reports_correct_stride_per_family() {
         "P2 tet: 4 corner + 6 edge-midpoint nodes/element"
     );
     assert_eq!(
-        with_connectivity(VolumeConnectivity::Hex { indices: vec![] }).nodes_per_element(),
+        mesh_with(VolumeConnectivity::Hex { indices: vec![] }).nodes_per_element(),
         8,
         "hex8: 8 nodes/element"
     );
     assert_eq!(
-        with_connectivity(VolumeConnectivity::Wedge { indices: vec![] }).nodes_per_element(),
+        mesh_with(VolumeConnectivity::Wedge { indices: vec![] }).nodes_per_element(),
         6,
         "wedge/PRI6: 6 nodes/element"
     );
@@ -278,4 +282,35 @@ fn volume_mesh_vertex_f64_widens_f32_to_f64_and_passes_through_none() {
     assert_eq!(mesh.vertex_f64(0), Some([1.0_f64, 2.0, 3.0]));
     // out-of-range — None passes through from vertex
     assert_eq!(mesh.vertex_f64(1), None);
+}
+
+// ──────────────────────────────────────────────────────────────────
+// ElementOrderTag — the per-order degree and tet-stride tables
+// ──────────────────────────────────────────────────────────────────
+
+#[test]
+fn element_order_tag_polynomial_degree_is_one_for_p1_and_two_for_p2() {
+    assert_eq!(ElementOrderTag::P1.polynomial_degree(), 1);
+    assert_eq!(ElementOrderTag::P2.polynomial_degree(), 2);
+}
+
+#[test]
+fn element_order_tag_nodes_per_tet_is_four_for_p1_and_ten_for_p2() {
+    assert_eq!(ElementOrderTag::P1.nodes_per_tet(), 4);
+    assert_eq!(ElementOrderTag::P2.nodes_per_tet(), 10);
+}
+
+#[test]
+fn nodes_per_tet_matches_volume_mesh_nodes_per_element() {
+    for order in [ElementOrderTag::P1, ElementOrderTag::P2] {
+        let mesh = mesh_with(VolumeConnectivity::Tet {
+            indices: vec![],
+            order,
+        });
+        assert_eq!(
+            mesh.nodes_per_element(),
+            order.nodes_per_tet(),
+            "{order:?}: VolumeMesh::nodes_per_element disagrees with ElementOrderTag::nodes_per_tet"
+        );
+    }
 }

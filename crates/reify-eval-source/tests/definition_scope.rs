@@ -389,3 +389,140 @@ fn a_read_through_an_inherited_member_walks_the_definition_its_trait_names() {
         errors(&output)
     );
 }
+
+#[test]
+fn a_binders_read_through_an_inherited_member_walks_the_definition_its_trait_names() {
+    let main = "module main\n\
+                import lib\n\
+                structure def Foo { let area = 1mm * 1mm }\n\
+                structure def Asm : Holder { let a = exists q in self.fs: q.area > 1mm * 1mm }\n";
+    let lib = "module lib\n\
+               pub trait Holder { param fs : List<Foo> = [] }\n\
+               structure def Foo { pub let area = 2mm * 2mm }\n";
+    let (_dir, entry) = two_files(main, lib);
+    let output = lowered(&entry, main);
+    assert!(
+        errors(&output).is_empty(),
+        "`q` is an element of `fs`, which holds lib's `Foo`, whose `area` is `pub`: {:#?}",
+        errors(&output)
+    );
+}
+
+#[test]
+fn a_binders_read_of_a_private_let_of_the_definition_its_trait_names_is_an_error() {
+    let main = "module main\n\
+                import lib\n\
+                structure def Asm : Holder { let a = exists q in self.fs: q.area > 1mm * 1mm }\n";
+    let lib = "module lib\n\
+               pub trait Holder { param fs : List<Foo> = [] }\n\
+               structure def Foo { let area = 2mm * 2mm }\n";
+    let (_dir, entry) = two_files(main, lib);
+    let output = lowered(&entry, main);
+    assert_eq!(
+        errors(&output).iter().map(|d| d.code).collect::<Vec<_>>(),
+        [Some(DiagnosticCode::PrivateLetReadFromAnotherDefinition)],
+        "`q` is an element of `fs`, which holds lib's `Foo`, whose `area` is not `pub`: {:#?}",
+        errors(&output)
+    );
+}
+
+/// lib's text for the trait-default tests: a trait holding a list of `Foo`,
+/// the definition `foo_definition` writes, and a trait whose default reads
+/// its `area`.
+fn lib_sized(foo_definition: &str) -> String {
+    format!(
+        "module lib\n\
+         pub trait Holder {{ param fs : List<Foo> = [] }}\n\
+         {foo_definition}\n\
+         pub trait Sized {{ fn total(self, fs : List<Foo>) -> Area {{ fs[0].area }} }}\n"
+    )
+}
+
+#[test]
+fn a_trait_defaults_body_types_its_values_in_the_traits_module() {
+    let main = "module main\n\
+                import lib\n\
+                structure def Foo { let area = 1mm * 1mm }\n\
+                structure def Plate : Sized { param t : Length = 1mm }\n\
+                structure def Asm : Holder {\n    \
+                    sub p : Plate\n    \
+                    let a = p.(Sized::total)(self.fs)\n\
+                }\n";
+    let lib = lib_sized("pub structure def Foo { pub let area = 2mm * 2mm }");
+    let (_dir, entry) = two_files(main, &lib);
+    let output = lowered(&entry, main);
+    assert!(
+        errors(&output).is_empty(),
+        "`total`'s default is lib's text, where `Foo` is lib's, whose `area` is `pub`: {:#?}",
+        errors(&output)
+    );
+}
+
+#[test]
+fn a_trait_defaults_read_of_a_private_let_of_its_traits_module_definition_is_an_error() {
+    let main = "module main\n\
+                import lib\n\
+                structure def Plate : Sized { param t : Length = 1mm }\n\
+                structure def Asm : Holder {\n    \
+                    sub p : Plate\n    \
+                    let a = p.(Sized::total)(self.fs)\n\
+                }\n";
+    let lib = lib_sized("structure def Foo { let area = 2mm * 2mm }");
+    let (_dir, entry) = two_files(main, &lib);
+    let output = lowered(&entry, main);
+    let found: Vec<_> = errors(&output)
+        .iter()
+        .map(|d| (d.code, d.message.as_str()))
+        .collect();
+    assert_eq!(
+        found,
+        [(
+            Some(DiagnosticCode::PrivateLetReadFromAnotherDefinition),
+            "the function `Plate::Sized::total` reads `area`, a `let` of `Foo` that is not `pub`",
+        )],
+        "`total`'s default is lib's text, where `Foo` is lib's, whose `area` is not `pub`"
+    );
+}
+
+#[test]
+fn a_trait_defaults_self_stands_at_the_structure_it_is_given_to() {
+    let main = "module main\n\
+                import lib\n\
+                structure def Plate : Sized { let area = 1mm * 1mm }\n\
+                structure def Asm {\n    \
+                    sub p : Plate\n    \
+                    let a = p.(Sized::total)()\n\
+                }\n";
+    let lib = "module lib\n\
+               pub trait Sized { fn total(self) -> Area { self.area } }\n\
+               structure def Plate { let area = 2mm * 2mm }\n";
+    let (_dir, entry) = two_files(main, lib);
+    let output = lowered(&entry, main);
+    assert!(
+        errors(&output).is_empty(),
+        "`self` is main's `Plate`, the structure the default is given to, which may read its own `let`: {:#?}",
+        errors(&output)
+    );
+}
+
+#[test]
+fn a_defaulted_call_reads_the_default_in_the_module_that_wrote_the_function() {
+    let main = "module main\n\
+                import lib\n\
+                structure def Foo { let area = 1mm * 1mm }\n\
+                structure def Asm {\n    \
+                    let x = total()\n    \
+                    let y = total(3mm * 3mm)\n\
+                }\n";
+    let lib = "module lib\n\
+               pub structure def Foo { pub let area = 2mm * 2mm }\n\
+               pub fn total(a : Area = Foo().area) -> Area { a }\n";
+    let (_dir, entry) = two_files(main, lib);
+    let output = lowered(&entry, main);
+    assert!(
+        errors(&output).is_empty(),
+        "`total`'s default is lib's text, where `Foo` is lib's, whose `area` is a `pub let`; \
+         it is not `x`'s text: {:#?}",
+        errors(&output)
+    );
+}

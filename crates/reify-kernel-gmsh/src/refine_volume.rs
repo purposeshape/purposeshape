@@ -219,11 +219,7 @@ pub fn refine_volume_with_size_field(
         "General.NumThreads",
         f64::from(options.resolved_num_threads()),
     )?;
-    let element_order_value: f64 = match order {
-        ElementOrderTag::P1 => 1.0,
-        ElementOrderTag::P2 => 2.0,
-    };
-    ffi::option_set_number("Mesh.ElementOrder", element_order_value)?;
+    ffi::option_set_number("Mesh.ElementOrder", f64::from(order.polynomial_degree()))?;
     ffi::option_set_number("Mesh.Algorithm3D", 10.0)?;
 
     // --- Add discrete surface entity and push surface mesh ---

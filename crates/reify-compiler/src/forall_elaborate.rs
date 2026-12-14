@@ -77,11 +77,12 @@ use std::collections::HashMap;
 use reify_core::{ConstraintNodeId, Diagnostic, DiagnosticLabel, Type, ValueCellId};
 use reify_ir::{CompiledExpr, CompiledExprKind, CompiledFunction, Value};
 
+use crate::ast_substitution::substitute_expr;
 use crate::connect::{
     ConnectAccumulator, ConnectContext, ConnectInput, PendingConnectAutoParam, chain_hops,
     check_connect_endpoints, compile_connection,
 };
-use crate::entity::{expand_constraint_inst, substitute_expr};
+use crate::entity::expand_constraint_inst;
 use crate::expr::compile_expr;
 use crate::guards::compile_per_decl_constraint_guard;
 use crate::port_path::PortPath;

@@ -1,0 +1,7 @@
+module libd
+
+fn helper(x: Real) -> Real { x * 10.0 }
+
+pub structure def Plain {
+    param k : Real = helper(3.0)
+}

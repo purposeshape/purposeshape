@@ -9,11 +9,12 @@
 # is a test_helpers.sh `assert`, so a failing step prints `  FAIL: <desc>` (the
 # line run_all.sh carries into FAILED-DETAIL) and the case's later steps still
 # run. ts_case gives each case a fresh CLEANUP_ACTIONS list and runs it
-# afterwards, asserts the case ran to its last step, and asserts it left the
-# mtimes of this lane's tree-sitter-reify build-script inputs where they were
-# (#10144). A case returning TS_INFRA_RC reached no verdict: the member ends
-# there through test_summary_infra_unavailable, where a FAIL already recorded
-# wins (exit 1) and otherwise the verdict is INFRASTRUCTURE (exit 75).
+# afterwards, asserts the case ran to its last step, and asserts it left this
+# lane's tree-sitter-reify build-script inputs untouched: not moved, rewritten
+# or replaced, even with the mtime put back (#10144, #11181). A case returning
+# TS_INFRA_RC reached no verdict: the member ends there through
+# test_summary_infra_unavailable, where a FAIL already recorded wins (exit 1)
+# and otherwise the verdict is INFRASTRUCTURE (exit 75).
 #
 # Inert at source time: no mktemp, no cargo, no trap. Each member installs
 # `trap cleanup EXIT` itself (test_helpers.sh: bash EXIT traps do not stack).
@@ -157,16 +158,20 @@ ts_build_script_inputs() {
     printf '%s\n' "$1/build.rs" "$1/build_support.rs"
 }
 
-# ts_build_input_mtimes <ts_dir>
+# ts_build_input_state <ts_dir>
 #
-# One `<mtime> <path>` line per ts_build_script_inputs path, or `absent <path>`
-# for a missing file. The mtime is stat's exact nanosecond %y: cargo compares at
-# that precision, and a GNU mv round trip preserves it.
-ts_build_input_mtimes() {
+# One `<inode> <ctime> <mtime> <path>` line per ts_build_script_inputs path, or
+# `absent <path>` for a missing file. The ctime moves on a rename, a rewrite and
+# a touch, so it catches a move-and-restore and a rewrite whose mtime was put
+# back, both of which a GNU mv or `touch -d` leaves invisible to the mtime; the
+# inode catches a round trip through another filesystem; a read changes none of
+# the three. The mtime is stat's exact nanosecond %y, the precision cargo
+# compares at.
+ts_build_input_state() {
     local f
     while IFS= read -r f; do
         if [ -e "$f" ]; then
-            printf '%s %s\n' "$(stat -c %y "$f")" "$f"
+            printf '%s %s\n' "$(stat -c '%i %z %y' "$f")" "$f"
         else
             printf 'absent %s\n' "$f"
         fi
@@ -346,29 +351,30 @@ _ts_build_inputs_unchanged() {
     printf '%s\n' "$2" | sed 's/^/    /'
     echo "after:"
     printf '%s\n' "$3" | sed 's/^/    /'
-    echo "$1 moved them. A moved mtime reruns tree-sitter-reify's build script and rebuilds its dependents in the lane's next build (#10144)."
+    echo "$1 moved, rewrote or replaced a lane build input. A moved mtime reruns tree-sitter-reify's build script and rebuilds its dependents in the lane's next build (#10144). A move or rewrite, even one put back, races the pool members that read the file (#11181)."
     return 1
 }
 
 # ts_case <case>
 #
 # Runs <case> under `||` (which turns errexit off inside it) with a fresh cleanup
-# list, then its cleanup. The build-input mtimes are read after the cleanup, so a
-# case that moves a file aside and restores it passes; the guard only detects, it
-# never restores an mtime. A case returning TS_INFRA_RC ends the member here.
+# list, then its cleanup. The build-input state is read after the cleanup, and a
+# case that moved a file aside and restored it still fails, since the rename
+# moved its ctime; the guard only detects, it never restores anything. A case
+# returning TS_INFRA_RC ends the member here.
 ts_case() {
     local case_name="$1" rc=0 before after
     echo ""
     echo "--- $case_name"
     CLEANUP_ACTIONS=()
-    before=$(ts_build_input_mtimes "$TS_DIR")
+    before=$(ts_build_input_state "$TS_DIR")
     "$case_name" || rc=$?
     cleanup
-    after=$(ts_build_input_mtimes "$TS_DIR")
+    after=$(ts_build_input_state "$TS_DIR")
     if [ "$rc" -ne "$TS_INFRA_RC" ]; then
         assert "$case_name: ran to its last step (rc $rc)" test "$rc" -eq 0
     fi
-    assert "$case_name: left this lane's tree-sitter-reify build-input mtimes unchanged (#10144)" \
+    assert "$case_name: left this lane's tree-sitter-reify build inputs untouched (#10144, #11181)" \
         _ts_build_inputs_unchanged "$case_name" "$before" "$after"
     if [ "$rc" -eq "$TS_INFRA_RC" ]; then
         test_summary_infra_unavailable "$case_name reached no verdict; the cases after it did not run"

@@ -9,7 +9,10 @@ The whole-tree gates share one trigger, any staged change at all
 docs/legibility/landing-contract.md), so STAGED_WHOLE_TREE_LEAVES is the one
 place a new gate is added.
 
-The kloc guard's crate set is read from its one owner, harness-layout-lib.sh.
+The consolidatable-crate set is read from its one owner, harness-layout-lib.sh.
+A test unit a branch grows in one of those crates selects the kloc guard and
+the harness-layout member; a change to one's Cargo.toml selects the member
+alone.
 The ptodo, pdiag and pdoccover predicates are copies of reify-audit's
 (crates/reify-audit/src/ptodo.rs::is_swept_ext, pdiag.rs::is_swept_path and
 SCOPE_EXCLUDE_PREFIXES, pdoccover.rs::is_chunk_path and in_oracle_scope,
@@ -43,6 +46,9 @@ KLOC_CRATES = BashCall("tests/infra/harness-layout-lib.sh", "harness_layout_cons
 LOCK_CHARTER_GUARD = ScriptCall("scripts/lock-charter-guard.sh")
 
 KLOC_LEAF = "tests/infra/test_harness_kloc_cap.sh"
+LAYOUT_LEAF = "tests/infra/test_harness_layout.sh"
+TEST_UNIT_LEAVES = (KLOC_LEAF, LAYOUT_LEAF)
+MANIFEST_LEAVES = (LAYOUT_LEAF,)
 PTODO_LEAF = "tests/infra/test_reify_audit_ptodo.sh"
 PDIAG_LEAF = "tests/infra/test_reify_audit_pdiag.sh"
 PDOCCOVER_LEAF = "tests/infra/test_reify_audit_pdoccover.sh"
@@ -98,10 +104,10 @@ def select_infra(
     decision: ScopeDecision, repo_root: Path, env: Mapping[str, str]
 ) -> tuple[Selection, tuple[str, ...]]:
     globs, map_warnings = _mapped_globs(decision.changed_paths, repo_root)
-    kloc, kloc_warnings = _harness_kloc(decision, repo_root, env)
+    harness, harness_warnings = _harness_layout_triggers(decision, repo_root, env)
     lock_charter, lock_charter_warnings = _lock_charter(decision, repo_root, env)
     candidates = (
-        *kloc,
+        *harness,
         *_ptodo(decision),
         *_branch_ratchet(decision, repo_root, env, PDIAG_LEAF, _pdiag_input_path, "--diff-filter=AM"),
         *_branch_ratchet(decision, repo_root, env, PDOCCOVER_LEAF, _pdoccover_input_path),
@@ -112,7 +118,7 @@ def select_infra(
         if glob not in globs:
             globs.append(glob)
     leaves = tuple(SelectedLeaf(glob, _leaf_env(glob, decision.mode), _leaf_wall(glob)) for glob in globs)
-    return Selection(leaves), (*map_warnings, *kloc_warnings, *lock_charter_warnings)
+    return Selection(leaves), (*map_warnings, *harness_warnings, *lock_charter_warnings)
 
 
 def _leaf_env(glob: str, mode: Scope) -> tuple[tuple[str, str], ...]:
@@ -160,25 +166,34 @@ def _map_rows(text: str) -> list[tuple[str, str]]:
     return rows
 
 
-def _harness_kloc(
+def _harness_layout_triggers(
     decision: ScopeDecision, repo_root: Path, env: Mapping[str, str]
 ) -> tuple[tuple[str, ...], tuple[str, ...]]:
-    """select_harness_kloc_guard: a branch adds or edits a consolidatable crate's test unit."""
+    """A consolidatable crate's test unit, added or edited on the branch (select_harness_kloc_guard),
+    selects TEST_UNIT_LEAVES; its Cargo.toml, changed at any scope, selects MANIFEST_LEAVES."""
     records = _merge_base_diff(decision, repo_root, env, "--name-status", "--diff-filter=AM")
-    crates = None
-    warnings: tuple[str, ...] = ()
-    for record in records:
-        status, _, path = record.partition("\t")
-        crate = _kloc_candidate_crate(status, path.rstrip("\t"))
-        if crate is None:
-            continue
-        if crates is None:
-            result = bashcall.run(KLOC_CRATES, (), repo_root, env)
-            crates = frozenset(result.lines)
-            warnings = result.stderr_lines
-        if crate in crates:
-            return (KLOC_LEAF,), warnings
-    return (), warnings
+    unit_crates = {_kloc_candidate_crate(*_status_and_path(record)) for record in records} - {None}
+    manifest_crates = {_manifest_crate(path) for path in decision.changed_paths} - {None}
+    if not unit_crates and not manifest_crates:
+        return (), ()
+    result = bashcall.run(KLOC_CRATES, (), repo_root, env)
+    crates = frozenset(result.lines)
+    if unit_crates & crates:
+        return TEST_UNIT_LEAVES, result.stderr_lines
+    if manifest_crates & crates:
+        return MANIFEST_LEAVES, result.stderr_lines
+    return (), result.stderr_lines
+
+
+def _status_and_path(record: str) -> tuple[str, str]:
+    status, _, path = record.partition("\t")
+    return status, path.rstrip("\t")
+
+
+def _manifest_crate(path: str) -> str | None:
+    """The crate whose Cargo.toml `path` is, or None; its [[test]] entries are the test-target list."""
+    crate = path.removeprefix("crates/").split("/", 1)[0]
+    return crate if path == f"crates/{crate}/Cargo.toml" else None
 
 
 def _kloc_candidate_crate(status: str, path: str) -> str | None:

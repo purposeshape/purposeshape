@@ -1,6 +1,7 @@
 //! Synthetic realized-datum and relation builders shared by the kernel-free
 //! relate-solve test binaries (`relate_solve_tests`, `relate_frame_outcome_tests`).
 
+use reify_builtins::RelationKind;
 use reify_constraints::relate_solve::{
     FrameUnknown, Operand, Pose, RelationInstance, solve_frame_outcome, solve_scaling,
 };
@@ -44,11 +45,15 @@ pub fn datum(sub: &str, value: Value) -> Operand {
     }
 }
 
-/// A relation instance: name, ordered operands, and the γ-published nominal ΔDOF
+/// A relation instance: kind, ordered operands, and the γ-published nominal ΔDOF
 /// (codimension) the partition cross-checks its measured per-relation rank against.
-pub fn relation(name: &str, operands: Vec<Operand>, nominal_delta_dof: u32) -> RelationInstance {
+pub fn relation(
+    kind: RelationKind,
+    operands: Vec<Operand>,
+    nominal_delta_dof: u32,
+) -> RelationInstance {
     RelationInstance {
-        name: name.to_string(),
+        kind,
         operands,
         nominal_delta_dof: Some(nominal_delta_dof),
     }
@@ -77,7 +82,7 @@ pub fn unknown(sub: &str, free: bool) -> FrameUnknown {
 pub fn fully_determined_relations() -> Vec<RelationInstance> {
     vec![
         relation(
-            "coincident",
+            RelationKind::Coincident,
             vec![
                 datum("m", point3(0.0, 0.0, 0.0)),
                 datum("a", point3(0.0, 0.0, 0.0)),
@@ -85,7 +90,7 @@ pub fn fully_determined_relations() -> Vec<RelationInstance> {
             3,
         ),
         relation(
-            "parallel",
+            RelationKind::Parallel,
             vec![
                 datum("m", dir(0.0, 0.0, 1.0)),
                 datum("a", dir(0.0, 0.0, 1.0)),
@@ -93,7 +98,7 @@ pub fn fully_determined_relations() -> Vec<RelationInstance> {
             2,
         ),
         relation(
-            "parallel",
+            RelationKind::Parallel,
             vec![
                 datum("m", dir(1.0, 0.0, 0.0)),
                 datum("a", dir(1.0, 0.0, 0.0)),
@@ -109,7 +114,7 @@ pub fn fully_determined_relations() -> Vec<RelationInstance> {
 /// DOF; the 2 residual DOF are slide-along-axis (`tz`) + spin-about-axis (`rot_z`).
 pub fn b5_relations() -> Vec<RelationInstance> {
     vec![relation(
-        "concentric",
+        RelationKind::Concentric,
         vec![
             datum("bolt", axis((0.0, 0.0, 0.0), (0.0, 0.0, 1.0))),
             datum("plate", axis((0.10, 0.20, 0.0), (0.0, 0.0, 1.0))),

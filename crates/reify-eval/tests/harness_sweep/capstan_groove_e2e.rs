@@ -145,8 +145,8 @@
 //!
 //! This module lives inside the `harness_sweep` compile unit rather than as a
 //! standalone `crates/reify-eval/tests/*.rs` binary: a new top-level test file
-//! would fail `scripts/check-harness-baseline-registration.sh --from-git`
-//! (the harness-layout baseline is a shrinking ratchet). `harness_sweep` is
+//! is a standalone [[test]] entry the registration step refuses
+//! (docs/contributor/harness-layout-contract.md). `harness_sweep` is
 //! also the thematically right home — it already carries #5342's
 //! `helix_sweep_e2e`, whose `helix()` spine this design consumes.
 //!

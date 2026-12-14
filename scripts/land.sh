@@ -15,6 +15,11 @@
 #      hooks/pre-merge-commit gate runs the full `--scope all --profile both`
 #      verification. No bypass.
 #
+# Before the merge it also arms the main-gate hooks for this checkout and REFUSES
+# when they cannot be armed (`scripts/hooks-armed-guard.sh arm` exits non-zero),
+# so the tripwire is live when refs/heads/main moves. The guard's header owns
+# what "armed" means.
+#
 # It neither marks nor removes the main-gate sentinel. hooks/pre-merge-commit
 # marks it after the gate passes, immediately before the merge commit moves
 # refs/heads/main, and a token another marker (dark-factory's advance_main) mints
@@ -28,9 +33,11 @@ set -uo pipefail
 usage() {
     echo "usage: scripts/land.sh <task-branch>" >&2
     echo "  Lands <task-branch> onto main via a verified --no-ff merge." >&2
-    echo "  Requires: current branch = main, clean working tree, existing branch." >&2
+    echo "  Requires: current branch = main, clean working tree, existing branch," >&2
+    echo "  main-gate hooks armable (scripts/hooks-armed-guard.sh arm exits 0)." >&2
 }
 
+_SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(git rev-parse --show-toplevel 2>/dev/null || true)"
 if [ -z "$ROOT" ]; then
     echo "land.sh: ERROR — not inside a git repository." >&2
@@ -72,41 +79,41 @@ if [ -n "$(git status --porcelain)" ]; then
     exit 1
 fi
 
-# Defensively re-assert the relative gate path so hooks/reference-transaction is
-# live at the exact refs/heads/main move below.  Claude Code's worktree feature
-# can overwrite the SHARED core.hooksPath to the inert .git/hooks samples dir;
-# this is the guard for the manual-landing path (see task 4380).  The write goes
-# to the per-worktree config (extensions.worktreeConfig, task 4379), which git
-# reads first — so it beats any shared-config clobber.  When the per-worktree
-# core.hooksPath is already 'hooks' this is a true no-op.  If worktreeConfig is
-# not enabled, git config --worktree errors and we fail loudly below.
-git config --worktree core.hooksPath hooks \
-    || { echo 'land.sh: ERROR — could not set per-worktree core.hooksPath (extensions.worktreeConfig missing, or read-only/locked config); aborting before the main move to avoid landing with a dark gate.' >&2; exit 1; }
+# hooks/reference-transaction must be live at the refs/heads/main move below.
+# The guard owns the pin, its preconditions and the liveness probe; its contract
+# is the scripts/hooks-armed-guard.sh header.
+arm_rc=0
+"$_SCRIPT_DIR/hooks-armed-guard.sh" arm "$ROOT" >&2 || arm_rc=$?
+case "$arm_rc" in
+    0) ;;
+    2) echo "land.sh: ERROR — hooks-armed-guard.sh arm: the pin cannot make the main-gate hooks live (exit 2); restore hooks/reference-transaction. Aborting before the main move." >&2; exit 1 ;;
+    *) echo "land.sh: ERROR — hooks-armed-guard.sh arm failed (exit $arm_rc); aborting before the main move to avoid landing with a dark gate." >&2; exit 1 ;;
+esac
 
 # Run the merge gate as role=merge so the held test-run slot and PSI gate exempt
 # the manual-land path — without this a manual land queues behind a task slot
 # (merge-starvation / livelock; PRD §5 D5). Exporting propagates the role to the
 # pre-merge-commit child spawned by git merge.
 #
-# That same child inherits REIFY_GATE_EXCLUDE_HEAVY, which scopes the heavy-filter
-# members (scripts/heavy-test-filter-lib.sh) out of this local gate exactly as
-# dark-factory-orchestrator.yaml:230 already does for every orchestrator-spawned
-# role. Defaulting it to 1 is load-bearing, not tidiness: this path runs
-# --profile both --scope all, so the debug --workspace pass runs the heavy members
-# under a binding 3600s wall where their 12h per-test ceiling is unreachable and a
-# hang degrades to a bare `timeout` exit 124 naming nothing. Do not remove this
-# without also removing that ceiling.
+# That same child inherits REIFY_GATE_EXCLUDE_HEAVY. The env var decides nothing by
+# itself: verify scopes its effect by role (the `heavy` field of ROLE_TABLE,
+# scripts/reify_verify/policy.py). This path runs as DF_VERIFY_ROLE=merge, a role on
+# which it takes effect, so the PAIR of exports below keeps the heavy-filter members
+# (scripts/heavy-test-filter-lib.sh) out of this local gate. Effect on every role:
+# `REIFY_GATE_EXCLUDE_HEAVY=1 scripts/verify.sh --print-role-policy` (each role's
+# `resolved.heavy_partition`); why the per-test ceiling is safe where heavy members
+# do and do not run: docs/prds/offline-deep-test-lane.md DA6.
 #
-# The decision, the coverage-vs-diagnosability trade behind it, why the hook is
-# deliberately left alone, and the accepted residual are recorded ONCE in
-# docs/prds/offline-deep-test-lane.md DA5 (esc-6485-3 option B, Leo 2026-08-31).
-# Propagation into the gate child is pinned behaviourally, not by grep, in
-# tests/infra/test_land_script.sh.
+# Defaulting it to 1 is the ruling recorded in DA5 (esc-6485-3 option B, Leo
+# 2026-08-31), with why the hook is left alone and the accepted residual. Changing
+# the default re-opens DA5 with its owner; its original diagnosability ground no
+# longer holds (DA5's PREMISE CHANGED note, §10 open question). Propagation into the
+# gate child is pinned behaviourally, not by grep, in tests/infra/test_land_script.sh.
 #
 # `:-` rather than a bare 1, deliberately: DA5 settles the DEFAULT, not whether an
 # operator may override it. `REIFY_GATE_EXCLUDE_HEAVY=0 scripts/land.sh <branch>`
-# still buys full local heavy coverage, at the cost of the attribution above — the
-# behaviour every local land had before task 6485.
+# still buys full local heavy coverage — the behaviour every local land had before
+# task 6485.
 export DF_VERIFY_ROLE=merge
 export REIFY_GATE_EXCLUDE_HEAVY="${REIFY_GATE_EXCLUDE_HEAVY:-1}"
 echo "land.sh: merging '$BRANCH' into main (--no-ff; pre-merge-commit runs the full gate)..." >&2

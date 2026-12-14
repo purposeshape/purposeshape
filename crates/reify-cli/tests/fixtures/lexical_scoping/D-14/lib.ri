@@ -1,0 +1,11 @@
+module lib
+
+fn helper(x: Real) -> Real { x * 10.0 }
+
+pub trait Graded {
+    param p : Real = helper(3.0)
+    let lu = helper(3.0)
+    let la : Real = helper(3.0)
+    constraint helper(3.0) < 100.0
+    fn f(self) -> Real { helper(3.0) }
+}

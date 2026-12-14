@@ -4,6 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 description = "Tree-sitter parser producing ParsedModule AST"
+autotests = false
 
 [dependencies]
 workspace-feature-union.workspace = true
@@ -18,3 +19,16 @@ reify-core.workspace = true
 reify-git-env.workspace = true
 reify-test-support.workspace = true
 serde_json.workspace = true
+
+# Test targets are declared, not discovered (autotests = false): docs/contributor/harness-layout-contract.md
+[[test]]
+name = "harness_syntax"
+path = "tests/harness_syntax/main.rs"
+
+[[test]]
+name = "harness_syntax_grammar"
+path = "tests/harness_syntax_grammar/main.rs"
+
+[[test]]
+name = "harness_syntax_lowering"
+path = "tests/harness_syntax_lowering/main.rs"

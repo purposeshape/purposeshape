@@ -12,6 +12,7 @@ use common::{
     axis, b5_relations, bolt_unknown, datum, dir, fully_determined_relations, plane, point3,
     relation, scaling_for, solve_frame_result, unknown,
 };
+use reify_builtins::RelationKind;
 use reify_constraints::relate_solve::{
     FrameSolveOutcome, FrameUnknown, Pose, RelationInstance, Twist, max_relation_exceedance,
     pose_from_frame, solve_frame_outcome,
@@ -35,7 +36,7 @@ fn two_parallel_concentrics() -> (Vec<RelationInstance>, FrameUnknown, Pose) {
     let moving = axis((0.0, 0.0012, 0.0), (0.0, 0.0, 1.0));
     let relations = vec![
         relation(
-            "concentric",
+            RelationKind::Concentric,
             vec![
                 datum("bolt", moving.clone()),
                 datum("plate", axis((0.0, 0.0, 0.0), (0.0, 0.0, 1.0))),
@@ -43,7 +44,7 @@ fn two_parallel_concentrics() -> (Vec<RelationInstance>, FrameUnknown, Pose) {
             4,
         ),
         relation(
-            "concentric",
+            RelationKind::Concentric,
             vec![
                 datum("bolt", moving),
                 datum("plate", axis((0.0008, 0.0, 0.0), (0.0, 0.0, 1.0))),
@@ -65,7 +66,7 @@ fn two_parallel_concentrics() -> (Vec<RelationInstance>, FrameUnknown, Pose) {
 fn skewed_concentric_flush() -> (Vec<RelationInstance>, FrameUnknown, Pose) {
     let relations = vec![
         relation(
-            "concentric",
+            RelationKind::Concentric,
             vec![
                 datum("bolt", axis((0.0012, -0.0008, 0.0), (0.0, 0.0, 1.0))),
                 datum("plate", axis((0.0, 0.0, 0.0), (0.0, 0.0, 1.0))),
@@ -73,7 +74,7 @@ fn skewed_concentric_flush() -> (Vec<RelationInstance>, FrameUnknown, Pose) {
             4,
         ),
         relation(
-            "flush",
+            RelationKind::Flush,
             vec![
                 datum("bolt", plane((0.0012, -0.0008, 0.0015), (0.0, 0.0, 1.0))),
                 datum("plate", plane((0.0, 0.0, 0.0005), (0.0, 0.0, 1.0))),
@@ -285,7 +286,7 @@ fn a_rotated_solution_publishes_twists_about_the_anchor_axis() {
     let tilt = 40f64.to_radians();
     let anchor = (0.0, -tilt.sin(), tilt.cos());
     let relations = vec![relation(
-        "concentric",
+        RelationKind::Concentric,
         vec![
             datum("bolt", axis((0.0, 0.0, 0.0), (0.0, 0.0, 1.0))),
             datum("plate", axis((0.0, 0.0, 0.0), anchor)),
@@ -461,7 +462,7 @@ fn a_gauge_rotation_seeded_past_pi_is_published_canonically() {
 fn a_seed_near_a_full_turn_is_not_misreported_as_under_determined() {
     let relations = vec![
         relation(
-            "concentric",
+            RelationKind::Concentric,
             vec![
                 datum("bolt", axis((0.0, 0.0, 0.0), (0.0, 0.0, 1.0))),
                 datum("plate", axis((0.0, 0.0, 0.0), (0.0, 0.0, 1.0))),
@@ -469,7 +470,7 @@ fn a_seed_near_a_full_turn_is_not_misreported_as_under_determined() {
             4,
         ),
         relation(
-            "flush",
+            RelationKind::Flush,
             vec![
                 datum("bolt", plane((0.0, 0.0, 0.005), (0.0, 0.0, 1.0))),
                 datum("plate", plane((0.0, 0.0, 0.0), (0.0, 0.0, 1.0))),
@@ -477,7 +478,7 @@ fn a_seed_near_a_full_turn_is_not_misreported_as_under_determined() {
             3,
         ),
         relation(
-            "perpendicular",
+            RelationKind::Perpendicular,
             vec![
                 datum("bolt", dir(1.0, 0.0, 0.0)),
                 datum("plate", dir(0.0, 1.0, 0.0)),
@@ -546,7 +547,7 @@ fn assert_seated(
 #[test]
 fn a_side_drilled_hole_is_not_certified_infeasible() {
     let relations = vec![relation(
-        "concentric",
+        RelationKind::Concentric,
         vec![
             datum("bolt", axis((0.0, 0.0, 0.0), (0.0, 0.0, 1.0))),
             datum("plate", axis((0.0, 0.0, 0.0), (1.0, 0.0, 0.0))),
@@ -562,7 +563,7 @@ fn a_side_drilled_hole_is_not_certified_infeasible() {
 #[test]
 fn a_seat_flush_to_a_side_wall_is_not_certified_infeasible() {
     let relations = vec![relation(
-        "flush",
+        RelationKind::Flush,
         vec![
             datum("bolt", plane((0.0, 0.0, 0.0), (0.0, 0.0, 1.0))),
             datum("plate", plane((0.0, 0.0, 0.0), (1.0, 0.0, 0.0))),
@@ -581,7 +582,7 @@ fn perpendicular_top_and_wall_flush_stays_certified() {
     let seat = plane((0.0, 0.0, 0.0), (0.0, 0.0, 1.0));
     let relations = vec![
         relation(
-            "flush",
+            RelationKind::Flush,
             vec![
                 datum("bolt", seat.clone()),
                 datum("plate", plane((0.0, 0.0, 0.0), (0.0, 0.0, 1.0))),
@@ -589,7 +590,7 @@ fn perpendicular_top_and_wall_flush_stays_certified() {
             3,
         ),
         relation(
-            "flush",
+            RelationKind::Flush,
             vec![
                 datum("bolt", seat),
                 datum("plate", plane((0.0, 0.0, 0.0), (1.0, 0.0, 0.0))),
@@ -622,7 +623,7 @@ fn perpendicular_top_and_wall_flush_stays_certified() {
 fn nan_anchor_beside_a_seated_concentric() -> (Vec<RelationInstance>, FrameUnknown, Pose) {
     let relations = vec![
         relation(
-            "concentric",
+            RelationKind::Concentric,
             vec![
                 datum("bolt", axis((0.0, 0.0, 0.0), (0.0, 0.0, 1.0))),
                 datum("plate", axis((0.0, 0.0, 0.0), (0.0, 0.0, 1.0))),
@@ -630,7 +631,7 @@ fn nan_anchor_beside_a_seated_concentric() -> (Vec<RelationInstance>, FrameUnkno
             4,
         ),
         relation(
-            "coincident",
+            RelationKind::Coincident,
             vec![
                 datum("bolt", point3(0.0, 0.0, 0.0)),
                 datum("plate", point3(f64::NAN, 0.0, 0.0)),

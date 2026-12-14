@@ -16,14 +16,19 @@
 //! .claude/skills/eval-core-snapshot-function/SKILL.md. Where a test calls
 //! `runs_judged_one_move_shorter`, the run rules of
 //! .claude/skills/eval-core-no-extra-work/SKILL.md stop one move short of the
-//! walk's longest sessions; that skill says why for each.
+//! walk's longest sessions; that skill says why for each. The two longest
+//! walks, two cells one reading the other as requests and two cells apart
+//! with budgets, are walked in parts (`GateWalk::opening`): one test for
+//! each demand their first move opens, so that each test stays within the
+//! heavy tier's false-kill floor. Why the parts lose nothing:
+//! .claude/skills/eval-core-snapshot-function/SKILL.md, "Run it".
 
 use crate::snapshot_function::gate::{
-    a_call_declaring_its_child_as_a_chain, a_cell_an_edit_leaves_as_it_was_as_a_chain,
-    a_cell_past_a_depth_setting_as_a_chain, a_measure_over_a_shape_as_a_chain,
-    a_measure_over_a_shape_as_requests, a_measure_over_a_shape_joined,
-    a_picker_beside_a_held_shape_after_a_held_edit, a_picker_leaving_a_costly_arm_as_a_chain,
-    a_picker_leaving_an_arm_over_a_shape_as_a_chain,
+    AS_REQUESTS_OPENED_FIRST, WITH_BUDGETS_OPENED_FIRST, a_call_declaring_its_child_as_a_chain,
+    a_cell_an_edit_leaves_as_it_was_as_a_chain, a_cell_past_a_depth_setting_as_a_chain,
+    a_measure_over_a_shape_as_a_chain, a_measure_over_a_shape_as_requests,
+    a_measure_over_a_shape_joined, a_picker_beside_a_held_shape_after_a_held_edit,
+    a_picker_leaving_a_costly_arm_as_a_chain, a_picker_leaving_an_arm_over_a_shape_as_a_chain,
     a_reader_deferred_behind_an_earlier_read_as_a_chain, a_ring_that_an_input_opens_as_a_chain,
     a_ring_that_an_input_opens_as_requests, a_solve_its_solved_part_and_a_probe_as_a_chain,
     two_cells_apart_with_budgets, two_cells_one_reading_the_other_as_a_chain,
@@ -55,22 +60,86 @@ fn two_cells_one_reading_the_other_walked_four_snapshots_deep() {
         .walked();
 }
 
+const X: &str = "[x]";
+const Y: &str = "[y]";
+const X_AND_Y: &str = "[x, y]";
+const NOTHING: &str = "[]";
+
 #[test]
 #[ignore = "wider snapshot-function walk, minutes of CPU: the offline deep-test lane runs it, or run it with --ignored"]
-fn two_cells_one_reading_the_other_walked_as_requests() {
-    two_cells_one_reading_the_other_as_requests()
+fn two_cells_one_reading_the_other_walked_as_requests_opening_x() {
+    let wider = two_cells_one_reading_the_other_as_requests()
         .one_longer()
-        .runs_judged_one_move_shorter()
-        .walked();
+        .runs_judged_one_move_shorter();
+    for part in wider.opening(X, &AS_REQUESTS_OPENED_FIRST) {
+        part.walked();
+    }
 }
 
 #[test]
 #[ignore = "wider snapshot-function walk, minutes of CPU: the offline deep-test lane runs it, or run it with --ignored"]
-fn two_cells_apart_walked_with_budgets() {
-    two_cells_apart_with_budgets()
+fn two_cells_one_reading_the_other_walked_as_requests_opening_y() {
+    let wider = two_cells_one_reading_the_other_as_requests()
         .one_longer()
-        .runs_judged_one_move_shorter()
-        .walked();
+        .runs_judged_one_move_shorter();
+    for part in wider.opening(Y, &AS_REQUESTS_OPENED_FIRST) {
+        part.walked();
+    }
+}
+
+#[test]
+#[ignore = "wider snapshot-function walk, minutes of CPU: the offline deep-test lane runs it, or run it with --ignored"]
+fn two_cells_one_reading_the_other_walked_as_requests_opening_x_and_y() {
+    let wider = two_cells_one_reading_the_other_as_requests()
+        .one_longer()
+        .runs_judged_one_move_shorter();
+    for part in wider.opening(X_AND_Y, &AS_REQUESTS_OPENED_FIRST) {
+        part.walked();
+    }
+}
+
+#[test]
+#[ignore = "wider snapshot-function walk, minutes of CPU: the offline deep-test lane runs it, or run it with --ignored"]
+fn two_cells_one_reading_the_other_walked_as_requests_opening_nothing() {
+    let wider = two_cells_one_reading_the_other_as_requests()
+        .one_longer()
+        .runs_judged_one_move_shorter();
+    for part in wider.opening(NOTHING, &AS_REQUESTS_OPENED_FIRST) {
+        part.walked();
+    }
+}
+
+#[test]
+#[ignore = "wider snapshot-function walk, minutes of CPU: the offline deep-test lane runs it, or run it with --ignored"]
+fn two_cells_apart_walked_with_budgets_opening_x() {
+    let wider = two_cells_apart_with_budgets()
+        .one_longer()
+        .runs_judged_one_move_shorter();
+    for part in wider.opening(X, &WITH_BUDGETS_OPENED_FIRST) {
+        part.walked();
+    }
+}
+
+#[test]
+#[ignore = "wider snapshot-function walk, minutes of CPU: the offline deep-test lane runs it, or run it with --ignored"]
+fn two_cells_apart_walked_with_budgets_opening_y() {
+    let wider = two_cells_apart_with_budgets()
+        .one_longer()
+        .runs_judged_one_move_shorter();
+    for part in wider.opening(Y, &WITH_BUDGETS_OPENED_FIRST) {
+        part.walked();
+    }
+}
+
+#[test]
+#[ignore = "wider snapshot-function walk, minutes of CPU: the offline deep-test lane runs it, or run it with --ignored"]
+fn two_cells_apart_walked_with_budgets_opening_x_and_y() {
+    let wider = two_cells_apart_with_budgets()
+        .one_longer()
+        .runs_judged_one_move_shorter();
+    for part in wider.opening(X_AND_Y, &WITH_BUDGETS_OPENED_FIRST) {
+        part.walked();
+    }
 }
 
 #[test]

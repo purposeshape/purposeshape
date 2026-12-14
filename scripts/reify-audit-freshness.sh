@@ -54,6 +54,7 @@
 #   reify_audit_guard "$BIN" refuse "$REPO_ROOT"          # fail-closed (NO live consumer)
 #   reify_audit_guard "$BIN" rebuild "$REPO_ROOT"         # self-heal (audit skill)
 #   reify_audit_guard "$BIN" rebuild-budget-safe "$REPO"  # budget-safe skip (verify.sh)
+#   reify_audit_announce_freshness_posture                # per-run posture line (predone wrapper)
 #
 # MACHINE TOKENS AND KNOBS
 # -------------------------
@@ -78,6 +79,12 @@
 # something — the delivery path REIFY_AUDIT_PREDONE_WARN_ONLY already uses.
 # The two gate DIFFERENT things: WARN_ONLY gates a FINDING's severity,
 # FRESHNESS_STRICT gates BINARY freshness policy.
+#
+# reify_audit_freshness_posture is STRICT's one reader, and only warn-open
+# consults it. reify_audit_announce_freshness_posture prints the run's posture
+# as one stderr line, "$REIFY_AUDIT_FRESHNESS_POSTURE_PREFIX" followed by
+# freshness=<strict|fail-open>. A caller must print it OUTSIDE any capture that
+# feeds the durable advisory channel, or every healthy run would stamp it.
 #
 # CONSUMER POLICY
 # ----------------
@@ -176,6 +183,7 @@ _REIFY_AUDIT_FRESHNESS_SH_SOURCED=1
 REIFY_AUDIT_E_BIN_STALE="E_AUDIT_BIN_STALE"
 REIFY_AUDIT_E_BIN_MISSING="E_AUDIT_BIN_MISSING"
 REIFY_AUDIT_E_GUARD_BAD_MODE="E_AUDIT_GUARD_BAD_MODE"
+REIFY_AUDIT_FRESHNESS_POSTURE_PREFIX="reify-audit: freshness posture: "
 
 # Source portable helpers (portable_mtime).
 # Self-locate relative to this script so it works from any working directory.
@@ -190,6 +198,25 @@ source "$_FRESHNESS_SCRIPT_DIR/lib_portable.sh"
 reify_audit_crate_commit_epoch() {
     local repo_root="${1:-$PWD}"
     git -C "$repo_root" log -1 --format="%ct" -- crates/reify-audit 2>/dev/null || true
+}
+
+# reify_audit_freshness_posture
+#
+# Prints warn-open's effective policy for a stale-but-runnable binary: `strict`
+# when REIFY_AUDIT_FRESHNESS_STRICT is the literal "1", otherwise `fail-open`.
+reify_audit_freshness_posture() {
+    if [ "${REIFY_AUDIT_FRESHNESS_STRICT:-0}" = "1" ]; then
+        echo strict
+    else
+        echo fail-open
+    fi
+}
+
+# reify_audit_announce_freshness_posture
+#
+# Prints the run's freshness posture line on stderr. Always returns 0.
+reify_audit_announce_freshness_posture() {
+    echo "${REIFY_AUDIT_FRESHNESS_POSTURE_PREFIX}freshness=$(reify_audit_freshness_posture)" >&2
 }
 
 # reify_audit_record_verdict <bin> <repo_root> <rev>
@@ -431,9 +458,8 @@ reify_audit_guard() {
         # fourth mode, because the wrapper's call site is fixed in the script
         # while the systemd unit is where an operator can actually set
         # something — the delivery path REIFY_AUDIT_PREDONE_WARN_ONLY uses.
-        # Only the literal "1" arms it; unset/empty/"0"/"true" all leave the
-        # default fail-open in force (the `[ "${VAR:-0}" = "1" ]` idiom already
-        # used for REIFY_AUDIT_NO_COLD_BUILD above).
+        # reify_audit_freshness_posture is its one reader: only the literal "1"
+        # arms it; unset/empty/"0"/"true" all leave the default fail-open.
         # MESSAGE DESIGN.  Every form below is read by a human (or an agent)
         # triaging a blocked done-flip, through dark-factory's 2000-char
         # stderr clip.  Modelled on the IndexRefusal Display in
@@ -451,7 +477,7 @@ reify_audit_guard() {
         local _evidence
         _evidence=$(reify_audit_stale_evidence "$bin" "$repo_root")
 
-        if [ -x "$bin" ] && [ "${REIFY_AUDIT_FRESHNESS_STRICT:-0}" != "1" ]; then
+        if [ -x "$bin" ] && [ "$(reify_audit_freshness_posture)" = "fail-open" ]; then
             # Fail OPEN: run the STALE detector rather than no detector.  It
             # still gates on its own findings; only the freshness guard steps
             # aside.  That is strictly the pre-existing risk profile of the

@@ -5,6 +5,12 @@
       "probe_kind": "check",
       "fixture": "tests/prd-gate/fixtures/getar_result_arg_mismatch_assign_silent.ri",
       "expected": { "observation": "present", "match": { "exit_code": 1, "stderr_contains": "argument 'b' has type" } }
+    },
+    {
+      "capability": "REGRESSION GUARD B14 (must hold before AND after gamma, and through delta): or_else(Ok{value:1mm}, Ok{value:2mm}) stays clean — the unify placeholder rule keeps two placeholder-typed constructions from conflicting once delta types them Result<Length, ?E>. PRE PASS (2026-12-12, base binary at main acb08cdd6b): exit 0, 'All constraints satisfied.'.",
+      "probe_kind": "check",
+      "fixture": "tests/prd-gate/fixtures/getar_or_else_two_ok_clean.ri",
+      "expected": { "observation": "present", "match": { "exit_code": 0, "stdout_contains": "All constraints satisfied." } }
     }
   ]
 }

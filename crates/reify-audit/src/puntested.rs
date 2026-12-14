@@ -23,7 +23,7 @@
 //!
 //! Mirrors the P1 producer-orphan excludes and the PDEAD sibling:
 //! - `crates/reify-stdlib/` — stdlib `.ri` defs are always "untested" until consumed.
-//! - `crate::is_test_path` — a symbol declared in a test file being "untested"
+//! - `crate::source_shape::is_test_path` — a symbol declared in a test file being "untested"
 //!   is pure noise unrelated to production coverage.
 //!
 //! ## Reached-symbol suppression
@@ -67,7 +67,7 @@ pub fn check(ctx: &AuditContext) -> Vec<Finding> {
         if sym.file.starts_with("crates/reify-stdlib/") {
             continue;
         }
-        if crate::is_test_path(&sym.file) {
+        if crate::source_shape::is_test_path(&sym.file) {
             continue;
         }
 

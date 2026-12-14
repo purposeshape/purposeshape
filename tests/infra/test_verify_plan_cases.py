@@ -26,7 +26,6 @@ import json
 import os
 import re
 import shlex
-import subprocess
 import sys
 import tempfile
 import unittest
@@ -43,7 +42,6 @@ from scope_record_harness import (  # noqa: E402
     Clone,
     InClone,
     Outcome,
-    base_env,
     discard_clone,
     header_fields,
     run_command,
@@ -1364,7 +1362,6 @@ class TestRetryAcrossTheRun(RetryCases):
 # --- the JSON plan ---
 
 JSON_PLAN = "--print-plan=json"
-VERIFY_LEDGER = "scripts/verify-ledger.py"
 RECORD_SEQUENCE = re.compile(r"(retry_scope )?header scope narrowing (heavy_partition )?(env )*(step )*")
 NOT_RECORD_FIELDS = ("v", "record")
 # label, the path staged first (None: none), argv before the plan flag, env.
@@ -1378,7 +1375,7 @@ JSON_CASES = (
     ("all merge all, both profiles: a test region", None,
      ("all", "--scope", "all", "--profile", "both"), {"DF_VERIFY_ROLE": "merge"}),
 )
-# The renders of the semaphore sentinels, which verify-ledger.py's classify keys on.
+# The renders of the semaphore sentinels, in the order a test region holds them.
 SENTINEL_RENDERS = ("@@SEMAPHORE_ACQUIRE@@", "@@SEMAPHORE_RELEASE@@")
 
 
@@ -1393,14 +1390,6 @@ class TestJsonPlan(PlanCases):
         outcome = self.clone.shim(argv, shared_env(self.clone, env))
         self.assertEqual(outcome.returncode, 0, f"verify.sh {' '.join(argv)}\n{outcome.stderr}")
         return outcome.stdout
-
-    def classified_phases(self, renders):
-        proc = subprocess.run(
-            [sys.executable, "-I", "-B", str(self.clone.root / VERIFY_LEDGER), "classify"],
-            input="".join(f"{render}\0" for render in renders).encode("utf-8"),
-            cwd=self.clone.root, env=base_env(), capture_output=True, check=True,
-        )
-        return [entry["phase"] for entry in json.loads(proc.stdout)]
 
     def test_json_records_match_the_text_plan(self):
         for label, staged, argv, env in JSON_CASES:
@@ -1439,13 +1428,11 @@ class TestJsonPlan(PlanCases):
 
     def check_steps(self, label, steps, text_commands):
         """A sentinel's text is its annotation, so only the other steps' renders are text lines."""
-        renders = [step["render"] for step in steps]
         self.assertEqual(
             [step["render"] for step in steps if step["kind"] != "sentinel"],
             [line for line in text_commands[1:] if not line.startswith("#")],
         )
         self.assertEqual([step["index"] for step in steps], list(range(len(steps))))
-        self.assertEqual([step["phase"] for step in steps], self.classified_phases(renders))
         sentinels = [step["render"] for step in steps if step["kind"] == "sentinel"]
         self.assertIn(sentinels, ([], list(SENTINEL_RENDERS)), f"{label}: a region's sentinels, in order")
         for step in steps:

@@ -123,13 +123,7 @@ pub fn through_thickness_check(
     //     thickness span and tet count (one tet per cell along the
     //     thinnest direction is the v0.3 first-cut estimator).
     // -----------------------------------------------------------------
-    let stride = match volume
-        .element_order()
-        .expect("tet_indices() returned Some above ⇒ connectivity is Tet ⇒ element_order() is Some")
-    {
-        reify_ir::ElementOrderTag::P1 => 4usize,
-        reify_ir::ElementOrderTag::P2 => 10usize,
-    };
+    let stride = volume.nodes_per_element();
     let n_tets = tet_indices.len() / stride;
     if n_tets == 0 {
         return Vec::new();

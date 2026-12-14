@@ -832,14 +832,20 @@ std::unique_ptr<OcctShape> make_offset_curve_on_surface(
 
 // --- Draft ---
 
+/// Draft every draftable face about the neutral plane through (ox, oy, oz)
+/// with normal (nx, ny, nz); the normal is also the pull direction.
 std::unique_ptr<OcctShape> draft_shape(const OcctShape& shape, double angle_rad,
-    const OcctShape& plane_shape);
+    double ox, double oy, double oz,
+    double nx, double ny, double nz);
 
 /// Apply `BRepOffsetAPI_DraftAngle` to a curated subset of faces, identified
-/// by 0-based canonical-order face indices (same order as `get_faces`).
+/// by 0-based canonical-order face indices (same order as `get_faces`), about
+/// the same neutral plane as `draft_shape`.
 /// Requires non-empty `face_indices`; the all-faces path uses `draft_shape`.
 std::unique_ptr<OcctShape> draft_faces_shape(const OcctShape& shape, double angle_rad,
-    const OcctShape& plane_shape, const rust::Vec<uint32_t>& face_indices);
+    double ox, double oy, double oz,
+    double nx, double ny, double nz,
+    const rust::Vec<uint32_t>& face_indices);
 
 // --- Wire helpers / Loft ---
 
