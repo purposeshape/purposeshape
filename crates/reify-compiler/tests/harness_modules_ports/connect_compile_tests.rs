@@ -2861,3 +2861,133 @@ structure def S {{
         );
     }
 }
+
+// ── #9323 (ε₂): a connect endpoint is classified from its PortPath ──
+
+fn template_named<'m>(
+    module: &'m reify_compiler::CompiledModule,
+    name: &str,
+) -> &'m reify_compiler::TopologyTemplate {
+    module
+        .templates
+        .iter()
+        .find(|t| t.name == name)
+        .unwrap_or_else(|| panic!("expected template {name}"))
+}
+
+/// The `Bool` literal of every `connect_compat_*` constraint on `template`.
+fn connect_compat_literals(template: &reify_compiler::TopologyTemplate) -> Vec<bool> {
+    template
+        .constraints
+        .iter()
+        .filter(|c| {
+            c.label
+                .as_deref()
+                .is_some_and(|label| label.starts_with("connect_compat_"))
+        })
+        .map(|c| match &c.expr.kind {
+            reify_ir::CompiledExprKind::Literal(reify_ir::Value::Bool(b)) => *b,
+            other => panic!("connect_compat constraint is not a Bool literal: {other:?}"),
+        })
+        .collect()
+}
+
+/// Everything a connect statement compiles to that its endpoints' meaning can
+/// move, with the endpoint spelling itself (labels, port strings) left out.
+#[derive(Debug, PartialEq)]
+struct ConnectVerdict {
+    errors: Vec<String>,
+    connections: usize,
+    compat: Vec<bool>,
+    port_mappings: Vec<Vec<(String, String)>>,
+}
+
+fn connect_verdict(source: &str, entity: &str) -> ConnectVerdict {
+    let module = compile_source(source);
+    let template = template_named(&module, entity);
+    ConnectVerdict {
+        errors: reify_test_support::errors_only(&module)
+            .into_iter()
+            .map(|d| d.message.clone())
+            .collect(),
+        connections: template.connections.len(),
+        compat: connect_compat_literals(template),
+        port_mappings: template
+            .connections
+            .iter()
+            .map(|c| c.port_mappings.clone())
+            .collect(),
+    }
+}
+
+/// `self.p` and bare `p` are one own port, so against the same sub member they
+/// compile to the same errors, connection, compat verdict and mappings, in a
+/// direction-error row, a clean row and an undefined-member row alike.
+#[test]
+fn compile_connect_self_dotted_and_bare_own_port_classify_identically_against_a_sub_member() {
+    let rows = [("in", "q"), ("out", "q"), ("out", "typo")];
+    for (own_direction, member) in rows {
+        let source_for = |own: &str| {
+            format!(
+                r#"
+trait T {{ param d : Length }}
+structure def Leaf {{
+    port q : in T {{ param d : Length = 1mm }}
+}}
+structure def Asm {{
+    port p : {own_direction} T {{ param d : Length = 1mm }}
+    sub s : Leaf
+    connect {own} -> s.{member}
+}}
+"#
+            )
+        };
+
+        let self_dotted = connect_verdict(&source_for("self.p"), "Asm");
+        let bare = connect_verdict(&source_for("p"), "Asm");
+
+        assert_eq!(
+            self_dotted, bare,
+            "`self.p -> s.{member}` with own `{own_direction}` port"
+        );
+        if own_direction == "in" {
+            assert!(
+                bare.errors
+                    .iter()
+                    .any(|m| m.contains("incompatible port directions")),
+                "the In -> In row must really be a direction error, got {:?}",
+                bare.errors
+            );
+        }
+    }
+}
+
+/// A nested endpoint under a name nothing declares is outside the endpoint
+/// grammar: one "invalid port reference" error, no connection and no
+/// `connect_compat_*` constraint, so `reify check` can never read it as
+/// Satisfied.
+#[test]
+fn compile_connect_nested_endpoint_under_undeclared_sub_is_an_error_with_no_compat_constraint() {
+    let source = r#"
+trait Flow {}
+structure def Hub { port feed : in Flow {} }
+structure def Asm {
+    sub hub = Hub()
+    connect ghost.inner.p -> hub.feed
+}
+"#;
+
+    let module = compile_source(source);
+    let errors = reify_test_support::errors_only(&module);
+    let asm = template_named(&module, "Asm");
+
+    assert_eq!(errors.len(), 1, "expected exactly one error, got {errors:?}");
+    assert!(
+        errors[0]
+            .message
+            .contains("invalid port reference in connect statement"),
+        "got {errors:?}"
+    );
+    assert!(asm.connections.is_empty());
+    assert_eq!(connect_compat_literals(asm), Vec::<bool>::new());
+}
