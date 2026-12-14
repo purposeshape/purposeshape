@@ -13,9 +13,11 @@
 //!
 //! **Left out.** The added member, which only the right program has: a
 //! summary at or above it counts what it answers there (`LeftOut::added`),
-//! a cell where it failed, a sub's summary group for group. `/problem`
-//! where the added member is a sub, which a problem lists as a child; a
-//! `let` is listed nowhere, so the problem is held where one is added.
+//! a cell where it failed, a sub's summary group for group. The problem
+//! of the definition the member is added to: it lists a sub as a child,
+//! and names an argument's expression by the place of its unit among the
+//! definition's units (`UnitId`), which a member written before it moves.
+//! The other definition's problem is held.
 //!
 //! **Side conditions** (catalogue I15). No use's braces hold the added
 //! name bare: adding a parameter or a `pub let` rebinds a bare name in
@@ -29,10 +31,11 @@
 //! **Varied.** The added member: a `let` with a value, one reading a
 //! parameter with no value (undefined), one reading a cell on a ring
 //! (failed), a sub of a definition already used whose constraint is
-//! broken. Written first, in the middle (before the constraints, so their
-//! indices among members move and their indices among constraints do
-//! not), and last; in the root and in the sub's definition. The candidates
-//! are a list exactly one value fits.
+//! broken. Written first, in the middle (before the constraints, which
+//! follow each definition's first member, so their places among the
+//! members move and their indices among the constraints do not), and
+//! last; in the root and in the sub's definition. The candidates are a
+//! list exactly one value fits.
 
 use crate::laws::Law;
 use crate::pair::{Added, Held, LeftOut, Pair};
@@ -62,23 +65,29 @@ const NAMES: [&str; 3] = [
     "let rd : Bool = not rc",
 ];
 
-/// The root's members after its parameter `k` and the names; its
-/// constraints start at the second.
-const ROOT: [&str; 5] = [
-    "sub c : Check { x = self.k }",
-    "constraint k >= 1mm",
-    "constraint k >= 10mm",
-    "sub p : Part",
-    "let v = self.p.t + k",
-];
+/// One definition's own members: its first, its two constraints, and the
+/// rest, which follow the names.
+struct Own {
+    first: &'static str,
+    constraints: [&'static str; 2],
+    rest: &'static [&'static str],
+}
 
-/// The sub's members after its unknown `t` and the names; its constraints
-/// start at the first.
-const PART: [&str; 3] = [
-    "constraint t >= 2mm",
-    "constraint t <= 4mm",
-    "let w = t * 2",
-];
+const ROOT: Own = Own {
+    first: "param k : Length = 6mm",
+    constraints: ["constraint k >= 1mm", "constraint k >= 10mm"],
+    rest: &[
+        "sub c : Check { x = self.k }",
+        "sub p : Part",
+        "let v = self.p.t + k",
+    ],
+};
+
+const PART: Own = Own {
+    first: "param t : Length = auto",
+    constraints: ["constraint t >= 2mm", "constraint t <= 4mm"],
+    rest: &["let w = t * 2"],
+};
 
 /// Every path the left program has that a pair holds alike, the problems
 /// apart.
@@ -160,22 +169,20 @@ fn pairs() -> Vec<Pair> {
     pairs
 }
 
-/// `own` after `first` and the names, with `added` at `position` where
-/// there is one, as a definition's member lines; `own`'s constraints start
-/// at its member `constraints_from`.
-fn members(
-    first: &str,
-    own: &[&str],
-    constraints_from: usize,
-    added: Option<(Member, Position)>,
-) -> String {
-    let mut lines: Vec<&str> = [first].into_iter().chain(NAMES).collect();
-    let before_the_constraints = lines.len() + constraints_from;
-    lines.extend(own);
+/// `own`'s members, the names between its constraints and the rest, with
+/// `added` at `position` where there is one, as a definition's member
+/// lines.
+fn members(own: &Own, added: Option<(Member, Position)>) -> String {
+    let mut lines: Vec<&str> = [own.first]
+        .into_iter()
+        .chain(own.constraints)
+        .chain(NAMES)
+        .chain(own.rest.iter().copied())
+        .collect();
     if let Some((member, position)) = added {
         let at = match position {
             Position::First => 0,
-            Position::BeforeTheConstraints => before_the_constraints,
+            Position::BeforeTheConstraints => 1,
             Position::Last => lines.len(),
         };
         lines.insert(at, member.line());
@@ -193,18 +200,20 @@ fn pair(member: Member, position: Position, in_the_root: bool) -> Pair {
         Program::new(
             format!(
                 "{CHECK}structure def Part {{\n{}}}\nstructure def Asm {{\n{}}}\n",
-                members("param t : Length = auto", &PART, 0, in_part),
-                members("param k : Length = 6mm", &ROOT, 1, in_root),
+                members(&PART, in_part),
+                members(&ROOT, in_root),
             ),
             &["Asm"],
         )
         .trying("Asm.p.t", &[mm(5.0), mm(3.0)])
     };
-    let at = if in_the_root { "Asm.z" } else { "Asm.p.z" };
+    let (at, other_problem) = if in_the_root {
+        ("Asm.z", "Asm.p/problem")
+    } else {
+        ("Asm.p.z", "Asm/problem")
+    };
     let mut held: Vec<Held> = PATHS.iter().map(|path| Held::at(path)).collect();
-    if !matches!(member, Member::Sub) {
-        held.extend(["Asm/problem", "Asm.p/problem"].map(Held::at));
-    }
+    held.push(Held::at(other_problem));
     held.push(Held::SameDefaultRoots {
         renamed: Vec::new(),
     });

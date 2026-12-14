@@ -21,5 +21,4 @@ mod places;
 mod program;
 mod reached;
 mod said;
-mod scratch;
 mod walk;
