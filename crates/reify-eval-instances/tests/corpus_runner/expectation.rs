@@ -5,7 +5,9 @@
 //!
 //! A form of the solve plan names the leaf that writes its comparison
 //! (section 12.1 rule 9) and the words an entry must need for the row to
-//! wait for that leaf, in one table (`Form::comparer`).
+//! wait for that leaf, in one table (`Form::comparer`). Every such form
+//! requires its leaf's word, but for the two whose comparing leaf an entry
+//! cannot wait on: a bare decision and a bare `not-built-yet`.
 
 use reify_core::{DiagnosticCode, InstancePath};
 use serde::Deserialize;
@@ -35,10 +37,8 @@ pub struct Expectation {
     pub nested_point: Option<NestedPointGate>,
     /// The solve settings this row is asked under, over the entry's.
     pub settings: Option<SolveSettings>,
-    #[expect(
-        dead_code,
-        reason = "read by leaf λ's comparison within a search's tolerance"
-    )] // debt: ticket tkt_0RXF3RZ3T23TSSXGWCWN0S20BF
+    /// The tolerance a real value is compared within, which leaf λ's
+    /// comparison reads.
     pub tolerance: Option<Tolerance>,
 }
 
@@ -56,6 +56,9 @@ impl Expectation {
             .unwrap_or_default();
         if self.settings.is_some() {
             required.push(("a row-level `settings`".to_string(), Need::Settings));
+        }
+        if self.tolerance.is_some() {
+            required.push(("a row-level `tolerance`".to_string(), Need::RealSearch));
         }
         required
     }
@@ -90,7 +93,9 @@ impl Comparer {
         }
     }
 
-    fn by_leaf(leaf: Owner) -> Comparer {
+    /// A form whose comparing leaf an entry cannot wait on by a word: leaf
+    /// β's bare `not-built-yet`, since β owns no word.
+    fn with_no_word(leaf: Owner) -> Comparer {
         Comparer {
             leaf,
             required: Vec::new(),
@@ -145,6 +150,8 @@ impl Form {
                     .into_iter()
                     .map(|key| (format!("a decision carrying `{key}`"), Need::SolveReport))
                     .collect();
+                // A bare decision requires no word: ε₂, which compares it,
+                // precedes every leaf an entry can wait on.
                 let leaf = if required.is_empty() {
                     Need::Reference.owner()
                 } else {
@@ -158,7 +165,7 @@ impl Form {
                 }
                 Comparer { leaf, required }
             }
-            Form::Failure(failure) => Comparer::by_leaf(failure.comparing_leaf()?),
+            Form::Failure(failure) => failure.comparer()?,
             Form::Counts(_) => Comparer::by_word("counts", Need::Counts),
             Form::Ties(_) => Comparer::by_word("ties", Need::Counts),
             Form::Gap(_) => Comparer::by_word("gap", Need::GapOrigins),
@@ -166,9 +173,11 @@ impl Form {
             Form::Groups(_) => Comparer::by_word("groups", Need::Groups),
             Form::Measure(_) => Comparer::by_word("measure", Need::Measure),
             Form::Report(_) => Comparer::by_word("report", Need::SolveReport),
-            Form::CountsFailure(_) | Form::Check(_) => Comparer::by_leaf(Need::SolveReport.owner()),
-            Form::DiffersFrom(_) | Form::NearPath(_) => Comparer::by_leaf(Need::CostForms.owner()),
-            Form::NotFailed => Comparer::by_leaf(Need::Objective.owner()),
+            Form::CountsFailure(_) => Comparer::by_word("counts_failure", Need::SolveReport),
+            Form::Check(_) => Comparer::by_word("check", Need::SolveReport),
+            Form::DiffersFrom(_) => Comparer::by_word("differs_from", Need::CostForms),
+            Form::NearPath(_) => Comparer::by_word("near_path", Need::CostForms),
+            Form::NotFailed => Comparer::by_word("not_failed", Need::Objective),
             Form::Duty(_) => Comparer::by_word("duty", Need::ResultInSolve),
             Form::Value(_)
             | Form::Verdict(_)
@@ -239,19 +248,32 @@ pub struct Failure {
 }
 
 impl Failure {
-    /// The leaf that compares what the row pins beyond a code compared
-    /// today; none where it pins only such a code.
-    fn comparing_leaf(&self) -> Option<Owner> {
-        if !self.objectives.is_empty() {
-            Some(Need::Objective.owner())
-        } else if self.kind.is_some() || self.task.is_some() {
-            Some(Need::Groups.owner())
-        } else if self.blocked_by.is_some() {
-            Some(Need::SolveReport.owner())
-        } else if self.code == FailureCode::NotBuiltYet {
-            Some(SEAM_LEAF)
-        } else {
-            None
+    /// Who compares what the row pins beyond a code compared today: one
+    /// required word per part pinned, the named leaf being the first of
+    /// objective, groups and solve-report that a part requires. A bare
+    /// `not-built-yet` is leaf β's, with no word; a bare code compared
+    /// today has none.
+    fn comparer(&self) -> Option<Comparer> {
+        let parts = [
+            (!self.objectives.is_empty(), "objectives", Need::Objective),
+            (self.task.is_some(), "task", Need::Groups),
+            (self.kind.is_some(), "kind", Need::Groups),
+            (self.blocked_by.is_some(), "blocked_by", Need::SolveReport),
+        ];
+        let required: Vec<(String, Need)> = parts
+            .into_iter()
+            .filter(|(pinned, _, _)| *pinned)
+            .map(|(_, key, word)| (format!("a failure naming `{key}`"), word))
+            .collect();
+        match required.first() {
+            Some(&(_, first)) => Some(Comparer {
+                leaf: first.owner(),
+                required,
+            }),
+            None if self.code == FailureCode::NotBuiltYet => {
+                Some(Comparer::with_no_word(SEAM_LEAF))
+            }
+            None => None,
         }
     }
 }

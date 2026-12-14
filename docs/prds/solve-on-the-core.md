@@ -285,7 +285,7 @@ Each row may also carry:
 - `run = "searches"`;
 - `nested_point = "built" | "unbuilt"`, and `"unbuilt"` only on a `none-found` decision;
 - `settings`, the settings the row is asked under;
-- `tolerance = { of, times }`, a real value compared within `times` the tolerance the search states for the unknown at `of`;
+- `tolerance = { of, times }`, a real value compared within `times` the tolerance the search states for the unknown at `of`, which requires `real-search`;
 - `as_written`, the catalogue's cell verbatim where the form says less.
 
 An entry may also carry `options_not_picked`, and `candidates_line = { holds, text, roots_yes? }`, where `holds` is `yes`, `partly`, `no-real-valued` or `no-other-reason` and `roots_yes` goes only with `partly`. `[settings]` holds `path_depth` beside the keys of 5.10: `real_search_steps`, `discrete_combinations`, `integer_domain_values` and `mixed_discrete_combinations` (counts), `real_range = { length | angle | other = { low, high } }` and `cost_margin = { fraction, floor }`. One closed list of those keys is read by `[settings]`, by a row's `settings` and by `stopped_by`, so leaf ι's table names each setting by these keys. The answer notation gains a rational magnitude (`200/3 mm`, which the catalogue states exactly) and a text value, quoted inside the notation (`value = '"acme"'`).
@@ -298,16 +298,18 @@ Each new form names the leaf that writes its comparison (12.1 rule 9) and the wo
 - `groups`: `groups`;
 - `measure`: `measure`;
 - `duty`: `result-in-solve`;
-- `report`: `solve-report`, to which the catalogue's Needs rule gives the report for a loop.
+- `report`: `solve-report`, to which the catalogue's Needs rule gives the report for a loop;
+- `check` and `counts_failure`: `solve-report`, compared by η;
+- a failure naming what blocks (`blocked_by`): `solve-report`, compared by η;
+- a failure naming a kind or a task (`kind`, `task`): `groups`, compared by δ;
+- a failure naming objectives (`objectives`), and `not_failed`: `objective`, compared by ζ;
+- `differs_from` and `near_path`: `cost-forms`, compared by ν.
 
-The forms that require no word are compared by:
-- a failure naming objectives: ζ;
-- a failure naming a kind or a task: δ;
-- a failure naming what blocks: η;
-- a bare `not-built-yet`: β;
-- `check` and `counts_failure`: η;
-- `differs_from` and `near_path`: ν;
-- `not_failed`: ζ.
+A failure requires one word for each part it pins, so a failure naming objectives and a task requires both `objective` and `groups`.
+
+Two forms require no word, because the entry has no word to wait on for them:
+- a bare decision, compared by ε₂, which precedes every leaf an entry can wait on;
+- a bare `not-built-yet`, answered by β, which owns no word.
 
 Until its leaf writes the comparison, `answer_check.rs` answers each such form with a mismatch naming the leaf, never a skip.
 
@@ -333,9 +335,10 @@ Where the catalogue's entries went:
 - **The second mixed fixture (12.5).** `solve-searches/discrete-and-real-unknowns-in-one-part-money`, basis PROPOSED.
 - **Running "same" entries.** One that runs today and is in neither Last part is left untouched, and its catalogue entry is a file of its own: carrying it would add this plan's words and stop it running until ε₂.
 
-Words were added to an entry's Needs in two cases, and no answer changed:
+Words were added to an entry's Needs in these cases, and no answer changed:
 - `solve-report`, on `solve-objectives/equality-met-as-closely-as-possible`. Its `EqStrict.x` pins the note that the bound is strict. The catalogue's own Needs rule gives that note to `solve-report`, and its Needs line omits the word, so the entry would otherwise be ready at λ and fail on a note η has not built. The entry's `note` says so.
 - `result-in-solve`, on `solve-not-built/nondeterministic-result-duty-away-from-the-edge` (12.5).
+- `solve-report`, on `solve-left-out/missing-root-parameter-constraint-left-out` (its `check` at `Bracket`) and on `solve-objectives/container-objective-cannot-choose-child-own-unknown` (its `counts_failure` at `Panel/summary` and `Top/summary`), and `groups`, on `solve-objectives/objectives-from-two-places-on-one-solve-refused` (the `task` its failures at `Asm.a.len` and `Asm.y` name). Each form is compared by that word's leaf, and the catalogue's Needs line omits the word. Each entry's `note` says so.
 
 `solve-searches/real-answer-near-zero` keeps its list without `reference`: its reference run is ready once `measure` and `objective` are built, and ζ comes after ε₂.
 
