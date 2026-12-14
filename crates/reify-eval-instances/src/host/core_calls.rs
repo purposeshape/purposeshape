@@ -196,6 +196,8 @@ impl OnCore {
             store_lookups: counters.store_lookups(),
             index_entries_touched: counters.index_entries_touched(),
             answers_rederived: counters.answers_rederived(),
+            determinism_reruns: counters.determinism_reruns(),
+            reruns_not_compared_by_bits: counters.reruns_not_compared_by_bits(),
         }
     }
 
