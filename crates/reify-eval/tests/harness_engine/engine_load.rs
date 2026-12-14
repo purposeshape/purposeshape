@@ -206,6 +206,8 @@ fn an_imported_pub_field_evaluates_in_the_importer() {
     );
 }
 
+/// `LibS`, a direct import's pub template, is one of the program's user
+/// templates, so the engine evaluates its own cells.
 #[test]
 fn an_imported_structure_reads_its_own_modules_private_field() {
     let dir = tempfile::tempdir().unwrap();
@@ -216,14 +218,14 @@ fn an_imported_structure_reads_its_own_modules_private_field() {
     let result = engine.eval(&module);
 
     assert!(
-        is_close(value_of(&result, "Entry.l", "v"), 7.0),
+        is_close(value_of(&result, "LibS", "v"), 7.0),
         "LibS.v reads lib's private field, got {:?}",
-        value_of(&result, "Entry.l", "v")
+        value_of(&result, "LibS", "v")
     );
     assert!(
-        is_close(value_of(&result, "Entry.l", "w"), 100.0),
+        is_close(value_of(&result, "LibS", "w"), 100.0),
         "LibS.w reads lib's pub field, got {:?}",
-        value_of(&result, "Entry.l", "w")
+        value_of(&result, "LibS", "w")
     );
 }
 
