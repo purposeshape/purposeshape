@@ -43,6 +43,13 @@ struct Asked {
 impl Asked {
     /// Reads "target", asks `previous` and `changed`, and keeps the target.
     async fn of(cx: &Cx) -> Result<Asked, Outcome<i64>> {
+        let asked = Asked::unkept(cx).await?;
+        cx.keep(asked.target);
+        Ok(asked)
+    }
+
+    /// Reads "target" and asks `previous` and `changed`, keeping nothing.
+    async fn unkept(cx: &Cx) -> Result<Asked, Outcome<i64>> {
         let target = match toy::read_int(cx, "target").await {
             Ok(Some(target)) => target,
             Ok(None) => return Err(Outcome::Absent),
@@ -50,7 +57,6 @@ impl Asked {
         };
         let given = cx.previous::<i64, i64>();
         let changed = cx.changed(&Wanted::from(Ref::binding("target")));
-        cx.keep(target);
         Ok(Asked {
             target,
             given,
@@ -340,6 +346,7 @@ fn builder() -> Builder {
         .and_then(|builder| builder.kind::<Dragger>())
         .and_then(|builder| builder.kind::<Reshape>())
         .and_then(|builder| builder.kind::<Again>())
+        .and_then(|builder| builder.kind::<Carry>())
         .expect("toy kind ids are distinct")
 }
 
@@ -1306,17 +1313,24 @@ impl Kind for Again {
 }
 
 impl Asked {
+    /// Last time's value, where it was given one with, kept beside it, a
+    /// target within `AGAIN_TOLERANCE` of this one.
+    fn close_last(&self) -> Option<Arc<i64>> {
+        match &self.given {
+            Some(Previous {
+                outcome: Outcome::Value(last),
+                state: Some(kept),
+            }) if self.target.abs_diff(**kept) <= AGAIN_TOLERANCE => Some(Arc::clone(last)),
+            _ => None,
+        }
+    }
+
     /// The `Again` result of what it read and was given.
     fn again(self) -> Produced<i64> {
-        if let Some(Previous {
-            outcome: Outcome::Value(last),
-            state: Some(kept),
-        }) = &self.given
-            && self.target.abs_diff(**kept) <= AGAIN_TOLERANCE
-        {
-            return Produced::NotDeterministic(Outcome::Value(Arc::clone(last)));
+        match self.close_last() {
+            Some(last) => Produced::NotDeterministic(Outcome::Value(last)),
+            None => self.seen(),
         }
-        self.seen()
     }
 }
 
@@ -1356,5 +1370,67 @@ fn the_state_kept_beside_a_result_returned_again_is_the_returning_runs() {
             changed: Some(true),
         },
         "S3 is given S1's value, returned again in S2, with the state S2 kept beside it"
+    );
+}
+
+/// Reads and asks what a `Seen` does, and returns last time's result again
+/// where an `Again` would, but keeps its target only where it answers
+/// anew: a run returning last time's result keeps nothing.
+struct Carry;
+
+impl Kind for Carry {
+    type Out = i64;
+    const ID: KindId = KindId("test.previous.carry");
+    const VERSION: u32 = 1;
+
+    async fn run(cx: &Cx) -> Produced<i64> {
+        match Asked::unkept(cx).await {
+            Ok(asked) => {
+                if asked.close_last().is_none() {
+                    cx.keep(asked.target);
+                }
+                asked.again()
+            }
+            Err(outcome) => Produced::Deterministic(outcome),
+        }
+    }
+}
+
+/// Contract 5.7 (ruled, Leo, 2026-12-13, esc-10572-4): a run that returns
+/// the result it was handed and keeps nothing carries forward the state it
+/// was handed. S2 returns S1's result again and keeps nothing; S3, beyond
+/// the tolerance of its own target, is given S1's value with S1's state.
+#[test]
+fn a_result_returned_again_by_a_run_that_kept_nothing_carries_the_state_it_was_handed() {
+    let mut core = builder().build();
+    let a = toy::at("a");
+    let s1 = core.snapshot([
+        toy::root(
+            "a",
+            Declaration::new(Carry::ID).bind("target", toy::input("x")),
+        ),
+        toy::named("x", 100_i64),
+    ]);
+    assert_eq!(sight(&mut core, &s1, &a), Sight::cold(100));
+
+    let s2 = toy::edited(&s1, [toy::named("x", 101_i64)]);
+    let before = core.counters().body_runs(Carry::ID);
+    assert_eq!(
+        sight(&mut core, &s2, &a),
+        Sight::cold(100),
+        "S2 returns S1's result again"
+    );
+    assert_eq!(core.counters().body_runs(Carry::ID) - before, 1);
+
+    let s3 = toy::edited(&s2, [toy::named("x", 103_i64)]);
+    assert_eq!(
+        sight(&mut core, &s3, &a),
+        Sight {
+            target: 103,
+            kept: 100,
+            last: 100,
+            changed: Some(true),
+        },
+        "S3 is given S1's value with the state S2 was handed and carried"
     );
 }
