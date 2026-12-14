@@ -10,6 +10,7 @@ pub mod bridge;
 mod cfg_option;
 pub mod completion;
 pub mod convert;
+mod cursor;
 mod decl_name_uses;
 pub mod decl_oracle;
 pub mod diagnostics;

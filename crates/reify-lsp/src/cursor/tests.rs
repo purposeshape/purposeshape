@@ -1,0 +1,440 @@
+use reify_ast::{ExprKind, ParsedModule};
+use reify_core::{ModulePath, SourceSpan};
+
+use super::bindings::{Binding, BindingKind};
+use super::{CursorTarget, DeclOrigin, Trivia, ValueBinding, resolve_cursor, typing_anchor};
+use crate::decl_oracle::{decl_name_and_span, name_token_span};
+use crate::test_fixtures::{NAMED_DECL_SNIPPETS, PURPOSE_NESTED_MEMBERS, occurrences, span_of};
+
+/// Parse `source` the way the server does, prelude enums included.
+fn parse(source: &str) -> ParsedModule {
+    reify_compiler::parse_with_stdlib(source, ModulePath::single("test"))
+}
+
+/// [`parse`], asserting the fixture parses clean so a recovery-mangled
+/// fixture cannot pass vacuously.
+fn parse_clean(source: &str) -> ParsedModule {
+    let parsed = parse(source);
+    assert!(
+        parsed.errors.is_empty(),
+        "fixture must parse clean, got {:?} for: {source}",
+        parsed.errors
+    );
+    parsed
+}
+
+/// The local binding a value use resolves to, or a panic naming the target.
+fn local<'t, 'a>(target: &'t CursorTarget<'a>) -> &'t Binding<'a> {
+    match target {
+        CursorTarget::ValueUse {
+            binding: ValueBinding::Local(binding),
+            token: _,
+        } => binding,
+        other => panic!("expected a local value use, got {other:?}"),
+    }
+}
+
+/// Assert the cursor at `offset` is a value use of a local binding named
+/// `name`, of `kind`, declared by the token at `decl_start`.
+fn assert_local(
+    source: &str,
+    parsed: &ParsedModule,
+    offset: usize,
+    name: &str,
+    kind: BindingKind,
+    decl_start: usize,
+) {
+    let target = resolve_cursor(parsed, source, offset);
+    let binding = local(&target);
+    assert_eq!(binding.name, name, "binding name at {offset}");
+    assert_eq!(binding.kind, kind, "binding kind at {offset}");
+    assert_eq!(
+        binding.decl_token,
+        span_of(decl_start, name),
+        "declaring token of the binding at {offset}"
+    );
+}
+
+/// Assert the cursor at `offset` is a value use that no local binding
+/// captures, naming `name` at that token.
+fn assert_module_level(source: &str, parsed: &ParsedModule, offset: usize, name: &str) {
+    match resolve_cursor(parsed, source, offset) {
+        CursorTarget::ValueUse {
+            binding: ValueBinding::ModuleLevel { name: resolved },
+            token,
+        } => {
+            assert_eq!(resolved, name, "module-level name at {offset}");
+            assert_eq!(token, span_of(offset, name), "use token at {offset}");
+        }
+        other => panic!("expected a module-level value use of `{name}`, got {other:?}"),
+    }
+}
+
+/// Assert the cursor at `offset` is a declaration-namespace use of `name`.
+fn assert_type_use(source: &str, parsed: &ParsedModule, offset: usize, name: &str) {
+    match resolve_cursor(parsed, source, offset) {
+        CursorTarget::TypeUse {
+            name: resolved,
+            token,
+        } => {
+            assert_eq!(resolved, name, "type-use name at {offset}");
+            assert_eq!(token, span_of(offset, name), "type-use token at {offset}");
+        }
+        other => panic!("expected a type use of `{name}`, got {other:?}"),
+    }
+}
+
+fn assert_none(label: &str, source: &str, parsed: &ParsedModule, offset: usize) {
+    let target = resolve_cursor(parsed, source, offset);
+    assert!(
+        matches!(target, CursorTarget::None),
+        "{label}: expected None, got {target:?}"
+    );
+}
+
+// --- DeclName ---
+
+#[test]
+fn every_named_declaration_token_is_decl_name() {
+    for (source, expected) in NAMED_DECL_SNIPPETS {
+        let parsed = parse_clean(source);
+        let token = name_token_span(source, SourceSpan::new(0, source.len() as u32), expected);
+        let midpoint = (token.start + token.len() / 2) as usize;
+        match resolve_cursor(&parsed, source, midpoint) {
+            CursorTarget::DeclName { decl } => {
+                assert_eq!(decl.name, *expected, "declared name for: {source}");
+                assert_eq!(decl.token, token, "name token for: {source}");
+                match decl.origin {
+                    DeclOrigin::TopLevel(declaration) => assert_eq!(
+                        decl_name_and_span(declaration).map(|(name, _)| name),
+                        Some(*expected),
+                        "the carried declaration is the one named, for: {source}"
+                    ),
+                    DeclOrigin::PurposeNested => {
+                        panic!("a top-level declaration is not purpose-nested: {source}")
+                    }
+                }
+            }
+            other => panic!("expected DeclName for {source}, got {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn a_purpose_nested_structure_name_is_decl_name() {
+    let source = PURPOSE_NESTED_MEMBERS;
+    let parsed = parse_clean(source);
+    let probe = source.find("structure def Probe").unwrap() + "structure def ".len();
+    match resolve_cursor(&parsed, source, probe) {
+        CursorTarget::DeclName { decl } => {
+            assert_eq!(decl.name, "Probe");
+            assert_eq!(decl.token, span_of(probe, "Probe"));
+            assert!(
+                matches!(decl.origin, DeclOrigin::PurposeNested),
+                "Probe is nested in a purpose, got {:?}",
+                decl.origin
+            );
+        }
+        other => panic!("expected DeclName for Probe, got {other:?}"),
+    }
+}
+
+// --- ValueUse: local entity-member bindings ---
+
+#[test]
+fn member_tokens_and_uses_resolve_to_their_binding() {
+    let source = "\
+structure Plate {
+    param width : Length = 10mm
+    param bore : Length = auto
+    let v = width
+    sub chain = Pipe()
+}";
+    let parsed = parse_clean(source);
+    let width = occurrences(source, "width");
+    assert_local(
+        source,
+        &parsed,
+        width[0],
+        "width",
+        BindingKind::Param,
+        width[0],
+    );
+    assert_local(
+        source,
+        &parsed,
+        width[1],
+        "width",
+        BindingKind::Param,
+        width[0],
+    );
+
+    let bore = source.find("bore").unwrap();
+    assert_local(source, &parsed, bore, "bore", BindingKind::Auto, bore);
+
+    let chain = source.find("chain").unwrap();
+    assert_local(source, &parsed, chain, "chain", BindingKind::Sub, chain);
+}
+
+#[test]
+fn a_later_let_shadows_a_same_named_param_in_the_flat_body() {
+    let source = "\
+structure S {
+    param x : Length = 1mm
+    let x = 2mm
+    let y = x
+}";
+    let parsed = parse_clean(source);
+    let xs = occurrences(source, "x");
+    assert_eq!(xs.len(), 3, "param x, let x, the use");
+    assert_local(source, &parsed, xs[2], "x", BindingKind::Let, xs[1]);
+}
+
+#[test]
+fn a_guarded_param_shadows_only_inside_its_branch() {
+    let source = "\
+structure S {
+    param cond: Bool = true
+    param x: Length = 1mm
+    where cond {
+        param x: Length = 2mm
+        let inner = x
+    }
+    let outer = x
+}";
+    let parsed = parse_clean(source);
+    let xs = occurrences(source, "x");
+    assert_eq!(
+        xs.len(),
+        4,
+        "top param, guarded param, inner use, outer use"
+    );
+    assert_local(source, &parsed, xs[2], "x", BindingKind::Param, xs[1]);
+    assert_local(source, &parsed, xs[3], "x", BindingKind::Param, xs[0]);
+}
+
+#[test]
+fn a_member_use_inside_a_purpose_nested_structure_resolves_to_its_param() {
+    let source = PURPOSE_NESTED_MEMBERS;
+    let parsed = parse_clean(source);
+    let decl = source.find("param depth").unwrap() + "param ".len();
+    let use_site = source.find("depth * 2").unwrap();
+    assert_local(source, &parsed, use_site, "depth", BindingKind::Param, decl);
+}
+
+// --- ValueUse: names no local binding captures ---
+
+#[test]
+fn a_value_name_no_local_binding_captures_is_module_level() {
+    let source = "\
+fn area(x: Length) -> Length { x }
+structure A {
+    let v = area(2mm)
+    let y = nowhere
+}
+structure B {
+    param q : Length = 1mm
+}
+structure C {
+    let z = q
+}";
+    let parsed = parse_clean(source);
+    let callee = source.find("area(2mm)").unwrap();
+    assert_module_level(source, &parsed, callee, "area");
+    let unbound = source.find("nowhere").unwrap();
+    assert_module_level(source, &parsed, unbound, "nowhere");
+    let foreign = source.find("let z = q").unwrap() + "let z = ".len();
+    assert_module_level(source, &parsed, foreign, "q");
+}
+
+// --- MemberSegment ---
+
+#[test]
+fn a_member_segment_is_member_segment_and_its_base_is_the_sub() {
+    let source = "\
+structure Bolt {
+    param diameter : Length = 8mm
+}
+structure Holder {
+    param diameter : Length = 3mm
+    sub h = Bolt()
+    let d = h.diameter
+}";
+    let parsed = parse_clean(source);
+    let base = source.find("h.diameter").unwrap();
+    let segment = base + "h.".len();
+    match resolve_cursor(&parsed, source, segment) {
+        CursorTarget::MemberSegment {
+            base: Some(base_expr),
+            token,
+        } => {
+            assert_eq!(base_expr.kind, ExprKind::Ident("h".to_string()));
+            assert_eq!(base_expr.span, span_of(base, "h"));
+            assert_eq!(token, span_of(segment, "diameter"));
+        }
+        other => panic!("expected the `diameter` segment of `h.diameter`, got {other:?}"),
+    }
+    let sub_decl = source.find("sub h").unwrap() + "sub ".len();
+    assert_local(source, &parsed, base, "h", BindingKind::Sub, sub_decl);
+}
+
+// --- TypeUse ---
+
+#[test]
+fn declaration_namespace_use_sites_are_type_use() {
+    let source = "\
+type Pressure = Force
+structure Tank {
+    param p : Pressure = 1.0
+    sub b = Bracket()
+}
+structure Bracket {
+    param w : Length = 1mm
+}";
+    let parsed = parse_clean(source);
+    let type_position = occurrences(source, "Pressure")[1];
+    assert_type_use(source, &parsed, type_position, "Pressure");
+    let construction = occurrences(source, "Bracket")[0];
+    assert_type_use(source, &parsed, construction, "Bracket");
+
+    let import = "import parts.Hole\nstructure S {\n    sub h = Hole()\n}";
+    let parsed = parse_clean(import);
+    let entity = occurrences(import, "Hole")[0];
+    assert_type_use(import, &parsed, entity, "Hole");
+}
+
+// --- Keyword ---
+
+#[test]
+fn keywords_are_keyword() {
+    let source = "structure S {\n    param x : Length = 1mm\n}";
+    let parsed = parse_clean(source);
+    for word in ["structure", "param"] {
+        let offset = source.find(word).unwrap();
+        match resolve_cursor(&parsed, source, offset) {
+            CursorTarget::Keyword { word: resolved } => assert_eq!(resolved, word),
+            other => panic!("expected Keyword `{word}`, got {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn chain_is_a_keyword_only_where_a_chain_statement_starts() {
+    let source = "\
+trait FluidPort { param diameter : Length }
+occurrence def Pipe {
+    port inlet : in FluidPort { param diameter : Length = 25mm }
+    port outlet : out FluidPort { param diameter : Length = 25mm }
+}
+structure def Pipeline {
+    sub p1 = Pipe()
+    sub p2 = Pipe()
+    chain p1 -> p2
+}
+";
+    let parsed = parse_clean(source);
+    let keyword = occurrences(source, "chain")[0];
+    match resolve_cursor(&parsed, source, keyword) {
+        CursorTarget::Keyword { word } => assert_eq!(word, "chain"),
+        other => panic!("expected the chain keyword, got {other:?}"),
+    }
+
+    let half_typed = "structure def S {\n    param a : Length = 1mm\n    chain a ->\n}\n";
+    let parsed = parse(half_typed);
+    assert!(
+        !parsed.errors.is_empty(),
+        "fixture must be half-typed: the statement must not parse"
+    );
+    let keyword = occurrences(half_typed, "chain")[0];
+    assert_none("half-typed chain statement", half_typed, &parsed, keyword);
+}
+
+// --- Trivia ---
+
+#[test]
+fn comments_and_string_literals_are_trivia() {
+    let source = "\
+structure S {
+    param w : Length = 1mm // mentions Bracket here
+    param label : String = \"Foo\"
+}";
+    let parsed = parse_clean(source);
+    let in_comment = source.find("Bracket").unwrap();
+    let target = resolve_cursor(&parsed, source, in_comment);
+    assert!(
+        matches!(target, CursorTarget::Trivia(Trivia::Comment)),
+        "expected a comment, got {target:?}"
+    );
+    let in_string = source.find("\"Foo\"").unwrap() + 1;
+    let target = resolve_cursor(&parsed, source, in_string);
+    assert!(
+        matches!(target, CursorTarget::Trivia(Trivia::String)),
+        "expected a string literal, got {target:?}"
+    );
+}
+
+// --- None ---
+
+#[test]
+fn positions_naming_nothing_are_none() {
+    let source = "\
+unit meter : Length
+structure S {
+    param d : Length = 5meter
+}";
+    let parsed = parse_clean(source);
+    let indentation = source.find("    param").unwrap() + 1;
+    assert_none("whitespace", source, &parsed, indentation);
+    let suffix = source.find("5meter").unwrap() + 1;
+    assert_none("the unit suffix of `5meter`", source, &parsed, suffix);
+    assert_none(
+        "past the end of the file",
+        source,
+        &parsed,
+        source.len() + 10,
+    );
+
+    let empty = parse("");
+    assert_none("empty source", "", &empty, 0);
+}
+
+// --- The error-recovery tail ---
+
+#[test]
+fn a_caret_after_a_member_dot_on_incomplete_input_is_member_segment() {
+    let source = "structure Foo {\n    let x = part.\n}";
+    let parsed = parse(source);
+    let caret = source.find("part.").unwrap() + "part.".len();
+    match resolve_cursor(&parsed, source, caret) {
+        CursorTarget::MemberSegment {
+            base: Some(base), ..
+        } => {
+            assert_eq!(base.kind, ExprKind::Ident("part".to_string()));
+        }
+        other => panic!("expected a member segment based on `part`, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_caret_after_a_declaration_colon_on_incomplete_input_is_an_empty_type_use() {
+    let source = "structure Foo {\n    param x: \n}";
+    let parsed = parse(source);
+    let caret = source.find("param x: ").unwrap() + "param x: ".len();
+    match resolve_cursor(&parsed, source, caret) {
+        CursorTarget::TypeUse { name, .. } => assert_eq!(name, ""),
+        other => panic!("expected an empty type use, got {other:?}"),
+    }
+}
+
+// --- typing_anchor ---
+
+#[test]
+fn typing_anchor_is_the_start_of_the_identifier_ending_at_the_caret() {
+    let source = "structure Foo {\n    let x = part.dia\n}";
+    let segment = source.find("dia").unwrap();
+    assert_eq!(typing_anchor(source, segment + "dia".len()), segment);
+
+    let spaced = "structure Foo {\n    let x = part. \n}";
+    let caret = spaced.find("part. ").unwrap() + "part. ".len();
+    assert_eq!(typing_anchor(spaced, caret), caret);
+}
