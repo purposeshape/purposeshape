@@ -1,5 +1,5 @@
 use crate::eval_builtin;
-use reify_ir::Value;
+use reify_ir::{JointKind, Value};
 use reify_test_support::direction_val;
 
 pub(crate) fn axis_x_unit() -> Value {
@@ -70,6 +70,25 @@ pub(crate) fn cylindrical_z_joint() -> Value {
         "cylindrical",
         &[axis_z_unit(), length_range_0_to_1m(), angle_range_0_to_pi()],
     )
+}
+
+/// One constructor-built, fully-ranged joint of `kind`; a coupling follows a
+/// prismatic parent.
+pub(crate) fn joint_of_kind(kind: JointKind) -> Value {
+    match kind {
+        JointKind::Prismatic => {
+            eval_builtin("prismatic", &[axis_x_unit(), length_range_0_to_1m()])
+        }
+        JointKind::Revolute => eval_builtin("revolute", &[axis_z_unit(), angle_range_0_to_pi()]),
+        JointKind::Coupling => eval_builtin(
+            "couple",
+            &[joint_of_kind(JointKind::Prismatic), Value::Real(2.0)],
+        ),
+        JointKind::Fixed => eval_builtin("fixed", &[]),
+        JointKind::Cylindrical => cylindrical_z_joint(),
+        JointKind::Planar => planar_xy_joint(),
+        JointKind::Spherical => spherical_joint(),
+    }
 }
 
 fn symmetric_length_range(half_width_m: f64) -> Value {

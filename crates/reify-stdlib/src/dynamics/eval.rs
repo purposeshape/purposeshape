@@ -3266,29 +3266,23 @@ mod tests {
     /// them its `spring_rate`/`damping` would be dropped silently.
     #[test]
     fn every_one_dof_joint_kind_has_compliance_specs() {
-        let axis = reify_test_support::direction_val;
-        for &kind in crate::joints::JOINT_KINDS {
-            let joint = joint_map(
-                kind,
-                vec![
-                    ("axis", axis(0.0, 0.0, 1.0)),
-                    ("axis_x", axis(1.0, 0.0, 0.0)),
-                    ("axis_y", axis(0.0, 1.0, 0.0)),
-                ],
-            );
-            let columns = motion_subspace_columns(&joint);
+        for kind in reify_ir::JointKind::ALL {
+            let joint = crate::test_fixtures::joint_of_kind(kind);
+            let columns = motion_subspace_columns(&joint).ok();
             assert!(
-                columns.is_some() || !crate::joints::DRIVING_JOINT_KINDS.contains(&kind),
-                "the fixture must give the driving kind {kind} a motion subspace"
+                columns.is_some() || !kind.is_driving(),
+                "the fixture must give the driving kind {} a motion subspace",
+                kind.as_str()
             );
             let one_dof = columns.is_some_and(|c| c.len() == 1);
             let Value::Map(m) = &joint else {
-                unreachable!("joint_map builds a Map");
+                unreachable!("joint_of_kind builds a Map");
             };
             assert_eq!(
                 compliance_specs(m).is_some(),
                 one_dof,
-                "{kind}: compliance specs exist exactly for a 1-DOF kind"
+                "{}: compliance specs exist exactly for a 1-DOF kind",
+                kind.as_str()
             );
         }
     }

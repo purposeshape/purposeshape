@@ -1,3 +1,4 @@
+use super::joint::{JointError, JointOperation, JointParseError};
 use super::{JOINT_KINDS, diagnose, is_joint_value};
 use crate::eval_builtin;
 use crate::test_fixtures::{
@@ -5,7 +6,7 @@ use crate::test_fixtures::{
     length_range_0_to_1m, planar_xy_joint, spherical_joint,
 };
 use reify_core::{DiagnosticCode, DimensionVector};
-use reify_ir::Value;
+use reify_ir::{JointKind, Value};
 use reify_test_support::direction_val;
 
 // ── prismatic constructor: happy path ────────────────────────────────────
@@ -4997,7 +4998,7 @@ fn cylindrical_returns_map_with_correct_fields() {
 /// Quoted verbatim: "for prismatic the column equals `[0; axis]`"
 ///
 /// Table-driven: for each (kind, joint, expected_columns) row, assert
-/// `Some(cols)` with `cols.len() == expected_columns.len()` and each column
+/// `Ok(cols)` with `cols.len() == expected_columns.len()` and each column
 /// matching its expected value within 1e-12. The prismatic row pins the
 /// explicit PRD §10 acceptance signal `[0; axis]` = `[0,0,0, 1,0,0]`.
 #[test]
@@ -5060,8 +5061,8 @@ fn motion_subspace_columns_dof_counts_match_per_kind() {
     ];
 
     for Row { kind, joint, expected_columns } in &rows {
-        let cols = super::motion_subspace_columns(joint).unwrap_or_else(|| {
-            panic!("motion_subspace_columns({}) returned None", kind)
+        let cols = super::motion_subspace_columns(joint).unwrap_or_else(|e| {
+            panic!("motion_subspace_columns({}) returned Err({e})", kind)
         });
         assert_eq!(
             cols.len(),
@@ -5086,23 +5087,25 @@ fn motion_subspace_columns_dof_counts_match_per_kind() {
 
 /// Table-driven validation pins for `motion_subspace_columns`.
 ///
-/// Covers the contract: "Returns None for non-Map inputs, Maps without a kind
-/// discriminator, unknown kinds, coupling joints (out of scope for v0.3), and
-/// joints with malformed/missing axis or non-perpendicular planar axes."
+/// A value `Joint::from_value` rejects is `Err(JointError::Parse(_))` naming
+/// the fault; a coupling, which has no single motion subspace, is
+/// `Err(JointError::Unsupported)`.
 #[test]
-fn motion_subspace_columns_invalid_inputs_return_none() {
+fn motion_subspace_columns_invalid_inputs_return_typed_errors() {
     // (a) Non-Map input.
     let non_map = Value::Real(1.0);
-    assert!(
-        super::motion_subspace_columns(&non_map).is_none(),
-        "(a) non-Map input should return None"
+    assert_eq!(
+        super::motion_subspace_columns(&non_map).err(),
+        Some(JointError::Parse(JointParseError::NotAMap { got: "Real" })),
+        "(a) non-Map input"
     );
 
     // (b) Map missing the "kind" key.
     let empty_map = Value::Map(std::collections::BTreeMap::new());
-    assert!(
-        super::motion_subspace_columns(&empty_map).is_none(),
-        "(b) Map missing 'kind' should return None"
+    assert_eq!(
+        super::motion_subspace_columns(&empty_map).err(),
+        Some(JointError::Parse(JointParseError::MissingKind)),
+        "(b) Map missing 'kind'"
     );
 
     // (c) Map with unknown kind "sliding".
@@ -5112,19 +5115,26 @@ fn motion_subspace_columns_invalid_inputs_return_none() {
         Value::String("sliding".to_string()),
     );
     let unknown_kind_joint = Value::Map(unknown_kind_map);
-    assert!(
-        super::motion_subspace_columns(&unknown_kind_joint).is_none(),
-        "(c) unknown kind 'sliding' should return None"
+    assert_eq!(
+        super::motion_subspace_columns(&unknown_kind_joint).err(),
+        Some(JointError::Parse(JointParseError::UnknownKind {
+            tag: "sliding".to_string()
+        })),
+        "(c) unknown kind 'sliding'"
     );
 
-    // (d) Coupling joint — out of scope for v0.3.
+    // (d) Coupling joint — no single motion subspace.
     let coupling_joint = eval_builtin("couple", &[prismatic_x_joint(), Value::Real(1.0)]);
-    assert!(
-        super::motion_subspace_columns(&coupling_joint).is_none(),
-        "(d) coupling joint should return None (out of scope for v0.3)"
+    assert_eq!(
+        super::motion_subspace_columns(&coupling_joint).err(),
+        Some(JointError::Unsupported {
+            kind: JointKind::Coupling,
+            operation: JointOperation::MotionSubspace,
+        }),
+        "(d) coupling joint"
     );
 
-    // (e) Prismatic Map with missing "axis" key → None via unit_axis_from_map.
+    // (e) Prismatic Map with missing "axis" key.
     let mut prismatic_no_axis = std::collections::BTreeMap::new();
     prismatic_no_axis.insert(
         Value::String("kind".to_string()),
@@ -5135,17 +5145,17 @@ fn motion_subspace_columns_invalid_inputs_return_none() {
         length_range_0_to_1m(),
     );
     let prismatic_malformed = Value::Map(prismatic_no_axis);
-    assert!(
-        super::motion_subspace_columns(&prismatic_malformed).is_none(),
-        "(e) prismatic Map missing 'axis' should return None"
+    assert_eq!(
+        super::motion_subspace_columns(&prismatic_malformed).err(),
+        Some(JointError::Parse(JointParseError::MissingField {
+            kind: JointKind::Prismatic,
+            field: super::joint::JointField::Axis,
+        })),
+        "(e) prismatic Map missing 'axis'"
     );
 
-    // (f) Planar Map with non-perpendicular axes → None via unit_axes_xy_from_planar_map.
-    // Build the Map directly so the input reaches the "planar" arm and exercises
-    // the perpendicularity propagation inside unit_axes_xy_from_planar_map.
-    // axis_x = e_x, axis_y = e_x (parallel: dot = 1.0 >> 1e-9 threshold).
-    // (Using eval_builtin("planar", ...) would return Value::Undef at construction
-    // time and never reach the planar arm — case (a) would handle it instead.)
+    // (f) Planar Map with parallel axes, built by hand because the `planar`
+    // constructor refuses them: axis_x = axis_y = e_x, so the dot is exactly 1.
     let mut parallel_planar_map = std::collections::BTreeMap::new();
     parallel_planar_map.insert(
         Value::String("kind".to_string()),
@@ -5154,9 +5164,10 @@ fn motion_subspace_columns_invalid_inputs_return_none() {
     parallel_planar_map.insert(Value::String("axis_x".to_string()), axis_x_unit());
     parallel_planar_map.insert(Value::String("axis_y".to_string()), axis_x_unit()); // same axis
     let parallel_planar = Value::Map(parallel_planar_map);
-    assert!(
-        super::motion_subspace_columns(&parallel_planar).is_none(),
-        "(f) planar Map with parallel axes should return None via unit_axes_xy_from_planar_map"
+    assert_eq!(
+        super::motion_subspace_columns(&parallel_planar).err(),
+        Some(JointError::Parse(JointParseError::AxesNotPerpendicular { dot: 1.0 })),
+        "(f) planar Map with parallel axes"
     );
 }
 
@@ -5168,7 +5179,7 @@ fn motion_subspace_columns_cylindrical_unnormalized_axis_normalizes_both_columns
     let axis = direction_val(0.0, 0.0, 2.0);
     let joint = eval_builtin("cylindrical", &[axis, length_range_0_to_1m(), angle_range_0_to_pi()]);
     let cols = super::motion_subspace_columns(&joint)
-        .expect("motion_subspace_columns on cylindrical joint should return Some");
+        .expect("motion_subspace_columns on cylindrical joint should return Ok");
     assert_eq!(cols.len(), 2, "cylindrical has 2 DOFs — expected 2 columns");
     let c0 = cols[0].as_array();
     let c1 = cols[1].as_array();
@@ -5191,7 +5202,7 @@ fn motion_subspace_columns_revolute_unnormalized_axis_normalizes() {
     let axis = direction_val(0.0, 0.0, 2.0);
     let joint = eval_builtin("revolute", &[axis, angle_range_0_to_pi()]);
     let cols = super::motion_subspace_columns(&joint)
-        .expect("motion_subspace_columns on revolute joint should return Some");
+        .expect("motion_subspace_columns on revolute joint should return Ok");
     assert_eq!(cols.len(), 1, "revolute has 1 DOF — expected 1 column");
     let arr = cols[0].as_array();
     for (i, (&got, exp)) in arr.iter().zip([0.0, 0.0, 1.0, 0.0, 0.0, 0.0]).enumerate() {
@@ -5212,7 +5223,7 @@ fn motion_subspace_columns_prismatic_unnormalized_axis_normalizes() {
     let axis = direction_val(2.0, 0.0, 0.0);
     let joint = eval_builtin("prismatic", &[axis, length_range_0_to_1m()]);
     let cols = super::motion_subspace_columns(&joint)
-        .expect("motion_subspace_columns on prismatic joint should return Some");
+        .expect("motion_subspace_columns on prismatic joint should return Ok");
     assert_eq!(cols.len(), 1, "prismatic has 1 DOF — expected 1 column");
     let arr = cols[0].as_array();
     for (i, (&got, exp)) in arr.iter().zip([0.0, 0.0, 0.0, 1.0, 0.0, 0.0]).enumerate() {
@@ -6379,4 +6390,233 @@ fn every_joint_direction_param_requires_a_direction() {
             "{field}: a vector carrying the SAME components must evaluate to Undef"
         );
     }
+}
+
+// ── T10: every joints entry rejects a malformed joint the same way ─────────
+
+fn with_joint_field(joint: &Value, key: &str, value: Value) -> Value {
+    match joint {
+        Value::Map(m) => {
+            let mut m = m.clone();
+            m.insert(Value::String(key.to_string()), value);
+            Value::Map(m)
+        }
+        other => panic!("expected a joint Map, got {other:?}"),
+    }
+}
+
+fn without_joint_field(joint: &Value, key: &str) -> Value {
+    match joint {
+        Value::Map(m) => {
+            let mut m = m.clone();
+            assert!(m.remove(&Value::String(key.to_string())).is_some(), "{key} not in {joint:?}");
+            Value::Map(m)
+        }
+        other => panic!("expected a joint Map, got {other:?}"),
+    }
+}
+
+fn kind_only_joint(tag: Value) -> Value {
+    let mut m = std::collections::BTreeMap::new();
+    m.insert(Value::String("kind".to_string()), tag);
+    Value::Map(m)
+}
+
+/// Joint Maps `Joint::from_value` rejects, including ones the builtins used to
+/// accept: a range-less prismatic, a spherical without its swing range, a
+/// prismatic whose origin is not a Transform, and a coupling over a range-less
+/// prismatic.
+fn malformed_joints() -> Vec<(&'static str, Value)> {
+    let coupling = eval_builtin(
+        "couple",
+        &[prismatic_x_joint(), Value::Real(2.0), Value::length(0.01)],
+    );
+    let rangeless_prismatic = without_joint_field(&prismatic_x_joint(), "range");
+    vec![
+        ("prismatic without range", rangeless_prismatic.clone()),
+        (
+            "spherical without range_angle",
+            without_joint_field(&spherical_joint(), "range_angle"),
+        ),
+        (
+            "prismatic with a Real origin",
+            with_joint_field(&prismatic_x_joint(), "origin", Value::Real(1.0)),
+        ),
+        (
+            "coupling over a range-less prismatic",
+            with_joint_field(&coupling, "parent", rangeless_prismatic),
+        ),
+        ("Real", Value::Real(1.0)),
+        (
+            "no kind",
+            without_joint_field(&eval_builtin("fixed", &[]), "kind"),
+        ),
+        ("Int kind", kind_only_joint(Value::Int(3))),
+        (
+            "unknown kind",
+            kind_only_joint(Value::String("sliding".to_string())),
+        ),
+        ("world sentinel", eval_builtin("world", &[])),
+        (
+            "prismatic without axis",
+            without_joint_field(&prismatic_x_joint(), "axis"),
+        ),
+        (
+            "prismatic with a Vector axis",
+            with_joint_field(
+                &prismatic_x_joint(),
+                "axis",
+                Value::Vector(vec![Value::Real(1.0), Value::Real(0.0), Value::Real(0.0)]),
+            ),
+        ),
+        ("coupling without parent", without_joint_field(&coupling, "parent")),
+        ("coupling without ratio", without_joint_field(&coupling, "ratio")),
+        ("coupling without offset", without_joint_field(&coupling, "offset")),
+        (
+            "coupling with an Int ratio",
+            with_joint_field(&coupling, "ratio", Value::Int(2)),
+        ),
+        (
+            "coupling with an infinite ratio",
+            with_joint_field(&coupling, "ratio", Value::Real(f64::INFINITY)),
+        ),
+        (
+            "coupling with a Real offset",
+            with_joint_field(&coupling, "offset", Value::Real(0.01)),
+        ),
+        (
+            "coupling with an ANGLE offset over a prismatic",
+            with_joint_field(&coupling, "offset", Value::angle(0.01)),
+        ),
+        (
+            "coupling over a coupling",
+            with_joint_field(&coupling, "parent", coupling.clone()),
+        ),
+        (
+            "coupling over a fixed",
+            with_joint_field(&coupling, "parent", eval_builtin("fixed", &[])),
+        ),
+    ]
+}
+
+#[test]
+fn every_joints_entry_rejects_a_malformed_joint_with_its_parse_error() {
+    let motion = Value::length(0.1);
+    for (label, joint) in malformed_joints() {
+        let parse_error = match super::joint::Joint::from_value(&joint) {
+            Ok(parsed) => panic!("{label}: expected a parse error, parsed {parsed:?}"),
+            Err(e) => JointError::Parse(e),
+        };
+        assert_eq!(
+            super::transform_at_value(&joint, Some(&motion)).err(),
+            Some(parse_error.clone()),
+            "{label}: transform_at"
+        );
+        assert_eq!(
+            super::transform_at_value(&joint, None).err(),
+            Some(parse_error.clone()),
+            "{label}: 1-arg transform_at"
+        );
+        assert_eq!(
+            super::jacobian_columns_value(&joint).err(),
+            Some(parse_error.clone()),
+            "{label}: joint_jacobian"
+        );
+        assert_eq!(
+            super::motion_subspace_columns(&joint).err(),
+            Some(parse_error),
+            "{label}: motion_subspace_columns"
+        );
+    }
+}
+
+#[test]
+fn every_joints_builtin_is_undef_for_a_malformed_joint() {
+    for (label, joint) in malformed_joints() {
+        let calls: [(&str, Vec<Value>); 12] = [
+            ("transform_at", vec![joint.clone()]),
+            ("transform_at", vec![joint.clone(), Value::length(0.1)]),
+            ("joint_jacobian", vec![joint.clone()]),
+            ("joint_axis", vec![joint.clone()]),
+            ("joint_range", vec![joint.clone()]),
+            ("joint_ratio", vec![joint.clone()]),
+            ("joint_offset", vec![joint.clone()]),
+            ("couple", vec![joint.clone(), Value::Real(1.0)]),
+            ("screw", vec![joint.clone(), Value::length(0.001)]),
+            ("gear", vec![joint.clone(), Value::Int(1), Value::Int(2)]),
+            ("rack_and_pinion", vec![joint.clone(), Value::length(0.001)]),
+            ("transform_at", vec![joint.clone(), Value::angle(0.1)]),
+        ];
+        for (name, args) in calls {
+            let result = eval_builtin(name, &args);
+            assert!(
+                result.is_undef(),
+                "{label}: {name} with {} args returned {result:?}",
+                args.len()
+            );
+        }
+    }
+}
+
+// ── typed motion-value and subspace errors ─────────────────────────────────
+
+#[test]
+fn a_motion_value_of_the_wrong_shape_is_a_typed_error_naming_the_kind() {
+    match super::transform_at_value(&prismatic_x_joint(), Some(&Value::angle(0.1))) {
+        Err(JointError::MotionValue {
+            kind: JointKind::Prismatic,
+            ..
+        }) => {}
+        other => panic!("prismatic given an angle: expected MotionValue, got {other:?}"),
+    }
+    let two_items = Value::List(vec![Value::length(0.1), Value::length(0.2)]);
+    match super::transform_at_value(&planar_xy_joint(), Some(&two_items)) {
+        Err(JointError::MotionValue {
+            kind: JointKind::Planar,
+            ..
+        }) => {}
+        other => panic!("planar given 2 items: expected MotionValue, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_coupling_over_a_revolute_reads_its_motion_value_as_an_angle() {
+    let coupling = eval_builtin(
+        "couple",
+        &[revolute_z_joint(), Value::Real(2.0), Value::angle(0.1)],
+    );
+    let coupled = super::transform_at_value(&coupling, Some(&Value::angle(0.3)))
+        .expect("an angle drives a coupling over a revolute");
+    let parent = super::transform_at_value(&revolute_z_joint(), Some(&Value::angle(2.0 * 0.3 + 0.1)))
+        .expect("the parent at the coupled angle");
+    assert_eq!(coupled, parent);
+    assert!(
+        matches!(
+            super::transform_at_value(&coupling, Some(&Value::length(0.3))),
+            Err(JointError::MotionValue { .. })
+        ),
+        "a length does not drive a coupling over a revolute"
+    );
+}
+
+// ── a mounted fixed joint composes its origin at either arity ──────────────
+
+#[test]
+fn one_arg_transform_at_of_a_mounted_fixed_joint_is_its_origin() {
+    let pivot = eval_builtin(
+        "point3",
+        &[Value::length(0.2), Value::length(0.0), Value::length(0.0)],
+    );
+    let mounted = super::set_mount_origin(eval_builtin("fixed", &[]), &pivot);
+    let one_arg = eval_builtin("transform_at", &[mounted.clone()]);
+    let two_arg = eval_builtin("transform_at", &[mounted.clone(), Value::Real(0.0)]);
+    assert!(!two_arg.is_undef(), "{two_arg:?}");
+    assert_eq!(one_arg, two_arg);
+    assert_transform_approx(
+        &one_arg,
+        (1.0, 0.0, 0.0, 0.0),
+        [0.2, 0.0, 0.0],
+        1e-12,
+        "1-arg transform_at of a fixed joint mounted at (0.2 m, 0, 0)",
+    );
 }
