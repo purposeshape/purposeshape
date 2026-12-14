@@ -672,7 +672,7 @@ pub trait GeometryKernel: Send + Sync {
     ///
     /// **STL tessellation tolerance** is currently kernel-chosen until task δ
     /// wires `STLOutput.resolution` into the export call.  OCCT uses its own
-    /// `DEFAULT_STL_TESSELLATION_TOLERANCE` (0.1 linear deflection); Manifold
+    /// `DEFAULT_STL_TESSELLATION_TOLERANCE`; Manifold
     /// passes `0.0` (tolerance is ignored — manifold meshes are exact).
     /// Callers must not rely on a specific tessellation tolerance for STL output
     /// until task δ lands the demanded-tolerance plumbing.
