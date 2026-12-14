@@ -8,6 +8,21 @@
 //!
 //! Reference: `docs/architecture-audit/f-infra-design.md` §10 (T-1) and §11
 //! (D-1 dependency row).
+//!
+//! Each pass lives in a child module that imports only crate-level modules or
+//! a lower sibling, never this one:
+//!
+//! - [`tests_assert_empty`] — H1: an added placeholder-named test that asserts
+//!   an empty result.
+//! - [`live_path`] — H2: a cross-crate done task's changed symbols that no
+//!   non-test workspace caller reaches.
+//! - [`gitignore`] — gitignore hygiene: declared entries git ignores.
+//! - [`corroboration`] — the git questions P5 asks of main and the sweep's
+//!   ordered rescues; the lower module [`pre_done`] imports.
+//! - [`pre_done`] — the D-1 pre-done landing gate.
+//!
+//! This module keeps the public entry points, the run's one-shot
+//! [`SweepPrefetch`], and the per-task dispatch ([`check_task`], [`check_one`]).
 
 mod corroboration;
 mod gitignore;
@@ -124,7 +139,7 @@ pub fn check_with_runs_db_use(ctx: &AuditContext) -> (Vec<Finding>, DbUse) {
 ///
 /// **Without it** — which at real hook time is EVERY invocation — it
 /// corroborates landing from `task_id` + `metadata.files` via
-/// [`check_pre_done_landing`]. Two upstream facts force that:
+/// [`pre_done::check_pre_done_landing`]. Two upstream facts force that:
 ///
 ///   - fused-memory's `task_interceptor.py` accumulates `done_provenance` in an
 ///     in-memory `audit_fields` dict and persists it only at write time, which
