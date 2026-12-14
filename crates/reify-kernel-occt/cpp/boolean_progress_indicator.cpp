@@ -65,14 +65,14 @@ void ReifyBooleanProgress::Show(const Message_ProgressScope& scope, const Standa
 }
 
 BooleanBuildProgress::BooleanBuildProgress(const BooleanProgressPort& port)
-    : indicator_(new ReifyBooleanProgress(port)) {}
+    : indicator_(port.is_controlled() ? new ReifyBooleanProgress(port) : nullptr) {}
 
 Message_ProgressRange BooleanBuildProgress::start() {
-    return indicator_->Start();
+    return indicator_.IsNull() ? Message_ProgressRange() : indicator_->Start();
 }
 
 void BooleanBuildProgress::throw_if_cancelled(const char* where) {
-    if (indicator_->cancelled()) {
+    if (!indicator_.IsNull() && indicator_->cancelled()) {
         throw BooleanCancelled(std::string(where) + ": cancelled");
     }
 }

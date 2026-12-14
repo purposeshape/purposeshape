@@ -13,9 +13,9 @@
 
 namespace occt {
 
-// The Rust port every BOP Build reports its progress to and polls for a
-// cancel through (src/boolean_progress.rs). Every function below that runs a
-// BOP algorithm takes one.
+// The Rust port a BOP Build reports its progress to and polls for a cancel
+// through, when a caller holds its control (src/boolean_progress.rs). Every
+// function below that runs a BOP algorithm takes one.
 struct BooleanProgressPort;
 
 /// Opaque wrapper around TopoDS_Shape for crossing the FFI boundary.

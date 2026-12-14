@@ -55,6 +55,8 @@ private:
 };
 
 // One Build's indicator, alive until the op's result has left the C++ side.
+// An uncontrolled port gets none: its Build runs on an empty range, as every
+// Build did before progress existed.
 class BooleanBuildProgress {
 public:
     explicit BooleanBuildProgress(const BooleanProgressPort& port);
@@ -63,6 +65,7 @@ public:
     Message_ProgressRange start();
 
     // Throws BooleanCancelled naming `where` once the op has been cancelled.
+    // Never throws for an uncontrolled port.
     void throw_if_cancelled(const char* where);
 
 private:

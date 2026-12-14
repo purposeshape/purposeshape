@@ -3,8 +3,9 @@
 //!
 //! Every BOP FFI function takes a port explicitly; `cpp/boolean_progress_indicator.cpp`
 //! wraps it in the `Message_ProgressIndicator` handed to `Build()`. An op with no
-//! caller-held control runs over [`BooleanProgressPort::uncontrolled`], a fresh
-//! control nobody can cancel or read.
+//! caller-held control runs over [`BooleanProgressPort::uncontrolled`], which has
+//! no control at all: nobody could cancel or read one, so its Build carries no
+//! indicator and OCCT's progress scopes stay no-ops.
 //!
 //! In OCCT's parallel mode `cancel_requested` is polled from TBB worker threads
 //! with no lock held, so the port is `Send + Sync` and the poll touches only
@@ -18,7 +19,7 @@ use std::time::Instant;
 use reify_ir::{OpControl, OpProgress};
 
 pub struct BooleanProgressPort {
-    control: OpControl,
+    control: Option<OpControl>,
     started: Instant,
     #[cfg(feature = "test-fixtures")]
     probe: PollProbe,
@@ -52,6 +53,15 @@ const _: () = {
 impl BooleanProgressPort {
     /// A port polling and publishing into `control`.
     pub(crate) fn for_control(control: OpControl) -> Self {
+        Self::over(Some(control))
+    }
+
+    /// A port with no control: never cancelled, never read.
+    pub(crate) fn uncontrolled() -> Self {
+        Self::over(None)
+    }
+
+    fn over(control: Option<OpControl>) -> Self {
         Self {
             control,
             started: Instant::now(),
@@ -84,28 +94,34 @@ impl BooleanProgressPort {
         self.probe.polls.load(Ordering::Relaxed)
     }
 
-    /// A port over a fresh control no caller holds: never cancelled, never read.
-    pub(crate) fn uncontrolled() -> Self {
-        Self::for_control(OpControl::new())
+    /// Whether a caller holds this port's control, so its Build needs an
+    /// indicator.
+    pub(crate) fn is_controlled(&self) -> bool {
+        self.control.is_some()
     }
 
     /// Whether the op's control has been cancelled. Not a poll: it is never
     /// counted, and never cancels.
     pub(crate) fn is_cancelled(&self) -> bool {
-        self.control.is_cancelled()
+        self.control.as_ref().is_some_and(OpControl::is_cancelled)
     }
 
     /// One cancel poll from inside a running Build.
     pub(crate) fn cancel_requested(&self) -> bool {
         #[cfg(feature = "test-fixtures")]
-        self.probe.count_poll(&self.control);
+        if let Some(control) = &self.control {
+            self.probe.count_poll(control);
+        }
         self.is_cancelled()
     }
 
     /// Store one progress snapshot of the running Build. `phase` is the OCCT
     /// scope name's bytes.
     pub(crate) fn publish_progress(&self, fraction: f64, phase: &[u8], step: f64, step_max: f64) {
-        self.control.progress.publish(OpProgress {
+        let Some(control) = &self.control else {
+            return;
+        };
+        control.progress.publish(OpProgress {
             phase: String::from_utf8_lossy(phase).into_owned(),
             step,
             step_max,
