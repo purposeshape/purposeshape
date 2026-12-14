@@ -13,6 +13,7 @@
 //! with each other. Scenario H5 compares each session, after each edit,
 //! with a fresh evaluation of the same text asked in the same order.
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::iter;
 
@@ -422,26 +423,37 @@ fn every_entry_with_edits_answers_its_rows_after_each_edit() {
 /// Editing a default re-runs only the cells that read it (PRD 12.2 φ, the
 /// edit check), on the entry `edits/argument-and-default-edits-match-fresh-
 /// evaluation`, in both sessions. The core counts body runs by kind, not by
-/// path, so each edit's runs are asserted per kind. Each of `Pair.b.w` and
-/// `Pair.b.area` must run after each edit, since its answer changes (12 mm
-/// and 144 mm² after edit 1, 22 mm and 484 mm² after edit 2): so exactly
-/// two cell runs leaves none for `Pair.a`'s cells, and after edit 2 exactly
-/// two instance runs, `Pair`, whose body declares its children again, and
-/// `Pair.b`, whose declaration changed, leaves none for `Pair.a`. Neither
-/// edit runs a member table: edit 1 changes a literal, which leaves every
-/// member table alone (C3), and edit 2 changes `Pair`'s member table input
-/// alone, which `Pair`'s root instance reads directly; the one member table
-/// node read here is `Peg`'s, which both subs read through the definition
-/// table, and no edit changes it.
+/// path, so each edit's runs are asserted per kind, every kind of the host
+/// that ran a body listed and every other kind running none. Each of
+/// `Pair.b.w` and `Pair.b.area` must run after each edit, since its answer
+/// changes (12 mm and 144 mm² after edit 1, 22 mm and 484 mm² after edit
+/// 2): so exactly two cell runs leaves none for `Pair.a`'s cells. One
+/// summary runs after each edit, `Pair.b`'s, which reads `b`'s cells; it
+/// still counts nothing failed, so `Pair`'s, which reads it, is not run
+/// again. Edit 1 changes a literal, which declares nothing anew, so no
+/// instance runs. After edit 2 exactly two instance runs, `Pair`, whose body
+/// declares its children again, and `Pair.b`, whose declaration changed,
+/// leave none for `Pair.a`; and one verdict on arguments runs, `Pair.b`'s,
+/// which now has `w` to read. Neither edit runs a member table: edit 1
+/// leaves every member table alone (C3), and edit 2 changes `Pair`'s member
+/// table input alone, which `Pair`'s root instance reads directly; the one
+/// member table node read here is `Peg`'s, which both subs read through the
+/// definition table, and no edit changes it.
 #[test]
 fn an_edited_default_re_runs_only_the_cells_that_read_it() {
     const ENTRY: &str = "argument-and-default-edits-match-fresh-evaluation";
+    const ARGUMENTS_VERDICT: &str = "instances.arguments-verdict";
     const CELL: &str = "instances.cell";
-    const MEMBER_TABLE: &str = "instances.member-table";
     const INSTANCE: &str = "instances.instance";
+    const SUMMARY: &str = "instances.summary";
     let expected: [&[(&str, u64)]; 2] = [
-        &[(CELL, 2), (MEMBER_TABLE, 0)],
-        &[(CELL, 2), (MEMBER_TABLE, 0), (INSTANCE, 2)],
+        &[(CELL, 2), (SUMMARY, 1)],
+        &[
+            (ARGUMENTS_VERDICT, 1),
+            (CELL, 2),
+            (INSTANCE, 2),
+            (SUMMARY, 1),
+        ],
     ];
 
     let (ready, _) = ready_entries();
@@ -460,17 +472,16 @@ fn an_edited_default_re_runs_only_the_cells_that_read_it() {
 
     let mut problems = Vec::new();
     for (step, kinds) in sequence.steps.iter().zip(expected) {
+        let expected_runs = BTreeMap::from_iter(kinds.iter().copied());
         for (order, runs) in ORDERS.iter().zip(&step.runs) {
             println!("after edit {}, asked in {order}: {runs:?}", step.edit);
-            for &(kind, count) in kinds {
-                let ran = runs.of_kind(kind);
-                if ran != count {
-                    problems.push(format!(
-                        "after edit {}, asked in {order}: `{kind}` ran {ran} bodies, not \
-                         {count}; the edit's runs: {runs:?}",
-                        step.edit
-                    ));
-                }
+            let ran: BTreeMap<&str, u64> = runs.by_kind().filter(|&(_, ran)| ran > 0).collect();
+            if ran != expected_runs {
+                problems.push(format!(
+                    "after edit {}, asked in {order}: the kinds that ran bodies ran {ran:?}, \
+                     not {expected_runs:?}",
+                    step.edit
+                ));
             }
         }
     }
