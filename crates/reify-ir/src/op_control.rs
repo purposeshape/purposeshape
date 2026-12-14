@@ -90,6 +90,7 @@ impl OpProgressCell {
 
     /// The newest snapshot and its sequence number, or `None` before the
     /// first publication.
+    // G-allow: consumers are #11875's CLI stderr progress monitor and #5215's GUI progress overlay, both held behind #10510
     pub fn latest(&self) -> Option<(u64, OpProgress)> {
         self.latest
             .lock()
@@ -113,6 +114,7 @@ impl OpControl {
     }
 
     /// A live control sharing `cancel` with its other holders.
+    // G-allow: consumer is #11875's FEA SPOT (one CancellationHandle shared by the solve and the realization OpControl), held behind #10510
     pub fn with_cancel(cancel: CancellationHandle) -> Self {
         Self {
             cancel,
