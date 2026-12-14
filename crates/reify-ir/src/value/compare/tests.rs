@@ -4026,6 +4026,9 @@ mod exact_content_hash {
     use super::*;
     use crate::value::MATERIALIZED_ANNOTATIONS_KEY;
 
+    type NamedLeaf = (&'static str, fn(f64) -> Value);
+    type NamedWrap = (&'static str, fn(Value) -> Value);
+
     fn other_nan() -> f64 {
         let nan = f64::from_bits(0x7ff8_0000_0000_0001);
         assert!(nan.is_nan() && nan.to_bits() != f64::NAN.to_bits());
@@ -4053,7 +4056,7 @@ mod exact_content_hash {
 
     /// Pairs that differ only in a NaN's payload, top-level and nested.
     fn nan_payload_pairs() -> Vec<(&'static str, Value, Value)> {
-        let leaves: Vec<(&'static str, fn(f64) -> Value)> = vec![
+        let leaves: Vec<NamedLeaf> = vec![
             ("Real", Value::Real),
             ("Scalar", Value::length),
             ("Complex", complex),
@@ -4063,7 +4066,7 @@ mod exact_content_hash {
         for (name, leaf) in leaves {
             pairs.push((name, leaf(f64::NAN), leaf(other_nan())));
         }
-        let nested: Vec<(&'static str, fn(Value) -> Value)> = vec![
+        let nested: Vec<NamedWrap> = vec![
             ("List", |v| Value::List(vec![Value::Int(1), v])),
             ("Set", |v| Value::Set(BTreeSet::from([Value::Int(1), v]))),
             ("StructureInstance field", structure_with),
