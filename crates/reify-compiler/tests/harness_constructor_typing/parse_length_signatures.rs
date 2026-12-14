@@ -170,3 +170,47 @@ fn parse_length_r_into_result_of_length_param_is_clean() {
         module.diagnostics
     );
 }
+
+/// Downstream of the registered args (#8021): `or_else<T, E>` over two
+/// `parse_length_r` subjects binds `T = Length` and `E = String`, so the
+/// chain types as `Result<Length, String>` with no `TypeParam` arg left in it.
+#[test]
+fn or_else_over_two_parse_length_r_calls_binds_length_and_string() {
+    let source = r#"
+        structure Widget {
+            let c = or_else(parse_length_r("1mm"), parse_length_r("2mm"))
+        }
+    "#;
+    let ty = find_cell_type(source, "Widget", "c");
+    assert_eq!(
+        ty,
+        Type::applied("Result", vec![Type::length(), Type::String]),
+        "or_else(parse_length_r(..), parse_length_r(..)) must type as Result<Length, String>, \
+         got {:?}",
+        ty
+    );
+}
+
+/// Downstream of the registered args (#8021): a direct `match` on
+/// `parse_length_r(..)` binds its Ok payload `v` as `Length`, so a
+/// `Length`-annotated `let` accepts it with no user-fn wrapper
+/// (`examples/m6_result_recovery.ri` header).
+#[test]
+fn direct_match_on_parse_length_r_binds_a_length_payload() {
+    let source = r#"
+        structure Widget {
+            param raw : String = "12mm"
+            let bore : Length = match parse_length_r(raw) {
+                Ok { value: v } => v,
+                Err { error: m } => 6mm,
+            }
+        }
+    "#;
+    let module = compile_source_with_stdlib(source);
+    assert!(
+        error_codes(&module).is_empty(),
+        "let bore : Length = match parse_length_r(raw) {{ .. }} must compile with no Error \
+         diagnostic; got {:?}",
+        module.diagnostics
+    );
+}
