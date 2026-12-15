@@ -62,15 +62,15 @@ SRC_TEST_ONLY_NAMES = ("*tests.rs", "*test_support*.rs")
 COMPUTE_TARGETS = "crates/reify-eval/src/compute_targets/"
 STDLIB_INPUTS = COMPUTE_TARGETS + "stdlib_inputs/"
 MODAL_OPS = "crates/reify-eval/src/modal_ops.rs"
+ELASTIC_STATIC = COMPUTE_TARGETS + "elastic_static.rs"
+BUCKLING = COMPUTE_TARGETS + "buckling.rs"
+AS_PRINTED_MATERIAL = COMPUTE_TARGETS + "as_printed_material.rs"
+AS_PRINTED_MATERIAL_R0 = COMPUTE_TARGETS + "as_printed_material_r0.rs"
+FDM_SLICE = COMPUTE_TARGETS + "fdm_slice.rs"
 SHELL_EXTRACT = "crates/reify-eval/src/shell_extract_compute.rs"
 SHELL_EXTRACT_DIR = "crates/reify-eval/src/shell_extract_compute/"
 SHELL_EXTRACT_CHILDREN = SHELL_EXTRACT_DIR + "**/*.rs"
 SHELL_EXTRACT_PHASE_DIAGNOSTICS = SHELL_EXTRACT_DIR + "phase_diagnostics.rs"
-STDLIB_INPUTS_CONSUMERS = tuple(
-    COMPUTE_TARGETS + name for name in
-    ("elastic_static.rs", "buckling.rs", "as_printed_material.rs", "as_printed_material_r0.rs",
-     "fdm_slice.rs")
-) + (MODAL_OPS,)
 ELASTIC_MATERIAL_PARAMS = ("youngs_modulus", "poisson_ratio")
 FEA_LOAD_PARAMS = ("force", "magnitude", "direction", "face")
 SUPPORT_PARAMS = ("target",)
@@ -112,7 +112,7 @@ PARAM_LABEL_ALLOWLIST = {
     "magnitude": (MODAL_OPS,),
     "direction": (GEOMETRY_OPS, MODAL_OPS),
     "face": (GEOMETRY_OPS, "crates/reify-eval/src/topology_attribute_propagation.rs"),
-    "material": (COMPUTE_TARGETS + "elastic_static.rs",
+    "material": (ELASTIC_STATIC,
                  "crates/reify-eval/src/appearance.rs",
                  "crates/reify-eval/src/dynamics_ops.rs",
                  "crates/reify-eval/src/engine_build.rs"),
@@ -153,10 +153,14 @@ GRID_INDEX = re.compile(
 # it clones them. Every metadata copy copies the axes, so this counts one hit
 # per hand-built copy of a SampledField's grid.
 GRID_METADATA_COPY = re.compile(r"\baxis_grids\s*:\s*[A-Za-z_]\w*(?:\.\w+)*\.axis_grids\b")
-# A pattern, not a construction: the path a `let` binds, or a one-line body
-# that ends in a rest `..` or is followed by `=>`, `=` or `|`.
-INLINE_FAILED = re.compile(r"(?<!\blet )(?<!\blet crate::)\bComputeOutcome::Failed\s*\{"
-                           r"(?![^{}]*\.\.\s*\})(?![^{}]*\}\s*(?:=>|=(?!=)|\|))")
+# A `ComputeOutcome::Failed {` literal, or a call of the ComputeOutcome::failed
+# constructor. The literal's look-arounds skip a pattern, not a construction: the
+# path a `let` binds, or a one-line body that ends in a rest `..` or is followed by
+# `=>`, `=` or `|`.
+FAILED_LITERAL = (r"(?<!\blet )(?<!\blet crate::)\bComputeOutcome::Failed\s*\{"
+                  r"(?![^{}]*\.\.\s*\})(?![^{}]*\}\s*(?:=>|=(?!=)|\|))")
+FAILED_CONSTRUCTOR_CALL = r"\bComputeOutcome::failed\s*\("
+INLINE_FAILED = re.compile(FAILED_LITERAL + "|" + FAILED_CONSTRUCTOR_CALL)
 
 
 def result_type_write(structure):
@@ -275,6 +279,49 @@ def result_type_literal_row(production, row_id, structure, owner, lowered_by):
                    baseline=baseline, target=target, lowered_by=lowered_by)
 
 
+# C6: one inline-failed row per scanned file, each capped by this one rule, which
+# every row's lowered_by carries so that each printed row states it.
+FAILURE_POINT_SHAPE = (
+    "cap: the file's one non-decode failure function (a `ComputeOutcome::Failed {` "
+    "literal or `ComputeOutcome::failed(` call), plus at most one quiet "
+    "empty-diagnostics Failed for an input not yet hydrated; decode failures go "
+    "through InputDecodeError::into_failed under stdlib_inputs/, which no row scans; "
+    "a new solver family arrives as a new entry at 1/1")
+ELASTIC_STATIC_FAILURE_POINTS = (
+    "target 2 is λ #9118's one RouteFailure→ComputeOutcome site (factoring PRD C3 "
+    "inv 2) plus κ #9102's body pre-hydration quiet Failed (C1 inv 3, "
+    "BodyDecode::NotYetRealized); above target, κ #9102 removes the AsPrintedZones "
+    "degraded-field quiet Failed (the Field row decodes through into_failed), "
+    "λ #9118 routes the ShellTooThick refusal and fea_failure_outcome through its one "
+    "site, λ #9118 and μ #9119 route the accrued route-Error refusal there, and "
+    "μ #9119 turns the non-isotropic ShellForce::On refusal into "
+    "FeaShellRouteInputRequiresTet through the planner")
+# (slug, paths, baseline, target, note): one entry per scanned file.
+FAILURE_POINT_FILES = (
+    ("elastic-static", (ELASTIC_STATIC,), 6, 2, ELASTIC_STATIC_FAILURE_POINTS),
+    ("buckling", (BUCKLING,), 1, 1, "eigensolve_failure_outcome, γ #7260"),
+    ("as-printed-material", (AS_PRINTED_MATERIAL,), 0, 0, "decode failures only"),
+    ("as-printed-material-r0", (AS_PRINTED_MATERIAL_R0,), 0, 0, "decode failures only"),
+    ("fdm-slice", (FDM_SLICE,), 1, 1, "slice_failure, #12001"),
+    ("modal-ops", (MODAL_OPS,), 1, 1, "modal_failure, ζ₀ #9287"),
+    ("shell-extract", (SHELL_EXTRACT, SHELL_EXTRACT_CHILDREN), 1, 1,
+     "shell_extract_compute_fn's Halt::Failed arm, λ #8706"),
+)
+# (row id, paths, baseline, target, note) for every inline-failed row, in table order.
+INLINE_FAILED_ROWS = tuple((f"inline-failed-{slug}", paths, baseline, target, note)
+                           for slug, paths, baseline, target, note in FAILURE_POINT_FILES)
+
+
+def inline_failed_rows():
+    return tuple(rcr.Row(row_id=row_id,
+                         construct=INLINE_FAILED,
+                         view=rcr.View.CODE,
+                         paths=paths,
+                         baseline=baseline, target=target,
+                         lowered_by=f"{note}; {FAILURE_POINT_SHAPE}")
+                 for row_id, paths, baseline, target, note in INLINE_FAILED_ROWS)
+
+
 def rows(root):
     return (
         rcr.Row(row_id="registry-free-literal",
@@ -316,21 +363,7 @@ def rows(root):
                 lowered_by="β #8679 removed ModalOptions.shift_frequency's; ζ #8693 "
                            "removed Mode.participation_mass's; the rest are "
                            "non-input index/sampler residuals"),
-        rcr.Row(row_id="inline-failed",
-                construct=INLINE_FAILED,
-                view=rcr.View.CODE,
-                paths=STDLIB_INPUTS_CONSUMERS,
-                baseline=10, target=10,
-                lowered_by="hold: non-decode outcomes, S16 trampoline factoring; "
-                           "ζ₀ #9287 raised it by modal_failure, modal_ops.rs's "
-                           "single modal non-decode Failed point; "
-                           "γ #7260 raised it by eigensolve_failure_outcome, "
-                           "buckling.rs's single buckling non-decode Failed point"),
-        rcr.Row(row_id="inline-failed-shell-extract",
-                construct=INLINE_FAILED,
-                view=rcr.View.CODE,
-                paths=(SHELL_EXTRACT, SHELL_EXTRACT_CHILDREN),
-                baseline=1, target=1, lowered_by="λ #8706"),
+    ) + inline_failed_rows() + (
         rcr.Row(row_id="grid-index",
                 construct=GRID_INDEX,
                 view=rcr.View.CODE,
@@ -371,8 +404,7 @@ FIXTURE_LINES = {
     **{row_id: f'    let v = data.fields.get("{param}");' for row_id, param, _ in DECODED_PARAMS},
     "read-scalar-si": "    let x = read_scalar_si(v);",
     "modal-silent-zero": "    let m = masses.get(i).copied().unwrap_or(0.0);",
-    "inline-failed": FAILED_CONSTRUCTION,
-    "inline-failed-shell-extract": FAILED_CONSTRUCTION,
+    **{row_id: FAILED_CONSTRUCTION for row_id, _, _, _, _ in INLINE_FAILED_ROWS},
     "grid-index": "    let n = i * nj * nk + j * nk + k;",
     "grid-metadata-copy": "        axis_grids: sf.axis_grids.clone(),",
 }
@@ -382,7 +414,6 @@ GUI_FILE = "gui/src-tauri/src/demo.rs"
 GUI_TEST_FILE = "gui/src-tauri/src/tests/demo_tests.rs"
 EXCLUDED_FILE = "crates/reify-ir/src/v.rs"
 EVAL_TRAMPOLINE = COMPUTE_TARGETS + "demo_trampoline.rs"
-ELASTIC_STATIC = STDLIB_INPUTS_CONSUMERS[0]
 MEMBRANE_LOAD = PARAM_LABEL_ALLOWLIST["youngs_modulus"][0]
 
 
@@ -395,8 +426,7 @@ def sample_file(row_id):
             **{row_id: EVAL_TRAMPOLINE for row_id, _, _ in DECODED_PARAMS},
             "read-scalar-si": MODAL_OPS,
             "modal-silent-zero": MODAL_OPS,
-            "inline-failed": ELASTIC_STATIC,
-            "inline-failed-shell-extract": SHELL_EXTRACT,
+            **{row_id: paths[0] for row_id, paths, _, _, _ in INLINE_FAILED_ROWS},
             "grid-index": PRODUCER,
             "grid-metadata-copy": PRODUCER}[row_id]
 
@@ -404,9 +434,9 @@ def sample_file(row_id):
 def write_clean_twin(root):
     """Every row's scope, holding exactly `baseline` samples per row."""
     for rel in ((PRODUCER, GUI_FILE, MASS_PROPERTIES_OWNER, MODAL_RESULT_OWNER,
-                 ELASTIC_RESULT_OWNER, EVAL_TRAMPOLINE, SHELL_EXTRACT,
-                 SHELL_EXTRACT_PHASE_DIAGNOSTICS)
-                + CTOR_EQUIVALENT_PLACEHOLDERS + STDLIB_INPUTS_CONSUMERS):
+                 ELASTIC_RESULT_OWNER, EVAL_TRAMPOLINE, SHELL_EXTRACT_PHASE_DIAGNOSTICS)
+                + CTOR_EQUIVALENT_PLACEHOLDERS
+                + tuple(paths[0] for _, paths, _, _, _ in INLINE_FAILED_ROWS)):
         write_file(root, rel, rust_fn())
     for row in rows(root):
         if row.baseline:
@@ -570,7 +600,32 @@ INLINE_FAILED_NOT_COUNTED = (
                  "        _ => {}",
                  "    }")),
     Case(rust_fn("    let n = matches!(r, Ok(crate::ComputeOutcome::Failed { .. }));")),
+    Case(rust_fn("    // return ComputeOutcome::failed(d);")),
+    Case(rust_fn('    let s = "ComputeOutcome::failed(d)";')),
+    Case(rust_fn("    return ComputeOutcome::completed(r, d);")),
+    Case(rust_fn("    return ComputeOutcome::failed_quietly();")),
+    Case("impl ComputeOutcome {\n"
+         "    pub fn failed(diagnostics: Vec<Diagnostic>) -> Self {\n"
+         "        Self::Failed { diagnostics, structured_detail: Vec::new() }\n"
+         "    }\n"
+         "}\n"),
+    Case(cfg_test_module("let o = ComputeOutcome::failed(vec![d]);")),
 )
+
+
+def inline_failed_not_counted(neighbour):
+    """A Failed in stdlib_inputs (the decode point) or in `neighbour`, another
+    row's file, is not this row's."""
+    return INLINE_FAILED_NOT_COUNTED + (
+        Case(rust_fn(FAILED_CONSTRUCTION), rel=STDLIB_INPUTS + "mod.rs"),
+        Case(rust_fn(FAILED_CONSTRUCTION), rel=neighbour),
+    )
+
+
+# Each inline-failed row beside the next row's first file, the last beside the first's.
+INLINE_FAILED_NEIGHBOURS = tuple(
+    (row_id, INLINE_FAILED_ROWS[(index + 1) % len(INLINE_FAILED_ROWS)][1][0])
+    for index, (row_id, _, _, _, _) in enumerate(INLINE_FAILED_ROWS))
 
 NOT_COUNTED = {
     "registry-free-literal": REGISTRY_FREE_NOT_COUNTED,
@@ -614,13 +669,8 @@ NOT_COUNTED = {
         Case(cfg_test_module("let x = v.unwrap_or(0.0);")),
         Case(rust_fn("    let x = v.unwrap_or(0.0);"), rel=ELASTIC_STATIC),
     ),
-    "inline-failed": INLINE_FAILED_NOT_COUNTED + (
-        Case(rust_fn(FAILED_CONSTRUCTION), rel=STDLIB_INPUTS + "mod.rs"),
-        Case(rust_fn(FAILED_CONSTRUCTION), rel=SHELL_EXTRACT),
-    ),
-    "inline-failed-shell-extract": INLINE_FAILED_NOT_COUNTED + (
-        Case(rust_fn(FAILED_CONSTRUCTION), rel=ELASTIC_STATIC),
-    ),
+    **{row_id: inline_failed_not_counted(neighbour)
+       for row_id, neighbour in INLINE_FAILED_NEIGHBOURS},
     "grid-index": (
         Case(rust_fn("    // let n = i * nj * nk + j * nk + k;")),
         Case(rust_fn('    let s = "i * nj * nk + j * nk + k";')),
@@ -731,7 +781,19 @@ INLINE_FAILED_COUNTED = ((2, Case(rust_fn(
         "        Some(e) => ComputeOutcome::Failed { diagnostics: vec![e], structured_detail },",
         "        None => o,",
         "    };"))),
+    (3, Case(rust_fn(
+        "    return ComputeOutcome::failed(vec![d]);",
+        "    let o = crate::ComputeOutcome::failed(diagnostics);",
+        "    let r = ComputeOutcome::failed(",
+        "        diagnostics,",
+        "    );"))),
 )
+# A Failed in a child of shell_extract_compute.rs is the shell-extract row's too.
+INLINE_FAILED_EXTRA_COUNTED = {
+    "inline-failed-shell-extract": (
+        (1, Case(rust_fn(FAILED_CONSTRUCTION), rel=SHELL_EXTRACT_PHASE_DIAGNOSTICS)),
+    ),
+}
 
 COUNTED = {
     "registry-free-literal": REGISTRY_FREE_COUNTED,
@@ -770,12 +832,8 @@ COUNTED = {
             "        _ => 0.0_f64,",
             "    };"))),
     ),
-    "inline-failed": INLINE_FAILED_COUNTED + (
-        (1, Case(rust_fn(FAILED_CONSTRUCTION), rel=STDLIB_INPUTS_CONSUMERS[1])),
-    ),
-    "inline-failed-shell-extract": INLINE_FAILED_COUNTED + (
-        (1, Case(rust_fn(FAILED_CONSTRUCTION), rel=SHELL_EXTRACT_PHASE_DIAGNOSTICS)),
-    ),
+    **{row_id: INLINE_FAILED_COUNTED + INLINE_FAILED_EXTRA_COUNTED.get(row_id, ())
+       for row_id, _, _, _, _ in INLINE_FAILED_ROWS},
     "grid-index": (
         (3, Case(rust_fn(
             "    let a = i * nj * nk + j * nk + k;",

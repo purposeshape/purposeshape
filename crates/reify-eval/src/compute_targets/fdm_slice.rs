@@ -1133,6 +1133,36 @@ mod tests {
         );
     }
 
+    /// A slicer that exits non-zero fails the slice with one uncoded Error
+    /// carrying the `fdm_slice: ` prefix and the slicer's run failure.
+    #[cfg(unix)]
+    #[test]
+    fn a_slicer_that_exits_nonzero_fails_with_one_uncoded_error() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let stub = write_stub_script(dir.path(), "failing-slicer", "exit 3");
+
+        let outcome = fdm_slice_dispatch(
+            &slice_inputs(),
+            &[],
+            Some(&stub),
+            None,
+            &CancellationHandle::new(),
+        );
+
+        let ComputeOutcome::Failed { diagnostics, .. } = &outcome else {
+            panic!("a slicer that exits non-zero must fail the slice, got {outcome:?}");
+        };
+        assert_eq!(diagnostics.len(), 1, "one diagnostic, got {diagnostics:?}");
+        let diagnostic = &diagnostics[0];
+        assert_eq!(diagnostic.severity, reify_core::Severity::Error);
+        assert_eq!(diagnostic.code, None);
+        let message = &diagnostic.message;
+        assert!(
+            message.starts_with("fdm_slice: slicer run failed:"),
+            "unexpected message: {message}"
+        );
+    }
+
     /// A fresh dispatch (no prior warm state) runs the stub slicer once and returns
     /// `Completed` with a donated warm state + positive `cost_per_byte`; a second
     /// dispatch with that warm state + identical inputs HITs the cache, reuses the
