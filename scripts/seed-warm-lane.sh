@@ -1938,7 +1938,8 @@ fi
 if [ -n "$FRESH_CHECKOUT" ]; then _seed_mode="fresh-checkout"; else _seed_mode="reset-in-place"; fi
 if command -v python3 >/dev/null 2>&1 && [ -f "$_SCRIPT_DIR/verify-ledger.py" ]; then
     python3 "$_SCRIPT_DIR/verify-ledger.py" seed-stamp --lane-dir "$LANE_DIR" \
-        --mode "$_seed_mode" --started-at "$_SEED_STARTED_AT" >/dev/null \
+        --mode "$_seed_mode" --started-at "$_SEED_STARTED_AT" \
+        --base-gen "$BASE_TARGET_DIR" >/dev/null \
         || warn "lane seed stamp not written — seed continues"
 fi
 

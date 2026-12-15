@@ -551,7 +551,8 @@ def seed_stamp_path(lane_dir):
     return Path(os.path.realpath(lane_dir) + SEED_STAMP_SUFFIX)
 
 
-def write_seed_stamp(lane_dir, mode, started_at):
+def write_seed_stamp(lane_dir, mode, started_at, base_gen=None):
+    """base_gen names the concrete gen the seed cloned; a symlinked base names none."""
     path = seed_stamp_path(lane_dir)
     stamp = {
         "schema": SEED_STAMP_SCHEMA,
@@ -561,6 +562,8 @@ def write_seed_stamp(lane_dir, mode, started_at):
         "started_at": started_at,
         "exited_at": time.time(),
     }
+    if base_gen and not os.path.islink(base_gen):
+        stamp["base_gen"] = os.path.realpath(base_gen)
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
@@ -1182,7 +1185,7 @@ def cmd_phase_report(args):
 
 
 def cmd_seed_stamp(args):
-    write_seed_stamp(args.lane_dir, args.mode, args.started_at)
+    write_seed_stamp(args.lane_dir, args.mode, args.started_at, args.base_gen)
 
 
 def build_parser():
@@ -1249,6 +1252,7 @@ def build_parser():
     seed.add_argument("--lane-dir", required=True)
     seed.add_argument("--mode", choices=("fresh-checkout", "reset-in-place"), required=True)
     seed.add_argument("--started-at", type=float, required=True)
+    seed.add_argument("--base-gen", default=None, help="the base target dir the seed cloned from")
     seed.set_defaults(func=cmd_seed_stamp)
     return parser
 

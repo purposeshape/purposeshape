@@ -244,7 +244,11 @@ replaces it with a new `seed_id`. Fields:
 - `lane_dir`: the realpath;
 - `mode`: `fresh-checkout` or `reset-in-place`;
 - `started_at`: taken at the seed script's startup;
-- `exited_at` (S): just before the stamp write.
+- `exited_at` (S): just before the stamp write;
+- `base_gen`: the realpath of the concrete base dir the seed cloned from. It
+  is absent when the seed was handed a symlink, and on stamps written before
+  task 9611. `scripts/warm-lane-gc.sh`'s skip gate resets any lane whose stamp
+  lacks it.
 
 Being a sibling, the stamp survives dark-factory's rmtree of `<lane>/target`,
 stays outside `git status`, and is invisible to lane enumerators that glob
