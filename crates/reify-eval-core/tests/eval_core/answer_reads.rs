@@ -12,6 +12,7 @@ use reify_eval_core::{
 };
 
 use crate::kernels::{Kernel, Made};
+use crate::sequences::answer_reads::readers_against_reads;
 use crate::toy::{self, Calls, Cell, Got, Part};
 
 fn value(value: i64) -> Answer<i64> {
@@ -251,6 +252,11 @@ fn read_all_of_child_declarations_starts_every_child_before_waiting() {
     let answer = toy::the_answer(&events, &request, &at);
     assert_eq!(answer.downcast::<i64>(), value(12));
     assert_eq!(core.counters().body_runs(OutOfOrder::ID), 1);
+    assert_eq!(
+        core.counters().determinism_reruns(),
+        4,
+        "the parent and its three children each claim determinism, and each is re-run"
+    );
     let claims_failed = events
         .iter()
         .filter(|event| matches!(event, Event::ClaimFailed { .. }));
@@ -414,48 +420,6 @@ fn readers_counts_only_answers_of_the_snapshot_asked() {
     assert_eq!(core.readers(&without, &r("a")), []);
 }
 
-/// The path `read`, made by the answer at `reader`, is at: the path an
-/// answer or a declaration names, or the child's below the reader; none
-/// for an input.
-fn read_at(reader: &Path, read: &Read) -> Option<Path> {
-    match read {
-        Read::Answer(path) | Read::Declaration(path) => Some(path.clone()),
-        Read::Child(step) => Some(reader.child(step.clone())),
-        Read::Input(_) => None,
-    }
-}
-
-/// Asserts that, in `snapshot`, `readers` is the inverse of `reads` over
-/// `answered` and every path their reads are at: each answer is a reader
-/// of each path a read of it is at, and each reader of such a path has a
-/// read at it.
-fn assert_readers_invert_reads(core: &Core, snapshot: &Snapshot, answered: &[Path]) {
-    let mut places = Vec::new();
-    for reader in answered {
-        for read in core.reads(snapshot, reader) {
-            let Some(at) = read_at(reader, &read) else {
-                continue;
-            };
-            let readers = core.readers(snapshot, &at);
-            assert!(
-                readers.contains(reader),
-                "{reader:?} read {at:?}: {readers:?}"
-            );
-            places.push(at);
-        }
-    }
-    places.extend(answered.iter().cloned());
-    for at in &places {
-        for reader in core.readers(snapshot, at) {
-            let reads = core.reads(snapshot, &reader);
-            let at_it = reads
-                .iter()
-                .any(|read| read_at(&reader, read).as_ref() == Some(at));
-            assert!(at_it, "{reader:?} is a reader of {at:?} but read {reads:?}");
-        }
-    }
-}
-
 #[test]
 fn readers_is_the_inverse_of_reads_on_a_small_design() {
     let mut core = toy::with_calls().build();
@@ -476,7 +440,8 @@ fn readers_is_the_inverse_of_reads_on_a_small_design() {
 
     let demanded: Vec<&Path> = answered.iter().collect();
     toy::answers_to(&mut core, &snapshot, &demanded);
-    assert_readers_invert_reads(&core, &snapshot, &answered);
+    let checked = readers_against_reads(&core, &snapshot, &answered);
+    assert!(checked.expect("readers inverts reads") > 0);
 }
 
 /// An instance of a solve: the cell u over "u" (the unknown), the cell k
@@ -602,11 +567,16 @@ impl Kind for Unread {
     }
 }
 
+/// Contract 6: a view-opener whose record was made nowhere lists the
+/// places it read itself and no member after them. Its run being filed
+/// nowhere shows that it opened a view: asked again where only an input
+/// nothing reads changed, its body runs again, where the cell w, which also
+/// reads only "x", is found in the store.
 #[test]
 fn reads_of_a_view_opener_with_no_record_lists_only_its_reads_before_the_view() {
     let builder = toy::with_scope().kind::<Unread>().expect("its own kind id");
     let mut core = builder.build();
-    let mut inputs = vec![toy::named("x", 4_i64)];
+    let mut inputs = vec![toy::named("x", 4_i64), toy::named("unread", 0_i64)];
     let unread = Declaration::new(Unread::ID)
         .bind("u", toy::sibling(&["w"]))
         .bind("x", toy::input("x"));
@@ -614,11 +584,24 @@ fn reads_of_a_view_opener_with_no_record_lists_only_its_reads_before_the_view() 
         "R",
         toy::members([("v", unread), ("w", toy::cell(&["x"]))]),
     ));
-    let snapshot = core.snapshot(inputs);
+    let first = core.snapshot(inputs);
+    let unrelated = toy::edited(&first, [toy::named("unread", 1_i64)]);
+    let alone = |core: &mut Core, snapshot: &Snapshot, at: &str| {
+        toy::answer_alone_and_end(core, snapshot, &r(at)).downcast::<i64>()
+    };
 
-    assert_eq!(i64_alone(&mut core, &snapshot, &r("v")), value(4));
+    for snapshot in [&first, &unrelated] {
+        assert_eq!(alone(&mut core, snapshot, "v"), value(4));
+        assert_eq!(alone(&mut core, snapshot, "w"), value(4));
+        assert_eq!(
+            core.reads(snapshot, &r("v")),
+            [Read::Input(InputKey::named("x"))]
+        );
+    }
     assert_eq!(
-        core.reads(&snapshot, &r("v")),
-        [Read::Input(InputKey::named("x"))]
+        core.counters().body_runs(Unread::ID),
+        2,
+        "filed nowhere, it runs again"
     );
+    assert_eq!(core.counters().body_runs(Cell::ID), 1, "w is found");
 }
