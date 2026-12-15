@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 use reify_eval_core::{Declaration, Input, InputKey, Kind, Step};
 
 use super::bench::{
-    self, Design, Expect, Figure, Kinds, NONE, Owner, Point, at, chain, growth, inputs_each, int,
+    self, Design, Expect, Figure, NONE, ONCE, Owner, Point, at, chain, growth, inputs_each, int,
     pair, r, r_each, r_inputs, sib,
 };
 use super::branch::{arms, branch_members, deep_arms, leaving, picker_inputs, picker_members, src};
@@ -43,26 +43,6 @@ fn left_branch(
     }
 }
 
-/// `design` at each of `points` on the bench's core: the entries touched
-/// hold `touched`, and the sections started and the costly kind's tally
-/// hold `costly`.
-fn measured(points: &[Point], design: impl Fn(Point) -> Design) -> bench::Measured {
-    bench::measured(&Kinds::BENCH, points, design)
-}
-
-/// Sections and the costly tally, where main runs the costly part
-/// `runs(point)` times.
-fn costly_runs(measured: &bench::Measured, runs: bench::Growth) {
-    let pinned = Pinned {
-        shown: Is(runs),
-        owner: Owner::Gamma,
-        then: NO_SECTION,
-    };
-    measured.expect("sections started", bench::sections, pinned);
-    let tally = |cost: &bench::Cost| cost.tally(Changing::ID);
-    measured.expect("sections of the costly kind", tally, pinned);
-}
-
 /// No section starts, and none on the costly kind's tally: γ's figure,
 /// which main already meets here.
 fn no_costly_run(measured: &bench::Measured) {
@@ -71,17 +51,14 @@ fn no_costly_run(measured: &bench::Measured) {
     measured.expect("sections of the costly kind", tally, Meets(Is(NONE)));
 }
 
-/// One costly run.
-const ONCE: bench::Growth = growth("1", |_| 1);
-
 /// S2: arms/[0] a chain of d cells over a costly node, at depth d. Depths
 /// 1, 2 and 3 are scenario 1 of the PRD.
 #[test]
 fn s2_a_costly_node_under_a_chain_under_a_reader_that_leaves() {
     let design = |at: Point| left_branch(deep_arms(at.n), vec![src()], leaving());
-    let measured = measured(&[at(10), at(100), at(1000)], design);
+    let measured = bench::on_bench(&[at(10), at(100), at(1000)], design);
     measured.expect("index entries touched", bench::touched, S2_TOUCHED);
-    costly_runs(&measured, ONCE);
+    bench::costly_runs(&measured, Changing::ID, ONCE, Owner::Gamma, NO_SECTION);
 }
 
 /// S2's touched: main shows 3d + 7, where the designs file has 2d + 7
@@ -118,14 +95,14 @@ fn s2_times_n(n: u64, m: u64) -> Design {
 #[test]
 fn s2xn_n_demanded_readers_leave_one_deep_branch() {
     let points = [pair(10, 10), pair(100, 10), pair(100, 100), pair(1000, 100)];
-    let measured = measured(&points, |at| s2_times_n(at.n, at.m()));
+    let measured = bench::on_bench(&points, |at| s2_times_n(at.n, at.m()));
     let touched = Pinned {
         shown: Grows(growth("3N + 3M", |at| 3 * at.n + 3 * at.m())),
         owner: Owner::Gamma,
         then: "2N + 2M + 5, 0 sections; bookkeeping steps linear in N and in M",
     };
     measured.expect("index entries touched", bench::touched, touched);
-    costly_runs(&measured, ONCE);
+    bench::costly_runs(&measured, Changing::ID, ONCE, Owner::Gamma, NO_SECTION);
 }
 
 /// LEFT-CHAIN: the branch of depth M under r, and a chain t_1 … t_K over
@@ -149,14 +126,14 @@ fn left_chain(k: u64, m: u64) -> Design {
 #[test]
 fn left_chain_a_branch_left_then_k_entries_decided_one_at_a_time() {
     let points = [pair(10, 10), pair(100, 100), pair(1000, 100)];
-    let measured = measured(&points, |at| left_chain(at.n, at.m()));
+    let measured = bench::on_bench(&points, |at| left_chain(at.n, at.m()));
     let touched = Pinned {
         shown: Grows(growth("3K + 3M", |at| 3 * at.n + 3 * at.m())),
         owner: Owner::Gamma,
         then: "2K + 2M + 7; bookkeeping steps independent of K and linear in M",
     };
     measured.expect("index entries touched", bench::touched, touched);
-    costly_runs(&measured, ONCE);
+    bench::costly_runs(&measured, Changing::ID, ONCE, Owner::Gamma, NO_SECTION);
 }
 
 /// DECLARED-big, EX7-S (contract Example 7's shape): arms/[0] a cell over
@@ -187,10 +164,10 @@ fn declared(n: u64) -> Design {
 /// DECLARED-big, at N calls.
 #[test]
 fn declared_big_contract_example_7_s_shape() {
-    let measured = measured(&bench::SIZES, |at| declared(at.n));
+    let measured = bench::on_bench(&bench::SIZES, |at| declared(at.n));
     let touched = Meets(Grows(growth("4N", |at| 4 * at.n)));
     measured.expect("index entries touched", bench::touched, touched);
-    costly_runs(&measured, ONCE);
+    bench::costly_runs(&measured, Changing::ID, ONCE, Owner::Gamma, NO_SECTION);
     let calls = |cost: &bench::Cost| cost.work.runs_of(Call::ID);
     let pinned = Pinned {
         shown: Is(ONCE),
@@ -210,7 +187,7 @@ fn count_left_a_count_changes_under_a_branch_left() {
         let changed = vec![toy::named("d", 1_i64), toy::named("count", int(at.n + 10))];
         left_branch(arms(branch, Vec::new()), count, changed)
     };
-    let measured = measured(&bench::SIZES, design);
+    let measured = bench::on_bench(&bench::SIZES, design);
     let touched = Pinned {
         shown: Grows(growth("2N", |at| 2 * at.n)),
         owner: Owner::Gamma,
@@ -251,7 +228,7 @@ fn store_n(n: u64) -> Design {
 /// are not bounded.
 #[test]
 fn store_n_n_stored_reads_under_a_branch_left() {
-    let measured = measured(&bench::SIZES, |at| store_n(at.n));
+    let measured = bench::on_bench(&bench::SIZES, |at| store_n(at.n));
     let touched = Pinned {
         shown: Grows(growth("N", |at| at.n)),
         owner: Owner::Gamma,

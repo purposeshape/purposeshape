@@ -299,7 +299,7 @@ fn demanded_chain(d: u64, k: u64) -> Design {
 fn demanded_chain_a_chain_of_d_waiters_over_k_costly_steps() {
     bench::owned_by(Owner::Gamma, BOOKKEEPING_BOUND);
     let points = [pair(100, 100), pair(1000, 100), pair(1000, 1000)];
-    let measured = bench::measured(&Kinds::BENCH, &points, |at| demanded_chain(at.n, at.m()));
+    let measured = bench::on_bench(&points, |at| demanded_chain(at.n, at.m()));
     let touched = Meets(Grows(growth("3D + K", |at| 3 * at.n + at.m())));
     measured.expect("index entries touched", bench::touched, touched);
     let elements = |cost: &bench::Cost| cost.work.runs_of(Element::ID);
@@ -361,7 +361,7 @@ fn fan_in(n: u64, t: u64) -> Design {
 fn fan_in_one_node_awaited_by_n_waiters_and_one_request() {
     bench::owned_by(Owner::Gamma, BOOKKEEPING_BOUND);
     let points = [pair(100, 10), pair(1000, 10), pair(1000, 100)];
-    let measured = bench::measured(&Kinds::BENCH, &points, |at| fan_in(at.n, at.m()));
+    let measured = bench::on_bench(&points, |at| fan_in(at.n, at.m()));
     let touched = Meets(Grows(growth("T", |at| at.m())));
     measured.expect("index entries touched", bench::touched, touched);
     let costly = |cost: &bench::Cost| cost.tally(Changing::ID);

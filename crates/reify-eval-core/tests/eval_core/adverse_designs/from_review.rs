@@ -22,11 +22,6 @@ use crate::toy::{self, Cell, Members};
 use Expect::{Meets, Pinned};
 use Figure::{Grows, Is};
 
-/// `design` at each of the bench's sizes, on the bench's core.
-fn measured(design: impl Fn(Point) -> Design) -> bench::Measured {
-    bench::measured(&Kinds::BENCH, &bench::SIZES, design)
-}
-
 /// S1 of `inputs` with its request for `first` run to rest and left live;
 /// S2, S1 with `changed`; then `second` makes S2's requests on the core
 /// with the host's own calls, giving each request with the paths it
@@ -108,7 +103,7 @@ fn changed_then_waiting(m: u64) -> Design {
 /// after δ).
 #[test]
 fn a_reader_reads_a_changed_value_and_then_a_waiting_one() {
-    let measured = measured(|at| changed_then_waiting(at.n));
+    let measured = bench::on_bench(&bench::SIZES, |at| changed_then_waiting(at.n));
     measured.expect("index entries touched", bench::touched, Meets(Grows(NONE)));
 }
 
@@ -151,7 +146,7 @@ fn declared_from_a_waiting_value(n: u64) -> Design {
 /// Design 2, at N copies: answers only (γ and δ assert it).
 #[test]
 fn a_declaration_depends_on_a_reader_of_a_waiting_value() {
-    measured(|at| declared_from_a_waiting_value(at.n));
+    bench::on_bench(&bench::SIZES, |at| declared_from_a_waiting_value(at.n));
 }
 
 /// Design 3: A reader of a waiting value that gains a second reason, in N copies:
@@ -271,7 +266,7 @@ fn changed_children(n: u64) -> Design {
 /// step once.
 #[test]
 fn n_changed_children_of_a_declarer_nobody_demands() {
-    let measured = measured(|at| changed_children(at.n));
+    let measured = bench::on_bench(&bench::SIZES, |at| changed_children(at.n));
     let touched = Pinned {
         shown: Grows(growth("2N", |at| 2 * at.n)),
         owner: Owner::Gamma,
@@ -313,7 +308,7 @@ fn children_alike(n: u64) -> Design {
 /// time here, so the sizes are small.
 #[test]
 fn n_children_of_one_declarer_changed_each_answering_alike() {
-    let measured = measured(|at| children_alike(at.n));
+    let measured = bench::on_bench(&bench::SIZES, |at| children_alike(at.n));
     let touched = Meets(Grows(growth("2N", |at| 2 * at.n)));
     measured.expect("index entries touched", bench::touched, touched);
     let unseen = "the steps of the declarer's test, unseen by any counter today";

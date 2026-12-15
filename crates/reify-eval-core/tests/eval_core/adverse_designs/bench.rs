@@ -227,6 +227,39 @@ pub fn measured(kinds: &Kinds, points: &[Point], design: impl Fn(Point) -> Desig
     }
 }
 
+/// `design` at each of `points`, measured on the bench's own core
+/// (`Kinds::BENCH`).
+pub fn on_bench(points: &[Point], design: impl Fn(Point) -> Design) -> Measured {
+    measured(&Kinds::BENCH, points, design)
+}
+
+/// One costly run.
+pub const ONCE: Growth = growth("1", |_| 1);
+
+/// What γ brings a costly count to where no later column of the designs
+/// file gives a figure for it: it re-pins what main shows.
+pub const GAMMA_REPINS: &str = "as main shows; γ re-pins";
+
+/// The sections started, and the sections on the tally of `kind`, the
+/// costly kind, where main runs the costly part `runs` times: both pinned
+/// as main shows them to `owner`, which brings them to `then`.
+pub fn costly_runs(
+    measured: &Measured,
+    kind: KindId,
+    runs: Growth,
+    owner: Owner,
+    then: &'static str,
+) {
+    let pinned = Expect::Pinned {
+        shown: Figure::Is(runs),
+        owner,
+        then,
+    };
+    measured.expect("sections started", sections, pinned);
+    let tally = |cost: &Cost| cost.tally(kind);
+    measured.expect("sections of the costly kind", tally, pinned);
+}
+
 impl Measured {
     /// The count `what`, read from each cost by `count`, holds `expect`.
     pub fn expect(&self, what: &str, count: impl Fn(&Cost) -> u64, expect: Expect) {
