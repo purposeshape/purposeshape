@@ -1804,6 +1804,34 @@ mod tests {
         );
     }
 
+    #[test]
+    fn member_names_for_structure_includes_guarded_where_and_else_members() {
+        let source = r#"structure A {
+    param cond_flag : Bool = true
+    param top : Length = 1mm
+    where cond_flag {
+        param inner : Length = 2mm
+    } else {
+        param outer : Length = 3mm
+    }
+}
+structure B {
+    param y : Bool = true
+}"#;
+        let ctx = AnalysisContext::new(source, &test_uri());
+        let declared_names = |structure: &str| -> Vec<String> {
+            ctx.member_names_for_structure(structure)
+                .into_iter()
+                .map(|(name, _, _)| name)
+                .filter(|name| !name.starts_with("__"))
+                .map(str::to_owned)
+                .collect()
+        };
+
+        assert_eq!(declared_names("A"), ["cond_flag", "top", "inner", "outer"]);
+        assert_eq!(declared_names("B"), ["y"]);
+    }
+
     // --- format_value tests ---
 
     #[test]
