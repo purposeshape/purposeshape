@@ -110,15 +110,16 @@ use crate::fea_design_loop_support::{
 use reify_core::ValueCellId;
 use reify_test_support::{collect_errors, compile_source_with_stdlib, scalar_si};
 
-/// Inline bracket-minimize-mass fixture. Small geometry (50mm x 30mm footprint) and a
-/// modest tip load (50 N) keep the per-candidate FEA solve cheap (coarse default mesh)
-/// while landing the analytic stress/yield crossing point comfortably away from both the
-/// default seed (~10mm, `extract_initial_point`'s fallback) and the default auto-param
-/// bounds `[1 micron, 10 m]`: at `thickness = 10mm`, closed-form cantilever beam theory
-/// (`sigma_max = 6*P*L/(b*h^2)`) gives ~5 MPa versus the ~310 MPa yield limit (>60x
-/// margin) — comfortably feasible at the seed, so `solve_core`'s `initially_feasible`
-/// fast path (a much smaller Nelder-Mead iteration budget) applies once the real
-/// dispatch is wired.
+/// Inline bracket-minimize-mass fixture: a 50mm x 30mm footprint under the 750 N tip
+/// load of `examples/fea_bracket_minimize_mass.ri`, whose header comment holds the
+/// closed-form stress/yield crossing. The ~10mm seed (`extract_initial_point`'s
+/// fallback) stays feasible with a ~5x margin, so `solve_core`'s `initially_feasible`
+/// fast path applies once the real dispatch is wired.
+///
+/// The load is not a free choice. On the synthetic grid `solve_elastic_static` meshes
+/// a thin box with, a thinner design point needs far more CG iterations, and a trial
+/// that exhausts `ElasticOptions.max_iter` (default 20000) runs the whole cap and then
+/// fails. The stress/yield crossing must therefore sit in the thick, cheap regime.
 const SOURCE: &str = r#"
 structure FeaOptimizedBracket {
     param length : Length = 50mm
@@ -126,7 +127,7 @@ structure FeaOptimizedBracket {
     param thickness : Length = auto(free)
 
     let material = Steel_AISI_1045()
-    let tip_load  = PointLoad(point: vertex(body, "tip"), force: 50.0N)
+    let tip_load  = PointLoad(point: vertex(body, "tip"), force: 750.0N)
     let mount     = FixedSupport(target: face(body, "root"))
 
     let yield_limit = 310MPa
