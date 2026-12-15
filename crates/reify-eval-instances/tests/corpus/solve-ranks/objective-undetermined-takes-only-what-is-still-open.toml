@@ -1,0 +1,51 @@
+tests = '''an objective that cannot be evaluated takes a value away only from the unknowns of its part still open when its rank's turn comes: an unknown an earlier rank settled keeps its value, an open unknown it does not read loses its value too, and another part is untouched.'''
+rule = '''the amendment rulings, 2026-12-15, "Only a real conflict (Recommended)". The option: "A rank leaves the candidates that are best for every objective in it at once. It is an error only if there is none; then the unknowns still open have no value, naming both lines. An objective that cannot be evaluated (your smaller point 2) is treated alike: it takes a value only from an unknown still open when its turn comes." Shown: "`minimize len * rate` with `rate` missing, after an objective that already settled `len` = 100 mm: `len` stays 100 mm, and the report says the objective could not be evaluated." This narrows smaller point 2 of 2026-12-15 ("the unknowns it reads have no value, with that reason") to the unknowns still open when the objective's turn comes; the question said so. Smaller point 2, 2026-12-15, "All six stand". Specification 2.2, "A rank that cannot compare".'''
+provenance = '''solve catalogue (docs/prds/solve-on-the-core.corpus.md), `objective-undetermined-takes-only-what-is-still-open`, from seat design-order, section 6(b) (model 4 with `rate` missing; `Bracket` with `w` tied and `v` apart); the critic's B7. Turned into this file by the solve plan's leaf α₂ (#12081).'''
+needs = ["counts", "gap-origins", "measure", "reference", "objective", "solve-report", "real-search", "default-search"]
+answer_basis = '''RULED (as shown: `AsmRate.a.len` stays 100 mm, and its rank 1 is reported undetermined). FOLLOWS (`AsmRate.y`; `BracketW.t`: smaller point 2's example, `minimize t * load` with `load` missing, on a model with two more unknowns that was not shown; `BracketW.w`, an open unknown the objective does not read; `BracketW.v`: another part, the default). Traces (seat design-order, section 6(b)): `AsmRate`: rank 0 `maximize y` leaves (100 mm, 100 mm) alone; rank 1's `minimize len * rate` cannot be evaluated, but nothing is open. `BracketW`: `w <= t` ties `w` to `t`; `minimize t * load` cannot be evaluated under any candidate; `t` and `w` are open; `v` is in another part, (2 + 8) / 2 = 5 mm. `BracketW.v`'s list: [GATE θ₁, point 19].'''
+note = '''Existing entry: none. Parse: exit 0, so the whole-corpus scenarios compile it today. The cause of `AsmRate`'s undetermined rank 1 (`r`, which has no value) is in the `ranks` row's `as_written`: a rank's record names what it did, and the cause is the report's.'''
+options_not_picked = '''"Only with a choice left" (it acts only when the rank's turn comes with more than one candidate left, seat design-order, section 3): as picked on both roots, since `AsmRate`'s rank 1 comes with one candidate left and `BracketW`'s rank 0 with many. "Always, as you were told" (the letter of smaller point 2): `AsmRate.a.len` has no value, with that reason, though rank 0 had settled it; what `y` answers is not stated by the letter. `BracketW.t` has no value; the letter names only the unknowns the objective reads, so what `w` answers is not stated by it (seat design-order, section 6(b)).'''
+candidates_line = { holds = "partly", text = '''partly. `AsmRate`: no: real-valued (objectives at bounds). `BracketW.t`, `BracketW.w`: yes, `t`: 3mm, 12mm; `w`: 1mm, 3mm (every listed candidate that fits leaves the objective undefined, for a cause visible in the source). `BracketW.v`: yes, by halving [GATE θ₁, point 19]: 1mm, 2mm, 5mm, 8mm, 9mm.''', roots_yes = ["BracketW"] }
+
+[[candidates.unknown]]
+path = "BracketW.t"
+values = ["3mm", "12mm"]
+
+[[candidates.unknown]]
+path = "BracketW.w"
+values = ["1mm", "3mm"]
+
+[[candidates.unknown]]
+path = "BracketW.v"
+values = ["1mm", "2mm", "5mm", "8mm", "9mm"]
+by_halving = true
+
+[[expect]]
+path = "AsmRate.y"
+decision = { word = "decided", value = "100 mm", settled_by = { by = "objective", rank = 0, line = "maximize y" } }
+as_written = '''100 mm (decided; settled by `maximize y`, rank 0); with the searches, within the tolerance the search states'''
+
+[[expect]]
+path = "AsmRate.a.len"
+decision = { word = "decided", value = "100 mm", settled_by = { by = "objective", rank = 0, line = "maximize y" } }
+as_written = '''100 mm (decided; settled by `maximize y`, rank 0); with the searches, within the tolerance the search states'''
+
+[[expect]]
+path = "AsmRate/solves"
+ranks = { part = ["AsmRate.a.len", "AsmRate.y"], ranks = [{ did = "narrowed", terms = [{ writer = "AsmRate", line = "maximize y", sense = "maximize" }] }, { did = "undetermined", terms = [{ writer = "AsmRate.a", line = "minimize len * rate", sense = "minimize" }] }] }
+as_written = '''AsmRate, ranks of the part {`a.len`, `y`}: rank 0: `maximize y`, writer `AsmRate`, narrowed; rank 1: `minimize len * rate`, writer `AsmRate.a`, undetermined (cause `r`, which has no value)'''
+
+[[expect]]
+path = "BracketW.t"
+decision = { word = "objective-undetermined", undetermined_term = { rank = 0, term = "t * load", cause = "BracketW.load" } }
+as_written = '''value undefined (objective undetermined: the term `t * load`, rank 0; cause `load`)'''
+
+[[expect]]
+path = "BracketW.w"
+decision = { word = "objective-undetermined", undetermined_term = { rank = 0, term = "t * load", cause = "BracketW.load" } }
+as_written = '''value undefined (objective undetermined: the same)'''
+
+[[expect]]
+path = "BracketW.v"
+decision = { word = "decided", value = "5 mm", settled_by = { by = "default", stretch = { low = "2 mm", high = "8 mm" } } }
+as_written = '''5 mm (decided; settled by the default, stretch 2 mm to 8 mm); with the searches, within the tolerance the search states'''
