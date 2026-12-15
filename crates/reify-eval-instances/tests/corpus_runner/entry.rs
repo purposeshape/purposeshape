@@ -11,7 +11,7 @@ use crate::expectation::{Expectation, Requirement, RowGate};
 use crate::expected_value::ExpectedValue;
 use crate::needs::Need;
 use crate::row_placement;
-use crate::solve_settings::SolveSettings;
+use crate::solve_settings::{PATH_DEPTH, SolveSettings};
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -47,9 +47,6 @@ pub struct Settings {
     pub path_depth: Option<u32>,
     pub solve: SolveSettings,
 }
-
-/// The one key of `[settings]` that is not a solve setting.
-const PATH_DEPTH: &str = "path_depth";
 
 impl TryFrom<toml::Table> for Settings {
     type Error = String;

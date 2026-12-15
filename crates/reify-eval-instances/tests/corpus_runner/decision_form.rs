@@ -19,7 +19,7 @@ use serde::de::Error as _;
 
 use crate::expected_value::ExpectedValue;
 use crate::needs::Owner;
-use crate::solve_settings::SettingKey;
+use crate::solve_settings::{PATH_DEPTH, SettingKey};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -175,12 +175,32 @@ pub enum MissingBound {
     Above,
 }
 
+/// The setting a search that found none names: a solve setting, or the
+/// instance layer's path depth, which can end a search too.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(try_from = "String")]
+pub enum StopSetting {
+    Solve(SettingKey),
+    PathDepth,
+}
+
+impl TryFrom<String> for StopSetting {
+    type Error = String;
+
+    fn try_from(name: String) -> Result<Self, String> {
+        if name == PATH_DEPTH {
+            return Ok(StopSetting::PathDepth);
+        }
+        SettingKey::named(&name, &[PATH_DEPTH]).map(StopSetting::Solve)
+    }
+}
+
 /// What stopped a search that found none.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(try_from = "toml::Value")]
 pub enum StoppedBy {
     Setting {
-        setting: SettingKey,
+        setting: StopSetting,
         value: u64,
     },
     RangeEdge {
@@ -193,7 +213,7 @@ pub enum StoppedBy {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SettingStop {
-    setting: SettingKey,
+    setting: StopSetting,
     value: u64,
 }
 
