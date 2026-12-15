@@ -1,18 +1,20 @@
 //! The corpus is valid: every entry loads, every path an entry names parses
 //! and prints back the same, every compile error of the instance plan names
-//! its code, its sources parse or not as its needs require
-//! (one waiting on the purpose grammar fails on its purpose applications
-//! alone), no parsing source has a bare `Scalar`, every disputed row names an
-//! entry, and the waiting entries counted under each owner equal
-//! waiting.toml. One test over the whole corpus: it collects every problem,
+//! its code, its sources parse or not as parse_check.rs::ParseExpectation
+//! says (one waiting on the purpose grammar fails on its purpose
+//! applications alone, one waiting on `path-argument` is not parsed yet, and
+//! the entry file of a `not_parsed` entry must not parse), no parsing
+//! source has a bare `Scalar`, every disputed row names an entry, and the
+//! waiting entries counted under each owner equal waiting.toml. One test over the whole corpus: it collects every problem,
 //! each naming its entry or file, and fails once at the end.
 
 use std::collections::BTreeSet;
 
 use crate::bookkeeping::{Built, Disputed, Waiting, render_waiting, waiting_counts};
+use crate::compile_step::entry_file;
 use crate::corpus_tree::{self, EntryId, LoadedEntry, Problem};
 use crate::parse_check::{
-    bare_scalar_lines, expected_to_parse, first_parse_fault, without_purpose_applications,
+    ParseExpectation, bare_scalar_lines, first_parse_fault, without_purpose_applications,
 };
 use crate::runs::runs_of;
 
@@ -88,14 +90,40 @@ fn bookkeeping_text(root: &std::path::Path, file: &str, problems: &mut Vec<Probl
     })
 }
 
-/// Each source of the entry parses exactly when its needs say it must. One
-/// that must not parse fails only on its purpose applications: with those
-/// lines blanked it parses. The text that parses has no bare `Scalar`.
+/// Each source of the entry parses exactly as its `ParseExpectation` says.
+/// One waiting on the purpose grammar fails only on its purpose
+/// applications: with those lines blanked it parses. One waiting on
+/// `path-argument` is not parsed at all. The entry file of a `not_parsed`
+/// entry must not parse, and its other files must. The text that parses has
+/// no bare `Scalar`.
 fn source_problems(entry: &LoadedEntry, built: &Built) -> Vec<Problem> {
-    let must_parse = expected_to_parse(&entry.record.needs, built);
+    let expected = ParseExpectation::of(&entry.record, built);
+    if expected == ParseExpectation::NotYet {
+        return Vec::new();
+    }
+    let refused_file = entry_file(entry)
+        .filter(|_| expected == ParseExpectation::Refused)
+        .map(|file| file.name.as_str());
     let mut problems = Vec::new();
     for file in &entry.sources.files {
+        let must_parse = match expected {
+            ParseExpectation::Refused => Some(file.name.as_str()) != refused_file,
+            ParseExpectation::Parses => true,
+            ParseExpectation::PurposeBlanked | ParseExpectation::NotYet => false,
+        };
         let parsing_text = match (must_parse, first_parse_fault(&file.text)) {
+            (false, None) if expected == ParseExpectation::Refused => {
+                problems.push(Problem::new(
+                    &entry.id,
+                    format!(
+                        "{} parses, but its entry has a `not_parsed` row: the file must not \
+                         parse",
+                        file.name
+                    ),
+                ));
+                Some(file.text.clone())
+            }
+            (false, Some(_)) if expected == ParseExpectation::Refused => None,
             (true, Some(fault)) => {
                 problems.push(Problem::new(
                     &entry.id,

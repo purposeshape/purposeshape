@@ -4,12 +4,18 @@
 //! node in the tree-sitter tree, and no error from `reify_syntax::parse`.
 //! Both are asked because the lowering can drop a tree fault silently.
 //! The guard does not sweep the corpus, so this is the corpus's parse check.
+//!
+//! What parse an entry's sources owe is `ParseExpectation::of`, the one
+//! predicate the validity test and the whole-corpus scenarios read
+//! (docs/prds/solve-on-the-core.md section 15 point 10).
 
 use reify_core::ModulePath;
 use reify_test_support::bare_scalar::line_has_bare_scalar;
 use tree_sitter::Node;
 
 use crate::bookkeeping::Built;
+use crate::entry::EntryRecord;
+use crate::expectation::Form;
 use crate::needs::Need;
 
 /// The first fault that keeps `source` from parsing, or `None` if it parses.
@@ -45,10 +51,50 @@ fn first_tree_fault(node: Node<'_>) -> Option<String> {
         .find_map(first_tree_fault)
 }
 
-/// A source must parse unless its entry applies a purpose and the purpose
-/// grammar is not built; then it must not.
-pub fn expected_to_parse(needs: &[Need], built: &Built) -> bool {
-    !needs.contains(&Need::GrammarPurpose) || built.contains(Need::GrammarPurpose)
+/// What parse an entry's sources owe, under the words built.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ParseExpectation {
+    /// Every source parses.
+    Parses,
+    /// The entry applies a purpose and the purpose grammar is not built:
+    /// each source must not parse as written, and must parse with its
+    /// purpose applications blanked.
+    PurposeBlanked,
+    /// No check parses the sources yet: the entry needs an unbuilt word
+    /// whose source form does not parse before it is built
+    /// (`PARSED_ONCE_BUILT`).
+    NotYet,
+    /// The entry file must not parse: the entry has a `not_parsed` row.
+    Refused,
+}
+
+/// The words whose sources no check parses until the word is built.
+/// `path-argument` (leaf ψ₃, #12085) stands in for leaf ψ₂'s grammar of a
+/// dotted path in a sub's braces (#12082), which has no word: before ψ₂ the
+/// sources do not parse, and between ψ₂ and ψ₃ they parse but would be
+/// compiled before the second output reads a path argument.
+const PARSED_ONCE_BUILT: &[Need] = &[Need::PathArgument];
+
+impl ParseExpectation {
+    /// The parse `record`'s sources owe under `built`. An entry waiting on
+    /// a word of `PARSED_ONCE_BUILT` is not parsed by any check, its
+    /// `not_parsed` row included, until that word is built.
+    pub fn of(record: &EntryRecord, built: &Built) -> ParseExpectation {
+        let unbuilt = |need: Need| record.needs.contains(&need) && !built.contains(need);
+        if PARSED_ONCE_BUILT.iter().any(|&need| unbuilt(need)) {
+            ParseExpectation::NotYet
+        } else if record
+            .expect
+            .iter()
+            .any(|row| matches!(row.form, Form::NotParsed(_)))
+        {
+            ParseExpectation::Refused
+        } else if unbuilt(Need::GrammarPurpose) {
+            ParseExpectation::PurposeBlanked
+        } else {
+            ParseExpectation::Parses
+        }
+    }
 }
 
 /// `source` with each line that applies a purpose (`purpose name(...)`, a
