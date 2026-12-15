@@ -23,7 +23,11 @@ fn write(root: &Path, rel: &str, text: &str) {
 fn mini_repo() -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
     write(dir.path(), "docs/reify-language-spec.md", SPEC);
-    write(dir.path(), "docs/reify-language-spec.tombstones", TOMBSTONES);
+    write(
+        dir.path(),
+        "docs/reify-language-spec.tombstones",
+        TOMBSTONES,
+    );
     write(dir.path(), &format!("{FIXTURES}/9.2/good.ri"), GOOD);
     dir
 }
@@ -42,13 +46,27 @@ fn stderr(o: &Output) -> String {
 }
 
 fn assert_ok(o: &Output, what: &str) {
-    assert!(o.status.success(), "{what}: expected exit 0, got {:?}\n{}", o.status.code(), stderr(o));
+    assert!(
+        o.status.success(),
+        "{what}: expected exit 0, got {:?}\n{}",
+        o.status.code(),
+        stderr(o)
+    );
 }
 
 fn assert_red(o: &Output, what: &str, needles: &[&str]) {
-    assert_eq!(o.status.code(), Some(1), "{what}: expected exit 1\n{}", stderr(o));
+    assert_eq!(
+        o.status.code(),
+        Some(1),
+        "{what}: expected exit 1\n{}",
+        stderr(o)
+    );
     for n in needles {
-        assert!(stderr(o).contains(n), "{what}: stderr must name `{n}`:\n{}", stderr(o));
+        assert!(
+            stderr(o).contains(n),
+            "{what}: stderr must name `{n}`:\n{}",
+            stderr(o)
+        );
     }
 }
 
@@ -57,7 +75,10 @@ fn write_then_check_is_clean() {
     let dir = mini_repo();
     assert_ok(&manifest_gen(dir.path(), "--write"), "--write");
     assert!(dir.path().join(MANIFEST).is_file());
-    assert_ok(&manifest_gen(dir.path(), "--check"), "--check after --write");
+    assert_ok(
+        &manifest_gen(dir.path(), "--check"),
+        "--check after --write",
+    );
 }
 
 #[test]
@@ -66,8 +87,16 @@ fn an_unknown_directive_reds_naming_key_and_fixture() {
     assert_ok(&manifest_gen(dir.path(), "--write"), "control --write");
     assert_ok(&manifest_gen(dir.path(), "--check"), "control --check");
     let rel = format!("{FIXTURES}/9.2/good.ri");
-    write(dir.path(), &rel, &GOOD.replace("//@ phase: check\n", "//@ phase: check\n//@ colour: blue\n"));
-    assert_red(&manifest_gen(dir.path(), "--check"), "unknown key", &["colour", &rel]);
+    write(
+        dir.path(),
+        &rel,
+        &GOOD.replace("//@ phase: check\n", "//@ phase: check\n//@ colour: blue\n"),
+    );
+    assert_red(
+        &manifest_gen(dir.path(), "--check"),
+        "unknown key",
+        &["colour", &rel],
+    );
 }
 
 #[test]
@@ -77,7 +106,11 @@ fn a_hand_edited_manifest_reds_naming_fixture_and_field() {
     let path = dir.path().join(MANIFEST);
     let text = std::fs::read_to_string(&path).unwrap();
     assert!(text.contains("\"tier\": \"fast\""), "{text}");
-    std::fs::write(&path, text.replace("\"tier\": \"fast\"", "\"tier\": \"cli\"")).unwrap();
+    std::fs::write(
+        &path,
+        text.replace("\"tier\": \"fast\"", "\"tier\": \"cli\""),
+    )
+    .unwrap();
     assert_red(
         &manifest_gen(dir.path(), "--check"),
         "hand edit",
@@ -93,8 +126,16 @@ fn an_unknown_mnemonic_reds_naming_it_and_the_fixture() {
     write(dir.path(), &rel, reject);
     assert_ok(&manifest_gen(dir.path(), "--write"), "control --write");
     assert_ok(&manifest_gen(dir.path(), "--check"), "control --check");
-    write(dir.path(), &rel, &reject.replace("E_FALLBACK_TYPE", "E_NO_SUCH_MNEMONIC"));
-    assert_red(&manifest_gen(dir.path(), "--check"), "unknown mnemonic", &["E_NO_SUCH_MNEMONIC", &rel]);
+    write(
+        dir.path(),
+        &rel,
+        &reject.replace("E_FALLBACK_TYPE", "E_NO_SUCH_MNEMONIC"),
+    );
+    assert_red(
+        &manifest_gen(dir.path(), "--check"),
+        "unknown mnemonic",
+        &["E_NO_SUCH_MNEMONIC", &rel],
+    );
 }
 
 #[test]
@@ -103,7 +144,11 @@ fn a_tombstoned_anchor_reds_naming_the_id() {
     assert_ok(&manifest_gen(dir.path(), "--write"), "control --write");
     let rel = format!("{FIXTURES}/9.2/good.ri");
     write(dir.path(), &rel, &GOOD.replace("sc-f3d1cd", "sc-0dead0"));
-    assert_red(&manifest_gen(dir.path(), "--check"), "tombstoned anchor", &["sc-0dead0", &rel]);
+    assert_red(
+        &manifest_gen(dir.path(), "--check"),
+        "tombstoned anchor",
+        &["sc-0dead0", &rel],
+    );
 }
 
 #[test]
