@@ -1,3 +1,184 @@
+//! INV-PD-2's test-side value-honesty checks of a producer's output against its
+//! C1′ field-disposition declaration (`docs/prds/v0_6/result-field-vacuity-closure.md`
+//! §4 C2′, §5 V7/V8). Sibling of [`crate::result_parity`], which checks the
+//! declared field SET.
+
+use std::collections::BTreeMap;
+use std::collections::btree_map::Entry;
+use std::fmt;
+
+use reify_ir::field_disposition::FieldDispositionDeclaration;
+use reify_ir::{PersistentMap, Value};
+
+/// A predicate a populated field's value must meet to count as the solve's own
+/// value rather than a plausible fake.
+pub struct Witness<'a> {
+    pub field: &'static str,
+    pub holds: &'a dyn Fn(&Value) -> bool,
+}
+
+/// How a producer's output breaks its declaration's value-honesty contract.
+/// Each offender keeps its field and, where the field was written, its value's
+/// `Debug` form; fields keep their declaration order, witnesses theirs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HonestyViolation {
+    pub producer: &'static str,
+    pub structure: &'static str,
+    /// Degraded or populated fields the value does not write.
+    pub unwritten: Vec<&'static str>,
+    /// Degraded fields written as something other than `Undef`.
+    pub not_undef: Vec<(&'static str, String)>,
+    /// Populated fields no witness covers.
+    pub unwitnessed: Vec<&'static str>,
+    /// Witnesses naming a field outside the populated set, or a field an
+    /// earlier witness already covers.
+    pub stale_witnesses: Vec<&'static str>,
+    /// Populated fields whose value fails their witness.
+    pub failed_witness: Vec<(&'static str, String)>,
+}
+
+impl HonestyViolation {
+    fn new(decl: &FieldDispositionDeclaration) -> Self {
+        Self {
+            producer: decl.producer,
+            structure: decl.structure,
+            unwritten: Vec::new(),
+            not_undef: Vec::new(),
+            unwitnessed: Vec::new(),
+            stale_witnesses: Vec::new(),
+            failed_witness: Vec::new(),
+        }
+    }
+
+    fn into_result(self) -> Result<(), Box<Self>> {
+        if self.unwritten.is_empty()
+            && self.not_undef.is_empty()
+            && self.unwitnessed.is_empty()
+            && self.stale_witnesses.is_empty()
+            && self.failed_witness.is_empty()
+        {
+            Ok(())
+        } else {
+            Err(Box::new(self))
+        }
+    }
+}
+
+impl fmt::Display for HonestyViolation {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let valued = |offenders: &[(&str, String)]| {
+            offenders
+                .iter()
+                .map(|(field, value)| format!("{field} = {value}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        write!(
+            f,
+            "{}'s {}: unwritten [{}], not undef [{}], unwitnessed [{}], \
+             stale witnesses [{}], failed witness [{}]",
+            self.producer,
+            self.structure,
+            self.unwritten.join(", "),
+            valued(&self.not_undef),
+            self.unwitnessed.join(", "),
+            self.stale_witnesses.join(", "),
+            valued(&self.failed_witness),
+        )
+    }
+}
+
+impl std::error::Error for HonestyViolation {}
+
+/// V7 / C2′: every `decl.degraded` field is written, and written as
+/// `Value::Undef`. Allowlisted fields are not checked: C1′ tolerates their value
+/// under a live owner.
+///
+/// # Panics
+///
+/// When `value` is not a `decl.structure` instance: a broken test
+/// precondition, not a violation.
+pub fn degraded_fields_are_undef(
+    decl: &FieldDispositionDeclaration,
+    value: &Value,
+) -> Result<(), Box<HonestyViolation>> {
+    let fields = declared_instance_fields(decl, value);
+    let mut violation = HonestyViolation::new(decl);
+    for degraded in decl.degraded {
+        match fields.get(degraded.field) {
+            None => violation.unwritten.push(degraded.field),
+            Some(Value::Undef) => {}
+            Some(written) => violation
+                .not_undef
+                .push((degraded.field, format!("{written:?}"))),
+        }
+    }
+    violation.into_result()
+}
+
+/// V8: every `decl.populated` field is written, has exactly one witness in
+/// `witnesses` and satisfies it. A witness naming a field outside
+/// `decl.populated`, or a field an earlier witness covers, is stale.
+///
+/// # Panics
+///
+/// When `value` is not a `decl.structure` instance: a broken test
+/// precondition, not a violation.
+pub fn populated_fields_are_witnessed(
+    decl: &FieldDispositionDeclaration,
+    value: &Value,
+    witnesses: &[Witness],
+) -> Result<(), Box<HonestyViolation>> {
+    let fields = declared_instance_fields(decl, value);
+    let mut violation = HonestyViolation::new(decl);
+    let mut by_field: BTreeMap<&str, &Witness> = BTreeMap::new();
+    for witness in witnesses {
+        let populated = decl.populated.contains(&witness.field);
+        match by_field.entry(witness.field) {
+            Entry::Vacant(slot) if populated => {
+                slot.insert(witness);
+            }
+            _ => violation.stale_witnesses.push(witness.field),
+        }
+    }
+    for &field in decl.populated {
+        let witness = by_field.get(field);
+        if witness.is_none() {
+            violation.unwitnessed.push(field);
+        }
+        match (fields.get(field), witness) {
+            (None, _) => violation.unwritten.push(field),
+            (Some(written), Some(witness)) if !(witness.holds)(written) => violation
+                .failed_witness
+                .push((field, format!("{written:?}"))),
+            _ => {}
+        }
+    }
+    violation.into_result()
+}
+
+/// The fields of `value`, which must be a `decl.structure` instance.
+///
+/// # Panics
+///
+/// When it is not, naming `decl`'s producer and structure and what `value` is.
+fn declared_instance_fields<'v>(
+    decl: &FieldDispositionDeclaration,
+    value: &'v Value,
+) -> &'v PersistentMap<String, Value> {
+    let actual = match value {
+        Value::StructureInstance(data) if data.type_name == decl.structure => {
+            return &data.fields;
+        }
+        Value::StructureInstance(data) => format!("a {} instance", data.type_name),
+        other => format!("{other:?}"),
+    };
+    panic!(
+        "{}'s declaration is for {}, but the value checked is {actual}",
+        decl.producer, decl.structure
+    );
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -83,11 +264,9 @@ mod tests {
 
     #[test]
     fn an_absent_degraded_field_is_unwritten() {
-        let violation = degraded_fields_are_undef(
-            &DECL,
-            &res(&[("a", Value::Real(1.0)), ("c", Value::Undef)]),
-        )
-        .expect_err("a degraded field the value does not write must be reported");
+        let violation =
+            degraded_fields_are_undef(&DECL, &res(&[("a", Value::Real(1.0)), ("c", Value::Undef)]))
+                .expect_err("a degraded field the value does not write must be reported");
         assert_eq!(violation.unwritten, ["b"]);
         assert!(violation.not_undef.is_empty(), "{violation:?}");
     }

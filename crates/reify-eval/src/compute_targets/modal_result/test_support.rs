@@ -88,6 +88,7 @@ pub(crate) fn modal_result_modes(result: &Value) -> &[Value] {
 }
 
 /// Panics with `violation`, located at `what`, when `check` found one.
+#[track_caller]
 fn assert_honest(what: &str, check: Result<(), Box<HonestyViolation>>) {
     if let Err(violation) = check {
         panic!("{what}: {violation}");
@@ -97,6 +98,7 @@ fn assert_honest(what: &str, check: Result<(), Box<HonestyViolation>>) {
 /// V7 (PRD result-field-vacuity-closure §5) over a modal producer's output:
 /// every degraded field of the `ModalResult` `result` and of each of its
 /// non-empty `modes` is written `Undef`.
+#[track_caller]
 pub(crate) fn assert_modal_degraded_fields_undef(
     result: &Value,
     result_decl: &FieldDispositionDeclaration,
@@ -118,6 +120,7 @@ pub(crate) fn assert_modal_degraded_fields_undef(
 /// every populated field of the `ModalResult` `result` meets its witness in
 /// `result_witnesses`, and every populated field of each of its non-empty
 /// `modes` meets its witness in `mode_witnesses`.
+#[track_caller]
 pub(crate) fn assert_modal_populated_fields_witnessed(
     result: &Value,
     result_decl: &FieldDispositionDeclaration,
