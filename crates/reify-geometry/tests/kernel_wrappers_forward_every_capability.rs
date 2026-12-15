@@ -7,10 +7,12 @@
 //!   compile, and its defaulted flat capability methods are exactly the
 //!   shrinking `FLAT_CAPABILITY_METHODS` list.
 //! - The delegation lint: every `impl GeometryKernel for` in the workspace
-//!   whose core methods call through to a field `f` serves its accessors
-//!   from `f`, by `forward_kernel_capabilities!(f)` or by a hand-written
-//!   single-call forward, unless the accessor is masked by a counted
-//!   `/// INV-GEO-5 masked: <reason>` doc line.
+//!   whose `execute`, `query`, `export` and `tessellate` call through to one
+//!   field `f` serves its accessors from `f`, by
+//!   `forward_kernel_capabilities!(f)` or by a hand-written single-call
+//!   forward, unless the accessor is masked by a counted
+//!   `/// INV-GEO-5 masked: <reason>` doc line. Its `reset`, if it resets any
+//!   field, resets `f` too.
 //!
 //! The lint walks items by hand rather than with `syn::visit`: enabling
 //! syn's `visit` feature would split the target-side syn build from the
@@ -25,7 +27,12 @@ use strum::IntoEnumIterator;
 use syn::{Block, Expr, ImplItem, Item, ItemImpl, Pat, Stmt, TraitItem};
 
 /// The `GeometryKernel` methods every kernel implements itself.
-const CORE_METHODS: [&str; 5] = ["execute", "query", "export", "tessellate", "reset"];
+const CORE_METHODS: [&str; 5] = ["execute", "query", "export", "tessellate", RESET];
+
+/// The core method that does not pick the delegate field: helper fields
+/// (counters, caches) have a `reset` of their own, which a wrapper's `reset`
+/// may call beside the delegate's.
+const RESET: &str = "reset";
 
 /// The flat capability methods that still carry a trait default. Shrinking:
 /// ε₃ #8967, ε₄ #8968 and ε₅ #8969 remove its members, and with them the
@@ -77,7 +84,9 @@ enum Finding {
     ListedFlatMethodAbsent { method: String },
     /// A core method is not declared by the trait.
     CoreMethodAbsent { method: String },
-    /// The core methods call through to more than one field.
+    /// The core methods call through to more than one field: the core
+    /// methods other than `reset` disagree, or `reset` resets fields but not
+    /// the delegate.
     SeveralDelegateFields {
         impl_type: String,
         fields: BTreeSet<String>,
@@ -524,15 +533,41 @@ fn impl_macros<'a>(imp: &'a ItemImpl, name: &'a str) -> impl Iterator<Item = &'a
     })
 }
 
-/// The fields the impl's core methods call through to.
-fn delegate_fields(imp: &ItemImpl) -> BTreeSet<String> {
+/// The `self` fields the impl's core methods chosen by `pick` call their own
+/// name through.
+fn core_call_fields(imp: &ItemImpl, pick: impl Fn(&str) -> bool) -> BTreeSet<String> {
     impl_fns(imp)
-        .filter(|f| CORE_METHODS.contains(&f.sig.ident.to_string().as_str()))
-        .flat_map(|f| {
-            let method = f.sig.ident.to_string();
-            CallRoots::of(&method, &f.block)
-        })
+        .map(|f| (f, f.sig.ident.to_string()))
+        .filter(|(_, method)| CORE_METHODS.contains(&method.as_str()) && pick(method))
+        .flat_map(|(f, method)| CallRoots::of(&method, &f.block))
         .collect()
+}
+
+/// Where an impl's core methods send their calls.
+enum Delegation {
+    /// No core method calls through to a field.
+    Absent,
+    /// The core methods other than `reset` all call through to this field,
+    /// and `reset` resets it or resets no field.
+    To(String),
+    /// The core methods call through to all of these fields.
+    Split(BTreeSet<String>),
+}
+
+fn delegation(imp: &ItemImpl) -> Delegation {
+    let forwarded = core_call_fields(imp, |method| method != RESET);
+    if forwarded.len() > 1 {
+        return Delegation::Split(forwarded);
+    }
+    let Some(field) = forwarded.first() else {
+        return Delegation::Absent;
+    };
+    let reset = core_call_fields(imp, |method| method == RESET);
+    if reset.is_empty() || reset.contains(field) {
+        Delegation::To(field.clone())
+    } else {
+        Delegation::Split(&forwarded | &reset)
+    }
 }
 
 /// The reason after `/// INV-GEO-5 masked:` on `f`, if it carries one.
@@ -572,12 +607,11 @@ fn check_delegator(
     accessors: &[String],
     scan: &mut FileScan,
 ) {
-    let mut forwarded_by_macro = false;
+    let mut forward_macro_present = false;
     for mac in impl_macros(imp, FORWARD_MACRO) {
+        forward_macro_present = true;
         let forwarded = mac.tokens.to_string();
-        if forwarded.trim() == field {
-            forwarded_by_macro = true;
-        } else {
+        if forwarded.trim() != field {
             scan.findings.push(Finding::ForwardsOtherField {
                 impl_type: impl_type.to_string(),
                 forwarded,
@@ -591,7 +625,8 @@ fn check_delegator(
             field: field.to_string(),
         });
     }
-    if forwarded_by_macro {
+    // A forward macro writes every accessor, whichever field it names.
+    if forward_macro_present {
         return;
     }
     for accessor in accessors {
@@ -626,18 +661,15 @@ fn delegation_findings_with(file_src: &str, accessors: &[String]) -> syn::Result
     };
     for imp in impls {
         let impl_type = impl_type_name(imp);
-        let fields = delegate_fields(imp);
-        let mut fields_iter = fields.iter();
-        match (fields_iter.next(), fields_iter.next()) {
-            (None, _) => {}
-            (Some(field), None) => {
-                scan.delegators.push((impl_type.clone(), field.clone()));
-                check_delegator(imp, &impl_type, field, accessors, &mut scan);
+        match delegation(imp) {
+            Delegation::Absent => {}
+            Delegation::To(field) => {
+                check_delegator(imp, &impl_type, &field, accessors, &mut scan);
+                scan.delegators.push((impl_type, field));
             }
-            (Some(_), Some(_)) => scan.findings.push(Finding::SeveralDelegateFields {
-                impl_type,
-                fields: fields.clone(),
-            }),
+            Delegation::Split(fields) => scan
+                .findings
+                .push(Finding::SeveralDelegateFields { impl_type, fields }),
         }
     }
     Ok(scan)
@@ -846,14 +878,13 @@ fn seeded_forward_macro_naming_another_field_is_a_finding() {
         "inner",
         "reify_ir::forward_kernel_capabilities!(other);",
     ));
-    assert!(
-        scan.findings.contains(&Finding::ForwardsOtherField {
+    assert_eq!(
+        scan.findings,
+        vec![Finding::ForwardsOtherField {
             impl_type: "W".into(),
             forwarded: "other".into(),
             field: "inner".into()
-        }),
-        "{:?}",
-        scan.findings,
+        }],
     );
 }
 
@@ -931,6 +962,123 @@ fn seeded_holder_shaped_hand_forwarding_through_a_match_binding_delegates_to_ker
         scan.delegators,
         vec![("Holder".to_string(), "kernel".to_string())]
     );
+    assert_eq!(scan.findings, vec![]);
+}
+
+fn split_across(fields: [&str; 2]) -> Finding {
+    Finding::SeveralDelegateFields {
+        impl_type: "W".into(),
+        fields: fields.map(String::from).into(),
+    }
+}
+
+#[test]
+fn seeded_core_methods_split_across_two_fields_are_a_finding() {
+    let execute_and_reset = delegation_findings(
+        r#"impl GeometryKernel for W {
+            fn execute(&mut self, op: &GeometryOp) -> Result<GeometryHandle, GeometryError> {
+                self.a.execute(op)
+            }
+            fn reset(&mut self) { self.b.reset() }
+            reify_ir::forward_kernel_capabilities!(a);
+        }
+        "#,
+    );
+    assert_eq!(execute_and_reset.delegators, vec![]);
+    assert_eq!(execute_and_reset.findings, vec![split_across(["a", "b"])]);
+
+    let execute_and_query = delegation_findings(
+        r#"impl GeometryKernel for W {
+            fn execute(&mut self, op: &GeometryOp) -> Result<GeometryHandle, GeometryError> {
+                self.a.execute(op)
+            }
+            fn query(&self, query: &GeometryQuery) -> Result<Value, QueryError> {
+                self.b.query(query)
+            }
+            fn reset(&mut self) {}
+            reify_ir::forward_kernel_capabilities!(a);
+        }
+        "#,
+    );
+    assert_eq!(execute_and_query.delegators, vec![]);
+    assert_eq!(execute_and_query.findings, vec![split_across(["a", "b"])]);
+}
+
+#[test]
+fn seeded_path_call_forwarding_delegates_to_its_first_argument_field() {
+    let scan = delegation_findings(
+        r#"impl GeometryKernel for W {
+            fn execute(&mut self, op: &GeometryOp) -> Result<GeometryHandle, GeometryError> {
+                GeometryKernel::execute(&mut self.inner, op)
+            }
+            fn reset(&mut self) {}
+            reify_ir::forward_kernel_capabilities!(inner);
+        }
+        "#,
+    );
+    assert_eq!(
+        scan.delegators,
+        vec![("W".to_string(), "inner".to_string())]
+    );
+    assert_eq!(scan.findings, vec![]);
+}
+
+#[test]
+fn seeded_forwarding_through_a_let_bound_local_delegates_to_its_field() {
+    let scan = delegation_findings(
+        r#"impl GeometryKernel for W {
+            fn execute(&mut self, op: &GeometryOp) -> Result<GeometryHandle, GeometryError> {
+                let k = &mut self.inner;
+                k.execute(op)
+            }
+            fn reset(&mut self) {}
+            reify_ir::forward_kernel_capabilities!(inner);
+        }
+        "#,
+    );
+    assert_eq!(
+        scan.delegators,
+        vec![("W".to_string(), "inner".to_string())]
+    );
+    assert_eq!(scan.findings, vec![]);
+}
+
+#[test]
+fn seeded_delegator_resetting_a_helper_beside_its_delegate_passes() {
+    let scan = delegation_findings(
+        r#"impl GeometryKernel for W {
+            fn execute(&mut self, op: &GeometryOp) -> Result<GeometryHandle, GeometryError> {
+                self.inner.execute(op)
+            }
+            fn reset(&mut self) {
+                self.counts.reset();
+                self.inner.reset()
+            }
+            reify_ir::forward_kernel_capabilities!(inner);
+        }
+        "#,
+    );
+    assert_eq!(
+        scan.delegators,
+        vec![("W".to_string(), "inner".to_string())]
+    );
+    assert_eq!(scan.findings, vec![]);
+}
+
+#[test]
+fn seeded_non_delegating_kernel_resetting_a_helper_is_not_a_delegator() {
+    let scan = delegation_findings(
+        r#"impl GeometryKernel for Stub {
+            fn execute(&mut self, _op: &GeometryOp) -> Result<GeometryHandle, GeometryError> {
+                Err(GeometryError::OperationFailed("stub".into()))
+            }
+            fn reset(&mut self) { self.cache.reset() }
+            reify_ir::no_kernel_capabilities!();
+        }
+        "#,
+    );
+    assert_eq!(scan.impls_seen, 1);
+    assert_eq!(scan.delegators, vec![]);
     assert_eq!(scan.findings, vec![]);
 }
 
