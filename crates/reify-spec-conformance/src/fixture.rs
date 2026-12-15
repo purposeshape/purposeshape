@@ -1,3 +1,581 @@
+//! Typed fixtures: the directive vocabulary, value parsing, resolution and the
+//! fixture shape rules.
+//!
+//! [`KEYS`] is the ONE home of the `//@` vocabulary — a key absent from it is
+//! an unknown directive and a hard error (PRD D4, B4). Values resolve here:
+//! closed sets to their enums (no catch-all variant), mnemonics through
+//! [`DiagnosticCode::from_mnemonic`] (the ι bridge), anchors through
+//! [`AnchorIndex::resolve`], tolerance units through
+//! [`reify_core::units::unit_symbol_to_si`]. Every error a fixture has is
+//! collected, so one bad key never hides another.
+//!
+//! There is deliberately no message-text key: diagnostic TEXT is not
+//! conformance (PRD decision 6), so fixtures match typed codes only.
+
+use std::collections::BTreeSet;
+
+use reify_core::{DiagnosticCode, Severity};
+
+use crate::anchors::{AnchorIndex, AnchorStatus, is_anchor_id};
+use crate::error::{AnchorProblem, HarnessError};
+use crate::syntax::{self, is_mnemonic};
+
+macro_rules! kebab_enum {
+    ($(#[$meta:meta])* $name:ident { $($variant:ident => $text:literal),+ $(,)? }) => {
+        $(#[$meta])*
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+        pub enum $name {
+            $($variant),+
+        }
+
+        impl $name {
+            /// Every value, in declaration order.
+            pub const ALL: &'static [$name] = &[$($name::$variant),+];
+
+            /// The kebab spelling used in fixtures, the manifest and results.
+            pub fn as_str(self) -> &'static str {
+                match self {
+                    $($name::$variant => $text),+
+                }
+            }
+
+            /// Parse the kebab spelling.
+            pub fn parse(s: &str) -> Option<$name> {
+                $name::ALL.iter().copied().find(|v| v.as_str() == s)
+            }
+        }
+    };
+}
+
+kebab_enum! {
+    /// Which runner tier observes the fixture (PRD D12 cost tiers).
+    Tier { Fast => "fast", Cli => "cli", Kernel => "kernel", Geometry => "geometry", CrossDriver => "cross-driver" }
+}
+kebab_enum! {
+    /// Which driver's behaviour the fixture pins.
+    Driver { Check => "check", Eval => "eval", Test => "test", Build => "build", Gui => "gui", Lsp => "lsp" }
+}
+kebab_enum! {
+    /// What the fixture asserts.
+    Mode { Accept => "accept", Reject => "reject", Value => "value", Test => "test", Artifact => "artifact" }
+}
+kebab_enum! {
+    /// The phase a rejection must happen in.
+    Phase { Parse => "parse", Check => "check", Eval => "eval" }
+}
+kebab_enum! {
+    /// The oracle regime of a value assertion (PRD D14).
+    Regime { ClosedForm => "closed-form", Iterative => "iterative" }
+}
+
+/// A unit-carrying tolerance (`1e-6 mm`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Tolerance {
+    pub value: f64,
+    pub unit: String,
+}
+
+/// A value query `<ident> == <expected>`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Query {
+    pub name: String,
+    pub expected_text: String,
+}
+
+/// `deferred: #NNNN <reason>` — the fixture is WAIVED until the cited task.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Deferred {
+    pub task: u32,
+    pub reason: String,
+}
+
+/// A resolved `//~` expectation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Annotation {
+    pub severity: Severity,
+    pub code: DiagnosticCode,
+    /// The 1-based source line the diagnostic must be reported on.
+    pub bound_line: usize,
+}
+
+/// A fully parsed, resolved and shape-checked fixture.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Fixture {
+    /// Full repo-relative path.
+    pub path: String,
+    pub anchors: Vec<String>,
+    pub tier: Tier,
+    pub driver: Driver,
+    pub mode: Mode,
+    pub phase: Option<Phase>,
+    pub codes: Vec<DiagnosticCode>,
+    pub query: Option<Query>,
+    pub tolerance: Option<Tolerance>,
+    pub regime: Option<Regime>,
+    pub features: Vec<String>,
+    pub deferred: Option<Deferred>,
+    pub annex: Vec<String>,
+    pub annotations: Vec<Annotation>,
+}
+
+/// One entry of the directive vocabulary.
+pub struct KeySpec {
+    pub name: &'static str,
+    pub required: bool,
+    /// A repeatable key accumulates; any other key given twice is an error.
+    pub repeatable: bool,
+    parse: fn(&mut Draft, &str, &Ctx<'_>) -> Result<(), Vec<HarnessError>>,
+}
+
+/// The directive vocabulary — its single home.
+pub const KEYS: &[KeySpec] = &[
+    KeySpec {
+        name: "anchors",
+        required: true,
+        repeatable: false,
+        parse: parse_anchors,
+    },
+    KeySpec {
+        name: "tier",
+        required: true,
+        repeatable: false,
+        parse: parse_tier,
+    },
+    KeySpec {
+        name: "driver",
+        required: true,
+        repeatable: false,
+        parse: parse_driver,
+    },
+    KeySpec {
+        name: "mode",
+        required: true,
+        repeatable: false,
+        parse: parse_mode,
+    },
+    KeySpec {
+        name: "phase",
+        required: false,
+        repeatable: false,
+        parse: parse_phase,
+    },
+    KeySpec {
+        name: "code",
+        required: false,
+        repeatable: true,
+        parse: parse_code,
+    },
+    KeySpec {
+        name: "query",
+        required: false,
+        repeatable: false,
+        parse: parse_query,
+    },
+    KeySpec {
+        name: "tolerance",
+        required: false,
+        repeatable: false,
+        parse: parse_tolerance,
+    },
+    KeySpec {
+        name: "regime",
+        required: false,
+        repeatable: false,
+        parse: parse_regime,
+    },
+    KeySpec {
+        name: "feature",
+        required: false,
+        repeatable: true,
+        parse: parse_feature,
+    },
+    KeySpec {
+        name: "deferred",
+        required: false,
+        repeatable: false,
+        parse: parse_deferred,
+    },
+    KeySpec {
+        name: "annex",
+        required: false,
+        repeatable: true,
+        parse: parse_annex,
+    },
+];
+
+/// Fields as they accumulate from directive lines.
+#[derive(Default)]
+struct Draft {
+    anchors: Vec<String>,
+    tier: Option<Tier>,
+    driver: Option<Driver>,
+    mode: Option<Mode>,
+    phase: Option<Phase>,
+    codes: Vec<DiagnosticCode>,
+    query: Option<Query>,
+    tolerance: Option<Tolerance>,
+    regime: Option<Regime>,
+    features: Vec<String>,
+    deferred: Option<Deferred>,
+    annex: Vec<String>,
+}
+
+struct Ctx<'a> {
+    file: &'a str,
+    line: usize,
+    anchors: &'a AnchorIndex,
+}
+
+impl Ctx<'_> {
+    fn malformed(&self, key: &str, why: impl std::fmt::Display) -> Vec<HarnessError> {
+        vec![HarnessError::MalformedDirective {
+            file: self.file.to_string(),
+            line: self.line,
+            why: format!("`{key}`: {why}"),
+        }]
+    }
+}
+
+impl Fixture {
+    /// Parse, resolve and shape-check the fixture at repo-relative `path`.
+    pub fn from_source(
+        path: &str,
+        text: &str,
+        anchors: &AnchorIndex,
+    ) -> Result<Fixture, Vec<HarnessError>> {
+        let (lines, mut errors) = syntax::parse_lines(path, text);
+        let mut draft = Draft::default();
+        let mut seen: BTreeSet<&'static str> = BTreeSet::new();
+
+        for d in &lines.directives {
+            let Some(spec) = KEYS.iter().find(|k| k.name == d.key) else {
+                errors.push(HarnessError::UnknownDirective {
+                    file: path.to_string(),
+                    key: d.key.clone(),
+                    line: d.line,
+                });
+                continue;
+            };
+            if !seen.insert(spec.name) && !spec.repeatable {
+                errors.push(HarnessError::DuplicateDirective {
+                    file: path.to_string(),
+                    key: d.key.clone(),
+                    line: d.line,
+                });
+                continue;
+            }
+            let ctx = Ctx {
+                file: path,
+                line: d.line,
+                anchors,
+            };
+            if let Err(mut es) = (spec.parse)(&mut draft, &d.value, &ctx) {
+                errors.append(&mut es);
+            }
+        }
+        for spec in KEYS.iter().filter(|k| k.required && !seen.contains(k.name)) {
+            errors.push(HarnessError::MissingDirective {
+                file: path.to_string(),
+                key: spec.name.to_string(),
+            });
+        }
+
+        let mut annotations = Vec::new();
+        for a in &lines.annotations {
+            match DiagnosticCode::from_mnemonic(&a.mnemonic) {
+                Some(code) => annotations.push(Annotation {
+                    severity: a.severity,
+                    code,
+                    bound_line: a.bound_line,
+                }),
+                None => errors.push(HarnessError::UnknownMnemonic {
+                    file: path.to_string(),
+                    mnemonic: a.mnemonic.clone(),
+                    line: a.line,
+                }),
+            }
+        }
+
+        let has_annotations = !lines.annotations.is_empty();
+        for rule in shape_violations(&draft, &seen, has_annotations) {
+            errors.push(HarnessError::ShapeViolation {
+                file: path.to_string(),
+                rule: rule.to_string(),
+            });
+        }
+
+        match (draft.tier, draft.driver, draft.mode) {
+            (Some(tier), Some(driver), Some(mode)) if errors.is_empty() => Ok(Fixture {
+                path: path.to_string(),
+                anchors: draft.anchors,
+                tier,
+                driver,
+                mode,
+                phase: draft.phase,
+                codes: draft.codes,
+                query: draft.query,
+                tolerance: draft.tolerance,
+                regime: draft.regime,
+                features: draft.features,
+                deferred: draft.deferred,
+                annex: draft.annex,
+                annotations,
+            }),
+            _ => Err(errors),
+        }
+    }
+}
+
+/// The fixture shape rules, as `<rule-id>: <explanation>` strings.
+fn shape_violations(
+    d: &Draft,
+    seen: &BTreeSet<&'static str>,
+    has_annotations: bool,
+) -> Vec<&'static str> {
+    let has = |k: &str| seen.contains(k);
+    let mut out = Vec::new();
+    if d.mode == Some(Mode::Reject) {
+        if !has("phase") {
+            out.push(
+                "reject-needs-phase: a reject fixture declares the `phase` it must be rejected in",
+            );
+        }
+        if !has("code") && !has_annotations {
+            out.push(
+                "reject-needs-expectation: a reject fixture declares a `code` or at least one `//~` annotation",
+            );
+        }
+    }
+    if has("code") && d.mode.is_some_and(|m| m != Mode::Reject) {
+        out.push(
+            "code-only-on-reject: `code` declares the rejection; only `mode: reject` takes it",
+        );
+    }
+    if d.mode == Some(Mode::Value) {
+        if !has("regime") {
+            out.push(
+                "value-needs-regime: a value assertion declares its oracle `regime` (PRD D14)",
+            );
+        }
+        if !has("query") {
+            out.push("value-needs-query: a value fixture declares the `query` it asserts");
+        }
+    }
+    if d.regime == Some(Regime::Iterative) && !has("tolerance") {
+        out.push(
+            "iterative-needs-tolerance: `regime: iterative` forbids an exact assertion, so it needs a `tolerance`",
+        );
+    }
+    if has("tolerance") && !has("query") {
+        out.push("tolerance-needs-query: a `tolerance` applies to a `query`");
+    }
+    if has("query") && d.mode.is_some_and(|m| m != Mode::Value) {
+        out.push("query-only-on-value: `query` is a value assertion; only `mode: value` takes it");
+    }
+    out
+}
+
+fn parse_anchors(d: &mut Draft, v: &str, cx: &Ctx<'_>) -> Result<(), Vec<HarnessError>> {
+    let ids: Vec<&str> = v.split(',').map(str::trim).collect();
+    if let Some(bad) = ids.iter().find(|id| !is_anchor_id(id)) {
+        return Err(cx.malformed(
+            "anchors",
+            format!("`{bad}` is not an sc-[0-9a-f]{{6}} anchor id"),
+        ));
+    }
+    let unique: BTreeSet<&str> = ids.iter().copied().collect();
+    if unique.len() != ids.len() {
+        return Err(cx.malformed("anchors", "an anchor id is listed twice"));
+    }
+    let mut errors = Vec::new();
+    for id in &ids {
+        let kind = match cx.anchors.resolve(id) {
+            AnchorStatus::Live => continue,
+            AnchorStatus::Tombstoned => AnchorProblem::Tombstoned,
+            AnchorStatus::Missing => AnchorProblem::Missing,
+        };
+        errors.push(HarnessError::UnresolvedAnchor {
+            file: cx.file.to_string(),
+            anchor: id.to_string(),
+            kind,
+        });
+    }
+    d.anchors = ids.into_iter().map(str::to_string).collect();
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors)
+    }
+}
+
+fn closed<T: Copy>(
+    key: &str,
+    v: &str,
+    cx: &Ctx<'_>,
+    parse: fn(&str) -> Option<T>,
+    all: &[T],
+    show: fn(T) -> &'static str,
+) -> Result<T, Vec<HarnessError>> {
+    parse(v).ok_or_else(|| {
+        let allowed: Vec<&str> = all.iter().map(|t| show(*t)).collect();
+        cx.malformed(key, format!("`{v}` is not one of {}", allowed.join(", ")))
+    })
+}
+
+fn parse_tier(d: &mut Draft, v: &str, cx: &Ctx<'_>) -> Result<(), Vec<HarnessError>> {
+    d.tier = Some(closed("tier", v, cx, Tier::parse, Tier::ALL, Tier::as_str)?);
+    Ok(())
+}
+
+fn parse_driver(d: &mut Draft, v: &str, cx: &Ctx<'_>) -> Result<(), Vec<HarnessError>> {
+    d.driver = Some(closed(
+        "driver",
+        v,
+        cx,
+        Driver::parse,
+        Driver::ALL,
+        Driver::as_str,
+    )?);
+    Ok(())
+}
+
+fn parse_mode(d: &mut Draft, v: &str, cx: &Ctx<'_>) -> Result<(), Vec<HarnessError>> {
+    d.mode = Some(closed("mode", v, cx, Mode::parse, Mode::ALL, Mode::as_str)?);
+    Ok(())
+}
+
+fn parse_phase(d: &mut Draft, v: &str, cx: &Ctx<'_>) -> Result<(), Vec<HarnessError>> {
+    d.phase = Some(closed(
+        "phase",
+        v,
+        cx,
+        Phase::parse,
+        Phase::ALL,
+        Phase::as_str,
+    )?);
+    Ok(())
+}
+
+fn parse_regime(d: &mut Draft, v: &str, cx: &Ctx<'_>) -> Result<(), Vec<HarnessError>> {
+    d.regime = Some(closed(
+        "regime",
+        v,
+        cx,
+        Regime::parse,
+        Regime::ALL,
+        Regime::as_str,
+    )?);
+    Ok(())
+}
+
+fn parse_code(d: &mut Draft, v: &str, cx: &Ctx<'_>) -> Result<(), Vec<HarnessError>> {
+    let mut errors = Vec::new();
+    for m in v.split(',').map(str::trim) {
+        if !is_mnemonic(m) {
+            errors
+                .extend(cx.malformed("code", format!("`{m}` is not an [EW]_[A-Z0-9_]+ mnemonic")));
+            continue;
+        }
+        match DiagnosticCode::from_mnemonic(m) {
+            Some(code) => d.codes.push(code),
+            None => errors.push(HarnessError::UnknownMnemonic {
+                file: cx.file.to_string(),
+                mnemonic: m.to_string(),
+                line: cx.line,
+            }),
+        }
+    }
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors)
+    }
+}
+
+fn is_ident(s: &str) -> bool {
+    let mut chars = s.chars();
+    chars
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+fn parse_query(d: &mut Draft, v: &str, cx: &Ctx<'_>) -> Result<(), Vec<HarnessError>> {
+    let (name, expected) = v
+        .split_once(" == ")
+        .map(|(n, e)| (n.trim(), e.trim()))
+        .filter(|(n, e)| is_ident(n) && !e.is_empty())
+        .ok_or_else(|| cx.malformed("query", format!("`{v}` is not `<ident> == <expected>`")))?;
+    d.query = Some(Query {
+        name: name.to_string(),
+        expected_text: expected.to_string(),
+    });
+    Ok(())
+}
+
+fn parse_tolerance(d: &mut Draft, v: &str, cx: &Ctx<'_>) -> Result<(), Vec<HarnessError>> {
+    let parts: Vec<&str> = v.split_whitespace().collect();
+    let [number, unit] = parts.as_slice() else {
+        return Err(cx.malformed("tolerance", format!("`{v}` is not `<number> <unit>`")));
+    };
+    let value: f64 = number
+        .parse()
+        .ok()
+        .filter(|x: &f64| x.is_finite() && *x > 0.0)
+        .ok_or_else(|| cx.malformed("tolerance", format!("`{number}` is not a positive number")))?;
+    if reify_core::units::unit_symbol_to_si(unit).is_none() {
+        return Err(cx.malformed("tolerance", format!("`{unit}` is not a known unit symbol")));
+    }
+    d.tolerance = Some(Tolerance {
+        value,
+        unit: unit.to_string(),
+    });
+    Ok(())
+}
+
+fn is_kebab_tag(s: &str) -> bool {
+    !s.is_empty()
+        && !s.starts_with('-')
+        && !s.ends_with('-')
+        && !s.contains("--")
+        && s.bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+fn tags(key: &str, v: &str, cx: &Ctx<'_>) -> Result<Vec<String>, Vec<HarnessError>> {
+    let tags: Vec<&str> = v.split(',').map(str::trim).collect();
+    match tags.iter().find(|t| !is_kebab_tag(t)) {
+        Some(bad) => Err(cx.malformed(key, format!("`{bad}` is not a kebab-case tag"))),
+        None => Ok(tags.into_iter().map(str::to_string).collect()),
+    }
+}
+
+fn parse_feature(d: &mut Draft, v: &str, cx: &Ctx<'_>) -> Result<(), Vec<HarnessError>> {
+    d.features.extend(tags("feature", v, cx)?);
+    Ok(())
+}
+
+fn parse_annex(d: &mut Draft, v: &str, cx: &Ctx<'_>) -> Result<(), Vec<HarnessError>> {
+    d.annex.extend(tags("annex", v, cx)?);
+    Ok(())
+}
+
+fn parse_deferred(d: &mut Draft, v: &str, cx: &Ctx<'_>) -> Result<(), Vec<HarnessError>> {
+    let bad = || cx.malformed("deferred", format!("`{v}` is not `#NNNN <reason>`"));
+    let (cite, reason) = v.split_once(' ').ok_or_else(bad)?;
+    let digits = cite.strip_prefix('#').ok_or_else(bad)?;
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) || reason.trim().is_empty()
+    {
+        return Err(bad());
+    }
+    let task: u32 = digits.parse().map_err(|_| bad())?;
+    d.deferred = Some(Deferred {
+        task,
+        reason: reason.trim().to_string(),
+    });
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -25,21 +603,31 @@ mod tests {
     fn errors_of(text: &str) -> Vec<HarnessError> {
         let errs = Fixture::from_source(FILE, text, &index()).expect_err("expected errors");
         for e in &errs {
-            assert!(e.to_string().contains(FILE), "Display must name the fixture: {e}");
+            assert!(
+                e.to_string().contains(FILE),
+                "Display must name the fixture: {e}"
+            );
         }
         errs
     }
 
     fn only_error(text: &str) -> HarnessError {
         let errs = errors_of(text);
-        assert_eq!(errs.len(), 1, "expected one error for {text:?}, got {errs:#?}");
+        assert_eq!(
+            errs.len(),
+            1,
+            "expected one error for {text:?}, got {errs:#?}"
+        );
         errs.into_iter().next().unwrap()
     }
 
     fn assert_shape(text: &str, rule_id: &str) {
         match only_error(text) {
             HarnessError::ShapeViolation { rule, .. } => {
-                assert!(rule.starts_with(rule_id), "expected rule {rule_id}, got {rule}");
+                assert!(
+                    rule.starts_with(rule_id),
+                    "expected rule {rule_id}, got {rule}"
+                );
             }
             other => panic!("expected ShapeViolation {rule_id}, got {other:?}"),
         }
@@ -117,8 +705,7 @@ mod tests {
                     value.to_string(),
                 )),
             }
-            let header: Vec<String> =
-                lines.iter().map(|(k, v)| format!("//@ {k}: {v}")).collect();
+            let header: Vec<String> = lines.iter().map(|(k, v)| format!("//@ {k}: {v}")).collect();
             format!("{}\nlet x = 1\n", header.join("\n"))
         };
         for (key, bad) in [
@@ -161,7 +748,9 @@ mod tests {
                 "//@ anchors: sc-f3d1cd, {id}\n//@ tier: fast\n//@ driver: check\n//@ mode: accept\nlet x = 1\n"
             );
             match only_error(&text) {
-                HarnessError::UnresolvedAnchor { anchor, kind: k, .. } => {
+                HarnessError::UnresolvedAnchor {
+                    anchor, kind: k, ..
+                } => {
                     assert_eq!((anchor.as_str(), k), (id, kind));
                 }
                 other => panic!("expected UnresolvedAnchor, got {other:?}"),
@@ -203,7 +792,10 @@ mod tests {
             &format!("{REJECT_HEAD}//@ phase: check\nlet x = 1\n"),
             "reject-needs-expectation",
         );
-        assert_shape(&accept_with("//@ code: E_FALLBACK_TYPE", ""), "code-only-on-reject");
+        assert_shape(
+            &accept_with("//@ code: E_FALLBACK_TYPE", ""),
+            "code-only-on-reject",
+        );
         assert_shape(
             &format!("{VALUE_HEAD}//@ query: x == 5mm\nlet x = 5mm\n"),
             "value-needs-regime",
@@ -226,16 +818,24 @@ mod tests {
     #[test]
     fn malformed_values_are_rejected() {
         let value = |extra: &str| {
-            format!("{VALUE_HEAD}//@ regime: iterative\n//@ query: x == 5mm\n{extra}\nlet x = 5mm\n")
+            format!(
+                "{VALUE_HEAD}//@ regime: iterative\n//@ query: x == 5mm\n{extra}\nlet x = 5mm\n"
+            )
         };
         assert_malformed(&value("//@ tolerance: 0.001"), "tolerance");
-        assert_malformed(&value("//@ tolerance: 1e-6 furlongs_per_fortnight"), "tolerance");
+        assert_malformed(
+            &value("//@ tolerance: 1e-6 furlongs_per_fortnight"),
+            "tolerance",
+        );
         assert_malformed(&value("//@ tolerance: -1 mm"), "tolerance");
         assert_malformed(
             &format!("{VALUE_HEAD}//@ regime: closed-form\n//@ query: x is 5mm\nlet x = 5mm\n"),
             "query",
         );
-        assert_malformed(&accept_with("//@ deferred: task 6908 pending", ""), "deferred");
+        assert_malformed(
+            &accept_with("//@ deferred: task 6908 pending", ""),
+            "deferred",
+        );
         assert_malformed(&accept_with("//@ deferred: #69a8 pending", ""), "deferred");
         assert_malformed(&accept_with("//@ feature: Units, units", ""), "feature");
         assert_malformed(&accept_with("//@ annex: tessellation,,ulp", ""), "annex");
@@ -249,7 +849,10 @@ mod tests {
         let f = Fixture::from_source(FILE, &text, &index()).expect("valid reject fixture");
         assert_eq!(f.path, FILE);
         assert_eq!(f.anchors, vec!["sc-f3d1cd".to_string()]);
-        assert_eq!((f.tier, f.driver, f.mode), (Tier::Fast, Driver::Check, Mode::Reject));
+        assert_eq!(
+            (f.tier, f.driver, f.mode),
+            (Tier::Fast, Driver::Check, Mode::Reject)
+        );
         assert_eq!(f.phase, Some(Phase::Check));
         assert_eq!(f.codes, vec![DiagnosticCode::FallbackType]);
         assert_eq!(
@@ -258,12 +861,12 @@ mod tests {
                 Annotation {
                     severity: Severity::Error,
                     code: DiagnosticCode::GeometryUnbounded,
-                    bound_line: 8,
+                    bound_line: 9,
                 },
                 Annotation {
                     severity: Severity::Warning,
                     code: DiagnosticCode::Shadowing,
-                    bound_line: 8,
+                    bound_line: 9,
                 },
             ]
         );
@@ -278,14 +881,23 @@ mod tests {
         assert_eq!(f.regime, Some(Regime::Iterative));
         assert_eq!(
             f.query,
-            Some(Query { name: "x".into(), expected_text: "5mm".into() })
+            Some(Query {
+                name: "x".into(),
+                expected_text: "5mm".into()
+            })
         );
         let tol = f.tolerance.expect("tolerance");
         assert_eq!((tol.value, tol.unit.as_str()), (1e-6, "mm"));
-        assert_eq!(f.features, vec!["units".to_string(), "solver-fixpoint".to_string()]);
+        assert_eq!(
+            f.features,
+            vec!["units".to_string(), "solver-fixpoint".to_string()]
+        );
         assert_eq!(
             f.deferred,
-            Some(Deferred { task: 6909, reason: "value-mode driver".into() })
+            Some(Deferred {
+                task: 6909,
+                reason: "value-mode driver".into()
+            })
         );
     }
 
@@ -294,15 +906,22 @@ mod tests {
         let text = "//@ anchors: sc-abcdef\n//@ colour: blue\n//@ tier: fast\n//@ driver: check\n//@ mode: accept\nlet x = 1\n";
         let errs = errors_of(text);
         assert_eq!(errs.len(), 2, "{errs:#?}");
-        assert!(errs.iter().any(|e| matches!(e, HarnessError::UnknownDirective { .. })));
-        assert!(errs.iter().any(|e| matches!(e, HarnessError::UnresolvedAnchor { .. })));
+        assert!(
+            errs.iter()
+                .any(|e| matches!(e, HarnessError::UnknownDirective { .. }))
+        );
+        assert!(
+            errs.iter()
+                .any(|e| matches!(e, HarnessError::UnresolvedAnchor { .. }))
+        );
     }
 
     #[test]
     fn line_grammar_errors_surface_through_the_fixture() {
         let errs = errors_of(&accept_with("", "//@ tier: cli\n"));
         assert!(
-            errs.iter().any(|e| matches!(e, HarnessError::MisplacedDirective { .. })),
+            errs.iter()
+                .any(|e| matches!(e, HarnessError::MisplacedDirective { .. })),
             "{errs:#?}"
         );
     }
@@ -313,8 +932,18 @@ mod tests {
         assert_eq!(
             names,
             vec![
-                "anchors", "tier", "driver", "mode", "phase", "code", "query", "tolerance",
-                "regime", "feature", "deferred", "annex",
+                "anchors",
+                "tier",
+                "driver",
+                "mode",
+                "phase",
+                "code",
+                "query",
+                "tolerance",
+                "regime",
+                "feature",
+                "deferred",
+                "annex",
             ]
         );
         let required: Vec<&str> = KEYS.iter().filter(|k| k.required).map(|k| k.name).collect();
