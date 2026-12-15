@@ -71,7 +71,7 @@ impl Check {
             .filter(|(read, _)| !matches!(read, Read::Node(_)));
         let outside = self.recording.outside_beside(not_nodes.cloned())?;
         Some(Trials {
-            members: members.into(),
+            members: members.into_iter().map(|(read, _)| read).collect(),
             outside,
         })
     }

@@ -100,11 +100,11 @@ pub(crate) type Outside = Arc<[(Site, Content)]>;
 
 /// What a view-opener's trials rested on, kept on its answer where the
 /// record of it was made: each member of that record as the place it names
-/// from the opener, with its content, in the order first read; and what its
-/// views read outside them.
+/// from the opener, in the order first read; and what its views read
+/// outside them.
 #[derive(Clone)]
 pub(crate) struct Trials {
-    pub members: Arc<[(Read, Content)]>,
+    pub members: Arc<[Read]>,
     pub outside: Outside,
 }
 
@@ -535,8 +535,8 @@ impl<N: Ord + Copy> Recording<N> {
             return None;
         }
         let outside = in_order(self.outside).collect();
-        let read: Vec<_> = in_order(self.members).collect();
-        let members = read
+        let absolute: Vec<_> = in_order(self.members).collect();
+        let members = absolute
             .iter()
             .map(|(read, content)| Some((named(read.clone(), opener, paths)?, *content)))
             .collect::<Option<Vec<_>>>()?;
@@ -562,7 +562,7 @@ impl<N: Ord + Copy> Recording<N> {
             hash,
         };
         let trials = Trials {
-            members: read.into(),
+            members: absolute.into_iter().map(|(read, _)| read).collect(),
             outside,
         };
         Some((rested_on, trials))

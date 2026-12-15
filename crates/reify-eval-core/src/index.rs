@@ -214,7 +214,7 @@ impl Entry {
     /// The members of the record of what its trials rested on, each as the
     /// place it names from this answer's path, in the order first read, if
     /// it opened a view and that was recorded; nothing otherwise.
-    pub fn rested_on(&self) -> &[(Read, Content)] {
+    pub fn rested_on(&self) -> &[Read] {
         match &self.views {
             Views::Opened(Some(trials)) => &trials.members,
             Views::NoneOpened | Views::Opened(None) => &[],
@@ -411,56 +411,66 @@ fn kept_path(site: &Site) -> Option<PathId> {
     }
 }
 
+/// A read of an answer as a host is told it, its paths not yet named:
+/// the read as made, or the child at a step the answer's run or lookup
+/// declared, with the node at that step.
+enum Told<'a> {
+    Made(&'a Read),
+    Child(PathId, &'a Step),
+}
+
+impl Told<'_> {
+    /// The path it is at; none for an input.
+    fn at(&self) -> Option<PathId> {
+        match self {
+            Told::Made(Read::Node(node) | Read::Declaration(node)) | Told::Child(node, _) => {
+                Some(*node)
+            }
+            Told::Made(Read::Input(_)) => None,
+        }
+    }
+
+    fn named(&self, paths: &PathTable) -> HostRead {
+        match self {
+            Told::Made(Read::Node(node)) => HostRead::Answer(paths.path(*node)),
+            Told::Made(Read::Declaration(declarer)) => HostRead::Declaration(paths.path(*declarer)),
+            Told::Made(Read::Input(key)) => HostRead::Input((*key).clone()),
+            Told::Child(_, step) => HostRead::Child((*step).clone()),
+        }
+    }
+}
+
 /// Each read of `entry`, the answer at `path`, as a host is told it, in
-/// the order made, with the path it is at, none for an input: every read
-/// but its own declaration, which works its path out and which its body
-/// never asks for; then, for a view-opener, each member of what its trials
-/// rested on.
-fn host_reads<'a>(
+/// the order made: every read but its own declaration, which works its
+/// path out and which its body never asks for, a node being a child where
+/// `entry`'s run or lookup declared it (`Entry::declared_child`); then, for
+/// a view-opener, each member of what its trials rested on.
+fn told_reads<'a>(
     path: PathId,
     entry: &'a Entry,
     paths: &'a PathTable,
-) -> impl Iterator<Item = (Option<PathId>, HostRead)> + 'a {
+) -> impl Iterator<Item = Told<'a>> + 'a {
     let places = entry.reads.iter().map(|(place, _)| place);
     let own = places.filter_map(move |place| match place {
         Place::OwnDeclaration => None,
-        Place::Read(read) => Some(own_host_read(path, entry, read, paths)),
+        Place::Read(read) => Some(own_told_read(path, entry, read, paths)),
     });
-    let members = entry.rested_on().iter();
-    own.chain(members.map(|(member, _)| host_read(member, paths)))
+    own.chain(entry.rested_on().iter().map(Told::Made))
 }
 
-/// `read`, made by `entry`, the answer at `path`, as `host_read` names it,
-/// but a node is a child where `entry`'s run or lookup declared it
-/// (`Entry::declared_child`).
-fn own_host_read(
+fn own_told_read<'a>(
     path: PathId,
     entry: &Entry,
-    read: &Read,
-    paths: &PathTable,
-) -> (Option<PathId>, HostRead) {
+    read: &'a Read,
+    paths: &'a PathTable,
+) -> Told<'a> {
     let child = match read {
         Read::Node(node) => entry
             .declared_child(path, *node, paths)
-            .map(|step| (*node, step)),
+            .map(|step| Told::Child(*node, step)),
         Read::Declaration(_) | Read::Input(_) => None,
     };
-    match child {
-        Some((node, step)) => (Some(node), HostRead::Child(step.clone())),
-        None => host_read(read, paths),
-    }
-}
-
-/// `read` as a host is told it, with the path it is at.
-fn host_read(read: &Read, paths: &PathTable) -> (Option<PathId>, HostRead) {
-    match read {
-        Read::Node(node) => (Some(*node), HostRead::Answer(paths.path(*node))),
-        Read::Declaration(declarer) => (
-            Some(*declarer),
-            HostRead::Declaration(paths.path(*declarer)),
-        ),
-        Read::Input(key) => (None, HostRead::Input(key.clone())),
-    }
+    child.unwrap_or(Told::Made(read))
 }
 
 pub(crate) struct Index {
@@ -511,27 +521,27 @@ impl Index {
         self.entries.get(&path).filter(|_| self.is_settled(path))
     }
 
-    /// What the answer at `path` read, as a host is told it (`host_reads`);
+    /// What the answer at `path` read, as a host is told it (`told_reads`);
     /// nothing where it has no answer, an inherited entry not yet
     /// confirmed being none.
     pub fn reads(&self, path: PathId, paths: &PathTable) -> Vec<HostRead> {
         let Some(entry) = self.entry(path) else {
             return Vec::new();
         };
-        host_reads(path, entry, paths)
-            .map(|(_, read)| read)
+        told_reads(path, entry, paths)
+            .map(|told| told.named(paths))
             .collect()
     }
 
     /// The paths of the answers of this index whose reads, as a host is
-    /// told them (`host_reads`), have a read at `path`, each once, sorted;
+    /// told them (`told_reads`), have a read at `path`, each once, sorted;
     /// an inherited entry not yet confirmed is no answer. It scans every
     /// answer: the slow, plainly correct form (PRD 12.1 rule 1), not a
     /// relation kept as answers are filed.
     pub fn readers(&self, path: PathId, paths: &PathTable) -> Vec<Path> {
         let answered = self.entries.iter().filter(|(at, _)| self.is_settled(**at));
         let reads_it = |(at, entry): &(&PathId, &Entry)| {
-            host_reads(**at, entry, paths).any(|(read_at, _)| read_at == Some(path))
+            told_reads(**at, entry, paths).any(|told| told.at() == Some(path))
         };
         let mut readers: Vec<_> = answered
             .filter(reads_it)

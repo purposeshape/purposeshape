@@ -155,11 +155,18 @@ impl Core {
     /// read (PRD 5.2, 12.2): each place its body asked for, or the stored
     /// requests a lookup that found it followed, resolved, the declaration
     /// of each declarer a passed binding walked through before the place
-    /// the binding reached. The path's own declaration, which the core
-    /// reads to work the path out, is not listed. Nothing is listed for a
-    /// path with no final answer in `snapshot`: one never asked there, or
-    /// whose inherited answer is not confirmed yet (contract 4.4). It does
-    /// no evaluation and moves no counter.
+    /// the binding reached. Among these, a child the answer's run or lookup
+    /// declared is told as `Read::Child` at its step, not as the answer at
+    /// its path, and the path's own declaration, which the core reads to
+    /// work the path out, is not listed. For a node that opened a view,
+    /// what it read through its views is not listed: the places it read
+    /// itself come first, then each member of what its trials rested on
+    /// (contract 6) as the place it names, once, in the order first read,
+    /// a member that can name its own declaration; none follows where that
+    /// was not recorded. Nothing is listed for a path with no final answer
+    /// in `snapshot`: one never asked there, or whose inherited answer is
+    /// not confirmed yet (contract 4.4). It does no evaluation and moves no
+    /// counter.
     ///
     /// # Panics
     ///
