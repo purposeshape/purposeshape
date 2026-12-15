@@ -10,7 +10,9 @@
 //! where the fingerprint is a [`crate::verdict::Mismatch`] fingerprint (it can
 //! contain neither ` :: ` nor `#`, so splitting and owner extraction are
 //! unambiguous). Data rows are sorted by LC_ALL=C byte order of the whole line
-//! and fingerprints are unique. `#` comment lines and blank lines are ignored
+//! and fingerprints are unique; [`BaselineFile::parse`] holds the committed
+//! file to that, and [`BaselineFile::parse_any_order`] is the regenerator's
+//! way to repair a misplaced row. `#` comment lines and blank lines are ignored
 //! anywhere. `SEEDING_MARKER`, as an exact non-comment line before every data
 //! row, arms lane (d) (see `seeding.rs`); a comment that names the token never
 //! does.
@@ -128,9 +130,30 @@ fn parse_row(line: &str) -> Result<BaselineRow, String> {
     })
 }
 
+/// Whether [`BaselineFile`] parsing requires the rows in canonical order.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RowOrder {
+    MustBeSorted,
+    Any,
+}
+
 impl BaselineFile {
-    /// Parse a baseline, collecting every malformed line.
+    /// Parse a baseline, collecting every malformed line. Rows out of
+    /// canonical order are malformed: the committed file is held sorted.
     pub fn parse(text: &str) -> Result<BaselineFile, Vec<HarnessError>> {
+        BaselineFile::parse_with(text, RowOrder::MustBeSorted)
+    }
+
+    /// [`Self::parse`] that accepts data rows in any order and returns them in
+    /// canonical order, so `divergence-baseline-gen --write` can repair a row
+    /// added by hand in the wrong place. Every other rule still holds.
+    pub fn parse_any_order(text: &str) -> Result<BaselineFile, Vec<HarnessError>> {
+        let mut file = BaselineFile::parse_with(text, RowOrder::Any)?;
+        file.rows.sort_by_key(BaselineRow::render);
+        Ok(file)
+    }
+
+    fn parse_with(text: &str, order: RowOrder) -> Result<BaselineFile, Vec<HarnessError>> {
         let mut file = BaselineFile::default();
         let mut errors = Vec::new();
         let mut in_header = true;
@@ -175,7 +198,9 @@ impl BaselineFile {
                     continue;
                 }
             };
-            if prev_row.is_some_and(|prev| raw.as_bytes() < prev.as_bytes()) {
+            if order == RowOrder::MustBeSorted
+                && prev_row.is_some_and(|prev| raw.as_bytes() < prev.as_bytes())
+            {
                 err(
                     line,
                     "data rows are not sorted (LC_ALL=C byte order of the whole line)".to_string(),
@@ -333,6 +358,26 @@ mod tests {
         assert_eq!(malformed_line(&unsorted), 2);
         let dup = format!("{FP_A} :: sc-000001 :: #6909 :: d\n{FP_A} :: sc-f3d1cd :: #6908 :: d\n");
         assert_eq!(malformed_line(&dup), 2);
+    }
+
+    #[test]
+    fn parse_any_order_sorts_rows_and_keeps_every_other_rule() {
+        let a = format!("{FP_A} :: sc-f3d1cd :: #6908 :: d");
+        let b = format!("{FP_B} :: sc-000001 :: #6909 :: d");
+        let unsorted = format!("# h\nSEEDING_MARKER\n{b}\n{a}\n");
+        let file = BaselineFile::parse_any_order(&unsorted).expect("order is repairable");
+        assert_eq!(file.render(), format!("# h\nSEEDING_MARKER\n{a}\n{b}\n"));
+        assert_eq!(
+            BaselineFile::parse(&file.render()).expect("canonical after sorting"),
+            file
+        );
+
+        let dup = format!("{b}\n{a}\n{}\n", a.replace("#6908", "#6909"));
+        assert!(
+            BaselineFile::parse_any_order(&dup).is_err(),
+            "a duplicate fingerprint is not an ordering problem"
+        );
+        assert!(BaselineFile::parse_any_order(&format!("{a} :: note\n")).is_err());
     }
 
     #[test]

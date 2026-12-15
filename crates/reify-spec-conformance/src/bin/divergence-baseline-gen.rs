@@ -4,13 +4,19 @@
 //! divergence-baseline-gen [--repo-root <path>] [--check | --write] [--results <dir>]
 //! ```
 //!
+//! This is the operator's tool. The gate itself is
+//! `crates/reify-spec-conformance/tests/real_corpus.rs`, which runs the same
+//! [`gate::check`] under `cargo test -p reify-spec-conformance`.
+//!
 //! `--check` (the default) runs the corpus once and evaluates lanes (a), (b),
 //! (d) and the structural row rules, printing every lane's status. `--write`
-//! rewrites the baseline SHRINK-ONLY (stale rows dropped, rows sorted, header
-//! and marker kept) and prints a row template for each unbaselined divergence:
-//! it never adds a row, because a row needs an owner task filed first.
-//! `--results <dir>` also writes `<dir>/spec-conformance/results.json`.
-//! Lane (c) (terminal owner) is `reify-audit --pattern PTODO`'s.
+//! first sorts the rows into canonical order (a row added by hand in the wrong
+//! place is the one malformation it repairs), then rewrites the baseline
+//! SHRINK-ONLY (stale rows dropped, header and marker kept) and prints a row
+//! template for each unbaselined divergence: it never adds a row, because a
+//! row needs an owner task filed first. `--results <dir>` also writes
+//! `<dir>/spec-conformance/results.json`. Lane (c) (terminal owner) is
+//! `reify-audit --pattern PTODO`'s.
 //!
 //! Exit 0 clean, 1 on any violation or harness error, 2 on a usage error.
 
@@ -65,15 +71,23 @@ fn main() -> ExitCode {
         }
     };
     let layout = Layout::for_repo(&args.root);
+    let harness_errors = |errors: Vec<_>| {
+        for e in &errors {
+            eprintln!("error: {e}");
+        }
+        eprintln!("{} harness error(s)", errors.len());
+        ExitCode::from(1)
+    };
+    if args.write {
+        match gate::sort_baseline(&layout) {
+            Ok(true) => eprintln!("sorted {BASELINE_PATH} into canonical row order"),
+            Ok(false) => {}
+            Err(errors) => return harness_errors(errors),
+        }
+    }
     let report = match gate::check(&layout, &RunnerSet::in_tree()) {
         Ok(report) => report,
-        Err(errors) => {
-            for e in &errors {
-                eprintln!("error: {e}");
-            }
-            eprintln!("{} harness error(s)", errors.len());
-            return ExitCode::from(1);
-        }
+        Err(errors) => return harness_errors(errors),
     };
     if let Some(dir) = &args.results {
         match results::write_results(dir, &results::results_doc(&report.cases)) {

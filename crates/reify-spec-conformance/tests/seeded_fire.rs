@@ -198,10 +198,14 @@ fn git_repo(baseline: &str) -> tempfile::TempDir {
 }
 
 fn baseline_gen(root: &Path) -> Output {
+    baseline_gen_mode(root, "--check")
+}
+
+fn baseline_gen_mode(root: &Path, mode: &str) -> Output {
     Command::new(env!("CARGO_BIN_EXE_divergence-baseline-gen"))
         .arg("--repo-root")
         .arg(root)
-        .arg("--check")
+        .arg(mode)
         .output()
         .expect("divergence-baseline-gen runs")
 }
@@ -249,4 +253,22 @@ fn an_unmarked_post_seed_addition_reds_naming_lane_d_and_the_row() {
     git(dir.path(), &["add", "."]);
     git(dir.path(), &["commit", "-q", "-m", "unmarked addition"]);
     assert_red(&baseline_gen(dir.path()), "lane (d)", &["lane (d)", &added]);
+}
+
+#[test]
+fn write_sorts_a_hand_misplaced_row_that_check_reds() {
+    let (a, b) = (row("good", "a"), row("other", "b"));
+    let dir = git_repo(&format!("# h\n{b}\n{a}\n"));
+    write(dir.path(), &format!("{FIXTURES}/9.2/other.ri"), GOOD);
+    assert_red(
+        &baseline_gen(dir.path()),
+        "unsorted rows",
+        &[BASELINE, "not sorted"],
+    );
+    assert_ok(&baseline_gen_mode(dir.path(), "--write"), "--write sorts");
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join(BASELINE)).unwrap(),
+        format!("# h\n{a}\n{b}\n")
+    );
+    assert_ok(&baseline_gen(dir.path()), "--check after --write");
 }

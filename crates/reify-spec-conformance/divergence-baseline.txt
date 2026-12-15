@@ -15,21 +15,22 @@
 # Data rows are sorted by LC_ALL=C byte order of the whole line; fingerprints
 # are unique. `#` comment lines and blank lines are ignored anywhere.
 #
-# Four lanes hold this file:
+# Four lanes are gated by crates/reify-spec-conformance/tests/real_corpus.rs,
+# under `cargo test -p reify-spec-conformance`:
 #   (a) every observed FAIL fingerprint is a row here;
 #   (b) a row whose fixture was observed but no longer fires is stale;
 #   (d) after seeding, an added row carries `:: l2: esc-N-N`;
 #   structural: a row's fixture is in the corpus and its anchor is live and
 #       among that fixture's anchors.
-# Lanes (a), (b), (d) and structural are gated by
-# `cargo run -p reify-spec-conformance --bin divergence-baseline-gen -- --check`
-# and by crates/reify-spec-conformance/tests/real_corpus.rs.
-#   (c) a row whose owner task is terminal (done or cancelled) is an `orphaned`
-#       finding of PTODO's liveness lane through reify-audit
-#       (`reify-audit --pattern PTODO`, DB-present runs only).
+# To run the same check by hand:
+#   cargo run -p reify-spec-conformance --bin divergence-baseline-gen -- --check
+# Lane (c), a row whose owner task is terminal (done or cancelled), is an
+# `orphaned` finding of PTODO's liveness lane through reify-audit
+# (`reify-audit --pattern PTODO`, DB-present runs only).
 #
-# Regenerate (shrink-only: drops stale rows, sorts, keeps this header and the
-# marker; it never adds a row, because a row needs its owner task filed first):
+# Regenerate (shrink-only: sorts the rows, drops stale rows, keeps this header
+# and the marker; it never adds a row, because a row needs its owner task
+# filed first):
 #   cargo run -p reify-spec-conformance --bin divergence-baseline-gen -- --write
 #
 # Seeding (docs/prds/v0_6/e3-decomposition-granularity-ab.md, section 10,

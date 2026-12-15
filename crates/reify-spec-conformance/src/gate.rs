@@ -128,8 +128,10 @@ impl GateReport {
         out
     }
 
-    /// The shrink-only rewrite: stale rows dropped, rows sorted, header and
-    /// marker kept. Never adds a row.
+    /// The shrink-only rewrite: stale rows dropped, header and marker kept.
+    /// Never adds a row. The rows keep their canonical order: [`check`]
+    /// parsed them strictly, and the write path sorts the file first
+    /// ([`sort_baseline`]).
     pub fn shrunk_baseline(&self) -> BaselineFile {
         let stale: Vec<&str> = self
             .violations
@@ -139,7 +141,6 @@ impl GateReport {
             .collect();
         let mut file = self.baseline.clone();
         file.rows.retain(|r| !stale.contains(&r.render().as_str()));
-        file.rows.sort_by_key(|r| r.render());
         file
     }
 
@@ -162,14 +163,30 @@ impl GateReport {
     }
 }
 
+fn baseline_io(e: std::io::Error) -> Vec<HarnessError> {
+    vec![HarnessError::Io {
+        path: BASELINE_PATH.to_string(),
+        err: e.to_string(),
+    }]
+}
+
+/// Rewrite the baseline in canonical form with its rows sorted: a row added
+/// by hand in the wrong place is the one mistake [`check`]'s strict parse
+/// rejects that a rewrite can repair. Returns whether the file changed. Every
+/// other malformed line is still an error, and then the file is untouched.
+pub fn sort_baseline(layout: &Layout) -> Result<bool, Vec<HarnessError>> {
+    let text = std::fs::read_to_string(layout.baseline_path()).map_err(baseline_io)?;
+    let canonical = BaselineFile::parse_any_order(&text)?.render();
+    if canonical == text {
+        return Ok(false);
+    }
+    std::fs::write(layout.baseline_path(), canonical).map_err(baseline_io)?;
+    Ok(true)
+}
+
 /// Run the corpus once and evaluate every lane.
 pub fn check(layout: &Layout, runners: &RunnerSet) -> Result<GateReport, Vec<HarnessError>> {
-    let text = std::fs::read_to_string(layout.baseline_path()).map_err(|e| {
-        vec![HarnessError::Io {
-            path: BASELINE_PATH.to_string(),
-            err: e.to_string(),
-        }]
-    })?;
+    let text = std::fs::read_to_string(layout.baseline_path()).map_err(baseline_io)?;
     let baseline = BaselineFile::parse(&text)?;
     let cases = run_corpus(layout, runners, &baseline)?;
     let index = AnchorIndex::load(layout.root())?;
@@ -437,6 +454,39 @@ mod tests {
         let r = check(&Layout::for_repo(root), &runners(&[])).unwrap();
         assert_eq!(lanes(&r), vec![(Lane::D, r_c)]);
         assert!(r.render().contains("lane (d): ARMED"), "{}", r.render());
+    }
+
+    #[test]
+    fn sort_baseline_repairs_row_order_only() {
+        let a = row(&fail_fp("a"), "sc-f3d1cd");
+        let b = row(&fail_fp("b"), "sc-f3d1cd");
+        let dir = mini_repo(&[]);
+        let layout = Layout::for_repo(dir.path());
+        let unsorted = format!("# test baseline\n{b}\n{a}\n");
+        write(dir.path(), BASELINE_PATH, &unsorted);
+        assert!(
+            check(&layout, &runners(&["a", "b"])).is_err(),
+            "strict parse"
+        );
+
+        assert_eq!(sort_baseline(&layout), Ok(true));
+        let sorted = format!("# test baseline\n{a}\n{b}\n");
+        assert_eq!(
+            std::fs::read_to_string(layout.baseline_path()).unwrap(),
+            sorted
+        );
+        assert_eq!(sort_baseline(&layout), Ok(false), "already canonical");
+        let r = check(&layout, &runners(&["a", "b"])).expect("sorted file parses");
+        assert!(r.violations.is_empty(), "{:#?}", r.violations);
+
+        let broken = format!("{b}\nnot a row\n{a}\n");
+        write(dir.path(), BASELINE_PATH, &broken);
+        assert!(sort_baseline(&layout).is_err());
+        assert_eq!(
+            std::fs::read_to_string(layout.baseline_path()).unwrap(),
+            broken,
+            "a malformed file is left untouched"
+        );
     }
 
     #[test]
