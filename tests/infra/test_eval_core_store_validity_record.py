@@ -20,12 +20,153 @@ runs each class here as an assert of its own.
 """
 
 import os
+import re
 import subprocess
 import tempfile
+import tomllib
 import unittest
-from pathlib import Path
+from dataclasses import dataclass
+from pathlib import Path, PurePosixPath
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+
+
+# ── The checker ─────────────────────────────────────────────────────────────
+
+
+@dataclass(frozen=True)
+class CoveredFile:
+    """One [[file]] entry of a coverage record."""
+
+    path: str
+    blob: str
+    what: str
+
+
+class RecordError(ValueError):
+    """A coverage record that is missing, not TOML, or breaks an invariant."""
+
+
+@dataclass(frozen=True)
+class Drift:
+    """A listed file whose id is not the recorded one; `current` None: gone."""
+
+    path: str
+    recorded: str
+    current: str | None
+
+
+_ENTRY_KEYS = ("path", "blob", "what")
+_BLOB_ID = re.compile(r"[0-9a-f]{40}")
+
+
+def load_record(record_path: Path) -> tuple[CoveredFile, ...]:
+    """The entries of the record at `record_path`, or RecordError."""
+    try:
+        text = record_path.read_text()
+    except FileNotFoundError:
+        raise RecordError(f"{record_path}: no coverage record at this path") from None
+    try:
+        data = tomllib.loads(text)
+    except tomllib.TOMLDecodeError as err:
+        raise RecordError(f"{record_path}: not TOML: {err}") from None
+    return _validated(record_path, data)
+
+
+def _validated(record_path: Path, data: dict) -> tuple[CoveredFile, ...]:
+    """Every invariant of a record, in one place."""
+
+    def refuse(invariant, value):
+        raise RecordError(f"{record_path}: {invariant}: {value!r}")
+
+    extra = sorted(set(data) - {"file"})
+    if extra:
+        refuse("a record holds only [[file]] tables", extra)
+    entries = data.get("file")
+    if not isinstance(entries, list) or not entries:
+        refuse("a record lists at least one [[file]], or it gates nothing", str(record_path))
+    seen = set()
+    record = []
+    for entry in entries:
+        if not isinstance(entry, dict):
+            refuse("each file entry is a [[file]] table", entry)
+        unknown = sorted(set(entry) - set(_ENTRY_KEYS))
+        if unknown:
+            refuse(f"a [[file]] holds only {', '.join(_ENTRY_KEYS)}", unknown)
+        path, blob, what = (entry.get(key) for key in _ENTRY_KEYS)
+        if not isinstance(path, str) or not path:
+            refuse("each [[file]] has a path", entry)
+        pure = PurePosixPath(path)
+        if pure.is_absolute() or ".." in pure.parts or pure.as_posix() != path:
+            refuse("a path is repo-root-relative, in normal form, with no '..'", path)
+        if path in seen:
+            refuse("a path is listed once", path)
+        seen.add(path)
+        if not isinstance(blob, str) or not _BLOB_ID.fullmatch(blob):
+            refuse(f"the blob of {path} is a 40-digit lowercase hex id", blob)
+        if not isinstance(what, str) or not what.strip():
+            refuse("each [[file]] says what of it the check describes", path)
+        record.append(CoveredFile(path, blob, what))
+    return tuple(record)
+
+
+def blob_id(root: Path, rel: str) -> str | None:
+    """`git hash-object` of `root/rel`; None where that is not a file."""
+    if not (root / rel).is_file():
+        return None
+    # A hook's GIT_DIR / GIT_INDEX_FILE must not reach git (the task #7106 class).
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    try:
+        done = subprocess.run(
+            ["git", "hash-object", "--", rel],
+            cwd=root,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+    except subprocess.CalledProcessError as err:
+        raise RuntimeError(
+            f"git hash-object -- {rel} (in {root}) failed: {err.stderr.strip()}"
+        ) from err
+    return done.stdout.strip()
+
+
+def drifted(root: Path, record) -> tuple[Drift, ...]:
+    """Each listed file whose id under `root` is not its recorded blob."""
+    drifts = []
+    for covered in record:
+        current = blob_id(root, covered.path)
+        if current != covered.blob:
+            drifts.append(Drift(covered.path, covered.blob, current))
+    return tuple(drifts)
+
+
+def _shown(path: Path) -> str:
+    try:
+        return str(path.relative_to(REPO_ROOT))
+    except ValueError:
+        return str(path)
+
+
+def report(record_path: Path, drifts) -> str:
+    """What the gate prints: the record, each drifted file, what to do."""
+    record = _shown(record_path)
+    skill = _shown(record_path.parent / "SKILL.md")
+    lines = [f"{record}: {len(drifts)} listed file(s) changed since the record was confirmed:"]
+    for drift in drifts:
+        if drift.current is None:
+            lines.append(f"  {drift.path}: recorded {drift.recorded}, now gone")
+            lines.append("    a moved or split file is re-pointed in the record")
+        else:
+            lines.append(f"  {drift.path}: recorded {drift.recorded}, now {drift.current}")
+            lines.append(f"    read: git cat-file -p {drift.recorded} | diff -u - {drift.path}")
+    lines += [
+        f'Re-confirm the record as "Re-confirming the record" in {skill} says,',
+        "then set each blob to its current id in the same change.",
+        "Updating the ids without re-confirming defeats this gate.",
+    ]
+    return "\n".join(lines)
 
 
 # ── Fixture-tree tests ──────────────────────────────────────────────────────
@@ -64,7 +205,7 @@ class RecordAgainstAFixtureTree(unittest.TestCase):
         for rel, text in self.FILES.items():
             (self.root / rel).parent.mkdir(parents=True, exist_ok=True)
             (self.root / rel).write_text(text)
-        self.record_path = self.root / "skill" / "coverage.toml"
+        self.record_path = self.root / "fixture-skill" / "coverage.toml"
         self.record_path.parent.mkdir()
         self.ids = {rel: _git_blob(self.root, rel) for rel in self.FILES}
         self.write_record(self.ids)
@@ -123,7 +264,8 @@ class RecordAgainstAFixtureTree(unittest.TestCase):
 
         text = report(self.record_path, drifts)
 
-        self.assertIn(str(self.record_path), text)
+        # Its tail, as the record may be shown relative to the repository.
+        self.assertIn("fixture-skill/coverage.toml", text)
         self.assertIn("src/alpha.rs", text)
         self.assertIn(self.ids["src/alpha.rs"], text)
         self.assertIn(_git_blob(self.root, "src/alpha.rs"), text)
@@ -141,6 +283,7 @@ class RecordAgainstAFixtureTree(unittest.TestCase):
                 _entry("src/alpha.rs", alpha) + _entry("src/alpha.rs", alpha),
                 "src/alpha.rs",
             ),
+            "an unknown key": (_entry("src/alpha.rs", alpha) + "blobb = 'x'\n", "blobb"),
             "a blob in upper case": (_entry("src/alpha.rs", alpha.upper()), alpha.upper()),
             "a blob too short": (_entry("src/alpha.rs", alpha[:12]), alpha[:12]),
             "no what": (
@@ -162,7 +305,7 @@ class RecordAgainstAFixtureTree(unittest.TestCase):
                 self.assertIn(offending or str(self.record_path), str(caught.exception))
 
     def test_a_record_file_that_does_not_exist_is_refused_naming_its_path(self):
-        missing = self.root / "skill" / "no-such-coverage.toml"
+        missing = self.root / "fixture-skill" / "no-such-coverage.toml"
         with self.assertRaises(RecordError) as caught:
             load_record(missing)
         self.assertIn(str(missing), str(caught.exception))
