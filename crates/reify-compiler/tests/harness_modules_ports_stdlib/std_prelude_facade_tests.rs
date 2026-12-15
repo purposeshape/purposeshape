@@ -87,7 +87,7 @@ fn std_prelude_is_a_facade_over_the_curated_core() {
 // ─── boundary #11 in the strict (compile_project) regime ───────────────────
 //
 // compile_project compiles the entry against its import tier only, with every
-// `std.*` served by the embedded stdlib (stdlib_root does not exist). `Length`
+// `std.*` served by the embedded stdlib. `Length`
 // and `mm` are builtins there too, so `unwrap_or` and `simulation_ready` are
 // the names that discriminate.
 
@@ -100,7 +100,7 @@ fn compile_strict(imports: &str) -> CompiledModule {
     let dir = tmp.path();
     let entry = dir.join("main.ri");
     fs::write(&entry, format!("module main\n{imports}{PART_BODY}")).unwrap();
-    let resolver = ModuleResolver::new(dir, dir.join("no_stdlib"));
+    let resolver = ModuleResolver::new(dir);
     let mut modules = compile_project(&entry, &resolver)
         .unwrap_or_else(|diagnostics| panic!("compile_project failed: {diagnostics:?}"));
     modules

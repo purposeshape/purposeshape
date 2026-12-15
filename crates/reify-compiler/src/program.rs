@@ -29,7 +29,8 @@ use crate::compile_builder::pre_pass::{ExpectedPathOrigin, attach_module_path_di
 use crate::module_dag::{
     ModuleDag, ModuleResolver, ModuleSource, entry_module_name, is_std_import_path,
 };
-use crate::{CompiledField, CompiledModule};
+use crate::module_dir::ModuleDir;
+use crate::types::{CompiledField, CompiledModule};
 
 /// One module of a program entry's import tier, compiled.
 #[derive(Debug, Clone)]
@@ -231,7 +232,7 @@ fn duplicate_field_error(name: &str, first: &ModulePath, repeat: &ModulePath) ->
 /// on disk, and only its file stem names the entry module).
 ///
 /// User imports resolve from disk via `resolver`, `std.*` imports from the
-/// embedded stdlib (never `resolver.stdlib_root`); imports whose `#cfg(...)`
+/// embedded stdlib; imports whose `#cfg(...)`
 /// predicates `cfg` does not satisfy are skipped entirely (not resolved, not
 /// compiled, not in any prelude). Each user module, the entry included, is
 /// compiled against builtins plus its own import tier and carries the NS-V2
@@ -311,8 +312,9 @@ pub fn compile_program_with_parsed_entry(
 /// stdlib, exactly as [`compile_program`] does, and never a user import: with
 /// no file there is no directory to resolve one from
 /// ([`detached_unfollowed_imports`] names those). There is no file location
-/// for a module header to be checked against, so none is. Otherwise the
-/// entry compiles as [`compile_program`] compiles it.
+/// for a module header to be checked against, so none is, and a relative
+/// imported-field path stays as written. Otherwise the entry compiles as
+/// [`compile_program`] compiles it.
 pub fn compile_detached_entry(
     parsed: &reify_ast::ParsedModule,
     cfg: &CfgSet,
@@ -325,7 +327,8 @@ pub fn compile_detached_entry(
 /// against builtins only, with its NS-V2 fix-its and no module-header check.
 ///
 /// It is [`compile_detached_entry`]'s entry, so a [`compile_program`] of the
-/// same import-free entry differs from it only by that header check (I1).
+/// same import-free entry differs from it only by that header check (I1) and
+/// by any relative imported-field path, which only a file anchors.
 pub fn compile_single_file(
     parsed: &reify_ast::ParsedModule,
     cfg: &CfgSet,
@@ -364,6 +367,15 @@ impl EntrySite<'_> {
             Self::Detached => dag.follow_std(import_path),
         }
     }
+
+    /// The directory an entry from this site anchors relative imported-field
+    /// paths to: its file's, and none for a buffer.
+    fn module_dir(self) -> Option<ModuleDir> {
+        match self {
+            Self::File { path, .. } => ModuleDir::of_file(path),
+            Self::Detached => None,
+        }
+    }
 }
 
 /// The one entry compile [`compile_program_with_parsed_entry`] and
@@ -374,7 +386,7 @@ fn compile_entry(
     cfg: &CfgSet,
     checker: &dyn ConstraintChecker,
 ) -> CompiledProgram {
-    let mut dag = ModuleDag::with_embedded_std(cfg.clone());
+    let mut dag = ModuleDag::for_program(cfg.clone());
 
     // Computed once and shared by the compile loop, the prelude and the
     // returned units, so they cannot drift.
@@ -400,7 +412,12 @@ fn compile_entry(
     let visible = dag.visible_imports(&followed);
     let import_refs: Vec<&CompiledModule> =
         visible.iter().filter_map(|path| dag.module(path)).collect();
-    let mut entry = crate::compile_with_prelude_refs_checked(parsed, &import_refs, checker);
+    let mut entry = crate::compile_with_prelude_refs_checked(
+        parsed,
+        &import_refs,
+        checker,
+        site.module_dir().as_ref(),
+    );
     let fixits = crate::import_headers::std_import_fixits(parsed, &entry, &import_refs, cfg);
     entry.diagnostics.extend(fixits);
 
@@ -461,7 +478,7 @@ pub fn followed_imports<'p>(
     parsed: &'p reify_ast::ParsedModule,
     cfg: &CfgSet,
 ) -> Vec<&'p reify_ast::ImportDecl> {
-    followed_direct_imports(parsed, &ModuleDag::with_embedded_std(cfg.clone()))
+    followed_direct_imports(parsed, &ModuleDag::for_program(cfg.clone()))
 }
 
 /// The imports [`compile_program`] would follow under `cfg` that
@@ -478,12 +495,10 @@ pub fn detached_unfollowed_imports<'p>(
 }
 
 /// The resolver a program compile of the entry file `entry_path` takes: user
-/// imports resolve from the entry's directory. Its stdlib root, the dev
-/// fallback under that directory, is never read, because a program compile
-/// resolves `std.*` from the embedded stdlib only.
+/// imports resolve from the entry's directory.
 pub fn entry_dir_resolver(entry_path: &Path) -> ModuleResolver {
     let dir = entry_path.parent().unwrap_or_else(|| Path::new("."));
-    ModuleResolver::new(dir, crate::module_dag::dev_stdlib_root(dir))
+    ModuleResolver::new(dir)
 }
 
 /// Append each of `diags` that `reported` does not already hold.
@@ -590,7 +605,7 @@ mod tests {
         compile_program(
             &dir.path().join("main.ri"),
             "module main\nstructure def Rig {\n    param x : Length = 1mm\n}\n",
-            &ModuleResolver::new(dir.path(), dir.path().join("stdlib")),
+            &ModuleResolver::new(dir.path()),
             &CfgSet::default(),
             &crate::compile_builder::auto_type_param_phase::CompileTimeIndeterminateChecker,
         )

@@ -59,7 +59,7 @@
 //!     // Task 2996: Z-Z error indicator surface
 //!     ZzIndicator, compute_zz_indicator,
 //!     // Task 2929: FEA diagnostic mapping — neutral classifier surface
-//!     FeaFailure, thin_body_advisory, classify_convergence,
+//!     FeaFailure, thin_body_advisory, cg_cap_failure,
 //!     // Task 8254: scale-aware oriented degenerate-tet gate
 //!     find_degenerate_tet, DegenerateTet, MIN_TET_SHAPE_QUALITY,
 //!     // Task 3000: per-probe target_accuracy contract + lazy-refinement timing contract
@@ -477,11 +477,17 @@
 //!
 //! // Task 2929: FEA diagnostic mapping — neutral FeaFailure classifier smoke.
 //! // Pins the public surface of FeaFailure, thin_body_advisory,
-//! // classify_convergence, and (task 8254) find_degenerate_tet from the crate root.
+//! // cg_cap_failure (task 8244), and (task 8254) find_degenerate_tet from the crate root.
 //! assert!(thin_body_advisory(1.0, 1.0, 0.01, 10.0).is_some()); // ratio=100 > 10
 //! assert!(thin_body_advisory(1.0, 1.0, 1.0,  10.0).is_none()); // ratio=1 ≤ 10
-//! assert!(classify_convergence(false, 2000, 2000, None).is_some());
-//! assert!(classify_convergence(true,  2000, 2000, None).is_none());
+//! let cg = CgSolverOptions { tolerance: 1e-6, max_iter: 1 };
+//! let entry = faer::sparse::Triplet::new;
+//! let k_2x2 = faer::sparse::SparseRowMat::try_new_from_triplets(2, 2, &[
+//!     entry(0_usize, 0_usize, 4.0_f64), entry(0, 1, 1.0), entry(1, 0, 1.0), entry(1, 1, 3.0),
+//! ]).unwrap();
+//! let capped = solve_cg(&k_2x2, &[1.0, 2.0], cg, SolverMode::Deterministic);
+//! assert!(cg_cap_failure(&capped, &cg).is_some());
+//! assert!(cg_cap_failure(&capped, &CgSolverOptions { tolerance: 1e-6, max_iter: 2 }).is_none());
 //! let unit_tet = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
 //! assert!(find_degenerate_tet(&unit_tet, &[[0, 1, 2, 3]]).is_none());
 //! let flat_tet = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 0.0]];
@@ -511,7 +517,7 @@ pub mod boundary;
 pub mod diagnostics;
 pub use diagnostics::{
     DegenerateTet, DofDirection, ElementId, FeaDiagnosticDetail, FeaFailure, MIN_TET_SHAPE_QUALITY,
-    classify_convergence, find_degenerate_tet, tet_shape_quality, thin_body_advisory,
+    cg_cap_failure, find_degenerate_tet, tet_shape_quality, thin_body_advisory,
 };
 pub mod buckling_kernel;
 pub mod constitutive;

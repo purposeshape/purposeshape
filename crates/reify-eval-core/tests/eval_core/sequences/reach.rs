@@ -328,6 +328,20 @@ shapes! {
     /// one shown there on the snapshot it was edited from: what the edited
     /// snapshot's work met was the earlier run in flight (contract 10).
     ShownOnEditedSnapshot,
+    /// A told answer of a node that ran no trial, whose `Core::reads`
+    /// equalled the reference's record and listed the declaration of a
+    /// declarer a passed binding walked through (leaf υ).
+    ReadsListedDeclaration,
+    /// As `ReadsListedDeclaration`, reads that listed a child the node's
+    /// run declared and read.
+    ReadsListedChild,
+    /// As `ReadsListedDeclaration`, reads that listed a snapshot input.
+    ReadsListedInput,
+    /// A told answer of a view-opener whose `Core::reads` listed, after
+    /// what it read before its first view, a member of what its trials
+    /// rested on, `Core::readers` at each place they named checked as
+    /// their inverse (leaf υ).
+    ReadsListedRestedOnMember,
 }
 
 /// What a run reached.

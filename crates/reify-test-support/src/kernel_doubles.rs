@@ -3,19 +3,17 @@
 
 use reify_core::hash::ContentHash;
 use reify_ir::{
-    AttributeHistory, BRepProbe, BatchQuery, DenseSdfGrid, ElementOrderTag, ExportError,
-    ExportFormat, ExportOptions, ExportWarning, GeometryError, GeometryHandle, GeometryHandleId,
-    GeometryKernel, GeometryOp, GeometryQuery, ImplicitOptions, KernelAttributeHook, Mesh,
-    MeshIngest, MultiBody, OpControl, OpHistory, OptionedExport, QueryError, SampledField,
-    ShapeRelease, TessError, TessellatedBody, TopologyExtraction, TopologyTessellation, Value,
-    VolumeMesh, VolumeMeshing, VoxelResolution, VoxelSurfacing, Voxelization,
+    AttributeHistory, DenseSdfGrid, ElementOrderTag, ExportError, ExportFormat, ExportOptions,
+    ExportWarning, GeometryError, GeometryHandle, GeometryHandleId, GeometryKernel, GeometryOp,
+    GeometryQuery, ImplicitOptions, Mesh, OpControl, QueryError, SampledField, TessError,
+    TessellatedBody, Value, VolumeMesh, VoxelResolution,
 };
 
 /// Generates a `GeometryKernel` impl for `$ty` whose four required methods
 /// all refuse with their generic error variant carrying `$msg`: `execute`
 /// `OperationFailed`, `query` `QueryFailed`, `export` `FormatError` and
-/// `tessellate` `TessellationFailed`. Every other method keeps its trait
-/// default.
+/// `tessellate` `TessellationFailed`. It serves no capability, its `reset` is
+/// a no-op, and its flat capability methods keep their trait defaults.
 ///
 /// An optional `extra { .. }` block is spliced into the same `impl`, so a
 /// double that adds or overrides other trait methods does not repeat the
@@ -73,6 +71,10 @@ macro_rules! impl_all_error_kernel {
                     ($msg).into(),
                 ))
             }
+
+            fn reset(&mut self) {}
+
+            ::reify_ir::no_kernel_capabilities!();
 
             $($($extra)*)?
         }
@@ -390,10 +392,6 @@ impl<K: GeometryKernel + ?Sized> GeometryKernel for ObservingKernel<K> {
         self.inner.ingest_dense_sdf(grid, opts)
     }
 
-    fn attribute_hook(&self) -> Option<&dyn KernelAttributeHook> {
-        self.inner.attribute_hook()
-    }
-
     fn measure_mesh_deviation(&self, handle: GeometryHandleId, mesh: &Mesh) -> Option<f64> {
         self.inner.measure_mesh_deviation(handle, mesh)
     }
@@ -455,51 +453,5 @@ impl<K: GeometryKernel + ?Sized> GeometryKernel for ObservingKernel<K> {
         self.inner.surface_options_content_hash(iso_level, adaptive)
     }
 
-    fn topology_extraction(&mut self) -> Option<&mut dyn TopologyExtraction> {
-        self.inner.topology_extraction()
-    }
-
-    fn multi_body(&mut self) -> Option<&mut dyn MultiBody> {
-        self.inner.multi_body()
-    }
-
-    fn op_history(&mut self) -> Option<&mut dyn OpHistory> {
-        self.inner.op_history()
-    }
-
-    fn mesh_ingest(&mut self) -> Option<&mut dyn MeshIngest> {
-        self.inner.mesh_ingest()
-    }
-
-    fn voxelization(&mut self) -> Option<&mut dyn Voxelization> {
-        self.inner.voxelization()
-    }
-
-    fn shape_release(&mut self) -> Option<&mut dyn ShapeRelease> {
-        self.inner.shape_release()
-    }
-
-    fn voxel_surfacing(&self) -> Option<&dyn VoxelSurfacing> {
-        self.inner.voxel_surfacing()
-    }
-
-    fn volume_meshing(&self) -> Option<&dyn VolumeMeshing> {
-        self.inner.volume_meshing()
-    }
-
-    fn brep_probe(&self) -> Option<&dyn BRepProbe> {
-        self.inner.brep_probe()
-    }
-
-    fn batch_query(&self) -> Option<&dyn BatchQuery> {
-        self.inner.batch_query()
-    }
-
-    fn optioned_export(&self) -> Option<&dyn OptionedExport> {
-        self.inner.optioned_export()
-    }
-
-    fn topology_tessellation(&self) -> Option<&dyn TopologyTessellation> {
-        self.inner.topology_tessellation()
-    }
+    reify_ir::forward_kernel_capabilities!(inner);
 }

@@ -6,11 +6,15 @@
 //! share; logged.rs holds the wrapper kind that logs runs; constant.rs
 //! holds the constant kind the edited snapshots share; warm.rs holds the
 //! toy kinds that start from what was there last time, and the host-side
-//! helpers the tests of that subject share; slow.rs holds the toy kind
-//! that works long, does its last step on the toy kernel and may meet a
-//! transient fault there; each other module holds the
-//! tests of one subject, with any kind only one of its tests uses.
+//! helpers the tests of that subject share; kernels.rs holds the three
+//! resource kernels and the kind that makes a value on each, which the
+//! tests of children and of what an answer read share; answer_reads.rs
+//! holds the tests of what an answer read and what read it; slow.rs holds
+//! the toy kind that works long, does its last step on the toy kernel and
+//! may meet a transient fault there; each other module holds the tests of
+//! one subject, with any kind only one of its tests uses.
 
+mod answer_reads;
 mod belonging;
 mod bindings;
 mod bodies;
@@ -35,6 +39,7 @@ mod inherited_children;
 mod inherited_unfinished;
 mod inherited_view_openers;
 mod joining;
+mod kernels;
 mod last_waiter;
 mod limit_changes;
 mod limits;

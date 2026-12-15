@@ -271,6 +271,12 @@ impl reify_ir::GeometryKernel for IngestTrackingManifoldKernel {
         self.ingested_handles.lock().unwrap().push(id);
         Ok(reify_ir::GeometryHandle { id, repr: None })
     }
+
+    fn reset(&mut self) {
+        self.inner.reset()
+    }
+
+    reify_ir::forward_kernel_capabilities!(inner);
 }
 
 /// Build the `MyDesign` template carrying ONE terminal realization whose ops

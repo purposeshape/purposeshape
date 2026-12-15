@@ -1,14 +1,20 @@
 //! The chain a lambda application gives the constructors in its body: the
 //! numbering a built-in's iterating site takes for its lambda arguments, the
-//! fallback for any other body, an application no site numbers, and a set's
-//! precedence over every number (Q-I11, esc-11203-2).
+//! fallback for any other body, an application no site numbers, and a set
+//! among a built-in's arguments, which numbers its applications as a list
+//! does.
 
 use std::collections::BTreeSet;
 
-use reify_core::Type;
+use reify_core::{CallChain, Type};
 use reify_ir::{CompiledExpr, CompiledExprKind, StructureTypeId, Value, ValueMap};
 
 use super::{Chain, MadeAt};
+
+/// The chain of these numbers.
+fn chain(numbers: &[u64]) -> CallChain {
+    CallChain::new(numbers.to_vec()).expect("a non-empty chain")
+}
 
 fn plate_type() -> Type {
     Type::StructureRef("Plate".to_string())
@@ -111,7 +117,10 @@ fn a_lambda_applied_at_a_built_in_site_is_numbered_in_its_own_tree() {
     let iterated = iterated_with(Value::Int(2));
     assert_eq!(
         made_at_two_applications(&iterated, lambda_body(&iterated)),
-        vec![MadeAt::Chain(vec![1, 0, 1]), MadeAt::Chain(vec![1, 1, 1])]
+        vec![
+            MadeAt::Chain(chain(&[1, 0, 1])),
+            MadeAt::Chain(chain(&[1, 1, 1]))
+        ]
     );
 }
 
@@ -121,7 +130,10 @@ fn a_body_the_site_was_not_given_is_numbered_afresh_with_the_same_chains() {
     let fresh = lambda_body(&iterated).clone();
     assert_eq!(
         made_at_two_applications(&iterated, &fresh),
-        vec![MadeAt::Chain(vec![1, 0, 1]), MadeAt::Chain(vec![1, 1, 1])]
+        vec![
+            MadeAt::Chain(chain(&[1, 0, 1])),
+            MadeAt::Chain(chain(&[1, 1, 1]))
+        ]
     );
 }
 
@@ -178,26 +190,25 @@ fn made_in_built_in_over(collection: Value, missing: NoNumber) -> MadeAt {
     })
 }
 
+/// A built-in site iterates its applications, numbered in turn, whatever
+/// its other arguments hold: a set among them names its applications as a
+/// list does, and only what has no number leaves a chain unnumbered.
 #[test]
-fn a_set_among_a_built_in_sites_iterated_values_names_nothing_whatever_else_is_numbered() {
+fn a_built_in_site_given_a_set_numbers_its_applications_as_for_a_list() {
     let set = || Value::Set(BTreeSet::from([Value::Int(1), Value::Int(2)]));
     let list = || Value::List(vec![Value::Int(1), Value::Int(2)]);
-    for missing in [NoNumber::Nothing, NoNumber::ALink, NoNumber::TheConstructor] {
+    for collection in [set(), list()] {
         assert_eq!(
-            made_in_built_in_over(set(), missing),
-            MadeAt::InASetIteration,
-            "{missing:?}"
+            made_in_built_in_over(collection.clone(), NoNumber::Nothing),
+            MadeAt::Chain(chain(&[1, 0, 1])),
+            "{collection:?}"
         );
-    }
-    assert_eq!(
-        made_in_built_in_over(list(), NoNumber::Nothing),
-        MadeAt::Chain(vec![1, 0, 1])
-    );
-    for missing in [NoNumber::ALink, NoNumber::TheConstructor] {
-        assert_eq!(
-            made_in_built_in_over(list(), missing),
-            MadeAt::Unnumbered,
-            "{missing:?}"
-        );
+        for missing in [NoNumber::ALink, NoNumber::TheConstructor] {
+            assert_eq!(
+                made_in_built_in_over(collection.clone(), missing),
+                MadeAt::Unnumbered,
+                "{collection:?}, {missing:?}"
+            );
+        }
     }
 }

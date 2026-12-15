@@ -7,15 +7,33 @@ every explicit test target whose file is not tracked, and every explicit
 [[test]] entry off the layout's shape. It also reports every crate on which the
 consolidatable-crate set, harness_layout_consolidatable_crates in
 tests/infra/harness-layout-lib.sh, and the packages with `autotests = false`
-disagree.
+disagree. And it reports every stale selector: a binary() atom in a nextest
+filter (.config/nextest.toml, REIFY_HEAVY_NEXTEST_FILTER) that names no cargo
+target of the packages it is conjoined with, and a `binary(<id>)` or
+`--test <id>` in any other tracked line of scripts/, tests/infra/ or
+.config/nextest.toml whose id is a harness member's stem.
 
 `check-registration` compares each package's standalone test targets at a
 base revision with the working tree, reading only Cargo.toml files and git,
 and reports every standalone the tree adds to a package that has
 `autotests = false` on either side.
 
+`check-dep-info` reads each harness unit's newest complete rustc dep-info
+(`<target-dir>/debug/deps/<unit>-*.d` whose first prerequisite is the unit's
+main.rs) and reports a unit with none, one listing a file that is gone, one
+older than a .rs file it lists, and every tracked .rs under the unit's
+directory that a fresh dep-info does not list (an undeclared member). It runs
+no build: the merge gate runs it right after its debug nextest pass. It also
+measures each fresh unit in code lines, the non-blank lines of the shared Rust
+lexer's view of its .rs prerequisites (an external .rs counts in every unit
+that includes it; data files never count), and reports a unit over
+CAP_CODE_LINES, with an advisory WARN from WARN_PCT of it.
+
+`measure` prints the same, plus one PASS line per unit within the cap with its
+breakdown and headroom; it is the read-out to consult after a build.
+
 SUMMARY units= counts harness units (tests/harness_<topic>/main.rs targets) of
-every package, in both subcommands.
+every package, in every subcommand.
 
 The layout it enforces is specified in docs/contributor/harness-layout-contract.md.
 
@@ -28,7 +46,11 @@ from __future__ import annotations
 
 import argparse
 import enum
+import fnmatch
 import json
+import os
+import posixpath
+import re
 import shlex
 import subprocess
 import sys
@@ -37,8 +59,23 @@ from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from canon_run import STAMP_NAME, Refusal, read_stamp  # noqa: E402  (after sys.path manipulation)
+from rust_lexed_source import LexError, Source, lex_files  # noqa: E402  (after sys.path manipulation)
+from reify_verify import bashcall  # noqa: E402  (after sys.path manipulation)
+from reify_verify.bashcall import BashCall, BashCallError, BashExport  # noqa: E402  (after sys.path manipulation)
+
+CAP_CODE_LINES = 12000
+WARN_PCT = 90
 DEFAULT_ROOT = Path(__file__).resolve().parents[1]
 CRATE_SET_LIB = "tests/infra/harness-layout-lib.sh"
+CRATE_SET = BashCall(CRATE_SET_LIB, "harness_layout_consolidatable_crates")
+NEXTEST_CONFIG = ".config/nextest.toml"
+FILTER_KEYS = frozenset({"filter", "default-filter"})
+HEAVY_FILTER = BashExport("scripts/heavy-test-filter-lib.sh", "REIFY_HEAVY_NEXTEST_FILTER")
+FREE_TEXT_DIRS = ("scripts/", "tests/infra/")
+FREE_TEXT_FILES = frozenset({NEXTEST_CONFIG})
+FREE_TEXT_EXCLUDED = frozenset({"tests/infra/test_harness_layout.py"})
 PREFIX = "HARNESS_LAYOUT"
 ABSENT = "-"
 EXIT_CLEAN = 0
@@ -54,7 +91,20 @@ class Reason(enum.Enum):
     CANNOT_DERIVE_DIFF = "cannot-derive-diff"
     METADATA_UNAVAILABLE = "metadata-unavailable"
     CRATE_SET_DISAGREES = "crate-set-disagrees"
+    DEP_INFO_MISSING = "dep-info-missing"
+    DEP_INFO_MISSING_FILE = "dep-info-missing-file"
+    DEP_INFO_STALE = "dep-info-stale"
+    UNDECLARED_MEMBER = "undeclared-member"
+    EXCEEDS_CAP = "exceeds-cap"
+    APPROACHING_CAP = "approaching-cap"
+    STALE_SELECTOR = "stale-selector"
 
+
+REBUILD = (
+    "build the unit's tests with `cargo nextest run --no-run -p <crate>` and re-run; the merge gate "
+    "runs this step right after its debug nextest pass, which builds every test target"
+)
+CONTRACT_DOC = "docs/contributor/harness-layout-contract.md"
 
 HINTS = {
     Reason.UNREGISTERED_TEST_FILE: (
@@ -86,6 +136,29 @@ HINTS = {
         "harness_layout_consolidatable_crates (_HL_CRATES in tests/infra/harness-layout-lib.sh) names "
         "exactly the packages with autotests = false: change both in the same diff"
     ),
+    Reason.DEP_INFO_MISSING: f"no complete dep-info names this unit's main.rs as its root: {REBUILD}",
+    Reason.DEP_INFO_MISSING_FILE: (
+        f"the unit's dep-info lists a file that no longer exists, so it predates the tree: {REBUILD}"
+    ),
+    Reason.DEP_INFO_STALE: (
+        f"a .rs file the unit's dep-info lists is newer than it, so it predates the tree: {REBUILD}"
+    ),
+    Reason.UNDECLARED_MEMBER: (
+        "rustc did not read this tracked file when it compiled the unit: declare it with a bare "
+        "`mod <stem>;` in main.rs or in the member that owns it, or delete it. If its mod line carries "
+        "an outer #[cfg(...)] that is false on this host, move the gate inside the member as "
+        f"`#![cfg(...)]` ({CONTRACT_DOC})"
+    ),
+    Reason.EXCEEDS_CAP: (
+        "split a coherent subtopic into its own unit, tests/harness_<topic>_<subtopic>/main.rs; never "
+        "raise CAP_CODE_LINES. The breakdown fields say whether the root, its members or external "
+        f"includes dominate ({CONTRACT_DOC})"
+    ),
+    Reason.STALE_SELECTOR: (
+        "a filter's binary() must name a cargo target of the package(s) it is conjoined with. A harness "
+        "member's tests run in its unit's binary, so select them as "
+        "`binary(harness_<topic>) & test(/^<member>::/)`; prose naming a member must name its unit"
+    ),
 }
 
 
@@ -116,6 +189,29 @@ class Violation:
 
 
 @dataclass(frozen=True)
+class UnitMeasure:
+    """One harness unit's size in code lines, attributed to its root, its members and its external includes."""
+
+    crate: str
+    unit: str
+    src_path: str
+    root_lines: int
+    module_lines: int
+    module_files: int
+    external_lines: int
+    external_files: int
+    data_files: int
+
+    @property
+    def code_lines(self) -> int:
+        return self.root_lines + self.module_lines + self.external_lines
+
+    def breakdown(self) -> tuple[tuple[str, str], ...]:
+        fields = ("root_lines", "module_lines", "module_files", "external_lines", "external_files", "data_files")
+        return tuple((field, str(getattr(self, field))) for field in fields)
+
+
+@dataclass(frozen=True)
 class TestTarget:
     name: str
     src_path: str
@@ -127,6 +223,16 @@ class Package:
     dir: str
     manifest_path: str
     test_targets: tuple[TestTarget, ...]
+    target_names: frozenset[str]
+
+
+@dataclass(frozen=True)
+class Metadata:
+    """What the engine reads from `cargo metadata`: both roots, and the packages sorted by name."""
+
+    workspace_root: str
+    target_directory: str
+    packages: tuple[Package, ...]
 
 
 class TestPathKind(enum.Enum):
@@ -173,11 +279,14 @@ class CannotDeriveDiff(Exception):
 
 @dataclass(frozen=True)
 class Report:
-    """One run's verdicts and the SUMMARY's counts beyond units, violations and warnings."""
+    """One run's verdicts: FAILs, advisory WARNs, PASSes, and the SUMMARY's counts beyond units,
+    violations and warnings."""
 
     violations: tuple[Violation, ...]
     units: int = 0
     counts: tuple[tuple[str, int | str], ...] = ()
+    warnings: tuple[UnitMeasure, ...] = ()
+    passes: tuple[UnitMeasure, ...] = ()
 
 
 def _relative(path: str, workspace_root: str) -> str:
@@ -194,10 +303,11 @@ def _package(raw: dict, workspace_root: str) -> Package:
         for target in raw["targets"]
         if "test" in target["kind"]
     )
-    return Package(raw["name"], PurePosixPath(manifest_path).parent.as_posix(), manifest_path, targets)
+    names = frozenset(target["name"] for target in raw["targets"] if "custom-build" not in target["kind"])
+    return Package(raw["name"], PurePosixPath(manifest_path).parent.as_posix(), manifest_path, targets, names)
 
 
-def read_metadata(root: Path) -> tuple[Package, ...]:
+def read_metadata(root: Path) -> Metadata:
     argv = ["cargo", "metadata", "--no-deps", "--locked", "--offline", "--format-version", "1"]
     try:
         result = subprocess.run(argv, cwd=root, capture_output=True, text=True, check=False)
@@ -208,10 +318,11 @@ def read_metadata(root: Path) -> tuple[Package, ...]:
     try:
         metadata = json.loads(result.stdout)
         workspace_root = metadata["workspace_root"]
+        target_directory = metadata["target_directory"]
         packages = tuple(_package(raw, workspace_root) for raw in metadata["packages"])
     except (ValueError, KeyError, TypeError) as error:
         raise InputError("cargo metadata", f"unreadable output: {error!r}") from error
-    return tuple(sorted(packages, key=lambda package: package.name))
+    return Metadata(workspace_root, target_directory, tuple(sorted(packages, key=lambda package: package.name)))
 
 
 def tracked_files(root: Path) -> frozenset[str]:
@@ -225,28 +336,23 @@ def tracked_files(root: Path) -> frozenset[str]:
     return frozenset(path for path in result.stdout.decode().split("\0") if path)
 
 
-def read_manifest(root: Path, manifest_path: str) -> dict:
+def read_toml(root: Path, rel: str) -> dict:
     try:
-        return tomllib.loads((root / manifest_path).read_text())
+        return tomllib.loads((root / rel).read_text())
     except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as error:
-        raise InputError(manifest_path, str(error)) from error
+        raise InputError(rel, str(error)) from error
 
 
 def read_manifests(root: Path, packages: tuple[Package, ...]) -> dict[Package, dict]:
-    return {package: read_manifest(root, package.manifest_path) for package in packages}
+    return {package: read_toml(root, package.manifest_path) for package in packages}
 
 
 def read_consolidatable(root: Path) -> frozenset[str]:
-    """The consolidatable-crate set, as its owner's harness_layout_consolidatable_crates prints it."""
-    script = 'source "$1" && harness_layout_consolidatable_crates'
-    argv = ["bash", "-c", script, "bash", str(root / CRATE_SET_LIB)]
+    """The consolidatable-crate set, as its owner's harness_layout_consolidatable_crates prints it, one per line."""
     try:
-        result = subprocess.run(argv, capture_output=True, text=True, check=False)
-    except OSError as error:
-        raise InputError(CRATE_SET_LIB, str(error)) from error
-    if result.returncode != 0:
-        raise InputError(CRATE_SET_LIB, f"exited {result.returncode}: {result.stderr}")
-    return frozenset(result.stdout.split())
+        return frozenset(bashcall.run(CRATE_SET, (), root, os.environ).lines)
+    except BashCallError as error:
+        raise InputError(CRATE_SET.lib, str(error)) from error
 
 
 def is_explicit(manifest: dict) -> bool:
@@ -278,6 +384,28 @@ def is_harness_unit(package_dir: str, path: str) -> bool:
     """A test target at tests/harness_<topic>/main.rs."""
     rel = _package_relative(package_dir, path)
     return rel is not None and _is_harness_unit_rel(rel)
+
+
+@dataclass(frozen=True)
+class Unit:
+    """One harness unit: its crate, its target name, and its workspace-relative main.rs."""
+
+    crate: str
+    name: str
+    src_path: str
+
+    @property
+    def dir(self) -> str:
+        return PurePosixPath(self.src_path).parent.as_posix()
+
+
+def harness_units(packages: tuple[Package, ...]) -> tuple[Unit, ...]:
+    return tuple(
+        Unit(package.name, target.name, target.src_path)
+        for package in packages
+        for target in package.test_targets
+        if is_harness_unit(package.dir, target.src_path)
+    )
 
 
 def registered_violations(
@@ -374,6 +502,330 @@ def crate_set_violations(
     )
 
 
+@dataclass(frozen=True)
+class FilterExpression:
+    """One nextest filterset string a structured surface carries, located by the key it sits under."""
+
+    file: str
+    key: str
+    text: str
+
+
+def _filter_strings(value, key: str) -> Iterator[tuple[str, str]]:
+    """Every string under a `filter` or `default-filter` key, with its dotted key ([i] for a list item)."""
+    if isinstance(value, dict):
+        for name, child in value.items():
+            path = f"{key}.{name}" if key else name
+            if name in FILTER_KEYS and isinstance(child, str):
+                yield path, child
+            else:
+                yield from _filter_strings(child, path)
+    elif isinstance(value, list):
+        for index, child in enumerate(value):
+            yield from _filter_strings(child, f"{key}[{index}]")
+
+
+def read_nextest_filters(root: Path) -> tuple[FilterExpression, ...]:
+    if not (root / NEXTEST_CONFIG).exists():
+        return ()
+    config = read_toml(root, NEXTEST_CONFIG)
+    return tuple(FilterExpression(NEXTEST_CONFIG, key, text) for key, text in _filter_strings(config, ""))
+
+
+def read_heavy_filter(root: Path) -> tuple[FilterExpression, ...]:
+    """The export as the gate's seam reads it, under an environment that does not already carry it."""
+    if not (root / HEAVY_FILTER.lib).exists():
+        return ()
+    env = {name: value for name, value in os.environ.items() if name != HEAVY_FILTER.name}
+    try:
+        text = bashcall.read_export(HEAVY_FILTER, root, env)
+    except BashCallError as error:
+        raise InputError(HEAVY_FILTER.lib, str(error)) from error
+    if not text.strip():
+        raise InputError(HEAVY_FILTER.lib, f"{HEAVY_FILTER.name} is empty after sourcing")
+    return (FilterExpression(HEAVY_FILTER.lib, HEAVY_FILTER.name, text),)
+
+
+class FilterSyntaxError(ValueError):
+    """A filterset string the engine's parser cannot read."""
+
+
+class Token(enum.Enum):
+    OR = "or"
+    AND = "and"
+    MINUS = "minus"
+    NOT = "not"
+    OPEN = "("
+    CLOSE = ")"
+    PREDICATE = "predicate"
+
+
+OPERATORS = {
+    "|": Token.OR, "+": Token.OR, "or": Token.OR,
+    "&": Token.AND, "and": Token.AND,
+    "-": Token.MINUS,
+    "!": Token.NOT, "not": Token.NOT,
+    "(": Token.OPEN, ")": Token.CLOSE,
+}
+WORD = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+
+def _predicate_end(text: str, start: int) -> int:
+    """The index of the `)` closing a predicate argument that starts at `start`. A /regex/ argument runs to
+    the `/)` that ends it, so a `)` inside the regex does not close it."""
+    first = len(text) - len(text[start:].lstrip())
+    if text.startswith("/", first):
+        closing = text.find("/)", first + 1) + 1
+    else:
+        closing = text.find(")", start)
+    if closing <= 0:
+        raise FilterSyntaxError(f"unclosed predicate argument at {start}")
+    return closing
+
+
+def filter_tokens(text: str) -> Iterator[tuple[Token, str, str]]:
+    """Each token as (kind, predicate name, argument); the names are empty for an operator."""
+    at = 0
+    while at < len(text):
+        if text[at].isspace():
+            at += 1
+            continue
+        word = WORD.match(text, at)
+        symbol = word.group() if word else text[at]
+        if symbol in OPERATORS:
+            yield OPERATORS[symbol], "", ""
+            at += len(symbol)
+            continue
+        if word is None or not text.startswith("(", word.end()):
+            raise FilterSyntaxError(f"unexpected {symbol!r} at {at}")
+        closing = _predicate_end(text, word.end() + 1)
+        yield Token.PREDICATE, symbol, text[word.end() + 1:closing].strip()
+        at = closing + 1
+
+
+@dataclass(frozen=True)
+class Parsed:
+    """A sub-expression's binary() atoms, each with the package() arguments in scope so far, and its own
+    package() argument when the sub-expression is one."""
+
+    atoms: tuple[tuple[str, frozenset[str]], ...]
+    package: str | None = None
+
+
+class FilterParser:
+    """Recursive descent over nextest's precedence: not, then and/difference, then or."""
+
+    def __init__(self, text: str):
+        self.tokens = list(filter_tokens(text))
+        self.at = 0
+
+    def peek(self) -> Token | None:
+        return self.tokens[self.at][0] if self.at < len(self.tokens) else None
+
+    def take(self) -> tuple[Token, str, str]:
+        if self.at == len(self.tokens):
+            raise FilterSyntaxError("unexpected end of expression")
+        self.at += 1
+        return self.tokens[self.at - 1]
+
+    def parse(self) -> Parsed:
+        parsed = self.disjunction()
+        if self.at != len(self.tokens):
+            raise FilterSyntaxError(f"unexpected {self.tokens[self.at][0].value!r} after a complete expression")
+        return parsed
+
+    def disjunction(self) -> Parsed:
+        terms = [self.conjunction()]
+        while self.peek() is Token.OR:
+            self.take()
+            terms.append(self.conjunction())
+        return terms[0] if len(terms) == 1 else Parsed(tuple(atom for term in terms for atom in term.atoms))
+
+    def conjunction(self) -> Parsed:
+        terms = [self.unary()]
+        while self.peek() in (Token.AND, Token.MINUS):
+            operator, _, _ = self.take()
+            term = self.unary()
+            terms.append(term if operator is Token.AND else Parsed(term.atoms))
+        if len(terms) == 1:
+            return terms[0]
+        scope = frozenset(term.package for term in terms if term.package is not None)
+        return Parsed(tuple((binary, inner | scope) for term in terms for binary, inner in term.atoms))
+
+    def unary(self) -> Parsed:
+        kind, name, argument = self.take()
+        if kind is Token.NOT:
+            return Parsed(self.unary().atoms)
+        if kind is Token.OPEN:
+            inner = self.disjunction()
+            if self.take()[0] is not Token.CLOSE:
+                raise FilterSyntaxError("unbalanced parenthesis")
+            return inner
+        if kind is not Token.PREDICATE:
+            raise FilterSyntaxError(f"unexpected {kind.value!r}")
+        if name in ("binary", "package") and _is_regex(argument):
+            try:
+                re.compile(argument[1:-1])
+            except re.error as error:
+                raise FilterSyntaxError(f"{name}({argument}): {error}") from error
+        if name == "binary":
+            return Parsed(((argument, frozenset()),))
+        return Parsed((), argument if name == "package" else None)
+
+
+def _is_regex(matcher: str) -> bool:
+    return len(matcher) >= 2 and matcher.startswith("/") and matcher.endswith("/")
+
+
+def name_matches(matcher: str, name: str) -> bool:
+    """nextest's name matchers: =equal, ~contains, /regex/, #glob, and a bare argument as a glob."""
+    if matcher.startswith("="):
+        return name == matcher[1:]
+    if matcher.startswith("~"):
+        return matcher[1:] in name
+    if _is_regex(matcher):
+        return re.search(matcher[1:-1], name) is not None
+    return fnmatch.fnmatchcase(name, matcher.removeprefix("#"))
+
+
+@dataclass(frozen=True)
+class StructuredAtom:
+    """One binary() predicate of a filter expression, with the package() arguments it is conjoined with."""
+
+    file: str
+    key: str
+    binary_arg: str
+    package_args: tuple[str, ...]
+
+
+def structured_atoms(expressions: Iterable[FilterExpression]) -> tuple[StructuredAtom, ...]:
+    atoms = []
+    for expression in expressions:
+        try:
+            parsed = FilterParser(expression.text).parse()
+        except FilterSyntaxError as error:
+            raise InputError(expression.file, f"{expression.key}: {error}") from error
+        atoms += [
+            StructuredAtom(expression.file, expression.key, binary, tuple(sorted(scope)))
+            for binary, scope in parsed.atoms
+        ]
+    return tuple(atoms)
+
+
+def member_stems(units: tuple[Unit, ...], tracked: frozenset[str]) -> frozenset[str]:
+    """The stems of the tracked .rs files under each harness unit's directory, other than a main.rs."""
+    prefixes = tuple(f"{unit.dir}/" for unit in units)
+    return frozenset(
+        PurePosixPath(path).stem
+        for path in tracked
+        if path.endswith(".rs") and path.startswith(prefixes) and PurePosixPath(path).name != "main.rs"
+    )
+
+
+class AtomForm(enum.Enum):
+    BINARY = "binary"
+    TEST_OPTION = "--test"
+
+
+@dataclass(frozen=True)
+class TextAtom:
+    """One `binary(<id>)` or `--test <id>` in a free-text line."""
+
+    file: str
+    line: int
+    name: str
+    form: AtomForm
+
+    @property
+    def text(self) -> str:
+        return f"binary({self.name})" if self.form is AtomForm.BINARY else f"--test {self.name}"
+
+
+TEXT_ATOM = re.compile(r"binary\(([A-Za-z_][A-Za-z0-9_]*)\)|--test\s+([A-Za-z_][A-Za-z0-9_]*)")
+
+
+def free_text_paths(tracked: frozenset[str]) -> tuple[str, ...]:
+    return tuple(
+        sorted(
+            path
+            for path in tracked
+            if (path.startswith(FREE_TEXT_DIRS) or path in FREE_TEXT_FILES) and path not in FREE_TEXT_EXCLUDED
+        )
+    )
+
+
+def read_text_atoms(root: Path, tracked: frozenset[str]) -> tuple[TextAtom, ...]:
+    """Every atom in the tracked free-text files; a tracked path missing from the working tree is skipped."""
+    atoms = []
+    for path in free_text_paths(tracked):
+        try:
+            data = (root / path).read_bytes()
+        except FileNotFoundError:
+            continue
+        except OSError as error:
+            raise InputError(path, str(error)) from error
+        for number, line in enumerate(data.decode(errors="replace").split("\n"), start=1):
+            for match in TEXT_ATOM.finditer(line):
+                binary, option = match.groups()
+                form = AtomForm.BINARY if binary else AtomForm.TEST_OPTION
+                atoms.append(TextAtom(path, number, binary or option, form))
+    return tuple(atoms)
+
+
+class Rule(enum.Enum):
+    """Which stale-selector rule judged an atom (the `rule=` value)."""
+
+    STRUCTURED = "structured"
+    FREE_TEXT = "free-text"
+
+
+def _packages_in_scope(package_args: tuple[str, ...], packages: tuple[Package, ...]) -> tuple[Package, ...]:
+    """The workspace packages every one of `package_args` matches; every package when there are none."""
+    return tuple(package for package in packages if all(name_matches(arg, package.name) for arg in package_args))
+
+
+def _names_a_target(atom: StructuredAtom, packages: tuple[Package, ...]) -> bool:
+    return any(
+        name_matches(atom.binary_arg, name)
+        for package in _packages_in_scope(atom.package_args, packages)
+        for name in package.target_names
+    )
+
+
+def stale_selector_violations(
+    structured: tuple[StructuredAtom, ...],
+    packages: tuple[Package, ...],
+    text_atoms: tuple[TextAtom, ...],
+    stems: frozenset[str],
+) -> tuple[Violation, ...]:
+    """Every binary() atom that names no target of a package in its scope, then every free-text atom naming a
+    member stem. A free-text atom that a structured atom of its file carries is the structured rule's alone."""
+    judged = frozenset((atom.file, atom.binary_arg) for atom in structured)
+    stale_structured = tuple(
+        Violation(
+            atom.package_args[0] if len(atom.package_args) == 1 else ABSENT,
+            atom.binary_arg,
+            atom.file,
+            Reason.STALE_SELECTOR,
+            (("rule", Rule.STRUCTURED.value), ("atom", f"binary({atom.binary_arg})"), ("key", atom.key)),
+        )
+        for atom in structured
+        if not _names_a_target(atom, packages)
+    )
+    stale_text = tuple(
+        Violation(
+            ABSENT,
+            atom.name,
+            atom.file,
+            Reason.STALE_SELECTOR,
+            (("rule", Rule.FREE_TEXT.value), ("atom", atom.text), ("line", str(atom.line))),
+        )
+        for atom in text_atoms
+        if atom.name in stems and (atom.file, atom.name) not in judged
+    )
+    return stale_structured + stale_text
+
+
 def _value(text: str) -> str:
     """One field value as one shell word, so every line splits with shlex.split."""
     return shlex.quote(" ".join(text.split()))
@@ -387,11 +839,27 @@ def render(violation: Violation) -> str:
     )
 
 
+def render_warning(unit_measure: UnitMeasure) -> str:
+    return (
+        f"{PREFIX} WARN crate={_value(unit_measure.crate)} unit={_value(unit_measure.unit)} "
+        f"reason={Reason.APPROACHING_CAP.value} code_lines={unit_measure.code_lines} cap={CAP_CODE_LINES}"
+    )
+
+
+def render_pass(unit_measure: UnitMeasure) -> str:
+    breakdown = "".join(f" {key}={value}" for key, value in unit_measure.breakdown())
+    return (
+        f"{PREFIX} PASS crate={_value(unit_measure.crate)} unit={_value(unit_measure.unit)} "
+        f"code_lines={unit_measure.code_lines} cap={CAP_CODE_LINES}{breakdown} "
+        f"headroom={CAP_CODE_LINES - unit_measure.code_lines}"
+    )
+
+
 def render_summary(report: Report) -> str:
     counts = "".join(f" {key}={_value(str(value))}" for key, value in report.counts)
     return (
         f"{PREFIX} SUMMARY units={report.units} violations={len(report.violations)} "
-        f"warnings=0{counts}"
+        f"warnings={len(report.warnings)}{counts}"
     )
 
 
@@ -403,6 +871,10 @@ def input_error_report(error: InputError) -> Report:
 def emit(report: Report) -> None:
     for violation in report.violations:
         print(render(violation))
+    for unit_measure in report.warnings:
+        print(render_warning(unit_measure))
+    for unit_measure in report.passes:
+        print(render_pass(unit_measure))
     print(render_summary(report))
     for reason in dict.fromkeys(violation.reason for violation in report.violations):
         if reason in HINTS:
@@ -410,23 +882,27 @@ def emit(report: Report) -> None:
 
 
 def check(root: Path) -> Report:
-    packages = read_metadata(root)
+    packages = read_metadata(root).packages
     manifests = read_manifests(root, packages)
     tracked = tracked_files(root)
     consolidatable = read_consolidatable(root)
+    units = harness_units(packages)
+    structured = structured_atoms(read_nextest_filters(root) + read_heavy_filter(root))
+    text_atoms = read_text_atoms(root, tracked)
+    stems = member_stems(units, tracked)
     return Report(
         registered_violations(packages, tracked, manifests)
         + entry_shape_violations(manifests)
-        + crate_set_violations(manifests, consolidatable),
-        units=sum(
-            is_harness_unit(package.dir, target.src_path)
-            for package in packages
-            for target in package.test_targets
-        ),
+        + crate_set_violations(manifests, consolidatable)
+        + stale_selector_violations(structured, packages, text_atoms, stems),
+        units=len(units),
         counts=(
             ("packages", len(packages)),
             ("explicit", sum(is_explicit(manifest) for manifest in manifests.values())),
             ("targets", sum(len(package.test_targets) for package in packages)),
+            ("structured_atoms", len(structured)),
+            ("text_atoms", len(text_atoms)),
+            ("member_stems", len(stems)),
         ),
     )
 
@@ -600,7 +1076,7 @@ class WorkingTree:
 
     def manifest(self, rel: str) -> dict | None:
         path = self.root / rel
-        return read_manifest(self.root, rel) if path.is_file() else None
+        return read_toml(self.root, rel) if path.is_file() else None
 
     def package_paths(self, package_dir: str) -> tuple[str, ...]:
         tests = self.root / package_dir / "tests"
@@ -644,6 +1120,233 @@ def cannot_derive_report(error: CannotDeriveDiff) -> Report:
     return Report((Violation(ABSENT, ABSENT, ABSENT, Reason.CANNOT_DERIVE_DIFF, detail),))
 
 
+def _makefile_rules(text: str) -> tuple[tuple[str, tuple[str, ...]], ...]:
+    """Each `target: prerequisites` rule; '#' lines dropped, continuations joined, escaped spaces kept."""
+    rules = []
+    for line in text.replace("\\\n", " ").splitlines():
+        if line.startswith("#"):
+            continue
+        target, separator, rest = line.replace("\\ ", "\0").partition(":")
+        if separator:
+            words = tuple(word.replace("\0", " ") for word in rest.split())
+            rules.append((target.replace("\0", " ").strip(), words))
+    return tuple(rules)
+
+
+def parse_dep_info(text: str) -> tuple[str, ...] | None:
+    """The first rule's prerequisites, or None unless an empty rule closes each (a mid-write file is cut)."""
+    rules = _makefile_rules(text)
+    if not rules:
+        return None
+    (_, prerequisites), *rest = rules
+    closed = {target for target, words in rest if not words}
+    return prerequisites if closed.issuperset(prerequisites) else None
+
+
+def workspace_spellings(workspace_root: str, target_dir: Path) -> tuple[str, ...]:
+    """The workspace root as a build recorded it, then as cargo metadata names it: a target dir that
+    canon_run.py stamped was built at the canonical path its stamp names, where the tree is mounted."""
+    try:
+        built_at = read_stamp(target_dir)
+    except Refusal as error:
+        raise InputError(str(target_dir / STAMP_NAME), str(error)) from error
+    return (workspace_root,) if built_at is None else (built_at, workspace_root)
+
+
+def normalise_prerequisite(entry: str, workspace_roots: tuple[str, ...]) -> str:
+    """A dep-info entry made lexically normal, and workspace-relative when it lies under a spelling of the
+    workspace root."""
+    normal = posixpath.normpath(entry)
+    if not posixpath.isabs(normal):
+        return normal
+    for workspace_root in workspace_roots:
+        try:
+            return PurePosixPath(normal).relative_to(workspace_root).as_posix()
+        except ValueError:
+            continue
+    return normal
+
+
+@dataclass(frozen=True)
+class DepInfo:
+    """One unit's chosen dep-info: its file, that file's mtime, and its normalised prerequisites."""
+
+    path: Path
+    mtime_ns: int
+    prerequisites: tuple[str, ...]
+
+
+def _read_candidate(path: Path) -> tuple[str, int]:
+    try:
+        mtime_ns = path.stat().st_mtime_ns
+        return path.read_text(), mtime_ns
+    except (OSError, UnicodeDecodeError) as error:
+        raise InputError(str(path), str(error)) from error
+
+
+def locate_dep_info(deps_dir: Path, unit: Unit, workspace_roots: tuple[str, ...]) -> DepInfo | None:
+    """The newest complete `<unit>-*.d` whose first prerequisite is the unit's main.rs."""
+    found = []
+    for candidate in deps_dir.glob(f"{unit.name}-*.d"):
+        text, mtime_ns = _read_candidate(candidate)
+        prerequisites = parse_dep_info(text)
+        if prerequisites is None:
+            continue
+        normal = tuple(dict.fromkeys(normalise_prerequisite(entry, workspace_roots) for entry in prerequisites))
+        if normal and normal[0] == unit.src_path:
+            found.append(DepInfo(candidate, mtime_ns, normal))
+    return max(found, key=lambda dep_info: dep_info.mtime_ns, default=None)
+
+
+def _shown(path: Path, root: Path) -> str:
+    try:
+        return path.relative_to(root).as_posix()
+    except ValueError:
+        return path.as_posix()
+
+
+def _mtimes(root: Path, paths: tuple[str, ...]) -> dict[str, int | None]:
+    """Each path's mtime, None for a path that does not exist; a relative path is read under root."""
+    mtimes = {}
+    for path in paths:
+        try:
+            mtimes[path] = (root / path).stat().st_mtime_ns
+        except FileNotFoundError:
+            mtimes[path] = None
+        except OSError as error:
+            raise InputError(path, str(error)) from error
+    return mtimes
+
+
+def prove_fresh(root: Path, deps_dir: Path, unit: Unit, workspace_roots: tuple[str, ...]) -> DepInfo | Violation:
+    """The unit's dep-info when it is fresh, else the first of dep-info-missing, -missing-file and -stale."""
+    dep_info = locate_dep_info(deps_dir, unit, workspace_roots)
+    if dep_info is None:
+        return Violation(unit.crate, unit.name, unit.src_path, Reason.DEP_INFO_MISSING)
+    detail = (("dep_info", _shown(dep_info.path, root)),)
+    mtimes = _mtimes(root, dep_info.prerequisites)
+    gone = [path for path, mtime in mtimes.items() if mtime is None]
+    if gone:
+        return Violation(unit.crate, unit.name, gone[0], Reason.DEP_INFO_MISSING_FILE, detail)
+    newer = [path for path, mtime in mtimes.items() if path.endswith(".rs") and mtime > dep_info.mtime_ns]
+    if newer:
+        newest = max(newer, key=lambda path: mtimes[path])
+        return Violation(unit.crate, unit.name, newest, Reason.DEP_INFO_STALE, detail)
+    return dep_info
+
+
+def undeclared_members(unit: Unit, dep_info: DepInfo, tracked_rust: tuple[str, ...]) -> tuple[Violation, ...]:
+    """Every tracked .rs under the unit's directory that its fresh dep-info does not list, in tracked_rust's order."""
+    listed = frozenset(dep_info.prerequisites)
+    prefix = f"{unit.dir}/"
+    return tuple(
+        Violation(unit.crate, unit.name, path, Reason.UNDECLARED_MEMBER)
+        for path in tracked_rust
+        if path.startswith(prefix) and path not in listed
+    )
+
+
+def dep_info_violations(
+    proofs: Mapping[Unit, DepInfo | Violation], tracked: frozenset[str]
+) -> tuple[Violation, ...]:
+    """Each unit's freshness failure, or, for a fresh unit, its undeclared members."""
+    tracked_rust = tuple(sorted(path for path in tracked if path.endswith(".rs")))
+    violations: list[Violation] = []
+    for unit, proof in proofs.items():
+        if isinstance(proof, Violation):
+            violations.append(proof)
+        else:
+            violations.extend(undeclared_members(unit, proof, tracked_rust))
+    return tuple(violations)
+
+
+def external_sources(unit: Unit, dep_info: DepInfo) -> tuple[str, ...]:
+    """The .rs prerequisites outside the unit's directory: compiled into this unit as well as any other."""
+    prefix = f"{unit.dir}/"
+    return tuple(path for path in dep_info.prerequisites if path.endswith(".rs") and not path.startswith(prefix))
+
+
+def code_line_count(source: Source) -> int:
+    return sum(1 for line in source.lexed if line.strip())
+
+
+def _unit_measure(unit: Unit, dep_info: DepInfo, code_lines: Mapping[str, int]) -> UnitMeasure:
+    prefix = f"{unit.dir}/"
+    members = [
+        path for path in dep_info.prerequisites
+        if path.endswith(".rs") and path != unit.src_path and path.startswith(prefix)
+    ]
+    external = external_sources(unit, dep_info)
+    return UnitMeasure(
+        unit.crate,
+        unit.name,
+        unit.src_path,
+        root_lines=code_lines[unit.src_path],
+        module_lines=sum(code_lines[path] for path in members),
+        module_files=len(members),
+        external_lines=sum(code_lines[path] for path in external),
+        external_files=len(external),
+        data_files=sum(not path.endswith(".rs") for path in dep_info.prerequisites),
+    )
+
+
+def measure_units(root: Path, fresh: Mapping[Unit, DepInfo]) -> tuple[UnitMeasure, ...]:
+    """Each fresh unit's code lines, lexing every .rs prerequisite once in one lexer run."""
+    rust = sorted({path for dep_info in fresh.values() for path in dep_info.prerequisites if path.endswith(".rs")})
+    try:
+        sources = lex_files([root / path for path in rust])
+    except LexError as error:
+        raise InputError("rust lexer", str(error)) from error
+    code_lines = {path: code_line_count(sources[root / path]) for path in rust}
+    return tuple(_unit_measure(unit, dep_info, code_lines) for unit, dep_info in fresh.items())
+
+
+def within_cap(unit_measure: UnitMeasure) -> bool:
+    return unit_measure.code_lines <= CAP_CODE_LINES
+
+
+def cap_violations(measures: Iterable[UnitMeasure]) -> tuple[Violation, ...]:
+    return tuple(
+        Violation(
+            unit_measure.crate, unit_measure.unit, unit_measure.src_path, Reason.EXCEEDS_CAP,
+            (("code_lines", str(unit_measure.code_lines)), ("cap", str(CAP_CODE_LINES)), *unit_measure.breakdown()),
+        )
+        for unit_measure in measures
+        if not within_cap(unit_measure)
+    )
+
+
+def approaching_cap(measures: Iterable[UnitMeasure]) -> tuple[UnitMeasure, ...]:
+    """The units within the cap but at WARN_PCT of it or more: advisory, never a violation."""
+    return tuple(
+        unit_measure for unit_measure in measures
+        if within_cap(unit_measure) and unit_measure.code_lines * 100 >= CAP_CODE_LINES * WARN_PCT
+    )
+
+
+def dep_info_report(root: Path, target_dir: Path | None, *, with_passes: bool) -> Report:
+    """check-dep-info's verdicts: freshness, undeclared members, the cap and its WARN; with_passes adds
+    `measure`'s PASS read-out of every unit within the cap."""
+    metadata = read_metadata(root)
+    tracked = tracked_files(root)
+    target = target_dir or Path(metadata.target_directory)
+    workspace_roots = workspace_spellings(metadata.workspace_root, target)
+    deps_dir = target / "debug" / "deps"
+    units = harness_units(metadata.packages)
+    proofs = {unit: prove_fresh(root, deps_dir, unit, workspace_roots) for unit in units}
+    measures = measure_units(root, {unit: proof for unit, proof in proofs.items() if isinstance(proof, DepInfo)})
+    return Report(
+        dep_info_violations(proofs, tracked) + cap_violations(measures),
+        units=len(units),
+        counts=(
+            ("measured", len(measures)),
+            ("externals", sum(unit_measure.external_files > 0 for unit_measure in measures)),
+        ),
+        warnings=approaching_cap(measures),
+        passes=tuple(filter(within_cap, measures)) if with_passes else (),
+    )
+
+
 def parse_args(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(prog="harness_layout.py", description=__doc__.splitlines()[0])
     commands = parser.add_subparsers(dest="command", required=True)
@@ -654,12 +1357,23 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     )
     registration_parser.add_argument("--base", help="the base revision (default: derived from git)")
     registration_parser.add_argument("--root", type=Path, default=DEFAULT_ROOT)
+    for name, help_text in (
+        ("check-dep-info", "every harness unit's dep-info is fresh, lists every member, and is within the cap"),
+        ("measure", "check-dep-info, plus each unit's code lines and headroom (after a build)"),
+    ):
+        dep_info_parser = commands.add_parser(name, help=help_text)
+        dep_info_parser.add_argument("--root", type=Path, default=DEFAULT_ROOT)
+        dep_info_parser.add_argument(
+            "--target-dir", type=Path, help="cargo's target directory (default: cargo metadata's)"
+        )
     return parser.parse_args(argv)
 
 
 def run(args: argparse.Namespace) -> Report:
     if args.command == "check":
         return check(args.root)
+    if args.command in ("check-dep-info", "measure"):
+        return dep_info_report(args.root, args.target_dir, with_passes=args.command == "measure")
     try:
         base = derive_base(args.root, args.base)
     except CannotDeriveDiff as error:

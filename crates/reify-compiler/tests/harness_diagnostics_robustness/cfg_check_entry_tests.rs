@@ -105,7 +105,7 @@ fn compile_main_program(dir: &Path, cfg: &CfgSet) -> CompiledProgram {
         "fixture entry should parse cleanly, got parse errors: {:?}",
         parsed.errors.iter().map(|e| &e.message).collect::<Vec<_>>()
     );
-    let resolver = ModuleResolver::new(dir, dir.join("stdlib"));
+    let resolver = ModuleResolver::new(dir);
     compile_program_with_parsed_entry(
         &entry_path,
         &entry_src,

@@ -8,8 +8,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use reify_eval_core::{
-    Answer, Budget, Builder, Core, Event, Kind, KindId, Path, Request, RequestError, RequestId,
-    Snapshot, Store, Turn,
+    Answer, Budget, Builder, Core, Event, Kind, KindId, Path, Read, Request, RequestError,
+    RequestId, Snapshot, Store, Turn,
 };
 
 use super::family::{Asks, DemandId, EditId, Family, Made, SnapshotNo};
@@ -96,6 +96,9 @@ pub enum Told {
         request: RequestNo,
         path: Path,
         seen: Seen,
+        /// What `Core::reads` gave at the path when the host was told,
+        /// none where it held no value of the request's snapshot then.
+        reads: Option<Vec<Read>>,
     },
     /// An intermediate answer (contract 9): recorded apart, never judged
     /// as an answer told.
@@ -268,6 +271,8 @@ pub struct Driver<'f> {
     held_demands: Vec<HeldDemand>,
     /// Whether the closing probe has started.
     probing: bool,
+    /// The paths an answer was told at on each snapshot.
+    told_on: BTreeMap<SnapshotNo, BTreeSet<Path>>,
 }
 
 impl<'f> Driver<'f> {
@@ -314,6 +319,7 @@ impl<'f> Driver<'f> {
             logs_runs,
             held_demands: Vec::new(),
             probing: false,
+            told_on: BTreeMap::new(),
         }
     }
 
@@ -326,6 +332,19 @@ impl<'f> Driver<'f> {
     /// a run before the closing probe, in the order first held.
     pub fn held_demands(&self) -> &[HeldDemand] {
         &self.held_demands
+    }
+
+    /// The core, for calls that take `&self` and so change nothing a later
+    /// call sees.
+    pub fn core(&self) -> &Core {
+        &self.core
+    }
+
+    /// Each snapshot the host holds that an answer was told on, with the
+    /// host's value of it and the paths told there.
+    pub fn told_on_held(&self) -> impl Iterator<Item = (SnapshotNo, &Snapshot, &BTreeSet<Path>)> {
+        let told_on = self.told_on.iter();
+        told_on.filter_map(|(snapshot, told)| Some((*snapshot, self.values.get(snapshot)?, told)))
     }
 
     /// The results of each kind the core's store holds.
@@ -640,11 +659,16 @@ impl<'f> Driver<'f> {
                 } => {
                     let request = self.number(request);
                     self.note_told(request, &path);
+                    let on = self.requests[request.0].live.on;
+                    let value = self.values.get(&on);
+                    let reads = value.map(|value| self.core.reads(value, &path));
+                    self.told_on.entry(on).or_default().insert(path.clone());
                     let seen = Seen::of_answer(answer);
                     told.push(Told::Answered {
                         request,
                         path,
                         seen,
+                        reads,
                     });
                 }
                 Event::Ended { request, error, .. } => {

@@ -11,8 +11,8 @@ use std::fmt;
 
 use reify_core::ModulePath;
 
-use crate::CompiledModule;
 use crate::compile_builder::pre_pass::{ExpectedPathOrigin, attach_module_path_diag};
+use crate::types::CompiledModule;
 
 /// Why a stdlib source set has no build order.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -228,7 +228,7 @@ fn compile_against_imports(
         name,
         parsed.errors
     );
-    let mut module = crate::compile_with_prelude_refs(&parsed, imports);
+    let mut module = crate::compile_with_prelude_refs(&parsed, imports, None);
     attach_module_path_diag(&mut module, &parsed, ExpectedPathOrigin::StdlibRegistration);
     module
 }
@@ -236,7 +236,7 @@ fn compile_against_imports(
 #[cfg(test)]
 mod tests {
     use super::{StdlibGraphError, compile_modules_topo};
-    use crate::CompiledModule;
+    use crate::types::CompiledModule;
     use reify_core::{ModulePath, Severity};
 
     /// SIGNAL #3: a cyclic import pair is rejected with a typed cycle naming

@@ -109,6 +109,7 @@ test_cargo_inputs_lib.sh pool
 test_cargo_metadata_replay.sh pool
 test_cargo_test_tally.sh pool
 test_check_event_inventory.sh pool
+test_check_merge_verify_cpu_program.sh pool
 test_check_surface_ratchets.sh pool
 test_cited_test_paths_resolve.sh pool
 test_compiler_decl_pass_ratchets.sh pool
@@ -147,7 +148,6 @@ test_gui_dist_gitignored.sh pool
 test_gui_test_script.sh pool
 test_gui_typecheck_test_side.sh pool
 test_gui_vitest_rpc_hardening.sh pool
-test_harness_kloc_cap.sh pool
 test_harness_layout.sh pool
 test_heavy_filter_atoms.sh pool
 test_hooks_armed_guard.sh pool
@@ -171,6 +171,7 @@ test_lane_lock_probe.sh pool
 test_lane_task_status.sh pool
 test_lane_x_flock.sh pool
 test_lean_debuginfo_profile.sh pool
+test_lib_lane_seed.sh pool
 test_lib_task_citation.sh pool
 test_linker_config.sh pool
 test_load_tolerance_lib.sh pool
@@ -339,6 +340,7 @@ test_tree_sitter_parse_isolation.sh pool
 test_tree_sitter_pipeline.sh pool
 test_tree_sitter_stale_run_eviction.sh pool
 test_tree_sitter_test_lib.sh pool
+test_type_walker_adoption_ratchet.sh pool
 test_typecheck_compiles_tests.sh pool
 test_unlimited_holder_lock_pins.sh pool
 test_verify_admission_knob_parity.sh pool

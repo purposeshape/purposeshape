@@ -4053,12 +4053,14 @@ pub enum DiagnosticCode {
     FeaSingularStiffness,
 
     /// Origin: `crates/reify-eval/src/compute_targets/fea_diagnostics.rs`
-    /// (task 2929). Emitted when the CG solver reaches its iteration limit
-    /// without converging. The result is returned but may be inaccurate.
+    /// (task 8244). Emitted when an elastic-static conjugate-gradient solve
+    /// uses its whole `ElasticOptions.max_iter` cap without its relative
+    /// residual reaching `ElasticOptions.cg_tolerance`. Error severity: the
+    /// solve fails, `ComputeOutcome::Failed`, and no result is returned.
     ///
-    /// The PRD-prose mnemonic for this code is `W_FEA_NON_CONVERGENCE`
+    /// The PRD-prose mnemonic for this code is `E_FEA_CG_CAP_EXHAUSTED`
     /// (severity convention: `W_*` → Warning, `E_*` → Error).
-    FeaNonConvergence,
+    FeaCgCapExhausted,
 
     /// Origin: `crates/reify-eval/src/compute_targets/fea_diagnostics.rs`
     /// (task 2929). Emitted when no loads are applied to the model (all
@@ -5389,7 +5391,7 @@ pub enum DiagnosticCode {
     /// PRD-prose mnemonic: `E_ChainPortNotUnique` (severity convention:
     /// `E_*` → Error).
     ChainPortNotUnique,
-    /// Origin: `crates/reify-compiler/src/connect.rs::resolve_chain_endpoint`
+    /// Origin: `crates/reify-compiler/src/connect.rs::denotes_one_occurrence`
     /// (spec §6.2 "a chain element must denote exactly one occurrence").
     ///
     /// Canonical message: `"chain element '<name>' names a whole collection,
@@ -5404,6 +5406,24 @@ pub enum DiagnosticCode {
     /// PRD-prose mnemonic: `E_ChainElementNotAnOccurrence` (severity
     /// convention: `E_*` → Error).
     ChainElementNotAnOccurrence,
+    /// Origin: `crates/reify-compiler/src/connect.rs::check_connect_endpoints`
+    /// (a connect endpoint must denote one occurrence).
+    ///
+    /// Canonical message: `"connect endpoint '<name>' names a whole
+    /// collection, not one occurrence; connect its elements, e.g. 'forall v in
+    /// <sub>: connect v.<member> ...'"`.
+    ///
+    /// Distinct from `ChainElementNotAnOccurrence`: the same rule, but at the
+    /// `connect` entry point, where the endpoint dots a member onto the
+    /// collection (`vents.outlet`) and the remedy is a per-element `connect`.
+    /// The connect is refused, so no connection is compiled for it.
+    ///
+    /// The second output, `reify-eval-source`, refuses the same shape (a
+    /// collection with no element) as `ConnectEndNotAPort`.
+    ///
+    /// PRD-prose mnemonic: `E_ConnectEndpointNotAnOccurrence` (severity
+    /// convention: `E_*` → Error).
+    ConnectEndpointNotAnOccurrence,
     /// Origin: `crates/reify-compiler/src/connect.rs::compile_frame_alignment`
     /// (introduced by #5419, DIC ε; INV-SF-4).
     ///

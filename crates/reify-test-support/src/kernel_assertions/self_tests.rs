@@ -152,6 +152,10 @@ impl GeometryKernel for ErroringQueryManyKernel {
     fn tessellate(&self, _handle: GeometryHandleId, _tolerance: f64) -> Result<Mesh, TessError> {
         Err(TessError::TessellationFailed(STUB_MSG.into()))
     }
+
+    fn reset(&mut self) {}
+
+    reify_ir::no_kernel_capabilities!();
 }
 
 #[test]
@@ -335,6 +339,10 @@ impl GeometryKernel for AcceptsDanglingOnlyAt {
             Err(TessError::TessellationFailed(STUB_MSG.into()))
         }
     }
+
+    fn reset(&mut self) {}
+
+    reify_ir::no_kernel_capabilities!();
 }
 
 #[test]
@@ -472,6 +480,10 @@ impl GeometryKernel for UnsupportedBreachAt {
             ))
         }
     }
+
+    fn reset(&mut self) {}
+
+    reify_ir::no_kernel_capabilities!();
 }
 
 /// Run the unsupported taxonomy (substr `TestStub`) on an
@@ -700,6 +712,10 @@ impl GeometryKernel for TestRealKernel {
     ) -> Result<Vec<GeometryHandleId>, QueryError> {
         self.extract_sub(handle)
     }
+
+    fn reset(&mut self) {}
+
+    reify_ir::no_kernel_capabilities!();
 }
 
 #[test]
@@ -769,6 +785,10 @@ impl GeometryKernel for GenericErrorOnlyAt {
             Err(TessError::InvalidHandle(handle))
         }
     }
+
+    fn reset(&mut self) {}
+
+    reify_ir::no_kernel_capabilities!();
 }
 
 #[test]

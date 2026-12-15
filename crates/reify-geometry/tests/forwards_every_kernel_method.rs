@@ -1,9 +1,12 @@
 //! The delegating kernels `SingleKernelHolder` and test support's
 //! `ObservingKernel` must forward every `GeometryKernel` method to their
 //! inner kernel, and with no kernel registered `SingleKernelHolder` must
-//! return exactly what the trait default returns. Trait defaults silently
-//! mask a missing forward, so this guard enumerates the trait's methods from
-//! reify-ir's source: a new trait method fails
+//! answer every method as `Unregistered` does: no accessor serves a
+//! capability, and each flat method returns its trait default. The core
+//! methods and the capability accessors have no default, so omitting one
+//! does not compile; a flat method's default still silently masks a missing
+//! forward, so this guard enumerates the trait's methods from reify-ir's
+//! source: a new trait method fails
 //! `harness_calls_every_trait_method_exactly_once` until `call_every_method`
 //! calls it, and fails each `*_forwards_every_method_to_inner_kernel` test
 //! until `RecordingKernel` overrides it and the delegator forwards it.
@@ -17,13 +20,15 @@ use reify_ir::{
     AttributeHistory, BRepKind, BRepProbe, BatchQuery, BoundaryTopology, DenseSdfGrid,
     ElementOrderTag, ExportError, ExportFormat, ExportOptions, ExportWarning, FeatureId,
     GeometryError, GeometryHandle, GeometryHandleId, GeometryKernel, GeometryOp, GeometryQuery,
-    ImplicitOptions, KernelAttributeHook, KernelAttributeOutcome, Mesh, MeshIngest, MultiBody,
-    OpControl, OpHistory, OptionedExport, QueryError, SampledField, ShapeRelease, TessError,
-    TessellatedBody, TopologyAttributeTable, TopologyExtraction, TopologyTessellation, Value,
-    VolumeConnectivity, VolumeMesh, VolumeMeshing, VoxelResolution, VoxelSurfacing, Voxelization,
+    ImplicitOptions, KernelAttributeHook, KernelAttributeOutcome, KernelCapability, Mesh,
+    MeshIngest, MultiBody, OpControl, OpHistory, OptionedExport, QueryError, SampledField,
+    ShapeRelease, TessError, TessellatedBody, TopologyAttributeTable, TopologyExtraction,
+    TopologyTessellation, Value, VolumeConnectivity, VolumeMesh, VolumeMeshing, VoxelResolution,
+    VoxelSurfacing, Voxelization, has_capability,
 };
-use reify_test_support::kernel_capabilities::geometry_kernel_method_names;
+use reify_test_support::kernel_capabilities::{geometry_kernel_method_names, served_capabilities};
 use reify_test_support::kernel_doubles::ObservingKernel;
+use strum::IntoEnumIterator;
 
 /// Records every method invoked on it, and answers each with a value that is
 /// not the trait default's and is derived from its arguments, so a forward
@@ -591,6 +596,42 @@ impl VoxelSurfacing for RecordingKernel {
     }
 }
 
+/// Forwards its core methods by hand and every capability accessor by
+/// `forward_kernel_capabilities!`, so the macro alone decides whether an
+/// accessor reaches the inner kernel.
+struct MacroForwarder {
+    inner: RecordingKernel,
+}
+
+impl GeometryKernel for MacroForwarder {
+    fn execute(&mut self, op: &GeometryOp) -> Result<GeometryHandle, GeometryError> {
+        self.inner.execute(op)
+    }
+
+    fn reset(&mut self) {
+        self.inner.reset()
+    }
+
+    fn query(&self, query: &GeometryQuery) -> Result<Value, QueryError> {
+        self.inner.query(query)
+    }
+
+    fn export(
+        &self,
+        handle: GeometryHandleId,
+        format: ExportFormat,
+        writer: &mut dyn std::io::Write,
+    ) -> Result<(), ExportError> {
+        self.inner.export(handle, format, writer)
+    }
+
+    fn tessellate(&self, handle: GeometryHandleId, tolerance: f64) -> Result<Mesh, TessError> {
+        self.inner.tessellate(handle, tolerance)
+    }
+
+    reify_ir::forward_kernel_capabilities!(inner);
+}
+
 /// Defaults-only reference kernel. The four required methods have no trait
 /// default, so they pin the holder's chosen no-kernel errors (`NO_KERNEL`)
 /// rather than derive them; every other method is the trait default, which is
@@ -978,6 +1019,53 @@ fn observing_kernel_with_every_hook_set_forwards_every_method() {
         ],
         "each hook fires once per call of its family's flat methods, on the inner kernel's \
          result, and no other method fires a hook"
+    );
+}
+
+#[test]
+fn forward_kernel_capabilities_serves_every_capability_of_its_field() {
+    let (inner, log) = RecordingKernel::new();
+    let mut forwarder = MacroForwarder { inner };
+
+    let unserved: Vec<KernelCapability> = KernelCapability::iter()
+        .filter(|&capability| !has_capability(&mut forwarder, capability))
+        .collect();
+    assert!(
+        unserved.is_empty(),
+        "forward_kernel_capabilities! must serve every capability its field serves; \
+         unserved: {unserved:?}"
+    );
+
+    let mut reached = log.lock().unwrap().clone();
+    reached.sort_unstable();
+    let mut accessors = vec![
+        "topology_extraction",
+        "multi_body",
+        "op_history",
+        "mesh_ingest",
+        "voxelization",
+        "shape_release",
+        "voxel_surfacing",
+        "volume_meshing",
+        "brep_probe",
+        "batch_query",
+        "optioned_export",
+        "topology_tessellation",
+        "attribute_hook",
+    ];
+    accessors.sort_unstable();
+    assert_eq!(
+        reached, accessors,
+        "each accessor must reach the same accessor of the inner kernel, once"
+    );
+}
+
+#[test]
+fn empty_holder_serves_no_capability() {
+    assert_eq!(
+        served_capabilities(&mut SingleKernelHolder::new()),
+        BTreeSet::new(),
+        "a holder with no kernel registered serves no capability"
     );
 }
 

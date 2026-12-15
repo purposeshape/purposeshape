@@ -1954,6 +1954,10 @@ mod tests {
             self.extract_vertices_calls.fetch_add(1, Ordering::SeqCst);
             Ok(self.vertices.clone())
         }
+
+        fn reset(&mut self) {}
+
+        reify_ir::no_kernel_capabilities!();
     }
 
     /// Compile-time witness: `CountingKernel` must satisfy the `Send + Sync`
@@ -2222,6 +2226,10 @@ mod tests {
         ) -> Result<Vec<GeometryHandleId>, QueryError> {
             Ok(self.edges.clone())
         }
+
+        fn reset(&mut self) {}
+
+        reify_ir::no_kernel_capabilities!();
     }
 
     #[test]

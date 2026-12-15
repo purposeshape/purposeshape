@@ -75,8 +75,10 @@
 #   scripts/check-nan-safe-ordering.sh               RUST_PRODUCTION_VIEW_AWK
 #   scripts/check-compute-trampoline-registration.sh RUST_PRODUCTION_VIEW_AWK
 #   scripts/audit-orphan-producers.sh                RUST_LEXER_AWK
-#   scripts/assert-module-scc.py                     RUST_LEXER_AWK (via bash -c from
-#                                                    Python; module-SCC ratchet, INV-ARCH-1)
+#   scripts/rust_lexed_source.py                     RUST_LEXER_AWK (via bash -c from
+#                                                    Python; imported by
+#                                                    assert-module-scc.py and
+#                                                    harness_layout.py)
 #   tests/infra/rust_construct_ratchet.py            RUST_PRODUCTION_VIEW_AWK and
 #                                                    RUST_LEXER_AWK (via Python;
 #                                                    construct ratchets)
@@ -89,7 +91,7 @@
 # counting runs over. mawk is always in byte mode, whatever the locale, so it
 # leaks the same way and no locale setting repairs it: a consumer whose `awk`
 # may be mawk gets a wrong view of a non-ASCII char literal. A consumer that
-# cannot trust the ambient locale pins LC_ALL=C.UTF-8 (assert-module-scc.py
+# cannot trust the ambient locale pins LC_ALL=C.UTF-8 (rust_lexed_source.py
 # does), never LC_ALL=C.
 
 # Both texts are assembled through quoted heredocs rather than single-quoted

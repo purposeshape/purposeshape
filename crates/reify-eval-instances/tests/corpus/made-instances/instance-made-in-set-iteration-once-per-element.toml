@@ -1,0 +1,17 @@
+tests = "a constructor call in a quantifier over a set makes one instance per element, named by that element, and each is counted once; two equal-argument calls at two elements are two instances."
+rule = "rule F (\"Inside an iteration over a set, the element stands where the index would\", contract 7.1 and 7.5); rule B (\"Exactly one summary reads a cell's list\")."
+provenance = "esc-11459-1 (Leo's approval of 2026-12-10, task 11459: one made instance per element per call site); task 11684."
+needs = ["instance", "value", "made", "open", "constraint", "summary"]
+answer_basis = "worked by hand. `s` holds 1 mm and 2 mm. `ok` makes two instances, one per element: `Bracket(w: 1mm)`, whose `w > 1.5mm` is violated, and `Bracket(w: 2mm)`, satisfied; each `.w` is above 0 mm, so `ok` is true. `same` makes two instances, one per element, though both have `w` 5 mm: each is named by its own element, so they are two; both are satisfied and `same` is true. `Asm`'s summary reads `ok`'s and `same`'s made lists once each: one violation. No made path is pinned: each holds an element key, which a tool reads from a listing."
+
+[[expect]]
+path = "Asm.ok"
+value = "true"
+
+[[expect]]
+path = "Asm.same"
+value = "true"
+
+[[expect]]
+path = "Asm/summary"
+summary = { violated = 1, undetermined = 0, failed = 0 }

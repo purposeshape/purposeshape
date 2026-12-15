@@ -183,7 +183,6 @@ impl Kind for ForallValuesKind {
             Ended::Unsupplied(unbuilt) => {
                 core_seam::failed(Self::ID, &InstanceFailure::NotBuilt(unbuilt))
             }
-            Ended::Failed(failure) => core_seam::failed(Self::ID, &failure),
         }
     }
 

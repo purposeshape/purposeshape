@@ -19,4 +19,5 @@ mod cli_check_qualified_ref_positions;
 mod cli_check_quantity_slot_dimensionless_arg;
 mod cli_check_relate_family_exit;
 mod cli_check_result_prelude;
+mod cli_check_std_mount;
 mod cli_check_variant_construction;

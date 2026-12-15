@@ -1050,7 +1050,12 @@ pub(crate) fn a_member_reading_through_its_scope_s_binding_as_a_chain() -> GateW
         setup: Vec::new(),
         longest: 4,
     };
-    let required = [Count::StaleAnswerPossible, Count::ToldFromWhatWasInherited];
+    let required = [
+        Count::StaleAnswerPossible,
+        Count::ToldFromWhatWasInherited,
+        Count::ReadsCompared,
+        Count::ReadersChecked,
+    ];
     GateWalk::new(walk, &required)
 }
 
@@ -1238,6 +1243,8 @@ pub(crate) fn a_call_declaring_its_child_as_a_chain() -> GateWalk {
         Count::OnePathSecondBeforeFirstAnswered,
         Count::OnePathSecondAfterFirstAnswered,
         Count::QuietTurn,
+        Count::ReadsCompared,
+        Count::ReadersChecked,
     ];
     GateWalk::new(walk, &required)
 }
@@ -1300,6 +1307,8 @@ pub(crate) fn a_solve_its_solved_part_and_a_probe_as_a_chain() -> GateWalk {
         Count::LogWithReadsThatDependedAndDidNot,
         Count::LogToldWithNoBodyRun,
         Count::QuietTurn,
+        Count::ReadsCompared,
+        Count::ReadersChecked,
     ];
     GateWalk::new(walk, &required)
 }

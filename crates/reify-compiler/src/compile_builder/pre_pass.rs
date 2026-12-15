@@ -10,11 +10,10 @@ use reify_ast::{
 };
 use reify_core::{Diagnostic, DiagnosticCode, DiagnosticLabel, ModulePath, SourceSpan};
 
-use crate::CompiledModule;
 use crate::annotations::is_known_module_pragma;
 use crate::compile_builder::ctx::{CompilationCtx, EntityNameKind};
 use crate::type_resolution::convert_type_params;
-use crate::types::EntityKind;
+use crate::types::{CompiledModule, EntityKind};
 
 /// Forward every entry in `parsed.errors` as an ERROR diagnostic on `ctx`.
 ///

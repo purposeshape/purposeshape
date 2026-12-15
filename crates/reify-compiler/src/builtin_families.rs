@@ -664,14 +664,13 @@ pub(crate) fn affine_map_constructor_result_type(name: &str) -> Option<reify_cor
 ///
 /// **`offset` is arity-gated**, not arity-blind like its fourteen siblings:
 /// only the arity-2 `offset(Plane, Length) -> Plane` form is a construction
-/// datum (the arity-3 form is a γ relation in
-/// [`crate::relation_signatures::RELATION_FN_NAMES`]). It is a member of this
-/// slice — membership is a NAME fact — but membership alone does not imply
-/// the resolver claims a given call.
-/// `unresolved_function::tests::builtin_name_families_are_pairwise_disjoint`
-/// sweeps this slice and allowlists `offset` against `RELATION_FN_NAMES` for
-/// that reason; the slice itself keeps `offset`, because `is_known_builtin`
-/// asks a pure name question.
+/// datum (the arity-3 form is the γ relation, reify-builtins' Relation `offset`
+/// row). It is a member of this slice — membership is a NAME fact — but
+/// membership alone does not imply the resolver claims a given call.
+/// `unresolved_function::tests::registry_rows_are_disjoint_from_every_family`
+/// accepts the shared name only because `REGISTRY_ROW_FAMILY_SHARES` declares
+/// `offset` at argc 2 for this slice; the slice itself keeps `offset`, because
+/// `is_known_builtin` asks a pure name question.
 ///
 /// Case-sensitive: Reify function names are snake_case.
 pub const DATUM_CONSTRUCTOR_NAMES: &[&str] = &[
@@ -780,16 +779,17 @@ pub const DATUM_CONSTRUCTOR_NAMES: &[&str] = &[
 /// type-inference path).
 ///
 /// **`offset` arity overload**: `offset` is ALSO a γ relation
-/// (`offset(Plane, Plane, Length) -> Relation`, in `RELATION_FN_NAMES`). The
-/// construction-datum form is the arity-2 `offset(Plane, Length) -> Plane`;
-/// this resolver returns `Some(Plane)` for `offset` ONLY at arity 2, and
-/// `relation_signatures::relation_fn_result_type` is arity-gated to return
-/// `Some(Relation)` for `offset` ONLY at arity 3 — so the two forms never
-/// collide (mirrors the `angle`/`distance` arity-gate precedent). The expr.rs
-/// ladder places the relation arm BEFORE this one, so arity-3 `offset` claims
-/// `Relation` first and arity-2 `offset` falls through to here. This arg-aware
-/// shape (mirroring [`affine_map_algebra_result_type`]) exists solely for
-/// `offset`'s arity gate; every other name is arity-blind.
+/// (`offset(Plane, Plane, Length) -> Relation`, reify-builtins' Relation
+/// `offset` row, which admits arity 3 only). The construction-datum form is
+/// the arity-2 `offset(Plane, Length) -> Plane`; this resolver returns
+/// `Some(Plane)` for `offset` ONLY at arity 2, and relation_signatures' strict
+/// relation arm claims `offset` ONLY at the row's arity 3 — so the two forms
+/// never collide (`unresolved_function`'s `REGISTRY_ROW_FAMILY_SHARES` declares
+/// the share, as it does for `angle`/`distance`). The expr.rs ladder places the
+/// strict relation arm BEFORE this one, so arity-3 `offset` claims `Relation`
+/// first and arity-2 `offset` falls through to here. This arg-aware shape
+/// (mirroring [`affine_map_algebra_result_type`]) exists solely for `offset`'s
+/// arity gate; every other name is arity-blind.
 ///
 /// **Arity validation deferred to eval (by design).** Apart from `offset`'s
 /// gate, these constructors do NOT check argument count here: a wrong-arity

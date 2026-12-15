@@ -2,7 +2,9 @@
 //! out directly from the design model and the meaning of the toy kinds,
 //! with no store, index or executor and no code shared with the core or the
 //! toy kinds' bodies. It remembers each path's answer within one snapshot,
-//! so a design whose nodes read one another many times stays linear. A
+//! so a design whose nodes read one another many times stays linear.
+//! Beside it, it remembers what the node's latest work-out read, in order,
+//! in the form the core tells a host (`reads_of`). A
 //! path whose answer needs its own answer is on a ring and answers "cycle"
 //! (contract 7.7); arithmetic past i64, which no evaluation can answer, it
 //! reports as invalid rather than as an outcome.
@@ -53,7 +55,7 @@ use std::any::type_name;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
-use reify_eval_core::{Failure, Kind, Limit, Space, Step, StepKey};
+use reify_eval_core::{Failure, Kind, Limit, Read, Space, Step, StepKey};
 
 use super::case::Case;
 use super::dependence::{Seeds, Trace, depended};
@@ -370,6 +372,8 @@ pub struct Reference {
     read: BTreeSet<ModelPath>,
     /// What each node's work reached, in order.
     reached: BTreeMap<ModelPath, Vec<Reached>>,
+    /// What each node's latest work-out read, in order (`reads_of`).
+    reads: BTreeMap<ModelPath, Vec<Read>>,
     /// The snapshot inputs each node's reads named.
     inputs_read: BTreeMap<ModelPath, BTreeSet<Key>>,
     /// The declarers each node's passed bindings were read through.
@@ -420,6 +424,7 @@ impl Reference {
             declaring_runs: BTreeMap::new(),
             read: BTreeSet::new(),
             reached: BTreeMap::new(),
+            reads: BTreeMap::new(),
             inputs_read: BTreeMap::new(),
             read_through: BTreeMap::new(),
             work_outs: 0,
@@ -573,6 +578,7 @@ impl Reference {
         };
         self.answers.insert(path.clone(), Ok(on_ring.clone()));
         self.on_rings.insert(path.clone(), ring);
+        self.reads.remove(path);
         on_ring
     }
 
@@ -741,6 +747,27 @@ impl Reference {
         self.reached.entry(node.clone()).or_default().push(reached);
     }
 
+    /// What the latest work-out of the node at `node` read, in order, as
+    /// the core tells a host what an answer read (`Core::reads`): for each
+    /// ref, the declaration of each declarer a passed binding walked
+    /// through, then the input or the place it named; for a call, then
+    /// each child its run declared and read. What a view-opener read
+    /// through its views, and the refs its substitution named, are what
+    /// its trials rested on, not reads of its own. Nothing for a node
+    /// answered "cycle" on a ring, or for an answer no body produced.
+    pub fn reads_of(&self, node: &ModelPath) -> &[Read] {
+        self.reads.get(node).map_or(&[], Vec::as_slice)
+    }
+
+    /// Notes `reads` in the record of the node at `node`, which is being
+    /// worked out. A read made outside a node's work, as `read_at` makes,
+    /// notes nothing.
+    fn note_reads(&mut self, node: &ModelPath, reads: impl IntoIterator<Item = Read>) {
+        if !self.frames.is_empty() {
+            self.reads.entry(node.clone()).or_default().extend(reads);
+        }
+    }
+
     /// The snapshot inputs the reads of the node at `node` named.
     pub fn inputs_read_by(&self, node: &ModelPath) -> impl Iterator<Item = &Key> {
         self.inputs_read.get(node).into_iter().flatten()
@@ -772,9 +799,11 @@ impl Reference {
     }
 
     /// The answer at `path`: what its declaration works out to, in a frame
-    /// of its own that starts at the declaration's level.
+    /// of its own that starts at the declaration's level. What it reads is
+    /// recorded afresh.
     fn work_out(&mut self, path: &ModelPath) -> Result<Answered, Halt> {
         self.work_outs += 1;
+        self.reads.remove(path);
         let (declared, level) = self.declaration(path)?;
         self.frames.push(level);
         let ran = self.run(path, &declared);
@@ -934,11 +963,15 @@ impl Reference {
             .map_or(Expect::Absent, |value| Expect::Value(out_of(value)))
     }
 
-    /// What the node at `reader`, declared `decl`, reads at `r`.
+    /// What the node at `reader`, declared `decl`, reads at `r`, noted in
+    /// its record of reads with the reads naming the place made.
     fn read(&mut self, reader: &ModelPath, decl: &Rc<Decl>, r: &ModelRef) -> Result<Expect, Halt> {
-        match self.target(reader, decl, r)? {
+        let (target, walked) = self.target(reader, decl, r)?;
+        self.note_reads(reader, walked);
+        match target {
             Target::Settled(outcome) => Ok(outcome),
             Target::Path(target) => {
+                self.note_reads(reader, [Read::Answer(target.to_core())]);
                 self.read.insert(target.clone());
                 self.reach(reader, Reached::Read(target.clone()));
                 let answered = self.shared(&target)?;
@@ -952,36 +985,42 @@ impl Reference {
     /// binding names nothing; an input or a constant names its value, and
     /// nothing with steps below it; a binding relative to the declarer names
     /// nothing on a root; a passed binding is the declarer's own binding,
-    /// the steps still to take carried along (contract 2.1).
+    /// the steps still to take carried along (contract 2.1). With it come
+    /// the reads naming it made, in order: the declaration of each
+    /// declarer a passed binding walked through, then the input it ended
+    /// at, if it ended at one.
     fn target(
         &mut self,
         reader: &ModelPath,
         decl: &Rc<Decl>,
         r: &ModelRef,
-    ) -> Result<Target, Halt> {
+    ) -> Result<(Target, Vec<Read>), Halt> {
         let (mut node, mut decl) = (reader.clone(), Rc::clone(decl));
         let (mut name, mut steps) = (r.binding.clone(), r.steps.clone());
+        let mut walked = Vec::new();
         loop {
             let declarer = node.parent().map(|(declarer, _)| declarer);
             match (decl.bindings.get(&name).cloned(), declarer) {
                 (Some(Bind::Input(input)), _) if steps.is_empty() => {
                     let key = Key::Named(input);
                     let read = self.input(&key);
+                    walked.push(Read::Input(key.to_core()));
                     self.inputs_read
                         .entry(reader.clone())
                         .or_default()
                         .insert(key);
-                    return Ok(Target::Settled(read));
+                    return Ok((Target::Settled(read), walked));
                 }
                 (Some(Bind::Constant(value)), _) if steps.is_empty() => {
-                    return Ok(Target::Settled(Expect::Value(out_of(&value))));
+                    let constant = Expect::Value(out_of(&value));
+                    return Ok((Target::Settled(constant), walked));
                 }
                 (Some(Bind::Declarer(place)), Some(declarer)) => {
                     let target = place
                         .iter()
                         .chain(&steps)
                         .fold(declarer, |at, step| at.child(step.clone()));
-                    return Ok(Target::Path(target));
+                    return Ok((Target::Path(target), walked));
                 }
                 (Some(Bind::Passed(passed)), Some(declarer)) => {
                     let (Declared::Node(declarer_decl), _) = self.declaration(&declarer)? else {
@@ -989,12 +1028,13 @@ impl Reference {
                     };
                     let through = self.read_through.entry(reader.clone()).or_default();
                     through.insert(declarer.clone());
+                    walked.push(Read::Declaration(declarer.to_core()));
                     steps = passed.steps.iter().chain(&steps).cloned().collect();
                     name = passed.binding;
                     decl = declarer_decl;
                     node = declarer;
                 }
-                _ => return Ok(Target::Settled(Expect::Absent)),
+                _ => return Ok((Target::Settled(Expect::Absent), walked)),
             }
         }
     }
@@ -1281,6 +1321,7 @@ impl Reference {
                     return Err(Halt::Dropped);
                 }
                 self.reach(at, Reached::Child(child.clone()));
+                self.note_reads(at, [Read::Child(step.clone())]);
                 let answered = self.shared(&child)?;
                 self.raise(answered.level);
                 match typed_int(answered.expected.outcome.clone()) {
@@ -1448,7 +1489,7 @@ impl Reference {
         for (index, part) in candidate.iter().enumerate() {
             let r = bare(&unknown(index));
             let not_supposable = Failure::NotSupposable { at: r.to_core() };
-            let Target::Path(place) = self.target(at, decl, &r)? else {
+            let (Target::Path(place), _rested_on) = self.target(at, decl, &r)? else {
                 return Ok(Err(not_supposable));
             };
             if supposed.contains_key(&place) {
@@ -1492,7 +1533,8 @@ impl Reference {
         trial: &mut Trial,
         index: u64,
     ) -> Result<(Option<ModelPath>, Expect), Halt> {
-        Ok(match self.target(at, decl, &bare(&constraint(index)))? {
+        let (target, _rested_on) = self.target(at, decl, &bare(&constraint(index)))?;
+        Ok(match target {
             Target::Settled(outcome) => {
                 trial.read_named(None);
                 (None, outcome)

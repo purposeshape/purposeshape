@@ -187,13 +187,17 @@ def decoded_param_row_id(structure_slug, param):
 
 
 # The rows a measured residual holds above 0: row id -> (baseline, target, lowered_by).
-# compute_targets/modal_result.rs spells `damping` and `boundary_conditions` once
-# each, as the ModalResult keys build_modal_result writes: a permanent label, since
-# a builder names the declared field it writes, so the row holds at it. The row
-# counts the file rather than exempting it, so a ModalOptions read added there
-# still reds it.
-MODAL_RESULT_KEY_WRITES = (1, 1, "hold: build_modal_result's ModalResult key write; "
-                                 "ζ #8693 moved modal_ops.rs's two into it")
+# compute_targets/modal_result.rs spells `damping` and `boundary_conditions` three
+# times each, and all three are ModalResult field labels: the key build_modal_result
+# writes, plus one label in each ModalResult producer's FieldDispositionDeclaration
+# (modal::free_vibration and modal::mechanism_modal, #7099). They are permanent
+# labels, not residuals to lower, so the row holds at them. The row counts the file
+# rather than exempting it, so a ModalOptions read added there still reds it.
+MODAL_RESULT_KEY_WRITES = (3, 3, "hold: build_modal_result's ModalResult key write "
+                                 "(ζ #8693 moved modal_ops.rs's two into it) and one "
+                                 "label in each ModalResult producer's "
+                                 "FieldDispositionDeclaration, modal::free_vibration "
+                                 "and modal::mechanism_modal (#7099)")
 DECODED_PARAM_RESIDUALS = {
     decoded_param_row_id("modal-options", "damping"): MODAL_RESULT_KEY_WRITES,
     decoded_param_row_id("modal-options", "boundary_conditions"): MODAL_RESULT_KEY_WRITES,
@@ -308,10 +312,12 @@ def rows(root):
                 construct=INLINE_FAILED,
                 view=rcr.View.CODE,
                 paths=STDLIB_INPUTS_CONSUMERS,
-                baseline=9, target=9,
+                baseline=10, target=10,
                 lowered_by="hold: non-decode outcomes, S16 trampoline factoring; "
                            "ζ₀ #9287 raised it by modal_failure, modal_ops.rs's "
-                           "single modal non-decode Failed point"),
+                           "single modal non-decode Failed point; "
+                           "γ #7260 raised it by eigensolve_failure_outcome, "
+                           "buckling.rs's single buckling non-decode Failed point"),
         rcr.Row(row_id="inline-failed-shell-extract",
                 construct=INLINE_FAILED,
                 view=rcr.View.CODE,

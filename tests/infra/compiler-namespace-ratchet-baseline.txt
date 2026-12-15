@@ -1,5 +1,6 @@
 # Read by tests/infra/test_compiler_namespace_ratchet.py (contract: PRD
 # docs/prds/v0_6/compiler-module-namespace.md §4 C7). The counts are exact:
-# a diff that removes globs lowers its row in the same diff.
-glob_reexports 27
-glob_imports 2
+# a diff that lowers a count lowers its row in the same diff.
+glob_reexports 0
+glob_imports 0
+crate_root_reexport_paths 0

@@ -74,9 +74,9 @@ pub enum UncalledFunction {
 pub struct MakeRequest<'r> {
     /// The definition the call names, as the type name of its node.
     pub definition: &'r str,
-    /// Where the call makes: the chain of sites and iteration indices from
+    /// Where the call makes: the chain of sites and iteration links from
     /// the unit's tree to the call that names the instance, or why no chain
-    /// can (an iteration over a set, or an evaluation no site numbers).
+    /// can (an evaluation no site numbers).
     pub at: &'r MadeAt,
     /// The call's arguments, in the definition's parameter order.
     pub arguments: &'r [MadeArgument],
@@ -91,8 +91,8 @@ pub struct OpenRequest<'r> {
     /// The member read of it.
     pub member: &'r str,
     /// Where the read opens the value: the chain of sites and iteration
-    /// indices from the unit's tree to the read, then the read's number
-    /// among the member reads of its tree, or why no chain can.
+    /// links from the unit's tree to the read, then the read's number among
+    /// the member reads of its tree, or why no chain can.
     pub at: &'r MadeAt,
 }
 

@@ -48,8 +48,11 @@
 //! probe's first answer on each snapshot (`edited_trials`, catalogue C14),
 //! comparing final answers only: an intermediate answer is recorded, never
 //! compared, and must come before the request's final or pending answer at
-//! its path (contract 9), and together reach every shape the census names, so
-//! the run is not vacuous.
+//! its path (contract 9), and the reads check after the last event (leaf υ:
+//! `Core::reads` at each answer check 1 compares equals the reference's
+//! record of what its node read, where it ran no trial, and starts with it
+//! where it did, and `Core::readers` is the inverse of `Core::reads`), and
+//! together reach every shape the census names, so the run is not vacuous.
 //! REIFY_EVAL_CORE_SEQUENCES=N widens the run to seeds 1..=N outside the
 //! gate (PRD 5.5), and the widened run reports, on one line, its seeds, how
 //! many sequences ran and how many host events they held, the counts the

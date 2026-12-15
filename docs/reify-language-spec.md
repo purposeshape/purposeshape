@@ -2147,7 +2147,7 @@ When a sub-entity is instantiated within a parent body, its braces are a special
 | `let` without `auto` | A member of the sub's instance, read only by members in the same braces. A name that repeats a member of the sub's definition is a compile error |
 | `connect` | Connect the instance's ports |
 | `where` guards | A guard on the members inside the block |
-| `minimize` / `maximize` | Recorded as objectives of the instance. What they do is the solve design's (§10.5–10.8) |
+| `minimize` / `maximize` | Recorded as objectives of the instance. What they do is the objectives design's (task #11678; §10.5–10.8) |
 
 **Not permitted** (each is a compile error):
 - `let x : T = auto`: write the `let` in the parent and pass it in.
@@ -2599,7 +2599,7 @@ Default resolution strategy:
 3. Resolve `auto` parameters in parent scopes using parent's objectives.
 4. Continue upward to root.
 
-That nesting is the meaning, not an approximation. Implementation should detect coupling and surface diagnostics.
+That nesting is the meaning, not an approximation. Where two solves each need the other's answer before either can try anything, the two are a loop. Each answers "cycle", the same whichever is asked for first, and the report names the solves and the reads that close the loop, and says how to decide both in one place. An engine may answer values instead only where exactly one set of values fits, a set fitting when each solve's answer is what its own trials give with the others' held (`docs/evaluation-core-contract.md`, sections 6 and 8).
 
 ### 10.7 Default Objectives
 

@@ -448,7 +448,7 @@ fn require_default<'a>(template: &'a TopologyTemplate, member: &str) -> &'a Comp
 ///
 ///   element_order    = ElementOrder.P1
 ///   mesh_size        = none
-///   max_iter         = 1000
+///   max_iter         = 20000
 ///   cg_tolerance     = 0.000001
 ///   threads          = none
 ///   force_tet        = false   (PRD hex-wedge-meshing.md task #9, §"Two opposing
@@ -502,14 +502,14 @@ fn elastic_options_param_defaults_match_spec() {
         mesh_size_default.result_type
     );
 
-    // max_iter = 1000
+    // max_iter = 20000
     let max_iter_default = require_default(template, "max_iter");
     match &max_iter_default.kind {
         CompiledExprKind::Literal(Value::Int(v)) => {
-            assert_eq!(*v, 1000, "max_iter default should be 1000, got: {}", v)
+            assert_eq!(*v, 20000, "max_iter default should be 20000, got: {}", v)
         }
         other => panic!(
-            "max_iter default should be Literal(Value::Int(1000)), got: {:?}",
+            "max_iter default should be Literal(Value::Int(20000)), got: {:?}",
             other
         ),
     }

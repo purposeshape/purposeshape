@@ -1062,6 +1062,10 @@ mod tests {
                 .cloned()
                 .unwrap_or_else(|| panic!("no canned vertex_point response for {handle:?}"))
         }
+
+        fn reset(&mut self) {}
+
+        reify_ir::no_kernel_capabilities!();
     }
 
     /// `KernelProjector` wraps a `&dyn GeometryKernel` and satisfies the

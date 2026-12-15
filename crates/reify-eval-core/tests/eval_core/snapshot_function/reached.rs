@@ -135,10 +135,17 @@ pub enum Count {
     TickFromAnInheritingSource,
     /// Intermediate answers told (contract 9), recorded and never judged.
     IntermediateTold,
+    /// Answers told whose `Core::reads` P9 compared with the reference's
+    /// record of what their node read, which listed a read.
+    ReadsCompared,
+    /// Snapshots the host held at a session's end on which P9 checked
+    /// `Core::readers` as the inverse of `Core::reads`, some read among
+    /// them naming a path.
+    ReadersChecked,
 }
 
 impl Count {
-    pub const ALL: [Count; 43] = [
+    pub const ALL: [Count; 45] = [
         Count::Sessions,
         Count::Moves,
         Count::AnswersCompared,
@@ -182,6 +189,8 @@ impl Count {
         Count::SolveJoinedAtFailedRecords,
         Count::IntermediateTold,
         Count::TickFromAnInheritingSource,
+        Count::ReadsCompared,
+        Count::ReadersChecked,
     ];
 }
 
@@ -248,6 +257,8 @@ impl fmt::Display for Count {
             Count::SolveJoinedAtFailedRecords => "a solve joined at records none of which applied",
             Count::IntermediateTold => "an intermediate answer told",
             Count::TickFromAnInheritingSource => "for R4, a tick whose source itself inherited",
+            Count::ReadsCompared => "for P9, an answer's reads compared",
+            Count::ReadersChecked => "for P9, readers checked as the inverse of reads",
         })
     }
 }
@@ -575,7 +586,12 @@ impl Census {
                     request,
                     path,
                     seen,
-                } => counting.answered(*request, path, seen),
+                    reads,
+                } => {
+                    counting.answered(*request, path, seen);
+                    let compared = reads.as_ref().is_some_and(|reads| !reads.is_empty());
+                    counting.reached.add_if(Count::ReadsCompared, compared);
+                }
                 Told::Ended { request, .. } => counting.ended_by_core(at, *request),
                 Told::Shown { .. } => counting.reached.add_if(Count::IntermediateTold, true),
             }

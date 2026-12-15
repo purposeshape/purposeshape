@@ -100,8 +100,8 @@ inventory::collect!(KernelRegistration);
 ///   `tracing::warn!` diagnostic before returning this variant; consumers do
 ///   NOT need to surface a duplicate diagnostic.
 /// - [`KernelAttributeOutcome::FellThrough`] — the kernel does not advertise
-///   a `KernelAttributeHook` at all (the trait default for
-///   [`GeometryKernel::attribute_hook`] returned `None`). This is reserved for
+///   a `KernelAttributeHook` at all ([`GeometryKernel::attribute_hook`]
+///   returned `None`). This is reserved for
 ///   the engine-side dispatcher; `KernelAttributeHook::propagate_attributes`
 ///   itself never returns `FellThrough` (its caller knows the hook ran). The
 ///   dispatcher emits a `tracing::debug!` diagnostic before returning this
@@ -134,9 +134,10 @@ pub enum KernelAttributeOutcome {
 /// copy parent attributes onto result face handles after a Boolean op.
 ///
 /// Kernels that have NO such correspondence (Fidget's SDF reps, OpenVDB's
-/// voxel reps) deliberately do **not** implement this trait; they inherit
-/// the [`GeometryKernel::attribute_hook`] default of `None`, and the
-/// engine-side dispatcher [`propagate_via_kernel_attribute_hook`] in
+/// voxel reps) deliberately do **not** implement this trait; their
+/// [`GeometryKernel::attribute_hook`] answers `None` through
+/// `no_kernel_capabilities!`, and the engine-side dispatcher
+/// [`propagate_via_kernel_attribute_hook`] in
 /// `reify-eval` returns [`KernelAttributeOutcome::FellThrough`] for them so
 /// selectors over those reps fall through to computed selectors.
 ///
@@ -521,8 +522,18 @@ pub fn has_capability<K: GeometryKernel + ?Sized>(
     }
 }
 
-/// Trait for geometry kernels. Lives in reify-types for dependency inversion —
-/// implemented in reify-kernel-occt, consumed by reify-eval via reify-geometry.
+/// Trait for geometry kernels. Lives in reify-ir for dependency inversion —
+/// implemented by the kernel crates, consumed by reify-eval via reify-geometry.
+///
+/// The five core methods (`execute`, `query`, `export`, `tessellate`,
+/// `reset`) and the thirteen capability accessors have no default, so a
+/// kernel that omits one does not compile. A kernel answers the accessors it
+/// does not serve with
+/// [`no_kernel_capabilities!`](crate::no_kernel_capabilities!); a delegating
+/// wrapper forwards them all with
+/// [`forward_kernel_capabilities!`](crate::forward_kernel_capabilities!)
+/// (INV-GEO-5). The flat capability methods keep their defaults until
+/// kernel-interface ε₃–ε₅ remove them.
 pub trait GeometryKernel: Send + Sync {
     /// Execute a geometry operation, returning a handle to the result.
     fn execute(&mut self, op: &GeometryOp) -> Result<GeometryHandle, GeometryError>;
@@ -577,31 +588,18 @@ pub trait GeometryKernel: Send + Sync {
     /// long-lived kernel reused across GUI whole-file reloads does not
     /// accumulate the prior design's native geometry unbounded (task 5212).
     ///
-    /// The **default** is a no-op, so mocks, stubs and every adapter that is
-    /// not on the reload path stay compiling unchanged. Mirrors the
-    /// default-forwarding convention of
-    /// [`execute_with_history`](GeometryKernel::execute_with_history) and
-    /// [`query_many`](GeometryKernel::query_many).
-    ///
-    /// Only the OCCT handle overrides it today — whose `OcctKernel` owns a
-    /// growing `HashMap<u64, UniquePtr<OcctShape>>` of native B-rep shapes —
-    /// routing an eviction over its actor channel. That is scope, not a claim
-    /// that the other adapters are already bounded: OCCT is the only kernel
-    /// the GUI's reload path can reach, because `Engine::with_registered_kernel`
-    /// (the production boot constructor) instantiates the single lex-min
-    /// BRep-capable registration. The Manifold, OpenVDB and Fidget adapters
-    /// each keep their own monotonic per-handle table that nothing clears
-    /// (`ManifoldKernel::shapes`/`sub_shapes`, `OpenVdbKernel::handles` —
-    /// native `cxx::UniquePtr` grids — and `FidgetKernel::trees`), so each
-    /// needs its own override before it may join a reload path; wiring one in
-    /// without that override reintroduces exactly the leak this method exists
-    /// to close. A delegating wrapper must forward instead of inheriting the
-    /// default (see `reify_geometry::SingleKernelHolder::reset`).
+    /// Required: every kernel states its own reset. A kernel with per-handle
+    /// tables clears every one and keeps its id counter, so a pre-reset handle
+    /// is refused, never reused
+    /// (`reify_test_support::kernel_assertions::reset::assert_reset_frees_every_handle`).
+    /// A kernel that holds no state writes `fn reset(&mut self) {}`, and a
+    /// delegating wrapper forwards it to the field it forwards its core
+    /// methods to.
     ///
     /// Callers must invoke this exactly once per whole-file reload (see
     /// `reify_eval::Engine::reset_geometry_for_reload`), never on a parameter
     /// (slider) edit — a reset on every tick would needlessly wipe warm shapes.
-    fn reset(&mut self) {}
+    fn reset(&mut self);
 
     /// Free the one shape `handle` names. `Ok(())` reclaims the native memory
     /// only that shape holds; structure it shares with other resident shapes
@@ -672,7 +670,7 @@ pub trait GeometryKernel: Send + Sync {
     ///
     /// **STL tessellation tolerance** is currently kernel-chosen until task δ
     /// wires `STLOutput.resolution` into the export call.  OCCT uses its own
-    /// `DEFAULT_STL_TESSELLATION_TOLERANCE` (0.1 linear deflection); Manifold
+    /// `DEFAULT_STL_TESSELLATION_TOLERANCE`; Manifold
     /// passes `0.0` (tolerance is ignored — manifold meshes are exact).
     /// Callers must not rely on a specific tessellation tolerance for STL output
     /// until task δ lands the demanded-tolerance plumbing.
@@ -898,9 +896,8 @@ pub trait GeometryKernel: Send + Sync {
     /// meshes (Fidget's implicit SDF representations, OpenVDB's voxel grids,
     /// OCCT's B-rep topology, mocks, stubs) inherit this default unchanged, and
     /// the `Err(OperationFailed)` return is the observable contract for that
-    /// absence.  The pattern is exactly analogous to [`attribute_hook`]'s
-    /// `None` default: the absence of an override IS
-    /// the "not supported" contract — no per-kernel opt-out code is needed.
+    /// absence: the absence of an override IS the "not supported" contract —
+    /// no per-kernel opt-out code is needed.
     ///
     /// `ManifoldKernel` is the only current override; it accepts closed
     /// orientable triangle meshes and stores them as `Manifold` values (see
@@ -944,9 +941,8 @@ pub trait GeometryKernel: Send + Sync {
     ///
     /// Following the established pattern at
     /// [`GeometryKernel::execute_with_history`] (default
-    /// `AttributeHistory::None`) and [`GeometryKernel::attribute_hook`] (default
-    /// `None`), this default allows all existing kernels to continue compiling
-    /// without per-impl changes.
+    /// `AttributeHistory::None`), this default allows all existing kernels to
+    /// continue compiling without per-impl changes.
     ///
     /// [`WeldednessReport`]: crate::geometry::WeldednessReport
     /// [`ValidatedMesh`]: crate::geometry::ValidatedMesh
@@ -1050,28 +1046,17 @@ pub trait GeometryKernel: Send + Sync {
     /// kernels with native parent→child correspondence (e.g. Manifold's
     /// `MeshGL` merge vectors + per-triangle `faceID` / `originalID`).
     ///
-    /// Returns `None` by default — kernels without a native attribute-tracking
-    /// channel (Fidget's SDF reps, OpenVDB's voxel reps, mocks, stubs) inherit
-    /// this default and selectors over their reps fall through to computed
-    /// selectors via [`KernelAttributeOutcome::FellThrough`] in the engine-side
-    /// dispatcher (`reify-eval::propagate_via_kernel_attribute_hook`).
+    /// A kernel without a native attribute-tracking channel (Fidget's SDF
+    /// reps, OpenVDB's voxel reps, mocks, stubs) answers `None` through
+    /// [`no_kernel_capabilities!`](crate::no_kernel_capabilities!), and
+    /// selectors over its reps fall through to computed selectors via
+    /// [`KernelAttributeOutcome::FellThrough`] in the engine-side dispatcher
+    /// (`reify-eval::propagate_via_kernel_attribute_hook`), per
+    /// `docs/prds/v0_2/persistent-naming-v2.md` line 70.
     ///
-    /// Per `docs/prds/v0_2/persistent-naming-v2.md` line 70, this default is
-    /// the **structural enforcement** of "Fidget/OpenVDB don't implement the
-    /// trait — selectors fall through to computed selectors": no per-kernel
-    /// opt-out code is needed in fidget/openvdb because the absence of an
-    /// override IS the fall-through contract.
-    ///
-    /// Manifold's adapter (`reify-kernel-manifold`) overrides this to return
-    /// `Some(self)`, providing the first concrete impl of
-    /// [`KernelAttributeHook`].
-    ///
-    /// This is intentionally additive (rather than required), following the
-    /// established pattern at [`GeometryKernel::execute_with_history`]
-    /// (default `AttributeHistory::None`).
-    fn attribute_hook(&self) -> Option<&dyn KernelAttributeHook> {
-        None
-    }
+    /// Manifold's adapter (`reify-kernel-manifold`) returns `Some(self)`, the
+    /// first concrete impl of [`KernelAttributeHook`].
+    fn attribute_hook(&self) -> Option<&dyn KernelAttributeHook>;
 
     /// Returns the sampled max facet-chord deviation (SI metres) of `mesh` from
     /// the exact representation of `handle`, or `None` for kernels without an
@@ -1355,64 +1340,218 @@ pub trait GeometryKernel: Send + Sync {
     }
 
     /// This kernel's [`TopologyExtraction`], or `None` when it does not serve it.
-    fn topology_extraction(&mut self) -> Option<&mut dyn TopologyExtraction> {
-        None
-    }
+    fn topology_extraction(&mut self) -> Option<&mut dyn TopologyExtraction>;
 
     /// This kernel's [`MultiBody`], or `None` when it does not serve it.
-    fn multi_body(&mut self) -> Option<&mut dyn MultiBody> {
-        None
-    }
+    fn multi_body(&mut self) -> Option<&mut dyn MultiBody>;
 
     /// This kernel's [`OpHistory`], or `None` when it does not serve it.
-    fn op_history(&mut self) -> Option<&mut dyn OpHistory> {
-        None
-    }
+    fn op_history(&mut self) -> Option<&mut dyn OpHistory>;
 
     /// This kernel's [`MeshIngest`], or `None` when it does not serve it.
-    fn mesh_ingest(&mut self) -> Option<&mut dyn MeshIngest> {
-        None
-    }
+    fn mesh_ingest(&mut self) -> Option<&mut dyn MeshIngest>;
 
     /// This kernel's [`Voxelization`], or `None` when it does not serve it.
-    fn voxelization(&mut self) -> Option<&mut dyn Voxelization> {
-        None
-    }
+    fn voxelization(&mut self) -> Option<&mut dyn Voxelization>;
 
     /// This kernel's [`ShapeRelease`], or `None` when it does not serve it.
-    fn shape_release(&mut self) -> Option<&mut dyn ShapeRelease> {
-        None
-    }
+    fn shape_release(&mut self) -> Option<&mut dyn ShapeRelease>;
 
     /// This kernel's [`VoxelSurfacing`], or `None` when it does not serve it.
-    fn voxel_surfacing(&self) -> Option<&dyn VoxelSurfacing> {
-        None
-    }
+    fn voxel_surfacing(&self) -> Option<&dyn VoxelSurfacing>;
 
     /// This kernel's [`VolumeMeshing`], or `None` when it does not serve it.
-    fn volume_meshing(&self) -> Option<&dyn VolumeMeshing> {
-        None
-    }
+    fn volume_meshing(&self) -> Option<&dyn VolumeMeshing>;
 
     /// This kernel's [`BRepProbe`], or `None` when it does not serve it.
-    fn brep_probe(&self) -> Option<&dyn BRepProbe> {
-        None
-    }
+    fn brep_probe(&self) -> Option<&dyn BRepProbe>;
 
     /// This kernel's [`BatchQuery`], or `None` when it does not serve it.
-    fn batch_query(&self) -> Option<&dyn BatchQuery> {
-        None
-    }
+    fn batch_query(&self) -> Option<&dyn BatchQuery>;
 
     /// This kernel's [`OptionedExport`], or `None` when it does not serve it.
-    fn optioned_export(&self) -> Option<&dyn OptionedExport> {
-        None
-    }
+    fn optioned_export(&self) -> Option<&dyn OptionedExport>;
 
     /// This kernel's [`TopologyTessellation`], or `None` when it does not serve it.
-    fn topology_tessellation(&self) -> Option<&dyn TopologyTessellation> {
-        None
-    }
+    fn topology_tessellation(&self) -> Option<&dyn TopologyTessellation>;
+}
+
+/// Every [`GeometryKernel`] capability accessor of a delegating kernel,
+/// each forwarding to the same accessor of the field `$field`, which the
+/// kernel's core methods also forward to: `self.$field.<accessor>()`.
+///
+/// The field may hold its kernel by value, in a `Box<K>`, or as a
+/// `Box<dyn GeometryKernel>`; a tuple index names a tuple field. `reset` is
+/// a core method, so the wrapper forwards it by hand.
+///
+/// `reify_geometry::SingleKernelHolder`, whose kernel field is an `Option`,
+/// forwards each accessor by hand instead (`self.kernel.as_deref_mut()?`).
+#[macro_export]
+macro_rules! forward_kernel_capabilities {
+    ($field:tt) => {
+        fn topology_extraction(
+            &mut self,
+        ) -> ::core::option::Option<&mut dyn $crate::TopologyExtraction> {
+            use $crate::GeometryKernel as _;
+            self.$field.topology_extraction()
+        }
+        fn multi_body(&mut self) -> ::core::option::Option<&mut dyn $crate::MultiBody> {
+            use $crate::GeometryKernel as _;
+            self.$field.multi_body()
+        }
+        fn op_history(&mut self) -> ::core::option::Option<&mut dyn $crate::OpHistory> {
+            use $crate::GeometryKernel as _;
+            self.$field.op_history()
+        }
+        fn mesh_ingest(&mut self) -> ::core::option::Option<&mut dyn $crate::MeshIngest> {
+            use $crate::GeometryKernel as _;
+            self.$field.mesh_ingest()
+        }
+        fn voxelization(&mut self) -> ::core::option::Option<&mut dyn $crate::Voxelization> {
+            use $crate::GeometryKernel as _;
+            self.$field.voxelization()
+        }
+        fn shape_release(&mut self) -> ::core::option::Option<&mut dyn $crate::ShapeRelease> {
+            use $crate::GeometryKernel as _;
+            self.$field.shape_release()
+        }
+        fn voxel_surfacing(&self) -> ::core::option::Option<&dyn $crate::VoxelSurfacing> {
+            use $crate::GeometryKernel as _;
+            self.$field.voxel_surfacing()
+        }
+        fn volume_meshing(&self) -> ::core::option::Option<&dyn $crate::VolumeMeshing> {
+            use $crate::GeometryKernel as _;
+            self.$field.volume_meshing()
+        }
+        fn brep_probe(&self) -> ::core::option::Option<&dyn $crate::BRepProbe> {
+            use $crate::GeometryKernel as _;
+            self.$field.brep_probe()
+        }
+        fn batch_query(&self) -> ::core::option::Option<&dyn $crate::BatchQuery> {
+            use $crate::GeometryKernel as _;
+            self.$field.batch_query()
+        }
+        fn optioned_export(&self) -> ::core::option::Option<&dyn $crate::OptionedExport> {
+            use $crate::GeometryKernel as _;
+            self.$field.optioned_export()
+        }
+        fn topology_tessellation(
+            &self,
+        ) -> ::core::option::Option<&dyn $crate::TopologyTessellation> {
+            use $crate::GeometryKernel as _;
+            self.$field.topology_tessellation()
+        }
+        fn attribute_hook(&self) -> ::core::option::Option<&dyn $crate::KernelAttributeHook> {
+            use $crate::GeometryKernel as _;
+            self.$field.attribute_hook()
+        }
+    };
+}
+
+/// [`GeometryKernel`] capability accessors that answer `None`. With no
+/// arguments it writes all of them, for a kernel that serves no capability.
+/// With a list it writes exactly the named accessors, for a kernel that
+/// writes its `Some` accessors by hand; an unknown name does not compile.
+///
+/// A delegating kernel forwards its accessors instead
+/// ([`forward_kernel_capabilities!`](crate::forward_kernel_capabilities!)).
+#[macro_export]
+macro_rules! no_kernel_capabilities {
+    () => {
+        $crate::no_kernel_capabilities!(
+            topology_extraction,
+            multi_body,
+            op_history,
+            mesh_ingest,
+            voxelization,
+            shape_release,
+            voxel_surfacing,
+            volume_meshing,
+            brep_probe,
+            batch_query,
+            optioned_export,
+            topology_tessellation,
+            attribute_hook
+        );
+    };
+    ($($accessor:ident),+ $(,)?) => {
+        $($crate::__no_kernel_capability!($accessor);)+
+    };
+}
+
+/// One `None` capability accessor of [`no_kernel_capabilities!`], by name.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __no_kernel_capability {
+    (topology_extraction) => {
+        fn topology_extraction(
+            &mut self,
+        ) -> ::core::option::Option<&mut dyn $crate::TopologyExtraction> {
+            ::core::option::Option::None
+        }
+    };
+    (multi_body) => {
+        fn multi_body(&mut self) -> ::core::option::Option<&mut dyn $crate::MultiBody> {
+            ::core::option::Option::None
+        }
+    };
+    (op_history) => {
+        fn op_history(&mut self) -> ::core::option::Option<&mut dyn $crate::OpHistory> {
+            ::core::option::Option::None
+        }
+    };
+    (mesh_ingest) => {
+        fn mesh_ingest(&mut self) -> ::core::option::Option<&mut dyn $crate::MeshIngest> {
+            ::core::option::Option::None
+        }
+    };
+    (voxelization) => {
+        fn voxelization(&mut self) -> ::core::option::Option<&mut dyn $crate::Voxelization> {
+            ::core::option::Option::None
+        }
+    };
+    (shape_release) => {
+        fn shape_release(&mut self) -> ::core::option::Option<&mut dyn $crate::ShapeRelease> {
+            ::core::option::Option::None
+        }
+    };
+    (voxel_surfacing) => {
+        fn voxel_surfacing(&self) -> ::core::option::Option<&dyn $crate::VoxelSurfacing> {
+            ::core::option::Option::None
+        }
+    };
+    (volume_meshing) => {
+        fn volume_meshing(&self) -> ::core::option::Option<&dyn $crate::VolumeMeshing> {
+            ::core::option::Option::None
+        }
+    };
+    (brep_probe) => {
+        fn brep_probe(&self) -> ::core::option::Option<&dyn $crate::BRepProbe> {
+            ::core::option::Option::None
+        }
+    };
+    (batch_query) => {
+        fn batch_query(&self) -> ::core::option::Option<&dyn $crate::BatchQuery> {
+            ::core::option::Option::None
+        }
+    };
+    (optioned_export) => {
+        fn optioned_export(&self) -> ::core::option::Option<&dyn $crate::OptionedExport> {
+            ::core::option::Option::None
+        }
+    };
+    (topology_tessellation) => {
+        fn topology_tessellation(
+            &self,
+        ) -> ::core::option::Option<&dyn $crate::TopologyTessellation> {
+            ::core::option::Option::None
+        }
+    };
+    (attribute_hook) => {
+        fn attribute_hook(&self) -> ::core::option::Option<&dyn $crate::KernelAttributeHook> {
+            ::core::option::Option::None
+        }
+    };
 }
 
 /// Debug-build invariant check for kernel implementors that override

@@ -458,12 +458,12 @@ fn registry_result_type_is_total_over_every_name_registry_owns() {
 
 /// **Relation rows are declined by the compiler seam.**
 ///
-/// expr.rs reaches the registry arm only after the relation, datum-constructor
-/// and geometry-query arms have declined, and the seam does not look at argc.
-/// If it answered for a relation name it would claim calls those arity-gated
-/// arms deliberately decline — `offset(x)` at argc 1 would type as
-/// `Relation` instead of reaching the first-arg fallback. Relation typing
-/// stays in relation_signatures until S9 λ #8741 rewires it onto the rows.
+/// expr.rs reaches the registry arm only after the strict relation,
+/// datum-constructor and geometry-query arms have declined, and the seam does
+/// not look at argc. relation_signatures types the Relation rows and polices
+/// their operands, so the seam declines them: `offset(x)` at argc 1 passes it
+/// by and reaches relation_signatures' mis-arity relation arm, just before the
+/// first-arg fallback.
 #[test]
 fn relation_rows_are_not_typed_through_the_registry_seam() {
     use reify_compiler::__registry_owns_for_test as registry_owns;
@@ -496,9 +496,8 @@ fn relation_rows_are_not_typed_through_the_registry_seam() {
     assert_eq!(
         registry_result_type("offset", &[Type::Plane]),
         None,
-        "`offset(plane)` at argc 1 must keep reaching expr.rs's first-arg \
-         fallback, as before the relation rows existed; relation typing stays \
-         in relation_signatures until S9 λ #8741"
+        "`offset(plane)` at argc 1 must pass the registry seam by and reach \
+         relation_signatures' mis-arity relation arm, which types and polices it"
     );
 }
 

@@ -1,8 +1,9 @@
 [Unit]
-Description=Reify warm-lane GC sweep: reclaim divergent FREE lanes and orphan worktrees
+Description=Reify warm-lane GC sweep: reap stale reseed trash; emergency disk-pressure reclaim
 Documentation=file:///home/leo/src/reify/docs/prds/warm-lane-pool-space-safety.md
 # Oneshot periodic GC backstop driven by reify-warm-lane-gc.timer.
-# Invokes warm-lane-gc-sweep.sh which calls warm-lane-gc.sh reclaim --mount <dir>.
+# Invokes warm-lane-gc-sweep.sh, which reaps stale reseed trash and invokes
+# warm-lane-gc.sh reclaim only below the emergency floor.
 # Fail-open: if the warm-lane mount does not exist, the sweep wrapper exits 0 silently.
 # ExecStart is bare here (no --mount flag); the installer pins the host-specific path
 # via sed, mirroring the reify-warm-lane.service ExecStart hardening (#4720).
@@ -22,6 +23,10 @@ Type=oneshot
 # reclaimed regardless of backing-task status), and its --status-cmd flag and
 # oracle reads were removed.
 Environment=REIFY_LANE_LEAK_STATUS_CMD=/home/leo/src/reify/scripts/lane-task-status.sh
+# The timer arm keeps only the stale-trash reaper and the emergency --disk-pressure
+# floor; routine Pass-1 reclaim is the orchestrator arm's (task 9611). Environment=,
+# not a flag, because install-warm-lane-units.sh rewrites ExecStart.
+Environment=REIFY_WARM_LANE_GC_SWEEP_MODE=trash-and-emergency
 # ExecStart uses the stable main-checkout absolute path — host convention matching
 # reify-warm-lane.service.  The installed copy will have --mount <worktrees_base>
 # pinned by install-warm-lane-units.sh.

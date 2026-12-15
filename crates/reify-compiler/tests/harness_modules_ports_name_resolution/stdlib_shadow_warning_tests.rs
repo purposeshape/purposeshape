@@ -264,7 +264,7 @@ fn compile_beside_a(a_source: &str) -> reify_compiler::program::CompiledProgram 
     compile_program(
         &dir.join("main.ri"),
         ENTRY_USING_COLOR,
-        &ModuleResolver::new(dir, dir.join("stdlib")),
+        &ModuleResolver::new(dir),
         &CfgSet::default(),
         &MockConstraintChecker::new().with_default(Satisfaction::Indeterminate),
     )

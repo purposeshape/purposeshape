@@ -3520,8 +3520,8 @@ mod tests {
             r.operations.iter().any(|op| {
                 matches!(
                     op,
-                    crate::CompiledGeometryOp::Sweep {
-                        kind: crate::SweepKind::ExtrudeSymmetric,
+                    CompiledGeometryOp::Sweep {
+                        kind: SweepKind::ExtrudeSymmetric,
                         ..
                     }
                 )
@@ -3552,8 +3552,8 @@ mod tests {
             r.operations.iter().any(|op| {
                 matches!(
                     op,
-                    crate::CompiledGeometryOp::Sweep {
-                        kind: crate::SweepKind::ExtrudeSymmetric,
+                    CompiledGeometryOp::Sweep {
+                        kind: SweepKind::ExtrudeSymmetric,
                         ..
                     }
                 )
@@ -3584,8 +3584,8 @@ mod tests {
             r.operations.iter().any(|op| {
                 matches!(
                     op,
-                    crate::CompiledGeometryOp::Sweep {
-                        kind: crate::SweepKind::SweepGuided,
+                    CompiledGeometryOp::Sweep {
+                        kind: SweepKind::SweepGuided,
                         ..
                     }
                 )
@@ -3618,8 +3618,8 @@ mod tests {
             r.operations.iter().any(|op| {
                 matches!(
                     op,
-                    crate::CompiledGeometryOp::Sweep {
-                        kind: crate::SweepKind::SweepGuided,
+                    CompiledGeometryOp::Sweep {
+                        kind: SweepKind::SweepGuided,
                         ..
                     }
                 )
@@ -3703,8 +3703,8 @@ mod tests {
             r.operations.iter().any(|op| {
                 matches!(
                     op,
-                    crate::CompiledGeometryOp::Sweep {
-                        kind: crate::SweepKind::SweepGuided,
+                    CompiledGeometryOp::Sweep {
+                        kind: SweepKind::SweepGuided,
                         ..
                     }
                 )
@@ -3747,8 +3747,8 @@ mod tests {
         assert!(
             matches!(
                 op,
-                crate::CompiledGeometryOp::Sweep {
-                    kind: crate::SweepKind::ExtrudeSymmetric,
+                CompiledGeometryOp::Sweep {
+                    kind: SweepKind::ExtrudeSymmetric,
                     ..
                 }
             ),
@@ -3777,8 +3777,8 @@ mod tests {
             r.operations.iter().any(|op| {
                 matches!(
                     op,
-                    crate::CompiledGeometryOp::Sweep {
-                        kind: crate::SweepKind::LoftGuided,
+                    CompiledGeometryOp::Sweep {
+                        kind: SweepKind::LoftGuided,
                         ..
                     }
                 )
@@ -3820,8 +3820,8 @@ mod tests {
             .find(|op| {
                 matches!(
                     op,
-                    crate::CompiledGeometryOp::Sweep {
-                        kind: crate::SweepKind::LoftGuided,
+                    CompiledGeometryOp::Sweep {
+                        kind: SweepKind::LoftGuided,
                         ..
                     }
                 )
@@ -3829,7 +3829,7 @@ mod tests {
         let op = op.expect("expected Sweep(LoftGuided) op");
         // profiles slice should contain 3 GeomRef entries: 2 profiles + 1 guide.
         match op {
-            crate::CompiledGeometryOp::Sweep { profiles, args, .. } => {
+            CompiledGeometryOp::Sweep { profiles, args, .. } => {
                 assert_eq!(
                     profiles.len(),
                     3,
@@ -3878,15 +3878,15 @@ mod tests {
             .find(|op| {
                 matches!(
                     op,
-                    crate::CompiledGeometryOp::Sweep {
-                        kind: crate::SweepKind::LoftGuided,
+                    CompiledGeometryOp::Sweep {
+                        kind: SweepKind::LoftGuided,
                         ..
                     }
                 )
             });
         let op = op.expect("expected Sweep(LoftGuided) op");
         match op {
-            crate::CompiledGeometryOp::Sweep { profiles, args, .. } => {
+            CompiledGeometryOp::Sweep { profiles, args, .. } => {
                 assert_eq!(
                     profiles.len(),
                     4,
@@ -3926,8 +3926,8 @@ mod tests {
             r.operations.iter().any(|op| {
                 matches!(
                     op,
-                    crate::CompiledGeometryOp::Sweep {
-                        kind: crate::SweepKind::LoftGuided,
+                    CompiledGeometryOp::Sweep {
+                        kind: SweepKind::LoftGuided,
                         ..
                     }
                 )
