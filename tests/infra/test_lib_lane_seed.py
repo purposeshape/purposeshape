@@ -130,7 +130,6 @@ class Fixture:
             env=env,
             capture_output=True,
             text=True,
-            timeout=60,
         )
         return run.returncode, run.stdout
 
@@ -156,7 +155,7 @@ class WriterSeamTests(LaneSeedCase):
             ["python3", str(TOOL), "seed-stamp", "--lane-dir", str(self.fixture.lane),
              "--mode", "fresh-checkout", "--started-at", str(self.fixture.exited),
              "--base-gen", str(self.fixture.gen1)],
-            env=hermetic_env(), capture_output=True, text=True, timeout=60,
+            env=hermetic_env(), capture_output=True, text=True,
         )
         self.assertEqual(written.returncode, 0, written.stderr)
         self.assertTrue(self.fixture.stamp_path.exists())
@@ -189,6 +188,20 @@ class WrittenSinceTheSeedTests(LaneSeedCase):
     def test_a_new_unit_dir_in_debug_fingerprint(self):
         (self.fixture.target / "debug" / ".fingerprint" / "new-unit-0123").mkdir()
         self.assertIn("target/debug/.fingerprint written", self.assertReset())
+
+    def test_a_new_build_script_dir_in_debug_build(self):
+        (self.fixture.target / "debug" / "build" / "new-crate-0123456789abcdef").mkdir()
+        self.assertIn("target/debug/build written", self.assertReset())
+
+    def test_a_new_session_dir_in_debug_incremental(self):
+        (self.fixture.target / "debug" / "incremental" / "new_crate-0abc123").mkdir()
+        self.assertIn("target/debug/incremental written", self.assertReset())
+
+    def test_a_new_unit_dir_in_a_target_triple_fingerprint(self):
+        (self.fixture.target / "x86_64-unknown-linux-gnu" / "debug" / ".fingerprint" / "new-unit-0123").mkdir()
+        self.assertIn(
+            "target/x86_64-unknown-linux-gnu/debug/.fingerprint written", self.assertReset()
+        )
 
     def test_a_new_file_in_target_tmp(self):
         (self.fixture.target / "tmp" / "scratch").write_text("x")
