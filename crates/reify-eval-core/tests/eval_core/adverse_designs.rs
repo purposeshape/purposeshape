@@ -19,5 +19,6 @@ mod beside_a_wait;
 mod bookkeeping;
 mod branch_left;
 mod costly_waits;
+mod from_review;
 mod kinds;
 mod nothing_costly;
