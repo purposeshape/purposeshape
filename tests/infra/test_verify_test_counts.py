@@ -15,6 +15,12 @@ when the two agree. Pinned here, in process and through verify.py:
   cannot count is an Unknown naming why, never an exception; and
   verify_events_lib.first_run, the run fold the run_all reader shares with
   the verify ledger;
+- whole runs of `python3 -I -B scripts/verify.py` in the shared clone, on
+  executor_harness's stub farm, whose stubs plant each step's own counts
+  record: what the attestation holds after a green run, an honestly short
+  one, a run a failure stopped, a run with an uncountable pass, a nested
+  run, an empty plan and a run dark-factory asked nothing of; and that
+  DF_VERIFY_TEST_COUNTS never reaches a step.
 
 run_all.sh discovers `test_*.sh` only; the gate runs this file through its
 thin wrapper tests/infra/test_verify_test_counts.sh.
@@ -23,6 +29,7 @@ thin wrapper tests/infra/test_verify_test_counts.sh.
 import dataclasses
 import json
 import os
+import shlex
 import sys
 import tempfile
 import unittest
@@ -34,11 +41,32 @@ sys.path.insert(0, str(INFRA_DIR))
 sys.path.insert(0, str(REPO_ROOT / "scripts"))
 
 import verify_events_lib  # noqa: E402
-from executor_harness import ALL_PASS_JUNIT, TWO_FAILURES_JUNIT  # noqa: E402
+from executor_harness import (  # noqa: E402
+    ALL_PASS_JUNIT,
+    NODE_RUNNER,
+    TWO_FAILURES_JUNIT,
+    Scenario,
+    Side,
+    apply_overlay,
+    discard_farm,
+    nextest_reports_per_pass,
+    plant_release_artifacts,
+    run_many_py,
+    stubbed,
+    tool_knob,
+)
+from scope_record_harness import discard_clone, the_clone  # noqa: E402
+from verify_scenarios import write_stub  # noqa: E402
 
 from reify_verify import attestation, testcounts  # noqa: E402
+from reify_verify.gatepaths import RUN_ALL  # noqa: E402
 from reify_verify.attestation import TestCounts  # noqa: E402
 from reify_verify.testcounts import Unknown  # noqa: E402
+
+
+def tearDownModule():
+    discard_clone()
+    discard_farm()
 
 
 class ScratchDir(unittest.TestCase):
@@ -371,6 +399,190 @@ class TestFirstRun(unittest.TestCase):
     def test_without_a_run_start_every_record(self):
         records = [member_finish(9, "test_a.sh"), member_finish(8, "test_b.sh")]
         self.assertEqual(verify_events_lib.first_run(records), records)
+
+
+ATTESTATION = "test-counts.json"
+MERGE_TEST = ("test", "--scope", "all", "--include-infra")
+COUNTED_NAMES = "DF_VERIFY_TEST_COUNTS REIFY_VITEST_TEST_COUNTS"
+PASSES = {"debug": 3, "release": 2, "gui_feature": 1}
+VITEST_MODULES = (vitest_module("shared", "src/a.test.ts", True, 3, 3), vitest_module("shared", "src/b.test.ts", True, 2, 2))
+POOL_MEMBERS = 4
+# The plan's counted steps: the three nextest passes, the run_all pool, the gui vitest run and the
+# static test check (tests/sync_comments_test.sh, one member).
+EVERY_TEST = sum(PASSES.values()) + POOL_MEMBERS + 5 + 1
+# The gui project's `npm ci` and `npm run typecheck` run in the vitest runner's own step, so its env.
+GUI_PROJECT_NPM_CALLS = 2
+WITHHELD = "test-count attestation"
+
+
+def counted_run(*, finished=POOL_MEMBERS, run_all_rc=0, reports=True, stale_report=False, attest=True):
+    """A setup whose stubs plant each counted step's record: per-pass JUnit reports (unless not
+    `reports`), the pool's C2 events in REIFY_RUN_ALL_TIMING_OUT (POOL_MEMBERS discovered, `finished`
+    finished, then exit `run_all_rc`) and one vitest line in REIFY_VITEST_TEST_COUNTS. With
+    `stale_report`, REIFY_VERIFY_CONFIRM_JUNIT already holds a report when the run starts. With
+    `attest`, DF_VERIFY_TEST_COUNTS names ATTESTATION in the inputs."""
+
+    def setup(inputs: Path) -> dict[str, str]:
+        env = dict(nextest_reports_per_pass(PASSES)(inputs)) if reports else {}
+        events = inputs / "run-all-events.jsonl"
+        records = [run_start(4242, POOL_MEMBERS)] + [
+            member_finish(4242, f"test_member_{n}.sh") for n in range(finished)
+        ]
+        events.write_text("".join(json.dumps(record) + "\n" for record in records), encoding="utf-8")
+        run_all = inputs / "run-all"
+        write_stub(
+            run_all,
+            f'[ -z "${{REIFY_RUN_ALL_TIMING_OUT:-}}" ] || cat {shlex.quote(str(events))} >> "$REIFY_RUN_ALL_TIMING_OUT"\n'
+            f"exit {run_all_rc}\n",
+        )
+        counts = inputs / "vitest-counts.jsonl"
+        counts.write_text(json.dumps({"v": 1, "modules": list(VITEST_MODULES)}) + "\n", encoding="utf-8")
+        runner = inputs / "gui-vitest-run"
+        write_stub(
+            runner,
+            f'[ -z "${{REIFY_VITEST_TEST_COUNTS:-}}" ] || cat {shlex.quote(str(counts))} >> "$REIFY_VITEST_TEST_COUNTS"\n',
+        )
+        env[tool_knob(RUN_ALL.path, "EXEC")] = str(run_all)
+        env[tool_knob(NODE_RUNNER, "EXEC")] = str(runner)
+        if stale_report:
+            stale = inputs / "stale-report.xml"
+            stale.write_text(ALL_PASS_JUNIT, encoding="utf-8")
+            env["REIFY_VERIFY_CONFIRM_JUNIT"] = str(stale)
+        if attest:
+            env[attestation.TEST_COUNTS_ENV] = str(inputs / ATTESTATION)
+        return env
+
+    return setup
+
+
+def attest_only(inputs: Path) -> dict[str, str]:
+    return {attestation.TEST_COUNTS_ENV: str(inputs / ATTESTATION)}
+
+
+@dataclasses.dataclass(frozen=True)
+class CountsSeen:
+    """What a run left on disk: the attestation's fields, the stubs' env lines and the tally's scratch dirs."""
+
+    attestation: dict | None
+    stub_env: tuple[str, ...]
+    tally_dirs: tuple[str, ...]
+
+
+def _counts_seen(side: Side) -> CountsSeen:
+    path = side.inputs / ATTESTATION
+    env = side.stub_env.read_text(encoding="utf-8").splitlines() if side.stub_env.exists() else []
+    return CountsSeen(
+        attestation=json.loads(path.read_text(encoding="utf-8")) if path.exists() else None,
+        stub_env=tuple(env),
+        tally_dirs=tuple(sorted(p.name for p in (side.root / "tmp").glob("reify-verify-counts.*"))),
+    )
+
+
+def merge_run(label: str, setup, **env) -> Scenario:
+    return stubbed(label, *MERGE_TEST, DF_VERIFY_ROLE="merge", STUB_ENV_NAMES=COUNTED_NAMES, setup=setup, **env)
+
+
+class TestAttestedRuns(unittest.TestCase):
+    """verify.py writes the attestation only after executing every step, and only when every count is known."""
+
+    SCENARIOS = {
+        "green": merge_run("every step green", counted_run()),
+        "short pool": merge_run("the pool finishes 3 of its 4 members", counted_run(finished=POOL_MEMBERS - 1)),
+        "red pool": merge_run("the pool fails", counted_run(run_all_rc=1)),
+        "no report": merge_run("a pass leaves no report", counted_run(reports=False, stale_report=True)),
+        "not asked": merge_run("dark-factory asks for no attestation", counted_run(attest=False)),
+        "no journal": merge_run("a nested run keeps no journal", counted_run(), REIFY_VERIFY_RUN_ID="1-2-3"),
+        "empty plan": stubbed(
+            "nothing staged", "test", "--scope", "staged", DF_VERIFY_ROLE="task", setup=attest_only
+        ),
+    }
+
+    @classmethod
+    def setUpClass(cls):
+        clone = the_clone()
+        cls.addClassCleanup(clone.reset)
+        plant_release_artifacts(clone)
+        apply_overlay([cls.SCENARIOS["green"]])
+        cls.runs = dict(zip(cls.SCENARIOS, run_many_py(cls.SCENARIOS.values(), _counts_seen)))
+
+    def run_of(self, name: str, status: int | None = 0):
+        side, seen = self.runs[name]
+        if status is not None:
+            self.assertEqual(side.outcome.returncode, status, side.outcome.stderr)
+        return side.outcome, seen
+
+    def assert_attested(self, seen: CountsSeen, selected: int, reported: int):
+        self.assertEqual(
+            seen.attestation, {"schema": "df.verify-test-counts/1", "selected": selected, "reported": reported}
+        )
+        self.assertEqual(seen.tally_dirs, ())
+
+    def env_lines(self, seen: CountsSeen, name: str) -> list[tuple[str, str]]:
+        """(stub label, what it saw of `name`: its value, or None when unset)."""
+        seen_lines = []
+        for line in seen.stub_env:
+            label, record = line.split(" ", 1)
+            if record == f"{name} unset":
+                seen_lines.append((label, None))
+            elif record.startswith(f"{name}="):
+                seen_lines.append((label, record.removeprefix(f"{name}=")))
+        return seen_lines
+
+    def test_a_green_run_attests_every_test(self):
+        _, seen = self.run_of("green")
+        self.assert_attested(seen, EVERY_TEST, EVERY_TEST)
+
+    def test_a_pool_that_finished_short_is_attested_short(self):
+        _, seen = self.run_of("short pool")
+        self.assert_attested(seen, EVERY_TEST, EVERY_TEST - 1)
+
+    def test_a_run_a_failure_stopped_attests_nothing(self):
+        outcome, seen = self.run_of("red pool", status=None)
+        self.assertNotEqual(outcome.returncode, 0, outcome.stderr)
+        self.assertIsNone(seen.attestation)
+        self.assertEqual(seen.tally_dirs, ())
+
+    def test_an_uncountable_pass_withholds_the_attestation_and_says_which(self):
+        outcome, seen = self.run_of("no report")
+        self.assertIsNone(seen.attestation)
+        withheld = [line for line in outcome.stderr.splitlines() if WITHHELD in line]
+        self.assertEqual(len(withheld), 1, outcome.stderr)
+        self.assertIn("debug_nextest", withheld[0])
+        self.assertEqual(seen.tally_dirs, ())
+
+    def test_the_attestation_variable_never_reaches_a_step(self):
+        _, seen = self.run_of("green")
+        df = self.env_lines(seen, attestation.TEST_COUNTS_ENV)
+        labels = {label for label, _ in df}
+        for label in ("cargo", "npm", NODE_RUNNER, RUN_ALL.path):
+            self.assertIn(label, labels, f"premise: the {label} stub ran\n{seen.stub_env}")
+        self.assertEqual([entry for entry in df if entry[1] is not None], [])
+
+    def test_only_the_vitest_step_is_told_where_to_count(self):
+        _, seen = self.run_of("green")
+        told = self.env_lines(seen, "REIFY_VITEST_TEST_COUNTS")
+        self.assertEqual([value is not None for label, value in told if label == NODE_RUNNER], [True])
+        self.assertEqual(
+            sum(value is not None for label, value in told if label == "npm"), GUI_PROJECT_NPM_CALLS, told
+        )
+        self.assertEqual([label for label, value in told if value is not None and label not in (NODE_RUNNER, "npm")], [])
+
+    def test_a_run_dark_factory_asked_nothing_of_counts_nothing(self):
+        _, seen = self.run_of("not asked")
+        self.assertIsNone(seen.attestation)
+        told = self.env_lines(seen, "REIFY_VITEST_TEST_COUNTS")
+        self.assertTrue(told, "premise: the stubs recorded the variable")
+        self.assertEqual([entry for entry in told if entry[1] is not None], [])
+        self.assertEqual(seen.tally_dirs, ())
+
+    def test_a_run_keeping_no_journal_still_counts_its_pool(self):
+        _, seen = self.run_of("no journal")
+        self.assert_attested(seen, EVERY_TEST, EVERY_TEST)
+
+    def test_an_empty_plan_attests_no_test(self):
+        outcome, seen = self.run_of("empty plan")
+        self.assertIn("nothing to verify", outcome.stderr)
+        self.assert_attested(seen, 0, 0)
 
 
 if __name__ == "__main__":
