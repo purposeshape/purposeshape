@@ -279,8 +279,9 @@ crate::impl_all_error_kernel!(UnstableExtractKernel, STUB_MSG, capabilities {
 
 #[test]
 fn core_passes_extract_determinism_on_conforming_kernel() {
-    // TestStubKernel inherits the trait default extract_*, which always
-    // returns the same Err — must not panic.
+    // TestStubKernel serves no TopologyExtraction, so every
+    // kernel_calls::extract_* answers the facade's absent-capability Err,
+    // the same one on each call — must not panic.
     super::core::assert_extract_determinism(&mut TestStubKernel::new(), GeometryHandleId(1));
 }
 

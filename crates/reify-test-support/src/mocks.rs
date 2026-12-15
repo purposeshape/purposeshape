@@ -1430,7 +1430,8 @@ impl MockGeometryKernel {
 
     /// Configure a successful `extract_edges` result for `parent`.
     ///
-    /// `kernel.extract_edges(parent)` will return `Ok(edges)`.
+    /// `reify_ir::kernel_calls::extract_edges(&mut kernel, parent)` will
+    /// return `Ok(edges)`.
     pub fn with_extracted_edges(
         mut self,
         parent: GeometryHandleId,
@@ -1447,7 +1448,8 @@ impl MockGeometryKernel {
 
     /// Configure a successful `extract_faces` result for `parent`.
     ///
-    /// `kernel.extract_faces(parent)` will return `Ok(faces)`.
+    /// `reify_ir::kernel_calls::extract_faces(&mut kernel, parent)` will
+    /// return `Ok(faces)`.
     pub fn with_extracted_faces(
         mut self,
         parent: GeometryHandleId,
@@ -1489,7 +1491,8 @@ impl MockGeometryKernel {
 
     /// Configure a successful `extract_vertices` result for `parent`.
     ///
-    /// `kernel.extract_vertices(parent)` will return `Ok(vertices)`.
+    /// `reify_ir::kernel_calls::extract_vertices(&mut kernel, parent)` will
+    /// return `Ok(vertices)`.
     pub fn with_extracted_vertices(
         mut self,
         parent: GeometryHandleId,
@@ -2344,9 +2347,6 @@ impl MockGeometryKernel {
     }
 }
 
-// The sub-traits are named by path, never imported: importing one whose
-// methods still have flat `GeometryKernel` twins makes a method call on the
-// mock ambiguous (E0034).
 impl reify_ir::TopologyExtraction for MockGeometryKernel {
     fn extract_edges(
         &mut self,

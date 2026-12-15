@@ -1203,9 +1203,10 @@ fn resolve_leaf<K: GeometryKernel + ?Sized>(
                     .into(),
             )),
             // Vertex: reuse extract_vertices (task 4368, reverses D2 deferral).
-            // Mirrors Face=>extract_faces / Edge=>extract_edges; the kernel
-            // trait default returns Err and the OCCT impl enumerates vertices
-            // via TopExp::MapShapes(Subshape::Vertex).
+            // Mirrors Face=>extract_faces / Edge=>extract_edges; a kernel that
+            // serves no TopologyExtraction gets kernel_calls' absent-capability
+            // Err, and the OCCT impl enumerates vertices via
+            // TopExp::MapShapes(Subshape::Vertex).
             SelectorKind::Vertex => kernel_calls::extract_vertices(kernel, handle),
         },
         LeafQuery::Named(_label) => {
