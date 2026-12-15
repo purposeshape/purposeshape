@@ -98,3 +98,64 @@ fn facets(bytes: &[u8]) -> impl ExactSizeIterator<Item = [[f32; 3]; 3]> + '_ {
         })
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{binary_stl_aabb, binary_stl_enclosed_volume};
+    use crate::mesh_fixtures::prismatic_box_mesh;
+    use reify_ir::{Mesh, write_stl_binary};
+
+    fn stl_of(mesh: &Mesh) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        write_stl_binary(mesh, &mut bytes).expect("write_stl_binary should accept the fixture");
+        bytes
+    }
+
+    /// A 10 × 20 × 30 mm box: distinct sides catch an axis or offset slip in
+    /// the record walk, and the writer's metre → millimetre scale shows in
+    /// every number.
+    fn box_10_20_30_mm() -> Mesh {
+        prismatic_box_mesh(0.01, 0.02, 0.03)
+    }
+
+    #[test]
+    fn aabb_reads_every_vertex_of_every_record_in_millimetres() {
+        let aabb = binary_stl_aabb(&stl_of(&box_10_20_30_mm()));
+        assert_eq!(aabb.triangles, 12);
+        assert_eq!(aabb.min, [0.0, 0.0, 0.0]);
+        let [x, y, z] = aabb.extent();
+        assert!(
+            (x - 10.0).abs() <= 1e-4 && (y - 20.0).abs() <= 1e-4 && (z - 30.0).abs() <= 1e-4,
+            "extent must be 10 × 20 × 30 mm, got {:?}",
+            aabb.extent()
+        );
+    }
+
+    #[test]
+    fn enclosed_volume_of_an_outward_wound_box_is_its_volume_in_cubic_millimetres() {
+        let enclosed = binary_stl_enclosed_volume(&stl_of(&box_10_20_30_mm()));
+        assert!(
+            (enclosed - 6000.0).abs() <= 6000.0 * 1e-6,
+            "a 10 × 20 × 30 mm box encloses 6000 mm³, got {enclosed}"
+        );
+    }
+
+    #[test]
+    fn reversed_winding_negates_the_enclosed_volume() {
+        let mut inward = box_10_20_30_mm();
+        for triangle in inward.indices.chunks_exact_mut(3) {
+            triangle.swap(1, 2);
+        }
+        let outward = binary_stl_enclosed_volume(&stl_of(&box_10_20_30_mm()));
+        let reversed = binary_stl_enclosed_volume(&stl_of(&inward));
+        assert_eq!(reversed, -outward);
+    }
+
+    #[test]
+    #[should_panic(expected = "84 + 50*count")]
+    fn a_payload_shorter_than_its_declared_count_is_refused() {
+        let mut bytes = stl_of(&box_10_20_30_mm());
+        bytes.truncate(bytes.len() - 50);
+        binary_stl_aabb(&bytes);
+    }
+}
