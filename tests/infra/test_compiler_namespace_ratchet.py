@@ -249,6 +249,31 @@ class CrateRootReexportPaths(ScratchTree):
         self.src("a/t.rs", "use crate::Name;\n")
         self.assertEqual(self.hits(), self.at("a.rs", 7))
 
+    def names(self):
+        return scr.root_use_names(self.root / COMPILER_SRC)
+
+    def test_a_self_leaf_binds_its_parent_and_an_underscore_import_binds_nothing(self):
+        self.src("lib.rs", "pub use reify_core::units::{self, Unit};\npub use reify_core::Tr as _;\n")
+        self.assertEqual(self.names(), frozenset({"units", "Unit"}))
+
+    def test_a_glob_reexport_inside_a_globbed_module_contributes_no_names(self):
+        self.src("lib.rs", "mod types;\npub use types::*;\n")
+        self.src("types.rs", "pub struct A;\npub use inner::*;\nmod inner;\n")
+        self.src("types/inner.rs", "pub struct Deep;\n")
+        self.assertEqual(self.names(), frozenset({"A"}))
+
+    def test_whitespace_around_the_path_separator_still_counts(self):
+        self.src("lib.rs", "mod m;\npub use m::{Name, Other};\n")
+        self.src("a.rs", "use crate :: Name;\nuse crate ::{ Other };\n")
+        self.assertEqual(self.hits(), self.at("a.rs", 1, 2))
+
+    def test_a_malformed_root_use_tree_names_lib_rs_and_its_line(self):
+        self.src("lib.rs", "mod m;\npub use m::{a b};\n")
+        with self.assertRaises(scr.RatchetInputError) as caught:
+            self.names()
+        self.assertIn(f"{self.root / COMPILER_SRC / 'lib.rs'}:2", str(caught.exception))
+        self.assertIn("cannot read use tree", str(caught.exception))
+
     def test_an_unresolvable_root_glob_names_lib_rs_and_its_line(self):
         self.src("lib.rs", "mod a;\npub use nowhere::*;\n")
         self.src("a.rs", "fn f() {}\n")
