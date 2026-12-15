@@ -7,31 +7,6 @@ use crate::panic_capture::panic_message_of;
 
 const STUB_MSG: &str = "TestStub kernel not available — fixture only";
 
-/// The capability accessors of a double that serves only
-/// [`reify_ir::TopologyExtraction`], which it implements itself.
-macro_rules! serves_topology_extraction_only {
-    () => {
-        fn topology_extraction(&mut self) -> Option<&mut dyn reify_ir::TopologyExtraction> {
-            Some(self)
-        }
-
-        reify_ir::no_kernel_capabilities!(
-            multi_body,
-            op_history,
-            mesh_ingest,
-            voxelization,
-            shape_release,
-            voxel_surfacing,
-            volume_meshing,
-            brep_probe,
-            batch_query,
-            optioned_export,
-            topology_tessellation,
-            attribute_hook
-        );
-    };
-}
-
 /// Run `f`, a negative self-test's call that must panic, and assert the
 /// panic message contains `fragment`, pinning the test to the *intended*
 /// assertion's panic rather than merely "something panicked". Without
@@ -274,7 +249,7 @@ impl reify_ir::TopologyExtraction for UnstableExtractKernel {
 }
 
 crate::impl_all_error_kernel!(UnstableExtractKernel, STUB_MSG, capabilities {
-    serves_topology_extraction_only!();
+    crate::serves_topology_extraction_only!();
 });
 
 #[test]
@@ -627,7 +602,7 @@ impl reify_ir::TopologyExtraction for StrictExtractVerticesStub {
 }
 
 crate::impl_all_error_kernel!(StrictExtractVerticesStub, STUB_MSG, capabilities {
-    serves_topology_extraction_only!();
+    crate::serves_topology_extraction_only!();
 });
 
 #[test]
@@ -742,7 +717,7 @@ impl GeometryKernel for TestRealKernel {
 
     fn reset(&mut self) {}
 
-    serves_topology_extraction_only!();
+    crate::serves_topology_extraction_only!();
 }
 
 impl reify_ir::TopologyExtraction for TestRealKernel {

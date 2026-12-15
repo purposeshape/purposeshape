@@ -1935,24 +1935,7 @@ mod tests {
 
         fn reset(&mut self) {}
 
-        fn topology_extraction(&mut self) -> Option<&mut dyn reify_ir::TopologyExtraction> {
-            Some(self)
-        }
-
-        reify_ir::no_kernel_capabilities!(
-            multi_body,
-            op_history,
-            mesh_ingest,
-            voxelization,
-            shape_release,
-            voxel_surfacing,
-            volume_meshing,
-            brep_probe,
-            batch_query,
-            optioned_export,
-            topology_tessellation,
-            attribute_hook
-        );
+        reify_test_support::serves_topology_extraction_only!();
     }
 
     impl reify_ir::TopologyExtraction for CountingKernel {
@@ -2243,24 +2226,7 @@ mod tests {
 
         fn reset(&mut self) {}
 
-        fn topology_extraction(&mut self) -> Option<&mut dyn reify_ir::TopologyExtraction> {
-            Some(self)
-        }
-
-        reify_ir::no_kernel_capabilities!(
-            multi_body,
-            op_history,
-            mesh_ingest,
-            voxelization,
-            shape_release,
-            voxel_surfacing,
-            volume_meshing,
-            brep_probe,
-            batch_query,
-            optioned_export,
-            topology_tessellation,
-            attribute_hook
-        );
+        reify_test_support::serves_topology_extraction_only!();
     }
 
     impl reify_ir::TopologyExtraction for FixedReplyQueryManyKernel {

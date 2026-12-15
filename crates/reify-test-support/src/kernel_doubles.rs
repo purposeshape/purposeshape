@@ -106,6 +106,53 @@ macro_rules! impl_all_error_kernel {
     };
 }
 
+/// The capability accessors of a double that serves only
+/// [`reify_ir::TopologyExtraction`], which it implements itself:
+/// `topology_extraction` answers `Some(self)` and every other accessor
+/// answers `None`. Invoke it inside the double's `impl GeometryKernel`, or as
+/// the `capabilities { .. }` block of [`impl_all_error_kernel!`].
+///
+/// It is the one place that lists the other accessors for such a double, so
+/// a new capability is added here rather than at each double. The generated
+/// code spells every path fully qualified, so an invocation needs no imports.
+///
+/// ```ignore
+/// struct EdgesOnly;
+///
+/// reify_test_support::impl_all_error_kernel!(EdgesOnly, "EdgesOnly refuses", capabilities {
+///     reify_test_support::serves_topology_extraction_only!();
+/// });
+///
+/// impl reify_ir::TopologyExtraction for EdgesOnly {
+///     // extract_edges, extract_faces and extract_vertices.
+/// }
+/// ```
+#[macro_export]
+macro_rules! serves_topology_extraction_only {
+    () => {
+        fn topology_extraction(
+            &mut self,
+        ) -> ::std::option::Option<&mut dyn ::reify_ir::TopologyExtraction> {
+            ::std::option::Option::Some(self)
+        }
+
+        ::reify_ir::no_kernel_capabilities!(
+            multi_body,
+            op_history,
+            mesh_ingest,
+            voxelization,
+            shape_release,
+            voxel_surfacing,
+            volume_meshing,
+            brep_probe,
+            batch_query,
+            optioned_export,
+            topology_tessellation,
+            attribute_hook
+        );
+    };
+}
+
 /// The message every [`AllErrorKernel`] refusal carries.
 pub const ALL_ERROR_KERNEL_MESSAGE: &str = "AllErrorKernel refuses every operation (test double)";
 

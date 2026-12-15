@@ -114,24 +114,7 @@ impl TopologyExtraction for ExtractingStub {
 }
 
 reify_test_support::impl_all_error_kernel!(ExtractingStub, EXTRACTING_STUB_MESSAGE, capabilities {
-    fn topology_extraction(&mut self) -> Option<&mut dyn TopologyExtraction> {
-        Some(self)
-    }
-
-    reify_ir::no_kernel_capabilities!(
-        multi_body,
-        op_history,
-        mesh_ingest,
-        voxelization,
-        shape_release,
-        voxel_surfacing,
-        volume_meshing,
-        brep_probe,
-        batch_query,
-        optioned_export,
-        topology_tessellation,
-        attribute_hook
-    );
+    reify_test_support::serves_topology_extraction_only!();
 });
 
 #[test]
