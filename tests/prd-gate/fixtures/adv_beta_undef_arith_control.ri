@@ -3,12 +3,34 @@ module adv_beta_undef_arith_control
 import std.materials.fea
 import std.modal.analysis
 
-// CONTROL fixture (β ADVERSARY): does `reify eval` raise on arithmetic over a
-// genuinely-Undef ModalResult field?  `ModalResult.topology` is
-// unconditionally `Value::Undef` on the mechanism-modal path
-// (build_modal_result, crates/reify-eval/src/compute_targets/modal_result.rs).  If this
-// eval exits 0, then "exit 0" does NOT discriminate Undef from Real(0.0), and
-// any `ir`-kind probe for V7 is vacuous by construction.
+// CONTROL fixture (β ADVERSARY, docs/prds/v0_6/result-field-vacuity-closure.md
+// leaf β) for ModalResult.topology's actual disposition. Rewritten by #7100 on
+// 2026-12-15 (release `reify` built from task/7100 HEAD 4d6f7c8e37, i.e. main
+// e8c71d9346 plus #7100 steps 1-6).
+//
+// topology is a WRITTEN-BUT-UNDECLARED field. build_modal_result writes it,
+// always Undef; its undeclared-write registry entry,
+// MODAL_RESULT_TOPOLOGY_UNDECLARED_WRITE, sits beside build_modal_result in
+// crates/reify-eval/src/compute_targets/modal_result.rs with owner #7097; and
+// the .ri `structure def ModalResult` does not declare it.
+//
+// Expected observation (measured): `reify check` exits 1 with
+//   error: structure 'ModalResult' has no member 'topology'
+// and `reify eval` exits 1 with the same compile error, although `reify eval`
+// on the sibling adv_beta fixtures prints `topology: undef` inside z_modal.
+//
+// What it discriminates: once topology is declared in the .ri, check passes
+// here and the registry entry goes stale (key_set_parity reds it, #7097's
+// C1′-2 exit); while topology stays an undeclared write, this read is rejected.
+//
+// AS-AUTHORED (2026-08-31), superseded: this fixture asked whether eval raises
+// on arithmetic over a genuinely-Undef field, on the premise "If this eval
+// exits 0 ...". That premise was stale: the member read is a compile error, so
+// the fixture never reaches eval. topology's Undef VALUE is therefore held
+// Rust-side, by key_set_parity with the registry entry and by modal_ops'
+// `*_always_carries_topology_field` tests, never by a .ri probe. The
+// Undef-arithmetic control question now lives in adv_beta_v7_pm_is_real_zero.ri's
+// control cell, recip_of_real_zero.
 structure def AdvBetaUndefArithControl {
     let steel = Steel_AISI_1045()
     let z_carriage_mass = 0.5kg
@@ -18,5 +40,4 @@ structure def AdvBetaUndefArithControl {
     let carriage = body(m0, point_mass(z_carriage_mass), z_flexure)
     let z_modal = mechanism_modal_analysis(carriage, ModalOptions())
     let topo = z_modal.topology
-    let topo_plus_one = z_modal.topology + 1.0
 }
