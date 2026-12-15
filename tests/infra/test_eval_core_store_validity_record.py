@@ -11,8 +11,9 @@ covered file, with `path` (repo-root-relative), `blob` (the file's
 current id differs from its recorded one, and its report names the record, each
 drifted file and how to read the change.
 
-RecordAgainstAFixtureTree drives the checker on private temp trees, so the gate
-is shown not to pass vacuously.
+CoveredCodeMatchesItsRecord is the gate: it checks every record in RECORDS
+against this checkout. RecordAgainstAFixtureTree drives the checker on private
+temp trees, so the gate is shown not to pass vacuously.
 
 WHAT RUNS THIS: run_all.sh discovers `test_*.sh` only, so the discovered member
 is the thin wrapper tests/infra/test_eval_core_store_validity_record.sh, which
@@ -29,6 +30,9 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+
+# The gated coverage records, one per skill (#11504 adds two more).
+RECORDS = (REPO_ROOT / ".claude/skills/eval-core-store-validity/coverage.toml",)
 
 
 # ── The checker ─────────────────────────────────────────────────────────────
@@ -167,6 +171,27 @@ def report(record_path: Path, drifts) -> str:
         "Updating the ids without re-confirming defeats this gate.",
     ]
     return "\n".join(lines)
+
+
+# ── The gate ────────────────────────────────────────────────────────────────
+
+
+class CoveredCodeMatchesItsRecord(unittest.TestCase):
+    """Every listed file of every gated record is as the record confirmed it."""
+
+    def test_every_listed_file_has_its_recorded_blob(self):
+        for record_path in RECORDS:
+            with self.subTest(record=_shown(record_path)):
+                refused = None
+                try:
+                    record = load_record(record_path)
+                except RecordError as err:
+                    refused = str(err)
+                if refused:
+                    self.fail(refused)
+                drifts = drifted(REPO_ROOT, record)
+                if drifts:
+                    self.fail(report(record_path, drifts))
 
 
 # ── Fixture-tree tests ──────────────────────────────────────────────────────
