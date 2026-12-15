@@ -113,13 +113,15 @@ use reify_test_support::{collect_errors, compile_source_with_stdlib, scalar_si};
 /// Inline bracket-minimize-mass fixture: a 50mm x 30mm footprint under the 750 N tip
 /// load of `examples/fea_bracket_minimize_mass.ri`, whose header comment holds the
 /// closed-form stress/yield crossing. The ~10mm seed (`extract_initial_point`'s
-/// fallback) stays feasible with a ~5x margin, so `solve_core`'s `initially_feasible`
-/// fast path applies once the real dispatch is wired.
+/// fallback) stays feasible (FEA peak ~62 MPa against the 310 MPa yield limit), so
+/// `solve_core`'s `initially_feasible` fast path applies once the real dispatch is
+/// wired.
 ///
-/// The load is not a free choice. On the synthetic grid `solve_elastic_static` meshes
-/// a thin box with, a thinner design point needs far more CG iterations, and a trial
-/// that exhausts `ElasticOptions.max_iter` (default 20000) runs the whole cap and then
-/// fails. The stress/yield crossing must therefore sit in the thick, cheap regime.
+/// The load is not a free choice. On the synthetic grid that `solve_elastic_static`
+/// builds for a thin box (`synthetic_grid_counts`), a thinner design point needs far
+/// more CG iterations, and a trial that exhausts `ElasticOptions.max_iter` (declared in
+/// `solver_elastic.ri`) runs the whole cap and then fails. The stress/yield crossing
+/// must therefore sit in the thick, cheap regime.
 const SOURCE: &str = r#"
 structure FeaOptimizedBracket {
     param length : Length = 50mm
