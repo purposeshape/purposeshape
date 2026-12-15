@@ -3,6 +3,7 @@
 //! order it read them.
 
 use std::num::NonZeroU64;
+use std::slice;
 
 use reify_eval_core::{
     Answer, Binding, Budget, Builder, Core, Cx, Declaration, Event, Input, InputKey, Kind, KindId,
@@ -356,7 +357,7 @@ fn readers_of_a_declarer_includes_each_node_that_walked_through_its_declaration(
     assert_eq!(i64_alone(&mut core, &snapshot, &c), value(22));
     assert_eq!(
         core.readers(&snapshot, &toy::below("R", &["D"])),
-        [c.clone()]
+        slice::from_ref(&c)
     );
     assert_eq!(core.readers(&snapshot, &r("p1")), [c]);
 }
@@ -370,7 +371,7 @@ fn readers_of_a_body_declared_child_is_its_declarer() {
     assert_eq!(i64_alone(&mut core, &snapshot, &call), value(3 + 3 + 13));
     for site in [2, 1] {
         let child = call.child(toy::call_step(&[site], None));
-        assert_eq!(core.readers(&snapshot, &child), [call.clone()]);
+        assert_eq!(core.readers(&snapshot, &child), slice::from_ref(&call));
     }
 }
 
@@ -546,7 +547,7 @@ fn reads_of_a_view_opener_lists_its_reads_before_the_view_then_the_members_its_t
     assert_eq!(core.reads(&snapshot, &s), solve_reads("A"));
     assert_eq!(
         core.readers(&snapshot, &toy::below("R", &["A", "k"])),
-        [s.clone()]
+        slice::from_ref(&s)
     );
 }
 

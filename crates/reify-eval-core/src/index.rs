@@ -25,7 +25,7 @@ use crate::path_table::{PathId, PathTable};
 use crate::previous::{Given, KeptState, Pointer};
 use crate::produced::Claim;
 use crate::read::Read as HostRead;
-use crate::rested_on::{Outside, Read, Site};
+use crate::rested_on::{Read, Site, Trials};
 use crate::snapshot::{Snapshot, SnapshotId};
 use crate::step::Step;
 
@@ -90,12 +90,12 @@ pub(crate) struct Order {
 
 /// Whether the run that produced an answer opened a view, or the lookup
 /// that found it checked what a view-opener's trials rested on; and, where
-/// it did, what its views read outside them, none where its trials could
-/// not be recorded.
+/// it did, what they rested on and what its views read outside them, none
+/// where its trials could not be recorded.
 #[derive(Clone)]
 pub(crate) enum Views {
     NoneOpened,
-    Opened(Option<Outside>),
+    Opened(Option<Trials>),
 }
 
 /// A path's final answer: its outcome, its content and, when a body
@@ -177,7 +177,7 @@ impl Entry {
     pub fn is_inheritable(&self) -> bool {
         let recorded = match &self.views {
             Views::NoneOpened => true,
-            Views::Opened(outside) => outside.is_some(),
+            Views::Opened(trials) => trials.is_some(),
         };
         !self.reads.is_empty() && recorded
     }
@@ -206,7 +206,17 @@ impl Entry {
     /// recorded; nothing otherwise.
     pub fn outside(&self) -> &[(Site, Content)] {
         match &self.views {
-            Views::Opened(Some(outside)) => outside,
+            Views::Opened(Some(trials)) => &trials.outside,
+            Views::NoneOpened | Views::Opened(None) => &[],
+        }
+    }
+
+    /// The members of the record of what its trials rested on, each as the
+    /// place it names from this answer's path, in the order first read, if
+    /// it opened a view and that was recorded; nothing otherwise.
+    pub fn rested_on(&self) -> &[(Read, Content)] {
+        match &self.views {
+            Views::Opened(Some(trials)) => &trials.members,
             Views::NoneOpened | Views::Opened(None) => &[],
         }
     }
@@ -404,33 +414,47 @@ fn kept_path(site: &Site) -> Option<PathId> {
 /// Each read of `entry`, the answer at `path`, as a host is told it, in
 /// the order made, with the path it is at, none for an input: every read
 /// but its own declaration, which works its path out and which its body
-/// never asks for.
+/// never asks for; then, for a view-opener, each member of what its trials
+/// rested on.
 fn host_reads<'a>(
     path: PathId,
     entry: &'a Entry,
     paths: &'a PathTable,
 ) -> impl Iterator<Item = (Option<PathId>, HostRead)> + 'a {
     let places = entry.reads.iter().map(|(place, _)| place);
-    places.filter_map(move |place| match place {
+    let own = places.filter_map(move |place| match place {
         Place::OwnDeclaration => None,
-        Place::Read(read) => Some(host_read(path, entry, read, paths)),
-    })
+        Place::Read(read) => Some(own_host_read(path, entry, read, paths)),
+    });
+    let members = entry.rested_on().iter();
+    own.chain(members.map(|(member, _)| host_read(member, paths)))
 }
 
-/// `read`, made by `entry`, the answer at `path`, as a host is told it,
-/// with the path it is at: a node is a child where `entry`'s run or lookup
-/// declared it (`Entry::declared_child`).
-fn host_read(
+/// `read`, made by `entry`, the answer at `path`, as `host_read` names it,
+/// but a node is a child where `entry`'s run or lookup declared it
+/// (`Entry::declared_child`).
+fn own_host_read(
     path: PathId,
     entry: &Entry,
     read: &Read,
     paths: &PathTable,
 ) -> (Option<PathId>, HostRead) {
+    let child = match read {
+        Read::Node(node) => entry
+            .declared_child(path, *node, paths)
+            .map(|step| (*node, step)),
+        Read::Declaration(_) | Read::Input(_) => None,
+    };
+    match child {
+        Some((node, step)) => (Some(node), HostRead::Child(step.clone())),
+        None => host_read(read, paths),
+    }
+}
+
+/// `read` as a host is told it, with the path it is at.
+fn host_read(read: &Read, paths: &PathTable) -> (Option<PathId>, HostRead) {
     match read {
-        Read::Node(node) => match entry.declared_child(path, *node, paths) {
-            Some(step) => (Some(*node), HostRead::Child(step.clone())),
-            None => (Some(*node), HostRead::Answer(paths.path(*node))),
-        },
+        Read::Node(node) => (Some(*node), HostRead::Answer(paths.path(*node))),
         Read::Declaration(declarer) => (
             Some(*declarer),
             HostRead::Declaration(paths.path(*declarer)),

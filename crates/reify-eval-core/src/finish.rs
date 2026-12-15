@@ -39,7 +39,7 @@ pub(crate) struct Place<'a> {
 /// the node's final answer with its content, the children its run
 /// declared with their declarations, the level of the deepest substitution it depended
 /// on, what it read and, where the record of what its trials rested on was
-/// made, what its views read outside them. The content of a value not hashed by value is that of the chain's
+/// made, its members and what its views read outside them. The content of a value not hashed by value is that of the chain's
 /// key, which covers what the run read through its views, and, where the
 /// result was not claimed deterministic, of a nonce `nonces` mints for it;
 /// but a result that is the value last time's answer gave the run,
@@ -113,10 +113,10 @@ pub(crate) fn filed(
         let declared = declaration.content();
         let recorded = recording.finish(place.path, declared, place.limits, place.paths, kinds);
         match recorded {
-            Some((rested_on, outside)) => {
+            Some((rested_on, trials)) => {
                 let alternatives = place.alternatives;
                 let kept = store.file_rested_on(chain, rested_on, result, alternatives);
-                (Views::Opened(Some(outside)), kept)
+                (Views::Opened(Some(trials)), kept)
             }
             None => (Views::Opened(None), None),
         }

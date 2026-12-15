@@ -19,7 +19,7 @@ use crate::index::{Declared, Entry, Index, NodeKey, Place, StateId, Views};
 use crate::key::Key;
 use crate::path_table::{PathId, PathTable};
 use crate::record::Answers;
-use crate::rested_on::{Member, Outside, Recording, RestedOn};
+use crate::rested_on::{Read, Recording, RestedOn, Trials};
 use crate::store::StoredResult;
 
 pub(crate) struct Lookup {
@@ -54,19 +54,26 @@ struct Check {
 }
 
 impl Check {
-    /// What the view of the record that held read outside it, with each
-    /// input and declaration member of that record as it names a place
-    /// from the lookup's node at `at`; none where the view's reads could
-    /// not be recorded.
-    fn outside(self, at: PathId, paths: &mut PathTable) -> Option<Outside> {
+    /// What the trials of the lookup's node at `at` rested on, by the
+    /// record that held: each of its members as it names a place from
+    /// `at`, and what the view of that record read outside it, with each
+    /// input and declaration member; none where the view's reads could not
+    /// be recorded.
+    fn trials(self, at: PathId, paths: &mut PathTable) -> Option<Trials> {
         let record = &self.records[self.record];
         let members = record
             .members()
             .iter()
-            .filter(|(member, _)| !matches!(member, Member::Node { .. }))
             .map(|(member, content)| Some((member.read_from(at, paths)?, *content)))
             .collect::<Option<Vec<_>>>()?;
-        self.recording.outside_beside(members)
+        let not_nodes = members
+            .iter()
+            .filter(|(read, _)| !matches!(read, Read::Node(_)));
+        let outside = self.recording.outside_beside(not_nodes.cloned())?;
+        Some(Trials {
+            members: members.into(),
+            outside,
+        })
     }
 }
 
@@ -127,11 +134,11 @@ impl Lookup {
     /// declared with theirs, the level of the deepest substitution the
     /// result depended on and what it read. Found after checking what a
     /// view-opener's trials rested on, it is a view-opener's answer, with
-    /// what its check's view read outside it (`Check::outside`), its node
-    /// being at `at`.
+    /// what those trials rested on and what its check's view read outside
+    /// it (`Check::trials`), its node being at `at`.
     pub fn found(self, result: StoredResult, at: PathId, paths: &mut PathTable) -> Entry {
         let views = match self.check {
-            Some(check) => Views::Opened(check.outside(at, paths)),
+            Some(check) => Views::Opened(check.trials(at, paths)),
             None => Views::NoneOpened,
         };
         Entry {
