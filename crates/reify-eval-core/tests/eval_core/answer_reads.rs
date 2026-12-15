@@ -6,11 +6,12 @@ use std::num::NonZeroU64;
 
 use reify_eval_core::{
     Answer, Binding, Budget, Builder, Core, Cx, Declaration, Event, Input, InputKey, Kind, KindId,
-    Limit, Outcome, Path, Produced, Read, Ref, Snapshot, Space, Step, StepKey, Turn, Wanted,
+    Limit, Outcome, Path, Produced, Read, Ref, Snapshot, Space, Step, StepKey, Substitution, Turn,
+    Wanted,
 };
 
 use crate::kernels::{Kernel, Made};
-use crate::toy::{self, Calls, Cell};
+use crate::toy::{self, Calls, Cell, Got, Part};
 
 fn value(value: i64) -> Answer<i64> {
     Answer::Final(Outcome::of(value))
@@ -475,4 +476,148 @@ fn readers_is_the_inverse_of_reads_on_a_small_design() {
     let demanded: Vec<&Path> = answered.iter().collect();
     toy::answers_to(&mut core, &snapshot, &demanded);
     assert_readers_invert_reads(&core, &snapshot, &answered);
+}
+
+/// An instance of a solve: the cell u over "u" (the unknown), the cell k
+/// over "k", which does not depend on the candidate, the constraint c over
+/// u and k, and the solve s over u under c. Of the candidates -5 and 1, only
+/// 1 makes c, which is u + k, no less than zero.
+fn solve_instance() -> toy::Members {
+    toy::members([
+        ("u", toy::cell(&["u"])),
+        ("k", toy::cell(&["k"])),
+        (
+            "c",
+            toy::cell_over([toy::sibling(&["u"]), toy::sibling(&["k"])]),
+        ),
+        ("s", toy::solve_over(&["u"], &[&["c"]])),
+    ])
+}
+
+/// Root scope R: the instances A and B of `solve_instance`, beside the
+/// input "unread" of `unread`, which nothing reads.
+fn two_solves(unread: i64) -> Vec<(InputKey, Input)> {
+    let problem = toy::problem([vec![Part::Int(-5)], vec![Part::Int(1)]], 1);
+    let mut inputs = vec![
+        toy::named("u", 0_i64),
+        toy::named("k", 1_i64),
+        toy::named("problem", problem),
+        toy::named("instance", solve_instance()),
+        toy::named("unread", unread),
+    ];
+    inputs.extend(toy::root_scope(
+        "R",
+        toy::members([("A", toy::scope("instance")), ("B", toy::scope("instance"))]),
+    ));
+    inputs
+}
+
+/// What the solve of instance `at` reads: before its first view, the
+/// problem; then the members of what its trials rested on, in the order
+/// first read (contract 6, sixth to eighth bullets). The instance's answer
+/// is one: c, which depended on the candidate, read its own declaration
+/// from it, and it did not depend. k is one: c read it, and it did not
+/// depend. u is none, being supposed, and c none, having depended; nor is
+/// "k", which k read, since k did not depend.
+fn solve_reads(at: &str) -> Vec<Read> {
+    vec![
+        Read::Input(InputKey::named("problem")),
+        Read::Answer(r(at)),
+        Read::Answer(toy::below("R", &[at, "k"])),
+    ]
+}
+
+fn solved(value: i64) -> Got {
+    Got::Solved(vec![Part::Int(value)])
+}
+
+/// PRD 12.2: a view-opener's reads are its reads before its first view,
+/// then the members of what its trials rested on.
+#[test]
+fn reads_of_a_view_opener_lists_its_reads_before_the_view_then_the_members_its_trials_rested_on() {
+    let mut core = toy::with_solve().build();
+    let snapshot = core.snapshot(two_solves(0));
+    let s = toy::below("R", &["A", "s"]);
+
+    assert_eq!(
+        toy::got(toy::answer_alone(&mut core, &snapshot, &s)),
+        solved(1)
+    );
+    assert_eq!(core.reads(&snapshot, &s), solve_reads("A"));
+    assert_eq!(
+        core.readers(&snapshot, &toy::below("R", &["A", "k"])),
+        [s.clone()]
+    );
+}
+
+/// Contract 6: a solve found in the store by the record of what its trials
+/// rested on lists that record's members, named at its own place.
+#[test]
+fn reads_of_a_view_opener_found_in_the_store_by_its_record_names_the_members_at_its_own_place() {
+    let mut core = toy::with_solve().build();
+    let first = core.snapshot(two_solves(0));
+    let (a, b) = (toy::below("R", &["A", "s"]), toy::below("R", &["B", "s"]));
+    let a_alone = |core: &mut Core, snapshot: &Snapshot| {
+        toy::got(toy::answer_alone_and_end(core, snapshot, &a))
+    };
+    assert_eq!(a_alone(&mut core, &first), solved(1));
+    let runs = core.counters().body_runs(toy::Solve::ID);
+
+    let unrelated = toy::edited(&first, [toy::named("unread", 1_i64)]);
+    assert_eq!(a_alone(&mut core, &unrelated), solved(1));
+    assert_eq!(
+        core.counters().body_runs(toy::Solve::ID),
+        runs,
+        "found by its record"
+    );
+    assert_eq!(core.reads(&unrelated, &a), solve_reads("A"));
+
+    assert_eq!(
+        toy::got(toy::answer_alone(&mut core, &unrelated, &b)),
+        solved(1)
+    );
+    assert_eq!(
+        core.counters().body_runs(toy::Solve::ID),
+        runs,
+        "B/s is found too"
+    );
+    assert_eq!(core.reads(&unrelated, &b), solve_reads("B"));
+}
+
+/// Reads the i64 at "x", then opens a view supposing "u" to be 1 and never
+/// reads through it, and answers what it read: what it rested on is
+/// recorded nowhere (contract 6, "When nothing is filed").
+struct Unread;
+
+impl Kind for Unread {
+    type Out = i64;
+    const ID: KindId = KindId("test.unread_view");
+    const VERSION: u32 = 1;
+
+    async fn run(cx: &Cx) -> Produced<i64> {
+        let x = toy::read_int(cx, "x").await;
+        let _view = cx.suppose(Substitution::of([(Ref::binding("u"), toy::supposed(1))]));
+        toy::produced_int(x)
+    }
+}
+
+#[test]
+fn reads_of_a_view_opener_with_no_record_lists_only_its_reads_before_the_view() {
+    let builder = toy::with_scope().kind::<Unread>().expect("its own kind id");
+    let mut core = builder.build();
+    let mut inputs = vec![toy::named("x", 4_i64)];
+    let unread = Declaration::new(Unread::ID)
+        .bind("u", toy::sibling(&["w"]))
+        .bind("x", toy::input("x"));
+    inputs.extend(toy::root_scope(
+        "R",
+        toy::members([("v", unread), ("w", toy::cell(&["x"]))]),
+    ));
+    let snapshot = core.snapshot(inputs);
+
+    assert_eq!(i64_alone(&mut core, &snapshot, &r("v")), value(4));
+    assert_eq!(
+        core.reads(&snapshot, &r("v")),
+        [Read::Input(InputKey::named("x"))]
+    );
 }
