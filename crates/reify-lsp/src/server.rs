@@ -144,6 +144,12 @@ pub struct ServerState {
     /// as a stdio server for arbitrary third-party editors (`reify lsp`), so
     /// silence must keep the legacy shape.
     pub client_supports_document_changes: bool,
+    /// The cfg every document of the session compiles under: diagnostics,
+    /// hover and completion alike. `initialize` is its one writer, and writes
+    /// the same value to [`EvalState`], whose copy is the cfg its eval cache
+    /// is bound to. Hover and completion read this copy under the read lock,
+    /// so they never queue behind an evaluation holding the eval-state mutex.
+    session_cfg: CfgSet,
 }
 
 impl ServerState {
@@ -200,6 +206,7 @@ impl ReifyLanguageServer {
                 last_published_diagnostics: HashMap::new(),
                 workspace: None,
                 client_supports_document_changes: false,
+                session_cfg: CfgSet::host_default(),
             })),
             eval_state: Arc::new(Mutex::new(EvalState::new())),
             sink,
@@ -441,7 +448,20 @@ impl LanguageServer for ReifyLanguageServer {
             .and_then(|opts| opts.get("stdlibPath"))
             .and_then(|v| v.as_str())
             .map(PathBuf::from);
-        let cfg = cfg_from_initialization_options(params.initialization_options.as_ref());
+        // Resolved before the state write: the sink is never called while the
+        // write lock is held.
+        let cfg = cfg_from_initialization_options(params.initialization_options.as_ref())
+            .unwrap_or_else(|error| {
+                self.sink.log_message(LogLine {
+                    typ: MessageType::WARNING,
+                    message: format!(
+                        "[reify-lsp] initializationOptions.cfg ignored, compiling under the host \
+                         default: {}",
+                        truncate_for_log(&error.to_string())
+                    ),
+                });
+                CfgSet::host_default()
+            });
         // Only an explicit `true` opts the client into versioned documentChanges;
         // an absent capability is the LSP default (false) and keeps the legacy
         // `changes` map that third-party stdio editors rely on.
@@ -456,18 +476,8 @@ impl LanguageServer for ReifyLanguageServer {
             let mut state = self.state.write().await;
             state.workspace = workspace_root.map(|root| WorkspaceRoots::resolve(root, stdlib_path));
             state.client_supports_document_changes = supports_document_changes;
+            state.session_cfg = cfg.clone();
         }
-        let cfg = cfg.unwrap_or_else(|error| {
-            self.sink.log_message(LogLine {
-                typ: MessageType::WARNING,
-                message: format!(
-                    "[reify-lsp] initializationOptions.cfg ignored, compiling under the host \
-                     default: {}",
-                    truncate_for_log(&error.to_string())
-                ),
-            });
-            CfgSet::host_default()
-        });
         self.lock_eval_state().adopt_session_cfg(cfg);
 
         Ok(InitializeResult {
@@ -636,13 +646,13 @@ impl LanguageServer for ReifyLanguageServer {
             .on_document_with(
                 uri,
                 LspMethod::Hover,
-                |_| (),
-                move |doc, uri, ()| {
+                |state| state.session_cfg.clone(),
+                move |doc, uri, cfg| {
                     let ctx = crate::analysis::AnalysisContext::from_parsed(
                         doc.parsed_module(),
                         &doc.text,
                         &uri,
-                        &CfgSet::host_default(),
+                        &cfg,
                     );
                     crate::hover::compute_hover_in_context(&ctx, &doc.text, position)
                 },
@@ -703,13 +713,13 @@ impl LanguageServer for ReifyLanguageServer {
             .on_document_with(
                 uri,
                 LspMethod::Completion,
-                |_| (),
-                move |doc, uri, ()| {
+                |state| state.session_cfg.clone(),
+                move |doc, uri, cfg| {
                     let ctx = crate::analysis::AnalysisContext::from_parsed(
                         doc.parsed_module(),
                         &doc.text,
                         &uri,
-                        &CfgSet::host_default(),
+                        &cfg,
                     );
                     crate::completion::compute_completions_in_context(&ctx, &doc.text, position)
                 },
