@@ -20,9 +20,10 @@ use crate::wanted::Wanted;
 /// A result as the store holds it: the kind that produced it, its outcome,
 /// its content, what its body claimed of it, the state its run kept
 /// beside it (contract 5.7), which is not part of its content and goes
-/// with it, and the bytes its kind states its value costs the store
+/// with it, the bytes its kind states its value costs the store
 /// (`Kind::size`; none for a failure or an absent outcome, which
-/// `charge` prices).
+/// `charge` prices), and whether its run asked for last time, which
+/// enters neither its key nor its content and goes with it too.
 #[derive(Clone)]
 pub struct StoredResult {
     pub(crate) kind: KindId,
@@ -31,6 +32,7 @@ pub struct StoredResult {
     pub(crate) claim: Claim,
     pub(crate) kept: Option<KeptState>,
     pub(crate) value_bytes: u64,
+    pub(crate) asked_last_time: bool,
 }
 
 impl StoredResult {
@@ -46,8 +48,11 @@ impl StoredResult {
 
     /// Whether the result is claimed deterministic (contract 5.6): its
     /// body's claim, except that a view-opener whose trials took a result
-    /// that is not deterministic is not deterministic, whatever its body
-    /// claims. A result with no claim is not.
+    /// that is not deterministic, or one whose run asked for last time, is
+    /// not deterministic, whatever its body claims (as ruled, esc-10573-3).
+    /// A run that asked for last time and was given nothing keeps its
+    /// body's claim; the opener whose trials took its result does not. A
+    /// result with no claim is not.
     pub fn deterministic(&self) -> bool {
         self.claim == Claim::Deterministic
     }

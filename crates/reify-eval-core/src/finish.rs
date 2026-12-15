@@ -56,8 +56,10 @@ pub(crate) struct Place<'a> {
 /// is live (contract 5.6), and a later run's own result is dropped, with
 /// what it holds. The result's claim, recorded beside it and on the
 /// answer, is the body's, but a view-opener whose trials took a result not
-/// claimed deterministic is not deterministic, whatever its body claims
-/// (contract 5.6). Where the result is claimed deterministic and the
+/// claimed deterministic, or one whose run asked for last time, is not
+/// deterministic, whatever its body claims (contract 5.6, as ruled,
+/// esc-10573-3). Whether the run asked for last time is recorded beside
+/// the result and on the answer too. Where the result is claimed deterministic and the
 /// dropped result differs from the one kept, the claim is shown false
 /// (`held_differs`). A result
 /// that depended on a substitution is filed like any other (contract 6):
@@ -83,6 +85,7 @@ pub(crate) fn filed(
         run_declarers,
         kept: kept_state,
         used_previous: _,
+        asked_last_time,
         last,
     } = finished;
     let kind = kinds
@@ -122,6 +125,7 @@ pub(crate) fn filed(
         claim,
         kept: kept_state.clone(),
         value_bytes,
+        asked_last_time,
     };
     let (views, kept) = if !opened_view {
         (Views::NoneOpened, Some(store.file(chain, result, filing)))
@@ -143,9 +147,15 @@ pub(crate) fn filed(
         .as_ref()
         .filter(|kept| claim == Claim::Deterministic && held_differs(kept, content, kind, key))
         .map(|_| ClaimFailure::OtherContentThanHeld);
-    let (outcome, content, claim, kept_state) = match kept {
-        Some(kept) => (kept.outcome, kept.content, kept.claim, kept.kept),
-        None => (outcome, content, claim, kept_state),
+    let (outcome, content, claim, kept_state, asked_last_time) = match kept {
+        Some(kept) => (
+            kept.outcome,
+            kept.content,
+            kept.claim,
+            kept.kept,
+            kept.asked_last_time,
+        ),
+        None => (outcome, content, claim, kept_state, asked_last_time),
     };
     let entry = Entry {
         declaration: Some(declaration),
@@ -155,6 +165,7 @@ pub(crate) fn filed(
         run_declarers,
         claim: Some(claim),
         kept: kept_state,
+        asked_last_time,
         ..Entry::settled(outcome, content, dependence)
     };
     Filed {
@@ -203,7 +214,9 @@ fn content_and_state(
 /// The claim a finished run stands by (contract 5.6, 5.7): its body's
 /// `claim`, except that a body that used `previous` returns a result that
 /// is not deterministic, whatever it claims. One that was given nothing
-/// ran cold, and keeps its body's claim.
+/// ran cold, and keeps its body's claim even where it asked for last time;
+/// a view-opener whose trials took its result does not (`filed`, as
+/// ruled, esc-10573-3).
 pub(crate) fn stood_by(claim: Claim, used_previous: bool) -> Claim {
     if used_previous {
         Claim::NotDeterministic
