@@ -113,7 +113,12 @@ export default class VitestTestCountsReporter implements Reporter {
     this.planned = [...specifications]
   }
 
-  onTestRunEnd(testModules: ReadonlyArray<CountedModule>): void {
+  /** vitest's own hook signature; only the modules decide the counts. */
+  onTestRunEnd(
+    testModules: ReadonlyArray<CountedModule>,
+    _unhandledErrors: ReadonlyArray<unknown> = [],
+    _reason?: string,
+  ): void {
     const path = this.out.countsPath
     if (!path) return
     // A counting reporter must never be the thing that fails a run: an
