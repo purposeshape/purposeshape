@@ -106,6 +106,15 @@ impl AnalysisContext {
     /// `crate::diagnostics::compute_diagnostics_with_state`'s "## Compile-time
     /// checker" doc section.
     pub fn from_parsed(parsed: Arc<ParsedModule>, source: &str, uri: &Url, cfg: &CfgSet) -> Self {
+        // `parsed` and `source` must describe one document: the file route
+        // compiles `source` while every lookup reads `parsed`. A parse under
+        // another module path than the document's is the cheap tell that the
+        // pair came from different places.
+        debug_assert_eq!(
+            parsed.path,
+            crate::document::document_module_path(uri),
+            "from_parsed: `parsed` must be the parse of the document at `uri`"
+        );
         let compiled_program = match uri.to_file_path() {
             Ok(entry_path) => program::compile_program(
                 &entry_path,
@@ -298,7 +307,7 @@ impl AnalysisContext {
     ///
     /// Scoped to the OPEN DOCUMENT's own declarations, the same way
     /// [`Self::find_type_alias`] is, and for a directly verifiable reason:
-    /// `compile_builder/units_phase.rs` seeds every stdlib prelude unit into
+    /// `compile_builder/units_phase.rs` seeds the entry's imported std units into
     /// `ctx.unit_registry` and pushes only the module's OWN `unit` declarations
     /// onto `compiled_units`, so no LSP surface built on this can leak a stdlib
     /// unit.
@@ -833,8 +842,9 @@ structure S : Rigid {
     }
 
     /// `from_parsed` must produce an `AnalysisContext` observably equivalent to
-    /// `new` when fed the same parse — it just skips the parse step and reuses a
-    /// shared `Arc<ParsedModule>`. Equivalence is asserted on the public
+    /// `new` when fed the same parse. The shared `Arc<ParsedModule>` serves the
+    /// span and doc lookups; a file document's compile still re-parses `source`
+    /// through `compile_program`. Equivalence is asserted on the public
     /// accessors hover/completion/goto-def actually rely on (compiled templates,
     /// `find_member_decl`, `entity_names`), not on private fields.
     #[test]

@@ -24,7 +24,16 @@ pub(crate) fn document_module_path(uri: &Url) -> ModulePath {
 /// The prelude-aware parse of `source` under the module path of the document
 /// at `uri` ([`document_module_path`]).
 pub(crate) fn parse_document(source: &str, uri: &Url) -> ParsedModule {
-    reify_compiler::parse_with_stdlib(source, document_module_path(uri))
+    parse_under(source, document_module_path(uri))
+}
+
+/// The document parse policy: a prelude-aware parse of `text` under `path`.
+///
+/// The one spelling of it, shared by [`parse_document`] and the per-version
+/// cache in [`DocumentState::parsed_module`], so a cached parse and a fresh
+/// one cannot drift apart.
+fn parse_under(text: &str, path: ModulePath) -> ParsedModule {
+    reify_compiler::parse_with_stdlib(text, path)
 }
 
 /// State of a single open document.
@@ -75,7 +84,8 @@ impl DocumentState {
     /// The parse uses the document's own [`ModulePath`] (fixed at construction),
     /// so repeated calls always describe the same module — there is no per-call
     /// module argument that a cache hit could silently ignore. The first call
-    /// parses `text` via [`reify_compiler::parse_with_stdlib`] and stores the
+    /// parses `text` under the document parse policy (the one
+    /// [`parse_document`] applies) and stores the
     /// result behind an `Arc`; later calls return a clone of the SAME `Arc` (a
     /// cache hit — deterministically verifiable with `Arc::ptr_eq`). Lock
     /// poisoning is recovered rather than propagated, matching the crate's
@@ -93,10 +103,7 @@ impl DocumentState {
         if let Some(parsed) = cache.as_ref() {
             return Arc::clone(parsed);
         }
-        let parsed = Arc::new(reify_compiler::parse_with_stdlib(
-            &self.text,
-            self.module_path.clone(),
-        ));
+        let parsed = Arc::new(parse_under(&self.text, self.module_path.clone()));
         *cache = Some(Arc::clone(&parsed));
         parsed
     }

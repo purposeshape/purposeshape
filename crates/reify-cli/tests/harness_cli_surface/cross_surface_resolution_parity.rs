@@ -66,9 +66,10 @@ impl Surface {
             // reify-lsp's `compute_diagnostics_with_state` evaluates through compile Errors, so it
             // may append eval-time diagnostics.
             (Surface::Lsp, true) => (Scope::ErrorsAndWarnings, Comparison::Contains),
-            // The AnalysisContext is the canonical compile itself, so it reports exactly the
-            // canonical row whether or not that raised an Error.
-            _ => (Scope::ErrorsAndWarnings, Comparison::Equals),
+            // Every other case reports exactly the canonical row: Program, Check, Eval and the
+            // AnalysisContext (the canonical compile itself) whether or not that raised an
+            // Error, and the GUI and the LSP's diagnostics when it raised none.
+            _ =>(Scope::ErrorsAndWarnings, Comparison::Equals),
         }
     }
 }
