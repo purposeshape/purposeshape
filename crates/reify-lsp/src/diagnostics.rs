@@ -318,7 +318,12 @@ pub fn compute_diagnostics_with_state(
         &check_result,
         source,
     ));
-    diagnostics.extend(freshness_diagnostics(&state.engine, &document, source));
+    diagnostics.extend(freshness_diagnostics(
+        &state.engine,
+        &document,
+        &check_result.values,
+        source,
+    ));
 
     // Record the eval-cache key so the next call can choose incremental vs cold-start.
     state.last_eval_cache_key = Some(document.eval_cache_key());
@@ -669,12 +674,15 @@ fn violation_diagnostics(
 ///   paths that intentionally omit a cause; see cache.rs:482-513).
 /// Failed → ERROR with code "computation-failed" (this cell's computation broke).
 ///
+/// A `where`/`else` member is walked while `guard_values` selects its arm.
+///
 /// Constraint violations are intentionally NOT emitted here — they route through
 /// `Satisfaction::Violated` (arch §9.3), not `Freshness::Failed`. The separation
 /// regression test `constraint_violation_does_not_produce_computation_failed` pins this.
 fn freshness_diagnostics(
     engine: &reify_eval::Engine,
     document: &CompiledDocument,
+    guard_values: &reify_ir::ValueMap,
     source: &str,
 ) -> Vec<lsp_types::Diagnostic> {
     // Iterate the compiled templates Vec directly (not a HashMap) so diagnostic
@@ -683,7 +691,7 @@ fn freshness_diagnostics(
     // snapshot tests and non-deterministic output for the user.
     let mut diagnostics = Vec::new();
     for (template_index, template) in document.module().templates.iter().enumerate() {
-        for vc in &template.value_cells {
+        for vc in template.active_value_cells(guard_values) {
             match engine.freshness(&reify_eval::cache::NodeId::Value(vc.id.clone())) {
                 Freshness::Failed { error } => {
                     let range = document.template_span_range(source, template_index, vc.span);
