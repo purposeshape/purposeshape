@@ -4660,6 +4660,8 @@ dependencies = [
  "reify-core",
  "reify-ir",
  "reify-test-support",
+ "strum 0.26.3",
+ "syn 2.0.117",
  "workspace-feature-union",
 ]
 
