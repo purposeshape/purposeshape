@@ -906,7 +906,7 @@ fn a_display_run_gives_up_at_a_child_declared_otherwise_than_the_one_in_progress
         );
         keeper.let_one_through();
         core.run();
-        let told = toy::told_i64(&core.take_events(), &request, &[reader.clone()]);
+        let told = toy::told_i64(&core.take_events(), &request, std::slice::from_ref(&reader));
         core.end(request);
         (shown, work, told)
     };
@@ -981,7 +981,7 @@ fn a_display_run_answers_a_child_already_answered_with_its_final_answer() {
     );
     keeper.let_one_through();
     core.run();
-    let told = toy::told_i64(&core.take_events(), &request, &[reader.clone()]);
+    let told = toy::told_i64(&core.take_events(), &request, std::slice::from_ref(&reader));
     let (fresh, _) = toy::fresh_on_kernel(with_children(), model(), &[reader]);
     assert_eq!(told, fresh);
     assert_eq!(told, vec![5 + 420]);

@@ -5,6 +5,13 @@
 //! final answers only: so nothing computed from a partial is filed,
 //! indexed, joined or confirmed, and the reader's final answer comes from
 //! a run that read the final input, as if answered again from the start.
+//!
+//! A display run reads a child it declares as its real run would find it,
+//! but starts nothing there (as ruled, esc-10574-4): "A child it declares
+//! is answered where that child, declared the same under it, is answered
+//! or shows an intermediate outcome; otherwise it gives up." So contract
+//! Example 7 happens in its real shape, a reader shown intermediate from a
+//! slow child it declares.
 
 use std::collections::{BTreeSet, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -16,6 +23,7 @@ use crate::cancel::Cancel;
 use crate::counters::Counters;
 use crate::cx::Cx;
 use crate::declaration::Declaration;
+use crate::declared_children::DeclaredChildren;
 use crate::erased_kind::{Body, ErasedKind};
 use crate::event::Event;
 use crate::index::{Index, Indexes, NodeKey};
@@ -24,10 +32,11 @@ use crate::intermediate::Intermediates;
 use crate::kinds::Kinds;
 use crate::mailbox::{Ask, Mailbox, Posted, Reply};
 use crate::outcome::{Erased, Outcome};
-use crate::path_table::PathTable;
+use crate::path_table::{PathId, PathTable};
 use crate::previous::Given;
 use crate::requests::Requests;
 use crate::resolve::{self, Target};
+use crate::step::Step;
 use crate::waits::Waits;
 use crate::wanted::Wanted;
 
@@ -97,6 +106,8 @@ pub(crate) fn publish<D: Fn(NodeKey) -> Option<Arc<Declaration>>>(
                 paths: &mut *at.paths,
                 index,
                 intermediates: &*at.intermediates,
+                declaration_of: &at.declaration_of,
+                declared: DeclaredChildren::default(),
                 origins: BTreeSet::new(),
             };
             if let Some((displayed, origins)) = run(kind, given, place) {
@@ -107,24 +118,33 @@ pub(crate) fn publish<D: Fn(NodeKey) -> Option<Arc<Declaration>>>(
 }
 
 /// Where a display run reads: the node it runs for and its declaration,
-/// that node's state's index and the intermediate outcomes shown; and the
-/// origins of those it has read so far.
+/// that node's state's index, the intermediate outcomes shown and the
+/// declaration of each node in progress; the children it has declared so
+/// far, and the origins of the intermediate outcomes it has read so far.
 struct Place<'a> {
     node: NodeKey,
     declaration: &'a Declaration,
     paths: &'a mut PathTable,
     index: &'a Index,
     intermediates: &'a Intermediates,
+    declaration_of: &'a dyn Fn(NodeKey) -> Option<Arc<Declaration>>,
+    declared: DeclaredChildren,
     origins: BTreeSet<NodeKey>,
 }
 
 /// Runs a body of `kind` for display, handed `given` from last time as a
 /// real run at its node would be, to its end against what `place` answers
 /// now: each read of a ref by the final answer its target has, or else by
-/// the intermediate outcome it shows. It gives up, showing nothing, where
-/// a read would wait on anything else, where it reads a child or through
-/// a view, asks for a section, makes two requests at once, panics or waits
-/// outside the core, or ends with a failure outside the inputs. Its notes
+/// the intermediate outcome it shows; each child it declares, at its
+/// node's path one step down, by the final answer there where that answer
+/// was declared the same, or else by the intermediate outcome the node in
+/// progress there shows where that node is declared the same. It gives
+/// up, showing nothing, where a read or a child would wait on anything
+/// else, where it declares two different children at one step or reads
+/// through a view, asks for a section, makes two requests at once, panics
+/// or waits outside the core, or ends with a failure outside the inputs.
+/// It declares nothing to the core, files nothing, adds no wait and
+/// starts no work. Its notes
 /// of progress, partials and kept state are dropped with it. With what it
 /// reached, the origins of the intermediate outcomes it read; a final
 /// answer read adds none.
@@ -181,8 +201,9 @@ impl Display {
 /// What `item` reads at `place` now: none where a display run gives up on
 /// it. An intermediate outcome read adds its origins to `place`'s.
 fn read(item: &Wanted, place: &mut Place<'_>) -> Option<Outcome<Erased>> {
-    let Wanted::Ref(r) = item else {
-        return None;
+    let r = match item {
+        Wanted::Ref(r) => r,
+        Wanted::Child(step, declaration) => return child(step, declaration, place),
     };
     let reader = place.node.path;
     let (target, _) = resolve::target(reader, place.declaration, r, place.paths, place.index);
@@ -197,15 +218,47 @@ fn read(item: &Wanted, place: &mut Place<'_>) -> Option<Outcome<Erased>> {
         Target::Constant(constant) => Some(constant.outcome()),
         Target::Node(path) => match place.index.entry(path) {
             Some(entry) => Some(entry.outcome.clone()),
-            None => {
-                let node = NodeKey {
-                    state: place.node.state,
-                    path,
-                };
-                let shown = place.intermediates.shown(node)?;
-                place.origins.extend(shown.origins.iter().copied());
-                Some(shown.outcome.clone())
-            }
+            None => shown_at(path, place),
         },
     }
+}
+
+/// What the child `declaration` at `step` below `place`'s node reads now,
+/// compared as the core compares a run's children (`DeclaredChildren`):
+/// the final answer at the child's path where it was declared the same,
+/// or else the intermediate outcome the node in progress there shows
+/// where that node is declared the same; none, giving up, for anything
+/// else, and for a step this display run declared otherwise before.
+fn child(
+    step: &Step,
+    declaration: &Arc<Declaration>,
+    place: &mut Place<'_>,
+) -> Option<Outcome<Erased>> {
+    place.declared.declare(step, declaration).ok()?;
+    let path = place.paths.child(place.node.path, step);
+    if let Some(entry) = place.index.entry(path) {
+        let same = entry.declaration.as_deref() == Some(&**declaration);
+        return same.then(|| entry.outcome.clone());
+    }
+    let node = NodeKey {
+        state: place.node.state,
+        path,
+    };
+    let in_progress = (place.declaration_of)(node)?;
+    if *in_progress != **declaration {
+        return None;
+    }
+    shown_at(path, place)
+}
+
+/// The intermediate outcome the node at `path` in `place`'s state shows,
+/// adding its origins to `place`'s; none where it shows none.
+fn shown_at(path: PathId, place: &mut Place<'_>) -> Option<Outcome<Erased>> {
+    let node = NodeKey {
+        state: place.node.state,
+        path,
+    };
+    let shown = place.intermediates.shown(node)?;
+    place.origins.extend(shown.origins.iter().copied());
+    Some(shown.outcome.clone())
 }
