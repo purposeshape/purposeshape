@@ -37,6 +37,7 @@
 //! Reference: `docs/prds/reify-audit-ptodo-detector.md` §8 (normative grammar),
 //! §6.7 (liveness degradation contract).
 
+mod cite_ledger;
 pub mod g_allow;
 mod ignore_attribute;
 pub mod inverse;
@@ -778,6 +779,8 @@ pub fn check(ctx: &AuditContext, tracked: &TrackedFiles) -> Vec<Finding> {
 /// That one pass feeds the structural (α) and liveness (β) lanes:
 /// [`LineClass::Structural`] lines become α structural findings;
 /// [`LineClass::Cited`] markers are resolved against the status census by β.
+/// A registered cite ledger (`cite_ledger::CITE_LEDGERS`) is read too, but
+/// feeds only β: each data row's owner cite joins the cited markers.
 /// For `.rs` files, [`g_allow::scan_g_allow_markers`] additionally collects
 /// `// G-allow:` owner-cite lines for the G-allow owner-cite lane.
 ///
@@ -813,6 +816,18 @@ pub fn check_with_stats(ctx: &AuditContext, tracked: &TrackedFiles) -> (Vec<Find
     let tracked_set: HashSet<String> = tracked.paths().iter().cloned().collect();
 
     for path in tracked.paths() {
+        // A registered cite ledger feeds only the liveness lane: its rows'
+        // owner cites join `cited`, and no structural lane runs on it.
+        if cite_ledger::is_cite_ledger(path) {
+            if let Some(content) = ctx.read_relative(path) {
+                stats.files_scanned += 1;
+                for (line_no, ids, text) in cite_ledger::ledger_cites(&content) {
+                    stats.markers_examined += 1;
+                    cited.push((path.clone(), line_no, ids, text));
+                }
+            }
+            continue;
+        }
         let Some(lang) = SweptLang::of_path(path) else {
             continue;
         };
