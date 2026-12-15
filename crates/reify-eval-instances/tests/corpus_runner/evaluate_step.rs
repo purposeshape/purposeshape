@@ -214,7 +214,15 @@ pub fn rows_at(
         .filter(|row| row.after_edit == after_edit);
     for row in at_step {
         match (&row.form, &row.path) {
-            (Form::Roots(_) | Form::Compile | Form::CompileError { .. }, _) => {}
+            (
+                Form::Roots(_)
+                | Form::Compile
+                | Form::CompileError { .. }
+                | Form::CompileWarning { .. }
+                | Form::CompileClean { .. }
+                | Form::NotParsed(_),
+                _,
+            ) => {}
             (form, Some(path)) => rows.push((path, form)),
             (form, None) => {
                 problems.push(Problem::new(

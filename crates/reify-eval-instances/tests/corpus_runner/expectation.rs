@@ -211,6 +211,21 @@ pub enum Form {
         message: String,
         code: Option<DiagnosticCode>,
     },
+    /// A warning of the second output, raised by the leaf that builds
+    /// `raised_by`.
+    CompileWarning {
+        message: String,
+        code: Option<DiagnosticCode>,
+        raised_by: Need,
+    },
+    /// `compile = "no-warning"`: accepted with no error, and with no
+    /// warning of the leaf that builds `raised_by`.
+    CompileClean {
+        raised_by: Need,
+    },
+    /// The entry file must not parse: the second output refuses it as not
+    /// parsed.
+    NotParsed(String),
     Decision(Box<Decision>),
     Counts(Counts),
     Ties(Ties),
@@ -288,6 +303,14 @@ impl Form {
             Form::Ranks(_) => by_word("ranks", Need::Objective),
             Form::Hint(_) => by_word("hint", Need::DecidedBelow),
             Form::Problem(_) => by_word("problem", Need::Claim),
+            Form::CompileWarning { raised_by, .. } => vec![Requirement::word(
+                &format!("a `compile_warning` row raised by `{raised_by}`"),
+                *raised_by,
+            )],
+            Form::CompileClean { raised_by } => vec![Requirement::word(
+                &format!("a `compile = \"no-warning\"` row about `{raised_by}`'s warning"),
+                *raised_by,
+            )],
             Form::Identity { identical, .. } => by_word(
                 if *identical {
                     "identical_to"
@@ -305,7 +328,8 @@ impl Form {
             | Form::Open { .. }
             | Form::Roots(_)
             | Form::Compile
-            | Form::CompileError { .. } => Vec::new(),
+            | Form::CompileError { .. }
+            | Form::NotParsed(_) => Vec::new(),
         }
     }
 
@@ -324,7 +348,12 @@ impl Form {
     fn takes_path(&self) -> bool {
         !matches!(
             self,
-            Form::Roots(_) | Form::Compile | Form::CompileError { .. }
+            Form::Roots(_)
+                | Form::Compile
+                | Form::CompileError { .. }
+                | Form::CompileWarning { .. }
+                | Form::CompileClean { .. }
+                | Form::NotParsed(_)
         )
     }
 }
@@ -466,11 +495,14 @@ struct OpenRow {
     owner: Option<Owner>,
 }
 
-/// The one value `compile` takes: the source is accepted.
-#[derive(Deserialize)]
+/// The values `compile` takes: the source is accepted (`"ok"`), or
+/// accepted with no warning of the leaf `raised_by` names
+/// (`"no-warning"`).
+#[derive(Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 enum Accepted {
     Ok,
+    NoWarning,
 }
 
 /// A row as written: every form key optional, so the one-form rule is
@@ -493,7 +525,10 @@ struct RawExpectation {
     roots: Option<Vec<String>>,
     compile: Option<Accepted>,
     compile_error: Option<String>,
+    compile_warning: Option<String>,
     code: Option<DiagnosticCode>,
+    raised_by: Option<Need>,
+    not_parsed: Option<String>,
     decision: Option<Decision>,
     counts: Option<Counts>,
     ties: Option<Ties>,
@@ -527,6 +562,39 @@ struct RawExpectation {
     as_written: Option<String>,
 }
 
+/// The word whose leaf raises the warning a row pins, where the row is a
+/// `compile_warning` or `compile = "no-warning"` row (`pins_a_warning`):
+/// required there, refused elsewhere, and one of the words whose leaves
+/// raise compile warnings.
+fn raised_by(written: Option<Need>, pins_a_warning: bool) -> Result<Option<Need>, String> {
+    let warning_words = || {
+        let words: Vec<&str> = Need::ALL
+            .iter()
+            .filter(|need| need.raises_compile_warnings())
+            .map(|need| need.word())
+            .collect();
+        format!("`{}`", words.join("`, `"))
+    };
+    match (written, pins_a_warning) {
+        (None, false) => Ok(None),
+        (Some(_), false) => Err(
+            "`raised_by` is allowed only beside `compile_warning` or `compile = \"no-warning\"`"
+                .to_string(),
+        ),
+        (None, true) => Err(format!(
+            "a `compile_warning` or `compile = \"no-warning\"` row needs `raised_by`: the word \
+             of the leaf whose warning it pins, one of {}",
+            warning_words()
+        )),
+        (Some(word), true) if !word.raises_compile_warnings() => Err(format!(
+            "`raised_by = \"{word}\"`: the leaf that builds `{word}` raises no compile warning; \
+             `raised_by` is one of {}",
+            warning_words()
+        )),
+        (Some(word), true) => Ok(Some(word)),
+    }
+}
+
 fn optional_path_lists<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<Vec<Vec<InstancePath>>>, D::Error> {
@@ -537,9 +605,15 @@ impl TryFrom<RawExpectation> for Expectation {
     type Error = String;
 
     fn try_from(raw: RawExpectation) -> Result<Self, String> {
-        if raw.code.is_some() && raw.compile_error.is_none() {
-            return Err("`code` is allowed only beside `compile_error`".to_string());
+        if raw.code.is_some() && raw.compile_error.is_none() && raw.compile_warning.is_none() {
+            return Err(
+                "`code` is allowed only beside `compile_error` or `compile_warning`".to_string(),
+            );
         }
+        let raised_by = raised_by(
+            raw.raised_by,
+            raw.compile_warning.is_some() || raw.compile == Some(Accepted::NoWarning),
+        )?;
         if raw
             .as_written
             .as_deref()
@@ -565,12 +639,31 @@ impl TryFrom<RawExpectation> for Expectation {
                 raw.open.map(|open| Form::Open { owner: open.owner }),
             ),
             ("roots", raw.roots.map(Form::Roots)),
-            ("compile", raw.compile.map(|Accepted::Ok| Form::Compile)),
+            (
+                "compile",
+                raw.compile.and_then(|accepted| match accepted {
+                    Accepted::Ok => Some(Form::Compile),
+                    Accepted::NoWarning => {
+                        raised_by.map(|raised_by| Form::CompileClean { raised_by })
+                    }
+                }),
+            ),
             (
                 "compile_error",
                 raw.compile_error
                     .map(|message| Form::CompileError { message, code }),
             ),
+            (
+                "compile_warning",
+                raw.compile_warning
+                    .zip(raised_by)
+                    .map(|(message, raised_by)| Form::CompileWarning {
+                        message,
+                        code,
+                        raised_by,
+                    }),
+            ),
+            ("not_parsed", raw.not_parsed.map(Form::NotParsed)),
             (
                 "decision",
                 raw.decision

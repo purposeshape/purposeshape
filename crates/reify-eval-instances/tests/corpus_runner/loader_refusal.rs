@@ -987,7 +987,11 @@ fn a_not_parsed_row_takes_no_path_and_needs_no_word() {
         panic!("a `not_parsed` row with no path must load: {error}");
     }
     let with_path = entry_row(r#""instance""#, &format!("path = \"Asm\"\n{row}"));
-    refused_naming("a `not_parsed` row with a path", &with_path, &["`not_parsed`", "path"]);
+    refused_naming(
+        "a `not_parsed` row with a path",
+        &with_path,
+        &["`not_parsed`", "path"],
+    );
 }
 
 #[test]

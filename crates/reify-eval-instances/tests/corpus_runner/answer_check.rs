@@ -71,7 +71,13 @@ pub fn mismatch(form: &Form, answer: &HostAnswer) -> Option<String> {
             answer,
             HostAnswer::Failed(AnswerFailure::PresenceUndetermined(_))
         ),
-        Form::SameAs(_) | Form::Roots(_) | Form::Compile | Form::CompileError { .. } => {
+        Form::SameAs(_)
+        | Form::Roots(_)
+        | Form::Compile
+        | Form::CompileError { .. }
+        | Form::CompileWarning { .. }
+        | Form::CompileClean { .. }
+        | Form::NotParsed(_) => {
             return Some(format!(
                 "a {form:?} row is not one answer's to meet: the runner compares it elsewhere"
             ));
