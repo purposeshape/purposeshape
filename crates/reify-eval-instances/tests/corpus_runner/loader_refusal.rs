@@ -759,7 +759,7 @@ fn what_a_decision_carries_needs_solve_report() {
         ),
         (
             "conflict",
-            r#"{ word = "objectives-conflict", conflict = { rank = 0, objectives = [{ writer = "Asm.a", line = "minimize len" }] } }"#,
+            r#"{ word = "objectives-conflict", conflict = { rank = 0, objectives = [{ writer = "Asm.a", line = "minimize len" }, { writer = "Asm.p", line = "maximize h" }] } }"#,
         ),
         (
             "undetermined_term",

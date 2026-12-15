@@ -239,12 +239,38 @@ impl TryFrom<RawSettledBy> for SettledBy {
     }
 }
 
-/// The rank at which written objectives conflict, and those objectives.
+/// The rank at which written objectives conflict, and those objectives:
+/// at least two, which no remaining candidate satisfies at once (PRD 5.8).
 #[derive(Clone, Debug, PartialEq, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(try_from = "RawConflict")]
 pub struct Conflict {
     pub rank: u32,
     pub objectives: Vec<ObjectiveLine>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawConflict {
+    rank: u32,
+    objectives: Vec<ObjectiveLine>,
+}
+
+impl TryFrom<RawConflict> for Conflict {
+    type Error = String;
+
+    fn try_from(raw: RawConflict) -> Result<Self, String> {
+        if raw.objectives.len() < 2 {
+            return Err(format!(
+                "`conflict.objectives` names {} objective(s): a conflict is between at least \
+                 two objectives that no remaining candidate satisfies at once",
+                raw.objectives.len()
+            ));
+        }
+        Ok(Conflict {
+            rank: raw.rank,
+            objectives: raw.objectives,
+        })
+    }
 }
 
 /// The rank whose term is undetermined, the term's source text, and what
@@ -748,7 +774,7 @@ mod tests {
             ),
             (
                 "`conflict` beside `decided`",
-                r#"{ word = "decided", conflict = { rank = 0, objectives = [] } }"#,
+                r#"{ word = "decided", conflict = { rank = 0, objectives = [{ writer = "Asm.a", line = "minimize len" }, { writer = "Asm.p", line = "maximize h" }] } }"#,
                 &["`conflict`", "`objectives-conflict`"],
             ),
             (
@@ -765,6 +791,16 @@ mod tests {
                 "an unknown case of what settled a value",
                 r#"{ word = "decided", settled_by = { by = "inherited" } }"#,
                 &["inherited"],
+            ),
+            (
+                "a conflict naming no objective",
+                r#"{ word = "objectives-conflict", conflict = { rank = 0, objectives = [] } }"#,
+                &["`conflict.objectives`", "two"],
+            ),
+            (
+                "a conflict naming one objective",
+                r#"{ word = "objectives-conflict", conflict = { rank = 0, objectives = [{ writer = "Asm.a", line = "minimize len" }] } }"#,
+                &["`conflict.objectives`", "two"],
             ),
             (
                 "an unknown key inside `conflict`",
