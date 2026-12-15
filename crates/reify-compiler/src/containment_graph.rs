@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use crate::TopologyTemplate;
+use crate::types::TopologyTemplate;
 
 /// Build the forward sub-component adjacency for `templates` using a
 /// caller-supplied `name_to_idx` map.
@@ -42,7 +42,7 @@ pub fn sub_component_forward_adjacency(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{EntityKind, GuardState, SubComponentDecl, Visibility};
+    use crate::types::{EntityKind, GuardState, SubComponentDecl, Visibility};
     use reify_core::{ContentHash, SourceSpan};
     use std::collections::HashSet;
 

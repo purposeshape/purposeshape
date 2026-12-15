@@ -3884,7 +3884,7 @@ mod tests {
     /// `#[cfg(test)]` module is the right move and is filed as follow-up work:
     /// it needs edits in `relation_signatures.rs` and a `mod` line in `lib.rs`,
     /// both outside task 6862's scope.
-    fn compile_module(source: &str) -> crate::CompiledModule {
+    fn compile_module(source: &str) -> crate::types::CompiledModule {
         let parsed = crate::parse_with_stdlib(source, reify_core::ModulePath::single("test"));
         crate::compile_with_stdlib(&parsed)
     }
