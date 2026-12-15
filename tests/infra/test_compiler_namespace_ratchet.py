@@ -39,7 +39,8 @@ DENY_WILDCARD_IMPORTS = re.compile(
 
 def counters(src: Path) -> tuple:
     return (*GLOB_COUNTERS,
-            scr.CrateRootPathCounter("crate_root_reexport_paths", scr.root_use_names(src)))
+            scr.CrateRootPathCounter("crate_root_reexport_paths", COMPILER_SRC,
+                                     scr.root_use_names(src)))
 
 
 def namespace_ratchet(root: Path, baseline: Path) -> scr.Report:
@@ -211,6 +212,22 @@ class CrateRootReexportPaths(ScratchTree):
         self.src("types.rs", "pub fn compile() {}\npub fn scope() {}\n")
         self.src("a.rs", "fn f() {\n    crate::compile();\n    crate::scope::X;\n}\n")
         self.assertEqual(self.hits(), [])
+
+    def test_a_super_chain_counts_only_when_it_climbs_to_the_crate_root(self):
+        self.src("lib.rs", "mod a;\nmod m;\npub use m::Name;\n")
+        self.src("a.rs", "use super::Name;\nuse super::{m, Name};\n\n"
+                         "mod tests {\n    use super::Name;\n    use super::super::Name;\n}\n")
+        self.src("a/b.rs", "use super::Name;\nuse super::super::Name;\n")
+        self.assertEqual(self.hits(), [*self.at("a.rs", 1, 2, 6), *self.at("a/b.rs", 2)])
+
+    def test_a_file_outside_the_counted_crate_is_an_input_error(self):
+        self.src("lib.rs", "mod m;\npub use m::Name;\n")
+        self.write("crates/other/src/lib.rs", "fn f() {}\n")
+        src = self.root / COMPILER_SRC
+        with self.assertRaises(scr.RatchetInputError) as caught:
+            scr.census(self.root, (src, self.root / "crates/other/src"), counters(src))
+        self.assertIn("crates/other/src/lib.rs", str(caught.exception))
+        self.assertIn(COMPILER_SRC, str(caught.exception))
 
     def test_a_root_import_behind_attributes_counts(self):
         self.src("lib.rs", "mod m;\n#[doc(hidden)] pub use m::Hidden;\n"

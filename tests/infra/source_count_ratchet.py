@@ -12,20 +12,46 @@ read from its own line and from the attribute and blank lines directly above
 it; any other declaration shape counts as production. A counter is either a
 pattern counter, counting the production lines on which a match of its pattern
 starts, or a crate-root path counter, counting the production lines on which a
-`crate::` path head names an item the crate root binds by `use`. A count above
+crate-root path head names an item the crate root binds by `use`. A crate-root
+path head is the rule of scripts/assert-module-scc.py, loaded from there: the
+head after `crate::`, or after a `super::` chain that climbs exactly to the
+crate root, and each depth-1 head of a `{…}` list in that place. A count above
 or below its baseline row is a violation.
 """
 
 from __future__ import annotations
 
+import importlib.util
 import re
-from bisect import bisect_right
+import sys
 from collections import defaultdict
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from types import MappingProxyType
 from typing import Protocol
+
+SCC_TOOL = Path(__file__).resolve().parents[2] / "scripts" / "assert-module-scc.py"
+
+
+def load_scc_tool():
+    """The SCC tool as a module, without the sys.path entry its import adds.
+    It is registered before exec because @dataclass resolves field types
+    through sys.modules."""
+    spec = importlib.util.spec_from_file_location("assert_module_scc", SCC_TOOL)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"cannot load {SCC_TOOL}")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    saved_path = list(sys.path)
+    try:
+        spec.loader.exec_module(module)
+    finally:
+        sys.path[:] = saved_path
+    return module
+
+
+module_scc = load_scc_tool()
 
 
 class RatchetInputError(Exception):
@@ -41,6 +67,10 @@ class Site:
         return f"{self.path}:{self.line}"
 
 
+def line_of(text: str, offset: int) -> int:
+    return text.count("\n", 0, offset) + 1
+
+
 @dataclass(frozen=True)
 class Counter:
     """`pattern` is searched MULTILINE over a file's whole code text, so `^` anchors
@@ -54,7 +84,7 @@ class Counter:
     def sites(self, rel: str, text: str) -> Iterator[Site]:
         lines = text.split("\n")
         for match in re.finditer(self.pattern, text, re.MULTILINE):
-            number = text.count("\n", 0, match.start()) + 1
+            number = line_of(text, match.start())
             if (rel, lines[number - 1].strip()) not in self.allowed:
                 yield Site(rel, number)
 
@@ -67,55 +97,26 @@ class SiteCounter(Protocol):
 
 
 IDENT = r"[A-Za-z_][A-Za-z0-9_]*"
-ROOT_PATH = re.compile(rf"(?<![A-Za-z0-9_])crate\s*::\s*(\{{|{IDENT})")
-LIST_HEAD = re.compile(rf"\s*({IDENT})")
-LIST_SKIP = frozenset({"self", "super"})
-
-
-def line_starts(text: str) -> list[int]:
-    return [0, *(index + 1 for index, char in enumerate(text) if char == "\n")]
-
-
-def list_heads(text: str, open_brace: int) -> Iterator[tuple[str, int]]:
-    """(name, offset) of each depth-1 element head of the `{…}` at open_brace,
-    the rule of scripts/assert-module-scc.py's crate_list_names."""
-    depth = 0
-    for index in range(open_brace, len(text)):
-        char = text[index]
-        if char == "{":
-            depth += 1
-        elif char == "}":
-            depth -= 1
-            if depth == 0:
-                return
-        if depth == 1 and char in "{,":
-            head = LIST_HEAD.match(text, index + 1)
-            if head and head.group(1) not in LIST_SKIP:
-                yield head.group(1), head.start(1)
-
-
-def crate_path_heads(text: str) -> Iterator[tuple[str, int]]:
-    for match in ROOT_PATH.finditer(text):
-        if match.group(1) == "{":
-            yield from list_heads(text, match.start(1))
-        else:
-            yield match.group(1), match.start(1)
 
 
 @dataclass(frozen=True)
 class CrateRootPathCounter:
-    """Counts `crate::X` and depth-1 `crate::{X, …}` heads whose X is in `names`,
-    at the line each head sits on."""
+    """Counts the crate-root path heads whose name is in `names`, at the line
+    each head sits on. It reads one crate: `source_root` is that crate's
+    root-relative source directory, and a file outside it is an input error."""
 
     name: str
+    source_root: str
     names: frozenset[str]
 
     def sites(self, rel: str, text: str) -> Iterator[Site]:
-        starts: list[int] | None = None
-        for head, offset in crate_path_heads(text):
+        path, src = PurePosixPath(rel), PurePosixPath(self.source_root)
+        if not path.is_relative_to(src):
+            raise RatchetInputError(f"{rel}: outside {src}, the crate {self.name} counts")
+        nesting = module_scc.nesting(src, path, text)
+        for head, offset in module_scc.referenced_modules(text, nesting):
             if head in self.names:
-                starts = starts or line_starts(text)
-                yield Site(rel, bisect_right(starts, offset))
+                yield Site(rel, line_of(text, offset))
 
 
 @dataclass(frozen=True)
@@ -214,7 +215,7 @@ def use_leaves(path: Path, text: str, visible_only: bool) -> Iterator[tuple[UseL
     for declaration in USE_DECL.finditer(text):
         if visible_only and not declaration["visibility"]:
             continue
-        line = text.count("\n", 0, declaration.start("use")) + 1
+        line = line_of(text, declaration.start("use"))
         try:
             leaves = UseTree(declaration["tree"]).leaves()
         except ValueError as exc:
@@ -232,7 +233,7 @@ def readable_code(path: Path) -> str:
 
 def glob_module_file(src: Path, path: tuple[str, ...]) -> Path | None:
     segments = path[1:] if path[:1] in (("crate",), ("self",)) else path
-    if not segments or not all(re.fullmatch(IDENT, s) and s not in LIST_SKIP for s in segments):
+    if not segments:
         return None
     candidates = (src.joinpath(*segments).with_suffix(".rs"), src.joinpath(*segments, "mod.rs"))
     return next((candidate for candidate in candidates if candidate.is_file()), None)
