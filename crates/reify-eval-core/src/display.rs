@@ -127,7 +127,7 @@ fn run(
     let mailbox = Arc::new(Mailbox::new(given));
     let body = kind.start(Cx::new(Arc::clone(&mailbox), Cancel::default()));
     let mut display = Display { mailbox, body };
-    let displayed = display.to_end(&mut place);
+    let displayed = display.poll_to_end(&mut place);
     display.discard();
     displayed
 }
@@ -140,7 +140,7 @@ struct Display {
 impl Display {
     /// Polls the body, replying to each read from `place`, until it ends or
     /// gives up.
-    fn to_end(&mut self, place: &mut Place<'_>) -> Option<Outcome<Erased>> {
+    fn poll_to_end(&mut self, place: &mut Place<'_>) -> Option<Outcome<Erased>> {
         loop {
             let polled = catch_unwind(AssertUnwindSafe(|| {
                 self.body
