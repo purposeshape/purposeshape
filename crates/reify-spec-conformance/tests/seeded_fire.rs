@@ -167,13 +167,23 @@ const BASELINE: &str = "crates/reify-spec-conformance/divergence-baseline.txt";
 fn git(root: &Path, args: &[&str]) {
     let out = reify_git_env::command(root)
         .args([
-            "-c", "user.name=seed-test", "-c", "user.email=seed-test@example.invalid",
-            "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false",
+            "-c",
+            "user.name=seed-test",
+            "-c",
+            "user.email=seed-test@example.invalid",
+            "-c",
+            "core.hooksPath=/dev/null",
+            "-c",
+            "commit.gpgsign=false",
         ])
         .args(args)
         .output()
         .expect("git runs");
-    assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
 }
 
 /// A git-initialised mini-repo whose baseline is `baseline`, all committed.
@@ -196,7 +206,9 @@ fn baseline_gen(root: &Path) -> Output {
 }
 
 fn row(fixture: &str, description: &str) -> String {
-    format!("{FIXTURES}/9.2/{fixture}.ri@silent-accept:check :: sc-f3d1cd :: #6908 :: {description}")
+    format!(
+        "{FIXTURES}/9.2/{fixture}.ri@silent-accept:check :: sc-f3d1cd :: #6908 :: {description}"
+    )
 }
 
 #[test]
@@ -210,9 +222,16 @@ fn a_clean_unseeded_baseline_passes_and_reports_unarmed() {
 #[test]
 fn a_row_on_a_missing_fixture_reds_naming_it() {
     let dir = git_repo(&format!("# h\n{}\n", row("good", "real fixture")));
-    assert_ok(&baseline_gen(dir.path()), "control: row on an existing fixture");
+    assert_ok(
+        &baseline_gen(dir.path()),
+        "control: row on an existing fixture",
+    );
     let dir = git_repo(&format!("# h\n{}\n", row("ghost", "no such fixture")));
-    assert_red(&baseline_gen(dir.path()), "missing fixture", &[&format!("{FIXTURES}/9.2/ghost.ri")]);
+    assert_red(
+        &baseline_gen(dir.path()),
+        "missing fixture",
+        &[&format!("{FIXTURES}/9.2/ghost.ri")],
+    );
 }
 
 #[test]

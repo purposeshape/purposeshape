@@ -1,3 +1,250 @@
+//! The divergence-baseline gate: lanes (a), (b), (d) and structural row
+//! validation, over one run of the corpus.
+//!
+//! * (a) every observed FAIL fingerprint must be a baseline row;
+//! * (b) a row whose fixture was OBSERVED this run (PASS/FAIL/BASELINED) but
+//!   whose fingerprint no longer fires is stale — rows on UNPROVABLE or
+//!   WAIVED fixtures are neither stale nor live, since their substrate is
+//!   absent;
+//! * (d) after seeding, an addition needs `:: l2: esc-N-N` (`seeding.rs`);
+//! * structural: a row's fixture is in the corpus, and its anchor is live and
+//!   among that fixture's `anchors:`.
+//!
+//! Lane (c), a row whose owner task is terminal, is NOT here: task statuses
+//! reach Rust only through reify-audit, so it is PTODO's liveness lane over
+//! this file (`reify-audit --pattern PTODO`), which never reds the DB-absent
+//! merge gate (PTODO PRD §19).
+
+use std::fmt::Write as _;
+
+use crate::anchors::{AnchorIndex, AnchorStatus};
+use crate::baseline::BaselineFile;
+use crate::error::HarnessError;
+use crate::layout::{BASELINE_PATH, Layout};
+use crate::observe::DriverSet;
+use crate::run::{CaseResult, run_corpus};
+use crate::seeding::{SeedSource, SeedState, lane_d_violations, seed_state};
+use crate::verdict::Verdict;
+
+/// Which rule a violation breaks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Lane {
+    A,
+    B,
+    D,
+    Structural,
+}
+
+impl Lane {
+    pub fn label(self) -> &'static str {
+        match self {
+            Lane::A => "lane (a)",
+            Lane::B => "lane (b)",
+            Lane::D => "lane (d)",
+            Lane::Structural => "structural",
+        }
+    }
+}
+
+/// One gate violation. `subject` is the fingerprint (lane a) or the row text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Violation {
+    pub lane: Lane,
+    pub subject: String,
+    pub why: String,
+}
+
+/// Everything one gate run found.
+#[derive(Debug, Clone)]
+pub struct GateReport {
+    pub violations: Vec<Violation>,
+    pub seed: SeedState,
+    pub cases: Vec<CaseResult>,
+    pub baseline: BaselineFile,
+}
+
+fn fixture_of(fingerprint: &str) -> &str {
+    fingerprint.split_once('@').map_or(fingerprint, |(f, _)| f)
+}
+
+impl GateReport {
+    pub fn is_clean(&self) -> bool {
+        self.violations.is_empty()
+    }
+
+    fn count(&self, lane: Lane) -> usize {
+        self.violations.iter().filter(|v| v.lane == lane).count()
+    }
+
+    /// The report: every lane's status, then every violation.
+    pub fn render(&self) -> String {
+        let mut out = String::new();
+        let _ = writeln!(
+            out,
+            "spec-conformance divergence gate: {} case(s), {} baseline row(s) in {BASELINE_PATH}",
+            self.cases.len(),
+            self.baseline.rows.len()
+        );
+        let _ = writeln!(
+            out,
+            "lane (a) unbaselined divergences: {}",
+            self.count(Lane::A)
+        );
+        let _ = writeln!(out, "lane (b) stale rows: {}", self.count(Lane::B));
+        let _ = writeln!(
+            out,
+            "lane (c) owner liveness: reported by `reify-audit --pattern PTODO` where task statuses are available"
+        );
+        match &self.seed {
+            SeedState::Unarmed => {
+                let _ = writeln!(
+                    out,
+                    "lane (d): UNARMED (no committed or working version carries SEEDING_MARKER)"
+                );
+            }
+            SeedState::Armed { seed, source } => {
+                let from = match source {
+                    SeedSource::Commit(sha) => format!("commit {}", &sha[..sha.len().min(12)]),
+                    SeedSource::WorkingTree => "the working tree".to_string(),
+                };
+                let _ = writeln!(
+                    out,
+                    "lane (d): ARMED (seed: {} row(s) from {from}); unmarked additions: {}",
+                    seed.len(),
+                    self.count(Lane::D)
+                );
+            }
+        }
+        let _ = writeln!(out, "structural: {}", self.count(Lane::Structural));
+        for v in &self.violations {
+            let _ = writeln!(
+                out,
+                "violation: {}: {} -- {}",
+                v.lane.label(),
+                v.subject,
+                v.why
+            );
+        }
+        out
+    }
+
+    /// The shrink-only rewrite: stale rows dropped, rows sorted, header and
+    /// marker kept. Never adds a row.
+    pub fn shrunk_baseline(&self) -> BaselineFile {
+        let stale: Vec<&str> = self
+            .violations
+            .iter()
+            .filter(|v| v.lane == Lane::B)
+            .map(|v| v.subject.as_str())
+            .collect();
+        let mut file = self.baseline.clone();
+        file.rows.retain(|r| !stale.contains(&r.render().as_str()));
+        file.rows.sort_by_key(|r| r.render());
+        file
+    }
+
+    /// A row template for every unbaselined divergence. An owner task must be
+    /// filed before the row is written, so these are printed, never written.
+    pub fn row_templates(&self) -> Vec<String> {
+        self.violations
+            .iter()
+            .filter(|v| v.lane == Lane::A)
+            .map(|v| {
+                let anchors = self
+                    .cases
+                    .iter()
+                    .find(|c| c.fixture == fixture_of(&v.subject))
+                    .map(|c| c.anchors.join("|"))
+                    .unwrap_or_default();
+                format!("{} :: {anchors} :: #NNNN :: <description>", v.subject)
+            })
+            .collect()
+    }
+}
+
+/// Run the corpus once and evaluate every lane.
+pub fn check(layout: &Layout, drivers: &DriverSet) -> Result<GateReport, Vec<HarnessError>> {
+    let text = std::fs::read_to_string(layout.baseline_path()).map_err(|e| {
+        vec![HarnessError::Io {
+            path: BASELINE_PATH.to_string(),
+            err: e.to_string(),
+        }]
+    })?;
+    let baseline = BaselineFile::parse(&text)?;
+    let cases = run_corpus(layout, drivers, &baseline)?;
+    let index = AnchorIndex::load(layout.root())?;
+    let seed = seed_state(layout.root(), BASELINE_PATH).map_err(|e| vec![e])?;
+    let mut violations = Vec::new();
+
+    for case in &cases {
+        if let Verdict::Fail(mismatches) = &case.verdict {
+            for m in mismatches {
+                violations.push(Violation {
+                    lane: Lane::A,
+                    subject: m.fingerprint_at(&case.fixture),
+                    why: format!(
+                        "an unbaselined divergence in {}: fix it, or file an owner task and baseline it",
+                        case.fixture
+                    ),
+                });
+            }
+        }
+    }
+
+    for row in &baseline.rows {
+        let subject = row.render();
+        let fixture = fixture_of(&row.fingerprint);
+        let Some(case) = cases.iter().find(|c| c.fixture == fixture) else {
+            violations.push(Violation {
+                lane: Lane::Structural,
+                subject,
+                why: format!("names {fixture}, which is not in the fixture corpus"),
+            });
+            continue;
+        };
+        if index.resolve(&row.anchor) != AnchorStatus::Live {
+            violations.push(Violation {
+                lane: Lane::Structural,
+                subject: subject.clone(),
+                why: format!("anchor {} is not live in the spec", row.anchor),
+            });
+        }
+        if !case.anchors.contains(&row.anchor) {
+            violations.push(Violation {
+                lane: Lane::Structural,
+                subject: subject.clone(),
+                why: format!("anchor {} is not among {fixture}'s `anchors:`", row.anchor),
+            });
+        }
+        if let Some(fired) = &case.observed
+            && !fired.contains(&row.fingerprint)
+        {
+            violations.push(Violation {
+                lane: Lane::B,
+                subject,
+                why: format!(
+                    "{fixture} was observed and no longer produces this divergence; drop the row"
+                ),
+            });
+        }
+    }
+
+    for row in lane_d_violations(&seed, &baseline) {
+        violations.push(Violation {
+            lane: Lane::D,
+            subject: row.render(),
+            why: "added after seeding without an L2 ruling (`:: l2: esc-N-N`)".to_string(),
+        });
+    }
+
+    Ok(GateReport {
+        violations,
+        seed,
+        cases,
+        baseline,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -26,16 +273,39 @@ mod tests {
     fn mini_repo(baseline_rows: &[String]) -> tempfile::TempDir {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
-        write(root, "docs/reify-language-spec.md", "<!-- sc-anchor: sc-f3d1cd -->\nA.\n<!-- sc-anchor: sc-000001 -->\nB.\n");
-        write(root, "docs/reify-language-spec.tombstones", "sc-0dead0 2026-08-27 retired\n");
-        let head = |tier: &str| format!("//@ anchors: sc-f3d1cd\n//@ tier: {tier}\n//@ driver: check\n//@ mode: accept\n");
+        write(
+            root,
+            "docs/reify-language-spec.md",
+            "<!-- sc-anchor: sc-f3d1cd -->\nA.\n<!-- sc-anchor: sc-000001 -->\nB.\n",
+        );
+        write(
+            root,
+            "docs/reify-language-spec.tombstones",
+            "sc-0dead0 2026-08-27 retired\n",
+        );
+        let head = |tier: &str| {
+            format!(
+                "//@ anchors: sc-f3d1cd\n//@ tier: {tier}\n//@ driver: check\n//@ mode: accept\n"
+            )
+        };
         write(root, &fx("a"), &format!("{}let x = 1\n", head("fast")));
         write(root, &fx("b"), &format!("{}let x = 1\n", head("fast")));
         write(root, &fx("u"), &format!("{}let x = 1\n", head("cli")));
-        write(root, &fx("w"), &format!("{}//@ deferred: #6909 later\nlet x = 1\n", head("fast")));
+        write(
+            root,
+            &fx("w"),
+            &format!("{}//@ deferred: #6909 later\nlet x = 1\n", head("fast")),
+        );
         let mut rows = baseline_rows.to_vec();
         rows.sort();
-        write(root, BASELINE_PATH, &format!("# test baseline\n{}", rows.iter().map(|r| format!("{r}\n")).collect::<String>()));
+        write(
+            root,
+            BASELINE_PATH,
+            &format!(
+                "# test baseline\n{}",
+                rows.iter().map(|r| format!("{r}\n")).collect::<String>()
+            ),
+        );
         dir
     }
 
@@ -45,12 +315,22 @@ mod tests {
             .map(|n| (fx(n), error_obs(DiagnosticCode::FallbackType, 5)))
             .collect();
         let mut set = DriverSet::in_tree();
-        set.register(Tier::Fast, DriverKind::Check, Box::new(Canned { by_path, calls: Rc::new(Cell::new(0)) }));
+        set.register(
+            Tier::Fast,
+            DriverKind::Check,
+            Box::new(Canned {
+                by_path,
+                calls: Rc::new(Cell::new(0)),
+            }),
+        );
         set
     }
 
     fn fail_fp(name: &str) -> String {
-        format!("{}@unexpected-diagnostic:ERROR:E_FALLBACK_TYPE:check", fx(name))
+        format!(
+            "{}@unexpected-diagnostic:ERROR:E_FALLBACK_TYPE:check",
+            fx(name)
+        )
     }
 
     fn row(fp: &str, anchor: &str) -> String {
@@ -63,7 +343,10 @@ mod tests {
     }
 
     fn lanes(r: &GateReport) -> Vec<(Lane, String)> {
-        r.violations.iter().map(|v| (v.lane, v.subject.clone())).collect()
+        r.violations
+            .iter()
+            .map(|v| (v.lane, v.subject.clone()))
+            .collect()
     }
 
     #[test]
@@ -71,7 +354,13 @@ mod tests {
         let r = report(&[], &[]);
         assert!(r.violations.is_empty(), "{:#?}", r.violations);
         let text = r.render();
-        for lane in ["lane (a)", "lane (b)", "lane (c)", "lane (d): UNARMED", "structural"] {
+        for lane in [
+            "lane (a)",
+            "lane (b)",
+            "lane (c)",
+            "lane (d): UNARMED",
+            "structural",
+        ] {
             assert!(text.contains(lane), "report must print {lane}:\n{text}");
         }
     }
@@ -92,14 +381,17 @@ mod tests {
     #[test]
     fn lane_b_reds_a_row_that_no_longer_fires() {
         let stale = row(&fail_fp("b"), "sc-f3d1cd");
-        let r = report(&[stale.clone()], &[]);
+        let r = report(std::slice::from_ref(&stale), &[]);
         assert_eq!(lanes(&r), vec![(Lane::B, stale)]);
     }
 
     #[test]
     fn rows_on_unprovable_or_waived_fixtures_are_neither_stale_nor_live() {
         let r = report(
-            &[row(&fail_fp("u"), "sc-f3d1cd"), row(&fail_fp("w"), "sc-f3d1cd")],
+            &[
+                row(&fail_fp("u"), "sc-f3d1cd"),
+                row(&fail_fp("w"), "sc-f3d1cd"),
+            ],
             &[],
         );
         assert!(r.violations.is_empty(), "{:#?}", r.violations);
@@ -118,7 +410,11 @@ mod tests {
             .map(|v| v.subject.clone())
             .collect();
         for bad in [&ghost, &dead, &foreign] {
-            assert!(structural.contains(bad), "{bad} must be a structural violation: {:#?}", r.violations);
+            assert!(
+                structural.contains(bad),
+                "{bad} must be a structural violation: {:#?}",
+                r.violations
+            );
         }
     }
 
@@ -133,7 +429,11 @@ mod tests {
         let r_a = row(&fail_fp("u"), "sc-f3d1cd");
         commit_baseline(root, &format!("# h\nSEEDING_MARKER\n{r_a}\n"), "seed");
         let r_c = row(&fail_fp("w"), "sc-f3d1cd");
-        commit_baseline(root, &format!("# h\nSEEDING_MARKER\n{r_a}\n{r_c}\n"), "unmarked addition");
+        commit_baseline(
+            root,
+            &format!("# h\nSEEDING_MARKER\n{r_a}\n{r_c}\n"),
+            "unmarked addition",
+        );
         let r = check(&Layout::for_repo(root), &drivers(&[])).unwrap();
         assert_eq!(lanes(&r), vec![(Lane::D, r_c)]);
         assert!(r.render().contains("lane (d): ARMED"), "{}", r.render());
