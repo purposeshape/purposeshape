@@ -29,6 +29,10 @@ reify-git-env.workspace = true
 # reify-syntax: the language keyword table pdoccover's mention-side filter reads
 # (PRD D15).
 reify-syntax.workspace = true
+# reify-spec-conformance: the divergence-baseline row grammar's one parser
+# (`baseline::owner_cites`), read by PTODO's cite-ledger arm for that file's
+# lane (c) (src/ptodo/cite_ledger.rs). OCCT-free.
+reify-spec-conformance.workspace = true
 # toml: reads the old-core hold list (src/old_core_hold.rs); already a
 # workspace dependency, so it adds no new crate.
 toml.workspace = true
