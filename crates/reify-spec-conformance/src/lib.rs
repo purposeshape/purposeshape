@@ -46,4 +46,5 @@
 
 pub mod anchors;
 pub mod error;
+pub mod fixture;
 pub mod syntax;
