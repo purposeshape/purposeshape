@@ -4,7 +4,7 @@ use super::*;
 /// combinators carry a default-vs-element contract, and `or_else`, `is_some`
 /// and `is_none` carry none.
 #[test]
-fn fallback_combinators_are_exactly_the_c3_recovery_set() {
+fn fallback_combinator_predicate_accepts_c3_set_and_rejects_non_contract_names() {
     for name in ["unwrap_or", "or_default", "fallback", "get_or"] {
         assert!(is_fallback_combinator(name), "{name} is a C-3 recovery combinator");
     }

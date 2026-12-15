@@ -480,7 +480,8 @@ fn member_access_aggregation_or_unsupported(
         // downstream passes could try to evaluate.  This is a consumer
         // propagating an existing poison — NOT a new producer — so
         // make_poison_literal does not apply (no new diagnostic is
-        // pushed).  Cross-reference: module-header policy.
+        // pushed).  Cross-reference: the poison policy in poison.rs's
+        // module header.
         if compiled_obj.result_type.is_error() {
             return propagate_poison();
         }
@@ -577,7 +578,7 @@ fn member_access_aggregation_or_unsupported(
         // Already-poisoned short-circuit: root-cause error was reported
         // at the producer site, so we do not push a new diagnostic here.
         // Use propagate_poison() — the no-assert consumer helper — per
-        // the policy described in the module header.
+        // the poison policy in poison.rs's module header.
         if compiled_obj.result_type.is_error() {
             return propagate_poison();
         }

@@ -522,4 +522,42 @@ fn assoc_fn_sig() {
             hits
         );
     }
+
+    /// poison.rs and member_access.rs hold diagnostic-pushing code split out
+    /// of expr.rs, so an offender in either must still be reported.
+    #[test]
+    fn check_reports_offenders_in_files_split_out_of_expr() {
+        let offender = "\
+fn resolve(name: &str) -> Type {
+    diagnostics.push(
+        Diagnostic::error(format!(\"unresolved type: {}\", name))
+            .with_code(DiagnosticCode::UnresolvedType)
+    );
+    Type::dimensionless_scalar()
+}
+";
+        let split_files = [
+            "crates/reify-compiler/src/member_access.rs",
+            "crates/reify-compiler/src/poison.rs",
+        ];
+        let dir = tempfile::tempdir().expect("tempdir");
+        for path in split_files {
+            let full = dir.path().join(path);
+            std::fs::create_dir_all(full.parent().expect("fixture path has a parent"))
+                .expect("create_dir_all");
+            std::fs::write(&full, offender).expect("write fixture");
+        }
+        let tracked = TrackedFiles::new(split_files.iter().map(|p| p.to_string()).collect())
+            .expect("a fixture tracks at least one file");
+        let git = crate::MockGitOps::new();
+        let jc = crate::MockJCodemunchOps::new();
+        let ctx = AuditContext::new(dir.path().to_path_buf(), &git, &jc);
+
+        let findings = check(&ctx, &tracked);
+        let reported: Vec<&str> = findings.iter().map(|f| f.subject_key()).collect();
+        assert_eq!(
+            reported, split_files,
+            "each split-out file's offender must be reported; got: {findings:?}"
+        );
+    }
 }

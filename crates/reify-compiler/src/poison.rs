@@ -1,4 +1,5 @@
-//! Expression compilation and the `Type::Error` anti-cascade sentinel.
+//! The `Type::Error` anti-cascade sentinel: the poison policy and its
+//! producer/consumer helpers.
 //!
 //! # Poison policy (task-448 / task-1912 / task-1921 / task-1969)
 //!
@@ -56,8 +57,8 @@ use crate::direction_operators;
 /// `Type::Error` is the poison-value sentinel: once a sub-expression is typed
 /// as `Type::Error`, consumer guards in `type_compat.rs`
 /// (`implicitly_converts_to`, `type_compatible`), in `operator_typing.rs`
-/// (`infer_binop_type`) and in
-/// `expr.rs` (aggregation, index-access, quantifier) short-circuit and avoid
+/// (`infer_binop_type`), in `member_access.rs` (aggregation) and in
+/// `expr.rs` (index-access, quantifier) short-circuit and avoid
 /// emitting cascading type-mismatch diagnostics on top of the root-cause error.
 ///
 /// # By-construction invariant (task-1969)

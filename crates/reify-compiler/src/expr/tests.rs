@@ -1969,8 +1969,9 @@ structure S {
 /// CompiledExprKind::ValueRef(..)` guard to the generic poison tail — NOT
 /// `TypeParamMemberNotInBound` (that code requires the ValueRef path to
 /// even run the bound-trait lookup). Proves the TypeParam non-ValueRef
-/// fall-through residual documented at this file's "If the receiver is
-/// not a ValueRef (e.g. a nested expr)" comment.
+/// fall-through residual documented at member_access.rs's
+/// `member_access_on_type_param` "If the receiver is not a ValueRef (e.g. a
+/// nested expr)" comment.
 ///
 /// Receiver shape: `seals[0]` where `seals : List<T>` is a plain param
 /// (NOT a registered `collection_sub`, so Part A's `<col>[i].member`
