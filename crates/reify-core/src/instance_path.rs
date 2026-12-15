@@ -121,6 +121,8 @@ impl PathKey {
 pub enum PathElement {
     Index(u64),
     Key(PathKey),
+    /// A set's member below a forall block over a set, by its element key.
+    SetMember(ElementKey),
 }
 
 /// The key of a set's element in an iteration over the set: a function of

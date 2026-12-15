@@ -174,10 +174,19 @@ fn write_chained(f: &mut fmt::Formatter<'_>, word: Word, chain: &CallChain) -> f
     write_bracketed(f, |f| write_chain(f, chain))
 }
 
+impl fmt::Display for PathElement {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // A stand-in until the element's text is shared with the path's
+        // (#11685).
+        write!(f, "{self:?}")
+    }
+}
+
 fn write_element(f: &mut fmt::Formatter<'_>, element: &PathElement) -> fmt::Result {
     write_bracketed(f, |f| match element {
         PathElement::Index(i) => write!(f, "{i}"),
         PathElement::Key(key) => write_key(f, key),
+        PathElement::SetMember(_) => unimplemented!("a set member's path text: #11685"),
     })
 }
 

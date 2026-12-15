@@ -496,6 +496,7 @@ pub(crate) fn element(element: &PathElement) -> Step {
     let key = match element {
         PathElement::Index(position) => StepKey::Index(*position),
         PathElement::Key(key) => StepKey::Name(key.as_str().into()),
+        PathElement::SetMember(_) => unimplemented!("a set member's step: #11685"),
     };
     Step::new(ELEMENT, key)
 }
