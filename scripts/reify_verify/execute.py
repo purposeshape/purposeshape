@@ -38,11 +38,14 @@ nothing: the node lane, if still unjoined, and a step still running are torn
 down (teardown), lane first; then a held slot is released or a holder still
 acquiring abandoned; then the run records are written, the background
 verdict (sweep) and the instrumentation journal's record (journal), each
-carrying the run's status; and a nextest config the plan generated is
-removed, though a caller's never is. Any other exception is raised again
-after it. Each step runs under the journal's env for it, and the journal
-notes each step's start and end. Importing this module installs no handler
-and creates nothing.
+carrying the run's status; then the test-count tally's scratch dir is
+removed; and a nextest config the plan generated is removed, though a
+caller's never is. Any other exception is raised again after it. Each step
+runs under the journal's env for it, with the tally's additions (testcounts),
+and the journal and the tally note each step's start and end. Only a run
+that executed every step attests its test counts: after the last step, held
+failures included, and for an empty plan; never on an early stop, a refusal
+or a signal. Importing this module installs no handler and creates nothing.
 """
 
 import signal
@@ -71,6 +74,7 @@ from reify_verify.plan import (
 )
 from reify_verify.policy import ROLE_TABLE
 from reify_verify.sweep import BackgroundVerdict, background_verdict
+from reify_verify.testcounts import NoTally, TestTally, open_tally
 
 HANDLED_SIGNALS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
 ACQUIRE_FAILED = "verify.sh: FAILED (exit {status}): test-run semaphore acquire"
@@ -160,16 +164,20 @@ class RunState:
         self.live: Live | None = None
         self.verdict: BackgroundVerdict | None = None
         self.journal: Journal | NoJournal | None = None
+        self.tally: TestTally | NoTally | None = None
 
     def clean_up(self, status: int, signal_name: str):
-        """Tear down and release the live processes, write the run records with `status`, then remove a
-        generated nextest config. `signal_name` is the INT, TERM or HUP that ended the run, else ""."""
+        """Tear down and release the live processes, write the run records with `status`, remove the
+        test-count tally's scratch dir, then remove a generated nextest config. `signal_name` is the INT,
+        TERM or HUP that ended the run, else ""."""
         if self.live is not None:
             self.live.close()
         if self.verdict is not None:
             self.verdict.record(status)
         if self.journal is not None:
             self.journal.finalize(status, signal_name)
+        if self.tally is not None:
+            self.tally.close()
         if self.config is not None:
             self.config.discard()
 
@@ -198,8 +206,9 @@ def _plan_and_run(
             steps_env,
             repo_root,
         )
+        state.tally = open_tally(env, repo_root)
     state.live = Live(gate, steps_env, repo_root, ROLE_TABLE[invocation.role].admission_exempt)
-    return _run_plan(planned, state.live, state.journal)
+    return _run_plan(planned, state.live, state.journal, state.tally)
 
 
 def _run_facts(planned: build.Planned, env: Mapping[str, str], started_at: float) -> RunFacts:
@@ -279,27 +288,43 @@ class Live:
             self._holder = None
 
 
-def _run_plan(planned: build.Planned, live: Live, journal: Journal | NoJournal) -> int:
+def _run_plan(
+    planned: build.Planned, live: Live, journal: Journal | NoJournal, tally: TestTally | NoTally
+) -> int:
+    """The plan's status. The tally attests only where every step has run: an early return skips it."""
     plan = planned.plan
     emit(planned.diagnostics)
     _print(render.retry_marker_lines(plan.retry_marker))
     if not plan.steps:
+        tally.attest()
         emit((_nothing_to_verify(plan),))
         return 0
     held = 0
     for index, step in enumerate(plan.steps):
         if held and not step.defers_failure:
             return held
-        journal.step_began(index)
-        status = _run_step(step, live, journal.step_env(index))
-        journal.step_ended(index, status)
+        status = _run_recorded_step(index, step, live, journal, tally)
         if status and not step.defers_failure:
             return status
         held = held or status
+    tally.attest()
     if held:
         return held
     emit((_all_checks_passed(plan),))
     return 0
+
+
+def _run_recorded_step(
+    index: int, step: Step, live: Live, journal: Journal | NoJournal, tally: TestTally | NoTally
+) -> int:
+    """Step `index`'s status, run under the journal's env with the tally's additions, both noting its edges."""
+    env = tally.step_env(index, step, journal.step_env(index))
+    journal.step_began(index)
+    tally.step_began(index, step, env)
+    status = _run_step(step, live, env)
+    journal.step_ended(index, status)
+    tally.step_ended(index, step, env, status)
+    return status
 
 
 def _run_step(step: Step, live: Live, env: Mapping[str, str]) -> int:

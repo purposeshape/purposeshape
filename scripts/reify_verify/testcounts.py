@@ -14,19 +14,38 @@ count; no reader raises:
 - INFRA_SCRIPT: the static test check, one member when its guard file exists
   (infra_script_counts).
 
+The executor drives a run-scoped tally (open_tally), shaped like the journal:
+a TestTally when verify's own env names DF_VERIFY_TEST_COUNTS, else a NoTally
+that does nothing. It adds to a counted step's env where its counts go, clears
+the shared JUnit report before a nextest pass, records each counted step's
+reading, and attest writes the summed counts, or, when any count is unknown,
+nothing and one line naming the step and why. Nothing it does raises or
+changes a status.
+
 Why each counts as it does: docs/notes/verify-pipeline-design.md, "Test-count
 attestation".
 """
 
 import glob
 import json
+import shutil
+import tempfile
 import xml.etree.ElementTree as ElementTree
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
 from verify_events_lib import first_run, read_events
 
+from reify_verify import attestation, knobs
 from reify_verify.attestation import TestCounts
+from reify_verify.diagnostics import WARNING, emit
+from reify_verify.journal import TIMING_OUT
+from reify_verify.plan import CountedBy, Step
+
+VITEST_COUNTS_ENV = "REIFY_VITEST_TEST_COUNTS"
+SCRATCH_PREFIX = "reify-verify-counts."
+WITHHELD = f"{WARNING}no test-count attestation: "
 
 
 @dataclass(frozen=True)
@@ -37,6 +56,11 @@ class Unknown:
 
 
 Reading = TestCounts | Unknown
+
+
+def _why(err: Exception) -> str:
+    """An error's own words, without the path an OSError repeats."""
+    return (err.strerror or str(err)) if isinstance(err, OSError) else str(err)
 
 
 def _green(counts: int, status: int, what: str) -> Reading:
@@ -57,7 +81,7 @@ def nextest_counts(report: Path, status: int) -> Reading:
     try:
         cases = sum(1 for _, element in ElementTree.iterparse(report) if element.tag == "testcase")
     except (OSError, ElementTree.ParseError) as err:
-        return Unknown(f"the JUnit report {report} cannot be read: {err}")
+        return Unknown(f"the JUnit report {report} cannot be read: {_why(err)}")
     return TestCounts(cases, cases)
 
 
@@ -103,7 +127,7 @@ def vitest_counts(path: Path) -> Reading:
     try:
         lines = [line for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
     except (OSError, UnicodeDecodeError) as err:
-        return Unknown(f"the vitest counts file {path} cannot be read: {err}")
+        return Unknown(f"the vitest counts file {path} cannot be read: {_why(err)}")
     if not lines:
         return Unknown(f"the vitest counts file {path} records no vitest run")
     latest: dict[tuple[str, str], tuple[bool, TestCounts]] = {}
@@ -130,7 +154,7 @@ def infra_leaf_counts(pattern: str, repo_root: Path, status: int) -> Reading:
     try:
         members = sum(1 for name in glob.glob(pattern, root_dir=repo_root) if (repo_root / name).is_file())
     except OSError as err:
-        return Unknown(f"the selective leaf {pattern} cannot be expanded: {err}")
+        return Unknown(f"the selective leaf {pattern} cannot be expanded: {_why(err)}")
     return _green(members, status, f"the selective leaf {pattern}")
 
 
@@ -139,5 +163,113 @@ def infra_script_counts(guard: Path, status: int) -> Reading:
     try:
         members = int(guard.is_file())
     except OSError as err:
-        return Unknown(f"the guard {guard} cannot be read: {err}")
+        return Unknown(f"the guard {guard} cannot be read: {_why(err)}")
     return _green(members, status, f"the check {guard}")
+
+
+class NoTally:
+    """A run dark-factory asked for no attestation: its steps run under the env given, and nothing is counted."""
+
+    def step_env(self, _index: int, _step: Step, env: Mapping[str, str]) -> Mapping[str, str]:
+        return env
+
+    def step_began(self, _index: int, _step: Step, _env: Mapping[str, str]) -> None:
+        return None
+
+    def step_ended(self, _index: int, _step: Step, _env: Mapping[str, str], _status: int) -> None:
+        return None
+
+    def attest(self) -> None:
+        return None
+
+    def close(self) -> None:
+        return None
+
+
+class TestTally:
+    """An attesting run's tally: the attestation's path, its scratch dir for the counts files, and each
+    counted step's reading, taken when that step ends or deferred to attest."""
+
+    def __init__(self, path: Path, scratch: Path, repo_root: Path):
+        self._path = path
+        self._scratch = scratch
+        self._repo_root = repo_root
+        self._readings: list[tuple[int, Step, Callable[[], Reading]]] = []
+
+    def step_env(self, index: int, step: Step, env: Mapping[str, str]) -> Mapping[str, str]:
+        """`env`, plus where a vitest step's reporter writes, and a run_all step's event copy when the
+        journal named none."""
+        match step.counted_by:
+            case CountedBy.VITEST_REPORT:
+                return {**env, VITEST_COUNTS_ENV: str(self._scratch / f"step-{index}.vitest.jsonl")}
+            case CountedBy.RUN_ALL_EVENTS if not env.get(TIMING_OUT):
+                return {**env, TIMING_OUT: str(self._scratch / f"step-{index}.run-all.jsonl")}
+        return env
+
+    def step_began(self, _index: int, step: Step, env: Mapping[str, str]) -> None:
+        """Before a nextest pass, remove the report every pass shares, so no earlier report is read as its own."""
+        if step.counted_by is not CountedBy.NEXTEST_JUNIT:
+            return
+        try:
+            self._junit(env).unlink(missing_ok=True)
+        except OSError:
+            return
+
+    def step_ended(self, index: int, step: Step, env: Mapping[str, str], status: int) -> None:
+        if step.counted_by is not None:
+            self._readings.append((index, step, self._reading(step, env, status)))
+
+    def attest(self) -> None:
+        """Write the sum of every counted step's reading; when one is unknown, write nothing and say which."""
+        total = TestCounts(0, 0)
+        for index, step, read in self._readings:
+            reading = read()
+            if isinstance(reading, Unknown):
+                emit((f"{WITHHELD}step {index} ({step.phase.value}) cannot be counted: {reading.reason}",))
+                return
+            total += reading
+        try:
+            attestation.write(self._path, total)
+        except OSError as err:
+            emit((f"{WARNING}the test-count attestation {self._path} cannot be written: {err}",))
+
+    def close(self) -> None:
+        shutil.rmtree(self._scratch, ignore_errors=True)
+
+    def _reading(self, step: Step, env: Mapping[str, str], status: int) -> Callable[[], Reading]:
+        """The step's reading: a nextest pass's now, since the next pass overwrites its report; every
+        other step's when attest asks, after the node lane's join has run."""
+        match step.counted_by:
+            case CountedBy.NEXTEST_JUNIT:
+                taken = nextest_counts(self._junit(env), status)
+                return lambda: taken
+            case CountedBy.VITEST_REPORT:
+                return lambda: vitest_counts(Path(env[VITEST_COUNTS_ENV]))
+            case CountedBy.RUN_ALL_EVENTS:
+                return lambda: run_all_counts(Path(env[TIMING_OUT]))
+            case CountedBy.INFRA_LEAF_GLOB:
+                return lambda: infra_leaf_counts(step.command.glob, self._repo_root, status)
+            case CountedBy.INFRA_SCRIPT:
+                return lambda: infra_script_counts(self._repo_root / step.command.path, status)
+        raise TypeError(f"testcounts: no reader for {step.counted_by!r}")
+
+    def _junit(self, env: Mapping[str, str]) -> Path:
+        """The report every nextest pass writes, as the knob names it under the step's env, from the repo root."""
+        return self._repo_root / str(knobs.resolve(knobs.CONFIRM_JUNIT, env).value)
+
+
+def open_tally(env: Mapping[str, str], repo_root: Path) -> TestTally | NoTally:
+    """The run's tally when verify's own `env` names the attestation, else a NoTally.
+
+    Its counts files go in a fresh `reify-verify-counts.*` dir under TMPDIR;
+    when that cannot be made, the run attests nothing, and says so.
+    """
+    path = env.get(attestation.TEST_COUNTS_ENV)
+    if not path:
+        return NoTally()
+    try:
+        scratch = Path(tempfile.mkdtemp(prefix=SCRATCH_PREFIX, dir=env.get("TMPDIR") or "/tmp"))
+    except OSError as err:
+        emit((f"{WITHHELD}its scratch dir cannot be made: {err}",))
+        return NoTally()
+    return TestTally(Path(path), scratch, repo_root)
