@@ -10,7 +10,8 @@ const MANIFEST: &str = "crates/reify-spec-conformance/manifest.json";
 
 const SPEC: &str = "# Spec\n\n<!-- sc-anchor: sc-f3d1cd -->\nComparisons yield Bool.\n\n<!-- sc-anchor: sc-000001 -->\nAnother clause.\n";
 const TOMBSTONES: &str = "# retired\nsc-0dead0 2026-08-27 superseded by sc-f3d1cd\n";
-const GOOD: &str = "//@ anchors: sc-f3d1cd\n//@ tier: fast\n//@ driver: check\n//@ mode: accept\n//@ phase: check\n\nlet x = 1\n";
+const GOOD: &str =
+    "//@ anchors: sc-f3d1cd\n//@ tier: fast\n//@ driver: check\n//@ mode: accept\n\nlet x = 1\n";
 
 fn write(root: &Path, rel: &str, text: &str) {
     let p = root.join(rel);
@@ -90,7 +91,7 @@ fn an_unknown_directive_reds_naming_key_and_fixture() {
     write(
         dir.path(),
         &rel,
-        &GOOD.replace("//@ phase: check\n", "//@ phase: check\n//@ colour: blue\n"),
+        &GOOD.replace("//@ mode: accept\n", "//@ mode: accept\n//@ colour: blue\n"),
     );
     assert_red(
         &manifest_gen(dir.path(), "--check"),

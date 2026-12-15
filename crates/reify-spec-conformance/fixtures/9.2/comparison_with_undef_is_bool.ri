@@ -2,7 +2,6 @@
 //@ tier: fast
 //@ driver: check
 //@ mode: accept
-//@ phase: check
 //
 // Spec 9.2.2: a comparison with an undef operand produces undef of type Bool.
 // `w` is never assigned, so `w < 5mm` compares an undef Length; the result is

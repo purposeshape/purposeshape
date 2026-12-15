@@ -79,14 +79,18 @@ The vocabulary's one home is `../src/fixture.rs` (`KEYS`); the line grammar is
   header. Each `//@ key: value` line in it is a directive. `anchors`, `tier`,
   `driver` and `mode` are required. An unknown key, a repeated non-repeatable
   key, an unknown or tombstoned anchor, or an unknown mnemonic is a hard error.
-  A `//@` line after the first source line is misplaced.
+  A `//@` line after the first source line is misplaced. Directive
+  combinations that could never pass, or that nothing judges, are shape
+  violations (`shape_violations` in `../src/fixture.rs`): `phase`, `code` and
+  `//~ ERROR` annotations belong to `mode: reject` only.
 - **Annotations**, in two placements. A trailing `<code> //~ ERROR E_X` binds
   to its own line. A standalone `//~ WARN W_X` line binds to the nearest
   preceding source line. `ERROR` takes an `E_` mnemonic and `WARN` a `W_` one.
   Mnemonics resolve through `DiagnosticCode::from_mnemonic`, so fixtures match
   typed codes, never message text.
 - **Verdicts.** Each (fixture, anchor) pair gets one of PASS, FAIL, UNPROVABLE
-  (no runner for the fixture's tier and driver, with the reason), BASELINED (a
+  (no runner for the fixture's tier and driver, or a runner that could not
+  observe it, with the reason), BASELINED (a
   FAIL whose fingerprint is a row of `../divergence-baseline.txt`) or WAIVED
   (`deferred: #NNNN <reason>`).
 

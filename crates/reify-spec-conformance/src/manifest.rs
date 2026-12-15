@@ -355,7 +355,8 @@ mod tests {
         std::fs::write(p, text).unwrap();
     }
 
-    const A: &str = "//@ anchors: sc-f3d1cd\n//@ tier: fast\n//@ driver: check\n//@ mode: accept\n//@ phase: check\nlet x = 1\n";
+    const A: &str =
+        "//@ anchors: sc-f3d1cd\n//@ tier: fast\n//@ driver: check\n//@ mode: accept\nlet x = 1\n";
     const B: &str = "//@ anchors: sc-f3d1cd, sc-000001\n//@ tier: cli\n//@ driver: check\n//@ mode: reject\n//@ phase: check\n//@ code: E_FALLBACK_TYPE\n//@ feature: units\n//@ deferred: #6913 cli runner\nlet x = 1\n";
 
     fn mini_repo() -> tempfile::TempDir {

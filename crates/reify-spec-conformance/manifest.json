@@ -10,7 +10,7 @@
       "tier": "fast",
       "driver": "check",
       "mode": "accept",
-      "phase": "check",
+      "phase": null,
       "codes": [],
       "regime": null,
       "features": [],

@@ -270,7 +270,11 @@ impl Fixture {
         }
 
         let has_annotations = !lines.annotations.is_empty();
-        for rule in shape_violations(&draft, &seen, has_annotations) {
+        let has_error_annotations = lines
+            .annotations
+            .iter()
+            .any(|a| a.severity == Severity::Error);
+        for rule in shape_violations(&draft, &seen, has_annotations, has_error_annotations) {
             errors.push(HarnessError::ShapeViolation {
                 file: path.to_string(),
                 rule: rule.to_string(),
@@ -304,8 +308,10 @@ fn shape_violations(
     d: &Draft,
     seen: &BTreeSet<&'static str>,
     has_annotations: bool,
+    has_error_annotations: bool,
 ) -> Vec<&'static str> {
     let has = |k: &str| seen.contains(k);
+    let not_reject = d.mode.is_some_and(|m| m != Mode::Reject);
     let mut out = Vec::new();
     if d.mode == Some(Mode::Reject) {
         if !has("phase") {
@@ -319,9 +325,19 @@ fn shape_violations(
             );
         }
     }
-    if has("code") && d.mode.is_some_and(|m| m != Mode::Reject) {
+    if has("code") && not_reject {
         out.push(
             "code-only-on-reject: `code` declares the rejection; only `mode: reject` takes it",
+        );
+    }
+    if has("phase") && not_reject {
+        out.push(
+            "phase-only-on-reject: `phase` is where the rejection must happen; only `mode: reject` takes it",
+        );
+    }
+    if has_error_annotations && not_reject {
+        out.push(
+            "error-annotation-only-on-reject: an `//~ ERROR` annotation expects a rejection; only `mode: reject` takes it",
         );
     }
     if d.mode == Some(Mode::Value) {
@@ -661,22 +677,20 @@ mod tests {
 
     #[test]
     fn closed_set_values_outside_the_set_are_malformed() {
+        // A valid reject fixture, so `phase` is in shape and only the bad
+        // value can be wrong.
         let base = |key: &str, value: &str| {
             let mut lines = vec![
                 ("anchors", "sc-f3d1cd".to_string()),
                 ("tier", "fast".to_string()),
                 ("driver", "check".to_string()),
-                ("mode", "accept".to_string()),
+                ("mode", "reject".to_string()),
+                ("phase", "check".to_string()),
+                ("code", "E_FALLBACK_TYPE".to_string()),
             ];
             match lines.iter_mut().find(|(k, _)| *k == key) {
                 Some(slot) => slot.1 = value.to_string(),
-                None => lines.push((
-                    match key {
-                        "phase" => "phase",
-                        _ => "regime",
-                    },
-                    value.to_string(),
-                )),
+                None => lines.push(("regime", value.to_string())),
             }
             let header: Vec<String> = lines.iter().map(|(k, v)| format!("//@ {k}: {v}")).collect();
             format!("{}\nlet x = 1\n", header.join("\n"))
@@ -793,6 +807,39 @@ mod tests {
             &accept_with("//@ code: E_FALLBACK_TYPE", ""),
             "code-only-on-reject",
         );
+        assert_shape(&accept_with("//@ phase: check", ""), "phase-only-on-reject");
+        assert_shape(
+            &format!(
+                "{VALUE_HEAD}//@ regime: closed-form\n//@ query: x == 5mm\n//@ phase: eval\nlet x = 5mm\n"
+            ),
+            "phase-only-on-reject",
+        );
+        // Accept mode FAILs any observed error and the annotation FAILs if it
+        // is not observed, so the fixture could never pass.
+        assert_shape(
+            &accept_with("", "let y = x //~ ERROR E_FALLBACK_TYPE\n"),
+            "error-annotation-only-on-reject",
+        );
+        assert_shape(
+            &format!(
+                "{VALUE_HEAD}//@ regime: closed-form\n//@ query: x == 5mm\nlet x = 5mm\n//~ ERROR E_FALLBACK_TYPE\n"
+            ),
+            "error-annotation-only-on-reject",
+        );
+        // Controls: a WARN annotation is an accept fixture's to make, and the
+        // same ERROR annotation and phase are a reject fixture's.
+        Fixture::from_source(
+            FILE,
+            &accept_with("", "let y = x\n//~ WARN W_SHADOW\n"),
+            &index(),
+        )
+        .expect("a WARN annotation is valid on accept");
+        Fixture::from_source(
+            FILE,
+            &format!("{REJECT_HEAD}//@ phase: check\nlet y = x //~ ERROR E_FALLBACK_TYPE\n"),
+            &index(),
+        )
+        .expect("phase and an ERROR annotation are valid on reject");
         assert_shape(
             &format!("{VALUE_HEAD}//@ query: x == 5mm\nlet x = 5mm\n"),
             "value-needs-regime",
