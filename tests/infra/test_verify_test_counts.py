@@ -15,6 +15,9 @@ when the two agree. Pinned here, in process and through verify.py:
   cannot count is an Unknown naming why, never an exception; and
   verify_events_lib.first_run, the run fold the run_all reader shares with
   the verify ledger;
+- the tally (testcounts.open_tally) driven step by step over real plan
+  Steps, one per plan.CountedBy, so a way of counting with no reader fails
+  here; and which run_all event file it reads with and without a journal;
 - whole runs of `python3 -I -B scripts/verify.py` in the shared clone, on
   executor_harness's stub farm, whose stubs plant each step's own counts
   record: what the attestation holds after a green run, an honestly short
@@ -26,6 +29,7 @@ run_all.sh discovers `test_*.sh` only; the gate runs this file through its
 thin wrapper tests/infra/test_verify_test_counts.sh.
 """
 
+import contextlib
 import dataclasses
 import json
 import os
@@ -33,6 +37,7 @@ import shlex
 import sys
 import tempfile
 import unittest
+from collections.abc import Callable, Mapping
 from pathlib import Path
 
 INFRA_DIR = Path(__file__).resolve().parent
@@ -58,9 +63,25 @@ from executor_harness import (  # noqa: E402
 from scope_record_harness import discard_clone, the_clone  # noqa: E402
 from verify_scenarios import write_stub  # noqa: E402
 
-from reify_verify import attestation, testcounts  # noqa: E402
+from reify_verify import attestation, nextest, testcounts  # noqa: E402
 from reify_verify.gatepaths import RUN_ALL  # noqa: E402
 from reify_verify.attestation import TestCounts  # noqa: E402
+from reify_verify.journal import TIMING_OUT  # noqa: E402
+from reify_verify.nextest import ConfigOrigin, NextestConfig, PassKind, PassSpec, TestRunner  # noqa: E402
+from reify_verify.phase import Phase  # noqa: E402
+from reify_verify.plan import (  # noqa: E402
+    CountedBy,
+    Guarded,
+    InfraLeafLoop,
+    Launcher,
+    NodeLaneStart,
+    NodeProject,
+    Script,
+    Step,
+    StepKind,
+    Workspace,
+)
+from reify_verify.policy import Profile  # noqa: E402
 from reify_verify.testcounts import Unknown  # noqa: E402
 
 
@@ -406,6 +427,217 @@ class TestFirstRun(unittest.TestCase):
         self.assertEqual(verify_events_lib.first_run(records), records)
 
 
+LEAF_GLOB = "tests/infra/test_leaf_*.sh"
+STATIC_CHECK = "tests/sync_comments_test.sh"
+GUI_PROJECT = NodeProject("-f", "gui/package.json", "gui", 10, ("npm ci", "../scripts/gui-vitest-run.sh"))
+CONFIRM_JUNIT = "REIFY_VERIFY_CONFIRM_JUNIT"
+
+
+def nextest_pass() -> Step:
+    """A nextest pass as the planner emits it."""
+    runner = TestRunner(
+        prio="", test_threads=None, config=NextestConfig("nextest.toml", ConfigOrigin.OVERRIDE),
+        heavy_filter="H", no_fail_fast=False, confirm=None,
+    )
+    return nextest.emit_pass(PassSpec(PassKind.PROFILE, Profile.DEBUG, Workspace(), "60m"), runner)
+
+
+def guarded_script(path: str) -> Guarded:
+    return Guarded("-f", path, Script(path, wall="10m", launcher=Launcher.BASH))
+
+
+def write_lines(path: Path, *records: dict) -> None:
+    with path.open("a", encoding="utf-8") as out:
+        out.write("".join(json.dumps(record) + "\n" for record in records))
+
+
+@dataclasses.dataclass(frozen=True)
+class CountedStep:
+    """A counted step, what its command writes while it runs (`during`) and after it ended, before
+    the run attests (`after`: the background node lane's reporter, written before the join), and the
+    counts its reading holds. Each callable gets the env the step ran under."""
+
+    label: str
+    step: Step
+    during: Callable[[Mapping[str, str]], None]
+    counts: TestCounts
+    after: Callable[[Mapping[str, str]], None] | None = None
+
+
+@contextlib.contextmanager
+def fd2_into(sink: list[str]):
+    """Collect what is written to fd 2, where diagnostics.emit writes, into `sink`."""
+    with tempfile.TemporaryFile() as capture:
+        saved = os.dup(2)
+        os.dup2(capture.fileno(), 2)
+        try:
+            yield
+        finally:
+            os.dup2(saved, 2)
+            os.close(saved)
+            capture.seek(0)
+            sink.extend(capture.read().decode("utf-8", "replace").splitlines())
+
+
+class TestTallyOverPlanSteps(ScratchDir):
+    """The tally, driven through step_env, step_began, step_ended and attest as the executor drives it,
+    over the Steps the planner builds: every way of counting has a reader that counts its step."""
+
+    def setUp(self):
+        super().setUp()
+        self.repo = self.dir / "repo"
+        (self.repo / "tests" / "infra").mkdir(parents=True)
+        self.tmp = self.dir / "tmp"
+        self.tmp.mkdir()
+        self.attestation = self.dir / "test-counts.json"
+        self.env = {CONFIRM_JUNIT: str(self.dir / "reify-confirm.xml")}
+
+    def write_report(self, env: Mapping[str, str]) -> None:
+        Path(env[CONFIRM_JUNIT]).write_text(ALL_PASS_JUNIT, encoding="utf-8")
+
+    def write_vitest_line(self, env: Mapping[str, str]) -> None:
+        write_lines(
+            Path(env[testcounts.VITEST_COUNTS_ENV]),
+            {"v": 1, "modules": [vitest_module("shared", "src/a.test.ts", True, 4, 4)]},
+        )
+
+    def write_pool_events(self, env: Mapping[str, str]) -> None:
+        write_lines(
+            Path(env[TIMING_OUT]),
+            run_start(31, 3), member_finish(31, "test_a.sh"), member_finish(31, "test_b.sh"), run_finish(31, 3),
+        )
+
+    def plant_leaves(self, _env: Mapping[str, str]) -> None:
+        for name in ("test_leaf_1.sh", "test_leaf_2.sh", "test_other.sh"):
+            (self.repo / "tests" / "infra" / name).write_text("exit 0\n", encoding="utf-8")
+        (self.repo / "tests" / "infra" / "test_leaf_dir.sh").mkdir()
+
+    def plant_static_check(self, _env: Mapping[str, str]) -> None:
+        (self.repo / STATIC_CHECK).write_text("exit 0\n", encoding="utf-8")
+
+    def cases(self) -> dict[CountedBy, tuple[CountedStep, ...]]:
+        """Each way of counting's steps, as the planner builds them."""
+        return {
+            CountedBy.NEXTEST_JUNIT: (CountedStep("a nextest pass", nextest_pass(), self.write_report, TestCounts(1, 1)),),
+            CountedBy.VITEST_REPORT: (
+                CountedStep(
+                    "the plain lane's gui project",
+                    Step(StepKind.TOOL, Phase.GUI_NODE, GUI_PROJECT, None, None, counted_by=CountedBy.VITEST_REPORT),
+                    self.write_vitest_line,
+                    TestCounts(4, 4),
+                ),
+                CountedStep(
+                    "the node lane's start, its counts written before the join",
+                    Step(
+                        StepKind.MAIN_SHELL, Phase.GUI_NODE_LAUNCH, NodeLaneStart((GUI_PROJECT,)), None, None,
+                        counted_by=CountedBy.VITEST_REPORT,
+                    ),
+                    lambda _env: None,
+                    TestCounts(4, 4),
+                    after=self.write_vitest_line,
+                ),
+            ),
+            CountedBy.RUN_ALL_EVENTS: (
+                CountedStep(
+                    "the run_all pool",
+                    Step(
+                        StepKind.TOOL, Phase.INFRA_POOL, guarded_script(RUN_ALL.path), RUN_ALL.path, RUN_ALL.path,
+                        counted_by=CountedBy.RUN_ALL_EVENTS,
+                    ),
+                    self.write_pool_events,
+                    TestCounts(3, 2),
+                ),
+            ),
+            CountedBy.INFRA_LEAF_GLOB: (
+                CountedStep(
+                    "a selective leaf, its glob expanded under the repo root",
+                    Step(
+                        StepKind.TOOL, Phase.INFRA_SELECTIVE,
+                        InfraLeafLoop(LEAF_GLOB, (), "10m", "env -u GIT_DIR", ()), None, None,
+                        counted_by=CountedBy.INFRA_LEAF_GLOB,
+                    ),
+                    self.plant_leaves,
+                    TestCounts(2, 2),
+                ),
+            ),
+            CountedBy.INFRA_SCRIPT: (
+                CountedStep(
+                    "the static test check, its guard under the repo root",
+                    Step(
+                        StepKind.TOOL, Phase.INFRA_STATIC, guarded_script(STATIC_CHECK), STATIC_CHECK, STATIC_CHECK,
+                        counted_by=CountedBy.INFRA_SCRIPT,
+                    ),
+                    self.plant_static_check,
+                    TestCounts(1, 1),
+                ),
+            ),
+        }
+
+    def drive(self, cases, *, journaled: bool = False, env: Mapping[str, str] | None = None):
+        """Run `cases` through a fresh tally as the executor would, all green; (attestation, fd-2 lines)."""
+        tally = testcounts.open_tally(
+            {attestation.TEST_COUNTS_ENV: str(self.attestation), "TMPDIR": str(self.tmp)}, self.repo, journaled
+        )
+        self.assertIsInstance(tally, testcounts.TestTally)
+        self.addCleanup(tally.close)
+        self.attestation.unlink(missing_ok=True)
+        lines: list[str] = []
+        with fd2_into(lines):
+            afters = []
+            for index, case in enumerate(cases):
+                step_env = tally.step_env(index, case.step, self.env if env is None else env)
+                tally.step_began(index, case.step, step_env)
+                case.during(step_env)
+                tally.step_ended(index, case.step, step_env, 0)
+                if case.after is not None:
+                    afters.append((case.after, step_env))
+            for after, step_env in afters:
+                after(step_env)
+            tally.attest()
+        attested = json.loads(self.attestation.read_text(encoding="utf-8")) if self.attestation.exists() else None
+        return attested, lines
+
+    def assert_attests(self, attested, lines, counts: TestCounts) -> None:
+        self.assertEqual(
+            attested,
+            {"schema": attestation.SCHEMA, "selected": counts.selected, "reported": counts.reported},
+            "\n".join(lines),
+        )
+        self.assertEqual(lines, [])
+
+    def test_every_way_of_counting_has_a_reader_that_counts_its_step(self):
+        cases = self.cases()
+        for counted_by in CountedBy:
+            self.assertIn(counted_by, cases, f"no plan step counted by {counted_by}: add one here, and its reader")
+            for case in cases[counted_by]:
+                with self.subTest(counted_by=counted_by.value, step=case.label):
+                    self.assertIs(case.step.counted_by, counted_by)
+                    attested, lines = self.drive((case,))
+                    self.assert_attests(attested, lines, case.counts)
+
+    def test_a_run_of_every_way_attests_their_sum(self):
+        every = [case for steps in self.cases().values() for case in steps]
+        attested, lines = self.drive(every)
+        self.assert_attests(attested, lines, sum((case.counts for case in every), TestCounts(0, 0)))
+
+    def test_without_a_journal_an_inherited_event_file_is_not_read(self):
+        inherited = self.dir / "inherited.run-all.jsonl"
+        write_lines(inherited, run_start(17, 9), member_finish(17, "test_other.sh"))
+        before = inherited.read_bytes()
+        (pool,) = self.cases()[CountedBy.RUN_ALL_EVENTS]
+        attested, lines = self.drive((pool,), env={**self.env, TIMING_OUT: str(inherited)})
+        self.assert_attests(attested, lines, pool.counts)
+        self.assertEqual(inherited.read_bytes(), before)
+
+    def test_with_a_journal_its_event_file_is_read(self):
+        journal_file = self.dir / "journal" / "step-0.run-all.jsonl"
+        journal_file.parent.mkdir()
+        (pool,) = self.cases()[CountedBy.RUN_ALL_EVENTS]
+        attested, lines = self.drive((pool,), journaled=True, env={**self.env, TIMING_OUT: str(journal_file)})
+        self.assert_attests(attested, lines, pool.counts)
+        self.assertIn('"run_start"', journal_file.read_text(encoding="utf-8"), "the pool wrote the journal's file")
+
+
 ATTESTATION = "test-counts.json"
 MERGE_TEST = ("test", "--scope", "all", "--include-infra")
 COUNTED_NAMES = "DF_VERIFY_TEST_COUNTS REIFY_VITEST_TEST_COUNTS"
@@ -420,12 +652,15 @@ GUI_PROJECT_NPM_CALLS = 2
 WITHHELD = "test-count attestation"
 
 
-def counted_run(*, finished=POOL_MEMBERS, run_all_rc=0, reports=True, stale_report=False, attest=True):
+def counted_run(
+    *, finished=POOL_MEMBERS, run_all_rc=0, reports=True, stale_report=False, attest=True, inherited_events=False
+):
     """A setup whose stubs plant each counted step's record: per-pass JUnit reports (unless not
     `reports`), the pool's C2 events in REIFY_RUN_ALL_TIMING_OUT (POOL_MEMBERS discovered, `finished`
     finished, then exit `run_all_rc`) and one vitest line in REIFY_VITEST_TEST_COUNTS. With
     `stale_report`, REIFY_VERIFY_CONFIRM_JUNIT already holds a report when the run starts. With
-    `attest`, DF_VERIFY_TEST_COUNTS names ATTESTATION in the inputs."""
+    `attest`, DF_VERIFY_TEST_COUNTS names ATTESTATION in the inputs. With `inherited_events`,
+    verify's own env names a REIFY_RUN_ALL_TIMING_OUT already holding another run's records."""
 
     def setup(inputs: Path) -> dict[str, str]:
         env = dict(nextest_reports_per_pass(PASSES)(inputs)) if reports else {}
@@ -455,6 +690,10 @@ def counted_run(*, finished=POOL_MEMBERS, run_all_rc=0, reports=True, stale_repo
             env["REIFY_VERIFY_CONFIRM_JUNIT"] = str(stale)
         if attest:
             env[attestation.TEST_COUNTS_ENV] = str(inputs / ATTESTATION)
+        if inherited_events:
+            inherited = inputs / "inherited-events.jsonl"
+            write_lines(inherited, run_start(1111, 9), member_finish(1111, "test_another_runs.sh"))
+            env[TIMING_OUT] = str(inherited)
         return env
 
     return setup
@@ -497,6 +736,11 @@ class TestAttestedRuns(unittest.TestCase):
         "no report": merge_run("a pass leaves no report", counted_run(reports=False, stale_report=True)),
         "not asked": merge_run("dark-factory asks for no attestation", counted_run(attest=False)),
         "no journal": merge_run("a nested run keeps no journal", counted_run(), REIFY_VERIFY_RUN_ID="1-2-3"),
+        "inherited events": merge_run(
+            "a run keeping no journal inherits another run's event file",
+            counted_run(inherited_events=True),
+            REIFY_VERIFY_RUN_ID="1-2-3",
+        ),
         "empty plan": stubbed(
             "nothing staged", "test", "--scope", "staged", DF_VERIFY_ROLE="task", setup=attest_only
         ),
@@ -582,6 +826,10 @@ class TestAttestedRuns(unittest.TestCase):
 
     def test_a_run_keeping_no_journal_still_counts_its_pool(self):
         _, seen = self.run_of("no journal")
+        self.assert_attested(seen, EVERY_TEST, EVERY_TEST)
+
+    def test_a_run_keeping_no_journal_counts_its_own_pool_not_an_inherited_event_file(self):
+        _, seen = self.run_of("inherited events")
         self.assert_attested(seen, EVERY_TEST, EVERY_TEST)
 
     def test_an_empty_plan_attests_no_test(self):

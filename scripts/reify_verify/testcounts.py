@@ -16,11 +16,13 @@ count; no reader raises:
 
 The executor drives a run-scoped tally (open_tally), shaped like the journal:
 a TestTally when verify's own env names DF_VERIFY_TEST_COUNTS, else a NoTally
-that does nothing. It adds to a counted step's env where its counts go, clears
-the shared JUnit report before a nextest pass, records each counted step's
-reading, and attest writes the summed counts, or, when any count is unknown,
-nothing and one line naming the step and why. Nothing it does raises or
-changes a status.
+that does nothing. It adds to a counted step's env where its counts go (a
+run_all step's event file only when the run keeps no journal, since a
+journal gives each step a fresh one), clears the shared JUnit report before a
+nextest pass, records each counted step's reading, and attest writes the
+summed counts, or, when any count is unknown, nothing and one line naming the
+step and why. Nothing it does raises or changes a status: a counted step it
+has no reader for is an Unknown too.
 
 Why each counts as it does: docs/notes/verify-pipeline-design.md, "Test-count
 attestation".
@@ -41,7 +43,15 @@ from reify_verify import attestation, knobs
 from reify_verify.attestation import TestCounts
 from reify_verify.diagnostics import WARNING, emit
 from reify_verify.journal import TIMING_OUT
-from reify_verify.plan import CountedBy, Step
+from reify_verify.plan import (
+    CountedBy,
+    Guarded,
+    InfraLeafLoop,
+    NodeLaneStart,
+    NodeProject,
+    SlotFdClosed,
+    Step,
+)
 
 VITEST_COUNTS_ENV = "REIFY_VITEST_TEST_COUNTS"
 SCRATCH_PREFIX = "reify-verify-counts."
@@ -191,22 +201,30 @@ class NoTally:
 
 
 class TestTally:
-    """An attesting run's tally: the attestation's path, its scratch dir for the counts files, and each
-    counted step's reading, taken when that step ends or deferred to attest."""
+    """An attesting run's tally: the attestation's path, its scratch dir for the counts files, whether
+    the run keeps a journal, and each counted step's reading, taken when that step ends or deferred to
+    attest."""
 
-    def __init__(self, path: Path, scratch: Path, repo_root: Path):
+    def __init__(self, path: Path, scratch: Path, repo_root: Path, journaled: bool):
         self._path = path
         self._scratch = scratch
         self._repo_root = repo_root
+        self._journaled = journaled
         self._readings: list[tuple[int, Step, Callable[[], Reading]]] = []
 
     def step_env(self, index: int, step: Step, env: Mapping[str, str]) -> Mapping[str, str]:
-        """`env`, plus where a vitest step's reporter writes, and a run_all step's event copy when the
-        journal named none."""
+        """`env`, plus where a vitest step's reporter writes, and, when the run keeps no journal, a
+        run_all step's own event file.
+
+        A journal's env gives each step a fresh event file of its own, so the
+        tally reads that one; without a journal, a REIFY_RUN_ALL_TIMING_OUT in
+        `env` was inherited from verify's caller and may already hold another
+        run's records, so the tally replaces it.
+        """
         match step.counted_by:
             case CountedBy.VITEST_REPORT:
                 return {**env, VITEST_COUNTS_ENV: str(self._scratch / f"step-{index}.vitest.jsonl")}
-            case CountedBy.RUN_ALL_EVENTS if not env.get(TIMING_OUT):
+            case CountedBy.RUN_ALL_EVENTS if not self._journaled:
                 return {**env, TIMING_OUT: str(self._scratch / f"step-{index}.run-all.jsonl")}
         return env
 
@@ -242,28 +260,37 @@ class TestTally:
 
     def _reading(self, step: Step, env: Mapping[str, str], status: int) -> Callable[[], Reading]:
         """The step's reading: a nextest pass's now, since the next pass overwrites its report; every
-        other step's when attest asks, after the node lane's join has run."""
-        match step.counted_by:
-            case CountedBy.NEXTEST_JUNIT:
+        other step's when attest asks, after the node lane's join has run.
+
+        Each case names the command record its reader reads (plan.COUNTED_COMMANDS);
+        a step matching none is an Unknown naming its way of counting and its record.
+        """
+        match (step.counted_by, step.command):
+            case (CountedBy.NEXTEST_JUNIT, SlotFdClosed()):
                 taken = nextest_counts(self._junit(env), status)
                 return lambda: taken
-            case CountedBy.VITEST_REPORT:
+            case (CountedBy.VITEST_REPORT, NodeProject() | NodeLaneStart()):
                 return lambda: vitest_counts(Path(env[VITEST_COUNTS_ENV]))
-            case CountedBy.RUN_ALL_EVENTS:
+            case (CountedBy.RUN_ALL_EVENTS, Guarded()):
                 return lambda: run_all_counts(Path(env[TIMING_OUT]))
-            case CountedBy.INFRA_LEAF_GLOB:
-                return lambda: infra_leaf_counts(step.command.glob, self._repo_root, status)
-            case CountedBy.INFRA_SCRIPT:
-                return lambda: infra_script_counts(self._repo_root / step.command.path, status)
-        raise TypeError(f"testcounts: no reader for {step.counted_by!r}")
+            case (CountedBy.INFRA_LEAF_GLOB, InfraLeafLoop(glob=pattern)):
+                return lambda: infra_leaf_counts(pattern, self._repo_root, status)
+            case (CountedBy.INFRA_SCRIPT, Guarded(path=guard)):
+                return lambda: infra_script_counts(self._repo_root / guard, status)
+        missing = Unknown(
+            f"testcounts has no reader for a step counted by {step.counted_by!r} "
+            f"holding a {type(step.command).__name__}"
+        )
+        return lambda: missing
 
     def _junit(self, env: Mapping[str, str]) -> Path:
         """The report every nextest pass writes, as the knob names it under the step's env, from the repo root."""
         return self._repo_root / str(knobs.resolve(knobs.CONFIRM_JUNIT, env).value)
 
 
-def open_tally(env: Mapping[str, str], repo_root: Path) -> TestTally | NoTally:
-    """The run's tally when verify's own `env` names the attestation, else a NoTally.
+def open_tally(env: Mapping[str, str], repo_root: Path, journaled: bool) -> TestTally | NoTally:
+    """The run's tally when verify's own `env` names the attestation, else a NoTally; `journaled`
+    says the run keeps a journal, whose env gives each step its own run_all event file.
 
     Its counts files go in a fresh `reify-verify-counts.*` dir under TMPDIR;
     when that cannot be made, the run attests nothing, and says so.
@@ -276,4 +303,4 @@ def open_tally(env: Mapping[str, str], repo_root: Path) -> TestTally | NoTally:
     except OSError as err:
         emit((f"{WITHHELD}its scratch dir cannot be made: {err}",))
         return NoTally()
-    return TestTally(Path(path), scratch, repo_root)
+    return TestTally(Path(path), scratch, repo_root, journaled)

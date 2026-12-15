@@ -206,7 +206,7 @@ def _plan_and_run(
             steps_env,
             repo_root,
         )
-        state.tally = open_tally(env, repo_root)
+        state.tally = open_tally(env, repo_root, journaled=isinstance(state.journal, Journal))
     state.live = Live(gate, steps_env, repo_root, ROLE_TABLE[invocation.role].admission_exempt)
     return _run_plan(planned, state.live, state.journal, state.tally)
 
