@@ -34,6 +34,7 @@ mod relation_forms;
 mod row_placement;
 mod runs;
 mod scenario_builders;
+mod scenario_corpus;
 mod scenario_inventory;
 mod seeded;
 mod solve_scenarios;

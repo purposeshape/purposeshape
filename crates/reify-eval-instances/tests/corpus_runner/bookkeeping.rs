@@ -266,44 +266,6 @@ pub fn waiting_counts(entries: &[LoadedEntry], built: &Built) -> BTreeMap<Owner,
 }
 
 #[test]
-fn a_whole_corpus_scenario_leaves_out_a_disputed_entry_and_keeps_the_rest() {
-    let expectations = r#"tests = "t"
-rule = "r"
-provenance = "p"
-needs = ["instance"]
-answer_basis = "stated"
-
-[[expect]]
-compile = "ok"
-"#;
-    let source = "structure def Asm { param t : Length = 3mm }\n";
-    let entries = vec![
-        crate::seeded::seeded("refused-source", expectations, source),
-        crate::seeded::seeded("accepted-source", expectations, source),
-    ];
-    let (disputed, problems) = Disputed::parse(
-        r#"[[disputed]]
-entry = "other/refused-source"
-plan = "solve-on-the-core"
-path = "(source)"
-catalogue_answer = "compiles"
-believed_answer = "refused"
-rests_on = "the catalogue's Parse line"
-escalation = "esc-11834-1"
-"#,
-    );
-    assert!(
-        problems.is_empty(),
-        "disputed.toml text parses: {problems:?}"
-    );
-    let kept: Vec<String> = scenario_entries(entries, &disputed)
-        .iter()
-        .map(|entry| entry.id.to_string())
-        .collect();
-    assert_eq!(kept, ["other/accepted-source"]);
-}
-
-#[test]
 fn a_disputed_row_names_one_of_the_plans_sharing_the_corpus() {
     let row = |plan_line: &str| {
         format!(

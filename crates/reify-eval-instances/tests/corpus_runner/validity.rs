@@ -146,3 +146,70 @@ fn source_problems(entry: &LoadedEntry, built: &Built) -> Vec<Problem> {
     }
     problems
 }
+
+#[cfg(test)]
+mod tests {
+    use super::source_problems;
+    use crate::bookkeeping::Built;
+    use crate::seeded::seeded;
+
+    fn instance_built() -> Built {
+        let (built, problems) = Built::parse("built = [\"instance\"]\n");
+        assert!(problems.is_empty(), "built.toml text parses: {problems:?}");
+        built
+    }
+
+    #[test]
+    fn a_source_waiting_on_path_argument_is_not_parsed() {
+        let entry = seeded(
+            "seeded-dotted-path",
+            r#"tests = "t"
+rule = "r"
+provenance = "p"
+needs = ["instance", "path-argument"]
+answer_basis = "stated"
+
+[[expect]]
+compile = "ok"
+"#,
+            "structure def Leaf { param t : Length = 1mm }\n\
+             structure def Mid { sub leaf : Leaf }\n\
+             structure def Top { sub m : Mid { leaf.t = auto } }\n",
+        );
+        let problems: Vec<String> = source_problems(&entry, &instance_built())
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        assert!(
+            problems.is_empty(),
+            "a source whose entry waits on `path-argument` is not parsed yet: {problems:#?}"
+        );
+    }
+
+    #[test]
+    fn a_not_parsed_entry_whose_source_parses_is_a_problem() {
+        let entry = seeded(
+            "seeded-not-parsed-but-parses",
+            r#"tests = "t"
+rule = "r"
+provenance = "p"
+needs = ["instance"]
+answer_basis = "stated"
+
+[[expect]]
+not_parsed = "does not parse: the second output refuses it (NotParsed)"
+"#,
+            "structure def A { param t : Length = 1mm }\n",
+        );
+        let problems: Vec<String> = source_problems(&entry, &instance_built())
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        assert_eq!(problems.len(), 1, "one problem: {problems:#?}");
+        assert!(
+            problems[0].contains("seeded.ri") && problems[0].contains("parses"),
+            "the problem names the file and says it parses: {}",
+            problems[0]
+        );
+    }
+}

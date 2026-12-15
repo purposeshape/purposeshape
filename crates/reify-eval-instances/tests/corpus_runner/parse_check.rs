@@ -75,3 +75,73 @@ pub fn bare_scalar_lines(source: &str) -> Vec<usize> {
         .map(|(index, _)| index + 1)
         .collect()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::ParseExpectation;
+    use crate::bookkeeping::Built;
+    use crate::entry::EntryRecord;
+
+    fn record(needs: &str, row: &str) -> EntryRecord {
+        let text = format!(
+            "tests = \"t\"\nrule = \"r\"\nprovenance = \"p\"\nneeds = [{needs}]\n\
+             answer_basis = \"stated\"\n\n[[expect]]\n{row}\n"
+        );
+        EntryRecord::from_toml(&text).unwrap_or_else(|error| panic!("the record loads: {error}"))
+    }
+
+    fn built(words: &str) -> Built {
+        let (built, problems) = Built::parse(&format!("built = [{words}]\n"));
+        assert!(problems.is_empty(), "built.toml text parses: {problems:?}");
+        built
+    }
+
+    const ACCEPTED: &str = "compile = \"ok\"";
+
+    #[test]
+    fn an_entry_needing_path_argument_is_not_parsed_until_that_word_is_built() {
+        let entry = record(r#""instance", "path-argument""#, ACCEPTED);
+        assert_eq!(
+            ParseExpectation::of(&entry, &built(r#""instance""#)),
+            ParseExpectation::NotYet
+        );
+        assert_eq!(
+            ParseExpectation::of(&entry, &built(r#""instance", "path-argument""#)),
+            ParseExpectation::Parses
+        );
+    }
+
+    #[test]
+    fn an_entry_waiting_on_the_purpose_grammar_parses_with_its_purpose_lines_blanked() {
+        let entry = record(r#""instance", "grammar-purpose""#, ACCEPTED);
+        assert_eq!(
+            ParseExpectation::of(&entry, &built(r#""instance""#)),
+            ParseExpectation::PurposeBlanked
+        );
+        assert_eq!(
+            ParseExpectation::of(&entry, &built(r#""grammar-purpose", "instance""#)),
+            ParseExpectation::Parses
+        );
+    }
+
+    #[test]
+    fn an_entry_with_a_not_parsed_row_must_not_parse() {
+        let entry = record(
+            r#""instance""#,
+            "not_parsed = \"does not parse: the second output refuses it (NotParsed)\"",
+        );
+        assert_eq!(
+            ParseExpectation::of(&entry, &built(r#""instance""#)),
+            ParseExpectation::Refused
+        );
+    }
+
+    #[test]
+    fn any_other_entry_parses() {
+        let entry = record(r#""instance""#, ACCEPTED);
+        assert_eq!(
+            ParseExpectation::of(&entry, &built(r#""instance""#)),
+            ParseExpectation::Parses
+        );
+    }
+}
