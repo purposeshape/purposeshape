@@ -8222,7 +8222,7 @@ pub(crate) fn try_eval_topology_selector(
             //   Decoded via `decode_plane` → (plane_origin, plane_normal [f64;3]).
             //   Falls through to None when args[1] is not a Value::Plane (wrong
             //   variant, unresolved, Undef, etc.) — same fall-through contract.
-            // Dispatch: `GeometryKernel::execute_split(&GeometryOp::Split{..})`.
+            // Dispatch: `kernel_calls::execute_split(kernel, &GeometryOp::Split{..})`.
             //   On Ok(ids): build Value::List via make_sub_handle(SubKind::Solid).
             //   On Err: emit Warning diagnostic, return Some(Value::Undef).
             let (parent_rr, parent_hash, parent_kernel_handle) =
@@ -8982,7 +8982,7 @@ enum TopologySelectorHelper {
     /// `split(solid, plane) -> List<Geometry>` — split a solid into pieces by
     /// an unbounded planar cutting tool (task 4190, PRD ζ).
     ///
-    /// Backed by `GeometryKernel::execute_split` →
+    /// Backed by `MultiBody::execute_split` →
     /// `BRepAlgoAPI_Splitter` (OCCT kernel). A non-intersecting plane yields a
     /// length-1 list containing the original solid unchanged.
     ///
