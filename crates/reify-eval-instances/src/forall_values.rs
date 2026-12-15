@@ -1,7 +1,10 @@
-//! The forall-values kind (PRD 5.4): a forall block over a range of `Int`
-//! or a list of values gives one verdict per value, each its own constraint,
-//! about that value, at the value's position below the block, and declares
-//! its `summary`, which reads them as constraints. A guarded block reads its
+//! The forall-values kind (PRD 5.4): a forall block over a range of `Int`,
+//! a list or a set of values gives one verdict per value, each its own
+//! constraint, about that value, at the value's position below the block,
+//! or for a set's member at the step holding its element key, never at a
+//! position taken from the order the evaluator keeps the set in, so the
+//! summary, which reads the verdicts as constraints, lists a set's in key
+//! order. A guarded block reads its
 //! guards first ([`declaration_choice::choose`]). It then evaluates the unit of what it
 //! ranges over in rounds, as the constraint kind evaluates its unit: an
 //! undefined range leaves the block's presence undetermined, naming that
@@ -11,12 +14,10 @@
 //! instance it is passed the subjects, and passes them on to each
 //! constraint ([`crate::subject_bindings`]).
 
-use std::collections::BTreeSet;
-
-use reify_core::PathElement;
+use reify_core::{ElementKey, PathElement};
 use reify_eval_core::{Cx, Declaration, Hash128, Kind, KindId, Produced, Ref, Step};
 use reify_eval_source::Unit;
-use reify_ir::Value;
+use reify_ir::{Value, members_by_element_key};
 
 use crate::adapter::drive::{self, Ended};
 use crate::cause::Undefined;
@@ -48,7 +49,8 @@ impl BlockValues {
 }
 
 /// The values a forall block ranges over, the value at position `p` being
-/// the one its constraint at `element(p)` is about.
+/// the one its constraint at `element(p)` is about, and a set's member at
+/// key `k` the one its constraint at `element(@k)` is about.
 #[derive(Debug, Clone, PartialEq)]
 enum Values {
     /// The integers from `first` to `last`, both included; never empty.
@@ -56,6 +58,9 @@ enum Values {
     /// A list's values, in order. A range with no values is held as an
     /// empty list.
     List(Vec<CellResult>),
+    /// A set's members, each with its element key, in the order of the keys
+    /// ([`members_by_element_key`]).
+    Set(Vec<(ElementKey, CellResult)>),
 }
 
 impl Values {
@@ -74,60 +79,79 @@ impl Values {
         }
     }
 
-    /// The values of `items`: a defined item as it is, an undefined one as
-    /// an operation that had no value, since the list gives no cause of its
-    /// own for one item.
+    /// The values of `items`, each as [`item`] holds it.
     fn list(items: &[Value]) -> Self {
-        Values::List(
-            items
-                .iter()
-                .map(|item| {
-                    let undefined = item.is_undef().then(Undefined::operation);
-                    CellResult::new(item.clone(), undefined, &[])
-                })
+        Values::List(items.iter().map(item).collect())
+    }
+
+    /// The members of a set as [`members_by_element_key`] lists them, each
+    /// at its element key, in the order of the keys, and each as [`item`]
+    /// holds it.
+    fn set(in_key_order: Vec<(ElementKey, &Value)>) -> Self {
+        debug_assert!(
+            in_key_order.windows(2).all(|pair| pair[0].0 < pair[1].0),
+            "a set's members are listed in the order of their keys"
+        );
+        Values::Set(
+            in_key_order
+                .into_iter()
+                .map(|(key, member)| (key, item(member)))
                 .collect(),
         )
     }
 
-    /// The members of a set, each at its element key.
-    fn set(members: &BTreeSet<Value>) -> Self {
-        // A stand-in that holds them as a list in key order (#11685).
-        let in_key_order: Vec<Value> = reify_ir::members_by_element_key(members)
-            .into_iter()
-            .map(|(_, member)| member.clone())
-            .collect();
-        Values::list(&in_key_order)
-    }
-
-    /// The position of the last value; none where there is no value.
+    /// The position of the last value; none where there is no value, and
+    /// for a set, whose members are at their keys.
     fn last_position(&self) -> Option<u64> {
         match self {
             Values::Range { first, last } => Some(last.abs_diff(*first)),
             Values::List(values) => (values.len() as u64).checked_sub(1),
+            Values::Set(_) => None,
         }
     }
 
-    /// The value at `position`; none past the last.
-    fn at(&self, position: u64) -> Option<CellResult> {
+    /// A set's members at their keys; none for a range or a list.
+    fn members(&self) -> &[(ElementKey, CellResult)] {
         match self {
-            Values::Range { first, last } => {
-                let value = first.checked_add_unsigned(position)?;
+            Values::Set(members) => members,
+            Values::Range { .. } | Values::List(_) => &[],
+        }
+    }
+
+    /// The value at `element`: for a range or a list the one at its
+    /// position, none past the last; for a set the member at its key, none
+    /// for a key it does not hold; none for any other element.
+    fn at(&self, element: &PathElement) -> Option<CellResult> {
+        match (self, element) {
+            (Values::Range { first, last }, PathElement::Index(position)) => {
+                let value = first.checked_add_unsigned(*position)?;
                 (value <= *last).then(|| CellResult::new(Value::Int(value), None, &[]))
             }
-            Values::List(values) => usize::try_from(position)
+            (Values::List(values), PathElement::Index(position)) => usize::try_from(*position)
                 .ok()
                 .and_then(|position| values.get(position))
                 .cloned(),
+            (Values::Set(members), PathElement::SetMember(key)) => members
+                .binary_search_by_key(key, |(member_key, _)| *member_key)
+                .ok()
+                .map(|at| members[at].1.clone()),
+            _ => None,
         }
     }
 
     /// The step of each value, yielded in order without being built up
-    /// front.
+    /// front: a range's and a list's by position, a set's by key.
     fn steps(&self) -> impl Iterator<Item = Step> + '_ {
-        self.last_position()
+        let positions = self
+            .last_position()
             .into_iter()
             .flat_map(|last| 0..=last)
-            .map(|position| step_map::element(&PathElement::Index(position)))
+            .map(|position| step_map::element(&PathElement::Index(position)));
+        let members = self
+            .members()
+            .iter()
+            .map(|(key, _)| step_map::element(&PathElement::SetMember(*key)));
+        positions.chain(members)
     }
 
     fn content(&self) -> Hash128 {
@@ -137,14 +161,29 @@ impl Values {
                 let contents: Vec<Hash128> = values.iter().map(CellResult::content).collect();
                 content_of(&(1u8, contents))
             }
+            Values::Set(members) => {
+                let contents: Vec<(ElementKey, Hash128)> = members
+                    .iter()
+                    .map(|(key, member)| (*key, member.content()))
+                    .collect();
+                content_of(&(2u8, contents))
+            }
         }
     }
+}
+
+/// An item of a list or a set: a defined item as it is, an undefined one
+/// as an operation that had no value, since the collection gives no cause
+/// of its own for one item.
+fn item(value: &Value) -> CellResult {
+    let undefined = value.is_undef().then(Undefined::operation);
+    CellResult::new(value.clone(), undefined, &[])
 }
 
 impl Kind for ForallValuesKind {
     type Out = BlockValues;
     const ID: KindId = kind_ids::FORALL_VALUES;
-    const VERSION: u32 = 6;
+    const VERSION: u32 = 7;
 
     async fn run(cx: &Cx) -> Produced<BlockValues> {
         if let Err(answered) = declaration_choice::choose(cx, Self::ID).await {
@@ -178,6 +217,9 @@ impl Kind for ForallValuesKind {
                     ),
                 },
                 Value::List(items) => core_seam::value(over(Values::list(&items))),
+                Value::Set(members) => {
+                    core_seam::value(over(Values::set(members_by_element_key(&members))))
+                }
                 Value::Undef => {
                     let undefined = end.undefined.expect("an undefined unit end has its cause");
                     let undetermined = PresenceUndetermined {
@@ -187,8 +229,8 @@ impl Kind for ForallValuesKind {
                     core_seam::presence_undetermined(Self::ID, &undetermined)
                 }
                 other => panic!(
-                    "a forall block's range unit is built only for a range of `Int` or a list, \
-                     and gave {other:?}"
+                    "a forall block's range unit is built only for a range of `Int`, a list \
+                     or a set, and gave {other:?}"
                 ),
             },
             Ended::Blocked(at) => core_seam::blocked_by(at),
@@ -209,11 +251,8 @@ impl Kind for ForallValuesKind {
                 ..SummaryReads::default()
             }));
         }
-        let PathElement::Index(position) = step_map::element_of(step)? else {
-            return None;
-        };
         out.values
-            .at(position)
+            .at(&step_map::element_of(step)?)
             .map(|value| declarations::value_constraint(&value, step, &out.subjects))
     }
 
@@ -225,6 +264,7 @@ impl Kind for ForallValuesKind {
         let listed = match &out.values {
             Values::Range { .. } => 0,
             Values::List(values) => std::mem::size_of_val(values.as_slice()),
+            Values::Set(members) => std::mem::size_of_val(members.as_slice()),
         };
         u64::try_from(std::mem::size_of_val(out) + listed).unwrap_or(u64::MAX)
     }
@@ -236,7 +276,7 @@ mod tests {
 
     use reify_core::PathElement;
     use reify_eval_core::{Kind, Step};
-    use reify_ir::Value;
+    use reify_ir::{Value, members_by_element_key};
 
     use super::{BlockValues, ForallValuesKind, Values};
     use crate::cause::Undefined;
@@ -294,7 +334,10 @@ mod tests {
             declared_steps::<ForallValuesKind>(&upper_excluded),
             [at(0), at(1), step_map::summary()]
         );
-        assert_eq!(Values::range(0, false, 2, true).at(0), Some(int(1)));
+        assert_eq!(
+            Values::range(0, false, 2, true).at(&PathElement::Index(0)),
+            Some(int(1))
+        );
         let empty = over(Values::range(2, true, 1, true));
         assert_eq!(empty.values, Values::List(Vec::new()));
         assert_eq!(
@@ -307,7 +350,10 @@ mod tests {
     fn the_widest_range_is_held_by_its_ends() {
         let widest = Values::range(i64::MIN, true, i64::MAX, true);
         assert_eq!(widest.last_position(), Some(u64::MAX));
-        assert_eq!(widest.at(u64::MAX), Some(int(i64::MAX)));
+        assert_eq!(
+            widest.at(&PathElement::Index(u64::MAX)),
+            Some(int(i64::MAX))
+        );
         assert_eq!(
             Values::range(i64::MAX, false, i64::MAX, true),
             Values::List(Vec::new())
@@ -321,16 +367,16 @@ mod tests {
             declared_steps::<ForallValuesKind>(&block),
             [at(0), at(1), step_map::summary()]
         );
-        assert_eq!(block.values.at(0), Some(int(7)));
+        assert_eq!(block.values.at(&PathElement::Index(0)), Some(int(7)));
         assert_eq!(
-            block.values.at(1),
+            block.values.at(&PathElement::Index(1)),
             Some(CellResult::new(
                 Value::Undef,
                 Some(Undefined::operation()),
                 &[]
             ))
         );
-        assert_eq!(block.values.at(2), None);
+        assert_eq!(block.values.at(&PathElement::Index(2)), None);
     }
 
     /// Two `Int` values a set keeps in one order (`first < second`) whose
@@ -352,10 +398,10 @@ mod tests {
     #[test]
     fn a_set_declares_one_constraint_per_member_at_its_key_in_key_order_then_its_summary() {
         let (first, second) = kept_against_key_order();
-        let block = over(Values::set(&BTreeSet::from([
+        let block = over(Values::set(members_by_element_key(&BTreeSet::from([
             Value::Int(first),
             Value::Int(second),
-        ])));
+        ]))));
         assert_eq!(
             declared_steps::<ForallValuesKind>(&block),
             [member(second), member(first), step_map::summary()]
@@ -391,10 +437,10 @@ mod tests {
     #[test]
     fn a_set_and_a_list_of_the_same_values_differ_in_content() {
         let (first, second) = kept_against_key_order();
-        let set = over(Values::set(&BTreeSet::from([
+        let set = over(Values::set(members_by_element_key(&BTreeSet::from([
             Value::Int(first),
             Value::Int(second),
-        ])));
+        ]))));
         let list = over(Values::list(&[Value::Int(second), Value::Int(first)]));
         assert_ne!(set.content(), list.content());
     }
