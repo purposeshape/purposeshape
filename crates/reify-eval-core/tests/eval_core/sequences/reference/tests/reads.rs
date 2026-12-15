@@ -179,9 +179,7 @@ fn a_solve_records_its_reads_before_its_first_trial() {
 #[test]
 fn a_solve_whose_substitution_walked_a_passed_binding_records_only_its_own_reads() {
     let mut inner = scope("inner.m");
-    inner
-        .bindings
-        .insert(String::from("u"), constant(int(1)));
+    inner.bindings.insert(String::from("u"), constant(int(1)));
     let mut design = solve_r(
         members([(step("inner"), inner)]),
         problem([vec![Part::Int(1)]], 1),
