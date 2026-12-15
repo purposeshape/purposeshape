@@ -24,6 +24,7 @@ use std::f64::consts::PI;
 use faer::sparse::{SparseRowMat, Triplet};
 
 use reify_core::{Diagnostic, DiagnosticCode, DimensionVector};
+use reify_ir::field_disposition::{AllowlistedField, FieldDispositionDeclaration};
 use reify_ir::{
     OpaqueState, PersistentMap, StructureInstanceData, StructureTypeId, UnitVec3, Value,
 };
@@ -2700,6 +2701,27 @@ fn read_time_window(value_inputs: &[Value]) -> Result<(f64, f64, f64), InputDeco
     Ok((time(2, "t_start")?, time(3, "t_end")?, time(4, "dt")?))
 }
 
+/// INV-PD-2's C1′ declaration for the `DisplacementTimeHistory`
+/// `modal::transient_response` builds: `modal_result` echoes the input
+/// `ModalResult`; `part` is #7097's placeholder, which also carries the discard
+/// of the input's `.part` identity (PRD §7 re-echo row).
+#[rustfmt::skip]
+#[cfg_attr(not(test), expect(dead_code, reason = "gate-only (D2): read by its partition test and the PVAC gate, never by production code"))]
+// G-allow: gate-only declaration (D2), consumed by modal_ops' transient_response_displacement_history_dispositions_hold via compute_targets::modal_result::test_support::assert_declarations_hold and by the PVAC gate (#7102)
+pub(crate) const TRANSIENT_RESPONSE_DISPLACEMENT_TIME_HISTORY_DISPOSITIONS: FieldDispositionDeclaration = FieldDispositionDeclaration {
+    producer: "modal::transient_response",
+    structure: "DisplacementTimeHistory",
+    populated: &[
+        "modal_result",
+        "t_samples",
+        "mode_coords",
+    ],
+    degraded: &[],
+    allowlisted: &[
+        AllowlistedField { field: "part", owner: 7097 },
+    ],
+};
+
 /// In-crate transient core behind [`solve_transient_response_trampoline`],
 /// adding the task-λ warm-state cache — reuse the pre-derived grid + per-mode
 /// integrators across calls whose [`TransientCacheKey`] matches — on top of
@@ -2728,6 +2750,9 @@ fn read_time_window(value_inputs: &[Value]) -> Result<(f64, f64, f64), InputDeco
 /// keys (e.g. `field_ref(src, "at")`), NOT `.get(&"x".to_string())`. The modes
 /// are not read field by field: they decode through
 /// [`decode_modal_result_modes`].
+///
+/// **Field dispositions (INV-PD-2)** of the `DisplacementTimeHistory` it builds
+/// are declared by [`TRANSIENT_RESPONSE_DISPLACEMENT_TIME_HISTORY_DISPOSITIONS`].
 pub(crate) fn run_transient_response(
     value_inputs: &[Value],
     prior_warm_state: Option<&OpaqueState>,
