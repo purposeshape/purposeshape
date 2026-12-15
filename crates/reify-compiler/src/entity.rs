@@ -661,6 +661,61 @@ fn resolve_param_types<'a>(
     types
 }
 
+/// A top-level ordinary let's value, compiled as pass 2 lowers it, with its
+/// resolved annotation.
+///
+/// The annotation is resolved into a THROWAWAY sink (β #4702; PRD §10.4
+/// throwaway-sink rationale): only an annotation that resolves engages the
+/// expected-type channel, and an unresolvable one falls back to `None`, the
+/// unannotated behaviour. A bare `none` under an `Option<T>` annotation is
+/// then re-typed to it. Pass 2 runs the annotation-vs-initializer check
+/// (#4705, `check_let_annotation_type`) on the returned annotation.
+///
+/// The one home of how a top-level let's value type is computed: pass 2 calls
+/// it with its real sink, and `register_selector_let_types` pre-types forward
+/// selector aliases through it with a throwaway one, so the two agree.
+#[allow(clippy::too_many_arguments)]
+fn compile_let_value(
+    let_decl: &reify_ast::LetDecl,
+    scope: &CompilationScope<'_>,
+    enum_defs: &[reify_ir::EnumDef],
+    functions: &[CompiledFunction],
+    type_param_names: &HashSet<String>,
+    alias_registry: &TypeAliasRegistry,
+    structure_names: &HashSet<String>,
+    trait_names: &HashSet<String>,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> (Option<Type>, CompiledExpr) {
+    let expected_ty: Option<Type> = let_decl.type_expr.as_ref().and_then(|te| {
+        resolve_type_expr_with_aliases(
+            te,
+            type_param_names,
+            alias_registry,
+            &mut Vec::new(),
+            structure_names,
+            trait_names,
+        )
+    });
+    let mut compiled_expr = compile_expr_with_expected(
+        &let_decl.value,
+        scope,
+        enum_defs,
+        functions,
+        diagnostics,
+        expected_ty.as_ref(),
+    );
+    fixup_option_none_for_let(
+        &mut compiled_expr,
+        let_decl.type_expr.as_ref(),
+        type_param_names,
+        alias_registry,
+        structure_names,
+        trait_names,
+        diagnostics,
+    );
+    (expected_ty, compiled_expr)
+}
+
 /// Register every top-level selector let at its selector type before pass 2,
 /// so a let compiled ahead of the selector it aliases still sees a selector.
 ///
@@ -668,8 +723,8 @@ fn resolve_param_types<'a>(
 /// types each let as it compiles it, in member order: without this step
 /// `let s = t; let t = faces(b)` would type `s` from `t`'s placeholder (PRD
 /// compiler-declaration-passes §6 B1b). `type_of` compiles a let's value as
-/// pass 2 does, into a throwaway diagnostics sink, so pass 2 still reports
-/// each diagnostic once. Each round settles at least one more link of an alias
+/// pass 2 does, through [`compile_let_value`] into a throwaway diagnostics
+/// sink, so pass 2 still reports each diagnostic once. Each round settles at least one more link of an alias
 /// chain, so one round per selector let reaches the fixpoint.
 fn register_selector_let_types(
     members: &[reify_ast::MemberDecl],
@@ -1792,27 +1847,20 @@ pub(crate) fn compile_entity(
     // recently declared, which ζ's conflict attribution flags as primary.
     let mut relations: Vec<CompiledExpr> = Vec::new();
     let mut rejected_param_defaults = RejectedParamDefaults::default();
-    // Mirrors the ordinary let path below: same expected type, same compile.
+    // Typed through the ordinary let path's own `compile_let_value`.
     register_selector_let_types(structure.members, &kinds, &mut scope, |let_decl, scope| {
-        let expected_ty = let_decl.type_expr.as_ref().and_then(|te| {
-            resolve_type_expr_with_aliases(
-                te,
-                &type_param_names,
-                alias_registry,
-                &mut Vec::new(),
-                structure_names,
-                trait_names,
-            )
-        });
-        compile_expr_with_expected(
-            &let_decl.value,
+        let (_, compiled_expr) = compile_let_value(
+            let_decl,
             scope,
             enum_defs,
             functions,
+            &type_param_names,
+            alias_registry,
+            structure_names,
+            trait_names,
             &mut Vec::new(),
-            expected_ty.as_ref(),
-        )
-        .result_type
+        );
+        compiled_expr.result_type
     });
     for member in structure.members {
         match member {
@@ -2069,32 +2117,14 @@ pub(crate) fn compile_entity(
                     continue;
                 }
 
-                // β (task #4702): resolve the let annotation into a THROWAWAY diagnostics
-                // sink so annotation-resolution errors are NOT surfaced (general let-annotation
-                // enforcement is the §11 follow-up #4705; only a successfully-resolved annotation
-                // engages the expected-type channel — an unresolvable one falls back to None =
-                // today's behaviour, non-regressive). PRD §10.4 throwaway-sink rationale.
-                let expected_ty: Option<Type> = let_decl.type_expr.as_ref().and_then(|te| {
-                    resolve_type_expr_with_aliases(
-                        te,
-                        &type_param_names,
-                        alias_registry,
-                        &mut Vec::new(),
-                        structure_names,
-                        trait_names,
-                    )
-                });
-                let mut compiled_expr = compile_expr_with_expected(
-                    &let_decl.value,
+                // β (task #4702): the annotation's expected type and the
+                // compile live in `compile_let_value`, shared with the
+                // selector pre-typing above.
+                let (expected_ty, compiled_expr) = compile_let_value(
+                    let_decl,
                     &scope,
                     enum_defs,
                     functions,
-                    diagnostics,
-                    expected_ty.as_ref(),
-                );
-                fixup_option_none_for_let(
-                    &mut compiled_expr,
-                    let_decl.type_expr.as_ref(),
                     &type_param_names,
                     alias_registry,
                     structure_names,
