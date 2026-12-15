@@ -8,7 +8,8 @@ use std::collections::BTreeSet;
 use std::fmt;
 
 /// How a declaration's listed names depart from the structure's declared
-/// names; each list sorted and free of repeats.
+/// names; each list sorted and free of repeats. The default is exact.
+#[derive(Default)]
 pub(crate) struct Partition {
     /// Names listed more than once across the declaration's sets.
     pub(crate) overlapping: Vec<String>,
@@ -37,20 +38,18 @@ impl Partition {
     }
 
     /// The listed sets are disjoint and cover exactly the declared names.
-    pub(crate) fn is_exact(&self) -> bool {
+    fn is_exact(&self) -> bool {
         self.overlapping.is_empty() && self.missing.is_empty() && self.stale.is_empty()
     }
 
     /// `Ok` when the partition is exact; otherwise the domain error `err`
-    /// builds from the `overlapping`, `missing` and `stale` lists.
-    pub(crate) fn exact_or<E>(
-        self,
-        err: impl FnOnce(Vec<String>, Vec<String>, Vec<String>) -> E,
-    ) -> Result<(), E> {
+    /// builds from it.
+    pub(crate) fn exact_or<E>(self, err: impl FnOnce(Self) -> E) -> Result<(), E> {
         if self.is_exact() {
-            return Ok(());
+            Ok(())
+        } else {
+            Err(err(self))
         }
-        Err(err(self.overlapping, self.missing, self.stale))
     }
 }
 
@@ -120,16 +119,26 @@ mod tests {
     #[test]
     fn an_exact_partition_builds_no_error() {
         let partition = Partition::of(["a", "b"], &["a", "b"]);
-        let result: Result<(), ()> = partition.exact_or(|_, _, _| panic!("no error expected"));
+        let result: Result<(), ()> = partition.exact_or(|_| panic!("no error expected"));
         assert_eq!(result, Ok(()));
     }
 
     #[test]
     fn an_inexact_partition_hands_its_lists_to_the_error_builder() {
         let partition = Partition::of(["a", "a", "x"], &["a", "m"]);
-        let result =
-            partition.exact_or(|overlapping, missing, stale| (overlapping, missing, stale));
+        let result = partition.exact_or(
+            |Partition {
+                 overlapping,
+                 missing,
+                 stale,
+             }| (overlapping, missing, stale),
+        );
         assert_eq!(result, Err((names(&["a"]), names(&["m"]), names(&["x"]))));
+    }
+
+    #[test]
+    fn the_default_partition_is_exact() {
+        assert!(Partition::default().is_exact());
     }
 
     // ── write_offenders() ────────────────────────────────────────────────

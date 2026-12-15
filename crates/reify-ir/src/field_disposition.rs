@@ -91,7 +91,11 @@ impl FieldDispositionDeclaration {
             .filter(|d| !d.has_well_formed_reason())
             .map(|d| d.field)
             .collect();
-        let error = |overlapping, missing, stale| {
+        let error = |Partition {
+                         overlapping,
+                         missing,
+                         stale,
+                     }| {
             Box::new(FieldDispositionPartitionError {
                 producer: self.producer,
                 structure: self.structure,
@@ -105,7 +109,7 @@ impl FieldDispositionDeclaration {
         if malformed_reasons.is_empty() {
             Ok(())
         } else {
-            Err(error(Vec::new(), Vec::new(), Vec::new()))
+            Err(error(Partition::default()))
         }
     }
 }

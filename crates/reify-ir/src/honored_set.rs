@@ -135,15 +135,19 @@ impl HonoredSetDeclaration {
             .copied()
             .chain(self.ignored.iter().map(|p| p.param))
             .chain(self.not_applicable.iter().map(|p| p.param));
-        Partition::of(listed, declared_params).exact_or(|overlapping, missing, stale| {
-            HonoredSetPartitionError {
+        Partition::of(listed, declared_params).exact_or(
+            |Partition {
+                 overlapping,
+                 missing,
+                 stale,
+             }| HonoredSetPartitionError {
                 trampoline: self.trampoline,
                 structure: self.structure,
                 overlapping,
                 missing,
                 stale,
-            }
-        })
+            },
+        )
     }
 }
 
