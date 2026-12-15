@@ -143,18 +143,6 @@ impl GeometryKernel for SingleKernelHolder {
         }
     }
 
-    fn make_compound(
-        &mut self,
-        handles: &[GeometryHandleId],
-    ) -> Result<reify_ir::GeometryHandle, GeometryError> {
-        match self.kernel.as_mut() {
-            Some(k) => k.make_compound(handles),
-            None => Err(GeometryError::OperationFailed(
-                "make_compound not supported by this kernel".into(),
-            )),
-        }
-    }
-
     fn measure_mesh_deviation(&self, handle: GeometryHandleId, mesh: &Mesh) -> Option<f64> {
         match self.kernel.as_ref() {
             Some(k) => k.measure_mesh_deviation(handle, mesh),
@@ -215,42 +203,6 @@ impl GeometryKernel for SingleKernelHolder {
         }
     }
 
-    fn extract_edges(
-        &mut self,
-        handle: GeometryHandleId,
-    ) -> Result<Vec<GeometryHandleId>, QueryError> {
-        match self.kernel.as_mut() {
-            Some(k) => k.extract_edges(handle),
-            None => Err(QueryError::QueryFailed(
-                "topology extraction not supported by this kernel".into(),
-            )),
-        }
-    }
-
-    fn extract_faces(
-        &mut self,
-        handle: GeometryHandleId,
-    ) -> Result<Vec<GeometryHandleId>, QueryError> {
-        match self.kernel.as_mut() {
-            Some(k) => k.extract_faces(handle),
-            None => Err(QueryError::QueryFailed(
-                "topology extraction not supported by this kernel".into(),
-            )),
-        }
-    }
-
-    fn extract_vertices(
-        &mut self,
-        handle: GeometryHandleId,
-    ) -> Result<Vec<GeometryHandleId>, QueryError> {
-        match self.kernel.as_mut() {
-            Some(k) => k.extract_vertices(handle),
-            None => Err(QueryError::QueryFailed(
-                "topology extraction not supported by this kernel".into(),
-            )),
-        }
-    }
-
     fn densify_grid_to_sampled(
         &mut self,
         handle: GeometryHandleId,
@@ -259,18 +211,6 @@ impl GeometryKernel for SingleKernelHolder {
             Some(k) => k.densify_grid_to_sampled(handle),
             None => Err(QueryError::QueryFailed(
                 "densify_grid_to_sampled not supported by this kernel".into(),
-            )),
-        }
-    }
-
-    fn execute_split(
-        &mut self,
-        op: &GeometryOp,
-    ) -> Result<Vec<GeometryHandleId>, GeometryError> {
-        match self.kernel.as_mut() {
-            Some(k) => k.execute_split(op),
-            None => Err(GeometryError::OperationFailed(
-                "execute_split not supported by this kernel".into(),
             )),
         }
     }

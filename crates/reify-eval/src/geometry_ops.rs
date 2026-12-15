@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use reify_core::Diagnostic;
 use reify_expr::RealizedAnswer;
 use reify_ir::datum_projection::{FeatureDatumMember, ReceiverKind};
+use reify_ir::kernel_calls;
 use reify_ir::realized_query::RealizedQueryKind;
 use reify_ir::{
     GeometryHandleId, GeometryKernel, KernelHandle, KernelId, UnitVec3, ValueMap, decode_direction,
@@ -8221,7 +8222,7 @@ pub(crate) fn try_eval_topology_selector(
             //   Decoded via `decode_plane` → (plane_origin, plane_normal [f64;3]).
             //   Falls through to None when args[1] is not a Value::Plane (wrong
             //   variant, unresolved, Undef, etc.) — same fall-through contract.
-            // Dispatch: `GeometryKernel::execute_split(&GeometryOp::Split{..})`.
+            // Dispatch: `kernel_calls::execute_split(kernel, &GeometryOp::Split{..})`.
             //   On Ok(ids): build Value::List via make_sub_handle(SubKind::Solid).
             //   On Err: emit Warning diagnostic, return Some(Value::Undef).
             let (parent_rr, parent_hash, parent_kernel_handle) =
@@ -8250,7 +8251,7 @@ pub(crate) fn try_eval_topology_selector(
                 plane_origin,
                 plane_normal,
             };
-            match kernel.execute_split(&op) {
+            match kernel_calls::execute_split(kernel, &op) {
                 Ok(piece_ids) => {
                     let elements = piece_ids
                         .into_iter()
@@ -8577,7 +8578,7 @@ fn dispatch_shared_edges(
     }
 
     // (3) Recover 0-based face indices via extract_faces(parent).
-    let faces = match kernel.extract_faces(parent_a) {
+    let faces = match kernel_calls::extract_faces(kernel, parent_a) {
         Ok(f) => f,
         Err(err) => {
             diagnostics.push(Diagnostic::warning(format!(
@@ -8635,7 +8636,7 @@ fn dispatch_shared_edges(
     };
 
     // (5) Map reply indices back to edge handles via extract_edges(parent).
-    let edges = match kernel.extract_edges(parent_a) {
+    let edges = match kernel_calls::extract_edges(kernel, parent_a) {
         Ok(e) => e,
         Err(err) => {
             diagnostics.push(Diagnostic::warning(format!(
@@ -8736,8 +8737,12 @@ fn dispatch_filtered_subhandles(
     // The filter helper already called extract_* once; this second call is safe
     // because PRD §4 intra-session handle persistence guarantees stable ids+order.
     let canonical = match sub_kind {
-        crate::topology_selectors::SubKind::Edge => kernel.extract_edges(parent_kernel_handle),
-        crate::topology_selectors::SubKind::Face => kernel.extract_faces(parent_kernel_handle),
+        crate::topology_selectors::SubKind::Edge => {
+            kernel_calls::extract_edges(kernel, parent_kernel_handle)
+        }
+        crate::topology_selectors::SubKind::Face => {
+            kernel_calls::extract_faces(kernel, parent_kernel_handle)
+        }
         // SubKind::Vertex is unreachable here: Vertex selectors only carry
         // LeafQuery::All or LeafQuery::Named (K1 rejects every predicate query
         // — ByLength, ByArea, ByNormal, etc. — for Vertex kind via
@@ -8977,7 +8982,7 @@ enum TopologySelectorHelper {
     /// `split(solid, plane) -> List<Geometry>` — split a solid into pieces by
     /// an unbounded planar cutting tool (task 4190, PRD ζ).
     ///
-    /// Backed by `GeometryKernel::execute_split` →
+    /// Backed by `MultiBody::execute_split` →
     /// `BRepAlgoAPI_Splitter` (OCCT kernel). A non-intersecting plane yields a
     /// length-1 list containing the original solid unchanged.
     ///
@@ -9167,9 +9172,15 @@ fn dispatch_extract_subshapes(
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Option<reify_ir::Value> {
     let result = match sub_kind {
-        crate::topology_selectors::SubKind::Edge => kernel.extract_edges(parent_kernel_handle),
-        crate::topology_selectors::SubKind::Face => kernel.extract_faces(parent_kernel_handle),
-        crate::topology_selectors::SubKind::Vertex => kernel.extract_vertices(parent_kernel_handle),
+        crate::topology_selectors::SubKind::Edge => {
+            kernel_calls::extract_edges(kernel, parent_kernel_handle)
+        }
+        crate::topology_selectors::SubKind::Face => {
+            kernel_calls::extract_faces(kernel, parent_kernel_handle)
+        }
+        crate::topology_selectors::SubKind::Vertex => {
+            kernel_calls::extract_vertices(kernel, parent_kernel_handle)
+        }
         // SubKind::Solid is only used by the Split dispatch arm, which calls
         // execute_split directly and does NOT go through dispatch_extract_subshapes.
         crate::topology_selectors::SubKind::Solid => {
@@ -9942,7 +9953,7 @@ fn dispatch_perimeter(
     helper_name: &str,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Option<reify_ir::Value> {
-    let edges = match kernel.extract_edges(face_kh) {
+    let edges = match kernel_calls::extract_edges(kernel, face_kh) {
         Ok(e) => e,
         Err(err) => {
             diagnostics.push(Diagnostic::warning(format!(
@@ -10423,7 +10434,7 @@ pub fn try_eval_ad_hoc_selector(
     // (6) Extract sub-shape handles from the kernel.
     //     Exhaustive over Face/Edge — no Point arm needed (filtered above).
     let candidates: Vec<GeometryHandleId> = match frame_sub_shape_kind {
-        FrameSubShapeKind::Face => match kernel.extract_faces(handle) {
+        FrameSubShapeKind::Face => match kernel_calls::extract_faces(kernel, handle) {
             Ok(faces) => faces,
             Err(err) => {
                 diagnostics.push(Diagnostic::warning(format!(
@@ -10432,7 +10443,7 @@ pub fn try_eval_ad_hoc_selector(
                 return Some(reify_ir::Value::Undef);
             }
         },
-        FrameSubShapeKind::Edge => match kernel.extract_edges(handle) {
+        FrameSubShapeKind::Edge => match kernel_calls::extract_edges(kernel, handle) {
             Ok(edges) => edges,
             Err(err) => {
                 diagnostics.push(Diagnostic::warning(format!(

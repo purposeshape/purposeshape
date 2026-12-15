@@ -143,13 +143,12 @@ fn box_edges_integration_test() {
 
     // Build with the real OCCT kernel.
     //
-    // NOTE: OcctKernelHandle is passed directly (not via SingleKernelHolder)
-    // because SingleKernelHolder does NOT override extract_edges / extract_faces
-    // — its GeometryKernel impl delegates only execute/query/export/tessellate.
-    // The extract_edges/faces dispatch in try_eval_topology_selector calls
-    // kernel.extract_edges directly; wrapping in SingleKernelHolder would hit
-    // the trait default and return Err("topology extraction not supported").
-    // (Documented in topology_selector_runtime.rs lines 999–1012.)
+    // NOTE: OcctKernelHandle is passed directly (not via SingleKernelHolder).
+    // The extract_edges/faces dispatch in try_eval_topology_selector goes
+    // through reify_ir::kernel_calls, i.e. the kernel's topology_extraction()
+    // accessor; when this test was written SingleKernelHolder did not forward
+    // topology extraction, and a wrapped kernel answered the capability-absent
+    // error. (Documented in topology_selector_runtime.rs lines 999–1012.)
     let checker = SimpleConstraintChecker;
     let kernel: Box<dyn reify_ir::GeometryKernel> =
         Box::new(reify_kernel_occt::OcctKernelHandle::spawn());

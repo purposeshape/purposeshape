@@ -135,13 +135,6 @@ impl reify_ir::GeometryKernel for CountingTessellateKernel {
         write_owner_tagged_export("occt", handle, writer)
     }
 
-    fn make_compound(
-        &mut self,
-        handles: &[reify_ir::GeometryHandleId],
-    ) -> Result<reify_ir::GeometryHandle, reify_ir::GeometryError> {
-        self.inner.make_compound(handles)
-    }
-
     fn tessellate(
         &self,
         _handle: reify_ir::GeometryHandleId,
@@ -198,13 +191,6 @@ impl reify_ir::GeometryKernel for CountingManifoldKernel {
         writer: &mut dyn std::io::Write,
     ) -> Result<(), reify_ir::ExportError> {
         write_owner_tagged_export("manifold", handle, writer)
-    }
-
-    fn make_compound(
-        &mut self,
-        handles: &[reify_ir::GeometryHandleId],
-    ) -> Result<reify_ir::GeometryHandle, reify_ir::GeometryError> {
-        self.inner.make_compound(handles)
     }
 
     fn tessellate(

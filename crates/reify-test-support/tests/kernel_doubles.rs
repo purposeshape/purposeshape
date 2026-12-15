@@ -1,12 +1,14 @@
 //! The shared `GeometryKernel` test doubles of
 //! `reify_test_support::kernel_doubles`, driven through their public API.
 
+use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 
 use reify_ir::{
     ExportFormat, ExportOptions, GeometryError, GeometryHandleId, GeometryKernel, GeometryOp,
-    QueryError, Value, VoxelResolution,
+    KernelCapability, QueryError, TopologyExtraction, Value, VoxelResolution, kernel_calls,
 };
+use reify_test_support::kernel_capabilities::served_capabilities;
 use reify_test_support::kernel_doubles::{AllErrorKernel, ObservingKernel};
 use reify_test_support::mocks::{MockGeometryKernel, minimal_valid_mesh};
 
@@ -60,11 +62,8 @@ fn impl_all_error_kernel_carries_its_message_into_every_refusal() {
 struct SplicedStub;
 
 reify_test_support::impl_all_error_kernel!(SplicedStub, "SplicedStub refuses", extra {
-    fn extract_edges(
-        &mut self,
-        handle: GeometryHandleId,
-    ) -> Result<Vec<GeometryHandleId>, QueryError> {
-        Ok(vec![handle])
+    fn vertex_point(&self, handle: GeometryHandleId) -> Result<[f64; 3], QueryError> {
+        Ok([handle.0 as f64, 0.0, 0.0])
     }
 });
 
@@ -72,10 +71,10 @@ reify_test_support::impl_all_error_kernel!(SplicedStub, "SplicedStub refuses", e
 fn impl_all_error_kernel_splices_extra_methods_into_the_same_impl() {
     let mut kernel = SplicedStub;
 
-    let edges = kernel
-        .extract_edges(GeometryHandleId(5))
-        .expect("the spliced extract_edges answers Ok");
-    assert_eq!(edges, vec![GeometryHandleId(5)]);
+    let point = kernel
+        .vertex_point(GeometryHandleId(5))
+        .expect("the spliced vertex_point answers Ok");
+    assert_eq!(point, [5.0, 0.0, 0.0]);
 
     let executed = kernel.execute(&cube(1.0));
     match executed {
@@ -83,6 +82,56 @@ fn impl_all_error_kernel_splices_extra_methods_into_the_same_impl() {
             msg.contains("SplicedStub"),
             "execute must refuse with the spliced stub's message, got {msg:?}"
         ),
+        other => panic!("expected Err(GeometryError::OperationFailed(_)), got {other:?}"),
+    }
+}
+
+const EXTRACTING_STUB_MESSAGE: &str = "ExtractingStub refuses";
+
+struct ExtractingStub;
+
+impl TopologyExtraction for ExtractingStub {
+    fn extract_edges(
+        &mut self,
+        handle: GeometryHandleId,
+    ) -> Result<Vec<GeometryHandleId>, QueryError> {
+        Ok(vec![handle])
+    }
+
+    fn extract_faces(
+        &mut self,
+        _handle: GeometryHandleId,
+    ) -> Result<Vec<GeometryHandleId>, QueryError> {
+        Err(QueryError::QueryFailed(EXTRACTING_STUB_MESSAGE.into()))
+    }
+
+    fn extract_vertices(
+        &mut self,
+        _handle: GeometryHandleId,
+    ) -> Result<Vec<GeometryHandleId>, QueryError> {
+        Err(QueryError::QueryFailed(EXTRACTING_STUB_MESSAGE.into()))
+    }
+}
+
+reify_test_support::impl_all_error_kernel!(ExtractingStub, EXTRACTING_STUB_MESSAGE, capabilities {
+    reify_test_support::serves_topology_extraction_only!();
+});
+
+#[test]
+fn impl_all_error_kernel_capabilities_arm_serves_the_written_accessors() {
+    let mut kernel = ExtractingStub;
+
+    assert_eq!(
+        served_capabilities(&mut kernel),
+        BTreeSet::from([KernelCapability::TopologyExtraction])
+    );
+    assert_eq!(
+        kernel_calls::extract_edges(&mut kernel, GeometryHandleId(5)).unwrap(),
+        vec![GeometryHandleId(5)]
+    );
+
+    match kernel.execute(&cube(1.0)) {
+        Err(GeometryError::OperationFailed(msg)) => assert_eq!(msg, EXTRACTING_STUB_MESSAGE),
         other => panic!("expected Err(GeometryError::OperationFailed(_)), got {other:?}"),
     }
 }

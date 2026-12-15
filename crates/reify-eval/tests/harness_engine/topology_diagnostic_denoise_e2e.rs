@@ -276,32 +276,6 @@ impl GeometryKernel for DropInjectingKernel {
         self.inner.tessellate(handle, tolerance)
     }
 
-    // Task #5196 step-14 delta from the #4545 original: forward topology
-    // extraction to the inner mock. Without these three, the trait's default
-    // impls answer "topology extraction not supported by this kernel", primitive
-    // attribute seeding fails, and the gated tie-scan's attribute set is empty —
-    // which makes the L2 gate unobservable at engine level.
-    fn extract_faces(
-        &mut self,
-        handle: GeometryHandleId,
-    ) -> Result<Vec<GeometryHandleId>, QueryError> {
-        self.inner.extract_faces(handle)
-    }
-
-    fn extract_edges(
-        &mut self,
-        handle: GeometryHandleId,
-    ) -> Result<Vec<GeometryHandleId>, QueryError> {
-        self.inner.extract_edges(handle)
-    }
-
-    fn extract_vertices(
-        &mut self,
-        handle: GeometryHandleId,
-    ) -> Result<Vec<GeometryHandleId>, QueryError> {
-        self.inner.extract_vertices(handle)
-    }
-
     fn reset(&mut self) {
         self.inner.reset()
     }

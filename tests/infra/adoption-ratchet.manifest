@@ -182,10 +182,16 @@ native-cfg-gate-test-support | ^[^/]*has_(occt|gmsh|openvdb) | crates/reify-test
 # RecordingKernel, and ε₂ #8966's MacroForwarder, the delegating wrapper whose
 # accessors only forward_kernel_capabilities! serves, so its floor is not zero.
 # The per-double ledger, with a verdict for each held double, is in δ₇'s
-# commit messages.
-bespoke-kernel-double-eval | ^ *impl(<[^>]*>)? +([A-Za-z_:]+::)?GeometryKernel for  | crates/reify-eval/**/*.rs | 30 | δ₇ #8964
+# commit messages. ε₃ #8967 deleted SplitMockKernel (its kernel is a
+# MockGeometryKernel::with_split_result configuration), lowering eval to 29.
+bespoke-kernel-double-eval | ^ *impl(<[^>]*>)? +([A-Za-z_:]+::)?GeometryKernel for  | crates/reify-eval/**/*.rs | 29 | δ₇ #8964
 bespoke-kernel-double-geometry | ^ *impl(<[^>]*>)? +([A-Za-z_:]+::)?GeometryKernel for  | crates/reify-geometry/**/*.rs | 3 | δ₇ #8964
 bespoke-kernel-double-mesh-morph | ^ *impl(<[^>]*>)? +([A-Za-z_:]+::)?GeometryKernel for  | crates/reify-mesh-morph/**/*.rs | 3 | δ₇ #8964
+# flat-extract-call: the topology-extraction calls in reify-eval route through
+# reify_ir::kernel_calls (`kernel_calls::extract_faces(k, h)`), a spelling with
+# no leading `.`, so no code line calls a flat extract_* method. ε₃ #8967
+# routed them through the facade and brought the row to 0.
+flat-extract-call | ^[^/]*[.]extract_(edges|faces|vertices)[(] | crates/reify-eval/src/**/*.rs | 0 | ε₃ #8967
 # reify-audit-peer-detector-import: a detector module reaches a peer detector's items only through a lower module; scan_util's 2 remaining in-file pdssentinel test references are the 2 the ceiling admits.
 reify-audit-peer-detector-import | crate::(ptodo|pdssentinel|pdiag|pdoccover|pdcheck|pcite|pprdstatus|plinecite):: | crates/reify-audit/src/**/*.rs | 2 | ε #8811
 # private-cfg-test-recogniser: one home for "which cfg attributes gate test-only code", source_shape::CfgGate::classify read through a named TestRegionPolicy.

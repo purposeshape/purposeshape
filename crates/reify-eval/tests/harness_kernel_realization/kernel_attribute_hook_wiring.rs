@@ -25,7 +25,7 @@ use std::sync::{Arc, Mutex};
 use reify_compiler::{BooleanOp, CompiledGeometryOp, CurveKind, GeomRef, PrimitiveKind, SweepKind};
 use reify_core::{ModulePath, RealizationNodeId, Severity, Type};
 use reify_ir::{
-    AttributeHistory, CompiledExpr, ExportFormat, FeatureId, GeometryError, GeometryHandle,
+    AttributeHistory, BRepKind, CompiledExpr, ExportFormat, FeatureId, GeometryError, GeometryHandle,
     GeometryHandleId, GeometryKernel, GeometryOp, GeometryQuery, KernelAttributeHook,
     KernelAttributeOutcome, Mesh, QueryError, SweepOpHistoryRecords, TessError,
     TopologyAttributeTable, Value,
@@ -307,26 +307,34 @@ impl KernelAttributeHook for OrderingHookStub {
 /// 1. Returns `AttributeHistory::Extrude(SweepOpHistoryRecords::default())`
 ///    for `GeometryOp::Extrude` ops — this triggers `populate_attribute_history`
 ///    to call `kernel.extract_faces` (the BRep population path).
-/// 2. Records a "extract_faces" event in the shared log on each `extract_faces`
-///    call (and returns `Ok(vec![])` so the BRep path proceeds without error).
-/// 3. Returns `Ok(vec![])` from `extract_edges` (needed by
-///    `populate_single_parent_sweep_op` which calls both `extract_faces` and
-///    `extract_edges`).
-/// 4. Forwards every capability accessor to its inner mock, which serves
-///    `OrderingHookStub` — so the hook fires for each parent-having op after
-///    `populate_attribute_history` completes.
+/// 2. Forwards every capability accessor to its inner mock, whose topology
+///    extractor records an "extract_faces" event in the shared log on each
+///    face extraction and answers `Ok(vec![])` for faces and edges (both are
+///    called by `populate_single_parent_sweep_op`), so the BRep path proceeds
+///    without error. The inner mock also serves `OrderingHookStub`, so the
+///    hook fires for each parent-having op after `populate_attribute_history`
+///    completes.
 struct OrderingKernel {
     inner: MockGeometryKernel,
-    event_log: Arc<Mutex<Vec<&'static str>>>,
 }
 
 impl OrderingKernel {
     fn new(event_log: Arc<Mutex<Vec<&'static str>>>) -> Self {
+        let extract_log = Arc::clone(&event_log);
         Self {
-            inner: MockGeometryKernel::new().with_attribute_hook(OrderingHookStub {
-                event_log: Arc::clone(&event_log),
-            }),
-            event_log,
+            inner: MockGeometryKernel::new()
+                .with_attribute_hook(OrderingHookStub { event_log })
+                .with_topology_extractor(move |kind, _handle| match kind {
+                    BRepKind::Face => {
+                        // Record that the BRep population path has entered the kernel.
+                        extract_log.lock().unwrap().push("extract_faces");
+                        Ok(vec![])
+                    }
+                    BRepKind::Edge => Ok(vec![]),
+                    other => Err(QueryError::QueryFailed(format!(
+                        "OrderingKernel extracts no {other:?} sub-shapes"
+                    ))),
+                }),
         }
     }
 }
@@ -350,24 +358,6 @@ impl GeometryKernel for OrderingKernel {
             _ => AttributeHistory::None,
         };
         Ok((handle, history))
-    }
-
-    fn extract_faces(
-        &mut self,
-        _handle: GeometryHandleId,
-    ) -> Result<Vec<GeometryHandleId>, QueryError> {
-        // Record that the BRep population path has entered the kernel.
-        self.event_log.lock().unwrap().push("extract_faces");
-        Ok(vec![])
-    }
-
-    fn extract_edges(
-        &mut self,
-        _handle: GeometryHandleId,
-    ) -> Result<Vec<GeometryHandleId>, QueryError> {
-        // populate_single_parent_sweep_op calls both extract_faces and extract_edges;
-        // return empty vec so the call succeeds without noise in the event log.
-        Ok(vec![])
     }
 
     fn query(&self, q: &GeometryQuery) -> Result<Value, QueryError> {

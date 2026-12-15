@@ -349,23 +349,23 @@ mod tests {
         let source = r#"
             impl GeometryKernel for K {
                 fn execute(&mut self, op: &GeometryOp) -> R { x }
-                fn extract_edges(&mut self, h: GeometryHandleId) -> R {
-                    <Self as TopologyExtraction>::extract_edges(self, h)
+                fn closest_point_on_shape(&self, h: GeometryHandleId, p: [f64; 3]) -> R {
+                    <Self as BRepProbe>::closest_point_on_shape(self, h, p)
                 }
-                fn extract_faces(&mut self, h: GeometryHandleId) -> R {
-                    <Self as TopologyExtraction>::extract_faces(self, h)
+                fn measure_mesh_deviation(&self, h: GeometryHandleId, mesh: &Mesh) -> R {
+                    <Self as BRepProbe>::measure_mesh_deviation(self, h, mesh)
                 }
-                fn topology_extraction(&mut self) -> Option<&mut dyn TopologyExtraction> {
+                fn brep_probe(&self) -> Option<&dyn BRepProbe> {
                     Some(self)
                 }
             }
-            impl TopologyExtraction for K {}
+            impl BRepProbe for K {}
         "#;
         assert_eq!(
             flat_override_findings(source, "K"),
             vec![FlatOverrideFinding::TwinNotOverridden {
-                capability: KernelCapability::TopologyExtraction,
-                method: "extract_vertices".to_string(),
+                capability: KernelCapability::BRepProbe,
+                method: "vertex_point".to_string(),
             }],
         );
     }
@@ -390,18 +390,18 @@ mod tests {
     fn agreeing_overrides_and_impls_yield_no_finding() {
         let source = r#"
             impl GeometryKernel for K {
-                fn extract_edges(&mut self, h: GeometryHandleId) -> R {
-                    <Self as TopologyExtraction>::extract_edges(self, h)
+                fn closest_point_on_shape(&self, h: GeometryHandleId, p: [f64; 3]) -> R {
+                    <Self as BRepProbe>::closest_point_on_shape(self, h, p)
                 }
-                fn extract_faces(&mut self, h: GeometryHandleId) -> R {
-                    <Self as reify_ir::TopologyExtraction>::extract_faces(self, h)
+                fn measure_mesh_deviation(&self, h: GeometryHandleId, mesh: &Mesh) -> R {
+                    <Self as reify_ir::BRepProbe>::measure_mesh_deviation(self, h, mesh)
                 }
-                fn extract_vertices(&mut self, h: GeometryHandleId) -> R {
-                    <Self as TopologyExtraction>::extract_vertices(self, h)
+                fn vertex_point(&self, h: GeometryHandleId) -> R {
+                    <Self as BRepProbe>::vertex_point(self, h)
                 }
                 fn attribute_hook(&self) -> Option<&dyn KernelAttributeHook> { Some(self) }
             }
-            impl TopologyExtraction for K {}
+            impl BRepProbe for K {}
             impl KernelAttributeHook for K {}
             impl GeometryKernel for Other {
                 fn ingest_mesh(&mut self, mesh: &Mesh) -> R { x }
@@ -415,19 +415,21 @@ mod tests {
     fn a_flat_twin_that_does_not_forward_to_its_sub_trait_method_is_reported() {
         let source = r#"
             impl GeometryKernel for K {
-                fn extract_edges(&mut self, h: GeometryHandleId) -> R { own_body(h) }
-                fn extract_faces(&mut self, h: GeometryHandleId) -> R {
-                    <Self as TopologyExtraction>::extract_edges(self, h)
+                fn closest_point_on_shape(&self, h: GeometryHandleId, p: [f64; 3]) -> R {
+                    own_body(h, p)
                 }
-                fn extract_vertices(&mut self, h: GeometryHandleId) -> R {
-                    <Self as MultiBody>::extract_vertices(self, h)
+                fn measure_mesh_deviation(&self, h: GeometryHandleId, mesh: &Mesh) -> R {
+                    <Self as BRepProbe>::closest_point_on_shape(self, h, mesh)
+                }
+                fn vertex_point(&self, h: GeometryHandleId) -> R {
+                    <Self as MultiBody>::vertex_point(self, h)
                 }
                 fn query_many(&self, q: &[GeometryQuery]) -> R {
                     let r = <Self as BatchQuery>::query_many(self, q);
                     r
                 }
             }
-            impl TopologyExtraction for K {}
+            impl BRepProbe for K {}
             impl BatchQuery for K {}
         "#;
         let not_forwarded = |capability, method: &str| FlatOverrideFinding::TwinNotForwarded {
@@ -437,9 +439,9 @@ mod tests {
         assert_eq!(
             flat_override_findings(source, "K"),
             vec![
-                not_forwarded(KernelCapability::TopologyExtraction, "extract_edges"),
-                not_forwarded(KernelCapability::TopologyExtraction, "extract_faces"),
-                not_forwarded(KernelCapability::TopologyExtraction, "extract_vertices"),
+                not_forwarded(KernelCapability::BRepProbe, "closest_point_on_shape"),
+                not_forwarded(KernelCapability::BRepProbe, "measure_mesh_deviation"),
+                not_forwarded(KernelCapability::BRepProbe, "vertex_point"),
                 not_forwarded(KernelCapability::BatchQuery, "query_many"),
             ],
         );
@@ -450,8 +452,11 @@ mod tests {
         assert!(flat_twins(KernelCapability::KernelAttributeHook).is_empty());
     }
 
+    /// A capability moves off the flat trait whole: its sub-trait's methods
+    /// are either all still `GeometryKernel` methods (not yet moved) or none
+    /// of them are (moved), never a part.
     #[test]
-    fn every_capability_names_a_sub_trait_whose_methods_are_flat_kernel_methods() {
+    fn every_capability_sub_trait_is_entirely_flat_or_entirely_moved() {
         let kernel_methods = geometry_kernel_method_names();
         for required in ["execute", "query", "export", "tessellate"] {
             assert!(
@@ -469,8 +474,10 @@ mod tests {
                 "{capability:?}'s sub-trait declares no method"
             );
             assert!(
-                methods.is_subset(&kernel_methods),
-                "{capability:?}'s methods {methods:?} are not all GeometryKernel methods",
+                methods.is_subset(&kernel_methods) || methods.is_disjoint(&kernel_methods),
+                "{capability:?}'s methods {methods:?} must be all GeometryKernel methods or none \
+                 of them; flat now: {:?}",
+                methods.intersection(&kernel_methods).collect::<Vec<_>>(),
             );
         }
     }
