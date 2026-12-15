@@ -5,8 +5,11 @@
 //!
 //! A run is ready when the words it waits for are built: the reference
 //! waits for every word the entry needs but a search's, the searches for
-//! every word but `nested-point`, which gates rows and not the run, the
-//! single run for every word. A disputed entry has no run.
+//! every word but the words that gate rows (`nested-point`, `rooms-search`),
+//! which gate rows and not the run, the single run for every word. A
+//! disputed entry has no run. The rows of the run with the searches are
+//! gated on every word that gates rows; the reference's, on
+//! `rooms-search` alone (expectation.rs `ROW_GATES`).
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt;
@@ -14,16 +17,18 @@ use std::fmt;
 use reify_core::DefinitionName;
 
 use crate::bookkeeping::{Built, unbuilt_by_owner};
+use crate::expectation::RowGate;
 use crate::needs::{Need, Owner};
-use crate::row_placement::{ReadyRun, Run, runs_for};
+use crate::row_placement::{BuiltGates, ReadyRun, Run, runs_for};
 
 /// Whether `run` waits for `need`: the reference for every word but a
-/// search's, the searches for every word but `nested-point`, which gates
-/// rows and not the run, and the single run for every word.
+/// search's, the searches for every word but the words that gate rows
+/// (`nested-point`, `rooms-search`), which gate rows and not the run, and
+/// the single run for every word.
 fn waits_for(run: Run, need: Need) -> bool {
     match run {
         Run::Reference => !need.is_search(),
-        Run::Searches => need != Need::NestedPoint,
+        Run::Searches => !need.gates_rows(),
         Run::Single => true,
     }
 }
@@ -34,7 +39,7 @@ pub struct RunState {
     pub run: Run,
     pub waiting_on: BTreeMap<Owner, Vec<Need>>,
     pub rows_gated_on: BTreeMap<Owner, Vec<Need>>,
-    nested_point_built: bool,
+    built_gates: BuiltGates,
 }
 
 impl RunState {
@@ -60,11 +65,20 @@ pub fn runs_of(
     if disputed {
         return EntryRuns::Disputed;
     }
-    let nested_point_built = built.contains(Need::NestedPoint);
+    let built_gates = BuiltGates::of(
+        Need::ALL
+            .iter()
+            .copied()
+            .filter(|word| built.contains(*word)),
+    );
     let states = runs_for(needs, candidate_roots)
         .into_iter()
         .map(|run| {
-            let gates = |need: &&Need| run == Run::Searches && **need == Need::NestedPoint;
+            let gates = |need: &&Need| match run {
+                Run::Searches => need.gates_rows(),
+                Run::Reference => need.gates_rows() && RowGate::reference_waits_for(**need),
+                Run::Single => false,
+            };
             RunState {
                 run,
                 waiting_on: unbuilt_by_owner(
@@ -72,7 +86,7 @@ pub fn runs_of(
                     built,
                 ),
                 rows_gated_on: unbuilt_by_owner(needs.iter().filter(gates), built),
-                nested_point_built,
+                built_gates,
             }
         })
         .collect();
@@ -90,7 +104,7 @@ impl EntryRuns {
             .filter(|state| state.is_ready())
             .map(|state| ReadyRun {
                 run: state.run,
-                nested_point_built: state.nested_point_built,
+                built_gates: state.built_gates,
             })
             .collect()
     }
@@ -166,7 +180,7 @@ mod tests {
     use crate::bookkeeping::{Built, waiting_counts};
     use crate::corpus_tree;
     use crate::entry::EntryRecord;
-    use crate::needs::Owner;
+    use crate::needs::{Need, Owner};
 
     fn built(words: &[&str]) -> Built {
         let mut words = words.to_vec();
@@ -252,6 +266,42 @@ values = ["40mm", "48mm"]
             [Owner(11857)],
             "an entry whose rows wait on `nested-point` is counted under its owner"
         );
+    }
+
+    #[test]
+    fn the_search_run_does_not_wait_for_rooms_search() {
+        let needs = [
+            "instance",
+            "unknown",
+            "reference",
+            "default-search",
+            "rooms-search",
+            "nested-point",
+        ];
+        let entry = record(&needs, CANDIDATES, ONE_ROW);
+        let mut built_words = needs[..4].to_vec();
+        built_words.push("nested-point");
+        let runs = states(&entry, &built(&built_words), false);
+        assert_eq!(ready(&runs), [Run::Reference, Run::Searches]);
+        assert_eq!(
+            runs.to_string(),
+            "reference ready, its rows gated on #12086 (rooms-search); searches ready, its \
+             rows gated on #12086 (rooms-search)",
+            "the reference compares a `rooms_search = \"built\"` row only once its word is \
+             built, as the searches do"
+        );
+        assert_eq!(
+            runs.waiting_owners().into_iter().collect::<Vec<_>>(),
+            [Owner(12086)],
+            "an entry whose rows wait on `rooms-search` is counted under its owner"
+        );
+        let searches = runs
+            .ready_runs()
+            .into_iter()
+            .find(|ready| ready.run == Run::Searches)
+            .expect("the run with the searches is ready");
+        assert!(searches.built_gates.contains(Need::NestedPoint));
+        assert!(!searches.built_gates.contains(Need::RoomsSearch));
     }
 
     #[test]

@@ -265,6 +265,9 @@ Facing both sides of the producer seam.
 assert behaviour of a detector this PRD builds, V7/V8 assert value forms of existing production
 paths (verified achievable: `degenerate_modal_result` already writes `Undef` damping on main;
 `run_modal_analysis` already populates `modes`). No false-premise hazard of the esc-3453 class.
+*(Amendment 2026-12-15, task #7100: the `degenerate_modal_result` achievability cite is superseded —
+S15 ζ₀ #9287 deleted that builder. V7 runs on `mechanism_modal`'s degraded fields, honest `Undef`
+since #7012.)*
 
 **Seam (G1).** The producers are ComputeNode-dispatch consumers
 (`docs/prds/v0_3/engine-integration-norm.md` §3.4) plus the `eval_builtin` trampolines in
@@ -334,7 +337,7 @@ Every measured finding, with its exit. No finding is unassigned (D4).
 
 | Finding | Disposition | Owner |
 |---|---|---|
-| `ModalResult.part` / `ForcingTimeHistory.part` / `DisplacementTimeHistory.part` | **allowlist** — join-key convergence on `GeometryHandleRef` when modal-on-real-geometry lands (§2.1 ratified direction) | whole-printer-modal decomposition (in flight); leaf ζ files the owner if absent at decompose time |
+| `ModalResult.part` / `ForcingTimeHistory.part` / `DisplacementTimeHistory.part` | **allowlist** — join-key convergence on `GeometryHandleRef` when modal-on-real-geometry lands (§2.1 ratified direction) *(Amendment 2026-12-15, task #7100: `ForcingTimeHistory` has no Rust producer — the `.ri` ctor builds it from caller input — so its `.part` has no C1′ declaration; its #7097 ownership is stated in `modal_analysis.ri`'s field-semantics prose. `DisplacementTimeHistory.part` is allowlisted to #7097 in `TRANSIENT_RESPONSE_DISPLACEMENT_TIME_HISTORY_DISPOSITIONS`)* | whole-printer-modal decomposition (in flight); leaf ζ files the owner if absent at decompose time |
 | `ModalResult.topology` (written-but-undeclared, `Undef`) | **undeclared-write registry entry** (C1′-2's own arm — it is not a declared field, so it can never sit in the field allowlist; adversary finding ADV-β-3) — populated form is `CarriedTopology` (R3b twin) | same owner as `.part` (one convergence, one owner) |
 | `run_transient_response` `.part` re-echo identity discard | **allowlist** — rides the `.part` entry; noted for its owner | same owner |
 | `mechanism_modal` `Mode.shape` / `participation_mass` | **degraded** — honest `Undef`, reason recorded at the producer (§2.3). The entry cites **no** task: #7012, which ruled it, is done, and a degraded entry citing a done task reds C4′(c) *(Amendment 2026-09-23, task #7012: was **allowlist** to #7012 while the values were the C2′ fakes `[]` / `0`)* | declared by α #7099 (`compute_targets::modal_result`), ruled by #7012 *(Amendment 2026-12-12, task #7099: was "declared by β #7100")* |
@@ -430,6 +433,12 @@ umbrella + invariant entries are **not** leaves — they land with this PRD's co
    entry, keyed by structure and checked by `check_undeclared`. #7099 moved the type out of
    `reify-test-support`; the interim `UNDECLARED_WRITES` list stays in
    `reify_test_support::result_parity` until β #7100 replaces it.
+   *(Amendment 2026-12-15, task #7100: β replaced the interim `UNDECLARED_WRITES` with
+   `MODAL_RESULT_TOPOLOGY_UNDECLARED_WRITE`, declared beside `build_modal_result` in reify-eval's
+   `compute_targets/modal_result.rs`. Its form, for γ's textual reader: a `#[rustfmt::skip]`
+   one-line `: UndeclaredWrite = UndeclaredWrite {` const, with `structure` and `field` as string
+   literals and `owner` a `u32`. `build_modal_result` writes the entry's `.field`, so the entry and
+   the write share one spelling. `key_set_parity` takes the admitted entries from its caller.)*
    (3) The reader is the pure pair `FieldDispositionDeclaration::check_partition` and
    `UndeclaredWrite::check_undeclared`. The partition rule is one crate-private `reify-ir` module,
    shared with PDROP's `HonoredSetDeclaration::check_partition`. Each declaration's test applies it
@@ -441,6 +450,13 @@ umbrella + invariant entries are **not** leaves — they land with this PRD's co
    (4) α declared `ModalResult` and `Mode` for `modal::free_vibration` and `modal::mechanism_modal`.
    β #7100 declares `ForcingTimeHistory` / `DisplacementTimeHistory`, moves the `topology` entry into
    the registry, and adds V7/V8.
+   *(Amendment 2026-12-15, task #7100: β declared `DisplacementTimeHistory` as
+   `TRANSIENT_RESPONSE_DISPLACEMENT_TIME_HISTORY_DISPOSITIONS`, beside `run_transient_response` in
+   reify-eval's `modal_ops.rs`, and added V7/V8 as `modal_ops::tests::mechanism_modal_degraded_fields_are_undef_on_the_production_path`,
+   `free_vibration_populated_fields_hold_the_solves_values`, `mechanism_modal_populated_fields_hold_the_solves_values` and
+   `transient_response_populated_fields_hold_the_solves_values`, through `reify_test_support::field_honesty`.
+   `ForcingTimeHistory` has no Rust producer: the `.ri` ctor builds it from caller input, so it has
+   no C1′ declaration.)*
 2. ~~Allowlist-as-baseline~~ — **pinned as D8 at decompose** (the allowlist is the baseline; no
    second ratchet file). Removed from the open set because it determines γ's same-diff
    registration obligations (ADV-γ-9).

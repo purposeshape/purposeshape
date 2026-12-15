@@ -1,13 +1,17 @@
 use reify_core::DimensionVector;
 use reify_ir::field_disposition::FieldDispositionDeclaration;
 use reify_ir::{PersistentMap, Value};
-use reify_test_support::result_parity::disposition_partition;
+use reify_test_support::result_parity::key_set_parity;
 
-use super::test_support::assert_modal_result_parity;
+use super::test_support::{
+    assert_declarations_name_registered_producers, assert_declarations_partition,
+    assert_modal_result_parity,
+};
 use super::{
     FREE_VIBRATION_MODAL_RESULT_DISPOSITIONS, FREE_VIBRATION_MODE_DISPOSITIONS,
-    MECHANISM_MODAL_MODAL_RESULT_DISPOSITIONS, MECHANISM_MODAL_MODE_DISPOSITIONS, ModalResultParts,
-    ModeParts, build_modal_result, build_mode, decode_modal_result_modes,
+    MECHANISM_MODAL_MODAL_RESULT_DISPOSITIONS, MECHANISM_MODAL_MODE_DISPOSITIONS,
+    MODAL_RESULT_TOPOLOGY_UNDECLARED_WRITE, ModalResultParts, ModeParts, build_modal_result,
+    build_mode, decode_modal_result_modes,
 };
 use crate::compute_targets::stdlib_inputs::{DecodeFailure, DecodeStdlibInput, InputDecodeError};
 
@@ -126,12 +130,29 @@ fn build_modal_result_part_is_the_zero_field_part_placeholder() {
 }
 
 /// PRD §4 C4 / §5 T9: with production-shaped parts, the builders write exactly
-/// the fields `std.modal.analysis` declares, `topology` admitted only by the
-/// interim undeclared-write list (#7097).
+/// the fields `std.modal.analysis` declares, `topology` admitted only by its
+/// registry entry, [`MODAL_RESULT_TOPOLOGY_UNDECLARED_WRITE`] (#7097).
 #[test]
 fn built_modal_results_write_exactly_the_declared_fields() {
     assert_modal_result_parity(&build_modal_result(fea_result_parts()));
     assert_modal_result_parity(&build_modal_result(mechanism_result_parts()));
+}
+
+/// PVAC C1′-2: `ModalResult.topology`, which [`build_modal_result`] writes and
+/// `std.modal.analysis` does not declare, is admitted only by its registry
+/// entry beside the builder.
+#[test]
+fn the_topology_undeclared_write_is_admitted_only_by_its_registry_entry() {
+    let engine = reify_test_support::make_engine();
+    let registry = engine.structure_registry();
+    let result = build_modal_result(fea_result_parts());
+    let mismatch = key_set_parity(registry, &result, &[])
+        .expect_err("with no registry entry passed, topology is an undeclared write");
+    assert_eq!(mismatch.undeclared_written, ["topology"], "{mismatch:?}");
+    assert_eq!(
+        key_set_parity(registry, &result, &[MODAL_RESULT_TOPOLOGY_UNDECLARED_WRITE]),
+        Ok(())
+    );
 }
 
 /// `value`, a structure instance, with `field` set to `to`, or removed for `None`.
@@ -221,34 +242,10 @@ const MODAL_DISPOSITIONS: [FieldDispositionDeclaration; 4] = [
 
 #[test]
 fn every_modal_disposition_declaration_partitions_its_structure() {
-    let engine = reify_test_support::make_engine();
-    for decl in &MODAL_DISPOSITIONS {
-        assert_eq!(
-            disposition_partition(engine.structure_registry(), decl),
-            Ok(()),
-            "the {} declaration for {}",
-            decl.producer,
-            decl.structure
-        );
-    }
+    assert_declarations_partition(&MODAL_DISPOSITIONS);
 }
 
 #[test]
 fn every_modal_disposition_declaration_names_a_registered_producer() {
-    let mut engine = crate::Engine::new(
-        crate::SolverPosture::SolverFree,
-        Box::new(reify_constraints::SimpleConstraintChecker),
-        None,
-    );
-    engine.register_production_compute_fns(crate::compute_targets::MorphRegistration::Unavailable {
-        reason: "reify-mesh-morph is a dev-only dep of reify-eval (task 4744) — a normal dep back would cycle",
-    });
-    for decl in &MODAL_DISPOSITIONS {
-        assert!(
-            engine.compute_dispatch(decl.producer).is_some(),
-            "the {} declaration names {}, which is not a registered compute target",
-            decl.structure,
-            decl.producer
-        );
-    }
+    assert_declarations_name_registered_producers(&MODAL_DISPOSITIONS);
 }

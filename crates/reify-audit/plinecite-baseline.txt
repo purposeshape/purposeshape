@@ -108,9 +108,7 @@ crates/reify-compiler/src/forall_elaborate.rs :: expr.rs:1791
 crates/reify-compiler/src/functions.rs :: entity.rs:560
 crates/reify-compiler/src/functions.rs :: functions.rs:103
 crates/reify-compiler/src/functions.rs :: reify-types/src/expr.rs:298
-crates/reify-compiler/src/geometry.rs :: entity.rs:~531
 crates/reify-compiler/src/geometry.rs :: geometry.rs:552
-crates/reify-compiler/src/geometry.rs :: guards.rs:~183
 crates/reify-compiler/src/geometry_modify.rs :: crates/reify-kernel-occt/src/lib.rs:36
 crates/reify-compiler/src/guards.rs :: entity.rs:1731
 crates/reify-compiler/src/guards.rs :: entity.rs:1757

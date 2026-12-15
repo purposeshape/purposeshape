@@ -31,10 +31,14 @@ impl fmt::Display for Owner {
 /// is also run with the searches (section 5.11). A search's row marked
 /// `tolerance` is a search that states the tolerance of its decided real
 /// values (section 5.6), within which a number is compared in the run with
-/// the searches.
+/// the searches. A search's row marked `gates_rows` gates rows of the run
+/// with the searches and not the run: the words that gate rows are
+/// `nested-point` and `rooms-search`. A row marked `warns` is built by a
+/// leaf that raises a compile warning of the second output, which a
+/// compile-warning row names (section 5.11, "As amended (α₂)").
 /// The enum, `Need::ALL`, `word`, `owner`, `owning_plan`,
-/// `at_or_after_reference`, `is_search` and `states_a_tolerance` are all
-/// made from it.
+/// `at_or_after_reference`, `is_search`, `states_a_tolerance`, `gates_rows`
+/// and `raises_compile_warnings` are all made from it.
 macro_rules! vocabulary {
     ($($need:ident = $word:literal, $kind:ident $owner:literal $(, $mark:ident)*;)*) => {
         /// A word of the vocabulary. An entry spelling any other word fails
@@ -102,6 +106,8 @@ struct Marks {
     built_at_or_after_reference: bool,
     searched: bool,
     tolerance_stated: bool,
+    row_gate: bool,
+    warning_raised: bool,
 }
 
 impl Marks {
@@ -109,6 +115,8 @@ impl Marks {
         built_at_or_after_reference: false,
         searched: false,
         tolerance_stated: false,
+        row_gate: false,
+        warning_raised: false,
     };
 
     fn at_or_after_reference(self) -> Marks {
@@ -131,6 +139,20 @@ impl Marks {
             ..self
         }
     }
+
+    fn gates_rows(self) -> Marks {
+        Marks {
+            row_gate: true,
+            ..self
+        }
+    }
+
+    fn warns(self) -> Marks {
+        Marks {
+            warning_raised: true,
+            ..self
+        }
+    }
 }
 
 impl Need {
@@ -150,6 +172,20 @@ impl Need {
     /// decided real values.
     pub fn states_a_tolerance(self) -> bool {
         self.marks().tolerance_stated
+    }
+
+    /// Whether the word gates rows of the run with the searches rather than
+    /// the run: the run waits for every other word, and a row written on
+    /// whether this word is built is compared once, respectively until, it
+    /// is built.
+    pub fn gates_rows(self) -> bool {
+        self.marks().row_gate
+    }
+
+    /// Whether the word's leaf raises a compile warning of the second
+    /// output, so that a compile-warning row may name it.
+    pub fn raises_compile_warnings(self) -> bool {
+        self.marks().warning_raised
     }
 }
 
@@ -190,10 +226,15 @@ vocabulary! {
     DiscreteSearch = "discrete-search", solve 11847, at_or_after_reference, search;
     RealSearch = "real-search", solve 11848, at_or_after_reference, search, tolerance;
     DefaultSearch = "default-search", solve 11849, at_or_after_reference, search, tolerance;
-    CostForms = "cost-forms", solve 11850, at_or_after_reference, search, tolerance;
+    RoomsSearch = "rooms-search", solve 12086, at_or_after_reference, search, tolerance, gates_rows;
     MixedSearch = "mixed-search", solve 11851, at_or_after_reference, search, tolerance;
-    NestedPoint = "nested-point", solve 11857, at_or_after_reference, search, tolerance;
+    NestedPoint = "nested-point", solve 11857, at_or_after_reference, search, tolerance, gates_rows;
     ResultInSolve = "result-in-solve", solve 11859, at_or_after_reference;
+    RefusedForms = "refused-forms", solve 12084;
+    PathArgument = "path-argument", solve 12085, warns;
+    Claim = "claim", solve 12087;
+    DecidedBelow = "decided-below", solve 12089, at_or_after_reference, warns;
+    TrackedSources = "tracked-sources", solve 12088;
     Geometry = "geometry", task 10611;
     Session = "session", task 10551;
     IndexedSubs = "indexed-subs", task 5482;
@@ -239,10 +280,15 @@ const SOLVE_PLAN_WORDS: &[(&str, u32)] = &[
     ("discrete-search", 11847),
     ("real-search", 11848),
     ("default-search", 11849),
-    ("cost-forms", 11850),
     ("mixed-search", 11851),
     ("nested-point", 11857),
     ("result-in-solve", 11859),
+    ("rooms-search", 12086),
+    ("refused-forms", 12084),
+    ("path-argument", 12085),
+    ("claim", 12087),
+    ("decided-below", 12089),
+    ("tracked-sources", 12088),
     ("opening-decided-values", 11465),
 ];
 
@@ -267,7 +313,20 @@ fn the_retired_word_solve_real_is_refused_by_name() {
 }
 
 #[test]
-fn the_search_words_are_exactly_the_six_searches() {
+fn the_retired_word_cost_forms_is_refused_by_name() {
+    match Need::try_from("cost-forms".to_string()) {
+        Ok(need) => panic!(
+            "`cost-forms` is retired by the amendment of 2026-12-15, yet it read as {need:?}"
+        ),
+        Err(error) => assert!(
+            error.contains("`cost-forms`"),
+            "the refusal must name the word: {error}"
+        ),
+    }
+}
+
+#[test]
+fn the_search_words_are_the_six_searches_the_amendment_leaves() {
     let searches: Vec<&str> = Need::ALL
         .iter()
         .filter(|need| need.is_search())
@@ -279,7 +338,7 @@ fn the_search_words_are_exactly_the_six_searches() {
             "discrete-search",
             "real-search",
             "default-search",
-            "cost-forms",
+            "rooms-search",
             "mixed-search",
             "nested-point",
         ]
@@ -303,13 +362,15 @@ fn the_words_built_at_or_after_the_reference_are_the_reference_and_the_leaves_af
             "discrete-search",
             "real-search",
             "default-search",
-            "cost-forms",
+            "rooms-search",
             "mixed-search",
             "nested-point",
             "result-in-solve",
+            "decided-below",
         ],
         "ε₂ builds `reference`, and every other leaf of these words follows it \
-         (docs/prds/solve-on-the-core.md section 12.3); γ₁, γ₂, ε₁ and δ precede it"
+         (docs/prds/solve-on-the-core.md section 12.3): μ₂ follows μ, and ψ₅ follows η; \
+         γ₁, γ₂, ε₁ and δ precede it, and ψ₁, ψ₃, ψ₄ and ψ₆ do not follow it"
     );
 }
 
@@ -325,7 +386,7 @@ fn the_searches_that_state_a_tolerance_are_every_search_but_the_discrete_one() {
         [
             "real-search",
             "default-search",
-            "cost-forms",
+            "rooms-search",
             "mixed-search",
             "nested-point",
         ]
@@ -366,10 +427,15 @@ fn the_words_of_the_solve_plan_name_it_and_the_task_word_names_no_plan() {
             "discrete-search",
             "real-search",
             "default-search",
-            "cost-forms",
+            "rooms-search",
             "mixed-search",
             "nested-point",
             "result-in-solve",
+            "refused-forms",
+            "path-argument",
+            "claim",
+            "decided-below",
+            "tracked-sources",
         ]
     );
     assert_eq!(
@@ -378,5 +444,35 @@ fn the_words_of_the_solve_plan_name_it_and_the_task_word_names_no_plan() {
         "`opening-decided-values` belongs to task #11465, outside both plans; listing it \
          in built.toml reds φ's `no_word_of_a_task_outside_the_plans_is_built` by #11959's \
          decision"
+    );
+}
+
+#[test]
+fn the_words_that_gate_rows_are_nested_point_and_rooms_search() {
+    let gating: Vec<&str> = Need::ALL
+        .iter()
+        .filter(|need| need.gates_rows())
+        .map(|need| need.word())
+        .collect();
+    assert_eq!(
+        gating,
+        ["rooms-search", "nested-point"],
+        "each gates rows of the run with the searches, not the run \
+         (docs/prds/solve-on-the-core.md section 5.11)"
+    );
+}
+
+#[test]
+fn the_words_whose_leaves_raise_compile_warnings_are_path_argument_and_decided_below() {
+    let warning: Vec<&str> = Need::ALL
+        .iter()
+        .filter(|need| need.raises_compile_warnings())
+        .map(|need| need.word())
+        .collect();
+    assert_eq!(
+        warning,
+        ["path-argument", "decided-below"],
+        "ψ₃ adds the second output's warning channel and ψ₅ raises the warning on an \
+         objective that reads below (docs/prds/solve-on-the-core.md section 12.2)"
     );
 }

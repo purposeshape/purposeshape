@@ -24,6 +24,7 @@ use std::f64::consts::PI;
 use faer::sparse::{SparseRowMat, Triplet};
 
 use reify_core::{Diagnostic, DiagnosticCode, DimensionVector};
+use reify_ir::field_disposition::{AllowlistedField, FieldDispositionDeclaration};
 use reify_ir::{
     OpaqueState, PersistentMap, StructureInstanceData, StructureTypeId, UnitVec3, Value,
 };
@@ -1988,8 +1989,9 @@ const MECHANISM_MODAL_ANALYSIS: &str = "mechanism_modal_analysis";
 /// [`MECHANISM_MODAL_MODE_DISPOSITIONS`](crate::compute_targets::modal_result::MECHANISM_MODAL_MODE_DISPOSITIONS)
 /// and
 /// [`MECHANISM_MODAL_MODAL_RESULT_DISPOSITIONS`](crate::compute_targets::modal_result::MECHANISM_MODAL_MODAL_RESULT_DISPOSITIONS).
-/// `ModalResult.topology` is an undeclared write owned by #7097; always `Undef`
-/// ([`build_modal_result`]).
+/// `ModalResult.topology` is an undeclared write owned by #7097, always `Undef`,
+/// whose registry entry is
+/// [`MODAL_RESULT_TOPOLOGY_UNDECLARED_WRITE`](crate::compute_targets::modal_result::MODAL_RESULT_TOPOLOGY_UNDECLARED_WRITE).
 ///
 /// DOF model: one generalized DOF per spanning-tree body.  Diagonal M[i,i] =
 /// body scalar mass; diagonal K[i,i] = body inbound joint spring_rate (0 for
@@ -2699,6 +2701,27 @@ fn read_time_window(value_inputs: &[Value]) -> Result<(f64, f64, f64), InputDeco
     Ok((time(2, "t_start")?, time(3, "t_end")?, time(4, "dt")?))
 }
 
+/// INV-PD-2's C1′ declaration for the `DisplacementTimeHistory`
+/// `modal::transient_response` builds: `modal_result` echoes the input
+/// `ModalResult`; `part` is #7097's placeholder, which also carries the discard
+/// of the input's `.part` identity (PRD §7 re-echo row).
+#[rustfmt::skip]
+#[cfg_attr(not(test), expect(dead_code, reason = "gate-only (D2): read by its partition test and the PVAC gate, never by production code"))]
+// G-allow: gate-only declaration (D2), consumed by modal_ops' transient_response_displacement_history_dispositions_hold via compute_targets::modal_result::test_support::assert_declarations_hold and by the PVAC gate (#7102)
+pub(crate) const TRANSIENT_RESPONSE_DISPLACEMENT_TIME_HISTORY_DISPOSITIONS: FieldDispositionDeclaration = FieldDispositionDeclaration {
+    producer: "modal::transient_response",
+    structure: "DisplacementTimeHistory",
+    populated: &[
+        "modal_result",
+        "t_samples",
+        "mode_coords",
+    ],
+    degraded: &[],
+    allowlisted: &[
+        AllowlistedField { field: "part", owner: 7097 },
+    ],
+};
+
 /// In-crate transient core behind [`solve_transient_response_trampoline`],
 /// adding the task-λ warm-state cache — reuse the pre-derived grid + per-mode
 /// integrators across calls whose [`TransientCacheKey`] matches — on top of
@@ -2727,6 +2750,9 @@ fn read_time_window(value_inputs: &[Value]) -> Result<(f64, f64, f64), InputDeco
 /// keys (e.g. `field_ref(src, "at")`), NOT `.get(&"x".to_string())`. The modes
 /// are not read field by field: they decode through
 /// [`decode_modal_result_modes`].
+///
+/// **Field dispositions (INV-PD-2)** of the `DisplacementTimeHistory` it builds
+/// are declared by [`TRANSIENT_RESPONSE_DISPLACEMENT_TIME_HISTORY_DISPOSITIONS`].
 pub(crate) fn run_transient_response(
     value_inputs: &[Value],
     prior_warm_state: Option<&OpaqueState>,
@@ -4055,10 +4081,18 @@ mod tests {
         solve_generalized_eigen,
         solve_mechanism_modal_trampoline,
         solve_modal_analysis_trampoline, solve_transient_response_trampoline,
-        support_targets,
+        support_targets, TRANSIENT_RESPONSE_DISPLACEMENT_TIME_HISTORY_DISPOSITIONS,
     };
-    use crate::compute_targets::modal_result::test_support::assert_modal_result_parity;
+    use crate::compute_targets::modal_result::test_support::{
+        assert_declarations_hold, assert_honest, assert_modal_degraded_fields_undef,
+        assert_modal_populated_fields_witnessed, assert_modal_result_parity, failed_witness_fields,
+        is_finite_non_negative_real, is_finite_positive_frequency, is_finite_positive_real,
+        is_mode_list_with_positive_participation, is_non_empty_mode_list, is_non_zero_vector_list,
+        modal_result_modes,
+    };
     use crate::compute_targets::modal_result::{
+        FREE_VIBRATION_MODAL_RESULT_DISPOSITIONS, FREE_VIBRATION_MODE_DISPOSITIONS,
+        MECHANISM_MODAL_MODAL_RESULT_DISPOSITIONS, MECHANISM_MODAL_MODE_DISPOSITIONS,
         ModalResultParts, ModeParts, build_modal_result, build_mode,
     };
     use crate::compute_targets::point_support::PointTarget;
@@ -4071,6 +4105,9 @@ mod tests {
     /// across the crates whose tests drive them.
     use reify_solver_elastic::eigensolve::test_support::{
         graded_diagonal_b_pencil, laplacian_lambda, laplacian_pencil, neumann_laplacian,
+    };
+    use reify_test_support::field_honesty::{
+        Witness, degraded_fields_are_undef, populated_fields_are_witnessed,
     };
 
     /// `aᵀ · M · b` for the free×free mass matrix `M` (sparse CSR row matvec then
@@ -9366,17 +9403,15 @@ mod tests {
     /// the fields `std.modal.analysis` declares on `ModalResult` and `Mode`.
     #[test]
     fn free_vibration_modal_result_writes_exactly_the_declared_fields() {
-        let outcome = solve_modal_analysis_trampoline(
-            &rayleigh_clamped_beam_inputs(0.5, 1e-6),
-            &[],
-            &Value::Undef,
-            None,
-            &CancellationHandle::new(),
-        );
-        let ComputeOutcome::Completed { result, .. } = outcome else {
-            panic!("expected a Completed outcome, got {outcome:?}");
-        };
-        assert_modal_result_parity(&result);
+        assert_modal_result_parity(&solved_clamped_beam_modal_result(0.5, 1e-6));
+    }
+
+    /// INV-PD-2 C1′: the `DisplacementTimeHistory` dispositions
+    /// `modal::transient_response` declares partition the prelude's
+    /// `DisplacementTimeHistory` and name a registered producer.
+    #[test]
+    fn transient_response_displacement_history_dispositions_hold() {
+        assert_declarations_hold(&[TRANSIENT_RESPONSE_DISPLACEMENT_TIME_HISTORY_DISPOSITIONS]);
     }
 
     /// Amendment (suggestion 2): `solve_modal_analysis_trampoline` happy path — a
@@ -12578,16 +12613,12 @@ mod tests {
         assert_modal_result_parity(&Value::StructureInstance(data));
     }
 
-    /// Task #7012: the fields the lumped generalized-coordinate model cannot
-    /// define — `Mode.shape`, `Mode.participation_mass` and
-    /// `ModalResult.boundary_conditions` — are honest `Value::Undef`, while
-    /// the solved `frequency` / `damping_ratio` stay populated. The caller
-    /// supplies a non-empty support list and a non-default
-    /// `reference_direction`, the two inputs this path does not apply, so
-    /// neither the old `[]` / `0.0` fakes nor an echo of the caller's list can
-    /// pass.
-    #[test]
-    fn mechanism_modal_lumped_undefined_fields_are_honest_undef() {
+    /// The two-body mechanism's modal solve, the caller supplying a non-empty
+    /// support list and a non-default `reference_direction`: the two inputs
+    /// the lumped generalized-coordinate path does not apply, so neither the
+    /// old `[]` / `0.0` fakes nor an echo of the caller's list can pass for
+    /// the fields it degrades.
+    fn solved_mechanism_with_unapplied_inputs() -> Box<StructureInstanceData> {
         let mech = two_body_mechanism(
             mass_props_solid(2.0),
             flexure_joint(1_000.0),
@@ -12604,7 +12635,18 @@ mod tests {
                 reify_test_support::values::direction_val(1.0, 0.0, 0.0),
             ),
         ]);
-        let data = solved_mechanism_modal_result(mech, options);
+        solved_mechanism_modal_result(mech, options)
+    }
+
+    /// Task #7012: with the inputs the lumped generalized-coordinate model
+    /// does not apply supplied, the n_dof = 2 solve still returns both modes
+    /// and their solved `frequency` / `damping_ratio` stay populated. That
+    /// the fields it cannot define are honest `Undef` is V7's
+    /// (`mechanism_modal_degraded_fields_are_undef_on_the_production_path`),
+    /// which reads them from the declaration rather than spelling them here.
+    #[test]
+    fn mechanism_modal_with_unapplied_inputs_keeps_its_solved_fields() {
+        let data = solved_mechanism_with_unapplied_inputs();
 
         let modes = match data.fields.get("modes") {
             Some(Value::List(m)) => m,
@@ -12613,7 +12655,7 @@ mod tests {
         assert_eq!(
             modes.len(),
             2,
-            "the n_dof = 2 solve must return both modes, or the per-mode Undef \
+            "the n_dof = 2 solve must return both modes, or the per-mode \
              checks below are vacuous"
         );
         for (i, mode) in modes.iter().enumerate() {
@@ -12638,24 +12680,356 @@ mod tests {
                 "mode {i} damping_ratio must stay a populated Real; got {:?}",
                 fields.get("damping_ratio"),
             );
-            assert_eq!(
-                fields.get("shape"),
-                Some(&Value::Undef),
-                "mode {i} shape: the lumped model has no per-node displacement field"
-            );
-            assert_eq!(
-                fields.get("participation_mass"),
-                Some(&Value::Undef),
-                "mode {i} participation_mass: the lumped DOFs carry no direction to \
-                 project onto reference_direction"
+        }
+    }
+
+    /// The free-vibration solve of the Rayleigh-damped clamped beam, whose
+    /// `ModalResult` the V8 tests check.
+    fn solved_clamped_beam_modal_result(alpha: f64, beta: f64) -> Value {
+        let outcome = solve_modal_analysis_trampoline(
+            &rayleigh_clamped_beam_inputs(alpha, beta),
+            &[],
+            &Value::Undef,
+            None,
+            &CancellationHandle::new(),
+        );
+        let ComputeOutcome::Completed { result, .. } = outcome else {
+            panic!("expected a Completed outcome, got {outcome:?}");
+        };
+        result
+    }
+
+    /// V7 (PRD result-field-vacuity-closure §5, #7100): on the production
+    /// path every field `modal::mechanism_modal` declares degraded, on the
+    /// `ModalResult` and on each `Mode`, is written `Undef`. The check reads
+    /// the declarations, so a field newly declared degraded is covered
+    /// without editing this test. The solve is
+    /// [`solved_mechanism_with_unapplied_inputs`], so neither an echo nor a
+    /// fake passes.
+    #[test]
+    fn mechanism_modal_degraded_fields_are_undef_on_the_production_path() {
+        for decl in [
+            MECHANISM_MODAL_MODAL_RESULT_DISPOSITIONS,
+            MECHANISM_MODAL_MODE_DISPOSITIONS,
+        ] {
+            assert!(
+                !decl.degraded.is_empty(),
+                "V7 over the {} declaration, which degrades no field, is vacuous",
+                decl.structure
             );
         }
-        assert_eq!(
-            data.fields.get("boundary_conditions"),
-            Some(&Value::Undef),
-            "ModalResult.boundary_conditions: the lumped solve applies no Support, \
-             so neither `[]` nor an echo of the caller's list is honest"
+        let result = Value::StructureInstance(solved_mechanism_with_unapplied_inputs());
+        assert_modal_degraded_fields_undef(
+            &result,
+            &MECHANISM_MODAL_MODAL_RESULT_DISPOSITIONS,
+            &MECHANISM_MODAL_MODE_DISPOSITIONS,
         );
+
+        // Replay: the pre-#7012 `participation_mass = 0` fake is reported.
+        let fake = build_modal_result(ModalResultParts {
+            modes: vec![ModeParts {
+                frequency_hz: 3.0,
+                shape: None,
+                participation_mass: Some(0.0),
+                damping_ratio: 0.0,
+            }],
+            boundary_conditions: Value::Undef,
+            damping: Value::Undef,
+            mass_matrix_norm: 2.1,
+            stiffness_matrix_norm: 5.1e4,
+        });
+        let violation = degraded_fields_are_undef(
+            &MECHANISM_MODAL_MODE_DISPOSITIONS,
+            &modal_result_modes(&fake)[0],
+        )
+        .expect_err("a zero participation_mass must not pass as the honest Undef");
+        assert_eq!(
+            violation.not_undef,
+            [("participation_mass", "Real(0.0)".to_string())]
+        );
+    }
+
+    /// V8 (PRD result-field-vacuity-closure §5, #7100): every field
+    /// `modal::free_vibration` declares populated holds the solve's own value,
+    /// each held to a named witness, and the PRD §2.3 fakes fail the same
+    /// witnesses.
+    #[test]
+    fn free_vibration_populated_fields_hold_the_solves_values() {
+        let (alpha, beta) = (0.5, 1e-6);
+        let result = solved_clamped_beam_modal_result(alpha, beta);
+        let supplied_supports = Value::List(vec![fixed_support("x_min")]);
+        let supplied_damping = rayleigh_damping(alpha, beta);
+        let is_supplied_supports = |value: &Value| *value == supplied_supports;
+        let is_supplied_damping = |value: &Value| *value == supplied_damping;
+        let result_witnesses = [
+            Witness {
+                field: "modes",
+                holds: &is_mode_list_with_positive_participation,
+            },
+            Witness {
+                field: "boundary_conditions",
+                holds: &is_supplied_supports,
+            },
+            Witness {
+                field: "damping",
+                holds: &is_supplied_damping,
+            },
+            Witness {
+                field: "mass_matrix_norm",
+                holds: &is_finite_positive_real,
+            },
+            Witness {
+                field: "stiffness_matrix_norm",
+                holds: &is_finite_positive_real,
+            },
+        ];
+        let mode_witnesses = [
+            Witness {
+                field: "frequency",
+                holds: &is_finite_positive_frequency,
+            },
+            Witness {
+                field: "shape",
+                holds: &is_non_zero_vector_list,
+            },
+            Witness {
+                field: "participation_mass",
+                holds: &is_finite_non_negative_real,
+            },
+            Witness {
+                field: "damping_ratio",
+                holds: &is_finite_positive_real,
+            },
+        ];
+        assert_modal_populated_fields_witnessed(
+            &result,
+            &FREE_VIBRATION_MODAL_RESULT_DISPOSITIONS,
+            &result_witnesses,
+            &FREE_VIBRATION_MODE_DISPOSITIONS,
+            &mode_witnesses,
+        );
+
+        // Replay: zero norms, an empty shape and a zero participation mass.
+        let fake = build_modal_result(ModalResultParts {
+            modes: vec![ModeParts {
+                frequency_hz: 12.5,
+                shape: Some(vec![]),
+                participation_mass: Some(0.0),
+                damping_ratio: 0.02,
+            }],
+            boundary_conditions: supplied_supports.clone(),
+            damping: supplied_damping.clone(),
+            mass_matrix_norm: 0.0,
+            stiffness_matrix_norm: 0.0,
+        });
+        let violation = populated_fields_are_witnessed(
+            &FREE_VIBRATION_MODAL_RESULT_DISPOSITIONS,
+            &fake,
+            &result_witnesses,
+        )
+        .expect_err("the fake ModalResult must fail its witnesses");
+        assert_eq!(
+            failed_witness_fields(&violation),
+            ["modes", "mass_matrix_norm", "stiffness_matrix_norm"]
+        );
+        let violation = populated_fields_are_witnessed(
+            &FREE_VIBRATION_MODE_DISPOSITIONS,
+            &modal_result_modes(&fake)[0],
+            &mode_witnesses,
+        )
+        .expect_err("the fake Mode must fail its witnesses");
+        assert_eq!(failed_witness_fields(&violation), ["shape"]);
+    }
+
+    /// V8 (PRD result-field-vacuity-closure §5, #7100): every field
+    /// `modal::mechanism_modal` declares populated holds the solve's own value,
+    /// each held to a named witness, and the historical fakes fail them.
+    #[test]
+    fn mechanism_modal_populated_fields_hold_the_solves_values() {
+        let supplied_damping = rayleigh_damping(0.5, 1e-6);
+        let mech = two_body_mechanism(
+            mass_props_solid(2.0),
+            flexure_joint(1_000.0),
+            mass_props_solid(0.1),
+            flexure_joint(50_000.0),
+        );
+        let options = modal_options(vec![("damping".to_string(), supplied_damping.clone())]);
+        let result = Value::StructureInstance(solved_mechanism_modal_result(mech, options));
+        let is_supplied_damping = |value: &Value| *value == supplied_damping;
+        let result_witnesses = [
+            Witness {
+                field: "modes",
+                holds: &is_non_empty_mode_list,
+            },
+            Witness {
+                field: "damping",
+                holds: &is_supplied_damping,
+            },
+            Witness {
+                field: "mass_matrix_norm",
+                holds: &is_finite_positive_real,
+            },
+            Witness {
+                field: "stiffness_matrix_norm",
+                holds: &is_finite_positive_real,
+            },
+        ];
+        let mode_witnesses = [
+            Witness {
+                field: "frequency",
+                holds: &is_finite_positive_frequency,
+            },
+            Witness {
+                field: "damping_ratio",
+                holds: &is_finite_positive_real,
+            },
+        ];
+        assert_modal_populated_fields_witnessed(
+            &result,
+            &MECHANISM_MODAL_MODAL_RESULT_DISPOSITIONS,
+            &result_witnesses,
+            &MECHANISM_MODAL_MODE_DISPOSITIONS,
+            &mode_witnesses,
+        );
+
+        // Replay: zero norms and no modes; a zero ratio under Rayleigh damping.
+        let fake = build_modal_result(ModalResultParts {
+            modes: vec![],
+            boundary_conditions: Value::Undef,
+            damping: supplied_damping.clone(),
+            mass_matrix_norm: 0.0,
+            stiffness_matrix_norm: 0.0,
+        });
+        let violation = populated_fields_are_witnessed(
+            &MECHANISM_MODAL_MODAL_RESULT_DISPOSITIONS,
+            &fake,
+            &result_witnesses,
+        )
+        .expect_err("the fake ModalResult must fail its witnesses");
+        assert_eq!(
+            failed_witness_fields(&violation),
+            ["modes", "mass_matrix_norm", "stiffness_matrix_norm"]
+        );
+        let fake_mode = build_mode(ModeParts {
+            frequency_hz: 3.0,
+            shape: None,
+            participation_mass: None,
+            damping_ratio: 0.0,
+        });
+        let violation = populated_fields_are_witnessed(
+            &MECHANISM_MODAL_MODE_DISPOSITIONS,
+            &fake_mode,
+            &mode_witnesses,
+        )
+        .expect_err("an undamped ratio under a Rayleigh descriptor must fail its witness");
+        assert_eq!(failed_witness_fields(&violation), ["damping_ratio"]);
+    }
+
+    /// Whether `value` is `n_modes` rows of `n_times` finite `Real`s, at least
+    /// one of them non-zero: a solved modal-coordinate matrix.
+    fn is_solved_mode_coords(value: &Value, n_modes: usize, n_times: usize) -> bool {
+        let Value::List(rows) = value else {
+            return false;
+        };
+        let mut coords = Vec::new();
+        for row in rows {
+            let Value::List(row) = row else {
+                return false;
+            };
+            if row.len() != n_times {
+                return false;
+            }
+            for coord in row {
+                let Value::Real(coord) = coord else {
+                    return false;
+                };
+                coords.push(*coord);
+            }
+        }
+        rows.len() == n_modes
+            && coords.iter().all(|coord| coord.is_finite())
+            && coords.iter().any(|coord| *coord != 0.0)
+    }
+
+    /// V8 (PRD result-field-vacuity-closure §5, #7100): every field
+    /// `modal::transient_response` declares populated holds the solve's own
+    /// value, chained on a REAL free-vibration result, and all-zero
+    /// `t_samples` or `mode_coords` fail their witness.
+    #[test]
+    fn transient_response_populated_fields_hold_the_solves_values() {
+        let modal_result = solved_clamped_beam_modal_result(0.5, 1e-6);
+        let n_modes = modal_result_modes(&modal_result).len();
+        let (t_start, t_end, dt) = (0.0, 0.1, 0.005);
+        let grid = uniform_time_grid(t_start, t_end, dt);
+        let n_times = grid.len();
+        let grid_samples = Value::List(grid.iter().map(|&t| time_scalar(t)).collect());
+        let outcome = solve_transient_response_trampoline(
+            &transient_inputs(
+                modal_result.clone(),
+                forcing_history(vec![step_force("tip", [0.0, 0.0, 1.0], 10.0, 0.0)]),
+                t_start,
+                t_end,
+                dt,
+            ),
+            &[],
+            &Value::Undef,
+            None,
+            &CancellationHandle::new(),
+        );
+        let ComputeOutcome::Completed {
+            result: history, ..
+        } = outcome
+        else {
+            panic!("expected a Completed outcome, got {outcome:?}");
+        };
+        let is_input_result = |value: &Value| *value == modal_result;
+        let is_grid = |value: &Value| *value == grid_samples;
+        let is_solved = |value: &Value| is_solved_mode_coords(value, n_modes, n_times);
+        let witnesses = [
+            Witness {
+                field: "modal_result",
+                holds: &is_input_result,
+            },
+            Witness {
+                field: "t_samples",
+                holds: &is_grid,
+            },
+            Witness {
+                field: "mode_coords",
+                holds: &is_solved,
+            },
+        ];
+        assert_honest(
+            "DisplacementTimeHistory",
+            populated_fields_are_witnessed(
+                &TRANSIENT_RESPONSE_DISPLACEMENT_TIME_HISTORY_DISPOSITIONS,
+                &history,
+                &witnesses,
+            ),
+        );
+
+        // Replay: the solved history with one field zeroed, of the grid's
+        // length for `t_samples` and of the solve's shape for `mode_coords`.
+        let Value::StructureInstance(solved) = history else {
+            unreachable!("the witnesses passed, so history is a structure instance")
+        };
+        for (field, zeroed) in [
+            ("t_samples", Value::List(vec![time_scalar(0.0); n_times])),
+            (
+                "mode_coords",
+                Value::List(vec![Value::List(vec![Value::Real(0.0); n_times]); n_modes]),
+            ),
+        ] {
+            let mut fake = solved.clone();
+            fake.fields.insert(field.to_string(), zeroed);
+            let violation = populated_fields_are_witnessed(
+                &TRANSIENT_RESPONSE_DISPLACEMENT_TIME_HISTORY_DISPOSITIONS,
+                &Value::StructureInstance(fake),
+                &witnesses,
+            )
+            .expect_err("a zeroed field must fail its witness");
+            assert_eq!(failed_witness_fields(&violation), [field]);
+        }
     }
 
     /// Task #7012: `ModalResult.mass_matrix_norm` / `stiffness_matrix_norm`

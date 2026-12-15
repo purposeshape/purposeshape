@@ -1,19 +1,22 @@
 tests = "two `auto`s written in one expression are two unknowns of the instance, each decided from the constraints that bear on it."
 rule = "Part 6.3 (rule 1: \"one unknown for each instance of that declaration\"); decision 5; rule F (an unknown with no name of its own is named \"with the chain of call sites when it is inside an expression\")."
 provenance = "logic-3 R14 (\"Two unknowns in one expression get one step\"; taken: rule F)."
-needs = ["instance", "summary", "unknown", "made", "open", "nested-solve", "solve-forced"]
+needs = ["instance", "summary", "unknown", "made", "open", "nested-solve", "solve-forced", "objective"]
 answer_basis = "traced. Both calls are evaluated exactly once, so each `auto` is an unknown of `Asm`, at `Asm/auto[both#0.t]` and `Asm/auto[both#1.t]` (readings A). `Lo`'s bounds force the first to 1 mm and `Hi`'s the second to 5 mm. One shared unknown would be infeasible. Only the sum is pinned, so the entry does not pin path text and does not need `paths`."
+note = '''Its candidate list was widened by the solve plan's leaf α₂ (#12081) under the catalogue's Last part C, so that the reference's stretch finder brackets every stretch [GATE θ₁, point 19], and it is marked `by_halving`; the word `objective` is added to its needs, so the file now waits for leaf ζ (#11842), which owns that finder; no pinned answer changes.'''
 
 [candidates]
 note = "(5 mm, 1 mm) is the pair with the two unknowns swapped, which a reading that numbers the two steps the other way takes; it breaks both made instances' bounds. Tried as pairs in order, or as every combination in order, the first taken is (1 mm, 5 mm)."
 
 [[candidates.unknown]]
 path = "Asm/auto[both#0.t]"
-values = ["5mm", "1mm"]
+values = ["0.5mm", "1mm", "5mm"]
+by_halving = true
 
 [[candidates.unknown]]
 path = "Asm/auto[both#1.t]"
-values = ["1mm", "5mm"]
+values = ["1mm", "5mm", "6mm"]
+by_halving = true
 
 [[expect]]
 path = "Asm.both"

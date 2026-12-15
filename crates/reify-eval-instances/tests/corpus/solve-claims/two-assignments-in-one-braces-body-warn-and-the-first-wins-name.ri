@@ -1,0 +1,2 @@
+structure def LeafP    { param w : Length = 3mm }
+structure def TwoPlain { sub p : LeafP { w = 5mm   w = 6mm } }

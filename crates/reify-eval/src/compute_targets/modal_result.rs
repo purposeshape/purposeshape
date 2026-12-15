@@ -6,7 +6,9 @@
 //! `docs/prds/v0_6/result-field-vacuity-closure.md` §4).
 
 use reify_core::DimensionVector;
-use reify_ir::field_disposition::{AllowlistedField, DegradedField, FieldDispositionDeclaration};
+use reify_ir::field_disposition::{
+    AllowlistedField, DegradedField, FieldDispositionDeclaration, UndeclaredWrite,
+};
 use reify_ir::{StructureInstanceData, Value};
 
 use crate::arg_acceptance::{dimensionless_spec, frequency_spec};
@@ -105,12 +107,16 @@ pub(crate) fn build_modal_result(parts: ModalResultParts) -> Value {
                 "stiffness_matrix_norm",
                 Value::Real(parts.stiffness_matrix_norm),
             ),
-            // The undeclared write owned by #7097 (C3 inv 3 / D4): no producer
-            // carries an attributed mesh, so there is no topology to report.
-            ("topology", Value::Undef),
+            (MODAL_RESULT_TOPOLOGY_UNDECLARED_WRITE.field, Value::Undef),
         ],
     )
 }
+
+/// PVAC C1′-2's registry entry for the one field [`build_modal_result`] writes
+/// that `ModalResult` does not declare: `topology`, always `Undef` because no
+/// producer carries an attributed mesh, owned by #7097.
+#[rustfmt::skip]
+pub(crate) const MODAL_RESULT_TOPOLOGY_UNDECLARED_WRITE: UndeclaredWrite = UndeclaredWrite { structure: "ModalResult", field: "topology", owner: 7097 };
 
 /// Opaque `Part` placeholder: a zero-field `Part` instance. Every production
 /// producer of a modal `.part` field writes it until `.part` converges on the

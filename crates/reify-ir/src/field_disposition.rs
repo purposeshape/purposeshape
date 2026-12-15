@@ -159,7 +159,7 @@ pub struct StaleUndeclaredWrite {
 impl UndeclaredWrite {
     /// `Ok` while `declared_fields`, the structure's declared field set, does
     /// not name this entry's field.
-    // G-allow: consumed by reify-test-support's result_parity::key_set_parity (the interim UNDECLARED_WRITES staleness check), by β's registry (#7100) and by the PVAC gate's redundant check (#7102)
+    // G-allow: consumed by reify-test-support's result_parity::key_set_parity (the staleness check over the undeclared-write registry entries its caller passes) and by the PVAC gate's redundant check (#7102)
     pub fn check_undeclared(&self, declared_fields: &[&str]) -> Result<(), StaleUndeclaredWrite> {
         if declared_fields.contains(&self.field) {
             Err(StaleUndeclaredWrite { entry: *self })

@@ -1,0 +1,117 @@
+tests = '''the default for one real unknown is the midpoint of the widest unbroken stretch of values that fit, whatever the way the constraints are written; a strict and a non-strict bound give the same; a `!=` ends a stretch; two widest stretches of equal width are not unique; an `==` pins its value.'''
+rule = '''objectives rulings, 3a, 2026-12-14, "By what fits (Recommended)": "The default is the midpoint of the widest unbroken stretch of values that fit. It depends only on which values fit, never on how a constraint is written or on base units. ... the spec's 10.33 mm becomes 8 mm (a tracked test pins it)". Shown: "`t >= 3mm`, `t <= 12mm`: 7.5 mm; `t / 1mm >= 3`, `t <= 12mm`: 7.5 mm; `t > 1mm`, `t < 25mm`, `t * 2 < 30mm`: 8 mm; `t >= 2mm`, `t * t <= 100mm^2`: 6 mm; a stress limit leaving 6 to 12 mm: 9 mm; a gap from 5 to 9 in 3 to 12: 10.5 mm". The default's smaller points, 2026-12-14, "All four stand": "1. An `==` takes no part in a room ... A strict and a non-strict bound give the same default. A `!=` ends a stretch like any other constraint: `t != 5mm` in 3 to 12 mm gives 8.5 mm. 2. Two widest stretches of equal width are not unique: `t != 7.5mm` in 3 to 12 mm shows 5.25 mm and 9.75 mm." The default (specification 2.2, "Third") chooses a real-valued unknown only where no objective the solve uses reads it directly; for one such unknown, the others held, it is the midpoint of the widest unbroken stretch of values that fit; a stretch's ends need not fit; an `==` is met first and never ends a stretch; a `!=` ends one; a written bound ends one even where it lies outside the range setting. Its decision carries its stretch.'''
+provenance = '''solve catalogue (docs/prds/solve-on-the-core.corpus.md), `default-is-the-middle-of-the-widest-stretch-that-fits`, from the objectives sheet, question 3a, its table of one-unknown models (`Plain`, `UnitIdiom`, `Spec108`, `Square`, `Stress`, `Slot`); the default's smaller points 1 and 2 (`NotFive`, `NotMiddle`, `StrictPlain`); seat design-default, section 1, sentence 7 (`Pinned`); `examples/cost_robustness_tradeoff.ri`'s `CentralityReference`, which was a root of `solve-searches/cost-robustness-tradeoff-sweeps-from-cost-to-middle` (now `cost-robustness-tradeoff-is-not-accepted`), with a plain `auto`, and moved here (8 mm, was 31/3 mm). Turned into this file by the solve plan's leaf α₂ (#12081).'''
+needs = ["measure", "reference", "objective", "solve-report", "real-search", "default-search"]
+answer_basis = '''RULED (`Plain`, `UnitIdiom`, `Spec108`, `Square`, `Stress`, `Slot`, `NotFive`, `NotMiddle`, as shown). FOLLOWS (`StrictPlain`, from point 1; `Pinned`, from point 1 and the ruling of 2026-12-12, "As close as possible"; `CentralityReference`: the same values fit as in `Spec108`, shown at 8 mm, and the "10.33 mm becomes 8 mm" of 3a's option names the old engine's λ = 0 answer that a tracked test pins, not this source). Traces (seat catalogue-tracer, Part 3, N9; seat design-default, section 1): `Plain` 3 to 12, 7.5. `UnitIdiom` the same set, 7.5. `Spec108`: `t * 2 < 30mm` is `t` < 15 mm; above 1 to below 15, 8. `Square`: `t * t <= 100mm^2` with `t` ≥ 2 mm is 2 to 10, 6. `Stress`: 12 000 N / (0.01 m · `t`) ≤ 2·10⁸ Pa gives `t` ≥ 0.006 m; 6 to 12, 9. `Slot`: 3 to 5 (width 2) and 9 to 12 (width 3); 10.5. `NotFive`: 3 to 5 (width 2) and 5 to 12 (width 7); 8.5. `NotMiddle`: 3 to 7.5 and 7.5 to 12, width 4.5 each; 5.25 and 9.75. `StrictPlain`: above 3 to below 12, 7.5. `Pinned`: the `==` leaves 20 mm alone. `CentralityReference`: above 1 to below 15, 8. The halving lists: [GATE θ₁, point 19].'''
+note = '''Existing entry: none. Close to `solve-left-out/missing-root-parameter-constraint-left-out` (7.5 mm with a constraint left out). Parse: exit 0, so the whole-corpus scenarios compile it today. Compile was not checked by the catalogue: the one-sided pass (the language specification's 9.3) might not see a two-sided bound through `t * t` or an `or`; if it refuses a root, that is a disagreement to report, not a value. `NotFive.t` is compared within the tolerance for the reference too (`!=` is the negation of the toleranced `==`, so the stretch starts at 5.001 mm and the exact midpoint is 8.5005 mm, seat catalogue-tracer, Part 4, D1); its list is by halving, so the reference run compares it within the finder's tolerance.'''
+options_not_picked = '''3a, "As written (slack)": `Spec108` and `CentralityReference` 10.33 mm (31/3); `Slot`, `NotFive`, `NotMiddle` by the largest smallest slack as written. `Pinned` by a stretch with the `==` taken as ending it: 16.5 mm, which point 1 excludes.'''
+candidates_line = { holds = "yes-by-halving", text = '''yes, by halving [GATE θ₁, point 19], on these lists, each of which meets the rule (a value that does not fit beyond each end of each stretch, and the verdict changing at most once between adjacent listed values): `Plain`, `UnitIdiom`: 2mm, 3mm, 7.5mm, 12mm, 13mm. `Spec108`, `CentralityReference`: 1mm, 8mm, 15mm, 20mm. `Square`: 1mm, 2mm, 6mm, 10mm, 11mm. `Stress`: 5mm, 6mm, 9mm, 12mm, 13mm. `Slot`: 2mm, 3mm, 4mm, 5mm, 7mm, 9mm, 10.5mm, 12mm, 13mm. `NotFive`: 2mm, 3mm, 4mm, 5mm, 6mm, 8.5mm, 12mm, 13mm. `NotMiddle`: 2mm, 3mm, 5.25mm, 7mm, 7.5mm, 8mm, 9.75mm, 12mm, 13mm. `StrictPlain`: 3mm, 7.5mm, 12mm. `Pinned`: yes, 16.5mm, 20mm (20 mm is the only value meeting the `==` exactly).''' }
+
+[[candidates.unknown]]
+path = "Plain.t"
+values = ["2mm", "3mm", "7.5mm", "12mm", "13mm"]
+by_halving = true
+
+[[candidates.unknown]]
+path = "UnitIdiom.t"
+values = ["2mm", "3mm", "7.5mm", "12mm", "13mm"]
+by_halving = true
+
+[[candidates.unknown]]
+path = "Spec108.t"
+values = ["1mm", "8mm", "15mm", "20mm"]
+by_halving = true
+
+[[candidates.unknown]]
+path = "Square.t"
+values = ["1mm", "2mm", "6mm", "10mm", "11mm"]
+by_halving = true
+
+[[candidates.unknown]]
+path = "Stress.t"
+values = ["5mm", "6mm", "9mm", "12mm", "13mm"]
+by_halving = true
+
+[[candidates.unknown]]
+path = "Slot.t"
+values = ["2mm", "3mm", "4mm", "5mm", "7mm", "9mm", "10.5mm", "12mm", "13mm"]
+by_halving = true
+
+[[candidates.unknown]]
+path = "NotFive.t"
+values = ["2mm", "3mm", "4mm", "5mm", "6mm", "8.5mm", "12mm", "13mm"]
+by_halving = true
+
+[[candidates.unknown]]
+path = "NotMiddle.t"
+values = ["2mm", "3mm", "5.25mm", "7mm", "7.5mm", "8mm", "9.75mm", "12mm", "13mm"]
+by_halving = true
+
+[[candidates.unknown]]
+path = "StrictPlain.t"
+values = ["3mm", "7.5mm", "12mm"]
+by_halving = true
+
+[[candidates.unknown]]
+path = "Pinned.x"
+values = ["16.5mm", "20mm"]
+
+[[candidates.unknown]]
+path = "CentralityReference.thickness"
+values = ["1mm", "8mm", "15mm", "20mm"]
+by_halving = true
+
+[[expect]]
+path = "Plain.t"
+decision = { word = "decided", value = "7.5 mm", settled_by = { by = "default", stretch = { low = "3 mm", high = "12 mm" } } }
+as_written = '''7.5 mm (decided; settled by the default, stretch 3 mm to 12 mm); with the searches, within the tolerance the search states'''
+
+[[expect]]
+path = "UnitIdiom.t"
+decision = { word = "decided", value = "7.5 mm", settled_by = { by = "default", stretch = { low = "3 mm", high = "12 mm" } } }
+as_written = '''7.5 mm (decided; settled by the default, stretch 3 mm to 12 mm); the same'''
+
+[[expect]]
+path = "Spec108.t"
+decision = { word = "decided", value = "8 mm", settled_by = { by = "default", stretch = { low = "1 mm", high = "15 mm" } } }
+as_written = '''8 mm (decided; settled by the default, stretch 1 mm to 15 mm); the same'''
+
+[[expect]]
+path = "Square.t"
+decision = { word = "decided", value = "6 mm", settled_by = { by = "default", stretch = { low = "2 mm", high = "10 mm" } } }
+as_written = '''6 mm (decided; settled by the default, stretch 2 mm to 10 mm); the same'''
+
+[[expect]]
+path = "Stress.t"
+decision = { word = "decided", value = "9 mm", settled_by = { by = "default", stretch = { low = "6 mm", high = "12 mm" } } }
+as_written = '''9 mm (decided; settled by the default, stretch 6 mm to 12 mm); the same'''
+
+[[expect]]
+path = "Slot.t"
+decision = { word = "decided", value = "10.5 mm", settled_by = { by = "default", stretch = { low = "9 mm", high = "12 mm" } } }
+as_written = '''10.5 mm (decided; settled by the default, stretch 9 mm to 12 mm); the same'''
+
+[[expect]]
+path = "NotFive.t"
+decision = { word = "decided", value = "8.5 mm", settled_by = { by = "default", stretch = { low = "5 mm", high = "12 mm" } } }
+as_written = '''8.5 mm (decided; settled by the default, stretch 5 mm to 12 mm); within the tolerance the search states, for the reference too: `!=` is the negation of the toleranced `==`, so it fails within 1 µm of 5 mm, the stretch starts at 5.001 mm, and the exact midpoint is 8.5005 mm (seat catalogue-tracer, Part 4, D1)'''
+
+[[expect]]
+path = "NotMiddle.t"
+decision = { word = "not-unique", shown = ["5.25 mm", "9.75 mm"] }
+as_written = '''no value: not unique; 5.25 mm and 9.75 mm shown, each within the tolerance the search states (exactly 5.2495 mm and 9.7505 mm, by D1)'''
+
+[[expect]]
+path = "StrictPlain.t"
+decision = { word = "decided", value = "7.5 mm", settled_by = { by = "default", stretch = { low = "3 mm", high = "12 mm" } } }
+as_written = '''7.5 mm (decided; settled by the default, stretch 3 mm to 12 mm); with the searches, within the tolerance the search states'''
+
+[[expect]]
+path = "Pinned.x"
+decision = { word = "decided", value = "20 mm", settled_by = { by = "pinned" } }
+as_written = '''20 mm (decided; settled: pinned); with the searches, within the tolerance the search states'''
+
+[[expect]]
+path = "CentralityReference.thickness"
+decision = { word = "decided", value = "8 mm", settled_by = { by = "default", stretch = { low = "1 mm", high = "15 mm" } } }
+as_written = '''8 mm (decided; settled by the default, stretch 1 mm to 15 mm); with the searches, within the tolerance the search states'''
