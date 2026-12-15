@@ -29,7 +29,8 @@ use reify_core::{Diagnostic, DiagnosticCode, DiagnosticLabel, SourceSpan, Type};
 use reify_ir::{CompiledExpr, CompiledFunction, MemberKey, ReflectiveQueryKind, Value};
 
 use crate::datum_projection::{DatumProjectionResolution, datum_projection_result_type};
-use crate::expr::{is_declared_param, port_member_is_priv};
+use crate::expr::is_declared_param;
+use crate::member_access::port_member_is_priv;
 use crate::member_path::{self, MemberPathError};
 use crate::poison::{keyed_computed_index_poison, keyed_missing_key_poison, make_poison_literal};
 use crate::reserved_names::WILDCARD_STRUCTURE_KIND;

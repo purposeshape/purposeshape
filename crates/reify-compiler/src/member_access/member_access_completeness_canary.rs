@@ -5,8 +5,8 @@
 //! ε1 (decision 8) reshaped MemberAccess dispatch into one exhaustive
 //! `match &compiled_obj.result_type` over all 39 `Type` variants, routing each
 //! to a named `fn member_access_on_<kind>` handler or the named poison tail
-//! `member_access_aggregation_or_unsupported` (the dispatch earlier in this
-//! file). This canary pins that partition: `classify` below is an exhaustive
+//! `member_access_aggregation_or_unsupported` (the dispatch in
+//! `member_access_by_receiver_type`). This canary pins that partition: `classify` below is an exhaustive
 //! `match` over `TypeDiscriminants` with NO `_` arm, so adding a `Type` variant
 //! fails to *compile* here until its author assigns it a MemberAccess handler
 //! class — the row-11 signal (variant addition is now loud, where it used to
@@ -24,8 +24,8 @@ use std::collections::HashSet;
 use strum::{EnumCount, IntoEnumIterator};
 
 /// The named MemberAccess receiver-type handler classes from the ε1 dispatch
-/// reshape. Each maps one-to-one onto a handler in this file's MemberAccess
-/// `match &compiled_obj.result_type`.
+/// reshape. Each maps one-to-one onto a handler in
+/// `member_access_by_receiver_type`'s `match &compiled_obj.result_type`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum HandlerClass {
     /// `member_access_on_structure_like`
@@ -44,7 +44,8 @@ enum HandlerClass {
 /// the ε1 MemberAccess dispatch. EXHAUSTIVE, with NO `_` arm: a new `Type`
 /// variant will not compile here until it is explicitly classified — the
 /// INV-COMP-1 completeness canary (PRD §8 row 11). Keep this in lockstep
-/// with the `match &compiled_obj.result_type` dispatch in this file.
+/// with the `match &compiled_obj.result_type` dispatch in
+/// `member_access_by_receiver_type`.
 fn classify(d: TypeDiscriminants) -> HandlerClass {
     use HandlerClass as H;
     use TypeDiscriminants as D;

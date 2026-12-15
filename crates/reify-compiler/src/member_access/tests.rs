@@ -68,10 +68,11 @@ fn try_emit_cross_sub_geometry_panics_on_invariant_violation_in_all_builds() {
 ///
 /// Contract: an empty `per_arm` is treated as "cluster has no resolvable arm
 /// structures" and emits the same diagnostic shape as the inner-call-site
-/// fallback at expr.rs:1049-1059, then returns a poison literal so downstream
-/// expressions don't cascade. Both `sub_qualifier = None` and
-/// `sub_qualifier = Some(...)` paths are covered: the latter pins the
-/// `"sub '<name>'"` qualifier substring expected by external-scope callers.
+/// fallback in expr.rs's `compile_expr_guarded_with_expected_inner`, then
+/// returns a poison literal so downstream expressions don't cascade. Both
+/// `sub_qualifier = None` and `sub_qualifier = Some(...)` paths are covered:
+/// the latter pins the `"sub '<name>'"` qualifier substring expected by
+/// external-scope callers.
 #[test]
 fn resolve_cluster_inner_member_empty_per_arm_returns_poison_without_panic() {
     // Case 1: sub_qualifier = None (inner self.<cluster>.<inner> call site).
@@ -206,14 +207,15 @@ fn resolve_cluster_inner_member_missing_arm_unqualified_diagnostic() {
 /// `sub_qualifier = Some("bolt")` (external <sub>.<cluster>.<inner> call site).
 /// Companion to `resolve_cluster_inner_member_missing_arm_unqualified_diagnostic`
 /// (unqualified case); the two tests together lock in both qualifier branches of
-/// the format string at expr.rs:200-203 and 244-248 independently so a regression
+/// `resolve_cluster_inner_member`'s format strings independently so a regression
 /// in the qualifier-preamble path shows up as a distinct failure.
 #[test]
 fn resolve_cluster_inner_member_missing_arm_qualified_diagnostic() {
     let per_arm = missing_arm_fixture();
     let mut diagnostics: Vec<Diagnostic> = vec![];
     // scoped_entity uses the external-call shape "Driver.bolt" to mirror the
-    // empty-per_arm sibling test's external-case fixture at expr.rs:2618.
+    // external-case fixture of the empty-per_arm sibling test,
+    // `resolve_cluster_inner_member_empty_per_arm_returns_poison_without_panic`.
     let result = resolve_cluster_inner_member(
         &per_arm,
         "head_thickness",

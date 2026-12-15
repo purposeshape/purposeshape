@@ -94,22 +94,14 @@ crates/reify-compiler/src/entity.rs :: guards.rs ~469
 crates/reify-compiler/src/entity.rs :: guards.rs:128
 crates/reify-compiler/src/entity.rs :: unfold.rs:336
 crates/reify-compiler/src/expr.rs :: engine_eval.rs:122
-crates/reify-compiler/src/expr.rs :: entity.rs:247
 crates/reify-compiler/src/expr.rs :: entity.rs:778
 crates/reify-compiler/src/expr.rs :: entity.rs:813
-crates/reify-compiler/src/expr.rs :: expr.rs ~1029
-crates/reify-compiler/src/expr.rs :: expr.rs ~1188
 crates/reify-compiler/src/expr.rs :: expr.rs ~1324
 crates/reify-compiler/src/expr.rs :: expr.rs ~2081
-crates/reify-compiler/src/expr.rs :: expr.rs:1049
-crates/reify-compiler/src/expr.rs :: expr.rs:1317
-crates/reify-compiler/src/expr.rs :: expr.rs:200
 crates/reify-compiler/src/expr.rs :: expr.rs:2516
-crates/reify-compiler/src/expr.rs :: expr.rs:2618
 crates/reify-compiler/src/expr.rs :: expr.rs:4694
 crates/reify-compiler/src/expr.rs :: expr.rs:6511
 crates/reify-compiler/src/expr.rs :: reify-expr/src/lib.rs:2718
-crates/reify-compiler/src/expr.rs :: traits.rs:228
 crates/reify-compiler/src/expr.rs :: units.rs:680
 crates/reify-compiler/src/forall_elaborate.rs :: crates/reify-eval/src/graph.rs:171
 crates/reify-compiler/src/forall_elaborate.rs :: entity.rs:951
@@ -395,7 +387,6 @@ crates/reify-eval/src/significance_filter.rs :: value.rs:1573
 crates/reify-eval/src/structural_classifier.rs :: compute_targets/elastic_static.rs:1399
 crates/reify-eval/src/structural_classifier.rs :: crates/reify-eval/src/graph.rs:599
 crates/reify-eval/src/structural_classifier.rs :: reify-compiler/src/guards.rs:297
-crates/reify-eval/src/structural_query.rs :: engine_constraints.rs:1504
 crates/reify-eval/src/structural_query.rs :: expr.rs:3623
 crates/reify-eval/src/structural_query.rs :: reify-expr/src/lib.rs:3523
 crates/reify-eval/src/structural_query.rs :: reify-ir/src/expr.rs:1093
@@ -541,14 +532,11 @@ crates/reify-stdlib/src/joints.rs :: geometry.rs:3625
 crates/reify-stdlib/src/joints.rs :: joints.rs ~200
 crates/reify-stdlib/src/joints.rs :: joints.rs:1079
 crates/reify-stdlib/src/joints.rs :: joints.rs:67
-crates/reify-stdlib/src/joints.rs :: joints.rs:815
 crates/reify-stdlib/src/joints.rs :: orientation.rs:560
 crates/reify-stdlib/src/lib.rs :: crates/reify-eval/src/compute_targets/elastic_static.rs:667
 crates/reify-stdlib/src/lib.rs :: lib.rs:475
 crates/reify-stdlib/src/loop_closure.rs :: joints.rs:239
-crates/reify-stdlib/src/loop_closure.rs :: joints.rs:336
 crates/reify-stdlib/src/loop_closure.rs :: joints.rs:785
-crates/reify-stdlib/src/loop_closure.rs :: joints.rs:800
 crates/reify-stdlib/src/loop_closure.rs :: loop_closure.rs:87
 crates/reify-stdlib/src/loop_closure_solver.rs :: mechanism.rs:1547
 crates/reify-stdlib/src/mechanism.rs :: mechanism.rs:435
