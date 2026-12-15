@@ -199,7 +199,7 @@ pub(crate) fn resolve_hop(
             ));
         }
     };
-    if struct_name == crate::expr::WILDCARD_STRUCTURE_KIND {
+    if struct_name == crate::reserved_names::WILDCARD_STRUCTURE_KIND {
         return Err(MemberPathError::Indeterminate(
             IndeterminateReason::WildcardStructure,
         ));

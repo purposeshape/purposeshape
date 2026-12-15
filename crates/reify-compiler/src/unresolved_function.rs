@@ -83,7 +83,6 @@ use crate::builtin_families::{
     TOLERANCING_MARKER_NAMES,
 };
 use crate::builtin_registry::registry_knows_name;
-use crate::expr::DETERMINACY_PREDICATE_NAMES;
 use crate::flexure_signatures::FLEXURE_CTOR_FN_NAMES;
 use crate::joint_signatures::JOINT_TYPED_FN_NAMES;
 use crate::list_helpers::LIST_HELPER_NAMES;
@@ -91,6 +90,7 @@ use crate::math_signatures::{
     MATH_CONSTRUCTION_NAMES, MATH_OPERATION_NAMES, MATH_TRANSCENDENTAL_NAMES,
 };
 use crate::orientation_signatures::{ORIENTATION_DECOMPOSER_FN_NAMES, ORIENTATION_TYPED_FN_NAMES};
+use crate::reserved_names::DETERMINACY_PREDICATE_NAMES;
 use crate::trajectory_signatures::TRAJECTORY_SCALAR_INTRINSIC_NAMES;
 
 /// Builtins for which the terminal first-arg fallback's typing is **verified
