@@ -40,8 +40,6 @@ use reify_ir::{
     Value,
 };
 
-use reify_ir::boundary_attachment::NodeAttachment;
-
 use crate::compute_targets::result_topology::CarriedTopology;
 
 // ── Sub-handle lowering primitives (task 3616, KGQ-η) ──────────────────────
@@ -1614,30 +1612,6 @@ fn resolve_leaf_against_carried(
              carries per-face normals + boundary only)"
         ))),
     }
-}
-
-/// Map a set of resolved face handles to the mesh node indices attached to them
-/// via the carried [`BoundaryAssociation`](reify_ir::boundary_attachment::BoundaryAssociation)
-/// — the face→node half of the R3b eval-path resolution (task 4122).
-///
-/// Only [`NodeAttachment::OnFace`] attachments whose handle is in `faces`
-/// contribute; `OnEdge` / `OnVertex` attachments are EXCLUDED — a Face selector
-/// resolves to *faces*, and the representative-node rule projects Φ at face
-/// interior nodes. The result is in ascending node-index order with no
-/// duplicates (`BoundaryAssociation::iter()` yields unique node keys in
-/// ascending order, so no explicit sort/dedup is needed).
-///
-/// Kernel-free: reads only `carried.boundary()`.
-pub fn nodes_for_faces(faces: &[GeometryHandleId], carried: &CarriedTopology) -> Vec<usize> {
-    let face_set: HashSet<GeometryHandleId> = faces.iter().copied().collect();
-    carried
-        .boundary()
-        .iter()
-        .filter_map(|(node_idx, attach)| match attach {
-            NodeAttachment::OnFace(h) if face_set.contains(&h) => Some(node_idx as usize),
-            _ => None,
-        })
-        .collect()
 }
 
 /// Map a selector's first-leaf intent to the [`reify_ir::QueryCapability`]

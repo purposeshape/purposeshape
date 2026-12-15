@@ -69,7 +69,7 @@ use crate::compute_targets::stdlib_inputs::{
     positional, read_direction, read_list, read_positional, required_direction, required_field,
     required_value, structure_fields, support_structure_name,
 };
-use crate::topology_selectors::{nodes_for_faces, resolve_against_carried_topology};
+use crate::topology_selectors::resolve_against_carried_topology;
 use crate::{CancellationHandle, ComputeOutcome, RealizationReadHandle};
 
 // ---------------------------------------------------------------------------
@@ -2415,7 +2415,7 @@ fn resolve_location_node(location: &str, mode0_shape: &[[f64; 3]]) -> usize {
 /// * `Value::Selector(sv)` — the kernel-free carried-topology resolution MODE:
 ///   read the `CarriedTopology` the BUILD path baked into the echoed
 ///   `modal_result` (`carried_topology_from_result`), resolve the selector against
-///   it (`resolve_against_carried_topology` → `nodes_for_faces`), then reduce the
+///   it (`resolve_against_carried_topology` → `CarriedTopology::nodes_for_faces`), then reduce the
 ///   resulting node-set to ONE representative — the peak-response node within the
 ///   queried face (`dominant_antinode_among` over `mode0_shape`). This is the
 ///   capability flip: when the global antinode is NOT on the queried face, the
@@ -2448,7 +2448,7 @@ fn resolve_location_value(
             .and_then(
                 |carried| match resolve_against_carried_topology(selector, &carried) {
                     Ok(faces) => {
-                        dominant_antinode_among(&nodes_for_faces(&faces, &carried), mode0_shape)
+                        dominant_antinode_among(&carried.nodes_for_faces(&faces), mode0_shape)
                     }
                     // Observability (reviewer suggestion 2): the topology was PRESENT but the
                     // selector did not resolve against it — either a malformed predicate (bad
