@@ -36,7 +36,7 @@ use std::sync::{Arc, Mutex};
 use reify_compiler::{CompiledGeometryOp, CurveKind, GeomRef, SweepKind};
 use reify_core::{ModulePath, Type};
 use reify_ir::{
-    AttributeHistory, CapKind, CompiledExpr, ExportFormat, FeatureId, GeometryError,
+    AttributeHistory, BRepKind, CapKind, CompiledExpr, ExportFormat, FeatureId, GeometryError,
     GeometryHandle, GeometryHandleId, GeometryKernel, GeometryOp, GeometryQuery, HistoryRecord,
     KernelHandle, KernelId, LoftOpHistoryRecords, Mesh, QueryError, Role, SweepOpHistoryRecords,
     TessError,
@@ -57,7 +57,8 @@ use reify_test_support::*;
 ///    slices for the loft multi-parent test (otherwise the test cannot
 ///    distinguish a section-mixup bug — see reviewer suggestion #2).
 ///
-/// 2. Override `extract_faces` / `extract_edges` to return:
+/// 2. Configure the inner mock's topology extractor so `extract_faces` /
+///    `extract_edges` return:
 ///       - `result_faces` / `result_edges` when the queried handle
 ///         matches `last_sweep_result` (the most-recent Sweep/Loft
 ///         result),
@@ -69,34 +70,38 @@ use reify_test_support::*;
 ///         which allocates a path handle that is not extracted but still
 ///         passes through `execute_with_history`).
 ///
-/// Other trait methods (`query`, `export`, `tessellate`) delegate to
-/// `inner` unchanged.
+/// Other trait methods (`query`, `export`, `tessellate`) and every
+/// capability accessor delegate to `inner` unchanged.
 struct HistoryMockKernel {
     inner: MockGeometryKernel,
-    /// Per-section profile face slice family.  Each entry is the
-    /// `extract_faces` result for the corresponding profile handle.
-    /// The Nth profile handle (in `execute_with_history` allocation
-    /// order) maps to `profile_faces_per_section[N]`; out-of-range
-    /// indices fall back to section 0.
-    profile_faces_per_section: Vec<Vec<GeometryHandleId>>,
-    /// Per-section profile edge slice family — see
-    /// [`profile_faces_per_section`] for indexing semantics.
-    profile_edges_per_section: Vec<Vec<GeometryHandleId>>,
-    result_faces: Vec<GeometryHandleId>,
-    result_edges: Vec<GeometryHandleId>,
     sweep_history: Option<SweepOpHistoryRecords>,
     loft_history: Option<LoftOpHistoryRecords>,
     /// Allocation-order list of profile handle ids.  Updated by
     /// `execute_with_history` for every non-Sweep/Loft op.  The Nth
     /// handle's `extract_faces`/`extract_edges` returns the Nth section
-    /// slice from `profile_*_per_section`.  `Arc<Mutex<...>>` so the
-    /// wrapper is `Send + Sync` even though the trait methods need
-    /// interior mutability.
+    /// slice from the per-section slices.  `Arc<Mutex<...>>` so the inner
+    /// mock's extractor closure shares it and stays `Send + Sync`.
     profile_handle_order: Arc<Mutex<Vec<GeometryHandleId>>>,
     /// Set whenever `execute_with_history` runs a Sweep or Loft op.
-    /// Used by `extract_faces` / `extract_edges` to return result-vs-profile
-    /// slices without depending on the inner `next_id` allocation order.
+    /// Read by the extractor to return result-vs-profile slices without
+    /// depending on the inner `next_id` allocation order.
     last_sweep_result: Arc<Mutex<Option<GeometryHandleId>>>,
+}
+
+/// The slice for the `section_idx`-th profile handle, or section 0's when
+/// the per-section list is shorter than the allocation order (e.g. the sweep
+/// test allocates 2 profile handles but configures only 1 section slice —
+/// the path handle is not extracted, so the fallback is never observed in
+/// practice but preserves a defined return for any unexpected query).
+fn section_slice(
+    per_section: &[Vec<GeometryHandleId>],
+    section_idx: usize,
+) -> Vec<GeometryHandleId> {
+    per_section
+        .get(section_idx)
+        .or_else(|| per_section.first())
+        .cloned()
+        .unwrap_or_default()
 }
 
 impl HistoryMockKernel {
@@ -106,16 +111,42 @@ impl HistoryMockKernel {
         result_faces: Vec<GeometryHandleId>,
         result_edges: Vec<GeometryHandleId>,
     ) -> Self {
+        let profile_handle_order = Arc::new(Mutex::new(Vec::new()));
+        let last_sweep_result = Arc::new(Mutex::new(None));
+        let profile_order = Arc::clone(&profile_handle_order);
+        let sweep_result = Arc::clone(&last_sweep_result);
+        let inner = MockGeometryKernel::new().with_topology_extractor(move |kind, handle| {
+            let is_sweep_result = Some(handle) == *sweep_result.lock().unwrap();
+            // The section index for `handle` in `profile_handle_order`, or 0
+            // if the handle hasn't been allocated through this wrapper.
+            let section_idx = || {
+                profile_order
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .position(|h| *h == handle)
+                    .unwrap_or(0)
+            };
+            match (kind, is_sweep_result) {
+                (BRepKind::Face, true) => Ok(result_faces.clone()),
+                (BRepKind::Face, false) => {
+                    Ok(section_slice(&profile_faces_per_section, section_idx()))
+                }
+                (BRepKind::Edge, true) => Ok(result_edges.clone()),
+                (BRepKind::Edge, false) => {
+                    Ok(section_slice(&profile_edges_per_section, section_idx()))
+                }
+                (other, _) => Err(QueryError::QueryFailed(format!(
+                    "HistoryMockKernel extracts no {other:?} sub-shapes"
+                ))),
+            }
+        });
         Self {
-            inner: MockGeometryKernel::new(),
-            profile_faces_per_section,
-            profile_edges_per_section,
-            result_faces,
-            result_edges,
+            inner,
             sweep_history: None,
             loft_history: None,
-            profile_handle_order: Arc::new(Mutex::new(Vec::new())),
-            last_sweep_result: Arc::new(Mutex::new(None)),
+            profile_handle_order,
+            last_sweep_result,
         }
     }
 
@@ -127,17 +158,6 @@ impl HistoryMockKernel {
     fn with_loft_history(mut self, history: LoftOpHistoryRecords) -> Self {
         self.loft_history = Some(history);
         self
-    }
-
-    /// Look up the section index for the given handle in
-    /// `profile_handle_order`.  Returns `None` if the handle hasn't
-    /// been allocated through this wrapper.
-    fn section_index_for(&self, handle: GeometryHandleId) -> Option<usize> {
-        self.profile_handle_order
-            .lock()
-            .unwrap()
-            .iter()
-            .position(|h| *h == handle)
     }
 }
 
@@ -179,40 +199,21 @@ impl GeometryKernel for HistoryMockKernel {
         &mut self,
         handle: GeometryHandleId,
     ) -> Result<Vec<GeometryHandleId>, QueryError> {
-        if Some(handle) == *self.last_sweep_result.lock().unwrap() {
-            return Ok(self.result_faces.clone());
-        }
-        let section_idx = self.section_index_for(handle).unwrap_or(0);
-        // Fall back to section 0 if the per-section slice list is
-        // shorter than the allocation order (e.g. the sweep test
-        // allocates 2 profile handles but configures only 1 section
-        // slice — the path handle is not extracted, so the fallback
-        // is never observed in practice but preserves a defined
-        // return for any unexpected query).
-        let slice = self
-            .profile_faces_per_section
-            .get(section_idx)
-            .or_else(|| self.profile_faces_per_section.first())
-            .cloned()
-            .unwrap_or_default();
-        Ok(slice)
+        self.inner.extract_faces(handle)
     }
 
     fn extract_edges(
         &mut self,
         handle: GeometryHandleId,
     ) -> Result<Vec<GeometryHandleId>, QueryError> {
-        if Some(handle) == *self.last_sweep_result.lock().unwrap() {
-            return Ok(self.result_edges.clone());
-        }
-        let section_idx = self.section_index_for(handle).unwrap_or(0);
-        let slice = self
-            .profile_edges_per_section
-            .get(section_idx)
-            .or_else(|| self.profile_edges_per_section.first())
-            .cloned()
-            .unwrap_or_default();
-        Ok(slice)
+        self.inner.extract_edges(handle)
+    }
+
+    fn extract_vertices(
+        &mut self,
+        handle: GeometryHandleId,
+    ) -> Result<Vec<GeometryHandleId>, QueryError> {
+        self.inner.extract_vertices(handle)
     }
 
     fn query(&self, q: &GeometryQuery) -> Result<Value, QueryError> {

@@ -7,6 +7,58 @@ use crate::panic_capture::panic_message_of;
 
 const STUB_MSG: &str = "TestStub kernel not available — fixture only";
 
+/// The capability accessors of a double that serves only
+/// [`reify_ir::TopologyExtraction`], which it implements itself.
+macro_rules! serves_topology_extraction_only {
+    () => {
+        fn topology_extraction(&mut self) -> Option<&mut dyn reify_ir::TopologyExtraction> {
+            Some(self)
+        }
+
+        reify_ir::no_kernel_capabilities!(
+            multi_body,
+            op_history,
+            mesh_ingest,
+            voxelization,
+            shape_release,
+            voxel_surfacing,
+            volume_meshing,
+            brep_probe,
+            batch_query,
+            optioned_export,
+            topology_tessellation,
+            attribute_hook
+        );
+    };
+}
+
+/// The flat extract methods of a double serving
+/// [`reify_ir::TopologyExtraction`], each forwarding to its sub-trait twin.
+macro_rules! flat_extract_forwards {
+    () => {
+        fn extract_edges(
+            &mut self,
+            handle: GeometryHandleId,
+        ) -> Result<Vec<GeometryHandleId>, QueryError> {
+            <Self as reify_ir::TopologyExtraction>::extract_edges(self, handle)
+        }
+
+        fn extract_faces(
+            &mut self,
+            handle: GeometryHandleId,
+        ) -> Result<Vec<GeometryHandleId>, QueryError> {
+            <Self as reify_ir::TopologyExtraction>::extract_faces(self, handle)
+        }
+
+        fn extract_vertices(
+            &mut self,
+            handle: GeometryHandleId,
+        ) -> Result<Vec<GeometryHandleId>, QueryError> {
+            <Self as reify_ir::TopologyExtraction>::extract_vertices(self, handle)
+        }
+    };
+}
+
 /// Run `f`, a negative self-test's call that must panic, and assert the
 /// panic message contains `fragment`, pinning the test to the *intended*
 /// assertion's panic rather than merely "something panicked". Without
@@ -225,7 +277,7 @@ impl UnstableExtractKernel {
     }
 }
 
-crate::impl_all_error_kernel!(UnstableExtractKernel, STUB_MSG, extra {
+impl reify_ir::TopologyExtraction for UnstableExtractKernel {
     fn extract_edges(
         &mut self,
         _handle: GeometryHandleId,
@@ -246,6 +298,12 @@ crate::impl_all_error_kernel!(UnstableExtractKernel, STUB_MSG, extra {
     ) -> Result<Vec<GeometryHandleId>, QueryError> {
         Ok(vec![self.next_id()])
     }
+}
+
+crate::impl_all_error_kernel!(UnstableExtractKernel, STUB_MSG, capabilities {
+    serves_topology_extraction_only!();
+}, extra {
+    flat_extract_forwards!();
 });
 
 #[test]
@@ -573,13 +631,33 @@ fn unsupported_catches_foreign_message_on_tessellate() {
 /// reports the strict `QueryError::InvalidHandle` instead of `QueryFailed`.
 struct StrictExtractVerticesStub;
 
-crate::impl_all_error_kernel!(StrictExtractVerticesStub, STUB_MSG, extra {
+impl reify_ir::TopologyExtraction for StrictExtractVerticesStub {
+    fn extract_edges(
+        &mut self,
+        _handle: GeometryHandleId,
+    ) -> Result<Vec<GeometryHandleId>, QueryError> {
+        Err(QueryError::QueryFailed(STUB_MSG.into()))
+    }
+
+    fn extract_faces(
+        &mut self,
+        _handle: GeometryHandleId,
+    ) -> Result<Vec<GeometryHandleId>, QueryError> {
+        Err(QueryError::QueryFailed(STUB_MSG.into()))
+    }
+
     fn extract_vertices(
         &mut self,
         handle: GeometryHandleId,
     ) -> Result<Vec<GeometryHandleId>, QueryError> {
         Err(QueryError::InvalidHandle(handle))
     }
+}
+
+crate::impl_all_error_kernel!(StrictExtractVerticesStub, STUB_MSG, capabilities {
+    serves_topology_extraction_only!();
+}, extra {
+    flat_extract_forwards!();
 });
 
 #[test]
@@ -692,6 +770,14 @@ impl GeometryKernel for TestRealKernel {
         }
     }
 
+    flat_extract_forwards!();
+
+    fn reset(&mut self) {}
+
+    serves_topology_extraction_only!();
+}
+
+impl reify_ir::TopologyExtraction for TestRealKernel {
     fn extract_edges(
         &mut self,
         handle: GeometryHandleId,
@@ -712,10 +798,6 @@ impl GeometryKernel for TestRealKernel {
     ) -> Result<Vec<GeometryHandleId>, QueryError> {
         self.extract_sub(handle)
     }
-
-    fn reset(&mut self) {}
-
-    reify_ir::no_kernel_capabilities!();
 }
 
 #[test]

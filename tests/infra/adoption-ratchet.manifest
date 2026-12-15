@@ -182,8 +182,9 @@ native-cfg-gate-test-support | ^[^/]*has_(occt|gmsh|openvdb) | crates/reify-test
 # RecordingKernel, and ε₂ #8966's MacroForwarder, the delegating wrapper whose
 # accessors only forward_kernel_capabilities! serves, so its floor is not zero.
 # The per-double ledger, with a verdict for each held double, is in δ₇'s
-# commit messages.
-bespoke-kernel-double-eval | ^ *impl(<[^>]*>)? +([A-Za-z_:]+::)?GeometryKernel for  | crates/reify-eval/**/*.rs | 30 | δ₇ #8964
+# commit messages. ε₃ #8967 deleted SplitMockKernel (its kernel is a
+# MockGeometryKernel::with_split_result configuration), lowering eval to 29.
+bespoke-kernel-double-eval | ^ *impl(<[^>]*>)? +([A-Za-z_:]+::)?GeometryKernel for  | crates/reify-eval/**/*.rs | 29 | δ₇ #8964
 bespoke-kernel-double-geometry | ^ *impl(<[^>]*>)? +([A-Za-z_:]+::)?GeometryKernel for  | crates/reify-geometry/**/*.rs | 3 | δ₇ #8964
 bespoke-kernel-double-mesh-morph | ^ *impl(<[^>]*>)? +([A-Za-z_:]+::)?GeometryKernel for  | crates/reify-mesh-morph/**/*.rs | 3 | δ₇ #8964
 # reify-audit-peer-detector-import: a detector module reaches a peer detector's items only through a lower module; scan_util's 2 remaining in-file pdssentinel test references are the 2 the ceiling admits.

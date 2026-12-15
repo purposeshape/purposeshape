@@ -12,14 +12,19 @@ use reify_ir::{
 /// Generates a `GeometryKernel` impl for `$ty` whose four required methods
 /// all refuse with their generic error variant carrying `$msg`: `execute`
 /// `OperationFailed`, `query` `QueryFailed`, `export` `FormatError` and
-/// `tessellate` `TessellationFailed`. It serves no capability, its `reset` is
-/// a no-op, and its flat capability methods keep their trait defaults.
+/// `tessellate` `TessellationFailed`. Its `reset` is a no-op, and its flat
+/// capability methods keep their trait defaults.
 ///
-/// An optional `extra { .. }` block is spliced into the same `impl`, so a
-/// double that adds or overrides other trait methods does not repeat the
-/// four refusals. The generated bodies spell every path fully qualified, so
-/// an invocation needs no imports; an `extra` block is ordinary code in the
-/// caller's scope.
+/// By default it serves no capability. An optional `capabilities { .. }`
+/// block replaces that default `::reify_ir::no_kernel_capabilities!();`: it
+/// holds the accessors the double writes by hand (`Some(self)` beside its
+/// sub-trait impl) and a `no_kernel_capabilities!(..)` naming the rest.
+///
+/// An optional `extra { .. }` block, after any `capabilities` block, is
+/// spliced into the same `impl`, so a double that adds or overrides other
+/// trait methods does not repeat the four refusals. The generated bodies
+/// spell every path fully qualified, so an invocation needs no imports; the
+/// `capabilities` and `extra` blocks are ordinary code in the caller's scope.
 ///
 /// ```ignore
 /// struct NoEdges;
@@ -35,7 +40,7 @@ use reify_ir::{
 /// ```
 #[macro_export]
 macro_rules! impl_all_error_kernel {
-    ($ty:ty, $msg:expr $(, extra { $($extra:tt)* })?) => {
+    ($ty:ty, $msg:expr, capabilities { $($capabilities:tt)* } $(, extra { $($extra:tt)* })?) => {
         impl ::reify_ir::GeometryKernel for $ty {
             fn execute(
                 &mut self,
@@ -74,10 +79,18 @@ macro_rules! impl_all_error_kernel {
 
             fn reset(&mut self) {}
 
-            ::reify_ir::no_kernel_capabilities!();
+            $($capabilities)*
 
             $($($extra)*)?
         }
+    };
+    ($ty:ty, $msg:expr $(, extra { $($extra:tt)* })?) => {
+        $crate::impl_all_error_kernel!(
+            $ty,
+            $msg,
+            capabilities { ::reify_ir::no_kernel_capabilities!(); }
+            $(, extra { $($extra)* })?
+        );
     };
 }
 

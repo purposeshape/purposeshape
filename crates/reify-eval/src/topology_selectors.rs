@@ -1933,6 +1933,50 @@ mod tests {
 
         fn extract_edges(
             &mut self,
+            handle: GeometryHandleId,
+        ) -> Result<Vec<GeometryHandleId>, QueryError> {
+            <Self as reify_ir::TopologyExtraction>::extract_edges(self, handle)
+        }
+
+        fn extract_faces(
+            &mut self,
+            handle: GeometryHandleId,
+        ) -> Result<Vec<GeometryHandleId>, QueryError> {
+            <Self as reify_ir::TopologyExtraction>::extract_faces(self, handle)
+        }
+
+        fn extract_vertices(
+            &mut self,
+            handle: GeometryHandleId,
+        ) -> Result<Vec<GeometryHandleId>, QueryError> {
+            <Self as reify_ir::TopologyExtraction>::extract_vertices(self, handle)
+        }
+
+        fn reset(&mut self) {}
+
+        fn topology_extraction(&mut self) -> Option<&mut dyn reify_ir::TopologyExtraction> {
+            Some(self)
+        }
+
+        reify_ir::no_kernel_capabilities!(
+            multi_body,
+            op_history,
+            mesh_ingest,
+            voxelization,
+            shape_release,
+            voxel_surfacing,
+            volume_meshing,
+            brep_probe,
+            batch_query,
+            optioned_export,
+            topology_tessellation,
+            attribute_hook
+        );
+    }
+
+    impl reify_ir::TopologyExtraction for CountingKernel {
+        fn extract_edges(
+            &mut self,
             _handle: GeometryHandleId,
         ) -> Result<Vec<GeometryHandleId>, QueryError> {
             self.extract_edges_calls.fetch_add(1, Ordering::SeqCst);
@@ -1954,10 +1998,6 @@ mod tests {
             self.extract_vertices_calls.fetch_add(1, Ordering::SeqCst);
             Ok(self.vertices.clone())
         }
-
-        fn reset(&mut self) {}
-
-        reify_ir::no_kernel_capabilities!();
     }
 
     /// Compile-time witness: `CountingKernel` must satisfy the `Send + Sync`
@@ -2222,14 +2262,72 @@ mod tests {
 
         fn extract_edges(
             &mut self,
+            handle: GeometryHandleId,
+        ) -> Result<Vec<GeometryHandleId>, QueryError> {
+            <Self as reify_ir::TopologyExtraction>::extract_edges(self, handle)
+        }
+
+        fn extract_faces(
+            &mut self,
+            handle: GeometryHandleId,
+        ) -> Result<Vec<GeometryHandleId>, QueryError> {
+            <Self as reify_ir::TopologyExtraction>::extract_faces(self, handle)
+        }
+
+        fn extract_vertices(
+            &mut self,
+            handle: GeometryHandleId,
+        ) -> Result<Vec<GeometryHandleId>, QueryError> {
+            <Self as reify_ir::TopologyExtraction>::extract_vertices(self, handle)
+        }
+
+        fn reset(&mut self) {}
+
+        fn topology_extraction(&mut self) -> Option<&mut dyn reify_ir::TopologyExtraction> {
+            Some(self)
+        }
+
+        reify_ir::no_kernel_capabilities!(
+            multi_body,
+            op_history,
+            mesh_ingest,
+            voxelization,
+            shape_release,
+            voxel_surfacing,
+            volume_meshing,
+            brep_probe,
+            batch_query,
+            optioned_export,
+            topology_tessellation,
+            attribute_hook
+        );
+    }
+
+    impl reify_ir::TopologyExtraction for FixedReplyQueryManyKernel {
+        fn extract_edges(
+            &mut self,
             _handle: GeometryHandleId,
         ) -> Result<Vec<GeometryHandleId>, QueryError> {
             Ok(self.edges.clone())
         }
 
-        fn reset(&mut self) {}
+        fn extract_faces(
+            &mut self,
+            _handle: GeometryHandleId,
+        ) -> Result<Vec<GeometryHandleId>, QueryError> {
+            Err(QueryError::QueryFailed(
+                "FixedReplyQueryManyKernel extracts only edges".into(),
+            ))
+        }
 
-        reify_ir::no_kernel_capabilities!();
+        fn extract_vertices(
+            &mut self,
+            _handle: GeometryHandleId,
+        ) -> Result<Vec<GeometryHandleId>, QueryError> {
+            Err(QueryError::QueryFailed(
+                "FixedReplyQueryManyKernel extracts only edges".into(),
+            ))
+        }
     }
 
     #[test]
