@@ -86,6 +86,12 @@ WARM_LANE_MOUNT="/home/leo/src/warm-lanes"
 # The tracked GC service has a bare ExecStart; the installer pins the exact
 # worktrees base path so the timer is immune to future default drift.
 GC_SWEEP_MOUNT="/home/leo/src/warm-lanes/worktrees"
+# Which script the GC pin applies to (task 5613): dark-factory's relocated sweep,
+# named by its repo-relative suffix only. The tracked unit owns the absolute DF
+# path; the installer refuses a tracked unit whose ExecStart names anything else.
+GC_SWEEP_SCRIPT_SUFFIX="orchestrator/scripts/warm-lane/warm-lane-gc-sweep.sh"
+# ERE-escaped once, for both the sed pin and its post-condition.
+GC_SWEEP_SCRIPT_SUFFIX_RE="$(printf '%s' "$GC_SWEEP_SCRIPT_SUFFIX" | sed 's/[][\.*^$+?(){}|]/\\&/g')"
 
 # Pinned --mount flag for the warm-base-health unit (task #4988). The tracked
 # unit has a bare ExecStart; the installer pins the same mount-point value
@@ -161,14 +167,27 @@ _info "copying $GC_SERVICE_SRC → $UNIT_DIR/"
 cp "$GC_SERVICE_SRC" "$UNIT_DIR/"
 
 # Pin explicit --mount flag onto the INSTALLED GC service ExecStart (task #4863).
-# The tracked unit has a bare ExecStart; we pin the host-specific worktrees path.
-# Same sed-with-grep-postcondition idiom as the provision unit #4720 hardening.
-# The trailing '.*' strips any pre-existing flag set, making this idempotent.
-sed -i -E "s|^(ExecStart=.*/warm-lane-gc-sweep\.sh).*|\1 --mount ${GC_SWEEP_MOUNT}|" \
+# The tracked unit has a bare ExecStart naming dark-factory's relocated sweep at
+# its absolute path (task 5613); we match only DF's script suffix and pin the
+# host-specific worktrees path. Same sed-with-grep-postcondition idiom as the
+# provision unit #4720 hardening. The trailing '.*' strips any pre-existing flag
+# set, making this idempotent.
+sed -i -E "s|^(ExecStart=.*/${GC_SWEEP_SCRIPT_SUFFIX_RE}).*|\1 --mount ${GC_SWEEP_MOUNT}|" \
     "$UNIT_DIR/reify-warm-lane-gc.service"
-# Post-condition: verify the pin was applied.
-grep -q -- '--mount ' "$UNIT_DIR/reify-warm-lane-gc.service" \
-    || { echo "ERROR: GC service ExecStart --mount pin did not apply — tracked unit ExecStart format may have drifted (warm-lane-gc-sweep.sh path changed?)" >&2; exit 1; }
+# Post-condition, anchored on the ExecStart directive line (task 5613): a
+# whole-file grep for the flag also matches a comment, so it passed even when the
+# sed matched nothing (e.g. a tracked unit reverted to reify's own sweep).
+if ! grep -qE "^ExecStart=/.*/${GC_SWEEP_SCRIPT_SUFFIX_RE} --mount ${GC_SWEEP_MOUNT}\$" \
+        "$UNIT_DIR/reify-warm-lane-gc.service"; then
+    {
+        echo "ERROR: GC service ExecStart pin did not apply — invariant: the installed GC ExecStart must run dark-factory's ${GC_SWEEP_SCRIPT_SUFFIX} with --mount ${GC_SWEEP_MOUNT}"
+        echo "  source unit: $GC_SERVICE_SRC"
+        echo "  installed ExecStart line(s):"
+        grep '^ExecStart=' "$UNIT_DIR/reify-warm-lane-gc.service" | sed 's/^/    /' \
+            || echo "    (none)"
+    } >&2
+    exit 1
+fi
 
 _info "copying $GC_TIMER_SRC → $UNIT_DIR/"
 cp "$GC_TIMER_SRC" "$UNIT_DIR/"
