@@ -100,6 +100,17 @@ impl Work {
     }
 }
 
+/// What taking a partial result did to the run that published it
+/// (`Executor::publish`).
+enum Published {
+    /// The run goes on, keeping the partial as its latest, shown where it
+    /// is told for.
+    Shown,
+    /// The partial was of another type than its kind's result, so the run
+    /// has ended with a failure naming both.
+    EndedTheRun,
+}
+
 pub(crate) struct Executor {
     core: CoreId,
     kinds: Kinds,
@@ -1492,7 +1503,7 @@ impl Executor {
             }
         };
         if let Some(partial) = task.take_partial()
-            && !self.publish(key, partial)
+            && let Published::EndedTheRun = self.publish(key, partial)
         {
             return;
         }
@@ -2188,34 +2199,45 @@ impl Executor {
         }
     }
 
-    /// Takes `partial`, a partial result the run at `key` published while
-    /// it still works (contract 9): of another type than its kind's
-    /// result, it ends the run with a failure naming both types, and
-    /// `false` is returned. Otherwise the run keeps it as its latest, and
-    /// each node it is told for (`progress::told_for`: the run's node and
-    /// each lookup joined to it, where that node is in a snapshot's own
-    /// state) shows it as intermediate; a node under a view shows nothing.
-    fn publish(&mut self, key: NodeKey, partial: Arc<Erased>) -> bool {
-        let declaration = self.tasks.get(&key).map(|task| task.declaration().kind());
-        let Some(kind) = declaration.and_then(|kind| self.kinds.get(kind)) else {
-            return true;
-        };
+    /// Takes `partial`, a partial result the body at `key`, which runs,
+    /// published while it still works (contract 9). Of another type than
+    /// its kind's result, it ends the run with a failure naming both
+    /// types, first telling the section the body waits on, if any, that
+    /// nobody wants its node any more, as `Task::abandon` does.
+    /// Otherwise the run keeps it as its latest, and each node it is told
+    /// for (`progress::told_for`: the run's node and each lookup joined to
+    /// it, where that node is in a snapshot's own state) shows it as
+    /// intermediate; a node under a view shows nothing.
+    ///
+    /// # Panics
+    ///
+    /// If no body runs at `key`, or the core was not built with its kind:
+    /// both callers take a partial only from a body that runs, which the
+    /// core started with its kind.
+    fn publish(&mut self, key: NodeKey, partial: Arc<Erased>) -> Published {
+        let task = self
+            .tasks
+            .get_mut(&key)
+            .expect("a partial is published by a body that runs");
+        let kind = self
+            .kinds
+            .get(task.declaration().kind())
+            .expect("a body that runs was started with its kind");
         if !kind.is_out(&*partial) {
             let failure = Failure::WrongType {
                 expected: kind.out_name(),
                 found: partial.type_name(),
             };
+            task.cancel_flag().set();
             self.finish(key, Outcome::Failure(failure), Claim::default());
-            return false;
+            return Published::EndedTheRun;
         }
-        if let Some(task) = self.tasks.get_mut(&key) {
-            task.published(Arc::clone(&partial));
-        }
+        task.published(Arc::clone(&partial));
         let from = progress::told_for(key, &self.in_progress);
         if !from.is_empty() {
             self.show(&from, Outcome::Value(partial));
         }
-        true
+        Published::Shown
     }
 
     /// Makes `outcome` the intermediate outcome each node of `from` shows,
@@ -2316,7 +2338,11 @@ impl Executor {
             }
             Report::Partial { serial, partial } => {
                 if let Some(key) = self.waiting_on(serial) {
-                    self.publish(key, partial);
+                    match self.publish(key, partial) {
+                        // A run its partial ended has no task left for the
+                        // section's later reports to find.
+                        Published::Shown | Published::EndedTheRun => {}
+                    }
                 }
             }
             Report::Finished { serial, product } => self.in_flight.arrived(serial, product),

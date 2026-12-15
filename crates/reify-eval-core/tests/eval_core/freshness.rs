@@ -535,6 +535,73 @@ fn a_partial_of_another_type_than_the_kind_s_result_ends_the_run_naming_both_typ
     core.end(request);
 }
 
+/// Works in one section on the toy kernel: publishes a bool, which is not
+/// its result's type, then waits at the kernel's gate, reads `cancelled`
+/// and answers 1.
+struct EmitsAnotherTypeInASection;
+
+impl Kind for EmitsAnotherTypeInASection {
+    type Out = i64;
+    const ID: KindId = KindId("freshness.emits_another_type_in_a_section");
+    const VERSION: u32 = 1;
+
+    async fn run(cx: &Cx) -> Produced<i64> {
+        let answered = cx
+            .exclusive(|kernel: &mut ToyKernel, section| {
+                section.emit(true);
+                kernel.pass_gate();
+                kernel.cancelled(section);
+                1_i64
+            })
+            .await;
+        Produced::Deterministic(Outcome::of(answered))
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
+}
+
+/// A section's partial of another type than its kind's result ends the
+/// run naming both types, as a body's does, while the section still runs:
+/// the section is told through `cancelled` that nobody wants its node any
+/// more, and it ends with nothing waiting on it.
+#[test]
+fn a_section_s_partial_of_another_type_ends_the_run_and_cancels_the_section() {
+    let watch = Watch::default();
+    let builder = Builder::new()
+        .kind::<EmitsAnotherTypeInASection>()
+        .expect("a fresh builder has no kinds");
+    let (mut core, keeper) = toy::gated(builder, &watch);
+    let declaration = Declaration::new(EmitsAnotherTypeInASection::ID);
+    let snapshot = core.snapshot([toy::root("e", declaration)]);
+    let at = toy::at("e");
+    let request = core.evaluate(&snapshot, toy::roots(&["e"]), Budget::unlimited());
+    assert_eq!(core.turn(), Turn::SectionsRunning(1));
+    keeper.entered();
+    assert_eq!(
+        core.turn(),
+        Turn::SectionsRunning(1),
+        "the section is held at the gate"
+    );
+    let events = core.take_events();
+    let wrong = Failure::WrongType {
+        expected: std::any::type_name::<i64>(),
+        found: std::any::type_name::<bool>(),
+    };
+    assert_eq!(toy::failed(toy::the_answer(&events, &request, &at)), wrong);
+
+    keeper.open();
+    core.drain();
+    assert!(
+        watch.saw_cancelled(),
+        "the section read `cancelled` as true"
+    );
+    assert_eq!(core.turn(), Turn::Idle, "no section runs after the drain");
+    assert!(core.take_events().is_empty(), "the run ended at its partial");
+    core.end(request);
+}
+
 /// Root scope R of a solve `s` over the unknown `x`, whose one constraint
 /// `c` reads `f`, a slow node over `x`, less 300: the first of the
 /// candidates 100 and 400 under which `f` is at least 300 is the solution.
