@@ -7,6 +7,7 @@ Contract: PRD docs/prds/v0_6/compiler-module-namespace.md §4 C7.
 
 from __future__ import annotations
 
+import re
 import sys
 import tempfile
 import unittest
@@ -30,6 +31,9 @@ COUNTERS = (
     ),
     scr.Counter("glob_imports", r"^use\s[^;]*\*"),
 )
+
+DENY_WILDCARD_IMPORTS = re.compile(
+    r"^#!\[deny\(([^)\]]*,\s*)?clippy::wildcard_imports\s*[,)]", re.MULTILINE)
 
 
 def namespace_ratchet(root: Path, baseline: Path) -> scr.Report:
@@ -367,6 +371,15 @@ class LiveTree(unittest.TestCase):
         skipped = [f"skipped {c.path} (#[cfg(test)] mod at {c.declared_at})" for c in report.skipped]
         print("\n" + "\n".join([*report.count_lines, *skipped]), file=sys.stderr, flush=True)
         self.assertEqual(report.violations, (), "\n".join(report.violations))
+
+    def test_compiler_crate_denies_wildcard_imports(self):
+        lib_rs = REPO_ROOT / COMPILER_SRC / "lib.rs"
+        self.assertIsNotNone(
+            DENY_WILDCARD_IMPORTS.search(scr.code_text(lib_rs)),
+            f"{lib_rs.relative_to(REPO_ROOT)} must carry the inner attribute "
+            "#![deny(clippy::wildcard_imports)] (PRD D10): it makes a new glob import a "
+            "construction-time error under the gate's `cargo clippy --all-targets -- -D warnings`, "
+            "the redundant half of this ratchet's count")
 
 
 if __name__ == "__main__":
