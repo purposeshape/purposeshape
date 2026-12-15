@@ -699,6 +699,52 @@ fn resolve_param_types<'a>(
     types
 }
 
+/// Register every top-level selector let at its selector type before pass 2,
+/// so a let compiled ahead of the selector it aliases still sees a selector.
+///
+/// Pass 1 registers a selector let at a dimensionless placeholder, and pass 2
+/// types each let as it compiles it, in member order: without this step
+/// `let s = t; let t = faces(b)` would type `s` from `t`'s placeholder (PRD
+/// compiler-declaration-passes §6 B1b). `type_of` compiles a let's value as
+/// pass 2 does, into a throwaway diagnostics sink, so pass 2 still reports
+/// each diagnostic once. Each round settles at least one more link of an alias
+/// chain, so one round per selector let reaches the fixpoint.
+fn register_selector_let_types(
+    members: &[reify_ast::MemberDecl],
+    kinds: &MemberKinds<'_>,
+    scope: &mut CompilationScope<'_>,
+    type_of: impl Fn(&reify_ast::LetDecl, &CompilationScope<'_>) -> Type,
+) {
+    let selector_lets: Vec<&reify_ast::LetDecl> = members
+        .iter()
+        .filter_map(|member| match member {
+            reify_ast::MemberDecl::Let(let_decl) => match kinds.kind(member) {
+                LetKind::Selector => Some(let_decl),
+                LetKind::Geometry
+                | LetKind::GeometryList(_)
+                | LetKind::RejectedGeometryList(_)
+                | LetKind::CrossSubGeometryAlias
+                | LetKind::Value => None,
+            },
+            _ => None,
+        })
+        .collect();
+    for _ in 0..selector_lets.len() {
+        let mut changed = false;
+        for let_decl in &selector_lets {
+            let ty = type_of(let_decl, scope);
+            let is_selector = matches!(ty, Type::Selector(_) | Type::AnySelector);
+            if is_selector && scope.resolve(&let_decl.name).map(|(_, t)| t) != Some(&ty) {
+                scope.register(&let_decl.name, ty);
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+}
+
 /// # Shadowing
 ///
 /// `CompilationScope::register` (`scope.rs`) uses `HashMap::insert`, so a
@@ -1130,7 +1176,8 @@ pub(crate) fn compile_entity(
                         // Pass 1 is the right home because the value-cell pass
                         // that compiles `<list>.count` runs BEFORE the
                         // emission loop.
-                        if let Some(elements) = expand_geometry_list_elements(&let_decl.value, shape)
+                        if let Some(elements) =
+                            expand_geometry_list_elements(&let_decl.value, shape)
                         {
                             scope
                                 .geometry_list_elements
@@ -1772,6 +1819,28 @@ pub(crate) fn compile_entity(
     // recently declared, which ζ's conflict attribution flags as primary.
     let mut relations: Vec<CompiledExpr> = Vec::new();
     let mut rejected_param_defaults = RejectedParamDefaults::default();
+    // Mirrors the ordinary let path below: same expected type, same compile.
+    register_selector_let_types(structure.members, &kinds, &mut scope, |let_decl, scope| {
+        let expected_ty = let_decl.type_expr.as_ref().and_then(|te| {
+            resolve_type_expr_with_aliases(
+                te,
+                &type_param_names,
+                alias_registry,
+                &mut Vec::new(),
+                structure_names,
+                trait_names,
+            )
+        });
+        compile_expr_with_expected(
+            &let_decl.value,
+            scope,
+            enum_defs,
+            functions,
+            &mut Vec::new(),
+            expected_ty.as_ref(),
+        )
+        .result_type
+    });
     for member in structure.members {
         match member {
             // Member-level `relate {}` enforcement (E_RELATE_EXPECTS_RELATION,
