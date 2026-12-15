@@ -69,6 +69,7 @@ pub mod name_env;
 mod operator_typing;
 mod orientation_signatures;
 mod overload_resolution;
+mod poison;
 mod port_path;
 pub mod prelude_context;
 pub mod program;
