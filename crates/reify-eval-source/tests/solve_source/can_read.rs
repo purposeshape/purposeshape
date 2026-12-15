@@ -433,3 +433,23 @@ fn the_subject_of_constrained_alone_is_no_read() {
         "`k` is `constrained(x)`, which reads no value of x: {through:?}"
     );
 }
+
+#[test]
+fn a_reference_read_as_the_subject_of_constrained_and_otherwise_is_read() {
+    let output = clean(
+        "structure def A {\n    param x : Length = 1mm\n    param y : Length = 1mm\n    \
+         constraint constrained(x) or x >= 1mm\n    constraint constrained(y)\n}\n",
+    );
+    let reads = definition(&output, "A").members.reads();
+    let [both, subject] = reads.constraints.as_slice() else {
+        panic!("A has two constraints: {reads:?}");
+    };
+    assert!(
+        reads_cell(both, "x"),
+        "`x >= 1mm` reads x's value beside `constrained(x)`: {both:?}"
+    );
+    assert!(
+        !reads_cell(subject, "y"),
+        "`constrained(y)` reads no value of y: {subject:?}"
+    );
+}

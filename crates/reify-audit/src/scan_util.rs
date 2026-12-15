@@ -58,7 +58,7 @@ pub(crate) fn is_identifier_shaped(s: &str) -> bool {
 ///
 /// Case-SENSITIVE. A caller needing case-insensitive matching pre-lowercases
 /// `haystack` and passes a lowercase ASCII `needle` — which is what PTODO's
-/// terminal-token lane does (`ptodo.rs` lowercases at the two sites that
+/// terminal-token lane does (`ptodo/g_allow.rs` lowercases at the two sites that
 /// build the slices, and its needles are the literals `done` / `cancelled`).
 ///
 /// UTF-8-safe on BOTH arguments; neither is assumed ASCII. A match index is
@@ -156,13 +156,14 @@ pub(crate) fn find_word_boundary_token(line: &str, token: &str) -> Option<usize>
 /// never silently honoured.
 ///
 /// Deliberately NOT the home for the crate's two other marker readers, each
-/// for a measured reason (both pinned by tests below, so a later convergence
-/// pass reds instead of changing a detector):
-/// - `ptodo::g_allow_marker_body` requires the marker to own the whole line
-///   after a literal `//`, and strips neither separator nor terminator. This
-///   grammar is free-floating, so it also finds the TRAILING markers PTODO
-///   does not — which would newly admit them into the hard-gated G-allow
-///   owner-cite lane and the arm-(7) delta-B guard.
+/// for a measured reason (each pinned by a divergence test, the first in
+/// `source_shape`'s tests and the second below, so a later convergence pass
+/// reds instead of changing a detector):
+/// - `source_shape::g_allow_body` requires the marker to own the whole line
+///   after a literal `//` or `///`, and strips neither separator nor
+///   terminator. This grammar is free-floating, so it also finds the TRAILING
+///   markers the G-allow grammar does not — which would newly admit them into
+///   PTODO's hard-gated G-allow owner-cite lane and the arm-(7) delta-B guard.
 /// - `pdssentinel::has_allow_marker` is a bare presence check with no reason
 ///   requirement, and this function rejects a blank body — so routing it here
 ///   would flip every reasonless `// ds-sentinel:allow` from suppressing to
@@ -252,7 +253,7 @@ mod tests {
     /// matcher would silently widen the documented-name census and
     /// under-report undocumented names. PTODO survives it only because its
     /// lane pre-lowercases the haystack and passes lowercase ASCII literals
-    /// (`ptodo.rs`'s `group_has_terminal_token`); making this matcher
+    /// (`ptodo/g_allow.rs`'s `group_has_terminal_token`); making this matcher
     /// case-insensitive to "help" that lane is what would break the other,
     /// with every other test in the crate still green.
     #[test]
@@ -401,49 +402,6 @@ mod tests {
             allow_marker_body("// an ordinary comment", "pdoccover:allow"),
             None
         );
-    }
-
-    /// DIVERGENCE PIN — `ptodo::g_allow_marker_body` is deliberately NOT this
-    /// grammar, and this is the measurement that says so.
-    ///
-    /// The line below is real: `crates/reify-stdlib/src/dynamics/mass_props.rs`
-    /// carries it verbatim, as a TRAILING comment after an attribute.
-    /// `g_allow_marker_body` requires the marker to own the whole line (it
-    /// strips leading whitespace and then demands a literal `//`), so today it
-    /// reads this line as carrying no marker at all. The free-floating shared
-    /// grammar finds one. Converging the two would therefore newly admit this
-    /// line — and every other trailing-comment G-allow marker on the real
-    /// tree — into PTODO's G-allow owner-cite lane and into the arm-(7)
-    /// delta-B guard. That lane is hard-gated repo-wide, so this is a
-    /// behaviour change on a gating detector, not a mechanical relocation.
-    #[test]
-    fn g_allow_grammar_deliberately_diverges_from_shared_marker_body() {
-        let corpus_line = "#[allow(dead_code)] // G-allow: test-only analytic \
-                           ground-truth closed form; KGQ wiring into \
-                           body_mass_props landed via #3829 (done) + #4237 \
-                           dynamics_ops seam (done); fn is permanent test-only \
-                           helper, zero production callers by design";
-        assert_eq!(
-            crate::ptodo::g_allow_marker_body(corpus_line),
-            None,
-            "PTODO's grammar requires a whole-line `//` comment, so a trailing \
-             marker carries no G-allow body for it",
-        );
-        let shared = allow_marker_body(corpus_line, "G-allow:");
-        assert!(
-            shared.is_some_and(|b| b.starts_with("test-only analytic")),
-            "the shared grammar is free-floating and DOES find a body here — \
-             routing g_allow_marker_body through it would change what the \
-             hard-gated G-allow lane sees; got {shared:?}",
-        );
-        // The second flip, in the other direction: the shared grammar strips
-        // one leading separator, so a body that is only a separator collapses
-        // to blank — where PTODO keeps it and suppresses on it.
-        assert_eq!(
-            crate::ptodo::g_allow_marker_body("// G-allow: -"),
-            Some("-")
-        );
-        assert_eq!(allow_marker_body("// G-allow: -", "G-allow:"), None);
     }
 
     /// DIVERGENCE PIN — `pdssentinel::has_allow_marker` is deliberately NOT

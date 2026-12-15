@@ -1,0 +1,10 @@
+module main_cap
+import lib
+
+structure def Inner { param a : Real = 9.0 }
+
+structure def Pad : Holder { }
+structure def Entry {
+    sub pad = Pad()
+    let fq = pad.q
+}

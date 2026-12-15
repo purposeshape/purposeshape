@@ -37,6 +37,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from verify_ledger_env import hermetic_env  # noqa: E402  (imported after sys.path manipulation)
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO_ROOT / "scripts"))
+from reify_verify.journalplan import JournalStep, write_plan  # noqa: E402
+from reify_verify.phase import Phase  # noqa: E402
+
 SEED = REPO_ROOT / "scripts" / "seed-warm-lane.sh"
 SHIM_DIR = REPO_ROOT / "scripts" / "agent-bin"
 TOOL = REPO_ROOT / "scripts" / "verify-ledger.py"
@@ -303,9 +307,9 @@ class ShimStartLogTests(unittest.TestCase):
 # Seed exit time of every forensics fixture; whole seconds keep every mtime exact.
 S = 1_700_000_000.0
 FORENSICS_PLAN = [
-    "./scripts/check-manifold-deps.sh",
-    "cargo clippy --workspace --all-targets -- -D warnings",
-    "cargo nextest run --workspace",
+    JournalStep("./scripts/check-manifold-deps.sh", Phase.PREFLIGHT),
+    JournalStep("cargo clippy --workspace --all-targets -- -D warnings", Phase.CLIPPY),
+    JournalStep("cargo nextest run --workspace", Phase.DEBUG_NEXTEST),
 ]
 # (index, began_at, ended_at, rc) for each executed step of FORENSICS_PLAN.
 FORENSICS_STEPS = [(0, S + 90, S + 95, 0), (1, S + 100, S + 120, 0), (2, S + 130, S + 150, 0)]
@@ -365,7 +369,7 @@ class LaneFixture:
     def record(self, steps=FORENSICS_STEPS):
         """run-begin, the step events verify.sh would write, finalize; the appended record."""
         journal = Path(tempfile.mkdtemp(prefix="journal-", dir=self.root))
-        (journal / "plan.nul").write_text("".join(line + "\0" for line in FORENSICS_PLAN))
+        write_plan(journal, FORENSICS_PLAN)
         begin = run_tool(
             "run-begin", "--journal", str(journal), "--run-id", journal.name,
             "--role", "task", "--action", "test", "--profile", "debug", "--scope", "branch",

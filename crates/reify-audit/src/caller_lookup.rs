@@ -18,7 +18,7 @@ fn has_non_test_caller(
     Ok(jcodemunch
         .find_references(symbol)?
         .iter()
-        .any(|r| !crate::is_test_path(&r.file)))
+        .any(|r| !crate::source_shape::is_test_path(&r.file)))
 }
 
 /// Asks [`has_non_test_caller`] about each of `symbols`, which the detector

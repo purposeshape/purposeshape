@@ -23,6 +23,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use reify_builtins::{Arity, BuiltinId, RelationKind, lookup, name_group, row_for};
 use reify_compiler::{CompiledModule, TopologyTemplate};
 use reify_constraints::relate_solve::{
     FrameSolution, FrameUnknown, Operand, Pose, RelationInstance, RelationPartition, ResidualRow,
@@ -34,8 +35,8 @@ use reify_constraints::scaling::{RelateTolerance, ResidualUnit, SolveScaling};
 use reify_constraints::trust_region::SolveBudget;
 use reify_core::{Diagnostic, DiagnosticCode, Type, ValueCellId};
 use reify_ir::{
-    CompiledExpr, CompiledExprKind, ExportFormat, InfeasibilityCertificate, NonFiniteEvaluation,
-    ResidualSource, SolveFailureCause, Value, ValueMap,
+    CompiledExpr, CompiledExprKind, ExportFormat, InfeasibilityCertificate, JointKind,
+    NonFiniteEvaluation, ResidualSource, SolveFailureCause, Value, ValueMap,
 };
 
 use crate::Engine;
@@ -396,9 +397,10 @@ pub fn auto_pose_cell(scope: &str, sub: &str) -> reify_core::ValueCellId {
 ///
 /// Resolves the joint cell associated with the relate-scope mount for `sub` by
 /// scanning the `scope` template's `value_cells` for a motion-joint constructor
-/// (Revolute / Prismatic / Cylindrical / Planar / Spherical / Fixed) whose
-/// `default_expr` FunctionCall args include an operand that `decode_operand`
-/// decodes to an [`OperandRef`] with `sub == <target sub>`.
+/// (a joint kind that [`JointKind::accepts_relate_mount`], see
+/// `is_motion_joint_cell_type`) whose `default_expr` FunctionCall args include
+/// an operand that `decode_operand` decodes to an [`OperandRef`] with
+/// `sub == <target sub>`.
 ///
 /// **First-match semantics**: returns the first matching cell in declaration
 /// order.  If two joint cells reference the same mounted sub, only the first
@@ -469,33 +471,16 @@ pub fn mounted_joint_cell(
     matches.into_iter().next()
 }
 
-/// Returns `true` if `ty` is a motion joint [`Type::StructureRef`] — one of the
-/// driving joint kinds (Revolute, Prismatic, Cylindrical, Planar, Spherical) or
-/// Fixed — the cell types produced by joint-constructor builtins. These are the
-/// only cells whose `default_expr` args can reference a sub datum and thus be
-/// associated with a relate-scope mount (DD1).
-///
-/// **Coupling concern**: the six tags here mirror the driving-joint
-/// `Type::StructureRef` results of `joint_ctor_result_type` in
-/// `crates/reify-compiler/src/joint_signatures.rs` (5 driving constructors:
-/// revolute / prismatic / cylindrical / planar / spherical, plus fixed).
-/// If a new driving joint kind is added to `joint_ctor_result_type` there,
-/// this match arm MUST also be updated — otherwise the new kind's relate-mount
-/// origin would never be written (silent drift, no compile error).
-/// **Coupling guard**: the test
-/// `tests_mounted_joint_cell::is_motion_joint_cell_type_covers_all_expected_kinds`
-/// hardcodes the same six tags (tautological against this function), but
-/// `tests_mounted_joint_cell::mounted_joint_cell_matches_each_driving_joint_kind`
-/// provides a behavioral supplement — it compiles a `.ri` fixture for each
-/// driving joint kind and asserts `mounted_joint_cell` returns `Some(...)`,
-/// so a kind missed in this list AND covered by that test WOULD produce a failure.
+/// Returns `true` if `ty` is the [`Type::StructureRef`] of a joint kind that
+/// [`JointKind::accepts_relate_mount`] — the cell types produced by the
+/// joint-constructor builtins whose `default_expr` args can reference a sub datum
+/// and thus be associated with a relate-scope mount (DD1). A coupling never
+/// matches: its constructor takes a parent joint, not a body datum.
 fn is_motion_joint_cell_type(ty: &Type) -> bool {
     matches!(
         ty,
-        Type::StructureRef(name) if matches!(
-            name.as_str(),
-            "Revolute" | "Prismatic" | "Cylindrical" | "Planar" | "Spherical" | "Fixed"
-        )
+        Type::StructureRef(name)
+            if JointKind::from_nominal_type_name(name).is_some_and(JointKind::accepts_relate_mount)
     )
 }
 
@@ -711,14 +696,15 @@ fn global_float_diagnostic(floating: &[String]) -> Diagnostic {
 /// The un-consumable-relate-member [`Diagnostic`] (code
 /// [`DiagnosticCode::RelateExpectsRelation`]) for a `relate {}` member that
 /// type-checks to `Type::Relation` — so the compiler's own `check_relate_relations`
-/// accepted it — yet is not a direct geometric-relation call the solve can build a
-/// [`RelationInstance`] from (e.g. an alias to a `let`-bound Relation, an
-/// `if`/`match` yielding one, or a call to a user-defined `fn ... -> Relation`
-/// wrapper). The code is shared with the compiler's own relate-member
+/// accepted it — yet is not a call whose `(name, argc)` resolves to a Relation
+/// row, so the solve cannot build a [`RelationInstance`] from it. `miss` says
+/// which way it missed, and the message names that cause: an argument count the
+/// relation's row does not admit, or no direct relation call at all (see
+/// [`RelationMiss`]). The code is shared with the compiler's own relate-member
 /// type-mismatch diagnostic; a dedicated code is deferred to #7494. `source` is
 /// the member's 0-based index into `scope.relations`; the message names its
 /// 1-based DECLARATION position — the diagnostic's only localiser, since which
-/// sub(s) a non-`FunctionCall` member touches can't generally be read back out.
+/// sub(s) such a member touches can't generally be read back out.
 ///
 /// Only call this for a `Type::Relation` member (see [`build_relation_instances`]):
 /// a member the compiler already flagged as NOT `Type::Relation` gets an accurate
@@ -733,16 +719,24 @@ fn global_float_diagnostic(floating: &[String]) -> Diagnostic {
 /// auto-ful arm. A relate scope with no `at auto` sub never reaches this: its
 /// members are decided by [`verify_static_scope`], which counts the same member
 /// as unverifiable rather than dropping it.
-fn unconsumable_relation_diagnostic(source: usize) -> Diagnostic {
+fn unconsumable_relation_diagnostic(source: usize, miss: RelationMiss) -> Diagnostic {
     let position = source + 1;
-    Diagnostic::error(format!(
-        "relate-block member {position} is not a direct call to a geometric \
-         relation, so the relate-solve cannot verify it: every `relate {{}}` \
-         member must call a geometric relation directly — a name or expression \
-         that merely evaluates to one, such as a `fn ... -> Relation` wrapper, is \
-         not itself a relation call."
-    ))
-    .with_code(DiagnosticCode::RelateExpectsRelation)
+    let message = match miss {
+        RelationMiss::NotARelationCall => format!(
+            "relate-block member {position} is not a direct call to a geometric \
+             relation, so the relate-solve cannot verify it: every `relate {{}}` \
+             member must call a geometric relation directly — a name or expression \
+             that merely evaluates to one, such as a `fn ... -> Relation` wrapper, is \
+             not itself a relation call."
+        ),
+        RelationMiss::UnadmittedArity { verb, argc } => format!(
+            "relate-block member {position} calls a geometric relation with an \
+             argument count it does not admit, so the relate-solve cannot verify it: \
+             {}.",
+            unadmitted_arity_cause(verb, argc)
+        ),
+    };
+    Diagnostic::error(message).with_code(DiagnosticCode::RelateExpectsRelation)
 }
 
 /// Run the per-scope relate-solve over already-realized LOCAL datums (ζ steps
@@ -811,13 +805,12 @@ pub fn solve_relate_scope_within(
     let built = build_relation_instances(scope, realized);
     let instances = &built.instances;
 
-    // A relate-block member the solve could not consume (not a geometric relation
-    // call) is diagnosed here — never silently dropped (INV-SF-3, task 7050).
+    // A relate-block member the solve could not consume (not a call resolving to a
+    // Relation row) is diagnosed here — never silently dropped (INV-SF-3, task 7050).
     let skip_diagnostics: Vec<Diagnostic> = built
         .skipped
         .iter()
-        .copied()
-        .map(unconsumable_relation_diagnostic)
+        .map(|&(source, miss)| unconsumable_relation_diagnostic(source, miss))
         .collect();
 
     // η trace-to-ground (B6): any `at auto` sub with no path (over the relation
@@ -949,7 +942,7 @@ pub fn solve_relate_scope_within(
                     "relation `{}` on `{}` is not satisfied at the solved placement: it is \
                      redundant with the driving relations but inconsistent with the geometry \
                      they produce",
-                    rel.name, frame_unknown.sub,
+                    rel.name(), frame_unknown.sub,
                 )));
             } else {
                 let mut conflict = colocated;
@@ -1012,8 +1005,9 @@ enum StaticVerdict {
 /// Walked in SOURCE order, each relation is tried against these arms in turn, and
 /// the FIRST that matches wins:
 ///
-/// 1. not a relation call ⇒ unverifiable (never dropped — a member that vanished
-///    silently would be the same class of failure as the no-op itself);
+/// 1. not a call resolving to a Relation row ⇒ unverifiable, naming the
+///    [`RelationMiss`] (never dropped — a member that vanished silently would be
+///    the same class of failure as the no-op itself);
 /// 2. an operand on a sub in [`RelateScope::posed`] ⇒ unverifiable. Realized datums
 ///    are each structure's LOCAL datum in its own identity frame, and a declared
 ///    `at <pose>` is never composed into them, so any residual measured here would
@@ -1027,7 +1021,7 @@ enum StaticVerdict {
 ///    `self.frame` is the enclosing structure's own datum and so is not among the
 ///    realized sub datums arm 3 walks;
 /// 5. an EMPTY residual row vector ⇒ unverifiable — no residual model for this
-///    relation name / operand-kind combination. Never folded into "satisfied".
+///    relation's operand-kind combination. Never folded into "satisfied".
 ///    Arm 4 runs first so this arm's reason is only ever given for a genuinely
 ///    UNMODELLED combination;
 /// 6. otherwise each row against the ABSOLUTE assertion rung for ITS OWN unit
@@ -1159,13 +1153,22 @@ fn static_verdict(
     realized: &RealizedDatums,
     tol: RelateTolerance,
 ) -> StaticVerdict {
-    // 1. Not a relation call. Counted, never dropped.
-    let Some(inst) = relation_instance(rel, realized) else {
-        return StaticVerdict::Unverifiable(
-            "this relate member is not a relation call, so it has no geometric \
-             residual to measure"
-                .to_string(),
-        );
+    // 1. Not a call resolving to a Relation row. Counted, never dropped.
+    let inst = match relation_instance(rel, realized) {
+        Ok(inst) => inst,
+        Err(RelationMiss::NotARelationCall) => {
+            return StaticVerdict::Unverifiable(
+                "this relate member is not a relation call, so it has no geometric \
+                 residual to measure"
+                    .to_string(),
+            );
+        }
+        Err(RelationMiss::UnadmittedArity { verb, argc }) => {
+            return StaticVerdict::Unverifiable(format!(
+                "{}, so no residual form applies to it",
+                unadmitted_arity_cause(verb, argc)
+            ));
+        }
     };
 
     // 2. An operand on a concretely-posed sub. BEFORE the measurement, so a
@@ -1212,14 +1215,14 @@ fn static_verdict(
     }
 
     // 5. An EMPTY row vector now means exactly one thing — no residual model for
-    //    this name/operand-kind combination — because arm 4 took the other source
+    //    this operand-kind combination — because arm 4 took the other source
     //    (`static_relation_residuals` (iii)). UNVERIFIABLE, never folded into
     //    satisfied.
     let rows = static_relation_residuals(&inst);
     if rows.is_empty() {
         return StaticVerdict::Unverifiable(format!(
             "there is no residual model for `{}` over these operand kinds",
-            inst.name
+            inst.name()
         ));
     }
 
@@ -1431,11 +1434,11 @@ pub fn solve_scopes(
 /// relations, paired with the `scope.relations` SOURCE index each was built from.
 ///
 /// A relate-block member that is `Type::Relation` (the compiler accepted it) but
-/// isn't a `CompiledExprKind::FunctionCall` — e.g. a call to a user-defined
-/// `fn ... -> Relation` wrapper — is one the solve cannot build an instance for;
-/// `build_relation_instances` records its source index in [`skipped`](Self::skipped)
-/// instead, so `instances` can be SHORTER than `scope.relations`, addressed by a
-/// DIFFERENT index. [`ScopeInstances::relation`] is the ONLY sanctioned crossing
+/// isn't a call whose `(name, argc)` resolves to a Relation row — e.g. a call to a
+/// user-defined `fn ... -> Relation` wrapper — is one the solve cannot build an
+/// instance for; `build_relation_instances` records its source index and
+/// [`RelationMiss`] in [`skipped`](Self::skipped) instead, so `instances` can be
+/// SHORTER than `scope.relations`, addressed by a DIFFERENT index. [`ScopeInstances::relation`] is the ONLY sanctioned crossing
 /// from an instance POSITION to its source relation — no other code may index
 /// `scope.relations` with an instance position. Borrowing `scope` here, rather than
 /// re-taking it as a parameter on every call, makes a mismatched-scope crossing
@@ -1453,9 +1456,10 @@ struct ScopeInstances<'a> {
     /// that and its length agreement with `instances`.
     sources: Vec<usize>,
     /// The `scope.relations` source indices of the `Type::Relation` members that
-    /// yielded NO instance (not a `FunctionCall`) — disjoint from `sources`. A
+    /// yielded NO instance (not a call whose `(name, argc)` resolves to a Relation
+    /// row), each with why it missed — indices disjoint from `sources`. A
     /// non-`Relation` member (already diagnosed by the compiler) is in neither list.
-    skipped: Vec<usize>,
+    skipped: Vec<(usize, RelationMiss)>,
     /// The scope every index above is relative to — see the struct doc.
     scope: &'a RelateScope,
 }
@@ -1493,13 +1497,16 @@ fn build_relation_instances<'a>(
     let mut sources = Vec::new();
     let mut skipped = Vec::new();
     for (source, rel) in scope.relations.iter().enumerate() {
-        let Some(instance) = relation_instance(rel, realized) else {
-            // Only a `Type::Relation` member is this pass's business (see doc
-            // above) — the compiler already diagnosed anything else.
-            if rel.result_type == Type::Relation {
-                skipped.push(source);
+        let instance = match relation_instance(rel, realized) {
+            Ok(instance) => instance,
+            Err(miss) => {
+                // Only a `Type::Relation` member is this pass's business (see doc
+                // above) — the compiler already diagnosed anything else.
+                if rel.result_type == Type::Relation {
+                    skipped.push((source, miss));
+                }
+                continue;
             }
-            continue;
         };
         instances.push(instance);
         sources.push(source);
@@ -1513,15 +1520,28 @@ fn build_relation_instances<'a>(
 }
 
 /// Build ONE relation's [`RelationInstance`] from its compiled expr + the realized
-/// datums, or `None` when the expr is not a relation call.
+/// datums, or the [`RelationMiss`] saying why the expr is not a call whose
+/// `(name, argc)` resolves to a Relation row through the registry's [`lookup`].
+///
+/// The argc is the COMPILED one, `args.len()`, not the operand count: the
+/// `ground(sub)` desugar's `self.frame` argument is dropped from `operands`
+/// ([`decode_operand`] does not read a `self.*` anchor) but still counts toward
+/// `fasten`'s arity 2.
 ///
 /// Both [`build_relation_instances`] and the zero-auto static arm walk
 /// `scope.relations` with `enumerate()` through this, keeping each entry's SOURCE
-/// index: a `None` here means the instance list is SHORTER than `scope.relations`,
+/// index: an `Err` here means the instance list is SHORTER than `scope.relations`,
 /// so position in one is not an index into the other.
-fn relation_instance(rel: &CompiledExpr, realized: &RealizedDatums) -> Option<RelationInstance> {
+fn relation_instance(
+    rel: &CompiledExpr,
+    realized: &RealizedDatums,
+) -> Result<RelationInstance, RelationMiss> {
     let CompiledExprKind::FunctionCall { function, args } = &rel.kind else {
-        return None;
+        return Err(RelationMiss::NotARelationCall);
+    };
+    let argc = args.len();
+    let Some(kind) = lookup(&function.name, argc).and_then(BuiltinId::as_relation) else {
+        return Err(RelationMiss::of_unresolved_call(&function.name, argc));
     };
     let mut operands = Vec::new();
     for arg in args {
@@ -1545,11 +1565,63 @@ fn relation_instance(rel: &CompiledExpr, realized: &RealizedDatums) -> Option<Re
         // `build_relation_instances`, and not recorded in `skipped`
         // (deferred to #7496).
     }
-    Some(RelationInstance {
-        name: function.name.clone(),
+    Ok(RelationInstance {
+        kind,
         operands,
         nominal_delta_dof: None,
     })
+}
+
+/// Why [`relation_instance`] built no [`RelationInstance`] for a relate member.
+/// Both relate seams name it: [`unconsumable_relation_diagnostic`] on the auto-ful
+/// arm and [`static_verdict`]'s arm 1 on the zero-auto arm.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RelationMiss {
+    /// Not a call naming a relation verb: a call to a user-defined
+    /// `fn ... -> Relation` wrapper, an alias to a `let`-bound Relation, an
+    /// `if`/`match` yielding one, or a call to a name no Relation row carries.
+    NotARelationCall,
+    /// A call to the relation verb `verb` with `argc` arguments, a count its
+    /// Relation row does not admit, e.g. `concentric(a, b, 5mm)`. The compiler
+    /// accepts such a call, so this is reachable from `.ri` source.
+    UnadmittedArity { verb: RelationKind, argc: usize },
+}
+
+impl RelationMiss {
+    /// The miss of a call to `name` with `argc` arguments that [`lookup`] resolved
+    /// to no Relation row: an unadmitted arity when the registry's argc-independent
+    /// [`name_group`] holds a Relation row under `name`, and otherwise no relation
+    /// call at all.
+    fn of_unresolved_call(name: &str, argc: usize) -> Self {
+        match name_group(name).iter().find_map(|id| id.as_relation()) {
+            Some(verb) => RelationMiss::UnadmittedArity { verb, argc },
+            None => RelationMiss::NotARelationCall,
+        }
+    }
+}
+
+/// `` `concentric` expects 2 arguments, got 3 ``: the cause both relate seams name
+/// for a [`RelationMiss::UnadmittedArity`], in the compiler's own argument-count
+/// wording, with the admitted counts read from `verb`'s registry row.
+fn unadmitted_arity_cause(verb: RelationKind, argc: usize) -> String {
+    let row = row_for(verb.into());
+    format!(
+        "`{}` expects {}, got {argc}",
+        row.name,
+        admitted_arguments(row.arity)
+    )
+}
+
+/// The argument counts `arity` admits, as a counted noun phrase: "1 argument",
+/// "2 arguments", "3 or 4 arguments", "2 to 5 arguments".
+fn admitted_arguments(arity: Arity) -> String {
+    match arity {
+        Arity::Exact(1) => "1 argument".to_string(),
+        Arity::Exact(n) => format!("{n} arguments"),
+        Arity::Range(lo, hi) if hi == lo + 1 => format!("{lo} or {hi} arguments"),
+        Arity::Range(lo, hi) => format!("{lo} to {hi} arguments"),
+        Arity::Variadic => "any number of arguments".to_string(),
+    }
 }
 
 /// The literal scalar magnitude an operand expr denotes (the trailing metric of a
@@ -1594,29 +1666,23 @@ fn fmt_mm(meters: f64) -> String {
 /// The geometric demand a relation places on its operands — the predicate phrase a
 /// conflict explanation reads as "`<name>` requires <subjects> <demand>". Metric
 /// DRIVE relations (`distance`/`offset`/`angle`) render their magnitude in mm /
-/// degrees from `inst`'s trailing scalar operand; mate relations render their fixed
-/// geometric demand (e.g. `concentric` → coincident at 0 mm). Never solver units.
+/// degrees from `inst`'s metric operand ([`RelationInstance::metric`], the value
+/// the residual drives); mate relations render their fixed geometric demand (e.g.
+/// `concentric` → coincident at 0 mm). Never solver units.
+///
+/// Every relation kind has an explicit phrase: the match is exhaustive, so a new
+/// Relation row does not compile until it says what it demands.
 fn describe_demand(inst: &RelationInstance) -> String {
-    // Every metric operand, in declaration order. `tangent`'s two-radius combos
-    // (`tangent(a, b, r1, r2)`) carry BOTH radii, so the whole list is collected
-    // rather than the first match. The single-metric relations below read
-    // `scalars.first()`, which for them is the value the previous `.find(..)`
-    // returned — they each carry exactly one metric operand, so first and only
-    // coincide and no existing phrasing moves.
-    let scalars: Vec<f64> = inst
-        .operands
-        .iter()
-        .filter(|o| o.sub.is_none())
-        .filter_map(|o| o.datum.as_f64())
-        .collect();
-    let scalar = scalars.first().copied();
-    match inst.name.as_str() {
-        "concentric" | "coincident" => "coincident (0 mm apart)".to_string(),
-        "flush" => "coplanar (flush, 0 mm offset)".to_string(),
-        "parallel" => "parallel".to_string(),
-        "antiparallel" => "anti-parallel".to_string(),
-        "perpendicular" => "perpendicular".to_string(),
-        "on" => "incident".to_string(),
+    let metric = inst.metric();
+    match inst.kind {
+        RelationKind::Concentric | RelationKind::Coincident => {
+            "coincident (0 mm apart)".to_string()
+        }
+        RelationKind::Flush => "coplanar (flush, 0 mm offset)".to_string(),
+        RelationKind::Parallel => "parallel".to_string(),
+        RelationKind::Antiparallel => "anti-parallel".to_string(),
+        RelationKind::Perpendicular => "perpendicular".to_string(),
+        RelationKind::On => "incident".to_string(),
         // `tangent` is metric like distance/offset — its radii travel as trailing
         // scalar operands (task 5540), so the phrase must name them. The bare word
         // "tangent" told an author whose tangency could not be satisfied nothing at
@@ -1624,8 +1690,9 @@ fn describe_demand(inst: &RelationInstance) -> String {
         // residual actually drives is `|r1 + r2|`, so it is spelled out too: that is
         // the number a conflicting placement is being measured against, and under the
         // signed-radius convention (a negative radius = internal tangency) it is not
-        // inferable from the two radii by eye.
-        "tangent" => match scalars.as_slice() {
+        // inferable from the two radii by eye. Its two-radius combos carry BOTH radii,
+        // so it reads the whole metric list.
+        RelationKind::Tangent => match inst.metrics().as_slice() {
             [r] => format!("tangent ({} radius)", fmt_mm(*r)),
             [r1, r2] => format!(
                 "tangent ({} and {} radii — {} between axes)",
@@ -1635,19 +1702,23 @@ fn describe_demand(inst: &RelationInstance) -> String {
             ),
             _ => "tangent".to_string(),
         },
-        "distance" => match scalar {
+        RelationKind::Distance => match metric {
             Some(d) => format!("{} apart", fmt_mm(d)),
             None => "a fixed distance apart".to_string(),
         },
-        "offset" => match scalar {
+        RelationKind::Offset => match metric {
             Some(d) => format!("offset by {}", fmt_mm(d)),
             None => "offset".to_string(),
         },
-        "angle" => match scalar {
+        RelationKind::Angle => match metric {
             Some(theta) => format!("at {:.1}°", theta.to_degrees()),
             None => "at a fixed angle".to_string(),
         },
-        other => other.to_string(),
+        // `fasten` is `coincident` over Frame: it locks all six DOF, so both the
+        // origin delta and the orientation delta are demanded zero.
+        RelationKind::Fasten => {
+            "fastened (frames coincident: 0 mm apart, 0° relative rotation)".to_string()
+        }
     }
 }
 
@@ -1699,7 +1770,7 @@ fn conflict_message(conflict: &[usize], built: &ScopeInstances, auto_sub: &str) 
     let mut others: Vec<usize> = conflict.iter().copied().filter(|&i| i != primary).collect();
     others.sort_unstable();
 
-    let primary_name = &built.instances[primary].name;
+    let primary_name = built.instances[primary].name();
     let primary_subjects = describe_operands(built.relation(primary));
     let primary_demand = describe_demand(&built.instances[primary]);
 
@@ -1710,7 +1781,7 @@ fn conflict_message(conflict: &[usize], built: &ScopeInstances, auto_sub: &str) 
     for &o in &others {
         msg.push_str(&format!(
             ", but `{}` requires them {}",
-            built.instances[o].name,
+            built.instances[o].name(),
             describe_demand(&built.instances[o]),
         ));
     }
@@ -1794,7 +1865,7 @@ fn driving_relation_label(driving_position: usize, context: &FailureContext) -> 
     let instance = context.partition.driving[driving_position];
     format!(
         "`{}` ({})",
-        context.built.instances[instance].name,
+        context.built.instances[instance].name(),
         describe_operands(context.built.relation(instance))
     )
 }
@@ -1975,58 +2046,6 @@ structure Mech2 {
         );
     }
 
-    /// `is_motion_joint_cell_type` recognises every driving-joint StructureRef
-    /// kind and rejects non-motion kinds.
-    ///
-    /// **Note — tautological coupling**: both this test and `is_motion_joint_cell_type`
-    /// hardcode the same six tags.  A new driving-joint kind added to
-    /// `joint_ctor_result_type` in `reify-compiler` would be missed by BOTH
-    /// (no test failure on its own).  The companion behavioral test
-    /// `mounted_joint_cell_matches_each_driving_joint_kind` provides an
-    /// independent guard: it compiles a real fixture per kind and asserts
-    /// `mounted_joint_cell` returns `Some(...)`, catching any drift between the
-    /// compiler's type assignment and this function's match arms once the
-    /// new-kind fixture is added there.
-    #[test]
-    fn is_motion_joint_cell_type_covers_all_expected_kinds() {
-        use reify_core::Type;
-
-        use super::is_motion_joint_cell_type;
-
-        // Driving-joint StructureRef tags — all must match.
-        for tag in &["Revolute", "Prismatic", "Cylindrical", "Planar", "Spherical", "Fixed"] {
-            assert!(
-                is_motion_joint_cell_type(&Type::StructureRef((*tag).to_string())),
-                "is_motion_joint_cell_type must return true for StructureRef({tag:?})"
-            );
-        }
-        // Non-motion StructureRef tags — none must match.
-        // `JacobianColumn` is the joint_jacobian result tag since task 6102;
-        // `Twist` stays — it is still the transform_log / transform_exp tag.
-        // Both must be non-motion: a Jacobian column and a spatial velocity are
-        // neither of them a joint kind.
-        for tag in &[
-            "Coupling",
-            "Mechanism",
-            "Snapshot",
-            "JointBinding",
-            "BodyId",
-            "SweepDim",
-            "Twist",
-            "JacobianColumn",
-        ] {
-            assert!(
-                !is_motion_joint_cell_type(&Type::StructureRef((*tag).to_string())),
-                "is_motion_joint_cell_type must return false for StructureRef({tag:?})"
-            );
-        }
-        // Non-StructureRef types must not match.
-        assert!(
-            !is_motion_joint_cell_type(&Type::dimensionless_scalar()),
-            "is_motion_joint_cell_type must return false for a non-StructureRef type"
-        );
-    }
-
     /// (c) Unknown sub → None.
     #[test]
     fn mounted_joint_cell_returns_none_for_unknown_sub() {
@@ -2052,14 +2071,11 @@ structure Mech2 {
     /// Behavioral coverage: `mounted_joint_cell` matches a sub-datum-referencing
     /// joint cell for EACH driving-joint kind, not just revolute.
     ///
-    /// This is the independent complement to
-    /// `is_motion_joint_cell_type_covers_all_expected_kinds` (which is tautological:
-    /// it hardcodes the same tags as `is_motion_joint_cell_type` itself).  Here the
-    /// expected result is derived from the COMPILER's type assignment: each fixture
-    /// uses a real joint-constructor call that the compiler resolves to
-    /// `Type::StructureRef("<Kind>")`, so a kind present in `joint_ctor_result_type`
-    /// but absent from `is_motion_joint_cell_type` WOULD produce a failure once a
-    /// fixture for the new kind is added here.
+    /// The expected result is derived from the COMPILER's type assignment: each
+    /// fixture uses a real joint-constructor call that the compiler resolves to
+    /// `Type::StructureRef("<Kind>")`, so a kind the compiler types that way but
+    /// `is_motion_joint_cell_type` rejects WOULD produce a failure once a fixture
+    /// for the kind is added here.
     ///
     /// **`fixed` is excluded**: `fixed()` takes no args and cannot reference a sub
     /// datum by construction; `mounted_joint_cell` always returns `None` for fixed
@@ -2175,6 +2191,22 @@ mod test_fixtures {
         }
     }
 
+    /// A `Frame` at `o` whose basis is a rotation of `deg` about `+z`. The basis is
+    /// a unit quaternion, which is the only shape `frame_coincidence_residual`
+    /// reads; `deg = 0` is the identity orientation.
+    pub(super) fn frame_v(o: (f64, f64, f64), deg: f64) -> Value {
+        let half = deg.to_radians() / 2.0;
+        Value::Frame {
+            origin: Box::new(point3v(o.0, o.1, o.2)),
+            basis: Box::new(Value::Orientation {
+                w: half.cos(),
+                x: 0.0,
+                y: 0.0,
+                z: half.sin(),
+            }),
+        }
+    }
+
     /// Hand-build a [`RealizedDatums`] — its map is crate-private, which is the
     /// reason the tests using it live in-file rather than in `tests/`.
     pub(super) fn realized(entries: &[(&str, &str, Value)]) -> RealizedDatums {
@@ -2241,7 +2273,7 @@ mod tests_static_verification {
     use reify_core::{DiagnosticCode, Severity};
     use reify_ir::Value;
 
-    use super::test_fixtures::{axis_v, plane_v, point3v, realized, relate_scope};
+    use super::test_fixtures::{axis_v, frame_v, plane_v, realized, relate_scope};
     use super::{RealizedDatums, RelateScope, StaticRelateFacts, verify_static_scope};
 
     /// Three scopes covering the whole `posed` classification:
@@ -2437,22 +2469,6 @@ structure PerpendicularScope {
     // geometry that lands on each one. The datum magnitudes are the measured
     // `dic_relate_static_violated` split (30, 20, 5 mm), so the kernel-free unit
     // and the OCCT e2e are pinning the same numbers.
-
-    /// A `Frame` at `o` whose basis is a rotation of `deg` about `+z`. The basis is
-    /// a unit quaternion, which is the only shape `frame_coincidence_residual`
-    /// reads; `deg = 0` is the identity orientation.
-    fn frame_v(o: (f64, f64, f64), deg: f64) -> Value {
-        let half = deg.to_radians() / 2.0;
-        Value::Frame {
-            origin: Box::new(point3v(o.0, o.1, o.2)),
-            basis: Box::new(Value::Orientation {
-                w: half.cos(),
-                x: 0.0,
-                y: 0.0,
-                z: half.sin(),
-            }),
-        }
-    }
 
     /// The `dic_relate_static_violated` split, in metres.
     const SPLIT: (f64, f64, f64) = (0.030, 0.020, 0.005);
@@ -3136,6 +3152,9 @@ structure PerpendicularScope {
         );
     }
 }
+
+#[cfg(test)]
+mod tests_relation_kind;
 
 #[cfg(test)]
 mod tests_driving_set_failure {

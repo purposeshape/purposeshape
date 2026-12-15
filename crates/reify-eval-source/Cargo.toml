@@ -16,3 +16,5 @@ reify-ir.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+reify-test-support.workspace = true
+reify-git-env.workspace = true

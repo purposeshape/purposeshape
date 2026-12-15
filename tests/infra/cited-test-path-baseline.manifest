@@ -168,9 +168,7 @@ docs/prds/v0_6/angle-units-surface-convergence.capability-manifest.yaml :: crate
 docs/prds/v0_6/angle-units-surface-convergence.capability-manifest.yaml :: crates/reify-compiler/tests/harness_units/main.rs
 docs/prds/v0_6/angle-units-surface-convergence.capability-manifest.yaml :: crates/reify-compiler/tests/si_units_tests.rs
 docs/prds/v0_6/cargo-native-harness-layout.capability-manifest.md :: crates/reify-compiler/tests/harness_units/main.rs
-docs/prds/v0_6/cargo-native-harness-layout.capability-manifest.md :: crates/reify-eval/tests/harness_engine/main.rs
 docs/prds/v0_6/cargo-native-harness-layout.capability-manifest.yaml :: crates/reify-compiler/tests/harness_units/main.rs
-docs/prds/v0_6/cargo-native-harness-layout.capability-manifest.yaml :: crates/reify-eval/tests/harness_engine/main.rs
 docs/prds/v0_6/check-diagnostic-truthfulness.capability-manifest.md :: crates/reify-cli/tests/harness_cli/cli_check.rs
 docs/prds/v0_6/check-diagnostic-truthfulness.md :: crates/reify-cli/tests/harness_cli/cli_check.rs
 docs/prds/v0_6/compiler-type-hygiene.md :: crates/reify-compiler/tests/mul_div_static_runtime_parity.rs

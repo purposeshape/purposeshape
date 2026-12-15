@@ -378,9 +378,25 @@ Phase 3 — remaining honors. Phase 4 — docs-truth + close.
    Macro reads better at the site; a const table is trivially readable by the gate without expansion.
    **Suggested resolution:** const table if the gate would otherwise need macro expansion to see the
    sets — decide in α, from whichever the PDROP reader can consume most directly.
+   **Resolved in α (#7079):** a plain `const` `reify_ir::HonoredSetDeclaration` struct literal per
+   trampoline × options structure, no macro — `reify-audit` is a line scanner with no `syn`, so the
+   literal is the form PDROP reads directly. The house layout is one entry per line, held by
+   `#[rustfmt::skip]` on the const (rustfmt reflows each `IgnoredParam { .. }` across four lines). PDROP
+   reads entries by the literal's delimiters, not by line, so a reflowed declaration reads the same.
 2. **Where the declaration lives for multi-crate consumers.** `input_shape` extraction sits in
    `reify-stdlib`, not `reify-eval`. **Suggested resolution:** declaration lives beside the extraction
    code, gate discovers by convention rather than by a central registry. Decide in α.
+   **Resolved in α (#7079):** the declaration sits beside the extraction code (the first is
+   `ELASTIC_STATIC_HONORED_SET`, in reify-eval's `stdlib_inputs/elastic_options.rs`), and η discovers
+   declarations by scanning `crates/*/src/**/*.rs` for `: HonoredSetDeclaration = HonoredSetDeclaration {`,
+   skipping `#[cfg(test)]` items: a test fixture declares a partial or fictitious set, not a real one. The
+   brace-scoped skip in `reify-audit`'s `pdiag.rs` (`is_cfg_test_attr`, applied in `scan_file`) is the one to
+   reuse. The type and its pure check live in `reify-ir`, so a `reify-stdlib` declaration adds no `reify-eval`
+   edge; a `reify-stdlib` consumer must source its defaults instance itself.
+   **Known limit:** a declaration has no overload or path axis, so its sets hold for the trampoline as a
+   whole. `solver::elastic_static`'s body overload forces the tet route, so the four `shell_*` params
+   `ELASTIC_STATIC_HONORED_SET` lists as honored reach no kernel there. A per-path declaration was filed
+   from #7079's review as ticket `tkt_0RY0ZH4H3YJS4JWBQVS6Z45HR0`.
 3. **PDROP baseline seeding.** PTODO seeds a fingerprint baseline file. Whether PDROP needs one, or
    whether the allowlist *is* the baseline, is an implementation call. **Suggested resolution:** the
    allowlist is the baseline — a second ratchet file would be a second source of truth. Decide in η.

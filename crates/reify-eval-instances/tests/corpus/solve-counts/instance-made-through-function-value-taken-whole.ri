@@ -1,0 +1,8 @@
+structure def Plate { param t : Length   param w : Length = 1mm   constraint w >= 2mm }
+structure def AsmF {
+    let u : Length = auto
+    constraint u == 20mm
+    let mk = |v : Length| Plate(t: v)
+    let d = mk(u)
+    constraint d.t <= 30mm
+}

@@ -169,162 +169,37 @@ fn walk_members(members: &[MemberDecl], diagnostics: &mut Vec<Diagnostic>) {
     });
 }
 
-/// Walk the expressions `member` carries itself. Nested member lists are NOT
-/// walked here; [`walk_members`] reaches them.
-///
-/// Visits:
-///   * `Param`: `annotations[*].args` + `default` + `where_clause.condition`.
-///   * `Let`: `annotations[*].args` + `value` + `where_clause.condition`.
-///   * `Constraint` (bare-expression form): `expr` + `where_clause.condition`.
-///   * `ConstraintInst`: `args[*].1` + `where_clause.condition`.
-///   * `Sub`: `args[*].1` + `where_clause.condition`.
-///   * `Minimize`/`Maximize`: `expr` + `where_clause.condition`.
-///   * `GuardedGroup`: `condition`.
-///   * `Port`: `frame_expr`.
-///   * `MatchArmDeclGroup`: `discriminant`.
-///   * `Connect`: `left.expr`, `right.expr`, `params[*].1`.
-///   * `Chain`: each `elements[*]`.
-///   * `ForallConnect`: `collection` + every body expr (delegated to
-///     [`super::forall_walk::walk_forall_connect_body`]).
-///   * `ForallConstraint`: `collection` + every body expr (delegated to
-///     [`super::forall_walk::walk_forall_constraint_body`]).
-///   * `Sketch`: no own expressions; its body is reached via [`walk_members`].
-///   * `AssociatedType`/`MetaBlock`: no expressions, no-op.
-///
-/// The match has no `_` wildcard: reify-ast's walker forces the recursion
-/// decision for a new `MemberDecl` variant, and this match forces its
-/// expression decision.
+/// Walk the expressions `member` carries itself: those
+/// [`MemberDecl::for_each_direct_expr`] enumerates, plus a param's or let's
+/// annotation args and everything inside a trait fn, which it excludes. Nested
+/// member lists are NOT walked here; [`walk_members`] reaches them.
 fn walk_member_own_exprs(member: &MemberDecl, diagnostics: &mut Vec<Diagnostic>) {
     match member {
-        // Relate-block relations are ordinary expressions — walk them so
-        // dot-chain lints apply inside `relate { … }` too (task δ 4384).
-        MemberDecl::Relate(r) => {
-            for rel in &r.relations {
-                walk_expr(rel, diagnostics);
-            }
+        MemberDecl::Param(p) => walk_annotations(&p.annotations, diagnostics),
+        MemberDecl::Let(l) => walk_annotations(&l.annotations, diagnostics),
+        MemberDecl::Fn(f) => walk_fn_member(f, diagnostics),
+        _ => {}
+    }
+    member.for_each_direct_expr(&mut |expr| walk_expr(expr, diagnostics));
+}
+
+/// Walk a trait associated fn (task ζ 3941): each param default, each body
+/// let's value and `where` condition, and the result expression. A bodyless
+/// required trait fn contributes only its param defaults.
+fn walk_fn_member(f: &reify_ast::FnDef, diagnostics: &mut Vec<Diagnostic>) {
+    for param in &f.params {
+        if let Some(default) = &param.default {
+            walk_expr(default, diagnostics);
         }
-        MemberDecl::Param(p) => {
-            walk_annotations(&p.annotations, diagnostics);
-            if let Some(default) = &p.default {
-                walk_expr(default, diagnostics);
-            }
-            if let Some(wc) = &p.where_clause {
+    }
+    if let Some(body) = &f.body {
+        for let_decl in &body.let_bindings {
+            walk_expr(&let_decl.value, diagnostics);
+            if let Some(wc) = &let_decl.where_clause {
                 walk_expr(&wc.condition, diagnostics);
             }
         }
-        MemberDecl::Let(l) => {
-            walk_annotations(&l.annotations, diagnostics);
-            walk_expr(&l.value, diagnostics);
-            if let Some(wc) = &l.where_clause {
-                walk_expr(&wc.condition, diagnostics);
-            }
-        }
-        MemberDecl::Constraint(c) => {
-            walk_expr(&c.expr, diagnostics);
-            if let Some(wc) = &c.where_clause {
-                walk_expr(&wc.condition, diagnostics);
-            }
-        }
-        MemberDecl::ConstraintInst(c) => {
-            for (_, expr) in &c.args {
-                walk_expr(expr, diagnostics);
-            }
-            if let Some(wc) = &c.where_clause {
-                walk_expr(&wc.condition, diagnostics);
-            }
-        }
-        MemberDecl::PurposeApplication(p) => {
-            for expr in &p.args {
-                walk_expr(expr, diagnostics);
-            }
-            if let Some(wc) = &p.where_clause {
-                walk_expr(&wc.condition, diagnostics);
-            }
-        }
-        MemberDecl::Sub(s) => {
-            for (_, expr) in &s.args {
-                walk_expr(expr, diagnostics);
-            }
-            if let Some(wc) = &s.where_clause {
-                walk_expr(&wc.condition, diagnostics);
-            }
-        }
-        MemberDecl::Minimize(m) => {
-            walk_expr(&m.expr, diagnostics);
-            if let Some(wc) = &m.where_clause {
-                walk_expr(&wc.condition, diagnostics);
-            }
-        }
-        MemberDecl::Maximize(m) => {
-            walk_expr(&m.expr, diagnostics);
-            if let Some(wc) = &m.where_clause {
-                walk_expr(&wc.condition, diagnostics);
-            }
-        }
-        MemberDecl::GuardedGroup(g) => walk_expr(&g.condition, diagnostics),
-        MemberDecl::Port(p) => {
-            if let Some(frame) = &p.frame_expr {
-                walk_expr(frame, diagnostics);
-            }
-        }
-        MemberDecl::MatchArmDeclGroup(g) => walk_expr(&g.discriminant, diagnostics),
-        MemberDecl::Connect(c) => {
-            walk_expr(&c.left.expr, diagnostics);
-            walk_expr(&c.right.expr, diagnostics);
-            for (_, expr) in &c.params {
-                walk_expr(expr, diagnostics);
-            }
-        }
-        MemberDecl::Chain(c) => {
-            for elem in &c.elements {
-                walk_expr(elem, diagnostics);
-            }
-        }
-        MemberDecl::ForallConnect(f) => {
-            walk_expr(&f.collection, diagnostics);
-            super::forall_walk::walk_forall_connect_body(&f.body, |expr| {
-                walk_expr(expr, diagnostics);
-            });
-        }
-        MemberDecl::ForallConstraint(f) => {
-            walk_expr(&f.collection, diagnostics);
-            super::forall_walk::walk_forall_constraint_body(&f.body, |expr| {
-                walk_expr(expr, diagnostics);
-            });
-        }
-        // Trait associated-fn bodies (task ζ 3941). ζ makes trait-fn bodies
-        // live, so the deep-dot-chain lint now recurses into every
-        // expression-bearing position of the fn: each param default, each
-        // let-binding value (and its where-clause condition), and the result
-        // expression. A bodyless required trait fn (`fn req(self) -> Real`
-        // with no `{ … }`) has `body: None` and contributes no expressions.
-        //
-        // NOTE: `shadow_lint.rs::walk_members_depth` makes the same
-        // per-member expression decisions; a newly added expression-bearing
-        // member kind must be handled in both. Only those decisions are
-        // duplicated: this lint takes its recursion from reify-ast, but
-        // shadow_lint still hand-rolls its own, because it pushes a scope
-        // frame per nested body.
-        MemberDecl::Fn(f) => {
-            for param in &f.params {
-                if let Some(default) = &param.default {
-                    walk_expr(default, diagnostics);
-                }
-            }
-            if let Some(body) = &f.body {
-                for let_decl in &body.let_bindings {
-                    walk_expr(&let_decl.value, diagnostics);
-                    if let Some(wc) = &let_decl.where_clause {
-                        walk_expr(&wc.condition, diagnostics);
-                    }
-                }
-                walk_expr(&body.result_expr, diagnostics);
-            }
-        }
-        // No expression of its own; `walk_members` reaches its body.
-        MemberDecl::Sketch(_) => {}
-        // Members with no embedded expressions.
-        MemberDecl::AssociatedType(_) | MemberDecl::MetaBlock(_) => {}
+        walk_expr(&body.result_expr, diagnostics);
     }
 }
 
@@ -354,8 +229,8 @@ fn walk_annotations(annotations: &[reify_ast::Annotation], diagnostics: &mut Vec
 /// remains `MemberAccess` to count the chain length, then recurse into the
 /// chain's leaf root for any nested chains.
 ///
-/// For non-`MemberAccess` expressions, recurse into every `Box<Expr>` /
-/// `Vec<Expr>` child.
+/// For non-`MemberAccess` expressions, recurse into every child
+/// [`Expr::for_each_child`] enumerates.
 ///
 /// Recursion into expression children is bounded by
 /// [`MAX_COMPILE_RECURSION_DEPTH`] for stack safety on pathological input.
@@ -406,126 +281,13 @@ fn walk_expr_depth(expr: &Expr, diagnostics: &mut Vec<Diagnostic>, depth: usize)
             // depth bound here only applies to the structural descent below.
             walk_expr_depth(cursor, diagnostics, next);
         }
-        ExprKind::BinOp { left, right, .. } => {
-            walk_expr_depth(left, diagnostics, next);
-            walk_expr_depth(right, diagnostics, next);
-        }
-        ExprKind::UnOp { operand, .. } => walk_expr_depth(operand, diagnostics, next),
-        ExprKind::FunctionCall { args, .. } => {
-            for a in args {
-                walk_expr_depth(a, diagnostics, next);
-            }
-        }
-        ExprKind::Conditional {
-            condition,
-            then_branch,
-            else_branch,
-        } => {
-            walk_expr_depth(condition, diagnostics, next);
-            walk_expr_depth(then_branch, diagnostics, next);
-            walk_expr_depth(else_branch, diagnostics, next);
-        }
-        ExprKind::ListLiteral(elems) | ExprKind::SetLiteral(elems) => {
-            for e in elems {
-                walk_expr_depth(e, diagnostics, next);
-            }
-        }
-        ExprKind::MapLiteral(entries) => {
-            for (k, v) in entries {
-                walk_expr_depth(k, diagnostics, next);
-                walk_expr_depth(v, diagnostics, next);
-            }
-        }
-        ExprKind::IndexAccess { object, index } => {
-            // IndexAccess (and FunctionCall, EnumAccess, BinOp, etc.) are
-            // chain-roots: a chain stops at any non-MemberAccess node. We must
-            // still recurse into BOTH children so deep chains nested inside
-            // (e.g. a long chain inside `index`) are detected.
-            // Verified end-to-end by `index_access_resets_chain_root_emits_one_warning_post_index`.
-            walk_expr_depth(object, diagnostics, next);
-            walk_expr_depth(index, diagnostics, next);
-        }
-        ExprKind::Match { discriminant, arms } => {
-            walk_expr_depth(discriminant, diagnostics, next);
-            for arm in arms {
-                walk_expr_depth(&arm.body, diagnostics, next);
-            }
-        }
-        ExprKind::Lambda { body, .. } => walk_expr_depth(body, diagnostics, next),
-        ExprKind::Quantifier {
-            collection,
-            predicate,
-            ..
-        } => {
-            walk_expr_depth(collection, diagnostics, next);
-            walk_expr_depth(predicate, diagnostics, next);
-        }
-        ExprKind::AdHocSelector { base, args, .. } => {
-            walk_expr_depth(base, diagnostics, next);
-            for a in args {
-                walk_expr_depth(a, diagnostics, next);
-            }
-        }
-        ExprKind::QualifiedAccess { qualifier, .. } => {
-            walk_expr_depth(qualifier, diagnostics, next)
-        }
-        ExprKind::InstanceQualifiedAccess { object, qualified } => {
-            walk_expr_depth(object, diagnostics, next);
-            walk_expr_depth(qualified, diagnostics, next);
-        }
-        ExprKind::Range { lower, upper, .. } => {
-            if let Some(l) = lower {
-                walk_expr_depth(l, diagnostics, next);
-            }
-            if let Some(u) = upper {
-                walk_expr_depth(u, diagnostics, next);
-            }
-        }
-        ExprKind::TraitMethodCall { object, args, .. } => {
-            walk_expr_depth(object, diagnostics, next);
-            for a in args {
-                walk_expr_depth(a, diagnostics, next);
-            }
-        }
-        ExprKind::TraitStaticCall { args, .. } => {
-            for a in args {
-                walk_expr_depth(a, diagnostics, next);
-            }
-        }
-        // VariantConstruct — recurse into field value exprs.
-        ExprKind::VariantConstruct { fields, .. } => {
-            for (_, v) in fields {
-                walk_expr_depth(v, diagnostics, next);
-            }
-        }
-        // InterpolatedString — recurse into each Hole expr; Literal parts are leaves.
-        ExprKind::InterpolatedString(parts) => {
-            for part in parts {
-                if let reify_ast::StringPart::Hole(e) = part {
-                    walk_expr_depth(e, diagnostics, next);
-                }
-            }
-        }
-        // `auto(seed = a.b.c.d, …)` params carry arbitrary value expressions, so
-        // recurse into each so deep dot-chains nested inside them are still
-        // linted (geometric-relations δ, 4384).
-        ExprKind::Auto { params, .. } => {
-            for (_, v) in params {
-                walk_expr_depth(v, diagnostics, next);
-            }
-        }
-        // Leaf expressions — no children. `EnumAccess`, like `IndexAccess` and
-        // `FunctionCall`, acts as a chain root simply by virtue of not being
-        // `ExprKind::MemberAccess` — chain detection in the MemberAccess arm
-        // stops as soon as `cursor.kind` is no longer `MemberAccess`. Pinned
-        // by `enum_access_root_within_threshold_does_not_warn`.
-        ExprKind::NumberLiteral { .. }
-        | ExprKind::QuantityLiteral { .. }
-        | ExprKind::StringLiteral(_)
-        | ExprKind::BoolLiteral(_)
-        | ExprKind::Ident(_)
-        | ExprKind::EnumAccess { .. }
-        | ExprKind::Undef => {}
+        // Every other node is a chain root: a chain stops at any
+        // non-`MemberAccess` node (`IndexAccess`, `FunctionCall`, `EnumAccess`,
+        // …), and its children are walked so chains nested inside it, e.g. in
+        // an `IndexAccess` index, are detected too. Pinned by
+        // `index_access_resets_chain_root_emits_one_warning_post_index` and
+        // `enum_access_root_within_threshold_does_not_warn`.
+        _ => expr.for_each_child(&mut |child| walk_expr_depth(child, diagnostics, next)),
     }
 }
 

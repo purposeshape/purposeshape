@@ -30,6 +30,7 @@
 
 use std::collections::HashMap;
 
+use reify_builtins::RelationKind;
 use reify_compiler::{CompiledModule, TopologyTemplate};
 use reify_constraints::relate_solve::{
     FrameUnknown, Operand, Pose, RelationInstance, max_relation_exceedance, partition_driving_set,
@@ -1253,7 +1254,7 @@ fn tangent_relation_instances(realized: &RealizedDatums) -> Vec<RelationInstance
     vec![
         // tangent(roller.axis, base.top_plane, 5mm) — cylinder/plane.
         RelationInstance {
-            name: "tangent".to_string(),
+            kind: RelationKind::Tangent,
             operands: vec![
                 datum("roller", "axis"),
                 datum("base", "top_plane"),
@@ -1263,7 +1264,7 @@ fn tangent_relation_instances(realized: &RealizedDatums) -> Vec<RelationInstance
         },
         // tangent(roller.axis, idler.axis, 5mm, 7mm) — cylinder/cylinder, external.
         RelationInstance {
-            name: "tangent".to_string(),
+            kind: RelationKind::Tangent,
             operands: vec![
                 datum("roller", "axis"),
                 datum("idler", "axis"),

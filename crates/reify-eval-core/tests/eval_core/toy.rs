@@ -14,8 +14,8 @@ use std::thread::{self, ThreadId};
 use reify_eval_core::{
     Answer, Binding, Budget, Builder, Core, Cx, Declaration, Demand, Description, DuplicateKind,
     Erased, Event, Failure, Hash128, Held, Input, InputKey, Kind, KindId, Limit, Link, Outcome,
-    OutsideFailure, Path, Produced, Ref, Release, Request, RequestId, Root, Section, Snapshot,
-    Space, Step, StepKey, Store, Substitution, Turn, Value, Wanted,
+    OutsideFailure, Path, Produced, Ref, Release, Request, RequestId, ResourceReach, Root, Section,
+    Snapshot, Space, Step, StepKey, Store, Substitution, Turn, Value, Wanted,
 };
 
 /// The content a test gives the core for one of its values: a hash of
@@ -69,11 +69,12 @@ pub fn step_bytes(step: &Step) -> Vec<u8> {
             let mut bytes = [&b"c"[..], &links.len().to_le_bytes()].concat();
             for link in links.iter() {
                 let (tag, number) = match link {
-                    Link::Site(site) => (b's', site),
-                    Link::Iteration(index) => (b't', index),
+                    Link::Site(site) => (b's', site.to_le_bytes().to_vec()),
+                    Link::Iteration(index) => (b't', index.to_le_bytes().to_vec()),
+                    Link::Element(key) => (b'e', key.to_le_bytes().to_vec()),
                 };
                 bytes.push(tag);
-                bytes.extend_from_slice(&number.to_le_bytes());
+                bytes.extend_from_slice(&number);
             }
             bytes
         }
@@ -1345,14 +1346,18 @@ pub struct ToyKernel {
 
 /// Where the toy kernel keeps its boxes: every kernel made in one world
 /// reaches every box made in it, and hands out handles unique in it, so a
-/// core handed a shape another core made can measure it. A kernel locks
-/// its world only inside a section.
+/// core handed a shape another core made can measure it. Every kernel made
+/// in one world is added in one reach, so the core lets each use the
+/// others' boxes. A kernel locks its world only inside a section.
 #[derive(Clone, Default)]
-pub struct World(Arc<Mutex<Boxes>>);
+pub struct World {
+    boxes: Arc<Mutex<Boxes>>,
+    reach: ResourceReach,
+}
 
 impl World {
     fn boxes(&self) -> MutexGuard<'_, Boxes> {
-        self.0.lock().expect("no holder panics")
+        self.boxes.lock().expect("no holder panics")
     }
 }
 
@@ -1421,8 +1426,8 @@ impl ToyKernel {
 
 fn with_kernel(builder: Builder, watch: &Watch, world: &World, gate: Option<Gate>) -> Core {
     let mut core = builder.build();
-    let (world, watch) = (world.clone(), watch.clone());
-    core.add_resource(move || ToyKernel { world, watch, gate });
+    let (reach, world, watch) = (world.reach, world.clone(), watch.clone());
+    core.add_resource_in(&reach, move || ToyKernel { world, watch, gate });
     core
 }
 

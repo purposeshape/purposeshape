@@ -6,11 +6,8 @@
 //!   reads, so wiring and trampoline route the same way;
 //! - [`ShellExtractOptions`]: what `shell-extract::extract` reads.
 //!
-//! `max_iter`, `cg_tolerance`, `mesh_size`, `element_order`, `force_tet`,
-//! `require_hex_wedge` and `target_quantity_of_interest` are declared but read
-//! by no trampoline, so no decoder reads them: honoring them is PDROP's
-//! (#7080 for `max_iter` / `cg_tolerance`; #7074, #7075, #7457, #4746), and
-//! #7079 attaches its declaration of each read set here.
+//! [`ELASTIC_STATIC_HONORED_SET`] is the one statement of which params
+//! `solver::elastic_static` honors and which live task owns each of the rest.
 //!
 //! Every declared field is read as declared, and none falls back to a value
 //! restated from the `.ri`: an absent non-`Option` field is `Missing`.
@@ -19,16 +16,54 @@
 //! / row B6): every position, the options value included, is `Unresolved` on
 //! `Undef`, so a trampoline fails quietly through `into_failed`.
 
+use reify_ir::honored_set::{HonoredSetDeclaration, IgnoredParam};
 use reify_ir::{StructureInstanceData, Value};
+use reify_solver_elastic::CgSolverOptions;
 
+use super::honored_set::declared_default_value;
 use super::{
     DecodeStdlibInput, InputDecodeError, optional_field, required_bool, required_count,
-    required_enum, required_field, required_positive_count, spellings_of,
+    required_enum, required_field, required_positive_count, required_positive_finite_field,
+    spellings_of,
 };
 use crate::arg_acceptance::{dimensionless_spec, length_spec};
 use crate::compute_targets::shell_solve::ShellForce;
 
 const STRUCTURE: &str = "ElasticOptions";
+
+/// INV-PD-1's C1 declaration for `solver::elastic_static`. The shell-extract
+/// node the engine wires upstream of the shell route reads
+/// `shell_voxel_size` and `shell_branch_prune_ratio`; `solver::multi_case`
+/// solves each `LoadCase.options` through this trampoline. The body overload
+/// forces the tet route, so the `shell_*` params reach no kernel there: the
+/// known limit PRD §12.2 records.
+#[rustfmt::skip]
+pub(crate) const ELASTIC_STATIC_HONORED_SET: HonoredSetDeclaration = HonoredSetDeclaration {
+    trampoline: "solver::elastic_static",
+    structure: "ElasticOptions",
+    honored: &[
+        "max_iter",
+        "cg_tolerance",
+        "threads",
+        "shell_threshold",
+        "shell_voxel_size",
+        "shell_branch_prune_ratio",
+        "shell_force",
+        "deterministic",
+        "adaptive",
+        "target_accuracy",
+        "max_refinement_iterations",
+        "max_dofs",
+    ],
+    ignored: &[
+        IgnoredParam { param: "mesh_size", owner: 7074 },
+        IgnoredParam { param: "element_order", owner: 7075 },
+        IgnoredParam { param: "target_quantity_of_interest", owner: 7457 },
+        IgnoredParam { param: "force_tet", owner: 4746 },
+        IgnoredParam { param: "require_hex_wedge", owner: 4746 },
+    ],
+    not_applicable: &[],
+};
 
 /// The `.ri` spelling of each [`ShellForce`]: the one statement of that fact.
 const SHELL_FORCES: [(&str, ShellForce); 3] = [
@@ -127,12 +162,46 @@ impl DecodeStdlibInput for AdaptiveParams {
     }
 }
 
+/// The conjugate-gradient limits every elastic-static route solves under:
+/// `max_iter`, a positive count within `u32` so a reported iteration count
+/// always fits `ElasticResult.iterations`, and `cg_tolerance`, a positive
+/// finite ratio. Both are refusals the CG kernel would otherwise panic on.
+impl DecodeStdlibInput for CgSolverOptions {
+    const STRUCTURE: &'static str = STRUCTURE;
+
+    fn decode_fields(data: &StructureInstanceData) -> Result<Self, InputDecodeError> {
+        let max_iter: u32 = required_positive_count(data, STRUCTURE, "max_iter")?;
+        Ok(CgSolverOptions {
+            tolerance: required_positive_finite_field(
+                data,
+                STRUCTURE,
+                "cg_tolerance",
+                &dimensionless_spec(),
+            )?,
+            max_iter: usize::try_from(max_iter).expect("a u32 count fits usize"),
+        })
+    }
+}
+
+/// The CG limits of the stdlib's own `ElasticOptions()`: what a solve runs
+/// under when its overload declares no options to ask for others.
+///
+/// # Panics
+/// If the stdlib's declared default does not decode, an invariant breach
+/// the decoder's tests exercise.
+pub(crate) fn declared_cg_solver_options() -> CgSolverOptions {
+    CgSolverOptions::decode(&declared_default_value(STRUCTURE)).unwrap_or_else(|err| {
+        panic!("INV: the stdlib's ElasticOptions() CG limits do not decode: {err}")
+    })
+}
+
 /// The `ElasticOptions` params `solver::elastic_static` reads.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct ElasticOptions {
     pub(crate) shell_route: ShellRouteParams,
     pub(crate) execution: ExecutionParams,
     pub(crate) adaptive: AdaptiveParams,
+    pub(crate) cg: CgSolverOptions,
 }
 
 impl DecodeStdlibInput for ElasticOptions {
@@ -143,6 +212,7 @@ impl DecodeStdlibInput for ElasticOptions {
             shell_route: ShellRouteParams::decode_fields(data)?,
             execution: ExecutionParams::decode_fields(data)?,
             adaptive: AdaptiveParams::decode_fields(data)?,
+            cg: CgSolverOptions::decode_fields(data)?,
         })
     }
 }
@@ -199,12 +269,16 @@ mod tests {
         stdlib_default_instance, with_fields, without_field,
     };
 
-    use super::super::test_support::assert_one_coded_error;
+    use super::super::test_support::{assert_one_coded_error, assert_partitions_its_structure};
     use super::super::{DecodeFailure, DecodeStdlibInput, InputDecodeError};
-    use super::{ElasticOptions, ShellExtractOptions, ShellRouteParams};
+    use super::{
+        ELASTIC_STATIC_HONORED_SET, ElasticOptions, ShellExtractOptions, ShellRouteParams,
+        declared_cg_solver_options,
+    };
     use crate::arg_acceptance::FieldRejection;
     use crate::compute_targets::scalar;
     use crate::compute_targets::shell_solve::ShellForce;
+    use reify_solver_elastic::CgSolverOptions;
 
     const INPUT: &str = "ElasticOptions";
 
@@ -268,9 +342,18 @@ mod tests {
                 ("target_accuracy", Value::Real(0.01)),
                 ("max_refinement_iterations", Value::Int(3)),
                 ("max_dofs", Value::Int(1234)),
+                ("max_iter", Value::Int(50)),
+                ("cg_tolerance", Value::Real(0.01)),
             ],
         );
         let decoded = ElasticOptions::decode(&options).expect("the spelled options decode");
+        assert_eq!(
+            decoded.cg,
+            CgSolverOptions {
+                tolerance: 0.01,
+                max_iter: 50,
+            }
+        );
         assert_eq!(decoded.adaptive.target_accuracy, 0.01);
         assert_eq!(decoded.adaptive.max_refinement_iterations, 3);
         assert_eq!(decoded.shell_route.shell_force, ShellForce::On);
@@ -307,6 +390,8 @@ mod tests {
             "target_accuracy",
             "max_refinement_iterations",
             "max_dofs",
+            "max_iter",
+            "cg_tolerance",
         ] {
             assert_eq!(
                 ElasticOptions::decode(&without_field(defaults(), key)).map(|_| ()),
@@ -448,6 +533,63 @@ mod tests {
         );
     }
 
+    // ── (f2) the CG limits: a positive u32 cap and a positive finite ratio ───
+
+    #[test]
+    fn a_zero_cg_cap_is_a_wrong_shape() {
+        assert_wrong_shape_at(
+            ElasticOptions::decode(&defaults_with("max_iter", Value::Int(0))),
+            "max_iter",
+        );
+    }
+
+    #[test]
+    fn a_cg_cap_past_u32_is_a_wrong_shape() {
+        let cap = i64::from(u32::MAX) + 1;
+        assert_wrong_shape_at(
+            ElasticOptions::decode(&defaults_with("max_iter", Value::Int(cap))),
+            "max_iter",
+        );
+    }
+
+    #[test]
+    fn a_non_positive_or_nan_cg_tolerance_is_a_wrong_shape() {
+        for tolerance in [0.0, -1.0, f64::NAN] {
+            assert_wrong_shape_at(
+                ElasticOptions::decode(&defaults_with("cg_tolerance", Value::Real(tolerance))),
+                "cg_tolerance",
+            );
+        }
+    }
+
+    #[test]
+    fn a_dimensioned_cg_tolerance_is_rejected() {
+        assert_rejected_at(
+            ElasticOptions::decode(&defaults_with(
+                "cg_tolerance",
+                scalar(0.01, DimensionVector::PRESSURE),
+            )),
+            "cg_tolerance",
+        );
+    }
+
+    #[test]
+    fn an_int_spelled_cg_tolerance_reads_as_its_value() {
+        assert_eq!(
+            ElasticOptions::decode(&defaults_with("cg_tolerance", Value::Int(1)))
+                .map(|decoded| decoded.cg.tolerance),
+            Ok(1.0)
+        );
+    }
+
+    #[test]
+    fn the_declared_cg_limits_are_those_of_the_ctor_built_default_instance() {
+        assert_eq!(
+            Ok(declared_cg_solver_options()),
+            ElasticOptions::decode(&defaults()).map(|decoded| decoded.cg)
+        );
+    }
+
     // ── (g) shell_voxel_size is an optional length ───────────────────────────
 
     #[test]
@@ -476,5 +618,10 @@ mod tests {
         let options = defaults_with("deterministic", Value::Real(1.0));
         assert_wrong_shape_at(ElasticOptions::decode(&options), "deterministic");
         ShellRouteParams::decode(&options).expect("the route pair ignores deterministic");
+    }
+
+    #[test]
+    fn the_elastic_static_declaration_partitions_elastic_options() {
+        assert_partitions_its_structure(&ELASTIC_STATIC_HONORED_SET);
     }
 }

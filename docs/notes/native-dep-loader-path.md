@@ -15,12 +15,53 @@ Each consumer names its class and gets the class's dirs in loader search order.
 
 | Class | Consumers | Dirs, in search order | Why |
 |---|---|---|---|
-| `cargo-target` | every binary cargo/nextest runs, via `.cargo/run-with-occt.sh` | `/opt/reify-deps/lib` if it holds `libTKernel.so*`; then `/snap/freecad/current/usr/lib` if it exists | a test binary's RUNPATH can miss a deps lib it `NEED`s (below) |
-| `workspace-bin` | `reify`, `reify-gui`, via `gui_launch_env_pin` in `scripts/lib_gui_launch.sh` | `/snap/freecad/current/usr/lib` if it exists | their RUNPATH already covers all three deps, and the deps dir is a conda prefix that is hostile to their non-Rust children |
+| `cargo-target` | every binary cargo/nextest runs, via `.cargo/run-with-occt.sh` | `/opt/reify-deps/lib` if it holds `libTKernel.so*`; then `/snap/freecad/current/usr/lib` if it exists AND no system OCCT lib dir holds `libTKernel.so` | a test binary's RUNPATH can miss a deps lib it `NEED`s (below) |
+| `workspace-bin` | `reify`, `reify-gui`, via `gui_launch_env_pin` in `scripts/lib_gui_launch.sh` | `/snap/freecad/current/usr/lib` under the same condition | their RUNPATH already covers all three deps, and the deps dir is a conda prefix that is hostile to their non-Rust children |
 
-Both roots can be overridden with `REIFY_NATIVE_LD_SNAP_DIR` and
-`REIFY_NATIVE_LD_DEPS_DIR`. The tests use these to drive the snap branch on
-hosts that have no `/snap/freecad`.
+All three roots can be overridden: `REIFY_NATIVE_LD_SNAP_DIR`,
+`REIFY_NATIVE_LD_DEPS_DIR`, and `REIFY_NATIVE_LD_SYSTEM_OCCT_DIRS`, the
+colon-separated system OCCT lib dirs (default
+`/usr/lib/x86_64-linux-gnu:/usr/lib:/usr/local/lib`, which is
+`native-deps.toml`'s occt `lib_candidates` minus the snap). An empty value
+means the default, for all three. The tests use them to drive the snap branch
+on hosts that have no `/snap/freecad`, and to fake the system dirs on hosts
+that have a system OCCT: an OCCT-less host is faked by pointing
+`REIFY_NATIVE_LD_SYSTEM_OCCT_DIRS` at an empty dir, never by emptying it.
+
+## The snap is a fallback, never an override
+
+Build-time discovery (`reify_build_utils`, the occt row of
+`crates/reify-build-utils/native-deps.toml`) links the first `lib_candidates`
+dir that holds the exact file `libTKernel.so`. The snap dir is the last
+candidate, so on a host with a system OCCT the snap was never the link target.
+`LD_LIBRARY_PATH` outranks RUNPATH (below), so a snap dir put there
+unconditionally swapped a foreign OCCT build in under every binary.
+
+Measured 2026-12-10 by the steward for esc-8638-1 (task 8638) on the `laptop`
+verify runner. The snap `freecad 1.1-g4fd3bf32 rev 2904` ships OCCT 7.8.0
+(`libTK*.so.7.8 -> .so.7.8.0`); the system OCCT is apt
+`1:7.8.1+dfsg1-3~ubuntu24.04.1`. Under the runner every `libTK*.so.7.8`
+resolved from the snap, and `reify-kernel-occt`'s tessellated-STEP test
+`bounding_box_of_a_triangulation_only_body_is_the_conservative_box` failed
+with `product TessBlock#1 has 0 solid(s)`. The same binary on the same host
+passed 6/6 with `REIFY_NATIVE_LD_SNAP_DIR=/nonexistent`.
+
+Since task 11727 both classes take the snap dir only when no system OCCT lib
+dir holds `libTKernel.so`:
+
+- **Exact sentinel.** Only `libTKernel.so` counts, as at build time. A system
+  dir with the runtime soname but no dev link does not count: such a host
+  links the snap, so the snap must be on the path. (The deps-dir check keeps
+  its `libTKernel.so*` glob: it asks a different question, whether the deps
+  tree is installed.)
+- **A copy of the table, held by a drift guard.** The helper does not read
+  `native-deps.toml`, because the cargo runner sources it for every test
+  process. G12 in Section G of `tests/infra/test_verify_ld_library_path_scope.sh`
+  holds the copy to the table: at the default system dirs, the helper must take
+  a fixture snap exactly when the table's non-snap candidates hold no sentinel
+  on the host running the test. It discriminates only on that host's layout.
+- **Not mirrored:** a build-time `OCCT_LIB_DIR` override. The runtime rule
+  looks only at the system dirs, whatever dir a binary was linked against.
 
 ## Measurements
 
@@ -85,9 +126,8 @@ covered in CLAUDE.md → "Native deps".
   `LD_LIBRARY_PATH` mutation of a GUI launch: the `workspace-bin` dirs first,
   then the tbb pin. It is used by `scripts/run-gui.sh`,
   `scripts/run-gui-dev.sh` and `gui/test/visual/lib_e2e_smoke.sh`.
-- `scripts/verify.sh` `apply_env` keeps its own copy of the `cargo-target`
-  dirs (its two `_PLAN_LD_LIBRARY_PATH` lines). S18's Python rewrite will
-  replace that copy with the class.
+- `scripts/reify_verify/environment.py` takes the plan's loader path from the
+  `cargo-target` class (`LOADER_DIRS`).
 - Section I of `tests/infra/test_verify_ld_library_path_scope.sh` is a
   ratchet that keeps any other hand-rolled prepend out.
 

@@ -2,8 +2,8 @@
 //!
 //! This module provides the building blocks the kinematic snapshot evaluator
 //! (future task 2585) and the generic Newton solver in
-//! `reify_constraints::loop_closure` use to drive closed-chain mechanisms to
-//! consistency.  It is the value-side companion to `reify-constraints::loop_closure`.
+//! `crate::loop_closure_solver` use to drive closed-chain mechanisms to
+//! consistency.  It is the value-side companion to `crate::loop_closure_solver`.
 //!
 //! ## γ widening (PRD KCC-γ, 2026-05-27)
 //!
@@ -24,11 +24,6 @@
 //!     6-vector twist suitable for stacking into a Newton residual.
 //!   * [`joint_range_midpoint`] — joint-range midpoint for fresh-snapshot
 //!     start strategy; recurses through `coupling` joints to the parent.
-//!   * [`per_joint_jacobian_local`] — wraps the existing `joint_jacobian`
-//!     builtin to return an analytic per-joint twist column as `[f64; 6]`.
-//!     Returns `None` for joint kinds that lack an analytic form (used as
-//!     the FD-fallback signal once task 4–7's spherical/cylindrical/planar
-//!     joints land).
 //!   * [`chain_jacobian_fd`] — central-difference chain Jacobian, one
 //!     `[f64; 6]` column per free joint index.
 //!
@@ -43,13 +38,10 @@
 //! coupling, fixed); planar, spherical, and cylindrical are deferred to PRD
 //! v0.2 kinematic task 2 (taskmaster #2670 — "FD fallback for multi-DOF
 //! kinds") because their f64-per-joint scalar representation is insufficient.
-//! The analytic per-joint twist column is exposed via [`per_joint_jacobian_local`]
-//! for future adjoint-transport composition; that optimisation is out of scope
-//! for this task and deferred for future consideration.
 //!
 //! See `docs/prds/v0_2/kinematic-constraints.md` §"Loop-closure solver" for the
 //! design rationale and convergence-tolerance defaults (1 µm position, 1 µrad
-//! rotation — surfaced as `NewtonConfig` knobs in `reify_constraints::loop_closure`).
+//! rotation — surfaced as `NewtonConfig` knobs in `crate::loop_closure_solver`).
 
 use reify_core::Diagnostic;
 use reify_ir::Value;
@@ -253,34 +245,12 @@ fn range_midpoint(
     Some((lo_si + up_si) / 2.0)
 }
 
-/// Return the analytic per-joint twist column expressed in the joint's own
-/// input frame, as `[ω_x, ω_y, ω_z, v_x, v_y, v_z]`.
-///
-/// Wraps the existing `joint_jacobian` builtin (analytic for prismatic /
-/// revolute / coupling) and converts the resulting `Map { angular, linear }`
-/// to the canonical `[f64; 6]` layout.  Returns `None` for joint kinds the
-/// builtin can't analyse (the FD chain assembly in
-/// [`chain_jacobian_fd`] is the fallback for those — it perturbs the chain
-/// without consulting this accessor).
-///
-/// **Note**: this is the per-joint analytic column.  Chain-level Jacobians
-/// for the v0.2 task 2 MVP are computed via finite difference in
-/// [`chain_jacobian_fd`]; a future optimisation can compose these per-joint
-/// columns via SE(3) adjoint transport.
-pub fn per_joint_jacobian_local(joint: &Value) -> Option<[f64; 6]> {
-    let result = eval_builtin("joint_jacobian", std::slice::from_ref(joint));
-    if result.is_undef() {
-        return None;
-    }
-    twist_map_to_array(&result)
-}
-
 /// Compute the chain Jacobian by finite difference: one twist column per
 /// per-DOF storage component of every free joint.
 ///
 /// For each `i ∈ free_indices`, the joint at `values[i]` contributes
 /// `JointValue::as_f64_slice().len()` columns (1 for Scalar, 2 for Cyl, 3 for
-/// Planar, 4 for Sphere — equal to `JointKind::flat_len()`).  Each column
+/// Planar, 4 for Sphere — equal to `JointKind::storage_width()`).  Each column
 /// perturbs one storage f64 by `±eps`, evaluates `chain_transform` at both
 /// perturbed values, and computes
 /// `transform_log(transform_inverse(T_minus) ⋅ T_plus) / (2*eps)` to recover
@@ -294,7 +264,7 @@ pub fn per_joint_jacobian_local(joint: &Value) -> Option<[f64; 6]> {
 /// `chain.len() != values.len()`, or any `chain_transform` along the way
 /// produces `None`.
 ///
-/// Sphere slots contribute 4 raw-storage columns (matching `flat_len = 4`).
+/// Sphere slots contribute 4 raw-storage columns (matching `storage_width = 4`).
 /// This is the shipped, PRD-ratified contract (§5.3) — no switch to 3
 /// body-frame angular tangent columns is pending.  The redundant fourth
 /// column reflects the off-manifold direction in unit-quaternion storage;
@@ -495,7 +465,7 @@ pub type LoopClosureSolverInputs = (
 /// Translates a `loop_closure` Map record (the kind appended to a Mechanism
 /// Map's `loop_closures` list by the v0.2 builder) plus the user's
 /// `bindings: &[Value]` slice into the five vectors the closed-chain Newton
-/// solver in `reify_constraints::loop_closure::solve_loop_closure_with_diagnostics`
+/// solver in `crate::loop_closure_solver::solve_loop_closure_with_diagnostics`
 /// consumes:
 ///
 ///   * `chain_a`         — the joints in `path_a` with the leading world
@@ -590,7 +560,7 @@ pub fn extract_loop_closure_chains(
     // `append_body` produces: it means a hand-built chain_a carrying such a
     // link would still resolve.
     //
-    // Free-variable membership is `is_driving_kind`, so `fixed` and
+    // Free-variable membership is `JointKind::is_driving`, so `fixed` and
     // `coupling` never get a free variable.  A coupling's slot carries its
     // parent's value; when that parent is free, the solver keeps chain_b's
     // coupled slots in step with it (`propagate_to_couplings`).  chain_a is
@@ -620,7 +590,7 @@ pub fn extract_loop_closure_chains(
             // KIND, not by the resolved value: a genuinely free prismatic
             // whose range midpoint happens to be 0.0 must stay free, so
             // matching on `JointValue::Scalar(0.0)` would be wrong.
-            if joint_kind(joint).is_some_and(is_driving_kind) {
+            if joint_kind(joint).is_some_and(JointKind::is_driving) {
                 free_b.push(i);
             }
         }
@@ -655,33 +625,15 @@ pub(crate) fn joint_kind(joint: &Value) -> Option<JointKind> {
     }
 }
 
-/// Whether a joint of `kind` has a motion variable of its own, and so may be a
-/// loop-closure free variable: a `coupling` takes its parent's motion and a
-/// `fixed` link has none.
-///
-/// The typed twin of `joints::is_driving_joint`, which gates `bind` / `dim` /
-/// `sweep`. It is not called from here because `joints` sits in a module cycle
-/// this module stays out of (`scripts/assert-module-scc.py`);
-/// `is_driving_kind_agrees_with_is_driving_joint` pins the two together.
-pub(crate) fn is_driving_kind(kind: JointKind) -> bool {
-    match kind {
-        JointKind::Prismatic
-        | JointKind::Revolute
-        | JointKind::Cylindrical
-        | JointKind::Planar
-        | JointKind::Spherical => true,
-        JointKind::Coupling | JointKind::Fixed => false,
-    }
-}
-
 /// Strip the leading world sentinel from a path (`[world, j_1, ..., j_k]` →
 /// `[j_1, ..., j_k]`).  Returns None if the path is shorter than 2 elements
 /// (the stripped tail would terminate before the closing joint) or if the
 /// first element is not a `kind = "world"` Map.
 ///
-/// Mirrors `reify_constraints::loop_closure::strip_world_sentinel` (which
-/// is private to that module); duplicated here so the stdlib helper is
-/// self-contained without crossing the constraints crate boundary.
+/// Mirrors `crate::loop_closure_solver::strip_world_sentinel` (same body). It
+/// is not called from here because `loop_closure_solver` depends on this
+/// module, so the call would close a module cycle
+/// (`scripts/assert-module-scc.py`).
 fn strip_world_sentinel(path: &[Value]) -> Option<Vec<Value>> {
     if path.len() < 2 {
         return None;
@@ -1387,144 +1339,50 @@ mod tests {
         assert!(super::joint_range_midpoint(&j).is_none());
     }
 
-    // ── per_joint_jacobian_local tests ───────────────────────────────────
+    // ── twist_map_to_array tests ─────────────────────────────────────────
 
-    #[test]
-    fn per_joint_jacobian_local_prismatic_x_unit() {
-        let j = eval_builtin("prismatic", &[axis_x_unit(), length_range_0_to_1m()]);
-        let col = super::per_joint_jacobian_local(&j).expect("col");
-        // [ω; v]: angular zero, linear = unit X
-        assert!(col[0].abs() < 1e-12);
-        assert!(col[1].abs() < 1e-12);
-        assert!(col[2].abs() < 1e-12);
-        assert!((col[3] - 1.0).abs() < 1e-12);
-        assert!(col[4].abs() < 1e-12);
-        assert!(col[5].abs() < 1e-12);
+    fn real_vec3(c: [f64; 3]) -> Value {
+        Value::Vector(c.iter().map(|&x| Value::Real(x)).collect())
+    }
+
+    fn twist_map(fields: &[(&str, Value)]) -> Value {
+        Value::Map(
+            fields
+                .iter()
+                .map(|(k, v)| (Value::String(k.to_string()), v.clone()))
+                .collect(),
+        )
     }
 
     #[test]
-    fn per_joint_jacobian_local_prismatic_unnormalized_axis() {
-        // axis [3, 4, 0] has magnitude 5; normalized → [0.6, 0.8, 0]
-        let axis = reify_test_support::direction_val(3.0, 4.0, 0.0);
-        let j = eval_builtin("prismatic", &[axis, length_range_0_to_1m()]);
-        let col = super::per_joint_jacobian_local(&j).expect("col");
-        assert!(col[0].abs() < 1e-12);
-        assert!(col[1].abs() < 1e-12);
-        assert!(col[2].abs() < 1e-12);
-        assert!((col[3] - 0.6).abs() < 1e-12);
-        assert!((col[4] - 0.8).abs() < 1e-12);
-        assert!(col[5].abs() < 1e-12);
-    }
-
-    #[test]
-    fn per_joint_jacobian_local_revolute_z() {
-        let j = eval_builtin("revolute", &[axis_z_unit(), angle_range_0_to_pi()]);
-        let col = super::per_joint_jacobian_local(&j).expect("col");
-        // angular = unit Z, linear zero
-        assert!(col[0].abs() < 1e-12);
-        assert!(col[1].abs() < 1e-12);
-        assert!((col[2] - 1.0).abs() < 1e-12);
-        assert!(col[3].abs() < 1e-12);
-        assert!(col[4].abs() < 1e-12);
-        assert!(col[5].abs() < 1e-12);
-    }
-
-    #[test]
-    fn per_joint_jacobian_local_coupling_revolute_ratio_2() {
-        let parent = eval_builtin("revolute", &[axis_z_unit(), angle_range_0_to_pi()]);
-        let coupling = eval_builtin("couple", &[parent, Value::Real(2.0)]);
-        let col = super::per_joint_jacobian_local(&coupling).expect("col");
-        // ratio * parent_jac = ratio * [0,0,1, 0,0,0] = [0,0,2, 0,0,0]
-        assert!(col[0].abs() < 1e-12);
-        assert!(col[1].abs() < 1e-12);
-        assert!((col[2] - 2.0).abs() < 1e-12);
-        assert!(col[3].abs() < 1e-12);
-        assert!(col[4].abs() < 1e-12);
-        assert!(col[5].abs() < 1e-12);
-    }
-
-    #[test]
-    fn per_joint_jacobian_local_unknown_kind_returns_none() {
-        // "cylindrical" is intentionally not in JOINT_KINDS — the v0.2 PRD
-        // tracks it as a future kind (see #2670). Any string not in
-        // `JOINT_KINDS` will exercise the unknown-kind path; "cylindrical"
-        // is preferred over an arbitrary placeholder so the test reads as a
-        // realistic future-kind probe rather than an artificial fixture.
-        let mut m = std::collections::BTreeMap::new();
-        m.insert(
-            Value::String("kind".to_string()),
-            Value::String("cylindrical".to_string()),
+    fn twist_map_to_array_orders_angular_then_linear_and_rejects_malformed() {
+        let well_formed = twist_map(&[
+            ("angular", real_vec3([1.0, 2.0, 3.0])),
+            ("linear", real_vec3([4.0, 5.0, 6.0])),
+        ]);
+        assert_eq!(
+            super::twist_map_to_array(&well_formed),
+            Some([1.0, 2.0, 3.0, 4.0, 5.0, 6.0])
         );
-        let j = Value::Map(m);
-        assert!(super::per_joint_jacobian_local(&j).is_none());
-    }
 
-    #[test]
-    fn per_joint_jacobian_local_missing_axis_returns_none() {
-        let mut m = std::collections::BTreeMap::new();
-        m.insert(
-            Value::String("kind".to_string()),
-            Value::String("prismatic".to_string()),
-        );
-        let j = Value::Map(m);
-        assert!(super::per_joint_jacobian_local(&j).is_none());
-    }
-
-    #[test]
-    fn per_joint_jacobian_local_non_map_returns_none() {
-        assert!(super::per_joint_jacobian_local(&Value::Real(0.5)).is_none());
-    }
-
-    /// The "fixed" arm of `joint_jacobian_value` (joints.rs:336) must return a
-    /// zero-magnitude Map — i.e. `Some([0; 6])` — not `Undef` (which would
-    /// produce `None` here).  This pins the contract so a future change to that
-    /// arm (e.g. returning `Undef`) cannot silently break callers that rely on
-    /// `Some` with a zero twist column.
-    #[test]
-    fn per_joint_jacobian_local_fixed_returns_zero_column() {
-        let col = super::per_joint_jacobian_local(&fixed_joint())
-            .expect("per_joint_jacobian_local must return Some for a fixed joint");
-        for v in col.iter() {
-            assert!(v.abs() < 1e-12, "expected zero entry, got {v}");
+        let rejected = [
+            ("Real", Value::Real(1.0)),
+            ("List of twist Maps", Value::List(vec![well_formed.clone()])),
+            (
+                "Map missing linear",
+                twist_map(&[("angular", real_vec3([1.0, 2.0, 3.0]))]),
+            ),
+            (
+                "non-finite component",
+                twist_map(&[
+                    ("angular", real_vec3([1.0, f64::NAN, 3.0])),
+                    ("linear", real_vec3([4.0, 5.0, 6.0])),
+                ]),
+            ),
+        ];
+        for (label, input) in &rejected {
+            assert_eq!(super::twist_map_to_array(input), None, "{label}");
         }
-    }
-
-    /// Regression pin (KCC-γ step-5): `per_joint_jacobian_local` returns `None`
-    /// for a planar joint because the analytic Jacobian is a `Value::List` of
-    /// three per-DOF columns (joints.rs:785 post-KCC-γ), not a single Map.
-    /// `twist_map_to_array` fails on the List shape, which is the contract that
-    /// triggers FD-fallback chain composition in `chain_jacobian_fd`. Mirrors
-    /// the unwritten cylindrical equivalent — preventing a future change to
-    /// joint_jacobian_value that flattens the multi-column List into a single
-    /// (incorrect) Map without us noticing.
-    #[test]
-    fn per_joint_jacobian_local_planar_returns_none() {
-        let pj = planar_xy_joint();
-        assert!(
-            super::per_joint_jacobian_local(&pj).is_none(),
-            "per_joint_jacobian_local(planar) must return None — the analytic \
-             joint_jacobian for planar is a Value::List of 3 per-DOF columns \
-             (the FD-fallback trigger), not a single Map. If this test fails, \
-             either joints.rs:785 collapsed the multi-column List into a single \
-             Map (incorrect), or per_joint_jacobian_local was widened to \
-             unpack multi-column Lists (which would change the chain Jacobian \
-             contract — see KCC-γ task 3843)."
-        );
-    }
-
-    /// Regression pin (KCC-γ step-7): same as planar above but for spherical.
-    /// The analytic spherical Jacobian is a Value::List of 3 body-basis columns
-    /// (joints.rs:800 post-KCC-γ); per_joint_jacobian_local must return None to
-    /// trigger FD-fallback chain composition.
-    #[test]
-    fn per_joint_jacobian_local_spherical_returns_none() {
-        let sj = spherical_joint();
-        assert!(
-            super::per_joint_jacobian_local(&sj).is_none(),
-            "per_joint_jacobian_local(spherical) must return None — the analytic \
-             joint_jacobian for spherical is a Value::List of 3 body-basis columns \
-             (the FD-fallback trigger), not a single Map. See KCC-γ task 3843."
-        );
     }
 
     // ── chain_jacobian_fd tests ──────────────────────────────────────────
@@ -1548,10 +1406,15 @@ mod tests {
         }
     }
 
+    fn analytic_jacobian_column(joint: &Value) -> [f64; 6] {
+        super::twist_map_to_array(&eval_builtin("joint_jacobian", std::slice::from_ref(joint)))
+            .unwrap_or_else(|| panic!("joint_jacobian has no single twist column for {joint:?}"))
+    }
+
     #[test]
     fn chain_jacobian_fd_single_prismatic_matches_analytic() {
         let chain = vec![prismatic_x()];
-        let analytic = super::per_joint_jacobian_local(&chain[0]).unwrap();
+        let analytic = analytic_jacobian_column(&chain[0]);
         let vals = vec![JointValue::Scalar(0.5)];
         let cols = super::chain_jacobian_fd(&chain, &vals, &[0], 1e-6).expect("cols");
         assert_eq!(cols.len(), 1);
@@ -1561,7 +1424,7 @@ mod tests {
     #[test]
     fn chain_jacobian_fd_single_revolute_matches_analytic() {
         let chain = vec![revolute_z()];
-        let analytic = super::per_joint_jacobian_local(&chain[0]).unwrap();
+        let analytic = analytic_jacobian_column(&chain[0]);
         let vals = vec![JointValue::Scalar(0.0)];
         let cols = super::chain_jacobian_fd(&chain, &vals, &[0], 1e-6).expect("cols");
         assert_eq!(cols.len(), 1);
@@ -1874,8 +1737,8 @@ mod tests {
     }
 
     /// KCC-γ: `chain_jacobian_fd` for a planar-only chain returns 3 columns
-    /// (one per planar storage f64 — flat_len = 3).  This matches the
-    /// Newton-state-width-by-flat_len contract used by `solve_loop_closure`
+    /// (one per planar storage f64 — storage_width = 3).  This matches the
+    /// Newton-state-width-by-storage_width contract used by `solve_loop_closure`
     /// (step-12).  Per-column finiteness is the only structural assertion
     /// here; sign/magnitude pins are deferred to the analytic-J widening
     /// in step-6 (joints.rs:785 planar arm).
@@ -1885,7 +1748,7 @@ mod tests {
         let vals = vec![JointValue::Planar([0.0, 0.0, 0.0])];
         let cols = super::chain_jacobian_fd(&chain, &vals, &[0], 1e-6)
             .expect("chain_jacobian_fd must return Some for a planar-only chain");
-        assert_eq!(cols.len(), 3, "planar slot must produce flat_len=3 columns");
+        assert_eq!(cols.len(), 3, "planar slot must produce storage_width=3 columns");
         for col in &cols {
             for v in col.iter() {
                 assert!(v.is_finite(), "expected finite, got {col:?}");
@@ -2364,7 +2227,7 @@ mod tests {
     /// The loop-closure solve and `bind` / `dim` / `sweep` agree on which
     /// joint kinds drive, kind by kind.
     #[test]
-    fn is_driving_kind_agrees_with_is_driving_joint() {
+    fn joint_kind_is_driving_agrees_with_is_driving_joint() {
         for &tag in crate::joints::JOINT_KINDS {
             let kind = super::JointKind::from_str(tag)
                 .unwrap_or_else(|| panic!("JOINT_KINDS tag {tag:?} has no JointKind"));
@@ -2375,7 +2238,7 @@ mod tests {
             );
             let joint = Value::Map(fields);
             assert_eq!(
-                super::is_driving_kind(kind),
+                kind.is_driving(),
                 crate::joints::is_driving_joint(&joint),
                 "kind {tag:?}"
             );

@@ -11,8 +11,14 @@
 //! other below one. A sub's instance binds no marker, which is why the
 //! two-places run leaves such a root out.
 //!
-//! A guarded cell, a guard cell under an enclosing guard included, reads
-//! its guards before anything else ([`guards::hold`]). A parameter given a
+//! A guarded cell, a guard cell under an enclosing guard included, chooses
+//! its declaration by its guards before anything else, by rule E
+//! ([`declaration_choice::choose`]). A cell whose name has several
+//! declarations binds each one's own default at that declaration's
+//! position ([`crate::declarations::at_position`]), and reads only the
+//! chosen one's: its unit, or, under a false braces guard, its default.
+//! An argument given the name is bound once, shared by every declaration,
+//! and wins over each own default as it does over one. A parameter given a
 //! braces argument under a guard binds no unit: which unit it evaluates is
 //! the guard's to say. It binds the guard's `k`, and reads that guard's
 //! cell: true, it evaluates the argument; false, its own default, which for
@@ -62,9 +68,10 @@ use crate::cause::{Class, Undefined};
 use crate::cell_result::CellResult;
 use crate::core_seam::{self, Answered};
 use crate::decision::Decision;
+use crate::declaration_choice;
 use crate::declarations::{
     ARGUMENT_GUARD, AT_ROOT, AUTOS_AT, AtRoot, DECISION, DEFAULT, GUARDED_ARGUMENT, INSTANCE,
-    MADE_ARGUMENT, UNIT, WRITER, WRITERS_UNKNOWN,
+    MADE_ARGUMENT, Position, UNIT, WRITER, WRITERS_UNKNOWN, at_position,
 };
 use crate::failure::InstanceFailure;
 use crate::guards::{self, GuardReading};
@@ -77,22 +84,16 @@ pub(crate) struct CellKind;
 impl Kind for CellKind {
     type Out = CellResult;
     const ID: KindId = kind_ids::CELL;
-    const VERSION: u32 = 12;
+    const VERSION: u32 = 14;
 
     async fn run(cx: &Cx) -> Produced<CellResult> {
-        if let Err(answered) = guards::hold(cx, Self::ID).await {
-            return answered;
-        }
+        let position = match declaration_choice::choose(cx, Self::ID).await {
+            Ok(position) => position,
+            Err(answered) => return answered,
+        };
         match core_seam::optional::<Unit, _>(cx, &Ref::binding(UNIT)).await {
-            Ok(Some(unit)) => own_unit_evaluated(cx, &unit).await,
-            Ok(None) => {
-                match core_seam::optional::<MadeArgument, _>(cx, &Ref::binding(MADE_ARGUMENT)).await
-                {
-                    Ok(Some(argument)) => core_seam::value(argument.result()),
-                    Ok(None) => without_a_unit(cx).await,
-                    Err(answered) => answered,
-                }
-            }
+            Ok(Some(unit)) => own_unit_evaluated(cx, &unit, Position::Only).await,
+            Ok(None) => without_a_shared_unit(cx, position).await,
             Err(answered) => answered,
         }
     }
@@ -116,11 +117,31 @@ impl Kind for CellKind {
     }
 }
 
+/// The cell with no unit every declaration of its name shares: the own
+/// unit of the declaration at `position`, where it has several; else the
+/// argument it was made with; else without a unit.
+async fn without_a_shared_unit(cx: &Cx, position: Position) -> Produced<CellResult> {
+    if let Position::Of(_) = position {
+        let own = Ref::binding(at_position(UNIT, position));
+        match core_seam::optional::<Unit, _>(cx, &own).await {
+            Ok(Some(unit)) => return own_unit_evaluated(cx, &unit, position).await,
+            Ok(None) => {}
+            Err(answered) => return answered,
+        }
+    }
+    match core_seam::optional::<MadeArgument, _>(cx, &Ref::binding(MADE_ARGUMENT)).await {
+        Ok(Some(argument)) => core_seam::value(argument.result()),
+        Ok(None) => without_a_unit(cx, position).await,
+        Err(answered) => answered,
+    }
+}
+
 /// The cell with no unit and no made argument: under its argument's guard,
-/// given its writer's unknown, or with no value given.
-async fn without_a_unit(cx: &Cx) -> Produced<CellResult> {
+/// falling back to the own default of the declaration at `position`; given
+/// its writer's unknown; or with no value given.
+async fn without_a_unit(cx: &Cx, position: Position) -> Produced<CellResult> {
     match core_seam::optional::<u64, _>(cx, &Ref::binding(ARGUMENT_GUARD)).await {
-        Ok(Some(k)) => under_argument_guard(cx, *k).await,
+        Ok(Some(k)) => under_argument_guard(cx, *k, position).await,
         Ok(None) => match writers_unknown_site(cx).await {
             Ok(Some(site)) => writers_unknown(cx, &site).await,
             Ok(None) => no_value_given(cx).await,
@@ -170,12 +191,12 @@ async fn writers_unknown(cx: &Cx, site: &AutoSite) -> Produced<CellResult> {
 
 /// The cell given an argument under the braces guard `k` of its instance:
 /// the argument where the guard holds, its writer's unknown or a unit, else
-/// its own default.
+/// the own default of the declaration at `position`.
 ///
 /// # Panics
 ///
 /// As [`guards::reading`] says.
-async fn under_argument_guard(cx: &Cx, k: u64) -> Produced<CellResult> {
+async fn under_argument_guard(cx: &Cx, k: u64, position: Position) -> Produced<CellResult> {
     let at = Ref::binding(INSTANCE).step(step_map::braces_guard(k));
     match guards::reading(&at, k, guards::read(cx, &at).await) {
         GuardReading::Holds => match writers_unknown_site(cx).await {
@@ -183,7 +204,7 @@ async fn under_argument_guard(cx: &Cx, k: u64) -> Produced<CellResult> {
             Ok(None) => from_unit(cx, GUARDED_ARGUMENT).await,
             Err(answered) => answered,
         },
-        GuardReading::DoesNotHold => own_default(cx).await,
+        GuardReading::DoesNotHold => own_default(cx, position).await,
         GuardReading::Failed => core_seam::blocked_by(at),
         GuardReading::Undetermined(class) => core_seam::value(CellResult::new(
             Value::Undef,
@@ -193,13 +214,14 @@ async fn under_argument_guard(cx: &Cx, k: u64) -> Produced<CellResult> {
     }
 }
 
-/// The cell given an argument under a guard that is false: its default
-/// unit; else the decision its solve made for it, where it is bound one;
-/// else with no value given.
-async fn own_default(cx: &Cx) -> Produced<CellResult> {
-    match core_seam::optional::<Unit, _>(cx, &Ref::binding(DEFAULT)).await {
-        Ok(Some(unit)) => own_unit_evaluated(cx, &unit).await,
-        Ok(None) => match core_seam::optional::<Decision, _>(cx, &Ref::binding(DECISION)).await {
+/// The cell given an argument under a guard that is false: the default
+/// unit of the declaration at `position`; else the decision its solve made
+/// for it, where it is bound one; else with no value given.
+async fn own_default(cx: &Cx, position: Position) -> Produced<CellResult> {
+    let own = |name: &str| Ref::binding(at_position(name, position));
+    match core_seam::optional::<Unit, _>(cx, &own(DEFAULT)).await {
+        Ok(Some(unit)) => own_unit_evaluated(cx, &unit, position).await,
+        Ok(None) => match core_seam::optional::<Decision, _>(cx, &own(DECISION)).await {
             Ok(Some(decision)) => core_seam::value(decision.cell_result()),
             Ok(None) => no_value_given(cx).await,
             Err(answered) => answered,
@@ -226,10 +248,13 @@ async fn no_value_given(cx: &Cx) -> Produced<CellResult> {
     }
 }
 
-/// The cell evaluated from its own unit `unit`, the constructor `auto`s it
-/// writes named where its binding `AUTOS_AT` says, where it is bound one.
-async fn own_unit_evaluated(cx: &Cx, unit: &Unit) -> Produced<CellResult> {
-    match core_seam::optional::<AutosAt, _>(cx, &Ref::binding(AUTOS_AT)).await {
+/// The cell evaluated from `unit`, of the declaration at `position` of its
+/// name, or shared by every declaration at [`Position::Only`], the
+/// constructor `auto`s it writes named where its binding `AUTOS_AT` at that
+/// position says, where it is bound one.
+async fn own_unit_evaluated(cx: &Cx, unit: &Unit, position: Position) -> Produced<CellResult> {
+    let autos_at = Ref::binding(at_position(AUTOS_AT, position));
+    match core_seam::optional::<AutosAt, _>(cx, &autos_at).await {
         Ok(autos_at) => evaluated(cx, unit, autos_at.as_deref()).await,
         Err(answered) => answered,
     }
@@ -246,6 +271,5 @@ async fn evaluated(cx: &Cx, unit: &Unit, autos_at: Option<&AutosAt>) -> Produced
         Ended::Unsupplied(unbuilt) => {
             core_seam::failed(kind_ids::CELL, &InstanceFailure::NotBuilt(unbuilt))
         }
-        Ended::Failed(failure) => core_seam::failed(kind_ids::CELL, &failure),
     }
 }

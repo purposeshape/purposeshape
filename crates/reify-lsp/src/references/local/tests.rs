@@ -1,7 +1,7 @@
 use super::*;
 use crate::convert::offset_to_position;
 use crate::references::derived_fixture::parse_derived_fixture;
-use crate::test_fixtures::{find_sub, occurrences, span_of};
+use crate::test_fixtures::{PURPOSE_NESTED_MEMBERS, find_sub, occurrences, span_of};
 use reify_core::ModulePath;
 
 /// Whether `span` lies fully within the byte range `[lo, hi)`.
@@ -80,6 +80,34 @@ fn collect_references_basic_single_binding_width() {
         !refset.references.contains(&refset.declaration),
         "include_declaration=false must exclude the declaration token"
     );
+}
+
+#[test]
+fn collect_references_on_a_purpose_nested_member_returns_both_sites() {
+    let source = PURPOSE_NESTED_MEMBERS;
+    let parsed = reify_syntax::parse(
+        source,
+        ModulePath::single("tooling_fe_purpose_nested_members"),
+    );
+    assert!(
+        parsed.errors.is_empty(),
+        "fixture must parse clean, got {:?}",
+        parsed.errors
+    );
+    let decl_at = source.find("param depth").unwrap() + "param ".len();
+    let use_at = source.find("depth * 2").unwrap();
+    let expected_decl = span_of(decl_at, "depth");
+    let expected_refs = vec![expected_decl, span_of(use_at, "depth")];
+
+    for (label, cursor) in [("use", use_at), ("declaration", decl_at)] {
+        let pos = offset_to_position(source, cursor as u32);
+        let refset = collect_references(source, &parsed, pos, true)
+            .unwrap_or_else(|| panic!("cursor on the `depth` {label} inside Probe must resolve"));
+        assert_eq!(refset.name, "depth", "{label}");
+        assert_eq!(refset.kind, RefSymbolKind::Param, "{label}");
+        assert_eq!(refset.declaration, expected_decl, "{label}");
+        assert_eq!(refset.references, expected_refs, "{label}");
+    }
 }
 
 // --- step-5: include_declaration toggle (Boundary row 6) ---

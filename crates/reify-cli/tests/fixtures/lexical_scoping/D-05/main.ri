@@ -1,0 +1,9 @@
+module main
+import lib
+
+structure def Pad : Timed { }
+structure def Entry {
+    sub pad = Pad()
+    let flu = pad.lu
+    let fla = pad.la
+}

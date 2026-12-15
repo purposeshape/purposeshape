@@ -7,11 +7,12 @@ a ${X-d} read keeps an explicit empty value (TEXT_UNSET_ONLY), a
 _resolve_timeout_knob is DURATION. A default computed where the knob is used
 is a DerivedDefault, and an unset knob with one resolves to None.
 
-REIFY_PROC_REAPER_DISABLE and REIFY_REAPER_GRACE_SECS are lib_proc_reaper.sh's,
-and here because the executor reads them too. Not here, because something else
+REIFY_PROC_REAPER_DISABLE and REIFY_REAPER_GRACE_SECS are the executor's own
+teardown knobs (stepproc.spawn, teardown.tear_down). Not here, because something else
 owns them: DF_VERIFY_ROLE (policy.parse_role reads it); the knobs only
-verify.sh's bash libs read (REIFY_TEST_SEMAPHORE_*, REIFY_CLOCK_HEARTBEAT_SECS,
-the reaper's other knobs); and the values verify.sh sets for its children rather than
+verify.sh's bash libs read (REIFY_TEST_SEMAPHORE_*, REIFY_CLOCK_HEARTBEAT_SECS);
+the host-wide reaper's REIFY_REAPER_* knobs, which only `lib_proc_reaper.sh
+reap-orphans` reads, outside verify; and the values verify.sh sets for its children rather than
 reads (REIFY_AMBIENT_LD_LIBRARY_PATH, REIFY_RUN_ALL_TIMING_OUT,
 REIFY_HEAVY_NEXTEST_FILTER, REIFY_VERIFY_EVENT_LOG, which it passes through or
 removes).
@@ -133,8 +134,9 @@ PSI_GATE_POLL = Knob(
     "psi-gate recheck interval in seconds",
 )
 PSI_GATE_PROC_PATH = Knob(
-    "REIFY_PSI_GATE_PROC_PATH", Parser.TEXT, "/proc/pressure/cpu",
-    "psi-gate CPU PSI source (testability knob)",
+    "REIFY_PSI_GATE_PROC_PATH", Parser.TEXT, "@own-slice",
+    "psi-gate CPU PSI source: a pressure file, or @own-slice for the project slice's cpu.pressure "
+    "(the host /proc/pressure/cpu plus one WARNING when the process is under no df-*.slice)",
 )
 PSI_GATE_DISPATCH_FILE = Knob(
     "REIFY_PSI_GATE_DISPATCH_FILE", Parser.TEXT, "/tmp/reify-verify-last-dispatch",
@@ -170,8 +172,9 @@ COMPILE_GATE_POLL = Knob(
     "compile-gate recheck interval in seconds",
 )
 COMPILE_GATE_PROC_PATH = Knob(
-    "REIFY_COMPILE_GATE_PROC_PATH", Parser.TEXT, "/proc/pressure/cpu",
-    "compile-gate CPU PSI source (testability knob)",
+    "REIFY_COMPILE_GATE_PROC_PATH", Parser.TEXT, "@own-slice",
+    "compile-gate CPU PSI source: a pressure file, or @own-slice for the project slice's cpu.pressure "
+    "(the host /proc/pressure/cpu plus one WARNING when the process is under no df-*.slice)",
 )
 COMPILE_GATE_DISABLE = Knob(
     "REIFY_COMPILE_GATE_DISABLE", Parser.TEXT, "",

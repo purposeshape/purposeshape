@@ -10,6 +10,114 @@ ok()    { printf '\033[1;32m[ok]\033[0m    %s\n' "$*"; }
 warn()  { printf '\033[1;33m[warn]\033[0m  %s\n' "$*"; }
 err()   { printf '\033[1;31m[error]\033[0m %s\n' "$*"; }
 
+# ---------- jobserver-unit library (sourceable) ----------
+#
+# reify-jobserver.service's one rendering site, and the pin that decides which
+# checkout its ExecStart names. install_build_services() below calls both;
+# scripts/redeploy-jobserver-unit.sh sources this file for them, and sourcing
+# returns right after this block, before the argv loop and any setup.
+
+# resolve_jobserver_dir <repo_dir>
+#   Echoes the checkout the host-global jobserver units must name. Its warns go
+#   to stderr, so stdout is exactly the chosen directory.
+resolve_jobserver_dir() {
+    local repo_dir="$1" jobserver_dir main_checkout
+    # ---- HOST-GLOBAL ExecStart pinning (task 5888) --------------------------
+    # $HOME/.config/systemd/user is host-global: a unit written there outlives
+    # whatever checkout installed it.  setup-dev.sh is routinely run from a warm-lane worktree
+    # (/home/leo/src/warm-lanes/worktrees/_lane-N), so a ${repo_dir}-derived
+    # ExecStart pins the jobserver units at a path that vanishes the moment
+    # that lane is reclaimed and re-seeded: every subsequent start then fails
+    # with status=203/EXEC, the dual-pool jobserver never comes up, and every
+    # verify silently fails open to a private -j(nproc) — silently, because
+    # nothing Requires= these units.  Host convention is therefore that a
+    # host-global unit names the stable MAIN checkout; see the inline notes on
+    # deploy/systemd/reify-warm-lane{,-gc}.service (#4720) and the identical
+    # fix shape in scripts/setup-agent-cache-redirect.sh's install_boot_unit().
+    #
+    # ONLY the two jobserver ExecStarts (and the chmod that makes exactly those
+    # two executables runnable) are pinned.  sccache.service's ExecStart is
+    # $HOME/.cargo/bin/sccache — already checkout-independent — and every
+    # PER-WORKTREE call site in this script (hooks wiring, the debug port, the
+    # .cargo config, the warm-lane FS, the agent cache redirect) must stay
+    # relative to the INVOKING checkout or running from a lane would provision
+    # the wrong tree.  Do not widen this.
+    jobserver_dir="$repo_dir"
+    main_checkout=""
+    if [ -r "$repo_dir/scripts/lib_main_checkout.sh" ]; then
+        # shellcheck source=scripts/lib_main_checkout.sh
+        . "$repo_dir/scripts/lib_main_checkout.sh" || true
+    fi
+    if declare -F reify_main_checkout >/dev/null 2>&1; then
+        main_checkout="$(reify_main_checkout "$repo_dir" 2>/dev/null || true)"
+    fi
+    # A resolved path is not enough: it must actually HOLD the executables, or
+    # we would pin a unit at a silently dead ExecStart.  Falling back to the
+    # invoking copy (and saying so) keeps a contributor clone with no main
+    # checkout working — same posture as install_boot_unit() in
+    # scripts/setup-agent-cache-redirect.sh.
+    if [ -n "$main_checkout" ] \
+        && [ -x "$main_checkout/scripts/jobserver-balancer.py" ] \
+        && [ -x "$main_checkout/scripts/jobserver-canary.sh" ]; then
+        jobserver_dir="$main_checkout"
+    else
+        # Deliberately NOT gated on `[ "$main_checkout" != "$repo_dir" ]`.  When
+        # the invoking checkout IS the main one but the two scripts are missing
+        # or non-executable there, the units are still about to be pinned at a
+        # tree that cannot run them — the exact 203/EXEC failure this block
+        # exists to prevent — so it must be reported, not silently fallen
+        # through.  This is also the ONE branch whose guard being wrong
+        # re-creates the original defect, so it says so out loud; B6 in
+        # tests/infra/test_host_global_unit_pinning.sh asserts both the pin and
+        # this warn.
+        warn "no executable jobserver scripts at the stable main checkout (${main_checkout:-<unresolved>})" >&2
+        warn "  — pinning the host-global jobserver units at the invoking checkout: $repo_dir" >&2
+    fi
+    printf '%s\n' "$jobserver_dir"
+}
+
+# render_jobserver_unit <jobserver_dir>
+#   Prints reify-jobserver.service with its ExecStart under <jobserver_dir>.
+render_jobserver_unit() {
+    local jobserver_dir="$1"
+    cat <<EOF
+[Unit]
+Description=Dual-pool cargo jobserver custodian (merge + task FIFOs, pressure-reactive load-aware admission) for reify orchestrator
+# PartOf= re-seeds both pools when the orchestrator restarts (a restart SIGKILLs
+# in-flight verify rustc, each permanently losing the FIFO token it held).
+# Inert if orchestrator-reify.service isn't installed.
+PartOf=orchestrator-reify.service
+
+[Service]
+Type=simple
+# Run in reify's project slice (name: dark-factory docs/cgroup-slice-topology.md
+# §Name, df-<fused_memory.project_id>.slice), and read that slice's cpu.pressure
+# rather than the host's (task 7335; the balancer publishes the file it resolved
+# to /tmp/reify-jobserver-held-back.psi-path).
+Slice=df-reify.slice
+Environment=REIFY_JOBSERVER_PSI_PROC_PATH=@own-slice
+# Remove stale FIFOs, owner stamps, and the pressure-reservoir state file so
+# the daemon starts clean (it recreates the FIFOs and stamps and publishes
+# held_back=0 on startup).  Stale held_back must not mask a real token leak
+# on restart (PRD canary §C2); a stale owner stamp must not survive a clean
+# restart either, or verify.sh's liveness probe (task 5146) would trust a
+# leftover pid from the previous incarnation.  The ".owner.tmp" paths catch
+# write_owner_stamp()'s tmp+rename sidecar in case a prior incarnation
+# crashed mid-write (rare, best-effort — see jobserver-balancer.py).
+ExecStartPre=-/bin/rm -f /tmp/reify-jobserver-merge /tmp/reify-jobserver-task /tmp/reify-jobserver-held-back /tmp/reify-jobserver-merge.owner /tmp/reify-jobserver-task.owner /tmp/reify-jobserver-merge.owner.tmp /tmp/reify-jobserver-task.owner.tmp /tmp/reify-jobserver-held-back.psi-path
+ExecStart=${jobserver_dir}/scripts/jobserver-balancer.py
+ExecStopPost=/bin/rm -f /tmp/reify-jobserver-merge /tmp/reify-jobserver-task /tmp/reify-jobserver-held-back /tmp/reify-jobserver-merge.owner /tmp/reify-jobserver-task.owner /tmp/reify-jobserver-merge.owner.tmp /tmp/reify-jobserver-task.owner.tmp /tmp/reify-jobserver-held-back.psi-path
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=default.target
+EOF
+}
+
+# Sourced (by scripts/redeploy-jobserver-unit.sh): stop before the installer.
+if [ "${BASH_SOURCE[0]}" != "$0" ]; then return 0; fi
+
 for arg in "$@"; do
     case "$arg" in
         -h|--help)
@@ -410,62 +518,13 @@ unset _rerere_arm_rc
 install_build_services() {
     local unit_dir="$HOME/.config/systemd/user"
     local sccache_bin="$HOME/.cargo/bin/sccache"
-    local repo_dir size jobserver_dir main_checkout
+    local repo_dir size jobserver_dir
     repo_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
     size="${REIFY_SCCACHE_SIZE:-500G}"
     mkdir -p "$unit_dir"
-
-    # ---- HOST-GLOBAL ExecStart pinning (task 5888) --------------------------
-    # $unit_dir is host-global: a unit written here outlives whatever checkout
-    # installed it.  setup-dev.sh is routinely run from a warm-lane worktree
-    # (/home/leo/src/warm-lanes/worktrees/_lane-N), so a ${repo_dir}-derived
-    # ExecStart pins the jobserver units at a path that vanishes the moment
-    # that lane is reclaimed and re-seeded: every subsequent start then fails
-    # with status=203/EXEC, the dual-pool jobserver never comes up, and every
-    # verify silently fails open to a private -j(nproc) — silently, because
-    # nothing Requires= these units.  Host convention is therefore that a
-    # host-global unit names the stable MAIN checkout; see the inline notes on
-    # deploy/systemd/reify-warm-lane{,-gc}.service (#4720) and the identical
-    # fix shape in scripts/setup-agent-cache-redirect.sh's install_boot_unit().
-    #
-    # ONLY the two jobserver ExecStarts (and the chmod that makes exactly those
-    # two executables runnable) are pinned.  sccache.service's ExecStart is
-    # $HOME/.cargo/bin/sccache — already checkout-independent — and every
-    # PER-WORKTREE call site in this script (hooks wiring, the debug port, the
-    # .cargo config, the warm-lane FS, the agent cache redirect) must stay
-    # relative to the INVOKING checkout or running from a lane would provision
-    # the wrong tree.  Do not widen this.
-    jobserver_dir="$repo_dir"
-    main_checkout=""
-    if [ -r "$repo_dir/scripts/lib_main_checkout.sh" ]; then
-        # shellcheck source=scripts/lib_main_checkout.sh
-        . "$repo_dir/scripts/lib_main_checkout.sh" || true
-    fi
-    if declare -F reify_main_checkout >/dev/null 2>&1; then
-        main_checkout="$(reify_main_checkout "$repo_dir" 2>/dev/null || true)"
-    fi
-    # A resolved path is not enough: it must actually HOLD the executables, or
-    # we would pin a unit at a silently dead ExecStart.  Falling back to the
-    # invoking copy (and saying so) keeps a contributor clone with no main
-    # checkout working — same posture as install_boot_unit() in
-    # scripts/setup-agent-cache-redirect.sh.
-    if [ -n "$main_checkout" ] \
-        && [ -x "$main_checkout/scripts/jobserver-balancer.py" ] \
-        && [ -x "$main_checkout/scripts/jobserver-canary.sh" ]; then
-        jobserver_dir="$main_checkout"
-    else
-        # Deliberately NOT gated on `[ "$main_checkout" != "$repo_dir" ]`.  When
-        # the invoking checkout IS the main one but the two scripts are missing
-        # or non-executable there, the units are still about to be pinned at a
-        # tree that cannot run them — the exact 203/EXEC failure this block
-        # exists to prevent — so it must be reported, not silently fallen
-        # through.  This is also the ONE branch whose guard being wrong
-        # re-creates the original defect, so it says so out loud; B6 in
-        # tests/infra/test_host_global_unit_pinning.sh asserts both the pin and
-        # this warn.
-        warn "no executable jobserver scripts at the stable main checkout (${main_checkout:-<unresolved>})"
-        warn "  — pinning the host-global jobserver units at the invoking checkout: $repo_dir"
-    fi
+    # The jobserver units' ExecStarts name the stable main checkout when it can
+    # run them (task 5888; see resolve_jobserver_dir above).
+    jobserver_dir="$(resolve_jobserver_dir "$repo_dir")"
 
     cat > "$unit_dir/sccache.service" <<EOF
 [Unit]
@@ -500,33 +559,7 @@ RestartSec=2
 WantedBy=default.target
 EOF
 
-    cat > "$unit_dir/reify-jobserver.service" <<EOF
-[Unit]
-Description=Dual-pool cargo jobserver custodian (merge + task FIFOs, pressure-reactive load-aware admission) for reify orchestrator
-# PartOf= re-seeds both pools when the orchestrator restarts (a restart SIGKILLs
-# in-flight verify rustc, each permanently losing the FIFO token it held).
-# Inert if orchestrator-reify.service isn't installed.
-PartOf=orchestrator-reify.service
-
-[Service]
-Type=simple
-# Remove stale FIFOs, owner stamps, and the pressure-reservoir state file so
-# the daemon starts clean (it recreates the FIFOs and stamps and publishes
-# held_back=0 on startup).  Stale held_back must not mask a real token leak
-# on restart (PRD canary §C2); a stale owner stamp must not survive a clean
-# restart either, or verify.sh's liveness probe (task 5146) would trust a
-# leftover pid from the previous incarnation.  The ".owner.tmp" paths catch
-# write_owner_stamp()'s tmp+rename sidecar in case a prior incarnation
-# crashed mid-write (rare, best-effort — see jobserver-balancer.py).
-ExecStartPre=-/bin/rm -f /tmp/reify-jobserver-merge /tmp/reify-jobserver-task /tmp/reify-jobserver-held-back /tmp/reify-jobserver-merge.owner /tmp/reify-jobserver-task.owner /tmp/reify-jobserver-merge.owner.tmp /tmp/reify-jobserver-task.owner.tmp
-ExecStart=${jobserver_dir}/scripts/jobserver-balancer.py
-ExecStopPost=/bin/rm -f /tmp/reify-jobserver-merge /tmp/reify-jobserver-task /tmp/reify-jobserver-held-back /tmp/reify-jobserver-merge.owner /tmp/reify-jobserver-task.owner /tmp/reify-jobserver-merge.owner.tmp /tmp/reify-jobserver-task.owner.tmp
-Restart=on-failure
-RestartSec=2
-
-[Install]
-WantedBy=default.target
-EOF
+    render_jobserver_unit "$jobserver_dir" > "$unit_dir/reify-jobserver.service"
 
     cat > "$unit_dir/reify-jobserver-canary.service" <<EOF
 [Unit]
@@ -554,7 +587,8 @@ EOF
 
     # Same tree the two ExecStarts above name — not necessarily the invoking one.
     # When the main-checkout pin was taken this is a MODE-BIT no-op by
-    # construction (the -x guard above already required both executable there),
+    # construction (resolve_jobserver_dir's -x guard already required both
+    # executable there),
     # so it never silently mutates another worktree.
     #
     # NON-FATAL on purpose.  "No-op" covers the mode bits, NOT chmod(2)'s

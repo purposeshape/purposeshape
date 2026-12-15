@@ -1,0 +1,10 @@
+constraint def Big2 {
+    param v: Length
+    param lo: Length = 10mm
+    v > lo
+}
+
+structure def S {
+    param w : Length = 50mm
+    constraint Big2(v: w)
+}

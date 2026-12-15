@@ -27,7 +27,7 @@ use reify_lsp::server::{NoOpSink, NotificationSink};
 /// `initialize` with `rootUri` (see `lspClient.initialize`) activates the
 /// multi-document workspace view — the open-document set scanned for importers
 /// plus on-disk resolution of imported targets. Without a `rootUri`, the server
-/// has no `workspace_root` and these handlers fall back to single-file behavior
+/// holds no workspace roots and these handlers fall back to single-file behavior
 /// (cross-module symbols remain refused). No per-method dispatch arm is required
 /// for cross-file: the substrate rides entirely on the forwarded `rootUri`.
 ///
@@ -196,10 +196,11 @@ mod tests {
     /// Tauri command seam [`lsp_request_impl`] — the "wire the workspace document
     /// set through lsp_bridge.rs" gate.
     ///
-    /// Proves the multi-document workspace substrate (workspace_root + the open-doc
-    /// set) is held by the in-process LSP and reachable through the bridge: an
-    /// `initialize` carrying `rootUri` activates cross-file resolution, and a
-    /// subsequent `rename`/`references` on an imported symbol spans BOTH files.
+    /// Proves the multi-document workspace substrate (the workspace roots + the
+    /// open-doc set) is held by the in-process LSP and reachable through the
+    /// bridge: an `initialize` carrying `rootUri` activates cross-file
+    /// resolution, and a subsequent `rename`/`references` on an imported symbol
+    /// spans BOTH files.
     /// `lsp_request_impl` forwards `initialize` params verbatim, so no dispatch arm
     /// is needed — this test pins that the result flows through unbroken.
     #[tokio::test]

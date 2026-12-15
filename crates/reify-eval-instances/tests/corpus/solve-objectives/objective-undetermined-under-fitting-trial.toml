@@ -1,0 +1,12 @@
+tests = '''what a solve answers when its objective cannot be evaluated under a fitting candidate's trial, for a cause no unknown can affect.'''
+rule = '''PROPOSED. Specification Part 5 point 4: "Until ruled, the solve answers the failure "not built yet"."'''
+provenance = '''solve catalogue (docs/prds/solve-on-the-core.corpus.md), `objective-undetermined-under-fitting-trial`, from specification Part 5 point 4 ("`minimize t * load` with `load` missing"). Source is the models seat's, on the `Bracket` of Q2. Turned into this file by the solve plan's leaf α (#11834).'''
+needs = ["gap-origins", "objective"]
+answer_basis = '''PROPOSED. The catalogue names no task for the failure, so the row pins its code only.'''
+note = '''Existing entry: none.'''
+candidates_line = { holds = "no-other-reason", text = '''no: other reason (no answer among the three is expected).''' }
+
+[[expect]]
+path = "Bracket.t"
+failure = "not-built-yet"
+as_written = '''PROPOSED failure "not built yet" until the point is ruled (specification Part 5 point 4). Every `t` from 3 mm to 12 mm fits (specification 2.1) and the objective is undefined under every trial; the meaning is open'''

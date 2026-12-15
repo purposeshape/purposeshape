@@ -9,10 +9,12 @@ use tracing::warn;
 use reify_compiler::{CompiledModule, EntityKind, ValueCellKind};
 use reify_eval::cache::NodeId;
 use reify_eval::tolerance_combine::{
-    OutputTarget, conforms_to_output, conforms_to_trait, extract_output_export_spec,
-    unenforced_representation_bound_diagnostic,
+    OutputTarget, extract_output_export_spec, unenforced_representation_bound_diagnostic,
 };
-use reify_eval::{CancellationHandle, CheckResult, ConstraintUpgrade, DefEnv, Engine};
+use reify_eval::{
+    CancellationHandle, CheckResult, ConstraintUpgrade, DefEnv, Engine, StdlibTrait, TraitRegistry,
+    trait_registry,
+};
 use reify_core::{
     ContentHash, ConstraintNodeId, DimensionVector, ModulePath, RealizationNodeId, Severity,
     ValueCellId,
@@ -4670,18 +4672,16 @@ impl EngineSession {
         }
 
         // Built ONCE here rather than per node: `build_template_node` recurses
-        // per sub-component, so merging inside it would re-clone every stdlib
-        // trait def at every node — O(nodes x traits) on a path the GUI hits on
-        // each refresh. Hoisted, the only per-node cost left is the hash map
-        // `conforms_to_trait` builds, which `build_template_node` now skips for
-        // every node that could not carry the flag anyway.
+        // per sub-component, and the registry indexes every trait the
+        // environment binds, so building it per node would cost
+        // O(nodes x traits) on a path the GUI hits on each refresh.
         //
         // The prelude is what carries `Rigid : Physical` (#5558); `Engine::new`
         // seeds it from `stdlib_loader::load_stdlib()`, so every session already
         // has it. Same access `build_gui_state` uses; both this and
         // `self.core.compiled()` are `&`-borrows of `&self`, so no borrow conflict.
         let scope = self.core.engine().env_of(compiled);
-        let trait_defs = bound_traits(scope.env());
+        let traits = trait_registry(&scope.env());
 
         compiled
             .templates
@@ -4691,7 +4691,7 @@ impl EngineSession {
                     t,
                     &t.name,
                     compiled,
-                    &trait_defs,
+                    &traits,
                     Some(self.core.engine()),
                     false,
                 )
@@ -5708,47 +5708,6 @@ fn recheck_indeterminate_constraints(
     upgrades
 }
 
-/// The trait defs a conformance check must be resolved against: every trait the
-/// module's environment binds, one per name, in precedence order.
-///
-/// A newtype rather than a bare `Vec` because the binding is a PRECONDITION,
-/// not a convenience. A user module's `CompiledModule.trait_defs` holds only the
-/// traits that module declares — `structure def X : Rigid` compiles to a module
-/// with an EMPTY `trait_defs`, because `Rigid` and its `Rigid : Physical`
-/// refinement edge live in the stdlib prelude (`stdlib/structural_physical.ri`).
-/// A bare module set passed to a refinement walk therefore type-checks, runs,
-/// and silently degrades the walk to direct-bound matching with no diagnostic.
-/// The field is private and [`bound_traits`] is the only constructor that
-/// fills it, so outside this module the degraded set is not expressible at all
-/// — the recursion tests reach for [`BoundTraits::empty`], and nothing else
-/// can be built by hand.
-pub(crate) struct BoundTraits(Vec<reify_compiler::CompiledTrait>);
-
-impl BoundTraits {
-    /// No trait defs at all — no refinement edges, so a walk over this set
-    /// recognises only DIRECT bounds. Correct exactly where the templates under
-    /// test declare no trait bounds; `#[cfg(test)]` so it can never stand in
-    /// for the bound set on a production path.
-    #[cfg(test)]
-    pub(crate) fn empty() -> Self {
-        Self(Vec::new())
-    }
-
-    fn as_slice(&self) -> &[reify_compiler::CompiledTrait] {
-        &self.0
-    }
-}
-
-/// The traits `env` binds, the set every refinement walk in this file resolves
-/// against.
-///
-/// Mirrors `engine_build.rs::build_outputs_with_result`. Shared by
-/// `collect_display_routing`'s `conforms_to_output` gate and
-/// `get_entity_tree`'s `conforms_to_trait` gate so the two cannot drift.
-fn bound_traits(env: DefEnv<'_>) -> BoundTraits {
-    BoundTraits(env.traits().cloned().collect())
-}
-
 // ── PRD-3 γ: DisplayOutput occurrence walk → display_panes ────────────────────
 
 /// Walk every Output occurrence sub in the compiled module and return one
@@ -5759,7 +5718,8 @@ fn bound_traits(env: DefEnv<'_>) -> BoundTraits {
 ///
 /// 1. `DefEnv::resolve_template` — the sub-component's structure as `env` binds it.
 /// 2. `entity_kind == EntityKind::Occurrence` — discard structure templates.
-/// 3. `conforms_to_output` — only occurrences that conform to the `Output` trait.
+/// 3. `TraitRegistry::conforms` — only occurrences that conform to the stdlib
+///    `Output` trait.
 /// 4. `values.get(ValueCellId::new(template, sub))` + `extract_output_export_spec`
 ///    — discard subs with no hydrated StructureInstance or no export spec.
 ///
@@ -5780,7 +5740,7 @@ fn collect_display_routing(
     env: DefEnv<'_>,
     values: &ValueMap,
 ) -> (Vec<DisplayDirective>, Vec<AppearanceDirective>) {
-    let trait_defs = bound_traits(env);
+    let traits = trait_registry(&env);
 
     let mut directives = Vec::new();
     let mut appearances = Vec::new();
@@ -5798,7 +5758,7 @@ fn collect_display_routing(
             }
 
             // Gate 3: must conform to the Output trait.
-            if !conforms_to_output(&occ_template.trait_bounds, trait_defs.as_slice()) {
+            if !traits.conforms(&occ_template.trait_bounds, StdlibTrait::Output) {
                 continue;
             }
 
@@ -7096,7 +7056,7 @@ pub(crate) fn build_template_node(
     template: &reify_compiler::TopologyTemplate,
     entity_path: &str,
     compiled: &reify_compiler::CompiledModule,
-    trait_defs: &BoundTraits,
+    traits: &TraitRegistry<'_>,
     engine: Option<&Engine>,
     aux_ancestor: bool,
 ) -> EntityTreeNode {
@@ -7108,18 +7068,16 @@ pub(crate) fn build_template_node(
     // two sibling nodes a geometry binding emits (#4954) agree (#5195).
     //
     // CONTRACT (#5558): a member named `geometry`, on a template whose trait
-    // bounds equal-or-transitively-refine `"Physical"` — the trait that
-    // declares `geometry : Solid` (stdlib/structural_physical.ri). So `: Rigid`
-    // and its sibling refinements qualify through the chain, while a lookalike
-    // name such as `PhysicalMock` — matched purely on spelling by the previous
-    // `contains("Physical")` probe — does not. Cycle safety and the empty-set
-    // direct-bound case are `conforms_to_trait`'s own, documented there.
+    // bounds equal-or-transitively-refine the stdlib `Physical` — the trait
+    // that declares `geometry : Solid` (stdlib/structural_physical.ri). So
+    // `: Rigid` and its sibling refinements qualify through the chain, while a
+    // lookalike name such as `PhysicalMock`, or a module-local trait that is
+    // merely named `Physical`, does not (`TraitRegistry::conforms`).
     //
-    // The two cheap necessary conditions gate the walk: `conforms_to_trait`
-    // builds a hash map over the whole merged set (~100 stdlib traits) per
-    // call, and this runs per node on every GUI refresh. Neither guard can
-    // change the result — the flag is only ever read ANDed with a `geometry`
-    // name test, and a template with no bounds conforms to nothing.
+    // The two cheap necessary conditions gate the walk, which runs per node on
+    // every GUI refresh. Neither guard can change the result — the flag is
+    // only ever read ANDed with a `geometry` name test, and a template with no
+    // bounds conforms to nothing.
     //
     // Independent of the consumed-intermediate rule: the terminal `geometry`
     // realization is consumed by nothing, so it renders either way.
@@ -7130,7 +7088,7 @@ pub(crate) fn build_template_node(
             .any(|r| r.name.as_deref() == Some("geometry"));
     let geometry_is_trait_mandated = declares_geometry_member
         && !template.trait_bounds.is_empty()
-        && conforms_to_trait(&template.trait_bounds, trait_defs.as_slice(), "Physical");
+        && traits.conforms(&template.trait_bounds, StdlibTrait::Physical);
 
     // Value cells: param, let, auto
     for cell in &template.value_cells {
@@ -7276,7 +7234,7 @@ pub(crate) fn build_template_node(
             } else {
                 // Thread aux_ancestor: if this sub is aux OR an ancestor was aux,
                 // all descendants inherit default_visible = false.
-                build_template_node(child_template, &sub_path, compiled, trait_defs, engine, aux_ancestor || sub.is_aux).children
+                build_template_node(child_template, &sub_path, compiled, traits, engine, aux_ancestor || sub.is_aux).children
             }
         } else {
             vec![]

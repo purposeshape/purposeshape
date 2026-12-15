@@ -323,8 +323,8 @@ tasks:
         verdict: PASS
         delivered_check:
           kind: grep
-          pattern: "^crates/reify-eval/tests/(warm_state_donation|zv_shaped_ramp_db_reduction|input_shape_tots_compute_node|cross_sub_geometry_e2e)\\.rs$"
-          paths: ["tests/infra/harness-layout-baseline.manifest"]
+          pattern: "^crates/reify-eval/tests/(warm_state_donation|zv_shaped_ramp_db_reduction|input_shape_tots_compute_node|cross_sub_geometry_e2e)\\.rs$|^path = \"tests/(warm_state_donation|zv_shaped_ramp_db_reduction|input_shape_tots_compute_node|cross_sub_geometry_e2e)\\.rs\"$"
+          paths: ["tests/infra/harness-layout-baseline.manifest", "crates/reify-eval/Cargo.toml"]
           expect: present
       - name: "kloc-cap-guard-green"
         binding: "rejection-mechanism — C2 guard green; each harness root under the cap"

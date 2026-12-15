@@ -3,7 +3,8 @@
 // Provides the configuration and result types consumed/produced by the v0.3
 // linear-isotropic FEA solver:
 //   - `ElementOrder`    — enum selecting first- vs second-order tetrahedral elements
-//   - `ElasticOptions`  — solver-input knobs (mesh size, iteration cap, tolerance, threads)
+//   - `ElasticOptions`  — solver-input knobs (iteration cap, tolerance, threads, shell
+//                         routing, adaptive refinement)
 //   - `ElasticResult`   — solver-output container (displacement, stress, max von Mises,
 //                         convergence flag, iteration count)
 //
@@ -135,11 +136,12 @@ enum ConvergenceStatus {
 // descriptor — the future driver of goal-oriented (rather than global energy-
 // norm) a-posteriori error estimation. In v0.4 it is a STUB: an EMPTY enum with
 // no variants, surfaced only as the optional
-// `ElasticOptions.target_quantity_of_interest : Option<QoIDescriptor>` hook,
-// which the v0.4 solver ACCEPTS BUT IGNORES. Declaring the (empty) type now is
-// cheap future-proofing: when DWR lands in v0.5+ its first variants are added
-// here and the existing `target_quantity_of_interest` plumbing becomes the DWR
-// driver without breaking any v0.4 call site.
+// `ElasticOptions.target_quantity_of_interest : Option<QoIDescriptor>` hook.
+// With no variants, `none` is the only value that hook can take, and
+// `solve_elastic_static` declares the param but does not yet honor it. Declaring
+// the (empty) type now is cheap future-proofing: when DWR lands in v0.5+ its
+// first variants are added here and the existing `target_quantity_of_interest`
+// plumbing becomes the DWR driver without breaking any v0.4 call site.
 // PRD reference: docs/prds/v0_4/a-posteriori-error-estimation.md
 // (§"DWR future-proofing").
 enum QoIDescriptor {}
@@ -147,45 +149,64 @@ enum QoIDescriptor {}
 // ── ElasticOptions ───────────────────────────────────────────────────────────
 
 // `ElasticOptions` is the configuration object passed to the FEA solver.
-// All sixteen params have sensible defaults so a bare `ElasticOptions()`
+// Every param has a sensible default so a bare `ElasticOptions()`
 // instantiation compiles and yields the standard solver setup; callers
 // override individual fields at construction (e.g.,
-// `ElasticOptions(element_order: ElementOrder.P2, max_iter: 5000)`).
+// `ElasticOptions(cg_tolerance: 0.00000001, max_iter: 50000)`).
+//
+// A param marked DECLARED BUT NOT YET HONORED below is refused by
+// `solve_elastic_static` when set to anything but its declared default: the
+// solve fails with E_PARAM_NOT_HONORED naming the param and the task that owns
+// honoring it. Spelled at its default, such a param is silent. The declaration
+// `ELASTIC_STATIC_HONORED_SET` in
+// crates/reify-eval/src/compute_targets/stdlib_inputs/elastic_options.rs is the
+// one statement of which params the solve honors and who owns the rest.
 //
 // Param semantics:
-//   element_order          — P1 (linear) vs P2 (quadratic) tetrahedral elements.
-//                            See `ElementOrder` enum doc for the trade-off.
-//                            P2 hex/wedge substitution: when `element_order =
-//                            P2` is set and a body qualifies for hex/wedge
-//                            promotion (the sweep classifier returns `Some(_)`
-//                            and `force_tet = false`), the meshing path
-//                            produces P1 hex/wedge instead of P2 (P2 hex/wedge
-//                            is deferred to v0.4+). The runtime emits a per-
-//                            body info-level diagnostic:
-//                              "Body <label> qualified for hex/wedge meshing;
-//                               P1 hex used despite `element_order = P2`
-//                               (P2 hex deferred). Accuracy for thin geometry
-//                               is comparable to P2 tet."
-//                            Under `force_tet = true` no hex/wedge is produced
-//                            and no diagnostic fires. See `force_tet` below and
-//                            PRD `docs/prds/v0_3/hex-wedge-meshing.md` task
-//                            #10, §"ElasticOptions.element_order = P2
-//                            interaction".
-//   mesh_size              — target characteristic mesh edge length. `none`
-//                            (default) asks the solver to derive an appropriate
-//                            size from the per-purpose tolerancing chain; an
-//                            explicit `some(<L>)` value pins the mesh density
-//                            (use for refinement studies or reproducing a
-//                            specific run).
-//   max_iter               — upper bound on conjugate-gradient iterations.
-//                            Default 1000 covers typical small-to-medium
-//                            problems; the cap exists so a pathologically
-//                            conditioned problem fails loudly rather than
-//                            running forever.
-//   cg_tolerance           — relative residual norm at which CG declares
-//                            convergence. Default `0.000001` (= 1e-6) is a
-//                            standard FEA accuracy target; tighten for
-//                            high-precision work, loosen for exploration.
+//   element_order          — DECLARED BUT NOT YET HONORED by
+//                            `solve_elastic_static`, which always assembles P1.
+//                            Intended as P1 (linear) vs P2 (quadratic)
+//                            tetrahedral elements; see `ElementOrder` enum doc
+//                            for the trade-off. `BucklingOptions` and
+//                            `ModalOptions` declare their own `element_order`,
+//                            which those solvers honor. Intended P2 hex/wedge
+//                            interaction: PRD `docs/prds/v0_3/hex-wedge-
+//                            meshing.md` task #10, §"ElasticOptions.element_order
+//                            = P2 interaction".
+//   mesh_size              — DECLARED BUT NOT YET HONORED by
+//                            `solve_elastic_static`. Intended as the target
+//                            characteristic mesh edge length: `none` (default)
+//                            asks the solver to derive an appropriate size from
+//                            the per-purpose tolerancing chain; an explicit
+//                            `some(<L>)` value would pin the mesh density (for
+//                            refinement studies or reproducing a specific run).
+//   max_iter               — the conjugate-gradient iteration cap, on every
+//                            elastic_static route (tet and shell). Exhausting
+//                            it FAILS the solve with E_FEA_CG_CAP_EXHAUSTED:
+//                            the unconverged iterate is never returned as a
+//                            result. Default 20000, from the measured
+//                            Jacobi-PCG needs at cg_tolerance 1e-6:
+//                              1000×100×100 mm cantilever, 2,562 DOFs: 718;
+//                              its 120×2×12 uniform refinement,
+//                                14,157 DOFs: 1,506;
+//                              800×500×12 mm plate, 5,082 DOFs: 6,188;
+//                              1000×1000×10 mm thin plate, 5,082 DOFs: 10,640;
+//                              realized plate-with-hole, 91k–229k DOFs:
+//                                4,330–8,319.
+//                            20000 is ≥1.9× the worst of these; a cap of 1000
+//                            or 2000 fails the thin plates. The cap is fixed
+//                            rather than scaled with the DOF count: the two
+//                            5,082-DOF plates need 6,188 and 10,640 because
+//                            element aspect ratio, not DOF count, drives the
+//                            iteration count, so a sqrt(DOF) rule fitted to
+//                            the realized meshes fails the thin plates. A cap
+//                            costs nothing on a converging solve; it bounds
+//                            only the time to failure.
+//   cg_tolerance           — the relative recurrence-residual stop: CG
+//                            converges when ‖r‖/‖f‖ < cg_tolerance. Default
+//                            `0.000001` (= 1e-6) is a standard FEA accuracy
+//                            target; tighten for high-precision work, loosen
+//                            for exploration. Honoured on every route.
 //   threads                — number of solver worker threads. `none` (default)
 //                            lets the solver pick (typically num-cpus or a
 //                            tiny-problem single-thread fallback); `some(n)`
@@ -222,19 +243,24 @@ enum QoIDescriptor {}
 //                            3-D solid formulation for all bodies; `On`
 //                            forces shell formulation for all bodies.
 //                            See `ShellForce` enum doc.
-//   force_tet              — when `true`, disables hex/wedge promotion entirely
-//                            and forces a pure tetrahedral mesh. Default `false`
-//                            (promotion is automatic when detection succeeds).
-//                            Useful for debugging or A/B accuracy studies at
-//                            equal DOF count. PRD `docs/prds/v0_3/hex-wedge-
-//                            meshing.md` task #9, §"Two opposing escape hatches".
-//                            Mutual exclusion: `!(force_tet && require_hex_wedge)`
-//                            is enforced by a structure-level constraint.
-//   require_hex_wedge      — when `true`, upgrades any tet fall-back to a hard
-//                            error ("tell me if my geometry doesn't qualify").
-//                            Default `false` (fall-back to tets is silent).
-//                            Designed for thin-body performance-tuning workflows
-//                            where the caller needs confirmation that hex/wedge
+//   force_tet              — DECLARED BUT NOT YET HONORED by
+//                            `solve_elastic_static`, which meshes tetrahedra
+//                            only. Intended as: when `true`, disables hex/wedge
+//                            promotion entirely and forces a pure tetrahedral
+//                            mesh; default `false` (promotion automatic when
+//                            detection succeeds). For debugging or A/B accuracy
+//                            studies at equal DOF count. PRD `docs/prds/v0_3/
+//                            hex-wedge-meshing.md` task #9, §"Two opposing
+//                            escape hatches". Mutual exclusion:
+//                            `!(force_tet && require_hex_wedge)` is enforced by
+//                            a structure-level constraint.
+//   require_hex_wedge      — DECLARED BUT NOT YET HONORED by
+//                            `solve_elastic_static`, which meshes tetrahedra
+//                            only. Intended as: when `true`, upgrades any tet
+//                            fall-back to a hard error ("tell me if my geometry
+//                            doesn't qualify"); default `false` (fall-back to
+//                            tets is silent). For thin-body performance-tuning
+//                            workflows that need confirmation that hex/wedge
 //                            elements were actually generated. PRD `docs/prds/
 //                            v0_3/hex-wedge-meshing.md` task #9, §"Two opposing
 //                            escape hatches". Mutual exclusion: same constraint
@@ -280,20 +306,20 @@ enum QoIDescriptor {}
 //                            number-literal grammar is `\d+(\.\d+)?`, so the
 //                            PRD's `5_000_000` must be `5000000` here. PRD
 //                            §Budget knobs.
-//   target_quantity_of_interest — optional dual-weighted-residual (DWR)
-//                            quantity-of-interest descriptor for future
-//                            goal-oriented (rather than global energy-norm)
-//                            error estimation. `none` (default) selects the
-//                            global energy-norm estimator. In v0.4 this is a
-//                            future-proofing hook only: `QoIDescriptor` is an
-//                            empty stub enum and any value is ACCEPTED BUT
-//                            IGNORED; DWR lands in v0.5+. See the
-//                            `QoIDescriptor` enum doc above and PRD
-//                            §"DWR future-proofing".
+//   target_quantity_of_interest — DECLARED BUT NOT YET HONORED by
+//                            `solve_elastic_static`. Intended as the optional
+//                            dual-weighted-residual (DWR) quantity-of-interest
+//                            descriptor for goal-oriented (rather than global
+//                            energy-norm) error estimation. `none` (default)
+//                            selects the global energy-norm estimator.
+//                            `QoIDescriptor` is an empty stub enum, so `none` is
+//                            the only value it can take today; DWR lands in
+//                            v0.5+. See the `QoIDescriptor` enum doc above and
+//                            PRD §"DWR future-proofing".
 structure def ElasticOptions {
     param element_order : ElementOrder = ElementOrder.P1
     param mesh_size : Option<Length> = none
-    param max_iter : Int = 1000
+    param max_iter : Int = 20000
     param cg_tolerance : Real = 0.000001 // dimensionless
     param threads : Option<Int> = none
     param shell_threshold : Real = 0.2 // dimensionless
@@ -499,14 +525,14 @@ structure def ElasticOptions {
 //                     Convenience scalar for safety-factor / yield-margin
 //                     comparisons; equivalent to
 //                     `field_max(von_mises(stress))`. Pressure-typed (Pa).
-//   converged       — true iff the CG solver hit the residual tolerance
-//                     before exhausting `max_iter`. Downstream consumers
-//                     should refuse to trust `displacement`/`stress` when
-//                     `converged == false`.
-//   iterations      — actual CG iteration count. Useful for diagnostics
-//                     ("solver hit the cap" vs "solver converged in 12
-//                     iters") and for tightening / relaxing `cg_tolerance`
-//                     on subsequent runs.
+//   converged       — true on every returned result: a solve whose CG
+//                     exhausts `ElasticOptions.max_iter` before reaching
+//                     `cg_tolerance` fails with E_FEA_CG_CAP_EXHAUSTED rather
+//                     than return an unconverged iterate.
+//   iterations      — the reported solve's CG iteration count, at most
+//                     `ElasticOptions.max_iter`. Useful for sizing `max_iter`
+//                     and for tightening / relaxing `cg_tolerance` on
+//                     subsequent runs.
 //   warm_started    — solve telemetry: true iff the CG solve started from
 //                     the donated prior warm state (the warm-start heuristic
 //                     accepted it). False for a cold solve, the shell route,
@@ -650,9 +676,10 @@ structure def ElasticResult {
     // explicit in production code rather than relying solely on test coverage
     // (task 2544 convention).
     //
-    // Cross-structure invariant `iterations <= ElasticOptions.max_iter` is enforced
-    // by the runtime FEA solver — Reify constraints can only reference cells in the
-    // same `structure def` scope.
+    // Cross-structure invariant `iterations <= ElasticOptions.max_iter`: the
+    // runtime FEA solver enforces it (a solve that would exceed the cap fails
+    // with E_FEA_CG_CAP_EXHAUSTED) — Reify constraints can only reference cells in
+    // the same `structure def` scope.
     constraint iterations >= 0
     // `max_von_mises` is the peak von-Mises equivalent stress — a Frobenius norm
     // of the deviatoric stress tensor, hence a magnitude. Negative values are

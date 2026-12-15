@@ -253,9 +253,11 @@ fn pin_pin_euler_column_within_ten_percent() {
         eigen_max_iters: 100,
         cg_tolerance: 1e-10,
         cg_max_iter: 10_000,
+        sigma: 0.0,
     };
 
-    let result = solve_buckling_kernel(&nodes, &tets, &material, &bcs, &f, &[], opts);
+    let result = solve_buckling_kernel(&nodes, &tets, &material, &bcs, &f, &[], opts)
+        .expect("sigma = 0 on a supported column: K is SPD and sigma sits on no eigenvalue");
 
     assert!(result.converged, "eigensolve must converge for pin-pin column");
     assert!(!result.modes.is_empty(), "must return at least 1 mode");
@@ -341,9 +343,11 @@ fn fixed_free_euler_column_within_eleven_percent() {
         eigen_max_iters: 100,
         cg_tolerance: 1e-10,
         cg_max_iter: 10_000,
+        sigma: 0.0,
     };
 
-    let result = solve_buckling_kernel(&nodes, &tets, &material, &bcs, &f, &[], opts);
+    let result = solve_buckling_kernel(&nodes, &tets, &material, &bcs, &f, &[], opts)
+        .expect("sigma = 0 on a supported column: K is SPD and sigma sits on no eigenvalue");
 
     assert!(result.converged, "eigensolve must converge for fixed-free column");
     assert!(!result.modes.is_empty(), "must return at least 1 mode");
@@ -454,9 +458,11 @@ fn fixed_pin_euler_column_within_ten_percent() {
         eigen_max_iters: 100,
         cg_tolerance: 1e-10,
         cg_max_iter: 10_000,
+        sigma: 0.0,
     };
 
-    let result = solve_buckling_kernel(&nodes, &tets, &material, &bcs, &f, &[], opts);
+    let result = solve_buckling_kernel(&nodes, &tets, &material, &bcs, &f, &[], opts)
+        .expect("sigma = 0 on a supported column: K is SPD and sigma sits on no eigenvalue");
 
     assert!(result.converged, "eigensolve must converge for fixed-pin column");
     assert!(!result.modes.is_empty(), "must return at least 1 mode");
@@ -600,9 +606,11 @@ fn fixed_guided_euler_column_within_nine_percent() {
         eigen_max_iters: 100,
         cg_tolerance: 1e-10,
         cg_max_iter: 10_000,
+        sigma: 0.0,
     };
 
-    let result = solve_buckling_kernel(&nodes, &tets, &material, &bcs, &f, &mpcs, opts);
+    let result = solve_buckling_kernel(&nodes, &tets, &material, &bcs, &f, &mpcs, opts)
+        .expect("sigma = 0 on a supported column: K is SPD and sigma sits on no eigenvalue");
 
     assert!(result.converged, "eigensolve must converge for fixed-guided column");
     assert!(!result.modes.is_empty(), "must return at least 1 mode");
@@ -762,9 +770,11 @@ fn fixed_guided_euler_column_p2_within_five_percent() {
         eigen_max_iters: 200,
         cg_tolerance: 1e-10,
         cg_max_iter: 20_000,
+        sigma: 0.0,
     };
 
-    let result = solve_buckling_kernel_p2(&nodes_p2, &tets_p2, &material, &bcs, &f, &mpcs, opts);
+    let result = solve_buckling_kernel_p2(&nodes_p2, &tets_p2, &material, &bcs, &f, &mpcs, opts)
+        .expect("sigma = 0 on a supported column: K is SPD and sigma sits on no eigenvalue");
 
     assert!(result.converged, "eigensolve must converge for P2 fixed-guided column");
     assert!(!result.modes.is_empty(), "must return at least 1 mode");

@@ -265,12 +265,6 @@
       "note": "S5 ν moves the FEA core out of the contract and drops this edge"
     },
     {
-      "from": "reify-kernel-occt",
-      "to": "reify-mesh-morph",
-      "task": 8561,
-      "note": "optional; serves one test-only projector impl"
-    },
-    {
       "from": "reify-solver-elastic",
       "to": "reify-kernel-gmsh",
       "task": 8289,

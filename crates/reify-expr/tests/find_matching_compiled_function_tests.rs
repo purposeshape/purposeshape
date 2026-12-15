@@ -945,6 +945,36 @@ fn placeholder_slot_arg_resolves_a_same_head_non_generic_candidate() {
     );
 }
 
+/// Tier 1 (EXACT) treats an R1 placeholder slot as unknown (γ #8015, PRD
+/// generic-enum-type-arg-retention §4 step 5): a concrete
+/// `f(x: Result<Length, String>)` exactly matches a `Result<Length, ?E>` arg,
+/// so it beats a generic `f<T>(x: T)` the head tier would pick. The generic
+/// candidate is declared FIRST, so neither the head tier nor a first-match
+/// fallthrough can select the concrete one by accident. Compile twin:
+/// `exact_tier_placeholder_arg_prefers_concrete_overload_over_generic`.
+#[test]
+fn exact_tier_placeholder_arg_prefers_the_concrete_candidate_over_a_generic_one() {
+    let generic_f = make_generic_fn(
+        "f",
+        &["T"],
+        vec![("x".to_string(), Type::TypeParam("T".to_string()))],
+        b"generic_f",
+    );
+    let fns = vec![generic_f, make_fn("f", res(Type::length(), Type::String))];
+    let args = vec![CompiledExpr::literal(
+        Value::Undef,
+        res(Type::length(), ph("E")),
+    )];
+
+    let selected = find_matching_compiled_function(&fns, "f", &args)
+        .expect("Result<Length, ?E> resolves one of the two candidates");
+    assert!(
+        selected.type_params.is_empty(),
+        "Result<Length, ?E> must select the concrete Result<Length, String> candidate \
+         by exact match, not the generic f<T>(x: T)"
+    );
+}
+
 /// A BARE R1 placeholder arg gets no arg-side admission (PRD C-4 case 3): it
 /// passes tier 3 only where the PARAM side is itself a wildcard — here a
 /// generic candidate's type-param slot — never against a concrete param. So

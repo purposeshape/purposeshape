@@ -1,0 +1,9 @@
+tests = "one name declared twice under guards with the same condition is a compile error, whether the condition is true or false."
+rule = "rule E; readings C11's ruled exception: one name declared twice in the same context is a compile error, and two guards with the same condition are the same context (Leo 2026-12-01, esc-10648-3)."
+provenance = "Leo's ruling, esc-10648-3, 2026-12-01. These are the pairs `c` (two `where yes`) and `d` (two `where no`) that `name-under-overlapping-guards-all-cases` held before the ruling."
+needs = ["compile-error", "guard", "one-name"]
+answer_basis = "stated: the ruling. Same context means two declarations in one guarded block, two under guards with the same condition (the same expression once compiled), or two with no guard. `c` is declared twice under `yes` and `d` twice under `no`: each pair is in one context."
+
+[[expect]]
+compile_error = "`c` is declared twice under the same guards; declare it once, or under guards whose conditions differ"
+code = "OneNameDeclaredTwiceInOneContext"

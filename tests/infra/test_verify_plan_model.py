@@ -54,6 +54,7 @@ from reify_verify import (  # noqa: E402
     diagnostics,
     environment,
     gatepaths,
+    jsondata,
     narrowing,
     nextest,
     policy,
@@ -75,6 +76,7 @@ from reify_verify.nextest import (  # noqa: E402
     PassSpec,
     TestRunner,
 )
+from reify_verify.phase import Phase  # noqa: E402
 from reify_verify.plan import (  # noqa: E402
     CONFIRM_RECORDER,
     ArtifactAssertion,
@@ -83,12 +85,12 @@ from reify_verify.plan import (  # noqa: E402
     Chain,
     ConfirmRecorded,
     Guarded,
+    Launcher,
     Marker,
     NextestFlags,
     NextestRun,
     NodeProject,
     Packages,
-    Phase,
     Plan,
     PlanHeader,
     Refused,
@@ -165,8 +167,50 @@ class TestStepInvariants(unittest.TestCase):
             self.assertIn(part, message)
 
     def test_a_kind_holds_a_command_it_allows(self):
-        step = Step(StepKind.TOOL, Phase.OTHER, Script("scripts/x.sh"), None, None)
+        step = Step(StepKind.TOOL, Phase.PREFLIGHT, Script("scripts/x.sh"), None, None)
         self.assertEqual(render.render_step(step), f"{render.LD_SCRUB}./scripts/x.sh")
+
+    def test_a_cargo_step_refuses_a_phase_that_bears_no_cargo(self):
+        with self.assertRaises(ValueError) as raised:
+            Step(
+                StepKind.CARGO, Phase.PREFLIGHT, Cargo("clippy", Workspace(), (), "45m", ""), None, None
+            )
+        message = str(raised.exception)
+        for part in ("Step", "cargo", "preflight"):
+            self.assertIn(part, message)
+
+    def test_a_cargo_bearing_phase_is_refused_on_any_other_kind(self):
+        with self.assertRaises(ValueError) as raised:
+            Step(StepKind.TOOL, Phase.CLIPPY, Script("scripts/x.sh"), None, None)
+        message = str(raised.exception)
+        for part in ("tool", "clippy"):
+            self.assertIn(part, message)
+
+
+class TestScriptLauncher(unittest.TestCase):
+    """A Script's launcher is one axis: exec it, run it under bash, or run it under an isolated python3."""
+
+    def test_exec_is_the_default(self):
+        self.assertEqual(render.render_command(Script("scripts/x.sh")), "./scripts/x.sh")
+
+    def test_bash(self):
+        self.assertEqual(
+            render.render_command(Script("scripts/x.sh", launcher=Launcher.BASH, wall="5m")),
+            f"{render.KILL_AFTER} 5m bash scripts/x.sh",
+        )
+
+    def test_python(self):
+        script = Script("scripts/x.py", ("check-registration",), launcher=Launcher.PYTHON)
+        self.assertEqual(
+            render.render_command(script), "python3 -I -B scripts/x.py check-registration"
+        )
+
+    def test_the_tagged_json_names_the_launcher(self):
+        script = Script("scripts/x.py", ("check-registration",), launcher=Launcher.PYTHON)
+        step = Step(StepKind.TOOL, Phase.PREFLIGHT, script, None, None)
+        data = jsondata.to_data(step.command, tagged=True)
+        self.assertEqual(data["type"], "Script")
+        self.assertEqual(data["launcher"], "python")
 
 
 class TestRefusedInvariant(unittest.TestCase):
@@ -191,7 +235,7 @@ class TestEmitterGateDeclarations(unittest.TestCase):
         cls.inputs = lint_inputs(base_env(DF_VERIFY_ROLE="merge"))
 
     def emitter(self, declared):
-        step = Step(StepKind.TOOL, Phase.OTHER, Script("scripts/named.sh"), "scripts/named.sh", None)
+        step = Step(StepKind.TOOL, Phase.PREFLIGHT, Script("scripts/named.sh"), "scripts/named.sh", None)
         return build.Emitter("probe emitter", declared, lambda _inputs: (step,))
 
     def test_an_undeclared_gate_path_is_refused(self):
@@ -831,7 +875,7 @@ class TestDeferredFailure(unittest.TestCase):
         for kind, command in ((StepKind.TOOL, Script("scripts/x.sh")), (StepKind.SENTINEL, SemaphoreRelease())):
             with self.subTest(kind=kind.value):
                 with self.assertRaises(ValueError) as raised:
-                    Step(kind, Phase.OTHER, command, None, None, defers_failure=True)
+                    Step(kind, Phase.BOOKKEEPING, command, None, None, defers_failure=True)
                 message = str(raised.exception)
                 self.assertIn("Step", message)
                 self.assertIn(kind.value, message)
@@ -893,7 +937,8 @@ class TestRunnerArm(unittest.TestCase):
 
 
 class TestRolePolicyInvariants(unittest.TestCase):
-    """A recording role runs --no-fail-fast, and may still run the gui-feature pass, which records nothing."""
+    """A recording role runs --no-fail-fast, and may still run the gui-feature pass, which records nothing.
+    A role checks harness dep-info only when its debug pass covers the whole workspace."""
 
     RECORDING_ROLE = policy.ROLE_TABLE[Role.OFFLINE]
 
@@ -904,6 +949,15 @@ class TestRolePolicyInvariants(unittest.TestCase):
             dataclasses.replace(self.RECORDING_ROLE, fail_fast=True)
         message = str(raised.exception)
         for part in ("RolePolicy", "--no-fail-fast", "records=True", "fail_fast=True"):
+            self.assertIn(part, message)
+
+    def test_the_dep_info_check_needs_a_whole_workspace_debug_pass(self):
+        task = policy.ROLE_TABLE[Role.TASK]
+        self.assertFalse(task.force_scope_all, "premise: task does not force --scope all")
+        with self.assertRaises(ValueError) as raised:
+            dataclasses.replace(task, harness_dep_info_check=True)
+        message = str(raised.exception)
+        for part in ("RolePolicy", "harness_dep_info_check=True", "force_scope_all=False"):
             self.assertIn(part, message)
 
     def test_a_recording_role_may_run_the_gui_feature_pass(self):

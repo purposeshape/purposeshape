@@ -1,9 +1,6 @@
 //! Task #5467 (PRD2 α): end-to-end acceptance for let-tracing transitive
 //! constraint↔auto closure.
 //!
-//! Registered from `harness_engine.rs` with an explicit `#[path]` — see the
-//! anti-re-accretion rationale there.
-//!
 //! This is the user-observable LEAF SIGNAL for PRD2 α (§8, B1). The fixture is
 //! read FROM DISK rather than paraphrased inline, so the test is bound to the
 //! PRD's literal artifact: if `tests/prd-gate/fixtures/discrete_let_cont.ri`

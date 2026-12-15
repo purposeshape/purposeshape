@@ -228,7 +228,7 @@ fn compile_against_imports(
         name,
         parsed.errors
     );
-    let mut module = crate::compile_with_prelude_refs(&parsed, imports);
+    let mut module = crate::compile_with_prelude_refs(&parsed, imports, None);
     attach_module_path_diag(&mut module, &parsed, ExpectedPathOrigin::StdlibRegistration);
     module
 }

@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 description = "OpenCASCADE geometry kernel implementation"
 build = "build.rs"
+autotests = false
 
 [dependencies]
 workspace-feature-union.workspace = true
@@ -14,25 +15,9 @@ cxx = "1"
 inventory.workspace = true
 tracing.workspace = true
 tokio = { workspace = true }
-# Optional dep behind the `mesh-morph` feature flag — gates the `OcctProjector`
-# impl of `reify_mesh_morph::Projector` in `src/projector_impl.rs`. Kept
-# optional (default-off) to preserve the adapter→eval dep-direction inversion
-# documented above `[dev-dependencies]` in `crates/reify-kernel-gmsh/Cargo.toml`:
-# adapter crates (occt/gmsh/manifold/fidget/openvdb) deliberately exclude
-# `reify-eval` from normal deps so `reify-eval` can depend on adapter crates
-# without a cycle. `reify-mesh-morph` deps `reify-eval` normally, so a
-# non-optional edge here would transitively pull eval into every consumer of
-# `reify-kernel-occt`. Engine wiring (task ε / 2947) enables this feature on
-# its own dep edge; in-crate integration tests opt in via the self-dev-dep.
-reify-mesh-morph = { workspace = true, optional = true }
 
 [features]
 test-fixtures = []
-# Compile in the `OcctProjector` impl (`src/projector_impl.rs`) of
-# `reify_mesh_morph::Projector`. Default-off; activated by the self-dev-dep
-# below for in-crate integration tests, and by engine wiring on its own dep
-# edge in production.
-mesh-morph = ["dep:reify-mesh-morph"]
 
 [build-dependencies]
 cxx-build = "1"
@@ -58,6 +43,29 @@ reify-eval.workspace = true
 # methods, plus `revolve_synthesis_post_sort_for_test`) in integration tests;
 # see src/lib.rs. The feature also gates the cxx bridge's test-only block
 # (src/ffi.rs) and compiles cpp/occt_fixtures.cpp (build.rs).
-reify-kernel-occt = { path = ".", features = ["test-fixtures", "mesh-morph"] }
+reify-kernel-occt = { path = ".", features = ["test-fixtures"] }
 reify-test-support.workspace = true
 serde_json = { workspace = true }
+# Used by tests/harness_occt/kernel_projector.rs (KernelProjector over OcctKernelHandle).
+reify-mesh-morph.workspace = true
+
+# Test targets are declared, not discovered (autotests = false): docs/contributor/harness-layout-contract.md
+[[test]]
+name = "harness_occt"
+path = "tests/harness_occt/main.rs"
+
+[[test]]
+name = "harness_occt_boolean"
+path = "tests/harness_occt_boolean/main.rs"
+
+[[test]]
+name = "harness_occt_kernel"
+path = "tests/harness_occt_kernel/main.rs"
+
+[[test]]
+name = "harness_occt_measurement"
+path = "tests/harness_occt_measurement/main.rs"
+
+[[test]]
+name = "harness_step_export"
+path = "tests/harness_step_export/main.rs"

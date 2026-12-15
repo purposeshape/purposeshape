@@ -3,6 +3,7 @@
 
 use strum::IntoEnumIterator;
 
+use super::error::{ExportError, KernelFault};
 use super::mesh::{Mesh, compute_facet_normal, mesh_vertex};
 
 /// Export formats for geometry.
@@ -186,6 +187,20 @@ fn triangle_verts(
     let v2 = mesh_vertex(vertices, i2)
         .ok_or_else(|| Error::new(ErrorKind::InvalidData, format!("vertex index {i2} out of bounds")))?;
     Ok((v0, v1, v2))
+}
+
+/// Every mesh artifact must carry at least one triangle. The writers below stay
+/// total, so a kernel runs this before writing, refusing a mesh with none.
+pub fn require_triangles_for_export(mesh: &Mesh, format: ExportFormat) -> Result<(), ExportError> {
+    if mesh.indices.is_empty() {
+        return Err(ExportError::Kernel(KernelFault::ContractViolation {
+            detail: format!(
+                "shape to export tessellated to zero triangles, so the {format:?} file \
+                 would carry no geometry"
+            ),
+        }));
+    }
+    Ok(())
 }
 
 /// Write a mesh to the STL binary format.

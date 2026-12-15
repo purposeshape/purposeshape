@@ -1,8 +1,10 @@
-tests = "an `auto` written as a constructor's argument in a `let` in a sub's braces is a compile error that says to write it in the parent and pass it."
-rule = "PRD section 5.7, table \"What a sub's braces may hold\" (row \"an `auto` as a constructor argument inside any of these\"); decision D13 item 21."
-provenance = "PRD section 12.5: a rejection with no catalogue entry, added by λ (#10653)."
+tests = "an `auto` written as a constructor's argument in a `let` in a sub's braces is a compile error that says to write it in the parent and pass it. Solve catalogue entry `braces-constructor-auto-stays-compile-error`: it is still a compile error, though the reason the instance plan gave for it is gone."
+rule = "PRD section 5.7, table \"What a sub's braces may hold\" (row \"an `auto` as a constructor argument inside any of these\"); decision D13 item 21. Solve catalogue (docs/prds/solve-on-the-core.corpus.md, `braces-constructor-auto-stays-compile-error`): the seven smaller points, third dialog of 2026-12-12: Leo picked \"All seven stand\", with \"(7) `sub p : Plate { let c = Plate(t: auto) }`, an `auto` in a constructor call inside a sub's braces, stays a compile error for now; your ruling that what braces make is the writer's removed its stated reason, and nothing uses it.\""
+provenance = "PRD section 12.5: a rejection with no catalogue entry, added by λ (#10653). Carries the solve catalogue's `braces-constructor-auto-stays-compile-error` (from: addendum F2, \"Under A the made plate is the writer's, so that reason goes; whether the error stays is then a separate choice\"; rulings F2 shown; the seven smaller points, point 7), turned into this file by the solve plan's leaf α (#11834)."
 needs = ["compile-error", "braces"]
-answer_basis = "stated: PRD section 5.7 and D13 item 21. The `auto` is in `Asm`'s text and the `let` would be `Asm.p`'s, so it has no single owner, as in `braces-typed-let-auto-rejected`."
+answer_basis = "RULED: Leo's ruling of 2026-12-12, \"All seven stand\", point (7): the error stays for now. The reason this entry gave before, that the `let` would be `Asm.p`'s so the `auto` has no single owner, is gone: addendum F2 made what braces make the writer's. The error and its code are kept as pinned."
+options_not_picked = "none offered."
+candidates_line = { holds = "no-other-reason", text = "no: other reason (a compile error; nothing is solved)." }
 
 [[expect]]
 compile_error = "`auto` in a `let` in the braces of `p`; write it in `Asm` and pass it"

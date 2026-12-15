@@ -15,6 +15,7 @@ use reify_eval_core::{KindId, Link, Path, StepKey};
 
 use crate::sequences::design::{Bind, Decl, Inputs, Key, ModelPath, ToyKind, Val};
 
+#[derive(Clone)]
 pub struct Family {
     pub name: &'static str,
     /// The inputs of the initial snapshot.
@@ -116,12 +117,14 @@ impl Design {
 }
 
 /// Input changes under a label; a value of none removes the input.
+#[derive(Clone)]
 pub struct Edit {
     pub label: &'static str,
     pub changes: Vec<(Key, Option<Val>)>,
 }
 
 /// Paths under a label; there may be none.
+#[derive(Clone)]
 pub struct Demand {
     pub label: &'static str,
     pub paths: Vec<ModelPath>,
@@ -295,11 +298,13 @@ pub fn shown(path: &ModelPath) -> String {
     root.chain(steps).collect::<Vec<_>>().join("/")
 }
 
-/// A call site as `site[n]`, an iteration index as `each[i]`.
+/// A call site as `site[n]`, an iteration index as `each[i]`, a set's
+/// element as `element[key]`.
 fn link_shown(link: &Link) -> String {
     match link {
         Link::Site(site) => format!("site[{site}]"),
         Link::Iteration(index) => format!("each[{index}]"),
+        Link::Element(key) => format!("element[{key:032x}]"),
     }
 }
 

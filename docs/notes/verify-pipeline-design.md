@@ -1,6 +1,6 @@
 # Verify pipeline — design rationale
 
-This note explains **why** the verify planner behaves as it does. The planner is the `scripts/reify_verify` package, which the two-line `scripts/verify.sh` shim execs through `scripts/verify.py`. Each section states one rule, says why it holds, and points at the Python symbol that implements it. A `Guard:` line names the test that enforces the rule, where one exists.
+This note explains **why** the verify planner behaves as it does. The planner is the `scripts/reify_verify` package, which the `scripts/verify.sh` shim execs through `scripts/verify.py`. Each section states one rule, says why it holds, and points at the Python symbol that implements it. A `Guard:` line names the test that enforces the rule, where one exists.
 
 **Provenance.** These sections home the comment blocks that ζ classified as persistent rationale when it replaced the bash body with the Python planner, in commit 1102de0467 (`task/9112`, "feat: scripts/verify.sh becomes the two-line exec shim (#9112 step-8, S18 ζ)"). The pre-cutover text is readable with `git show 1102de0467^:scripts/verify.sh`. Each rule here was re-derived against the current Python code. Where a bash comment had gone stale, the section describes what the code does now.
 
@@ -135,10 +135,10 @@ Guard: `tests/infra/test_verify_scope.sh` (VS-pos, VS-neg, VS-incl, VS-coverage,
 
 ### The harness-kLOC guard fires on a branch that grows a harness
 
-`tests/infra/test_harness_kloc_cap.sh` has no map row, because its trigger is not one artifact: it is growing a harness in a consolidatable crate (task 5328). Under `--scope branch` it is selected when the merge-base diff adds or modifies a `crates/<c>/tests/harness_*.rs` root or a file under a `harness_*/` module directory, or adds a top-level standalone `crates/<c>/tests/*.rs`. Roots and module files accept A and M: the cap measures the root plus its module directory, and a modified root is the only trace a rename-based consolidation leaves, since the diff filter drops R entries. A standalone file accepts only A, because re-accretion is an add by construction and an edit to a grandfathered file carries no signal. The crate set is read from its one owner, `tests/infra/harness-layout-lib.sh`. Branch scope only: an introducer sees the violation on their own lane in seconds instead of at the merge gate, which stays the wholesale authority, so a miss here costs latency, never coverage.
+`tests/infra/test_harness_kloc_cap.sh` has no map row, because its trigger is not one artifact: it is growing a harness in a consolidatable crate (task 5328). Under `--scope branch` it is selected when the merge-base diff adds or modifies a `crates/<c>/tests/harness_*.rs` root or a file under a `harness_*/` module directory, or adds a top-level standalone `crates/<c>/tests/*.rs`. Roots and module files accept A and M: the guard reads the selector stems against every file under the harness unit directories, and a modified root is the only trace a rename-based consolidation leaves, since the diff filter drops R entries. The cap and membership rules are not this guard's: they are the merge gate's `check-dep-info` step (below). A standalone file accepts only A, because re-accretion is an add by construction and an edit to a grandfathered file carries no signal. The same trigger selects the harness-layout member, `tests/infra/test_harness_layout.sh`. A separate trigger, a changed `crates/<c>/Cargo.toml` of a consolidatable crate under any scope, selects that member alone: the manifest's `[[test]]` entries are the test-target list, and the kLOC guard never reads it. The crate set is read from its one owner, `tests/infra/harness-layout-lib.sh`, for both triggers, so no infra-map row restates it. The test-unit trigger is branch scope only: an introducer sees the violation on their own lane in seconds instead of at the merge gate, which stays the wholesale authority, so a miss here costs latency, never coverage.
 
-Symbol: `scripts/reify_verify/selection.py::_harness_kloc`
-Guard: `tests/infra/test_verify_scope.sh` (B-KLOC, B-KLOC-rename, B-KLOC-merge)
+Symbol: `scripts/reify_verify/selection.py::_harness_layout_triggers`
+Guard: `tests/infra/test_verify_scope.sh` (B-KLOC, B-KLOC-rename, B-KLOC-merge), `tests/infra/test_verify_narrowing_selection.py` (the consolidatable-crate scenarios)
 
 ### The cheap PTODO ratchet runs on the staged hook path
 
@@ -188,6 +188,13 @@ Guard: `tests/infra/test_verify_scope.sh` (CT-1, CT-1-vacuity, CT-EXTLESS, CT-CO
 
 Symbol: `scripts/reify_verify/selection.py::CANONICAL_CONFIG_PATH_LEAF`
 Guard: `tests/infra/test_verify_scope.sh` (CANON-1, CANON-1-vacuity, CANON-CONFIG, CANON-EXTLESS)
+
+### The lock-charter guard fires on a diff that adds a path its allowlist rejects
+
+Under `--scope staged` and `--scope branch`, the paths the diff adds, with rename detection off so a renamed-to path counts as an add and minus those under `.task/` as the scope stage drops them, are read NUL-separated (`-z`, so git quotes no path) and passed to `scripts/lock-charter-guard.sh check` at plan time (task 9061). A rejected path selects `tests/infra/test_lock_charter_guard.sh`, with a warning naming the path and the allowlist. That test's live-corpus sweeps classify every tracked path against the same allowlist, so one add the allowlist lacks reds it for everyone: on 2026-10-15 a `.tsv` added by task 8662 kept `main` red until task 9058 extended the allowlist. Since task 9871 every merge runs the wholesale infra pool, so the live holes were task-verify latency and the staged hook path, which is the only gate for direct commits on `main` and for unattended writers. The guard decides selection and the test decides the verdict, so the allowlist keeps one home; an over-selection (a gitlink) costs one leaf run, never a false red. The guard classifies both vectors, extension (`_EXTS`) and whole basename (`_EXTLESS`), so the extensionless sweep (Cycle 9) shares the trigger. A diff that cannot be read, or a guard exit other than 0 or 1, selects the leaf (fail wide, C5), because nothing stands behind the staged path. That includes a run whose scope stage already failed wide, since such a decision keeps its requested mode and carries no paths. Running the guard makes it a `--print-gates` path, so the infra map carries a row from it back to `tests/infra/test_lock_charter_*.sh`.
+
+Symbol: `scripts/reify_verify/selection.py::_lock_charter`
+Guard: `tests/infra/test_verify_narrowing_selection.py` (TestInfraSelectionMatchesPlanText, TestLockCharterSelectionFollowsTheAllowlist)
 
 ## Narrowing & gui reach
 
@@ -360,12 +367,19 @@ Guard: `tests/infra/test_verify_confirm_failed.sh`
 
 ## Lint/build side & infra emitters
 
-### The harness-layout baseline gate is diff-scoped
+### The harness-layout registration step is diff-scoped and fails closed
 
-Among the early static gates, `scripts/check-harness-baseline-registration.sh --from-git` fails fast, naming the crate and file, when **this diff** adds a standalone `crates/<c>/tests/<f>.rs` to a consolidatable crate without a matching row in `tests/infra/harness-layout-baseline.manifest` (task 5300). The kloc cap's whole-tree scan re-fires on every innocent rebaser once such drift is on `main`, and that caused a thrash. This gate derives the added-file set from the diff, so it fires only on the offending diff and leaves rebasers green. It is cheap (bash and git, no cargo) and fails open on an underivable base. Like every static gate, it is emitted only for a plan that runs the Rust family, so docs-only and frontend-only plans carry none of the static gates (a docs-only plan has no command steps at all).
+Among the early static gates, `python3 -I -B scripts/harness_layout.py check-registration` fails fast, naming the crate, the entry and its file, when **this diff** adds a standalone test target (any `[[test]]` path that is not `tests/harness_*/main.rs`) to a crate with `autotests = false` (task 9403). Membership is by path, so renaming a grandfathered standalone is refused too: the standalone set only shrinks. The step compares each package's standalone set at a base revision with the working tree, so it fires only on the offending diff and leaves rebasers green. The base is `MERGE_HEAD`'s HEAD during a merge, `HEAD^1` on a merge commit, and `merge-base main HEAD` otherwise. A base that cannot be derived is a FAIL (`reason=cannot-derive-diff`), never a silent pass. The tree side is the working tree, not the index, as it is for the cargo steps: under the hook's `--scope staged`, an unstaged `[[test]]` addition reds a commit that does not contain it, and a staged addition reverted in the working tree passes. It is cheap (Cargo.toml files through `tomllib`, and git; no cargo). Like every static gate, it is emitted only for a plan that runs the Rust family, so docs-only and frontend-only plans carry none of the static gates (a docs-only plan has no command steps at all).
 
 Symbol: `scripts/reify_verify/build.py::STATIC_GATES`
-Guard: `tests/infra/test_harness_baseline_registration_gate.sh`
+Guard: `tests/infra/test_harness_layout.sh`
+
+### The harness-layout dep-info step runs right after the debug nextest pass
+
+At the merge and background roles, `python3 -I -B scripts/harness_layout.py check-dep-info` runs immediately after the debug nextest pass, inside the test region, before the release pass (task 9404). It reads each harness unit's rustc dep-info, proves it fresh, and reds a tracked `.rs` under a unit's directory that rustc never read (`undeclared-member`) and a unit over the code-line cap (`exceeds-cap`). The position is the point: dark-factory runs lint concurrently with the test process, so no clippy build precedes the infra pool, and warm-lane seeding leaves seeded dep-info stale; only that pass, a `--workspace` build at the roles that force `--scope all`, has just compiled every test target, so every `.d` the step reads is fresh by construction. The role table carries it as `RolePolicy.harness_dep_info_check`, and the policy refuses that field without `force_scope_all`, since a narrower debug pass would leave the units it skipped stale. It fails closed: a missing or stale dep-info is a FAIL naming the unit, never a skip, and the step runs no build of its own. Holding the test slot for its few seconds is cheap; the step is a TOOL step, run with `close_fds`, so it cannot leak the slot.
+
+Symbol: `scripts/reify_verify/build.py::_dep_info_check`
+Guard: `tests/infra/test_harness_layout.sh`
 
 ### Force a tree-sitter parser rebuild before any cargo step
 

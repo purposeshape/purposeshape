@@ -15,17 +15,22 @@
 //! inert). The entry holds only its own declarations; an import's definitions
 //! stay in its unit, and `program_scope` binds them.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use reify_core::{Diagnostic, ModulePath, Severity, SourceSpan, byte_offset_to_line_col};
+use reify_core::{
+    Diagnostic, DiagnosticCode, DiagnosticLabel, ModulePath, Severity, SourceSpan,
+    byte_offset_to_line_col,
+};
 use reify_ir::ConstraintChecker;
 
-use crate::CompiledModule;
 use crate::cfg::CfgSet;
 use crate::compile_builder::pre_pass::{ExpectedPathOrigin, attach_module_path_diag};
 use crate::module_dag::{
     ModuleDag, ModuleResolver, ModuleSource, entry_module_name, is_std_import_path,
 };
+use crate::module_dir::ModuleDir;
+use crate::{CompiledField, CompiledModule};
 
 /// One module of a program entry's import tier, compiled.
 #[derive(Debug, Clone)]
@@ -149,6 +154,77 @@ impl CompiledProgram {
             .iter()
             .chain(&diagnostics[range.end..])
     }
+
+    /// Every field the program evaluates, pub and private: each import unit's,
+    /// dependencies first, then the entry's, in declaration order within a
+    /// module.
+    pub fn evaluated_fields(&self) -> Vec<&CompiledField> {
+        self.fields_by_module().map(|(_, field)| field).collect()
+    }
+
+    /// [`Self::evaluated_fields`], each with the path of its module. Units with
+    /// no origin (std) come first in tier order, then units with an origin
+    /// (user) in `sources` order, then the entry.
+    fn fields_by_module(&self) -> impl Iterator<Item = (&ModulePath, &CompiledField)> {
+        let source_rank: HashMap<&str, usize> = self
+            .sources
+            .iter()
+            .enumerate()
+            .map(|(rank, source)| (source.module_key.as_str(), rank))
+            .collect();
+        let user_rank = |unit: &CompiledImportUnit| {
+            unit.origin.as_ref().map(|_| {
+                *source_rank
+                    .get(unit.import_path.as_str())
+                    .unwrap_or_else(|| {
+                        panic!(
+                            "CompiledProgram invariant: the user import unit '{}' must have an \
+                             entry in sources",
+                            unit.import_path
+                        )
+                    })
+            })
+        };
+        let mut ranked: Vec<(Option<usize>, &CompiledImportUnit)> = self
+            .imports
+            .iter()
+            .map(|unit| (user_rank(unit), unit))
+            .collect();
+        ranked.sort_by_key(|(rank, _)| *rank);
+        ranked
+            .into_iter()
+            .map(|(_, unit)| &unit.module)
+            .chain(std::iter::once(&self.entry))
+            .flat_map(|module| module.fields.iter().map(move |field| (&module.path, field)))
+    }
+
+    /// One Error per evaluated field whose name an earlier module of the set
+    /// already declares.
+    fn duplicate_field_errors(&self) -> Vec<Diagnostic> {
+        let mut first_module: HashMap<&str, &ModulePath> = HashMap::new();
+        let mut errors = Vec::new();
+        for (module, field) in self.fields_by_module() {
+            let first = *first_module.entry(field.name.as_str()).or_insert(module);
+            if first != module {
+                errors.push(duplicate_field_error(&field.name, first, module));
+            }
+        }
+        errors
+    }
+}
+
+fn duplicate_field_error(name: &str, first: &ModulePath, repeat: &ModulePath) -> Diagnostic {
+    Diagnostic::error(format!(
+        "field '{name}' is declared in both '{first}' and '{repeat}'; a program's fields share \
+         one namespace when it is evaluated, so rename one of them",
+        first = first.to_dotted(),
+        repeat = repeat.to_dotted(),
+    ))
+    .with_code(DiagnosticCode::DuplicateProgramField)
+    .with_label(DiagnosticLabel::new(
+        SourceSpan::prelude(),
+        "duplicate program field",
+    ))
 }
 
 /// Compile the program rooted at `entry_path`, taking the entry's text from
@@ -173,9 +249,10 @@ impl CompiledProgram {
 /// module's diagnostics are never the user's, so none is re-homed;
 /// [`CompiledProgram::rehomed_from`] and
 /// [`CompiledProgram::entry_own_diagnostics`] tell those copies apart from the
-/// entry's own diagnostics. After the copies comes the program's definition
-/// collision report ([`crate::program_scope::collision_warnings`]), which is
-/// entry-own too.
+/// entry's own diagnostics. After the copies come the program's definition
+/// collision report ([`crate::program_scope::collision_warnings`]) and its
+/// field-name clash Errors (see [`CompiledProgram::evaluated_fields`]), which
+/// are entry-own too.
 ///
 /// **Entry/import checker asymmetry.** Only the entry's compile receives
 /// `checker`; import units are compiled with the compile-time stub checker,
@@ -235,8 +312,9 @@ pub fn compile_program_with_parsed_entry(
 /// stdlib, exactly as [`compile_program`] does, and never a user import: with
 /// no file there is no directory to resolve one from
 /// ([`detached_unfollowed_imports`] names those). There is no file location
-/// for a module header to be checked against, so none is. Otherwise the
-/// entry compiles as [`compile_program`] compiles it.
+/// for a module header to be checked against, so none is, and a relative
+/// imported-field path stays as written. Otherwise the entry compiles as
+/// [`compile_program`] compiles it.
 pub fn compile_detached_entry(
     parsed: &reify_ast::ParsedModule,
     cfg: &CfgSet,
@@ -249,7 +327,8 @@ pub fn compile_detached_entry(
 /// against builtins only, with its NS-V2 fix-its and no module-header check.
 ///
 /// It is [`compile_detached_entry`]'s entry, so a [`compile_program`] of the
-/// same import-free entry differs from it only by that header check (I1).
+/// same import-free entry differs from it only by that header check (I1) and
+/// by any relative imported-field path, which only a file anchors.
 pub fn compile_single_file(
     parsed: &reify_ast::ParsedModule,
     cfg: &CfgSet,
@@ -288,6 +367,15 @@ impl EntrySite<'_> {
             Self::Detached => dag.follow_std(import_path),
         }
     }
+
+    /// The directory an entry from this site anchors relative imported-field
+    /// paths to: its file's, and none for a buffer.
+    fn module_dir(self) -> Option<ModuleDir> {
+        match self {
+            Self::File { path, .. } => ModuleDir::of_file(path),
+            Self::Detached => None,
+        }
+    }
 }
 
 /// The one entry compile [`compile_program_with_parsed_entry`] and
@@ -324,7 +412,12 @@ fn compile_entry(
     let visible = dag.visible_imports(&followed);
     let import_refs: Vec<&CompiledModule> =
         visible.iter().filter_map(|path| dag.module(path)).collect();
-    let mut entry = crate::compile_with_prelude_refs_checked(parsed, &import_refs, checker);
+    let mut entry = crate::compile_with_prelude_refs_checked(
+        parsed,
+        &import_refs,
+        checker,
+        site.module_dir().as_ref(),
+    );
     let fixits = crate::import_headers::std_import_fixits(parsed, &entry, &import_refs, cfg);
     entry.diagnostics.extend(fixits);
 
@@ -368,6 +461,8 @@ fn compile_entry(
     let mut program = CompiledProgram::new(entry, imports, sources, rehomed);
     let collisions = crate::program_scope::collision_warnings(&program);
     program.entry.diagnostics.extend(collisions);
+    let duplicate_fields = program.duplicate_field_errors();
+    program.entry.diagnostics.extend(duplicate_fields);
     program
 }
 
@@ -400,12 +495,12 @@ pub fn detached_unfollowed_imports<'p>(
 }
 
 /// The resolver a program compile of the entry file `entry_path` takes: user
-/// imports resolve from the entry's directory. Its stdlib root,
-/// `<dir>/crates/reify-compiler/stdlib`, is never read, because a program
-/// compile resolves `std.*` from the embedded stdlib only.
+/// imports resolve from the entry's directory. Its stdlib root, the dev
+/// fallback under that directory, is never read, because a program compile
+/// resolves `std.*` from the embedded stdlib only.
 pub fn entry_dir_resolver(entry_path: &Path) -> ModuleResolver {
     let dir = entry_path.parent().unwrap_or_else(|| Path::new("."));
-    ModuleResolver::new(dir, dir.join("crates/reify-compiler/stdlib"))
+    ModuleResolver::new(dir, crate::module_dag::dev_stdlib_root(dir))
 }
 
 /// Append each of `diags` that `reported` does not already hold.

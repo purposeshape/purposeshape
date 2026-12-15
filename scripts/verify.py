@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """verify.py — entry point of the Python verify package (scripts/reify_verify).
 
-The gate: scripts/verify.sh is a two-line shim that execs this file (PRD
+The gate: scripts/verify.sh is a shim that execs this file (PRD
 docs/prds/v0_6/verify-structured-plan-and-role-table.md D1; cut over by S18 ζ,
 task 9112).
 

@@ -1,0 +1,39 @@
+tests = '''a part's objective applies to its unknown when the `auto` is moved to the use site and the owner writes no objective, whether the unknown is written `auto` in place or named by a `let` first.'''
+rule = '''`AsmA`: Q5, dialog of 2026-12-09: Leo picked "Yes: 5 mm (Recommended)". The option: "A part's objective follows an unknown moved to the use site, as its constraints do." Shown: "`Plate` with `t` from 3 mm to 9 mm and `minimize t`, used as `sub p : Plate { t = auto }` under `constraint self.p.t >= 5mm`: `t` = 5 mm". The objectives follow-up of 2026-12-09 builds this case meanwhile. `AsmB`: PROPOSED, specification 2.2, "Second", case 2: "PROPOSED, by the rule that a `let` is transparent: the unknown may be written `auto` in place (`sub p : Plate { t = auto }`) or named first (`let u : Length = auto` and `t = u`), with the same answer". Leo's rule of 2026-12-08: "let b = bar; foo(b) is equivalent to foo(bar)".'''
+provenance = '''solve catalogue (docs/prds/solve-on-the-core.corpus.md), `use-site-objective-through-a-let`, from sitting Q5 first model (`AsmA`); specification 2.2, "Second", case 2 (which names this entry); the plan's decision D11 item 5. `AsmB` is the plan session's: `AsmA` with the unknown named by a `let`. This entry was `part-objective-follows-unknown-moved-to-use-site` in the first catalogue seat's version; it takes the name the specification gives it. Turned into this file by the solve plan's leaf α (#11834).'''
+needs = ["measure", "reference", "objective", "real-search"]
+answer_basis = '''RULED (`AsmA`). PROPOSED (`AsmB`).'''
+note = '''Existing entry: related, `unknowns/definition-objective-on-use-site-auto-open` (constructor form, strict bound, no upper bound; pins only compilation; Last part A).'''
+options_not_picked = '''no: 7 mm, the middle of 5 to 9 (sitting Q5). For `AsmB`, the first draft of the specification read case 2 as the `auto` written in place only, under which `Plate`'s objective, reading an unknown it cannot choose, was refused (the first critic round of 2026-12-13 found it).'''
+candidates_line = { holds = "no-real-valued", text = '''no: real-valued (`minimize t` at the bound). Illustrative: `AsmA/auto[p.t]` and `AsmB.u`: 3mm (breaks `>= 5mm`), 5mm, 7mm, 9mm.''' }
+
+[[candidates.unknown]]
+path = "AsmA/auto[p.t]"
+values = ["3mm", "5mm", "7mm", "9mm"]
+
+[[candidates.unknown]]
+path = "AsmB.u"
+values = ["3mm", "5mm", "7mm", "9mm"]
+
+[[expect]]
+path = "AsmA.p.t"
+decision = { word = "decided", value = "5 mm" }
+as_written = '''5 mm (decided); with the searches, within the tolerance the search states'''
+
+[[expect]]
+path = "AsmA/constraint[0]"
+verdict = "satisfied"
+
+[[expect]]
+path = "AsmB.u"
+decision = { word = "decided", value = "5 mm" }
+as_written = '''PROPOSED: 5 mm (decided); with the searches, within the tolerance the search states'''
+
+[[expect]]
+path = "AsmB.p.t"
+value = "5 mm"
+as_written = '''PROPOSED: 5 mm, as `AsmB.u`'''
+
+[[expect]]
+path = "AsmB/constraint[0]"
+verdict = "satisfied"

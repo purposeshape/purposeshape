@@ -10,21 +10,38 @@
 //! of that class, or by a member whose presence is undetermined of that
 //! class; a summary row by a summary whose three counts, summed over its
 //! groups, are the row's.
+//!
+//! A form of docs/prds/solve-on-the-core.md is a mismatch naming the leaf
+//! that compares it (section 12.1 rule 9) until that leaf writes the
+//! comparison: the leaf that builds an answer compares it. Each such form
+//! has its own arm below, answered by `not_compared_yet`; the leaf replaces
+//! its form's arm with the comparison in the change that builds the
+//! answer. The words an entry must need for the form are the loader's
+//! (expectation.rs, `Form::required_words`), and that leaf leaves them be.
 
 use reify_eval_instances::{
     AnswerFailure, Class, HostAnswer, InstanceFailure, Totals, VerdictAnswer,
 };
 
-use crate::expectation::{FailureCode, Form, Presence, UndeterminedClass, Verdict};
+use crate::expectation::{Failure, FailureCode, Form, Presence, UndeterminedClass, Verdict};
+use crate::needs::{Need, Owner};
 use crate::value_match::value_mismatch;
+
+/// Leaf β of docs/prds/solve-on-the-core.md, whose seam answers the failure
+/// "not built yet" at `solves`. It builds no word.
+const SEAM_LEAF: Owner = Owner(11835);
 
 /// How `answer` misses `form`, as text; none where it meets it. An `open`
 /// row is never missed: its answer is not pinned.
 pub fn mismatch(form: &Form, answer: &HostAnswer) -> Option<String> {
+    let not_yet = |leaf: Owner| not_compared_yet(form, answer, leaf);
     let met = match form {
         Form::Presence(Presence::Present) => matches!(answer, HostAnswer::Present),
         Form::Presence(Presence::Absent) => matches!(answer, HostAnswer::Absent),
-        Form::Failure(code) => failure_met(*code, answer),
+        Form::Failure(failure) => match failure_not_compared_by(failure) {
+            Some(leaf) => return not_yet(leaf),
+            None => failure_met(failure.code, answer),
+        },
         Form::Open { .. } => true,
         Form::Value(expected) => match answer {
             HostAnswer::Value(answered) => return value_mismatch(expected, answered),
@@ -59,8 +76,50 @@ pub fn mismatch(form: &Form, answer: &HostAnswer) -> Option<String> {
                 "a {form:?} row is not one answer's to meet: the runner compares it elsewhere"
             ));
         }
+        Form::Decision(decision) if decision.carried_keys().is_empty() => {
+            return not_yet(Need::Reference.owner());
+        }
+        Form::Decision(_) => return not_yet(Need::SolveReport.owner()),
+        Form::Counts(_) | Form::Ties(_) => return not_yet(Need::Counts.owner()),
+        Form::Gap(_) | Form::AffectedBy(_) => return not_yet(Need::GapOrigins.owner()),
+        Form::Groups(_) => return not_yet(Need::Groups.owner()),
+        Form::Measure(_) => return not_yet(Need::Measure.owner()),
+        Form::Report(_) | Form::CountsFailure(_) | Form::Check(_) => {
+            return not_yet(Need::SolveReport.owner());
+        }
+        Form::DiffersFrom(_) | Form::NearPath(_) => return not_yet(Need::CostForms.owner()),
+        Form::NotFailed => return not_yet(Need::Objective.owner()),
+        Form::Duty(_) => return not_yet(Need::ResultInSolve.owner()),
     };
     (!met).then(|| format!("expected {form:?}, answered {answer:?}"))
+}
+
+/// The mismatch of a row whose form `leaf` compares, until it writes the
+/// comparison.
+fn not_compared_yet(form: &Form, answer: &HostAnswer, leaf: Owner) -> Option<String> {
+    Some(format!(
+        "expected {form:?}, answered {answer:?}: leaf {leaf} compares this form, and has not \
+         written its comparison yet"
+    ))
+}
+
+/// The leaf that compares what a failure pins beyond a code compared today,
+/// until it writes that comparison: the first of objective, groups and
+/// solve-report whose part the row pins, else β for a bare
+/// `not-built-yet`. None for a bare code compared today.
+fn failure_not_compared_by(failure: &Failure) -> Option<Owner> {
+    let parts = [
+        (!failure.objectives.is_empty(), Need::Objective),
+        (
+            failure.task.is_some() || failure.kind.is_some(),
+            Need::Groups,
+        ),
+        (failure.blocked_by.is_some(), Need::SolveReport),
+    ];
+    match parts.into_iter().find(|(pinned, _)| *pinned) {
+        Some((_, word)) => Some(word.owner()),
+        None => (failure.code == FailureCode::NotBuiltYet).then_some(SEAM_LEAF),
+    }
 }
 
 fn failure_met(code: FailureCode, answer: &HostAnswer) -> bool {
@@ -81,7 +140,10 @@ fn failure_met(code: FailureCode, answer: &HostAnswer) -> bool {
             failure,
             AnswerFailure::Instance(InstanceFailure::TypeArgumentUnresolved(_))
         ),
-        FailureCode::AmbiguousDeclaration => false,
+        FailureCode::AmbiguousDeclaration => {
+            matches!(failure, AnswerFailure::AmbiguousDeclaration { .. })
+        }
+        FailureCode::NotBuiltYet => false,
     }
 }
 

@@ -546,11 +546,11 @@ fn guarded_block_body_leading_operator_continuation_is_rejected() {
 }
 
 /// `guarded_block` is the only container with TWO brace pairs (the `where`
-/// body and the `else` body), and `members_of` slices between the FIRST `{`
-/// and the LAST `}` — so both bodies' members fall out of one slice, and the
-/// intervening `}`, `else`, `{` are anonymous and filtered away. That is the
-/// subtlest line in `members_of`; this test pins it by putting the join in the
-/// `else` body, which the no-`else` fixtures above never reach.
+/// body and the `else` body), and `member_bodies` yields one body per pair —
+/// so the `else` body is checked as a body of its own, not as a tail of the
+/// `where` body. This test pins that the second body is visited at all by
+/// putting the join in the `else` body, which the no-`else` fixtures above
+/// never reach.
 #[test]
 fn guarded_block_else_body_leading_operator_continuation_is_rejected() {
     let source = concat!(
@@ -619,8 +619,8 @@ fn match_arm_decl_block_rejects_the_join_at_the_grammar_level_already() {
 
 /// `port_body` (grammar.js:1013-1023) holds full `let` members, so REPRO 1
 /// reproduces inside a port body verbatim. Surfaced as MISSING by the
-/// grammar-drift guard in section (g), not by hand — which is the guard doing
-/// exactly the job it was added for.
+/// grammar-drift guard (grammar_contract_tests.rs), not by hand — which is the
+/// guard doing exactly the job it was added for.
 #[test]
 fn port_body_leading_operator_continuation_is_rejected() {
     let source = concat!(
@@ -636,7 +636,8 @@ fn port_body_leading_operator_continuation_is_rejected() {
 
 /// `field_source_sampled` (grammar.js:338-343) repeats `field_config_entry`,
 /// which is `key = <expression>` (grammar.js:364-368). The trailing expression
-/// absorbs the next line exactly as a `let` does. Also surfaced by section (g).
+/// absorbs the next line exactly as a `let` does. Also surfaced by the
+/// grammar-drift guard.
 #[test]
 fn field_source_sampled_body_leading_operator_continuation_is_rejected() {
     let source = concat!(
@@ -652,7 +653,7 @@ fn field_source_sampled_body_leading_operator_continuation_is_rejected() {
 
 /// `field_source_imported` (grammar.js:358-363) has the same body shape as
 /// `field_source_sampled` but is a distinct grammar rule, so it needs its own
-/// container entry and its own pin. Also surfaced by section (g).
+/// container entry and its own pin. Also surfaced by the grammar-drift guard.
 #[test]
 fn field_source_imported_body_leading_operator_continuation_is_rejected() {
     let source = concat!(
@@ -668,8 +669,9 @@ fn field_source_imported_body_leading_operator_continuation_is_rejected() {
 
 /// `derived_body` (grammar.js:1052-1061) is the derived-sub body added by task
 /// #6615, which landed on main AFTER the container list was first written — so
-/// this is section (g)'s tripwire firing on real drift rather than in theory.
-/// The body admits full `let` members, so it carries REPRO 1 verbatim.
+/// this is the grammar-drift guard's tripwire firing on real drift rather than
+/// in theory. The body admits full `let` members, so it carries REPRO 1
+/// verbatim.
 #[test]
 fn derived_body_leading_operator_continuation_is_rejected() {
     let source = concat!(
@@ -684,9 +686,9 @@ fn derived_body_leading_operator_continuation_is_rejected() {
 }
 
 /// `sketch_block` (grammar.js:885-892) is the constrained-2d-sketch α body
-/// (task 5506), which met this guard on its back-merge — section (g)'s
-/// tripwire firing on real drift again. The body admits full `let` members, so
-/// it carries REPRO 1 verbatim.
+/// (task 5506), which met this guard on its back-merge — the grammar-drift
+/// guard's tripwire firing on real drift again. The body admits full `let`
+/// members, so it carries REPRO 1 verbatim.
 #[test]
 fn sketch_block_body_leading_operator_continuation_is_rejected() {
     let source = concat!(
@@ -704,7 +706,7 @@ fn sketch_block_body_leading_operator_continuation_is_rejected() {
 /// (grammar.js:799-802), the same item `relate_block` uses — so it carries the
 /// same join. Worth its own fixture rather than reasoning by analogy: the rule
 /// has a brace-less alternative (`field('result', $._expression)`), and
-/// `members_of` returns nothing for a body with no `{`/`}` children, so this is
+/// `member_bodies` yields no body for a node with no `{` child, so this is
 /// exactly the kind of entry that could sit in `MEMBER_LIST_CONTAINERS` doing
 /// nothing while every other test stayed green.
 #[test]
@@ -823,382 +825,6 @@ fn keyed_member_block_entries_cannot_join_but_the_container_is_live() {
     );
 }
 
-// ── (g) grammar-drift guard ─────────────────────────────────────────────────
-//
-// The container list in `member_continuation.rs` is a hand-written enumeration
-// of grammar rules. Nothing in the grammar points back at it, so a member-list
-// body added to `grammar.js` tomorrow would silently escape the check and
-// reintroduce INV-SF-7 at the new site. This section closes that loop: it reads
-// `grammar.js`, re-derives the member-repeat sites from it, and requires each
-// one to be either covered or deliberately excluded with a stated reason.
-
-/// A member-list body repeat found in `grammar.js`: `(line_number, rule_name)`.
-///
-/// **What counts.** A `repeat(...)` / `repeat1(...)` is a *member-list body*
-/// when its argument
-///
-/// 1. contains at least one grammar-symbol reference (`$.x` / `$._x`), and
-/// 2. contains no string-literal token (`'...'`).
-///
-/// Clause 2 is the discriminator, and it is the INV-SF-7 rule itself in
-/// grammar terms: a repeat that carries a string literal carries a *separator*
-/// or *terminator* token (`repeat(seq(',', $.match_arm))`,
-/// `repeat(seq('+', $.trait_bound_entry))`), so consecutive items can never be
-/// adjacent in the token stream and no join can form. A repeat with no string
-/// literal at all puts items directly against each other — which is exactly the
-/// shape that lets one member's trailing expression swallow the next member's
-/// first token.
-///
-/// The scan runs on [`mask_noncode`]'s output, so comments cannot contribute a
-/// site and no string or regex content can be mistaken for grammar. Only the
-/// `rules: {` block is scanned, so the `commaSeparated` helper above it cannot
-/// be attributed to a rule.
-fn member_list_body_repeats(masked: &str) -> Vec<(usize, String)> {
-    let mut sites = Vec::new();
-    let mut current_rule: Option<String> = None;
-    let mut in_rules_block = false;
-
-    for (line_index, (line_start, line)) in line_spans(masked).into_iter().enumerate() {
-        if !in_rules_block {
-            in_rules_block = line.trim_start() == "rules: {";
-            continue;
-        }
-        if let Some(name) = rule_header(line) {
-            current_rule = Some(name.to_string());
-        }
-
-        for open in repeat_call_offsets(line) {
-            let Some(arg) = balanced_arg(masked, line_start + open) else {
-                panic!(
-                    "grammar.js:{}: unbalanced `repeat(` — the drift-guard scanner \
-                     cannot classify this site, so it cannot vouch for the grammar. \
-                     Fix the scanner or the grammar before trusting this test.",
-                    line_index + 1
-                );
-            };
-            if !contains_symbol_reference(arg) || contains_string_literal(arg) {
-                continue;
-            }
-            let rule = current_rule.clone().unwrap_or_else(|| {
-                panic!(
-                    "grammar.js:{}: member-list repeat with no enclosing grammar rule; \
-                     `rule_header` failed to attribute it",
-                    line_index + 1
-                )
-            });
-            sites.push((line_index + 1, rule));
-        }
-    }
-    sites
-}
-
-/// `(byte_offset_of_line_start, line_text)` for every line, newline excluded.
-fn line_spans(src: &str) -> Vec<(usize, &str)> {
-    let mut out = Vec::new();
-    let mut start = 0usize;
-    for (i, _) in src.match_indices('\n') {
-        out.push((start, src[start..i].trim_end_matches('\r')));
-        start = i + 1;
-    }
-    if start < src.len() {
-        out.push((start, &src[start..]));
-    }
-    out
-}
-
-/// A grammar-rule header line: exactly four spaces, `<name>`, `:`, `$ =>`.
-///
-/// Four spaces is the rule-definition indentation in `grammar.js`; anything
-/// deeper is inside a rule body and must not re-anchor attribution.
-fn rule_header(line: &str) -> Option<&str> {
-    let rest = line.strip_prefix("    ")?;
-    if rest.starts_with(' ') {
-        return None;
-    }
-    let (name, tail) = rest.split_once(':')?;
-    if !tail.trim_start().starts_with("$ =>") {
-        return None;
-    }
-    let mut chars = name.chars();
-    let first = chars.next()?;
-    if !(first.is_ascii_alphabetic() || first == '_') {
-        return None;
-    }
-    if !chars.all(|c| c.is_ascii_alphanumeric() || c == '_') {
-        return None;
-    }
-    Some(name)
-}
-
-/// Byte offsets, within `line`, one past the `(` of each `repeat(`/`repeat1(`.
-fn repeat_call_offsets(line: &str) -> Vec<usize> {
-    let bytes = line.as_bytes();
-    let mut out = Vec::new();
-    for (i, _) in line.match_indices("repeat") {
-        // Reject `xrepeat(` — only a whole identifier counts.
-        if i > 0 {
-            let prev = bytes[i - 1];
-            if prev.is_ascii_alphanumeric() || prev == b'_' {
-                continue;
-            }
-        }
-        let after = &line[i + "repeat".len()..];
-        if let Some(rest) = after.strip_prefix("1(") {
-            out.push(line.len() - rest.len());
-        } else if let Some(rest) = after.strip_prefix('(') {
-            out.push(line.len() - rest.len());
-        }
-    }
-    out
-}
-
-/// `grammar` with every comment, regex literal and string-literal *interior*
-/// blanked to spaces — byte-for-byte the same length, so every offset computed
-/// on the result also indexes the original.
-///
-/// Balancing parentheses on the raw text is not safe. `grammar.js` holds a
-/// regex literal containing a bare `"` (`/[^"\\{}]/`, the `string_literal`
-/// rule) and another containing a bare `/` inside a character class
-/// (`/[^*]*\\*+([^/*][^*]*\\*+)*/`); a naive quote-aware scan desynchronises on
-/// the first and stays wrong for the rest of the file. That is not
-/// hypothetical — it is what this scanner did on its first run, and the
-/// unbalanced-`repeat(` panic below is what caught it.
-///
-/// String literals keep their two delimiters so [`contains_string_literal`] can
-/// still see that a separator token was present, without re-parsing it.
-/// Comments and regex literals are blanked whole: neither is ever a separator.
-/// Newlines are preserved everywhere so line numbering survives.
-fn mask_noncode(grammar: &str) -> String {
-    let src = grammar.as_bytes();
-    let mut out = vec![b' '; src.len()];
-    let mut i = 0usize;
-
-    // Copy `src[i]` through and advance; used for every byte that is real code.
-    macro_rules! keep {
-        () => {{
-            out[i] = src[i];
-            i += 1;
-        }};
-    }
-    // Blank `src[i]`, but never a newline — line numbering must survive.
-    macro_rules! blank {
-        () => {{
-            if src[i] == b'\n' {
-                out[i] = b'\n';
-            }
-            i += 1;
-        }};
-    }
-
-    while i < src.len() {
-        match src[i] {
-            b'/' if src.get(i + 1) == Some(&b'/') => {
-                while i < src.len() && src[i] != b'\n' {
-                    blank!();
-                }
-            }
-            b'/' if src.get(i + 1) == Some(&b'*') => {
-                blank!();
-                blank!();
-                while i < src.len() && !(src[i] == b'*' && src.get(i + 1) == Some(&b'/')) {
-                    blank!();
-                }
-                for _ in 0..2 {
-                    if i < src.len() {
-                        blank!();
-                    }
-                }
-            }
-            // Any remaining `/` in code position opens a regex literal:
-            // `grammar.js` contains no division.
-            b'/' => {
-                blank!();
-                let mut in_class = false;
-                while i < src.len() {
-                    match src[i] {
-                        b'\\' => {
-                            blank!();
-                            if i < src.len() {
-                                blank!();
-                            }
-                            continue;
-                        }
-                        b'[' => in_class = true,
-                        b']' => in_class = false,
-                        // A `/` inside `[...]` is content, not the terminator.
-                        b'/' if !in_class => {
-                            blank!();
-                            break;
-                        }
-                        _ => {}
-                    }
-                    blank!();
-                }
-            }
-            q @ (b'\'' | b'"') => {
-                keep!();
-                while i < src.len() && src[i] != q {
-                    if src[i] == b'\\' {
-                        blank!();
-                        if i < src.len() {
-                            blank!();
-                        }
-                        continue;
-                    }
-                    blank!();
-                }
-                if i < src.len() {
-                    keep!();
-                }
-            }
-            _ => keep!(),
-        }
-    }
-
-    String::from_utf8(out).expect("masking only ever copies whole bytes or writes ASCII")
-}
-
-/// The balanced-parenthesis argument text of a call whose `(` ends at `open`
-/// (a byte offset one past the paren), over [`mask_noncode`]'s output — where a
-/// `'('` token has already been blanked and so cannot unbalance the scan.
-fn balanced_arg(masked: &str, open: usize) -> Option<&str> {
-    let bytes = masked.as_bytes();
-    let mut depth = 1usize;
-    for (i, &c) in bytes.iter().enumerate().skip(open) {
-        match c {
-            b'(' => depth += 1,
-            b')' => {
-                depth -= 1;
-                if depth == 0 {
-                    return Some(&masked[open..i]);
-                }
-            }
-            _ => {}
-        }
-    }
-    None
-}
-
-/// Does `arg` reference a grammar symbol (`$.name` / `$._name`)?
-fn contains_symbol_reference(arg: &str) -> bool {
-    arg.match_indices("$.").any(|(i, _)| {
-        arg[i + 2..]
-            .chars()
-            .next()
-            .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
-    })
-}
-
-/// Does `arg` carry a string token — i.e. a separator?
-///
-/// `arg` comes from [`mask_noncode`], where a string literal is exactly its two
-/// surviving delimiters, so the presence of a quote byte IS the presence of a
-/// string token.
-fn contains_string_literal(arg: &str) -> bool {
-    arg.bytes().any(|c| c == b'\'' || c == b'"')
-}
-
-/// Every grammar-rule name defined in `grammar.js`'s `rules: {` block.
-fn grammar_rule_names(masked: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut in_rules_block = false;
-    for (_, line) in line_spans(masked) {
-        if !in_rules_block {
-            in_rules_block = line.trim_start() == "rules: {";
-            continue;
-        }
-        if let Some(name) = rule_header(line) {
-            out.push(name.to_string());
-        }
-    }
-    out
-}
-
-#[test]
-fn member_list_containers_cover_every_member_repeat_in_the_grammar() {
-    let path = workspace_root().join("tree-sitter-reify/grammar.js");
-    let grammar = std::fs::read_to_string(&path)
-        .unwrap_or_else(|e| panic!("cannot read {}: {e}", path.display()));
-    let masked = mask_noncode(&grammar);
-    assert_eq!(
-        masked.len(),
-        grammar.len(),
-        "masking must be length-preserving or every offset below is wrong"
-    );
-
-    let sites = member_list_body_repeats(&masked);
-
-    // Non-vacuity: a scanner that silently matches nothing would make every
-    // assertion below pass while vouching for nothing at all.
-    assert!(
-        sites.len() >= 15,
-        "the grammar scan found only {} member-list repeats — it is broken, not \
-         the grammar. Sites: {sites:?}",
-        sites.len()
-    );
-    assert!(
-        sites.iter().any(|(_, r)| r == "structure_definition"),
-        "the scan missed `structure_definition`, the canonical member-list body \
-         (grammar.js:512). Sites: {sites:?}"
-    );
-
-    let covered = reify_syntax::member_continuation::MEMBER_LIST_CONTAINERS;
-    let excluded = reify_syntax::member_continuation::MEMBER_LIST_CONTAINER_EXCLUSIONS;
-
-    // (i) every member-list body in the grammar is covered or excluded.
-    let uncovered: Vec<_> = sites
-        .iter()
-        .filter(|(_, rule)| {
-            !covered.contains(&rule.as_str()) && !excluded.iter().any(|(r, _)| r == rule)
-        })
-        .collect();
-    assert!(
-        uncovered.is_empty(),
-        "grammar.js has member-list body repeats that the member-continuation \
-         check neither covers nor deliberately excludes, so INV-SF-7 is \
-         unenforced there: {uncovered:?}. Add each rule to \
-         `MEMBER_LIST_CONTAINERS` (with a must-error test), or to \
-         `MEMBER_LIST_CONTAINER_EXCLUSIONS` with the reason it cannot join."
-    );
-
-    // (ii) every exclusion states why.
-    let unreasoned: Vec<_> = excluded
-        .iter()
-        .filter(|(_, reason)| reason.trim().is_empty())
-        .map(|(rule, _)| *rule)
-        .collect();
-    assert!(
-        unreasoned.is_empty(),
-        "these exclusions carry no reason, so nobody can tell a decision from an \
-         oversight: {unreasoned:?}"
-    );
-
-    // (iii) no dead entries: every name on either list is a real grammar rule.
-    let rules = grammar_rule_names(&masked);
-    let dead: Vec<_> = covered
-        .iter()
-        .copied()
-        .chain(excluded.iter().map(|(r, _)| *r))
-        .filter(|name| !rules.iter().any(|r| r == name))
-        .collect();
-    assert!(
-        dead.is_empty(),
-        "these names are not grammar rules in grammar.js — the grammar renamed or \
-         removed them and the tables rotted: {dead:?}"
-    );
-
-    // (iv) the two tables must not contradict each other.
-    let both: Vec<_> = excluded
-        .iter()
-        .map(|(r, _)| *r)
-        .filter(|r| covered.contains(r))
-        .collect();
-    assert!(
-        both.is_empty(),
-        "these rules are both covered and excluded, which is incoherent: {both:?}"
-    );
-}
-
 // ── (h) an indented `@` line is no longer a selector continuation (#8300) ───
 //
 // Since #8300 a selector `@` must share its base's line, so an `@name(...)`
@@ -1248,8 +874,8 @@ fn assert_top_keeps_its_bare_value(source: &str) {
     );
 }
 
-/// With no following member, `lower_members` would drop the annotation with
-/// no diagnostic at all — the case that most needs the report.
+/// With no following member the annotation has nothing to attach to; clause 6
+/// still reports the detachment — the case that most needs the report.
 #[test]
 fn an_indented_trailing_annotation_is_reported() {
     let source = "structure S {\n    let top = body\n        @face(\"top\")\n}\n";

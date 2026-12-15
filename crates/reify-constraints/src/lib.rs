@@ -19,6 +19,7 @@ mod mixed_solve;
 mod predicates;
 mod progress;
 pub mod relate_solve;
+mod relation_verb;
 mod registry;
 pub mod scaling;
 pub mod sketch;

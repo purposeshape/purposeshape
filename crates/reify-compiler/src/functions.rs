@@ -10,6 +10,7 @@ use crate::annotations::{lower_annotations, optimized_target, validate_annotatio
 pub(crate) use crate::call_table::CallTable;
 use crate::expr::compile_expr;
 use crate::fn_return_check::{FnOwner, reconcile_fn_return};
+use crate::module_dir::ModuleDir;
 use crate::scope::CompilationScope;
 use crate::type_compat::{fn_param_default_compatible, implicitly_converts_to};
 use crate::type_resolution::{
@@ -383,10 +384,11 @@ pub(crate) fn compile_fn_param_defaults(
 
     // Type-check default expressions against their declared param types.
     //
-    // Uses strict equality (via `fn_param_default_compatible`). The definition-
-    // site default-expression-vs-param-type check is strict; `try_default_padding`'s
-    // PREFIX check (provided args vs leading params) uses the same trait/type-param
-    // wildcard predicate as `resolve_function_overload` and is NOT strict equality.
+    // Uses the call-site exact tier (via `fn_param_default_compatible`). The
+    // definition-site default-expression-vs-param-type check is exact;
+    // `try_default_padding`'s PREFIX check (provided args vs leading params) uses
+    // the same trait/type-param wildcard predicate as `resolve_function_overload`
+    // and is NOT the exact tier.
     // A default value is conceptually inserted at the padded call site, so the
     // definition-site check must be at least as strict as the call-site check.
     //
@@ -1066,6 +1068,10 @@ fn field_codomain_compatible(body_ty: &Type, codomain_ty: &Type) -> bool {
 }
 
 /// Compile a field declaration into a CompiledField.
+///
+/// `module_dir` is the declaring module's file directory, if it has a file: a
+/// relative imported `path` resolves against it.
+#[allow(clippy::too_many_arguments)] // debt: task 11285
 pub(crate) fn compile_field(
     field_def: &reify_ast::FieldDef,
     enum_defs: &[reify_ir::EnumDef],
@@ -1073,6 +1079,7 @@ pub(crate) fn compile_field(
     alias_registry: &TypeAliasRegistry,
     structure_names: &HashSet<String>,
     trait_names: &HashSet<String>,
+    module_dir: Option<&ModuleDir>,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> CompiledField {
     // Resolve domain and codomain types. A structurally-invalid type-expr (e.g.
@@ -1454,7 +1461,9 @@ pub(crate) fn compile_field(
             // Some grid) and treats anything else as Undef; compile errors are the
             // user-visible signal for missing or invalid keys.
             CompiledFieldSource::Imported {
-                path: path.clone(),
+                path: path.as_deref().map(|written| {
+                    module_dir.map_or_else(|| written.to_owned(), |dir| dir.resolve(written))
+                }),
                 format: format.clone(),
                 grid: grid.clone(),
             }
@@ -2070,6 +2079,7 @@ mod tests {
                 &TypeAliasRegistry::new(),
                 &HashSet::new(),
                 &HashSet::new(),
+                None,
                 &mut diags,
             );
             assert!(
@@ -2113,6 +2123,7 @@ mod tests {
                 &TypeAliasRegistry::new(),
                 &HashSet::new(),
                 &HashSet::new(),
+                None,
                 &mut diags,
             );
             assert!(
@@ -2161,6 +2172,7 @@ mod tests {
             &TypeAliasRegistry::new(),
             &HashSet::new(),
             &HashSet::new(),
+            None,
             &mut diags,
         );
         assert!(
@@ -2179,6 +2191,7 @@ mod tests {
             &TypeAliasRegistry::new(),
             &HashSet::new(),
             &HashSet::new(),
+            None,
             &mut diags,
         );
         assert!(

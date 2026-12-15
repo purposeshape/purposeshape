@@ -1,0 +1,36 @@
+tests = '''under nesting the child decides its own unknown by its own default given the argument, and the parent's answer follows from that rule; merging the two owners' unknowns gives other answers.'''
+rule = '''Q8, first dialog of 2026-12-12, "Nesting is the meaning (Recommended)". Shown: "beam H, 60 mm and 30 mm nested against 65 mm and 30 mm merged; beam H with `>= 10mm`, 73.3 mm and 36.7 mm nested against 70 mm and 40 mm merged; "The answer is the nested one on all three.""'''
+provenance = '''solve catalogue (docs/prds/solve-on-the-core.corpus.md), `nested-child-middle-shapes-parent-answer`, from sitting Q8 model H and "H with `>= 10mm`"; design draft, table row "Beam H"; specification 2.4; rulings, "By building the reference" (shown: "60 mm and 30 mm"). Turned into this file by the solve plan's leaf α (#11834).'''
+needs = ["measure", "reference", "objective", "real-search", "default-search"]
+answer_basis = '''RULED. The numbers rest on the middle (the child's `k` = `len` / 2; the parent's `len` in `AsmH10`), whose exact definition is the objectives design's (#11678); specification 2.2, "Third"'s PROPOSED middle gives both, and 73.3 mm re-derives from it (the smallest slacks `a.k - 10mm` = `len`/2 − 10 mm and `100mm - len` are equal at `len` = 220/3 mm). In `AsmH` the parent's `a.k == 30mm` fixes `len` by `==` closeness (specification 2.2, "First").'''
+note = '''Existing entry: same, `unknowns/child-default-objective-shapes-parent-answer` (`AsmH`, same source as `Asm`, pinned 60 mm and 30 mm; Last part B). `AsmH10`: none. The exact values 220/3 mm and 110/3 mm are written as rationals; the catalogue shows them rounded to 73.3 mm and 36.7 mm.'''
+options_not_picked = '''merged into one solve at the parent: `AsmH` 65 mm and 30 mm; `AsmH10` 70 mm and 40 mm (sitting Q8 table).'''
+candidates_line = { holds = "no-real-valued", text = '''no: real-valued (the child's `k` is a middle). Illustrative for `AsmH`: `AsmH/auto[a.len]`: 20mm, 60mm, 120mm; `AsmH.a.k`: 10mm, 30mm, 60mm (under 20 mm only 10 mm fits, so `k == 30mm` is violated; under 120 mm `len <= 100mm` is violated; under 60 mm the listed middle is 30 mm).''' }
+
+[[candidates.unknown]]
+path = "AsmH/auto[a.len]"
+values = ["20mm", "60mm", "120mm"]
+
+[[candidates.unknown]]
+path = "AsmH.a.k"
+values = ["10mm", "30mm", "60mm"]
+
+[[expect]]
+path = "AsmH.a.len"
+decision = { word = "decided", value = "60 mm" }
+as_written = '''60 mm (decided); with the searches, within the tolerance the search states'''
+
+[[expect]]
+path = "AsmH.a.k"
+decision = { word = "decided", value = "30 mm" }
+as_written = '''30 mm (decided, by `a`'s own solve); with the searches, within the tolerance the search states'''
+
+[[expect]]
+path = "AsmH10.a.len"
+decision = { word = "decided", value = "220/3 mm" }
+as_written = '''73.3 mm (220/3 mm, decided); with the searches, within the tolerance the search states'''
+
+[[expect]]
+path = "AsmH10.a.k"
+decision = { word = "decided", value = "110/3 mm" }
+as_written = '''36.7 mm (110/3 mm, decided, by `a`'s own solve); with the searches, within the tolerance the search states'''

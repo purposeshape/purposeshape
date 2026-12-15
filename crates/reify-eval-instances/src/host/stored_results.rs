@@ -4,7 +4,7 @@
 
 use crate::host::per_kind::PerKind;
 
-// G-allow: a measurement of the host's core; read by tests/instance_cost, and by φ (#10665)
+// G-allow: a measurement of the host's core; read by tests/instance_cost
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct StoredResults {
     stored: PerKind,
@@ -22,19 +22,19 @@ impl StoredResults {
     /// # Panics
     ///
     /// If `kind` is not a kind this crate registers.
-    // G-allow: a measurement of the host's core; read by tests/instance_cost, and by φ (#10665)
+    // G-allow: a measurement of the host's core; read by tests/instance_cost
     pub fn of_kind(&self, kind: &str) -> u64 {
         self.stored.of_kind(kind)
     }
 
     /// Each kind's id text and its stored results, in id order.
-    // G-allow: a measurement of the host's core; read by tests/instance_cost, and by φ (#10665)
+    // G-allow: a measurement of the host's core; read by tests/instance_cost
     pub fn by_kind(&self) -> impl Iterator<Item = (&'static str, u64)> + '_ {
         self.stored.by_kind()
     }
 
     /// The stored results of every kind together.
-    // G-allow: a measurement of the host's core; read by tests/instance_cost, and by φ (#10665)
+    // G-allow: a measurement of the host's core; read by tests/instance_cost
     pub fn total(&self) -> u64 {
         self.stored.total()
     }

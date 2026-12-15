@@ -1,11 +1,12 @@
 tests = "An `auto` written at a constructor call is borne on by every constraint inside the creator that reads the result, including those of subs the value is passed to."
 rule = "Part 6.1 (\"'Bears on' follows every chain of reads\"); decision 5; contract Example 11"
 provenance = "contract Example 11 (\"With `let c = Plate(t: auto)`, `sub d = Widget(c)` and `sub e = Fidget(c)`, there is one unknown, and the constraints inside `Widget` and `Fidget` both bear on it\"); design Part 6.1"
-needs = ["instance", "constraint", "unknown", "made", "open", "nested-solve", "solve-real"]
+needs = ["instance", "constraint", "unknown", "made", "open", "nested-solve", "counts", "measure", "reference", "objective", "real-search", "default-search"]
 answer_basis = "traced. One unknown, `Asm`'s, at `Asm/auto[c#0.t]`. Bearing: `t >= 3mm` (made instance), `p.t >= 4mm` (in `Asm.d`), `q.t <= 6mm` (in `Asm.e`). Range [4, 6], middle 5 mm."
+note = "Pinned answers the rulings or the specification put in doubt (docs/prds/solve-on-the-core.corpus.md, Last part B): `Asm.c/made[0].t` 5 mm rests on the middle (PROPOSED, #11678)"
 
 [candidates]
-note = "3 mm meets the made instance's bound and breaks `Widget`'s (a reading in which the constraints of subs the value is passed to do not bear takes it); 7 mm breaks `Fidget`'s. The first taken is 5 mm, the pinned middle; the entry waits for task 10610 because that middle is the default objective's."
+note = "3 mm meets the made instance's bound and breaks `Widget`'s (a reading in which the constraints of subs the value is passed to do not bear takes it); 7 mm breaks `Fidget`'s. The first taken is 5 mm, the pinned middle; the entry waits for `objective` (leaf ζ, #11842) because that middle is the default objective's; before the solve plan it waited for #10610, the solve design milestone."
 
 [[candidates.unknown]]
 path = "Asm/auto[c#0.t]"

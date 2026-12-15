@@ -48,6 +48,10 @@
 //! instance's declaration on its path is a member of what its trials
 //! rested on (contract 6). The pair draws from a stream of its own, so the
 //! group's draws stay as they were.
+//!
+//! With warm solves on, the group's solve and the instances' one start
+//! cold or from last time's solution as the warm-solve draws, a stream of
+//! their own, say (`warm_solve_draws`, leaf π).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -56,9 +60,11 @@ use reify_eval_core::{Space, Step, StepKey};
 use super::design::{
     Bind, Decl, Inputs, Key, ModelPath, Part, Val, call, call_step, calls_value, cell, collection,
     constant, declaration, declarer, flag, guard, index, input, int, measure, members, named,
-    nondet_shape, passed, path, problem, root, scope, site, solve, solved_flag, solved_int, step,
+    nondet_shape, passed, path, problem, root, scope, site, solved_flag, solved_int, started_solve,
+    step,
 };
 use super::rng::XorShift64Star;
+use super::warm_solve_draws::Starts;
 
 /// What the solve stream's seed is the case seed mixed with.
 const SOLVE_STREAM: u64 = 0x5017_E5EE_D5EE_D501;
@@ -177,8 +183,9 @@ impl SolveDraws {
     /// whose one constraint is the cell k: n, the passed argument and -10.
     /// Its candidates are 10 less each argument, the larger argument's
     /// first, so the instances' solves answer 10 less their own arguments,
-    /// which differ, in at most two trials.
-    pub fn sibling_instances(&mut self, needed: &mut Vec<(Key, Val)>) {
+    /// which differ, in at most two trials. The solve starts as `starts`
+    /// draws, its problem the input a revert may move.
+    pub fn sibling_instances(&mut self, needed: &mut Vec<(Key, Val)>, starts: &mut Starts) {
         let route = &mut self.instances;
         let first = route.rng.below(4) as i64;
         let second = first + 1 + route.rng.below(3) as i64;
@@ -191,10 +198,15 @@ impl SolveDraws {
         });
         let (solved, n, k) = (step("solve"), step("n"), step("k"));
         let read = |step: &Step| declarer([step.clone()]);
+        let at = path(INSTANCES_ROOT, []);
+        let solves = names
+            .clone()
+            .map(|name| at.child(name).child(solved.clone()));
+        let start = starts.draw(solves.clone(), [String::from(INSTANCES_PROBLEM)]);
         let held = members([
             (
                 solved.clone(),
-                solve(input(INSTANCES_PROBLEM), [read(&n)], [read(&k)]),
+                started_solve(start, input(INSTANCES_PROBLEM), [read(&n)], [read(&k)]),
             ),
             (n.clone(), solved_int(read(&solved), 0)),
             (
@@ -211,8 +223,6 @@ impl SolveDraws {
         ]);
         let owned = [INSTANCES_AT_ROOT, INSTANCES_MEMBERS, INSTANCES_PROBLEM];
         self.inputs.extend(owned.map(String::from));
-        let at = path(INSTANCES_ROOT, []);
-        let solves = names.map(|name| at.child(name).child(solved.clone()));
         route.solves = solves.to_vec();
         route.next = route.rng.below(2);
     }
@@ -238,8 +248,14 @@ impl SolveDraws {
 
     /// The case's solve group, as a member of the level at `at`: its step
     /// and the scope declared there. Pushes the inputs it needs to
-    /// `needed`.
-    pub fn group(&mut self, at: &ModelPath, needed: &mut Vec<(Key, Val)>) -> (Step, Decl) {
+    /// `needed`. Its solve starts as `starts` draws, the offset and the
+    /// condition its trials read the inputs a revert may move.
+    pub fn group(
+        &mut self,
+        at: &ModelPath,
+        needed: &mut Vec<(Key, Val)>,
+        starts: &mut Starts,
+    ) -> (Step, Decl) {
         let (solved, n, f) = (step("solve"), step("n"), step("f"));
         let read = |step: &Step| declarer([step.clone()]);
         let mut group = BTreeMap::new();
@@ -258,12 +274,16 @@ impl SolveDraws {
         let name = self.input("p", value, needed);
         self.problems.push((name.clone(), bound));
         let unknowns = [read(&n), read(&f)];
-        group.insert(solved.clone(), solve(input(&name), unknowns, constraints));
+        let at_group = group_step("group");
+        let here = at.child(at_group.clone());
+        let revertible = self.offset.iter().chain(&self.condition).cloned();
+        let start = starts.draw([here.child(solved.clone())], revertible);
+        let drawn = started_solve(start, input(&name), unknowns, constraints);
+        group.insert(solved.clone(), drawn);
         group.insert(n, solved_int(read(&solved), 0));
         group.insert(f, solved_flag(read(&solved), 1));
         let group_input = self.input("pq", members(group), needed);
-        let at_group = group_step("group");
-        self.scope = Some(at.child(at_group.clone()));
+        self.scope = Some(here);
         (at_group, scope(&group_input))
     }
 

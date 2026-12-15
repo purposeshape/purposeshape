@@ -7,8 +7,9 @@ use std::fmt::{self, Write as _};
 use std::str::FromStr;
 
 use crate::instance_path::{
-    AutoAnchor, AutoSite, AutoSiteSegment, CallChain, DefinitionName, InstancePath,
-    InstancePathError, ModuleName, PathElement, PathKey, PathName, PathStep, is_name_char,
+    AutoAnchor, AutoSite, AutoSiteSegment, CallChain, ChainLink, DefinitionName, ElementKey,
+    InstancePath, InstancePathError, ModuleName, PathElement, PathKey, PathName, PathStep,
+    is_name_char,
 };
 
 const MODULE_SEPARATOR: &str = "::";
@@ -19,11 +20,16 @@ const TYPE_ARGUMENTS_OPEN: char = '<';
 const TYPE_ARGUMENT_SEPARATOR: &str = ",";
 const TYPE_ARGUMENTS_CLOSE: &str = ">";
 
-/// The anchor word of a `connect`'s unknown, `connect[k]`.
-const CONNECT: &str = "connect";
+/// What opens an element link in a chain, `@` and then its key in exactly
+/// [`ELEMENT_KEY_DIGITS`] lowercase hexadecimal digits, leading zeros kept,
+/// so each key has one spelling.
+const ELEMENT_LINK: &str = "@";
+const ELEMENT_KEY_DIGITS: usize = 32;
 
 /// Declares `Word`, so the printer's text of each word and the parser's
-/// reading of it come from one row.
+/// reading of it come from one row. `connect` is also the anchor word of a
+/// connect's unknown, `connect[k]` inside `/auto[...]`: the slash keeps the
+/// step apart from the anchor.
 macro_rules! words {
     ($($word:ident = $text:literal,)+) => {
         /// The word after a slash that names a fixed child.
@@ -60,6 +66,7 @@ words! {
     Guard = "guard",
     Count = "count",
     At = "at",
+    Connect = "connect",
     Auto = "auto",
     Made = "made",
     Open = "open",
@@ -125,6 +132,7 @@ fn write_step(f: &mut fmt::Formatter<'_>, step: &PathStep) -> fmt::Result {
         PathStep::Guard(k) => write_numbered(f, Word::Guard, *k),
         PathStep::Count(name) => write_named(f, Word::Count, name),
         PathStep::At(name) => write_named(f, Word::At, name),
+        PathStep::Connect(k) => write_numbered(f, Word::Connect, *k),
         PathStep::Auto(site) => {
             write_word(f, Word::Auto)?;
             write_bracketed(f, |f| write_site(f, site))
@@ -185,11 +193,19 @@ fn write_key(f: &mut fmt::Formatter<'_>, key: &PathKey) -> fmt::Result {
 }
 
 fn write_chain(f: &mut fmt::Formatter<'_>, chain: &CallChain) -> fmt::Result {
-    for (position, index) in chain.indices().iter().enumerate() {
+    for (position, link) in chain.links().iter().enumerate() {
         if position > 0 {
             f.write_char(',')?;
         }
-        write!(f, "{index}")?;
+        match link {
+            ChainLink::Number(number) => write!(f, "{number}")?,
+            ChainLink::Element(key) => write!(
+                f,
+                "{ELEMENT_LINK}{:0width$x}",
+                key.bits(),
+                width = ELEMENT_KEY_DIGITS
+            )?,
+        }
     }
     Ok(())
 }
@@ -202,7 +218,7 @@ fn write_site(f: &mut fmt::Formatter<'_>, site: &AutoSite) -> fmt::Result {
                 write_bracketed(f, |f| write_key(f, key))?;
             }
         }
-        AutoAnchor::Connect(k) => write!(f, "{CONNECT}[{k}]")?,
+        AutoAnchor::Connect(k) => write!(f, "{}[{k}]", Word::Connect.text())?,
     }
     site.segments()
         .iter()
@@ -320,11 +336,27 @@ impl<'t> Parser<'t> {
 
     fn chain(&mut self) -> Parsed<CallChain> {
         let start = self.at;
-        let mut indices = vec![self.number()?];
+        let mut links = vec![self.link()?];
         while self.eat(",") {
-            indices.push(self.number()?);
+            links.push(self.link()?);
         }
-        CallChain::new(indices).map_err(|e| PathTextError::at(start, PathTextProblem::Invalid(e)))
+        CallChain::of_links(links)
+            .map_err(|e| PathTextError::at(start, PathTextProblem::Invalid(e)))
+    }
+
+    /// A number, or `@` and an element's key.
+    fn link(&mut self) -> Parsed<ChainLink> {
+        let start = self.at;
+        if !self.eat(ELEMENT_LINK) {
+            return Ok(ChainLink::Number(self.number()?));
+        }
+        let digits = self.run(|c| c.is_ascii_digit() || matches!(c, 'a'..='f'));
+        let refused = || PathTextError::at(start, PathTextProblem::ExpectedElementKey);
+        if digits.len() != ELEMENT_KEY_DIGITS {
+            return Err(refused());
+        }
+        let bits = u128::from_str_radix(digits, 16).map_err(|_| refused())?;
+        Ok(ChainLink::Element(ElementKey::new(bits)))
     }
 
     fn key(&mut self) -> Parsed<PathKey> {
@@ -462,6 +494,7 @@ impl<'t> Parser<'t> {
             Word::Guard => PathStep::Guard(self.bracketed(Self::number)?),
             Word::Count => PathStep::Count(self.bracketed(Self::name)?),
             Word::At => PathStep::At(self.bracketed(Self::name)?),
+            Word::Connect => PathStep::Connect(self.bracketed(Self::number)?),
             Word::Auto => PathStep::Auto(self.bracketed(|parser| parser.site(step_start))?),
             Word::Made if bracket_follows(self) => PathStep::Made(self.bracketed(Self::chain)?),
             Word::Made => PathStep::MadeList,
@@ -514,7 +547,7 @@ impl<'t> Parser<'t> {
         }
         self.bracketed(|parser| {
             let digit_follows = parser.peek().is_some_and(|c| c.is_ascii_digit());
-            if name.as_str() == CONNECT && digit_follows {
+            if name.as_str() == Word::Connect.text() && digit_follows {
                 Ok(AutoAnchor::Connect(parser.number()?))
             } else {
                 let key = Some(parser.key()?);
@@ -571,6 +604,8 @@ pub enum PathTextProblem {
     Empty,
     ExpectedIdentifier,
     ExpectedNumber,
+    /// `@` not followed by exactly 32 lowercase hexadecimal digits.
+    ExpectedElementKey,
     ExpectedIndexOrKey,
     NonCanonicalNumber,
     NumberOutOfRange,
@@ -589,6 +624,10 @@ impl fmt::Display for PathTextProblem {
             Self::Empty => write!(f, "the text is empty"),
             Self::ExpectedIdentifier => write!(f, "expected a name"),
             Self::ExpectedNumber => write!(f, "expected a number"),
+            Self::ExpectedElementKey => write!(
+                f,
+                "an element link is `@` and exactly 32 lowercase hexadecimal digits"
+            ),
             Self::ExpectedIndexOrKey => write!(f, "expected an index or a quoted key"),
             Self::NonCanonicalNumber => write!(f, "a number is written without leading zeros"),
             Self::NumberOutOfRange => write!(f, "the number does not fit in 64 bits"),

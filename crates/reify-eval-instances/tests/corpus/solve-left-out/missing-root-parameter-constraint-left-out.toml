@@ -1,0 +1,53 @@
+tests = '''a constraint that counts and cannot be evaluated because a root parameter has no value is left out; the unknown takes the value the rest gives, and the constraint is reported undetermined.'''
+rule = '''Q2, dialog of 2026-12-08: Leo picked "Decide from the rest". The option: "The constraint is left out of the choice, the unknown takes the value the others give, and the constraint is reported undetermined. Your 26 November text applies unchanged, so under the partial flag `build` goes ahead with that value." Shown: "`t` = 7.5 mm with the stress constraint undetermined; with `t == 5mm` in place of the bounds, 5 mm; with `minimize t` added, 3 mm". F1, 2026-12-09, shown again: "the `Bracket` with `load` missing, 7.5 mm with the stress constraint undetermined".'''
+provenance = '''solve catalogue (docs/prds/solve-on-the-core.corpus.md), `missing-root-parameter-constraint-left-out`, from sitting Q2 models P, P-forced, P-min; addendum F1 table row 1; design draft, table row 3; rulings, "By building the reference" (shown: "7.5 mm"). Turned into this file by the solve plan's leaf α (#11834).'''
+needs = ["counts", "gap-origins", "measure", "reference", "objective", "solve-report", "real-search", "default-search"]
+answer_basis = '''RULED. The 7.5 mm is the middle, whose exact definition is the objectives design's (task #11678; specification 2.2, "Third", PROPOSED); on this one-unknown, two-bound problem every reading of "the middle" gives 7.5 mm, and the stress constraint, being left out, has no slack there.'''
+note = '''Existing entry: none. Needs: the solve plan's leaf α added `solve-report`, because the `check` row at `Bracket` is compared by the leaf that builds that word. No answer is changed.'''
+options_not_picked = '''withhold. `t` has no value, with "`t` was not chosen: `load / (t * 20mm) <= 200MPa` cannot be evaluated because `load` has no value. Without it `t` would be 7.5 mm"; for the forced form "without it `t` would be 5 mm"; for the minimized form "without it `t` would be 3 mm" (sitting Q2 table).'''
+candidates_line = { holds = "partly", text = '''partly. `BracketForced.t`: yes, 4mm, 5mm. `Bracket.t` and `BracketMin.t`: no: real-valued. Illustrative: 3mm, 7.5mm, 12mm. A 1 mm grid from 3 mm to 12 mm makes the reference answer `Bracket.t` "not unique" with 7 mm and 8 mm shown (specification Part 4), which is not the definition's answer.''', roots_yes = ["BracketForced"] }
+
+[[candidates.unknown]]
+path = "Bracket.t"
+values = ["3mm", "7.5mm", "12mm"]
+
+[[candidates.unknown]]
+path = "BracketForced.t"
+values = ["4mm", "5mm"]
+
+[[candidates.unknown]]
+path = "BracketMin.t"
+values = ["3mm", "7.5mm", "12mm"]
+
+[[expect]]
+path = "Bracket.t"
+decision = { word = "decided", value = "7.5 mm" }
+as_written = '''7.5 mm (decided); with the searches, within the tolerance the search states'''
+
+[[expect]]
+path = "Bracket/constraint[2]"
+verdict = "undetermined"
+
+[[expect]]
+path = "Bracket/constraint[2]"
+gap = { starts_at = ["Bracket.load"] }
+as_written = '''undetermined (cause: `load` has no value)'''
+
+[[expect]]
+path = "Bracket/summary"
+summary = { violated = 0, undetermined = 1, failed = 0 }
+
+[[expect]]
+path = "Bracket"
+check = "passes-with-partial-flag"
+as_written = '''fails; with the partial flag, passes (undetermined only because a root parameter has no value)'''
+
+[[expect]]
+path = "BracketForced.t"
+decision = { word = "decided", value = "5 mm" }
+as_written = '''5 mm (decided); with the searches, within the tolerance the search states'''
+
+[[expect]]
+path = "BracketMin.t"
+decision = { word = "decided", value = "3 mm" }
+as_written = '''3 mm (decided); with the searches, within the tolerance the search states; `build` under the flag goes ahead with it'''

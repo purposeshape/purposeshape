@@ -139,7 +139,7 @@ tasks:
         delivered_check:
           kind: "grep"
           pattern: "pub fn child\\("
-          paths: ["crates/reify-compute-contract/src/cancellation.rs"]
+          paths: ["crates/reify-ir/src/op_control.rs"]
           expect: "present"
       - name: "ambient-cancel-poll-gone"
         binding: "grep: ambient_cg_cancel_poll reads the thread-local cancel handle at main (crate-wide: #8374 may move elastic code into static_linear_solve.rs)"

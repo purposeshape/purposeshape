@@ -22,8 +22,10 @@ use crate::host::{AnswerFailure, Host, HostAnswer, Settings};
 use crate::member_kinds::MemberKinds;
 use crate::test_support::{compiled, in_entry};
 
-/// A geometry member's kind that reads nothing and answers a marker: no
-/// geometry member has a unit before leaf ο.
+/// A geometry member's kind that reads nothing and answers a marker. A
+/// geometry member has a unit, which its kind is bound as a cell is
+/// (scenario G2); this one reads none of it, since G3 is about where the
+/// member is read from.
 struct StandInGeometryKind;
 
 impl Kind for StandInGeometryKind {
