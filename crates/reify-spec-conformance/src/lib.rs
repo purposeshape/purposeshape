@@ -44,5 +44,6 @@
 //! convention, not a marker file, precisely so it costs a future wave nothing to
 //! add another non-section resident.
 
+pub mod anchors;
 pub mod error;
 pub mod syntax;
