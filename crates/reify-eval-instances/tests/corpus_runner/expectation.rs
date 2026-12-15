@@ -81,23 +81,91 @@ pub enum GateState {
     Unbuilt,
 }
 
-/// A row gated on a word that gates rows (`Need::gates_rows`): written
-/// `nested_point = "..."` for `nested-point` or `rooms_search = "..."` for
-/// `rooms-search`.
+/// A row gated on a word that gates rows (`Need::gates_rows`), written
+/// with that word's key in `ROW_GATES`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RowGate {
     pub word: Need,
     pub state: GateState,
 }
 
+/// One word that gates rows, and all the runner reads of it: the one table
+/// that the loader, `RowGate` and the runs read
+/// (docs/prds/solve-on-the-core.md section 5.11). A word marked
+/// `gates_rows` in needs.rs has exactly one row here
+/// (`tests::every_word_that_gates_rows_has_one_row_gate_read_by_its_key`).
+pub struct RowGateRule {
+    pub word: Need,
+    /// The row key that writes a gate on the word.
+    pub key: &'static str,
+    /// The gate as a row writes it.
+    read: fn(&RawExpectation) -> Option<GateState>,
+    /// The one form an `"unbuilt"` row may pin, and its name: the one place
+    /// the searches' pin may differ from the reference's.
+    unbuilt_form: fn(&Form) -> bool,
+    unbuilt_form_name: &'static str,
+    /// Whether the reference, too, compares a `"built"` row only once the
+    /// word is built: where the word's leaf builds the reference's side of
+    /// the answer, rather than the reference finding it by listing
+    /// candidates.
+    reference_waits: bool,
+}
+
+pub const ROW_GATES: &[RowGateRule] = &[
+    RowGateRule {
+        word: Need::RoomsSearch,
+        key: "rooms_search",
+        read: |raw| raw.rooms_search,
+        unbuilt_form: is_not_built_yet,
+        unbuilt_form_name: "a `not-built-yet` failure",
+        reference_waits: true,
+    },
+    RowGateRule {
+        word: Need::NestedPoint,
+        key: "nested_point",
+        read: |raw| raw.nested_point,
+        unbuilt_form: is_none_found,
+        unbuilt_form_name: "a `none-found` decision",
+        reference_waits: false,
+    },
+];
+
+fn is_not_built_yet(form: &Form) -> bool {
+    matches!(form, Form::Failure(failure) if failure.code == FailureCode::NotBuiltYet)
+}
+
+fn is_none_found(form: &Form) -> bool {
+    matches!(form, Form::Decision(decision) if decision.is_none_found())
+}
+
 impl RowGate {
+    /// The `ROW_GATES` row of `word`, which gates rows.
+    fn rule(word: Need) -> &'static RowGateRule {
+        ROW_GATES
+            .iter()
+            .find(|rule| rule.word == word)
+            .unwrap_or_else(|| unreachable!("`{word}` gates no rows: ROW_GATES has no row for it"))
+    }
+
     /// The row key that writes a gate on `word`.
     pub fn key(word: Need) -> &'static str {
-        match word {
-            Need::NestedPoint => "nested_point",
-            Need::RoomsSearch => "rooms_search",
-            other => unreachable!("`{other}` gates no rows"),
-        }
+        RowGate::rule(word).key
+    }
+
+    /// Whether the reference's `"built"` rows on `word` wait for it to be
+    /// built: for `rooms-search`, whose leaf μ₂ builds the reference's side
+    /// of the rooms answers; not for `nested-point`, whose nested point the
+    /// reference finds by listing candidates.
+    pub fn reference_waits_for(word: Need) -> bool {
+        RowGate::rule(word).reference_waits
+    }
+
+    /// Whether the reference compares this row, where `built` says whether
+    /// its word is built: never an `"unbuilt"` row, which pins the
+    /// searches; a `"built"` row once its word is built, or before that
+    /// where the reference does not wait for the word.
+    pub fn compared_in_reference(self, built: bool) -> bool {
+        self.state == GateState::Built && (built || !RowGate::reference_waits_for(self.word))
     }
 
     /// The rule for an `"unbuilt"` row, per word: the one place the
@@ -106,27 +174,14 @@ impl RowGate {
     /// is a `none-found` decision; for `rooms-search`, the failure
     /// `not-built-yet` that leaf μ₂ removes.
     fn check(self, form: &Form) -> Result<(), String> {
-        if self.state == GateState::Built {
-            return Ok(());
-        }
-        let (allowed, on) = match self.word {
-            Need::NestedPoint => (
-                matches!(form, Form::Decision(decision) if decision.is_none_found()),
-                "a `none-found` decision",
-            ),
-            Need::RoomsSearch => (
-                matches!(form, Form::Failure(failure) if failure.code == FailureCode::NotBuiltYet),
-                "a `not-built-yet` failure",
-            ),
-            other => unreachable!("`{other}` gates no rows"),
-        };
-        if allowed {
+        let rule = RowGate::rule(self.word);
+        if self.state == GateState::Built || (rule.unbuilt_form)(form) {
             return Ok(());
         }
         Err(format!(
-            "`{} = \"unbuilt\"` is allowed only on {on}: it is the one place the searches' \
+            "`{} = \"unbuilt\"` is allowed only on {}: it is the one place the searches' \
              pin may differ from the reference's (docs/prds/solve-on-the-core.md section 5.11)",
-            RowGate::key(self.word)
+            rule.key, rule.unbuilt_form_name
         ))
     }
 }
@@ -600,6 +655,16 @@ impl TryFrom<RawExpectation> for Expectation {
     type Error = String;
 
     fn try_from(raw: RawExpectation) -> Result<Self, String> {
+        // Read before the form keys are moved out of `raw`.
+        let gates: Vec<RowGate> = ROW_GATES
+            .iter()
+            .filter_map(|rule| {
+                (rule.read)(&raw).map(|state| RowGate {
+                    word: rule.word,
+                    state,
+                })
+            })
+            .collect();
         if raw.code.is_some() && raw.compile_error.is_none() && raw.compile_warning.is_none() {
             return Err(
                 "`code` is allowed only beside `compile_error` or `compile_warning`".to_string(),
@@ -727,13 +792,6 @@ impl TryFrom<RawExpectation> for Expectation {
             }
             _ => {}
         }
-        let gates: Vec<RowGate> = [
-            (Need::NestedPoint, raw.nested_point),
-            (Need::RoomsSearch, raw.rooms_search),
-        ]
-        .into_iter()
-        .filter_map(|(word, state)| state.map(|state| RowGate { word, state }))
-        .collect();
         let gate = match gates.as_slice() {
             [] => None,
             [gate] => Some(*gate),
@@ -758,5 +816,62 @@ impl TryFrom<RawExpectation> for Expectation {
             settings: raw.settings,
             tolerance: raw.tolerance,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde::Deserialize;
+
+    use super::{Expectation, GateState, ROW_GATES, RowGate};
+    use crate::needs::Need;
+
+    #[derive(Deserialize)]
+    struct Rows {
+        expect: Vec<Expectation>,
+    }
+
+    fn read(row: &str) -> Result<Expectation, String> {
+        toml::from_str::<Rows>(&format!("[[expect]]\npath = \"Asm.x\"\n{row}\n"))
+            .map(|mut rows| rows.expect.remove(0))
+            .map_err(|error| error.to_string())
+    }
+
+    /// Each word marked `gates_rows` in needs.rs has exactly one row of
+    /// `ROW_GATES`, and no other word has one; each row's key is read into
+    /// a gate on its word, and has a rule for `"unbuilt"`.
+    #[test]
+    fn every_word_that_gates_rows_has_one_row_gate_read_by_its_key() {
+        for word in Need::ALL.iter().copied() {
+            let rows = ROW_GATES.iter().filter(|rule| rule.word == word).count();
+            assert_eq!(
+                rows,
+                usize::from(word.gates_rows()),
+                "`{word}`: one ROW_GATES row exactly when it is marked `gates_rows`"
+            );
+        }
+        for rule in ROW_GATES {
+            let decided = "decision = { word = \"decided\", value = \"1 mm\" }";
+            let built = read(&format!("{decided}\n{} = \"built\"", rule.key))
+                .unwrap_or_else(|error| panic!("`{}` reads: {error}", rule.key));
+            assert_eq!(
+                built.gate,
+                Some(RowGate {
+                    word: rule.word,
+                    state: GateState::Built
+                }),
+                "`{}` writes a gate on `{}`",
+                rule.key,
+                rule.word
+            );
+            assert_eq!(RowGate::key(rule.word), rule.key);
+            match read(&format!("{decided}\n{} = \"unbuilt\"", rule.key)) {
+                Ok(_) => panic!("`{} = \"unbuilt\"` on a decided value is refused", rule.key),
+                Err(error) => assert!(
+                    error.contains(&format!("`{} = \"unbuilt\"`", rule.key)),
+                    "the refusal names the key: {error}"
+                ),
+            }
+        }
     }
 }

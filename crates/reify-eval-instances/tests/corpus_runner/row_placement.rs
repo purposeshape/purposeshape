@@ -9,9 +9,11 @@
 //! derivation and row keys: a row about a root that lists no candidates,
 //! a row marked `run = "searches"` and a row gated `"unbuilt"` on a word
 //! that gates rows (`nested_point`, `rooms_search`) are left out of the
-//! reference run; in the run with the searches, a row gated `"built"` is
-//! compared only once its word is built and an `"unbuilt"` row only until
-//! then.
+//! reference run, as is a row gated `"built"` on `rooms-search` until that
+//! word is built (its leaf builds the reference's side of the rooms
+//! answers; expectation.rs `ROW_GATES`); in the run with the searches, a
+//! row gated `"built"` is compared only once its word is built and an
+//! `"unbuilt"` row only until then.
 //! The single run compares every row but one marked for the searches. A
 //! row about no path (the compile outcome, the roots) is the entry's, and
 //! is compared once: in the reference where the entry has one, else in its
@@ -118,7 +120,9 @@ pub fn compared_in(
         Run::Single => row.run != Some(RowRun::Searches),
         Run::Reference => {
             row.run != Some(RowRun::Searches)
-                && row.gate.map(|gate| gate.state) != Some(GateState::Unbuilt)
+                && row.gate.is_none_or(|gate| {
+                    gate.compared_in_reference(ready.built_gates.contains(gate.word))
+                })
                 && candidate_roots.contains(path.root())
         }
         Run::Searches => match row.gate {
@@ -360,12 +364,23 @@ nested_point = "unbuilt"
         );
     }
 
+    /// The reference leaves out a row written `rooms_search = "unbuilt"`,
+    /// and compares a `"built"` one only once `rooms-search` is built: the
+    /// rooms answers need leaf μ₂'s reference side, which ranks each listed
+    /// candidate's rooms. A `nested_point = "built"` row it compares
+    /// whatever is built, finding the nested point by listing candidates.
     #[test]
-    fn the_reference_leaves_out_an_unbuilt_rooms_search_row() {
+    fn the_reference_compares_a_rooms_search_row_only_once_its_word_is_built() {
         let rows = rows(ROOMS_ROWS);
+        for built in [&[][..], &[Need::NestedPoint]] {
+            assert_eq!(
+                kept(&rows, under(Run::Reference, built), &asm_listed()),
+                [0],
+                "under {built:?}"
+            );
+        }
         for built in [
-            &[][..],
-            &[Need::RoomsSearch],
+            &[Need::RoomsSearch][..],
             &[Need::NestedPoint, Need::RoomsSearch],
         ] {
             assert_eq!(

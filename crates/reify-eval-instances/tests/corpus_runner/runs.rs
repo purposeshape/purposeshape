@@ -7,7 +7,9 @@
 //! waits for every word the entry needs but a search's, the searches for
 //! every word but the words that gate rows (`nested-point`, `rooms-search`),
 //! which gate rows and not the run, the single run for every word. A
-//! disputed entry has no run.
+//! disputed entry has no run. The rows of the run with the searches are
+//! gated on every word that gates rows; the reference's, on
+//! `rooms-search` alone (expectation.rs `ROW_GATES`).
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt;
@@ -15,6 +17,7 @@ use std::fmt;
 use reify_core::DefinitionName;
 
 use crate::bookkeeping::{Built, unbuilt_by_owner};
+use crate::expectation::RowGate;
 use crate::needs::{Need, Owner};
 use crate::row_placement::{BuiltGates, ReadyRun, Run, runs_for};
 
@@ -71,7 +74,11 @@ pub fn runs_of(
     let states = runs_for(needs, candidate_roots)
         .into_iter()
         .map(|run| {
-            let gates = |need: &&Need| run == Run::Searches && need.gates_rows();
+            let gates = |need: &&Need| match run {
+                Run::Searches => need.gates_rows(),
+                Run::Reference => need.gates_rows() && RowGate::reference_waits_for(**need),
+                Run::Single => false,
+            };
             RunState {
                 run,
                 waiting_on: unbuilt_by_owner(
@@ -278,7 +285,10 @@ values = ["40mm", "48mm"]
         assert_eq!(ready(&runs), [Run::Reference, Run::Searches]);
         assert_eq!(
             runs.to_string(),
-            "reference ready; searches ready, its rows gated on #12086 (rooms-search)"
+            "reference ready, its rows gated on #12086 (rooms-search); searches ready, its \
+             rows gated on #12086 (rooms-search)",
+            "the reference compares a `rooms_search = \"built\"` row only once its word is \
+             built, as the searches do"
         );
         assert_eq!(
             runs.waiting_owners().into_iter().collect::<Vec<_>>(),
