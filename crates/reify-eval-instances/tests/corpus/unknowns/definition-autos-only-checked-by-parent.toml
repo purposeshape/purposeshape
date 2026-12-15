@@ -4,7 +4,7 @@ provenance = "contract Part B Example 5, \"If `len = auto` is written in `Beam` 
 needs = ["instance", "constraint", "summary", "unknown", "counts", "measure", "objective", "real-search", "default-search"]
 answer_basis = "traced, with the design's assumption that the default objective picks the middle of the feasible range: each `len` is 55 mm. 110 mm ≠ 120 mm: violated. 0 ≠ 20 mm: violated (this one holds for any solver that gives two identical problems the same answer)."
 today = "that form gives the instances no `len` at all (contract Example 5, run)."
-note = "Pinned answers the rulings or the specification put in doubt (docs/prds/solve-on-the-core.corpus.md, Last part B): `Asm.a.len` and `Asm.b.len` 55 mm rest on the middle (PROPOSED, #11678); the two violated verdicts hold for any rule that gives two identical problems one answer"
+note = "Pinned answers the rulings or the specification put in doubt (docs/prds/solve-on-the-core.corpus.md, Last part B): `Asm.a.len` and `Asm.b.len` 55 mm are each part's default (objectives rulings, 3a, 2026-12-14, \"By what fits (Recommended)\"); the two violated verdicts hold for any rule that gives two identical problems one answer. The hint a violated constraint that reads an unknown decided below carries (leaf ψ₅, word `decided-below`) is not pinned here. Since the amendment of 2026-12-15 the answer rests on a ruling, not on the PROPOSED middle, and is unchanged (catalogue, Last part B; prose rewritten by the solve plan's leaf α₂, #12081)."
 
 [[expect]]
 path = "Asm.a.len"
