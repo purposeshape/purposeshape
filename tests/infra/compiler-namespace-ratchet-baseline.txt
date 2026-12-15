@@ -3,3 +3,4 @@
 # a diff that lowers a count lowers its row in the same diff.
 glob_reexports 0
 glob_imports 0
+crate_root_reexport_paths 99

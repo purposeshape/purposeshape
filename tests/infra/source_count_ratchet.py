@@ -9,19 +9,23 @@ their contents as code, and a `//` inside a literal removes the rest of its line
 Production files are every *.rs under a source root except the files of a
 column-0 `mod NAME;` whose attributes include `#[cfg(test)]` and no `#[path]`,
 read from its own line and from the attribute and blank lines directly above
-it; any other declaration shape counts as production. Each counter counts the
-production lines on which a match of its pattern starts, and a count above or
-below its baseline row is a violation.
+it; any other declaration shape counts as production. A counter is either a
+pattern counter, counting the production lines on which a match of its pattern
+starts, or a crate-root path counter, counting the production lines on which a
+`crate::` path head names an item the crate root binds by `use`. A count above
+or below its baseline row is a violation.
 """
 
 from __future__ import annotations
 
 import re
+from bisect import bisect_right
 from collections import defaultdict
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType
+from typing import Protocol
 
 
 class RatchetInputError(Exception):
@@ -53,6 +57,215 @@ class Counter:
             number = text.count("\n", 0, match.start()) + 1
             if (rel, lines[number - 1].strip()) not in self.allowed:
                 yield Site(rel, number)
+
+
+class SiteCounter(Protocol):
+    @property
+    def name(self) -> str: ...
+
+    def sites(self, rel: str, text: str) -> Iterator[Site]: ...
+
+
+IDENT = r"[A-Za-z_][A-Za-z0-9_]*"
+ROOT_PATH = re.compile(rf"(?<![A-Za-z0-9_])crate\s*::\s*(\{{|{IDENT})")
+LIST_HEAD = re.compile(rf"\s*({IDENT})")
+LIST_SKIP = frozenset({"self", "super"})
+
+
+def line_starts(text: str) -> list[int]:
+    return [0, *(index + 1 for index, char in enumerate(text) if char == "\n")]
+
+
+def list_heads(text: str, open_brace: int) -> Iterator[tuple[str, int]]:
+    """(name, offset) of each depth-1 element head of the `{…}` at open_brace,
+    the rule of scripts/assert-module-scc.py's crate_list_names."""
+    depth = 0
+    for index in range(open_brace, len(text)):
+        char = text[index]
+        if char == "{":
+            depth += 1
+        elif char == "}":
+            depth -= 1
+            if depth == 0:
+                return
+        if depth == 1 and char in "{,":
+            head = LIST_HEAD.match(text, index + 1)
+            if head and head.group(1) not in LIST_SKIP:
+                yield head.group(1), head.start(1)
+
+
+def crate_path_heads(text: str) -> Iterator[tuple[str, int]]:
+    for match in ROOT_PATH.finditer(text):
+        if match.group(1) == "{":
+            yield from list_heads(text, match.start(1))
+        else:
+            yield match.group(1), match.start(1)
+
+
+@dataclass(frozen=True)
+class CrateRootPathCounter:
+    """Counts `crate::X` and depth-1 `crate::{X, …}` heads whose X is in `names`,
+    at the line each head sits on."""
+
+    name: str
+    names: frozenset[str]
+
+    def sites(self, rel: str, text: str) -> Iterator[Site]:
+        starts: list[int] | None = None
+        for head, offset in crate_path_heads(text):
+            if head in self.names:
+                starts = starts or line_starts(text)
+                yield Site(rel, bisect_right(starts, offset))
+
+
+@dataclass(frozen=True)
+class UseLeaf:
+    """One leaf of a flattened use tree: its full path and the name it binds,
+    `_` for an underscore import, or no name for a glob leaf."""
+
+    path: tuple[str, ...]
+    binds: str | None
+
+
+USE_TOKEN = re.compile(rf"\s*(::|[{{}},*]|{IDENT})")
+VISIBILITY = r"pub(?:\([^)]*\))?\s+"
+USE_DECL = re.compile(rf"^(?P<visibility>{VISIBILITY})?use\s+(?P<tree>[^;]*);", re.MULTILINE)
+ITEM_DECL = (rf"(?:#\[[^\]]*\]\s*)*(?P<visibility>{VISIBILITY})?(?:(?:const|async|unsafe)\s+)*"
+             rf"(?:struct|enum|union|fn|const|static|type|trait|mod)\s+(?:mut\s+)?(?P<name>{IDENT})")
+ITEM = re.compile(rf"^{ITEM_DECL}", re.MULTILINE)
+
+
+class UseTree:
+    """Recursive descent over one use declaration's tree, flattened to leaves."""
+
+    def __init__(self, tree: str):
+        self.tokens = self.tokenize(tree)
+        self.index = 0
+
+    @staticmethod
+    def tokenize(tree: str) -> list[str]:
+        tokens, position = [], 0
+        while tree[position:].strip():
+            token = USE_TOKEN.match(tree, position)
+            if not token:
+                raise ValueError(f"unexpected {tree[position:].strip()[:20]!r}")
+            tokens.append(token.group(1))
+            position = token.end()
+        return tokens
+
+    def peek(self) -> str | None:
+        return self.tokens[self.index] if self.index < len(self.tokens) else None
+
+    def take(self) -> str:
+        token = self.peek()
+        if token is None:
+            raise ValueError("use tree ends early")
+        self.index += 1
+        return token
+
+    def leaves(self) -> list[UseLeaf]:
+        found = list(self.subtree(()))
+        if self.peek() is not None:
+            raise ValueError(f"unexpected {self.peek()!r}")
+        return found
+
+    def subtree(self, prefix: tuple[str, ...]) -> Iterator[UseLeaf]:
+        path = list(prefix)
+        while True:
+            token = self.take()
+            if token == "::":
+                continue
+            if token == "*":
+                yield UseLeaf(tuple(path), None)
+                return
+            if token == "{":
+                yield from self.group(tuple(path))
+                return
+            if not re.fullmatch(IDENT, token):
+                raise ValueError(f"unexpected {token!r}")
+            path.append(token)
+            if self.peek() == "::":
+                continue
+            yield self.named(tuple(path))
+            return
+
+    def group(self, prefix: tuple[str, ...]) -> Iterator[UseLeaf]:
+        while self.peek() != "}":
+            yield from self.subtree(prefix)
+            if self.peek() == ",":
+                self.take()
+            elif self.peek() != "}":
+                raise ValueError(f"expected ',' or '}}', got {self.peek()!r}")
+        self.take()
+
+    def named(self, path: tuple[str, ...]) -> UseLeaf:
+        binds = path[-2] if path[-1] == "self" and len(path) > 1 else path[-1]
+        if self.peek() == "as":
+            self.take()
+            binds = self.take()
+        return UseLeaf(path, binds)
+
+
+def use_leaves(path: Path, text: str, visible_only: bool) -> Iterator[tuple[UseLeaf, int]]:
+    """Each leaf of every column-0 use declaration in `text`, with its line;
+    `visible_only` keeps only visibility-qualified declarations."""
+    for declaration in USE_DECL.finditer(text):
+        if visible_only and not declaration["visibility"]:
+            continue
+        line = text.count("\n", 0, declaration.start()) + 1
+        try:
+            leaves = UseTree(declaration["tree"]).leaves()
+        except ValueError as exc:
+            raise RatchetInputError(f"{path}:{line}: cannot read use tree: {exc}") from None
+        for leaf in leaves:
+            yield leaf, line
+
+
+def readable_code(path: Path) -> str:
+    try:
+        return code_text(path)
+    except OSError as exc:
+        raise RatchetInputError(f"{path}: cannot read: {exc}") from None
+
+
+def glob_module_file(src: Path, path: tuple[str, ...]) -> Path | None:
+    segments = path[1:] if path[:1] in (("crate",), ("self",)) else path
+    if not segments or not all(re.fullmatch(IDENT, s) and s not in LIST_SKIP for s in segments):
+        return None
+    candidates = (src.joinpath(*segments).with_suffix(".rs"), src.joinpath(*segments, "mod.rs"))
+    return next((candidate for candidate in candidates if candidate.is_file()), None)
+
+
+def glob_items(src: Path, lib_rs: Path, leaf: UseLeaf, line: int) -> set[str]:
+    module = glob_module_file(src, leaf.path)
+    if module is None:
+        tried = "::".join(leaf.path) or "<empty path>"
+        raise RatchetInputError(
+            f"{lib_rs}:{line}: glob `{tried}::*` resolves to no module file under {src}")
+    text = readable_code(module)
+    items = {item["name"] for item in ITEM.finditer(text) if item["visibility"]}
+    reexports = {inner.binds for inner, _ in use_leaves(module, text, visible_only=True)
+                 if inner.binds is not None}
+    return (items | reexports) - {"_"}
+
+
+def root_use_names(src: Path) -> frozenset[str]:
+    """The names a `crate::<name>` path reaches through the crate root's use
+    declarations of any visibility. A glob contributes its module's
+    visibility-qualified column-0 items and named re-exports, minus the names
+    the crate root declares, since a declaration shadows a glob import; a glob
+    re-export inside that module contributes no names."""
+    lib_rs = src / "lib.rs"
+    text = readable_code(lib_rs)
+    declared = {item["name"] for item in ITEM.finditer(text)}
+    named: set[str] = set()
+    globbed: set[str] = set()
+    for leaf, line in use_leaves(lib_rs, text, visible_only=False):
+        if leaf.binds is None:
+            globbed |= glob_items(src, lib_rs, leaf, line)
+        else:
+            named.add(leaf.binds)
+    return frozenset((named - {"_"}) | (globbed - declared))
 
 
 @dataclass(frozen=True, order=True)
@@ -179,7 +392,7 @@ def cfg_test_children(root: Path, texts: Mapping[Path, str]) -> tuple[CfgTestChi
     return tuple(sorted(children))
 
 
-def census(root: Path, src_roots: Sequence[Path], counters: Sequence[Counter]) -> Census:
+def census(root: Path, src_roots: Sequence[Path], counters: Sequence[SiteCounter]) -> Census:
     texts = {path: code_text(path) for src in src_roots for path in rust_files(src)}
     skipped = cfg_test_children(root, texts)
     excluded = {child.path for child in skipped}
@@ -243,7 +456,7 @@ def verdict(row: BaselineRow, sites: Sequence[Site], baseline: str) -> str | Non
     return None
 
 
-def check(root: Path, src_roots: Sequence[Path], counters: Sequence[Counter],
+def check(root: Path, src_roots: Sequence[Path], counters: Sequence[SiteCounter],
           baseline: Path) -> Report:
     names = [counter.name for counter in counters]
     rows = load_baseline(baseline, names)
