@@ -1,15 +1,17 @@
 tests = "a determinacy predicate gives the same answer at a made instance and at its opened value."
 rule = "Part 15.2 (\"What `partially_determined` and `constrained` mean\"); decision 6 (a value carries nothing about how it was reached); readings B7 (PRD D3, ruled by Leo on 2026-11-26 as recommended)."
 provenance = "logic-1 L10; logic-2 N13 (moved, precise: logic-3 Part A row N13). Not taken: Part 15.2 leaves it to a later ruling. design Part 15.2 (a critic's model)."
-needs = ["instance", "made", "open", "unknown", "solve-forced", "state-tests"]
+needs = ["instance", "made", "open", "unknown", "solve-forced", "state-tests", "objective"]
 answer_basis = "stated: PRD D3 as Leo ruled it (readings B7). `constrained(t)` is true when some present constraint written in the definition of the instance that holds `t` can read `t`, and `Plate`'s two bounds read it: true at both paths. The design requires the two to agree in any case, which is pinned with `same-as`. `t` is the made instance's own unknown, forced to 3 mm. Today `constrained(x)` reads \"the cell is `auto` or provisional\" (logic-2 read-code `crates/reify-expr/src/lib.rs`, determinacy predicates). At `Asm.c/made[0]` `t` comes from a solve; at `Asm.c/open` it is given from the value, which cannot record how it was reached."
+note = '''Its candidate list was widened by the solve plan's leaf α₂ (#12081) under the catalogue's Last part C, so that the reference's stretch finder brackets every stretch [GATE θ₁, point 19], and it is marked `by_halving`; the word `objective` is added to its needs, so the file now waits for leaf ζ (#11842), which owns that finder; no pinned answer changes.'''
 
 [candidates]
 note = "A reading in which `Plate`'s bounds did not bear would take 4 mm. Under 4 mm the bound `t <= 3mm` is violated and depended on the trial; under 3 mm both are satisfied."
 
 [[candidates.unknown]]
 path = "Asm.c/made[0].t"
-values = ["4 mm", "3 mm"]
+values = ["2mm", "3mm", "4mm"]
+by_halving = true
 
 [[expect]]
 path = "Asm.c/made[0].t"

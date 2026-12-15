@@ -1,19 +1,22 @@
 tests = "an instance an argument's expression makes belongs to the instance that wrote the argument, so its constraints do not bear on the receiving instance's own unknowns; giving the argument a name first changes nothing."
 rule = "Leo's ruling of 2026-12-01 (Q-I3, \"the writer's\"); Part 6.1 (\"It makes no difference how the instance holding the constraint came to exist\"); contract section 8 (\"What counts as inside an instance\")."
 provenance = "sheet 5 of the model-checking catalogue, question Q-I3, put to Leo on 2026-12-01; the model is the one the ruling was given on."
-needs = ["instance", "value", "made", "constraint", "summary", "roots", "braces", "unknown", "solve-forced"]
+needs = ["instance", "value", "made", "constraint", "summary", "roots", "braces", "unknown", "solve-forced", "objective"]
 answer_basis = "stated: Leo's ruling of 2026-12-01 (Q-I3). In `RigA` the bare `shaft_d` is the motor's own. No constraint of `Motor` reads `mount`, and the flange the argument makes is the writer's, not inside the motor, so `Motor` decides `shaft_d` alone: 4 mm. The flange's constraint is a verdict against the result: violated. `RigB` names the argument first, which changes nothing. Summary of each rig: violated 1."
+note = '''Its candidate list was widened by the solve plan's leaf α₂ (#12081) under the catalogue's Last part C, so that the reference's stretch finder brackets every stretch [GATE θ₁, point 19], and it is marked `by_halving`; the word `objective` is added to its needs, so the file now waits for leaf ζ (#11842), which owns that finder; no pinned answer changes.'''
 
 [candidates]
 note = "5 mm meets the flange's bound and breaks Motor's `shaft_d <= 4mm`. A reading in which the made flange is inside the motor rejects 4 mm as well and takes nothing."
 
 [[candidates.unknown]]
 path = "RigA.m.shaft_d"
-values = ["5mm", "4mm"]
+values = ["3mm", "4mm", "5mm"]
+by_halving = true
 
 [[candidates.unknown]]
 path = "RigB.m.shaft_d"
-values = ["5mm", "4mm"]
+values = ["3mm", "4mm", "5mm"]
+by_halving = true
 
 [[expect]]
 roots = ["RigA", "RigB"]
