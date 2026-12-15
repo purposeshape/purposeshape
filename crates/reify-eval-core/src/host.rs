@@ -7,7 +7,9 @@ use crate::demand::Demand;
 use crate::event::Event;
 use crate::executor::{Executor, Turn};
 use crate::input::{Input, InputKey};
+use crate::path::Path;
 use crate::reach::ResourceReach;
+use crate::read::Read;
 use crate::requests::Request;
 use crate::snapshot::Snapshot;
 use crate::store::{Store, StoredResult};
@@ -147,6 +149,46 @@ impl Core {
 
     pub fn counters(&self) -> &Counters {
         self.executor.counters()
+    }
+
+    /// What the answer at `path` in `snapshot` read, in the order it was
+    /// read (PRD 5.2, 12.2): each place its body asked for, or the stored
+    /// requests a lookup that found it followed, resolved, the declaration
+    /// of each declarer a passed binding walked through before the place
+    /// the binding reached. Among these, a child the answer's run or lookup
+    /// declared is told as `Read::Child` at its step, not as the answer at
+    /// its path, and the path's own declaration, which the core reads to
+    /// work the path out, is not listed. For a node that opened a view,
+    /// what it read through its views is not listed: the places it read
+    /// itself come first, then each member of what its trials rested on
+    /// (contract 6) as the place it names, once, in the order first read,
+    /// a member that can name its own declaration; none follows where that
+    /// was not recorded. Nothing is listed for a path with no final answer
+    /// in `snapshot`: one never asked there, or whose inherited answer is
+    /// not confirmed yet (contract 4.4). It does no evaluation and moves no
+    /// counter.
+    ///
+    /// # Panics
+    ///
+    /// If another core made `snapshot`.
+    pub fn reads(&self, snapshot: &Snapshot, path: &Path) -> Vec<Read> {
+        self.executor.reads(snapshot, path)
+    }
+
+    /// The paths of the answers in `snapshot` that read the place at
+    /// `path`, each once, sorted: the inverse of `reads` over the paths
+    /// answered in `snapshot`. An answer whose `reads` has an `Answer` or a
+    /// `Declaration` naming `path`, or a `Child` at the step from it down
+    /// to `path`, read it; a path with no final answer in `snapshot` reads
+    /// nothing. It does no evaluation and moves no counter. Its cost grows
+    /// with the answers of `snapshot`, which it scans (PRD 12.1 rule 1),
+    /// not with the readers it finds.
+    ///
+    /// # Panics
+    ///
+    /// If another core made `snapshot`.
+    pub fn readers(&self, snapshot: &Snapshot, path: &Path) -> Vec<Path> {
+        self.executor.readers(snapshot, path)
     }
 
     /// The core's results, as a store another core can be built on

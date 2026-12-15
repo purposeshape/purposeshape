@@ -133,10 +133,17 @@ pub enum Count {
     /// `Open`s that inherited from a source that itself inherited, in
     /// sessions R4 judged.
     TickFromAnInheritingSource,
+    /// Answers told whose `Core::reads` P9 compared with the reference's
+    /// record of what their node read, which listed a read.
+    ReadsCompared,
+    /// Snapshots the host held at a session's end on which P9 checked
+    /// `Core::readers` as the inverse of `Core::reads`, some read among
+    /// them naming a path.
+    ReadersChecked,
 }
 
 impl Count {
-    pub const ALL: [Count; 42] = [
+    pub const ALL: [Count; 44] = [
         Count::Sessions,
         Count::Moves,
         Count::AnswersCompared,
@@ -179,6 +186,8 @@ impl Count {
         Count::SolveNotRunAgain,
         Count::SolveJoinedAtFailedRecords,
         Count::TickFromAnInheritingSource,
+        Count::ReadsCompared,
+        Count::ReadersChecked,
     ];
 }
 
@@ -244,6 +253,8 @@ impl fmt::Display for Count {
             Count::SolveNotRunAgain => "for R7, a solve not run again beside a cell that ran",
             Count::SolveJoinedAtFailedRecords => "a solve joined at records none of which applied",
             Count::TickFromAnInheritingSource => "for R4, a tick whose source itself inherited",
+            Count::ReadsCompared => "for P9, an answer's reads compared",
+            Count::ReadersChecked => "for P9, readers checked as the inverse of reads",
         })
     }
 }
@@ -571,7 +582,12 @@ impl Census {
                     request,
                     path,
                     seen,
-                } => counting.answered(*request, path, seen),
+                    reads,
+                } => {
+                    counting.answered(*request, path, seen);
+                    let compared = reads.as_ref().is_some_and(|reads| !reads.is_empty());
+                    counting.reached.add_if(Count::ReadsCompared, compared);
+                }
                 Told::Ended { request, .. } => counting.ended_by_core(at, *request),
             }
         }

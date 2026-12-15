@@ -25,6 +25,7 @@ use reify_eval_core::{
     RequestError, RequestId, Snapshot, SnapshotId, Space, Step, StepKey, Store,
 };
 
+use super::answer_reads;
 use super::case::{Case, HostEvent, Then};
 use super::charge::charged;
 use super::design::{Claim, Inputs, Key, ModelPath, ModelRef, ToyKind, Val, to_core};
@@ -450,12 +451,13 @@ impl Session {
         counters.body_runs(toy::Solve::ID) + counters.body_runs(warm::WarmSolve::ID)
     }
 
-    /// After the last event: runs what is left, checks it, and ends every
-    /// live request.
+    /// After the last event: runs what is left, checks it and what each
+    /// told answer read, and ends every live request.
     fn finish(&mut self, at: usize) -> Result<(), Mismatch> {
         self.core.run();
         self.take_events(at)?;
         self.complete(at, None)?;
+        self.reads_check()?;
         let live: Vec<_> = self.requests.keys().copied().collect();
         for request in live {
             self.close(request, Then::End);
@@ -466,6 +468,27 @@ impl Session {
         let (rederived, reruns) = (counters.answers_rederived(), counters.determinism_reruns());
         self.reach.reached_times(Shape::AnswerRederived, rederived);
         self.reach.reached_times(Shape::DeterminismRerun, reruns);
+        Ok(())
+    }
+
+    /// The reads check on each snapshot with told answers
+    /// (`answer_reads`).
+    fn reads_check(&mut self) -> Result<(), Mismatch> {
+        let mut told: BTreeMap<usize, BTreeMap<Path, ModelPath>> = BTreeMap::new();
+        for (snapshot, path) in &self.answered {
+            let on = told.entry(*snapshot).or_default();
+            on.insert(path.clone(), self.model_path(path));
+        }
+        for (snapshot, told) in told {
+            let reference = self.references[snapshot]
+                .as_mut()
+                .expect("check 1 made the reference of each snapshot answers were told on");
+            let at = (snapshot, &self.snapshots[snapshot]);
+            let shapes = answer_reads::check(&self.core, at, reference, &told)?;
+            for shape in shapes {
+                self.reach.reached(shape);
+            }
+        }
         Ok(())
     }
 
