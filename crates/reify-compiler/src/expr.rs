@@ -43,38 +43,78 @@
 //! All other `Value::Undef`-returning error branches route through
 //! `make_poison_literal` per the audit in task-1921.
 
-use super::*;
+use std::collections::HashSet;
 
+use reify_core::overload::{
+    slot_matches_exact_tier, slot_matches_wildcard_tier, type_carries_type_param,
+};
+use reify_core::{
+    ContentHash, Diagnostic, DiagnosticCode, DiagnosticLabel, DimensionVector, Severity,
+    SourceSpan, Type, ValueCellId,
+};
+use reify_ir::datum_projection::DatumMember;
+use reify_ir::{
+    BinOp, CompiledExpr, CompiledExprKind, CompiledFunction, DeterminacyPredicateKind,
+    ReflectiveQueryKind, ResolvedFunction, SelectorKind, TAG_CONDITIONAL, TAG_FUNCTION_CALL,
+    TAG_MATCH, TAG_USER_FUNCTION_CALL, UnOp, Value,
+};
+
+use crate::annotations::{deprecation_message, emit_deprecation_warning};
+use crate::arg_check::{check_arg_count_exact, push_labeled_arg_count_error};
+use crate::builtin_families::{
+    affine_map_algebra_result_type, affine_map_constructor_result_type,
+    datum_constructor_result_type, fea_envelope_result_type, field_op_result_type,
+    geometry_query_arg_aware_result_type, geometry_query_result_type, is_affine_map_constructor,
+    is_dynamics_constructor, is_dynamics_query, is_fea_envelope_query, is_field_op,
+    is_geometry_function, is_geometry_kinematic_query, is_geometry_query, is_geometry_query_helper,
+    is_geometry_topology_selector, is_tolerancing_marker, kinematic_query_result_type,
+    selector_composition_result_type, tolerancing_marker_result_type,
+    topology_selector_result_type,
+};
 // The compiler's single entry point into the builtin-signature registry
-// (task #6001 α). Named explicitly rather than reached via `super::*` because
-// `builtin_registry` is deliberately NOT glob-re-exported in `lib.rs` — one
-// module, one call site, one seam. `registry_owns` is that same seam's cheap
-// name-only precheck — see the ladder arm below for why the call site needs it.
+// (task #6001 α): one module, one call site, one seam. `registry_owns` is
+// that seam's cheap name-only precheck — see the ladder arm below for why
+// the call site needs it.
 use crate::builtin_registry::{registry_owns, registry_result_type};
+use crate::builtin_signatures;
+use crate::coerce;
 use crate::datum_projection::{
     DatumProjectionResolution, datum_projection_result_type, datum_projection_unavailable_hint,
 };
 use crate::determinacy_intrinsic::determinacy_intrinsic_query;
+use crate::direction_operators;
+use crate::flexure_signatures::{flexure_joint_type, is_flexure_typed_fn};
+use crate::guards::collect_body_refs;
+use crate::joint_signatures::{is_joint_typed_fn, joint_ctor_result_type};
+use crate::list_helpers::infer_list_helper_return_type;
+use crate::math_signatures::{
+    self, ResultDimensionOverflow, is_math_typed_fn, math_fn_result_type,
+};
+use crate::member_path;
 use crate::operator_typing::{
     MulDivRefusal, add_sub_dimensioned_complex_reject, flatten_comparison_chain,
     format_dimension_mismatch_diagnostic, infer_binop_type, infer_mul_div_result, is_comparison_op,
     is_equatable_kind, is_gradual_operand, is_orderable_scalar, is_syntactic_zero_literal,
     modulo_operands_are_int, mul_div_result_or_placeholder, resolve_binop, resolve_unop,
 };
+use crate::orientation_signatures::{
+    is_orientation_decomposer_fn, is_orientation_typed_fn, orientation_decomposer_result_type,
+    orientation_typed_fn_result_type,
+};
 use crate::overload_resolution::{
     OverloadResolution, format_fn_signature, provided_prefix_admits_padding,
     resolve_function_overload, try_default_padding,
 };
-use crate::trajectory_signatures::trajectory_scalar_intrinsic_result_type;
-use crate::type_resolution::nameable_enums;
-use crate::type_unification::unify;
-use crate::units::{unit_resolve_error_to_diagnostic, unit_to_scalar};
+use crate::relation_signatures;
+use crate::scope::{ArmMemberMap, AssocFnDispatchCandidate, CompilationScope};
 use crate::source_unit_paths::{self, NotAPath};
-use reify_core::overload::{
-    slot_matches_exact_tier, slot_matches_wildcard_tier, type_carries_type_param,
+use crate::trajectory_signatures::trajectory_scalar_intrinsic_result_type;
+use crate::type_resolution::{self, nameable_enums, resolve_type_name};
+use crate::type_unification::unify;
+use crate::types::{EntityKind, TopologyTemplate, ValueCellDecl, ValueCellKind, Visibility};
+use crate::units::{
+    UnitResolveError, resolve_unit_expr, unit_resolve_error_to_diagnostic, unit_to_scalar,
 };
-use reify_ir::ReflectiveQueryKind;
-use reify_ir::datum_projection::DatumMember;
 
 /// Return a `CompiledExpr` poison literal (`Value::Undef, Type::Error`) for
 /// use at any producer site that emits a `Severity::Error` diagnostic.
@@ -8125,6 +8165,8 @@ fn push_down_expected_for_empty_coll(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use crate::types::{GuardedDeclArm, GuardedDeclGroup};
 
     /// The compiler expression-recursion cap fires at
     /// `MAX_COMPILE_RECURSION_DEPTH`: pre-seeding the thread-local with that

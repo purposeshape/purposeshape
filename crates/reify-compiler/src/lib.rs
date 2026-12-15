@@ -145,8 +145,11 @@ pub use types::*;
 pub use written_types::WrittenTypes;
 
 // Re-export submodule items for internal cross-module access via `use super::*;`
+#[allow(unused_imports)]
 pub(crate) use annotations::*;
+#[allow(unused_imports)]
 pub(crate) use arg_check::*;
+#[allow(unused_imports)]
 pub(crate) use builtin_families::*;
 #[allow(unused_imports)]
 pub(crate) use conformance::*;
@@ -156,6 +159,7 @@ pub(crate) use connect::*;
 pub(crate) use entity::*;
 #[allow(unused_imports)]
 pub(crate) use expr::*;
+#[allow(unused_imports)]
 pub(crate) use flexure_signatures::*;
 #[allow(unused_imports)]
 pub(crate) use forall_elaborate::*;
@@ -173,12 +177,17 @@ pub(crate) use geometry_list::*;
 pub(crate) use geometry_modify::*;
 #[allow(unused_imports)]
 pub(crate) use geometry_transform::*;
+#[allow(unused_imports)]
 pub(crate) use guards::*;
 #[allow(unused_imports)]
 pub(crate) use ice::*;
+#[allow(unused_imports)]
 pub(crate) use joint_signatures::*;
+#[allow(unused_imports)]
 pub(crate) use list_helpers::*;
+#[allow(unused_imports)]
 pub(crate) use math_signatures::*;
+#[allow(unused_imports)]
 pub(crate) use orientation_signatures::*;
 #[allow(unused_imports)]
 pub(crate) use termination::*;
@@ -188,6 +197,7 @@ pub(crate) use trait_requirements::*;
 pub(crate) use traits::*;
 #[allow(unused_imports)]
 pub(crate) use type_compat::*;
+#[allow(unused_imports)]
 pub(crate) use type_resolution::*;
 // The cross-crate re-exports below (name families and result-type fns,
 // widened from `pub(crate)`) exist so `reify-eval`'s
@@ -216,15 +226,8 @@ pub use unresolved_function::is_known_builtin;
 use std::collections::HashSet;
 use std::sync::OnceLock;
 
-use reify_core::{
-    ContentHash, Diagnostic, DiagnosticCode, DiagnosticLabel, DimensionVector, Severity,
-    SourceSpan, Type, ValueCellId,
-};
-use reify_ir::{
-    BinOp, CompiledExpr, CompiledExprKind, ConstraintChecker, DeterminacyPredicateKind,
-    ResolvedFunction, SelectorKind, TAG_CONDITIONAL, TAG_FUNCTION_CALL, TAG_MATCH,
-    TAG_USER_FUNCTION_CALL, UnOp, Value,
-};
+use reify_core::SourceSpan;
+use reify_ir::ConstraintChecker;
 
 /// Test-visible mirror of the `pub(crate)` `OverloadResolution` discriminants.
 ///
@@ -447,8 +450,9 @@ pub fn parse_with_stdlib(
 /// `prelude` counts as the module's declared imports, whatever it holds, the
 /// whole [`stdlib_loader::load_stdlib`] included: a user module shadowing one
 /// of its std modules' names gets the D-2 Error
-/// ([`DiagnosticCode::StdlibNameShadowed`]). The ambient whole-stdlib compile,
-/// where that is a Warning, is [`compile_with_stdlib`].
+/// ([`DiagnosticCode::StdlibNameShadowed`](reify_core::DiagnosticCode::StdlibNameShadowed)).
+/// The ambient whole-stdlib compile, where that is a Warning, is
+/// [`compile_with_stdlib`].
 ///
 /// **Performance note:** this wrapper allocates a `Vec<&CompiledModule>` on
 /// every call. For the typical call site with a small prelude this is
