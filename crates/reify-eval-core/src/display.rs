@@ -63,9 +63,10 @@ pub(crate) struct Publication<'a, D: Fn(NodeKey) -> Option<Arc<Declaration>>> {
 /// node waiting on a node shown so, in a snapshot's own state,
 /// whose declaration is known has its body run for display (`run`), and a
 /// display that reaches an answer is shown the same way, its origins
-/// those of the intermediate outcomes it read. A display run
-/// counts as a body run of its kind. Nothing else is touched: no wait is
-/// added, no work started, nothing filed.
+/// those of the intermediate outcomes it read. A display run is counted
+/// as a display run of its kind, never as a body run
+/// (`Counters::display_runs`). Nothing else is touched: no wait is added,
+/// no work started, nothing filed.
 pub(crate) fn publish<D: Fn(NodeKey) -> Option<Arc<Declaration>>>(
     from: &[NodeKey],
     outcome: Outcome<Erased>,
@@ -97,7 +98,6 @@ pub(crate) fn publish<D: Fn(NodeKey) -> Option<Arc<Declaration>>>(
             let Some(kind) = at.kinds.get(declaration.kind()) else {
                 continue;
             };
-            at.counters.count_body_run(declaration.kind());
             let given = at.indexes.previous(waiter).map(|last| last.result.given);
             let index = at.indexes.of(waiter.state);
             let place = Place {
@@ -110,8 +110,11 @@ pub(crate) fn publish<D: Fn(NodeKey) -> Option<Arc<Declaration>>>(
                 declared: DeclaredChildren::default(),
                 origins: BTreeSet::new(),
             };
-            if let Some((displayed, origins)) = run(kind, given, place) {
-                shown.push_back((waiter, displayed, origins));
+            let displayed = run(kind, given, place);
+            at.counters
+                .count_display_run(declaration.kind(), displayed.ran_to_end);
+            if let Some((outcome, origins)) = displayed.shown {
+                shown.push_back((waiter, outcome, origins));
             }
         }
     }
@@ -142,23 +145,45 @@ struct Place<'a> {
 /// up, showing nothing, where a read or a child would wait on anything
 /// else, where it declares two different children at one step or reads
 /// through a view, asks for a section, makes two requests at once, panics
-/// or waits outside the core, or ends with a failure outside the inputs.
+/// or waits outside the core; it shows nothing either where its body
+/// returns a failure outside the inputs, though that body ran to its end.
 /// It declares nothing to the core, files nothing, adds no wait and
-/// starts no work. Its notes
-/// of progress, partials and kept state are dropped with it. With what it
-/// reached, the origins of the intermediate outcomes it read; a final
-/// answer read adds none.
-fn run(
-    kind: &dyn ErasedKind,
-    given: Option<Given>,
-    mut place: Place<'_>,
-) -> Option<(Outcome<Erased>, BTreeSet<NodeKey>)> {
+/// starts no work. Its notes of progress, partials and kept state are
+/// dropped with it. With what it reached, the origins of the intermediate
+/// outcomes it read; a final answer read adds none.
+fn run(kind: &dyn ErasedKind, given: Option<Given>, mut place: Place<'_>) -> Displayed {
     let mailbox = Arc::new(Mailbox::new(given));
     let body = kind.start(Cx::new(Arc::clone(&mailbox), Cancel::default()));
     let mut display = Display { mailbox, body };
-    let displayed = display.poll_to_end(&mut place);
+    let ended = display.poll_to_end(&mut place);
     display.discard();
-    Some((displayed?, place.origins))
+    match ended {
+        Ended::Returned(outcome) => Displayed {
+            ran_to_end: true,
+            shown: outcome.map(|outcome| (outcome, place.origins)),
+        },
+        Ended::GaveUp => Displayed {
+            ran_to_end: false,
+            shown: None,
+        },
+    }
+}
+
+/// What a display run did: whether its body ran to its end, returning
+/// whatever it returned (as a display run is counted:
+/// `Counters::display_runs`), and what it reached, with the origins of the
+/// intermediate outcomes it read; none where it gave up or returned a
+/// failure outside the inputs.
+struct Displayed {
+    ran_to_end: bool,
+    shown: Option<(Outcome<Erased>, BTreeSet<NodeKey>)>,
+}
+
+/// How a display run's polling ended: its body returned, with the outcome
+/// it claimed (none for a failure outside the inputs), or it gave up.
+enum Ended {
+    Returned(Option<Outcome<Erased>>),
+    GaveUp,
 }
 
 struct Display {
@@ -169,7 +194,7 @@ struct Display {
 impl Display {
     /// Polls the body, replying to each read from `place`, until it ends or
     /// gives up.
-    fn poll_to_end(&mut self, place: &mut Place<'_>) -> Option<Outcome<Erased>> {
+    fn poll_to_end(&mut self, place: &mut Place<'_>) -> Ended {
         loop {
             let polled = catch_unwind(AssertUnwindSafe(|| {
                 self.body
@@ -178,16 +203,21 @@ impl Display {
             }));
             let wanted = match polled {
                 Ok(Poll::Ready(produced)) => {
-                    return produced.claimed().ok().map(|(outcome, _)| outcome);
+                    return Ended::Returned(produced.claimed().ok().map(|(outcome, _)| outcome));
                 }
                 Ok(Poll::Pending) => match self.mailbox.take_posted() {
                     Posted::Ask(Ask::Read(wanted)) if !self.mailbox.has_opened_view() => wanted,
-                    Posted::Ask(_) | Posted::TwoRequestsAtOnce | Posted::Nothing => return None,
+                    Posted::Ask(_) | Posted::TwoRequestsAtOnce | Posted::Nothing => {
+                        return Ended::GaveUp;
+                    }
                 },
-                Err(_) => return None,
+                Err(_) => return Ended::GaveUp,
             };
             let outcomes: Option<Vec<_>> = wanted.iter().map(|item| read(item, place)).collect();
-            self.mailbox.reply(Reply::Outcomes(outcomes?));
+            let Some(outcomes) = outcomes else {
+                return Ended::GaveUp;
+            };
+            self.mailbox.reply(Reply::Outcomes(outcomes));
         }
     }
 

@@ -78,7 +78,7 @@ mod wanted;
 pub use answer::Answer;
 pub use budget::Budget;
 pub use builder::Builder;
-pub use counters::Counters;
+pub use counters::{Counters, DisplayRuns};
 pub use cx::Cx;
 pub use declaration::{Binding, Declaration};
 pub use demand::Demand;

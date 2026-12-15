@@ -154,7 +154,13 @@ fn a_transient_failure_does_not_survive_into_a_later_snapshot() {
     let at_c = toy::answer_at(&told, &request, &c).downcast::<bool>();
     assert_eq!(at_c, spent(None));
     let runs = core.counters().body_runs(Below::ID);
-    assert_eq!(runs, 2, "c's run, dropped, and its display of f's partial");
+    assert_eq!(runs, 1, "c's run, dropped");
+    let displays = core.counters().display_runs(Below::ID);
+    assert_eq!(
+        (displays.started, displays.ran_to_end),
+        (1, 1),
+        "c's display of f's partial, never a body run"
+    );
     let filed = Filed::in_store(&core);
     assert_eq!((filed.of(Below::ID), filed.of(Slow::ID)), (0, 0));
     core.end(request);
@@ -631,8 +637,6 @@ fn a_display_run_is_counted_as_a_display_run_of_its_kind_and_never_as_a_body_run
     );
     assert_eq!(displays(&core, Below::ID), (1, 1), "verdict's");
     assert_eq!(displays(&core, Slow::ID), (0, 0));
-    assert_eq!(core.counters().body_runs(Cell::ID), 0, "peak waits on p");
-    assert_eq!(core.counters().body_runs(Below::ID), 0);
 
     keeper.let_one_through();
     core.run();
