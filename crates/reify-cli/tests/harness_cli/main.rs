@@ -20,6 +20,7 @@ mod cli_cache_concurrent_writers;
 mod cli_cache_key_sensitivity;
 mod cli_cross_kind_crossing;
 mod cli_curated_unit_labels_eval;
+mod cli_datum_anchored_zones;
 mod cli_datum_projection_check;
 mod cli_determinacy_gate;
 mod cli_determinacy_intrinsics;
