@@ -187,47 +187,19 @@ impl AnalysisContext {
         let (span, doc, decl_name) = self.find_parsed_member_span_and_doc(name, enclosing_decl)?;
 
         // Find type info from the compiled module, scoped to the same declaration.
-        //
-        // The compiler separates members into two collections:
-        //   - template.value_cells: top-level params, lets, and autos
-        //   - template.guarded_groups: members declared inside
-        //     `where cond { ... } else { ... }` blocks
-        //
-        // Both must be searched to get complete coverage regardless of
-        // where a member appears syntactically.
         for template in &self.compiled.templates {
             if template.name != decl_name {
                 continue;
             }
-            for vc in &template.value_cells {
-                if vc.id.member == name {
-                    return Some(MemberInfo {
-                        name: &vc.id.member,
-                        kind: vc.kind,
-                        cell_type: &vc.cell_type,
-                        span,
-                        doc,
-                        decl_name,
-                    });
-                }
-            }
-            // The compiler flattens nested `where` blocks into a flat
-            // Vec<CompiledGuardedGroup> using parent_guard pointers for nesting
-            // relationships, so flat iteration here correctly visits all guarded
-            // members regardless of source-level nesting depth.
-            for group in &template.guarded_groups {
-                for vc in group.members.iter().chain(group.else_members.iter()) {
-                    if vc.id.member == name {
-                        return Some(MemberInfo {
-                            name: &vc.id.member,
-                            kind: vc.kind,
-                            cell_type: &vc.cell_type,
-                            span,
-                            doc,
-                            decl_name,
-                        });
-                    }
-                }
+            if let Some(vc) = template.all_value_cells().find(|vc| vc.id.member == name) {
+                return Some(MemberInfo {
+                    name: &vc.id.member,
+                    kind: vc.kind,
+                    cell_type: &vc.cell_type,
+                    span,
+                    doc,
+                    decl_name,
+                });
             }
         }
 
@@ -322,15 +294,8 @@ impl AnalysisContext {
             if template.name != name {
                 continue;
             }
-            for vc in &template.value_cells {
+            for vc in template.all_value_cells() {
                 result.push((vc.id.member.as_str(), vc.kind, &vc.cell_type));
-            }
-            // Flat iteration: the compiler flattens nested `where` blocks into a
-            // flat Vec using parent_guard pointers for nesting relationships.
-            for group in &template.guarded_groups {
-                for vc in group.members.iter().chain(group.else_members.iter()) {
-                    result.push((vc.id.member.as_str(), vc.kind, &vc.cell_type));
-                }
             }
         }
         result
@@ -340,15 +305,8 @@ impl AnalysisContext {
     pub fn member_names(&self) -> Vec<(&str, ValueCellKind, &Type)> {
         let mut result = Vec::new();
         for template in &self.compiled.templates {
-            for vc in &template.value_cells {
+            for vc in template.all_value_cells() {
                 result.push((vc.id.member.as_str(), vc.kind, &vc.cell_type));
-            }
-            // Flat iteration: the compiler flattens nested `where` blocks into a
-            // flat Vec using parent_guard pointers for nesting relationships.
-            for group in &template.guarded_groups {
-                for vc in group.members.iter().chain(group.else_members.iter()) {
-                    result.push((vc.id.member.as_str(), vc.kind, &vc.cell_type));
-                }
             }
         }
         result
