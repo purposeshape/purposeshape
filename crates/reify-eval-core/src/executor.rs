@@ -1311,10 +1311,16 @@ impl Executor {
 
     /// Serves the requests on `state`, whose confirmation has ended: each
     /// node a live request on it wants is told, where it is answered, or
-    /// worked out. A node a live request is owed, told it pending, is told
-    /// it where it is answered, with those that want it, and is worked out
-    /// for none of them on that account (contract 9, as ruled,
-    /// esc-10574-4).
+    /// worked out.
+    ///
+    /// # Panics
+    ///
+    /// If a node a live request is owed, told it pending (contract 9, as
+    /// ruled, esc-10574-4), is answered here: such a node was in progress
+    /// and dropped, so the walk deferred it (`Confirming::dropped`) and at
+    /// its end passed it over, unless a reader re-checked it, whose answer
+    /// told the owed requests (`finish::released`). The walk's end answers
+    /// in bulk only entries it never reached, so none of them is owed.
     fn walk_ended(&mut self, state: StateId) {
         let wanted: Vec<_> = self
             .requests
@@ -1322,32 +1328,26 @@ impl Executor {
             .filter(|key| key.state == state)
             .collect();
         for key in wanted {
-            if self.indexes.of(state).entry(key.path).is_none() {
+            let Some(entry) = self.indexes.of(state).entry(key.path) else {
                 self.ensure(key);
                 continue;
-            }
-            let mut tell = self.requests.settle(&key);
-            tell.extend(self.requests.owed_final(&key));
-            self.tell_final(key, tell);
-        }
-        let owed: Vec<_> = self.requests.owed_in(state).collect();
-        for key in owed {
-            if self.indexes.of(state).entry(key.path).is_some() {
-                let tell = self.requests.owed_final(&key);
-                self.tell_final(key, tell);
+            };
+            let answer = Answer::Final(entry.outcome.clone());
+            for request in self.requests.settle(&key) {
+                self.tell(request, key, answer.clone());
             }
         }
-    }
-
-    /// Tells each of `requests` the final answer at `key`, which its index
-    /// holds.
-    fn tell_final(&mut self, key: NodeKey, requests: BTreeSet<RequestId>) {
-        let entry = self.indexes.of(key.state).entry(key.path);
-        let entry = entry.expect("a final answer told is in its index");
-        let answer = Answer::Final(entry.outcome.clone());
-        for request in requests {
-            self.tell(request, key, answer.clone());
-        }
+        let index = self.indexes.of(state);
+        let answered_owed: Vec<_> = self
+            .requests
+            .owed_in(state)
+            .filter(|key| index.entry(key.path).is_some())
+            .collect();
+        assert!(
+            answered_owed.is_empty(),
+            "a node owed its final answer is answered by its walk's end, which tells nobody: \
+             {answered_owed:?}"
+        );
     }
 
     /// Queues the lookup or body at `key` to be stepped, once however often
