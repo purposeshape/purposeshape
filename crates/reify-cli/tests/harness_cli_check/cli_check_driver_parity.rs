@@ -14,6 +14,8 @@
 //!   with the relate pass's own conflict error.
 //!   The datum-only fixtures extend B7 to relate operands that are pure
 //!   datums, which carry no geometry and so need their own routing.
+//!   Their geometry-bearing twins (`relate_*_engine.ri`) are pinned in
+//!   `cli_check_relate_family_exit.rs`.
 
 use std::process::ExitStatus;
 
@@ -268,18 +270,30 @@ fn check_strict_fails_a_datum_only_static_relate_violation() {
     );
 }
 
-#[test]
-fn check_passes_a_satisfied_datum_only_relate_block() {
-    let fixture = common::fixture_path(RELATE_STATIC_OK_DATUM_ONLY);
-    let (status, stdout, stderr) = check(&[&fixture]);
+/// `reify check <args>` exits 0 with no `error:` line.
+fn assert_check_passes_relate(args: &[&str]) {
+    let (status, stdout, stderr) = check(args);
     assert!(
         status.success(),
-        "B7: `reify check {fixture}` must exit 0 on a satisfied relate block.\n\
+        "B7: `reify check {args:?}` must exit 0 on a satisfied relate block.\n\
          stdout: {stdout}\nstderr: {stderr}"
     );
     assert!(
         !stderr.lines().any(|line| line.contains("error:")),
-        "B7: `reify check {fixture}` must report no `error:` line.\n\
+        "B7: `reify check {args:?}` must report no `error:` line.\n\
          stdout: {stdout}\nstderr: {stderr}"
     );
+}
+
+#[test]
+fn check_passes_a_satisfied_datum_only_relate_block() {
+    assert_check_passes_relate(&[&common::fixture_path(RELATE_STATIC_OK_DATUM_ONLY)]);
+}
+
+#[test]
+fn check_strict_passes_a_satisfied_datum_only_relate_block() {
+    assert_check_passes_relate(&[
+        "--strict",
+        &common::fixture_path(RELATE_STATIC_OK_DATUM_ONLY),
+    ]);
 }
