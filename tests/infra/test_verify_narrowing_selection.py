@@ -61,7 +61,6 @@ SELECTED_LEAF = re.compile(
     r"((?:[A-Za-z_][A-Za-z0-9_]*=\S* )*)timeout "
 )
 LAYOUT_LEAF = "tests/infra/test_harness_layout.sh"
-DELETED_KLOC_LEAF = "tests/infra/test_harness_kloc_cap.sh"
 CRATE_SET_LIB = "tests/infra/harness-layout-lib.sh"
 CONSOLIDATABLE_CRATE_TEST = "crates/reify-eval/tests/zz_probe.rs"
 INFRA_MAP = "scripts/verify-pipeline-infra-tests.txt"
@@ -385,10 +384,10 @@ class TestInfraSelectionMatchesPlanText(InClone):
                 )
                 for glob in scenario.mapped:
                     self.assertIn(glob, [leaf_glob for leaf_glob, _ in leaves], f"{label}: the mapped leaf")
-                self.assertNotIn(
-                    DELETED_KLOC_LEAF,
-                    [leaf_glob for leaf_glob, _ in leaves],
-                    f"{label}: no selector selects the deleted kloc guard",
+                self.assertEqual(
+                    [leaf_glob for leaf_glob, _ in leaves if not any(self.clone.root.glob(leaf_glob))],
+                    [],
+                    f"{label}: every selected leaf names a member the tree holds, so a deleted one is never selected",
                 )
                 self.assertEqual(
                     leaves,
