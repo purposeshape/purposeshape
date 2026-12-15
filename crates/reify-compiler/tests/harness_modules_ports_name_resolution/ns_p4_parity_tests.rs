@@ -234,7 +234,7 @@ fn compile_project(row: &str, entry: &str, imports: &[(&str, &str)]) -> Compiled
         "[{row}] entry parse errors: {:?}",
         parsed.errors
     );
-    let resolver = ModuleResolver::new(dir, dir.join("stdlib"));
+    let resolver = ModuleResolver::new(dir);
     compile_program_with_parsed_entry(
         &dir.join("main.ri"),
         entry,

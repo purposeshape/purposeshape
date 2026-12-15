@@ -33,7 +33,7 @@ fn nested_dep_diagnostics(dep_source: &str) -> Vec<Diagnostic> {
     fs::create_dir(dir.join("sub")).unwrap();
     fs::write(dir.join("sub").join("dep.ri"), dep_source).unwrap();
 
-    let resolver = ModuleResolver::new(&dir, dir.join("stdlib"));
+    let resolver = ModuleResolver::new(&dir);
     let mut dag = ModuleDag::new();
     dag.compile_module("a", &resolver)
         .expect("compile_module should succeed for diagnostic check");
@@ -102,7 +102,7 @@ fn compile_entry_importing_parts(
     let program = compile_program(
         &entry_path,
         main_source,
-        &ModuleResolver::new(dir, dir.join("stdlib")),
+        &ModuleResolver::new(dir),
         &CfgSet::default(),
         &MockConstraintChecker::new().with_default(Satisfaction::Indeterminate),
     );

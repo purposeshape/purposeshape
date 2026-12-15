@@ -62,7 +62,7 @@ fn priv_member_of_imported_pub_def_stays_hidden() {
     )
     .unwrap();
 
-    let resolver = ModuleResolver::new(dir, dir.join("stdlib"));
+    let resolver = ModuleResolver::new(dir);
     let diags = all_diagnostics(compile_project(&dir.join("consumer.ri"), &resolver));
 
     let priv_errs = priv_access_errors(&diags);

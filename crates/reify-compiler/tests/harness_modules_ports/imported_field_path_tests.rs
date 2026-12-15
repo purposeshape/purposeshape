@@ -21,7 +21,7 @@ fn compile_at(entry_path: &Path, dir: &Path, source: &str) -> CompiledProgram {
     compile_program(
         entry_path,
         source,
-        &ModuleResolver::new(dir, dir.join("stdlib")),
+        &ModuleResolver::new(dir),
         &CfgSet::default(),
         &checker(),
     )
@@ -205,7 +205,7 @@ fn compile_project_entry_resolves_against_the_entry_files_directory() {
     let modules = compile_project_with_entry_source_cfg(
         &entry,
         &source,
-        &ModuleResolver::new(dir.path(), dir.path().join("stdlib")),
+        &ModuleResolver::new(dir.path()),
         &CfgSet::default(),
     )
     .unwrap_or_else(|diags| panic!("compile_project failed: {diags:?}"));

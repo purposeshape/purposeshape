@@ -7968,7 +7968,7 @@ fn load_file_entity_tree_lists_the_evaluation_modules_templates() {
     let program = reify_compiler::program::compile_program(
         &main_path,
         main_src,
-        &reify_compiler::module_dag::ModuleResolver::new(dir.path(), dir.path().join("stdlib")),
+        &reify_compiler::module_dag::ModuleResolver::new(dir.path()),
         &reify_compiler::cfg::CfgSet::default(),
         &SimpleConstraintChecker,
     );

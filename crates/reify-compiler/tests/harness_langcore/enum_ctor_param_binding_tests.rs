@@ -1259,7 +1259,7 @@ fn compile_entry_importing(units: &[(&str, &str)], main: &str) -> CompiledProgra
     compile_program(
         &dir.path().join("main.ri"),
         main,
-        &ModuleResolver::new(dir.path(), dir.path().join("stdlib")),
+        &ModuleResolver::new(dir.path()),
         &CfgSet::default(),
         &MockConstraintChecker::new().with_default(Satisfaction::Indeterminate),
     )
