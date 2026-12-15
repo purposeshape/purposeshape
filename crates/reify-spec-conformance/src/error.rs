@@ -69,6 +69,13 @@ pub enum HarnessError {
     },
     /// A directive combination the fixture format forbids.
     ShapeViolation { file: String, rule: String },
+    /// A malformed line in a committed artifact (the tombstone sidecar, the
+    /// divergence baseline).
+    MalformedArtifact {
+        path: String,
+        line: usize,
+        why: String,
+    },
     /// A corpus-tree or artifact placement the harness rejects.
     Layout { path: String, why: String },
     /// A file the harness could not read or write.
@@ -131,6 +138,9 @@ impl fmt::Display for HarnessError {
             },
             HarnessError::ShapeViolation { file, rule } => {
                 write!(f, "fixture shape violation in {file}: {rule}")
+            }
+            HarnessError::MalformedArtifact { path, line, why } => {
+                write!(f, "malformed line in {path}:{line}: {why}")
             }
             HarnessError::Layout { path, why } => write!(f, "corpus layout error at {path}: {why}"),
             HarnessError::Io { path, err } => write!(f, "cannot access {path}: {err}"),

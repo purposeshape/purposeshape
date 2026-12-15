@@ -1,3 +1,167 @@
+//! The spec anchor index: which `sc-XXXXXX` ids are live in
+//! `docs/reify-language-spec.md` and which are retired in its tombstone
+//! sidecar. A fixture cites clauses by these opaque ids, never by section
+//! number (PRD §8.1), so resolution is by literal id only.
+//!
+//! The well-formedness of the substrate itself (uniqueness, placement,
+//! deletion-needs-tombstone) is `scripts/spec-anchor-lint.sh`'s gate; this
+//! index only reads it, with the same line grammar and the same fail-closed
+//! stance on an absent sidecar.
+
+use std::collections::BTreeSet;
+use std::path::Path;
+
+use crate::error::HarnessError;
+
+/// The spec, repo-relative.
+pub const SPEC_PATH: &str = "docs/reify-language-spec.md";
+/// The retired-id sidecar, repo-relative.
+pub const TOMBSTONES_PATH: &str = "docs/reify-language-spec.tombstones";
+
+/// How a cited id resolves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AnchorStatus {
+    Live,
+    Tombstoned,
+    Missing,
+}
+
+/// Live and retired anchor ids.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AnchorIndex {
+    live: BTreeSet<String>,
+    tombstoned: BTreeSet<String>,
+}
+
+/// `sc-[0-9a-f]{6}`.
+pub fn is_anchor_id(s: &str) -> bool {
+    s.len() == 9
+        && s.starts_with("sc-")
+        && s.as_bytes()[3..]
+            .iter()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(b))
+}
+
+impl AnchorIndex {
+    /// Build the index from the spec text and the tombstone sidecar text.
+    pub fn from_texts(spec: &str, tombstones: &str) -> Result<AnchorIndex, Vec<HarnessError>> {
+        let mut live = BTreeSet::new();
+        let mut in_fence = false;
+        for line in spec.lines() {
+            let t = line.trim_start();
+            if t.starts_with("```") || t.starts_with("~~~") {
+                in_fence = !in_fence;
+                continue;
+            }
+            if in_fence {
+                continue;
+            }
+            if let Some(id) = line
+                .strip_prefix("<!-- sc-anchor: ")
+                .and_then(|r| r.strip_suffix(" -->"))
+                .filter(|id| is_anchor_id(id))
+            {
+                live.insert(id.to_string());
+            }
+        }
+
+        let mut tombstoned = BTreeSet::new();
+        let mut errors = Vec::new();
+        for (idx, line) in tombstones.lines().enumerate() {
+            if line.trim().is_empty() || line.trim_start().starts_with('#') {
+                continue;
+            }
+            match parse_tombstone_row(line) {
+                Ok(id) => {
+                    tombstoned.insert(id.to_string());
+                }
+                Err(why) => errors.push(HarnessError::MalformedArtifact {
+                    path: TOMBSTONES_PATH.to_string(),
+                    line: idx + 1,
+                    why,
+                }),
+            }
+        }
+        if errors.is_empty() {
+            Ok(AnchorIndex { live, tombstoned })
+        } else {
+            Err(errors)
+        }
+    }
+
+    /// Read `SPEC_PATH` and `TOMBSTONES_PATH` under `repo_root`. An absent
+    /// sidecar is an error, never an empty retired set.
+    pub fn load(repo_root: &Path) -> Result<AnchorIndex, Vec<HarnessError>> {
+        let read = |rel: &str| {
+            std::fs::read_to_string(repo_root.join(rel)).map_err(|e| {
+                vec![HarnessError::Io {
+                    path: rel.to_string(),
+                    err: e.to_string(),
+                }]
+            })
+        };
+        let spec = read(SPEC_PATH)?;
+        let tombstones = read(TOMBSTONES_PATH)?;
+        AnchorIndex::from_texts(&spec, &tombstones)
+    }
+
+    /// Resolve a cited id by its literal text.
+    pub fn resolve(&self, id: &str) -> AnchorStatus {
+        if self.live.contains(id) {
+            AnchorStatus::Live
+        } else if self.tombstoned.contains(id) {
+            AnchorStatus::Tombstoned
+        } else {
+            AnchorStatus::Missing
+        }
+    }
+
+    /// The live ids, sorted.
+    pub fn live(&self) -> &BTreeSet<String> {
+        &self.live
+    }
+
+    /// The retired ids, sorted.
+    pub fn tombstoned(&self) -> &BTreeSet<String> {
+        &self.tombstoned
+    }
+}
+
+/// `sc-XXXXXX <YYYY-MM-DD> <reason>`, single-space separated → the id.
+fn parse_tombstone_row(line: &str) -> Result<&str, String> {
+    let mut parts = line.splitn(3, ' ');
+    let id = parts.next().unwrap_or_default();
+    let date = parts.next().unwrap_or_default();
+    let reason = parts.next().unwrap_or_default();
+    if !is_anchor_id(id) {
+        return Err(format!("`{id}` is not an sc-[0-9a-f]{{6}} id"));
+    }
+    if !is_plausible_date(date) {
+        return Err(format!("`{date}` is not a YYYY-MM-DD retirement date"));
+    }
+    if reason.trim().is_empty() {
+        return Err(format!("tombstone for {id} has no reason"));
+    }
+    Ok(id)
+}
+
+fn is_plausible_date(s: &str) -> bool {
+    let b = s.as_bytes();
+    if b.len() != 10 || b[4] != b'-' || b[7] != b'-' {
+        return false;
+    }
+    let digits = |r: std::ops::Range<usize>| -> Option<u32> {
+        let part = &s[r];
+        part.bytes()
+            .all(|c| c.is_ascii_digit())
+            .then(|| part.parse().ok())?
+    };
+    matches!(
+        (digits(0..4), digits(5..7), digits(8..10)),
+        (Some(_), Some(m), Some(d)) if (1..=12).contains(&m) && (1..=31).contains(&d)
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -49,17 +213,21 @@ sc-0dead1 2026-09-01 clause dropped
         assert_eq!(idx.resolve("sc-abcdef"), AnchorStatus::Missing);
         assert_eq!(idx.resolve("sc-ffffff"), AnchorStatus::Missing, "fenced");
         assert_eq!(idx.resolve("sc-0b0b0b"), AnchorStatus::Missing, "indented");
-        assert_eq!(idx.resolve("9.2.2"), AnchorStatus::Missing, "never a section number");
+        assert_eq!(
+            idx.resolve("9.2.2"),
+            AnchorStatus::Missing,
+            "never a section number"
+        );
     }
 
     #[test]
     fn malformed_tombstone_rows_name_their_line() {
         for (text, bad_line) in [
-            ("sc-0dead0 2026-08-27\n", 1),                // no reason
-            ("# c\nsc-XYZ 2026-08-27 why\n", 2),          // bad id
-            ("\n\nsc-0dead0 27-08-2026 why\n", 3),        // bad date
-            ("sc-0dead0 2026-13-01 why\n", 1),            // implausible month
-            ("sc-0dead0  2026-08-27 why\n", 1),           // double space
+            ("sc-0dead0 2026-08-27\n", 1),         // no reason
+            ("# c\nsc-XYZ 2026-08-27 why\n", 2),   // bad id
+            ("\n\nsc-0dead0 27-08-2026 why\n", 3), // bad date
+            ("sc-0dead0 2026-13-01 why\n", 1),     // implausible month
+            ("sc-0dead0  2026-08-27 why\n", 1),    // double space
         ] {
             let errs = AnchorIndex::from_texts(SPEC, text).expect_err(text);
             assert_eq!(errs.len(), 1, "{text:?}: {errs:#?}");
