@@ -243,6 +243,12 @@ const SOLVE_PLAN_WORDS: &[(&str, u32)] = &[
     ("mixed-search", 11851),
     ("nested-point", 11857),
     ("result-in-solve", 11859),
+    ("rooms-search", 12086),
+    ("refused-forms", 12084),
+    ("path-argument", 12085),
+    ("claim", 12087),
+    ("decided-below", 12089),
+    ("tracked-sources", 12088),
     ("opening-decided-values", 11465),
 ];
 
@@ -279,6 +285,7 @@ fn the_search_words_are_exactly_the_six_searches() {
             "discrete-search",
             "real-search",
             "default-search",
+            "rooms-search",
             "cost-forms",
             "mixed-search",
             "nested-point",
@@ -303,13 +310,16 @@ fn the_words_built_at_or_after_the_reference_are_the_reference_and_the_leaves_af
             "discrete-search",
             "real-search",
             "default-search",
+            "rooms-search",
             "cost-forms",
             "mixed-search",
             "nested-point",
             "result-in-solve",
+            "decided-below",
         ],
         "ε₂ builds `reference`, and every other leaf of these words follows it \
-         (docs/prds/solve-on-the-core.md section 12.3); γ₁, γ₂, ε₁ and δ precede it"
+         (docs/prds/solve-on-the-core.md section 12.3): μ₂ follows μ, and ψ₅ follows η; \
+         γ₁, γ₂, ε₁ and δ precede it, and ψ₁, ψ₃, ψ₄ and ψ₆ do not follow it"
     );
 }
 
@@ -325,6 +335,7 @@ fn the_searches_that_state_a_tolerance_are_every_search_but_the_discrete_one() {
         [
             "real-search",
             "default-search",
+            "rooms-search",
             "cost-forms",
             "mixed-search",
             "nested-point",
@@ -366,10 +377,16 @@ fn the_words_of_the_solve_plan_name_it_and_the_task_word_names_no_plan() {
             "discrete-search",
             "real-search",
             "default-search",
+            "rooms-search",
             "cost-forms",
             "mixed-search",
             "nested-point",
             "result-in-solve",
+            "refused-forms",
+            "path-argument",
+            "claim",
+            "decided-below",
+            "tracked-sources",
         ]
     );
     assert_eq!(
@@ -378,5 +395,35 @@ fn the_words_of_the_solve_plan_name_it_and_the_task_word_names_no_plan() {
         "`opening-decided-values` belongs to task #11465, outside both plans; listing it \
          in built.toml reds φ's `no_word_of_a_task_outside_the_plans_is_built` by #11959's \
          decision"
+    );
+}
+
+#[test]
+fn the_words_that_gate_rows_are_nested_point_and_rooms_search() {
+    let gating: Vec<&str> = Need::ALL
+        .iter()
+        .filter(|need| need.gates_rows())
+        .map(|need| need.word())
+        .collect();
+    assert_eq!(
+        gating,
+        ["rooms-search", "nested-point"],
+        "each gates rows of the run with the searches, not the run \
+         (docs/prds/solve-on-the-core.md section 5.11)"
+    );
+}
+
+#[test]
+fn the_words_whose_leaves_raise_compile_warnings_are_path_argument_and_decided_below() {
+    let warning: Vec<&str> = Need::ALL
+        .iter()
+        .filter(|need| need.raises_compile_warnings())
+        .map(|need| need.word())
+        .collect();
+    assert_eq!(
+        warning,
+        ["path-argument", "decided-below"],
+        "ψ₃ adds the second output's warning channel and ψ₅ raises the warning on an \
+         objective that reads below (docs/prds/solve-on-the-core.md section 12.2)"
     );
 }
