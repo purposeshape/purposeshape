@@ -351,6 +351,183 @@ fn the_looser_of_two_store_budgets_is_not_ended_once_the_tighter_s_snapshot_stop
     );
 }
 
+/// The store's size, and how many cells it holds.
+fn cells_in_store(core: &Core) -> (u64, u64) {
+    (core.store_size(), toy::Filed::in_store(core).of(Cell::ID))
+}
+
+/// Asserts that a request with no budget on a new snapshot of `inputs` is
+/// told `told` at `paths` with no cell's body run: the store found every
+/// result.
+fn found_with_no_run(
+    core: &mut Core,
+    inputs: Vec<(InputKey, Input)>,
+    paths: &[Path],
+    told: &[i64],
+) {
+    let runs = core.counters().body_runs(Cell::ID);
+    assert_eq!(filed_and_let_go(core, inputs, paths), told);
+    assert_eq!(core.counters().body_runs(Cell::ID), runs, "found, not run");
+}
+
+/// Contract 5.5, as ruled (Leo, 2026-12-14, esc-10573-3, R4, "End it, drop
+/// nothing"): the store checks first whether dropping everything that may
+/// be trimmed would meet a budget, and where it would not, the request
+/// ends once and nothing is dropped for it. Three older cells are let go
+/// first. (a) At opening: a live request with no budget keeps five cells,
+/// more than a new request's budget of 2 bytes even without the older
+/// three. (b) At a filing: the request's own `Big`, which it keeps, passes
+/// its budget of half a `Big`, beside the older three and a request with
+/// no budget on the same snapshot. In each case the store's size and the
+/// older cells are as they were, a snapshot of the older inputs finds them
+/// with no body run, and the request with no budget keeps its results and
+/// gets its answers.
+#[test]
+fn a_request_whose_store_budget_cannot_be_met_ends_and_drops_nothing() {
+    let (old, old_paths) = cells(3, 100);
+
+    let mut core = with_big().build();
+    assert_eq!(
+        filed_and_let_go(&mut core, old.clone(), &old_paths),
+        [100, 101, 102]
+    );
+    let (kept, kept_paths) = cells(5, 200);
+    let keeping = core.snapshot(kept.clone());
+    let refs: Vec<&Path> = kept_paths.iter().collect();
+    let (unbounded, events) = toy::evaluate_to_idle(&mut core, &keeping, &refs);
+    assert_eq!(
+        toy::told_i64(&events, &unbounded, &kept_paths),
+        [200, 201, 202, 203, 204]
+    );
+    let before = cells_in_store(&core);
+    let (inputs, paths) = cells(1, 300);
+    let snapshot = core.snapshot(inputs);
+    let unmet = core.evaluate(&snapshot, toy::demand(&paths), store_budget(2));
+    assert_eq!(core.turn(), Turn::Idle);
+    assert_eq!(store_endings(&core.take_events()), [(unmet.id(), 2)]);
+    assert_eq!(cells_in_store(&core), before, "(a): nothing is dropped");
+    found_with_no_run(&mut core, old.clone(), &old_paths, &[100, 101, 102]);
+    found_with_no_run(&mut core, kept, &kept_paths, &[200, 201, 202, 203, 204]);
+
+    let mut core = with_big().build();
+    assert_eq!(
+        filed_and_let_go(&mut core, old.clone(), &old_paths),
+        [100, 101, 102]
+    );
+    let (old_size, old_cells) = cells_in_store(&core);
+    let (at_big, c) = (toy::at("big"), toy::at("c"));
+    let snapshot = core.snapshot([
+        toy::named("n", 4_i64),
+        toy::named("x", 5_i64),
+        toy::root("big", big("n")),
+        toy::root("c", toy::cell(&["x"])),
+    ]);
+    let unmet = core.evaluate(
+        &snapshot,
+        toy::demand([&at_big]),
+        store_budget(BIG_SIZE / 2),
+    );
+    let unbounded = core.evaluate(&snapshot, toy::demand([&at_big, &c]), Budget::unlimited());
+    assert_eq!(core.turn(), Turn::Idle);
+    let events = core.take_events();
+    assert_eq!(store_endings(&events), [(unmet.id(), BIG_SIZE / 2)]);
+    assert_eq!(toy::told_i64(&events, &unbounded, &[at_big, c]), [4, 5]);
+    assert_eq!(
+        cells_in_store(&core),
+        (old_size + BIG_SIZE + 1, old_cells + 1),
+        "(b): nothing is dropped"
+    );
+    found_with_no_run(&mut core, old, &old_paths, &[100, 101, 102]);
+}
+
+/// A builder with the cell and `Weighed`.
+fn with_weighed() -> Builder {
+    toy::with_cell()
+        .kind::<trim_kinds::Weighed>()
+        .expect("distinct kinds")
+}
+
+/// Note N2 of Leo's ruling (2026-12-14, esc-10573-3), within one turn: A,
+/// with a budget of `tight` bytes on SA, is answered `a_paths`, which it
+/// keeps, and the host lets SA go; B, with a budget of `tight` plus 1 on
+/// SB, demands one `Weighed` of 2 bytes, whose one filing passes both
+/// budgets. A's budget cannot be met while A keeps its results, so A ends;
+/// then nothing live keeps them, and B fits once they are trimmed. The
+/// store-budget endings, and how many results were trimmed.
+fn one_filing_passing_two_budgets(
+    a_inputs: Vec<(InputKey, Input)>,
+    a_paths: &[Path],
+    tight: u64,
+) -> (Vec<(RequestId, u64)>, u64) {
+    let mut core = with_weighed().build();
+    let sa = core.snapshot(a_inputs);
+    let a = core.evaluate(&sa, toy::demand(a_paths), store_budget(tight));
+    assert_eq!(core.turn(), Turn::Idle);
+    assert_eq!(store_endings(&core.take_events()), []);
+    assert_eq!(core.store_size(), tight, "A's results fill its budget");
+    drop(sa);
+    let w = toy::at("w");
+    let sb = core.snapshot([
+        toy::named("two", 2_i64),
+        toy::root("w", trim_kinds::weighed(toy::input("two"))),
+    ]);
+    let trimmed = core.counters().results_trimmed();
+    let b = core.evaluate(&sb, toy::demand([&w]), store_budget(tight + 1));
+    assert_eq!(core.turn(), Turn::Idle);
+    let events = core.take_events();
+    let endings = store_endings(&events);
+    assert!(
+        endings.contains(&(a.id(), tight)),
+        "A's budget cannot be met while A keeps its results: {endings:?}"
+    );
+    if !endings.contains(&(b.id(), tight + 1)) {
+        assert_eq!(toy::told_i64(&events, &b, &[w]), [2]);
+        assert!(core.store_size() <= tight + 1);
+    }
+    (endings, core.counters().results_trimmed() - trimmed)
+}
+
+/// Note N2 (i): the smallest model in which ending one request should
+/// spare another. `the_looser_of_two_store_budgets_is_not_ended_once_the_tighter_s_snapshot_stops_keeping_its_results`
+/// ends A in one turn and passes B's budget in a later one; here one
+/// filing passes both budgets in one turn. A keeps three cells.
+#[test]
+fn ending_the_tighter_of_two_store_budgets_in_a_turn_spares_the_looser() {
+    let (inputs, paths) = cells(3, 0);
+    let (endings, trimmed) = one_filing_passing_two_budgets(inputs, &paths, 3);
+    assert_eq!(endings.len(), 1, "only A is ended: {endings:?}");
+    assert!(trimmed > 0, "A's results are trimmed to fit B");
+}
+
+/// Note N2 (ii): as N2 (i), where A's results are failures, which only an
+/// open index answering with their content keeps. A keeps three cells
+/// that each divide by zero.
+#[test]
+fn ending_the_tighter_of_two_store_budgets_in_a_turn_spares_the_looser_where_its_results_failed() {
+    let mut inputs = Vec::new();
+    let mut paths = Vec::new();
+    for (index, value) in (0..3).zip(10_i64..) {
+        let (root, input) = (format!("f{index}"), format!("y{index}"));
+        inputs.push(toy::named(&input, value));
+        inputs.push(toy::root(
+            &root,
+            toy::divided(toy::cell(&[&input]), toy::constant(0)),
+        ));
+        paths.push(toy::at(&root));
+    }
+    let failing = {
+        let mut core = with_weighed().build();
+        let snapshot = core.snapshot(inputs.clone());
+        let refs: Vec<&Path> = paths.iter().collect();
+        let (request, _) = toy::evaluate_to_idle(&mut core, &snapshot, &refs);
+        core.end(request);
+        core.store_size()
+    };
+    let (endings, trimmed) = one_filing_passing_two_budgets(inputs, &paths, failing);
+    assert_eq!(endings.len(), 1, "only A is ended: {endings:?}");
+    assert!(trimmed > 0, "A's failures are trimmed to fit B");
+}
+
 /// Root scope "root": x, a warm node over the input "target" with
 /// tolerance 2; s, a toy shape whose side is x; m, a measure of s; and v,
 /// a verdict cell over m, then x.

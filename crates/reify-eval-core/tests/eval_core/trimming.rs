@@ -5,15 +5,15 @@
 //! boxes is read after a drain.
 
 use reify_eval_core::{
-    Budget, Core, Cx, Declaration, Failure, Hash128, Input, InputKey, Kind, KindId, Outcome, Path,
-    Produced, Ref, Request, Snapshot, Turn,
+    Budget, Core, Cx, Declaration, Event, Failure, Hash128, Input, InputKey, Kind, KindId, Outcome,
+    Path, Produced, Ref, Request, Snapshot, Turn,
 };
 
 use crate::toy::{
     self, BoxShape, Cell, Contented, Measure, NondetShape, Scope, Shape, ToyKernel, Watch, Work,
     World,
 };
-use crate::trim_kinds::{self, ShapeFrom};
+use crate::trim_kinds::{self, Referring, Refers, ShapeFrom};
 
 /// The kinds whose body runs the tests of a shape made from another count.
 const MADE_FROM: [KindId; 3] = [NondetShape::ID, ShapeFrom::ID, Measure::ID];
@@ -407,6 +407,86 @@ fn a_result_only_a_dropped_snapshot_reached_is_trimmed_and_its_box_released() {
     assert_eq!(trim_kinds::stored(&core, &[Shape::ID]), 0);
     assert_eq!(watch.live_boxes(), 0);
     assert!(toy::disagreements(&core.take_events()).is_empty());
+}
+
+/// Root scope "root" with m, a shape of side 2, and r, a `Refers` of m,
+/// whose value holds m's box; r alone is asked for, on a core whose toy
+/// kernel `watch` sees. The request is then ended and the snapshot and
+/// what was told dropped, so that nothing live holds r, and only r holds
+/// m.
+fn referred_and_let_go(watch: &Watch) -> Core {
+    let mut core = toy::ungated(trim_kinds::with_shapes_from(), watch);
+    let mut inputs = vec![toy::named("side", 2_i64)];
+    inputs.extend(toy::root_scope(
+        "root",
+        toy::members([
+            ("m", toy::shape("side")),
+            ("r", trim_kinds::refers(toy::sibling(&["m"]))),
+        ]),
+    ));
+    let snapshot = core.snapshot(inputs);
+    let r = toy::member("r");
+    let request = core.evaluate(&snapshot, toy::demand([&r]), Budget::unlimited());
+    core.run();
+    let events = core.take_events();
+    assert_eq!(
+        toy::the_value::<Referring>(&events, &request, &r).0.volume,
+        8,
+        "r holds m's box"
+    );
+    drop(events);
+    core.end(request);
+    core.drain();
+    assert_eq!(trim_kinds::stored(&core, &[Shape::ID, Refers::ID]), 2);
+    assert_eq!(watch.live_boxes(), 1);
+    core
+}
+
+/// Contract 5.5, sentence 1, as ruled (Leo, 2026-12-14, esc-10573-3, R4):
+/// `core.trim()` trims every result that nothing holds, among them one
+/// that only another stored result refers to, which the same trim removes
+/// (note N1 of that ruling). r's value holds m's box: one trim leaves
+/// neither result in the store, and once drained the kernel holds no box.
+/// Under a store budget: a request for a cell, whose budget of 1 byte fits
+/// only once both are gone, is not ended, and both are trimmed: r when it
+/// opens, and m, which only r held, when the cell is filed.
+#[test]
+fn a_trim_removes_a_result_held_only_by_another_result_it_removes() {
+    let watch = Watch::default();
+    let mut core = referred_and_let_go(&watch);
+
+    core.trim();
+    core.drain();
+
+    assert_eq!(
+        trim_kinds::stored(&core, &[Shape::ID, Refers::ID]),
+        0,
+        "r is trimmed, and then m, which only r held"
+    );
+    assert_eq!(watch.live_boxes(), 0);
+
+    let watch = Watch::default();
+    let mut core = referred_and_let_go(&watch);
+    let snapshot = core.snapshot([toy::named("x", 7_i64), toy::root("c", toy::cell(&["x"]))]);
+    let c = toy::at("c");
+    let budget = Budget::unlimited().with_store_memory(1);
+    let request = core.evaluate(&snapshot, toy::demand([&c]), budget);
+    core.run();
+    let events = core.take_events();
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event, Event::Ended { .. })),
+        "the request is not ended"
+    );
+    assert_eq!(
+        toy::told_i64(&events, &request, std::slice::from_ref(&c)),
+        [7]
+    );
+    core.drain();
+    assert_eq!(trim_kinds::stored(&core, &[Shape::ID, Refers::ID]), 0);
+    assert_eq!(watch.live_boxes(), 0);
+    assert_eq!(core.store_size(), 1, "the cell alone");
 }
 
 thread_local! {

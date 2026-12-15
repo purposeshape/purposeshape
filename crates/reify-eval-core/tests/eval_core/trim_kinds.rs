@@ -1,8 +1,11 @@
 //! What the tests of trimming, of the store's memory budget and of what
 //! the store charges share (contract 5.5, 7.6): a shape made from another;
 //! the kinds whose results state their bytes, one passing on the value it
-//! read and one keeping a state of stated bytes; and the census of what a
-//! store holds beside what the toy kernel holds.
+//! read and one keeping a state of stated bytes; a kind whose value refers
+//! to the box it read; and the census of what a store holds beside what
+//! the toy kernel holds.
+
+use std::sync::Arc;
 
 use reify_eval_core::{
     Binding, Builder, Core, Cx, Declaration, Hash128, Input, InputKey, Kind, KindId, Outcome,
@@ -173,10 +176,46 @@ pub fn keeping(n: Binding, salt: Binding) -> Declaration {
         .bind("salt", salt)
 }
 
-/// Every toy kind, and the shape made from another.
+/// What a `Refers` answers: the box it read, by the very allocation the
+/// store holds it in.
+#[derive(Debug)]
+pub struct Referring(pub Arc<BoxShape>);
+
+/// Reads the box at "shape" and holds it: its value shares the read
+/// value's allocation, as another stored result that refers to it does
+/// (contract 5.5), so the box's result is held while this one is stored.
+/// A failure or absent read is its answer. Claimed deterministic, not
+/// hashed by value, and stated to cost the store 1 byte.
+pub struct Refers;
+
+impl Kind for Refers {
+    type Out = Referring;
+    const ID: KindId = KindId("trim.refers");
+    const VERSION: u32 = 1;
+
+    async fn run(cx: &Cx) -> Produced<Referring> {
+        Produced::Deterministic(match cx.read::<BoxShape>(&Ref::binding("shape")).await {
+            Outcome::Value(shape) => Outcome::of(Referring(shape)),
+            Outcome::Failure(failure) => Outcome::Failure(failure),
+            Outcome::Absent => Outcome::Absent,
+        })
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
+}
+
+/// A `Refers` of the box `shape` names.
+pub fn refers(shape: Binding) -> Declaration {
+    Declaration::new(Refers::ID).bind("shape", shape)
+}
+
+/// Every toy kind, the shape made from another, and `Refers`.
 pub fn with_shapes_from() -> Builder {
     toy::with_every_kind()
         .kind::<ShapeFrom>()
+        .and_then(|builder| builder.kind::<Refers>())
         .expect("trim kind ids are distinct from the toy kinds'")
 }
 
