@@ -1,3 +1,5 @@
-structure def S { param x : Real = auto   constraint x >= 0   constraint x <= 10
-                  minimize (x - 2) * (x - 2) * (x - 8) * (x - 8) }
-structure def N { param n : Int = auto   constraint n >= 1   constraint n <= 4 }
+structure def S   { param x : Real = auto   constraint x >= 0   constraint x <= 10
+                    minimize (x - 2) * (x - 2) * (x - 8) * (x - 8) }
+structure def S11 { param x : Real = auto   constraint x >= 0   constraint x <= 11
+                    minimize (x - 2) * (x - 2) * (x - 8) * (x - 8) }
+structure def N   { param n : Int = auto   constraint n >= 1   constraint n <= 4 }

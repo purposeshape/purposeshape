@@ -1,2 +1,2 @@
-structure def C { param k : Length = auto(free)   constraint k >= 2mm   constraint k <= 8mm }
+structure def C { param k : Length = auto   constraint k >= 2mm   constraint k <= 8mm }
 structure def P { param w : Length = auto   constraint w >= 1mm   constraint w <= 9mm   minimize w   sub c : C {} }

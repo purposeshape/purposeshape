@@ -1,0 +1,32 @@
+tests = '''a part's objective is used for an unknown its user took, through the part's own answer; where it is flat in that unknown and does not read it directly, the default chooses the unknown.'''
+rule = '''objectives rulings, 2a, 2026-12-13, "Like a constraint (Recommended)": "An objective inside the owner is used for every unknown of the owner that can affect it, by any route, exactly as a constraint inside counts. ... It reverses, on models not shown to you then, the sentence of 9 December that a child's objective about its own unknown "does not also steer the parent"". Shown with it: "the model shown on 9 December, `k` = 0 and `len` = 55 mm". 2c, 2026-12-14, "Only what no objective reads (Recommended)": "The default chooses an unknown only where no objective the solve uses reads it directly." Shown with it: "the model of 9 December: `len` = 55 mm". 3a, 2026-12-14, "By what fits (Recommended)".'''
+provenance = '''solve catalogue (docs/prds/solve-on-the-core.corpus.md), `part-objective-flat-in-a-taken-unknown-leaves-it-to-the-default`, from sitting Q5, the paragraph on what must hold under "yes" whatever the exact rule; the objectives sheet, 2a and 2c ("the model shown on 9 December"). The sitting gives `len` "between 10 mm and 100 mm" without saying where; this source writes those bounds in `Asm`. Was `child-objective-on-own-unknown-does-not-steer-parent`: its test sentence ("does not also steer the parent") is reversed by 2a, and its answers stand. Turned into this file by the solve plan's leaf α (#11834). Rewritten by the solve plan's leaf α₂ (#12081).'''
+needs = ["measure", "reference", "objective", "solve-report", "real-search", "default-search"]
+answer_basis = '''RULED. `a`'s solve gives `k` = 0 at every `len` (`minimize k` over 0 to `len`). `Asm`'s solve uses `Beam`'s `minimize k` for `len` (2a), and it is 0 at every `len` from 10 mm to 100 mm: flat. It reads `k`, not `len`; `len` reaches it only through `a`'s solve, so it does not read `len` directly, and the default chooses `len`: (10 + 100) / 2 = 55 (seat catalogue-tracer, Part 2, #23). `Asm/auto[a.len]`'s list: [GATE θ₁, point 19].'''
+note = '''Existing entry: none. The solve plan's leaf α₂ renamed the file, pinned what settled `Asm.a.len` and the part's ranks, and widened `Asm/auto[a.len]`'s list (catalogue, Last part C); needs gain `solve-report`. No answer is changed.'''
+options_not_picked = '''2a's "By direct reading only": the same (the objectives sheet, 2a table). 2c's "Everything left": 55 mm; "Nothing": under "like a constraint", `len` not unique, against the 55 mm shown (the objectives sheet, 2c table).'''
+candidates_line = { holds = "yes-by-halving", text = '''yes, by halving [GATE θ₁, point 19]. `Asm/auto[a.len]`: 5mm, 10mm, 55mm, 100mm, 105mm (5 mm and 105 mm break `Asm`'s bounds, every listed value between fits; the list meets the rule); `Asm.a.k`: 0mm, 5mm (a listed objective problem under each trial: `minimize k` takes 0 mm).''' }
+
+[[candidates.unknown]]
+path = "Asm/auto[a.len]"
+values = ["5mm", "10mm", "55mm", "100mm", "105mm"]
+by_halving = true
+
+[[candidates.unknown]]
+path = "Asm.a.k"
+values = ["0mm", "5mm"]
+
+[[expect]]
+path = "Asm.a.k"
+decision = { word = "decided", value = "0 mm" }
+as_written = '''0 mm (decided, by `a`'s own solve, at every `len`); with the searches, within the tolerance the search states'''
+
+[[expect]]
+path = "Asm.a.len"
+decision = { word = "decided", value = "55 mm", settled_by = { by = "default", stretch = { low = "10 mm", high = "100 mm" } } }
+as_written = '''55 mm (decided; settled by the default, stretch 10 mm to 100 mm); with the searches, within the tolerance the search states'''
+
+[[expect]]
+path = "Asm/solves"
+ranks = { part = ["Asm.a.len"], ranks = [{ did = "flat", terms = [{ writer = "Asm.a", line = "minimize k", sense = "minimize" }] }] }
+as_written = '''Asm, ranks of the part {`a.len`}: rank 0: `minimize k`, writer `Asm.a`, flat'''

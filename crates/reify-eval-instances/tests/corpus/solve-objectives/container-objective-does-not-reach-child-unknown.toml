@@ -1,11 +1,11 @@
-tests = '''a container's objective that reads no unknown of a child's own definition is not refused and does not reach the child: the child decides its own unknown by its own terms or the default, and its decision carries a note naming the container's objective.'''
-rule = '''third dialog of 2026-12-13: Leo picked "The default, with a note (Recommended)", until the objectives design rules. The option: "The child decides `k` by the default, the middle: 5 mm. Its decision carries a note that names the container's objective and says it was not applied, with task #11678. The written objective is then neither used nor silent." Shown on this model. Specification 2.2: "A container's objective does not reach an unknown that a child's definition writes. Where no term of it reads that unknown, nothing is refused: the child's part is compared by its own terms or by the default, and its decision carries a note that names the container's objective and task #11678. The language specification's 10.5 says such a child inherits the container's objective; whether it does is the objectives design's". `w` itself is case 1 (2026-12-09, "Its own design, soon (Recommended)": built meanwhile, "an objective over unknowns written in its own definition").'''
-provenance = '''solve catalogue (docs/prds/solve-on-the-core.corpus.md), `container-objective-does-not-reach-child-unknown`, from the plan's decision D8 (its model) and 5.7 (the row "A container's objective, above a child with its own unknown and no objective"); specification 2.2, "Second", the statement on a container's objective (which names this entry). Turned into this file by the solve plan's leaf α (#11834).'''
+tests = '''a container's objective that reads no unknown of a child's own definition does not reach the child: nothing is inherited, the child decides its own unknown by its own terms or the default, and no note or report is given, since nothing was meant to apply.'''
+rule = '''objectives rulings, question 1, 2026-12-13, "Claim by path (Recommended)": "Nothing is inherited, nothing is taken by reading. ... Spec 10.5 inheritance and the merged whole-model problem go." Shown in its table, model 3: "`k` = 5 mm (its own default); `w` = 1 mm. No note is needed: `P`'s objective does not read `k`". He was told that the interim note of the third dialog of 2026-12-13 goes with it. `auto(free)` is not accepted for a value (objectives rulings, question 4, "Change to: remove it"), so the source writes a plain `auto`; `k` has one best value, so the answer is the same.'''
+provenance = '''solve catalogue (docs/prds/solve-on-the-core.corpus.md), `container-objective-does-not-reach-child-unknown`, from the plan's decision D8 (its model); the objectives sheet, question 1, model 3 (`examples/objective_inheritance.ri` with a plain `auto`); specification 2.2, "Second" (which names this entry). Turned into this file by the solve plan's leaf α (#11834). Rewritten by the solve plan's leaf α₂ (#12081).'''
 needs = ["measure", "reference", "objective", "solve-report", "real-search", "default-search"]
-answer_basis = '''RULED (`w` 1 mm; `c.k` 5 mm and its note).'''
-note = '''Existing entry: none. Related tracked sources that change under this row, with the note: `examples/objective_inheritance.ri`, `crates/reify-cli/tests/fixtures/explain_inherited.ri`, `tests/prd-gate/fixtures/objective_inherit_ambiguous.ri` (the plan's 5.7). Compile not checked: `sub c : C {}`, with empty braces, parses.'''
-options_not_picked = '''("The default, no note"): the same values with no note. Not offered: refusing the child's solve, which would change the 60 mm and 40 mm of `owner-constraint-on-child-decision-counts`. Under the language specification's 10.5 (inheritance), `k` would be minimised to 2 mm.'''
-candidates_line = { holds = "no-real-valued", text = '''no: real-valued. Illustrative: `P.w`: 1mm, 5mm, 9mm; `P.c.k`: 2mm, 5mm, 8mm (the listed middle is 5 mm; `auto(free)` takes one of several best only where they tie, and here there is one).''' }
+answer_basis = '''RULED (as shown: `w` 1 mm; `c.k` 5 mm). FOLLOWS (no note: the sheet's table said "No note is needed", and the note goes with the interim rule that gave it; no option Leo picked showed this model without its note). `P.c.k`'s list: [GATE θ₁, point 19].'''
+note = '''Existing entry: none. Related tracked sources that lose their subject under question 1 (the plan's 5.7; the objectives sheet, "What each costs"): `examples/objective_inheritance.ri`, `crates/reify-cli/tests/fixtures/explain_inherited.ri`, `tests/prd-gate/fixtures/objective_inherit_ambiguous.ri`. Compile not checked: `sub c : C {}`, with empty braces, parses. The solve plan's leaf α₂ wrote `auto` for `auto(free)`, removed the note `container-objective-not-applied` (the decision's empty `notes` pins "no note"), wrote what settled each value in place of the retired `terms`, and widened `P.c.k`'s list (Last part C). The row "P.c, ranks of the part {`k`}: none" has no form (a `ranks` row pins at least one rank) and is kept in the `as_written` of `P.c/solves`. The file row's "no compile warning" is not pinned by a form: the entry needs no word of a leaf that raises compile warnings; `compile = "ok"` pins that it compiles.'''
+options_not_picked = '''the third dialog of 2026-12-13, "The default, with a note", the frozen version's answer under the interim rule: the same values, and `c.k`'s decision carries a note naming `P`'s `minimize w` and task #11678. Question 1's "Handed down (inheritance)": by inheritance `k` is under `minimize w`, which is flat in `k`: 5 mm or not unique (the objectives sheet, question 1 table).'''
+candidates_line = { holds = "partly", text = '''partly. `P.w`: no: real-valued (`minimize` at a bound); illustrative 1mm, 5mm, 9mm. `P.c.k`: yes, by halving [GATE θ₁, point 19]: 1mm, 2mm, 5mm, 8mm, 9mm; the list meets the rule.''' }
 
 [[candidates.unknown]]
 path = "P.w"
@@ -13,17 +13,23 @@ values = ["1mm", "5mm", "9mm"]
 
 [[candidates.unknown]]
 path = "P.c.k"
-values = ["2mm", "5mm", "8mm"]
+values = ["1mm", "2mm", "5mm", "8mm", "9mm"]
+by_halving = true
 
 [[expect]]
 path = "P.w"
-decision = { word = "decided", value = "1 mm", terms = "own-objective" }
-as_written = '''1 mm (decided; the case that gave its terms: its own definition's objective); with the searches, within the tolerance the search states'''
+decision = { word = "decided", value = "1 mm", settled_by = { by = "objective", rank = 0, line = "minimize w" } }
+as_written = '''1 mm (decided; settled by `minimize w`, rank 0); with the searches, within the tolerance the search states'''
 
 [[expect]]
 path = "P.c.k"
-decision = { word = "decided", value = "5 mm", terms = "default", notes = [{ kind = "container-objective-not-applied", objective = "minimize w", task = 11678 }] }
-as_written = '''5 mm (decided; the case that gave its terms: the default; the decision carries a note naming `P`'s `minimize w` and task #11678); with the searches, within the tolerance the search states'''
+decision = { word = "decided", value = "5 mm", settled_by = { by = "default", stretch = { low = "2 mm", high = "8 mm" } }, notes = [] }
+as_written = '''5 mm (decided; settled by the default, stretch 2 mm to 8 mm, (2 + 8) / 2 = 5; no note); with the searches, within the tolerance the search states'''
+
+[[expect]]
+path = "P/solves"
+ranks = { part = ["P.w"], ranks = [{ did = "narrowed", terms = [{ writer = "P", line = "minimize w", sense = "minimize" }] }] }
+as_written = '''P, ranks of the part {`w`}: rank 0: `minimize w`, writer `P`, narrowed'''
 
 [[expect]]
 path = "P/solves"
@@ -32,3 +38,8 @@ not_failed = {}
 [[expect]]
 path = "P.c/solves"
 not_failed = {}
+as_written = '''no failure. P.c, ranks of the part {`k`}: none'''
+
+[[expect]]
+compile = "ok"
+as_written = '''no compile error and no compile warning: `minimize w` reads only `P`'s own `w`'''
