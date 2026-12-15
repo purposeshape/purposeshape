@@ -7,7 +7,7 @@ use reify_core::identity::RealizationNodeId;
 use reify_core::ty::SelectorKind;
 use reify_ir::value::{GeometryHandleRef, LeafQuery, SelectorValue};
 use reify_ir::{
-    CapKind, FeatureId, GeometryHandleId, KernelHandle, KernelId, ModEntry, QueryError, Role,
+    CapKind, FeatureId, GeometryHandleId, KernelHandle, KernelId, ModEntry, Role,
     TopologyAttribute, TopologyAttributeTable, Value,
 };
 use std::collections::HashSet;

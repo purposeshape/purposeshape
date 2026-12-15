@@ -873,7 +873,7 @@ fn pack_sign_bits(x: AxisSign, y: AxisSign, z: AxisSign) -> u32 {
 ///   of its own, but is SAFE IN PRACTICE: its only call site
 ///   (`engine_build.rs`) is the post-loop scan above, which already
 ///   pre-filters through `solid_attribute_handles` before calling it.
-/// - `topology_selectors.rs`'s `resolve_leaf` is **NOT** fully safe, and
+/// - `selector_resolve.rs`'s `resolve_leaf` is **NOT** fully safe, and
 ///   this is a confirmed gap, not a hypothetical one:
 ///   `LeafQuery::ByRole(role)` filters `table.iter()` by `attr.role == role`
 ///   alone, and `LeafQuery::CreatedByFeature(fid)` filters by
@@ -881,13 +881,13 @@ fn pack_sign_bits(x: AxisSign, y: AxisSign, z: AxisSign) -> u32 {
 ///   `role_is_face(Role::Side) == true`. Neither arm consults
 ///   `solid_attribute_handles` or any equivalent, and both are reachable
 ///   against the raw, unfiltered, build-global table via
-///   `geometry_ops.rs`'s `resolve_with_attributes` call site. A
+///   `realized_world.rs`'s `resolve_with_attributes` call site. A
 ///   `created_by(feature_id)` selector targeting a realization that also
 ///   seeds a primitive returns that primitive's own solid handle id
 ///   alongside its real faces, mislabeled as a face.
 ///   (`LeafQuery::SplitByFeature` is unaffected: this entry's `mod_history`
 ///   is always empty, so the membership check it filters on can never
-///   match.) The fix belongs in `topology_selectors.rs`, outside this
+///   match.) The fix belongs in `selector_resolve.rs`, outside this
 ///   task's locked modules, so it is tracked via escalation rather than
 ///   made here.
 ///

@@ -280,9 +280,8 @@ fn two_way_kernel_vs_carried_parity() {
     let sel_symbolic = normal_leaf(&carried, [0.0, 0.0, 1.0]);
 
     // ── Resolve both ways ─────────────────────────────────────────────────────
-    let kernel_faces =
-        reify_eval::topology_selectors::resolve(&sel_kernel, &mut mock, &mut diags)
-            .expect("live-kernel resolution");
+    let kernel_faces = reify_eval::selector_resolve::resolve(&sel_kernel, &mut mock, &mut diags)
+        .expect("live-kernel resolution");
     let carried_faces = reify_eval::selector_resolve::resolve_against_face_normals(
         &sel_symbolic,
         carried.face_normals(),
