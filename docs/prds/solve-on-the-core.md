@@ -417,6 +417,7 @@ For Leo at gate θ₁:
   - `decided-below`, on `solve-ranks/braces-objective-ranks-as-its-writers`. Its row "Asm8, compile: no error and no warning" is `compile = "no-warning"` about ψ₅'s warning, which requires the word.
   - `objective`, on `solve-reports/limit-that-holds-gives-no-hint`. Its lists are by halving, and a halved list requires the word, which the catalogue's Needs rule gives to the reference's side of the default.
   The thirteen files outside the `solve-*` themes that Last part C lists and that lacked `objective` gain it as that part directs, so each waits for ζ.
+- **An answer kept as prose, not as a row.** `solve-default/free-auto-type-argument-and-placement-forms-type-argument` pins only its compile outcome (`compile = "ok"`). The catalogue's row for its file `BearingAssembly`, "the type argument: `GasketSeal`", the first of the two candidates by fully qualified name, is kept verbatim in the entry's `not_pinned`. No row form reads the type a type argument resolves to, and `Bearing` holds no member of `T` whose value would show it. No leaf of this plan adds that form: the compiler resolves a type argument (section 3, "Type arguments written `auto`"), and ψ₁ (#12084), whose word the entry needs, compares only that the form is not refused.
 - **Disputes.** None. Every new or changed source that the whole-corpus scenarios compile does what the catalogue expects (an expected error may still be missing, as those scenarios allow), so `disputed.toml` holds only α's two rows under esc-11834-1.
 
 ### 5.12 The scope by the switch, row by row
