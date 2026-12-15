@@ -28,22 +28,39 @@ impl Keepers {
     }
 }
 
-/// Removes every result in `store` that is not kept, with what leads only
-/// to it, and returns how many it removed: a result held only by another
-/// that a pass removes goes in a later pass (contract 5.5, as ruled,
-/// esc-10573-3, R4: "every result that nothing holds").
+/// Removes every result in `store` that is not kept, whatever it costs,
+/// with what leads only to it, and returns how many it removed (contract
+/// 5.5, as ruled, esc-10573-3, R4: "every result that nothing holds").
+/// Within a pass, which are kept is decided before any is removed; passes
+/// repeat until one removes nothing, so a result held only by another that
+/// a pass removes goes in a later pass. It never reads what the store
+/// costs, so a result that costs 0 bytes goes like any other.
 pub(crate) fn unkept(store: &mut Store, keepers: &Keepers) -> u64 {
-    within(store, keepers, 0)
+    let mut removed = 0;
+    loop {
+        let not_kept: Vec<Key> = unkept_in_order(store, keepers)
+            .into_iter()
+            .map(|(key, _)| key)
+            .collect();
+        let gone = store.remove_results(not_kept);
+        if gone == 0 {
+            return removed;
+        }
+        removed += gone;
+    }
 }
 
 /// Removes results that are not kept, in trim order, with what leads only
 /// to them, until `store` costs at most `budget` bytes or a pass removes
-/// none; returns how many it removed. The trim order: results never
-/// reached outside views first (contract 5.5, 6), then, by the store's own
-/// choice, those least recently reached, ties by key. Within a pass, which are kept is decided before
-/// any is removed, and so is what each removal frees: an allocation two
-/// results share is freed only with the second. A result that only
-/// another removed in a pass held is not kept in the next.
+/// none; returns how many it removed. It removes only as much as the
+/// budget needs (contract 5.5), so a result not kept that costs 0 bytes,
+/// or that comes after enough are gone, stays; `unkept` removes them all.
+/// The trim order: results never reached outside views first (contract
+/// 5.5, 6), then, by the store's own choice, those least recently reached,
+/// ties by key. Within a pass, which are kept is decided before any is
+/// removed, and so is what each removal frees: an allocation two results
+/// share is freed only with the second. A result that only another
+/// removed in a pass held is not kept in the next.
 pub(crate) fn within(store: &mut Store, keepers: &Keepers, budget: u64) -> u64 {
     let mut removed = 0;
     while store.size() > budget {
