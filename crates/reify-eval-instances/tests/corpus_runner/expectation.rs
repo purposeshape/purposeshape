@@ -6,7 +6,10 @@
 //! A form of the solve plan requires the words an entry must need for the
 //! row to wait for the leaf that compares it (section 12.1 rule 9), in one
 //! table (`Form::required_words`): that leaf's word, or for a decision,
-//! which ε₂ compares, any word built at or after the reference. A bare
+//! which ε₂ compares, any word built at or after the reference, and for a
+//! decision word that is a written objective's reason
+//! (`objectives-conflict`, `objective-undetermined`), `objective`, whose
+//! leaf ζ compares it. A bare
 //! `not-built-yet` requires none: β answers it, and owns no word. Which
 //! leaf has written its comparison is answer_check.rs's.
 
@@ -242,6 +245,9 @@ impl Form {
                         )
                     })
                     .collect();
+                required.extend(decision.objective_reasons().into_iter().map(|word| {
+                    Requirement::word(&format!("the decision word `{word}`"), Need::Objective)
+                }));
                 if decision.names_a_setting() {
                     required.push(Requirement::word(
                         "a `stopped_by` naming a setting or the range edge",

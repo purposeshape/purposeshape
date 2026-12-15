@@ -5,11 +5,17 @@
 //! `word` is one decision word, or a list of them meaning any of them. A
 //! `decided` decision may pin its value by exactly one value part: `value`,
 //! `one_of`, `range` or `near`. What a decision carries is pinned by keys
-//! each of which belongs to one word: `terms`, `notes` and `warnings` to
-//! `decided`; `named` and `inner` to `no-value-fits`; `shown` (exactly two
-//! values) or `shown_from` (the set two are shown from) to `not-unique`;
-//! `stopped_by` and `tie` to `none-found`; `cause` to
-//! `presence-undetermined`.
+//! each of which belongs to one word: `terms`, `notes`, `warnings` and
+//! `settled_by` (what settled the value: pinned, an objective's rank and
+//! line, or the default and its stretch) to `decided`; `named` and `inner`
+//! to `no-value-fits`; `shown` (exactly two values) or `shown_from` (the
+//! set two are shown from) to `not-unique`; `stopped_by` and `tie` to
+//! `none-found`; `cause` to `presence-undetermined`; `conflict` (the rank
+//! and the objectives that conflict) to `objectives-conflict`;
+//! `undetermined_term` (the rank, the term and what leaves it undetermined)
+//! to `objective-undetermined`. The two last words are the reasons on an
+//! unknown a written objective leaves open (decision D16), which leaf ζ
+//! compares.
 
 use std::fmt;
 
@@ -19,6 +25,7 @@ use serde::de::Error as _;
 
 use crate::expected_value::ExpectedValue;
 use crate::needs::Owner;
+use crate::objective_forms::ObjectiveLine;
 use crate::solve_settings::{PATH_DEPTH, SettingKey};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
@@ -29,6 +36,19 @@ pub enum DecisionWord {
     NotUnique,
     NoneFound,
     PresenceUndetermined,
+    ObjectivesConflict,
+    ObjectiveUndetermined,
+}
+
+impl DecisionWord {
+    /// Whether the word is a reason a written objective leaves an unknown
+    /// open (decision D16).
+    pub fn is_an_objective_reason(self) -> bool {
+        matches!(
+            self,
+            DecisionWord::ObjectivesConflict | DecisionWord::ObjectiveUndetermined
+        )
+    }
 }
 
 impl fmt::Display for DecisionWord {
@@ -39,6 +59,8 @@ impl fmt::Display for DecisionWord {
             DecisionWord::NotUnique => "not-unique",
             DecisionWord::NoneFound => "none-found",
             DecisionWord::PresenceUndetermined => "presence-undetermined",
+            DecisionWord::ObjectivesConflict => "objectives-conflict",
+            DecisionWord::ObjectiveUndetermined => "objective-undetermined",
         })
     }
 }
@@ -60,6 +82,16 @@ impl Decision {
     /// The keys of what the decision carries that the row pins.
     pub fn carried_keys(&self) -> Vec<&'static str> {
         self.carried.keys()
+    }
+
+    /// The words of the row that are reasons a written objective leaves an
+    /// unknown open, which leaf ζ compares.
+    pub fn objective_reasons(&self) -> Vec<DecisionWord> {
+        self.words
+            .iter()
+            .copied()
+            .filter(|word| word.is_an_objective_reason())
+            .collect()
     }
 
     /// Whether what stopped the search is a setting or the range setting's
@@ -142,6 +174,105 @@ pub struct Note {
 #[serde(rename_all = "kebab-case")]
 pub enum Warning {
     FreeTookOne,
+}
+
+/// What settled a decided value: it was pinned, an objective's rank (and
+/// the line, where the row names it), or the default (and the stretch it
+/// took the middle of, where it has one).
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(try_from = "RawSettledBy")]
+pub enum SettledBy {
+    Pinned,
+    Objective { rank: u32, line: Option<String> },
+    Default { stretch: Option<Stretch> },
+}
+
+/// The stretch of fitting values the default took the middle of.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Stretch {
+    pub low: ExpectedValue,
+    pub high: ExpectedValue,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+enum SettledByCase {
+    Pinned,
+    Objective,
+    Default,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawSettledBy {
+    by: SettledByCase,
+    rank: Option<u32>,
+    line: Option<String>,
+    stretch: Option<Stretch>,
+}
+
+impl TryFrom<RawSettledBy> for SettledBy {
+    type Error = String;
+
+    fn try_from(raw: RawSettledBy) -> Result<Self, String> {
+        let written: Vec<&str> = [
+            raw.rank.is_some().then_some("rank"),
+            raw.line.is_some().then_some("line"),
+            raw.stretch.is_some().then_some("stretch"),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        let allowed: &[&str] = match raw.by {
+            SettledByCase::Pinned => &[],
+            SettledByCase::Objective => &["rank", "line"],
+            SettledByCase::Default => &["stretch"],
+        };
+        let case = match raw.by {
+            SettledByCase::Pinned => "pinned",
+            SettledByCase::Objective => "objective",
+            SettledByCase::Default => "default",
+        };
+        if let Some(key) = written.iter().find(|key| !allowed.contains(key)) {
+            return Err(format!(
+                "`settled_by = {{ by = \"{case}\" }}` carries no `{key}`"
+            ));
+        }
+        Ok(match raw.by {
+            SettledByCase::Pinned => SettledBy::Pinned,
+            SettledByCase::Objective => SettledBy::Objective {
+                rank: raw.rank.ok_or_else(|| {
+                    "`settled_by = { by = \"objective\" }` needs the `rank` that settled the \
+                     value"
+                        .to_string()
+                })?,
+                line: raw.line,
+            },
+            SettledByCase::Default => SettledBy::Default {
+                stretch: raw.stretch,
+            },
+        })
+    }
+}
+
+/// The rank at which written objectives conflict, and those objectives.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Conflict {
+    pub rank: u32,
+    pub objectives: Vec<ObjectiveLine>,
+}
+
+/// The rank whose term is undetermined, the term's source text, and what
+/// leaves it undetermined.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UndeterminedTerm {
+    pub rank: u32,
+    pub term: String,
+    #[serde(deserialize_with = "crate::path_text::path")]
+    pub cause: InstancePath,
 }
 
 /// The inner solve a "no value fits" names, and its reason.
@@ -272,6 +403,9 @@ pub struct Carried {
     pub stopped_by: Option<StoppedBy>,
     pub tie: Option<Vec<InstancePath>>,
     pub cause: Option<InstancePath>,
+    pub settled_by: Option<SettledBy>,
+    pub conflict: Option<Conflict>,
+    pub undetermined_term: Option<UndeterminedTerm>,
 }
 
 impl Carried {
@@ -313,6 +447,20 @@ impl Carried {
                 self.cause.is_some().then_some("cause"),
                 DecisionWord::PresenceUndetermined,
             ),
+            (
+                self.settled_by.is_some().then_some("settled_by"),
+                DecisionWord::Decided,
+            ),
+            (
+                self.conflict.is_some().then_some("conflict"),
+                DecisionWord::ObjectivesConflict,
+            ),
+            (
+                self.undetermined_term
+                    .is_some()
+                    .then_some("undetermined_term"),
+                DecisionWord::ObjectiveUndetermined,
+            ),
         ]
         .into_iter()
         .filter_map(|(key, word)| key.map(|key| (key, word)))
@@ -348,6 +496,9 @@ struct RawDecision {
     tie: Option<Vec<InstancePath>>,
     #[serde(default, deserialize_with = "crate::path_text::optional_path")]
     cause: Option<InstancePath>,
+    settled_by: Option<SettledBy>,
+    conflict: Option<Conflict>,
+    undetermined_term: Option<UndeterminedTerm>,
 }
 
 #[derive(Deserialize)]
@@ -491,6 +642,9 @@ impl TryFrom<RawDecision> for Decision {
             stopped_by: raw.stopped_by,
             tie: raw.tie,
             cause: raw.cause,
+            settled_by: raw.settled_by,
+            conflict: raw.conflict,
+            undetermined_term: raw.undetermined_term,
         };
         if let Some((key, word)) = carried
             .pinned()

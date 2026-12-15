@@ -21,6 +21,7 @@ mod host_scenarios;
 mod loader_refusal;
 mod member_table_coverage;
 mod needs;
+mod objective_forms;
 mod ordered_answers;
 mod parse_check;
 mod path_text;

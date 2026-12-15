@@ -76,10 +76,13 @@ pub fn mismatch(form: &Form, answer: &HostAnswer) -> Option<String> {
                 "a {form:?} row is not one answer's to meet: the runner compares it elsewhere"
             ));
         }
-        Form::Decision(decision) if decision.carried_keys().is_empty() => {
-            return not_yet(Need::Reference.owner());
+        Form::Decision(decision) if !decision.carried_keys().is_empty() => {
+            return not_yet(Need::SolveReport.owner());
         }
-        Form::Decision(_) => return not_yet(Need::SolveReport.owner()),
+        Form::Decision(decision) if !decision.objective_reasons().is_empty() => {
+            return not_yet(Need::Objective.owner());
+        }
+        Form::Decision(_) => return not_yet(Need::Reference.owner()),
         Form::Counts(_) | Form::Ties(_) => return not_yet(Need::Counts.owner()),
         Form::Gap(_) | Form::AffectedBy(_) => return not_yet(Need::GapOrigins.owner()),
         Form::Groups(_) => return not_yet(Need::Groups.owner()),
@@ -198,7 +201,10 @@ mod tests {
     #[test]
     fn a_bare_decision_word_of_a_written_objective_is_compared_by_zeta() {
         names_leaf(&decision(r#"{ word = "objectives-conflict" }"#), "#11842");
-        names_leaf(&decision(r#"{ word = "objective-undetermined" }"#), "#11842");
+        names_leaf(
+            &decision(r#"{ word = "objective-undetermined" }"#),
+            "#11842",
+        );
     }
 
     #[test]
@@ -211,6 +217,9 @@ mod tests {
 
     #[test]
     fn a_bare_decided_row_is_compared_by_the_reference() {
-        names_leaf(&decision(r#"{ word = "decided", value = "3 mm" }"#), "#11840");
+        names_leaf(
+            &decision(r#"{ word = "decided", value = "3 mm" }"#),
+            "#11840",
+        );
     }
 }
