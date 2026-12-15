@@ -76,7 +76,10 @@ fn duplicate_mnemonics(
 #[test]
 fn real_table_maps_each_mnemonic_to_one_code() {
     let dups = duplicate_mnemonics(DiagnosticCode::MNEMONICS);
-    assert!(dups.is_empty(), "mnemonics bridged to several codes: {dups:?}");
+    assert!(
+        dups.is_empty(),
+        "mnemonics bridged to several codes: {dups:?}"
+    );
 }
 
 #[test]
@@ -91,16 +94,25 @@ fn duplicate_detector_fires_on_a_synthetic_collision() {
         dups,
         vec![(
             "E_SAME",
-            vec![DiagnosticCode::GeometryUnbounded, DiagnosticCode::FallbackType]
+            vec![
+                DiagnosticCode::GeometryUnbounded,
+                DiagnosticCode::FallbackType
+            ]
         )]
     );
 }
 
 #[test]
 fn every_row_is_mnemonic_shaped() {
-    assert!(!DiagnosticCode::MNEMONICS.is_empty(), "the bridge table is empty");
+    assert!(
+        !DiagnosticCode::MNEMONICS.is_empty(),
+        "the bridge table is empty"
+    );
     for (code, m) in DiagnosticCode::MNEMONICS {
-        assert!(is_mnemonic_shaped(m), "{code:?} row `{m}` is not ^[EW]_[A-Z0-9_]+$");
+        assert!(
+            is_mnemonic_shaped(m),
+            "{code:?} row `{m}` is not ^[EW]_[A-Z0-9_]+$"
+        );
     }
 }
 
@@ -119,10 +131,18 @@ fn mnemonic_round_trips_and_is_the_first_row() {
             .iter()
             .find(|(c, _)| c == v)
             .map(|(_, m)| *m);
-        assert_eq!(v.mnemonic(), first_row, "{v:?}: mnemonic() is not its first row");
+        assert_eq!(
+            v.mnemonic(),
+            first_row,
+            "{v:?}: mnemonic() is not its first row"
+        );
         if let Some(m) = v.mnemonic() {
             bridged += 1;
-            assert_eq!(DiagnosticCode::from_mnemonic(m), Some(*v), "{v:?} via `{m}`");
+            assert_eq!(
+                DiagnosticCode::from_mnemonic(m),
+                Some(*v),
+                "{v:?} via `{m}`"
+            );
         }
     }
     assert!(bridged > 0, "no variant is bridged");
@@ -143,7 +163,10 @@ fn spot_pairs_resolve() {
     ] {
         assert_eq!(DiagnosticCode::from_mnemonic(m), Some(code), "`{m}`");
     }
-    assert_eq!(DiagnosticCode::ShellTooThick.mnemonic(), Some("E_SHELL_TOO_THICK"));
+    assert_eq!(
+        DiagnosticCode::ShellTooThick.mnemonic(),
+        Some("E_SHELL_TOO_THICK")
+    );
     assert_eq!(DiagnosticCode::from_mnemonic("E_NO_SUCH_MNEMONIC"), None);
 }
 
@@ -163,7 +186,8 @@ fn mnemonic_tokens(line: &str) -> Vec<String> {
             && (i == 0 || !is_word(b[i - 1]));
         if starts {
             let mut j = i + 2;
-            while j < b.len() && (b[j].is_ascii_uppercase() || b[j].is_ascii_digit() || b[j] == b'_')
+            while j < b.len()
+                && (b[j].is_ascii_uppercase() || b[j].is_ascii_digit() || b[j] == b'_')
             {
                 j += 1;
             }
@@ -215,13 +239,24 @@ fn parse_enum_docs(source: &str) -> BTreeMap<String, BTreeSet<String>> {
 #[derive(Debug, PartialEq)]
 enum Violation {
     /// R1: the table maps `mnemonic` to `variant`, but its doc names only `doc`.
-    TableNotInDoc { variant: String, mnemonic: String, doc: Vec<String> },
+    TableNotInDoc {
+        variant: String,
+        mnemonic: String,
+        doc: Vec<String>,
+    },
     /// R2: `variant`'s doc names `token`, which no row maps and no ledger entry excuses.
     DocTokenUnbridged { variant: String, token: String },
     /// R3: a ledger entry whose token left the doc or became a real mnemonic.
-    StaleLedgerEntry { variant: String, token: String, why: &'static str },
+    StaleLedgerEntry {
+        variant: String,
+        token: String,
+        why: &'static str,
+    },
     /// R4: the parse and the expected universe disagree on the variant set.
-    ParseMismatch { missing: Vec<String>, unexpected: Vec<String> },
+    ParseMismatch {
+        missing: Vec<String>,
+        unexpected: Vec<String>,
+    },
 }
 
 fn reconcile(
@@ -241,7 +276,10 @@ fn reconcile(
     let missing: Vec<String> = universe_names.difference(&parsed_names).cloned().collect();
     let unexpected: Vec<String> = parsed_names.difference(&universe_names).cloned().collect();
     if !missing.is_empty() || !unexpected.is_empty() {
-        out.push(Violation::ParseMismatch { missing, unexpected });
+        out.push(Violation::ParseMismatch {
+            missing,
+            unexpected,
+        });
     }
 
     for (variant, doc) in &parsed {
@@ -311,7 +349,10 @@ fn real_docs_reconcile_with_the_bridge() {
 fn real_parse_is_not_vacuous() {
     let parsed = parse_enum_docs(DIAGNOSTICS_RS);
     assert_eq!(parsed.len(), DiagnosticCode::VARIANTS.len());
-    assert!(parsed.values().any(|d| !d.is_empty()), "no variant doc carries a token");
+    assert!(
+        parsed.values().any(|d| !d.is_empty()),
+        "no variant doc carries a token"
+    );
 }
 
 const SNIPPET: &str = "\
@@ -324,8 +365,10 @@ pub enum DiagnosticCode {
 }
 ";
 
-const SNIPPET_UNIVERSE: &[DiagnosticCode] =
-    &[DiagnosticCode::GeometryUnbounded, DiagnosticCode::FallbackType];
+const SNIPPET_UNIVERSE: &[DiagnosticCode] = &[
+    DiagnosticCode::GeometryUnbounded,
+    DiagnosticCode::FallbackType,
+];
 
 #[test]
 fn synthetic_clean_snippet_reconciles() {
@@ -421,7 +464,10 @@ fn r4_fires_when_the_parse_misses_a_variant() {
     let v = reconcile(SNIPPET, table, &[], universe);
     assert_eq!(
         v,
-        vec![Violation::ParseMismatch { missing: vec!["Shadowing".into()], unexpected: vec![] }]
+        vec![Violation::ParseMismatch {
+            missing: vec!["Shadowing".into()],
+            unexpected: vec![]
+        }]
     );
 }
 
@@ -433,7 +479,10 @@ fn section_comments_are_not_doc_lines() {
 
 #[test]
 fn token_scanner_uses_word_boundaries() {
-    assert_eq!(mnemonic_tokens("`E_FOO_BAR`: and W_BAZ."), vec!["E_FOO_BAR", "W_BAZ"]);
+    assert_eq!(
+        mnemonic_tokens("`E_FOO_BAR`: and W_BAZ."),
+        vec!["E_FOO_BAR", "W_BAZ"]
+    );
     assert!(mnemonic_tokens("XE_FOO E_Foo E_").is_empty());
     assert_eq!(mnemonic_tokens("(E_A1_2)"), vec!["E_A1_2"]);
 }
