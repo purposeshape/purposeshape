@@ -54,23 +54,15 @@ impl Verdict {
     }
 }
 
-/// How an observation departed from a fixture's expectations.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum MismatchKind {
-    SilentAccept,
-    UnexpectedDiagnostic,
-    MissingDiagnostic,
-    WrongPhase,
-}
-
-impl MismatchKind {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            MismatchKind::SilentAccept => "silent-accept",
-            MismatchKind::UnexpectedDiagnostic => "unexpected-diagnostic",
-            MismatchKind::MissingDiagnostic => "missing-diagnostic",
-            MismatchKind::WrongPhase => "wrong-phase",
-        }
+closed_enum! {
+    /// How an observation departed from a fixture's expectations. The
+    /// spelling is embedded in every fingerprint, so it is a wire format of
+    /// the committed divergence baseline.
+    MismatchKind {
+        SilentAccept => "silent-accept",
+        UnexpectedDiagnostic => "unexpected-diagnostic",
+        MissingDiagnostic => "missing-diagnostic",
+        WrongPhase => "wrong-phase",
     }
 }
 
@@ -419,6 +411,22 @@ mod tests {
         }
         assert!(serde_json::from_str::<VerdictKind>("\"pass\"").is_err());
         assert!(serde_json::from_str::<VerdictKind>("\"MAYBE\"").is_err());
+    }
+
+    /// Baseline rows carry these spellings, so renaming one orphans every
+    /// committed row that uses it.
+    #[test]
+    fn mismatch_kinds_are_the_fingerprint_spellings() {
+        for (kind, text) in [
+            (MismatchKind::SilentAccept, "silent-accept"),
+            (MismatchKind::UnexpectedDiagnostic, "unexpected-diagnostic"),
+            (MismatchKind::MissingDiagnostic, "missing-diagnostic"),
+            (MismatchKind::WrongPhase, "wrong-phase"),
+        ] {
+            assert_eq!(kind.as_str(), text);
+            assert_eq!(MismatchKind::parse(text), Some(kind));
+        }
+        assert_eq!(MismatchKind::ALL.len(), 4);
     }
 
     #[test]
