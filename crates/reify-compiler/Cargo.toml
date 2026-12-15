@@ -29,7 +29,7 @@ tracing.workspace = true
 # (e.g. the GUI's 2 MB tokio worker).
 stacker.workspace = true
 # `strum::EnumCount` derives `VARIANT_COUNT` on the geometry-kind enums in
-# `src/types.rs`; the `src/expr.rs` canary also uses its runtime traits in tests.
+# `src/types.rs`; the `src/member_access/` canary also uses its runtime traits in tests.
 strum.workspace = true
 
 [dev-dependencies]

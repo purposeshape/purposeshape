@@ -49,7 +49,7 @@ use reify_core::ty::Type;
 use reify_core::{Diagnostic, DiagnosticCode, DiagnosticLabel, SourceSpan};
 use reify_ir::{CompiledExpr, CompiledExprKind, EnumDef, EnumVariantDef, Value, VariantPayload};
 
-use crate::expr::make_poison_literal;
+use crate::poison::make_poison_literal;
 use crate::type_compat::{enum_types_compatible, type_compatible};
 use crate::type_resolution::{nameable_enums, substitute_type_params};
 use crate::type_unification::{type_mentions_conflicted_param, unify};
