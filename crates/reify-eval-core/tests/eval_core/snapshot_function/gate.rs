@@ -3,8 +3,9 @@
 //! a mismatch or on a count its walk can reach and did not. `--nocapture`
 //! prints each walk's counts, and the most the work checks measured. The
 //! families added for the run checks are walked in `gate_runs`. The wider
-//! walk (`snapshot_function_wider`) walks the same walks one move longer;
-//! the lists of demands by which it splits two of them are kept here.
+//! walk (`snapshot_function_wider`) walks the same walks one move longer,
+//! or two; the lists of demands by which it splits four of them are kept
+//! here.
 
 use super::families::{
     a_call_declaring_its_child, a_call_past_a_children_setting_and_its_reader,
@@ -60,6 +61,11 @@ pub(crate) fn two_cells_one_reading_the_other_as_a_chain() -> GateWalk {
 fn two_cells_one_reading_the_other_walked_as_a_chain() {
     two_cells_one_reading_the_other_as_a_chain().walked();
 }
+
+/// The demands the walk's first move opens: one wider test
+/// (`snapshot_function_wider`) walks the parts that open each
+/// (`GateWalk::opening`). The test below holds the list to the walk.
+pub(crate) const AS_A_CHAIN_OPENED_FIRST: [&str; 3] = ["[x]", "[y]", "[x, y]"];
 
 #[test]
 fn two_cells_one_reading_the_other_as_a_chain_lists_the_demands_its_first_move_opens() {
@@ -1421,6 +1427,11 @@ pub(crate) fn a_ring_that_an_input_opens_as_requests() -> GateWalk {
 fn a_ring_that_an_input_opens_walked_as_requests() {
     a_ring_that_an_input_opens_as_requests().walked();
 }
+
+/// The demands the walk's first move opens: one wider test
+/// (`snapshot_function_wider`) walks the parts that open each
+/// (`GateWalk::opening`). The test below holds the list to the walk.
+pub(crate) const RING_AS_REQUESTS_OPENED_FIRST: [&str; 4] = ["[p]", "[q]", "[p, q]", "[]"];
 
 #[test]
 fn a_ring_that_an_input_opens_as_requests_lists_the_demands_its_first_move_opens() {

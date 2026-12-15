@@ -16,11 +16,12 @@
 //! .claude/skills/eval-core-snapshot-function/SKILL.md. Where a test calls
 //! `runs_judged_one_move_shorter`, the run rules of
 //! .claude/skills/eval-core-no-extra-work/SKILL.md stop one move short of the
-//! walk's longest sessions; that skill says why for each. The two longest
-//! walks, two cells one reading the other as requests and two cells apart
-//! with budgets, are walked in parts (`GateWalk::opening`): one test for
-//! each demand their first move opens, so that each test stays within the
-//! heavy tier's false-kill floor. Why the parts lose nothing:
+//! walk's longest sessions; that skill says why for each. Four walks, two
+//! cells one reading the other as requests and as a chain, two cells apart
+//! with budgets, and a ring that an input opens as requests, are walked in
+//! parts (`GateWalk::opening`): one test for each demand their first move
+//! opens, so that each test stays within the heavy tier's false-kill
+//! floor. Why the parts lose nothing:
 //! .claude/skills/eval-core-snapshot-function/SKILL.md, "Run it". The
 //! edits-alone walk, whose first moves are not all opens, is narrowed to
 //! fewer snapshots instead, for the same floor.
