@@ -4,8 +4,10 @@ records, counting every other non-empty line (C3 rule 1).
 
 The contract is PRD docs/prds/v0_6/run-all-runner-infra-harness.md §4; the
 schema table is tests/infra/README.md "Verify event channel". Stdlib only and
-safe under `python3 -I`. Its readers are scripts/verify-ledger.py and
-tests/infra/verify_events.py, so it imports nothing from tests/infra.
+safe under `python3 -I`. Its readers are scripts/verify-ledger.py,
+scripts/reify_verify/testcounts.py and tests/infra/verify_events.py, so it
+imports nothing from tests/infra. first_run is the one rule for which records
+of a step file belong to the run that file was given to.
 """
 
 import json
@@ -52,3 +54,24 @@ def read_events(path):
         else:
             records.append(record)
     return Events(tuple(records), skipped)
+
+
+def first_run(records):
+    """The first run_start's own records, through its run_finish; every record without one.
+
+    A step member that runs nested run_all.sh fixtures passes the step file on
+    to them, so one file can interleave several runs. Each run's records share
+    the pid of its run_start.
+    """
+    start = next((i for i, r in enumerate(records) if r.get("event") == "run_start"), None)
+    if start is None:
+        return list(records)
+    pid = records[start].get("pid")
+    run = []
+    for record in records[start:]:
+        if record.get("pid") != pid:
+            continue
+        run.append(record)
+        if record.get("event") == "run_finish":
+            break
+    return run

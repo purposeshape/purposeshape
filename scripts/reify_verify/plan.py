@@ -4,7 +4,9 @@ Records only. build composes a Plan, and render is the one producer of its
 text and JSON projections. A step's kind decides how the executor runs it
 (StepKind.execution) and whether its render carries the loader-path scrub
 (StepKind.scrubs); KIND_COMMANDS is the one statement of which command
-records each kind may hold, checked whenever a Step is built.
+records each kind may hold, checked whenever a Step is built. A step that
+runs tests says how its tests are counted (Step.counted_by), and
+COUNTED_COMMANDS states which command records each way of counting reads.
 
 The environment section's lines are records here too (EnvLine); environment
 builds them, so it imports this module, never the other way round.
@@ -418,6 +420,38 @@ KIND_COMMANDS = MappingProxyType(
 )
 
 
+
+class CountedBy(Enum):
+    """How a test-running step's tests are counted for the test-count attestation.
+
+    The emitter that builds a test-running step sets it; testcounts holds the
+    reader of each. A step that runs no test carries None.
+    """
+
+    NEXTEST_JUNIT = "nextest_junit"
+    VITEST_REPORT = "vitest_report"
+    RUN_ALL_EVENTS = "run_all_events"
+    INFRA_LEAF_GLOB = "infra_leaf_glob"
+    INFRA_SCRIPT = "infra_script"
+
+
+COUNTED_COMMANDS = MappingProxyType(
+    {
+        CountedBy.NEXTEST_JUNIT: (SlotFdClosed,),
+        CountedBy.VITEST_REPORT: (NodeProject, NodeLaneStart),
+        CountedBy.RUN_ALL_EVENTS: (Guarded,),
+        CountedBy.INFRA_LEAF_GLOB: (InfraLeafLoop,),
+        CountedBy.INFRA_SCRIPT: (Guarded,),
+    }
+)
+
+
+def _refuse_command(owner: str, allowed: tuple[type, ...], command: "Command") -> None:
+    if not isinstance(command, allowed):
+        names = ", ".join(sorted(t.__name__ for t in allowed)) or "none"
+        raise ValueError(f"Step: {owner} cannot hold a {type(command).__name__} command (allowed: {names})")
+
+
 @dataclass(frozen=True)
 class Step:
     kind: StepKind
@@ -427,14 +461,15 @@ class Step:
     guard_file: str | None
     annotation: tuple[str, ...] = ()
     defers_failure: bool = False
+    counted_by: CountedBy | None = None
 
     def __post_init__(self):
-        allowed = KIND_COMMANDS[self.kind]
-        if not isinstance(self.command, allowed):
-            names = ", ".join(sorted(t.__name__ for t in allowed)) or "none"
-            raise ValueError(
-                f"Step: a {self.kind.value} step cannot hold a "
-                f"{type(self.command).__name__} command (allowed: {names})"
+        _refuse_command(f"a {self.kind.value} step", KIND_COMMANDS[self.kind], self.command)
+        if self.counted_by is not None:
+            _refuse_command(
+                f"a {self.kind.value} step counted by {self.counted_by.value}",
+                COUNTED_COMMANDS[self.counted_by],
+                self.command,
             )
         if self.phase.cargo_bearing != (self.kind is StepKind.CARGO):
             raise ValueError(

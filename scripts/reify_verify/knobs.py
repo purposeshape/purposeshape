@@ -9,13 +9,14 @@ is a DerivedDefault, and an unset knob with one resolves to None.
 
 REIFY_PROC_REAPER_DISABLE and REIFY_REAPER_GRACE_SECS are the executor's own
 teardown knobs (stepproc.spawn, teardown.tear_down). Not here, because something else
-owns them: DF_VERIFY_ROLE (policy.parse_role reads it); the knobs only
+owns them: DF_VERIFY_ROLE (policy.parse_role reads it); DF_VERIFY_TEST_COUNTS
+(attestation names it, testcounts.open_tally reads it); the knobs only
 verify.sh's bash libs read (REIFY_TEST_SEMAPHORE_*, REIFY_CLOCK_HEARTBEAT_SECS);
 the host-wide reaper's REIFY_REAPER_* knobs, which only `lib_proc_reaper.sh
 reap-orphans` reads, outside verify; and the values verify.sh sets for its children rather than
 reads (REIFY_AMBIENT_LD_LIBRARY_PATH, REIFY_RUN_ALL_TIMING_OUT,
 REIFY_HEAVY_NEXTEST_FILTER, REIFY_VERIFY_EVENT_LOG, which it passes through or
-removes).
+removes, and REIFY_VITEST_TEST_COUNTS, which testcounts sets on the gui vitest step).
 
 It imports nothing from the package: scripts/verify.py's PRD D8 boundary
 imports it before cli, outside the boundary's try.

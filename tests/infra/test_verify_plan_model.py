@@ -79,22 +79,28 @@ from reify_verify.nextest import (  # noqa: E402
 from reify_verify.phase import Phase  # noqa: E402
 from reify_verify.plan import (  # noqa: E402
     CONFIRM_RECORDER,
+    COUNTED_COMMANDS,
     ArtifactAssertion,
     AttemptStamp,
     Cargo,
     Chain,
     ConfirmRecorded,
+    CountedBy,
     Guarded,
+    InfraLeafLoop,
     Launcher,
     Marker,
     NextestFlags,
     NextestRun,
+    NodeLaneJoin,
+    NodeLaneStart,
     NodeProject,
     Packages,
     Plan,
     PlanHeader,
     Refused,
     Script,
+    SemaphoreAcquire,
     SemaphoreRelease,
     SlotFdClosed,
     Step,
@@ -102,6 +108,7 @@ from reify_verify.plan import (  # noqa: E402
     Workspace,
 )
 from reify_verify.policy import HeavyPartition, Profile, ProfileSelection, Role  # noqa: E402
+from reify_verify.selection import SelectedLeaf, Selection  # noqa: E402
 
 LINT_ALL_INFRA = ["lint", "--scope", "all", "--include-infra", "--print-plan"]
 GUI_CRATE = Packages((narrowing.GUI_CRATE,))
@@ -620,6 +627,18 @@ class TestPlanInputsScrubPrefix(unittest.TestCase):
         self.assertIn("selective infra", str(raised.exception))
 
 
+def empty_region() -> testregion.TestRegion:
+    """A test region with no pass, which a PlanInputs running the test family over RUN_RUST must hold."""
+    runner = nextest.TestRunner(
+        prio="", test_threads=None, config=None, heavy_filter="H",
+        no_fail_fast=False, confirm=None,
+    )
+    return testregion.TestRegion(
+        attempt_stamp=None, passes=(), gui_feature=None, runner=runner,
+        heavy_header=HeavyPartition.INCLUDED, retry_applied=retry.NO_NEXTEST_SUBSETS, diagnostics=(),
+    )
+
+
 class TestPlanInputsTestRegion(unittest.TestCase):
     """PlanInputs holds a test region exactly when the plan has the test family over RUN_RUST."""
 
@@ -628,14 +647,7 @@ class TestPlanInputsTestRegion(unittest.TestCase):
         cls.inputs = lint_inputs(base_env(DF_VERIFY_ROLE="merge"))
 
     def region(self) -> testregion.TestRegion:
-        runner = nextest.TestRunner(
-            prio="", test_threads=None, config=None, heavy_filter="H",
-            no_fail_fast=False, confirm=None,
-        )
-        return testregion.TestRegion(
-            attempt_stamp=None, passes=(), gui_feature=None, runner=runner,
-            heavy_header=HeavyPartition.INCLUDED, retry_applied=retry.NO_NEXTEST_SUBSETS, diagnostics=(),
-        )
+        return empty_region()
 
     def test_a_region_on_a_plan_without_one_is_refused(self):
         self.assertTrue(self.inputs.decision.run_rust, "premise: scope all runs the Rust families")
@@ -1216,6 +1228,190 @@ class TestCompositionFailureAfterTheRegion(InClone):
         self.assertEqual(len(at_fault), 1, "premise: the region had generated its config when composing failed")
         self.assertEqual(sorted(self.tmpdir.glob(f"{GENERATED_CONFIG_PREFIX}*")), [])
 
+
+GUI_PROJECT = NodeProject("-d", "gui", "gui", 15, ("npm ci",))
+# Which command types each way of counting may hold, as the plan states it (plan.COUNTED_COMMANDS).
+COUNTED_ROWS = {
+    CountedBy.NEXTEST_JUNIT: (SlotFdClosed,),
+    CountedBy.VITEST_REPORT: (NodeProject, NodeLaneStart),
+    CountedBy.RUN_ALL_EVENTS: (Guarded,),
+    CountedBy.INFRA_LEAF_GLOB: (InfraLeafLoop,),
+    CountedBy.INFRA_SCRIPT: (Guarded,),
+}
+
+
+def command_samples():
+    """One sample of each command type a step holds, with a kind and a phase that admit it."""
+    return (
+        (StepKind.CARGO, Phase.DEBUG_NEXTEST, SlotFdClosed(nextest_run())),
+        (StepKind.CARGO, Phase.CLIPPY, Cargo("clippy", Workspace(), (), "45m", "")),
+        (StepKind.TOOL, Phase.GUI_NODE, GUI_PROJECT),
+        (StepKind.MAIN_SHELL, Phase.GUI_NODE_LAUNCH, NodeLaneStart((GUI_PROJECT,))),
+        (StepKind.MAIN_SHELL, Phase.GUI_NODE_JOIN, NodeLaneJoin()),
+        (StepKind.TOOL, Phase.INFRA_POOL, Guarded("-f", "a.sh", Script("a.sh"))),
+        (
+            StepKind.TOOL,
+            Phase.INFRA_SELECTIVE,
+            InfraLeafLoop("tests/infra/test_a*.sh", (), "10m", "env -u GIT_DIR", ()),
+        ),
+        (StepKind.TOOL, Phase.PREFLIGHT, Script("scripts/x.sh")),
+        (StepKind.BUILTIN, Phase.BOOKKEEPING, Marker("x")),
+        (StepKind.SENTINEL, Phase.TEST_SLOT_ACQUIRE, SemaphoreAcquire()),
+    )
+
+
+class TestCountedByInvariant(unittest.TestCase):
+    """A step that says how its tests are counted holds a command that way of counting reads;
+    a step that counts nothing holds any command its kind allows."""
+
+    def test_every_way_of_counting_has_a_row(self):
+        self.assertEqual(set(COUNTED_COMMANDS), set(CountedBy))
+        self.assertEqual(set(COUNTED_ROWS), set(CountedBy))
+
+    def test_a_counted_step_holds_exactly_the_commands_of_its_row(self):
+        for counted_by, allowed in COUNTED_ROWS.items():
+            held = [command for _, _, command in command_samples() if isinstance(command, allowed)]
+            self.assertTrue(held, f"premise: a sample of {counted_by.value}'s row")
+            for kind, phase, command in command_samples():
+                with self.subTest(counted_by=counted_by.value, command=type(command).__name__):
+                    if isinstance(command, allowed):
+                        step = Step(kind, phase, command, None, None, counted_by=counted_by)
+                        self.assertIs(step.counted_by, counted_by)
+                        continue
+                    with self.assertRaises(ValueError) as raised:
+                        Step(kind, phase, command, None, None, counted_by=counted_by)
+                    message = str(raised.exception)
+                    for part in ("Step", counted_by.value, type(command).__name__):
+                        self.assertIn(part, message)
+
+    def test_an_uncounted_step_holds_any_command_its_kind_allows(self):
+        for kind, phase, command in command_samples():
+            with self.subTest(command=type(command).__name__):
+                self.assertIsNone(Step(kind, phase, command, None, None).counted_by)
+                self.assertIsNone(Step(kind, phase, command, None, None, counted_by=None).counted_by)
+
+
+class TestCountedSteps(unittest.TestCase):
+    """The planner marks exactly the steps that run tests, each with the way its tests are counted.
+
+    Read off the composed plan (build.build_steps, nextest.emit_pass, testregion.steps), by phase and
+    command record, so the tests survive splitting, merging or renaming an emitter.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls.merge = lint_inputs(base_env(DF_VERIFY_ROLE="merge"))
+        if not (cls.merge.decision.run_rust and cls.merge.decision.run_gui and cls.merge.include_infra):
+            raise AssertionError("premise: scope all with --include-infra runs the Rust, gui and infra checks")
+
+    def inputs(self, action: Action, **overrides) -> build.PlanInputs:
+        """The merge lint inputs, running `action`'s families instead."""
+        families = build.Families.of(action)
+        fields = dict(families=families, test_region=empty_region() if families.test else None)
+        fields.update(overrides)
+        return dataclasses.replace(self.merge, **fields)
+
+    def lane(self, action: Action, vitest: "build.VitestArm | None") -> build.NodeLane:
+        lane = build.NodeLane.compose(build.Families.of(action), self.merge.decision, vitest)
+        if lane is None:
+            raise AssertionError(f"premise: {action.value} composes a node lane")
+        return lane
+
+    def test_every_nextest_pass_counts_its_junit_report(self):
+        fail_fast = recording_runner(confirm=None, no_fail_fast=False)
+        passes = (
+            ("profile", PassSpec(PassKind.PROFILE, Profile.RELEASE, Workspace(), "90m"), fail_fast),
+            ("recorded", PassSpec(PassKind.PROFILE, Profile.DEBUG, Workspace(), "60m"), recording_runner()),
+            (
+                "guarded gui-feature",
+                PassSpec(
+                    PassKind.GUI_FEATURE, Profile.DEBUG, GUI_CRATE, "30m", features=("gui",),
+                    guard=gatepaths.GUI_CRATE_GUARD,
+                ),
+                fail_fast,
+            ),
+        )
+        for label, spec, runner in passes:
+            with self.subTest(label):
+                self.assertIs(nextest.emit_pass(spec, runner).counted_by, CountedBy.NEXTEST_JUNIT)
+
+    def test_a_region_counts_its_passes_and_nothing_else(self):
+        for role in Role:
+            with self.subTest(role=role.value):
+                region = testregion.resolve(region_inputs(role))
+                self.assertIsInstance(region, testregion.TestRegion)
+                steps = testregion.steps(region)
+                self.assertTrue(any(step.phase.nextest for step in steps), "premise: the region runs a pass")
+                for step in steps:
+                    expected = CountedBy.NEXTEST_JUNIT if step.phase.nextest else None
+                    self.assertIs(step.counted_by, expected, step)
+
+    def steps(self, action: Action, **overrides) -> tuple[Step, ...]:
+        """The plan's steps as build_steps composes them from the merge lint inputs running `action`'s families."""
+        return build.build_steps(self.inputs(action, **overrides))
+
+    def test_the_infra_pool_counts_its_run_all_step_only(self):
+        steps = self.steps(Action.TEST)
+        pool = [step for step in steps if step.phase is Phase.INFRA_POOL]
+        self.assertEqual([step.counted_by for step in pool], [CountedBy.RUN_ALL_EVENTS])
+        around = [step for step in steps if step.phase in (Phase.RELEASE_PREBUILD, Phase.BOOKKEEPING)]
+        self.assertTrue(around, "premise: the pool's release prebuilds and bookkeeping precede it")
+        self.assertEqual([step.counted_by for step in around], [None] * len(around))
+
+    def test_each_selective_leaf_counts_its_glob(self):
+        leaves = (SelectedLeaf("tests/infra/test_a*.sh"), SelectedLeaf("tests/infra/test_b*.sh"))
+        steps = self.steps(
+            Action.TEST,
+            role_policy=policy.ROLE_TABLE[Role.TASK],
+            selection=Selection(leaves),
+            git_env_scrub_prefix="env -u GIT_DIR",
+        )
+        selective = [step for step in steps if step.phase is Phase.INFRA_SELECTIVE]
+        self.assertEqual(
+            [(step.command, step.counted_by) for step in selective],
+            [(InfraLeafLoop(leaf.glob, leaf.env, leaf.wall, "env -u GIT_DIR", build.INFRA_LEAF_UNSET),
+              CountedBy.INFRA_LEAF_GLOB) for leaf in leaves],
+        )
+
+    def test_the_test_infra_check_counts_and_the_lint_checks_do_not(self):
+        static = [
+            step for step in self.steps(Action.ALL)
+            if step.phase is Phase.INFRA_STATIC and isinstance(step.command, Guarded)
+        ]
+        test_paths = {path for path, _ in build.TEST_INFRA_CHECKS}
+        lint_paths = {path for path, _ in build.LINT_INFRA_CHECKS}
+        test_checks = [step for step in static if step.command.path in test_paths]
+        lint_checks = [step for step in static if step.command.path in lint_paths]
+        self.assertEqual(
+            [step.counted_by for step in test_checks], [CountedBy.INFRA_SCRIPT] * len(build.TEST_INFRA_CHECKS)
+        )
+        self.assertEqual([step.counted_by for step in lint_checks], [None] * len(build.LINT_INFRA_CHECKS))
+        self.assertTrue(test_checks and lint_checks, "premise: both check lists run")
+
+    def test_the_plain_lanes_gui_project_counts_exactly_when_it_runs_vitest(self):
+        for vitest in (build.VitestArm(""), None):
+            with self.subTest(vitest=vitest):
+                lane = self.lane(Action.TEST, vitest)
+                steps = self.steps(Action.TEST, node_lane=lane)
+                counted = {step.command: step.counted_by for step in steps if step.phase is Phase.GUI_NODE}
+                self.assertEqual(
+                    counted,
+                    {
+                        lane.gui: CountedBy.VITEST_REPORT if vitest else None,
+                        lane.sidecar: None,
+                        lane.tree_sitter: None,
+                    },
+                )
+
+    def test_the_lane_start_counts_exactly_when_the_lane_runs_vitest(self):
+        for vitest in (build.VitestArm(""), None):
+            with self.subTest(vitest=vitest):
+                steps = self.steps(Action.ALL, node_lane=self.lane(Action.ALL, vitest))
+                (start,) = [step for step in steps if step.phase is Phase.GUI_NODE_LAUNCH]
+                self.assertIsInstance(start.command, NodeLaneStart)
+                self.assertIs(start.counted_by, CountedBy.VITEST_REPORT if vitest else None)
+                (join,) = [step for step in steps if step.phase is Phase.GUI_NODE_JOIN]
+                self.assertIsNone(join.counted_by)
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

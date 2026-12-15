@@ -64,6 +64,7 @@ from reify_verify.phase import Phase
 from reify_verify.plan import (
     ArtifactAssertion,
     Cargo,
+    CountedBy,
     Guarded,
     HeadStamp,
     InfraLeafLoop,
@@ -564,6 +565,11 @@ class NodeLane:
     def gui_gate_path(self) -> str | None:
         return GUI_VITEST_RUN if self.vitest else None
 
+    @property
+    def counted_by(self) -> CountedBy | None:
+        """The step holding the gui project runs tests exactly when the lane runs vitest."""
+        return CountedBy.VITEST_REPORT if self.vitest else None
+
     @classmethod
     def compose(
         cls, families: Families, decision: ScopeDecision, vitest: VitestArm | None
@@ -652,8 +658,8 @@ class Emitter:
     emit: Callable[[PlanInputs], tuple[Step, ...]]
 
 
-def _tool(phase: Phase, command, gate_path=None, guard_file=None) -> Step:
-    return Step(StepKind.TOOL, phase, command, gate_path, guard_file)
+def _tool(phase: Phase, command, gate_path=None, guard_file=None, counted_by=None) -> Step:
+    return Step(StepKind.TOOL, phase, command, gate_path, guard_file, counted_by=counted_by)
 
 
 STATIC_GATES = (
@@ -717,7 +723,12 @@ def _node_lane_start(inputs: PlanInputs) -> tuple[Step, ...]:
     if not (inputs.lints_rust and lane):
         return ()
     start = NodeLaneStart(lane.projects)
-    return (Step(StepKind.MAIN_SHELL, Phase.GUI_NODE_LAUNCH, start, lane.gui_gate_path, None),)
+    return (
+        Step(
+            StepKind.MAIN_SHELL, Phase.GUI_NODE_LAUNCH, start, lane.gui_gate_path, None,
+            counted_by=lane.counted_by,
+        ),
+    )
 
 
 def _clippy(inputs: PlanInputs) -> tuple[Step, ...]:
@@ -758,13 +769,13 @@ def _node_lane_plain(inputs: PlanInputs) -> tuple[Step, ...]:
     if lane is None or inputs.lints_rust:
         return ()
     return (
-        _tool(Phase.GUI_NODE, lane.gui, lane.gui_gate_path),
+        _tool(Phase.GUI_NODE, lane.gui, lane.gui_gate_path, counted_by=lane.counted_by),
         _tool(Phase.GUI_NODE, lane.sidecar),
         _tool(Phase.GUI_NODE, lane.tree_sitter),
     )
 
 
-def _infra_checks(checks) -> tuple[Step, ...]:
+def _infra_checks(checks, counted_by: CountedBy | None) -> tuple[Step, ...]:
     return tuple(
         _tool(
             Phase.INFRA_STATIC,
@@ -774,6 +785,7 @@ def _infra_checks(checks) -> tuple[Step, ...]:
             ),
             path,
             path,
+            counted_by,
         )
         for path, wall in checks
     )
@@ -782,13 +794,13 @@ def _infra_checks(checks) -> tuple[Step, ...]:
 def _test_infra_checks(inputs: PlanInputs) -> tuple[Step, ...]:
     if not (inputs.include_infra and inputs.decision.run_rust and inputs.families.test):
         return ()
-    return _infra_checks(TEST_INFRA_CHECKS)
+    return _infra_checks(TEST_INFRA_CHECKS, CountedBy.INFRA_SCRIPT)
 
 
 def _lint_infra_checks(inputs: PlanInputs) -> tuple[Step, ...]:
     if not (inputs.include_infra and inputs.lints_rust):
         return ()
-    return _infra_checks(LINT_INFRA_CHECKS)
+    return _infra_checks(LINT_INFRA_CHECKS, None)
 
 
 def _release_prebuild(inputs: PlanInputs, package: str) -> Step:
@@ -819,7 +831,10 @@ def _infra_pool(inputs: PlanInputs) -> tuple[Step, ...]:
         Step(StepKind.BUILTIN, Phase.BOOKKEEPING, AUDIT_BINARY_MISSING, None, AUDIT_MANIFEST),
         cli,
         _tool(Phase.BOOKKEEPING, Guarded("-f", CLI_BINARY, CLI_BINARY_STAMP), guard_file=CLI_BINARY),
-        _tool(Phase.INFRA_POOL, Guarded("-f", RUN_ALL.path, run_all), RUN_ALL.path, RUN_ALL.path),
+        _tool(
+            Phase.INFRA_POOL, Guarded("-f", RUN_ALL.path, run_all), RUN_ALL.path, RUN_ALL.path,
+            CountedBy.RUN_ALL_EVENTS,
+        ),
     )
 
 
@@ -835,6 +850,7 @@ def _selective_infra(inputs: PlanInputs) -> tuple[Step, ...]:
         _tool(
             Phase.INFRA_SELECTIVE,
             InfraLeafLoop(leaf.glob, leaf.env, leaf.wall, scrub_prefix, INFRA_LEAF_UNSET),
+            counted_by=CountedBy.INFRA_LEAF_GLOB,
         )
         for leaf in inputs.selection.leaves
     )
