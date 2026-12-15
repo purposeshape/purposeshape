@@ -58,6 +58,7 @@ mod ice;
 pub mod import_headers;
 mod joint_self_check;
 mod joint_signatures;
+mod let_kind;
 mod list_helpers;
 mod math_signatures;
 mod member_access;
