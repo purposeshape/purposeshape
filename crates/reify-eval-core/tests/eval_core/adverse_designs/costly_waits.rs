@@ -62,6 +62,14 @@ fn touched(measured: &bench::Measured, shown: Growth, then: &'static str) {
     measured.expect("index entries touched", bench::touched, pinned);
 }
 
+/// Touched pinned at `shown`, owned by γ, which brings it to `then`; once γ
+/// has re-pinned it, leaf δ flips it to the target `then` names.
+fn touched_then_delta(measured: &bench::Measured, shown: Growth, then: &'static str) {
+    touched(measured, shown, then);
+    let flipped = "touched, once γ has re-pinned it, flipped to the target of δ";
+    bench::owned_by(Owner::Delta, flipped);
+}
+
 /// Sections started and the costly kind's tally, where main runs the
 /// costly part `runs` times; pinned to γ, which re-pins them.
 fn costly_runs(measured: &bench::Measured, alike: bool, runs: Growth, then: &'static str) {
@@ -113,7 +121,7 @@ fn same_n_n_readers_of_one_costly_value_its_answer_alike() {
     let measured = measured(&bench::SIZES, |at| one_value_read_by_n(at.n, true));
     let then =
         "2N + 5 after γ (v's cheap part twice; γ pins 2N + c), N + c the target of δ (#12118)";
-    touched(&measured, bench::NONE, then);
+    touched_then_delta(&measured, bench::NONE, then);
     costly_runs(&measured, true, ONCE, "as main shows; γ re-pins");
 }
 
@@ -128,7 +136,7 @@ const CHG_N_THEN: &str = "3N + 6 after γ, 2N + c the target of δ (#12118)";
 #[test]
 fn chg_n_n_readers_of_one_costly_value_its_answer_changed() {
     let measured = measured(&bench::SIZES, |at| one_value_read_by_n(at.n, false));
-    touched(&measured, THREE_N, CHG_N_THEN);
+    touched_then_delta(&measured, THREE_N, CHG_N_THEN);
     costly_runs(&measured, false, ONCE, "as main shows; γ re-pins");
 }
 
@@ -161,7 +169,7 @@ fn s1_big(n: u64) -> Design {
 #[test]
 fn s1_big_a_fan_out_over_a_costly_value_its_answer_changed() {
     let measured = measured(&bench::SIZES, |at| s1_big(at.n));
-    touched(&measured, THREE_N, CHG_N_THEN);
+    touched_then_delta(&measured, THREE_N, CHG_N_THEN);
     costly_runs(&measured, false, ONCE, "as main shows; γ re-pins");
 }
 
@@ -210,7 +218,7 @@ const SAME_K_THEN: &str =
 #[test]
 fn same_k_k_costly_values_alike_under_chains_of_three() {
     let measured = measured(&bench::SIZES, |at| k_values_under_chains(at.n, 3, true));
-    touched(&measured, THREE_K, SAME_K_THEN);
+    touched_then_delta(&measured, THREE_K, SAME_K_THEN);
     costly_runs(&measured, true, K_RUNS, "as main shows; γ re-pins");
 }
 
@@ -218,7 +226,7 @@ fn same_k_k_costly_values_alike_under_chains_of_three() {
 #[test]
 fn same_k_k_costly_values_alike_under_chains_of_thirty() {
     let measured = measured(&UNDER_THIRTY, |at| k_values_under_chains(at.n, 30, true));
-    touched(&measured, THREE_K, SAME_K_THEN);
+    touched_then_delta(&measured, THREE_K, SAME_K_THEN);
     costly_runs(&measured, true, K_RUNS, "as main shows; γ re-pins");
 }
 
@@ -229,7 +237,7 @@ fn chg_k_k_costly_values_changed_under_chains_of_three() {
     let measured = measured(&bench::SIZES, |at| k_values_under_chains(at.n, 3, false));
     let then =
         "12K + 3 after γ; the plain figure (8K + 3) plus c per value the target of δ (#12118)";
-    touched(&measured, growth("12K", |at| 12 * at.n), then);
+    touched_then_delta(&measured, growth("12K", |at| 12 * at.n), then);
     costly_runs(&measured, false, K_RUNS, "as main shows; γ re-pins");
 }
 
@@ -242,7 +250,7 @@ fn chg_k_k_costly_values_changed_under_chains_of_thirty() {
     });
     let then =
         "93K + 3 after γ; the plain figure (62K + 3) plus c per value the target of δ (#12118)";
-    touched(&measured, growth("93K", |at| 93 * at.n), then);
+    touched_then_delta(&measured, growth("93K", |at| 93 * at.n), then);
     costly_runs(&measured, false, K_RUNS, "as main shows; γ re-pins");
 }
 

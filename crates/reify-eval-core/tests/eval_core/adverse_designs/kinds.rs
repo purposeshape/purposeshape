@@ -5,11 +5,12 @@
 //! `toy::TOY_KINDS`.
 
 use reify_eval_core::{
-    Binding, Builder, Core, Cx, Declaration, Hash128, Kind, KindId, Outcome, OutsideFailure,
-    Produced, Ref, Step, Wanted,
+    Binding, Builder, Cx, Declaration, Hash128, Kind, KindId, Outcome, OutsideFailure, Produced,
+    Ref, Step, Wanted,
 };
 
-use crate::tally::{self, Tallied};
+use super::bench::AddTally;
+use crate::tally;
 use crate::toy::{self, Call, Cell, Choose, Contented, Pair, Scope};
 
 /// The i64 a read at `at` gives a body, or what the body answers instead.
@@ -391,7 +392,7 @@ pub const COUNTED: [KindId; 14] = [
 ];
 
 /// The sectioned kinds of this module, each with what adds its tally.
-pub const TALLIED: [(KindId, fn(&mut Core) -> Tallied); 3] = [
+pub const TALLIED: [(KindId, AddTally); 3] = [
     (Changing::ID, tally::add::<Changing>),
     (Alike::ID, tally::add::<Alike>),
     (SectionThenRead::ID, tally::add::<SectionThenRead>),

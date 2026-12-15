@@ -26,13 +26,16 @@ pub struct Design {
     pub second: Vec<Path>,
 }
 
+/// What adds a sectioned kind's tally to a core, and gives what reads it.
+pub type AddTally = fn(&mut Core) -> Tallied;
+
 /// How a core for a design is built: the kinds `builder` registers, and a
 /// tally for each sectioned kind of `tallied`, added by its function. The
 /// body runs of `counted` are counted.
 #[derive(Clone, Copy)]
 pub struct Kinds {
     pub builder: fn() -> Builder,
-    pub tallied: &'static [(KindId, fn(&mut Core) -> Tallied)],
+    pub tallied: &'static [(KindId, AddTally)],
     pub counted: &'static [KindId],
 }
 
@@ -328,6 +331,13 @@ impl Owner {
             Owner::DeclarerTest => 11140,
         }
     }
+}
+
+/// Names, in the test's output, `owner` as the owner of `what`: a bound a
+/// later leaf adds, or a figure it flips, that this test does not yet
+/// assert.
+pub fn owned_by(owner: Owner, what: &str) {
+    eprintln!("{what}: owned by {owner}");
 }
 
 impl fmt::Display for Owner {

@@ -18,14 +18,17 @@ use std::collections::BTreeMap;
 use reify_eval_core::{Budget, Demand, Event, Input, InputKey, Kind, Path, Request, Step, Turn};
 
 use super::bench::{
-    self, Design, Expect, Figure, Kinds, Point, at, chain, growth, inputs_each, int, pair, r,
-    r_each, r_inputs, sib,
+    self, Design, Expect, Figure, Kinds, Owner, Point, at, chain, growth, inputs_each, int, pair,
+    r, r_each, r_inputs, sib,
 };
 use super::kinds::{self, Changing, Element};
 use crate::toy::{self, Got, Pair};
 
 use Expect::Meets;
 use Figure::{Grows, Is};
+
+/// What the leaf named in each test adds: the bound on bookkeeping steps.
+const BOOKKEEPING_BOUND: &str = "the bound on bookkeeping steps";
 
 /// Every answer told to `request` at each of `paths`, in the order told,
 /// rendered by `toy::got`: a path may be told more than once.
@@ -70,6 +73,7 @@ fn joined_runs(n: u64) -> (Vec<(InputKey, Input)>, Vec<Path>) {
 /// the dev profile, so they are halved.
 #[test]
 fn task_11524_runs_joined_from_an_edited_snapshot_outlive_their_own() {
+    bench::owned_by(Owner::Beta, BOOKKEEPING_BOUND);
     for point in [at(5), at(50), at(500)] {
         let (inputs, paths) = joined_runs(point.n);
         let (mut core, _) = Kinds::BENCH.core();
@@ -141,6 +145,7 @@ fn wide_end(k: u64, s: u64) -> (Vec<(InputKey, Input)>, Vec<Path>) {
 /// nothing running, and a later request for the same K children answers as
 /// a fresh core does.
 fn ended_before_any_turn(points: &[Point], replace: bool) {
+    bench::owned_by(Owner::Beta, BOOKKEEPING_BOUND);
     for point in points {
         let (inputs, wanted) = wide_end(point.n, point.m());
         let (mut core, _) = Kinds::BENCH.core();
@@ -226,6 +231,7 @@ fn fail_fan(k: u64, s: u64) -> (Vec<(InputKey, Input)>, Vec<Path>) {
 /// added by leaf β, task #11524.
 #[test]
 fn fail_fan_k_readers_of_a_node_that_fails_outside_the_inputs() {
+    bench::owned_by(Owner::Beta, BOOKKEEPING_BOUND);
     for point in [pair(100, 100), pair(1000, 10), pair(1000, 1000)] {
         let (inputs, readers) = fail_fan(point.n, point.m());
         let (mut core, _) = Kinds::BENCH.core();
@@ -291,6 +297,7 @@ fn demanded_chain(d: u64, k: u64) -> Design {
 /// cost D squared over two) is added by leaf γ, task #11515.
 #[test]
 fn demanded_chain_a_chain_of_d_waiters_over_k_costly_steps() {
+    bench::owned_by(Owner::Gamma, BOOKKEEPING_BOUND);
     let points = [pair(100, 100), pair(1000, 100), pair(1000, 1000)];
     let measured = bench::measured(&Kinds::BENCH, &points, |at| demanded_chain(at.n, at.m()));
     let touched = Meets(Grows(growth("3D + K", |at| 3 * at.n + at.m())));
@@ -352,6 +359,7 @@ fn fan_in(n: u64, t: u64) -> Design {
 /// (independent of N; 2T + 8 as scratched) is added by leaf γ, task #11515.
 #[test]
 fn fan_in_one_node_awaited_by_n_waiters_and_one_request() {
+    bench::owned_by(Owner::Gamma, BOOKKEEPING_BOUND);
     let points = [pair(100, 10), pair(1000, 10), pair(1000, 100)];
     let measured = bench::measured(&Kinds::BENCH, &points, |at| fan_in(at.n, at.m()));
     let touched = Meets(Grows(growth("T", |at| at.m())));

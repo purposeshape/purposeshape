@@ -64,7 +64,7 @@ fn assert_sections_running(turn: Turn, point: Point) {
     assert!(running, "a section is running, at {point:?}: {turn:?}");
 }
 
-/// 1. A reader that reads a changed value and then a waiting one: r2, a
+/// Design 1: A reader that reads a changed value and then a waiting one: r2, a
 /// picker reading a (0, edited to 1) and then arms/[a]; arms/[0] is w,
 /// costly over src (2, edited to 19), and arms/[1] the constant 2,000, w's
 /// answer on S1, so that r2's new answer does not read w and comes out
@@ -103,7 +103,7 @@ fn changed_then_waiting(m: u64) -> Design {
     }
 }
 
-/// 1, at M readers: answers as a fresh core's, and touched constant in M,
+/// Design 1, at M readers: answers as a fresh core's, and touched constant in M,
 /// which main meets (γ and δ assert it: constant in M after γ, and still
 /// after δ).
 #[test]
@@ -112,7 +112,7 @@ fn a_reader_reads_a_changed_value_and_then_a_waiting_one() {
     measured.expect("index entries touched", bench::touched, Meets(Grows(NONE)));
 }
 
-/// 2. A declaration that depends on a reader of a waiting value, in N
+/// Design 2: A declaration that depends on a reader of a waiting value, in N
 /// copies: w_i costly over s_i; r_i over [w_i]; a call d_i over [r_i],
 /// declaring one child c from r_i's value and reading it, c over that
 /// value and the input z; a demanded top over every d_i. One edit changes
@@ -148,13 +148,13 @@ fn declared_from_a_waiting_value(n: u64) -> Design {
     }
 }
 
-/// 2, at N copies: answers only (γ and δ assert it).
+/// Design 2, at N copies: answers only (γ and δ assert it).
 #[test]
 fn a_declaration_depends_on_a_reader_of_a_waiting_value() {
     measured(|at| declared_from_a_waiting_value(at.n));
 }
 
-/// 3. A reader of a waiting value that gains a second reason, in N copies:
+/// Design 3: A reader of a waiting value that gains a second reason, in N copies:
 /// w_i costly over g_i, alike after the edit; b_i over the input bin_i,
 /// changed by the edit; r_i over [w_i, b_i]; ob_i over [b_i], the other
 /// demanded path; pw_i over [w_i], the demanded reader that pulls w_i.
@@ -194,7 +194,7 @@ fn a_reader_of_a_waiting_value_gains_a_second_reason() {
     }
 }
 
-/// 4. A reader of two waiting values, in N copies: w1_i costly over g1_i,
+/// Design 4: A reader of two waiting values, in N copies: w1_i costly over g1_i,
 /// alike after the edit; w2_i costly over g2_i, changed by it; r_i over
 /// [w1_i, w2_i]; p_i over [w1_i], the reader a demand added during the
 /// walk brings. S1 demands every r_i and p_i. On S2, one request demands
@@ -243,7 +243,7 @@ fn declarer(prefix: &str, n: u64, callee: Declaration) -> (Declaration, (InputKe
     (call, toy::named(&calls, toy::Calls(vec![site])))
 }
 
-/// 5. N changed children of a declarer nobody demands, under a reader
+/// Design 5: N changed children of a declarer nobody demands, under a reader
 /// that stays: a call d declaring N costly children, one over each of its
 /// inputs e_i (10 + i, edited to 100,000 + i), so that each child's answer
 /// changes and none is found in the store under another child's S1 key; a
@@ -265,7 +265,7 @@ fn changed_children(n: u64) -> Design {
     }
 }
 
-/// 5, at N children: answers as a fresh core's; touched as main shows it,
+/// Design 5, at N children: answers as a fresh core's; touched as main shows it,
 /// pinned to γ, which asserts it within a constant per child of the plain
 /// walk's figure (PRD decision D4); each changed child runs its costly
 /// step once.
@@ -284,10 +284,10 @@ fn n_changed_children_of_a_declarer_nobody_demands() {
     measured.expect("sections of the costly kind", costly, Meets(Is(n)));
 }
 
-/// 6. N children of one declarer, changed, each answering alike: a call
-/// d declaring N costly children, one over each of its inputs e_i (10,000 i
-/// + 3000, edited by one), each answer coming out the same; a demanded top
-/// over d. At N children.
+/// Design 6: N children of one declarer, changed, each answering alike:
+/// a call d declaring N costly children, one over each of its inputs e_i
+/// (3000 plus 10,000 i, edited by one), each answer coming out the same;
+/// a demanded top over d. At N children.
 fn children_alike(n: u64) -> Design {
     let (d, calls) = declarer("e", n, Declaration::new(Alike::ID));
     let members = vec![
@@ -305,7 +305,7 @@ fn children_alike(n: u64) -> Design {
     }
 }
 
-/// 6, at N children: answers as a fresh core's, and touched as main shows
+/// Design 6, at N children: answers as a fresh core's, and touched as main shows
 /// it. The cost no counter sees today is owned by the test of a declarer,
 /// task #11140: main's test of a declarer reads the declarer's earlier
 /// reads once per such child, about N squared over two steps; leaf β
@@ -316,8 +316,6 @@ fn n_children_of_one_declarer_changed_each_answering_alike() {
     let measured = measured(|at| children_alike(at.n));
     let touched = Meets(Grows(growth("2N", |at| 2 * at.n)));
     measured.expect("index entries touched", bench::touched, touched);
-    eprintln!(
-        "the steps of the declarer's test, unseen by any counter today, are owned by {}",
-        Owner::DeclarerTest
-    );
+    let unseen = "the steps of the declarer's test, unseen by any counter today";
+    bench::owned_by(Owner::DeclarerTest, unseen);
 }
