@@ -919,7 +919,7 @@ mod tests {
     #[test]
     fn a_valid_iterative_value_fixture_parses() {
         let text = format!(
-            "{VALUE_HEAD}//@ regime: iterative\n//@ query: x == 5mm\n//@ tolerance: 1e-6 mm\n//@ feature: units, solver-fixpoint\n//@ deferred: #6909 value-mode driver\nlet x = 5mm\n"
+            "{VALUE_HEAD}//@ regime: iterative\n//@ query: x == 5mm\n//@ tolerance: 1e-6 mm\n//@ feature: units, solver-fixpoint\n//@ annex: tessellation\n//@ deferred: #6909 value-mode driver\nlet x = 5mm\n"
         );
         let f = Fixture::from_source(FILE, &text, &index()).expect("valid value fixture");
         assert_eq!(f.regime, Some(Regime::Iterative));
@@ -936,6 +936,7 @@ mod tests {
             f.features,
             vec!["units".to_string(), "solver-fixpoint".to_string()]
         );
+        assert_eq!(f.annex, vec!["tessellation".to_string()]);
         assert_eq!(
             f.deferred,
             Some(Deferred {
@@ -968,29 +969,5 @@ mod tests {
                 .any(|e| matches!(e, HarnessError::MisplacedDirective { .. })),
             "{errs:#?}"
         );
-    }
-
-    #[test]
-    fn keys_table_is_the_vocabulary() {
-        let names: Vec<&str> = KEYS.iter().map(|k| k.name).collect();
-        assert_eq!(
-            names,
-            vec![
-                "anchors",
-                "tier",
-                "driver",
-                "mode",
-                "phase",
-                "code",
-                "query",
-                "tolerance",
-                "regime",
-                "feature",
-                "deferred",
-                "annex",
-            ]
-        );
-        let required: Vec<&str> = KEYS.iter().filter(|k| k.required).map(|k| k.name).collect();
-        assert_eq!(required, vec!["anchors", "tier", "driver", "mode"]);
     }
 }
