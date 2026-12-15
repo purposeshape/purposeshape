@@ -16,6 +16,7 @@
 
 mod bench;
 mod beside_a_wait;
+mod bookkeeping;
 mod branch_left;
 mod costly_waits;
 mod kinds;

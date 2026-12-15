@@ -153,15 +153,33 @@ pub fn told(events: &[Event], request: &Request, paths: &[Path]) -> Vec<Got> {
         .collect()
 }
 
+/// What a fresh core of `kinds` tells at `paths` on a snapshot of
+/// `inputs`, its request run to rest.
+pub fn fresh_at(kinds: &Kinds, inputs: Vec<(InputKey, Input)>, paths: &[Path]) -> Vec<Got> {
+    let (mut core, _) = kinds.core();
+    let snapshot = core.snapshot(inputs);
+    let (request, events) = toy::evaluate_to_rest(&mut core, &snapshot, &refs(paths));
+    let told = told(&events, &request, paths);
+    core.end(request);
+    told
+}
+
 /// What a fresh core of `kinds` tells at S2's demand on a snapshot of S1's
 /// inputs with the edit made.
 fn fresh(kinds: &Kinds, design: &Design) -> Vec<Got> {
-    let (mut core, _) = kinds.core();
-    let snapshot = core.snapshot(toy::with_changed(&design.inputs, &design.changed));
-    let (request, events) = toy::evaluate_to_rest(&mut core, &snapshot, &refs(&design.second));
-    let told = told(&events, &request, &design.second);
-    core.end(request);
-    told
+    let inputs = toy::with_changed(&design.inputs, &design.changed);
+    fresh_at(kinds, inputs, &design.second)
+}
+
+/// Every answer `told` at `paths` is the one `fresh` holds for that path,
+/// at `point`.
+pub fn assert_as_fresh(point: Point, paths: &[Path], told: &[Got], fresh: &[Got]) {
+    let differing =
+        (paths.iter().zip(told.iter().zip(fresh))).find(|(_, (told, fresh))| told != fresh);
+    assert!(
+        differing.is_none(),
+        "every answer told is a fresh core's, at {point:?}: (path, (told, fresh)) {differing:?}"
+    );
 }
 
 /// `design` at `point`, measured on a core of `kinds`: S1's requests run to
@@ -184,14 +202,7 @@ pub fn measure(kinds: &Kinds, point: Point, design: &Design) -> Cost {
     let told = told(&events, &request, &design.second);
     core.end(request);
     kept.into_iter().for_each(|request| core.end(request));
-    let fresh = fresh(kinds, design);
-    let differing = (design.second.iter().zip(told.iter().zip(&fresh)))
-        .find(|(_, (told, fresh))| told != fresh);
-    assert!(
-        differing.is_none(),
-        "every answer told to S2's request is a fresh core's, at {point:?}: \
-         (path, (told, fresh)) {differing:?}"
-    );
+    assert_as_fresh(point, &design.second, &told, &fresh(kinds, design));
     Cost { work, tallies }
 }
 

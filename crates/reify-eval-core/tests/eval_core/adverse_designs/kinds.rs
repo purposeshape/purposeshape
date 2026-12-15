@@ -5,12 +5,12 @@
 //! `toy::TOY_KINDS`.
 
 use reify_eval_core::{
-    Binding, Builder, Core, Cx, Declaration, Hash128, Kind, KindId, Outcome, Produced, Ref, Step,
-    Wanted,
+    Binding, Builder, Core, Cx, Declaration, Hash128, Kind, KindId, Outcome, OutsideFailure,
+    Produced, Ref, Step, Wanted,
 };
 
 use crate::tally::{self, Tallied};
-use crate::toy::{self, Call, Cell, Choose, Contented, Scope};
+use crate::toy::{self, Call, Cell, Choose, Contented, Pair, Scope};
 
 /// The i64 a read at `at` gives a body, or what the body answers instead.
 async fn read_i64(cx: &Cx, at: &Ref) -> Result<i64, Outcome<i64>> {
@@ -234,35 +234,165 @@ pub fn read_then_both(sel: Binding, zero: Binding, one: Binding) -> Declaration 
         .bind("1", one)
 }
 
-/// Cells, scopes, calls, `toy::Choose` and every kind of this module.
+/// Reads the i64 at "src", computes src * 1000 in a section on its own
+/// tally, then reads the i64 at "then", and answers the sum of the two:
+/// the shape of task #11524 (`BoxThenRead` in joining.rs, on a tally of
+/// its own instead of the toy kernel).
+pub struct SectionThenRead;
+
+impl Kind for SectionThenRead {
+    type Out = i64;
+    const ID: KindId = KindId("adverse_designs.section_then_read");
+    const VERSION: u32 = 1;
+
+    async fn run(cx: &Cx) -> Produced<i64> {
+        let src = match read_i64(cx, &Ref::binding("src")).await {
+            Ok(src) => src,
+            Err(answer) => return Produced::Deterministic(answer),
+        };
+        let made = tally::computed::<Self, _>(cx, move || src * 1000).await;
+        Produced::Deterministic(match read_i64(cx, &Ref::binding("then")).await {
+            Ok(then) => Outcome::of(made + then),
+            Err(answer) => answer,
+        })
+    }
+
+    fn content(out: &i64) -> Option<Hash128> {
+        Some(out.content())
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
+}
+
+/// A node over `src` that runs a section and then reads `then`.
+pub fn section_then_read(src: Binding, then: Binding) -> Declaration {
+    Declaration::new(SectionThenRead::ID)
+        .bind("src", src)
+        .bind("then", then)
+}
+
+/// What `FailsAfterOneRead` fails with, outside the inputs (as outside.rs's
+/// `Spent`).
+pub const SPENT: OutsideFailure = OutsideFailure::OutOfMemory { resource: "toy" };
+
+/// Reads the i64 at "0", then fails in its own work, outside the inputs.
+pub struct FailsAfterOneRead;
+
+impl Kind for FailsAfterOneRead {
+    type Out = i64;
+    const ID: KindId = KindId("adverse_designs.fails_after_one_read");
+    const VERSION: u32 = 1;
+
+    async fn run(cx: &Cx) -> Produced<i64> {
+        let _ = cx.read::<i64>(&Ref::binding("0")).await;
+        Produced::Outside(SPENT)
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
+}
+
+/// A node that reads `of`, then fails outside the inputs.
+pub fn fails_after_one_read(of: Binding) -> Declaration {
+    Declaration::new(FailsAfterOneRead::ID).bind("0", of)
+}
+
+/// Reads the i64 at "which" and answers 0 where it is 0; otherwise reads
+/// the i64 count at "count", then the i64 at each binding "0", "1", …
+/// below the count in one read, and answers their sum.
+pub struct Fan;
+
+impl Kind for Fan {
+    type Out = i64;
+    const ID: KindId = KindId("adverse_designs.fan");
+    const VERSION: u32 = 1;
+
+    async fn run(cx: &Cx) -> Produced<i64> {
+        let count = match read_i64(cx, &Ref::binding("which")).await {
+            Ok(0) => return Produced::Deterministic(Outcome::of(0)),
+            Ok(_) => read_i64(cx, &Ref::binding("count")).await,
+            Err(answer) => Err(answer),
+        };
+        let count = match count {
+            Ok(count) => count,
+            Err(answer) => return Produced::Deterministic(answer),
+        };
+        let refs: Vec<Wanted> = (0..count)
+            .map(|i| Wanted::from(Ref::binding(i.to_string())))
+            .collect();
+        let mut sum = 0;
+        for read in cx.read_all::<i64>(&refs).await {
+            match read {
+                Outcome::Value(value) => sum += *value,
+                other => return Produced::Deterministic(other),
+            }
+        }
+        Produced::Deterministic(Outcome::of(sum))
+    }
+
+    fn content(out: &i64) -> Option<Hash128> {
+        Some(out.content())
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
+}
+
+/// A fan over `which` and `count`, reading `terms` at "0", "1", ….
+pub fn fan(
+    which: Binding,
+    count: Binding,
+    terms: impl IntoIterator<Item = Binding>,
+) -> Declaration {
+    let fan = Declaration::new(Fan::ID)
+        .bind("which", which)
+        .bind("count", count);
+    (terms.into_iter().enumerate()).fold(fan, |fan, (i, term)| fan.bind(i.to_string(), term))
+}
+
+/// Cells, scopes, calls, `toy::Choose`, `toy::Pair` and every kind of this
+/// module.
 pub fn builder() -> Builder {
     toy::with_calls()
         .kind::<Choose>()
+        .and_then(|builder| builder.kind::<Pair>())
         .and_then(|builder| builder.kind::<Changing>())
         .and_then(|builder| builder.kind::<Alike>())
         .and_then(|builder| builder.kind::<Element>())
         .and_then(|builder| builder.kind::<Elements>())
         .and_then(|builder| builder.kind::<Gather>())
         .and_then(|builder| builder.kind::<ReadThenBoth>())
+        .and_then(|builder| builder.kind::<SectionThenRead>())
+        .and_then(|builder| builder.kind::<FailsAfterOneRead>())
+        .and_then(|builder| builder.kind::<Fan>())
         .expect("the bench's kind ids are its own")
 }
 
 /// The kinds whose body runs the bench counts: those `builder` registers.
-pub const COUNTED: [KindId; 10] = [
+pub const COUNTED: [KindId; 14] = [
     Cell::ID,
     Scope::ID,
     Call::ID,
     Choose::ID,
+    Pair::ID,
     Changing::ID,
     Alike::ID,
     Element::ID,
     Elements::ID,
     Gather::ID,
     ReadThenBoth::ID,
+    SectionThenRead::ID,
+    FailsAfterOneRead::ID,
+    Fan::ID,
 ];
 
 /// The sectioned kinds of this module, each with what adds its tally.
-pub const TALLIED: [(KindId, fn(&mut Core) -> Tallied); 2] = [
+pub const TALLIED: [(KindId, fn(&mut Core) -> Tallied); 3] = [
     (Changing::ID, tally::add::<Changing>),
     (Alike::ID, tally::add::<Alike>),
+    (SectionThenRead::ID, tally::add::<SectionThenRead>),
 ];
