@@ -147,10 +147,26 @@ pub enum Count {
     /// `Trim` moves that removed a result, after which P10 recounted the
     /// store's size with the store still holding a result.
     StoreSizeRecounted,
+    /// Pending answers told (contract 9): a run that met a transient
+    /// fault failed outside the inputs.
+    PendingTold,
+    /// Final answers told to a request at a path it was told pending at
+    /// since the path last entered its demand (contract 9, as ruled,
+    /// esc-10574-4).
+    FinalAfterPending,
+    /// Last final results `Core::last_final` gave beside an answer told,
+    /// which P11 judged.
+    LastFinalGiven,
+    /// Answers told intermediate beside which P11 judged what
+    /// `Core::last_final` gave, if anything.
+    LastFinalBesideAnIntermediate,
+    /// Pending answers told beside which `Core::last_final` gave a last
+    /// final result, which P11 judged.
+    LastFinalBesideAPending,
 }
 
 impl Count {
-    pub const ALL: [Count; 47] = [
+    pub const ALL: [Count; 52] = [
         Count::Sessions,
         Count::Moves,
         Count::AnswersCompared,
@@ -198,6 +214,11 @@ impl Count {
         Count::ReadsCompared,
         Count::ReadersChecked,
         Count::StoreSizeRecounted,
+        Count::PendingTold,
+        Count::FinalAfterPending,
+        Count::LastFinalGiven,
+        Count::LastFinalBesideAnIntermediate,
+        Count::LastFinalBesideAPending,
     ];
 }
 
@@ -269,6 +290,15 @@ impl fmt::Display for Count {
             Count::ReadersChecked => "for P9, readers checked as the inverse of reads",
             Count::StoreSizeRecounted => {
                 "for P10, the store's size recounted after a trim that removed a result"
+            }
+            Count::PendingTold => "a pending answer told",
+            Count::FinalAfterPending => "a final told after a pending at one path",
+            Count::LastFinalGiven => "for P11, a last final result given and judged",
+            Count::LastFinalBesideAnIntermediate => {
+                "for P11, a last final result judged beside an intermediate answer"
+            }
+            Count::LastFinalBesideAPending => {
+                "for P11, a last final result given beside a pending answer"
             }
         })
     }
@@ -600,6 +630,7 @@ impl Census {
                     reads,
                 } => {
                     counting.answered(*request, path, seen);
+                    counting.after_a_pending(at, *request, path, seen);
                     let compared = reads.as_ref().is_some_and(|reads| !reads.is_empty());
                     counting.reached.add_if(Count::ReadsCompared, compared);
                 }
@@ -791,6 +822,26 @@ impl Counting<'_, '_> {
         let reached = &mut *self.reached;
         reached.add_if(Count::StaleAnswerPossible, told_on_source && differs);
         reached.add_if(Count::ToldFromWhatWasInherited, took_over && no_work);
+    }
+
+    /// Counts a pending answer `seen`, told to `request` at `path` as the
+    /// `at`th thing the step showed, and a final told there after a
+    /// pending since the path last entered its demand.
+    fn after_a_pending(&mut self, at: usize, request: RequestNo, path: &Path, seen: &Seen) {
+        let played = self.played;
+        let Some(live) = played.live(request) else {
+            return;
+        };
+        let Some(model) = self.driver.family().demanded(live.asks, path) else {
+            return;
+        };
+        let pending = matches!(seen, Seen::Pending(_));
+        let in_step = played.seen_before(at, request, path).into_iter();
+        let mut before = in_step.map(|seen| matches!(seen, Seen::Pending(_)));
+        let after_a_pending = live.pending.contains(model) || before.any(|pending| pending);
+        self.reached.add_if(Count::PendingTold, pending);
+        self.reached
+            .add_if(Count::FinalAfterPending, !pending && after_a_pending);
     }
 
     /// Counts a probe's `log` told in the step.

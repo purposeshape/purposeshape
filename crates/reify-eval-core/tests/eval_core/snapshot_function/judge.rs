@@ -12,13 +12,19 @@
 //! host holds, over the paths told there and what they read. P10, the
 //! store's size is a recount: after each trim and at a session's end,
 //! `Core::store_size` equals the size a core built on every result of the
-//! store reports, and is 0 exactly where the store holds nothing. A failure is
+//! store reports, and is 0 exactly where the store holds nothing. P11, the
+//! last final result of a path: beside each answer told, `Core::last_final`
+//! at its path gives none, or the reference meaning of that path on a
+//! snapshot of the session that has had an index, never an intermediate
+//! outcome. P3 also holds a request told pending at a path it still
+//! demands to be told the final in the step in which another request on
+//! its snapshot is (contract 9, as ruled, esc-10574-4). A failure is
 //! a `Mismatch`, which reads without the code; the faults the work checks
 //! find (`work`) and the run checks find (`runs`) are among its faults.
 
 use std::fmt;
 
-use reify_eval_core::{Builder, KindId, Path, Read, RequestError};
+use reify_eval_core::{Answer, Builder, KindId, Path, Read, RequestError};
 
 use super::driver::{Driver, Live, Played, Shown, Told};
 use super::family::{Asks, Family, Rule, SnapshotNo, shown};
@@ -49,6 +55,8 @@ pub enum Check {
     WhatAnAnswerRead,
     /// P10.
     StoreSizeRecounted,
+    /// P11.
+    LastFinal,
     /// Nothing read changed, nothing done.
     NothingChangedNothingDone,
     /// A rule of the run checks.
@@ -81,6 +89,11 @@ impl fmt::Display for Check {
                 "P10, the store's size is a recount: the core's running total differs from what \
                  a core built on every result of its store reports, or is 0 for a store that \
                  holds something"
+            }
+            Check::LastFinal => {
+                "P11, the last final result of a path: what the core gives as the last final \
+                 result there is the reference meaning of that path on no snapshot of the \
+                 session that has had an index"
             }
             Check::NothingChangedNothingDone => {
                 "nothing read changed, nothing done: work was done where nothing the demand \
@@ -246,6 +259,17 @@ pub enum Fault {
         recounted: u64,
         results: usize,
     },
+    NotToldTheFinal {
+        request: RequestNo,
+        path: String,
+        told: RequestNo,
+    },
+    LastFinal {
+        request: RequestNo,
+        path: String,
+        last: Box<Seen>,
+        meanings: Vec<(SnapshotNo, Seen)>,
+    },
 }
 
 /// What a quiet core did (R5): kept a body alive, or worked over a turn.
@@ -272,7 +296,8 @@ impl Fault {
             Fault::NotLive { .. }
             | Fault::NotDemanded { .. }
             | Fault::ToldAgain { .. }
-            | Fault::Owed { .. } => Check::ToldOnce,
+            | Fault::Owed { .. }
+            | Fault::NotToldTheFinal { .. } => Check::ToldOnce,
             Fault::AnsweredAfterItsEnd { .. }
             | Fault::EndedNotLive { .. }
             | Fault::EndedOtherwise { .. }
@@ -292,6 +317,7 @@ impl Fault {
             Fault::SolveRunsUnlikeSaid { .. } => Check::Runs(Rule::R7),
             Fault::Reads { .. } | Fault::NotInverse { .. } => Check::WhatAnAnswerRead,
             Fault::StoreSizeNotRecounted { .. } => Check::StoreSizeRecounted,
+            Fault::LastFinal { .. } => Check::LastFinal,
         }
     }
 }
@@ -546,6 +572,26 @@ impl fmt::Display for Fault {
                 "the store holds {results} results, and the core says it holds {size} bytes \
                  where a core built on every result of the store says {recounted}"
             ),
+            Fault::NotToldTheFinal {
+                request,
+                path,
+                told,
+            } => write!(
+                f,
+                "{told} is told the final answer at {path}, and {request}, on the same snapshot, \
+                 told pending there and demanding it still, is not"
+            ),
+            Fault::LastFinal {
+                request,
+                path,
+                last,
+                meanings,
+            } => write!(
+                f,
+                "beside the answer told to {request} at {path}, the core gives {last:?} as the \
+                 last final result there, where the reference meanings of that path on the \
+                 snapshots that have had an index are {meanings:?}"
+            ),
         }
     }
 }
@@ -651,6 +697,7 @@ pub fn judged(played: &Played, driver: &Driver, meaning: &mut Meaning) -> Result
             rederived: disagreed.rederived.clone(),
         });
     }
+    judging.told_the_final()?;
     match played.leaves_idle() {
         true => judging.at_rest(),
         false => Ok(()),
@@ -703,6 +750,72 @@ pub fn store_size_judged(driver: &Driver) -> Result<bool, Fault> {
             results,
         }),
     }
+}
+
+/// What P11 judged beside the answers one step told: last final results
+/// given, those judged beside an intermediate answer, given or not, and
+/// those given beside a pending answer.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct LastFinals {
+    pub given: u64,
+    pub beside_an_intermediate: u64,
+    pub beside_a_pending: u64,
+}
+
+/// P11, the last final result of a path (contract 9 and 2.4, as Leo ruled
+/// choice 8, esc-10574-4, "A host call"): beside each answer `played`
+/// told, final, pending or intermediate, `Core::last_final` at its path
+/// gives none, or a final outcome that is the reference meaning of that
+/// path on a snapshot of the session that has had an index, where alone
+/// the core answers a path final; never an intermediate one. Which of
+/// those snapshots it was answered on last the host cannot see, since the
+/// core answers paths no request demands. `last_final` takes `&self`, so
+/// this is an observation, not a move, made after the step.
+pub fn last_finals_judged(
+    played: &Played,
+    driver: &Driver,
+    meaning: &mut Meaning,
+) -> Result<LastFinals, Fault> {
+    let family = driver.family();
+    let mut judged = LastFinals::default();
+    for told in &played.told {
+        let (request, path, seen) = match told {
+            Told::Answered {
+                request,
+                path,
+                seen,
+                ..
+            } => (*request, path, Some(seen)),
+            Told::Shown { request, path } => (*request, path, None),
+            Told::Ended { .. } => continue,
+        };
+        let Some(live) = played.live(request) else {
+            continue;
+        };
+        let Some(model) = family.demanded(live.asks, path) else {
+            continue;
+        };
+        judged.beside_an_intermediate += u64::from(seen.is_none());
+        let Some(last) = driver.core().last_final(path) else {
+            continue;
+        };
+        let last = Seen::of_answer(Answer::Final(last));
+        let meanings: Vec<(SnapshotNo, Seen)> = driver
+            .indexed()
+            .map(|on| (on, meaning.answer(driver.inputs(on), model)))
+            .collect();
+        if !meanings.iter().any(|(_, meant)| *meant == last) {
+            return Err(Fault::LastFinal {
+                request,
+                path: shown(model),
+                last: Box::new(last),
+                meanings,
+            });
+        }
+        judged.given += 1;
+        judged.beside_a_pending += u64::from(matches!(seen, Some(Seen::Pending(_))));
+    }
+    Ok(judged)
 }
 
 /// One step's record, judged on the snapshots of a driver.
@@ -810,6 +923,45 @@ impl Judging<'_, '_> {
             }),
             _ => Ok(()),
         }
+    }
+
+    /// P3, as ruled (contract 9, esc-10574-4, "Told the final"): where the
+    /// step told a request a final answer at a path, every other live
+    /// request on its snapshot that was told pending there and demands the
+    /// path still was told the final in the step too, so that none holds a
+    /// pending there after it.
+    fn told_the_final(&self) -> Result<(), Fault> {
+        let (played, driver) = (self.played, self.driver);
+        let family = driver.family();
+        for told in &played.told {
+            let Told::Answered {
+                request: told,
+                path,
+                seen,
+                ..
+            } = told
+            else {
+                continue;
+            };
+            let Some(on) = played.live(*told).map(|live| live.on) else {
+                continue;
+            };
+            if matches!(seen, Seen::Pending(_)) {
+                continue;
+            }
+            let owed = driver.live().find(|live| {
+                let demanded = family.demanded(live.asks, path);
+                live.on == on && demanded.is_some_and(|model| live.pending.contains(model))
+            });
+            if let Some(owed) = owed {
+                return Err(Fault::NotToldTheFinal {
+                    request: owed.request,
+                    path: family.path_in_words(path),
+                    told: *told,
+                });
+            }
+        }
+        Ok(())
     }
 
     /// With the core idle after the step: the session's first request

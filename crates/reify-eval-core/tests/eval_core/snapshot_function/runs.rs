@@ -17,6 +17,7 @@ use super::moves::{Move, On, RequestNo, Step, in_words};
 use super::reached::{Count, Reached};
 use crate::logged::RunCounts;
 use crate::sequences::design::ModelPath;
+use crate::slow::Slow;
 use crate::toy::{self, Cell, Shape, Solve};
 
 /// What a walk keeps across its sessions for the run checks: what fresh
@@ -456,11 +457,23 @@ fn is_cause(played: &Played) -> bool {
     moved_work_away(played.step) || ended
 }
 
-/// Whether the host's `step` took demand or stored results away.
+/// Whether the host's `step` took demand or stored results away, or armed
+/// a transient fault: the run that meets it fails outside the inputs and
+/// files nothing, every run waiting on it is dropped, and each runs again
+/// where it is asked for again (contract 9), or, for a re-check of an
+/// inherited entry, at once (`Confirming::dropped`). The move, not the
+/// fault's spending, is the cause: a slow section spends the fault on the
+/// kernel's thread, at a moment no host call fixes.
 fn moved_work_away(step: Step) -> bool {
     matches!(
         step,
-        Step::Move(Move::End { .. } | Move::Replace { .. } | Move::Forget { .. } | Move::Trim)
+        Step::Move(
+            Move::End { .. }
+                | Move::Replace { .. }
+                | Move::Forget { .. }
+                | Move::Trim
+                | Move::Fault
+        )
     )
 }
 
@@ -480,6 +493,19 @@ impl Rest {
             filed: self.filed.of(kind),
             fresh: self.fresh.filed.of(kind),
         }
+    }
+
+    /// As `of`, with each slow body that met a transient fault taken out
+    /// of its completions: it failed outside the inputs, and a body that
+    /// does so files nothing (contract 9). Only a slow section asks the
+    /// toy kernel for a fault.
+    fn filing(&self, kind: KindId) -> KindAtRest {
+        let mut at_rest = self.of(kind);
+        if kind == Slow::ID {
+            let completed = at_rest.runs.completed;
+            at_rest.runs.completed = completed.saturating_sub(self.counts.faults_met);
+        }
+        at_rest
     }
 }
 
@@ -858,11 +884,12 @@ impl<'a, 'f> Judging<'a, 'f> {
     }
 
     /// R2: each kind not exempt has as many results filed as bodies
-    /// completed.
+    /// completed, but for slow bodies that met a transient fault
+    /// (`Rest::filing`).
     fn each_completion_files(&mut self, at_rest: &Rest) -> Result<(), Fault> {
         let family = self.family;
         let fault = self.first_fault(|kind| {
-            let kind_at_rest = at_rest.of(*kind);
+            let kind_at_rest = at_rest.filing(*kind);
             completed_without_filing(kind_at_rest, family.exempts(*kind))
         });
         self.verdict(Rule::R2, fault)
@@ -1065,11 +1092,13 @@ mod tests {
         assert_eq!(completed_without_filing(at_rest, true), None);
     }
 
-    /// A trim is a cause: a session with one is not judged by R3 or R4,
-    /// since a body a later step needed again may run legitimately.
+    /// A trim and an armed fault are causes: a session with one is not
+    /// judged by R3 or R4, since a body a later step needed again may run
+    /// legitimately.
     #[test]
-    fn a_trim_is_a_cause_and_a_turn_is_not() {
+    fn a_trim_and_a_fault_are_causes_and_a_turn_is_not() {
         assert!(moved_work_away(Step::Move(Move::Trim)));
+        assert!(moved_work_away(Step::Move(Move::Fault)));
         assert!(!moved_work_away(Step::Move(Move::Turn)));
     }
 

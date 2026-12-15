@@ -1410,6 +1410,12 @@ impl Faults {
         self.0.store(faults, Ordering::SeqCst);
     }
 
+    /// How many faults the switch is still armed for: those armed less
+    /// those the sections that asked have spent.
+    pub fn left(&self) -> usize {
+        self.0.load(Ordering::SeqCst)
+    }
+
     /// Spends one fault, if the switch is armed for any.
     fn spend(&self) -> bool {
         let spent = self

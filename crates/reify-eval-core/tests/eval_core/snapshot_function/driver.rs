@@ -145,6 +145,9 @@ pub struct Counts {
     pub runs: Option<Runs>,
     /// The results trimming has removed from the store.
     pub trimmed: u64,
+    /// The transient faults slow sections met, each failing its run
+    /// outside the inputs (`Move::Fault`).
+    pub faults_met: u64,
 }
 
 impl Counts {
@@ -165,6 +168,7 @@ impl Counts {
             sections: self.sections - before.sections,
             runs: runs.map(|(now, before)| now.since(before)),
             trimmed: self.trimmed - before.trimmed,
+            faults_met: self.faults_met - before.faults_met,
         }
     }
 }
@@ -307,6 +311,10 @@ pub struct Driver<'f> {
     trimmed_away: toy::Filed,
     /// The paths an answer was told at on each snapshot.
     told_on: BTreeMap<SnapshotNo, BTreeSet<Path>>,
+    /// The switch of the toy kernel's transient faults, and how many
+    /// faults the `Fault` moves armed it for.
+    faults: toy::Faults,
+    armed: u64,
 }
 
 impl<'f> Driver<'f> {
@@ -330,7 +338,7 @@ impl<'f> Driver<'f> {
         let builder = with_probe::<W>(kinds)
             .debug_mode()
             .on_store(Store::default());
-        let mut core = toy::ungated(builder, &watch);
+        let (mut core, faults) = toy::ungated_with_faults(builder, &watch);
         let made = Made::new(family);
         let initial = core.snapshot(to_core(made.inputs(SnapshotNo(0))));
         Self {
@@ -355,6 +363,8 @@ impl<'f> Driver<'f> {
             probing: false,
             trimmed_away: toy::Filed::default(),
             told_on: BTreeMap::new(),
+            faults,
+            armed: 0,
         }
     }
 
@@ -410,6 +420,12 @@ impl<'f> Driver<'f> {
 
     pub fn inputs(&self, snapshot: SnapshotNo) -> &Inputs {
         self.made.inputs(snapshot)
+    }
+
+    /// Each snapshot that has had an index, by the host's account: those
+    /// a request was opened on, in the order made.
+    pub fn indexed(&self) -> impl Iterator<Item = SnapshotNo> + '_ {
+        self.indexes.keys().copied()
     }
 
     /// Each snapshot the host holds a value of, in the order made.
@@ -540,6 +556,10 @@ impl<'f> Driver<'f> {
                 self.turning(Core::trim);
                 let gone = self.filed().gone_since(&before);
                 self.trimmed_away = self.trimmed_away.and(&gone);
+            }
+            Step::Move(Move::Fault) => {
+                self.faults.arm(1);
+                self.armed += 1;
             }
         }
         (opened, turned)
@@ -779,12 +799,23 @@ impl<'f> Driver<'f> {
             sections: self.core.counters().sections(),
             runs: self.logs_runs.then(Runs::logged),
             trimmed: self.core.counters().results_trimmed(),
+            faults_met: self.faults_met(),
         }
+    }
+
+    /// The faults armed that a section has spent.
+    fn faults_met(&self) -> u64 {
+        let left = u64::try_from(self.faults.left()).expect("a count fits u64");
+        self.armed - left
     }
 
     /// The moves a host is offered now: those that can do something, by
     /// what it has seen, narrowed by `alphabet`, in the order opens, edits
-    /// alone, turns, ends, replacements, drops, trims.
+    /// alone, turns, ends, replacements, drops, trims, a fault: one a
+    /// session, where the alphabet offers it, and only while no section
+    /// may be running, since a section in flight on the kernel's thread
+    /// may or may not have asked for a fault yet, and the session would
+    /// then turn on the thread's timing, not on the host's calls.
     pub fn offered(&self, alphabet: &Alphabet) -> Vec<Move> {
         let mut offered = self.opens(alphabet);
         offered.extend(self.edits_alone(alphabet));
@@ -797,6 +828,9 @@ impl<'f> Driver<'f> {
         }
         if alphabet.trim && !self.requests.is_empty() {
             offered.push(Move::Trim);
+        }
+        if alphabet.fault && self.armed == 0 && !self.pace.sections_running {
+            offered.push(Move::Fault);
         }
         offered
     }
