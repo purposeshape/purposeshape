@@ -64,6 +64,7 @@ mod roots;
 mod sections;
 mod seeding;
 mod sequences;
+mod shown_while_joined;
 mod slow;
 mod snapshot_function;
 mod snapshot_function_wider;

@@ -383,19 +383,17 @@ fn of_two_identical_instances_one_may_stay_pending_until_it_is_demanded_again() 
     core.end(a);
 }
 
-/// Q-C22: what is a reader shown after the run whose partial it was shown
-/// is dropped? Smallest model: f publishes 350 and is held in its last
-/// step; c, over f, is shown `Intermediate(350)` to request A. A's demand
-/// is replaced by nothing, which drops f and c, and then by c again, f
-/// running again from the start and not yet past its emit. As built
-/// (contract 2.5: "Cancelling a body is dropping it. Nothing it did is
-/// stored"), A is told nothing new at c until f's new run publishes. The
-/// other reading keeps the intermediate answers of a dropped run's readers
-/// and tells `Intermediate(350)` at once. Its form with a transient
-/// failure: f fails outside the inputs after emitting, and A is told c
-/// pending after its intermediate answer.
+/// Q-C22, as Leo ruled it ("Keep nothing, as built (Recommended)",
+/// esc-10574-4): "Nothing of a dropped run is kept (2.5), the intermediate
+/// answers shown from its partial included." The model he ruled on: f
+/// publishes 350 and is held in its last step; c, over f, is shown
+/// `Intermediate(350)` to request A. A's demand is replaced by nothing,
+/// which drops f and c, and then by c again, f's new run not started yet:
+/// A is told nothing new at c until f's new run publishes. Its form with a
+/// transient failure: f fails outside the inputs after emitting, and A is
+/// told c pending after its intermediate answer.
 #[test]
-fn q_c22_a_reader_shown_intermediate_on_a_dropped_run_s_partial_goes_back_to_pending() {
+fn nothing_of_a_dropped_run_s_partial_is_shown_again() {
     let c = toy::below("R", &["c"]);
     let partial = || Answer::Intermediate(Outcome::of(slow::estimate(420)));
     {
