@@ -2,13 +2,18 @@
 //! group's members only while the guard selects their arm.
 
 use reify_compiler::cfg::CfgSet;
-use reify_core::{ConstraintNodeId, ModulePath};
-use reify_ir::Satisfaction;
+use reify_constraints::SimpleConstraintChecker;
+use reify_core::{ConstraintNodeId, ModulePath, ValueCellId, VersionId};
+use reify_eval::SolverPosture;
+use reify_eval::cache::{CachedResult, NodeId};
+use reify_eval::deps::DependencyTrace;
+use reify_ir::{DeterminacyState, ErrorRef, Satisfaction, Value};
 use tower_lsp::lsp_types::{DiagnosticSeverity, NumberOrString, Range, Url};
 
 use crate::diagnostics::document_compile::{CompiledDocument, compile_document};
 use crate::diagnostics::fea_hint::FEA_NOT_EVALUATED_CODE;
-use crate::diagnostics::{EvalState, compute_diagnostics_with_state};
+use crate::diagnostics::{EvalState, compute_diagnostics_with_state, freshness_diagnostics};
+use crate::test_fixtures::test_uri;
 
 const B7_SRC: &str =
     include_str!("../../../../tests/prd-gate/fixtures/tooling_fe_guarded_fea_hint.ri");
@@ -114,4 +119,84 @@ fn b7_fea_hint_reaches_a_where_guarded_let_only_while_its_guard_is_true() {
     let mut expected = vec![on_inside_range, on_top_range];
     expected.sort_by_key(range_key);
     assert_eq!(hinted, expected);
+}
+
+const FRESHNESS_SRC: &str = "structure G {
+    param on : Bool = true
+    let base = 1.0
+    where on {
+        let inner = base + 1.0
+        let inner_next = inner + 1.0
+    } else {
+        let other = base + 2.0
+    }
+}";
+
+/// Drives the private `freshness_diagnostics` directly, as its siblings in
+/// `diagnostics/tests.rs` do: no public route puts a cell in Failed or
+/// Pending. `Engine::eval` records no cache entry for a guarded `let`, so
+/// the states are seeded through the test-instrumentation cache seam.
+#[test]
+fn freshness_reports_a_guarded_member_of_the_active_arm_only() {
+    let parsed = reify_compiler::parse_with_stdlib(FRESHNESS_SRC, ModulePath::single("test"));
+    let document = compile_document(&parsed, FRESHNESS_SRC, &test_uri(), &CfgSet::host_default());
+    let mut engine = reify_eval::Engine::new(
+        SolverPosture::SolverFree,
+        Box::new(SimpleConstraintChecker),
+        None,
+    );
+    let _ = engine.eval(document.module());
+
+    let node = |member: &str| NodeId::Value(ValueCellId::new("G", member));
+    let cache = engine.cache_store_mut();
+    for (version, member) in [(1, "inner"), (2, "inner_next"), (3, "other")] {
+        cache.record_evaluation(
+            node(member),
+            CachedResult::Value(Value::Undef, DeterminacyState::Undetermined),
+            VersionId(version),
+            DependencyTrace::default(),
+        );
+    }
+    assert!(cache.mark_failed(&node("inner"), ErrorRef::new("seeded")));
+    assert!(cache.mark_pending(&node("inner_next")));
+    assert!(cache.mark_failed(&node("other"), ErrorRef::new("seeded")));
+
+    let check_result = engine
+        .check_snapshot(document.module())
+        .expect("snapshot after eval");
+    let diagnostics =
+        freshness_diagnostics(&engine, &document, &check_result.values, FRESHNESS_SRC);
+
+    let (index, template) = document
+        .module()
+        .templates
+        .iter()
+        .enumerate()
+        .find(|(_, t)| t.name == "G")
+        .expect("fixture sanity: template G");
+    let range_of = |member: &str| {
+        let decl = template
+            .all_value_cells()
+            .find(|vc| vc.id.member == member)
+            .unwrap_or_else(|| panic!("fixture sanity: no member {member}"));
+        document.template_span_range(FRESHNESS_SRC, index, decl.span)
+    };
+    let ranges_coded = |code: &str| -> Vec<Range> {
+        diagnostics
+            .iter()
+            .filter(|d| d.code == Some(NumberOrString::String(code.to_string())))
+            .map(|d| d.range)
+            .collect()
+    };
+
+    assert_eq!(ranges_coded("computation-failed"), [range_of("inner")]);
+    assert_eq!(
+        ranges_coded("computation-pending"),
+        [range_of("inner_next")]
+    );
+    let other = range_of("other");
+    assert!(
+        diagnostics.iter().all(|d| d.range != other),
+        "the else arm is inactive, so `other` gets no diagnostic: {diagnostics:#?}"
+    );
 }
