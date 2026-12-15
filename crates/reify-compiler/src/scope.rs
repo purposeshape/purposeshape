@@ -124,11 +124,11 @@ pub struct CompilationScope<'u> {
     /// instead of compiling to a `MethodCall` — see the fold in `expr.rs`'s
     /// `MemberAccess` name-directed pre-pass for why.
     ///
-    /// Expanded exactly ONCE, in entity.rs pass 1, so the element-cap
-    /// diagnostic fires once and all three consumers — the realization-emission
-    /// loop, that `.count` fold, and the `union_all`/`intersection_all` list
-    /// expansion — read the same elements. Exactly the names in
-    /// `known_geometry_list_lets`.
+    /// Expanded exactly ONCE, in entity.rs pass 1's Let arm, so all three
+    /// consumers — the realization-emission loop, that `.count` fold, and the
+    /// `union_all`/`intersection_all` list expansion — read the same elements.
+    /// Exactly the top-level lets classified `LetKind::GeometryList`, whose
+    /// shape has already passed the element cap (let_kind.rs).
     ///
     /// THE COUNT LIVES HERE AND NOWHERE ELSE (review esc-5385-7). A sibling
     /// name→count map was removed: it duplicated `self[name].len()` for the
@@ -146,9 +146,10 @@ pub struct CompilationScope<'u> {
     /// Geometry-LIST let names that were REJECTED at classification time and
     /// already carry their own Error (task #5385).
     ///
-    /// Two paths land here: an over-cap expansion, and
-    /// `diagnose_unsupported_geometry_list` (a non-literal `generate` count, a
-    /// mixed-kind list literal). Both leave a name that names no elements, so a
+    /// Exactly the lets classified `LetKind::RejectedGeometryList`, inserted by
+    /// entity.rs pass 1's Let arm: an over-cap list, a non-literal `generate`
+    /// count, or a mixed-kind list literal (`GeometryListRejection`). Each
+    /// leaves a name that names no elements, so a
     /// later `union_all(<name>)` would otherwise emit a SECOND, unrelated Error
     /// pointing at the fold rather than at the real defect — the very cascade
     /// entity.rs's registration comment claims to avoid (review esc-5385-3).
@@ -692,13 +693,11 @@ impl<'u> CompilationScope<'u> {
     /// Callers use this to stay SILENT rather than pile a second diagnostic on
     /// a let the user has already been told about.
     ///
-    /// BOTH rejection paths register the name as `List<Geometry>`, so a rejected
-    /// name always resolves. `compile_entity`'s pass 1 registers at that type
-    /// FIRST and only then attempts `expand_geometry_list_elements`, so the
-    /// over-cap path inherits that registration; the
-    /// `diagnose_unsupported_geometry_list` path registers explicitly, for the
-    /// stated reason that downstream reads should type-check rather than
-    /// cascade a second, unrelated diagnostic. "Routes the let out" therefore
+    /// EVERY rejection registers the name as `List<Geometry>`, so a rejected
+    /// name always resolves: `compile_entity`'s pass 1 Let arm does so for a
+    /// `LetKind::RejectedGeometryList`, for the stated reason that downstream
+    /// reads should type-check rather than cascade a second, unrelated
+    /// diagnostic. "Routes the let out" therefore
     /// means out of LOWERING — no value cell, no realizations — never out of
     /// scope.
     ///

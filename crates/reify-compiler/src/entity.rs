@@ -68,44 +68,6 @@ use crate::units::UnitRegistry;
 /// `AutoTypeParamReservedPrefix` diagnostic) so the namespaces stay disjoint.
 pub(crate) const AUTO_TYPE_PARAM_PLACEHOLDER_PREFIX: &str = "__auto_";
 
-/// Compile a single entity definition (structure or occurrence) into a topology template.
-///
-/// # Two-pass compilation
-///
-/// The member list is walked twice:
-///
-/// **Pass 1** (pre-pass, the `known_geometry_lets` loop): registers every
-/// param, let, port, sub-component, and guarded-group name into
-/// `CompilationScope` with a best-effort type, and simultaneously builds the
-/// `known_geometry_lets: HashSet<&str>` accumulator. No expression is compiled
-/// in this pass — only name-to-type bindings are established.
-///
-/// **Pass 2** (main member loop, after the pre-pass): compiles expressions
-/// with the scope already fully populated. Because every name is registered
-/// before any expression is compiled, expressions may reference a param or let
-/// declared *later* in the member list — true forward references within the
-/// entity body. This is behaviourally pinned by
-/// `let_type_disambiguation_tests::unannotated_let_resolves_forward_reference_to_annotated_let`
-/// and `unannotated_let_resolves_forward_reference_to_annotated_param`.
-///
-/// # Ordering caveat: `known_geometry_lets`
-///
-/// Unlike scope name resolution (order-free by design), the
-/// `known_geometry_lets` accumulator is built **incrementally** during pass 1.
-/// When a let's value expression is an `Ident`, `is_geometry_let` can only
-/// classify it as a geometry let if the aliased name is already in the set at
-/// the moment that member is visited. An alias that appears before its referent
-/// in member order is therefore **not** classified as a geometry let, even
-/// though the referent will be inserted shortly after. This conservative
-/// behaviour is intentional and is pinned by
-/// `let_scope_tests::cyclic_ident_alias_does_not_crash`, whose inline comment
-/// notes "the forward-pass incremental set never adds either to
-/// known_geometry_lets". Forward alias chains that are ordered correctly
-/// (referent before alias) do propagate transitively.
-///
-/// Guarded groups follow the same two-pass + incremental-classification pattern
-/// via `register_guarded_names` and `compile_guarded_members` (guards.rs).
-///
 /// Emit the duplicate-match-arm-cluster diagnostic.
 ///
 /// Shared by the pre-pass (when the first cluster with this name was suppressed by an
@@ -745,18 +707,33 @@ fn register_selector_let_types(
     }
 }
 
-/// # Shadowing
+/// Compile a single entity definition (structure or occurrence) into a topology template.
 ///
-/// `CompilationScope::register` (`scope.rs`) uses `HashMap::insert`, so a
-/// later same-named registration overwrites the earlier entry. `known_geometry_lets`
-/// being a `HashSet` follows the same idempotent-add convention (a name that is
-/// already geometry stays geometry; duplicate registration is harmless).
+/// # Member kinds, then three passes
 ///
-/// The separate shadow rule for the `functions: &[CompiledFunction]` parameter
-/// — user functions first, prelude appended without duplicates — is applied
-/// upstream by `merge_prelude_functions` (`lib.rs`). `is_geometry_let` queries
-/// `functions` via `.iter().any(…)` and is therefore order-independent with
-/// respect to that slice.
+/// Every param type is resolved first. Then `let_kind::classify_members`
+/// decides what each let and param occurrence denotes (geometry, selector,
+/// geometry list, …) once, order-free, so an alias declared before its
+/// referent classifies as the backward alias does (let_kind.rs; PRD
+/// docs/prds/v0_6/compiler-declaration-passes.md §4 D1). Every pass reads that
+/// table; none re-derives a kind.
+///
+/// **Pass 1** registers every member name in `CompilationScope` with a
+/// best-effort type and compiles no expression. After it, the table's one
+/// refinement (`MemberKinds::refine_cross_sub_aliases`) reads the subs it
+/// registered.
+///
+/// **Pass 2** compiles value cells, constraints and guarded groups with the
+/// scope already populated, so an expression may name a param or let declared
+/// later (pinned by
+/// `let_type_disambiguation_tests::unannotated_let_resolves_forward_reference_to_annotated_let`
+/// and `unannotated_let_resolves_forward_reference_to_annotated_param`).
+///
+/// **Pass 3** emits the geometry realizations.
+///
+/// A later same-named `CompilationScope::register` overwrites the earlier
+/// entry. The user-before-prelude shadowing of `functions` is applied upstream
+/// by `merge_prelude_functions` (`lib.rs`).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn compile_entity(
     structure: &EntityDefRef<'_>,
