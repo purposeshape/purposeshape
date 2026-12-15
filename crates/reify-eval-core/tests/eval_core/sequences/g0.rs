@@ -68,7 +68,8 @@
 //! REIFY_EVAL_CORE_SEQUENCES=N widens the run to seeds 1..=N outside the
 //! gate (PRD 5.5), and the widened run reports, on one line, its seeds, how
 //! many sequences ran and how many host events they held, the counts the
-//! amendment log records of a wide run (PRD 12.2).
+//! amendment log records of a wide run (PRD 12.2), and on another how often
+//! it reached each shape of freshness the census names (leaf σ).
 
 use std::env::{self, VarError};
 use std::ops::RangeInclusive;
@@ -77,7 +78,7 @@ use super::case::Case;
 use super::generator::{GATE_SEEDS, gate_case};
 use super::mismatch::Mismatch;
 use super::print::{Expectation, print_test};
-use super::reach::Reach;
+use super::reach::{Reach, Shape};
 use super::reduce::{candidates, size};
 use super::session::{check, toy_core};
 use super::shrink::shrink;
@@ -98,6 +99,20 @@ fn widened() -> Option<RangeInclusive<u64>> {
         Err(unreadable) => panic!("{WIDEN} cannot be read: {unreadable}"),
     }
 }
+
+/// The shapes of freshness the census names (leaf σ), which a wide run
+/// reports how often it reached.
+const FRESHNESS: [Shape; 9] = [
+    Shape::ReaderShownBeforeFinal,
+    Shape::ProgressForUndemandedPath,
+    Shape::ShownOnEditedSnapshot,
+    Shape::PendingTold,
+    Shape::PendingLastToldBefore,
+    Shape::FinalAfterPending,
+    Shape::PendingOnEditedSnapshot,
+    Shape::FinalOnLaterSnapshotAfterPending,
+    Shape::DisplayRunAnsweredChild,
+];
 
 /// `case`, failing with `mismatch`, shrunk while the honest core fails it
 /// the same way and printed as a named regression to paste in and fix.
@@ -129,6 +144,11 @@ fn random_sequences_with_edits_over_every_toy_kind_satisfy_g0() {
     }
     if let Some(seeds) = widened {
         println!("G0 wide run: seeds {seeds:?}, {sequences} sequences, {host_events} host events");
+        let reached: Vec<String> = FRESHNESS
+            .iter()
+            .map(|shape| format!("{shape:?} {}", reach.count(*shape)))
+            .collect();
+        println!("G0 wide run, freshness reached: {}", reached.join(", "));
     }
     assert_eq!(
         reach.missing(),
