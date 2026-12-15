@@ -101,7 +101,7 @@ impl FieldDispositionDeclaration {
                 malformed_reasons: malformed_reasons.iter().map(|r| r.to_string()).collect(),
             })
         };
-        Partition::of(listed, declared_fields).exact_or(&error)?;
+        Partition::of(listed, declared_fields).exact_or(error)?;
         if malformed_reasons.is_empty() {
             Ok(())
         } else {
