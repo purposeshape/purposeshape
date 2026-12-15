@@ -333,6 +333,7 @@ assert "F6: sed applied twice (no cp reset) still yields exactly one --img occur
 # and enabled, the gc service ExecStart carries the pinned --mount path, and
 # the installer is idempotent across two runs. Also asserts fail-closed pre-flight
 # when the new GC unit source files are absent.
+# Task 5613: the installed ExecStart runs dark-factory's relocated sweep (G9/G10/G8).
 # ──────────────────────────────────────────────────────────────────────────────
 echo ""
 echo "--- Block G: installer installs the GC timer (task 4863) ---"
@@ -387,18 +388,44 @@ assert "G6b: exactly one --mount in gc service ExecStart after re-install" \
         [ "$count" -eq 1 ]
     ' _ "$G_XDG2"
 
-# G8 (task 9611): the timer arm's mode switch is an Environment= line precisely
-# so the installer's ExecStart sed cannot strip it; pin that against the real
-# installer, once and after the double install.
-assert "G8: installed gc service keeps exactly one Environment=REIFY_WARM_LANE_GC_SWEEP_MODE=trash-and-emergency" \
-    bash -c '[ "$(grep -cx "Environment=REIFY_WARM_LANE_GC_SWEEP_MODE=trash-and-emergency" \
-                  "$1/systemd/user/reify-warm-lane-gc.service")" -eq 1 ]' _ "$G_XDG"
+# G8 (tasks 9611, 5613): the timer arm's mode switch, emergency floor and seed
+# script are Environment= lines precisely so the installer's ExecStart sed
+# cannot strip them; pin each against the real installer, once and after the
+# double install.
+G8_ENV_LINES=(
+    "Environment=REIFY_WARM_LANE_GC_SWEEP_MODE=trash-and-emergency"
+    "Environment=REIFY_WARM_LANE_GC_SWEEP_CRITICAL_FREE_GIB=200"
+    "Environment=REIFY_WARM_LANE_GC_SEED_SCRIPT=/home/leo/src/reify/scripts/seed-warm-lane.sh"
+)
+for _g8_line in "${G8_ENV_LINES[@]}"; do
+    _g8_var="${_g8_line#Environment=}"
+    _g8_var="${_g8_var%%=*}"
+    assert "G8: installed gc service keeps exactly one $_g8_line" \
+        bash -c '[ "$(grep -cxF -- "$2" "$1/systemd/user/reify-warm-lane-gc.service")" -eq 1 ]' \
+        _ "$G_XDG" "$_g8_line"
+    assert "G8: still exactly one Environment=$_g8_var line after re-install" \
+        bash -c '[ "$(grep -cxF -- "$2" "$1/systemd/user/reify-warm-lane-gc.service")" -eq 1 ]' \
+        _ "$G_XDG2" "$_g8_line"
+done
 assert "G8: ...beside the pinned --mount ExecStart" \
     bash -c 'grep "^ExecStart=" "$1/systemd/user/reify-warm-lane-gc.service" \
              | grep -qF -- "--mount /home/leo/src/warm-lanes/worktrees"' _ "$G_XDG"
-assert "G8: still exactly one Environment=REIFY_WARM_LANE_GC_SWEEP_MODE line after re-install" \
-    bash -c '[ "$(grep -cx "Environment=REIFY_WARM_LANE_GC_SWEEP_MODE=trash-and-emergency" \
-                  "$1/systemd/user/reify-warm-lane-gc.service")" -eq 1 ]' _ "$G_XDG2"
+
+# G9 (task 5613): the installed ExecStart runs dark-factory's relocated sweep,
+# with the installer-pinned --mount, after one install and after a re-install.
+G9_EXECSTART="ExecStart=/home/leo/src/dark-factory/orchestrator/scripts/warm-lane/warm-lane-gc-sweep.sh --mount /home/leo/src/warm-lanes/worktrees"
+for _g9_xdg in "$G_XDG" "$G_XDG2"; do
+    _g9_label="single install"
+    [ "$_g9_xdg" = "$G_XDG2" ] && _g9_label="after re-install"
+    assert "G9: installed gc service ExecStart is dark-factory's sweep + pinned --mount ($_g9_label)" \
+        bash -c '[ "$(grep -cxF -- "$2" "$1/systemd/user/reify-warm-lane-gc.service")" -eq 1 ]' \
+        _ "$_g9_xdg" "$G9_EXECSTART"
+    # G10 (task 5613): no line of the installed unit names reify's own sweep, so
+    # a re-install does not revert the repoint.
+    assert "G10: installed gc service names no reify-side warm-lane-gc-sweep.sh ($_g9_label)" \
+        bash -c '! grep -qF -- "/home/leo/src/reify/scripts/warm-lane-gc-sweep.sh" \
+                   "$1/systemd/user/reify-warm-lane-gc.service"' _ "$_g9_xdg"
+done
 
 # G7 (fail-closed pre-flight): missing GC timer source file → installer exits non-zero.
 # Set up a tree where the PROVISION unit + drop-in ARE present (so existing pre-flight
