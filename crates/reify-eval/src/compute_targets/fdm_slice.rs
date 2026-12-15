@@ -348,12 +348,9 @@ pub(crate) fn fdm_slice_dispatch(
     let (_body_dir, body_path) = match export_body_stl(realization_inputs) {
         Ok(p) => p,
         Err(e) => {
-            return ComputeOutcome::Failed {
-                diagnostics: vec![Diagnostic::error(format!(
-                    "fdm_slice: failed to export the body to an STL for slicing: {e}"
-                ))],
-                structured_detail: vec![],
-            };
+            return slice_failure(format_args!(
+                "failed to export the body to an STL for slicing: {e}"
+            ));
         }
     };
 
@@ -389,10 +386,7 @@ pub(crate) fn fdm_slice_dispatch(
         Err(SliceError::Cancelled) => ComputeOutcome::Cancelled,
         // A genuine slicer / parse / io failure surfaces as Failed (an Error
         // diagnostic); SlicerUnavailable never reaches here (bin is Some).
-        Err(e) => ComputeOutcome::Failed {
-            diagnostics: vec![Diagnostic::error(format!("fdm_slice: {e}"))],
-            structured_detail: vec![],
-        },
+        Err(e) => slice_failure(e),
     }
 }
 
@@ -502,6 +496,12 @@ fn completed_no_cache(result: Value, cost_per_byte: Option<f64>) -> ComputeOutco
         diagnostics: Vec::new(),
         structured_detail: vec![],
     }
+}
+
+/// FDM slicing's one non-decode failure: one uncoded Error naming `detail`;
+/// decode failures go through [`InputDecodeError::into_failed`] instead.
+fn slice_failure(detail: impl std::fmt::Display) -> ComputeOutcome {
+    ComputeOutcome::failed(vec![Diagnostic::error(format!("fdm_slice: {detail}"))])
 }
 
 /// Coarse heap-size estimate of a `Value` tree (mirrors
