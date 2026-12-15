@@ -2,8 +2,9 @@
 //! carried result topology (`CarriedTopology`, task 4654 R3a).
 //!
 //! These integration tests exercise the public eval-path API:
-//!   - `reify_eval::topology_selectors::resolve_against_carried_topology`
-//!     (the kernel-free "carried-topology resolution MODE" of the 4118 executor)
+//!   - `reify_eval::selector_resolve::resolve_against_face_normals` over
+//!     `CarriedTopology::face_normals()` (the kernel-free "carried-topology
+//!     resolution MODE" of the 4118 executor)
 //!   - `CarriedTopology::nodes_for_faces` (face → node mapping)
 //!
 //! and prove PRD §7.2 two-way parity (eval-resolution == live-kernel-resolution
@@ -108,7 +109,7 @@ fn sorted_usize(mut v: Vec<usize>) -> Vec<usize> {
     v
 }
 
-// ── step-01 tests (RED until step-02: resolve_against_carried_topology) ───────
+// ── step-01 tests (RED until step-02: resolve_against_face_normals) ───────────
 
 /// (a) The +Z selector resolves to exactly {id(10)} against the carried
 /// topology — kernel-free, reading only `face_normals()`.
@@ -118,7 +119,7 @@ fn plus_z_resolves_to_single_face() {
     let sel = normal_leaf(&carried, [0.0, 0.0, 1.0]);
 
     let resolved =
-        reify_eval::topology_selectors::resolve_against_carried_topology(&sel, &carried)
+        reify_eval::selector_resolve::resolve_against_face_normals(&sel, carried.face_normals())
             .expect("ByNormal leaf resolves against carried topology");
 
     assert_eq!(
@@ -138,7 +139,7 @@ fn anti_parallel_and_perpendicular_resolve_empty() {
     // -Z is 180° from id(10)'s +Z normal → excluded (not 0° within 1°).
     let neg_z = normal_leaf(&carried, [0.0, 0.0, -1.0]);
     let resolved_neg_z =
-        reify_eval::topology_selectors::resolve_against_carried_topology(&neg_z, &carried)
+        reify_eval::selector_resolve::resolve_against_face_normals(&neg_z, carried.face_normals())
             .expect("resolves");
     assert!(
         sorted_ids(resolved_neg_z).is_empty(),
@@ -148,7 +149,7 @@ fn anti_parallel_and_perpendicular_resolve_empty() {
     // +X is 90° from both face normals → excluded.
     let plus_x = normal_leaf(&carried, [1.0, 0.0, 0.0]);
     let resolved_plus_x =
-        reify_eval::topology_selectors::resolve_against_carried_topology(&plus_x, &carried)
+        reify_eval::selector_resolve::resolve_against_face_normals(&plus_x, carried.face_normals())
             .expect("resolves");
     assert!(
         sorted_ids(resolved_plus_x).is_empty(),
@@ -168,7 +169,7 @@ fn union_and_difference_compose() {
     let union = SelectorValue::union(vec![plus_z.clone(), plus_y.clone()])
         .expect("same-kind union");
     let resolved_union =
-        reify_eval::topology_selectors::resolve_against_carried_topology(&union, &carried)
+        reify_eval::selector_resolve::resolve_against_face_normals(&union, carried.face_normals())
             .expect("resolves");
     assert_eq!(
         sorted_ids(resolved_union),
@@ -178,9 +179,11 @@ fn union_and_difference_compose() {
 
     // Difference: (+Z ∪ +Y) minus (+Y leaf) removes id(11), leaving {10}.
     let difference = SelectorValue::difference(union, plus_y).expect("same-kind difference");
-    let resolved_diff =
-        reify_eval::topology_selectors::resolve_against_carried_topology(&difference, &carried)
-            .expect("resolves");
+    let resolved_diff = reify_eval::selector_resolve::resolve_against_face_normals(
+        &difference,
+        carried.face_normals(),
+    )
+    .expect("resolves");
     assert_eq!(
         sorted_ids(resolved_diff),
         vec![10],
@@ -280,9 +283,9 @@ fn two_way_kernel_vs_carried_parity() {
     let kernel_faces =
         reify_eval::topology_selectors::resolve(&sel_kernel, &mut mock, &mut diags)
             .expect("live-kernel resolution");
-    let carried_faces = reify_eval::topology_selectors::resolve_against_carried_topology(
+    let carried_faces = reify_eval::selector_resolve::resolve_against_face_normals(
         &sel_symbolic,
-        &carried,
+        carried.face_normals(),
     )
     .expect("carried resolution");
 
