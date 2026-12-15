@@ -299,11 +299,15 @@ pub fn __registry_owns_for_test(name: &str) -> bool {
 /// # Warning
 ///
 /// This function compiles with **no prelude** — it will **not** resolve any
-/// standard library definitions. In particular, the nine previously
-/// hard-coded units (`mm`, `cm`, `m`, `in`, `deg`, `rad`, `kg`, `g`, `s`),
-/// standard traits (`MaterialSpec`, `Physical`, etc.), and all stdlib enum
-/// types are absent from the compilation environment. Source code that
-/// references any of those names will produce unresolved-name diagnostics.
+/// standard library definitions. Unit literals over the builtin unit table
+/// (`mm`, `m`, `deg`, `kg`, `s`, … — `reify_core::units::BUILTIN_UNITS`) still
+/// resolve, because every module sees that table with no import
+/// (`units::lookup_unit_atom` falls back to
+/// `reify_core::units::unit_symbol_to_si`). What is absent is everything the
+/// stdlib declares: standard traits (`MaterialSpec`, `Physical`, etc.), stdlib
+/// enum types, and units a std module defines rather than the builtin table,
+/// such as `GPa`. Source code that references any of those names will produce
+/// unresolved-name diagnostics.
 ///
 /// This entry point is intended only for **prelude-module bootstrapping**:
 /// compiling a module whose output will itself be used as a prelude, at a
