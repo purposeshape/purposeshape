@@ -63,10 +63,11 @@ impl SingleKernelHolder {
 }
 
 // INVARIANT: every `GeometryKernel` method, capability accessors included, is
-// forwarded to the inner kernel, and each `None` arm returns exactly what the
-// trait default returns for this holder. A missing forward is silent: the trait default answers in place of
-// the inner kernel, or reroutes to a different method of it (as
-// `register_mesh_handle`'s default does through `ingest_mesh`). Guarded by
+// forwarded to the inner kernel; with no kernel each accessor answers `None`
+// and each flat method's `None` arm returns exactly what its trait default
+// returns for this holder. A missing flat forward is silent: the trait default
+// answers in place of the inner kernel, or reroutes to a different method of
+// it (as `register_mesh_handle`'s default does through `ingest_mesh`). Guarded by
 // `tests/forwards_every_kernel_method.rs`, which enumerates the trait's methods
 // from reify-ir's source, so a new trait method fails it until it is forwarded
 // here.
@@ -80,14 +81,9 @@ impl GeometryKernel for SingleKernelHolder {
         }
     }
 
-    /// Delegating override for the whole-file-reload teardown (task 5212).
-    ///
-    /// Required by this impl's delegate-EVERY-method invariant: the trait
-    /// default is a silent no-op, so without this the holder would swallow the
-    /// reload reset and leave the inner kernel's native shapes resident — the
-    /// exact unbounded growth `GeometryKernel::reset` exists to bound. The
-    /// `None` arm reproduces the trait default's no-kernel output (nothing to
-    /// reset).
+    /// Forwards the whole-file-reload teardown (task 5212), so the inner
+    /// kernel's native shapes do not stay resident. With no kernel there is
+    /// nothing to reset.
     fn reset(&mut self) {
         if let Some(k) = self.kernel.as_mut() {
             k.reset();

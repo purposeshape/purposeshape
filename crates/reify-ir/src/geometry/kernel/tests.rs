@@ -504,16 +504,16 @@ fn execute_with_history_controlled_default_does_not_itself_refuse_a_cancelled_co
     assert_eq!(history, HistoryOnlyKernel::history());
 }
 
-/// Minimal `GeometryKernel` impl that uses every default trait method.
-/// Used by `geometry_kernel_default_attribute_hook_returns_none` to pin the
-/// PRD line 70 contract that "Fidget/OpenVDB don't implement
-/// `KernelAttributeHook` — selectors fall through to computed selectors"
-/// is structurally enforced by the trait DEFAULT, not by per-kernel code.
+/// Minimal `GeometryKernel` impl: the required methods, a no-op `reset`,
+/// `no_kernel_capabilities!()` and every flat method's default. The
+/// flat-default tests below run against it, and
+/// `no_kernel_capabilities_serves_no_capability` pins that it serves no
+/// capability.
 ///
 /// We define this locally rather than depending on
-/// `reify_test_support::FailingMockGeometryKernel` because `reify-types`
+/// `reify_test_support::FailingMockGeometryKernel` because `reify-ir`
 /// has no `dev-dependency` on `reify-test-support` (and adding one would
-/// invert the layering — `reify-test-support` depends on `reify-types`).
+/// invert the layering — `reify-test-support` depends on `reify-ir`).
 struct DefaultsOnlyKernel;
 
 impl GeometryKernel for DefaultsOnlyKernel {
@@ -541,28 +541,6 @@ impl GeometryKernel for DefaultsOnlyKernel {
     crate::no_kernel_capabilities!();
 
     fn reset(&mut self) {}
-}
-
-/// PRD docs/prds/v0_2/persistent-naming-v2.md line 70 says "Fidget/OpenVDB
-/// don't implement the trait — selectors over SDF or voxel reps fall
-/// through to computed selectors." This contract is structurally enforced
-/// by the trait DEFAULT for `attribute_hook()` returning `None`: any kernel
-/// that does NOT explicitly override the accessor inherits the `None`
-/// fall-through. This test pins the default behaviour against
-/// `DefaultsOnlyKernel` (a kernel that overrides nothing), so a future
-/// regression that flips the default to `Some(...)` would force the
-/// non-overriding kernels (Fidget, OpenVDB, mocks, stubs) to claim a hook
-/// they don't implement — and this test fails immediately.
-#[test]
-fn geometry_kernel_default_attribute_hook_returns_none() {
-    let kernel = DefaultsOnlyKernel;
-    let kernel_ref: &dyn GeometryKernel = &kernel;
-    assert!(
-        kernel_ref.attribute_hook().is_none(),
-        "GeometryKernel::attribute_hook() default must return None — \
-         enforces PRD line 70 'Fidget/OpenVDB selectors fall through to computed selectors' \
-         without per-kernel opt-out code",
-    );
 }
 
 /// Mirror of `extract_edges` / `extract_faces` default-impl test (PRD task α):
@@ -805,7 +783,7 @@ fn volume_mesh_override_returns_ok() {
 /// RED step-1 (task 4190): the default `execute_split` impl on
 /// `GeometryKernel` must return `Err(GeometryError::OperationFailed(_))`.
 ///
-/// `DefaultsOnlyKernel` overrides nothing, so it inherits the default.
+/// `DefaultsOnlyKernel` overrides no flat method, so it inherits the default.
 /// Mirrors the pattern of `default_geometry_kernel_extract_vertices_returns_topology_not_supported_error`
 /// but for `execute_split`.
 ///

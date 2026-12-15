@@ -1,9 +1,12 @@
 //! The delegating kernels `SingleKernelHolder` and test support's
 //! `ObservingKernel` must forward every `GeometryKernel` method to their
 //! inner kernel, and with no kernel registered `SingleKernelHolder` must
-//! return exactly what the trait default returns. Trait defaults silently
-//! mask a missing forward, so this guard enumerates the trait's methods from
-//! reify-ir's source: a new trait method fails
+//! answer every method as `Unregistered` does: no accessor serves a
+//! capability, and each flat method returns its trait default. The core
+//! methods and the capability accessors have no default, so omitting one
+//! does not compile; a flat method's default still silently masks a missing
+//! forward, so this guard enumerates the trait's methods from reify-ir's
+//! source: a new trait method fails
 //! `harness_calls_every_trait_method_exactly_once` until `call_every_method`
 //! calls it, and fails each `*_forwards_every_method_to_inner_kernel` test
 //! until `RecordingKernel` overrides it and the delegator forwards it.
