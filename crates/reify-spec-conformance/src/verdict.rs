@@ -1,3 +1,199 @@
+//! The judge: a fixture plus an observation gives a [`Verdict`].
+//!
+//! Matching is on typed codes only, never message text (decision 6).
+//! Annotations are EXPECTED ⊆ OBSERVED on (severity, code, bound line); extra
+//! unannotated diagnostics never fail, so the format is deliberately not
+//! rustc-exhaustive. In accept mode any observed Error fails. In reject mode
+//! at least one Error is required — none at all is a silent accept, a FAIL and
+//! never UNPROVABLE (B5) — and a declared `code` must be observed in the
+//! declared phase.
+//!
+//! A [`Mismatch`]'s fingerprint is line-erased, so an unrelated edit above a
+//! divergence does not churn the divergence baseline (the PTODO model).
+
+use reify_core::{DiagnosticCode, Severity};
+
+use crate::fixture::{Fixture, Mode, Phase};
+use crate::observe::Observation;
+use crate::syntax::severity_word;
+
+/// The verdict algebra (PRD): PASS | FAIL | UNPROVABLE | BASELINED | WAIVED.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Verdict {
+    Pass,
+    Fail(Vec<Mismatch>),
+    /// The observation substrate is absent; the reason is attributable.
+    Unprovable(String),
+    /// Every mismatch is a baselined divergence; carries the owner task ids.
+    Baselined(Vec<u32>),
+    /// `deferred: #NNNN` — the reason names the cite.
+    Waived(String),
+}
+
+impl Verdict {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Verdict::Pass => "PASS",
+            Verdict::Fail(_) => "FAIL",
+            Verdict::Unprovable(_) => "UNPROVABLE",
+            Verdict::Baselined(_) => "BASELINED",
+            Verdict::Waived(_) => "WAIVED",
+        }
+    }
+}
+
+/// How an observation departed from a fixture's expectations.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum MismatchKind {
+    SilentAccept,
+    UnexpectedDiagnostic,
+    MissingDiagnostic,
+    WrongPhase,
+}
+
+impl MismatchKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            MismatchKind::SilentAccept => "silent-accept",
+            MismatchKind::UnexpectedDiagnostic => "unexpected-diagnostic",
+            MismatchKind::MissingDiagnostic => "missing-diagnostic",
+            MismatchKind::WrongPhase => "wrong-phase",
+        }
+    }
+}
+
+/// One departure, with no line number in it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Mismatch {
+    pub kind: MismatchKind,
+    /// The diagnostic concerned (expected or unexpected), when there is one.
+    pub diagnostic: Option<(Severity, Option<DiagnosticCode>)>,
+    pub phase: Option<Phase>,
+}
+
+/// A code as it appears in fingerprints and the manifest: its mnemonic, else
+/// its PascalCase variant name.
+pub fn render_code(code: DiagnosticCode) -> String {
+    code.mnemonic()
+        .map(str::to_string)
+        .unwrap_or_else(|| format!("{code:?}"))
+}
+
+impl Mismatch {
+    /// `<fixture repo-relative path>@<kind>[:<ERROR|WARN>:<code>][:<phase>]`.
+    pub fn fingerprint(&self, fixture: &Fixture) -> String {
+        let mut fp = format!("{}@{}", fixture.path, self.kind.as_str());
+        if let Some((severity, code)) = self.diagnostic {
+            let code = code
+                .map(render_code)
+                .unwrap_or_else(|| "uncoded".to_string());
+            fp.push_str(&format!(":{}:{code}", severity_word(severity)));
+        }
+        if let Some(phase) = self.phase {
+            fp.push(':');
+            fp.push_str(phase.as_str());
+        }
+        fp
+    }
+}
+
+/// Judge `obs` against `fixture`'s expectations.
+pub fn judge(fixture: &Fixture, obs: &Observation) -> Verdict {
+    match fixture.mode {
+        Mode::Value => {
+            return Verdict::Unprovable(
+                "value-mode assertions are not judged until the §9.2 slice wires the value driver (#6909)"
+                    .to_string(),
+            );
+        }
+        Mode::Test => {
+            return Verdict::Unprovable(
+                "test-mode fixtures need the heavy-tier @test runner (#6912)".to_string(),
+            );
+        }
+        Mode::Artifact => {
+            return Verdict::Unprovable(
+                "artifact-mode fixtures need the heavy-tier artifact probes (#6912)".to_string(),
+            );
+        }
+        Mode::Accept | Mode::Reject => {}
+    }
+
+    let mut out: Vec<Mismatch> = Vec::new();
+    let mut push = |m: Mismatch| {
+        if !out.contains(&m) {
+            out.push(m);
+        }
+    };
+    let errors: Vec<_> = obs
+        .diagnostics
+        .iter()
+        .filter(|d| d.severity == Severity::Error)
+        .collect();
+
+    if fixture.mode == Mode::Accept {
+        for d in &errors {
+            push(Mismatch {
+                kind: MismatchKind::UnexpectedDiagnostic,
+                diagnostic: Some((Severity::Error, d.code)),
+                phase: Some(d.phase),
+            });
+        }
+    } else {
+        let phase = fixture.phase;
+        if errors.is_empty() {
+            push(Mismatch {
+                kind: MismatchKind::SilentAccept,
+                diagnostic: None,
+                phase,
+            });
+        } else {
+            for code in &fixture.codes {
+                let in_phase = errors
+                    .iter()
+                    .any(|d| d.code == Some(*code) && Some(d.phase) == phase);
+                let anywhere = errors.iter().any(|d| d.code == Some(*code));
+                let kind = match (in_phase, anywhere) {
+                    (true, _) => continue,
+                    (false, true) => MismatchKind::WrongPhase,
+                    (false, false) => MismatchKind::MissingDiagnostic,
+                };
+                push(Mismatch {
+                    kind,
+                    diagnostic: Some((Severity::Error, Some(*code))),
+                    phase,
+                });
+            }
+            if fixture.codes.is_empty() && !errors.iter().any(|d| Some(d.phase) == phase) {
+                push(Mismatch {
+                    kind: MismatchKind::WrongPhase,
+                    diagnostic: None,
+                    phase,
+                });
+            }
+        }
+    }
+
+    for a in &fixture.annotations {
+        let hit = obs.diagnostics.iter().any(|d| {
+            d.severity == a.severity && d.code == Some(a.code) && d.line == Some(a.bound_line)
+        });
+        if !hit {
+            push(Mismatch {
+                kind: MismatchKind::MissingDiagnostic,
+                diagnostic: Some((a.severity, Some(a.code))),
+                phase: None,
+            });
+        }
+    }
+
+    if out.is_empty() {
+        Verdict::Pass
+    } else {
+        Verdict::Fail(out)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -10,9 +206,8 @@ mod tests {
 
     fn fixture(header: &str, body: &str) -> Fixture {
         let index = AnchorIndex::from_texts("<!-- sc-anchor: sc-f3d1cd -->\nA.\n", "").unwrap();
-        let text = format!(
-            "//@ anchors: sc-f3d1cd\n//@ tier: fast\n//@ driver: check\n{header}\n{body}"
-        );
+        let text =
+            format!("//@ anchors: sc-f3d1cd\n//@ tier: fast\n//@ driver: check\n{header}\n{body}");
         Fixture::from_source(FILE, &text, &index).expect("test fixture is valid")
     }
 
@@ -21,7 +216,10 @@ mod tests {
     }
 
     fn reject(extra: &str, body: &str) -> Fixture {
-        fixture(&format!("//@ mode: reject\n//@ phase: check\n{extra}"), body)
+        fixture(
+            &format!("//@ mode: reject\n//@ phase: check\n{extra}"),
+            body,
+        )
     }
 
     fn diag(
@@ -30,7 +228,13 @@ mod tests {
         phase: Phase,
         line: Option<usize>,
     ) -> ObservedDiagnostic {
-        ObservedDiagnostic { severity, code, phase, line, message: String::new() }
+        ObservedDiagnostic {
+            severity,
+            code,
+            phase,
+            line,
+            message: String::new(),
+        }
     }
 
     fn obs(diagnostics: Vec<ObservedDiagnostic>) -> Observation {
@@ -50,14 +254,20 @@ mod tests {
 
     #[test]
     fn accept_without_errors_passes() {
-        let v = judge(&accept("let x = 1\n"), &obs(vec![diag(WARN, None, Phase::Check, Some(5))]));
+        let v = judge(
+            &accept("let x = 1\n"),
+            &obs(vec![diag(WARN, None, Phase::Check, Some(5))]),
+        );
         assert_eq!(v, Verdict::Pass);
         assert_eq!(v.as_str(), "PASS");
     }
 
     #[test]
     fn accept_with_any_error_fails() {
-        let v = judge(&accept("let x = 1\n"), &obs(vec![diag(ERR, FALLBACK, Phase::Check, Some(5))]));
+        let v = judge(
+            &accept("let x = 1\n"),
+            &obs(vec![diag(ERR, FALLBACK, Phase::Check, Some(5))]),
+        );
         assert_eq!(kinds(&v), vec![MismatchKind::UnexpectedDiagnostic]);
         assert_eq!(v.as_str(), "FAIL");
     }
@@ -65,9 +275,16 @@ mod tests {
     #[test]
     fn reject_with_no_error_is_a_silent_accept_never_unprovable() {
         let f = reject("//@ code: E_FALLBACK_TYPE", "let x = 1\n");
-        for o in [obs(vec![]), obs(vec![diag(WARN, None, Phase::Check, Some(6))])] {
+        for o in [
+            obs(vec![]),
+            obs(vec![diag(WARN, None, Phase::Check, Some(6))]),
+        ] {
             let v = judge(&f, &o);
-            assert_eq!(kinds(&v), vec![MismatchKind::SilentAccept], "B5: a silent accept is a FAIL");
+            assert_eq!(
+                kinds(&v),
+                vec![MismatchKind::SilentAccept],
+                "B5: a silent accept is a FAIL"
+            );
         }
     }
 
@@ -87,12 +304,13 @@ mod tests {
 
     #[test]
     fn annotations_match_on_severity_code_and_bound_line() {
-        // Header is 5 lines, so the annotated source line is line 6.
+        // Five directive lines and a blank, so the annotated source line is 7.
         let f = reject("", "let x = f() //~ ERROR E_FALLBACK_TYPE\n");
-        let hit = judge(&f, &obs(vec![diag(ERR, FALLBACK, Phase::Check, Some(6))]));
+        assert_eq!(f.annotations[0].bound_line, 7);
+        let hit = judge(&f, &obs(vec![diag(ERR, FALLBACK, Phase::Check, Some(7))]));
         assert_eq!(hit, Verdict::Pass);
 
-        let elsewhere = judge(&f, &obs(vec![diag(ERR, FALLBACK, Phase::Check, Some(7))]));
+        let elsewhere = judge(&f, &obs(vec![diag(ERR, FALLBACK, Phase::Check, Some(8))]));
         assert_eq!(kinds(&elsewhere), vec![MismatchKind::MissingDiagnostic]);
     }
 
@@ -123,14 +341,20 @@ mod tests {
     #[test]
     fn unjudged_modes_are_unprovable_with_an_owner() {
         for (header, owner) in [
-            ("//@ mode: value\n//@ regime: closed-form\n//@ query: x == 1", "#6909"),
+            (
+                "//@ mode: value\n//@ regime: closed-form\n//@ query: x == 1",
+                "#6909",
+            ),
             ("//@ mode: test", "#6912"),
             ("//@ mode: artifact", "#6912"),
         ] {
             let v = judge(&fixture(header, "let x = 1\n"), &obs(vec![]));
             match &v {
                 Verdict::Unprovable(reason) => {
-                    assert!(reason.contains(owner), "{header}: reason {reason:?} must name {owner}");
+                    assert!(
+                        reason.contains(owner),
+                        "{header}: reason {reason:?} must name {owner}"
+                    );
                 }
                 other => panic!("{header}: expected UNPROVABLE, got {other:?}"),
             }
@@ -149,14 +373,32 @@ mod tests {
         let top = reject("", "let x = f() //~ ERROR E_FALLBACK_TYPE\n");
         let shifted = reject("", "\n\n\nlet x = f() //~ ERROR E_FALLBACK_TYPE\n");
         let fp = |f: &Fixture, line: usize| -> Vec<String> {
-            match judge(f, &obs(vec![diag(ERR, Some(DiagnosticCode::Shadowing), Phase::Check, Some(line))])) {
+            match judge(
+                f,
+                &obs(vec![diag(
+                    ERR,
+                    Some(DiagnosticCode::Shadowing),
+                    Phase::Check,
+                    Some(line),
+                )]),
+            ) {
                 Verdict::Fail(ms) => ms.iter().map(|m| m.fingerprint(f)).collect(),
                 other => panic!("expected FAIL, got {other:?}"),
             }
         };
-        let a = fp(&top, 6);
-        assert_eq!(a, fp(&shifted, 9));
-        assert_eq!(a, vec![format!("{FILE}@missing-diagnostic:ERROR:E_FALLBACK_TYPE")]);
+        assert_eq!(
+            (
+                top.annotations[0].bound_line,
+                shifted.annotations[0].bound_line
+            ),
+            (7, 10)
+        );
+        let a = fp(&top, 7);
+        assert_eq!(a, fp(&shifted, 10));
+        assert_eq!(
+            a,
+            vec![format!("{FILE}@missing-diagnostic:ERROR:E_FALLBACK_TYPE")]
+        );
     }
 
     #[test]
@@ -167,10 +409,17 @@ mod tests {
             &obs(vec![
                 diag(ERR, FALLBACK, Phase::Check, Some(5)),
                 diag(ERR, None, Phase::Parse, Some(5)),
-                diag(ERR, Some(DiagnosticCode::TraitNotImplemented), Phase::Check, None),
+                diag(
+                    ERR,
+                    Some(DiagnosticCode::TraitNotImplemented),
+                    Phase::Check,
+                    None,
+                ),
             ]),
         );
-        let Verdict::Fail(ms) = v else { panic!("expected FAIL") };
+        let Verdict::Fail(ms) = v else {
+            panic!("expected FAIL")
+        };
         let fps: Vec<String> = ms.iter().map(|m| m.fingerprint(&f)).collect();
         assert_eq!(
             fps,
@@ -184,8 +433,13 @@ mod tests {
             assert!(!fp.contains(" :: ") && !fp.contains('#'), "{fp}");
         }
         let silent = reject("//@ code: E_FALLBACK_TYPE", "let x = 1\n");
-        let Verdict::Fail(ms) = judge(&silent, &obs(vec![])) else { panic!("expected FAIL") };
-        assert_eq!(ms[0].fingerprint(&silent), format!("{FILE}@silent-accept:check"));
+        let Verdict::Fail(ms) = judge(&silent, &obs(vec![])) else {
+            panic!("expected FAIL")
+        };
+        assert_eq!(
+            ms[0].fingerprint(&silent),
+            format!("{FILE}@silent-accept:check")
+        );
     }
 
     #[test]
