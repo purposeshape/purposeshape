@@ -35,21 +35,16 @@ const CORE_METHODS: [&str; 5] = ["execute", "query", "export", "tessellate", RES
 const RESET: &str = "reset";
 
 /// The flat capability methods that still carry a trait default. Shrinking:
-/// ε₃ #8967, ε₄ #8968 and ε₅ #8969 remove its members, and with them the
+/// ε₄ #8968 and ε₅ #8969 remove its remaining members, and with them the
 /// method from the trait.
-const FLAT_CAPABILITY_METHODS: [&str; 25] = [
+const FLAT_CAPABILITY_METHODS: [&str; 20] = [
     "execute_with_history",
     "execute_with_history_controlled",
     "release",
     "query_many",
     "export_with_options",
     "tessellate_with_topology",
-    "extract_edges",
-    "extract_faces",
-    "extract_vertices",
     "densify_grid_to_sampled",
-    "execute_split",
-    "make_compound",
     "ingest_mesh",
     "ingest_mesh_at_resolution",
     "register_mesh_handle",
