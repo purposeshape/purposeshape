@@ -26,4 +26,8 @@ impl<const N: usize> Kind for Made<N> {
             .await;
         Produced::Deterministic(Outcome::of(made))
     }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
 }

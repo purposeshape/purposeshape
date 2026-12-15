@@ -48,9 +48,8 @@ pub trait Kind: 'static {
     }
 
     /// An estimate in bytes of what a result whose value is `out` holds,
-    /// which the store charges once per allocation (contract 7.6): one byte
-    /// unless the kind says otherwise.
-    fn size(_out: &Self::Out) -> u64 {
-        1
-    }
+    /// on the heap and inside a resource such as a kernel, which the store
+    /// charges once per allocation (contract 7.6). The core cannot measure
+    /// what a kernel holds, so the kind estimates it; every kind says.
+    fn size(out: &Self::Out) -> u64;
 }

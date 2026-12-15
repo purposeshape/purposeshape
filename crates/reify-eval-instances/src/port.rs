@@ -109,6 +109,13 @@ impl Kind for PortKind {
             .chain(out.constraint_steps())
             .chain([step_map::summary()])
     }
+
+    fn size(out: &PortGroup) -> u64 {
+        let bytes = std::mem::size_of_val(out)
+            + std::mem::size_of_val(out.members.as_slice())
+            + std::mem::size_of_val(out.constraints.as_slice());
+        u64::try_from(bytes).unwrap_or(u64::MAX)
+    }
 }
 
 impl PortGroup {

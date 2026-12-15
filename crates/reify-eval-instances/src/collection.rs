@@ -77,6 +77,15 @@ impl Kind for CollectionKind {
             step_map::structural_query(InstanceQuery::Descendants),
         ])
     }
+
+    fn size(out: &Elements) -> u64 {
+        let entries = match &out.by {
+            ElementsBy::Positions(_) => 0,
+            ElementsBy::Keys(_) => out.steps().count(),
+        };
+        let bytes = std::mem::size_of_val(out) + entries * std::mem::size_of::<WrittenEntry>();
+        u64::try_from(bytes).unwrap_or(u64::MAX)
+    }
 }
 
 /// The elements of the collection the body reads, or what it answers

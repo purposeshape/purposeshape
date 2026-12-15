@@ -73,6 +73,10 @@ impl<const REKEEPS: bool> Kind for Drift<REKEEPS> {
     fn content(out: &i64) -> Option<Hash128> {
         Some(out.content())
     }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
 }
 
 /// What a reporting `Drift` run was given: last time's value (0 for none),
@@ -270,6 +274,10 @@ impl Kind for Marker {
 
     fn content(out: &i64) -> Option<Hash128> {
         Some(out.content())
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
     }
 }
 

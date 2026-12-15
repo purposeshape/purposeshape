@@ -58,6 +58,10 @@ impl Kind for Warm {
     fn content(out: &i64) -> Option<Hash128> {
         Some(out.content())
     }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
 }
 
 /// The warm kind's own failure when its tolerance is negative.
@@ -143,6 +147,10 @@ impl Kind for WarmSolve {
 
     fn content(out: &Solution) -> Option<Hash128> {
         Some(out.content())
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
     }
 }
 

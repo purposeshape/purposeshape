@@ -98,6 +98,10 @@ impl Kind for Seen {
     fn content(out: &i64) -> Option<Hash128> {
         Some(out.content())
     }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
 }
 
 /// What a `Seen` run was given: its target, the state kept beside the last
@@ -219,6 +223,10 @@ impl Kind for Minimise {
     fn content(out: &i64) -> Option<Hash128> {
         Some(out.content())
     }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
 }
 
 /// The minimiser's answer over `bounds`, started from `last` where given.
@@ -288,6 +296,10 @@ impl Kind for BoxOpener {
             given,
         }))
     }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
 }
 
 /// Reads the i64 at "target", x: absent is its answer, and a failure makes
@@ -327,6 +339,10 @@ impl<const BY_VALUE: bool> Kind for ClaimingIn<BY_VALUE> {
 
     fn content(out: &i64) -> Option<Hash128> {
         BY_VALUE.then(|| out.content())
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
     }
 }
 
@@ -902,6 +918,10 @@ impl Kind for Dragger {
             Err(outcome) => Produced::NotDeterministic(outcome),
         }
     }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
 }
 
 async fn dragged(cx: &Cx) -> Result<Dragged, Outcome<Dragged>> {
@@ -1187,6 +1207,10 @@ impl Kind for Reshape {
             Produced::Deterministic(made)
         }
     }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
 }
 
 /// A root scope whose member f is a `Reshape` of the input side, m a toy
@@ -1287,6 +1311,10 @@ impl Kind for Again {
             Err(outcome) => Produced::Deterministic(outcome),
         }
     }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
 }
 
 impl Asked {
@@ -1370,6 +1398,10 @@ impl Kind for Carry {
             }
             Err(outcome) => Produced::Deterministic(outcome),
         }
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
     }
 }
 

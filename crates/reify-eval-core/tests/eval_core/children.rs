@@ -257,6 +257,10 @@ impl Kind for Both {
     fn steps(out: &Members) -> impl Iterator<Item = Step> {
         out.0.keys().cloned()
     }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
 }
 
 #[test]
@@ -357,6 +361,10 @@ impl Kind for ScopeFirst {
     fn content(out: &i64) -> Option<Hash128> {
         Some(out.content())
     }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
 }
 
 /// Answers the i64 at "y", or 0 where that read fails.
@@ -376,6 +384,10 @@ impl Kind for OrZero {
 
     fn content(out: &i64) -> Option<Hash128> {
         Some(out.content())
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
     }
 }
 
@@ -407,6 +419,10 @@ impl Kind for ChildWithX {
 
     fn content(out: &i64) -> Option<Hash128> {
         Some(out.content())
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
     }
 }
 
@@ -552,6 +568,10 @@ impl Kind for SumOrZero {
     fn content(out: &i64) -> Option<Hash128> {
         Some(out.content())
     }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
 }
 
 /// Reads the i64 at "offset"; then declares, at `declared_step`, a
@@ -590,6 +610,10 @@ impl Kind for OffsetChildWithX {
 
     fn content(out: &i64) -> Option<Hash128> {
         Some(out.content())
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
     }
 }
 
@@ -793,6 +817,10 @@ impl Kind for Three {
         }
         Produced::Deterministic(Outcome::of(sum))
     }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
 }
 
 #[test]
@@ -874,6 +902,10 @@ impl Kind for Twice {
 
     fn content(out: &i64) -> Option<Hash128> {
         Some(out.content())
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
     }
 }
 
@@ -1066,6 +1098,10 @@ impl Kind for Spin {
             done += 1;
         }
     }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
 }
 
 #[test]
@@ -1218,6 +1254,10 @@ impl Kind for Same {
 
     fn steps(out: &Members) -> impl Iterator<Item = Step> {
         out.0.keys().cloned()
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
     }
 }
 

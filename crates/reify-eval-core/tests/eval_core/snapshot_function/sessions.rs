@@ -493,6 +493,10 @@ mod tests {
                 other => other,
             }
         }
+
+        fn size(_out: &Self::Out) -> u64 {
+            1
+        }
     }
 
     fn with_one_more_cell() -> Builder {

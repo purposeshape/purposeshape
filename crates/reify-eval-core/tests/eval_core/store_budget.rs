@@ -436,6 +436,10 @@ impl Kind for Cut {
     async fn run(cx: &Cx) -> Produced<BoxShape> {
         trim_kinds::box_from(cx, |volume| 1 + volume % 7).await
     }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
 }
 
 /// A fillet of the box at "shape": a box of side one more than its volume
@@ -449,6 +453,10 @@ impl Kind for Fillet {
 
     async fn run(cx: &Cx) -> Produced<BoxShape> {
         trim_kinds::box_from(cx, |volume| 1 + volume % 5).await
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
     }
 }
 
@@ -844,6 +852,10 @@ impl Kind for OpaqueWarm {
             _ => Produced::NotDeterministic(Outcome::of(target)),
         }
     }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
 }
 
 #[test]
@@ -953,6 +965,10 @@ impl<const DETERMINISTIC: bool> Kind for EdgeSolid<DETERMINISTIC> {
             Produced::NotDeterministic(part)
         }
     }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
 }
 
 /// Answers the part it reads at "part", passed along as it is: the value
@@ -966,6 +982,10 @@ impl Kind for Pass {
 
     async fn run(cx: &Cx) -> Produced<Part> {
         Produced::Deterministic(cx.read::<Part>(&Ref::binding("part")).await)
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
     }
 }
 
@@ -992,6 +1012,10 @@ impl Kind for FirstEdge {
 
     fn content(out: &i64) -> Option<Hash128> {
         Some(out.content())
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
     }
 }
 

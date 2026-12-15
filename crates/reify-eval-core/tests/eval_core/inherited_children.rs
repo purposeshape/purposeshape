@@ -38,6 +38,10 @@ impl Kind for Peak {
     fn content(out: &i64) -> Option<Hash128> {
         Some(out.content())
     }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
 }
 
 /// `ok = if flag then X.peak < 400 else true`: reads the bool at "flag";
@@ -69,6 +73,10 @@ impl Kind for PeakCheck {
     fn content(out: &bool) -> Option<Hash128> {
         Some(out.content())
     }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
 }
 
 /// `if then else false`: reads the bool at "if"; true answers the bool at
@@ -91,6 +99,10 @@ impl Kind for Either {
     fn content(out: &bool) -> Option<Hash128> {
         Some(out.content())
     }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
 }
 
 /// Answers whether the i64 at "load" is over 100.
@@ -112,6 +124,10 @@ impl Kind for Detailed {
     fn content(out: &bool) -> Option<Hash128> {
         Some(out.content())
     }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
 }
 
 /// Answers the i64 at "load" times 7: an expensive analysis.
@@ -131,6 +147,10 @@ impl Kind for Fea {
 
     fn content(out: &i64) -> Option<Hash128> {
         Some(out.content())
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
     }
 }
 
@@ -166,6 +186,10 @@ impl Kind for Analysis {
     fn content(out: &i64) -> Option<Hash128> {
         Some(out.content())
     }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
 }
 
 /// The space of the scope a maker declares.
@@ -199,6 +223,10 @@ impl Kind for Maker {
 
     fn content(out: &i64) -> Option<Hash128> {
         Some(out.content())
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
     }
 }
 
@@ -252,6 +280,10 @@ impl Kind for Fan {
     fn content(out: &i64) -> Option<Hash128> {
         Some(out.content())
     }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
 }
 
 /// Reads the bool at "on", then the declaration at "child"; absent or a
@@ -296,6 +328,10 @@ impl Kind for SwitchingDeclarer {
 
     fn steps(out: &Members) -> impl Iterator<Item = Step> {
         Scope::steps(out)
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
     }
 }
 

@@ -73,6 +73,10 @@ impl Kind for NextCell {
     async fn run(cx: &Cx) -> Produced<i64> {
         <Cell as Kind>::run(cx).await
     }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
 }
 
 #[test]
@@ -365,6 +369,10 @@ impl Kind for MakeBead {
             .await;
         Produced::Deterministic(Outcome::of(bead))
     }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
 }
 
 /// Answers the number of the bead at "bead", read in a section on the
@@ -386,6 +394,10 @@ impl Kind for BeadNumber {
             .exclusive(move |_: &mut Strand, _| i64::from(bead.0))
             .await;
         Produced::Deterministic(Outcome::of(number))
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
     }
 }
 

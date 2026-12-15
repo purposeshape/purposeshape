@@ -160,6 +160,10 @@ impl Kind for MakeThenWait {
     fn content(out: &i64) -> Option<Hash128> {
         Some(out.content())
     }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
 }
 
 #[test]
@@ -317,6 +321,10 @@ impl Kind for HoldsAcross {
     fn content(out: &i64) -> Option<Hash128> {
         Some(out.content())
     }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
 }
 
 #[test]
@@ -423,6 +431,10 @@ impl Kind for Serial {
             runs.get()
         });
         Produced::NotDeterministic(Outcome::of(serial))
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
     }
 }
 

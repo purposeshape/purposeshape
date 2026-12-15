@@ -33,6 +33,10 @@ impl Kind for Echo {
     fn content(out: &i64) -> Option<Hash128> {
         Some(out.content())
     }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
 }
 
 /// An echo of what `of` names.
@@ -160,6 +164,10 @@ impl Kind for UnderThree {
             depended: viewed.depended,
         }))
     }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
 }
 
 /// Part 2 of the catalogue entry: n = 4; vents declares n elements, each
@@ -233,6 +241,10 @@ impl Kind for Big {
 
     fn content(out: &i64) -> Option<Hash128> {
         Some(out.content())
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
     }
 }
 

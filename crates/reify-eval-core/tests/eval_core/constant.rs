@@ -107,6 +107,10 @@ impl<T: ConstantValue> Kind for Constant<T> {
     fn steps(out: &T) -> impl Iterator<Item = Step> {
         out.steps()
     }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
 }
 
 /// A constant node answering `value`.

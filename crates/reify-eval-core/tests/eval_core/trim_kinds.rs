@@ -26,6 +26,10 @@ impl Kind for ShapeFrom {
     async fn run(cx: &Cx) -> Produced<BoxShape> {
         box_from(cx, |volume| volume).await
     }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
 }
 
 /// A box made from the box read at "shape": in a section on the toy
