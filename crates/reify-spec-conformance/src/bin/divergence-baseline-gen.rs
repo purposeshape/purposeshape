@@ -19,7 +19,7 @@ use std::process::ExitCode;
 
 use reify_spec_conformance::gate::{self, Lane};
 use reify_spec_conformance::layout::{BASELINE_PATH, Layout};
-use reify_spec_conformance::observe::DriverSet;
+use reify_spec_conformance::observe::RunnerSet;
 use reify_spec_conformance::results;
 
 const USAGE: &str =
@@ -65,7 +65,7 @@ fn main() -> ExitCode {
         }
     };
     let layout = Layout::for_repo(&args.root);
-    let report = match gate::check(&layout, &DriverSet::in_tree()) {
+    let report = match gate::check(&layout, &RunnerSet::in_tree()) {
         Ok(report) => report,
         Err(errors) => {
             for e in &errors {

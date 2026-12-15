@@ -17,7 +17,7 @@ use std::process::ExitCode;
 
 use reify_spec_conformance::layout::{Layout, MANIFEST_PATH};
 use reify_spec_conformance::manifest::{self, CheckOutcome};
-use reify_spec_conformance::observe::DriverSet;
+use reify_spec_conformance::observe::RunnerSet;
 
 const USAGE: &str = "usage: spec-conformance-manifest-gen [--repo-root <path>] [--check | --write]";
 
@@ -55,7 +55,7 @@ fn main() -> ExitCode {
     };
     let layout = Layout::for_repo(&root);
     match mode {
-        Mode::Write => match manifest::regenerate(&layout, &DriverSet::in_tree()) {
+        Mode::Write => match manifest::regenerate(&layout, &RunnerSet::in_tree()) {
             Ok(m) => {
                 eprintln!("wrote {MANIFEST_PATH} ({} case(s))", m.cases.len());
                 ExitCode::SUCCESS

@@ -23,7 +23,7 @@ use crate::baseline::BaselineFile;
 use crate::error::HarnessError;
 use crate::fixture::{Driver, Fixture, Mode, Phase, Regime, Tier};
 use crate::layout::{Layout, MANIFEST_PATH, load_corpus, section_of};
-use crate::observe::DriverSet;
+use crate::observe::RunnerSet;
 use crate::run::run_case;
 use crate::verdict::render_code;
 
@@ -121,7 +121,7 @@ impl Manifest {
 }
 
 /// Re-measure every case through the runner and rewrite `manifest.json`.
-pub fn regenerate(layout: &Layout, drivers: &DriverSet) -> Result<Manifest, Vec<HarnessError>> {
+pub fn regenerate(layout: &Layout, runners: &RunnerSet) -> Result<Manifest, Vec<HarnessError>> {
     let corpus = load_corpus(layout);
     if !corpus.errors.is_empty() {
         return Err(corpus.errors);
@@ -130,7 +130,7 @@ pub fn regenerate(layout: &Layout, drivers: &DriverSet) -> Result<Manifest, Vec<
         .fixtures
         .iter()
         .map(|f| {
-            let result = run_case(f, drivers, &BaselineFile::default());
+            let result = run_case(f, runners, &BaselineFile::default());
             (f.path.clone(), result.cost_ms)
         })
         .collect();
@@ -346,7 +346,7 @@ mod tests {
     use crate::error::HarnessError;
     use crate::fixture::{Driver, Mode, Phase, Tier};
     use crate::layout::{FIXTURES_DIR, Layout, MANIFEST_PATH, load_corpus};
-    use crate::observe::DriverSet;
+    use crate::observe::RunnerSet;
     use std::path::Path;
 
     fn write(root: &Path, rel: &str, text: &str) {
@@ -377,7 +377,7 @@ mod tests {
     }
 
     fn regenerate_in(root: &Path) -> Manifest {
-        regenerate(&Layout::for_repo(root), &DriverSet::in_tree()).expect("regenerate")
+        regenerate(&Layout::for_repo(root), &RunnerSet::in_tree()).expect("regenerate")
     }
 
     fn drift_of(root: &Path) -> Vec<Drift> {

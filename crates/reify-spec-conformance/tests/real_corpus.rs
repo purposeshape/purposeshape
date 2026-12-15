@@ -9,7 +9,7 @@ use reify_spec_conformance::fixture::Tier;
 use reify_spec_conformance::gate;
 use reify_spec_conformance::layout::{Layout, load_corpus};
 use reify_spec_conformance::manifest::{self, CheckOutcome, Manifest};
-use reify_spec_conformance::observe::DriverSet;
+use reify_spec_conformance::observe::RunnerSet;
 use reify_spec_conformance::results;
 use reify_spec_conformance::run::run_case;
 use reify_spec_conformance::seeding::SeedState;
@@ -57,7 +57,7 @@ fn the_fast_tier_selected_from_the_manifest_runs_without_a_fail() {
     let corpus = load_corpus(&layout);
     let text = std::fs::read_to_string(layout.baseline_path()).expect("baseline readable");
     let baseline = BaselineFile::parse(&text).expect("baseline parses");
-    let drivers = DriverSet::in_tree();
+    let runners = RunnerSet::in_tree();
     let cases: Vec<_> = fast
         .iter()
         .map(|case| {
@@ -66,7 +66,7 @@ fn the_fast_tier_selected_from_the_manifest_runs_without_a_fail() {
                 .iter()
                 .find(|f| f.path == case.fixture)
                 .unwrap_or_else(|| panic!("manifest case {} is not in the corpus", case.fixture));
-            run_case(fixture, &drivers, &baseline)
+            run_case(fixture, &runners, &baseline)
         })
         .collect();
     let doc = results::results_doc(&cases);
@@ -93,7 +93,7 @@ fn the_fast_tier_selected_from_the_manifest_runs_without_a_fail() {
 
 #[test]
 fn the_committed_baseline_passes_every_gate_lane() {
-    let report = gate::check(&layout(), &DriverSet::in_tree()).expect("gate runs on the real tree");
+    let report = gate::check(&layout(), &RunnerSet::in_tree()).expect("gate runs on the real tree");
     assert!(report.is_clean(), "{}", report.render());
     assert_eq!(
         report.seed,

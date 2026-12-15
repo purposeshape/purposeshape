@@ -1,10 +1,11 @@
-//! The runner: one fixture through the [`DriverSet`] to a [`CaseResult`].
+//! One fixture through the [`RunnerSet`] to a [`CaseResult`].
 //!
 //! Precedence: a `deferred: #NNNN` fixture is WAIVED and never run; a fixture
-//! whose (tier, driver) has no runner is UNPROVABLE with the DriverSet's
-//! reason; otherwise the runner observes, the judge rules, and a FAIL whose
-//! every mismatch is a baselined divergence becomes BASELINED (a real verdict
-//! naming its owners, never a skip — B9). Cost is measured around the case.
+//! whose (tier, driver) has no runner is UNPROVABLE with the RunnerSet's
+//! reason; a runner that cannot observe the fixture is UNPROVABLE with the
+//! runner's reason; otherwise the judge rules, and a FAIL whose every mismatch
+//! is a baselined divergence becomes BASELINED (a real verdict naming its
+//! owners, never a skip — B9). Cost is measured around the case.
 
 use std::time::Instant;
 
@@ -12,7 +13,7 @@ use crate::baseline::BaselineFile;
 use crate::error::HarnessError;
 use crate::fixture::{self, Fixture, Tier};
 use crate::layout::{Layout, load_corpus};
-use crate::observe::DriverSet;
+use crate::observe::RunnerSet;
 use crate::verdict::{Mismatch, Verdict, judge};
 
 /// One fixture's outcome.
@@ -30,7 +31,7 @@ pub struct CaseResult {
     /// applied, when the fixture was observed and judged; `None` when it was
     /// WAIVED or UNPROVABLE (lane (b) staleness only applies to observed
     /// fixtures).
-    pub observed: Option<Vec<String>>,
+    pub fired_fingerprints: Option<Vec<String>>,
 }
 
 impl CaseResult {
@@ -53,9 +54,9 @@ impl CaseResult {
 }
 
 /// Run one fixture.
-pub fn run_case(fixture: &Fixture, drivers: &DriverSet, baseline: &BaselineFile) -> CaseResult {
+pub fn run_case(fixture: &Fixture, runners: &RunnerSet, baseline: &BaselineFile) -> CaseResult {
     let start = Instant::now();
-    let (verdict, observed) = decide(fixture, drivers, baseline);
+    let (verdict, fired_fingerprints) = decide(fixture, runners, baseline);
     CaseResult {
         fixture: fixture.path.clone(),
         anchors: fixture.anchors.clone(),
@@ -63,13 +64,13 @@ pub fn run_case(fixture: &Fixture, drivers: &DriverSet, baseline: &BaselineFile)
         driver: fixture.driver,
         verdict,
         cost_ms: u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX),
-        observed,
+        fired_fingerprints,
     }
 }
 
 fn decide(
     fixture: &Fixture,
-    drivers: &DriverSet,
+    runners: &RunnerSet,
     baseline: &BaselineFile,
 ) -> (Verdict, Option<Vec<String>>) {
     if let Some(d) = &fixture.deferred {
@@ -78,11 +79,15 @@ fn decide(
             None,
         );
     }
-    let runner = match drivers.lookup(fixture.tier, fixture.driver) {
+    let runner = match runners.lookup(fixture.tier, fixture.driver) {
         Ok(runner) => runner,
         Err(reason) => return (Verdict::Unprovable(reason.to_string()), None),
     };
-    match judge(fixture, &runner.observe(fixture)) {
+    let observation = match runner.observe(fixture) {
+        Ok(observation) => observation,
+        Err(reason) => return (Verdict::Unprovable(reason), None),
+    };
+    match judge(fixture, &observation) {
         Verdict::Fail(mismatches) => {
             let fingerprints: Vec<String> =
                 mismatches.iter().map(|m| m.fingerprint(fixture)).collect();
@@ -115,7 +120,7 @@ fn decide(
 /// Load the corpus and run every fixture, or return its harness errors.
 pub fn run_corpus(
     layout: &Layout,
-    drivers: &DriverSet,
+    runners: &RunnerSet,
     baseline: &BaselineFile,
 ) -> Result<Vec<CaseResult>, Vec<HarnessError>> {
     let corpus = load_corpus(layout);
@@ -125,7 +130,7 @@ pub fn run_corpus(
     Ok(corpus
         .fixtures
         .iter()
-        .map(|f| run_case(f, drivers, baseline))
+        .map(|f| run_case(f, runners, baseline))
         .collect())
 }
 
@@ -135,9 +140,9 @@ pub(crate) mod tests {
     use crate::anchors::AnchorIndex;
     use crate::baseline::BaselineFile;
     use crate::error::HarnessError;
-    use crate::fixture::{Driver as DriverKind, Fixture, Phase, Tier};
+    use crate::fixture::{Driver, Fixture, Phase, Tier};
     use crate::layout::{FIXTURES_DIR, Layout};
-    use crate::observe::{Driver, DriverSet, Observation, ObservedDiagnostic};
+    use crate::observe::{Observation, ObservedDiagnostic, Runner, RunnerSet};
     use crate::verdict::{Verdict, VerdictKind};
     use reify_core::{DiagnosticCode, Severity};
     use std::cell::Cell;
@@ -151,10 +156,22 @@ pub(crate) mod tests {
         pub(crate) calls: Rc<Cell<usize>>,
     }
 
-    impl Driver for Canned {
-        fn observe(&self, fixture: &Fixture) -> Observation {
+    impl Runner for Canned {
+        fn observe(&self, fixture: &Fixture) -> Result<Observation, String> {
             self.calls.set(self.calls.get() + 1);
-            self.by_path.get(&fixture.path).cloned().unwrap_or_default()
+            Ok(self.by_path.get(&fixture.path).cloned().unwrap_or_default())
+        }
+    }
+
+    /// A test-double runner that can never observe: every fixture is an
+    /// infrastructure failure with `reason`.
+    struct Broken {
+        reason: &'static str,
+    }
+
+    impl Runner for Broken {
+        fn observe(&self, _: &Fixture) -> Result<Observation, String> {
+            Err(self.reason.to_string())
         }
     }
 
@@ -186,12 +203,12 @@ pub(crate) mod tests {
         Fixture::from_source(&path(name), &text, &index).expect("valid test fixture")
     }
 
-    fn drivers(by_path: BTreeMap<String, Observation>) -> (DriverSet, Rc<Cell<usize>>) {
+    fn runners(by_path: BTreeMap<String, Observation>) -> (RunnerSet, Rc<Cell<usize>>) {
         let calls = Rc::new(Cell::new(0));
-        let mut set = DriverSet::in_tree();
+        let mut set = RunnerSet::in_tree();
         set.register(
             Tier::Fast,
-            DriverKind::Check,
+            Driver::Check,
             Box::new(Canned {
                 by_path,
                 calls: calls.clone(),
@@ -211,7 +228,7 @@ pub(crate) mod tests {
     #[test]
     fn a_deferred_fixture_is_waived_without_running() {
         let f = fixture("deferred", "//@ deferred: #6909 value driver pending");
-        let (set, calls) = drivers(BTreeMap::new());
+        let (set, calls) = runners(BTreeMap::new());
         let r = run_case(&f, &set, &BaselineFile::default());
         assert!(
             matches!(&r.verdict, Verdict::Waived(why) if why.contains("#6909")),
@@ -219,27 +236,41 @@ pub(crate) mod tests {
             r.verdict
         );
         assert_eq!(calls.get(), 0, "a waived fixture's driver is never called");
-        assert!(r.observed.is_none());
+        assert!(r.fired_fingerprints.is_none());
     }
 
     #[test]
-    fn an_unregistered_tier_is_unprovable_with_the_drivers_reason() {
+    fn an_unregistered_tier_is_unprovable_with_the_runner_sets_reason() {
         let f = fixture("plain", "");
-        let set = DriverSet::in_tree();
+        let set = RunnerSet::in_tree();
         let reason = set
-            .lookup(Tier::Fast, DriverKind::Check)
+            .lookup(Tier::Fast, Driver::Check)
             .err()
             .expect("nothing registered at C1");
         let r = run_case(&f, &set, &BaselineFile::default());
         assert_eq!(r.verdict, Verdict::Unprovable(reason.to_string()));
-        assert!(r.observed.is_none());
+        assert!(r.fired_fingerprints.is_none());
+    }
+
+    #[test]
+    fn a_runner_that_cannot_observe_is_unprovable_with_its_reason_never_pass() {
+        // Accept mode: an empty observation would judge PASS, so the failure
+        // channel is what keeps an infrastructure failure from passing.
+        let f = fixture("plain", "");
+        let reason = "stdlib not found under the test prelude";
+        let mut set = RunnerSet::in_tree();
+        set.register(Tier::Fast, Driver::Check, Box::new(Broken { reason }));
+        let r = run_case(&f, &set, &BaselineFile::default());
+        assert_eq!(r.verdict, Verdict::Unprovable(reason.to_string()));
+        assert_eq!(r.detail(), reason);
+        assert!(r.fired_fingerprints.is_none());
     }
 
     #[test]
     fn pass_and_fail_come_from_the_judge() {
         let ok = fixture("ok", "");
         let bad = fixture("bad", "");
-        let (set, calls) = drivers(BTreeMap::from([(
+        let (set, calls) = runners(BTreeMap::from([(
             bad.path.clone(),
             error_obs(DiagnosticCode::FallbackType, 6),
         )]));
@@ -249,7 +280,7 @@ pub(crate) mod tests {
         assert_eq!(r.verdict.kind(), VerdictKind::Fail);
         assert_eq!(calls.get(), 2);
         assert_eq!(
-            r.observed,
+            r.fired_fingerprints,
             Some(vec![format!(
                 "{}@unexpected-diagnostic:ERROR:E_FALLBACK_TYPE:check",
                 bad.path
@@ -260,7 +291,7 @@ pub(crate) mod tests {
     #[test]
     fn a_fully_baselined_fail_is_baselined_naming_the_owner() {
         let f = fixture("bad", "");
-        let (set, _) = drivers(BTreeMap::from([(
+        let (set, _) = runners(BTreeMap::from([(
             f.path.clone(),
             error_obs(DiagnosticCode::FallbackType, 6),
         )]));
@@ -272,7 +303,7 @@ pub(crate) mod tests {
         let r = run_case(&f, &set, &base);
         assert_eq!(r.verdict, Verdict::Baselined(vec![6908]));
         assert!(r.detail().contains("#6908"), "{}", r.detail());
-        assert_eq!(r.observed, Some(vec![fp]));
+        assert_eq!(r.fired_fingerprints, Some(vec![fp]));
     }
 
     #[test]
@@ -281,7 +312,7 @@ pub(crate) mod tests {
         let mut obs = error_obs(DiagnosticCode::FallbackType, 6);
         obs.diagnostics
             .extend(error_obs(DiagnosticCode::Shadowing, 6).diagnostics);
-        let (set, _) = drivers(BTreeMap::from([(f.path.clone(), obs)]));
+        let (set, _) = runners(BTreeMap::from([(f.path.clone(), obs)]));
         let fp = format!(
             "{}@unexpected-diagnostic:ERROR:E_FALLBACK_TYPE:check",
             f.path
@@ -315,7 +346,7 @@ pub(crate) mod tests {
             &index,
         )
         .unwrap();
-        let (set, _) = drivers(BTreeMap::new());
+        let (set, _) = runners(BTreeMap::new());
         let r = run_case(&f, &set, &BaselineFile::default());
         let doc = crate::results::results_doc(&[r]);
         assert_eq!(doc.rows.len(), 2);
@@ -347,7 +378,7 @@ pub(crate) mod tests {
         );
         let errs = run_corpus(
             &Layout::for_repo(dir.path()),
-            &DriverSet::in_tree(),
+            &RunnerSet::in_tree(),
             &BaselineFile::default(),
         )
         .expect_err("harness errors");
@@ -362,7 +393,7 @@ pub(crate) mod tests {
         );
         let rows = run_corpus(
             &Layout::for_repo(dir.path()),
-            &DriverSet::in_tree(),
+            &RunnerSet::in_tree(),
             &BaselineFile::default(),
         )
         .expect("clean corpus");

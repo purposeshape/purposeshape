@@ -97,7 +97,7 @@ fn results_dir_from(repo_root: &Path, cargo_target_dir: Option<String>) -> PathB
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fixture::{Driver as DriverKind, Tier};
+    use crate::fixture::{Driver, Tier};
     use crate::run::CaseResult;
     use crate::verdict::{Verdict, VerdictKind};
 
@@ -106,10 +106,10 @@ mod tests {
             fixture: "crates/reify-spec-conformance/fixtures/9.2/a.ri".into(),
             anchors: vec!["sc-f3d1cd".into()],
             tier: Tier::Fast,
-            driver: DriverKind::Check,
+            driver: Driver::Check,
             verdict,
             cost_ms: 3,
-            observed: None,
+            fired_fingerprints: None,
         }
     }
 

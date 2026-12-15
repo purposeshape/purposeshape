@@ -21,7 +21,7 @@ use crate::anchors::{AnchorIndex, AnchorStatus};
 use crate::baseline::BaselineFile;
 use crate::error::HarnessError;
 use crate::layout::{BASELINE_PATH, Layout};
-use crate::observe::DriverSet;
+use crate::observe::RunnerSet;
 use crate::run::{CaseResult, run_corpus};
 use crate::seeding::{SeedSource, SeedState, lane_d_violations, seed_state};
 use crate::verdict::Verdict;
@@ -163,7 +163,7 @@ impl GateReport {
 }
 
 /// Run the corpus once and evaluate every lane.
-pub fn check(layout: &Layout, drivers: &DriverSet) -> Result<GateReport, Vec<HarnessError>> {
+pub fn check(layout: &Layout, runners: &RunnerSet) -> Result<GateReport, Vec<HarnessError>> {
     let text = std::fs::read_to_string(layout.baseline_path()).map_err(|e| {
         vec![HarnessError::Io {
             path: BASELINE_PATH.to_string(),
@@ -171,7 +171,7 @@ pub fn check(layout: &Layout, drivers: &DriverSet) -> Result<GateReport, Vec<Har
         }]
     })?;
     let baseline = BaselineFile::parse(&text)?;
-    let cases = run_corpus(layout, drivers, &baseline)?;
+    let cases = run_corpus(layout, runners, &baseline)?;
     let index = AnchorIndex::load(layout.root())?;
     let seed = seed_state(layout.root(), BASELINE_PATH).map_err(|e| vec![e])?;
     let mut violations = Vec::new();
@@ -216,7 +216,7 @@ pub fn check(layout: &Layout, drivers: &DriverSet) -> Result<GateReport, Vec<Har
                 why: format!("anchor {} is not among {fixture}'s `anchors:`", row.anchor),
             });
         }
-        if let Some(fired) = &case.observed
+        if let Some(fired) = &case.fired_fingerprints
             && !fired.contains(&row.fingerprint)
         {
             violations.push(Violation {
@@ -248,9 +248,9 @@ pub fn check(layout: &Layout, drivers: &DriverSet) -> Result<GateReport, Vec<Har
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fixture::{Driver as DriverKind, Tier};
+    use crate::fixture::{Driver, Tier};
     use crate::layout::{BASELINE_PATH, FIXTURES_DIR, Layout};
-    use crate::observe::{DriverSet, Observation};
+    use crate::observe::{Observation, RunnerSet};
     use crate::run::tests::{Canned, error_obs};
     use reify_core::DiagnosticCode;
     use std::cell::Cell;
@@ -309,15 +309,15 @@ mod tests {
         dir
     }
 
-    fn drivers(failing: &[&str]) -> DriverSet {
+    fn runners(failing: &[&str]) -> RunnerSet {
         let by_path: BTreeMap<String, Observation> = failing
             .iter()
             .map(|n| (fx(n), error_obs(DiagnosticCode::FallbackType, 5)))
             .collect();
-        let mut set = DriverSet::in_tree();
+        let mut set = RunnerSet::in_tree();
         set.register(
             Tier::Fast,
-            DriverKind::Check,
+            Driver::Check,
             Box::new(Canned {
                 by_path,
                 calls: Rc::new(Cell::new(0)),
@@ -339,7 +339,7 @@ mod tests {
 
     fn report(rows: &[String], failing: &[&str]) -> GateReport {
         let dir = mini_repo(rows);
-        check(&Layout::for_repo(dir.path()), &drivers(failing)).expect("gate runs")
+        check(&Layout::for_repo(dir.path()), &runners(failing)).expect("gate runs")
     }
 
     fn lanes(r: &GateReport) -> Vec<(Lane, String)> {
@@ -434,7 +434,7 @@ mod tests {
             &format!("# h\nSEEDING_MARKER\n{r_a}\n{r_c}\n"),
             "unmarked addition",
         );
-        let r = check(&Layout::for_repo(root), &drivers(&[])).unwrap();
+        let r = check(&Layout::for_repo(root), &runners(&[])).unwrap();
         assert_eq!(lanes(&r), vec![(Lane::D, r_c)]);
         assert!(r.render().contains("lane (d): ARMED"), "{}", r.render());
     }
@@ -443,6 +443,6 @@ mod tests {
     fn a_malformed_baseline_is_a_harness_error() {
         let dir = mini_repo(&[]);
         write(dir.path(), BASELINE_PATH, "not a row\n");
-        assert!(check(&Layout::for_repo(dir.path()), &DriverSet::in_tree()).is_err());
+        assert!(check(&Layout::for_repo(dir.path()), &RunnerSet::in_tree()).is_err());
     }
 }
