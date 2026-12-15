@@ -144,6 +144,79 @@ fn a_pending_answer_carries_the_last_final_result_of_its_path() {
     core.end(second);
 }
 
+/// Everything `core` has counted, as its debug form shows it: equal
+/// before and after a call that moves no counter.
+fn every_counter(core: &Core) -> String {
+    format!("{:?}", core.counters())
+}
+
+/// The host asks the core for the last final result a path had (as Leo
+/// ruled choice 8, esc-10574-4, "A host call (Recommended)"; contract 9's
+/// "the last result this path had, if any, for display", which
+/// `Answer::Pending` also carries). S1 answers f, slow over "n" = 420,
+/// final; on S2, with n = 300, while f's run is held after its emit, the
+/// last final is S1's, never the partial; after it, S2's. A path never
+/// answered, one the core never met, and one answered only under a solve's
+/// trial give none. The call moves no counter and tells no event. Its
+/// pointer is weak: once nothing holds S1's and S2's results and the store
+/// is trimmed, it gives none.
+#[test]
+fn the_last_final_result_of_a_path_is_given_to_a_host_that_asks() {
+    let (f, apart) = (of_r("f"), of_r("apart"));
+    let last_int = |core: &Core, path: &Path| {
+        let last = core.last_final(path);
+        last.map(|outcome| outcome.downcast::<i64>())
+    };
+    let (mut core, keeper) = toy::gated(builder(), &Watch::default());
+    let s1 = core.snapshot(model(420));
+    let first = core.evaluate(&s1, toy::demand([&f]), Budget::unlimited());
+    assert_eq!(last_int(&core, &f), None, "never answered yet");
+    assert_eq!(core.turn(), Turn::SectionsRunning(1));
+    keeper.let_one_through();
+    core.run();
+    core.end(first);
+    core.take_events();
+    assert_eq!(last_int(&core, &f), Some(Outcome::of(420)));
+
+    let s2 = toy::edited(&s1, [toy::named("n", 300_i64)]);
+    let second = core.evaluate(&s2, toy::demand([&f]), Budget::unlimited());
+    assert_eq!(core.turn(), Turn::SectionsRunning(1), "f's last step on S2");
+    let shown = shown_i64(&core.take_events(), &second);
+    assert_eq!(shown, vec![(f.clone(), Outcome::of(slow::estimate(300)))]);
+    let (counted, events) = (every_counter(&core), core.take_events().len());
+    assert_eq!(
+        last_int(&core, &f),
+        Some(Outcome::of(420)),
+        "S1's final, never the partial"
+    );
+    assert_eq!(last_int(&core, &apart), None, "never answered");
+    assert_eq!(last_int(&core, &toy::at("Z")), None, "never met");
+    assert_eq!(every_counter(&core), counted, "the call moves no counter");
+    assert_eq!(core.take_events().len(), events, "and tells no event");
+    keeper.let_one_through();
+    core.run();
+    core.end(second);
+    core.take_events();
+    assert_eq!(last_int(&core, &f), Some(Outcome::of(300)));
+
+    drop((s1, s2));
+    core.trim();
+    assert!(core.counters().results_trimmed() > 0);
+    assert_eq!(last_int(&core, &f), None, "its result is gone");
+
+    let mut solving = toy::ungated(slow::with_slow(toy::with_solve()), &Watch::default());
+    let snapshot = solving.snapshot(solve_over_slow());
+    let solved = of_r("s");
+    let request = solving.evaluate(&snapshot, toy::demand([&solved]), Budget::unlimited());
+    solving.run();
+    solving.end(request);
+    assert_eq!(
+        last_int(&solving, &of_r("f")),
+        None,
+        "f is answered only under s's trials"
+    );
+}
+
 #[test]
 fn a_transient_failure_does_not_survive_into_a_later_snapshot() {
     let (mut core, faults) = toy::ungated_with_faults(builder(), &Watch::default());
