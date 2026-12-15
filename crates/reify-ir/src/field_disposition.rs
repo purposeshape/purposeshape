@@ -312,6 +312,20 @@ mod tests {
     }
 
     #[test]
+    fn one_error_carries_both_a_partition_offence_and_a_malformed_reason() {
+        #[rustfmt::skip]
+        const BRACED: FieldDispositionDeclaration = FieldDispositionDeclaration {
+            degraded: &[
+                DegradedField { field: "b", reason: "no {b} on this path", upgrade: None },
+            ],
+            ..DECL
+        };
+        let err = BRACED.check_partition(&["a", "b", "c", "d"]).unwrap_err();
+        assert_eq!(err.missing, vec!["d".to_string()]);
+        assert_eq!(err.malformed_reasons, vec!["b".to_string()]);
+    }
+
+    #[test]
     fn two_producers_of_one_structure_declare_independently() {
         #[rustfmt::skip]
         const OTHER: FieldDispositionDeclaration = FieldDispositionDeclaration {
