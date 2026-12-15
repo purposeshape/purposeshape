@@ -678,6 +678,219 @@ mod tests {
             &HashSet::new(),
         ));
     }
+
+    // ── PURE verdicts: rejection, element cap, emission (β #8731) ────────
+    //
+    // The let classifier (`crate::let_kind`) must decide a list let's fate
+    // without emitting anything, so the "why it is rejected" answer is a typed
+    // value here and the diagnostic is emitted later, from that value.
+
+    fn rejection_with(src: &str, functions: &[CompiledFunction]) -> Option<GeometryListRejection> {
+        geometry_list_rejection(&let_init(src), functions, &HashSet::new(), &HashSet::new())
+    }
+
+    fn rejection(src: &str) -> Option<GeometryListRejection> {
+        rejection_with(src, &[])
+    }
+
+    /// The `n`th argument of the top-level call in `src`'s initializer.
+    fn call_arg(src: &str, n: usize) -> reify_ast::Expr {
+        let expr = let_init(src);
+        let reify_ast::ExprKind::FunctionCall { args, .. } = &expr.kind else {
+            panic!("`{src}` should parse as a call, got {expr:?}");
+        };
+        args[n].clone()
+    }
+
+    /// A user fn shadowing a builtin name; only its `name` matters here.
+    fn user_fn(name: &str) -> CompiledFunction {
+        CompiledFunction {
+            name: name.to_string(),
+            doc: None,
+            is_pub: false,
+            param_defaults: Vec::new(),
+            params: Vec::new(),
+            return_type: Type::dimensionless_scalar(),
+            body: reify_ir::CompiledFnBody {
+                let_bindings: Vec::new(),
+                result_expr: reify_ir::CompiledExpr::literal(
+                    reify_ir::Value::Real(0.0),
+                    Type::dimensionless_scalar(),
+                ),
+            },
+            content_hash: reify_core::ContentHash::of_str(name),
+            annotations: Vec::new(),
+            optimized_target: None,
+            type_params: Vec::new(),
+        }
+    }
+
+    /// A geometry `generate` whose count is not a literal is rejected, and the
+    /// verdict carries the span of the count the user must change.
+    #[test]
+    fn non_literal_geometry_generate_count_is_a_typed_rejection() {
+        let src = "generate(n, |i| box(1mm, 1mm, 1mm))";
+        assert_eq!(
+            rejection(src),
+            Some(GeometryListRejection::NonLiteralCount {
+                count_span: call_arg(src, 0).span,
+            }),
+        );
+    }
+
+    /// A list literal mixing geometry and non-geometry is rejected, and the
+    /// verdict carries the span of the FIRST non-geometry element.
+    #[test]
+    fn mixed_list_literal_is_a_typed_rejection_at_the_first_offender() {
+        let src = "[box(1mm, 1mm, 1mm), 3]";
+        let reify_ast::ExprKind::ListLiteral(elements) = &let_init(src).kind else {
+            panic!("`{src}` should parse as a list literal");
+        };
+        assert_eq!(
+            rejection(src),
+            Some(GeometryListRejection::MixedElements {
+                offender_span: elements[1].span,
+            }),
+        );
+    }
+
+    /// Everything that is not plainly geometry-in-a-collection is no business
+    /// of the rejection verdict.
+    #[test]
+    fn non_geometry_and_accepted_lists_are_not_rejections() {
+        for src in [
+            "generate(n, |i| i)",
+            "[box(1mm, 1mm, 1mm), cylinder(5mm, 20mm)]",
+            "[]",
+            "[1, 2]",
+        ] {
+            assert_eq!(rejection(src), None, "`{src}` must not be a rejection");
+        }
+    }
+
+    /// A user-defined `fn generate(...)` shadows the builtin, exactly as it
+    /// does for `classify_geometry_list_let`.
+    #[test]
+    fn user_fn_named_generate_is_not_a_rejection() {
+        let functions = vec![user_fn("generate")];
+        assert_eq!(
+            rejection_with("generate(n, |i| box(1mm, 1mm, 1mm))", &functions),
+            None,
+        );
+    }
+
+    /// The cap is inclusive: exactly `GEOMETRY_LIST_MAX_ELEMENTS` elements is
+    /// within it, for both shapes, and the shape comes back unchanged.
+    #[test]
+    fn shapes_exactly_at_the_cap_are_within_it() {
+        let n = GEOMETRY_LIST_MAX_ELEMENTS;
+        for shape in [
+            GeometryListShape::ListLiteral { elements: n },
+            GeometryListShape::Generate {
+                count: n,
+                param: "i".to_string(),
+            },
+        ] {
+            assert_eq!(shape.clone().within_element_cap(), Ok(shape));
+        }
+    }
+
+    /// One over the cap is an `OverCap` verdict naming the shape's subject and
+    /// its count, for both shapes.
+    #[test]
+    fn shapes_over_the_cap_are_over_cap_rejections() {
+        let n = GEOMETRY_LIST_MAX_ELEMENTS + 1;
+        for shape in [
+            GeometryListShape::ListLiteral { elements: n },
+            GeometryListShape::Generate {
+                count: n,
+                param: "i".to_string(),
+            },
+        ] {
+            assert_eq!(
+                shape.clone().within_element_cap(),
+                Err(GeometryListRejection::OverCap {
+                    subject: shape.subject(),
+                    count: n,
+                }),
+            );
+        }
+    }
+
+    /// Emit `rejection`'s diagnostic against `let_span` and return the one
+    /// diagnostic it must push.
+    fn emitted(rejection: &GeometryListRejection, let_span: reify_core::SourceSpan) -> Diagnostic {
+        let mut diagnostics = Vec::new();
+        rejection.push_diagnostic(let_span, &mut diagnostics);
+        assert_eq!(diagnostics.len(), 1, "exactly one diagnostic: {diagnostics:?}");
+        diagnostics.pop().unwrap()
+    }
+
+    /// `d` carries exactly one label, at `span`, saying `message`.
+    fn assert_one_label(d: &Diagnostic, span: reify_core::SourceSpan, message: &str) {
+        let [label] = d.labels.as_slice() else {
+            panic!("exactly one label expected: {:?}", d.labels);
+        };
+        assert_eq!(label.span, span, "label span");
+        assert_eq!(label.message, message, "label text");
+    }
+
+    #[test]
+    fn over_cap_rejection_emits_the_cap_error_at_the_let() {
+        let let_span = reify_core::SourceSpan::new(3, 40);
+        let d = emitted(
+            &GeometryListRejection::OverCap {
+                subject: "generate() with a geometry-producing lambda",
+                count: 300,
+            },
+            let_span,
+        );
+        assert_eq!(d.severity, reify_core::Severity::Error);
+        assert_eq!(d.code, Some(DiagnosticCode::GeometryListTooManyElements));
+        assert_eq!(
+            d.message,
+            "generate() with a geometry-producing lambda is limited to 256 geometry \
+             elements, but this one has 300",
+        );
+        assert_one_label(&d, let_span, "each element becomes its own realization; reduce it to at most 256 elements");
+    }
+
+    #[test]
+    fn non_literal_count_rejection_emits_at_the_count() {
+        let let_span = reify_core::SourceSpan::new(3, 40);
+        let count_span = reify_core::SourceSpan::new(12, 13);
+        let d = emitted(
+            &GeometryListRejection::NonLiteralCount { count_span },
+            let_span,
+        );
+        assert_eq!(d.severity, reify_core::Severity::Error);
+        assert_eq!(d.code, Some(DiagnosticCode::GeometryListNonLiteralCount));
+        assert_eq!(
+            d.message,
+            "generate() with a geometry-producing lambda requires a literal \
+             non-negative Int count",
+        );
+        assert_one_label(&d, count_span, "this count is not a literal non-negative Int, so the geometry \
+                 elements cannot be laid out at compile time");
+    }
+
+    #[test]
+    fn mixed_elements_rejection_emits_at_the_offender() {
+        let let_span = reify_core::SourceSpan::new(3, 40);
+        let offender_span = reify_core::SourceSpan::new(30, 31);
+        let d = emitted(
+            &GeometryListRejection::MixedElements { offender_span },
+            let_span,
+        );
+        assert_eq!(d.severity, reify_core::Severity::Error);
+        assert_eq!(d.code, Some(DiagnosticCode::GeometryListMixedElements));
+        assert_eq!(
+            d.message,
+            "list literal mixes geometry and non-geometry elements; a geometry \
+             list must contain only geometry expressions",
+        );
+        assert_one_label(&d, offender_span, "this element is not a geometry expression");
+    }
 }
 
 #[cfg(test)]
@@ -687,19 +900,40 @@ mod expand_tests {
     use reify_core::Severity;
     use std::collections::HashSet;
 
-    /// Classify + expand `src`, returning `(elements, diagnostics)`.
+    /// Classify `src` as a geometry-list let, returning its initializer and
+    /// shape.
     ///
     /// `known` seeds `known_geometry_lets` so a list literal of bare idents
     /// (`[a, b]`) classifies without needing real constructor calls.
-    fn expand(src: &str, known: &[&str]) -> (Option<Vec<reify_ast::Expr>>, Vec<Diagnostic>) {
+    fn classify_known(src: &str, known: &[&str]) -> (reify_ast::Expr, GeometryListShape) {
         let expr = let_init(src);
         let functions: Vec<CompiledFunction> = Vec::new();
         let known_geometry_lets: HashSet<&str> = known.iter().copied().collect();
         let shape =
             classify_geometry_list_let(&expr, &functions, &known_geometry_lets, &HashSet::new())
                 .unwrap_or_else(|| panic!("`{src}` should classify as a geometry-list let"));
+        (expr, shape)
+    }
+
+    /// Classify + expand `src` (which must be within the element cap).
+    fn expand(src: &str, known: &[&str]) -> Option<Vec<reify_ast::Expr>> {
+        let (expr, shape) = classify_known(src, known);
+        expand_geometry_list_elements(&expr, &shape)
+    }
+
+    /// Classify `src`, then take the declaring let's path through the cap:
+    /// within it, expand; over it, emit the rejection's diagnostic at the
+    /// initializer's span. Returns `(elements, diagnostics)`.
+    fn capped(src: &str) -> (Option<Vec<reify_ast::Expr>>, Vec<Diagnostic>) {
+        let (expr, shape) = classify_known(src, &[]);
         let mut diagnostics = Vec::new();
-        let out = expand_geometry_list_elements(&expr, &shape, expr.span, &mut diagnostics);
+        let out = match shape.within_element_cap() {
+            Ok(shape) => expand_geometry_list_elements(&expr, &shape),
+            Err(rejection) => {
+                rejection.push_diagnostic(expr.span, &mut diagnostics);
+                None
+            }
+        };
         (out, diagnostics)
     }
 
@@ -727,12 +961,11 @@ mod expand_tests {
     /// constructor's scalar arguments, which is the whole motivating idiom.
     #[test]
     fn generate_substitutes_index_at_every_use_site() {
-        let (elements, diags) = expand(
+        let elements = expand(
             "generate(3, |i| translate(cylinder(5mm, 20mm), i * 10mm, 0mm, 0mm))",
             &[],
         );
         let elements = elements.expect("expansion must succeed");
-        assert!(diags.is_empty(), "unexpected diagnostics: {diags:?}");
         assert_eq!(elements.len(), 3, "one element per index");
 
         for (k, element) in elements.iter().enumerate() {
@@ -785,7 +1018,7 @@ mod expand_tests {
         let use_site = first_arg_left(body);
         assert!(matches!(&use_site.kind, reify_ast::ExprKind::Ident(n) if n == "i"));
 
-        let (elements, _) = expand(src, &[]);
+        let elements = expand(src, &[]);
         for (k, element) in elements.expect("expansion must succeed").iter().enumerate() {
             let literal = first_arg_left(element);
             assert!(
@@ -802,7 +1035,7 @@ mod expand_tests {
     /// Idents that are NOT the index param survive expansion untouched.
     #[test]
     fn generate_leaves_other_idents_untouched() {
-        let (elements, _) = expand("generate(2, |i| cylinder(r, i * 1mm))", &[]);
+        let elements = expand("generate(2, |i| cylinder(r, i * 1mm))", &[]);
         let elements = elements.expect("expansion must succeed");
         for (k, element) in elements.iter().enumerate() {
             assert_eq!(ident_uses(element, "i"), 0, "element {k}: index not folded");
@@ -817,18 +1050,16 @@ mod expand_tests {
     /// A zero count is an empty list, not an error.
     #[test]
     fn generate_with_zero_count_expands_to_nothing() {
-        let (elements, diags) = expand("generate(0, |i| cylinder(5mm, 20mm))", &[]);
+        let elements = expand("generate(0, |i| cylinder(5mm, 20mm))", &[]);
         assert_eq!(elements.expect("expansion must succeed").len(), 0);
-        assert!(diags.is_empty(), "empty list must be silent: {diags:?}");
     }
 
     /// A list literal expands to its own elements, cloned in source order.
     #[test]
     fn list_literal_expands_to_its_elements_verbatim() {
         let src = "[a, b]";
-        let (elements, diags) = expand(src, &["a", "b"]);
+        let elements = expand(src, &["a", "b"]);
         let elements = elements.expect("expansion must succeed");
-        assert!(diags.is_empty(), "unexpected diagnostics: {diags:?}");
         let reify_ast::ExprKind::ListLiteral(original) = &let_init(src).kind else {
             panic!("`{src}` should parse as a list literal");
         };
@@ -839,7 +1070,7 @@ mod expand_tests {
     /// is a different binding and must survive expansion unsubstituted.
     #[test]
     fn nested_lambda_rebinding_the_param_shadows_substitution() {
-        let (elements, _) = expand(
+        let elements = expand(
             "generate(2, |i| translate(cylinder(5mm, 20mm), \
              flat_map([1], |i| [i * 1mm]).count * 1mm, 0mm, 0mm))",
             &[],
@@ -861,7 +1092,7 @@ mod expand_tests {
     #[test]
     fn count_above_the_cap_is_rejected_with_one_labelled_error() {
         let n = GEOMETRY_LIST_MAX_ELEMENTS + 1;
-        let (elements, diags) = expand(&format!("generate({n}, |i| cylinder(5mm, 20mm))"), &[]);
+        let (elements, diags) = capped(&format!("generate({n}, |i| cylinder(5mm, 20mm))"));
         assert!(elements.is_none(), "over-cap expansion must not succeed");
         assert_eq!(diags.len(), 1, "exactly one diagnostic: {diags:?}");
         let d = &diags[0];
@@ -890,7 +1121,7 @@ mod expand_tests {
     fn list_literal_above_the_cap_is_rejected_with_one_labelled_error() {
         let n = GEOMETRY_LIST_MAX_ELEMENTS + 1;
         let src = format!("[{}]", vec!["cylinder(5mm, 20mm)"; n].join(", "));
-        let (elements, diags) = expand(&src, &[]);
+        let (elements, diags) = capped(&src);
         assert!(
             elements.is_none(),
             "an over-cap list literal must not expand"
@@ -918,7 +1149,7 @@ mod expand_tests {
     fn list_literal_exactly_at_the_cap_is_accepted() {
         let n = GEOMETRY_LIST_MAX_ELEMENTS;
         let src = format!("[{}]", vec!["cylinder(5mm, 20mm)"; n].join(", "));
-        let (elements, diags) = expand(&src, &[]);
+        let (elements, diags) = capped(&src);
         assert_eq!(
             elements.map(|e| e.len()),
             Some(n),
@@ -930,7 +1161,7 @@ mod expand_tests {
     #[test]
     fn count_exactly_at_the_cap_is_accepted() {
         let n = GEOMETRY_LIST_MAX_ELEMENTS;
-        let (elements, diags) = expand(&format!("generate({n}, |i| cylinder(5mm, 20mm))"), &[]);
+        let (elements, diags) = capped(&format!("generate({n}, |i| cylinder(5mm, 20mm))"));
         assert_eq!(elements.expect("at-cap expansion must succeed").len(), n);
         assert!(diags.is_empty(), "unexpected diagnostics: {diags:?}");
     }
@@ -949,7 +1180,7 @@ mod expand_tests {
     /// the matched payload, silently and with no diagnostic.
     #[test]
     fn match_arm_rebinding_the_param_shadows_substitution() {
-        let (elements, _) = expand(
+        let elements = expand(
             "generate(2, |i| match kind { Circle { radius: i } => cylinder(i, 20mm), \
              _ => box(1mm, 1mm, 1mm) })",
             &[],
@@ -968,7 +1199,7 @@ mod expand_tests {
     /// first — here `i` is the second `(field, binder)` pair.
     #[test]
     fn match_arm_rebinding_in_a_later_binder_also_shadows() {
-        let (elements, _) = expand(
+        let elements = expand(
             "generate(2, |i| match kind { Rect { width: w, height: i } => cylinder(i, 20mm), \
              _ => box(1mm, 1mm, 1mm) })",
             &[],
@@ -988,7 +1219,7 @@ mod expand_tests {
     /// "skip every match arm" fix from passing the two tests above.
     #[test]
     fn match_arm_without_binders_still_substitutes() {
-        let (elements, _) = expand(
+        let elements = expand(
             "generate(2, |i| match kind { Circle => cylinder(i * 1mm, 20mm), \
              _ => box(1mm, 1mm, 1mm) })",
             &[],
@@ -1013,7 +1244,7 @@ mod expand_tests {
     /// when an arm rebinds the param — the shadow is arm-scoped.
     #[test]
     fn match_discriminant_substitutes_even_when_an_arm_rebinds() {
-        let (elements, _) = expand(
+        let elements = expand(
             "generate(2, |i| match enum_of(i) { Circle { radius: i } => cylinder(i, 20mm), \
              _ => box(1mm, 1mm, 1mm) })",
             &[],
