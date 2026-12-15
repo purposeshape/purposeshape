@@ -9,84 +9,21 @@
 
 use std::collections::BTreeMap;
 
-use reify_eval_core::{Binding, Declaration, Input, InputKey, Kind, Step};
+use reify_eval_core::{Declaration, Input, InputKey, Kind, Step};
 
 use super::bench::{
     self, Design, Expect, Figure, Kinds, NONE, Owner, Point, at, chain, growth, inputs_each, int,
     pair, r, r_each, r_inputs, sib,
 };
+use super::branch::{arms, branch_members, deep_arms, leaving, picker_inputs, picker_members, src};
 use super::kinds::{self, Changing, Element};
-use crate::toy::{self, Call, Members};
+use crate::toy::{self, Call};
 
 use Expect::{Meets, Pinned};
 use Figure::{Grows, Is};
 
 /// What γ brings every costly count of this group to.
 const NO_SECTION: &str = "0 sections: no section starts and no body of another node starts";
-
-/// The inputs of the picker's side: d = 0, so that S1's r reads the
-/// branch, the estimate est = 3, and the arms.
-pub(super) fn picker_inputs(arms: BTreeMap<Step, Declaration>) -> Vec<(InputKey, Input)> {
-    vec![
-        toy::named("d", 0_i64),
-        toy::named("est", 3_i64),
-        toy::named("arms.members", Members(arms)),
-    ]
-}
-
-/// detailed over d, the arms, and r = picker(detailed, arms), as members
-/// of R.
-fn picker_members() -> Vec<(String, Declaration)> {
-    vec![
-        (String::from("detailed"), toy::cell(&["d"])),
-        (String::from("arms"), toy::scope("arms.members")),
-        (String::from("r"), toy::picker(sib("detailed"), sib("arms"))),
-    ]
-}
-
-/// arms/[0] `branch` and arms/[1] the estimate, beside `more`.
-fn arms(branch: Declaration, more: Vec<(Step, Declaration)>) -> BTreeMap<Step, Declaration> {
-    let mut arms = BTreeMap::from([
-        (Step::index(0), branch),
-        (Step::index(1), toy::cell(&["est"])),
-    ]);
-    arms.extend(more);
-    arms
-}
-
-/// The arms with a costly node over the input src `depth` reads below r:
-/// arms/[0] is the costly node itself at depth 1; deeper, arms/[0] is a
-/// cell over arms/via1, each via a cell over the next, and the last over
-/// arms/costly.
-pub(super) fn deep_arms(depth: u64) -> BTreeMap<Step, Declaration> {
-    assert!(depth >= 1, "the costly node lies at least one read below r");
-    let mut way_down = vec![Step::index(0)];
-    way_down.extend((1..depth - 1).map(|at| Step::named(format!("via{at}"))));
-    if depth > 1 {
-        way_down.push(Step::named("costly"));
-    }
-    let mut arms = BTreeMap::from([(Step::index(1), toy::cell(&["est"]))]);
-    for pair in way_down.windows(2) {
-        arms.insert(
-            pair[0].clone(),
-            toy::cell_over([Binding::Declarer(vec![pair[1].clone()])]),
-        );
-    }
-    let bottom = way_down.last().expect("arms/[0] at least").clone();
-    arms.insert(bottom, kinds::costly(toy::input("src")));
-    arms
-}
-
-/// The edit that turns r away from the branch, d := 1, and changes what
-/// the costly node reads, src := 19 (from 2).
-pub(super) fn leaving() -> Vec<(InputKey, Input)> {
-    vec![toy::named("d", 1_i64), toy::named("src", 19_i64)]
-}
-
-/// The costly node's source, src = 2.
-pub(super) fn src() -> (InputKey, Input) {
-    toy::named("src", 2_i64)
-}
 
 /// A design of one r over `arms` and `more_inputs`, r demanded in both
 /// snapshots, edited by `changed`.
@@ -97,7 +34,7 @@ fn left_branch(
 ) -> Design {
     let mut inputs = picker_inputs(arms);
     inputs.extend(more_inputs);
-    inputs.extend(r_inputs(picker_members()));
+    inputs.extend(r_inputs(picker_members("r")));
     Design {
         inputs,
         first: vec![vec![r("r")]],
@@ -158,10 +95,7 @@ const S2_TOUCHED: Expect = Pinned {
 /// S2xN: the branch of depth M under N pickers r_i = a_i +
 /// arms/[detailed], all demanded, at points (N, M).
 fn s2_times_n(n: u64, m: u64) -> Design {
-    let mut members = vec![
-        (String::from("detailed"), toy::cell(&["d"])),
-        (String::from("arms"), toy::scope("arms.members")),
-    ];
+    let mut members = branch_members();
     for i in 0..n {
         let picker =
             toy::picker(sib("detailed"), sib("arms")).bind("0", toy::input(&format!("a{i}")));
@@ -197,7 +131,7 @@ fn s2xn_n_demanded_readers_leave_one_deep_branch() {
 /// LEFT-CHAIN: the branch of depth M under r, and a chain t_1 … t_K over
 /// r; r and t_K demanded, at points (K, M).
 fn left_chain(k: u64, m: u64) -> Design {
-    let mut members = picker_members();
+    let mut members = picker_members("r");
     members.extend(chain("t", k, toy::cell_over([sib("r")])));
     let mut inputs = picker_inputs(deep_arms(m));
     inputs.push(src());

@@ -11,12 +11,14 @@
 //! Layout: bench.rs is the one harness every group uses (a design, how
 //! its core is built, what the edited snapshot costs, and the expectation
 //! of each count); kinds.rs holds the toy kinds only the bench uses, which
-//! the bench's own core registers; each other module holds the designs of
-//! one group of the designs file.
+//! the bench's own core registers; branch.rs holds the branch and its
+//! picker that groups B and D both build on; each other module holds the
+//! designs of one group of the designs file.
 
 mod bench;
 mod beside_a_wait;
 mod bookkeeping;
+mod branch;
 mod branch_left;
 mod costly_waits;
 mod from_review;

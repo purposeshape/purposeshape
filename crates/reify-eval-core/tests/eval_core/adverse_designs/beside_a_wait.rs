@@ -15,7 +15,7 @@ use super::bench::{
     self, Design, Expect, Figure, Growth, Kinds, Owner, Point, chain, growth, inputs_each, int, r,
     r_each, r_inputs, sib,
 };
-use super::branch_left::{deep_arms, leaving, picker_inputs, src};
+use super::branch::{deep_arms, leaving, picker_inputs, picker_members, src, src_edited};
 use super::kinds::{self, Changing};
 use crate::toy;
 
@@ -39,14 +39,15 @@ fn costly_runs(measured: &bench::Measured, runs: Growth) {
 }
 
 /// WAIT-WIDE and its forms: task #10926's model (N parts p_i over a_i, a
-/// total over them, x over xin, r over [total, x]) beside the branch of
-/// group B at depth 3 under the picker pick. `lift` cells over the input
-/// one = 0 stand below each part, which keeps every value and lifts the
-/// parts above the costly node: 2 lift them above it (WAIT-WIDE), 1 puts
-/// it above the parts and below the total, 0 above the whole model. pick,
-/// every part and r are demanded in both snapshots. With `leave`, the
-/// edit changes xin, turns pick to the estimate and changes the costly
-/// node's source; without (WAIT-WIDE-wanted), pick is left as it was.
+/// total over them, x over xin, r over [total, x]) beside the branch
+/// `branch::deep_arms` builds at depth 3, under the picker pick. `lift`
+/// cells over the input one = 0 stand below each part, which keeps every
+/// value and lifts the parts above the costly node: 2 lift them above it
+/// (WAIT-WIDE), 1 puts it above the parts and below the total, 0 above
+/// the whole model. pick, every part and r are demanded in both
+/// snapshots. With `leave`, the edit changes xin, turns pick to the
+/// estimate and changes the costly node's source; without
+/// (WAIT-WIDE-wanted), pick is left as it was.
 fn wait_wide(n: u64, lift: u64, leave: bool) -> Design {
     let mut members = match lift {
         0 => Vec::new(),
@@ -65,13 +66,8 @@ fn wait_wide(n: u64, lift: u64, leave: bool) -> Design {
         (String::from("total"), total),
         (String::from("x"), toy::cell(&["xin"])),
         (String::from("r"), toy::cell_over([sib("total"), sib("x")])),
-        (String::from("detailed"), toy::cell(&["d"])),
-        (String::from("arms"), toy::scope("arms.members")),
-        (
-            String::from("pick"),
-            toy::picker(sib("detailed"), sib("arms")),
-        ),
     ]);
+    members.extend(picker_members("pick"));
     let mut inputs = picker_inputs(deep_arms(3));
     inputs.extend([src(), toy::named("xin", 7_i64), toy::named("one", 0_i64)]);
     inputs.extend(inputs_each("a", n, int));
@@ -81,7 +77,7 @@ fn wait_wide(n: u64, lift: u64, leave: bool) -> Design {
     demand.push(r("r"));
     let mut changed = match leave {
         true => leaving(),
-        false => vec![toy::named("src", 19_i64)],
+        false => vec![src_edited()],
     };
     changed.push(toy::named("xin", 8_i64));
     Design {
@@ -194,7 +190,7 @@ fn read_all(n: u64, costly_first: bool) -> Design {
         first: vec![demand.clone()],
         changed: vec![
             toy::named("detail", false),
-            toy::named("src", 19_i64),
+            src_edited(),
             toy::named("sel", 1_i64),
         ],
         second: demand,
