@@ -33,8 +33,10 @@
 //!   registers, through the one `Registered::kind` call that adds it; a
 //!   later kind leaf adds its kind with one more
 //!   `.and_then(Registered::kind::<NewKind>)`;
-//! - `counts`: every counter of the core's `Counters`, read at one moment;
-//!   `body_runs` as `body_runs` promises;
+//! - `counts`: every counter of the core's `Counters`, read at one moment,
+//!   but the display runs of each kind (`Counters::display_runs`, σ),
+//!   which #12103 carries into `CoreCounts`; `body_runs` as `body_runs`
+//!   promises;
 //! - `stored_results`: how many results the core's store holds of each kind
 //!   `new` registers, counted by walking the store with
 //!   `Core::selected_store`, keeping none, since `Counters` has no count of
