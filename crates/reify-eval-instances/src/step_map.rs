@@ -644,7 +644,7 @@ pub(crate) fn typed(step: &Step) -> Vec<PathStep> {
 
 #[cfg(test)]
 mod tests {
-    use reify_eval_core::{Link, Space, StepKey};
+    use reify_eval_core::{Link, Space, Step, StepKey};
     use reify_eval_source::InstanceQuery;
 
     use reify_core::{
@@ -1169,6 +1169,47 @@ mod tests {
         let element_seven =
             CallChain::of_links(vec![ChainLink::Element(ElementKey::new(7))]).expect("one link");
         assert_ne!(made(&element_seven), made(&call_chain(&[7])));
+    }
+
+    /// A set's member below a forall block over the set is an element
+    /// step whose key is a chain of its one element link: the element
+    /// stands where the index would, apart from an index of the same number
+    /// and from a made or opened instance at a chain of the same link.
+    #[test]
+    fn a_set_member_is_an_element_step_holding_its_key_as_one_element_link() {
+        let key = ElementKey::new(ELEMENT_BITS);
+        let member = PathElement::SetMember(key);
+        let step = element(&member);
+        let element_space = element(&PathElement::Index(0)).space();
+        assert_eq!(step.space(), element_space);
+        assert_eq!(
+            step.key(),
+            &StepKey::Chain([Link::Element(ELEMENT_BITS)].into())
+        );
+        assert_eq!(element_of(&step), Some(member.clone()));
+
+        let number = u64::try_from(ELEMENT_BITS & u128::from(u64::MAX)).expect("the low bits");
+        assert_ne!(step, element(&PathElement::Index(number)));
+        let one_link =
+            CallChain::of_links(vec![ChainLink::Element(key)]).expect("a chain of one link");
+        for other in [made(&one_link), open_chain(&one_link)] {
+            assert_ne!(step, other, "{other:?}");
+            assert_eq!(element_of(&other), None, "{other:?}");
+        }
+        for links in [
+            vec![Link::Element(ELEMENT_BITS), Link::Element(ELEMENT_BITS)],
+            vec![Link::Site(0)],
+            vec![Link::Element(ELEMENT_BITS), Link::Site(0)],
+        ] {
+            let other = Step::chain(element_space, links.clone());
+            assert_eq!(element_of(&other), None, "{links:?}");
+        }
+
+        assert_eq!(
+            core_steps(&[PathStep::Constraint(0), PathStep::Element(member.clone())]),
+            Ok(vec![constraint(0), element(&member)])
+        );
+        assert_eq!(typed(&step), vec![PathStep::Element(member)]);
     }
 
     #[test]
