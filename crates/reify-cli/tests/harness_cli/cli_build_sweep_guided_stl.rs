@@ -2,18 +2,17 @@
 //! body to its declared STL (task 6220).
 //!
 //! The fixture sweeps a 3 mm disk 50 mm along a parallel guide, so the exact
-//! body is a 6 × 6 × 50 mm cylinder. The bounds follow from the 0.1 mm chord
-//! deviation STLOutput declares by default: each transverse extent lies in
-//! [2(r − s), 2r] = [5.8, 6.0] mm, and an inscribed polygon's volume deficit is
-//! about 4s/(3r) = 4.4 %, bounded at 5 %.
+//! body is a 6 × 6 × 50 mm cylinder. The export runs at the OCCT kernel's own
+//! export tolerance, a 0.1 mm chord deviation. That equals STLOutput's declared
+//! `resolution` default, but STLOutput does not yet thread `resolution` to the
+//! kernel, so changing that default would not move these bounds.
 
 use crate::common;
 
-use reify_test_support::stl_bytes::{binary_stl_aabb, binary_stl_enclosed_volume};
+use reify_test_support::stl_bytes::{CylinderAlongZ, assert_binary_stl_is_cylinder_along_z};
 
-const RADIUS_MM: f64 = 3.0;
-const LENGTH_MM: f64 = 50.0;
-const SAGITTA_MM: f64 = 0.1;
+/// The chord sagitta the OCCT kernel's STL export holds to, in millimetres.
+const EXPORT_CHORD_SAGITTA_MM: f64 = 0.1;
 
 #[test]
 fn build_sweep_guided_writes_the_whole_body_to_its_stl_output() {
@@ -44,31 +43,12 @@ fn build_sweep_guided_writes_the_whole_body_to_its_stl_output() {
     );
 
     let stl = std::fs::read(&out).expect("failed to read o.stl");
-    let aabb = binary_stl_aabb(&stl);
-    assert!(
-        aabb.triangles > 0,
-        "o.stl must carry the swept body, got {} bytes and 0 triangles",
-        stl.len()
-    );
-    let [x_extent, y_extent, z_extent] = aabb.extent().map(f64::from);
-    let transverse = 2.0 * (RADIUS_MM - SAGITTA_MM)..=2.0 * RADIUS_MM + 1e-3;
-    for (axis, extent) in [("x", x_extent), ("y", y_extent)] {
-        assert!(
-            transverse.contains(&extent),
-            "{axis} extent must span the 6 mm disk within the 0.1 mm sagitta \
-             ({transverse:?}), got {extent} mm"
-        );
-    }
-    assert!(
-        (z_extent - LENGTH_MM).abs() <= 1e-3,
-        "z extent must be the 50 mm path between planar caps, got {z_extent} mm"
-    );
-    let analytic = std::f64::consts::PI * RADIUS_MM * RADIUS_MM * LENGTH_MM;
-    let enclosed = binary_stl_enclosed_volume(&stl);
-    let deficit = (enclosed - analytic).abs() / analytic;
-    assert!(
-        deficit <= 0.05,
-        "o.stl must enclose the swept cylinder's {analytic} mm³ within 5 %, got \
-         {enclosed} mm³ (relative error {deficit})"
+    assert_binary_stl_is_cylinder_along_z(
+        &stl,
+        CylinderAlongZ {
+            radius_mm: 3.0,
+            length_mm: 50.0,
+        },
+        EXPORT_CHORD_SAGITTA_MM,
     );
 }
