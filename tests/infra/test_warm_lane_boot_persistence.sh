@@ -333,7 +333,9 @@ assert "F6: sed applied twice (no cp reset) still yields exactly one --img occur
 # and enabled, the gc service ExecStart carries the pinned --mount path, and
 # the installer is idempotent across two runs. Also asserts fail-closed pre-flight
 # when the new GC unit source files are absent.
-# Task 5613: the installed ExecStart runs dark-factory's relocated sweep (G9/G10/G8).
+# Task 5613: the installed ExecStart runs dark-factory's relocated sweep (G9/G10/G8);
+# a unit reverted to reify's sweep is refused, and the refusal replaces no
+# installed file (G12) nor leaves staging debris (G12, G13).
 # ──────────────────────────────────────────────────────────────────────────────
 echo ""
 echo "--- Block G: installer installs the GC timer (task 4863) ---"
@@ -484,6 +486,47 @@ assert "G12b: installer stderr names orchestrator/scripts/warm-lane/warm-lane-gc
     _ "$ERR_OUT"
 assert "G12c: no systemctl daemon-reload and no enable ran (pin fails before reload/enable)" \
     bash -c '! grep -qE "daemon-reload|enable" "$1"' _ "$CALLS_FILE"
+# G12d/G12e: the refusal is transactional. Into an empty config dir it installs
+# nothing at all, not even the units whose pins passed before the GC pin failed,
+# and it leaves no staging entry behind in the unit dir.
+assert "G12d: a refused install into an empty config dir installs no file" \
+    bash -c '[ -z "$(find "$1" -mindepth 1 ! -type d)" ]' _ "$G_XDG_RV"
+assert "G12e: a refused install leaves no hidden staging entry in the unit dir" \
+    bash -c '[ -z "$(find "$1/systemd/user" -mindepth 1 -maxdepth 1 -name ".*" 2>/dev/null)" ]' \
+    _ "$G_XDG_RV"
+
+# G12f: over a previous good install, a refused install replaces nothing: every
+# installed file (all five units, the drop-in included) stays byte-identical, so
+# no later daemon-reload or reboot can put the reverted GC unit live.
+G_XDG_RV2="$(mktemp -d /tmp/test-warm-lane-persist-g-rv2-xdg-XXXXXX)"
+_TMPDIRS+=("$G_XDG_RV2")
+_g12_snapshot() {
+    (cd "$1" && find . ! -type d -print0 | LC_ALL=C sort -z | xargs -0 -r sha256sum)
+}
+reset_calls
+run_installer "$G_XDG_RV2"
+assert "G12f: the previous good install succeeded (non-vacuity)" test "$RC" -eq 0
+G12_BEFORE="$(_g12_snapshot "$G_XDG_RV2")"
+assert "G12f: the previous good install holds the GC unit (non-vacuity)" \
+    bash -c 'printf "%s\n" "$1" | grep -qF "/systemd/user/reify-warm-lane-gc.service"' \
+    _ "$G12_BEFORE"
+reset_calls
+REIFY_TEST_REPO_ROOT="$G_REPO_RV" run_installer "$G_XDG_RV2"
+assert "G12f: the install over it is refused (non-vacuity)" test "$RC" -ne 0
+G12_AFTER="$(_g12_snapshot "$G_XDG_RV2")"
+assert "G12f: a refused install leaves every previously installed file byte-identical" \
+    test "$G12_BEFORE" = "$G12_AFTER"
+assert "G12f: ...and leaves no hidden staging entry in the unit dir" \
+    bash -c '[ -z "$(find "$1/systemd/user" -mindepth 1 -maxdepth 1 -name ".*")" ]' \
+    _ "$G_XDG_RV2"
+
+# G13: a successful install, single and repeated, leaves no hidden staging entry
+# in the unit dir either.
+for _g13_xdg in "$G_XDG" "$G_XDG2"; do
+    assert "G13: a successful install leaves no hidden staging entry in the unit dir ($(basename "$_g13_xdg"))" \
+        bash -c '[ -z "$(find "$1/systemd/user" -mindepth 1 -maxdepth 1 -name ".*")" ]' \
+        _ "$_g13_xdg"
+done
 
 # ──────────────────────────────────────────────────────────────────────────────
 # Block H — tracked warm-base-health oneshot unit (task 4988)
