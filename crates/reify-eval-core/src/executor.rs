@@ -426,6 +426,14 @@ impl Executor {
         self.indexes.reads(state, path, &self.paths)
     }
 
+    /// The last final result the path at `path` had outside any view, if
+    /// the core still holds it (`Indexes::last_final`); none for a path the
+    /// core never met, which it does not intern.
+    pub fn last_final(&self, path: &Path) -> Option<Outcome<Erased>> {
+        let path = self.paths.find(path)?;
+        self.indexes.last_final(path)
+    }
+
     /// The answers in `snapshot` that read the place at `path`; none for a
     /// path the core never met.
     pub fn readers(&self, snapshot: &Snapshot, path: &Path) -> Vec<Path> {
