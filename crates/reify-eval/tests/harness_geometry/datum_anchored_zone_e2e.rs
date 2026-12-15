@@ -39,7 +39,11 @@ fn the_curve_op(compiled: &reify_compiler::CompiledModule) -> CompiledGeometryOp
         .flat_map(|r| r.operations.iter())
         .filter(|op| matches!(op, CompiledGeometryOp::Curve { .. }))
         .collect();
-    assert_eq!(curves.len(), 1, "expected exactly one Curve op, got {curves:#?}");
+    assert_eq!(
+        curves.len(),
+        1,
+        "expected exactly one Curve op, got {curves:#?}"
+    );
     curves[0].clone()
 }
 
@@ -208,7 +212,10 @@ fn direction(value: &Value) -> [f64; 3] {
 /// `(origin, unit direction)` of an Axis value.
 fn axis(value: &Value) -> ([f64; 3], [f64; 3]) {
     match value {
-        Value::Axis { origin, direction: dir } => (point(origin), direction(dir)),
+        Value::Axis {
+            origin,
+            direction: dir,
+        } => (point(origin), direction(dir)),
         other => panic!("expected an Axis value, got {other:?}"),
     }
 }

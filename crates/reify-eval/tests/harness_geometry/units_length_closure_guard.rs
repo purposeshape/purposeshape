@@ -1330,6 +1330,13 @@ const ALLOWLIST: &[(&str, usize, std::ops::Range<usize>, Justification, &str)] =
         "axis — an Axis datum, the short form of the origin-and-direction call",
     ),
     (
+        "line_segment",
+        3,
+        0..1,
+        Justification::Index,
+        "axis — an Axis datum, the form beside the six-coordinate call",
+    ),
+    (
         "revolve",
         3,
         1..2,

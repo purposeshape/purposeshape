@@ -25,28 +25,32 @@ pub(crate) fn compile_curve_op(
     mut sub_ops: Vec<CompiledGeometryOp>,
 ) -> Option<Vec<CompiledGeometryOp>> {
     match name {
-        // line_segment(x1, y1, z1, x2, y2, z2)
+        // line_segment(x1, y1, z1, x2, y2, z2), or line_segment(axis, start, end):
+        // the segment of an Axis datum between two signed distances along it.
         "line_segment" => {
-            if !check_arg_count_exact(
-                "line_segment",
-                compiled_args.len(),
-                6,
-                expr_span,
-                diagnostics,
-            ) {
-                return None;
-            }
-            let mut it = compiled_args.into_iter();
+            let names: &[&str] = match compiled_args.len() {
+                6 => &["x1", "y1", "z1", "x2", "y2", "z2"],
+                3 => &["axis", "start", "end"],
+                n => {
+                    push_labeled_arg_count_error(
+                        format!(
+                            "line_segment() expects 6 arguments (x1, y1, z1, x2, y2, z2) or 3 \
+                             (axis, start, end): write line_segment(x1, y1, z1, x2, y2, z2) or \
+                             line_segment(axis, start, end), got {n}"
+                        ),
+                        expr_span,
+                        diagnostics,
+                    );
+                    return None;
+                }
+            };
             sub_ops.push(CompiledGeometryOp::Curve {
                 kind: CurveKind::LineSegment,
-                args: vec![
-                    ("x1".to_string(), it.next().unwrap()),
-                    ("y1".to_string(), it.next().unwrap()),
-                    ("z1".to_string(), it.next().unwrap()),
-                    ("x2".to_string(), it.next().unwrap()),
-                    ("y2".to_string(), it.next().unwrap()),
-                    ("z2".to_string(), it.next().unwrap()),
-                ],
+                args: names
+                    .iter()
+                    .map(|name| name.to_string())
+                    .zip(compiled_args)
+                    .collect(),
             });
             Some(sub_ops)
         }
@@ -204,9 +208,41 @@ mod tests {
     }
 
     #[test]
-    fn compile_curve_op_wrong_arg_count_with_label() {
-        // line_segment expects 6 args; pass 3 — span must appear on the diagnostic label
+    fn compile_curve_op_line_segment_axis_form_names_axis_start_end() {
         let args: Vec<CompiledExpr> = (1..=3).map(|i| scalar_literal(i as f64)).collect();
+        let mut diagnostics: Vec<Diagnostic> = vec![];
+        let result = compile_curve_op(
+            "line_segment",
+            args,
+            SourceSpan::new(0, 0),
+            &mut diagnostics,
+            vec![],
+        );
+        assert!(
+            diagnostics.is_empty(),
+            "unexpected diagnostics: {:?}",
+            diagnostics
+        );
+        match result.as_deref() {
+            Some(
+                [
+                    CompiledGeometryOp::Curve {
+                        kind: CurveKind::LineSegment,
+                        args: op_args,
+                    },
+                ],
+            ) => {
+                let names: Vec<&str> = op_args.iter().map(|(n, _)| n.as_str()).collect();
+                assert_eq!(names, vec!["axis", "start", "end"]);
+            }
+            other => panic!("expected one Curve(LineSegment), got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn compile_curve_op_wrong_arg_count_with_label() {
+        // line_segment expects 6 or 3 args; pass 4 — span must appear on the diagnostic label
+        let args: Vec<CompiledExpr> = (1..=4).map(|i| scalar_literal(i as f64)).collect();
         let span = SourceSpan::new(10, 20);
         let mut diagnostics: Vec<Diagnostic> = vec![];
         let result = compile_curve_op("line_segment", args, span, &mut diagnostics, vec![]);
