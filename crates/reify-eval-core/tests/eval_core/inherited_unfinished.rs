@@ -214,6 +214,10 @@ impl Kind for ZeroMeasure {
     fn content(out: &i64) -> Option<Hash128> {
         Some(out.content())
     }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
 }
 
 /// A zero measure of the box `shape` names.

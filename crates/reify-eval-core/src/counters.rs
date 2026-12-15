@@ -14,6 +14,7 @@ pub struct Counters {
     answers_rederived: u64,
     determinism_reruns: u64,
     reruns_not_compared_by_bits: u64,
+    results_trimmed: u64,
 }
 
 impl Counters {
@@ -87,6 +88,13 @@ impl Counters {
         self.reruns_not_compared_by_bits
     }
 
+    /// How many results trimming has removed from the store (contract
+    /// 5.5): each result nothing live held, whether the host asked for a
+    /// trim (`Core::trim`) or a store budget did.
+    pub fn results_trimmed(&self) -> u64 {
+        self.results_trimmed
+    }
+
     pub(crate) fn count_body_run(&mut self, kind: KindId) {
         *self.body_runs.entry(kind).or_default() += 1;
     }
@@ -121,5 +129,9 @@ impl Counters {
 
     pub(crate) fn count_rerun_not_compared_by_bits(&mut self) {
         self.reruns_not_compared_by_bits += 1;
+    }
+
+    pub(crate) fn count_results_trimmed(&mut self, count: u64) {
+        self.results_trimmed += count;
     }
 }

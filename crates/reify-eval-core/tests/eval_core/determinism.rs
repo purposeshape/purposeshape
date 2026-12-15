@@ -41,6 +41,10 @@ impl Kind for NearlySeventy {
     fn content(out: &f64) -> Option<Hash128> {
         Some(Hash128::of_bytes(&out.to_bits().to_le_bytes()))
     }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
 }
 
 /// Where the f64 at "n" is read: its value, or the outcome its reader
@@ -71,6 +75,10 @@ impl Kind for AtMostSeventy {
     fn content(out: &bool) -> Option<Hash128> {
         Some(out.content())
     }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
 }
 
 /// The floor of a tenth of the f64 at "n": an exact count.
@@ -90,6 +98,10 @@ impl Kind for Tens {
 
     fn content(out: &i64) -> Option<Hash128> {
         Some(out.content())
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
     }
 }
 
@@ -293,6 +305,10 @@ impl<const DETERMINISTIC: bool> Kind for NumberedSolveIn<DETERMINISTIC> {
 
     fn content(out: &Solution) -> Option<Hash128> {
         Some(out.content())
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
     }
 }
 
@@ -543,6 +559,10 @@ impl Kind for Jitter {
     fn content(out: &i64) -> Option<Hash128> {
         Some(out.content())
     }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
 }
 
 /// Reads the i64 at "x" and answers the number of its run on this thread,
@@ -565,6 +585,10 @@ impl Kind for Ticket {
 
     fn content(out: &i64) -> Option<Hash128> {
         Some(out.content())
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
     }
 }
 
@@ -819,6 +843,10 @@ impl Kind for OpaqueTicket {
             Ok(None) => Outcome::Absent,
             Err(failure) => Outcome::Failure(failure),
         })
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
     }
 }
 

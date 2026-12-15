@@ -78,6 +78,8 @@ shapes! {
     LeftLiveAnswer,
     /// A Drive of no turns whose request is then ended.
     DriveZeroEnded,
+    /// A Trim that removed a result from the store (leaf ρ).
+    TrimRemovedResult,
     /// An Edit from a snapshot other than the latest.
     EditFromNonLatest,
     /// An Edit that sets or removes a limit setting.

@@ -66,7 +66,7 @@ impl Requests {
         self.on.insert(id, snapshot);
         self.live_on.add(snapshot);
         let allowance = Allowance::new(budget);
-        if allowance.is_bounded() {
+        if allowance.bounds_paths() {
             self.bounded_on.add(snapshot);
         }
         self.wants.insert(id, BTreeSet::new());
@@ -87,6 +87,18 @@ impl Requests {
     /// Whether a live request on `snapshot` has a bounded budget.
     pub fn any_bounded_on(&self, snapshot: SnapshotId) -> bool {
         self.bounded_on.any(snapshot)
+    }
+
+    /// The store budget of each live request that has one, with the
+    /// request and its snapshot, tightest first, ties in request order.
+    pub fn store_budgets(&self) -> Vec<(u64, RequestId, SnapshotId)> {
+        let mut budgets: Vec<_> = self
+            .allowances
+            .iter()
+            .filter_map(|(id, allowance)| Some((allowance.store_memory()?, *id, self.on[id])))
+            .collect();
+        budgets.sort_by_key(|(budget, id, _)| (*budget, *id));
+        budgets
     }
 
     /// Spends one path resolved from each live request in `needing`, and
@@ -207,7 +219,7 @@ impl Requests {
             .allowances
             .remove(&id)
             .expect("a live request has an allowance");
-        if allowance.is_bounded() {
+        if allowance.bounds_paths() {
             self.bounded_on.remove(snapshot);
         }
         for key in self.wants.remove(&id).unwrap_or_default() {

@@ -76,6 +76,24 @@ impl Kind for SummaryKind {
     fn content(out: &SummaryResult) -> Option<Hash128> {
         Some(out.content())
     }
+
+    fn size(out: &SummaryResult) -> u64 {
+        let groups = [
+            &out.constraints,
+            &out.purposes,
+            &out.arguments,
+            &out.members,
+        ];
+        let listed: usize = groups
+            .iter()
+            .map(|group| {
+                std::mem::size_of_val(group.violated.as_slice())
+                    + std::mem::size_of_val(group.undetermined.as_slice())
+                    + std::mem::size_of_val(group.failed.as_slice())
+            })
+            .sum();
+        u64::try_from(std::mem::size_of_val(out) + listed).unwrap_or(u64::MAX)
+    }
 }
 
 /// The ref of each of `steps` of the instance, then `below` further down.

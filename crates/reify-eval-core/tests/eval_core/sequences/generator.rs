@@ -105,6 +105,18 @@ use super::warm_solve_draws::Starts;
 /// every other draw as it was.
 const MODE_STREAM: u64 = 0x40DE_5EED_0DE5_40DE;
 
+/// The seed of the stream the trim feature draws its Trim events from,
+/// mixed with the case's, so switching it on leaves every other draw as it
+/// was. A trim can take away what a rare shape needs (the stream
+/// 0x7121_5EED_7121_5EED left `InheritedSolveRestedOnCameToReadItsUnknown`
+/// unreached at the gate's seeds); this one leaves every shape reached.
+const TRIM_STREAM: u64 = 0x5EED_7121_0BAD_C0DE;
+
+/// One drawn event in this many is followed by a Trim, with trim on,
+/// unless it is a Drive, whose edit is owed: a Trim drains the core, which
+/// would finish the work that edit is to be made over.
+const TRIM_ONE_IN: usize = 6;
+
 /// The seeds the gate runs, each for `GATE_EVENTS` drawn host events.
 pub const GATE_SEEDS: RangeInclusive<u64> = 1..=64;
 pub const GATE_EVENTS: usize = 16;
@@ -189,6 +201,8 @@ pub struct Features {
     /// last time's solution, demanded by every Evaluate, and the revert
     /// tail after every other event (`warm_solve_draws`, leaf π).
     pub warm_solve: bool,
+    /// At times, after a drawn event, the host trims the store (leaf ρ).
+    pub trim: bool,
 }
 
 impl Features {
@@ -216,6 +230,7 @@ impl Features {
             limit_changes: false,
             warm: false,
             warm_solve: false,
+            trim: false,
         }
     }
 
@@ -240,6 +255,7 @@ impl Features {
             limit_changes: true,
             warm: true,
             warm_solve: true,
+            trim: true,
             ..Self::structure()
         }
     }
@@ -272,6 +288,7 @@ pub fn generate(seed: u64, features: Features, events: usize) -> Case {
         nested: NestedDraws::new(seed, features.cycles),
         child: ChildDraws::new(seed),
         modes: XorShift64Star::new(seed ^ MODE_STREAM),
+        trims: XorShift64Star::new(seed ^ TRIM_STREAM),
         probe: ProbeDraws::new(
             seed,
             Parts {
@@ -399,6 +416,8 @@ struct Generator {
     /// The nondeterministic shapes feature's draws, from a stream of their
     /// own.
     modes: XorShift64Star,
+    /// The trim feature's draws, from a stream of their own.
+    trims: XorShift64Star,
     /// The on-trial feature's draws, from a stream of their own.
     on_trial: OnTrialDraws,
     /// The warm feature's draws, from a stream of their own.
@@ -938,7 +957,8 @@ impl Generator {
         let mut snapshots = vec![initial.clone()];
         let mut events = Vec::new();
         let mut edit_driven = None;
-        while events.len() < count {
+        let mut drawn = 0;
+        while drawn < count {
             let event = match edit_driven.take() {
                 Some(from) => self.edit(from, &snapshots[from]),
                 None => match self.rng.below(5) {
@@ -963,7 +983,7 @@ impl Generator {
                     }
                     _ => {
                         let on = self.snapshot(snapshots.len());
-                        if events.len() + 1 < count {
+                        if drawn + 1 < count {
                             edit_driven = Some(on);
                         }
                         HostEvent::Drive {
@@ -975,7 +995,13 @@ impl Generator {
                     }
                 },
             };
+            let drive = matches!(event, HostEvent::Drive { .. });
             self.push(&mut snapshots, &mut events, event);
+            drawn += 1;
+            let trim = self.features.trim && self.trims.below(TRIM_ONE_IN) == 0;
+            if trim && !drive {
+                events.push(HostEvent::Trim);
+            }
         }
         if self.features.inherit {
             self.owed_edit(&mut snapshots, &mut events);

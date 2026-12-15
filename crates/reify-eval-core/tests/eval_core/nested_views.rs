@@ -49,6 +49,10 @@ impl Kind for GivenFirst {
     fn content(out: &Solution) -> Option<Hash128> {
         Some(out.content())
     }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
 }
 
 /// Σ fᵢ·xᵢ + c: reads the i64 factor at "f0", "f1", … until one reads
@@ -93,6 +97,10 @@ impl Kind for Linear {
     fn content(out: &i64) -> Option<Hash128> {
         Some(out.content())
     }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
 }
 
 /// Whether the i64 at "x" is greater than the i64 at "than".
@@ -120,6 +128,10 @@ impl Kind for Exceeds {
     fn content(out: &bool) -> Option<Hash128> {
         Some(out.content())
     }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
 }
 
 /// A planning node: reads the members of the scope at "of" and answers
@@ -143,6 +155,10 @@ impl Kind for Planned {
 
     fn content(out: &i64) -> Option<Hash128> {
         Some(out.content())
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
     }
 }
 

@@ -47,6 +47,9 @@ pub(crate) struct Finished {
     /// Whether its body asked what it was given from last time and was
     /// given something (contract 5.7).
     pub used_previous: bool,
+    /// Whether its body asked for last time at all, given something or not
+    /// (contract 5.6, as ruled, esc-10573-3).
+    pub asked_last_time: bool,
     /// Last time's answer at its path, where its run was handed it.
     pub last: Option<LastResult>,
 }
@@ -303,8 +306,9 @@ impl Task {
 
     /// Discards the finished body, keeping what it was started with, the
     /// chain its reads took it through, the children they declared, the level of the deepest substitution its answer depended
-    /// on, whether its run opened a view, what it read, the state it kept
-    /// and last time's answer at its path, where it was given it.
+    /// on, whether its run opened a view, what it read, the state it kept,
+    /// whether its body asked for last time, and last time's answer at its
+    /// path, where it was given it.
     pub fn finish(self) -> Finished {
         let Self {
             declaration,
@@ -322,6 +326,7 @@ impl Task {
         let opened_view = mailbox.has_opened_view();
         let kept = mailbox.take_kept();
         let used_previous = mailbox.used_previous();
+        let asked_last_time = mailbox.asked_last_time();
         let _ = catch_unwind(AssertUnwindSafe(move || drop((body, mailbox))));
         Finished {
             declaration,
@@ -334,6 +339,7 @@ impl Task {
             run_declarers,
             kept,
             used_previous,
+            asked_last_time,
             last,
         }
     }

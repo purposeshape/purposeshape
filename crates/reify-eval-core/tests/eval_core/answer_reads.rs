@@ -216,6 +216,10 @@ impl Kind for OutOfOrder {
         }
         Produced::Deterministic(Outcome::of(sum))
     }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
 }
 
 /// Contract 2.3: all three children start before the parent's one wait
@@ -564,6 +568,10 @@ impl Kind for Unread {
         let x = toy::read_int(cx, "x").await;
         let _view = cx.suppose(Substitution::of([(Ref::binding("u"), toy::supposed(1))]));
         toy::produced_int(x)
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
     }
 }
 

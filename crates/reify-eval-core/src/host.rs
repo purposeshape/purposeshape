@@ -32,7 +32,17 @@ impl Core {
     /// resolves is charged to every live request whose demand needs it. A
     /// request that needs more paths than its budget allows is ended, told
     /// as one `Event::Ended` with `RequestError::PathsBudgetExhausted`, and
-    /// the work no other live request waits on is dropped.
+    /// the work no other live request waits on is dropped. A store budget
+    /// (`Budget::with_store_memory`) bounds the whole store while the
+    /// request is live, whichever request filed what: when the request
+    /// opens and after each result is filed, the store trims what nothing
+    /// live holds (`trim`), results reached only from trials first (contract
+    /// 5.5) and then, as the store chooses, those least recently reached,
+    /// until it fits. Where trimming all it may would not be enough, the
+    /// request is ended and nothing is trimmed for it, the tightest budget
+    /// first, then in the order the requests were opened, told as one
+    /// `Event::Ended` with `RequestError::StoreBudgetExhausted`, as a paths
+    /// budget ends one.
     ///
     /// A request keeps its demand, and what its answers read, until the
     /// host or its budget ends it or its demand is replaced
@@ -147,8 +157,35 @@ impl Core {
         self.executor.add_resource(reach, make);
     }
 
+    /// Trims the store (contract 2.4, 5.5): every result that nothing holds
+    /// leaves it, with the steps of the store's lookup and the records of
+    /// what a view-opener's trials rested on that lead only to it, and so
+    /// does a result that only another result the trim removes held. A
+    /// value is held by an entry of a live snapshot's index, or of a view
+    /// open there, by a running body that read it, by another stored result
+    /// that refers to it, by an answer the host keeps, or by another store
+    /// sharing it (`selected_store`); a failure or an absent outcome, by
+    /// such an entry answering with its content.
+    /// A thing a trimmed result held inside a resource goes back to the
+    /// resource's thread and is released there (`drain` waits for it). A
+    /// later request finds no trimmed result, and runs its body again.
+    pub fn trim(&mut self) {
+        self.executor.trim();
+    }
+
     pub fn counters(&self) -> &Counters {
         self.executor.counters()
+    }
+
+    /// What the store holds costs it, in estimated bytes (contract 2.4,
+    /// 7.6): the unit of a request's store budget. Each value counts at
+    /// its kind's `size` and each state kept beside a result at the bytes
+    /// given to `Cx::keep`, once however many stored results share it; a
+    /// failure or an absent outcome counts the bytes the store holds for
+    /// it; the requests and records that lead to results count nothing. It
+    /// does no evaluation and moves no counter.
+    pub fn store_size(&self) -> u64 {
+        self.executor.store_size()
     }
 
     /// What the answer at `path` in `snapshot` read, in the order it was

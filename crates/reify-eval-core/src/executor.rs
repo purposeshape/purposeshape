@@ -65,6 +65,7 @@ use crate::snapshot::{Edited, Snapshot, SnapshotId, SnapshotTokens};
 use crate::store::{Store, Stored, StoredResult};
 use crate::substitution::Substitution;
 use crate::task::Task;
+use crate::trim::{self, Keepers};
 use crate::waits::Waits;
 use crate::wanted::Wanted;
 use openers::Openers;
@@ -152,12 +153,13 @@ pub(crate) struct Executor {
 impl Executor {
     pub fn new(
         kinds: Kinds,
-        store: Store,
+        mut store: Store,
         rested_on_alternatives: Option<usize>,
         debug_mode: bool,
         rerun_claims: Option<NonZeroU64>,
     ) -> Self {
         let core = CoreId::fresh();
+        store.recount();
         Self {
             core,
             kinds,
@@ -230,6 +232,7 @@ impl Executor {
                 &mut self.counters,
             );
         }
+        self.keep_store_within_budgets();
         for key in demanded {
             self.demand(request.id(), key);
         }
@@ -389,6 +392,20 @@ impl Executor {
 
     pub fn selected_store(&self, keep: impl FnMut(&StoredResult) -> bool) -> Store {
         self.store.selected(keep)
+    }
+
+    /// What the stored results cost, in bytes.
+    pub fn store_size(&self) -> u64 {
+        self.store.size()
+    }
+
+    /// Drops the indexes no longer live, then every stored result nothing
+    /// live holds (contract 5.5).
+    pub fn trim(&mut self) {
+        self.prune();
+        let keepers = Keepers::of(self.indexes.failure_and_absent_contents());
+        let trimmed = trim::unkept(&mut self.store, &keepers);
+        self.counters.count_results_trimmed(trimmed);
     }
 
     /// What the answer at `path` in `snapshot` read; nothing for a path
@@ -938,17 +955,64 @@ impl Executor {
         if exhausted.is_empty() {
             return true;
         }
-        for (request, snapshot, budget) in exhausted {
+        let ended = exhausted.into_iter().map(|(request, snapshot, budget)| {
+            (
+                request,
+                snapshot,
+                RequestError::PathsBudgetExhausted { budget },
+            )
+        });
+        self.end_exhausted(ended);
+        !self.unwanted(key)
+    }
+
+    /// Ends each request of `ended`, whose budget ran out as its error
+    /// says, as `end` ends one, telling it so; then drops the work no live
+    /// request still waits on.
+    fn end_exhausted(
+        &mut self,
+        ended: impl IntoIterator<Item = (RequestId, SnapshotId, RequestError)>,
+    ) {
+        for (request, snapshot, error) in ended {
             self.events.push(Event::Ended {
                 request,
                 snapshot,
-                error: RequestError::PathsBudgetExhausted { budget },
+                error,
             });
             let demanded = self.requests.end_id(request);
             self.release(demanded);
         }
         self.drop_unwanted_work();
-        !self.unwanted(key)
+    }
+
+    /// Meets the store budgets of the live requests, tightest first, then
+    /// in the order they were opened (contract 5.5, 7.6, as ruled,
+    /// esc-10573-3, R4): where trimming what nothing live holds, in trim
+    /// order, would bring the store within one, it trims until it fits;
+    /// where it would not, that request ends and nothing is dropped for
+    /// it. An index that ending leaves no longer live is pruned, and what
+    /// keeps a failure or an absent outcome is worked out again, before
+    /// the next budget is checked, so that the ended request's results may
+    /// be trimmed for another (note N2 of that ruling).
+    fn keep_store_within_budgets(&mut self) {
+        let mut keepers = None;
+        for (budget, request, snapshot) in self.requests.store_budgets() {
+            if self.store.size() <= budget {
+                return;
+            }
+            let indexes = &self.indexes;
+            let kept =
+                keepers.get_or_insert_with(|| Keepers::of(indexes.failure_and_absent_contents()));
+            if self.store.size() - trim::droppable(&self.store, kept) <= budget {
+                let trimmed = trim::within(&mut self.store, kept, budget);
+                self.counters.count_results_trimmed(trimmed);
+            } else {
+                let error = RequestError::StoreBudgetExhausted { budget };
+                self.end_exhausted([(request, snapshot, error)]);
+                self.prune();
+                keepers = None;
+            }
+        }
     }
 
     /// Removes the lookup or body at `key`, with the read it waits on, if
@@ -1632,6 +1696,7 @@ impl Executor {
                 }
                 Some(Stored::Result(result)) => {
                     let result = result.clone();
+                    self.store.reached(lookup.key(), key.state.view.is_none());
                     return self.found(key, result);
                 }
                 None => match self.in_progress.asked(lookup.key()) {
@@ -1730,6 +1795,7 @@ impl Executor {
                         return self.miss(key);
                     };
                     let result = result.clone();
+                    self.store.reached(after, key.state.view.is_none());
                     return self.found(key, result);
                 }
                 CheckStep::Open(record) => {
@@ -1910,6 +1976,7 @@ impl Executor {
             path: key.path,
             paths: &self.paths,
             limits: self.indexes.of(key.state).limits(),
+            outside_views: key.state.view.is_none(),
             alternatives: self.rested_on_alternatives,
         };
         let finished = task.finish();
@@ -1951,6 +2018,7 @@ impl Executor {
             });
         }
         self.work(Work::Answered(key, filed.entry));
+        self.keep_store_within_budgets();
     }
 
     /// Ends a node with a failure outside the inputs, stored nowhere, and

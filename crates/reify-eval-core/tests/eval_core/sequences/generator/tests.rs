@@ -64,8 +64,12 @@ fn gate_cases_name_made_snapshots_edit_after_each_drive_and_are_valid() {
         let tail =
             GATE_EVENTS + INHERITING_EVENTS + UNFINISHED_EVENTS + DEMAND_EVENTS + LIMIT_EVENTS;
         let reverts = case.events.len() - without_revert_tail(case.clone()).events.len();
+        let trims = case
+            .events
+            .iter()
+            .filter(|event| **event == HostEvent::Trim);
         assert!(
-            (tail..=tail + 3).contains(&(case.events.len() - reverts)),
+            (tail..=tail + 3).contains(&(case.events.len() - reverts - trims.count())),
             "seed {seed}: {} events",
             case.events.len()
         );
@@ -116,6 +120,7 @@ fn the_gate_runs_every_feature() {
         limit_changes: true,
         warm: true,
         warm_solve: true,
+        trim: true,
     };
     assert_eq!(Features::every(), every);
     assert!(!Features::structure().cycles);
@@ -182,6 +187,7 @@ fn a_feature_that_is_off_puts_no_declaration_of_its_kind_in_a_case() {
         limit_changes: false,
         warm: false,
         warm_solve: false,
+        trim: false,
     };
     let every = Features::every();
     let some_off = [
@@ -287,7 +293,11 @@ fn with_inherit_or_unfinished_off_a_case_is_the_gate_case_without_what_it_draws(
     for (seed, case) in gate_cases() {
         let drawn = without_revert_tail(generate(seed, inherit_off, GATE_EVENTS));
         assert_eq!(drawn.inputs, case.inputs, "seed {seed}");
-        assert_eq!(drawn.events, case.events[..GATE_EVENTS], "seed {seed}");
+        assert_eq!(
+            drawn.events,
+            case.events[..drawn.events.len()],
+            "seed {seed}"
+        );
         let triple_last = without_revert_tail(generate(seed, unfinished_off, GATE_EVENTS)).events;
         assert_eq!(triple_last, case.events[..triple_last.len()], "seed {seed}");
         let triple = &triple_last[triple_last.len() - INHERITING_EVENTS..];
@@ -569,6 +579,7 @@ fn without_solve(case: &Case) -> Case {
                 of: *of,
                 paths: outside(paths),
             },
+            HostEvent::Trim => HostEvent::Trim,
         })
         .collect();
     Case { inputs, events }
@@ -788,7 +799,10 @@ fn with_limits_off_no_case_holds_a_limit_key_or_answers_a_limit_failure() {
 fn budgets(case: &Case) -> impl Iterator<Item = Option<u64>> {
     case.events.iter().filter_map(|event| match event {
         HostEvent::Evaluate { budget, .. } => Some(*budget),
-        HostEvent::Edit { .. } | HostEvent::Drive { .. } | HostEvent::Replace { .. } => None,
+        HostEvent::Edit { .. }
+        | HostEvent::Drive { .. }
+        | HostEvent::Replace { .. }
+        | HostEvent::Trim => None,
     })
 }
 
@@ -870,7 +884,7 @@ fn the_gate_cases_reach_every_kind_binding_and_event_shape() {
                     then: Then::End,
                     ..
                 } => zero_ended += 1,
-                HostEvent::Drive { .. } => {}
+                HostEvent::Drive { .. } | HostEvent::Trim => {}
                 HostEvent::Replace { .. } => replaced += 1,
             }
         }

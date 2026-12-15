@@ -305,9 +305,10 @@ pub(crate) struct Recording<N> {
     /// Whether what the trials rested on cannot be recorded, so the run
     /// is filed nowhere.
     unfileable: bool,
-    /// Whether the trials took an answer not claimed deterministic, which
-    /// makes the opener's result not deterministic. It survives `refuse`,
-    /// since a refused opener still answers, and enters no record.
+    /// Whether the trials took an answer not claimed deterministic, or
+    /// one whose run asked for last time, which makes the opener's result
+    /// not deterministic. It survives `refuse`, since a refused opener
+    /// still answers, and enters no record.
     took_nondeterministic: bool,
 }
 
@@ -506,14 +507,16 @@ impl<N: Ord + Copy> Recording<N> {
         self.unfileable = true;
     }
 
-    /// Notes that the trials took an answer not claimed deterministic.
+    /// Notes that the trials took an answer not claimed deterministic, or
+    /// one whose run asked for last time.
     pub fn took_nondeterministic(&mut self) {
         self.took_nondeterministic = true;
     }
 
-    /// Whether the trials took an answer not claimed deterministic, so
-    /// that the opener's result is not deterministic either (contract
-    /// 5.6), whatever its body claims.
+    /// Whether the trials took an answer not claimed deterministic, or
+    /// one whose run asked for last time, so that the opener's result is
+    /// not deterministic (contract 5.6, as ruled, esc-10573-3), whatever
+    /// its body claims.
     pub fn trials_took_nondeterministic(&self) -> bool {
         self.took_nondeterministic
     }

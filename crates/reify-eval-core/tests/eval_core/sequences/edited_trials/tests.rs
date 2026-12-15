@@ -198,6 +198,10 @@ impl<F: Fault> Kind for FaultyProbe<F> {
             honest => honest,
         }
     }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
 }
 
 /// The design the faulty probes are compared on: n tried at 1 and 3, read

@@ -542,6 +542,7 @@ mod tests {
                     of: *of,
                     paths: outside(paths),
                 },
+                HostEvent::Trim => HostEvent::Trim,
             })
             .collect();
         Case { inputs, events }

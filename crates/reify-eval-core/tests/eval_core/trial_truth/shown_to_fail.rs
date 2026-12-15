@@ -79,6 +79,10 @@ impl Kind for OneMoreCell {
             other => other,
         }
     }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
 }
 
 /// The core under test with `OneMoreCell` in the toy cell's place.
@@ -108,6 +112,10 @@ impl<const DEPENDED: bool> Kind for FlaggingEvery<DEPENDED> {
             }
             honest => honest,
         }
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
     }
 }
 
@@ -167,6 +175,10 @@ impl Kind for OneMorePart {
 
     fn content(out: &i64) -> Option<Hash128> {
         Some(out.content())
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
     }
 }
 
@@ -264,6 +276,10 @@ impl Kind for OpeningNoView {
             Outcome::Failure(failure) => Produced::Deterministic(Outcome::Failure(failure)),
         }
     }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
 }
 
 #[test]
@@ -298,6 +314,10 @@ impl Kind for TryingNothing {
 
     fn content(out: &Solution) -> Option<Hash128> {
         Some(out.content())
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
     }
 }
 
@@ -344,6 +364,10 @@ impl Kind for OneMoreInALog {
             }
             honest => honest,
         }
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
     }
 }
 

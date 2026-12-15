@@ -149,6 +149,7 @@ impl Lookup {
             run_declarers: self.declared.run_declarers,
             claim: Some(result.claim),
             kept: result.kept,
+            asked_last_time: result.asked_last_time,
             ..Entry::settled(result.outcome, result.content, self.dependence)
         }
     }

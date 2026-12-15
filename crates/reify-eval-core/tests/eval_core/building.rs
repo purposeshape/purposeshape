@@ -19,6 +19,10 @@ impl Kind for Impostor {
     async fn run(_: &Cx) -> Produced<i64> {
         Produced::Deterministic(Outcome::Absent)
     }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
 }
 
 #[test]

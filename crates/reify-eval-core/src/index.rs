@@ -136,6 +136,12 @@ pub(crate) struct Entry {
     /// what its run kept, or what the store holds beside the result. None
     /// for an answer no body produced.
     pub kept: Option<KeptState>,
+    /// Whether the run that produced the result it answers with asked for
+    /// last time, given something or not (contract 5.6, as ruled,
+    /// esc-10573-3): as that run noted it, or as the store holds it where
+    /// a lookup found it, and no for an answer no body produced or one
+    /// taken from the state its view was opened in, as with `claim`.
+    pub asked_last_time: bool,
 }
 
 impl Entry {
@@ -157,6 +163,7 @@ impl Entry {
             run_declarers: RunDeclarers::default(),
             claim: None,
             kept: None,
+            asked_last_time: false,
         }
     }
 
@@ -1332,6 +1339,19 @@ impl Indexes {
     pub fn clear(&mut self) {
         self.by_state.clear();
         self.last.clear();
+    }
+
+    /// The content of each failure and absent outcome an entry of an open
+    /// index answers with, confirmed or not: what keeps such a result in
+    /// the store (contract 5.5).
+    pub fn failure_and_absent_contents(&self) -> impl Iterator<Item = Content> + '_ {
+        let entries = self
+            .by_state
+            .values()
+            .flat_map(|index| index.entries.values());
+        entries
+            .filter(|entry| !matches!(entry.outcome, Outcome::Value(_)))
+            .map(|entry| entry.content)
     }
 }
 

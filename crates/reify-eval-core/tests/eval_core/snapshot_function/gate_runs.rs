@@ -132,7 +132,7 @@ fn the_two_shapes_requests_walk_ends_a_run_another_lookup_joined() {
 
 /// After a request for [y] run to rest: up to three more moves, each
 /// request for [y] or [z], on the latest snapshot or an edit of it. No
-/// section, no budget, no `Forget`.
+/// section, no budget, no `Forget`; the store may be trimmed.
 pub(crate) fn a_sibling_no_demand_reaches_as_a_chain() -> GateWalk {
     let family = a_sibling_no_demand_reaches();
     let y = family.demand_labelled("[y]");
@@ -238,12 +238,15 @@ fn the_twins_chain_asks_the_reader_first_and_the_twin_first() {
 
 /// After a request for [s] run to rest: up to three more moves, each
 /// request for [s] or [t], on the latest snapshot or an edit of it. No
-/// section, no budget, no `Forget`.
+/// section, no budget, no `Forget`; the store may be trimmed.
 pub(crate) fn a_solve_beside_a_cell_an_edit_leaves_as_it_was_as_a_chain() -> GateWalk {
     let family = a_solve_beside_a_cell_an_edit_leaves_as_it_was();
     let s = family.demand_labelled("[s]");
     let walk = Walk {
-        alphabet: Alphabet::chain(&family),
+        alphabet: Alphabet {
+            trim: true,
+            ..Alphabet::chain(&family)
+        },
         family,
         setup: vec![open(On::Held(FIRST), s), Move::Run],
         longest: 3,
@@ -261,6 +264,8 @@ pub(crate) fn a_solve_beside_a_cell_an_edit_leaves_as_it_was_as_a_chain() -> Gat
         Count::QuietTurn,
         Count::SolveNotRunAgain,
         Count::TickFromAnInheritingSource,
+        Count::Trimmed,
+        Count::StoreSizeRecounted,
     ];
     GateWalk::new(walk, &required)
 }
