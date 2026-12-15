@@ -7,7 +7,9 @@ every explicit test target whose file is not tracked, and every explicit
 [[test]] entry off the layout's shape. It also reports every crate on which the
 consolidatable-crate set, harness_layout_consolidatable_crates in
 tests/infra/harness-layout-lib.sh, and the packages with `autotests = false`
-disagree.
+disagree. And it reports every stale selector: a binary() atom in a nextest
+filter (.config/nextest.toml, REIFY_HEAVY_NEXTEST_FILTER) that names no cargo
+target of the packages it is conjoined with.
 
 `check-registration` compares each package's standalone test targets at a
 base revision with the working tree, reading only Cargo.toml files and git,
@@ -42,9 +44,11 @@ from __future__ import annotations
 
 import argparse
 import enum
+import fnmatch
 import json
 import os
 import posixpath
+import re
 import shlex
 import subprocess
 import sys
@@ -61,6 +65,10 @@ CAP_CODE_LINES = 12000
 WARN_PCT = 90
 DEFAULT_ROOT = Path(__file__).resolve().parents[1]
 CRATE_SET_LIB = "tests/infra/harness-layout-lib.sh"
+NEXTEST_CONFIG = ".config/nextest.toml"
+FILTER_KEYS = frozenset({"filter", "default-filter"})
+HEAVY_FILTER_LIB = "scripts/heavy-test-filter-lib.sh"
+HEAVY_FILTER_NAME = "REIFY_HEAVY_NEXTEST_FILTER"
 PREFIX = "HARNESS_LAYOUT"
 ABSENT = "-"
 EXIT_CLEAN = 0
@@ -82,6 +90,7 @@ class Reason(enum.Enum):
     UNDECLARED_MEMBER = "undeclared-member"
     EXCEEDS_CAP = "exceeds-cap"
     APPROACHING_CAP = "approaching-cap"
+    STALE_SELECTOR = "stale-selector"
 
 
 REBUILD = (
@@ -137,6 +146,11 @@ HINTS = {
         "split a coherent subtopic into its own unit, tests/harness_<topic>_<subtopic>/main.rs; never "
         "raise CAP_CODE_LINES. The breakdown fields say whether the root, its members or external "
         f"includes dominate ({CONTRACT_DOC})"
+    ),
+    Reason.STALE_SELECTOR: (
+        "a filter's binary() must name a cargo target of the package(s) it is conjoined with. A harness "
+        "member's tests run in its unit's binary, so select them as "
+        "`binary(harness_<topic>) & test(/^<member>::/)`; prose naming a member must name its unit"
     ),
 }
 
@@ -202,6 +216,7 @@ class Package:
     dir: str
     manifest_path: str
     test_targets: tuple[TestTarget, ...]
+    target_names: frozenset[str]
 
 
 @dataclass(frozen=True)
@@ -281,7 +296,8 @@ def _package(raw: dict, workspace_root: str) -> Package:
         for target in raw["targets"]
         if "test" in target["kind"]
     )
-    return Package(raw["name"], PurePosixPath(manifest_path).parent.as_posix(), manifest_path, targets)
+    names = frozenset(target["name"] for target in raw["targets"] if "custom-build" not in target["kind"])
+    return Package(raw["name"], PurePosixPath(manifest_path).parent.as_posix(), manifest_path, targets, names)
 
 
 def read_metadata(root: Path) -> Metadata:
@@ -313,28 +329,33 @@ def tracked_files(root: Path) -> frozenset[str]:
     return frozenset(path for path in result.stdout.decode().split("\0") if path)
 
 
-def read_manifest(root: Path, manifest_path: str) -> dict:
+def read_toml(root: Path, rel: str) -> dict:
     try:
-        return tomllib.loads((root / manifest_path).read_text())
+        return tomllib.loads((root / rel).read_text())
     except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as error:
-        raise InputError(manifest_path, str(error)) from error
+        raise InputError(rel, str(error)) from error
 
 
 def read_manifests(root: Path, packages: tuple[Package, ...]) -> dict[Package, dict]:
-    return {package: read_manifest(root, package.manifest_path) for package in packages}
+    return {package: read_toml(root, package.manifest_path) for package in packages}
+
+
+def _source_and_print(root: Path, lib: str, snippet: str, cleared: frozenset[str] = frozenset()) -> str:
+    """What `snippet` prints once `lib` is sourced, in a bash that inherits none of the `cleared` names."""
+    argv = ["bash", "-c", f'source "$1" && {snippet}', "bash", str(root / lib)]
+    env = {key: value for key, value in os.environ.items() if key not in cleared}
+    try:
+        result = subprocess.run(argv, capture_output=True, text=True, env=env, check=False)
+    except OSError as error:
+        raise InputError(lib, str(error)) from error
+    if result.returncode != 0:
+        raise InputError(lib, f"exited {result.returncode}: {result.stderr}")
+    return result.stdout
 
 
 def read_consolidatable(root: Path) -> frozenset[str]:
     """The consolidatable-crate set, as its owner's harness_layout_consolidatable_crates prints it."""
-    script = 'source "$1" && harness_layout_consolidatable_crates'
-    argv = ["bash", "-c", script, "bash", str(root / CRATE_SET_LIB)]
-    try:
-        result = subprocess.run(argv, capture_output=True, text=True, check=False)
-    except OSError as error:
-        raise InputError(CRATE_SET_LIB, str(error)) from error
-    if result.returncode != 0:
-        raise InputError(CRATE_SET_LIB, f"exited {result.returncode}: {result.stderr}")
-    return frozenset(result.stdout.split())
+    return frozenset(_source_and_print(root, CRATE_SET_LIB, "harness_layout_consolidatable_crates").split())
 
 
 def is_explicit(manifest: dict) -> bool:
@@ -484,6 +505,248 @@ def crate_set_violations(
     )
 
 
+@dataclass(frozen=True)
+class FilterExpression:
+    """One nextest filterset string a structured surface carries, located by the key it sits under."""
+
+    file: str
+    key: str
+    text: str
+
+
+def _filter_strings(value, key: str) -> Iterator[tuple[str, str]]:
+    """Every string under a `filter` or `default-filter` key, with its dotted key ([i] for a list item)."""
+    if isinstance(value, dict):
+        for name, child in value.items():
+            path = f"{key}.{name}" if key else name
+            if name in FILTER_KEYS and isinstance(child, str):
+                yield path, child
+            else:
+                yield from _filter_strings(child, path)
+    elif isinstance(value, list):
+        for index, child in enumerate(value):
+            yield from _filter_strings(child, f"{key}[{index}]")
+
+
+def read_nextest_filters(root: Path) -> tuple[FilterExpression, ...]:
+    if not (root / NEXTEST_CONFIG).exists():
+        return ()
+    config = read_toml(root, NEXTEST_CONFIG)
+    return tuple(FilterExpression(NEXTEST_CONFIG, key, text) for key, text in _filter_strings(config, ""))
+
+
+def read_heavy_filter(root: Path) -> tuple[FilterExpression, ...]:
+    if not (root / HEAVY_FILTER_LIB).exists():
+        return ()
+    snippet = f'printf "%s" "${{{HEAVY_FILTER_NAME}:-}}"'
+    text = _source_and_print(root, HEAVY_FILTER_LIB, snippet, frozenset({HEAVY_FILTER_NAME}))
+    if not text.strip():
+        raise InputError(HEAVY_FILTER_LIB, f"{HEAVY_FILTER_NAME} is empty after sourcing")
+    return (FilterExpression(HEAVY_FILTER_LIB, HEAVY_FILTER_NAME, text),)
+
+
+class FilterSyntaxError(ValueError):
+    """A filterset string the engine's parser cannot read."""
+
+
+class Token(enum.Enum):
+    OR = "or"
+    AND = "and"
+    MINUS = "minus"
+    NOT = "not"
+    OPEN = "("
+    CLOSE = ")"
+    PREDICATE = "predicate"
+
+
+OPERATORS = {
+    "|": Token.OR, "+": Token.OR, "or": Token.OR,
+    "&": Token.AND, "and": Token.AND,
+    "-": Token.MINUS,
+    "!": Token.NOT, "not": Token.NOT,
+    "(": Token.OPEN, ")": Token.CLOSE,
+}
+WORD = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+
+def _predicate_end(text: str, start: int) -> int:
+    """The index of the `)` closing a predicate argument that starts at `start`. A /regex/ argument runs to
+    the `/)` that ends it, so a `)` inside the regex does not close it."""
+    first = len(text) - len(text[start:].lstrip())
+    if text.startswith("/", first):
+        closing = text.find("/)", first + 1) + 1
+    else:
+        closing = text.find(")", start)
+    if closing <= 0:
+        raise FilterSyntaxError(f"unclosed predicate argument at {start}")
+    return closing
+
+
+def filter_tokens(text: str) -> Iterator[tuple[Token, str, str]]:
+    """Each token as (kind, predicate name, argument); the names are empty for an operator."""
+    at = 0
+    while at < len(text):
+        if text[at].isspace():
+            at += 1
+            continue
+        word = WORD.match(text, at)
+        symbol = word.group() if word else text[at]
+        if symbol in OPERATORS:
+            yield OPERATORS[symbol], "", ""
+            at += len(symbol)
+            continue
+        if word is None or not text.startswith("(", word.end()):
+            raise FilterSyntaxError(f"unexpected {symbol!r} at {at}")
+        closing = _predicate_end(text, word.end() + 1)
+        yield Token.PREDICATE, symbol, text[word.end() + 1:closing].strip()
+        at = closing + 1
+
+
+@dataclass(frozen=True)
+class Parsed:
+    """A sub-expression's binary() atoms, each with the package() arguments in scope so far, and its own
+    package() argument when the sub-expression is one."""
+
+    atoms: tuple[tuple[str, frozenset[str]], ...]
+    package: str | None = None
+
+
+class FilterParser:
+    """Recursive descent over nextest's precedence: not, then and/difference, then or."""
+
+    def __init__(self, text: str):
+        self.tokens = list(filter_tokens(text))
+        self.at = 0
+
+    def peek(self) -> Token | None:
+        return self.tokens[self.at][0] if self.at < len(self.tokens) else None
+
+    def take(self) -> tuple[Token, str, str]:
+        if self.at == len(self.tokens):
+            raise FilterSyntaxError("unexpected end of expression")
+        self.at += 1
+        return self.tokens[self.at - 1]
+
+    def parse(self) -> Parsed:
+        parsed = self.disjunction()
+        if self.at != len(self.tokens):
+            raise FilterSyntaxError(f"unexpected {self.tokens[self.at][0].value!r} after a complete expression")
+        return parsed
+
+    def disjunction(self) -> Parsed:
+        terms = [self.conjunction()]
+        while self.peek() is Token.OR:
+            self.take()
+            terms.append(self.conjunction())
+        return terms[0] if len(terms) == 1 else Parsed(tuple(atom for term in terms for atom in term.atoms))
+
+    def conjunction(self) -> Parsed:
+        terms = [self.unary()]
+        while self.peek() in (Token.AND, Token.MINUS):
+            operator, _, _ = self.take()
+            term = self.unary()
+            terms.append(term if operator is Token.AND else Parsed(term.atoms))
+        if len(terms) == 1:
+            return terms[0]
+        scope = frozenset(term.package for term in terms if term.package is not None)
+        return Parsed(tuple((binary, inner | scope) for term in terms for binary, inner in term.atoms))
+
+    def unary(self) -> Parsed:
+        kind, name, argument = self.take()
+        if kind is Token.NOT:
+            return Parsed(self.unary().atoms)
+        if kind is Token.OPEN:
+            inner = self.disjunction()
+            if self.take()[0] is not Token.CLOSE:
+                raise FilterSyntaxError("unbalanced parenthesis")
+            return inner
+        if kind is not Token.PREDICATE:
+            raise FilterSyntaxError(f"unexpected {kind.value!r}")
+        if name in ("binary", "package") and _is_regex(argument):
+            try:
+                re.compile(argument[1:-1])
+            except re.error as error:
+                raise FilterSyntaxError(f"{name}({argument}): {error}") from error
+        if name == "binary":
+            return Parsed(((argument, frozenset()),))
+        return Parsed((), argument if name == "package" else None)
+
+
+def _is_regex(matcher: str) -> bool:
+    return len(matcher) >= 2 and matcher.startswith("/") and matcher.endswith("/")
+
+
+def name_matches(matcher: str, name: str) -> bool:
+    """nextest's name matchers: =equal, ~contains, /regex/, #glob, and a bare argument as a glob."""
+    if matcher.startswith("="):
+        return name == matcher[1:]
+    if matcher.startswith("~"):
+        return matcher[1:] in name
+    if _is_regex(matcher):
+        return re.search(matcher[1:-1], name) is not None
+    return fnmatch.fnmatchcase(name, matcher.removeprefix("#"))
+
+
+@dataclass(frozen=True)
+class StructuredAtom:
+    """One binary() predicate of a filter expression, with the package() arguments it is conjoined with."""
+
+    file: str
+    key: str
+    binary_arg: str
+    package_args: tuple[str, ...]
+
+
+def structured_atoms(expressions: Iterable[FilterExpression]) -> tuple[StructuredAtom, ...]:
+    atoms = []
+    for expression in expressions:
+        try:
+            parsed = FilterParser(expression.text).parse()
+        except FilterSyntaxError as error:
+            raise InputError(expression.file, f"{expression.key}: {error}") from error
+        atoms += [
+            StructuredAtom(expression.file, expression.key, binary, tuple(sorted(scope)))
+            for binary, scope in parsed.atoms
+        ]
+    return tuple(atoms)
+
+
+class Rule(enum.Enum):
+    """Which stale-selector rule judged an atom (the `rule=` value)."""
+
+    STRUCTURED = "structured"
+
+
+def _packages_in_scope(package_args: tuple[str, ...], packages: tuple[Package, ...]) -> tuple[Package, ...]:
+    """The workspace packages every one of `package_args` matches; every package when there are none."""
+    return tuple(package for package in packages if all(name_matches(arg, package.name) for arg in package_args))
+
+
+def _names_a_target(atom: StructuredAtom, packages: tuple[Package, ...]) -> bool:
+    return any(
+        name_matches(atom.binary_arg, name)
+        for package in _packages_in_scope(atom.package_args, packages)
+        for name in package.target_names
+    )
+
+
+def stale_selector_violations(
+    structured: tuple[StructuredAtom, ...], packages: tuple[Package, ...]
+) -> tuple[Violation, ...]:
+    """Every binary() atom that names no target of a package in its scope."""
+    return tuple(
+        Violation(
+            atom.package_args[0] if len(atom.package_args) == 1 else ABSENT,
+            atom.binary_arg,
+            atom.file,
+            Reason.STALE_SELECTOR,
+            (("rule", Rule.STRUCTURED.value), ("atom", f"binary({atom.binary_arg})"), ("key", atom.key)),
+        )
+        for atom in structured
+        if not _names_a_target(atom, packages)
+    )
+
+
 def _value(text: str) -> str:
     """One field value as one shell word, so every line splits with shlex.split."""
     return shlex.quote(" ".join(text.split()))
@@ -544,15 +807,18 @@ def check(root: Path) -> Report:
     manifests = read_manifests(root, packages)
     tracked = tracked_files(root)
     consolidatable = read_consolidatable(root)
+    structured = structured_atoms(read_nextest_filters(root) + read_heavy_filter(root))
     return Report(
         registered_violations(packages, tracked, manifests)
         + entry_shape_violations(manifests)
-        + crate_set_violations(manifests, consolidatable),
+        + crate_set_violations(manifests, consolidatable)
+        + stale_selector_violations(structured, packages),
         units=len(harness_units(packages)),
         counts=(
             ("packages", len(packages)),
             ("explicit", sum(is_explicit(manifest) for manifest in manifests.values())),
             ("targets", sum(len(package.test_targets) for package in packages)),
+            ("structured_atoms", len(structured)),
         ),
     )
 
@@ -726,7 +992,7 @@ class WorkingTree:
 
     def manifest(self, rel: str) -> dict | None:
         path = self.root / rel
-        return read_manifest(self.root, rel) if path.is_file() else None
+        return read_toml(self.root, rel) if path.is_file() else None
 
     def package_paths(self, package_dir: str) -> tuple[str, ...]:
         tests = self.root / package_dir / "tests"
