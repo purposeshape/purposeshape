@@ -1,3 +1,312 @@
+//! What each `let` and geometry `param` of a structure body denotes, decided
+//! once and independently of member order.
+//!
+//! [`classify_members`] gives every top-level and guarded let/param occurrence
+//! one [`LetKind`] before pass 1 registers any name; every pass then reads the
+//! verdict instead of re-running the let-kind predicates.
+//! [`MemberKinds::refine_cross_sub_aliases`] is the one refinement, made once
+//! pass 1 has registered the subs. Why the selector and geometry least
+//! fixpoints compose: PRD docs/prds/v0_6/compiler-declaration-passes.md §4 D1.
+#![cfg_attr(not(test), allow(dead_code))]
+
+use std::collections::{HashMap, HashSet};
+use std::marker::PhantomData;
+
+use reify_ast::MemberDecl;
+use reify_core::Type;
+use reify_ir::CompiledFunction;
+
+use crate::geometry::{is_bare_cross_sub_geometry_alias, is_geometry_let, is_selector_expr};
+use crate::geometry_list::{
+    GeometryListRejection, GeometryListShape, classify_geometry_list_let, geometry_list_rejection,
+};
+use crate::scope::CompilationScope;
+
+/// The occurrence identity of a `&MemberDecl`: its address.
+///
+/// A where/else arm may redeclare a name with a different kind, so a verdict
+/// belongs to one occurrence, not to a name. Every reader holds the
+/// `&MemberDecl` of the one slice that was classified, and [`MemberKinds`]
+/// borrows that slice, so the address is stable for the table's life.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct MemberKey(usize);
+
+impl MemberKey {
+    fn of(member: &MemberDecl) -> Self {
+        Self(std::ptr::from_ref(member).addr())
+    }
+}
+
+/// The resolved type of every top-level and guarded `param` occurrence: an
+/// input of [`classify_members`], since a geometry param can be typed through
+/// an alias or associated type that no syntactic test sees.
+#[derive(Debug, Default)]
+pub(crate) struct ResolvedParamTypes<'a> {
+    types: HashMap<MemberKey, Type>,
+    members: PhantomData<&'a MemberDecl>,
+}
+
+impl<'a> ResolvedParamTypes<'a> {
+    pub(crate) fn insert(&mut self, member: &'a MemberDecl, ty: Type) {
+        self.types.insert(MemberKey::of(member), ty);
+    }
+
+    pub(crate) fn get(&self, member: &MemberDecl) -> Option<&Type> {
+        self.types.get(&MemberKey::of(member))
+    }
+}
+
+/// What a let/param occurrence denotes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum LetKind {
+    /// A single geometry realization: a geometry call, an alias of a geometry
+    /// let or param, or a geometry-typed param with a geometry default.
+    Geometry,
+    /// A selector expression, or an alias of a selector let.
+    Selector,
+    /// A top-level geometry-list let within the element cap.
+    GeometryList(GeometryListShape),
+    /// A top-level let that plainly intends geometry-in-a-collection but is
+    /// rejected; pass 1 emits the Error from the verdict.
+    RejectedGeometryList(GeometryListRejection),
+    /// A bare `self.<sub>.<member>` naming a sub's geometry realization. Only
+    /// [`MemberKinds::refine_cross_sub_aliases`] assigns it.
+    CrossSubGeometryAlias,
+    /// Anything else, including every param that is not geometry.
+    Value,
+}
+
+/// Every let/param occurrence of one member slice, with its [`LetKind`].
+#[derive(Debug)]
+pub(crate) struct MemberKinds<'a> {
+    members: &'a [MemberDecl],
+    kinds: HashMap<MemberKey, LetKind>,
+}
+
+/// The kind of every member that is neither a let nor a param.
+static NOT_A_LET: LetKind = LetKind::Value;
+
+impl MemberKinds<'_> {
+    /// The verdict for `member`, which must belong to the classified slice.
+    ///
+    /// A member that is neither a let nor a param is [`LetKind::Value`].
+    pub(crate) fn kind(&self, member: &MemberDecl) -> &LetKind {
+        let name = match member {
+            MemberDecl::Let(decl) => &decl.name,
+            MemberDecl::Param(decl) => &decl.name,
+            _ => return &NOT_A_LET,
+        };
+        let kind = self.kinds.get(&MemberKey::of(member));
+        debug_assert!(
+            kind.is_some(),
+            "MemberKinds invariant: every top-level and guarded let/param occurrence of \
+             the classified slice has exactly one LetKind, but `{name}` has none"
+        );
+        kind.unwrap_or(&NOT_A_LET)
+    }
+
+    /// Re-classify each [`LetKind::Value`] let whose value is a bare
+    /// `self.<sub>.<member>` geometry reference as
+    /// [`LetKind::CrossSubGeometryAlias`].
+    ///
+    /// Its input is pass 1's sub registration in `scope`, so this runs once,
+    /// right after the pass-1 loop.
+    pub(crate) fn refine_cross_sub_aliases(&mut self, scope: &CompilationScope<'_>) {
+        let kinds = &mut self.kinds;
+        walk_lets_and_params(self.members, true, &mut |member, _| {
+            if let MemberDecl::Let(decl) = member
+                && let Some(kind @ LetKind::Value) = kinds.get_mut(&MemberKey::of(member))
+                && is_bare_cross_sub_geometry_alias(&decl.value, scope)
+            {
+                *kind = LetKind::CrossSubGeometryAlias;
+            }
+        });
+    }
+}
+
+/// Visit every let and param occurrence of `members`, in member order,
+/// descending into guarded `members` then `else_members` at any depth.
+/// The `bool` says whether the occurrence is top-level.
+fn walk_lets_and_params<'a>(
+    members: &'a [MemberDecl],
+    top_level: bool,
+    visit: &mut dyn FnMut(&'a MemberDecl, bool),
+) {
+    for member in members {
+        match member {
+            MemberDecl::Let(_) | MemberDecl::Param(_) => visit(member, top_level),
+            MemberDecl::GuardedGroup(group) => {
+                walk_lets_and_params(&group.members, false, visit);
+                walk_lets_and_params(&group.else_members, false, visit);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// One occurrence the classifier gives a verdict.
+enum Occurrence<'a> {
+    Let {
+        member: &'a MemberDecl,
+        decl: &'a reify_ast::LetDecl,
+        top_level: bool,
+    },
+    Param {
+        member: &'a MemberDecl,
+        /// The default of a param whose resolved type is geometry; `None` for
+        /// every other param, which can only be a [`LetKind::Value`].
+        geometry_default: Option<&'a reify_ast::Expr>,
+    },
+}
+
+/// The least set of names such that each `(name, value)` candidate whose
+/// value satisfies `holds(value, set)` has its name in the set.
+///
+/// `holds` must be monotone in the set. Names are finite, so repeating the
+/// sweep until a full sweep adds nothing terminates.
+fn least_fixpoint<'a>(
+    candidates: &[(&'a str, &'a reify_ast::Expr)],
+    holds: impl Fn(&reify_ast::Expr, &HashSet<&'a str>) -> bool,
+) -> HashSet<&'a str> {
+    let mut set = HashSet::new();
+    loop {
+        let mut added = false;
+        for &(name, value) in candidates {
+            if !set.contains(name) && holds(value, &set) {
+                set.insert(name);
+                added = true;
+            }
+        }
+        if !added {
+            return set;
+        }
+    }
+}
+
+/// Classify every let/param occurrence of `members`, independently of order.
+///
+/// Pure: no diagnostics, no scope. Two strata, each a least fixpoint over
+/// NAMES (an `Ident` resolves by name): first the selector lets, then, with
+/// the selector set fixed, the geometry lets and geometry params. Each
+/// occurrence's verdict is then taken against both final sets, in the
+/// precedence geometry > geometry list > rejected list > selector > value.
+/// Lists are classified for top-level lets only.
+pub(crate) fn classify_members<'a>(
+    members: &'a [MemberDecl],
+    functions: &[CompiledFunction],
+    param_types: &ResolvedParamTypes<'a>,
+) -> MemberKinds<'a> {
+    let mut occurrences = Vec::new();
+    walk_lets_and_params(members, true, &mut |member, top_level| match member {
+        MemberDecl::Let(decl) => occurrences.push(Occurrence::Let {
+            member,
+            decl,
+            top_level,
+        }),
+        MemberDecl::Param(decl) => {
+            let ty = param_types.get(member);
+            debug_assert!(
+                ty.is_some(),
+                "ResolvedParamTypes invariant: every top-level and guarded param of the \
+                 classified slice has a resolved type, but `{}` has none",
+                decl.name
+            );
+            occurrences.push(Occurrence::Param {
+                member,
+                geometry_default: match ty {
+                    Some(Type::Geometry) => decl.default.as_ref(),
+                    _ => None,
+                },
+            });
+        }
+        _ => {}
+    });
+
+    let let_values: Vec<(&str, &reify_ast::Expr)> = occurrences
+        .iter()
+        .filter_map(|occurrence| match occurrence {
+            Occurrence::Let { decl, .. } => Some((decl.name.as_str(), &decl.value)),
+            Occurrence::Param { .. } => None,
+        })
+        .collect();
+    let selectors = least_fixpoint(&let_values, |value, selectors| {
+        is_selector_expr(value, functions, selectors)
+    });
+
+    let geometry_candidates: Vec<(&str, &reify_ast::Expr)> = occurrences
+        .iter()
+        .filter_map(|occurrence| match occurrence {
+            Occurrence::Let { decl, .. } => Some((decl.name.as_str(), &decl.value)),
+            Occurrence::Param {
+                member: MemberDecl::Param(decl),
+                geometry_default: Some(default),
+            } => Some((decl.name.as_str(), *default)),
+            Occurrence::Param { .. } => None,
+        })
+        .collect();
+    let geometry = least_fixpoint(&geometry_candidates, |value, geometry| {
+        is_geometry_let(value, functions, geometry, &selectors)
+    });
+
+    let kinds = occurrences
+        .iter()
+        .map(|occurrence| match occurrence {
+            Occurrence::Let {
+                member,
+                decl,
+                top_level,
+            } => (
+                MemberKey::of(member),
+                let_verdict(&decl.value, *top_level, functions, &geometry, &selectors),
+            ),
+            Occurrence::Param {
+                member,
+                geometry_default,
+            } => {
+                let is_geometry = geometry_default.is_some_and(|default| {
+                    is_geometry_let(default, functions, &geometry, &selectors)
+                });
+                let kind = if is_geometry {
+                    LetKind::Geometry
+                } else {
+                    LetKind::Value
+                };
+                (MemberKey::of(member), kind)
+            }
+        })
+        .collect();
+    MemberKinds { members, kinds }
+}
+
+/// One let's verdict against the final geometry and selector sets.
+fn let_verdict(
+    value: &reify_ast::Expr,
+    top_level: bool,
+    functions: &[CompiledFunction],
+    geometry: &HashSet<&str>,
+    selectors: &HashSet<&str>,
+) -> LetKind {
+    if is_geometry_let(value, functions, geometry, selectors) {
+        return LetKind::Geometry;
+    }
+    if top_level {
+        if let Some(shape) = classify_geometry_list_let(value, functions, geometry, selectors) {
+            return match shape.within_element_cap() {
+                Ok(shape) => LetKind::GeometryList(shape),
+                Err(rejection) => LetKind::RejectedGeometryList(rejection),
+            };
+        }
+        if let Some(rejection) = geometry_list_rejection(value, functions, geometry, selectors) {
+            return LetKind::RejectedGeometryList(rejection);
+        }
+    }
+    if is_selector_expr(value, functions, selectors) {
+        LetKind::Selector
+    } else {
+        LetKind::Value
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
