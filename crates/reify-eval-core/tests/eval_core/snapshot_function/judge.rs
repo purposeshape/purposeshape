@@ -3,9 +3,13 @@
 //! demanded, once, and owed nothing at rest; P4, no request ended but by
 //! its own budget; P5, the debug mode agrees. The closing probe's steps are
 //! judged alike (P6). P0, the same moves showing the same events when
-//! replayed, compares two records of one move. A failure is a `Mismatch`,
-//! which reads without the code; the faults the work checks find
-//! (`work`) and the run checks find (`runs`) are among its faults.
+//! replayed, compares two records of one move. P9, what an answer read:
+//! what `Core::reads` gave beside each answer told agrees with the
+//! reference's record of what its node read, and, once a session ends,
+//! `Core::readers` is the inverse of `Core::reads` on each snapshot the
+//! host holds, over the paths told there and what they read. A failure is
+//! a `Mismatch`, which reads without the code; the faults the work checks
+//! find (`work`) and the run checks find (`runs`) are among its faults.
 
 use std::fmt;
 
@@ -35,6 +39,8 @@ pub enum Check {
     NoBoxForALeftReader,
     /// P8.
     WorkFollowsTheChange,
+    /// P9.
+    WhatAnAnswerRead,
     /// Nothing read changed, nothing done.
     NothingChangedNothingDone,
     /// A rule of the run checks.
@@ -58,6 +64,10 @@ impl fmt::Display for Check {
             Check::WorkFollowsTheChange => {
                 "P8, work follows the change, for a finished parent: more paths were resolved \
                  than the change accounts for"
+            }
+            Check::WhatAnAnswerRead => {
+                "P9, what an answer read: the core's reads differ from the reference's record \
+                 of what its node read, or its readers are not their inverse"
             }
             Check::NothingChangedNothingDone => {
                 "nothing read changed, nothing done: work was done where nothing the demand \
