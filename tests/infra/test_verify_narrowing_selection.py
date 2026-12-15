@@ -12,8 +12,9 @@ reify_verify. The record and the text plan are two projections of one plan:
 the closure, the narrowing, the vitest lane and the selective-infra leaves,
 degraded inputs included, must read the same in both. Both projections render
 one plan, so agreement alone pins no selector: each scenario also states the
-narrowing or the leaves it must produce. The kloc crate set is probed through
-the lib function the planner calls, harness_layout_consolidatable_crates. The lock-charter leaf is
+narrowing or the leaves it must produce. The consolidatable crate set, which
+selects the harness-layout member, is probed through the lib function the
+planner calls, harness_layout_consolidatable_crates. The lock-charter leaf is
 probed through the allowlist of the guard the planner asks, scripts/lock-charter-guard.sh. The reify-audit
 predicate copies are tests/infra/test_verify_selector_copies.py's.
 
@@ -59,9 +60,10 @@ SELECTED_LEAF = re.compile(
     r'\( for _vt in (\S+); do \[ -f "\$_vt" \] \|\| continue; '
     r"((?:[A-Za-z_][A-Za-z0-9_]*=\S* )*)timeout "
 )
-KLOC_LEAF = "tests/infra/test_harness_kloc_cap.sh"
-KLOC_LIB = "tests/infra/harness-layout-lib.sh"
-KLOC_ELIGIBLE_TEST = "crates/reify-eval/tests/zz_probe.rs"
+LAYOUT_LEAF = "tests/infra/test_harness_layout.sh"
+DELETED_KLOC_LEAF = "tests/infra/test_harness_kloc_cap.sh"
+CRATE_SET_LIB = "tests/infra/harness-layout-lib.sh"
+CONSOLIDATABLE_CRATE_TEST = "crates/reify-eval/tests/zz_probe.rs"
 INFRA_MAP = "scripts/verify-pipeline-infra-tests.txt"
 MAPPED_ARTIFACT = "scripts/verify-pipeline-guard.sh"
 MAPPED_ARTIFACT_LEAF = "tests/infra/test_verify_pipeline_guard.sh"
@@ -252,8 +254,7 @@ def branch_rename(source, destination):
 PTODO_STAGED = ("tests/infra/test_reify_audit_ptodo.sh", {"REIFY_PTODO_RATCHET_REQUIRED": "1"})
 CITED_TEST_PATHS = ("tests/infra/test_cited_test_paths_resolve.sh", {})
 CANONICAL_CONFIG_PATH = ("tests/infra/test_orchestrator_config_canonical_path.sh", {})
-KLOC = (KLOC_LEAF, {})
-LAYOUT = ("tests/infra/test_harness_layout.sh", {})
+LAYOUT = (LAYOUT_LEAF, {})
 PDIAG = ("tests/infra/test_reify_audit_pdiag.sh", {})
 PDOCCOVER = ("tests/infra/test_reify_audit_pdoccover.sh", {})
 LOCK_CHARTER = ("tests/infra/test_lock_charter_guard.sh", {})
@@ -261,7 +262,7 @@ STAGED_WHOLE_TREE = (CITED_TEST_PATHS, CANONICAL_CONFIG_PATH)
 SELECTOR_LEAF_GLOBS = frozenset(
     glob
     for glob, _ in (
-        PTODO_STAGED, CITED_TEST_PATHS, CANONICAL_CONFIG_PATH, KLOC, LAYOUT, PDIAG, PDOCCOVER,
+        PTODO_STAGED, CITED_TEST_PATHS, CANONICAL_CONFIG_PATH, LAYOUT, PDIAG, PDOCCOVER,
         LOCK_CHARTER,
     )
 )
@@ -307,10 +308,10 @@ SELECTION_SCENARIOS = {
     ),
     "staged .task/ only": SelectionScenario("staged", lambda c: c.stage_ignored(".task/zz-scope-record")),
     "branch added top-level test": SelectionScenario(
-        "branch", branch_commit(KLOC_ELIGIBLE_TEST), (KLOC, LAYOUT)
+        "branch", branch_commit(CONSOLIDATABLE_CRATE_TEST), (LAYOUT,)
     ),
     "branch modified harness root": SelectionScenario(
-        "branch", branch_commit("crates/reify-eval/tests/harness_cache/main.rs"), (KLOC, LAYOUT)
+        "branch", branch_commit("crates/reify-eval/tests/harness_cache/main.rs"), (LAYOUT,)
     ),
     "branch modified consolidatable crate manifest": SelectionScenario(
         "branch", branch_commit("crates/reify-eval/Cargo.toml"), (LAYOUT,)
@@ -384,6 +385,11 @@ class TestInfraSelectionMatchesPlanText(InClone):
                 )
                 for glob in scenario.mapped:
                     self.assertIn(glob, [leaf_glob for leaf_glob, _ in leaves], f"{label}: the mapped leaf")
+                self.assertNotIn(
+                    DELETED_KLOC_LEAF,
+                    [leaf_glob for leaf_glob, _ in leaves],
+                    f"{label}: no selector selects the deleted kloc guard",
+                )
                 self.assertEqual(
                     leaves,
                     plan_leaves(shim.stdout),
@@ -398,16 +404,16 @@ class TestInfraSelectionMatchesPlanText(InClone):
         self.assertGreaterEqual(len(plan_leaves(shim.stdout)), 2, "the leaf reader reads the text plan")
 
     def test_a_failing_selector_diff_selects_no_leaf(self):
-        branch_commit(KLOC_ELIGIBLE_TEST)(self.clone)
+        branch_commit(CONSOLIDATABLE_CRATE_TEST)(self.clone)
         self.assertIn(
-            KLOC_LEAF,
+            LAYOUT_LEAF,
             leaf_globs(scope_record(self.clone.py(BRANCH_SCOPE, base_env()))),
-            "premise: the branch selects the kloc guard",
+            "premise: the branch selects the harness-layout member",
         )
-        diff = FailingGit("kloc selector diff", "diff --name-status --diff-filter=AM")
+        diff = FailingGit("harness-layout selector diff", "diff --name-status --diff-filter=AM")
         with tempfile.TemporaryDirectory() as scratch:
             record, py, shim = self.side_by_side("branch", diff.env(Path(scratch)))
-        self.assertNotIn(KLOC_LEAF, leaf_globs(record))
+        self.assertNotIn(LAYOUT_LEAF, leaf_globs(record))
         self.assertEqual(python_leaves(record), plan_leaves(shim.stdout))
         self.assertNotIn(diff.reason, py.stderr, "the selectors drop git's stderr")
         self.assert_record_stderr_within_plan_stderr(py, shim)
@@ -564,39 +570,43 @@ class TestLockCharterSelectionFollowsTheAllowlist(InClone):
         )
 
 
-class TestHarnessKlocSetIsTheLibs(InClone):
-    """The kloc guard's crate set is what harness_layout_consolidatable_crates prints (PRD D6, §2.3)."""
+class TestHarnessLayoutCrateSetIsTheLibs(InClone):
+    """The harness-layout member's crate set is what harness_layout_consolidatable_crates prints (PRD D6, §2.3).
+
+    Each lib edit is committed before branch_commit starts the branch, so no infra-map row selects the leaf.
+    """
 
     CARGO_METADATA_REPLAY = ReplayMode.SERVE
 
     PROBE = "crates/reify-doc/tests/zz.rs"
     LIB_NAMING_REIFY_DOC_ALONE = "harness_layout_consolidatable_crates() {\n    printf '%s\\n' reify-doc\n}\n"
 
-    def test_the_kloc_leaf_follows_the_lib_function(self):
+    def test_the_layout_leaf_follows_the_lib_function(self):
         self.assertEqual(
             (
-                KLOC_LEAF in self.clone.branch_leaves([self.PROBE]),
-                KLOC_LEAF in self.clone.branch_leaves([KLOC_ELIGIBLE_TEST]),
+                LAYOUT_LEAF in self.clone.branch_leaves([self.PROBE]),
+                LAYOUT_LEAF in self.clone.branch_leaves([CONSOLIDATABLE_CRATE_TEST]),
             ),
             (False, True),
             "premise: the lib names reify-eval and not reify-doc",
         )
-        for probe, selected in ((self.PROBE, True), (KLOC_ELIGIBLE_TEST, False)):
+        for probe, selected in ((self.PROBE, True), (CONSOLIDATABLE_CRATE_TEST, False)):
             with self.subTest(probe=probe):
                 self.clone.reset()
-                (self.clone.root / KLOC_LIB).write_text(self.LIB_NAMING_REIFY_DOC_ALONE, encoding="utf-8")
-                self.clone.git("add", "--", KLOC_LIB)
+                (self.clone.root / CRATE_SET_LIB).write_text(self.LIB_NAMING_REIFY_DOC_ALONE, encoding="utf-8")
+                self.clone.git("add", "--", CRATE_SET_LIB)
                 self.clone.commit("scope-record probe: the lib names reify-doc alone")
                 branch_commit(probe)(self.clone)
                 record = scope_record(self.clone.py(BRANCH_SCOPE, base_env()))
                 self.assertEqual(
-                    KLOC_LEAF in leaf_globs(record),
+                    LAYOUT_LEAF in leaf_globs(record),
                     selected,
-                    "python's kloc crate set is what harness_layout_consolidatable_crates prints (D6, §2.3)",
+                    "python's consolidatable crate set is what harness_layout_consolidatable_crates prints "
+                    "(D6, §2.3)",
                 )
 
     def test_a_failing_crate_set_call_ends_the_query(self):
-        self.clone.git("rm", "-q", "--", KLOC_LIB)
+        self.clone.git("rm", "-q", "--", CRATE_SET_LIB)
         self.clone.commit("scope-record probe: no harness-layout lib")
         branch_commit(self.PROBE)(self.clone)
         py = self.clone.py(BRANCH_SCOPE, base_env())
@@ -604,7 +614,7 @@ class TestHarnessKlocSetIsTheLibs(InClone):
         lines = py.stderr.splitlines()
         self.assertEqual(len(lines), 1, py.stderr)
         self.assertTrue(
-            lines[0].startswith(f"{ERROR_PREFIX}{KLOC_LIB}::harness_layout_consolidatable_crates exited 1 ("),
+            lines[0].startswith(f"{ERROR_PREFIX}{CRATE_SET_LIB}::harness_layout_consolidatable_crates exited 1 ("),
             lines[0],
         )
         self.assertIn("No such file or directory", lines[0])
