@@ -61,6 +61,12 @@ fn two_cells_one_reading_the_other_walked_as_a_chain() {
     two_cells_one_reading_the_other_as_a_chain().walked();
 }
 
+#[test]
+fn two_cells_one_reading_the_other_as_a_chain_lists_the_demands_its_first_move_opens() {
+    let walk = two_cells_one_reading_the_other_as_a_chain();
+    walk.assert_opens_first(&AS_A_CHAIN_OPENED_FIRST);
+}
+
 /// After a request for [y] run to rest and one on the edit of a taking no
 /// turn: up to three more moves, four requests live at most, so that a
 /// fourth snapshot inherits from a third that inherited, unanswered, from a
@@ -1414,6 +1420,12 @@ pub(crate) fn a_ring_that_an_input_opens_as_requests() -> GateWalk {
 #[test]
 fn a_ring_that_an_input_opens_walked_as_requests() {
     a_ring_that_an_input_opens_as_requests().walked();
+}
+
+#[test]
+fn a_ring_that_an_input_opens_as_requests_lists_the_demands_its_first_move_opens() {
+    let walk = a_ring_that_an_input_opens_as_requests();
+    walk.assert_opens_first(&RING_AS_REQUESTS_OPENED_FIRST);
 }
 
 /// The ring entered at p and then asked at q, and the other way round,
