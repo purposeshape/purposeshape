@@ -26,6 +26,7 @@ use crate::produced::Claim;
 use crate::read::Read as HostRead;
 use crate::rested_on::{Outside, Read, Site};
 use crate::snapshot::{Snapshot, SnapshotId};
+use crate::step::Step;
 
 /// A view, numbered in the order the core opened it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -178,6 +179,20 @@ impl Entry {
             Views::Opened(outside) => outside.is_some(),
         };
         !self.reads.is_empty() && recorded
+    }
+
+    /// The step at which `node` lies one step below `at`, where the run or
+    /// lookup that produced this entry, the answer at `at`, declared a
+    /// child; none otherwise. A read of `node` by this entry is a read of
+    /// that child.
+    pub fn declared_child<'a>(
+        &self,
+        at: PathId,
+        node: PathId,
+        paths: &'a PathTable,
+    ) -> Option<&'a Step> {
+        let (parent, step) = paths.parent(node)?;
+        (parent == at && self.children_declared.contains(step)).then_some(step)
     }
 
     /// Whether the run that produced it opened a view, or the lookup that
@@ -385,24 +400,36 @@ fn kept_path(site: &Site) -> Option<PathId> {
     }
 }
 
-/// Each read of `entry` as a host is told it, in the order made, with the
-/// path it is at, none for an input: every read but its own declaration,
-/// which works its path out and which its body never asks for.
+/// Each read of `entry`, the answer at `path`, as a host is told it, in
+/// the order made, with the path it is at, none for an input: every read
+/// but its own declaration, which works its path out and which its body
+/// never asks for.
 fn host_reads<'a>(
+    path: PathId,
     entry: &'a Entry,
     paths: &'a PathTable,
 ) -> impl Iterator<Item = (Option<PathId>, HostRead)> + 'a {
     let places = entry.reads.iter().map(|(place, _)| place);
     places.filter_map(move |place| match place {
         Place::OwnDeclaration => None,
-        Place::Read(read) => Some(host_read(read, paths)),
+        Place::Read(read) => Some(host_read(path, entry, read, paths)),
     })
 }
 
-/// `read` as a host is told it, with the path it is at.
-fn host_read(read: &Read, paths: &PathTable) -> (Option<PathId>, HostRead) {
+/// `read`, made by `entry`, the answer at `path`, as a host is told it,
+/// with the path it is at: a node is a child where `entry`'s run or lookup
+/// declared it (`Entry::declared_child`).
+fn host_read(
+    path: PathId,
+    entry: &Entry,
+    read: &Read,
+    paths: &PathTable,
+) -> (Option<PathId>, HostRead) {
     match read {
-        Read::Node(node) => (Some(*node), HostRead::Answer(paths.path(*node))),
+        Read::Node(node) => match entry.declared_child(path, *node, paths) {
+            Some(step) => (Some(*node), HostRead::Child(step.clone())),
+            None => (Some(*node), HostRead::Answer(paths.path(*node))),
+        },
         Read::Declaration(declarer) => (
             Some(*declarer),
             HostRead::Declaration(paths.path(*declarer)),
@@ -466,7 +493,9 @@ impl Index {
         let Some(entry) = self.entry(path) else {
             return Vec::new();
         };
-        host_reads(entry, paths).map(|(_, read)| read).collect()
+        host_reads(path, entry, paths)
+            .map(|(_, read)| read)
+            .collect()
     }
 
     /// The entry inherited at `path` that is not confirmed yet, if any.
