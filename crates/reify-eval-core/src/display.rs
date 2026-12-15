@@ -49,11 +49,12 @@ pub(crate) struct Publication<'a, D: Fn(NodeKey) -> Option<Arc<Declaration>>> {
 
 /// Shows `outcome` as the intermediate outcome of each node of `from`, in
 /// a snapshot's own state (a run that published a partial, and the
-/// lookups joined to it, which take what it shows: contract 10), to every
-/// live request that wants it; then, once each, each node waiting on a
-/// node shown so, in a snapshot's own state,
+/// lookups joined to it, which take what it shows: contract 10), each its
+/// own origin, to every live request that wants it; then, once each, each
+/// node waiting on a node shown so, in a snapshot's own state,
 /// whose declaration is known has its body run for display (`run`), and a
-/// display that reaches an answer is shown the same way. A display run
+/// display that reaches an answer is shown the same way, its origins
+/// those of the intermediate outcomes it read. A display run
 /// counts as a body run of its kind. Nothing else is touched: no wait is
 /// added, no work started, nothing filed.
 pub(crate) fn publish<D: Fn(NodeKey) -> Option<Arc<Declaration>>>(
@@ -62,9 +63,12 @@ pub(crate) fn publish<D: Fn(NodeKey) -> Option<Arc<Declaration>>>(
     at: Publication<'_, D>,
 ) {
     let mut visited: BTreeSet<_> = from.iter().copied().collect();
-    let mut shown: VecDeque<_> = from.iter().map(|key| (*key, outcome.clone())).collect();
-    while let Some((key, outcome)) = shown.pop_front() {
-        at.intermediates.set(key, outcome.clone());
+    let mut shown: VecDeque<_> = from
+        .iter()
+        .map(|key| (*key, outcome.clone(), BTreeSet::from([*key])))
+        .collect();
+    while let Some((key, outcome, origins)) = shown.pop_front() {
+        at.intermediates.set(key, outcome.clone(), origins);
         let path = at.paths.path(key.path);
         for request in at.requests.wanting(&key) {
             at.events.push(Event::Answered {
@@ -93,22 +97,25 @@ pub(crate) fn publish<D: Fn(NodeKey) -> Option<Arc<Declaration>>>(
                 paths: &mut *at.paths,
                 index,
                 intermediates: &*at.intermediates,
+                origins: BTreeSet::new(),
             };
-            if let Some(displayed) = run(kind, given, place) {
-                shown.push_back((waiter, displayed));
+            if let Some((displayed, origins)) = run(kind, given, place) {
+                shown.push_back((waiter, displayed, origins));
             }
         }
     }
 }
 
 /// Where a display run reads: the node it runs for and its declaration,
-/// that node's state's index and the intermediate outcomes shown.
+/// that node's state's index and the intermediate outcomes shown; and the
+/// origins of those it has read so far.
 struct Place<'a> {
     node: NodeKey,
     declaration: &'a Declaration,
     paths: &'a mut PathTable,
     index: &'a Index,
     intermediates: &'a Intermediates,
+    origins: BTreeSet<NodeKey>,
 }
 
 /// Runs a body of `kind` for display, handed `given` from last time as a
@@ -118,18 +125,20 @@ struct Place<'a> {
 /// a read would wait on anything else, where it reads a child or through
 /// a view, asks for a section, makes two requests at once, panics or waits
 /// outside the core, or ends with a failure outside the inputs. Its notes
-/// of progress, partials and kept state are dropped with it.
+/// of progress, partials and kept state are dropped with it. With what it
+/// reached, the origins of the intermediate outcomes it read; a final
+/// answer read adds none.
 fn run(
     kind: &dyn ErasedKind,
     given: Option<Given>,
     mut place: Place<'_>,
-) -> Option<Outcome<Erased>> {
+) -> Option<(Outcome<Erased>, BTreeSet<NodeKey>)> {
     let mailbox = Arc::new(Mailbox::new(given));
     let body = kind.start(Cx::new(Arc::clone(&mailbox), Cancel::default()));
     let mut display = Display { mailbox, body };
     let displayed = display.poll_to_end(&mut place);
     display.discard();
-    displayed
+    Some((displayed?, place.origins))
 }
 
 struct Display {
@@ -170,7 +179,7 @@ impl Display {
 }
 
 /// What `item` reads at `place` now: none where a display run gives up on
-/// it.
+/// it. An intermediate outcome read adds its origins to `place`'s.
 fn read(item: &Wanted, place: &mut Place<'_>) -> Option<Outcome<Erased>> {
     let Wanted::Ref(r) = item else {
         return None;
@@ -193,7 +202,9 @@ fn read(item: &Wanted, place: &mut Place<'_>) -> Option<Outcome<Erased>> {
                     state: place.node.state,
                     path,
                 };
-                place.intermediates.of(node).cloned()
+                let shown = place.intermediates.shown(node)?;
+                place.origins.extend(shown.origins.iter().copied());
+                Some(shown.outcome.clone())
             }
         },
     }

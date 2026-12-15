@@ -260,7 +260,7 @@ fn a_lookup_released_by_its_run_s_failure_outside_the_inputs_forgets_the_partial
 /// nothing at once: p's run, whose partial R was shown, has ended.
 #[test]
 fn a_reader_s_intermediate_from_a_run_that_has_ended_is_not_told_to_a_later_request() {
-    let [p, q, r] = ["p", "q", "r"].map(of_r);
+    let [p, r] = ["p", "r"].map(of_r);
     let emits_then_reads = Declaration::new(EmitsThenReads::ID)
         .bind("n", toy::input("m"))
         .bind("then", toy::sibling(&["w"]));

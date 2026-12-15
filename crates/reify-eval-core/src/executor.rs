@@ -1053,10 +1053,14 @@ impl Executor {
     }
 
     /// Makes each lookup in `joiners`, which waited on a run that has made
-    /// a request or ended, stop waiting on it and resume its own lookup.
+    /// a request or ended, stop waiting on it and resume its own lookup. It
+    /// is joined no longer, so what it was shown of the run's partial, and
+    /// what its readers were shown from that, is forgotten (contract 9, as
+    /// ruled, esc-10574-4); nobody is told so.
     fn release_joined(&mut self, joiners: Vec<NodeKey>) {
         for joiner in joiners {
             self.waits.forget(joiner);
+            self.intermediates.forget(joiner);
             self.queue(joiner);
         }
     }
@@ -1140,10 +1144,14 @@ impl Executor {
 
     /// Drops the lookup at `key`, with the read it waits on, its waits and
     /// the view it checks a record in, and starts the body of its node from
-    /// the beginning; whatever waits on the node waits on that body.
+    /// the beginning; whatever waits on the node waits on that body. It
+    /// leaves any run it was joined to (`remove_lookup`), so what it was
+    /// shown of that run's partial is forgotten, as `release_joined`
+    /// forgets it.
     fn miss(&mut self, key: NodeKey) {
         self.readings.remove(&key);
         self.waits.forget(key);
+        self.intermediates.forget(key);
         let lookup = self
             .remove_lookup(key)
             .expect("a lookup that misses is in progress");
