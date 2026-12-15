@@ -292,7 +292,9 @@ fn let_verdict(
         if let Some(shape) = classify_geometry_list_let(value, functions, geometry, selectors) {
             return match shape.within_element_cap() {
                 Ok(shape) => LetKind::GeometryList(shape),
-                Err(rejection) => LetKind::RejectedGeometryList(rejection),
+                Err(over_cap) => {
+                    LetKind::RejectedGeometryList(GeometryListRejection::OverCap(over_cap))
+                }
             };
         }
         if let Some(rejection) = geometry_list_rejection(value, functions, geometry, selectors) {
@@ -309,7 +311,7 @@ fn let_verdict(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::geometry_list::{GeometryListRejection, GeometryListShape};
+    use crate::geometry_list::{GeometryListRejection, GeometryListShape, OverCap};
     use crate::scope::CompilationScope;
     use reify_ast::MemberDecl;
     use reify_core::Type;
@@ -565,7 +567,10 @@ mod tests {
         assert!(
             matches!(
                 kind_of(&kinds, &members, "over"),
-                LetKind::RejectedGeometryList(GeometryListRejection::OverCap { count: 300, .. })
+                LetKind::RejectedGeometryList(GeometryListRejection::OverCap(OverCap {
+                    count: 300,
+                    ..
+                }))
             ),
             "over: {:?}",
             kind_of(&kinds, &members, "over"),

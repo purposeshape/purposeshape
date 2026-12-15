@@ -1178,7 +1178,7 @@ pub(crate) fn compile_entity(
                         // esc-5385-3).
                         rejection.push_diagnostic(let_decl.span, diagnostics);
                         match rejection {
-                            GeometryListRejection::OverCap { .. } => scope.has_geometry = true,
+                            GeometryListRejection::OverCap(_) => scope.has_geometry = true,
                             GeometryListRejection::NonLiteralCount { .. }
                             | GeometryListRejection::MixedElements { .. } => {}
                         }

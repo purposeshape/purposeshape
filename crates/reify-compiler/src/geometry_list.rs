@@ -64,22 +64,37 @@ impl GeometryListShape {
     /// The ONE place the [`GEOMETRY_LIST_MAX_ELEMENTS`] cap is decided.
     ///
     /// Within the cap (inclusive) the shape comes back unchanged; over it, the
-    /// verdict is [`GeometryListRejection::OverCap`] naming this shape's
+    /// verdict is an [`OverCap`] naming this shape's
     /// [`subject`](Self::subject) and its element count. The cap is a property
     /// of the realization blow-up, not of the syntax that produced it, so it
     /// binds a literal exactly as it binds `generate` (review esc-5385-3).
     /// Both the declaring let (via `crate::let_kind`) and an inline fold
     /// argument (via [`resolve_geometry_list_arg`]) read it from here.
-    pub(crate) fn within_element_cap(self) -> Result<Self, GeometryListRejection> {
+    pub(crate) fn within_element_cap(self) -> Result<Self, OverCap> {
         let count = self.len();
         if count > GEOMETRY_LIST_MAX_ELEMENTS {
-            return Err(GeometryListRejection::OverCap {
+            return Err(OverCap {
                 subject: self.subject(),
                 count,
             });
         }
         Ok(self)
     }
+}
+
+/// A geometry list whose element count exceeds [`GEOMETRY_LIST_MAX_ELEMENTS`]:
+/// the one verdict [`GeometryListShape::within_element_cap`] can reject with.
+///
+/// Its own type, so a caller of the cap check matches no rejection the cap
+/// cannot produce. A declaring let wraps it as
+/// [`GeometryListRejection::OverCap`]; an inline fold argument reports it as
+/// [`GeometryListArg::OverCap`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct OverCap {
+    /// [`GeometryListShape::subject`] of the offending list.
+    pub(crate) subject: &'static str,
+    /// Its element count — the number the user must reduce.
+    pub(crate) count: usize,
 }
 
 /// Why a let that plainly intends geometry-in-a-collection is rejected.
@@ -92,12 +107,7 @@ impl GeometryListShape {
 pub(crate) enum GeometryListRejection {
     /// A geometry list whose element count exceeds
     /// [`GEOMETRY_LIST_MAX_ELEMENTS`]. The Error is labelled at the let.
-    OverCap {
-        /// [`GeometryListShape::subject`] of the offending list.
-        subject: &'static str,
-        /// Its element count — the number the user must reduce.
-        count: usize,
-    },
+    OverCap(OverCap),
     /// `generate(<non-literal>, |i| <geom>)`: each element becomes its own
     /// compile-time `RealizationDecl`, so the count must be a literal.
     NonLiteralCount {
@@ -122,7 +132,7 @@ impl GeometryListRejection {
         diagnostics: &mut Vec<Diagnostic>,
     ) {
         match self {
-            GeometryListRejection::OverCap { subject, count } => {
+            GeometryListRejection::OverCap(OverCap { subject, count }) => {
                 push_element_cap_error(subject, *count, let_span, diagnostics);
             }
             GeometryListRejection::NonLiteralCount { count_span } => diagnostics.push(
@@ -570,15 +580,7 @@ pub(crate) fn resolve_geometry_list_arg(
     // reaches this line: the `Ident` arm above returns `AlreadyDiagnosed`.
     let shape = match shape.within_element_cap() {
         Ok(shape) => shape,
-        Err(GeometryListRejection::OverCap { subject, count }) => {
-            return GeometryListArg::OverCap { subject, count };
-        }
-        Err(
-            GeometryListRejection::NonLiteralCount { .. }
-            | GeometryListRejection::MixedElements { .. },
-        ) => {
-            unreachable!("within_element_cap only ever rejects with OverCap")
-        }
+        Err(OverCap { subject, count }) => return GeometryListArg::OverCap { subject, count },
     };
     // The `None` arm is the defensive shape-mismatch case (unreachable while
     // shape and expr come from the same `classify_…` call, as they do here).
@@ -861,8 +863,8 @@ mod tests {
         }
     }
 
-    /// One over the cap is an `OverCap` verdict naming the shape's subject and
-    /// its count, for both shapes.
+    /// One over the cap is an [`OverCap`] verdict naming the shape's subject
+    /// and its count, for both shapes.
     #[test]
     fn shapes_over_the_cap_are_over_cap_rejections() {
         let n = GEOMETRY_LIST_MAX_ELEMENTS + 1;
@@ -875,7 +877,7 @@ mod tests {
         ] {
             assert_eq!(
                 shape.clone().within_element_cap(),
-                Err(GeometryListRejection::OverCap {
+                Err(OverCap {
                     subject: shape.subject(),
                     count: n,
                 }),
@@ -909,10 +911,10 @@ mod tests {
     fn over_cap_rejection_emits_the_cap_error_at_the_let() {
         let let_span = reify_core::SourceSpan::new(3, 40);
         let d = emitted(
-            &GeometryListRejection::OverCap {
+            &GeometryListRejection::OverCap(OverCap {
                 subject: "generate() with a geometry-producing lambda",
                 count: 300,
-            },
+            }),
             let_span,
         );
         assert_eq!(d.severity, reify_core::Severity::Error);
@@ -1011,8 +1013,9 @@ mod expand_tests {
         let mut diagnostics = Vec::new();
         let out = match shape.within_element_cap() {
             Ok(shape) => expand_geometry_list_elements(&expr, &shape),
-            Err(rejection) => {
-                rejection.push_diagnostic(expr.span, &mut diagnostics);
+            Err(over_cap) => {
+                GeometryListRejection::OverCap(over_cap)
+                    .push_diagnostic(expr.span, &mut diagnostics);
                 None
             }
         };
