@@ -109,7 +109,8 @@ pub(crate) struct Filing {
 /// Where a stored result has been reached, by the run that filed it or by
 /// a lookup that took it (contract 5.5, 6): whether ever outside every
 /// view, and when last, by the store's count of reaches. Ordered as the
-/// store trims: never reached outside views first, then least recently.
+/// store trims: never reached outside views first (contract 5.5), then,
+/// by the store's own choice, least recently.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct Reach {
     outside_views: bool,

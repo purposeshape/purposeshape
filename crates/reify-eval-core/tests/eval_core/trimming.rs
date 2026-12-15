@@ -518,9 +518,12 @@ impl Kind for Serial {
     }
 }
 
-/// Q-C8 (catalogue section 6), put to Leo by leaf ρ and not ruled: is a
-/// final answer its snapshot's for good across a snapshot made again with
-/// the same inputs? This pins what is built. A `Serial` node n over x = 1:
+/// Q-C8 (catalogue section 6), put to Leo by leaf ρ: is a final answer its
+/// snapshot's for good across a snapshot made again with the same inputs?
+/// Ruled (Leo, 2026-12-14, esc-10573-3, R3, "Only while held"): an answer
+/// is its snapshot's for good only while the snapshot is live, and a
+/// snapshot made again after it was let go is a new evaluation of the same
+/// inputs (contract 3.1, 3.2, 4.4). This pins it. A `Serial` node n over x = 1:
 /// a snapshot answers 1, and the host lets it go. A snapshot made again
 /// with the same inputs answers 1 too, since the store finds the first
 /// result. Let go again and trimmed, nothing holds that result, so a
