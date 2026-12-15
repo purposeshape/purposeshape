@@ -68,15 +68,15 @@ fn loose_ri_at_root(dir: &Path) -> Vec<PathBuf> {
 
 /// Is `path` a resident of a `fixtures/_*/` NON-SECTION directory?
 ///
-/// The leading-underscore convention is the crate's (see `src/lib.rs`): a
-/// directory directly under `fixtures/` whose name starts with `_` is not a
-/// spec section, and leaf gamma's manifest generator must skip it.
+/// The leading-underscore convention is the crate's, and its one home is
+/// `reify_spec_conformance::layout::is_non_section_dir` (the rule the corpus
+/// walk skips by); this helper only finds the first component under `root`.
 fn is_non_section_resident(root: &Path, path: &Path) -> bool {
     path.strip_prefix(root)
         .ok()
         .and_then(|rel| rel.components().next())
         .and_then(|c| c.as_os_str().to_str())
-        .is_some_and(|first| first.starts_with('_'))
+        .is_some_and(reify_spec_conformance::layout::is_non_section_dir)
 }
 
 #[test]
@@ -152,9 +152,9 @@ mod helper_self_tests {
     use std::path::{Path, PathBuf};
 
     /// A private scratch directory that deletes itself on drop, so a failing
-    /// assertion cannot leak it. Hand-rolled rather than `tempfile`: the
-    /// dependency-free manifest is what keeps this crate off the occt-touching
-    /// set (`src/lib.rs`, Obligation 1).
+    /// assertion cannot leak it. Hand-rolled because it predates the crate's
+    /// `tempfile` dev-dependency (which, like every dependency here, keeps the
+    /// crate off the occt-touching set: `src/lib.rs`, Obligation 1).
     struct Scratch(PathBuf);
 
     impl Scratch {
