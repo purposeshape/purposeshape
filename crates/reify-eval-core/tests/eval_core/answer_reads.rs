@@ -263,22 +263,34 @@ fn read_all_of_child_declarations_starts_every_child_before_waiting() {
     );
 }
 
+/// The inputs of the root call "call" over "a", whose site [2] declares
+/// a cell given its sum, then its site [1] a cell given its sum plus 10.
+fn two_sited_call_inputs() -> Vec<(InputKey, Input)> {
+    let calls = Calls(vec![
+        toy::site(&[2], false, 0, toy::cell(&[])),
+        toy::site(&[1], false, 10, toy::cell(&[])),
+    ]);
+    vec![
+        toy::named("a", 3_i64),
+        toy::named("calls", calls),
+        toy::root("call", toy::call([toy::input("a")], toy::input("calls"))),
+    ]
+}
+
+/// A core with calls, a snapshot of `two_sited_call_inputs` and the call's
+/// path.
+fn two_sited_call() -> (Core, Snapshot, Path) {
+    let mut core = toy::with_calls().build();
+    let snapshot = core.snapshot(two_sited_call_inputs());
+    (core, snapshot, toy::at("call"))
+}
+
 /// Contract 7.1: a call reads its terms and its sites, then each child it
 /// declares with `cx.child`, at its step, in the order declared: the site
 /// [2] before the site [1].
 #[test]
 fn reads_lists_a_child_a_body_declared_with_cx_child_at_its_step() {
-    let mut core = toy::with_calls().build();
-    let calls = Calls(vec![
-        toy::site(&[2], false, 0, toy::cell(&[])),
-        toy::site(&[1], false, 10, toy::cell(&[])),
-    ]);
-    let snapshot = core.snapshot([
-        toy::named("a", 3_i64),
-        toy::named("calls", calls),
-        toy::root("call", toy::call([toy::input("a")], toy::input("calls"))),
-    ]);
-    let call = toy::at("call");
+    let (mut core, snapshot, call) = two_sited_call();
 
     assert_eq!(i64_alone(&mut core, &snapshot, &call), value(3 + 3 + 13));
     assert_eq!(
@@ -292,4 +304,175 @@ fn reads_lists_a_child_a_body_declared_with_cx_child_at_its_step() {
     );
     let child = call.child(toy::call_step(&[1], None));
     assert_eq!(core.reads(&snapshot, &child), []);
+}
+
+/// Root scope R: the cell a over "one", the cell b over a, and the cell c
+/// over a and b.
+fn a_b_c(one: i64) -> Vec<(InputKey, Input)> {
+    let mut inputs = vec![toy::named("one", one)];
+    inputs.extend(toy::root_scope(
+        "R",
+        toy::members([
+            ("a", toy::cell(&["one"])),
+            ("b", toy::cell_over([toy::sibling(&["a"])])),
+            (
+                "c",
+                toy::cell_over([toy::sibling(&["a"]), toy::sibling(&["b"])]),
+            ),
+        ]),
+    ));
+    inputs
+}
+
+/// The path of R's member `name`.
+fn r(name: &str) -> Path {
+    toy::below("R", &[name])
+}
+
+/// Contract 4.4: the readers of a path are the answers of the snapshot
+/// whose reads name it, sorted by path.
+#[test]
+fn readers_is_every_answer_in_the_snapshot_that_read_the_path() {
+    let mut core = toy::with_scope().build();
+    let snapshot = core.snapshot(a_b_c(1));
+
+    assert_eq!(i64_alone(&mut core, &snapshot, &r("c")), value(2));
+    assert_eq!(core.readers(&snapshot, &r("a")), [r("b"), r("c")]);
+    assert_eq!(core.readers(&snapshot, &r("b")), [r("c")]);
+    assert_eq!(core.readers(&snapshot, &r("c")), []);
+}
+
+/// PRD 13.2 point 30: turning a passed binding into a path reads the
+/// declaration of each declarer it walks through, so the node that read
+/// through a declarer is among its readers, as well as among the readers
+/// of the place the binding reached.
+#[test]
+fn readers_of_a_declarer_includes_each_node_that_walked_through_its_declaration() {
+    let mut core = toy::with_scope().build();
+    let snapshot = core.snapshot(passed_along());
+    let c = toy::below("R", &["D", "C"]);
+
+    assert_eq!(i64_alone(&mut core, &snapshot, &c), value(22));
+    assert_eq!(
+        core.readers(&snapshot, &toy::below("R", &["D"])),
+        [c.clone()]
+    );
+    assert_eq!(core.readers(&snapshot, &r("p1")), [c]);
+}
+
+/// Contract 7.1: a run reads each child it declares, so the child's
+/// reader is its declarer.
+#[test]
+fn readers_of_a_body_declared_child_is_its_declarer() {
+    let (mut core, snapshot, call) = two_sited_call();
+
+    assert_eq!(i64_alone(&mut core, &snapshot, &call), value(3 + 3 + 13));
+    for site in [2, 1] {
+        let child = call.child(toy::call_step(&[site], None));
+        assert_eq!(core.readers(&snapshot, &child), [call.clone()]);
+    }
+}
+
+/// A reader is listed once, however many of its reads name the path.
+#[test]
+fn readers_lists_a_reader_once_however_often_it_read() {
+    let mut core = toy::with_scope().build();
+    let mut inputs = vec![toy::named("one", 1_i64)];
+    inputs.extend(toy::root_scope(
+        "R",
+        toy::members([
+            ("a", toy::cell(&["one"])),
+            (
+                "x",
+                toy::cell_over([toy::sibling(&["a"]), toy::sibling(&["a"])]),
+            ),
+        ]),
+    ));
+    let snapshot = core.snapshot(inputs);
+
+    assert_eq!(i64_alone(&mut core, &snapshot, &r("x")), value(2));
+    assert_eq!(
+        core.reads(&snapshot, &r("x")),
+        [Read::Answer(r("a")), Read::Answer(r("a"))]
+    );
+    assert_eq!(core.readers(&snapshot, &r("a")), [r("x")]);
+}
+
+/// An answer of another snapshot is no reader in this one, even where the
+/// two read the same place.
+#[test]
+fn readers_counts_only_answers_of_the_snapshot_asked() {
+    let mut core = toy::with_scope().build();
+    let with_reader = core.snapshot(a_b_c(1));
+    let without = core.snapshot(a_b_c(2));
+
+    assert_eq!(i64_alone(&mut core, &with_reader, &r("b")), value(1));
+    assert_eq!(i64_alone(&mut core, &without, &r("a")), value(2));
+    assert_eq!(core.readers(&with_reader, &r("a")), [r("b")]);
+    assert_eq!(core.readers(&without, &r("a")), []);
+}
+
+/// The path `read`, made by the answer at `reader`, is at: the path an
+/// answer or a declaration names, or the child's below the reader; none
+/// for an input.
+fn read_at(reader: &Path, read: &Read) -> Option<Path> {
+    match read {
+        Read::Answer(path) | Read::Declaration(path) => Some(path.clone()),
+        Read::Child(step) => Some(reader.child(step.clone())),
+        Read::Input(_) => None,
+    }
+}
+
+/// Asserts that, in `snapshot`, `readers` is the inverse of `reads` over
+/// `answered` and every path their reads are at: each answer is a reader
+/// of each path a read of it is at, and each reader of such a path has a
+/// read at it.
+fn assert_readers_invert_reads(core: &Core, snapshot: &Snapshot, answered: &[Path]) {
+    let mut places = Vec::new();
+    for reader in answered {
+        for read in core.reads(snapshot, reader) {
+            let Some(at) = read_at(reader, &read) else {
+                continue;
+            };
+            let readers = core.readers(snapshot, &at);
+            assert!(
+                readers.contains(reader),
+                "{reader:?} read {at:?}: {readers:?}"
+            );
+            places.push(at);
+        }
+    }
+    places.extend(answered.iter().cloned());
+    for at in &places {
+        for reader in core.readers(snapshot, at) {
+            let reads = core.reads(snapshot, &reader);
+            let at_it = reads
+                .iter()
+                .any(|read| read_at(&reader, read).as_ref() == Some(at));
+            assert!(at_it, "{reader:?} is a reader of {at:?} but read {reads:?}");
+        }
+    }
+}
+
+#[test]
+fn readers_is_the_inverse_of_reads_on_a_small_design() {
+    let mut core = toy::with_calls().build();
+    let mut inputs = passed_along();
+    inputs.extend(two_sited_call_inputs());
+    let snapshot = core.snapshot(inputs);
+    let call = toy::at("call");
+    let answered = [
+        toy::at("R"),
+        r("p1"),
+        r("D"),
+        toy::below("R", &["D", "sib"]),
+        toy::below("R", &["D", "C"]),
+        call.clone(),
+        call.child(toy::call_step(&[2], None)),
+        call.child(toy::call_step(&[1], None)),
+    ];
+
+    let demanded: Vec<&Path> = answered.iter().collect();
+    toy::answers_to(&mut core, &snapshot, &demanded);
+    assert_readers_invert_reads(&core, &snapshot, &answered);
 }
