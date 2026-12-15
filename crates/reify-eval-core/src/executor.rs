@@ -1808,11 +1808,11 @@ impl Executor {
     /// apply is filed, wait on a run in flight that stands there and that
     /// it may join (`InProgress::joinable`): once that run makes its
     /// request there or ends, it resumes its own lookup from its own key.
-    /// Meanwhile, in a snapshot's own state, it shows what the run shows
-    /// from the moment it joins: the intermediate outcome of the run's
-    /// node, or, for a run under a view, which shows nothing, its latest
-    /// partial (`progress::told_for`). A lookup under a view shows nothing.
-    /// With no such run, it misses.
+    /// Meanwhile, in a snapshot's own state, it shows the run's latest
+    /// partial (`Task::latest_partial`) from the moment it joins, as it is
+    /// told each later one (`progress::told_for`), whether the run's own
+    /// node shows it or, under a view, shows nothing. A lookup under a view
+    /// shows nothing. With no such run, it misses.
     fn join_or_miss(&mut self, key: NodeKey) {
         let at = self.lookups[&key].key();
         let Some(run) = self.in_progress.joinable(at, key, &self.waits) else {
@@ -1823,16 +1823,9 @@ impl Executor {
         if key.state.view.is_some() {
             return;
         }
-        let shown = match self.intermediates.of(run) {
-            Some(shown) => Some(shown.clone()),
-            None => self
-                .tasks
-                .get(&run)
-                .and_then(Task::latest_partial)
-                .map(|partial| Outcome::Value(Arc::clone(partial))),
-        };
-        if let Some(shown) = shown {
-            self.show(&[key], shown);
+        let latest = self.tasks.get(&run).and_then(Task::latest_partial);
+        if let Some(partial) = latest.map(Arc::clone) {
+            self.show(&[key], Outcome::Value(partial));
         }
     }
 
@@ -2243,7 +2236,9 @@ impl Executor {
     /// Makes `outcome` the intermediate outcome each node of `from` shows,
     /// tells it to every live request that wants one, and shows what their
     /// readers reach from it (`display::publish`): each body or lookup
-    /// waiting on one is run for display.
+    /// waiting on one is run for display, but a body that has published a
+    /// partial of its own (`Task::latest_partial`), which its node shows
+    /// while it runs.
     fn show(&mut self, from: &[NodeKey], outcome: Outcome<Erased>) {
         let (tasks, lookups) = (&self.tasks, &self.lookups);
         let declaration_of = |node: NodeKey| match tasks.get(&node) {
@@ -2251,6 +2246,11 @@ impl Executor {
             None => lookups
                 .get(&node)
                 .map(|lookup| Arc::clone(lookup.declaration())),
+        };
+        let publishes_own = |node: NodeKey| {
+            tasks
+                .get(&node)
+                .is_some_and(|task| task.latest_partial().is_some())
         };
         let publication = display::Publication {
             kinds: &self.kinds,
@@ -2262,6 +2262,7 @@ impl Executor {
             intermediates: &mut self.intermediates,
             counters: &mut self.counters,
             declaration_of,
+            publishes_own,
         };
         display::publish(from, outcome, publication);
     }

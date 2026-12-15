@@ -62,6 +62,16 @@ impl Intermediates {
         }
     }
 
+    /// Stops the node at `key` showing the outcome a display run showed
+    /// there: a later display run of it reached nothing. Whether it showed
+    /// one. Nothing is shown from it: a node a display run is shown at
+    /// never published a partial, so it is no origin.
+    pub fn stop_showing(&mut self, key: NodeKey) -> bool {
+        let showed = self.by_node.contains_key(&key);
+        self.remove(key);
+        showed
+    }
+
     pub fn clear(&mut self) {
         self.by_node.clear();
         self.shown_from.clear();

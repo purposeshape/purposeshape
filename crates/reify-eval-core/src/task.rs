@@ -83,8 +83,9 @@ pub(crate) struct Task {
     cancel: Cancel,
     /// The section the body waits on, if it waits on one.
     section: Option<u64>,
-    /// The partial result the core last took from its run, which a lookup
-    /// joining the run is shown (contract 9, 10).
+    /// The partial result the core last took from its run: what its node
+    /// shows while the run lives, no display run taking its place, and
+    /// what a lookup joining the run is shown (contract 9, 10).
     latest_partial: Option<Arc<Erased>>,
     /// Whether the body is queued to be polled. A ready-queue entry for a
     /// task that is not owed a poll is stale: left by a dropped task whose

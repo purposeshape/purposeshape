@@ -42,9 +42,14 @@ use crate::wanted::Wanted;
 
 /// What a publication touches: the core's kinds and indexes, the wait
 /// relation it follows, the requests it tells, and where it tells them;
-/// the intermediates it records, the counters of body runs, and the
-/// declaration of each node in progress that runs a body or a lookup.
-pub(crate) struct Publication<'a, D: Fn(NodeKey) -> Option<Arc<Declaration>>> {
+/// the intermediates it records, the counters of display runs, the
+/// declaration of each node in progress that runs a body or a lookup, and
+/// whether the run at a node has published a partial of its own.
+pub(crate) struct Publication<'a, D, O>
+where
+    D: Fn(NodeKey) -> Option<Arc<Declaration>>,
+    O: Fn(NodeKey) -> bool,
+{
     pub kinds: &'a Kinds,
     pub indexes: &'a Indexes,
     pub paths: &'a mut PathTable,
@@ -54,42 +59,67 @@ pub(crate) struct Publication<'a, D: Fn(NodeKey) -> Option<Arc<Declaration>>> {
     pub intermediates: &'a mut Intermediates,
     pub counters: &'a mut Counters,
     pub declaration_of: D,
+    /// Whether the body at a node has published a partial of its own
+    /// (`Task::latest_partial`): its node shows that partial while its
+    /// run lives, and no display run takes its place (contract 9: "A
+    /// partial is shown at its run's node while the run lives").
+    pub publishes_own: O,
 }
 
-/// Shows `outcome` as the intermediate outcome of each node of `from`, in
-/// a snapshot's own state (a run that published a partial, and the
-/// lookups joined to it, which take what it shows: contract 10), each its
-/// own origin, to every live request that wants it; then, once each, each
-/// node waiting on a node shown so, in a snapshot's own state,
-/// whose declaration is known has its body run for display (`run`), and a
-/// display that reaches an answer is shown the same way, its origins
-/// those of the intermediate outcomes it read. A display run is counted
-/// as a display run of its kind, never as a body run
-/// (`Counters::display_runs`). Nothing else is touched: no wait is added,
-/// no work started, nothing filed.
-pub(crate) fn publish<D: Fn(NodeKey) -> Option<Arc<Declaration>>>(
-    from: &[NodeKey],
-    outcome: Outcome<Erased>,
-    at: Publication<'_, D>,
-) {
-    let mut visited: BTreeSet<_> = from.iter().copied().collect();
-    let mut shown: VecDeque<_> = from
-        .iter()
-        .map(|key| (*key, outcome.clone(), BTreeSet::from([*key])))
-        .collect();
-    while let Some((key, outcome, origins)) = shown.pop_front() {
-        at.intermediates.set(key, outcome.clone(), origins);
-        let path = at.paths.path(key.path);
-        for request in at.requests.wanting(&key) {
-            at.events.push(Event::Answered {
+impl<D, O> Publication<'_, D, O>
+where
+    D: Fn(NodeKey) -> Option<Arc<Declaration>>,
+    O: Fn(NodeKey) -> bool,
+{
+    /// Makes `outcome`, computed from partials shown at `origins`, the
+    /// intermediate outcome the node at `key` shows, and tells it to every
+    /// live request that wants that node.
+    fn show(&mut self, key: NodeKey, outcome: Outcome<Erased>, origins: BTreeSet<NodeKey>) {
+        let path = self.paths.path(key.path);
+        for request in self.requests.wanting(&key) {
+            self.events.push(Event::Answered {
                 request,
                 snapshot: key.state.snapshot,
                 path: path.clone(),
                 answer: Answer::Intermediate(outcome.clone()),
             });
         }
+        self.intermediates.set(key, outcome, origins);
+    }
+}
+
+/// Shows `outcome` as the intermediate outcome of each node of `from`, in
+/// a snapshot's own state (a run that published a partial, and the
+/// lookups joined to it, which take what it shows: contract 10), each its
+/// own origin, to every live request that wants it. Then, once each, each
+/// node waiting on a node whose outcome shown changed so, in a snapshot's
+/// own state, whose declaration is known and whose run has published no
+/// partial of its own, has its body run for display (`run`), against what
+/// is answered and shown now. A display that reaches an answer is shown
+/// the same way, its origins those of the intermediate outcomes it read;
+/// one that reaches none leaves its node showing nothing (contract 9: "it
+/// gives up and its node is shown nothing"), and what that node showed
+/// before is forgotten, nobody being told. Either way, where what the
+/// node shows changed, its own waiters are run for display in turn. A
+/// display run is counted as a display run of its kind, never as a body
+/// run (`Counters::display_runs`). Nothing else is touched: no wait is
+/// added, no work started, nothing filed.
+pub(crate) fn publish<D, O>(from: &[NodeKey], outcome: Outcome<Erased>, mut at: Publication<'_, D, O>)
+where
+    D: Fn(NodeKey) -> Option<Arc<Declaration>>,
+    O: Fn(NodeKey) -> bool,
+{
+    let mut visited: BTreeSet<_> = from.iter().copied().collect();
+    for key in from {
+        at.show(*key, outcome.clone(), BTreeSet::from([*key]));
+    }
+    let mut changed: VecDeque<_> = from.iter().copied().collect();
+    while let Some(key) = changed.pop_front() {
         for waiter in at.waits.waiters(key) {
-            if waiter.state.view.is_some() || !visited.insert(waiter) {
+            if waiter.state.view.is_some()
+                || (at.publishes_own)(waiter)
+                || !visited.insert(waiter)
+            {
                 continue;
             }
             let Some(declaration) = (at.declaration_of)(waiter) else {
@@ -113,8 +143,15 @@ pub(crate) fn publish<D: Fn(NodeKey) -> Option<Arc<Declaration>>>(
             let displayed = run(kind, given, place);
             at.counters
                 .count_display_run(declaration.kind(), displayed.ran_to_end);
-            if let Some((outcome, origins)) = displayed.shown {
-                shown.push_back((waiter, outcome, origins));
+            let shown_changed = match displayed.shown {
+                Some((outcome, origins)) => {
+                    at.show(waiter, outcome, origins);
+                    true
+                }
+                None => at.intermediates.stop_showing(waiter),
+            };
+            if shown_changed {
+                changed.push_back(waiter);
             }
         }
     }
