@@ -597,8 +597,8 @@ pub fn compile_project_with_entry_source_cfg(
     resolver: &ModuleResolver,
     cfg: &CfgSet,
 ) -> Result<Vec<CompiledModule>, Vec<Diagnostic>> {
-    let entry_name = entry_module_name(entry_path);
-    let module_path = reify_core::ModulePath::single(entry_name);
+    let module_path = module_path_for_entry(entry_path);
+    let entry_key = module_path.0.join(".");
     let parsed = reify_syntax::parse(entry_source, module_path);
 
     if !parsed.errors.is_empty() {
@@ -654,7 +654,7 @@ pub fn compile_project_with_entry_source_cfg(
         )
     };
     // Enforce module-path declaration (spec §7.1/§7.2, task γ).
-    // parsed.path == ModulePath::single(entry_name) by construction (D-6).
+    // parsed.path == module_path_for_entry(entry_path) by construction (D-6).
     // Entry source is always a user module, so no stdlib exclusion needed.
     let mut compiled_entry = compiled_entry;
     attach_module_path_diag(
@@ -662,7 +662,6 @@ pub fn compile_project_with_entry_source_cfg(
         &parsed,
         ExpectedPathOrigin::FileLocation,
     );
-    let entry_key = entry_name.to_string();
     dag.topo_order.push(entry_key.clone());
     dag.modules.insert(entry_key, compiled_entry);
 
@@ -676,13 +675,15 @@ pub fn compile_project_with_entry_source_cfg(
     Ok(modules)
 }
 
-/// The module name of a program entry: its file stem, or `main` when the path
-/// has no UTF-8 stem.
-pub(crate) fn entry_module_name(entry_path: &Path) -> &str {
-    entry_path
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("main")
+/// The module path a program entry file compiles as: its file stem, or `main`
+/// when the path has no UTF-8 stem.
+pub fn module_path_for_entry(entry_path: &Path) -> ModulePath {
+    ModulePath::single(
+        entry_path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("main"),
+    )
 }
 
 /// `true` iff `path` addresses the standard library (`std` or `std.*`), which
