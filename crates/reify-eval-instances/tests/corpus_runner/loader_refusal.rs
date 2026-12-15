@@ -1069,12 +1069,11 @@ fn an_unknown_duty_is_refused_by_name() {
 fn a_halving_list_marks_its_root_and_needs_objective() {
     let accepted = EntryRecord::from_toml(&accepted_entry())
         .unwrap_or_else(|error| panic!("the accepted entry loads: {error}"));
-    let roots: Vec<String> = accepted
-        .halving_roots()
-        .iter()
-        .map(ToString::to_string)
-        .collect();
-    assert_eq!(roots, ["Asm"]);
+    let asm = reify_core::PathName::new("Asm").expect("an identifier");
+    assert_eq!(
+        accepted.halving_roots(),
+        std::collections::HashSet::from([reify_core::DefinitionName::new(None, asm)])
+    );
 
     let head = "\n[[candidates.unknown]]\npath = \"Asm/auto[a.len]\"\n\
                 values = [\"40mm\", \"48mm\"]\nby_halving = true\n";

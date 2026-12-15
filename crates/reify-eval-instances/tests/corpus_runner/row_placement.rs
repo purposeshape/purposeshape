@@ -20,7 +20,10 @@
 //! such a row is compared once whichever runs are ready. A row is compared
 //! exactly in every run, but
 //! for a number in the run with the searches of an entry needing a search
-//! that states a tolerance, which is compared within that tolerance.
+//! that states a tolerance, which is compared within that tolerance, and
+//! for a number about a root whose candidate list is marked `by_halving`
+//! in the reference run, which is compared within the tolerance of the
+//! reference's stretch finder (section 5.6 step 1).
 
 use std::collections::HashSet;
 use std::fmt;
@@ -152,18 +155,28 @@ pub enum Comparison {
     /// Within the tolerance a real search states (docs/prds/solve-on-the-core.md
     /// section 5.6), which leaf λ compares.
     WithinSearchTolerance,
+    /// Within the tolerance of the reference's stretch finder, which halves
+    /// between listed values to find the default's stretch (section 5.6
+    /// step 1, decision D15), which leaf ζ (#11842) compares.
+    WithinHalvingTolerance,
 }
 
-/// How `run` of an entry needing `needs` compares a row of `form`: within
-/// the search's tolerance where the run is the one with the searches, some
-/// word the entry needs is a search that states a tolerance, and the form
-/// pins a number; exactly otherwise.
-pub fn comparison(form: &Form, run: Run, needs: &[Need]) -> Comparison {
-    let states_a_tolerance = needs.iter().any(|need| need.states_a_tolerance());
-    if run == Run::Searches && states_a_tolerance && form.pins_a_number() {
-        Comparison::WithinSearchTolerance
-    } else {
-        Comparison::Exact
+/// How `run` of an entry needing `needs` compares a row of `form` about a
+/// root whose candidate list is marked `by_halving` (`halved`) or not:
+/// where the form pins a number, within the search's tolerance in the run
+/// with the searches of an entry needing a search that states a
+/// tolerance, and within the halving tolerance in the reference run about
+/// a halved root; exactly otherwise.
+pub fn comparison(form: &Form, run: Run, needs: &[Need], halved: bool) -> Comparison {
+    if !form.pins_a_number() {
+        return Comparison::Exact;
+    }
+    match run {
+        Run::Searches if needs.iter().any(|need| need.states_a_tolerance()) => {
+            Comparison::WithinSearchTolerance
+        }
+        Run::Reference if halved => Comparison::WithinHalvingTolerance,
+        _ => Comparison::Exact,
     }
 }
 

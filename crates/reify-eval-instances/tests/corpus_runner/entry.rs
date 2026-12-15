@@ -79,6 +79,9 @@ pub struct CandidatesLine {
 #[serde(rename_all = "kebab-case")]
 pub enum Holds {
     Yes,
+    /// Yes, the default's real unknown by halving between listed values
+    /// (docs/prds/solve-on-the-core.md section 5.6 step 1, decision D15).
+    YesByHalving,
     Partly,
     NoRealValued,
     NoOtherReason,
@@ -99,6 +102,12 @@ pub struct CandidateList {
     #[serde(deserialize_with = "crate::path_text::path")]
     pub path: InstancePath,
     pub values: Vec<ExpectedValue>,
+    /// The catalogue's mark on the list of a real unknown the default
+    /// chooses: the reference finds its stretch by halving between the
+    /// listed values (section 5.6 step 1), and leaf ζ, which owns
+    /// `objective`, compares the answer within that finder's tolerance.
+    #[serde(default)]
+    pub by_halving: bool,
 }
 
 /// One edit, applied to the text the edit before it left.
@@ -134,6 +143,20 @@ impl EntryRecord {
             .flat_map(|candidates| &candidates.unknown)
             .map(|list| list.path.root().clone())
             .collect()
+    }
+
+    /// The roots of the candidate lists marked `by_halving`.
+    pub fn halving_roots(&self) -> HashSet<DefinitionName> {
+        self.halving_lists()
+            .map(|list| list.path.root().clone())
+            .collect()
+    }
+
+    fn halving_lists(&self) -> impl Iterator<Item = &CandidateList> {
+        self.candidates
+            .iter()
+            .flat_map(|candidates| &candidates.unknown)
+            .filter(|list| list.by_halving)
     }
 
     /// Every prose key the entry carries, by name. Prose is for the reader;
@@ -215,8 +238,15 @@ impl EntryRecord {
             .flat_map(|settings| settings.solve.keys())
             .map(|key| Requirement::word(&format!("the `[settings]` key `{key}`"), Need::Settings));
         let rows = self.expect.iter().flat_map(Expectation::required_words);
+        let halving_lists = self.halving_lists().map(|list| {
+            Requirement::word(
+                &format!("the `by_halving` list of `{}`", list.path),
+                Need::Objective,
+            )
+        });
         if let Some(unmet) = entry_settings
             .chain(rows)
+            .chain(halving_lists)
             .find(|required| !required.is_met_by(&self.needs))
         {
             return Err(unmet.refusal());

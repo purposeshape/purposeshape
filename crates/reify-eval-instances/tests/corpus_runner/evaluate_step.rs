@@ -9,11 +9,13 @@
 //! test solver tries (solving.rs) in the reference run; the run with the
 //! searches is loaded with none.
 //!
-//! Each row is compared as row_placement.rs::comparison says: exactly, as in the
-//! reference, unless it pins a number in the run with the searches of an
-//! entry needing a search that states a tolerance. Such a row is compared
-//! within that tolerance by the leaf that builds `real-search`: until it
-//! writes the comparison, the row is a problem naming it. A solve setting
+//! Each row is compared as row_placement.rs::comparison says: exactly,
+//! unless it pins a number in the run with the searches of an entry
+//! needing a search that states a tolerance, or in the reference run about
+//! a root whose candidate list is marked `by_halving`. Such a row is
+//! compared within that tolerance by the leaf that builds `real-search`,
+//! respectively `objective`: until it writes the comparison, the row is a
+//! problem naming it. A solve setting
 //! an entry or a row sets is a problem naming the leaf that builds
 //! `settings` until the host reads one, so it is never ignored.
 //!
@@ -109,17 +111,32 @@ pub fn evaluate_problems(entry: &LoadedEntry, run: ReadyRun) -> Vec<Problem> {
         solving,
         paths.iter().rev().copied(),
     );
+    let halving_roots = entry.record.halving_roots();
+    let row_comparison = |path: &InstancePath, form: &Form| {
+        let halved = halving_roots.contains(path.root());
+        comparison(form, run.run, &entry.record.needs, halved)
+    };
     let (compared, within_tolerance): (Vec<_>, Vec<_>) = rows
         .iter()
         .copied()
-        .partition(|(_, form)| comparison(form, run.run, &entry.record.needs) == Comparison::Exact);
-    let real_search = Need::RealSearch;
-    let owner = real_search.owner();
-    problems.extend(within_tolerance.into_iter().map(|(path, _)| {
+        .partition(|(path, form)| row_comparison(path, form) == Comparison::Exact);
+    problems.extend(within_tolerance.into_iter().map(|(path, form)| {
+        let (how, word) = match row_comparison(path, form) {
+            Comparison::WithinHalvingTolerance => (
+                "in the reference a number about a root whose real unknown the default \
+                 chooses is compared within the tolerance of the stretch finder's halving",
+                Need::Objective,
+            ),
+            Comparison::WithinSearchTolerance | Comparison::Exact => (
+                "with the searches a number is compared within the tolerance a real search \
+                 states",
+                Need::RealSearch,
+            ),
+        };
+        let owner = word.owner();
         problem(format!(
-            "`{path}`: with the searches a number is compared within the tolerance a real \
-             search states, which the leaf that builds `{real_search}` ({owner}) compares, and \
-             has not written its comparison yet"
+            "`{path}`: {how}, which the leaf that builds `{word}` ({owner}) compares, and has \
+             not written its comparison yet"
         ))
     }));
     problems.extend(
