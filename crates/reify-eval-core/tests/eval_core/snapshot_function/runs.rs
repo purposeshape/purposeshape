@@ -6,7 +6,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use reify_eval_core::{Kind, KindId, Turn};
+use reify_eval_core::{DisplayRuns, Kind, KindId, Turn};
 
 use super::driver::{Counts, Driver, HeldDemand, Index, Played, Told, kinds_counted};
 use super::family::{Asks, EditId, Family, Rule, SnapshotNo, Sort};
@@ -15,6 +15,7 @@ use super::judge::{Fault, QuietWork};
 use super::meaning::Meaning;
 use super::moves::{Move, On, RequestNo, Step, in_words};
 use super::reached::{Count, Reached};
+use crate::logged::RunCounts;
 use crate::sequences::design::ModelPath;
 use crate::toy::{self, Cell, Shape, Solve};
 
@@ -48,15 +49,32 @@ struct KindRuns {
 impl KindRuns {
     fn of(counts: &Counts, kind: KindId) -> Self {
         let runs = counts.runs.as_ref().expect("a judged session is logged");
-        let (started, logged) = (counts.work.runs_of(kind), runs.of(kind));
+        let displays = counts.displays.get(&kind).copied().unwrap_or_default();
+        Self::logged(kind, counts.work.runs_of(kind), runs.of(kind), displays)
+    }
+
+    /// The body runs of `kind`, `started` of them, from what the log
+    /// noted, `logged`, which a display run passes through too (as Leo
+    /// ruled choice 6, esc-10574-4: "A display run has its own counter and
+    /// is never a body run"): `displays`, the display runs the core
+    /// counted, are taken out of it. A display run that ran to its end is
+    /// a completion in the log, and is taken out of its completions; one
+    /// that gave up is a body the log saw dropped after its first poll, so
+    /// neither is alive.
+    fn logged(kind: KindId, started: u64, logged: RunCounts, displays: DisplayRuns) -> Self {
+        let completed = logged.completed - displays.ran_to_end;
+        let alive = logged.alive();
         // Dropped is started less completed less alive, which counts a
         // body dropped before its first poll too; the log's own does not.
-        let dropped = started - logged.completed - logged.alive();
+        // A log with more completions than bodies started (a display
+        // completion the core did not report) is R2's to judge, not an
+        // overflow here.
+        let dropped = started.saturating_sub(completed + alive);
         Self {
             kind,
             started,
-            completed: logged.completed,
-            alive: logged.alive(),
+            completed,
+            alive,
             dropped,
         }
     }
@@ -579,13 +597,17 @@ fn alive_while_quiet(runs: KindRuns) -> Option<Fault> {
 }
 
 /// R5, clause (ii): over a turn, a wait or a run entered quiet, `spent`
-/// started no body or section, resolved no path and probed no store.
+/// started no body, display run or section, resolved no path and probed
+/// no store.
 fn spent_while_quiet(spent: &Counts) -> Option<Fault> {
     let work = &spent.work;
-    let did = work.runs() > 0 || spent.sections > 0 || work.resolved > 0 || work.lookups > 0;
+    let displayed: u64 = spent.displays.values().map(|runs| runs.started).sum();
+    let started = work.runs() > 0 || displayed > 0 || spent.sections > 0;
+    let did = started || work.resolved > 0 || work.lookups > 0;
     did.then(|| {
         Fault::WorkWhileQuiet(QuietWork::Spent {
             started: work.runs(),
+            displayed,
             sections: spent.sections,
             resolved: work.resolved,
             lookups: work.lookups,
@@ -934,7 +956,7 @@ impl<'a, 'f> Judging<'a, 'f> {
 mod tests {
     use std::collections::BTreeMap;
 
-    use reify_eval_core::{Kind, KindId};
+    use reify_eval_core::{DisplayRuns, Kind, KindId};
 
     use super::{
         ColdKind, KindAtRest, KindRuns, PastNeed, alive_while_quiet, box_made_again,
@@ -942,6 +964,7 @@ mod tests {
         not_the_bodies_needed, run_lost, solve_runs_unlike_said, spent_while_quiet,
         unlike_the_reference,
     };
+    use crate::logged::RunCounts;
     use crate::snapshot_function::driver::Counts;
     use crate::snapshot_function::family::{Rule, SnapshotNo};
     use crate::snapshot_function::judge::{Check, Fault, QuietWork};
@@ -1113,6 +1136,7 @@ mod tests {
         spent.work.lookups = 2;
         let expected = Fault::WorkWhileQuiet(QuietWork::Spent {
             started: 0,
+            displayed: 0,
             sections: 1,
             resolved: 0,
             lookups: 2,
@@ -1121,6 +1145,47 @@ mod tests {
         let mut touched = Counts::default();
         touched.work.touched = 4;
         assert_eq!(spent_while_quiet(&touched), None, "entries touched pass");
+    }
+
+    /// Two cell bodies started, each completed and filed; the log also saw
+    /// two display runs of cell pass, one run to its end and one that gave
+    /// up: with the core's display counter taken out, the log is clean for
+    /// R2, R3 and R4. The same numbers with the display run that ran to its
+    /// end not reported read as a completion that filed nothing, and break
+    /// R2.
+    #[test]
+    fn display_runs_taken_out_of_the_log_leave_it_clean_and_one_not_reported_breaks_r2() {
+        let logged = RunCounts {
+            polled: 4,
+            completed: 3,
+            dropped: 1,
+        };
+        let displays = DisplayRuns {
+            started: 2,
+            ran_to_end: 1,
+        };
+        let at_rest = |runs| KindAtRest {
+            runs,
+            filed: 2,
+            fresh: 2,
+        };
+        let clean = KindRuns::logged(Cell::ID, 2, logged, displays);
+        assert_eq!(completed_without_filing(at_rest(clean), false), None);
+        assert_eq!(run_lost(clean), None);
+        assert_eq!(not_the_bodies_needed(at_rest(clean), false), None);
+        assert_eq!(alive_while_quiet(clean), None);
+
+        let unreported = KindRuns::logged(Cell::ID, 2, logged, DisplayRuns::default());
+        let expected = Fault::CompletedWithoutFiling {
+            kind: Cell::ID,
+            completed: 3,
+            filed: 2,
+        };
+        assert_breaks(
+            Rule::R2,
+            completed_without_filing(at_rest(unreported), false),
+            expected,
+        );
     }
 
     #[test]

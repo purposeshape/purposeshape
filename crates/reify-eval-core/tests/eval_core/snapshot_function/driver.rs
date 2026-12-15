@@ -8,8 +8,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use reify_eval_core::{
-    Answer, Budget, Builder, Core, Event, Kind, KindId, Path, Read, Request, RequestError,
-    RequestId, Snapshot, Store, Turn,
+    Answer, Budget, Builder, Core, DisplayRuns, Event, Kind, KindId, Path, Read, Request,
+    RequestError, RequestId, Snapshot, Store, Turn,
 };
 
 use super::family::{Asks, DemandId, EditId, Family, Made, SnapshotNo};
@@ -119,11 +119,13 @@ pub struct Disagreement {
 
 /// What a step is measured by, at one moment or between two: the core's
 /// work, with the body runs of each kind `kinds_counted` names; the
-/// sections it started; and, where the session's runs are logged, the run
-/// log.
+/// display runs of each of those kinds, which are never body runs (as
+/// ruled, esc-10574-4); the sections it started; and, where the session's
+/// runs are logged, the run log, which a display run passes through too.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Counts {
     pub work: toy::Work,
+    pub displays: BTreeMap<KindId, DisplayRuns>,
     pub sections: u64,
     pub runs: Option<Runs>,
     /// The results trimming has removed from the store.
@@ -134,8 +136,17 @@ impl Counts {
     /// What was counted from `before` to this.
     pub fn since(&self, before: &Counts) -> Counts {
         let runs = self.runs.as_ref().zip(before.runs.as_ref());
+        let displays = self.displays.iter().map(|(kind, now)| {
+            let then = before.displays.get(kind).copied().unwrap_or_default();
+            let since = DisplayRuns {
+                started: now.started - then.started,
+                ran_to_end: now.ran_to_end - then.ran_to_end,
+            };
+            (*kind, since)
+        });
         Counts {
             work: self.work.since(&before.work),
+            displays: displays.collect(),
             sections: self.sections - before.sections,
             runs: runs.map(|(now, before)| now.since(before)),
             trimmed: self.trimmed - before.trimmed,
@@ -733,8 +744,14 @@ impl<'f> Driver<'f> {
 
     /// What the core has done so far.
     pub fn counts(&self) -> Counts {
+        let counters = self.core.counters();
+        let kinds = kinds_counted();
+        let displays = kinds
+            .iter()
+            .map(|kind| (*kind, counters.display_runs(*kind)));
         Counts {
-            work: toy::Work::of(&self.core, &kinds_counted()),
+            work: toy::Work::of(&self.core, &kinds),
+            displays: displays.collect(),
             sections: self.core.counters().sections(),
             runs: self.logs_runs.then(Runs::logged),
             trimmed: self.core.counters().results_trimmed(),

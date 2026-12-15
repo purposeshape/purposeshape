@@ -255,6 +255,7 @@ pub enum QuietWork {
     },
     Spent {
         started: u64,
+        displayed: u64,
         sections: u64,
         resolved: u64,
         lookups: u64,
@@ -474,14 +475,16 @@ impl fmt::Display for Fault {
             ),
             Fault::WorkWhileQuiet(QuietWork::Spent {
                 started,
+                displayed,
                 sections,
                 resolved,
                 lookups,
             }) => write!(
                 f,
                 "R5: entered with every live request told all it demands and no confirmation \
-                 going, the step started {started} bodies and {sections} sections, resolved \
-                 {resolved} paths and probed the store {lookups} times"
+                 going, the step started {started} bodies, {displayed} display runs and \
+                 {sections} sections, resolved {resolved} paths and probed the store {lookups} \
+                 times"
             ),
             Fault::BoxMadeAgainInOneNeed {
                 side,

@@ -599,6 +599,55 @@ fn reader_of_an_emitted_partial_is_recomputed_when_the_input_becomes_final() {
     );
 }
 
+/// Example 7 (`example_7`), with `reader`, a cell over peak and then
+/// `later`, a cell over "unrelated". A request demands verdict and reader;
+/// while p is held after its emit, peak and verdict are each shown from a
+/// display run that runs to its end, and reader's display run, which would
+/// wait on later, gives up. Display runs are counted per kind by a counter
+/// of their own (as ruled, esc-10574-4, "Own counter (Recommended)": "A
+/// display run has its own counter and is never a body run"), and body
+/// runs count only the real runs: of peak, reader and later, and of
+/// verdict, once each.
+#[test]
+fn a_display_run_is_counted_as_a_display_run_of_its_kind_and_never_as_a_body_run() {
+    let over = |terms: &[&str]| toy::cell_over(terms.iter().map(|term| toy::sibling(&[term])));
+    let extra = [
+        ("later", toy::cell(&["unrelated"])),
+        ("reader", over(&["peak", "later"])),
+    ];
+    let [verdict, reader] = ["verdict", "reader"].map(of_r);
+    let (mut core, keeper) = toy::gated(builder(), &Watch::default());
+    let s = core.snapshot(example_7(&extra));
+    let request = core.evaluate(&s, toy::demand([&verdict, &reader]), Budget::unlimited());
+    assert_eq!(core.turn(), Turn::SectionsRunning(1));
+    let displays = |core: &Core, kind| {
+        let runs = core.counters().display_runs(kind);
+        (runs.started, runs.ran_to_end)
+    };
+    assert_eq!(
+        displays(&core, Cell::ID),
+        (2, 1),
+        "peak's ran, reader's gave up"
+    );
+    assert_eq!(displays(&core, Below::ID), (1, 1), "verdict's");
+    assert_eq!(displays(&core, Slow::ID), (0, 0));
+    assert_eq!(core.counters().body_runs(Cell::ID), 0, "peak waits on p");
+    assert_eq!(core.counters().body_runs(Below::ID), 0);
+
+    keeper.let_one_through();
+    core.run();
+    core.end(request);
+    let counters = core.counters();
+    let runs = [Cell::ID, Below::ID, Slow::ID].map(|kind| counters.body_runs(kind));
+    assert_eq!(runs, [3, 1, 1], "peak, reader and later; verdict; p");
+    assert_eq!(
+        displays(&core, Cell::ID),
+        (2, 1),
+        "no display run after p's final"
+    );
+    assert_eq!(displays(&core, Below::ID), (1, 1));
+}
+
 #[test]
 fn a_reader_whose_display_would_wait_on_unanswered_work_is_shown_nothing_and_starts_no_work() {
     let asked_later = toy::cell(&["unrelated"]);

@@ -1337,11 +1337,12 @@ mod tests {
 /// step in a section on the toy kernel, so a turn leaves r shown
 /// intermediate, from a display run of r's body, until p is final
 /// (contract 9). Its walks judge final answers as every other family's,
-/// and an intermediate answer is recorded apart. A display run is a body
-/// run of the reader's kind that completes or gives up without filing:
-/// display runs of a reader of a partial (contract 9: answered again from
-/// the start). So R0, R2, R3 and R4 are counted, not asserted; R1, R5 and
-/// R6 are asserted.
+/// and an intermediate answer is recorded apart. A display run completes
+/// or gives up without filing, and it is never a body run: the core counts
+/// it apart (as Leo ruled choice 6, esc-10574-4, "Own counter
+/// (Recommended)"), and the run checks take it out of the run log, which
+/// it passes through (`runs::KindRuns`). So every rule from R0 to R6 is
+/// asserted, as on the other families.
 pub fn a_slow_node_read_by_a_cell() -> Family {
     let mut design = top(members([
         (step("p"), slow(input("n"))),
@@ -1360,7 +1361,7 @@ pub fn a_slow_node_read_by_a_cell() -> Family {
         compared: compared(&["p", "r"]),
         design: Design::Plain,
         one_computation: Vec::new(),
-        asserted: asserting(&[Rule::R1, Rule::R5, Rule::R6]),
+        asserted: asserting(&R0_TO_R6),
         solve_runs: BTreeMap::new(),
     }
 }
