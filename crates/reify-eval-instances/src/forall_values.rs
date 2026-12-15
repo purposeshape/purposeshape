@@ -11,6 +11,8 @@
 //! instance it is passed the subjects, and passes them on to each
 //! constraint ([`crate::subject_bindings`]).
 
+use std::collections::BTreeSet;
+
 use reify_core::PathElement;
 use reify_eval_core::{Cx, Declaration, Hash128, Kind, KindId, Produced, Ref, Step};
 use reify_eval_source::Unit;
@@ -85,6 +87,16 @@ impl Values {
                 })
                 .collect(),
         )
+    }
+
+    /// The members of a set, each at its element key.
+    fn set(members: &BTreeSet<Value>) -> Self {
+        // A stand-in that holds them as a list in key order (#11685).
+        let in_key_order: Vec<Value> = reify_ir::members_by_element_key(members)
+            .into_iter()
+            .map(|(_, member)| member.clone())
+            .collect();
+        Values::list(&in_key_order)
     }
 
     /// The position of the last value; none where there is no value.
@@ -220,6 +232,8 @@ impl Kind for ForallValuesKind {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
     use reify_core::PathElement;
     use reify_eval_core::{Kind, Step};
     use reify_ir::Value;
@@ -317,6 +331,72 @@ mod tests {
             ))
         );
         assert_eq!(block.values.at(2), None);
+    }
+
+    /// Two `Int` values a set keeps in one order (`first < second`) whose
+    /// element keys run the other way, so a block over them bites on the
+    /// order it declares them in. Keys are the same in every run.
+    fn kept_against_key_order() -> (i64, i64) {
+        let key = |n: i64| Value::Int(n).element_key();
+        (1..=20)
+            .flat_map(|first| (first + 1..=20).map(move |second| (first, second)))
+            .find(|&(first, second)| key(first) > key(second))
+            .expect("two of 1..=20 whose keys run against their order")
+    }
+
+    /// The step of the constraint about the set's member `value`.
+    fn member(value: i64) -> Step {
+        step_map::element(&PathElement::SetMember(Value::Int(value).element_key()))
+    }
+
+    #[test]
+    fn a_set_declares_one_constraint_per_member_at_its_key_in_key_order_then_its_summary() {
+        let (first, second) = kept_against_key_order();
+        let block = over(Values::set(&BTreeSet::from([
+            Value::Int(first),
+            Value::Int(second),
+        ])));
+        assert_eq!(
+            declared_steps::<ForallValuesKind>(&block),
+            [member(second), member(first), step_map::summary()]
+        );
+        for value in [first, second] {
+            assert_eq!(
+                ForallValuesKind::declares(&block, &member(value)),
+                Some(declarations::value_constraint(
+                    &int(value),
+                    &member(value),
+                    SubjectNames::NONE
+                )),
+                "{value}"
+            );
+        }
+        assert!(ForallValuesKind::declares(&block, &at(0)).is_none());
+        let outside = (1..=20)
+            .find(|n| ![first, second].contains(n))
+            .expect("a value the set does not hold");
+        assert!(ForallValuesKind::declares(&block, &member(outside)).is_none());
+        assert_eq!(
+            ForallValuesKind::declares(&block, &step_map::summary()),
+            Some(declarations::summary(&SummaryReads {
+                constraints: vec![member(second), member(first)],
+                ..SummaryReads::default()
+            }))
+        );
+    }
+
+    /// A block over a set and one over a list of the same values, in the
+    /// set's key order, have different contents, so the stored result of
+    /// one is never taken for the other's.
+    #[test]
+    fn a_set_and_a_list_of_the_same_values_differ_in_content() {
+        let (first, second) = kept_against_key_order();
+        let set = over(Values::set(&BTreeSet::from([
+            Value::Int(first),
+            Value::Int(second),
+        ])));
+        let list = over(Values::list(&[Value::Int(second), Value::Int(first)]));
+        assert_ne!(set.content(), list.content());
     }
 
     #[test]
