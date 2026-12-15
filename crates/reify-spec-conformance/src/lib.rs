@@ -39,6 +39,8 @@
 //! * [`manifest`] — derive, write and drift-check `manifest.json`.
 //! * [`seeding`] — lane (d)'s seed set, from the baseline's git history.
 //! * [`gate`] — lanes (a), (b), (d) and structural over one corpus run.
+//! * `test_support` (`cfg(test)` only) — builders the unit tests share, so no
+//!   test module imports another's.
 //!
 //! Two bins are thin over the library, so generation and checking share one
 //! derivation: `spec-conformance-manifest-gen` and `divergence-baseline-gen`.
@@ -126,4 +128,6 @@ pub mod results;
 pub mod run;
 pub mod seeding;
 pub mod syntax;
+#[cfg(test)]
+mod test_support;
 pub mod verdict;

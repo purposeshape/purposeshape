@@ -347,27 +347,16 @@ mod tests {
     use crate::fixture::{Driver, Mode, Phase, Tier};
     use crate::layout::{FIXTURES_DIR, Layout, MANIFEST_PATH, load_corpus};
     use crate::observe::RunnerSet;
+    use crate::test_support::{TWO_ANCHOR_SPEC, repo_with_spec, write};
     use std::path::Path;
-
-    fn write(root: &Path, rel: &str, text: &str) {
-        let p = root.join(rel);
-        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-        std::fs::write(p, text).unwrap();
-    }
 
     const A: &str =
         "//@ anchors: sc-f3d1cd\n//@ tier: fast\n//@ driver: check\n//@ mode: accept\nlet x = 1\n";
     const B: &str = "//@ anchors: sc-f3d1cd, sc-000001\n//@ tier: cli\n//@ driver: check\n//@ mode: reject\n//@ phase: check\n//@ code: E_FALLBACK_TYPE\n//@ feature: units\n//@ deferred: #6913 cli runner\nlet x = 1\n";
 
     fn mini_repo() -> tempfile::TempDir {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = repo_with_spec(TWO_ANCHOR_SPEC, "");
         let root = dir.path();
-        write(
-            root,
-            "docs/reify-language-spec.md",
-            "<!-- sc-anchor: sc-f3d1cd -->\nA.\n<!-- sc-anchor: sc-000001 -->\nB.\n",
-        );
-        write(root, "docs/reify-language-spec.tombstones", "");
         write(root, &format!("{FIXTURES_DIR}/9.2/b.ri"), B);
         write(root, &format!("{FIXTURES_DIR}/10/a.ri"), A);
         dir

@@ -208,26 +208,15 @@ fn nested_ri(dir: &Path, rel: &str, out: &mut Vec<(String, String)>) {
 mod tests {
     use super::*;
     use crate::error::HarnessError;
+    use crate::test_support::{repo_with_spec, write};
     use std::path::Path;
-
-    fn write(root: &Path, rel: &str, text: &str) {
-        let p = root.join(rel);
-        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-        std::fs::write(p, text).unwrap();
-    }
 
     const GOOD: &str =
         "//@ anchors: sc-f3d1cd\n//@ tier: fast\n//@ driver: check\n//@ mode: accept\nlet x = 1\n";
 
     fn mini_repo() -> tempfile::TempDir {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = repo_with_spec("<!-- sc-anchor: sc-f3d1cd -->\nA.\n", "# none\n");
         let root = dir.path();
-        write(
-            root,
-            "docs/reify-language-spec.md",
-            "<!-- sc-anchor: sc-f3d1cd -->\nA.\n",
-        );
-        write(root, "docs/reify-language-spec.tombstones", "# none\n");
         write(root, &format!("{FIXTURES_DIR}/README.md"), "# charter\n");
         write(
             root,

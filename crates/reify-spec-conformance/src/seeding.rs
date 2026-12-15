@@ -120,46 +120,15 @@ pub fn lane_d_violations(state: &SeedState, file: &BaselineFile) -> Vec<Baseline
 }
 
 #[cfg(test)]
-pub(crate) mod tests {
+mod tests {
     use super::*;
     use crate::baseline::BaselineFile;
     use crate::layout::BASELINE_PATH;
+    use crate::test_support::{commit_baseline, git, write};
     use std::path::Path;
 
-    /// Run git in `root` through the sanitized constructor, with identity,
-    /// hooks and signing pinned so the host's config cannot interfere.
-    pub(crate) fn git(root: &Path, args: &[&str]) {
-        let out = reify_git_env::command(root)
-            .args([
-                "-c",
-                "user.name=seed-test",
-                "-c",
-                "user.email=seed-test@example.invalid",
-                "-c",
-                "core.hooksPath=/dev/null",
-                "-c",
-                "commit.gpgsign=false",
-            ])
-            .args(args)
-            .output()
-            .expect("git runs");
-        assert!(
-            out.status.success(),
-            "git {args:?}: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-    }
-
-    pub(crate) fn commit_baseline(root: &Path, text: &str, msg: &str) {
-        write_baseline(root, text);
-        git(root, &["add", BASELINE_PATH]);
-        git(root, &["commit", "-q", "-m", msg]);
-    }
-
     fn write_baseline(root: &Path, text: &str) {
-        let p = root.join(BASELINE_PATH);
-        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-        std::fs::write(p, text).unwrap();
+        write(root, BASELINE_PATH, text);
     }
 
     fn repo() -> tempfile::TempDir {

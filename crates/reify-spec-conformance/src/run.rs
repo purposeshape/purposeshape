@@ -135,33 +135,20 @@ pub fn run_corpus(
 }
 
 #[cfg(test)]
-pub(crate) mod tests {
+mod tests {
     use super::*;
     use crate::anchors::AnchorIndex;
     use crate::baseline::BaselineFile;
     use crate::error::HarnessError;
-    use crate::fixture::{Driver, Fixture, Phase, Tier};
+    use crate::fixture::{Driver, Fixture, Tier};
     use crate::layout::{FIXTURES_DIR, Layout};
-    use crate::observe::{Observation, ObservedDiagnostic, Runner, RunnerSet};
+    use crate::observe::{Observation, Runner, RunnerSet};
+    use crate::test_support::{Canned, TWO_ANCHOR_SPEC, error_obs, repo_with_spec, write};
     use crate::verdict::{Verdict, VerdictKind};
-    use reify_core::{DiagnosticCode, Severity};
+    use reify_core::DiagnosticCode;
     use std::cell::Cell;
     use std::collections::BTreeMap;
     use std::rc::Rc;
-
-    /// A test-double runner: a canned observation per fixture path, and a
-    /// count of how often it was asked.
-    pub(crate) struct Canned {
-        pub(crate) by_path: BTreeMap<String, Observation>,
-        pub(crate) calls: Rc<Cell<usize>>,
-    }
-
-    impl Runner for Canned {
-        fn observe(&self, fixture: &Fixture) -> Result<Observation, String> {
-            self.calls.set(self.calls.get() + 1);
-            Ok(self.by_path.get(&fixture.path).cloned().unwrap_or_default())
-        }
-    }
 
     /// A test-double runner that can never observe: every fixture is an
     /// infrastructure failure with `reason`.
@@ -175,28 +162,12 @@ pub(crate) mod tests {
         }
     }
 
-    pub(crate) fn error_obs(code: DiagnosticCode, line: usize) -> Observation {
-        Observation {
-            diagnostics: vec![ObservedDiagnostic {
-                severity: Severity::Error,
-                code: Some(code),
-                phase: Phase::Check,
-                line: Some(line),
-                message: String::new(),
-            }],
-        }
-    }
-
     fn path(name: &str) -> String {
         format!("{FIXTURES_DIR}/9.2/{name}.ri")
     }
 
     fn fixture(name: &str, extra: &str) -> Fixture {
-        let index = AnchorIndex::in_memory(
-            "<!-- sc-anchor: sc-f3d1cd -->\nA.\n<!-- sc-anchor: sc-000001 -->\nB.\n",
-            "",
-        )
-        .unwrap();
+        let index = AnchorIndex::in_memory(TWO_ANCHOR_SPEC, "").unwrap();
         let text = format!(
             "//@ anchors: sc-f3d1cd\n//@ tier: fast\n//@ driver: check\n//@ mode: accept\n{extra}\nlet x = 1\n"
         );
@@ -335,11 +306,7 @@ pub(crate) mod tests {
 
     #[test]
     fn rows_are_one_per_cited_anchor_with_measured_cost() {
-        let index = AnchorIndex::in_memory(
-            "<!-- sc-anchor: sc-f3d1cd -->\nA.\n<!-- sc-anchor: sc-000001 -->\nB.\n",
-            "",
-        )
-        .unwrap();
+        let index = AnchorIndex::in_memory(TWO_ANCHOR_SPEC, "").unwrap();
         let f = Fixture::from_source(
             &path("two"),
             "//@ anchors: sc-f3d1cd, sc-000001\n//@ tier: fast\n//@ driver: check\n//@ mode: accept\nlet x = 1\n",
@@ -361,17 +328,8 @@ pub(crate) mod tests {
 
     #[test]
     fn a_corpus_with_harness_errors_returns_them_instead_of_rows() {
-        let dir = tempfile::tempdir().unwrap();
-        let w = |rel: &str, text: &str| {
-            let p = dir.path().join(rel);
-            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-            std::fs::write(p, text).unwrap();
-        };
-        w(
-            "docs/reify-language-spec.md",
-            "<!-- sc-anchor: sc-f3d1cd -->\nA.\n",
-        );
-        w("docs/reify-language-spec.tombstones", "");
+        let dir = repo_with_spec("<!-- sc-anchor: sc-f3d1cd -->\nA.\n", "");
+        let w = |rel: &str, text: &str| write(dir.path(), rel, text);
         w(
             &path("colour"),
             "//@ anchors: sc-f3d1cd\n//@ colour: blue\n//@ tier: fast\n//@ driver: check\n//@ mode: accept\nlet x = 1\n",

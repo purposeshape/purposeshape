@@ -268,18 +268,13 @@ mod tests {
     use crate::fixture::{Driver, Tier};
     use crate::layout::{BASELINE_PATH, FIXTURES_DIR, Layout};
     use crate::observe::{Observation, RunnerSet};
-    use crate::run::tests::{Canned, error_obs};
+    use crate::test_support::{
+        Canned, TWO_ANCHOR_SPEC, commit_baseline, error_obs, git, repo_with_spec, write,
+    };
     use reify_core::DiagnosticCode;
     use std::cell::Cell;
     use std::collections::BTreeMap;
-    use std::path::Path;
     use std::rc::Rc;
-
-    fn write(root: &Path, rel: &str, text: &str) {
-        let p = root.join(rel);
-        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-        std::fs::write(p, text).unwrap();
-    }
 
     fn fx(name: &str) -> String {
         format!("{FIXTURES_DIR}/9.2/{name}.ri")
@@ -288,18 +283,8 @@ mod tests {
     /// `fast` fixtures a/b observed through the double; `cli` fixture u has no
     /// runner (UNPROVABLE); w is deferred (WAIVED).
     fn mini_repo(baseline_rows: &[String]) -> tempfile::TempDir {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = repo_with_spec(TWO_ANCHOR_SPEC, "sc-0dead0 2026-08-27 retired\n");
         let root = dir.path();
-        write(
-            root,
-            "docs/reify-language-spec.md",
-            "<!-- sc-anchor: sc-f3d1cd -->\nA.\n<!-- sc-anchor: sc-000001 -->\nB.\n",
-        );
-        write(
-            root,
-            "docs/reify-language-spec.tombstones",
-            "sc-0dead0 2026-08-27 retired\n",
-        );
         let head = |tier: &str| {
             format!(
                 "//@ anchors: sc-f3d1cd\n//@ tier: {tier}\n//@ driver: check\n//@ mode: accept\n"
@@ -437,7 +422,6 @@ mod tests {
 
     #[test]
     fn lane_d_reds_an_unmarked_post_seed_addition() {
-        use crate::seeding::tests::{commit_baseline, git};
         let dir = mini_repo(&[]);
         let root = dir.path();
         git(root, &["init", "-q"]);
