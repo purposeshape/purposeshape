@@ -13,6 +13,7 @@ use reify_core::{Diagnostic, DiagnosticCode, DiagnosticLabel, ModulePath, Module
 use crate::CompiledModule;
 use crate::cfg::{CfgSet, import_cfg_satisfied};
 use crate::compile_builder::pre_pass::{ExpectedPathOrigin, attach_module_path_diag};
+use crate::module_dir::ModuleDir;
 use crate::re_exports::ReExports;
 
 /// Resolves import dot-paths to filesystem paths.
@@ -132,13 +133,16 @@ impl StdlibVisibility {
 
     /// Compile one unit against its import tier. Import units always use the
     /// compile-time stub checker; only a program's entry receives a real one.
+    /// Relative imported-field paths resolve against `module_dir`, the unit's
+    /// own file directory.
     fn compile_unit(
         self,
         parsed: &reify_ast::ParsedModule,
         imports: &[&CompiledModule],
         cfg: &CfgSet,
+        module_dir: Option<&ModuleDir>,
     ) -> CompiledModule {
-        let mut compiled = crate::compile_with_prelude_refs(parsed, imports);
+        let mut compiled = crate::compile_with_prelude_refs(parsed, imports, module_dir);
         if self == Self::EmbeddedStd {
             let fixits = crate::import_headers::std_import_fixits(parsed, &compiled, imports, cfg);
             compiled.diagnostics.extend(fixits);
@@ -597,6 +601,7 @@ impl ModuleDag {
             }
             Err(fs_err) => return Err(vec![fs_err]),
         };
+        let module_dir = ModuleDir::of_file(&fs_path);
 
         // Read and parse
         let source = std::fs::read_to_string(&fs_path).map_err(|e| {
@@ -672,7 +677,8 @@ impl ModuleDag {
                             .expect("invariant: import compiled before prelude collection")
                     })
                     .collect();
-                self.stdlib.compile_unit(&parsed, &preludes, &self.cfg)
+                self.stdlib
+                    .compile_unit(&parsed, &preludes, &self.cfg, module_dir.as_ref())
             };
             Ok((compiled, pub_targets))
         })();
@@ -930,7 +936,11 @@ pub fn compile_project_with_entry_source_cfg(
                     .expect("invariant: satisfied import compiled before entry prelude collection")
             })
             .collect();
-        crate::compile_with_prelude_refs(&parsed, &preludes)
+        crate::compile_with_prelude_refs(
+            &parsed,
+            &preludes,
+            ModuleDir::of_file(entry_path).as_ref(),
+        )
     };
     // Enforce module-path declaration (spec §7.1/§7.2, task γ).
     // parsed.path == ModulePath::single(entry_name) by construction (D-6).
