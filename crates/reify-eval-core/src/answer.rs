@@ -17,7 +17,10 @@ pub enum Answer<T: ?Sized> {
     /// the inputs. `last` is the last final result the path had, for
     /// display: the most recent final answer the core gave there in any
     /// snapshot of the session, outside any view; none where there is none
-    /// or its result is gone.
+    /// or its result is gone. A request told this still demands the path,
+    /// and is told its final answer when its snapshot comes to have one,
+    /// but not the intermediate answers on the way; the core starts no
+    /// work for it on that account (contract 9, as ruled, esc-10574-4).
     Pending {
         last: Option<Outcome<T>>,
         failure: OutsideFailure,

@@ -1284,7 +1284,10 @@ impl Executor {
 
     /// Serves the requests on `state`, whose confirmation has ended: each
     /// node a live request on it wants is told, where it is answered, or
-    /// worked out.
+    /// worked out. A node a live request is owed, told it pending, is told
+    /// it where it is answered, with those that want it, and is worked out
+    /// for none of them on that account (contract 9, as ruled,
+    /// esc-10574-4).
     fn walk_ended(&mut self, state: StateId) {
         let wanted: Vec<_> = self
             .requests
@@ -1292,14 +1295,31 @@ impl Executor {
             .filter(|key| key.state == state)
             .collect();
         for key in wanted {
-            let Some(entry) = self.indexes.of(state).entry(key.path) else {
+            if self.indexes.of(state).entry(key.path).is_none() {
                 self.ensure(key);
                 continue;
-            };
-            let answer = Answer::Final(entry.outcome.clone());
-            for request in self.requests.settle(&key) {
-                self.tell(request, key, answer.clone());
             }
+            let mut tell = self.requests.settle(&key);
+            tell.extend(self.requests.owed_final(&key));
+            self.tell_final(key, tell);
+        }
+        let owed: Vec<_> = self.requests.owed_in(state).collect();
+        for key in owed {
+            if self.indexes.of(state).entry(key.path).is_some() {
+                let tell = self.requests.owed_final(&key);
+                self.tell_final(key, tell);
+            }
+        }
+    }
+
+    /// Tells each of `requests` the final answer at `key`, which its index
+    /// holds.
+    fn tell_final(&mut self, key: NodeKey, requests: BTreeSet<RequestId>) {
+        let entry = self.indexes.of(key.state).entry(key.path);
+        let entry = entry.expect("a final answer told is in its index");
+        let answer = Answer::Final(entry.outcome.clone());
+        for request in requests {
+            self.tell(request, key, answer.clone());
         }
     }
 

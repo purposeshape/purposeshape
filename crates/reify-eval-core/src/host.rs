@@ -104,9 +104,12 @@ impl Core {
     /// disagreement found re-deriving an answer told. An answer is final;
     /// pending, where the core gave the path up for a failure outside the
     /// inputs, with the last final result the path had; or intermediate,
-    /// before either of those (`Answer`). A progress note a body or its
-    /// section sends is told to every live request that wants its node or
-    /// a node waiting on it, directly or through other waits.
+    /// before either of those (`Answer`). A request told a path pending,
+    /// while it still demands it, is told its final answer when its
+    /// snapshot comes to have one, and nothing else there before that. A
+    /// progress note a body or its section sends is told to every live
+    /// request that wants its node or a node waiting on it, directly or
+    /// through other waits.
     pub fn take_events(&mut self) -> Vec<Event> {
         self.executor.take_events()
     }

@@ -282,10 +282,12 @@ pub(crate) fn answered(
     }
 }
 
-/// Who the final answer now counting as answered at `key` concerns: no
-/// request wants it and nothing awaits it from then on; each node of
-/// `waiting` that waited on it stops waiting. It files nothing, so it
-/// touches no other entry.
+/// Who the final answer now counting as answered at `key` concerns: the
+/// live requests that wanted it and those owed it, told it pending there
+/// and still demanding it (contract 9, as ruled, esc-10574-4), are told it;
+/// no request wants it or is owed it, and nothing awaits it, from then on;
+/// each node of `waiting` that waited on it stops waiting. It files
+/// nothing, so it touches no other entry.
 pub(crate) fn released(
     key: NodeKey,
     waits: &mut Waits,
@@ -302,8 +304,10 @@ pub(crate) fn released(
             resume.push(waiter);
         }
     }
+    let mut tell = requests.settle(&key);
+    tell.extend(requests.owed_final(&key));
     Answered {
-        tell: requests.settle(&key),
+        tell,
         resolve,
         follow,
         resume,
@@ -321,7 +325,12 @@ pub(crate) struct FailedOutside {
 
 /// Ends the node at `key` with a failure outside the inputs (contract 9):
 /// nothing is indexed, no request wants it from then on, and it and each
-/// node waiting on it stop waiting on anything (point 13).
+/// node waiting on it stop waiting on anything (point 13). Each request
+/// that wanted it is to be told it pending, but for one already owed its
+/// final answer, which is never told pending there again; each told that
+/// still demands it is owed its final answer from then on, though the core
+/// works for none of them on that account (contract 9, as ruled,
+/// esc-10574-4).
 pub(crate) fn failed_outside(
     key: NodeKey,
     waits: &mut Waits,
@@ -332,8 +341,10 @@ pub(crate) fn failed_outside(
     for waiter in &dropped {
         waits.forget(*waiter);
     }
-    FailedOutside {
-        tell: requests.settle(&key),
-        dropped,
+    let mut tell = requests.settle(&key);
+    tell.retain(|request| !requests.is_owed_final(*request, key));
+    for request in &tell {
+        requests.note_told_pending(*request, key);
     }
+    FailedOutside { tell, dropped }
 }

@@ -1,13 +1,16 @@
 //! The live requests, which nodes in progress each wants (one relation,
-//! seen from both ends, with one owner), and what each demands, kept until
-//! it ends or its demand is replaced (contract 4.4).
+//! seen from both ends, with one owner), what each demands, kept until it
+//! ends or its demand is replaced (contract 4.4), and the nodes each was
+//! told pending at and still demands, whose final answer it is owed once
+//! its snapshot has one (a second relation, seen from both ends; contract
+//! 9, as ruled, esc-10574-4).
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::budget::{Allowance, Budget};
 use crate::core_id::CoreId;
 use crate::event::RequestId;
-use crate::index::NodeKey;
+use crate::index::{NodeKey, StateId};
 use crate::snapshot::SnapshotId;
 
 /// The host's handle on a request, given back to end it.
@@ -38,6 +41,14 @@ pub(crate) struct Requests {
     demands: BTreeMap<RequestId, BTreeSet<NodeKey>>,
     /// What each live request has spent of its budget.
     allowances: BTreeMap<RequestId, Allowance>,
+    /// The nodes each live request was told pending at, for a failure
+    /// outside the inputs, and still demands: it is told each one's final
+    /// answer once its snapshot has one, and nothing else there on the
+    /// way. It does not want them, so the core works for none of them on
+    /// its account (contract 9, as ruled, esc-10574-4).
+    told_pending: BTreeMap<RequestId, BTreeSet<NodeKey>>,
+    /// The same relation seen from the node.
+    pending_to: BTreeMap<NodeKey, BTreeSet<RequestId>>,
     opened: u64,
 }
 
@@ -52,6 +63,8 @@ impl Requests {
             wanted_by: BTreeMap::new(),
             demands: BTreeMap::new(),
             allowances: BTreeMap::new(),
+            told_pending: BTreeMap::new(),
+            pending_to: BTreeMap::new(),
             opened: 0,
         }
     }
@@ -143,8 +156,9 @@ impl Requests {
     }
 
     /// Replaces what the live request `id` demands with `demand`; it no
-    /// longer wants a node it no longer demands. What that dropped and
-    /// added; none if the request is not live.
+    /// longer wants a node it no longer demands, nor is owed its final
+    /// answer where it was told it pending. What that dropped and added;
+    /// none if the request is not live.
     pub fn replace_demand(&mut self, id: RequestId, demand: BTreeSet<NodeKey>) -> Option<Replaced> {
         let demanded = self.demands.get_mut(&id)?;
         let dropped: BTreeSet<_> = demanded.difference(&demand).copied().collect();
@@ -152,6 +166,7 @@ impl Requests {
         *demanded = demand;
         for key in &dropped {
             self.unwant(id, *key);
+            self.unowe(id, *key);
         }
         Some(Replaced { dropped, added })
     }
@@ -183,6 +198,50 @@ impl Requests {
             }
         }
         wanting
+    }
+
+    /// Whether the live request `request` is owed the final answer at
+    /// `key`, having been told it pending there.
+    pub fn is_owed_final(&self, request: RequestId, key: NodeKey) -> bool {
+        self.told_pending
+            .get(&request)
+            .is_some_and(|owed| owed.contains(&key))
+    }
+
+    /// Notes that the live request `request` was told `key` pending, for a
+    /// failure outside the inputs: where it still demands it, it is owed
+    /// the node's final answer from then on (`owed_final`).
+    pub fn note_told_pending(&mut self, request: RequestId, key: NodeKey) {
+        let demands = self
+            .demands
+            .get(&request)
+            .is_some_and(|demanded| demanded.contains(&key));
+        if demands {
+            self.told_pending.entry(request).or_default().insert(key);
+            self.pending_to.entry(key).or_default().insert(request);
+        }
+    }
+
+    /// The live requests owed the final answer at `key`, which now counts
+    /// as answered: told it pending, they still demand it. None of them is
+    /// owed it any more.
+    pub fn owed_final(&mut self, key: &NodeKey) -> BTreeSet<RequestId> {
+        let owed = self.pending_to.remove(key).unwrap_or_default();
+        for request in &owed {
+            if let Some(pending) = self.told_pending.get_mut(request) {
+                pending.remove(key);
+            }
+        }
+        owed
+    }
+
+    /// Each node in `state` some live request is owed the final answer
+    /// of, having been told it pending.
+    pub fn owed_in(&self, state: StateId) -> impl Iterator<Item = NodeKey> + '_ {
+        self.pending_to
+            .keys()
+            .filter(move |key| key.state == state)
+            .copied()
     }
 
     /// Every node some live request wants.
@@ -225,6 +284,9 @@ impl Requests {
         for key in self.wants.remove(&id).unwrap_or_default() {
             self.unwant(id, key);
         }
+        for key in self.told_pending.remove(&id).unwrap_or_default() {
+            self.unowe(id, key);
+        }
         self.demands.remove(&id).unwrap_or_default()
     }
 
@@ -237,6 +299,20 @@ impl Requests {
             wanting.remove(&id);
             if wanting.is_empty() {
                 self.wanted_by.remove(&key);
+            }
+        }
+    }
+
+    /// The request `id` is no longer owed the final answer at `key`, seen
+    /// from either end.
+    fn unowe(&mut self, id: RequestId, key: NodeKey) {
+        if let Some(owed) = self.told_pending.get_mut(&id) {
+            owed.remove(&key);
+        }
+        if let Some(owed_to) = self.pending_to.get_mut(&key) {
+            owed_to.remove(&id);
+            if owed_to.is_empty() {
+                self.pending_to.remove(&key);
             }
         }
     }
