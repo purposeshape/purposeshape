@@ -755,6 +755,9 @@ fn constraint_violated_message(entry: &reify_eval::ConstraintCheckEntry) -> Stri
 pub(crate) mod auto_type_param_fixtures;
 
 #[cfg(test)]
+mod guarded_member_tests;
+
+#[cfg(test)]
 mod module_header_tests;
 
 #[cfg(test)]
