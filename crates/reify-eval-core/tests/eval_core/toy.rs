@@ -1746,13 +1746,14 @@ pub fn got(answer: Answer<Erased>) -> Got {
 
 /// The counters G1 asserts on (contract 11), at one moment or between
 /// two: the body runs of each kind counted, store lookups, index entries
-/// touched and paths resolved.
+/// touched, paths resolved and sections started.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Work {
     runs: BTreeMap<KindId, u64>,
     pub lookups: u64,
     pub touched: u64,
     pub resolved: u64,
+    pub sections: u64,
 }
 
 impl Work {
@@ -1767,6 +1768,7 @@ impl Work {
             lookups: counters.store_lookups(),
             touched: counters.index_entries_touched(),
             resolved: counters.paths_resolved(),
+            sections: counters.sections(),
         }
     }
 
@@ -1782,6 +1784,7 @@ impl Work {
             lookups: self.lookups - before.lookups,
             touched: self.touched - before.touched,
             resolved: self.resolved - before.resolved,
+            sections: self.sections - before.sections,
         }
     }
 
@@ -1858,6 +1861,12 @@ pub fn assert_same_at_every_size(
     what: &str,
 ) {
     let at_each: Vec<_> = works.iter().map(part).collect();
+    assert_same_figure(sizes, &at_each, what);
+}
+
+/// The figure `at_each`, one at each of `sizes`, must be the same at
+/// every size: it must not grow with N.
+pub fn assert_same_figure<S: Debug>(sizes: &[S], at_each: &[u64], what: &str) {
     assert!(
         at_each.iter().all(|at| *at == at_each[0]),
         "{what} grows with N: {at_each:?} at N = {sizes:?}"

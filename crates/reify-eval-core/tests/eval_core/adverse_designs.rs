@@ -1,0 +1,17 @@
+//! The bench: every adverse design of
+//! docs/prds/evaluation-core-one-cheap-look.designs.md in the merge gate,
+//! before any rule changes (PRD decision D11). Each design is written from
+//! its row of that file and run at three sizes a factor of ten apart.
+//! Every test first asserts that each answer told to the edited snapshot's
+//! request is a fresh core's, at every size; then it asserts the row's
+//! bound, or, where main does not meet it, the growth main shows, pinned
+//! with the task that owns it. A later leaf flips a pinned figure to the
+//! bound it meets; it deletes no test.
+//!
+//! Layout: bench.rs is the one harness every group uses (a design, how
+//! its core is built, what the edited snapshot costs, and the expectation
+//! of each count); each other module holds the designs of one group of the
+//! designs file.
+
+mod bench;
+mod nothing_costly;
