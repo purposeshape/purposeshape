@@ -1521,6 +1521,10 @@ git:
   # warm_lane_disk_guard stays off, so the same check also defers below the HARD floor.
   # Restart-tier: none of the soft-floor keys is in DF RELOADABLE_FIELDS.
   warm_lane_soft_floor: true
+  # Warm-lane GC cutover, orchestrator arm (Leo's GO 2026-12-15, DF gate 7865): run
+  # dark-factory's warm-lane-gc.sh instead of scripts/warm-lane-gc.sh. Green tier;
+  # revert by removing the entry and calling reload_config (DF OPERATIONS.md §5b).
+  warm_lane_df_preferred_scripts: [warm-lane-gc.sh]
 
 # Unknown-config-key census allowlist (dark-factory task 2989, filed as reify
 # task 5733 follow-up from escalation agent-followup-2989). 2989 adds a
