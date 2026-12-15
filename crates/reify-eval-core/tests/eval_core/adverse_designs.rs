@@ -16,5 +16,6 @@
 
 mod bench;
 mod branch_left;
+mod costly_waits;
 mod kinds;
 mod nothing_costly;
