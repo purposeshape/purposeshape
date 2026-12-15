@@ -197,21 +197,6 @@ pub fn made_from(m: Declaration) -> Vec<(InputKey, Input)> {
     inputs
 }
 
-/// What `core`'s store holds now in units of a request's store budget:
-/// each result at the size `sizes` gives its kind, one unit for a kind it
-/// does not name. A failure or absent outcome costs one unit whatever its
-/// kind, so the count is exact only where every result of a kind `sizes`
-/// names is a value.
-pub fn units(core: &Core, sizes: &[(KindId, u64)]) -> u64 {
-    let mut units = 0;
-    let _ = core.selected_store(|result| {
-        let sized = sizes.iter().find(|(kind, _)| *kind == result.kind());
-        units += sized.map_or(1, |(_, size)| *size);
-        false
-    });
-    units
-}
-
 /// Asserts, after a drain, that the toy kernel `watch` sees holds a box
 /// for each result of the shape kinds `shapes` that `core`'s store holds,
 /// and no other: each such result holds one box of its own, and every

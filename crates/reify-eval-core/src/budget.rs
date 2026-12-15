@@ -26,13 +26,12 @@ impl Budget {
         }
     }
 
-    /// This budget, with the whole store held to at most `units` units
-    /// while the request is live (contract 5.5, 7.6): the sizes the kinds
-    /// report for the results the store holds (`Kind::size`), whichever
-    /// request filed them, a failure or an absent outcome one unit each.
-    pub fn with_store_memory(self, units: u64) -> Self {
+    /// This budget, with the whole store held to at most `bytes` while the
+    /// request is live (contract 5.5, 7.6): what the store's results cost
+    /// it, as `Core::store_size` reports it, whichever request filed them.
+    pub fn with_store_memory(self, bytes: u64) -> Self {
         Self {
-            store_memory: Some(units),
+            store_memory: Some(bytes),
             ..self
         }
     }
@@ -57,7 +56,7 @@ impl Allowance {
         self.budget.paths.is_some()
     }
 
-    /// The units the store may hold while the request is live, if bounded.
+    /// The bytes the store may hold while the request is live, if bounded.
     pub fn store_memory(&self) -> Option<u64> {
         self.budget.store_memory
     }

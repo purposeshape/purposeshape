@@ -172,6 +172,17 @@ impl Core {
         self.executor.counters()
     }
 
+    /// What the store holds costs it, in estimated bytes (contract 2.4,
+    /// 7.6): the unit of a request's store budget. Each value counts at
+    /// its kind's `size` and each state kept beside a result at the bytes
+    /// given to `Cx::keep`, once however many stored results share it; a
+    /// failure or an absent outcome counts the bytes the store holds for
+    /// it; the requests and records that lead to results count nothing. It
+    /// does no evaluation and moves no counter.
+    pub fn store_size(&self) -> u64 {
+        self.executor.store_size()
+    }
+
     /// What the answer at `path` in `snapshot` read, in the order it was
     /// read (PRD 5.2, 12.2): each place its body asked for, or the stored
     /// requests a lookup that found it followed, resolved, the declaration

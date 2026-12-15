@@ -127,7 +127,10 @@ fn a_value_two_store_entries_share_is_charged_once() {
     core.end(request);
     drop((events, shared));
 
-    let live = core.snapshot(inputs.clone());
+    let live = core.snapshot(toy::with_changed(
+        &inputs,
+        &[toy::named("unrelated", 1_i64)],
+    ));
     let (_keeper, events) = toy::evaluate_to_idle(&mut core, &live, &[&z]);
     drop(events);
     let before = core.store_size();
@@ -171,7 +174,7 @@ fn a_value_two_store_entries_share_is_charged_once() {
     assert_eq!(trim_kinds::stored(&core, &[Warm::ID]), 2);
     assert_eq!(
         core.store_size() - after_cold,
-        warm::KEPT_BYTES,
+        warm::KEPT_I64_BYTES,
         "the value returned again is charged once: only the state kept beside it is new"
     );
 }
@@ -362,8 +365,11 @@ fn a_core_built_on_a_store_reports_the_size_the_store_had() {
     );
 
     core.end(request);
-    drop(snapshot);
-    let live = core.snapshot(passed);
+    drop((snapshot, only_b));
+    let live = core.snapshot(toy::with_changed(
+        &passed,
+        &[toy::named("unrelated", 1_i64)],
+    ));
     let (_keeper, events) = toy::evaluate_to_idle(&mut core, &live, &[&z]);
     drop(events);
     core.trim();

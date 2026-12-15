@@ -6,6 +6,7 @@
 use std::collections::{BTreeMap, btree_map};
 use std::sync::Arc;
 
+use crate::charge::{Charge, Cost, Freeing};
 use crate::content::Content;
 use crate::key::{Chain, Key, Passed};
 use crate::kind_id::KindId;
@@ -19,8 +20,9 @@ use crate::wanted::Wanted;
 /// A result as the store holds it: the kind that produced it, its outcome,
 /// its content, what its body claimed of it, the state its run kept
 /// beside it (contract 5.7), which is not part of its content and goes
-/// with it, and what it costs the store (`Kind::size`; one unit for a
-/// failure or an absent outcome).
+/// with it, and the bytes its kind states its value costs the store
+/// (`Kind::size`; none for a failure or an absent outcome, which
+/// `charge` prices).
 #[derive(Clone)]
 pub struct StoredResult {
     pub(crate) kind: KindId,
@@ -28,10 +30,15 @@ pub struct StoredResult {
     pub(crate) content: Content,
     pub(crate) claim: Claim,
     pub(crate) kept: Option<KeptState>,
-    pub(crate) size: u64,
+    pub(crate) value_bytes: u64,
 }
 
 impl StoredResult {
+    /// What the result holds that costs the store.
+    pub(crate) fn cost(&self) -> Cost {
+        Cost::of(&self.outcome, self.value_bytes, self.kept.as_ref())
+    }
+
     /// The id of the kind whose body produced the result.
     pub fn kind(&self) -> KindId {
         self.kind
@@ -69,8 +76,8 @@ struct Entry {
 #[derive(Default)]
 pub struct Store {
     tree: BTreeMap<Key, Entry>,
-    /// What the results filed cost, summed.
-    size: u64,
+    /// What the results filed cost, in bytes.
+    charge: Charge,
     /// What the store notes of each result filed.
     marks: BTreeMap<Key, Marks>,
     /// How many times a result has been reached: the store's own clock.
@@ -105,9 +112,25 @@ pub(crate) struct Reach {
 }
 
 impl Store {
-    /// What the results filed cost the store, summed (contract 7.6).
+    /// What the results filed cost the store, in bytes (contract 7.6):
+    /// each allocation they hold once.
     pub(crate) fn size(&self) -> u64 {
-        self.size
+        self.charge.total()
+    }
+
+    /// What removing filed results one after another would free, worked
+    /// out before any is removed.
+    pub(crate) fn freeing(&self) -> Freeing<'_> {
+        self.charge.freeing()
+    }
+
+    /// Charges every result filed afresh, as `charge` prices it.
+    pub(crate) fn recount(&mut self) {
+        let mut charge = Charge::default();
+        for (_, result, _) in self.results() {
+            charge.add(&result.cost());
+        }
+        self.charge = charge;
     }
 
     pub(crate) fn probe(&self, key: Key) -> Option<&Stored> {
@@ -197,7 +220,7 @@ impl Store {
     ) -> StoredResult {
         let kept = match self.tree.entry(key) {
             btree_map::Entry::Vacant(vacant) => {
-                self.size += result.size;
+                self.charge.add(&result.cost());
                 let unrepeatable = self
                     .unrepeatable
                     .file(key, result.content, filing.origin, read);
@@ -258,7 +281,7 @@ impl Store {
         else {
             return None;
         };
-        self.size -= result.size;
+        self.charge.remove(&result.cost());
         let marks = self
             .marks
             .remove(&key)
@@ -280,7 +303,7 @@ impl Store {
 
     pub(crate) fn clear(&mut self) {
         self.tree.clear();
-        self.size = 0;
+        self.charge = Charge::default();
         self.marks.clear();
         self.unrepeatable = Unrepeatable::default();
     }
@@ -373,7 +396,7 @@ impl Store {
             if !keep(result) {
                 continue;
             }
-            selected.size += result.size;
+            selected.charge.add(&result.cost());
             let marks = &self.marks[key];
             selected.unrepeatable.restore(*key, &marks.unrepeatable);
             selected.marks.insert(*key, marks.clone());

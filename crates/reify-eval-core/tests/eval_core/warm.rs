@@ -19,9 +19,10 @@ use crate::toy::{self, Contented, Got, Problem, Solution};
 /// The code of the warm kind's failure when its tolerance is negative.
 pub const NEGATIVE_TOLERANCE: &str = "negative tolerance";
 
-/// The bytes the warm kind states the state it keeps beside a result
-/// costs the store: one i64.
-pub const KEPT_BYTES: u64 = 8;
+/// The bytes a toy kind that keeps an i64 beside its result states that
+/// state costs the store (`Cx::keep`): the warm kind's, and those of the
+/// tests of what was there last time.
+pub const KEPT_I64_BYTES: u64 = 8;
 
 /// Reads the i64 at "target", x: absent is its answer, and a failure makes
 /// it blocked by the ref. Then the i64 at "tolerance", t: absent counts 0,
@@ -75,16 +76,16 @@ fn warmed(cx: &Cx, x: i64, t: i64) -> Produced<i64> {
         state,
     }) = cx.previous::<i64, i64>()
     else {
-        cx.keep(x);
+        cx.keep(x, KEPT_I64_BYTES);
         return Produced::Deterministic(Outcome::of(x));
     };
     if within(*last, x, t) {
-        cx.keep(*last);
+        cx.keep(*last, KEPT_I64_BYTES);
         return Produced::NotDeterministic(Outcome::Value(last));
     }
     let start = state.map_or(*last, |kept| *kept);
     let y = nearest_of_class(start, x, t);
-    cx.keep(y);
+    cx.keep(y, KEPT_I64_BYTES);
     Produced::NotDeterministic(Outcome::of(y))
 }
 

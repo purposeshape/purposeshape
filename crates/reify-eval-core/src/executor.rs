@@ -153,12 +153,13 @@ pub(crate) struct Executor {
 impl Executor {
     pub fn new(
         kinds: Kinds,
-        store: Store,
+        mut store: Store,
         rested_on_alternatives: Option<usize>,
         debug_mode: bool,
         rerun_claims: Option<NonZeroU64>,
     ) -> Self {
         let core = CoreId::fresh();
+        store.recount();
         Self {
             core,
             kinds,
@@ -391,6 +392,11 @@ impl Executor {
 
     pub fn selected_store(&self, keep: impl FnMut(&StoredResult) -> bool) -> Store {
         self.store.selected(keep)
+    }
+
+    /// What the stored results cost, in bytes.
+    pub fn store_size(&self) -> u64 {
+        self.store.size()
     }
 
     /// Drops the indexes no longer live, then every stored result nothing

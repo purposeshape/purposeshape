@@ -126,7 +126,7 @@ pub enum RequestError {
     /// allows (contract 7.6). Nothing is stored for it: work only this
     /// request needed is dropped, and the answers it was told stay final.
     PathsBudgetExhausted { budget: u64 },
-    /// The store held more than the request's store budget, `budget` units,
+    /// The store held more than the request's store budget, `budget` bytes,
     /// allows once everything nothing live holds was trimmed (contract 5.5,
     /// 7.6): what is kept alone exceeds it. Of two live requests the store
     /// exceeds, the one with the tighter budget is ended first. Work only

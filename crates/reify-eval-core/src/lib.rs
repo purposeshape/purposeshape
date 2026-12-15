@@ -5,6 +5,7 @@ mod answer;
 mod budget;
 mod builder;
 mod cancel;
+mod charge;
 mod confirm;
 mod confirming;
 mod content;

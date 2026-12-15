@@ -1,6 +1,6 @@
 //! A request's store memory budget (contract 5.5, 7.6): the whole store
-//! counts against it, in units of each kind's size, whichever request
-//! filed what. It is met at each filing and when a request opens by
+//! counts against it, in the bytes `Core::store_size` reports, whichever
+//! request filed what. It is met at each filing and when a request opens by
 //! trimming what nothing live holds; a request whose budget is still
 //! exceeded ends, the tightest first, and every other request goes on.
 
@@ -16,9 +16,9 @@ use crate::toy::{self, BoxShape, Cell, Contented, Measure, Shape, Watch, Work};
 use crate::trim_kinds::{self, ShapeFrom};
 use crate::warm::{self, Warm};
 
-/// A budget bounding only the store, at `units`.
-fn store_budget(units: u64) -> Budget {
-    Budget::unlimited().with_store_memory(units)
+/// A budget bounding only the store, at `bytes`.
+fn store_budget(bytes: u64) -> Budget {
+    Budget::unlimited().with_store_memory(bytes)
 }
 
 /// Roots "c0", "c1", …, `count` of them, each a cell over the input "x0",
@@ -68,14 +68,14 @@ fn a_request_whose_filings_pass_its_store_budget_trims_older_unkept_results_and_
     let mut core = toy::with_cell().build();
     let (old, old_paths) = cells(3, 100);
     filed_and_let_go(&mut core, old, &old_paths);
-    assert_eq!(trim_kinds::units(&core, &[]), 3);
+    assert_eq!(core.store_size(), 3);
 
     for base in [0, 10, 20] {
         let (inputs, paths) = cells(4, base);
         let snapshot = core.snapshot(inputs);
         let request = core.evaluate(&snapshot, toy::demand(&paths), store_budget(4));
         assert_eq!(
-            trim_kinds::units(&core, &[]),
+            core.store_size(),
             if base == 0 { 3 } else { 4 },
             "at opening the store is within the budget, and nothing is trimmed"
         );
@@ -87,7 +87,7 @@ fn a_request_whose_filings_pass_its_store_budget_trims_older_unkept_results_and_
         );
         assert_eq!(store_endings(&events), []);
         assert_eq!(
-            trim_kinds::units(&core, &[]),
+            core.store_size(),
             4,
             "the request's own four results; every older one was trimmed as it filed"
         );
@@ -148,14 +148,14 @@ fn a_request_opened_under_a_store_budget_the_store_exceeds_trims_at_opening_or_i
     let snapshot = core.snapshot(inputs);
     let request = core.evaluate(&snapshot, toy::demand(&paths), store_budget(2));
     assert!(
-        trim_kinds::units(&core, &[]) <= 2,
+        core.store_size() <= 2,
         "the whole store counts: trimmed at opening, before any filing"
     );
     assert_eq!(core.turn(), Turn::Idle);
     let events = core.take_events();
     assert_eq!(store_endings(&events), []);
     assert_eq!(toy::told_i64(&events, &request, &paths), [0, 1]);
-    assert_eq!(trim_kinds::units(&core, &[]), 2);
+    assert_eq!(core.store_size(), 2);
 
     let (kept, kept_paths) = cells(5, 200);
     let keeping = core.snapshot(kept);
@@ -180,13 +180,13 @@ fn a_request_opened_under_a_store_budget_the_store_exceeds_trims_at_opening_or_i
 }
 
 /// What a value of `Big` costs the store.
-const BIG_SIZE: u64 = 10;
+const BIG_SIZE: u64 = 1000;
 
 /// The code of `Big`'s failure where it reads zero.
 const ZERO: &str = "zero";
 
 /// Reads the i64 at "n": its value is n, its own failure `ZERO` where n is
-/// zero. Each of its values costs the store `BIG_SIZE` units.
+/// zero. Each of its values costs the store `BIG_SIZE` bytes.
 struct Big;
 
 impl Kind for Big {
@@ -224,34 +224,47 @@ fn with_big() -> Builder {
     toy::with_cell().kind::<Big>().expect("distinct kinds")
 }
 
+/// Root "failing", a `Big` over zero, and root "c", a cell over 5.
+fn failing_beside_a_cell() -> Vec<(InputKey, Input)> {
+    vec![
+        toy::named("zero", 0_i64),
+        toy::named("x", 5_i64),
+        toy::root("failing", big("zero")),
+        toy::root("c", toy::cell(&["x"])),
+    ]
+}
+
 #[test]
-fn a_kind_s_size_is_what_its_result_costs_the_store_and_a_failure_costs_one_unit() {
+fn a_kind_s_size_is_what_its_value_costs_the_store_and_a_failure_costs_what_the_store_holds() {
+    let (failing, c) = (toy::at("failing"), toy::at("c"));
+    let mut alone = with_big().build();
+    let both = [failing.clone(), c.clone()];
+    let snapshot = alone.snapshot(failing_beside_a_cell());
+    let (request, _) = toy::evaluate_to_idle(&mut alone, &snapshot, &[&both[0], &both[1]]);
+    alone.end(request);
+    let failure_and_cell = alone.store_size();
+    assert!(
+        failure_and_cell < BIG_SIZE,
+        "the failure and the cell cost less than one value of Big"
+    );
+
     let mut core = with_big().build();
     let at_big = [toy::at("big")];
     let dropped = vec![toy::named("one", 1_i64), toy::root("big", big("one"))];
     assert_eq!(filed_and_let_go(&mut core, dropped.clone(), &at_big), [1]);
     let held = core.snapshot([toy::named("two", 2_i64), toy::root("big", big("two"))]);
     let (_keeper, _) = toy::evaluate_to_idle(&mut core, &held, &[&at_big[0]]);
-    assert_eq!(
-        trim_kinds::units(&core, &[(Big::ID, BIG_SIZE)]),
-        2 * BIG_SIZE
-    );
+    assert_eq!(core.store_size(), 2 * BIG_SIZE);
     let trimmed = core.counters().results_trimmed();
 
-    let (failing, c) = (toy::at("failing"), toy::at("c"));
-    let snapshot = core.snapshot([
-        toy::named("zero", 0_i64),
-        toy::named("x", 5_i64),
-        toy::root("failing", big("zero")),
-        toy::root("c", toy::cell(&["x"])),
-    ]);
-    let (request, events) =
-        toy::evaluate_within(&mut core, &snapshot, &[&failing, &c], store_budget(12));
+    let snapshot = core.snapshot(failing_beside_a_cell());
+    let budget = store_budget(BIG_SIZE + failure_and_cell);
+    let (request, events) = toy::evaluate_within(&mut core, &snapshot, &[&failing, &c], budget);
 
     assert_eq!(
         store_endings(&events),
         [],
-        "the kept value's ten units, the failure's one and the cell's one fit twelve"
+        "the kept value, the failure and the cell fit the budget"
     );
     assert_eq!(
         toy::failed(toy::answer_at(&events, &request, &failing)),
@@ -264,7 +277,7 @@ fn a_kind_s_size_is_what_its_result_costs_the_store_and_a_failure_costs_one_unit
     assert_eq!(
         core.counters().results_trimmed() - trimmed,
         1,
-        "the unkept value of ten units is trimmed at opening"
+        "the unkept value is trimmed at opening"
     );
     let filed = toy::Filed::in_store(&core);
     assert_eq!((filed.of(Big::ID), filed.of(Cell::ID)), (2, 1));
@@ -291,7 +304,7 @@ fn two_requests_whose_store_budgets_one_filing_passes_end_the_tighter_first() {
     assert_eq!(
         store_endings(&events),
         [(tighter.id(), 3), (looser.id(), 5)],
-        "nothing is trimmable, so each budget the kept ten units exceed ends its request, the \
+        "nothing is trimmable, so each budget the kept value exceeds ends its request, the \
          tightest first"
     );
     assert_eq!(toy::told_i64(&events, &roomy, &[at_big]), [4]);
@@ -362,7 +375,7 @@ fn pinned(target: i64) -> Vec<(InputKey, Input)> {
 }
 
 /// What a core in the debug mode or not, as `debug` says, tells of x, m
-/// and v on a snapshot with target 21 under a store budget one unit above
+/// and v on a snapshot with target 21 under a store budget one byte above
 /// what the store holds once a snapshot with target 10 was answered and
 /// dropped; with how many times x's body ran for it, whether its results
 /// were trimmed, and whether any answer was disagreed with.
@@ -378,7 +391,7 @@ fn pinned_answers(debug: bool) -> (Vec<i64>, u64, bool, bool) {
         filed_and_let_go(&mut core, pinned(10), &paths),
         [10, 1000, 1010]
     );
-    let budget = trim_kinds::units(&core, &[]) + 1;
+    let budget = core.store_size() + 1;
     let (trimmed, before) = (
         core.counters().results_trimmed(),
         Work::of(&core, &[Warm::ID]),
@@ -513,7 +526,7 @@ fn trimmed_shapes_released_once_and_slider_session_stays_bounded() {
         assert_eq!(told[1], volume, "one shared box at each stage");
         trim_kinds::assert_kernel_holds_what_is_stored(&core, &watch, &STAGES);
         assert!(
-            trim_kinds::units(&core, &[]) <= SLIDER_BUDGET,
+            core.store_size() <= SLIDER_BUDGET,
             "the store stays within the budget at w = {w}"
         );
     }
@@ -617,7 +630,7 @@ fn results_reached_only_from_trials_are_trimmed_first_and_released() {
     );
     trim_kinds::assert_kernel_holds_what_is_stored(&core, &watch, &[Shape::ID]);
     assert!(
-        trim_kinds::units(&core, &[]) <= TRIALS_BUDGET,
+        core.store_size() <= TRIALS_BUDGET,
         "the trials' shapes and measures, reached only from trials, were trimmed"
     );
     core.end(request);
@@ -689,7 +702,7 @@ fn with_old_cells() -> Core {
 fn a_store_budget_trims_results_reached_only_from_trials_before_older_ones_reached_outside_views() {
     let mut core = with_old_cells();
     let t = toy::below("r", &["t"]);
-    let budget = trim_kinds::units(&core, &[]) + 5;
+    let budget = core.store_size() + 5;
     let snapshot = core.snapshot(solve_over_cells());
     let request = core.evaluate(&snapshot, toy::demand([&t]), store_budget(budget));
     assert_eq!(core.turn(), Turn::Idle);
@@ -726,11 +739,11 @@ fn a_trial_result_found_outside_views_is_trimmed_as_one_reached_there() {
         [7, 0],
         "k at 7, which the accepted trial computed, is found outside the view"
     );
-    let units = trim_kinds::units(&core, &[]);
+    let bytes = core.store_size();
     let trimmed = core.counters().results_trimmed();
     let snapshot = core.snapshot([]);
     let nothing: [&Path; 0] = [];
-    let request = core.evaluate(&snapshot, toy::demand(nothing), store_budget(units - 7));
+    let request = core.evaluate(&snapshot, toy::demand(nothing), store_budget(bytes - 7));
     core.end(request);
     assert_eq!(store_endings(&core.take_events()), []);
     assert_eq!(
@@ -752,14 +765,14 @@ fn a_trial_result_found_outside_views_is_trimmed_as_one_reached_there() {
     assert_eq!(old_runs, 1, "the one old cell reached longest ago went");
 }
 
-/// A request on a new, empty snapshot with a store budget `units` below
+/// A request on a new, empty snapshot with a store budget `bytes` below
 /// what the store holds, opened and at once ended: the trim its opening
 /// makes, and no more.
-fn trim_by(core: &mut Core, units: u64) {
-    let units = trim_kinds::units(core, &[]) - units;
+fn trim_by(core: &mut Core, bytes: u64) {
+    let budget = core.store_size() - bytes;
     let snapshot = core.snapshot([]);
     let nothing: [&Path; 0] = [];
-    let request = core.evaluate(&snapshot, toy::demand(nothing), store_budget(units));
+    let request = core.evaluate(&snapshot, toy::demand(nothing), store_budget(budget));
     core.end(request);
     core.drain();
     assert_eq!(store_endings(&core.take_events()), []);
@@ -852,6 +865,11 @@ fn a_content_returned_again_at_a_second_key_cascades_nothing_while_that_key_hold
     ));
     let r = [toy::member("r")];
     assert_eq!(filed_and_let_go(&mut core, inputs.clone(), &r), [1]);
+    let filler = vec![toy::root("filler", toy::cell_over([toy::constant(5)]))];
+    assert_eq!(
+        filed_and_let_go(&mut core, filler, &[toy::at("filler")]),
+        [5]
+    );
     let moved = toy::with_changed(&inputs, &[toy::named("target", 2_i64)]);
     let runs = core.counters().body_runs(Cell::ID);
     assert_eq!(
@@ -860,7 +878,7 @@ fn a_content_returned_again_at_a_second_key_cascades_nothing_while_that_key_hold
         "p returns its last value again, with its content, so r is found"
     );
     assert_eq!(core.counters().body_runs(Cell::ID), runs);
-    assert_eq!(trim_kinds::stored(&core, &[OpaqueWarm::ID, Cell::ID]), 3);
+    assert_eq!(trim_kinds::stored(&core, &[OpaqueWarm::ID, Cell::ID]), 4);
 
     let trimmed = core.counters().results_trimmed();
     trim_by(&mut core, 1);
@@ -869,8 +887,9 @@ fn a_content_returned_again_at_a_second_key_cascades_nothing_while_that_key_hold
             core.counters().results_trimmed() - trimmed,
             trim_kinds::stored(&core, &[Cell::ID])
         ),
-        (1, 1),
-        "the first p goes alone: the second p still holds the content r's key read"
+        (2, 1),
+        "the first p goes, freeing nothing while the second p holds its value, then the filler, \
+         reached after it: the second p still holds the content r's key read, so r stays"
     );
     trim_by(&mut core, 1);
     assert_eq!(
@@ -878,7 +897,7 @@ fn a_content_returned_again_at_a_second_key_cascades_nothing_while_that_key_hold
             core.counters().results_trimmed() - trimmed,
             trim_kinds::stored(&core, &[OpaqueWarm::ID, Cell::ID])
         ),
-        (3, 0),
+        (4, 0),
         "with the second p goes the last holder of that content, and r with it"
     );
 }

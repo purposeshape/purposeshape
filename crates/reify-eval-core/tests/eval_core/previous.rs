@@ -44,7 +44,7 @@ impl Asked {
     /// Reads "target", asks `previous` and `changed`, and keeps the target.
     async fn of(cx: &Cx) -> Result<Asked, Outcome<i64>> {
         let asked = Asked::unkept(cx).await?;
-        cx.keep(asked.target);
+        cx.keep(asked.target, warm::KEPT_I64_BYTES);
         Ok(asked)
     }
 
@@ -1163,7 +1163,7 @@ impl Kind for Reshape {
             Outcome::Absent => return Produced::Deterministic(Outcome::Absent),
         };
         let given = cx.previous::<BoxShape, i64>();
-        cx.keep(side);
+        cx.keep(side, warm::KEPT_I64_BYTES);
         let warm = given.is_some();
         if let Some(Previous {
             outcome: Outcome::Value(last),
@@ -1364,7 +1364,7 @@ impl Kind for Carry {
         match Asked::unkept(cx).await {
             Ok(asked) => {
                 if asked.close_last().is_none() {
-                    cx.keep(asked.target);
+                    cx.keep(asked.target, warm::KEPT_I64_BYTES);
                 }
                 asked.again()
             }

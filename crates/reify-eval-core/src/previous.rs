@@ -16,8 +16,21 @@ pub struct Previous<T: ?Sized, S: ?Sized> {
 }
 
 /// State a run kept beside its result with `cx.keep`: immutable, not part
-/// of the result's content.
-pub(crate) type KeptState = Arc<dyn Any + Send + Sync>;
+/// of the result's content, with the bytes its kind stated it costs the
+/// store (contract 7.6, as ruled, esc-10573-3).
+#[derive(Clone)]
+pub(crate) struct KeptState {
+    pub state: Arc<dyn Any + Send + Sync>,
+    pub bytes: u64,
+}
+
+impl KeptState {
+    /// The address of the state's allocation, which no other allocation
+    /// has while the state is held.
+    pub fn allocation(&self) -> usize {
+        Arc::as_ptr(&self.state).cast::<()>().addr()
+    }
+}
 
 /// What a run is given from last time: the outcome of the last final
 /// answer at its path, and the state kept beside that answer.
@@ -32,7 +45,10 @@ impl Given {
     /// than `T` is a failure naming both, as a read gives one, and a state
     /// of another type than `S` is none.
     pub fn typed<T: Value, S: Any + Send + Sync>(&self) -> Previous<T, S> {
-        let state = self.state.clone().and_then(|state| state.downcast().ok());
+        let state = self
+            .state
+            .as_ref()
+            .and_then(|kept| kept.state.clone().downcast().ok());
         Previous {
             outcome: self.outcome.clone().downcast(),
             state,
@@ -45,7 +61,7 @@ impl Given {
 /// an absent outcome owns no resource, and is held as it is.
 pub(crate) struct Pointer {
     outcome: WeakOutcome,
-    state: Option<Weak<dyn Any + Send + Sync>>,
+    state: Option<(Weak<dyn Any + Send + Sync>, u64)>,
 }
 
 enum WeakOutcome {
@@ -62,7 +78,7 @@ impl Pointer {
         };
         Pointer {
             outcome,
-            state: state.map(Arc::downgrade),
+            state: state.map(|kept| (Arc::downgrade(&kept.state), kept.bytes)),
         }
     }
 
@@ -74,7 +90,13 @@ impl Pointer {
             WeakOutcome::Value(value) => Outcome::Value(value.upgrade()?),
             WeakOutcome::Settled(settled) => settled.clone(),
         };
-        let state = self.state.as_ref().and_then(Weak::upgrade);
+        let state = self.state.as_ref().and_then(|(state, bytes)| {
+            let state = state.upgrade()?;
+            Some(KeptState {
+                state,
+                bytes: *bytes,
+            })
+        });
         Some(Given { outcome, state })
     }
 }

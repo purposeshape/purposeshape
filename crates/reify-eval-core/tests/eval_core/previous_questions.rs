@@ -51,7 +51,7 @@ impl<const REKEEPS: bool> Kind for Drift<REKEEPS> {
         let given = cx.previous::<i64, i64>();
         let changed = cx.changed(&Wanted::from(Ref::binding("target")));
         let Some(Previous { outcome, state }) = given else {
-            cx.keep(target);
+            cx.keep(target, warm::KEPT_I64_BYTES);
             return Produced::Deterministic(Outcome::of(target));
         };
         if reporting {
@@ -60,11 +60,11 @@ impl<const REKEEPS: bool> Kind for Drift<REKEEPS> {
         }
         match (outcome, state) {
             (Outcome::Value(last), Some(kept)) if target.abs_diff(*kept) <= DRIFT_TOLERANCE => {
-                cx.keep(if REKEEPS { *kept } else { target });
+                cx.keep(if REKEEPS { *kept } else { target }, warm::KEPT_I64_BYTES);
                 Produced::NotDeterministic(Outcome::Value(last))
             }
             _ => {
-                cx.keep(target);
+                cx.keep(target, warm::KEPT_I64_BYTES);
                 Produced::NotDeterministic(Outcome::of(target))
             }
         }
@@ -256,7 +256,7 @@ impl Kind for Marker {
             Ok(Some(_)) => {}
             Ok(None) => return Produced::Deterministic(Outcome::Absent),
             Err(failure) => {
-                cx.keep(FAILURE_MARK);
+                cx.keep(FAILURE_MARK, warm::KEPT_I64_BYTES);
                 return Produced::Deterministic(Outcome::Failure(failure));
             }
         }

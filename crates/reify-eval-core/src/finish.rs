@@ -103,9 +103,9 @@ pub(crate) fn filed(
         claim,
         nonces,
     );
-    let size = match &outcome {
+    let value_bytes = match &outcome {
         Outcome::Value(value) => kind.size(&**value),
-        Outcome::Failure(_) | Outcome::Absent => 1,
+        Outcome::Failure(_) | Outcome::Absent => 0,
     };
     let keyed = matches!(&outcome, Outcome::Value(value) if kind.content(&**value).is_none());
     let filing = Filing {
@@ -121,7 +121,7 @@ pub(crate) fn filed(
         content,
         claim,
         kept: kept_state.clone(),
-        size,
+        value_bytes,
     };
     let (views, kept) = if !opened_view {
         (Views::NoneOpened, Some(store.file(chain, result, filing)))

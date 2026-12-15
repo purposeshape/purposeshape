@@ -33,25 +33,28 @@ pub(crate) fn unkept(store: &mut Store, keepers: &Keepers) -> u64 {
 }
 
 /// Removes results that are not kept, in trim order, with what leads only
-/// to them, until `store` costs at most `budget` units or none is left;
+/// to them, until `store` costs at most `budget` bytes or none is left;
 /// returns how many it removed. The trim order: results never reached
 /// outside views first, then those least recently reached, ties by key
-/// (contract 5.5, 6). Which are kept is decided before any is removed.
+/// (contract 5.5, 6). Which are kept is decided before any is removed, and
+/// so is what each removal frees: an allocation two results share is freed
+/// only with the second.
 pub(crate) fn within(store: &mut Store, keepers: &Keepers, budget: u64) -> u64 {
     let holders = store_holders(store);
     let mut unkept: Vec<_> = store
         .results()
         .filter(|(_, result, _)| !is_kept(result, &holders, keepers))
-        .map(|(key, result, reach)| (reach, key, result.size))
+        .map(|(key, result, reach)| (reach, key, result.cost()))
         .collect();
-    unkept.sort_unstable();
+    unkept.sort_unstable_by_key(|(reach, key, _)| (*reach, *key));
     let mut over = store.size().saturating_sub(budget);
+    let mut freeing = store.freeing();
     let mut gone = Vec::new();
-    for (_, key, size) in unkept {
+    for (_, key, cost) in unkept {
         if over == 0 {
             break;
         }
-        over = over.saturating_sub(size);
+        over = over.saturating_sub(freeing.remove(&cost));
         gone.push(key);
     }
     store.remove_results(gone)

@@ -8,7 +8,7 @@ use crate::cancel::Cancel;
 use crate::declaration::Declaration;
 use crate::mailbox::{Ask, Mailbox, Reply, SectionAsk, SectionJob};
 use crate::outcome::{Outcome, Value};
-use crate::previous::Previous;
+use crate::previous::{KeptState, Previous};
 use crate::reference::Ref;
 use crate::section::Section;
 use crate::step::Step;
@@ -116,10 +116,15 @@ impl Cx {
 
     /// Keeps `state` beside this run's result (contract 2.3, 5.7): it is
     /// not part of the result's content, and comes back through `previous`.
-    /// A later `keep` in the same run replaces an earlier one. It asks
-    /// nothing of the core.
-    pub fn keep<S: Any + Send + Sync>(&self, state: S) {
-        self.mailbox.keep(Arc::new(state));
+    /// `bytes` estimates what it holds, on the heap and inside a resource,
+    /// which the store charges with the result (contract 7.6): the core
+    /// cannot see inside it. A later `keep` in the same run replaces an
+    /// earlier one. It asks nothing of the core.
+    pub fn keep<S: Any + Send + Sync>(&self, state: S, bytes: u64) {
+        self.mailbox.keep(KeptState {
+            state: Arc::new(state),
+            bytes,
+        });
     }
 
     pub fn cancelled(&self) -> bool {

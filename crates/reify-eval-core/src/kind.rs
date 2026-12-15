@@ -47,10 +47,9 @@ pub trait Kind: 'static {
         std::iter::empty()
     }
 
-    /// What a result whose value is `out` costs the store, in the unit of
-    /// a request's store memory budget (contract 7.6): one unit unless the
-    /// kind says otherwise. A failure or an absent outcome costs one unit,
-    /// whatever its kind.
+    /// An estimate in bytes of what a result whose value is `out` holds,
+    /// which the store charges once per allocation (contract 7.6): one byte
+    /// unless the kind says otherwise.
     fn size(_out: &Self::Out) -> u64 {
         1
     }
