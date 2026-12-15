@@ -129,8 +129,10 @@ class UseLeaf:
 
 USE_TOKEN = re.compile(rf"\s*(::|[{{}},*]|{IDENT})")
 VISIBILITY = r"pub(?:\([^)]*\))?\s+"
-USE_DECL = re.compile(rf"^(?P<visibility>{VISIBILITY})?use\s+(?P<tree>[^;]*);", re.MULTILINE)
-ITEM_DECL = (rf"(?:#\[[^\]]*\]\s*)*(?P<visibility>{VISIBILITY})?(?:(?:const|async|unsafe)\s+)*"
+ATTRS = r"(?:#\[[^\]]*\]\s*)*"
+USE_DECL = re.compile(rf"^{ATTRS}(?P<use>(?P<visibility>{VISIBILITY})?use\s+(?P<tree>[^;]*));",
+                      re.MULTILINE)
+ITEM_DECL = (rf"{ATTRS}(?P<visibility>{VISIBILITY})?(?:(?:const|async|unsafe)\s+)*"
              rf"(?:struct|enum|union|fn|const|static|type|trait|mod)\s+(?:mut\s+)?(?P<name>{IDENT})")
 ITEM = re.compile(rf"^{ITEM_DECL}", re.MULTILINE)
 
@@ -212,7 +214,7 @@ def use_leaves(path: Path, text: str, visible_only: bool) -> Iterator[tuple[UseL
     for declaration in USE_DECL.finditer(text):
         if visible_only and not declaration["visibility"]:
             continue
-        line = text.count("\n", 0, declaration.start()) + 1
+        line = text.count("\n", 0, declaration.start("use")) + 1
         try:
             leaves = UseTree(declaration["tree"]).leaves()
         except ValueError as exc:

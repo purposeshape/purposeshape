@@ -212,6 +212,13 @@ class CrateRootReexportPaths(ScratchTree):
         self.src("a.rs", "fn f() {\n    crate::compile();\n    crate::scope::X;\n}\n")
         self.assertEqual(self.hits(), [])
 
+    def test_a_root_import_behind_attributes_counts(self):
+        self.src("lib.rs", "mod m;\n#[doc(hidden)] pub use m::Hidden;\n"
+                           "#[doc(hidden)] #[allow(unused)] pub use m::Both;\n"
+                           "#[doc(hidden)]\npub use m::Above;\n")
+        self.src("a.rs", "use crate::Hidden;\nuse crate::Both;\nuse crate::Above;\n")
+        self.assertEqual(self.hits(), self.at("a.rs", 1, 2, 3))
+
     def test_root_imports_of_any_visibility_count(self):
         self.src("lib.rs", "mod m;\nuse reify_core::SourceSpan;\npub(crate) use m::Inner;\n")
         self.src("a.rs", "use crate::SourceSpan;\nuse crate::Inner;\n")
