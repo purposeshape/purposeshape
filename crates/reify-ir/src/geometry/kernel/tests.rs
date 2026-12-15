@@ -514,6 +514,7 @@ impl GeometryKernel for DefaultsOnlyKernel {
             "not used by this test".into(),
         ))
     }
+    crate::no_kernel_capabilities!();
 }
 
 /// PRD docs/prds/v0_2/persistent-naming-v2.md line 70 says "Fidget/OpenVDB
@@ -1050,17 +1051,20 @@ fn default_export_with_options_delegates_to_export() {
     assert!(warnings_ap203.is_empty());
 }
 
-/// Every capability accessor's transitional default is `None`, so a kernel
-/// that overrides nothing serves no capability.
+/// `no_kernel_capabilities!()` answers `None` from every accessor, so the
+/// kernel serves no capability.
 #[test]
-fn defaults_only_kernel_serves_no_capability() {
+fn no_kernel_capabilities_serves_no_capability() {
     use strum::IntoEnumIterator;
 
     let mut kernel = DefaultsOnlyKernel;
     let served: Vec<KernelCapability> = KernelCapability::iter()
         .filter(|&capability| has_capability(&mut kernel, capability))
         .collect();
-    assert!(served.is_empty(), "accessor defaults must all be None; served {served:?}");
+    assert!(
+        served.is_empty(),
+        "no_kernel_capabilities!() must answer None from every accessor; served {served:?}"
+    );
 }
 
 /// Serves one `&self` capability and one `&mut self` capability, and answers
@@ -1091,6 +1095,19 @@ impl GeometryKernel for TwoCapabilityKernel {
     fn mesh_ingest(&mut self) -> Option<&mut dyn MeshIngest> {
         Some(self)
     }
+    crate::no_kernel_capabilities!(
+        topology_extraction,
+        multi_body,
+        op_history,
+        voxelization,
+        shape_release,
+        voxel_surfacing,
+        volume_meshing,
+        brep_probe,
+        batch_query,
+        optioned_export,
+        attribute_hook
+    );
 }
 
 impl TopologyTessellation for TwoCapabilityKernel {
