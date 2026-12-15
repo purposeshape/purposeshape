@@ -11,10 +11,13 @@
 //! constraints in space `braces-constraint`, and a guard cell by its `k`
 //! among the braces' guards in space `braces-guard`; an element of a
 //! collection, or of a forall block's constraint, in space `element`, a
-//! position as an index and a key as a name (a collection is a list or
-//! keyed, never both); and a list collection's count cell, by the
-//! collection's name, in space `count`, apart from the members, so a member
-//! and a count of one name never collide. An instance's value, `/as-value`,
+//! position as an index, a key as a name (a collection is a list or
+//! keyed, never both), and a set's member below a forall block over the set
+//! as a chain of its one element link, the element standing where the index
+//! would (contract 7.5), so no core step key is added for it; and a list
+//! collection's count cell, by the collection's name, in space `count`,
+//! apart from the members, so a member and a count of one name never
+//! collide. An instance's value, `/as-value`,
 //! is a fixed child, apart from a member called `as_value`, as is what it
 //! tells a solve, `/problem`. An instance's
 //! member lists, `children`, `members` and `descendants`, and a
@@ -56,8 +59,8 @@
 use std::str::FromStr;
 
 use reify_core::{
-    AutoAnchor, AutoSite, AutoSiteSegment, CallChain, ChainLink, DefinitionName, InstancePath,
-    PathElement, PathKey, PathName, PathStep,
+    AutoAnchor, AutoSite, AutoSiteSegment, CallChain, ChainLink, DefinitionName, ElementKey,
+    InstancePath, PathElement, PathKey, PathName, PathStep,
 };
 use reify_eval_core::{Link, Root, Space, Step, StepKey};
 use reify_eval_source::InstanceQuery;
@@ -496,7 +499,7 @@ pub(crate) fn element(element: &PathElement) -> Step {
     let key = match element {
         PathElement::Index(position) => StepKey::Index(*position),
         PathElement::Key(key) => StepKey::Name(key.as_str().into()),
-        PathElement::SetMember(_) => unimplemented!("a set member's step: #11685"),
+        PathElement::SetMember(key) => StepKey::Chain([Link::Element(key.bits())].into()),
     };
     Step::new(ELEMENT, key)
 }
@@ -506,6 +509,10 @@ pub(crate) fn element_of(step: &Step) -> Option<PathElement> {
     match (step.space(), step.key()) {
         (ELEMENT, StepKey::Index(position)) => Some(PathElement::Index(*position)),
         (ELEMENT, StepKey::Name(key)) => Some(PathElement::Key(PathKey::new(&**key))),
+        (ELEMENT, StepKey::Chain(links)) => match **links {
+            [Link::Element(bits)] => Some(PathElement::SetMember(ElementKey::new(bits))),
+            _ => None,
+        },
         _ => None,
     }
 }
