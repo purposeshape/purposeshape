@@ -1306,6 +1306,20 @@ fn fmt_deg(radians: f64) -> String {
     format!("{s}°")
 }
 
+/// Whether `module` carries any scope [`solve_scopes`] processes, i.e. any
+/// template declaring at least one relation.
+///
+/// Drivers route on this so a relate block reaches the pass: a module it
+/// accepts must take a path that calls [`solve_scopes`], or its relations are
+/// never solved or verified.
+pub fn module_declares_relations(module: &CompiledModule) -> bool {
+    module.templates.iter().any(declares_relations)
+}
+
+fn declares_relations(template: &TopologyTemplate) -> bool {
+    !template.relations.is_empty()
+}
+
 /// Process every scope in `module` that declares at least one relation (ζ step-18 —
 /// the build-pass entry).
 ///
@@ -1378,8 +1392,8 @@ pub fn solve_scopes(
     let scopes: Vec<(String, RelateScope)> = module
         .templates
         .iter()
+        .filter(|t| declares_relations(t))
         .map(|t| (t.name.clone(), collect_relate_scope(t)))
-        .filter(|(_, s)| !s.relations.is_empty())
         .collect();
     if scopes.is_empty() {
         return Vec::new();
@@ -3155,6 +3169,9 @@ structure PerpendicularScope {
 
 #[cfg(test)]
 mod tests_relation_kind;
+
+#[cfg(test)]
+mod tests_module_declares_relations;
 
 #[cfg(test)]
 mod tests_driving_set_failure {

@@ -1,5 +1,5 @@
 //! CLI signal for solver-driver parity: PRD
-//! `docs/prds/v0_6/solver-driver-parity.md` §5 B1, B3 and B6. `reify check`
+//! `docs/prds/v0_6/solver-driver-parity.md` §5 B1, B3, B6 and B7. `reify check`
 //! and `reify build` resolve autos the way `reify eval` does, so an
 //! auto-bearing design gets a definite verdict from every driver.
 //!
@@ -10,21 +10,38 @@
 //! - B6: two equalities that pin one auto to different values are proven
 //!   infeasible before any solve, which fails both drivers; build still
 //!   writes the file.
+//! - B7: a contradictory `relate` block fails `check` and `check --strict`
+//!   with the relate pass's own conflict error.
+//!   The datum-only fixtures extend B7 to relate operands that are pure
+//!   datums, which carry no geometry and so need their own routing.
+//!   Their geometry-bearing twins (`relate_*_engine.ri`) are pinned in
+//!   `cli_check_relate_family_exit.rs`.
 
 use std::process::ExitStatus;
 
 use crate::common;
 
 const AUTO_CTL: &str = "tests/prd-gate/fixtures/driver_parity_auto_ctl.ri";
+const RELATE_CONFLICT: &str = "tests/prd-gate/fixtures/driver_parity_relate_conflict.ri";
 const DERIVED_EQUALITY: &str = "auto_derived_equality.ri";
 const INFEASIBLE_PAIR: &str = "infeasible_equality_pair.ri";
+const RELATE_CONFLICT_DATUM_ONLY: &str = "relate_conflict_datum_only.ri";
+const RELATE_STATIC_VIOLATED_DATUM_ONLY: &str = "relate_static_violated_datum_only.ri";
+const RELATE_STATIC_OK_DATUM_ONLY: &str = "relate_static_ok_datum_only.ri";
+
+const DATUM_ONLY_CONFLICT: &str = "conflicting relations on `pin`";
+const DATUM_ONLY_STATIC_VIOLATION: &str = "not satisfied by the subs' fixed placements";
 
 const INFEASIBLE_REFUTATION: &str = "proven infeasible: no solution exists in the searched domain \
      (narrowed to empty by constraint Bracket#constraint[1])";
 
 fn auto_ctl_path() -> String {
+    workspace_fixture_path(AUTO_CTL)
+}
+
+fn workspace_fixture_path(rel: &str) -> String {
     common::workspace_root()
-        .join(AUTO_CTL)
+        .join(rel)
         .to_string_lossy()
         .into_owned()
 }
@@ -33,6 +50,26 @@ fn check(args: &[&str]) -> (ExitStatus, String, String) {
     let mut argv = vec!["check"];
     argv.extend_from_slice(args);
     common::run_with_args(&argv)
+}
+
+/// `reify check <args>` exits 1 with an `error:` line naming `needle`. The
+/// stdout summary line is deliberately not asserted: it belongs to the
+/// consumption ledger of #5420.
+fn assert_check_rejects_relate(args: &[&str], needle: &str) {
+    let (status, stdout, stderr) = check(args);
+    assert_eq!(
+        status.code(),
+        Some(1),
+        "B7: `reify check {args:?}` must exit 1 on a failing relate block.\n\
+         stdout: {stdout}\nstderr: {stderr}"
+    );
+    assert!(
+        stderr
+            .lines()
+            .any(|line| line.contains("error:") && line.contains(needle)),
+        "B7: `reify check {args:?}` must report an `error:` line containing {needle:?}.\n\
+         stdout: {stdout}\nstderr: {stderr}"
+    );
 }
 
 #[test]
@@ -177,4 +214,86 @@ fn build_fails_an_infeasible_equality_pair_but_writes_the_file() {
         result.stdout,
         result.stderr
     );
+}
+
+#[test]
+fn check_fails_a_contradictory_relate_block() {
+    assert_check_rejects_relate(
+        &[&workspace_fixture_path(RELATE_CONFLICT)],
+        "conflicting relations on `bolt`",
+    );
+}
+
+#[test]
+fn check_strict_fails_a_contradictory_relate_block() {
+    assert_check_rejects_relate(
+        &["--strict", &workspace_fixture_path(RELATE_CONFLICT)],
+        "conflicting relations on `bolt`",
+    );
+}
+
+#[test]
+fn check_fails_a_datum_only_relate_conflict() {
+    assert_check_rejects_relate(
+        &[&common::fixture_path(RELATE_CONFLICT_DATUM_ONLY)],
+        DATUM_ONLY_CONFLICT,
+    );
+}
+
+#[test]
+fn check_strict_fails_a_datum_only_relate_conflict() {
+    assert_check_rejects_relate(
+        &[
+            "--strict",
+            &common::fixture_path(RELATE_CONFLICT_DATUM_ONLY),
+        ],
+        DATUM_ONLY_CONFLICT,
+    );
+}
+
+#[test]
+fn check_fails_a_datum_only_static_relate_violation() {
+    assert_check_rejects_relate(
+        &[&common::fixture_path(RELATE_STATIC_VIOLATED_DATUM_ONLY)],
+        DATUM_ONLY_STATIC_VIOLATION,
+    );
+}
+
+#[test]
+fn check_strict_fails_a_datum_only_static_relate_violation() {
+    assert_check_rejects_relate(
+        &[
+            "--strict",
+            &common::fixture_path(RELATE_STATIC_VIOLATED_DATUM_ONLY),
+        ],
+        DATUM_ONLY_STATIC_VIOLATION,
+    );
+}
+
+/// `reify check <args>` exits 0 with no `error:` line.
+fn assert_check_passes_relate(args: &[&str]) {
+    let (status, stdout, stderr) = check(args);
+    assert!(
+        status.success(),
+        "B7: `reify check {args:?}` must exit 0 on a satisfied relate block.\n\
+         stdout: {stdout}\nstderr: {stderr}"
+    );
+    assert!(
+        !stderr.lines().any(|line| line.contains("error:")),
+        "B7: `reify check {args:?}` must report no `error:` line.\n\
+         stdout: {stdout}\nstderr: {stderr}"
+    );
+}
+
+#[test]
+fn check_passes_a_satisfied_datum_only_relate_block() {
+    assert_check_passes_relate(&[&common::fixture_path(RELATE_STATIC_OK_DATUM_ONLY)]);
+}
+
+#[test]
+fn check_strict_passes_a_satisfied_datum_only_relate_block() {
+    assert_check_passes_relate(&[
+        "--strict",
+        &common::fixture_path(RELATE_STATIC_OK_DATUM_ONLY),
+    ]);
 }
