@@ -2,7 +2,8 @@ use reify_ast::{Declaration, ImportBinding, ImportKind, find_named_member_span};
 use reify_core::{ModulePath, SourceSpan};
 use tower_lsp::lsp_types::{Location, Position, Range, Url};
 
-use crate::decl_oracle::{innermost_member_scope_at, module_name_from_uri, name_token_span};
+use crate::decl_oracle::{innermost_member_scope_at, name_token_span};
+use crate::document::parse_document;
 use crate::convert::{find_word_at_offset, position_to_offset, span_to_range};
 
 /// Compute go-to-definition for the symbol at the given position.
@@ -16,8 +17,7 @@ pub fn compute_goto_definition(source: &str, uri: &Url, position: Position) -> O
     // Only needs ParsedModule for declaration spans (compiler discards them).
     // Use prelude-aware parse for AST-shape consistency with the rest of
     // reify-lsp (diagnostics + analysis); see task 2525.
-    let module_name = module_name_from_uri(uri);
-    let parsed = reify_compiler::parse_with_stdlib(source, ModulePath::single(module_name));
+    let parsed = parse_document(source, uri);
     compute_goto_definition_with_parsed(&parsed, source, uri, position)
 }
 
@@ -224,10 +224,9 @@ pub fn compute_goto_definition_cross_file(
     position: Position,
     resolve_import: &dyn Fn(&str) -> Option<(Url, String)>,
 ) -> Option<Location> {
-    let module_name = module_name_from_uri(uri);
     // Prelude-aware parse for AST-shape consistency across reify-lsp;
     // see task 2525.
-    let parsed = reify_compiler::parse_with_stdlib(source, ModulePath::single(module_name));
+    let parsed = parse_document(source, uri);
     compute_goto_definition_cross_file_with_parsed(&parsed, source, uri, position, resolve_import)
 }
 
@@ -1956,8 +1955,7 @@ mod tests {
         use crate::decl_oracle::innermost_member_scope_at;
         let source = "structure A {\n    param x: Length = 5mm\n}\nstructure B {\n    param x: Bool = true\n    let y = x\n}";
         let uri = test_uri();
-        let module_name = crate::decl_oracle::module_name_from_uri(&uri);
-        let parsed = reify_syntax::parse(source, reify_core::ModulePath::single(module_name));
+        let parsed = reify_syntax::parse(source, crate::document::document_module_path(&uri));
 
         let offset = source.find("let y").unwrap();
         let scope = innermost_member_scope_at(&parsed.declarations, offset)
@@ -1981,8 +1979,7 @@ mod tests {
         use crate::decl_oracle::innermost_member_scope_at;
         let source = "structure A {\n    param x: Length = 5mm\n}\nx\nstructure B {\n    param y: Length = 20mm\n}";
         let uri = test_uri();
-        let module_name = crate::decl_oracle::module_name_from_uri(&uri);
-        let parsed = reify_syntax::parse(source, reify_core::ModulePath::single(module_name));
+        let parsed = reify_syntax::parse(source, crate::document::document_module_path(&uri));
 
         let offset = source.find("\nx\n").unwrap() + 1;
         assert!(
@@ -2002,8 +1999,7 @@ mod tests {
         use crate::decl_oracle::innermost_member_scope_at;
         let source = "structure A {\n    param x: Length = 5mm\n    let z = y\n}\nstructure B {\n    param y: Length = 20mm\n}";
         let uri = test_uri();
-        let module_name = crate::decl_oracle::module_name_from_uri(&uri);
-        let parsed = reify_syntax::parse(source, reify_core::ModulePath::single(module_name));
+        let parsed = reify_syntax::parse(source, crate::document::document_module_path(&uri));
 
         let offset = source.find("let z").unwrap();
         let scope = innermost_member_scope_at(&parsed.declarations, offset)
@@ -2029,10 +2025,7 @@ mod tests {
         // 'thickness' in 'constraint thickness > 2mm' (line 9) → param on line 3.
         let position = Position::new(9, 15);
 
-        let parsed = reify_compiler::parse_with_stdlib(
-            source,
-            reify_core::ModulePath::single(crate::decl_oracle::module_name_from_uri(&uri)),
-        );
+        let parsed = parse_document(source, &uri);
 
         let via_parsed = compute_goto_definition_with_parsed(&parsed, source, &uri, position);
         let via_wrapper = compute_goto_definition(source, &uri, position);
@@ -2068,10 +2061,7 @@ mod tests {
         // Cursor on 'Hole' in 'sub hole = Hole' (line 2, col 16).
         let position = Position::new(2, 16);
 
-        let parsed = reify_compiler::parse_with_stdlib(
-            source,
-            reify_core::ModulePath::single(crate::decl_oracle::module_name_from_uri(&uri)),
-        );
+        let parsed = parse_document(source, &uri);
 
         let via_parsed = compute_goto_definition_cross_file_with_parsed(
             &parsed, source, &uri, position, &resolver,

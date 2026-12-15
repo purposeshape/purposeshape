@@ -27,7 +27,7 @@ use reify_ir::ConstraintChecker;
 use crate::cfg::CfgSet;
 use crate::compile_builder::pre_pass::{ExpectedPathOrigin, attach_module_path_diag};
 use crate::module_dag::{
-    ModuleDag, ModuleResolver, ModuleSource, entry_module_name, is_std_import_path,
+    ModuleDag, ModuleResolver, ModuleSource, is_std_import_path, module_path_for_entry,
 };
 use crate::module_dir::ModuleDir;
 use crate::types::{CompiledField, CompiledModule};
@@ -264,7 +264,6 @@ fn duplicate_field_error(name: &str, first: &ModulePath, repeat: &ModulePath) ->
 /// compile-time value map is empty, so both paths return `Indeterminate` and no
 /// divergence is observable. The integration test
 /// `compile_program_import_uses_stub` pins this.
-// G-allow: PRD §3.1 canonical program entry; first production consumer is AnalysisContext::from_parsed in reify-lsp (#8778)
 pub fn compile_program(
     entry_path: &Path,
     entry_source: &str,
@@ -272,10 +271,7 @@ pub fn compile_program(
     cfg: &CfgSet,
     checker: &dyn ConstraintChecker,
 ) -> CompiledProgram {
-    let parsed = crate::parse_with_stdlib(
-        entry_source,
-        ModulePath::single(entry_module_name(entry_path)),
-    );
+    let parsed = crate::parse_with_stdlib(entry_source, module_path_for_entry(entry_path));
     compile_program_with_parsed_entry(entry_path, entry_source, &parsed, resolver, cfg, checker)
 }
 

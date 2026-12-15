@@ -2,11 +2,10 @@ use std::collections::HashMap;
 
 use reify_compiler::cfg::CfgSet;
 use reify_constraints::SimpleConstraintChecker;
-use reify_core::{ConstraintNodeId, ContentHash, Diagnostic, DiagnosticCode, ModulePath, VersionId};
+use reify_core::{ConstraintNodeId, ContentHash, Diagnostic, DiagnosticCode, VersionId};
 use reify_ir::{Freshness, Satisfaction};
 use tower_lsp::lsp_types::{self, Url};
 
-use crate::decl_oracle::module_name_from_uri;
 use crate::convert;
 
 mod document_compile;
@@ -345,8 +344,7 @@ fn parse_stage(
     source: &str,
     uri: &Url,
 ) -> Result<reify_ast::ParsedModule, Vec<lsp_types::Diagnostic>> {
-    let module_name = module_name_from_uri(uri);
-    let parsed = reify_compiler::parse_with_stdlib(source, ModulePath::single(module_name));
+    let parsed = crate::document::parse_document(source, uri);
     if parsed.errors.is_empty() {
         Ok(parsed)
     } else {

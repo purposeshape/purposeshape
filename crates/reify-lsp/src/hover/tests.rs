@@ -674,11 +674,13 @@ fn compute_hover_in_context_matches_wrapper() {
     let uri = test_uri();
     let position = Position::new(1, 10); // on 'width'
 
-    let parsed = std::sync::Arc::new(reify_compiler::parse_with_stdlib(
+    let parsed = std::sync::Arc::new(crate::document::parse_document(source, &uri));
+    let ctx = AnalysisContext::from_parsed(
+        parsed,
         source,
-        reify_core::ModulePath::single("test"),
-    ));
-    let ctx = AnalysisContext::from_parsed(parsed);
+        &uri,
+        &reify_compiler::cfg::CfgSet::host_default(),
+    );
 
     let via_context = compute_hover_in_context(&ctx, source, position);
     let via_wrapper = compute_hover(source, &uri, position);
@@ -1299,16 +1301,26 @@ fn hover_on_affine_unit_shows_factor_and_offset() {
 fn hover_on_prelude_duplicate_unit_degrades_to_signature() {
     // `mm` is a PRELUDE unit symbol: `si_units.rs` emits `pub unit <prefix><base>`
     // for every SI prefix/base pair, so the prelude names are symbols
-    // (`m`, `mm`, `kg`, `Pa`), never spelled-out words like `meter`.
-    let source = "unit mm : Length\n";
+    // (`m`, `mm`, `kg`, `Pa`), never spelled-out words like `meter`. Under
+    // strict stdlib visibility (NS-V1) the std module declaring it reaches the
+    // entry's prelude only through its import.
+    let source = "import std.si_units\nunit mm : Length\n";
     let ctx = AnalysisContext::new(source, &test_uri());
     assert!(
         ctx.find_unit("mm").is_none(),
         "fixture must actually hit the prelude-duplicate path, or this test \
              exercises the ordinary lookup instead"
     );
+    assert!(
+        ctx.compiled
+            .diagnostics
+            .iter()
+            .any(|d| d.message.contains("duplicate unit declaration 'mm'")),
+        "the local `mm` must be rejected as a duplicate of the imported unit, got: {:?}",
+        ctx.compiled.diagnostics
+    );
 
-    let position = Position::new(0, 5); // on 'mm'
+    let position = Position::new(1, 5); // on 'mm'
     let md = hover_markdown(source, position)
         .expect("hover must still return Some when the compiled entry is absent");
     assert!(

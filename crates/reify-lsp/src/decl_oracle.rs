@@ -1,25 +1,12 @@
-//! Syntax-only oracles over a parsed module's declarations: the module name a
-//! URI implies, the declaration and the member scope enclosing an offset, the
-//! name a declaration declares and where its name token sits. Read by
-//! analysis, goto-def, hover, references and the document outline.
+//! Syntax-only oracles over a parsed module's declarations: the declaration
+//! and the member scope enclosing an offset, the name a declaration declares
+//! and where its name token sits. Read by analysis, goto-def, hover,
+//! references and the document outline.
 
 use reify_ast::{Declaration, MemberScope, ParsedModule, ScopeOrigin};
 use reify_core::SourceSpan;
-use tower_lsp::lsp_types::Url;
 
 use crate::convert::is_ident_byte;
-
-/// Extract a module name from a file URI.
-///
-/// e.g., `file:///path/to/test.ri` → `"test"`.
-/// Returns `"unnamed"` if the URI has no path segments or the file
-/// doesn't end with `.ri`.
-pub fn module_name_from_uri(uri: &Url) -> &str {
-    uri.path_segments()
-        .and_then(|mut segs| segs.next_back())
-        .and_then(|name| name.strip_suffix(".ri"))
-        .unwrap_or("unnamed")
-}
 
 /// Return the declaration whose span contains `offset`,
 /// or `None` if the offset is outside all declarations.
@@ -242,26 +229,6 @@ mod tests {
     use super::*;
     use crate::test_fixtures::{NAMED_DECL_SNIPPETS, PURPOSE_NESTED_MEMBERS, parse_one_clean};
     use reify_core::ModulePath;
-
-    // --- module_name_from_uri tests ---
-
-    #[test]
-    fn module_name_from_uri_extracts_test() {
-        let uri = Url::parse("file:///test.ri").unwrap();
-        assert_eq!(module_name_from_uri(&uri), "test");
-    }
-
-    #[test]
-    fn module_name_from_uri_nested_path() {
-        let uri = Url::parse("file:///path/to/bracket.ri").unwrap();
-        assert_eq!(module_name_from_uri(&uri), "bracket");
-    }
-
-    #[test]
-    fn module_name_from_uri_no_ri_suffix() {
-        let uri = Url::parse("file:///test.txt").unwrap();
-        assert_eq!(module_name_from_uri(&uri), "unnamed");
-    }
 
     // --- enclosing_decl_at free function tests ---
 
