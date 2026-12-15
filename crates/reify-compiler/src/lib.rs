@@ -3,6 +3,7 @@
 // `PartialEq`/`Ord`/`Hash`/`content_hash`) that nonetheless triggers
 // `mutable_key_type` on every `BTreeMap<Value, _>` site.
 #![allow(clippy::mutable_key_type)]
+#![deny(clippy::wildcard_imports)]
 
 mod ambient_defaults;
 mod annotations;
@@ -148,61 +149,6 @@ pub use types::*;
 // G-allow: reify-eval-source's ModuleContext types the lets of a sub's braces with this, reached in production from the session layer (#10551); the corpus runner exercises it until then
 pub use written_types::WrittenTypes;
 
-// Re-export submodule items for internal cross-module access via `use super::*;`
-#[allow(unused_imports)]
-pub(crate) use annotations::*;
-#[allow(unused_imports)]
-pub(crate) use arg_check::*;
-#[allow(unused_imports)]
-pub(crate) use builtin_families::*;
-#[allow(unused_imports)]
-pub(crate) use conformance::*;
-#[allow(unused_imports)]
-pub(crate) use connect::*;
-#[allow(unused_imports)]
-pub(crate) use entity::*;
-#[allow(unused_imports)]
-pub(crate) use expr::*;
-#[allow(unused_imports)]
-pub(crate) use flexure_signatures::*;
-#[allow(unused_imports)]
-pub(crate) use forall_elaborate::*;
-#[allow(unused_imports)]
-pub(crate) use functions::*;
-#[allow(unused_imports)]
-pub(crate) use geometry::*;
-#[allow(unused_imports)]
-pub(crate) use geometry_boolean::*;
-#[allow(unused_imports)]
-pub(crate) use geometry_curve::*;
-#[allow(unused_imports)]
-pub(crate) use geometry_list::*;
-#[allow(unused_imports)]
-pub(crate) use geometry_modify::*;
-#[allow(unused_imports)]
-pub(crate) use geometry_transform::*;
-#[allow(unused_imports)]
-pub(crate) use guards::*;
-#[allow(unused_imports)]
-pub(crate) use ice::*;
-#[allow(unused_imports)]
-pub(crate) use joint_signatures::*;
-#[allow(unused_imports)]
-pub(crate) use list_helpers::*;
-#[allow(unused_imports)]
-pub(crate) use math_signatures::*;
-#[allow(unused_imports)]
-pub(crate) use orientation_signatures::*;
-#[allow(unused_imports)]
-pub(crate) use termination::*;
-#[allow(unused_imports)]
-pub(crate) use trait_requirements::*;
-#[allow(unused_imports)]
-pub(crate) use traits::*;
-#[allow(unused_imports)]
-pub(crate) use type_compat::*;
-#[allow(unused_imports)]
-pub(crate) use type_resolution::*;
 // The cross-crate re-exports below (name families and result-type fns,
 // widened from `pub(crate)`) exist so `reify-eval`'s
 // `registry_drift_tests` module can compare the compiler-side builtin-name

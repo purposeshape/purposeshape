@@ -7,10 +7,9 @@ use std::sync::OnceLock;
 
 use reify_core::{ModulePath, Severity};
 
-use crate::CompiledModule;
-use crate::PreludeContext;
-use crate::prelude_context::StdlibScope;
+use crate::prelude_context::{PreludeContext, StdlibScope};
 use crate::si_units;
+use crate::types::CompiledModule;
 
 /// Global cache for compiled stdlib modules.
 static STDLIB_CACHE: OnceLock<Vec<CompiledModule>> = OnceLock::new();

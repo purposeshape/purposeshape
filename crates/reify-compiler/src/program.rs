@@ -30,7 +30,7 @@ use crate::module_dag::{
     ModuleDag, ModuleResolver, ModuleSource, entry_module_name, is_std_import_path,
 };
 use crate::module_dir::ModuleDir;
-use crate::{CompiledField, CompiledModule};
+use crate::types::{CompiledField, CompiledModule};
 
 /// One module of a program entry's import tier, compiled.
 #[derive(Debug, Clone)]

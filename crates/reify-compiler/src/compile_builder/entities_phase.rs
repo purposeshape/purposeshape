@@ -33,7 +33,6 @@ use reify_ast::ParsedModule;
 use reify_core::{Diagnostic, DiagnosticCode, DiagnosticLabel, SourceSpan, Type};
 use reify_ir::{CompiledExpr, CompiledExprKind, CompiledFunction, EnumDef};
 
-use crate::CompiledModule;
 use crate::ambient_defaults::{AmbientDefaults, AmbientValue, ResolvedAmbientDefault};
 use crate::call_table::CallTable;
 use crate::compile_builder::ctx::CompilationCtx;
@@ -60,6 +59,7 @@ use crate::scope::CompilationScope;
 use crate::type_arg_bounds::{
     BuiltinBinding, TypeArgBoundRegistries, check_type_param_bounds, value_cell_builtin_binding,
 };
+use crate::type_compat::implicitly_converts_to;
 use crate::type_resolution::{
     TypeAliasRegistry, check_applied_type_arg_bounds, resolve_type_expr_with_aliases,
     walk_type_for_applied,
@@ -67,8 +67,8 @@ use crate::type_resolution::{
 use crate::type_unification::unify;
 use crate::types::{
     CompiledConstraintDef, CompiledField, CompiledForallBody, CompiledGeometryOp, CompiledImport,
-    CompiledTrait, EntityKind, PreludeRegistries, TopologyTemplate, ValueCellDecl, ValueCellKind,
-    Visibility,
+    CompiledModule, CompiledTrait, EntityKind, PreludeRegistries, TopologyTemplate, ValueCellDecl,
+    ValueCellKind, Visibility,
 };
 use crate::units::UnitRegistry;
 use reify_core::ValueCellId;
@@ -720,7 +720,7 @@ fn resolve_ambient_default(
     )
     .result_type;
     let mismatched =
-        value_type != Type::Error && !crate::implicitly_converts_to(&value_type, &declared_type);
+        value_type != Type::Error && !implicitly_converts_to(&value_type, &declared_type);
     let rejected = value_type == Type::Error || mismatched;
     if rejected {
         diagnostics.extend(value_diagnostics);

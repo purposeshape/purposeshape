@@ -469,7 +469,7 @@ fn format_relation_arg_ty(ty: &Type) -> String {
 /// span-level disambiguation of multiple same-name calls is a noted refinement,
 /// not required for the user-observable signal.
 pub fn relation_contract_for_call(
-    module: &crate::CompiledModule,
+    module: &crate::types::CompiledModule,
     name: &str,
     enclosing_decl: Option<&str>,
 ) -> Option<String> {
@@ -2062,7 +2062,7 @@ mod tests {
     /// which would not unify with `crate::CompiledModule` here (E0308). Building
     /// via `crate::parse_with_stdlib` + `crate::compile_with_stdlib` keeps the
     /// module in the internal instance so `relation_contract_for_call` accepts it.
-    fn compile_module(source: &str) -> crate::CompiledModule {
+    fn compile_module(source: &str) -> crate::types::CompiledModule {
         let parsed = crate::parse_with_stdlib(source, reify_core::ModulePath::single("test"));
         crate::compile_with_stdlib(&parsed)
     }

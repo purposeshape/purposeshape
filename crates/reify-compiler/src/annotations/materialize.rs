@@ -12,10 +12,10 @@
 //!
 //! See annotation-args PRD §4 (Phase 2, LEAF) and design decision 2 in plan.json.
 
+use crate::expr::compile_expr;
 use crate::scope::CompilationScope;
 use crate::types::TopologyTemplate;
-use crate::{CompiledFunction, compile_expr};
-use reify_ir::{AnnotationArgValue, CompiledExpr, EnumDef};
+use reify_ir::{AnnotationArgValue, CompiledExpr, CompiledFunction, EnumDef};
 
 use super::schema::{self, ArgType, EvalTime};
 
