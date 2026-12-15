@@ -191,7 +191,7 @@ bespoke-kernel-double-mesh-morph | ^ *impl(<[^>]*>)? +([A-Za-z_:]+::)?GeometryKe
 # reify_ir::kernel_calls (`kernel_calls::extract_faces(k, h)`), a spelling with
 # no leading `.`, so no code line calls a flat extract_* method. The row
 # reaches 0 when ε₃ #8967 lands.
-flat-extract-call | ^[^/]*[.]extract_(edges|faces|vertices)[(] | crates/reify-eval/src/**/*.rs | 27 | ε₃ #8967
+flat-extract-call | ^[^/]*[.]extract_(edges|faces|vertices)[(] | crates/reify-eval/src/**/*.rs | 0 | ε₃ #8967
 # reify-audit-peer-detector-import: a detector module reaches a peer detector's items only through a lower module; scan_util's 2 remaining in-file pdssentinel test references are the 2 the ceiling admits.
 reify-audit-peer-detector-import | crate::(ptodo|pdssentinel|pdiag|pdoccover|pdcheck|pcite|pprdstatus|plinecite):: | crates/reify-audit/src/**/*.rs | 2 | ε #8811
 # private-cfg-test-recogniser: one home for "which cfg attributes gate test-only code", source_shape::CfgGate::classify read through a named TestRegionPolicy.

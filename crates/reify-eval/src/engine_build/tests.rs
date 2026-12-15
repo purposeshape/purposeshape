@@ -176,13 +176,6 @@
             self.inner.tessellate(handle, tolerance)
         }
 
-        fn make_compound(
-            &mut self,
-            handles: &[reify_ir::GeometryHandleId],
-        ) -> Result<reify_ir::GeometryHandle, reify_ir::GeometryError> {
-            self.inner.make_compound(handles)
-        }
-
         fn reset(&mut self) {
             self.inner.reset()
         }
@@ -863,13 +856,6 @@ structure Assembly {
             tolerance: f64,
         ) -> Result<reify_ir::Mesh, reify_ir::TessError> {
             self.inner.tessellate(handle, tolerance)
-        }
-
-        fn make_compound(
-            &mut self,
-            handles: &[reify_ir::GeometryHandleId],
-        ) -> Result<reify_ir::GeometryHandle, reify_ir::GeometryError> {
-            self.inner.make_compound(handles)
         }
 
         fn reset(&mut self) {
@@ -2701,27 +2687,6 @@ structure Assembly {
             // — which has nothing to do with what these routing/caching tests
             // assert. Shared with the other mock producers to avoid drift.
             Ok(reify_test_support::mocks::minimal_valid_mesh(false))
-        }
-
-        fn extract_faces(
-            &mut self,
-            handle: reify_ir::GeometryHandleId,
-        ) -> Result<Vec<reify_ir::GeometryHandleId>, reify_ir::QueryError> {
-            self.inner.extract_faces(handle)
-        }
-
-        fn extract_edges(
-            &mut self,
-            handle: reify_ir::GeometryHandleId,
-        ) -> Result<Vec<reify_ir::GeometryHandleId>, reify_ir::QueryError> {
-            self.inner.extract_edges(handle)
-        }
-
-        fn extract_vertices(
-            &mut self,
-            handle: reify_ir::GeometryHandleId,
-        ) -> Result<Vec<reify_ir::GeometryHandleId>, reify_ir::QueryError> {
-            self.inner.extract_vertices(handle)
         }
 
         fn reset(&mut self) {
