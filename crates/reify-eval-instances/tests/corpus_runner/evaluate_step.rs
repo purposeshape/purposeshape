@@ -996,6 +996,60 @@ fn with_a_search_that_states_a_tolerance_a_number_waits_for_the_real_search() {
 }
 
 #[test]
+fn in_the_reference_a_number_about_a_halved_root_waits_for_leaf_zeta() {
+    let expectations = format!(
+        r#"tests = "seeded"
+rule = "seeded"
+provenance = "PRD 12.1 rule 10"
+needs = [{FORCED_NEEDS}, "objective"]
+answer_basis = "seeded"
+
+[[candidates.unknown]]
+path = "Asm.a.t"
+values = ["3 mm", "4 mm"]
+by_halving = true
+
+[[expect]]
+path = "Asm.a.t"
+value = "4 mm"
+
+[[expect]]
+path = "Asm.extra"
+presence = "present"
+"#
+    );
+    let entry = seeded(
+        "seeded-halved-forced-under-a-guard",
+        &expectations,
+        FORCED_UNDER_A_GUARD,
+    );
+    let runs = ready_runs_under(
+        &entry,
+        r#""constraint", "guard", "instance", "objective", "solve-forced", "unknown""#,
+    );
+    assert_eq!(
+        runs.iter().map(|ready| ready.run).collect::<Vec<_>>(),
+        [Run::Reference]
+    );
+    let problems: Vec<String> = evaluate_problems(&entry, runs[0])
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    assert_eq!(
+        problems.len(),
+        1,
+        "only the number about the halved root waits; the presence is compared: {problems:#?}"
+    );
+    assert!(
+        problems[0].contains("`Asm.a.t`")
+            && problems[0].contains("`objective`")
+            && problems[0].contains("#11842"),
+        "the number names the word `objective` and its owner #11842: {}",
+        problems[0]
+    );
+}
+
+#[test]
 fn each_solve_setting_set_is_a_problem_naming_the_leaf_that_builds_settings() {
     let expectations = r#"tests = "seeded"
 rule = "seeded"

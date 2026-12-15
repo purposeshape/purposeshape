@@ -163,6 +163,7 @@ default_stretch_ends = 64
 [[candidates.unknown]]
 path = "Asm/auto[a.len]"
 values = ["40mm", "48mm"]
+by_halving = true
 "#;
 
 const ACCEPTED_ROWS: &str = r#"
@@ -1061,6 +1062,43 @@ fn an_unknown_duty_is_refused_by_name() {
             &single_row(row),
         );
         refused_naming(case, &text, &[named]);
+    }
+}
+
+#[test]
+fn a_halving_list_marks_its_root_and_needs_objective() {
+    let accepted = EntryRecord::from_toml(&accepted_entry())
+        .unwrap_or_else(|error| panic!("the accepted entry loads: {error}"));
+    let roots: Vec<String> = accepted
+        .halving_roots()
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    assert_eq!(roots, ["Asm"]);
+
+    let head = "\n[[candidates.unknown]]\npath = \"Asm/auto[a.len]\"\n\
+                values = [\"40mm\", \"48mm\"]\nby_halving = true\n";
+    let text = solve_entry(
+        r#""instance", "constraint", "unknown", "reference""#,
+        head,
+        &single_row(r#"value = "44 mm""#),
+    );
+    refused_naming(
+        "a halving list with no `objective`",
+        &text,
+        &["`by_halving`", "`objective`"],
+    );
+}
+
+#[test]
+fn a_candidates_line_may_hold_yes_by_halving() {
+    let text = solve_entry(
+        EVERY_SOLVE_WORD,
+        r#"candidates_line = { holds = "yes-by-halving", text = "yes, by halving [GATE θ₁, point 19]." }"#,
+        &single_row(r#"verdict = "satisfied""#),
+    );
+    if let Err(error) = EntryRecord::from_toml(&text) {
+        panic!("a candidates line holding `yes-by-halving` must load: {error}");
     }
 }
 

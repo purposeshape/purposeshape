@@ -375,7 +375,7 @@ nested_point = "unbuilt"
     fn the_reference_compares_a_number_exactly() {
         let form = one_form(A_NUMBER);
         assert_eq!(
-            comparison(&form, Run::Reference, &needs(SEARCHED)),
+            comparison(&form, Run::Reference, &needs(SEARCHED), false),
             Comparison::Exact
         );
     }
@@ -390,7 +390,7 @@ nested_point = "unbuilt"
             r#"value = "Plate{t: 3 mm}""#,
         ] {
             assert_eq!(
-                comparison(&one_form(body), Run::Searches, &needs(SEARCHED)),
+                comparison(&one_form(body), Run::Searches, &needs(SEARCHED), false),
                 Comparison::WithinSearchTolerance,
                 "{body}"
             );
@@ -405,7 +405,7 @@ nested_point = "unbuilt"
             r#"value = "undefined""#,
         ] {
             assert_eq!(
-                comparison(&one_form(body), Run::Searches, &needs(SEARCHED)),
+                comparison(&one_form(body), Run::Searches, &needs(SEARCHED), false),
                 Comparison::Exact,
                 "{body}"
             );
@@ -416,7 +416,61 @@ nested_point = "unbuilt"
     fn with_the_discrete_search_alone_a_number_is_compared_exactly() {
         let needs = needs(&["instance", "discrete-search"]);
         assert_eq!(
-            comparison(&one_form(A_NUMBER), Run::Searches, &needs),
+            comparison(&one_form(A_NUMBER), Run::Searches, &needs, false),
+            Comparison::Exact
+        );
+    }
+
+    /// Number-pinning forms of a row about `Asm.x`.
+    const NUMBERS: &[&str] = &[
+        A_NUMBER,
+        r#"decision = { word = "decided", value = "3 mm" }"#,
+        r#"decision = { word = "decided", range = { above = "1 mm", at_most = "2 mm" } }"#,
+        r#"decision = { word = "decided", near = { value = "3.06", within = "0.000001" } }"#,
+    ];
+
+    const HALVED: &[&str] = &["instance", "unknown", "reference", "objective"];
+
+    #[test]
+    fn in_the_reference_a_number_about_a_root_the_default_halves_is_compared_within_its_tolerance()
+    {
+        for body in NUMBERS {
+            assert_eq!(
+                comparison(&one_form(body), Run::Reference, &needs(HALVED), true),
+                Comparison::WithinHalvingTolerance,
+                "{body}"
+            );
+            assert_eq!(
+                comparison(&one_form(body), Run::Reference, &needs(HALVED), false),
+                Comparison::Exact,
+                "a root with no halving list, or an entry with none: {body}"
+            );
+        }
+        assert_eq!(
+            comparison(
+                &one_form(r#"value = "true""#),
+                Run::Reference,
+                &needs(HALVED),
+                true
+            ),
+            Comparison::Exact,
+            "a row pinning no number is compared exactly"
+        );
+    }
+
+    #[test]
+    fn with_the_searches_a_halving_root_changes_nothing() {
+        assert_eq!(
+            comparison(&one_form(A_NUMBER), Run::Searches, &needs(SEARCHED), true),
+            Comparison::WithinSearchTolerance
+        );
+        assert_eq!(
+            comparison(
+                &one_form(A_NUMBER),
+                Run::Searches,
+                &needs(&["instance", "objective", "discrete-search"]),
+                true
+            ),
             Comparison::Exact
         );
     }
