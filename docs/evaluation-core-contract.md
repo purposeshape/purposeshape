@@ -124,6 +124,17 @@ A kind that computes a plain value from an expression supplies `run` and `conten
 - **O17. No code of a kind or of a resource type panics in a section, in a release, or in the functions beside the body** (`content`, `declares`, `steps`). A section returns a kernel's error as a value, for the body to sort by O13. A section that panics leaves its resource dead from then on (5.5), and so does a release that panics. A release does not block on anything that a body or the host would have to supply.
 - **O18. If it opens a view, it keeps the requirement of section 6 on what a view may suppose.** The core does not check this.
 
+**What only some kinds owe** is stated where it is used, and binds as the obligations do.
+
+- A kind whose results are not deterministic, or that uses `previous` or `keep`: what 5.6 and 5.7 ask of a body, and the bound of G0 (section 11).
+- A geometry kind: how the parts of a shape are named (5.4).
+- A kind that uses a resource, and the author of a resource type: that neither a release nor dropping a resource is the only thing that undoes an effect outside the process (5.5). The author of a resource type: that its kernel can free one shape (5.5).
+- A kind whose body declares children: the step it chooses for each (7.1, 7.5).
+- A kind that answers values on a loop between view-openers: which values it may answer (section 6).
+- The planning kinds and the scope kind: the three rules of "How groups are formed", on which section 8 rests the core's answers not depending on order (section 8).
+
+*(The sentences under "Obligations on a kind", the sentences added to O7 and O10, O12 to O18 and the paragraph "What only some kinds owe" were ruled by Leo on 2026-12-15, on escalations esc-12009-1 and esc-12010-1 (Part C). Their wording is the sitting's; the picks are Leo's. The amendment log gives the text they replace, the rows of `docs/evaluation-core-contract.requirements.md` each carries, and the tests that pin what exists.)*
+
 ### 2.3 What the core supplies to a running body
 
 ```
