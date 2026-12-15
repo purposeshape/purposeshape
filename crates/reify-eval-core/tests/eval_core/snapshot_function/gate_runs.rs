@@ -265,6 +265,7 @@ pub(crate) fn a_solve_beside_a_cell_an_edit_leaves_as_it_was_as_a_chain() -> Gat
         Count::SolveNotRunAgain,
         Count::TickFromAnInheritingSource,
         Count::Trimmed,
+        Count::StoreSizeRecounted,
     ];
     GateWalk::new(walk, &required)
 }

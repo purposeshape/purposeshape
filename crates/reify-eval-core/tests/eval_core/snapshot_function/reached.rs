@@ -142,10 +142,13 @@ pub enum Count {
     /// `Core::readers` as the inverse of `Core::reads`, some read among
     /// them naming a path.
     ReadersChecked,
+    /// `Trim` moves that removed a result, after which P10 recounted the
+    /// store's size with the store still holding a result.
+    StoreSizeRecounted,
 }
 
 impl Count {
-    pub const ALL: [Count; 45] = [
+    pub const ALL: [Count; 46] = [
         Count::Sessions,
         Count::Moves,
         Count::AnswersCompared,
@@ -191,6 +194,7 @@ impl Count {
         Count::TickFromAnInheritingSource,
         Count::ReadsCompared,
         Count::ReadersChecked,
+        Count::StoreSizeRecounted,
     ];
 }
 
@@ -259,6 +263,9 @@ impl fmt::Display for Count {
             Count::TickFromAnInheritingSource => "for R4, a tick whose source itself inherited",
             Count::ReadsCompared => "for P9, an answer's reads compared",
             Count::ReadersChecked => "for P9, readers checked as the inverse of reads",
+            Count::StoreSizeRecounted => {
+                "for P10, the store's size recounted after a trim that removed a result"
+            }
         })
     }
 }
