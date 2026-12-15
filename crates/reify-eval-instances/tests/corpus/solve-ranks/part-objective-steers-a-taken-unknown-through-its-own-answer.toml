@@ -1,0 +1,36 @@
+tests = '''a part's objective is used for an unknown its user took, through the part's own answer, by any route, so writing the `auto` at the use site changes no answer by itself.'''
+rule = '''objectives rulings, 2a, 2026-12-13, "Like a constraint (Recommended)": "An objective inside the owner is used for every unknown of the owner that can affect it, by any route, exactly as a constraint inside counts. Writing an `auto` at the use site then changes no answer by itself. ... in model B the beam's `minimize k` chooses `len` = 10 mm." Shown: "`Plate` with `minimize t + 2 * w` used as `sub p : Plate { t = auto }`: `t` = 9 mm and `w` = 3 mm, as `Plate` alone; `Beam` with `k >= len / 2`, `k <= len`, `minimize k`, under `len` from 10 mm to 100 mm: `len` = 10 mm and `k` = 5 mm".'''
+provenance = '''solve catalogue (docs/prds/solve-on-the-core.corpus.md), `part-objective-steers-a-taken-unknown-through-its-own-answer`, from the objectives sheet, 2a, models A (`Plate` in `AsmP`) and B (`Beam` in `Asm2`). Turned into this file by the solve plan's leaf α₂ (#12081).'''
+needs = ["counts", "measure", "reference", "objective", "solve-report", "real-search"]
+answer_basis = '''RULED. Traces (seat catalogue-tracer, Part 3, N4): `AsmP`: `p`'s solve given `t` takes `w` = 12 mm − `t`; the objective `t + 2·w` = 24 − `t`, least at `t` = 9 mm. `Asm2`: `a`'s solve takes `k` = `len` / 2; `minimize k` rises with `len`: 10 mm. `Plate` alone (not a root here) gives the same 9 mm and 3 mm.'''
+note = '''Existing entry: none. Parse: exit 0, so the whole-corpus scenarios compile it today.'''
+options_not_picked = '''2a, "By direct reading only": `AsmP` `t` = 3 mm, `w` = 9 mm (value 21); `Asm2` `k` = `len` / 2 with `len` by the default, 55 mm (the objectives sheet, 2a table).'''
+candidates_line = { holds = "no-real-valued", text = '''no: real-valued. Illustrative `AsmP/auto[p.t]`: 3mm, 6mm, 9mm; `Asm2/auto[a.len]`: 10mm, 55mm, 100mm.''' }
+
+[[candidates.unknown]]
+path = "AsmP/auto[p.t]"
+values = ["3mm", "6mm", "9mm"]
+
+[[candidates.unknown]]
+path = "Asm2/auto[a.len]"
+values = ["10mm", "55mm", "100mm"]
+
+[[expect]]
+path = "AsmP.p.t"
+decision = { word = "decided", value = "9 mm", settled_by = { by = "objective", rank = 0, line = "minimize t + 2 * w" } }
+as_written = '''9 mm (decided, `AsmP`'s unknown; settled by `Plate`'s `minimize t + 2 * w`, rank 0, both terms used, the term `2 * w` through `p`'s answer); with the searches, within the tolerance the search states'''
+
+[[expect]]
+path = "AsmP.p.w"
+decision = { word = "decided", value = "3 mm" }
+as_written = '''3 mm (decided, by `p`'s own solve); with the searches, within the tolerance the search states'''
+
+[[expect]]
+path = "Asm2.a.len"
+decision = { word = "decided", value = "10 mm", settled_by = { by = "objective", rank = 0, line = "minimize k" } }
+as_written = '''10 mm (decided; settled by `BeamB`'s `minimize k`, rank 0); with the searches, within the tolerance the search states'''
+
+[[expect]]
+path = "Asm2.a.k"
+decision = { word = "decided", value = "5 mm" }
+as_written = '''5 mm (decided, by `a`'s own solve); with the searches, within the tolerance the search states'''

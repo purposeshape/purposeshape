@@ -1,0 +1,6 @@
+structure def WallR { param rho : Real   param t : Length   constraint t >= 3mm   constraint t <= 9mm   minimize t * rho }
+structure def AsmR  { sub a : WallR { rho = 2   t = auto }   sub b : WallR { rho = 3   t = auto }
+                      constraint self.a.t + self.b.t >= 14mm }
+structure def Cover { param th : Length   sub w : WallR { rho = 3   t = th } }
+structure def AsmW  { sub a : WallR { rho = 2   t = auto }   sub c : Cover { th = auto }
+                      constraint self.a.t + self.c.th >= 14mm }

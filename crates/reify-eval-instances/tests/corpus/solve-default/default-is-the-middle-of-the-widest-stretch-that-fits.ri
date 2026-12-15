@@ -1,0 +1,12 @@
+structure def Plain       { param t : Length = auto   constraint t >= 3mm   constraint t <= 12mm }
+structure def UnitIdiom   { param t : Length = auto   constraint t / 1mm >= 3   constraint t <= 12mm }
+structure def Spec108     { param t : Length = auto   constraint t > 1mm   constraint t < 25mm   constraint t * 2 < 30mm }
+structure def Square      { param t : Length = auto   constraint t >= 2mm   constraint t * t <= 100mm^2 }
+structure def Stress      { param load : Force = 12kN   param w : Length = 10mm   param t : Length = auto
+                            constraint t >= 3mm   constraint t <= 12mm   constraint load / (w * t) <= 200MPa }
+structure def Slot        { param t : Length = auto   constraint t >= 3mm   constraint t <= 12mm   constraint t <= 5mm or t >= 9mm }
+structure def NotFive     { param t : Length = auto   constraint t >= 3mm   constraint t <= 12mm   constraint t != 5mm }
+structure def NotMiddle   { param t : Length = auto   constraint t >= 3mm   constraint t <= 12mm   constraint t != 7.5mm }
+structure def StrictPlain { param t : Length = auto   constraint t > 3mm   constraint t < 12mm }
+structure def Pinned      { param x : Length = auto   constraint x == 20mm   constraint x >= 3mm   constraint x <= 30mm }
+structure def CentralityReference { param thickness : Length = auto   constraint thickness > 1mm   constraint thickness * 2 < 30mm }

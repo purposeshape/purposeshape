@@ -1,0 +1,8 @@
+structure def Wall { param rho : Real   param t : Length = auto   constraint t >= 3mm   constraint t <= 9mm   pub let mass = t * rho }
+structure def AsmClaimed { sub a : Wall { rho = 2   t = auto }   sub b : Wall { rho = 3   t = auto }
+                           constraint self.a.t + self.b.t >= 14mm
+                           minimize self.a.mass + self.b.mass }
+structure def AsmNoObjective { sub a : Wall { rho = 2   t = auto }   sub b : Wall { rho = 3   t = auto }
+                               constraint self.a.t + self.b.t >= 14mm }
+structure def AsmUnclaimed { sub a : Wall { rho = 2 }   sub b : Wall { rho = 3 }
+                             constraint self.a.t + self.b.t >= 14mm }

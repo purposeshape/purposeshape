@@ -1,0 +1,18 @@
+tests = '''a `Money` objective is an objective like any other: pressing on a strict bound, it decides a value just inside it, with the note that the bound is strict, and no margin holds it off the bound.'''
+rule = '''objectives rulings, question 5, 2026-12-15, "Remove both (Recommended, held loosely)": "A cost objective is an objective like any other; margin is written in the constraint where it is wanted. The tradeoff form is no longer accepted. ... The cost examples move to "just inside the bound"". Shown: "`thickness > 2mm` with `minimize unit_cost * (thickness / 1mm)`: above 2 mm and at most 2.001 mm, with the note that the bound is strict". The second dialog of 2026-12-13, "Just inside the bound (Recommended)". `auto(free)` is not accepted for a value (question 4), so the source writes a plain `auto`; the answer is the same.'''
+provenance = '''solve catalogue (docs/prds/solve-on-the-core.corpus.md), `cost-objective-on-a-strict-bound-decided-just-inside`, from `examples/continuous_cost_min.ri` (the structure `CostMinBracket`, copied without its comments, with its `module` and `import` lines and a plain `auto`); the objectives sheet, question 5, its model. Was `cost-objective-keeps-its-floor`: the floor is gone. Turned into this file by the solve plan's leaf α (#11834). Rewritten by the solve plan's leaf α₂ (#12081).'''
+needs = ["measure", "objective", "solve-report", "real-search"]
+answer_basis = '''RULED.'''
+today = '''`crates/reify-eval/tests/continuous_cost_min_example_e2e.rs::continuous_cost_min_example_resolves_off_boundary_and_emits_info` asserts `thickness` strictly above 0.002 m and below 0.0025 m and exactly one `RobustnessFloorApplied` diagnostic; it measures 2.040 mm, the bound plus 2 % of it. That test and the example change at the switch (the plan's decision D14: the old engine is not changed before it).'''
+note = '''Existing entry: none (leaf α₂ may point the corpus entry at the example once the example is rewritten at the switch; until then it copies the source). The catalogue's row "CostMinBracket, notes: no other note: nothing says a floor or a margin was applied" is pinned by the decision's `notes`, which lists the one note `strict-bound` and so no other. The solve plan's leaf α₂ dropped the word `cost-forms` (leaf ν, cancelled) and the note `robustness-floor-applied`, which the amendment of 2026-12-15 retired.'''
+options_not_picked = '''question 5: "Keep both": 2.04 mm, with a note that the floor applied (the objectives sheet, question 5 table: 2 % of the 2 mm bound is 0.04 mm); the frozen version pinned this, as "above 2 mm and below 2.5 mm" with the note naming `cost_robustness_tradeoff`. "Remove the margin, keep the form": the answer above.'''
+candidates_line = { holds = "no-real-valued", text = '''no: real-valued. None listed: no best exists over the reals, and a listed run decides the least listed value that fits, with no note (as `objective-on-a-strict-bound-decided-just-inside`). The entry runs with the searches only.''' }
+
+[[expect]]
+path = "CostMinBracket.thickness"
+decision = { word = "decided", range = { above = "2 mm", at_most = "2.001 mm" }, settled_by = { by = "objective", rank = 0, line = "minimize unit_cost * (thickness / 1mm)" }, notes = [{ kind = "strict-bound" }] }
+as_written = '''decided: above 2 mm and at most 2.001 mm (settled by `minimize unit_cost * (thickness / 1mm)`, rank 0); the decision carries the note that the bound is strict (`strict-bound`). CostMinBracket, notes: no other note: nothing says a floor or a margin was applied'''
+
+[[expect]]
+path = "CostMinBracket/constraint[0]"
+verdict = "satisfied"

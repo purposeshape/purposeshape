@@ -1,0 +1,1 @@
+structure def Inert { param a : Length = 3mm   minimize a }

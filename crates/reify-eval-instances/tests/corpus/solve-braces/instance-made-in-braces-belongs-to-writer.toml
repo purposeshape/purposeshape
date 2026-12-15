@@ -1,24 +1,27 @@
 tests = '''an instance made by an expression written in a sub's braces, an argument's or a `let`'s, belongs to the writer, so its constraints do not count for the sub's own unknown; naming it first, in the writer or in the braces, changes nothing.'''
 rule = '''F2, dialog of 2026-12-09: Leo picked "The writer's: 4 mm (Recommended)". The option: "An instance made by any expression written in braces, an argument's, a `let`'s or a constraint's, belongs to the writer, by where its text is." Shown: "the three forms of the `Motor` and `Flange` design all answer 4 mm with the flange violated". This replaces his "LGTM" on Part 1's point 2.'''
-provenance = '''solve catalogue (docs/prds/solve-on-the-core.corpus.md), `instance-made-in-braces-belongs-to-writer`, from sitting Part 1 smaller point 2 (three forms); addendum F2; specification 1, "Inside an instance". Turned into this file by the solve plan's leaf α (#11834).'''
-needs = ["counts", "measure", "reference", "real-search"]
-answer_basis = '''RULED (values, flange verdicts). FOLLOWS (summaries).'''
+provenance = '''solve catalogue (docs/prds/solve-on-the-core.corpus.md), `instance-made-in-braces-belongs-to-writer`, from sitting Part 1 smaller point 2 (three forms); addendum F2; specification 1, "Inside an instance". Turned into this file by the solve plan's leaf α (#11834). Rewritten by the solve plan's leaf α₂ (#12081).'''
+needs = ["counts", "measure", "reference", "objective", "real-search", "default-search"]
+answer_basis = '''RULED (values, flange verdicts). FOLLOWS (summaries). The lists: [GATE θ₁, point 19].'''
 today = '''"The compiler pass that records what constraints can read takes B's side today and changes under A" (addendum F2).'''
-note = '''Existing entry: same, `unknowns/argument-made-instance-does-not-bear-on-receivers-auto` (forms 1 and 2 as `RigA`/`RigB`; pinned). Form 3: none. That entry runs today, so it is left untouched and this entry is its own file (the solve plan's leaf α, design decision 3).'''
+note = '''Existing entry: same, `unknowns/argument-made-instance-does-not-bear-on-receivers-auto` (forms 1 and 2 as `RigA`/`RigB`; pinned). Form 3: none. That entry runs today, so it is left untouched and this entry is its own file (the solve plan's leaf α, design decision 3). Needs: no objective is written: the 4 mm is the default's, a stretch of zero width, so the reference's finder, leaf ζ's, and the searches' default, leaf μ's, give it; the catalogue as amended on 2026-12-15 adds `objective` and `default-search`, and the solve plan's leaf α₂ widened each list (catalogue, Last part C). No answer is changed.'''
 options_not_picked = '''point 2 as approved (B): forms 1 and 2 the same; form 3 no value, "the flange's `d >= 5mm` counts for `shaft_d`, which must also be 4 mm" (addendum F2 table).'''
-candidates_line = { holds = "yes", text = '''yes. `RigN.m.shaft_d`: 5mm, 4mm for each root. (5 mm meets the flange and breaks `shaft_d <= 4mm`.)''' }
+candidates_line = { holds = "yes-by-halving", text = '''yes, by halving [GATE θ₁, point 19]. `RigN.m.shaft_d`: 3mm, 4mm, 5mm for each root. The values that fit are 4 mm alone (`shaft_d >= 4mm` and `shaft_d <= 4mm`), a stretch of zero width whose midpoint is 4 mm; 3 mm breaks the first bound, and 5 mm meets the flange and breaks the second. The frozen list, 5mm, 4mm, put the one fitting value at the low end of the list, where the reference's finder answers "none found"; the list as widened meets the rule (Last part C).''' }
 
 [[candidates.unknown]]
 path = "Rig1.m.shaft_d"
-values = ["5mm", "4mm"]
+values = ["3mm", "4mm", "5mm"]
+by_halving = true
 
 [[candidates.unknown]]
 path = "Rig2.m.shaft_d"
-values = ["5mm", "4mm"]
+values = ["3mm", "4mm", "5mm"]
+by_halving = true
 
 [[candidates.unknown]]
 path = "Rig3.m.shaft_d"
-values = ["5mm", "4mm"]
+values = ["3mm", "4mm", "5mm"]
+by_halving = true
 
 [[expect]]
 path = "Rig1.m.shaft_d"

@@ -1,0 +1,4 @@
+structure def Leaf { param t : Length = auto   constraint t >= 3mm   constraint t <= 9mm   pub let mass = t * 2 }
+structure def Mid  { sub leaf : Leaf }
+structure def TopE { param w : Length = auto   constraint w >= 1mm   constraint w <= 9mm   sub m : Mid
+                     minimize w where self.m.leaf.t > 5mm }

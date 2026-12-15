@@ -9,11 +9,13 @@
 //! test solver tries (solving.rs) in the reference run; the run with the
 //! searches is loaded with none.
 //!
-//! Each row is compared as row_placement.rs::comparison says: exactly, as in the
-//! reference, unless it pins a number in the run with the searches of an
-//! entry needing a search that states a tolerance. Such a row is compared
-//! within that tolerance by the leaf that builds `real-search`: until it
-//! writes the comparison, the row is a problem naming it. A solve setting
+//! Each row is compared as row_placement.rs::comparison says: exactly,
+//! unless it pins a number in the run with the searches of an entry
+//! needing a search that states a tolerance, or in the reference run about
+//! a root whose candidate list is marked `by_halving`. Such a row is
+//! compared within that tolerance by the leaf that builds `real-search`,
+//! respectively `objective`: until it writes the comparison, the row is a
+//! problem naming it. A solve setting
 //! an entry or a row sets is a problem naming the leaf that builds
 //! `settings` until the host reads one, so it is never ignored.
 //!
@@ -41,7 +43,7 @@ use crate::declared_roots::{declared_roots, has_roots_row, roots_row_problems};
 use crate::expectation::Form;
 use crate::needs::Need;
 use crate::ready::{ReadyEntry, ready_entries, run_entry};
-use crate::row_placement::{Comparison, ReadyRun, Run, comparison, runs_for};
+use crate::row_placement::{BuiltGates, Comparison, ReadyRun, Run, comparison, runs_for};
 use crate::runs::runs_of;
 use crate::seeded::seeded;
 use crate::solving::{entry_candidates, load, solving_host_and_kinds};
@@ -109,19 +111,32 @@ pub fn evaluate_problems(entry: &LoadedEntry, run: ReadyRun) -> Vec<Problem> {
         solving,
         paths.iter().rev().copied(),
     );
-    let (compared, within_tolerance): (Vec<_>, Vec<_>) = rows
-        .iter()
-        .copied()
-        .partition(|(_, form)| comparison(form, run.run, &entry.record.needs) == Comparison::Exact);
-    let real_search = Need::RealSearch;
-    let owner = real_search.owner();
-    problems.extend(within_tolerance.into_iter().map(|(path, _)| {
-        problem(format!(
-            "`{path}`: with the searches a number is compared within the tolerance a real \
-             search states, which the leaf that builds `{real_search}` ({owner}) compares, and \
-             has not written its comparison yet"
-        ))
-    }));
+    let halving_roots = entry.record.halving_roots();
+    let mut compared = Vec::new();
+    for (path, form) in rows.iter().copied() {
+        let halved = halving_roots.contains(path.root());
+        let (how, word) = match comparison(form, run.run, &entry.record.needs, halved) {
+            Comparison::Exact => {
+                compared.push((path, form));
+                continue;
+            }
+            Comparison::WithinHalvingTolerance => (
+                "in the reference a number about a root whose real unknown the default \
+                 chooses is compared within the tolerance of the stretch finder's halving",
+                Need::Objective,
+            ),
+            Comparison::WithinSearchTolerance => (
+                "with the searches a number is compared within the tolerance a real search \
+                 states",
+                Need::RealSearch,
+            ),
+        };
+        let owner = word.owner();
+        problems.push(problem(format!(
+            "`{path}`: {how}, which the leaf that builds `{word}` ({owner}) compares, and has \
+             not written its comparison yet"
+        )));
+    }
     problems.extend(
         answer_problems(&paths, &compared, [&forward, &reverse])
             .into_iter()
@@ -214,7 +229,15 @@ pub fn rows_at(
         .filter(|row| row.after_edit == after_edit);
     for row in at_step {
         match (&row.form, &row.path) {
-            (Form::Roots(_) | Form::Compile | Form::CompileError { .. }, _) => {}
+            (
+                Form::Roots(_)
+                | Form::Compile
+                | Form::CompileError { .. }
+                | Form::CompileWarning { .. }
+                | Form::CompileClean { .. }
+                | Form::NotParsed(_),
+                _,
+            ) => {}
             (form, Some(path)) => rows.push((path, form)),
             (form, None) => {
                 problems.push(Problem::new(
@@ -505,7 +528,7 @@ fn only_run(entry: &LoadedEntry) -> ReadyRun {
     assert_eq!(runs.len(), 1, "a seeded entry here has one run: {runs:?}");
     ReadyRun {
         run: runs[0],
-        nested_point_built: false,
+        built_gates: BuiltGates::default(),
     }
 }
 
@@ -985,6 +1008,60 @@ fn with_a_search_that_states_a_tolerance_a_number_waits_for_the_real_search() {
              {problem}"
         );
     }
+}
+
+#[test]
+fn in_the_reference_a_number_about_a_halved_root_waits_for_leaf_zeta() {
+    let expectations = format!(
+        r#"tests = "seeded"
+rule = "seeded"
+provenance = "PRD 12.1 rule 10"
+needs = [{FORCED_NEEDS}, "objective"]
+answer_basis = "seeded"
+
+[[candidates.unknown]]
+path = "Asm.a.t"
+values = ["3 mm", "4 mm"]
+by_halving = true
+
+[[expect]]
+path = "Asm.a.t"
+value = "4 mm"
+
+[[expect]]
+path = "Asm.extra"
+presence = "present"
+"#
+    );
+    let entry = seeded(
+        "seeded-halved-forced-under-a-guard",
+        &expectations,
+        FORCED_UNDER_A_GUARD,
+    );
+    let runs = ready_runs_under(
+        &entry,
+        r#""constraint", "guard", "instance", "objective", "solve-forced", "unknown""#,
+    );
+    assert_eq!(
+        runs.iter().map(|ready| ready.run).collect::<Vec<_>>(),
+        [Run::Reference]
+    );
+    let problems: Vec<String> = evaluate_problems(&entry, runs[0])
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    assert_eq!(
+        problems.len(),
+        1,
+        "only the number about the halved root waits; the presence is compared: {problems:#?}"
+    );
+    assert!(
+        problems[0].contains("`Asm.a.t`")
+            && problems[0].contains("`objective`")
+            && problems[0].contains("#11842"),
+        "the number names the word `objective` and its owner #11842: {}",
+        problems[0]
+    );
 }
 
 #[test]

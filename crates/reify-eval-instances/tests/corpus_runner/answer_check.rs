@@ -71,15 +71,24 @@ pub fn mismatch(form: &Form, answer: &HostAnswer) -> Option<String> {
             answer,
             HostAnswer::Failed(AnswerFailure::PresenceUndetermined(_))
         ),
-        Form::SameAs(_) | Form::Roots(_) | Form::Compile | Form::CompileError { .. } => {
+        Form::SameAs(_)
+        | Form::Roots(_)
+        | Form::Compile
+        | Form::CompileError { .. }
+        | Form::CompileWarning { .. }
+        | Form::CompileClean { .. }
+        | Form::NotParsed(_) => {
             return Some(format!(
                 "a {form:?} row is not one answer's to meet: the runner compares it elsewhere"
             ));
         }
-        Form::Decision(decision) if decision.carried_keys().is_empty() => {
-            return not_yet(Need::Reference.owner());
+        Form::Decision(decision) if !decision.carried_keys().is_empty() => {
+            return not_yet(Need::SolveReport.owner());
         }
-        Form::Decision(_) => return not_yet(Need::SolveReport.owner()),
+        Form::Decision(decision) if !decision.objective_reasons().is_empty() => {
+            return not_yet(Need::Objective.owner());
+        }
+        Form::Decision(_) => return not_yet(Need::Reference.owner()),
         Form::Counts(_) | Form::Ties(_) => return not_yet(Need::Counts.owner()),
         Form::Gap(_) | Form::AffectedBy(_) => return not_yet(Need::GapOrigins.owner()),
         Form::Groups(_) => return not_yet(Need::Groups.owner()),
@@ -87,9 +96,12 @@ pub fn mismatch(form: &Form, answer: &HostAnswer) -> Option<String> {
         Form::Report(_) | Form::CountsFailure(_) | Form::Check(_) => {
             return not_yet(Need::SolveReport.owner());
         }
-        Form::DiffersFrom(_) | Form::NearPath(_) => return not_yet(Need::CostForms.owner()),
         Form::NotFailed => return not_yet(Need::Objective.owner()),
         Form::Duty(_) => return not_yet(Need::ResultInSolve.owner()),
+        Form::Ranks(_) => return not_yet(Need::Objective.owner()),
+        Form::Hint(_) => return not_yet(Need::DecidedBelow.owner()),
+        Form::Problem(_) => return not_yet(Need::Claim.owner()),
+        Form::Identity { .. } => return not_yet(Need::PathArgument.owner()),
     };
     (!met).then(|| format!("expected {form:?}, answered {answer:?}"))
 }
@@ -159,5 +171,89 @@ fn host_class(class: UndeterminedClass) -> Class {
     match class {
         UndeterminedClass::Partial => Class::Partial,
         UndeterminedClass::Other => Class::Other,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use reify_eval_instances::HostAnswer;
+    use serde::Deserialize;
+
+    use super::mismatch;
+    use crate::expectation::{Expectation, Form};
+
+    #[derive(Deserialize)]
+    struct Rows {
+        expect: Vec<Expectation>,
+    }
+
+    /// The form of one row about `Asm.x`, written `body`.
+    fn form(body: &str) -> Form {
+        let text = format!("[[expect]]\npath = \"Asm.x\"\n{body}\n");
+        toml::from_str::<Rows>(&text)
+            .unwrap_or_else(|error| panic!("the row loads: {error}"))
+            .expect
+            .remove(0)
+            .form
+    }
+
+    /// The form of one decision row about `Asm.x`.
+    fn decision(decision: &str) -> Form {
+        form(&format!("decision = {decision}"))
+    }
+
+    /// The mismatch of `form` against any answer, which must name `leaf`.
+    fn names_leaf(form: &Form, leaf: &str) {
+        let message = mismatch(form, &HostAnswer::Present).unwrap_or_else(|| {
+            panic!("a row of the solve plan is never met before its leaf compares it")
+        });
+        assert!(
+            message.contains(&format!("leaf {leaf} compares this form")),
+            "the mismatch must name leaf {leaf}, got: {message}"
+        );
+    }
+
+    #[test]
+    fn a_bare_decision_word_of_a_written_objective_is_compared_by_zeta() {
+        names_leaf(&decision(r#"{ word = "objectives-conflict" }"#), "#11842");
+        names_leaf(
+            &decision(r#"{ word = "objective-undetermined" }"#),
+            "#11842",
+        );
+    }
+
+    #[test]
+    fn what_settled_a_decided_value_is_compared_by_eta() {
+        names_leaf(
+            &decision(r#"{ word = "decided", settled_by = { by = "pinned" } }"#),
+            "#11843",
+        );
+    }
+
+    #[test]
+    fn a_bare_decided_row_is_compared_by_the_reference() {
+        names_leaf(
+            &decision(r#"{ word = "decided", value = "3 mm" }"#),
+            "#11840",
+        );
+    }
+
+    #[test]
+    fn each_form_of_the_objectives_rulings_names_the_leaf_that_compares_it() {
+        for (body, leaf) in [
+            (
+                r#"ranks = { part = ["Asm.t"], ranks = [{ did = "narrowed", terms = [{ writer = "Asm", line = "minimize self.t", sense = "minimize" }] }] }"#,
+                "#11842",
+            ),
+            (
+                r#"hint = [{ unknown = "Asm.a.t", claim_line = "sub a : Wall { t = auto }" }]"#,
+                "#12089",
+            ),
+            ("problem = { unknowns = [] }", "#12087"),
+            (r#"identical_to = "Asm.d""#, "#12085"),
+            (r#"not_identical_to = "Asm.d""#, "#12085"),
+        ] {
+            names_leaf(&form(body), leaf);
+        }
     }
 }

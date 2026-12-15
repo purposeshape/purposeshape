@@ -1,0 +1,52 @@
+tests = '''a constraint that reads an unknown decided below only checks it; where it holds it says nothing, at compile time or in its report; where it is undetermined, its report names the unknown and its claim line.'''
+rule = '''the ruling of 2026-11-25 that a constraint outside the owner only checks; contract section 8: "its verdict names the unknown it could not reach". The plan's decision D20 (PLAN): "when it is violated or undetermined, its report names each unknown it reads directly that is decided below, and the line that would claim it; a constraint that holds says nothing, and nothing is raised at compile time." Specification 2.8, "A constraint that reads an unknown decided below".'''
+provenance = '''solve catalogue (docs/prds/solve-on-the-core.corpus.md), `limit-that-holds-gives-no-hint`, from seat design-claim, section 7 (`Chk`); the plan's decision D20. The violated case is `AsmUnclaimed` of `solve-claims/two-walls-claimed-let-an-assembly-limit-count`. `ChkU` is the amendment's, for "violated or undetermined". Turned into this file by the solve plan's leaf α₂ (#12081).'''
+needs = ["counts", "measure", "reference", "objective", "solve-report", "real-search", "default-search", "decided-below"]
+answer_basis = '''FOLLOWS (the values and verdicts). PROPOSED (the hint, and its absence on a limit that holds). The lists: [GATE θ₁, point 19].'''
+note = '''Existing entry: related, `unknowns/definition-autos-only-checked-by-parent`. Needs: the catalogue's line, and `objective`, added by the solve plan's leaf α₂ (#12081): the lists are by halving, which the reference's side of the default reads, and leaf ζ (#11842), which owns `objective`, compares a value within that finder's tolerance (the catalogue's Needs rule for `objective`). No answer changes. Parse: exit 0, so the whole-corpus scenarios compile it today.'''
+options_not_picked = '''the options weighed (seat design-claim, section 7): a compile-time warning on every constraint that reads an unknown decided below (`Chk` would warn on every compile, though nothing is wrong); no hint (the verdicts as above, naming the unknowns only).'''
+candidates_line = { holds = "yes-by-halving", text = '''yes, by halving [GATE θ₁, point 19]. `Chk.a.t`, `ChkU.a.t`: 2mm, 3mm, 6mm, 9mm, 10mm.''' }
+
+[[candidates.unknown]]
+path = "Chk.a.t"
+values = ["2mm", "3mm", "6mm", "9mm", "10mm"]
+by_halving = true
+
+[[candidates.unknown]]
+path = "ChkU.a.t"
+values = ["2mm", "3mm", "6mm", "9mm", "10mm"]
+by_halving = true
+
+[[expect]]
+path = "Chk.a.t"
+decision = { word = "decided", value = "6 mm", settled_by = { by = "default", stretch = { low = "3 mm", high = "9 mm" } } }
+as_written = '''6 mm (decided, by `a`'s own solve; settled by the default, stretch 3 mm to 9 mm)'''
+
+[[expect]]
+path = "Chk/constraint[0]"
+verdict = "satisfied"
+
+[[expect]]
+path = "Chk/constraint[0]"
+hint = []
+as_written = '''satisfied; its report carries no hint'''
+
+[[expect]]
+path = "ChkU.a.t"
+decision = { word = "decided", value = "6 mm" }
+as_written = '''6 mm (decided, by `a`'s own solve)'''
+
+[[expect]]
+path = "ChkU/constraint[0]"
+verdict = "undetermined"
+as_written = '''undetermined (cause `load`, which has no value)'''
+
+[[expect]]
+path = "ChkU/constraint[0]"
+hint = [{ unknown = "ChkU.a.t", decided_in = "WallD", claim_line = "sub a : WallD { t = auto }" }]
+as_written = '''undetermined (cause `load`, which has no value); its report names `a.t`, decided inside `WallD`, and the line `sub a : WallD { t = auto }`'''
+
+[[expect]]
+compile = "no-warning"
+raised_by = "decided-below"
+as_written = '''(file): no compile warning'''

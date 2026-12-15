@@ -1,0 +1,2 @@
+structure def Pin    { param d : Length = 2mm }
+structure def Holder { sub pin : Pin at auto(free) }
