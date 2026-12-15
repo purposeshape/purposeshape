@@ -8,3 +8,10 @@ description = "Language-spec (Ring 1) conformance suite: fixture corpus + harnes
 
 [dependencies]
 workspace-feature-union.workspace = true
+reify-core.workspace = true
+reify-git-env.workspace = true
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
