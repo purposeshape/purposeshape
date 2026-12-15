@@ -1768,6 +1768,21 @@ fn build_engine_with_failed_cell(
     (engine, document)
 }
 
+/// Helper: [`freshness_diagnostics`] over `engine`'s evaluated state, with the
+/// guard valuation taken from the engine's snapshot values.
+#[cfg(any(test, feature = "test-support"))]
+fn freshness_diagnostics_after_eval(
+    engine: &reify_eval::Engine,
+    document: &CompiledDocument,
+    source: &str,
+) -> Vec<lsp_types::Diagnostic> {
+    let guard_values = engine
+        .check_snapshot(document.module())
+        .expect("snapshot after eval")
+        .values;
+    freshness_diagnostics(engine, document, &guard_values, source)
+}
+
 /// (a) [`freshness_diagnostics`] must emit an ERROR diagnostic with
 /// `code == "computation-failed"` for a cell whose freshness is Failed
 /// (forced-panic via test-instrumentation).
@@ -1779,11 +1794,7 @@ fn freshness_diagnostics_emits_failed_diagnostic_for_failed_cell() {
     let source = reify_test_support::bracket_source();
     let (engine, document) = build_engine_with_failed_cell(source, volume_id.clone());
 
-    let guard_values = engine
-        .check_snapshot(document.module())
-        .expect("snapshot after eval")
-        .values;
-    let diagnostics = freshness_diagnostics(&engine, &document, &guard_values, source);
+    let diagnostics = freshness_diagnostics_after_eval(&engine, &document, source);
 
     let failed_diags: Vec<_> = diagnostics
         .iter()
@@ -1855,11 +1866,7 @@ fn freshness_diagnostics_emits_pending_diagnostic_for_pending_cell() {
     let base_id = ValueCellId::new("S", "base");
     let (engine, document) = build_engine_with_failed_cell(source, base_id);
 
-    let guard_values = engine
-        .check_snapshot(document.module())
-        .expect("snapshot after eval")
-        .values;
-    let diagnostics = freshness_diagnostics(&engine, &document, &guard_values, source);
+    let diagnostics = freshness_diagnostics_after_eval(&engine, &document, source);
 
     let pending_diags: Vec<_> = diagnostics
         .iter()
@@ -1910,11 +1917,7 @@ fn pending_diagnostic_message_includes_upstream_cell_name() {
     let base_id = ValueCellId::new("S", "base");
     let (engine, document) = build_engine_with_failed_cell(source, base_id);
 
-    let guard_values = engine
-        .check_snapshot(document.module())
-        .expect("snapshot after eval")
-        .values;
-    let diagnostics = freshness_diagnostics(&engine, &document, &guard_values, source);
+    let diagnostics = freshness_diagnostics_after_eval(&engine, &document, source);
 
     let pending_diags: Vec<_> = diagnostics
         .iter()
