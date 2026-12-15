@@ -70,7 +70,7 @@ pub enum HarnessError {
     /// A directive combination the fixture format forbids.
     ShapeViolation { file: String, rule: String },
     /// A malformed line in a committed artifact (the tombstone sidecar, the
-    /// divergence baseline).
+    /// divergence baseline, the manifest).
     MalformedArtifact {
         path: String,
         line: usize,

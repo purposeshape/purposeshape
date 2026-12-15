@@ -22,19 +22,13 @@ use serde_json::Value;
 use crate::baseline::BaselineFile;
 use crate::error::HarnessError;
 use crate::fixture::{Driver, Fixture, Mode, Phase, Regime, Tier};
-use crate::layout::{Layout, MANIFEST_PATH, load_corpus, section_of};
+use crate::layout::{FIXTURES_DIR, Layout, MANIFEST_PATH, load_corpus, section_of};
 use crate::observe::RunnerSet;
 use crate::run::run_case;
 use crate::verdict::render_code;
 
 /// Bumped on any incompatible change to [`Manifest`].
 pub const MANIFEST_SCHEMA_VERSION: u32 = 1;
-
-/// Every key of a case, in serialization order.
-const CASE_FIELDS: &[&str] = &[
-    "fixture", "section", "anchors", "tier", "driver", "mode", "phase", "codes", "regime",
-    "features", "annex", "deferred", "cost_ms",
-];
 
 /// One fixture's entry.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -68,12 +62,26 @@ pub struct Manifest {
 
 /// Derive the manifest from typed fixtures, taking each case's cost from
 /// `cost_of(fixture path)`.
+///
+/// # Panics
+///
+/// If a fixture's path is not `<FIXTURES_DIR>/<section>/<name>.ri`. Corpus
+/// fixtures always are (the layout walk loads nothing else), so a panic here
+/// is a caller passing a fixture that is not from the corpus, never a
+/// manifest to write with an empty section.
 pub fn derive(fixtures: &[Fixture], cost_of: &dyn Fn(&str) -> u64) -> Manifest {
     let mut cases: Vec<ManifestCase> = fixtures
         .iter()
         .map(|f| ManifestCase {
             fixture: f.path.clone(),
-            section: section_of(&f.path).unwrap_or_default().to_string(),
+            section: section_of(&f.path)
+                .unwrap_or_else(|| {
+                    panic!(
+                        "derive takes corpus fixtures, at {FIXTURES_DIR}/<section>/<name>.ri; {} is not one",
+                        f.path
+                    )
+                })
+                .to_string(),
             anchors: f.anchors.clone(),
             tier: f.tier,
             driver: f.driver,
@@ -108,15 +116,20 @@ pub fn select(manifest: &Manifest, tier: Tier) -> Vec<&ManifestCase> {
 }
 
 impl Manifest {
-    /// Read and parse the committed manifest.
+    /// Read and parse the committed manifest. A read failure is `Io`; text
+    /// that is not a manifest (bad JSON, an unknown field or spelling) is
+    /// `MalformedArtifact` at the line serde reports.
     pub fn load(layout: &Layout) -> Result<Manifest, HarnessError> {
-        let io = |err: String| HarnessError::Io {
-            path: MANIFEST_PATH.to_string(),
-            err,
-        };
         let text =
-            std::fs::read_to_string(layout.manifest_path()).map_err(|e| io(e.to_string()))?;
-        serde_json::from_str(&text).map_err(|e| io(e.to_string()))
+            std::fs::read_to_string(layout.manifest_path()).map_err(|e| HarnessError::Io {
+                path: MANIFEST_PATH.to_string(),
+                err: e.to_string(),
+            })?;
+        serde_json::from_str(&text).map_err(|e| HarnessError::MalformedArtifact {
+            path: MANIFEST_PATH.to_string(),
+            line: e.line(),
+            why: e.to_string(),
+        })
     }
 }
 
@@ -187,41 +200,28 @@ fn drift(fixture: &str, field: &str, why: impl Into<String>) -> Drift {
     }
 }
 
-/// Compare the committed manifest with the derivation.
-pub fn check(layout: &Layout) -> CheckOutcome {
-    let corpus = load_corpus(layout);
-    if !corpus.errors.is_empty() {
-        return CheckOutcome::HarnessErrors(corpus.errors);
-    }
-    const REGEN: &str = "regenerate with `spec-conformance-manifest-gen --write`";
-    let text = match std::fs::read_to_string(layout.manifest_path()) {
-        Ok(text) => text,
-        Err(e) => {
-            return CheckOutcome::Drift(vec![drift(
-                "",
-                "(file)",
-                format!("unreadable ({e}); {REGEN}"),
-            )]);
-        }
-    };
-    let committed: Value = match serde_json::from_str(&text) {
-        Ok(v) => v,
-        Err(e) => {
-            return CheckOutcome::Drift(vec![drift(
-                "",
-                "(file)",
-                format!("not JSON ({e}); {REGEN}"),
-            )]);
-        }
+const REGEN: &str = "regenerate with `spec-conformance-manifest-gen --write`";
+
+/// The committed manifest, read case by case so a departure can be named by
+/// fixture and field rather than as a whole-file parse failure.
+struct Committed {
+    by_fixture: BTreeMap<String, serde_json::Map<String, Value>>,
+    /// Fixture paths in committed order.
+    order: Vec<String>,
+    /// Each case's committed `cost_ms`, when it is a non-negative integer.
+    costs: BTreeMap<String, u64>,
+}
+
+/// Read the committed manifest's cases, with every case- or field-level
+/// drift met on the way. `Err` is a file-level drift that leaves nothing to
+/// compare (not JSON, or not an object).
+fn read_committed(text: &str) -> Result<(Committed, Vec<Drift>), Drift> {
+    let committed: Value = serde_json::from_str(text)
+        .map_err(|e| drift("", "(file)", format!("not JSON ({e}); {REGEN}")))?;
+    let Some(top) = committed.as_object() else {
+        return Err(drift("", "(file)", format!("not a JSON object; {REGEN}")));
     };
     let mut out = Vec::new();
-    let Some(top) = committed.as_object() else {
-        return CheckOutcome::Drift(vec![drift(
-            "",
-            "(file)",
-            format!("not a JSON object; {REGEN}"),
-        )]);
-    };
     for key in top
         .keys()
         .filter(|k| !["schema_version", "cases"].contains(&k.as_str()))
@@ -235,13 +235,23 @@ pub fn check(layout: &Layout) -> CheckOutcome {
             format!("must be {MANIFEST_SCHEMA_VERSION}"),
         ));
     }
-    let empty = Vec::new();
-    let cases = top.get("cases").and_then(Value::as_array).unwrap_or(&empty);
+    let cases = match top.get("cases").and_then(Value::as_array) {
+        Some(cases) => cases.as_slice(),
+        None => {
+            out.push(drift(
+                "",
+                "cases",
+                format!("missing or not an array; {REGEN}"),
+            ));
+            &[]
+        }
+    };
 
-    let mut committed_by_fixture: BTreeMap<String, &serde_json::Map<String, Value>> =
-        BTreeMap::new();
-    let mut committed_order = Vec::new();
-    let mut costs = BTreeMap::new();
+    let mut read = Committed {
+        by_fixture: BTreeMap::new(),
+        order: Vec::new(),
+        costs: BTreeMap::new(),
+    };
     for (i, case) in cases.iter().enumerate() {
         let Some(obj) = case.as_object() else {
             out.push(drift(
@@ -259,13 +269,14 @@ pub fn check(layout: &Layout) -> CheckOutcome {
             ));
             continue;
         };
-        if committed_by_fixture
-            .insert(fixture.to_string(), obj)
+        if read
+            .by_fixture
+            .insert(fixture.to_string(), obj.clone())
             .is_some()
         {
             out.push(drift(fixture, "(case)", "listed twice"));
         }
-        committed_order.push(fixture.to_string());
+        read.order.push(fixture.to_string());
         match obj.get("cost_ms") {
             None => out.push(drift(
                 fixture,
@@ -274,7 +285,7 @@ pub fn check(layout: &Layout) -> CheckOutcome {
             )),
             Some(v) => match v.as_u64() {
                 Some(cost) => {
-                    costs.insert(fixture.to_string(), cost);
+                    read.costs.insert(fixture.to_string(), cost);
                 }
                 None => out.push(drift(
                     fixture,
@@ -284,14 +295,18 @@ pub fn check(layout: &Layout) -> CheckOutcome {
             },
         }
     }
+    Ok((read, out))
+}
 
-    let expected = derive(&corpus.fixtures, &|path| {
-        costs.get(path).copied().unwrap_or(0)
-    });
+/// Every way `committed` departs from `expected`, field by field. The fields
+/// are `expected`'s own serialized keys, so [`ManifestCase`] is their one
+/// home; `cost_ms` is carried over rather than compared (module doc).
+fn compare(expected: &Manifest, committed: &Committed) -> Vec<Drift> {
+    let mut out = Vec::new();
     let mut derived_fixtures = BTreeSet::new();
     for case in &expected.cases {
-        derived_fixtures.insert(case.fixture.clone());
-        let Some(obj) = committed_by_fixture.get(&case.fixture) else {
+        derived_fixtures.insert(case.fixture.as_str());
+        let Some(obj) = committed.by_fixture.get(&case.fixture) else {
             out.push(drift(
                 &case.fixture,
                 "(case)",
@@ -299,33 +314,68 @@ pub fn check(layout: &Layout) -> CheckOutcome {
             ));
             continue;
         };
-        let derived = serde_json::to_value(case).expect("ManifestCase always serializes");
-        for key in obj.keys().filter(|k| !CASE_FIELDS.contains(&k.as_str())) {
+        let derived = match serde_json::to_value(case) {
+            Ok(Value::Object(fields)) => fields,
+            _ => unreachable!("ManifestCase serializes to a JSON object"),
+        };
+        for key in obj.keys().filter(|k| !derived.contains_key(*k)) {
             out.push(drift(&case.fixture, key, "unknown field"));
         }
-        for field in CASE_FIELDS.iter().filter(|f| **f != "cost_ms") {
-            let (have, want) = (obj.get(*field), derived.get(*field));
-            if have != want {
-                let show = |v: Option<&Value>| v.map_or("(absent)".to_string(), Value::to_string);
+        for (field, want) in derived.iter().filter(|(f, _)| *f != "cost_ms") {
+            let have = obj.get(field);
+            if have != Some(want) {
                 out.push(drift(
                     &case.fixture,
                     field,
-                    format!("committed {}, derived {}", show(have), show(want)),
+                    format!(
+                        "committed {}, derived {want}",
+                        have.map_or("(absent)".to_string(), Value::to_string)
+                    ),
                 ));
             }
         }
     }
-    for fixture in committed_by_fixture
+    for fixture in committed
+        .by_fixture
         .keys()
-        .filter(|f| !derived_fixtures.contains(*f))
+        .filter(|f| !derived_fixtures.contains(f.as_str()))
     {
         out.push(drift(fixture, "(case)", "no such fixture in the corpus"));
     }
-    let mut sorted = committed_order.clone();
+    let mut sorted = committed.order.clone();
     sorted.sort();
-    if sorted != committed_order {
+    if sorted != committed.order {
         out.push(drift("", "(order)", "cases are not sorted by fixture path"));
     }
+    out
+}
+
+/// Compare the committed manifest with the derivation.
+pub fn check(layout: &Layout) -> CheckOutcome {
+    let corpus = load_corpus(layout);
+    if !corpus.errors.is_empty() {
+        return CheckOutcome::HarnessErrors(corpus.errors);
+    }
+    let text = match std::fs::read_to_string(layout.manifest_path()) {
+        Ok(text) => text,
+        Err(e) => {
+            return CheckOutcome::Drift(vec![drift(
+                "",
+                "(file)",
+                format!("unreadable ({e}); {REGEN}"),
+            )]);
+        }
+    };
+    let (committed, mut out) = match read_committed(&text) {
+        Ok(read) => read,
+        Err(fatal) => return CheckOutcome::Drift(vec![fatal]),
+    };
+    // A case with no usable committed cost already drifts on `cost_ms`; the
+    // 0 only fills the derivation, whose `cost_ms` is never compared.
+    let expected = derive(&corpus.fixtures, &|path| {
+        committed.costs.get(path).copied().unwrap_or(0)
+    });
+    out.extend(compare(&expected, &committed));
     if out.is_empty() && render(&expected) != text {
         out.push(drift(
             "",
@@ -431,14 +481,11 @@ mod tests {
         let text = render(&m);
         assert!(text.ends_with("}\n"));
         assert_eq!(text, render(&derive(&corpus.fixtures, &|_| 1)));
-        let keys: Vec<String> = serde_json::from_str::<serde_json::Value>(&text).unwrap()["cases"]
-            [0]
-        .as_object()
-        .unwrap()
-        .keys()
-        .cloned()
-        .collect();
-        assert_eq!(keys.len(), CASE_FIELDS.len());
+        let case = serde_json::from_str::<serde_json::Value>(&text).unwrap()["cases"][0].clone();
+        assert_eq!(
+            serde_json::from_value::<ManifestCase>(case).expect("a rendered case reads back"),
+            m.cases[0]
+        );
         let first = text.find("\"fixture\"").unwrap();
         let last = text.find("\"cost_ms\"").unwrap();
         assert!(first < last, "fixture comes first, cost_ms last");
@@ -514,6 +561,19 @@ mod tests {
         edit(&|v| v["cases"][0]["colour"] = "blue".into());
         assert_drift(root, "10/a.ri", "colour");
 
+        edit(&|v| {
+            v["cases"][0].as_object_mut().unwrap().remove("mode");
+        });
+        assert_drift(root, "10/a.ri", "mode");
+
+        edit(&|v| {
+            v.as_object_mut().unwrap().remove("cases");
+        });
+        assert_drift(root, "", "cases");
+
+        edit(&|v| v["cases"][0]["colour"] = "blue".into());
+        assert_drift(root, "10/a.ri", "colour");
+
         edit(&|v| v["cases"].as_array_mut().unwrap().reverse());
         assert_drift(root, "", "(order)");
 
@@ -551,11 +611,26 @@ mod tests {
             MANIFEST_PATH,
             &clean.replacen("\"tier\": \"fast\"", "\"tier\": \"warp\"", 1),
         );
+        let tier_line = 1 + clean[..clean.find("\"tier\": \"fast\"").unwrap()]
+            .matches('\n')
+            .count();
         match Manifest::load(&Layout::for_repo(root)) {
-            Err(HarnessError::Io { path, .. }) => assert_eq!(path, MANIFEST_PATH),
+            Err(HarnessError::MalformedArtifact { path, line, why }) => {
+                assert_eq!((path.as_str(), line), (MANIFEST_PATH, tier_line));
+                assert!(why.contains("warp"), "{why}");
+            }
             other => panic!("an unknown tier must not load, got {other:?}"),
         }
         assert_drift(root, "10/a.ri", "tier");
+    }
+
+    #[test]
+    #[should_panic(expected = "derive takes corpus fixtures")]
+    fn derive_refuses_a_fixture_outside_a_section() {
+        let index = crate::anchors::AnchorIndex::in_memory(TWO_ANCHOR_SPEC, "").unwrap();
+        let loose = Fixture::from_source(&format!("{FIXTURES_DIR}/loose.ri"), A, &index)
+            .expect("a valid fixture text");
+        derive(&[loose], &|_| 0);
     }
 
     #[test]
