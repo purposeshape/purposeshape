@@ -85,29 +85,32 @@ impl FieldDispositionDeclaration {
             .copied()
             .chain(self.degraded.iter().map(|d| d.field))
             .chain(self.allowlisted.iter().map(|a| a.field));
-        let partition = Partition::of(listed, declared_fields);
         let malformed_reasons: BTreeSet<&str> = self
             .degraded
             .iter()
             .filter(|d| !d.has_well_formed_reason())
             .map(|d| d.field)
             .collect();
-        if partition.is_exact() && malformed_reasons.is_empty() {
-            return Ok(());
+        let error = |Partition {
+                         overlapping,
+                         missing,
+                         stale,
+                     }| {
+            Box::new(FieldDispositionPartitionError {
+                producer: self.producer,
+                structure: self.structure,
+                overlapping,
+                missing,
+                stale,
+                malformed_reasons: malformed_reasons.iter().map(|r| r.to_string()).collect(),
+            })
+        };
+        Partition::of(listed, declared_fields).exact_or(error)?;
+        if malformed_reasons.is_empty() {
+            Ok(())
+        } else {
+            Err(error(Partition::default()))
         }
-        let Partition {
-            overlapping,
-            missing,
-            stale,
-        } = partition;
-        Err(Box::new(FieldDispositionPartitionError {
-            producer: self.producer,
-            structure: self.structure,
-            overlapping,
-            missing,
-            stale,
-            malformed_reasons: malformed_reasons.into_iter().map(str::to_string).collect(),
-        }))
     }
 }
 
@@ -310,6 +313,20 @@ mod tests {
                 "{shown:?}"
             );
         }
+    }
+
+    #[test]
+    fn one_error_carries_both_a_partition_offence_and_a_malformed_reason() {
+        #[rustfmt::skip]
+        const BRACED: FieldDispositionDeclaration = FieldDispositionDeclaration {
+            degraded: &[
+                DegradedField { field: "b", reason: "no {b} on this path", upgrade: None },
+            ],
+            ..DECL
+        };
+        let err = BRACED.check_partition(&["a", "b", "c", "d"]).unwrap_err();
+        assert_eq!(err.missing, vec!["d".to_string()]);
+        assert_eq!(err.malformed_reasons, vec!["b".to_string()]);
     }
 
     #[test]
