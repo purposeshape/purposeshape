@@ -751,14 +751,55 @@ class TestStaleSelector(EngineCase):
     def test_g_a_tree_without_either_surface_checks_clean(self):
         counts = self.assert_clean(self.check({}))
         self.assertEqual(counts["structured_atoms"], 0, counts)
+        self.assertEqual(counts["member_stems"], 1, counts)
+
+    def test_text_a_prose_naming_a_member_stem_is_stale(self):
+        result = self.check({"scripts/run.sh": "# see binary(some_prose)\n# see binary(moved)\n"})
+        [fail] = self.stale(result, 1)
+        self.assertEqual(
+            fail,
+            {
+                "crate": "-",
+                "unit": "moved",
+                "file": "scripts/run.sh",
+                "reason": "stale-selector",
+                "rule": "free-text",
+                "atom": "binary(moved)",
+                "line": "2",
+            },
+        )
+
+    def test_text_b_a_test_target_option_naming_a_member_stem_is_stale(self):
+        result = self.check({"tests/infra/run.sh": "cargo test -p p --test moved\n"})
+        [fail] = self.stale(result, 1)
+        self.assertEqual((fail["file"], fail["atom"], fail["rule"]), ("tests/infra/run.sh", "--test moved", "free-text"))
+
+    def test_text_c_a_units_main_rs_contributes_no_stem(self):
+        self.assert_clean(self.check({"scripts/run.sh": "cargo test -p p --test main\n# binary(main)\n"}))
+
+    def test_text_d_a_unit_name_is_not_a_member_stem(self):
+        self.assert_clean(self.check({"scripts/run.sh": "# binary(harness_x)\n"}))
+
+    def test_text_e_the_members_own_file_is_not_scanned(self):
+        self.assert_clean(self.check({"tests/infra/test_harness_layout.py": "# binary(moved)\n"}))
+
+    def test_text_f_an_atom_a_structured_value_carries_is_judged_once(self):
+        lib = f"# The heavy set selects binary(moved).\n{heavy_lib('(package(p) & binary(moved))')}"
+        [fail] = self.stale(self.check({HEAVY_LIB: lib}), 1)
+        self.assertEqual((fail["rule"], fail["key"], fail["crate"]), ("structured", "REIFY_HEAVY_NEXTEST_FILTER", "p"))
+
+    def test_text_g_nextest_configs_non_filter_lines_are_free_text(self):
+        [fail] = self.stale(self.check({NEXTEST_CONFIG: "# binary(moved)\n"}), 1)
+        self.assertEqual((fail["file"], fail["rule"], fail["line"]), (NEXTEST_CONFIG, "free-text", "1"))
 
 
 # Floors, not pins: each is re-derived by `python3 scripts/harness_layout.py check`'s
 # SUMMARY line on the real checkout. `explicit` counts the crates that declare their
 # test targets (`autotests = false`): every consolidatable crate does.
 # `structured_atoms` counts the binary() atoms of .config/nextest.toml's filters and of
-# REIFY_HEAVY_NEXTEST_FILTER (PRD §7 BT13).
-LIVE_FLOORS = {"packages": 37, "units": 45, "explicit": 5, "structured_atoms": 18}
+# REIFY_HEAVY_NEXTEST_FILTER (PRD §7 BT13). `member_stems` counts the tracked .rs files of
+# every harness unit's directory other than main.rs, the names the free-text rule rejects.
+LIVE_FLOORS = {"packages": 37, "units": 45, "explicit": 5, "structured_atoms": 18, "member_stems": 300}
 
 
 def summary_counts(stdout: str) -> dict[str, int]:
