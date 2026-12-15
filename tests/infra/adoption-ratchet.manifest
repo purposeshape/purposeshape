@@ -176,12 +176,15 @@ native-cfg-gate-test-support | ^[^/]*has_(occt|gmsh|openvdb) | crates/reify-test
 # crates/reify-eval/src/engine_build/tests.rs, and DensifyAlwaysFailKernel in
 # crates/reify-eval/src/realization_content.rs. Migrating them lowers the eval
 # floor to 26. ε₂ #8966 deleted the hook double HookKernel<H> (its kernels are
-# MockGeometryKernel::with_attribute_hook configurations), lowering eval to 30. The geometry row also counts the production SingleKernelHolder
-# (crates/reify-geometry/src/lib.rs) and the forwarding guard's reference
-# RecordingKernel, so its floor is not zero. The per-double ledger, with a
-# verdict for each held double, is in δ₇'s commit messages.
+# MockGeometryKernel::with_attribute_hook configurations), lowering eval to 30.
+# The geometry row also counts the production SingleKernelHolder
+# (crates/reify-geometry/src/lib.rs), the forwarding guard's reference
+# RecordingKernel, and ε₂ #8966's MacroForwarder, the delegating wrapper whose
+# accessors only forward_kernel_capabilities! serves, so its floor is not zero.
+# The per-double ledger, with a verdict for each held double, is in δ₇'s
+# commit messages.
 bespoke-kernel-double-eval | ^ *impl(<[^>]*>)? +([A-Za-z_:]+::)?GeometryKernel for  | crates/reify-eval/**/*.rs | 30 | δ₇ #8964
-bespoke-kernel-double-geometry | ^ *impl(<[^>]*>)? +([A-Za-z_:]+::)?GeometryKernel for  | crates/reify-geometry/**/*.rs | 2 | δ₇ #8964
+bespoke-kernel-double-geometry | ^ *impl(<[^>]*>)? +([A-Za-z_:]+::)?GeometryKernel for  | crates/reify-geometry/**/*.rs | 3 | δ₇ #8964
 bespoke-kernel-double-mesh-morph | ^ *impl(<[^>]*>)? +([A-Za-z_:]+::)?GeometryKernel for  | crates/reify-mesh-morph/**/*.rs | 3 | δ₇ #8964
 # reify-audit-peer-detector-import: a detector module reaches a peer detector's items only through a lower module; scan_util's 2 remaining in-file pdssentinel test references are the 2 the ceiling admits.
 reify-audit-peer-detector-import | crate::(ptodo|pdssentinel|pdiag|pdoccover|pdcheck|pcite|pprdstatus|plinecite):: | crates/reify-audit/src/**/*.rs | 2 | ε #8811

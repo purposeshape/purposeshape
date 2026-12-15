@@ -20,6 +20,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use reify_ir::KernelCapability;
+use reify_test_support::workspace_root::workspace_root;
 use strum::IntoEnumIterator;
 use syn::{Block, Expr, ImplItem, Item, ItemImpl, Pat, Stmt, TraitItem};
 
@@ -642,10 +643,6 @@ fn delegation_findings_with(file_src: &str, accessors: &[String]) -> syn::Result
     Ok(scan)
 }
 
-fn workspace_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
-}
-
 fn read_source(path: &Path) -> String {
     std::fs::read_to_string(path).unwrap_or_else(|e| panic!("cannot read {}: {e}", path.display()))
 }
@@ -693,20 +690,24 @@ fn workspace_rust_files() -> Vec<PathBuf> {
 
 // ---------------------------------------------------------------------------
 // Seeds
+//
+// Each seed opens its raw string on its `impl` line: the
+// `bespoke-kernel-double-*` rows of tests/infra/adoption-ratchet.manifest
+// count every line that starts with `impl … GeometryKernel for` as a kernel
+// double.
 
 /// A wrapper delegating its core methods to `self.<field>`, with `accessors`
 /// spliced into its impl.
 fn wrapper(field: &str, accessors: &str) -> String {
     format!(
-        r#"
-        struct W {{ {field}: Inner }}
-        impl reify_ir::GeometryKernel for W {{
+        r#"impl reify_ir::GeometryKernel for W {{
             fn execute(&mut self, op: &GeometryOp) -> Result<GeometryHandle, GeometryError> {{
                 self.{field}.execute(op)
             }}
             fn reset(&mut self) {{ self.{field}.reset() }}
             {accessors}
         }}
+        struct W {{ {field}: Inner }}
         "#
     )
 }
@@ -908,8 +909,7 @@ fn seeded_delegator_nested_in_a_test_fn_in_an_inline_mod_is_found() {
 #[test]
 fn seeded_holder_shaped_hand_forwarding_through_a_match_binding_delegates_to_kernel() {
     let holder = format!(
-        r#"
-        impl GeometryKernel for Holder {{
+        r#"impl GeometryKernel for Holder {{
             fn execute(&mut self, op: &GeometryOp) -> Result<GeometryHandle, GeometryError> {{
                 match self.kernel.as_mut() {{
                     Some(k) => k.execute(op),
@@ -950,8 +950,7 @@ fn seeded_forward_macro_naming_the_delegate_passes() {
 #[test]
 fn seeded_non_delegating_kernel_may_serve_no_capability() {
     let scan = delegation_findings(
-        r#"
-        impl GeometryKernel for Stub {
+        r#"impl GeometryKernel for Stub {
             fn execute(&mut self, _op: &GeometryOp) -> Result<GeometryHandle, GeometryError> {
                 Err(GeometryError::OperationFailed("stub".into()))
             }
