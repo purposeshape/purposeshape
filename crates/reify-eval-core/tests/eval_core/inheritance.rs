@@ -12,9 +12,10 @@ use reify_eval_core::{
     Substitution, Turn,
 };
 
+use crate::tally::{self, Tallied};
 use crate::toy::{
     self, Calls, Cell, Contented, Members, SIZES, Scope, Work, after_an_unrelated_edit,
-    assert_same_at_every_size, edited, fresh_i64, live_i64, told_i64, with_changed,
+    assert_same_at_every_size, edited, fresh_i64, live_i64, rested_i64, told_i64, with_changed,
 };
 
 /// Answers the i64 it reads at "of", or whatever else it read: absent where
@@ -223,8 +224,9 @@ fn absent_under_a_view_depends_on_the_substitution() {
     assert_eq!(probe.downcast::<i64>(), Answer::Final(Outcome::of(10)));
 }
 
-/// Answers the i64 at "src" times 1000: an expensive computation, with a
-/// kind of its own so that its runs are counted apart (PRD 5.4).
+/// Answers the i64 at "src" times 1000: an expensive computation, made
+/// in a section on a tally of its own after the read, with a kind of its
+/// own so that its runs are counted apart (PRD 5.4).
 struct Big;
 
 impl Kind for Big {
@@ -233,10 +235,12 @@ impl Kind for Big {
     const VERSION: u32 = 1;
 
     async fn run(cx: &Cx) -> Produced<i64> {
-        Produced::Deterministic(match cx.read::<i64>(&Ref::binding("src")).await {
-            Outcome::Value(src) => Outcome::of(*src * 1000),
-            other => other,
-        })
+        let src = match cx.read::<i64>(&Ref::binding("src")).await {
+            Outcome::Value(src) => *src,
+            other => return Produced::Deterministic(other),
+        };
+        let big = tally::computed::<Self, _>(cx, move || src * 1000).await;
+        Produced::Deterministic(Outcome::of(big))
     }
 
     fn content(out: &i64) -> Option<Hash128> {
@@ -290,27 +294,40 @@ fn with_big() -> Builder {
         .expect("big's kind id is its own")
 }
 
+/// A core with big's kind and big's tally, and what reads the tally.
+fn core_with_big() -> (Core, Tallied) {
+    let mut core = with_big().build();
+    let big = tally::add::<Big>(&mut core);
+    (core, big)
+}
+
 /// PRD 13.1 point 1: an edit that flips detailed and changes what big read
-/// re-checks r before big, and r leaves big's branch, so big's body never
-/// runs for S2.
+/// re-checks r before big, and r leaves big's branch, so no section of big
+/// starts for S2.
 #[test]
 fn reader_whose_earlier_read_changed_is_rechecked_before_the_branch_it_leaves() {
-    let mut core = with_big().build();
+    let (mut core, big) = core_with_big();
     let mut inputs = arms_inputs(0, 2);
     inputs.extend(toy::root_scope("root", detailed_big_estimate()));
     let r = toy::member("r");
     let s1 = core.snapshot(inputs);
-    let (first, answer) = live_i64(&mut core, &s1, &r);
+    let (first, answer) = rested_i64(&mut core, &s1, &r);
     assert_eq!(answer, Answer::Final(Outcome::of(2000)), "r is big");
-    let big_runs = core.counters().body_runs(Big::ID);
+    let sections = core.counters().sections();
+    let big_sections = big.sections();
 
     let s2 = edited(&s1, [toy::named("d", 1_i64), toy::named("bigsrc", 9_i64)]);
-    let (second, answer) = live_i64(&mut core, &s2, &r);
+    let (second, answer) = rested_i64(&mut core, &s2, &r);
     assert_eq!(answer, Answer::Final(Outcome::of(3)), "r is estimate");
     assert_eq!(
-        core.counters().body_runs(Big::ID),
-        big_runs,
-        "big's body does not run for S2"
+        core.counters().sections(),
+        sections,
+        "no section of big starts for S2"
+    );
+    assert_eq!(
+        big.sections(),
+        big_sections,
+        "no section of big starts for S2"
     );
     core.end(first);
     core.end(second);
@@ -334,21 +351,21 @@ fn detailed_twice_big_estimate() -> Members {
 /// content must not move ahead of the readers it was read before. S2
 /// answers detailed again, alike; S3 flips it and changes what big read, and
 /// r, which reads detailed2 before big, still leaves big's branch before
-/// big is re-checked, so big's body never runs for S3.
+/// big is re-checked, so no section of big starts for S3.
 #[test]
 fn reader_first_rule_holds_across_successive_inheriting_edits() {
-    let mut core = with_big().build();
+    let (mut core, big) = core_with_big();
     let mut inputs = arms_inputs(0, 2);
     inputs.push(toy::named("d2", 0_i64));
     inputs.extend(toy::root_scope("root", detailed_twice_big_estimate()));
     let r = toy::member("r");
     let s1 = core.snapshot(inputs.clone());
-    let (first, answer) = live_i64(&mut core, &s1, &r);
+    let (first, answer) = rested_i64(&mut core, &s1, &r);
     assert_eq!(answer, Answer::Final(Outcome::of(2000)), "r is big");
 
     let second_edit = [toy::named("d", 1_i64), toy::named("d2", -1_i64)];
     let s2 = edited(&s1, second_edit.clone());
-    let (second, answer) = live_i64(&mut core, &s2, &r);
+    let (second, answer) = rested_i64(&mut core, &s2, &r);
     assert_eq!(
         answer,
         Answer::Final(Outcome::of(2000)),
@@ -358,13 +375,19 @@ fn reader_first_rule_holds_across_successive_inheriting_edits() {
 
     let third_edit = [toy::named("d", 2_i64), toy::named("bigsrc", 9_i64)];
     let s3 = edited(&s2, third_edit.clone());
-    let big_runs = core.counters().body_runs(Big::ID);
-    let (third, answer) = live_i64(&mut core, &s3, &r);
+    let sections = core.counters().sections();
+    let big_sections = big.sections();
+    let (third, answer) = rested_i64(&mut core, &s3, &r);
     assert_eq!(answer, Answer::Final(Outcome::of(3)), "r is estimate");
     assert_eq!(
-        core.counters().body_runs(Big::ID),
-        big_runs,
-        "big's body does not run for S3"
+        core.counters().sections(),
+        sections,
+        "no section of big starts for S3"
+    );
+    assert_eq!(
+        big.sections(),
+        big_sections,
+        "no section of big starts for S3"
     );
     let s3_inputs = with_changed(&with_changed(&inputs, &second_edit), &third_edit);
     assert_eq!(
@@ -450,28 +473,35 @@ fn deepening_inputs(s: i64, v: i64, bigsrc: i64) -> Vec<(InputKey, Input)> {
 /// place far deeper than big reads its input, so detailed, which reads X,
 /// comes to lie deeper than big, where before S2 it lay shallower. S3
 /// changes what X and big read and flips detailed, and r, which reads
-/// detailed before big, leaves big's branch before big is re-checked.
+/// detailed before big, leaves big's branch before big is re-checked, so
+/// no section of big starts for S3.
 #[test]
 fn reader_first_rule_holds_after_an_answer_comes_to_read_deeper() {
-    let mut core = with_big().build();
+    let (mut core, big) = core_with_big();
     let r = toy::member("r");
     let s1 = core.snapshot(deepening_inputs(0, 0, 2));
-    let (first, answer) = live_i64(&mut core, &s1, &r);
+    let (first, answer) = rested_i64(&mut core, &s1, &r);
     assert_eq!(answer, Answer::Final(Outcome::of(2000)), "r is big");
 
     let s2 = edited(&s1, [toy::named("s", 1_i64)]);
-    let (second, answer) = live_i64(&mut core, &s2, &r);
+    let (second, answer) = rested_i64(&mut core, &s2, &r);
     assert_eq!(answer, Answer::Final(Outcome::of(2000)), "X is v still");
     core.end(first);
 
     let s3 = edited(&s2, [toy::named("v", 1_i64), toy::named("bigsrc", 9_i64)]);
-    let big_runs = core.counters().body_runs(Big::ID);
-    let (third, answer) = live_i64(&mut core, &s3, &r);
+    let sections = core.counters().sections();
+    let big_sections = big.sections();
+    let (third, answer) = rested_i64(&mut core, &s3, &r);
     assert_eq!(answer, Answer::Final(Outcome::of(3)), "r is estimate");
     assert_eq!(
-        core.counters().body_runs(Big::ID),
-        big_runs,
-        "big's body does not run for S3"
+        core.counters().sections(),
+        sections,
+        "no section of big starts for S3"
+    );
+    assert_eq!(
+        big.sections(),
+        big_sections,
+        "no section of big starts for S3"
     );
     assert_eq!(
         fresh_i64(
@@ -796,13 +826,13 @@ fn scope_gaining_a_member_compares_one_declaration_per_child_and_touches_nothing
 
 /// PRD 13.1 point 2: G1's second case and point 1's model in one design,
 /// under one edit that changes g, d and bigsrc. The work does not grow
-/// with N, big's body does not run, and every answer is a fresh core's.
+/// with N, no section of big starts, and every answer is a fresh core's.
 #[test]
 fn inheritance_meets_g1_and_the_reader_first_rule_together() {
     let works: Vec<Work> = SIZES
         .iter()
         .map(|parts| {
-            let mut core = with_big().build();
+            let (mut core, big) = core_with_big();
             let (mut inputs, mut paths) = h_and_its_readers(*parts, detailed_big_estimate());
             inputs.extend(arms_inputs(0, 2));
             paths.push(toy::below("R", &["r"]));
@@ -813,17 +843,23 @@ fn inheritance_meets_g1_and_the_reader_first_rule_together() {
             ];
             let s1_inputs = inputs.clone();
             let s1 = core.snapshot(inputs);
-            let (kept, events) = toy::evaluate_to_idle(&mut core, &s1, &refs(&paths));
+            let (kept, events) = toy::evaluate_to_rest(&mut core, &s1, &refs(&paths));
             assert_eq!(told_i64(&events, &kept, &paths)[*parts], 2000, "r is big");
             let before = Work::of(&core, &COUNTED);
-            let big_before = core.counters().body_runs(Big::ID);
+            let sections = core.counters().sections();
+            let big_sections = big.sections();
             let s2 = edited(&s1, changed.clone());
-            let (request, events) = toy::evaluate_to_idle(&mut core, &s2, &refs(&paths));
+            let (request, events) = toy::evaluate_to_rest(&mut core, &s2, &refs(&paths));
             let work = Work::of(&core, &COUNTED).since(&before);
             assert_eq!(
-                core.counters().body_runs(Big::ID),
-                big_before,
-                "big's body does not run for S2"
+                core.counters().sections(),
+                sections,
+                "no section of big starts for S2"
+            );
+            assert_eq!(
+                big.sections(),
+                big_sections,
+                "no section of big starts for S2"
             );
             let told = told_i64(&events, &request, &paths);
             let fresh = fresh_i64(with_big(), with_changed(&s1_inputs, &changed), &paths);

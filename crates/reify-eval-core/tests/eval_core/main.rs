@@ -12,8 +12,10 @@
 //! kernels.rs holds the three resource kernels and the kind that makes a
 //! value on each, which the tests of children and of what an answer read
 //! share; answer_reads.rs holds the tests of what an answer read and what
-//! read it; each other module holds the tests of one subject, with any
-//! kind only one of its tests uses.
+//! read it; tally.rs holds the resource that counts the sections run on
+//! it, which the sectioned kinds of several modules share; each other
+//! module holds the tests of one subject, with any kind only one of its
+//! tests uses.
 
 mod answer_reads;
 mod belonging;
@@ -70,6 +72,7 @@ mod store_validity;
 mod store_validity_wider;
 mod structure;
 mod t_model;
+mod tally;
 mod toy;
 mod trial_truth;
 mod trial_truth_wider;

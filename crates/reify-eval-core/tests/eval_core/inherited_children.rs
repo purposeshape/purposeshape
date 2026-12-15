@@ -10,9 +10,10 @@ use reify_eval_core::{
     Wanted,
 };
 
+use crate::tally::{self, Tallied};
 use crate::toy::{
     self, Call, Calls, Cell, Contented, Members, Scope, Work, after_an_unrelated_edit, edited,
-    fresh_i64, live_i64, told_i64, with_changed,
+    fresh_i64, live_i64, rested_i64, told_i64, with_changed,
 };
 
 /// The space of the child a peak check declares.
@@ -130,7 +131,8 @@ impl Kind for Detailed {
     }
 }
 
-/// Answers the i64 at "load" times 7: an expensive analysis.
+/// Answers the i64 at "load" times 7: an expensive analysis, made in a
+/// section on a tally of its own after the read.
 struct Fea;
 
 impl Kind for Fea {
@@ -139,10 +141,12 @@ impl Kind for Fea {
     const VERSION: u32 = 1;
 
     async fn run(cx: &Cx) -> Produced<i64> {
-        Produced::Deterministic(match cx.read::<i64>(&Ref::binding("load")).await {
-            Outcome::Value(load) => Outcome::of(*load * 7),
-            other => other,
-        })
+        let load = match cx.read::<i64>(&Ref::binding("load")).await {
+            Outcome::Value(load) => *load,
+            other => return Produced::Deterministic(other),
+        };
+        let fea = tally::computed::<Self, _>(cx, move || load * 7).await;
+        Produced::Deterministic(Outcome::of(fea))
     }
 
     fn content(out: &i64) -> Option<Hash128> {
@@ -351,6 +355,13 @@ fn builder() -> Builder {
         .expect("this module's kind ids are its own")
 }
 
+/// A core built by `builder` with fea's tally, and what reads the tally.
+fn core_with_fea() -> (Core, Tallied) {
+    let mut core = builder().build();
+    let fea = tally::add::<Fea>(&mut core);
+    (core, fea)
+}
+
 fn value<T: Send + Sync + 'static>(value: T) -> Answer<T> {
     Answer::Final(Outcome::of(value))
 }
@@ -506,32 +517,40 @@ fn analysis_design(load: i64) -> Vec<(InputKey, Input)> {
 
 /// The catalogue entry (PRD 13.1 point 1 for a declared child): S1 (load
 /// 150) runs r's fea child; S2 (load 50) flips detailed and changes what
-/// fea read. r is re-checked before fea and leaves fea's branch, so fea's
-/// body does not run for S2, and fea's path, passed over, is absent in S2.
+/// fea read. r is re-checked before fea and leaves fea's branch, so no
+/// section of fea starts for S2, and fea's path, passed over, is absent in
+/// S2.
 #[test]
 fn branch_left_by_an_edit_is_not_evaluated_before_its_reader_is_rechecked() {
-    let mut core = builder().build();
+    let (mut core, fea_tally) = core_with_fea();
     let r = toy::member("r");
     let s1 = core.snapshot(analysis_design(150));
-    let (first, answer) = live_i64(&mut core, &s1, &r);
+    let (first, answer) = rested_i64(&mut core, &s1, &r);
     assert_eq!(answer, value(1050), "r is its fea child");
-    let fea_runs = core.counters().body_runs(Fea::ID);
+    let sections = core.counters().sections();
+    let fea_sections = fea_tally.sections();
 
     let s2 = edited(&s1, [toy::named("load", 50_i64)]);
-    let (second, answer) = live_i64(&mut core, &s2, &r);
+    let (second, answer) = rested_i64(&mut core, &s2, &r);
     assert_eq!(answer, value(25), "r is load / 2");
     assert_eq!(
-        core.counters().body_runs(Fea::ID),
-        fea_runs,
-        "fea's body does not run for S2"
+        core.counters().sections(),
+        sections,
+        "no section of fea starts for S2"
+    );
+    assert_eq!(
+        fea_tally.sections(),
+        fea_sections,
+        "no section of fea starts for S2"
     );
     let fresh = fresh_i64(builder(), analysis_design(50), std::slice::from_ref(&r));
     assert_eq!(fresh, [25], "a fresh core's answer");
 
     let fea = r.child(Step::named("fea"));
-    let (later, answer) = live_i64(&mut core, &s2, &fea);
+    let (later, answer) = rested_i64(&mut core, &s2, &fea);
     assert_eq!(answer, absent(), "S2's r declares no fea");
-    assert_eq!(core.counters().body_runs(Fea::ID), fea_runs);
+    assert_eq!(core.counters().sections(), sections);
+    assert_eq!(fea_tally.sections(), fea_sections);
     core.end(first);
     core.end(second);
     core.end(later);
@@ -721,30 +740,36 @@ fn a_call_beside_a_cell(load: i64) -> Vec<(InputKey, Input)> {
 
 /// Once the only request that wanted a call and its child is ended,
 /// nothing kept reads either: the two do not keep each other. An edit of
-/// what the child read then costs its kind no body run, while a request
-/// on another path stays live.
+/// what the child read then starts no section of its kind, while a
+/// request on another path stays live.
 #[test]
 fn a_call_and_its_child_are_not_kept_by_one_another() {
-    let mut core = builder().build();
+    let (mut core, fea_tally) = core_with_fea();
     let call = toy::below("R", &["call"]);
     let child = call.child(toy::call_step(&[1], None));
     let other = toy::below("R", &["other"]);
     let s1 = core.snapshot(a_call_beside_a_cell(10));
-    let (wanting, events) = toy::evaluate_to_idle(&mut core, &s1, &[&call, &child]);
+    let (wanting, events) = toy::evaluate_to_rest(&mut core, &s1, &[&call, &child]);
     assert_eq!(
         toy::value_of::<i64>(toy::answer_at(&events, &wanting, &call)),
         70
     );
-    let (staying, _) = toy::evaluate_to_idle(&mut core, &s1, &[&other]);
+    let (staying, _) = toy::evaluate_to_rest(&mut core, &s1, &[&other]);
     core.end(wanting);
 
-    let fea_runs = core.counters().body_runs(Fea::ID);
+    let sections = core.counters().sections();
+    let fea_sections = fea_tally.sections();
     let s2 = edited(&s1, [toy::named("load", 20_i64)]);
-    let (request, events) = toy::evaluate_to_idle(&mut core, &s2, &[&other]);
+    let (request, events) = toy::evaluate_to_rest(&mut core, &s2, &[&other]);
     assert_eq!(
-        core.counters().body_runs(Fea::ID),
-        fea_runs,
-        "nothing wants the child in S2"
+        core.counters().sections(),
+        sections,
+        "nothing wants the child in S2: no section of fea starts"
+    );
+    assert_eq!(
+        fea_tally.sections(),
+        fea_sections,
+        "nothing wants the child in S2: no section of fea starts"
     );
     let others = std::slice::from_ref(&other);
     assert_eq!(
@@ -769,20 +794,20 @@ fn call_and_child_after_an_unrelated_edit(
     mut inputs: Vec<(InputKey, Input)>,
     wanted: bool,
 ) -> (Work, [Answer<Erased>; 2]) {
-    let mut core = builder().build();
+    let (mut core, _fea) = core_with_fea();
     let call = toy::below("R", &["call"]);
     let child = call.child(toy::call_step(&[1], None));
     let other = toy::below("R", &["other"]);
     inputs.push(toy::named("unrelated", 1_i64));
     let s0 = core.snapshot(with_changed(&inputs, &[toy::named("unrelated", 0_i64)]));
-    let (filing, _) = toy::evaluate_to_idle(&mut core, &s0, &[&call, &child]);
+    let (filing, _) = toy::evaluate_to_rest(&mut core, &s0, &[&call, &child]);
     core.end(filing);
 
     let s1 = core.snapshot(inputs);
-    let (staying, _) = toy::evaluate_to_idle(&mut core, &s1, &[&other]);
+    let (staying, _) = toy::evaluate_to_rest(&mut core, &s1, &[&other]);
     if wanted {
         let before = Work::of(&core, &CALL_BESIDE_A_CELL);
-        let (wanting, _) = toy::evaluate_to_idle(&mut core, &s1, &[&call, &child]);
+        let (wanting, _) = toy::evaluate_to_rest(&mut core, &s1, &[&call, &child]);
         let work = Work::of(&core, &CALL_BESIDE_A_CELL).since(&before);
         assert_eq!(work.runs(), 0, "S1 finds what S0 filed: {work:?}");
         core.end(wanting);
@@ -790,7 +815,7 @@ fn call_and_child_after_an_unrelated_edit(
 
     let s2 = edited(&s1, [toy::named("unrelated", 2_i64)]);
     let before = Work::of(&core, &CALL_BESIDE_A_CELL);
-    let (request, events) = toy::evaluate_to_idle(&mut core, &s2, &[&call, &child]);
+    let (request, events) = toy::evaluate_to_rest(&mut core, &s2, &[&call, &child]);
     let work = Work::of(&core, &CALL_BESIDE_A_CELL).since(&before);
     let told = [&call, &child].map(|path| toy::answer_at(&events, &request, path));
     core.end(request);

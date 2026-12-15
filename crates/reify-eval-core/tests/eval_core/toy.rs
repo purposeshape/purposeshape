@@ -1584,6 +1584,18 @@ pub fn evaluate_to_idle(
     evaluate_within(core, snapshot, paths, Budget::unlimited())
 }
 
+/// A fresh request for `paths` on `snapshot`, run until no section is
+/// running (`Core::run`), and the events given meanwhile.
+pub fn evaluate_to_rest(
+    core: &mut Core,
+    snapshot: &Snapshot,
+    paths: &[&Path],
+) -> (Request, Vec<Event>) {
+    let request = core.evaluate(snapshot, demand(paths.iter().copied()), Budget::unlimited());
+    core.run();
+    (request, core.take_events())
+}
+
 /// A fresh request for `paths` on `snapshot` under `budget`, run to idle,
 /// and the events of that turn.
 pub fn evaluate_within(
@@ -1625,6 +1637,14 @@ pub fn live_i64(core: &mut Core, snapshot: &Snapshot, at: &Path) -> (Request, An
     let request = core.evaluate(snapshot, demand([at]), Budget::unlimited());
     assert_eq!(core.turn(), Turn::Idle);
     let answer = the_answer(&core.take_events(), &request, at);
+    (request, answer.downcast())
+}
+
+/// A request for `at` alone on `snapshot`, run to rest (`Core::run`) and
+/// left live for the caller to end, with the i64 answer it was told.
+pub fn rested_i64(core: &mut Core, snapshot: &Snapshot, at: &Path) -> (Request, Answer<i64>) {
+    let (request, events) = evaluate_to_rest(core, snapshot, &[at]);
+    let answer = the_answer(&events, &request, at);
     (request, answer.downcast())
 }
 
