@@ -9,6 +9,7 @@ mod cli_check_cfg;
 mod cli_check_cfg_example;
 mod cli_check_connect_direction;
 mod cli_check_connect_undeclared_member;
+mod cli_check_decl_passes_geometry_alias;
 mod cli_check_driver_parity;
 mod cli_check_import_units;
 mod cli_check_joint_dof_gates;

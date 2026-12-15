@@ -9,8 +9,8 @@ use crate::annotations::{
     extract_solver_hints, lower_annotations, validate_annotations, validate_solver_hint_collections,
 };
 use crate::expr::{compile_expr, compile_expr_guarded, extract_auto_free};
-use crate::geometry::{is_geometry_let, is_selector_expr};
 use crate::ice::{UnresolvedKind, emit_ice_unresolved};
+use crate::let_kind::{LetKind, MemberKinds, ResolvedParamTypes};
 use crate::member_cell_decls::{
     build_auto_let_value_cell_decl, build_param_value_cell_decl, fixup_option_none_for_let,
     fixup_option_none_for_param, priv_flag_to_visibility, resolve_auto_let_cell_type,
@@ -83,74 +83,92 @@ pub(crate) fn collect_body_refs_inner(expr: &CompiledExpr, refs: &mut Vec<ValueC
     }
 }
 
-/// Register names from guarded group members in the compilation scope (pass 1).
-/// Recursively handles nested guarded groups.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn register_guarded_names<'a>(
-    members: &'a [reify_ast::MemberDecl],
-    scope: &mut CompilationScope,
-    functions: &[CompiledFunction],
-    diagnostics: &mut Vec<Diagnostic>,
+/// The type of a `param` inside a guarded group.
+///
+/// Narrower than a top-level param's resolution: builtin / alias / structure /
+/// trait names only. An unresolvable annotation is reported once and falls
+/// back to dimensionless.
+pub(crate) fn resolve_guarded_param_type(
+    param: &reify_ast::ParamDecl,
     type_param_names: &HashSet<String>,
     alias_registry: &TypeAliasRegistry,
     structure_names: &HashSet<String>,
     trait_names: &HashSet<String>,
-    known_geometry_lets: &mut HashSet<&'a str>,
-    known_selector_lets: &mut HashSet<&'a str>,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> Type {
+    let Some(type_expr) = &param.type_expr else {
+        return Type::dimensionless_scalar();
+    };
+    resolve_type_expr_with_aliases(
+        type_expr,
+        type_param_names,
+        alias_registry,
+        diagnostics,
+        structure_names,
+        trait_names,
+    )
+    .unwrap_or_else(|| {
+        diagnostics.push(
+            Diagnostic::error(format!("unresolved type: {}", type_expr))
+                .with_code(DiagnosticCode::UnresolvedType)
+                .with_label(DiagnosticLabel::new(type_expr.span, "unknown type name")),
+        );
+        Type::dimensionless_scalar()
+    })
+}
+
+/// Register names from guarded group members in the compilation scope (pass 1).
+/// Recursively handles nested guarded groups.
+///
+/// A name registered in a `where` branch stays visible while the `else` branch
+/// is registered, as `scope` is shared across both.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn register_guarded_names(
+    members: &[reify_ast::MemberDecl],
+    scope: &mut CompilationScope,
+    param_types: &ResolvedParamTypes<'_>,
+    kinds: &MemberKinds<'_>,
+    type_param_names: &HashSet<String>,
+    alias_registry: &TypeAliasRegistry,
+    structure_names: &HashSet<String>,
+    trait_names: &HashSet<String>,
+    diagnostics: &mut Vec<Diagnostic>,
 ) {
     for member in members {
         match member {
             reify_ast::MemberDecl::Param(param) => {
-                let ty = if let Some(type_expr) = &param.type_expr {
-                    resolve_type_expr_with_aliases(
-                        type_expr,
-                        type_param_names,
-                        alias_registry,
+                // Resolved before pass 1 by entity.rs's `resolve_param_types`,
+                // through `resolve_guarded_param_type`, so a miss is a
+                // compiler bug: reported loudly, poisoned to Error.
+                let ty = param_types.get(member).cloned().unwrap_or_else(|| {
+                    emit_ice_unresolved(
+                        UnresolvedKind::GuardedMember,
+                        &param.name,
+                        param.span,
                         diagnostics,
-                        structure_names,
-                        trait_names,
                     )
-                    .unwrap_or_else(|| {
-                        diagnostics.push(
-                            Diagnostic::error(format!("unresolved type: {}", type_expr))
-                                .with_code(DiagnosticCode::UnresolvedType)
-                                .with_label(DiagnosticLabel::new(
-                                    type_expr.span,
-                                    "unknown type name",
-                                )),
-                        );
-                        Type::dimensionless_scalar()
-                    })
-                } else {
-                    Type::dimensionless_scalar()
-                };
-                // Solid-typed params with a geometry-call default are treated
-                // symmetrically to geometry lets (mirrors entity.rs pre-pass).
-                // (is_solid_geometry_param inlined here — retired in GHR-γ, task 3605)
-                if ty == Type::Geometry
-                    && param
-                        .default
-                        .as_ref()
-                        .map(|e| {
-                            is_geometry_let(e, functions, known_geometry_lets, known_selector_lets)
-                        })
-                        .unwrap_or(false)
-                {
-                    scope.has_geometry = true;
-                    known_geometry_lets.insert(param.name.as_str());
+                });
+                // A Solid-typed param with a geometry default is a geometry
+                // source, as at the top level.
+                match kinds.kind(member) {
+                    LetKind::Geometry => scope.has_geometry = true,
+                    LetKind::Selector
+                    | LetKind::GeometryList(_)
+                    | LetKind::RejectedGeometryList(_)
+                    | LetKind::CrossSubGeometryAlias
+                    | LetKind::Value => {}
                 }
                 scope.register(&param.name, ty);
             }
-            reify_ast::MemberDecl::Let(let_decl) => {
-                if is_geometry_let(
-                    &let_decl.value,
-                    functions,
-                    known_geometry_lets,
-                    known_selector_lets,
-                ) {
-                    scope.register(&let_decl.name, Type::Geometry);
-                    known_geometry_lets.insert(let_decl.name.as_str());
-                } else {
+            reify_ast::MemberDecl::Let(let_decl) => match kinds.kind(member) {
+                // A guarded geometry let does not mark the scope as having
+                // geometry: it emits no realization.
+                LetKind::Geometry => scope.register(&let_decl.name, Type::Geometry),
+                LetKind::Selector
+                | LetKind::GeometryList(_)
+                | LetKind::RejectedGeometryList(_)
+                | LetKind::CrossSubGeometryAlias
+                | LetKind::Value => {
                     // An auto let's declared annotation is its only type, so register it
                     // now; the member pass owns the diagnostics, hence the throwaway sink.
                     let declared_auto_type = extract_auto_free(&let_decl.value).and_then(|_| {
@@ -170,45 +188,30 @@ pub(crate) fn register_guarded_names<'a>(
                         &let_decl.name,
                         declared_auto_type.unwrap_or_else(Type::dimensionless_scalar),
                     );
-                    // Track selector lets so subsequent all-ident compositions
-                    // are correctly classified. Mirrors entity.rs pre-pass. (task 4527)
-                    if is_selector_expr(&let_decl.value, functions, known_selector_lets) {
-                        known_selector_lets.insert(let_decl.name.as_str());
-                    }
                 }
-            }
+            },
             reify_ast::MemberDecl::GuardedGroup(g) => {
-                // `known_geometry_lets` is intentionally shared across both branches,
-                // consistent with how `scope` is shared: names registered in the
-                // if-branch are visible when processing the else-branch. As a result,
-                // an Ident alias in the else-branch may be classified as a geometry let
-                // if the aliased name appeared in the if-branch. Fixing this would
-                // require snapshotting both `scope` and `known_geometry_lets` atomically
-                // for each branch — a larger change that is deferred until needed.
-                // The same sharing applies to `known_selector_lets`. (task 4527)
                 register_guarded_names(
                     &g.members,
                     scope,
-                    functions,
-                    diagnostics,
+                    param_types,
+                    kinds,
                     type_param_names,
                     alias_registry,
                     structure_names,
                     trait_names,
-                    known_geometry_lets,
-                    known_selector_lets,
+                    diagnostics,
                 );
                 register_guarded_names(
                     &g.else_members,
                     scope,
-                    functions,
-                    diagnostics,
+                    param_types,
+                    kinds,
                     type_param_names,
                     alias_registry,
                     structure_names,
                     trait_names,
-                    known_geometry_lets,
-                    known_selector_lets,
+                    diagnostics,
                 );
             }
             _ => {}
@@ -266,8 +269,7 @@ pub(crate) fn compile_block_guard(
     alias_registry: &TypeAliasRegistry,
     structure_names: &HashSet<String>,
     trait_names: &HashSet<String>,
-    known_geometry_lets: &HashSet<&str>,
-    known_selector_lets: &HashSet<&str>,
+    kinds: &MemberKinds<'_>,
 ) {
     let inner_condition = compile_expr(&g.condition, scope, enum_defs, functions, diagnostics);
 
@@ -310,8 +312,7 @@ pub(crate) fn compile_block_guard(
         alias_registry,
         structure_names,
         trait_names,
-        known_geometry_lets,
-        known_selector_lets,
+        kinds,
     );
 
     let mut else_members = Vec::new();
@@ -340,8 +341,7 @@ pub(crate) fn compile_block_guard(
             alias_registry,
             structure_names,
             trait_names,
-            known_geometry_lets,
-            known_selector_lets,
+            kinds,
         );
     }
 
@@ -403,8 +403,7 @@ pub(crate) fn compile_guarded_members(
     alias_registry: &TypeAliasRegistry,
     structure_names: &HashSet<String>,
     trait_names: &HashSet<String>,
-    known_geometry_lets: &HashSet<&str>,
-    known_selector_lets: &HashSet<&str>,
+    kinds: &MemberKinds<'_>,
 ) {
     let guard_ctx = Some(enclosing.guard);
     for member in ast_members {
@@ -486,8 +485,15 @@ pub(crate) fn compile_guarded_members(
                 members.push(decl);
             }
             reify_ast::MemberDecl::Let(let_decl) => {
-                if is_geometry_let(&let_decl.value, functions, known_geometry_lets, known_selector_lets) {
-                    continue;
+                // A guarded geometry let lowers to no value cell (it has no
+                // backing realization to mint against).
+                match kinds.kind(member) {
+                    LetKind::Geometry => continue,
+                    LetKind::Selector
+                    | LetKind::GeometryList(_)
+                    | LetKind::RejectedGeometryList(_)
+                    | LetKind::CrossSubGeometryAlias
+                    | LetKind::Value => {}
                 }
 
                 // An `auto` let is a solver cell typed by its annotation, as in the
@@ -620,8 +626,7 @@ pub(crate) fn compile_guarded_members(
                     alias_registry,
                     structure_names,
                     trait_names,
-                    known_geometry_lets,
-                    known_selector_lets,
+                    kinds,
                 );
             }
             reify_ast::MemberDecl::Sub(s) => {

@@ -24,15 +24,16 @@ from rust_construct_ratchet_fixtures import (  # noqa: E402
     TempRoot, cfg_test_module, rust_fn, write_file)
 
 ROWS = (
-    # D12 R1: re-runs of the three let-kind predicates.
+    # D12 R1: re-runs of the let-kind predicates outside let_kind.rs.
     rcr.Row(row_id="R1",
             construct=re.compile(
-                r"(?<!fn )\b(?:is_geometry_let|classify_geometry_list_let|is_selector_expr)\("),
+                r"(?<!fn )\b(?:is_geometry_let|classify_geometry_list_let|is_selector_expr"
+                r"|is_bare_cross_sub_geometry_alias|geometry_list_rejection)\("),
             view=rcr.View.CODE,
             paths=("crates/reify-compiler/src/entity.rs",
                    "crates/reify-compiler/src/guards.rs",
                    "crates/reify-compiler/src/geometry_query_hoist.rs"),
-            baseline=13, target=1, lowered_by="β #8731"),
+            baseline=1, target=1, lowered_by="β #8731"),
     # D12 R2: "__connector_ string literals in production code.
     rcr.Row(row_id="R2",
             construct=re.compile('"__connector_'),
@@ -189,7 +190,9 @@ NOT_COUNTED = {
 }
 
 COUNTED = {
-    "R1": (2, Case(rust_fn("    is_selector_expr(a); classify_geometry_list_let(b);"))),
+    "R1": (4, Case(rust_fn(
+        "    is_selector_expr(a); classify_geometry_list_let(b);",
+        "    is_bare_cross_sub_geometry_alias(c, scope); geometry_list_rejection(d);"))),
     "R2": (2, Case(rust_fn('    /* c */ name.starts_with("__connector_") || f("__connector_");'))),
     "R3": (1, Case(rust_fn("    if args.len()==3 {}"))),
     "R4": (6, Case(rust_fn(
