@@ -56,11 +56,15 @@ impl MultiBody for ServingKernel {
 
 impl GeometryKernel for ServingKernel {
     fn execute(&mut self, _op: &GeometryOp) -> Result<GeometryHandle, GeometryError> {
-        Err(GeometryError::OperationFailed("ServingKernel does not execute".into()))
+        Err(GeometryError::OperationFailed(
+            "ServingKernel does not execute".into(),
+        ))
     }
 
     fn query(&self, _query: &GeometryQuery) -> Result<Value, QueryError> {
-        Err(QueryError::QueryFailed("ServingKernel does not query".into()))
+        Err(QueryError::QueryFailed(
+            "ServingKernel does not query".into(),
+        ))
     }
 
     fn export(
@@ -73,7 +77,9 @@ impl GeometryKernel for ServingKernel {
     }
 
     fn tessellate(&self, _handle: GeometryHandleId, _tolerance: f64) -> Result<Mesh, TessError> {
-        Err(TessError::TessellationFailed("ServingKernel does not tessellate".into()))
+        Err(TessError::TessellationFailed(
+            "ServingKernel does not tessellate".into(),
+        ))
     }
 
     fn reset(&mut self) {}
@@ -106,11 +112,15 @@ struct NoCapabilityKernel;
 
 impl GeometryKernel for NoCapabilityKernel {
     fn execute(&mut self, _op: &GeometryOp) -> Result<GeometryHandle, GeometryError> {
-        Err(GeometryError::OperationFailed("NoCapabilityKernel does not execute".into()))
+        Err(GeometryError::OperationFailed(
+            "NoCapabilityKernel does not execute".into(),
+        ))
     }
 
     fn query(&self, _query: &GeometryQuery) -> Result<Value, QueryError> {
-        Err(QueryError::QueryFailed("NoCapabilityKernel does not query".into()))
+        Err(QueryError::QueryFailed(
+            "NoCapabilityKernel does not query".into(),
+        ))
     }
 
     fn export(
@@ -123,7 +133,9 @@ impl GeometryKernel for NoCapabilityKernel {
     }
 
     fn tessellate(&self, _handle: GeometryHandleId, _tolerance: f64) -> Result<Mesh, TessError> {
-        Err(TessError::TessellationFailed("NoCapabilityKernel does not tessellate".into()))
+        Err(TessError::TessellationFailed(
+            "NoCapabilityKernel does not tessellate".into(),
+        ))
     }
 
     fn reset(&mut self) {}
@@ -226,11 +238,9 @@ fn multi_body_calls_route_to_the_served_multi_body() {
         kernel_calls::execute_split(&mut kernel, &split_op(target)).unwrap(),
         vec![target, GeometryHandleId(40)]
     );
-    let compound = kernel_calls::make_compound(
-        &mut kernel,
-        &[GeometryHandleId(1), GeometryHandleId(2)],
-    )
-    .unwrap();
+    let compound =
+        kernel_calls::make_compound(&mut kernel, &[GeometryHandleId(1), GeometryHandleId(2)])
+            .unwrap();
     assert_eq!(compound.id, GeometryHandleId(102));
     assert_eq!(compound.repr, Some(BRepKind::Compound));
 
