@@ -14,13 +14,12 @@ use crate::declared_children::{ChildDeclarations, DeclaredChildren, RunDeclarers
 use crate::dependence::Dependence;
 use crate::erased_kind::{Body, ErasedKind};
 use crate::index::{Declared, Index, LastAnswer, LastResult, NodeKey, Place, Reads, StateId};
-use crate::job::Product;
+use crate::job::{Note, Product};
 use crate::key::{Chain, Key};
 use crate::mailbox::{Mailbox, Posted, Reply};
 use crate::outcome::Erased;
 use crate::previous::KeptState;
 use crate::produced::Produced;
-use crate::progress::Note;
 use crate::record::Answers;
 use crate::rerun::Transcript;
 use crate::rested_on::{Read, Recording};

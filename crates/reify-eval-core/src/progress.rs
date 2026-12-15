@@ -10,19 +10,16 @@
 //! node waiting on it, directly or through other waits; a joined lookup's
 //! wait on its run is not such a wait."
 
-use std::any::Any;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use crate::event::{Event, RequestId};
 use crate::in_progress::InProgress;
 use crate::index::NodeKey;
+use crate::job::Note;
 use crate::path_table::PathTable;
 use crate::requests::Requests;
 use crate::waits::Waits;
-
-/// A note of progress, as the host is given it.
-pub(crate) type Note = Arc<dyn Any + Send + Sync>;
 
 /// The nodes a partial or a note of the run at `run` is told for: its own
 /// node and each lookup joined to it now (`InProgress::joiners`), each

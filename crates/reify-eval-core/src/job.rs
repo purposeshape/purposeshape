@@ -11,6 +11,10 @@ use crate::outcome::Erased;
 /// What a section returned, erased on its way back to the body.
 pub(crate) type Product = Box<dyn Any + Send>;
 
+/// A note of progress a body or its section sent, as the host is given it
+/// (contract 9, 2.4).
+pub(crate) type Note = Arc<dyn Any + Send + Sync>;
+
 pub(crate) type SectionRun = Box<dyn FnOnce(&mut dyn Any) -> Product + Send>;
 
 pub(crate) type ReleaseRun = Box<dyn FnOnce(&mut dyn Any) + Send>;
@@ -27,7 +31,7 @@ pub(crate) enum Job {
 pub(crate) enum Report {
     Progress {
         serial: u64,
-        note: Arc<dyn Any + Send + Sync>,
+        note: Note,
     },
     /// A partial result the section published (contract 9).
     Partial {

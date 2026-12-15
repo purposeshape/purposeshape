@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll};
 
-use crate::job::Product;
+use crate::job::{Note, Product};
 use crate::outcome::{Erased, Outcome};
 use crate::previous::{Given, KeptState};
 use crate::reference::Ref;
@@ -107,7 +107,7 @@ pub(crate) struct Mailbox {
     changed: Mutex<BTreeMap<Asked, bool>>,
     /// The notes of progress the body made since the core last took them,
     /// in order: notes, which ask nothing of the core.
-    progress: Mutex<Vec<Arc<dyn Any + Send + Sync>>>,
+    progress: Mutex<Vec<Note>>,
     /// The partial result the body last published since the core last
     /// took one: a note, a later one replacing an earlier one.
     partial: Mutex<Option<Arc<Erased>>>,
@@ -201,13 +201,13 @@ impl Mailbox {
     }
 
     /// Notes `note` as the body's next note of progress.
-    pub fn note_progress(&self, note: Arc<dyn Any + Send + Sync>) {
+    pub fn note_progress(&self, note: Note) {
         lock(&self.progress).push(note);
     }
 
     /// The notes of progress the body made since this was last asked, in
     /// order.
-    pub fn take_progress(&self) -> Vec<Arc<dyn Any + Send + Sync>> {
+    pub fn take_progress(&self) -> Vec<Note> {
         mem::take(&mut *lock(&self.progress))
     }
 
