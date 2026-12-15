@@ -7,7 +7,7 @@ use std::fmt;
 use reify_core::{DefinitionName, InstancePath};
 use serde::Deserialize;
 
-use crate::expectation::{Expectation, Requirement, RowGate};
+use crate::expectation::{Expectation, Form, Requirement, RowGate};
 use crate::expected_value::ExpectedValue;
 use crate::needs::Need;
 use crate::row_placement;
@@ -214,6 +214,7 @@ impl EntryRecord {
                     .to_string(),
             );
         }
+        self.check_not_parsed_row()?;
         self.check_solve_plan_rows()?;
         for row in &self.expect {
             if let Some(edit) = row.after_edit
@@ -224,6 +225,40 @@ impl EntryRecord {
                     self.edits.len()
                 ));
             }
+        }
+        Ok(())
+    }
+
+    /// A `not_parsed` row is its entry's only row, about the entry file as
+    /// written: a file that does not parse answers nothing else, so the
+    /// compile step compares that row alone, and any row beside it would
+    /// load and never be compared.
+    fn check_not_parsed_row(&self) -> Result<(), String> {
+        let Some(at) = self
+            .expect
+            .iter()
+            .position(|row| matches!(row.form, Form::NotParsed(_)))
+        else {
+            return Ok(());
+        };
+        if let Some((_, other)) = self
+            .expect
+            .iter()
+            .enumerate()
+            .find(|(other_at, _)| *other_at != at)
+        {
+            return Err(format!(
+                "a `not_parsed` row is its entry's only row: an entry file that does not parse \
+                 answers nothing else, and the compile step compares that row alone; this entry \
+                 has a `{}` row beside it",
+                other.key
+            ));
+        }
+        if let Some(edit) = self.expect[at].after_edit {
+            return Err(format!(
+                "a `not_parsed` row is about the entry file as written, which the compile step \
+                 reads; it takes no `after_edit`, got `after_edit = {edit}`"
+            ));
         }
         Ok(())
     }

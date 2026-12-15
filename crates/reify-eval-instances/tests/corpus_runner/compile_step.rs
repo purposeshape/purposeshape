@@ -4,7 +4,9 @@
 //! leaves is compiled and compared with the rows after that edit alike.
 //!
 //! An entry with a `not_parsed` row is met exactly when the second output
-//! refuses its entry file as not parsed. A `compile_warning` row, and a
+//! refuses its entry file as not parsed; the loader makes that row the
+//! entry's only row (entry.rs), so no other row goes uncompared. A
+//! `compile_warning` row, and a
 //! `compile = "no-warning"` row, is reported as not compared yet by the
 //! leaf that raises the warning (docs/prds/solve-on-the-core.md section
 //! 12.1 rule 9: a mismatch, never a skip), which writes the comparison; a

@@ -1071,6 +1071,60 @@ fn a_not_parsed_row_takes_no_path_and_needs_no_word() {
     );
 }
 
+/// An entry file that must not parse answers nothing else, so the compile
+/// step compares a `not_parsed` row alone: any other row beside it would
+/// load and never be compared.
+#[test]
+fn a_not_parsed_row_is_its_entrys_only_row() {
+    let not_parsed = "\n[[expect]]\nnot_parsed = \"does not parse: the second output refuses it \
+                      (NotParsed)\"\n";
+    for (case, other, key) in [
+        (
+            "beside acceptance",
+            "\n[[expect]]\ncompile = \"ok\"\n",
+            "`compile`",
+        ),
+        (
+            "beside a compile error",
+            "\n[[expect]]\ncompile_error = \"an error\"\ncode = \"UnknownSubStructure\"\n",
+            "`compile_error`",
+        ),
+        (
+            "beside a verdict",
+            "\n[[expect]]\npath = \"Asm/constraint[0]\"\nverdict = \"satisfied\"\n",
+            "`verdict`",
+        ),
+        (
+            "beside a second `not_parsed` row",
+            not_parsed,
+            "`not_parsed`",
+        ),
+    ] {
+        for rows in [
+            format!("{not_parsed}{other}"),
+            format!("{other}{not_parsed}"),
+        ] {
+            let text = solve_entry(r#""instance", "constraint", "compile-error""#, "", &rows);
+            refused_naming(
+                &format!("a `not_parsed` row {case}"),
+                &text,
+                &["`not_parsed`", key, "only row"],
+            );
+        }
+    }
+
+    let after_an_edit = solve_entry(
+        r#""instance""#,
+        "[[edits]]\ndefinition = \"A\"\nreplace = \"1mm\"\nby = \"2mm\"\n",
+        &format!("{not_parsed}after_edit = 1\n"),
+    );
+    refused_naming(
+        "a `not_parsed` row after an edit",
+        &after_an_edit,
+        &["`not_parsed`", "`after_edit`", "as written"],
+    );
+}
+
 #[test]
 fn a_bare_not_built_yet_loads_with_no_word_of_the_solve_plan() {
     let text = solve_entry(

@@ -31,6 +31,8 @@ pub struct Expectation {
     pub path: Option<InstancePath>,
     pub after_edit: Option<u32>,
     pub form: Form,
+    /// The key the row's form is written with, for a refusal to name.
+    pub key: String,
     /// `run = "searches"`: compared only in the run with the searches.
     pub run: Option<RowRun>,
     /// Compared in the run with the searches only once, or only until, a
@@ -750,6 +752,7 @@ impl TryFrom<RawExpectation> for Expectation {
             path: raw.path,
             after_edit: raw.after_edit,
             form,
+            key: key.to_string(),
             run: raw.run,
             gate,
             settings: raw.settings,
