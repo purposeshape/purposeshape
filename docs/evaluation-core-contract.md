@@ -82,7 +82,7 @@ trait Kind {
     type Out;                          // this kind's result type
 
     const ID: KindId;                  // both enter every key of this kind
-    const VERSION: u32;                // bumped when the body's meaning changes
+    const VERSION: u32;                // raised when the kind's meaning changes (O12)
 
     // The body: a task. It waits wherever it reads.
     // It returns its outcome and says whether that outcome is deterministic (5.6),
@@ -103,7 +103,7 @@ trait Kind {
 
 A kind that computes a plain value from an expression supplies `run` and `content`. Every kind supplies `size`: an estimate in bytes of what a result's value holds, on the heap and inside a resource such as a kernel. The core cannot measure what a kernel holds, so the kind estimates it. `size` has no default: a kind that does not supply it does not compile. *(The three sentences before this marker are ruled (Leo, 2026-12-14, esc-10573-3), wording #10573's: question 7 of section 15 of `docs/prds/evaluation-core.md`, the unit of a request's memory budget for the store (Part C). The amendment log gives the tests that pin them.)*
 
-**Obligations on a body.** These are the whole of what makes a kind safe to add.
+**Obligations on a kind.** They bind whoever writes one. "It" below is the kind's body, unless an obligation names another part. For its answers, the core may assume of a kind what this section requires, here or in a rule it names, and nothing else: where every kind keeps that and an answer is wrong (G0, section 11), the fault is not a kind's. What a kind's results mean is not here: that is the language's or the solve design's, wherever in this contract it is written.
 
 - **O1. It learns only through `cx`.** No global, no thread-local, no clock, no file, no environment variable, no engine-level table, and nothing about its own declaration except through reads.
 - **O2. It repeats itself.** It makes one request at a time. Run again from the start and given the same answers, it makes the same requests in the same order. What it was given from last time (5.7) may change what it asks through a view, never its other requests. The core may drop a body in mid-run and run it again. A body that makes a second request before the first is answered ends with a failure. Whether it asks what was there last time (`previous`, or "what changed", 5.7) is likewise a function of what it has read, so that run again and given the same answers it asks, or does not ask, again: whether a view-opener whose trials took its result is deterministic rests on it (5.6). *(The sentence before this marker is ruled (Leo, 2026-12-14, esc-10573-3), wording #10573's (Part C).)*
