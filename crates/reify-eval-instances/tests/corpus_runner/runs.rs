@@ -168,7 +168,7 @@ mod tests {
     use crate::bookkeeping::{Built, waiting_counts};
     use crate::corpus_tree;
     use crate::entry::EntryRecord;
-    use crate::needs::Owner;
+    use crate::needs::{Need, Owner};
 
     fn built(words: &[&str]) -> Built {
         let mut words = words.to_vec();
@@ -254,6 +254,39 @@ values = ["40mm", "48mm"]
             [Owner(11857)],
             "an entry whose rows wait on `nested-point` is counted under its owner"
         );
+    }
+
+    #[test]
+    fn the_search_run_does_not_wait_for_rooms_search() {
+        let needs = [
+            "instance",
+            "unknown",
+            "reference",
+            "default-search",
+            "rooms-search",
+            "nested-point",
+        ];
+        let entry = record(&needs, CANDIDATES, ONE_ROW);
+        let mut built_words = needs[..4].to_vec();
+        built_words.push("nested-point");
+        let runs = states(&entry, &built(&built_words), false);
+        assert_eq!(ready(&runs), [Run::Reference, Run::Searches]);
+        assert_eq!(
+            runs.to_string(),
+            "reference ready; searches ready, its rows gated on #12086 (rooms-search)"
+        );
+        assert_eq!(
+            runs.waiting_owners().into_iter().collect::<Vec<_>>(),
+            [Owner(12086)],
+            "an entry whose rows wait on `rooms-search` is counted under its owner"
+        );
+        let searches = runs
+            .ready_runs()
+            .into_iter()
+            .find(|ready| ready.run == Run::Searches)
+            .expect("the run with the searches is ready");
+        assert!(searches.built_gates.contains(Need::NestedPoint));
+        assert!(!searches.built_gates.contains(Need::RoomsSearch));
     }
 
     #[test]

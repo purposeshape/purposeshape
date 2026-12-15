@@ -143,7 +143,7 @@ mod tests {
     use reify_core::{DefinitionName, PathName};
     use serde::Deserialize;
 
-    use super::{Comparison, ReadyRun, Run, compared_in, comparison};
+    use super::{BuiltGates, Comparison, ReadyRun, Run, compared_in, comparison};
     use crate::expectation::{Expectation, Form};
     use crate::needs::Need;
 
@@ -270,6 +270,82 @@ nested_point = "built"
                 kept(&rows, searches, &HashSet::new()),
                 [0, 1],
                 "with no candidates listed, the run with the searches is the entry's one run"
+            );
+        }
+    }
+
+    /// Rows about `Asm`, gated on `rooms-search` and on `nested-point`.
+    const ROOMS_ROWS: &str = r#"
+[[expect]]
+path = "Asm.x"
+value = "1 mm"
+
+[[expect]]
+path = "Asm.a.len"
+failure = { code = "not-built-yet", task = 12086 }
+rooms_search = "unbuilt"
+
+[[expect]]
+path = "Asm.a.len"
+decision = { word = "decided", value = "48 mm" }
+rooms_search = "built"
+
+[[expect]]
+path = "Asm.b.len"
+decision = { word = "none-found" }
+nested_point = "unbuilt"
+"#;
+
+    /// A ready run `run` under the row-gating words `built`.
+    fn under(run: Run, built: &[Need]) -> ReadyRun {
+        ReadyRun {
+            run,
+            built_gates: BuiltGates::of(built.iter().copied()),
+        }
+    }
+
+    #[test]
+    fn the_searches_compare_a_rooms_search_row_by_whether_its_word_is_built() {
+        let rows = rows(ROOMS_ROWS);
+        let listed = asm_listed();
+        assert_eq!(
+            kept(&rows, under(Run::Searches, &[]), &listed),
+            [0, 1, 3],
+            "until `rooms-search` is built, its \"unbuilt\" row is compared"
+        );
+        assert_eq!(
+            kept(&rows, under(Run::Searches, &[Need::RoomsSearch]), &listed),
+            [0, 2, 3],
+            "once `rooms-search` is built, its \"built\" row is compared, and the \
+             `nested_point` row is compared as before"
+        );
+        assert_eq!(
+            kept(&rows, under(Run::Searches, &[Need::NestedPoint]), &listed),
+            [0, 1],
+            "`nested-point` built leaves the `rooms_search` rows as they were"
+        );
+        assert_eq!(
+            kept(
+                &rows,
+                under(Run::Searches, &[Need::NestedPoint, Need::RoomsSearch]),
+                &listed
+            ),
+            [0, 2]
+        );
+    }
+
+    #[test]
+    fn the_reference_leaves_out_an_unbuilt_rooms_search_row() {
+        let rows = rows(ROOMS_ROWS);
+        for built in [
+            &[][..],
+            &[Need::RoomsSearch],
+            &[Need::NestedPoint, Need::RoomsSearch],
+        ] {
+            assert_eq!(
+                kept(&rows, under(Run::Reference, built), &asm_listed()),
+                [0, 2],
+                "under {built:?}"
             );
         }
     }

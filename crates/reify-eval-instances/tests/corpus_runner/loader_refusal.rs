@@ -124,7 +124,7 @@ fn a_compile_error_row_carries_a_real_code() {
 
 /// The words an entry of the solve plan needs for every form below to
 /// load.
-const EVERY_SOLVE_WORD: &str = r#""instance", "constraint", "unknown", "counts", "gap-origins", "groups", "measure", "reference", "objective", "solve-report", "settings", "real-search", "cost-forms", "nested-point", "result-in-solve""#;
+const EVERY_SOLVE_WORD: &str = r#""instance", "constraint", "unknown", "counts", "gap-origins", "groups", "measure", "reference", "objective", "solve-report", "settings", "real-search", "rooms-search", "cost-forms", "nested-point", "result-in-solve""#;
 
 /// An entry of the solve plan needing `needs`, with `head` after its prose
 /// keys and `rows` as its rows.
@@ -178,6 +178,16 @@ nested_point = "unbuilt"
 [[expect]]
 path = "Asm.n"
 decision = { word = "decided", one_of = ["1", "2", "3", "4"], terms = "default" }
+
+[[expect]]
+path = "Asm.p"
+failure = { code = "not-built-yet", task = 12086, kind = "several tied real unknowns" }
+rooms_search = "unbuilt"
+
+[[expect]]
+path = "Asm.p"
+decision = { word = "decided", value = "4 mm" }
+rooms_search = "built"
 
 [[expect]]
 path = "Rig.gap"
@@ -505,6 +515,50 @@ fn a_nested_point_gate_needs_its_word_and_a_none_found_for_unbuilt() {
         "`nested_point = \"unbuilt\"` on a decided row",
         &unbuilt_on_a_value,
         &["`nested_point = \"unbuilt\"`", "none-found"],
+    );
+}
+
+#[test]
+fn a_rooms_search_gate_needs_its_word_and_a_not_built_yet_for_unbuilt() {
+    let without_word = solve_entry(
+        r#""instance", "constraint", "real-search""#,
+        "",
+        &single_row("verdict = \"satisfied\"\nrooms_search = \"built\""),
+    );
+    refused_naming(
+        "`rooms_search` with no `rooms-search` need",
+        &without_word,
+        &["`rooms-search`"],
+    );
+
+    let unbuilt_on_a_value = solve_entry(
+        EVERY_SOLVE_WORD,
+        "",
+        &single_row(
+            "decision = { word = \"decided\", value = \"48 mm\" }\nrooms_search = \"unbuilt\"",
+        ),
+    );
+    refused_naming(
+        "`rooms_search = \"unbuilt\"` on a decided row",
+        &unbuilt_on_a_value,
+        &["`rooms_search = \"unbuilt\"`", "not-built-yet"],
+    );
+}
+
+#[test]
+fn a_row_gated_on_both_row_gating_words_is_refused_naming_both_keys() {
+    let text = solve_entry(
+        EVERY_SOLVE_WORD,
+        "",
+        &single_row(
+            "decision = { word = \"none-found\" }\nnested_point = \"unbuilt\"\n\
+             rooms_search = \"unbuilt\"",
+        ),
+    );
+    refused_naming(
+        "a row writing both `nested_point` and `rooms_search`",
+        &text,
+        &["`nested_point`", "`rooms_search`", "one word at most"],
     );
 }
 
