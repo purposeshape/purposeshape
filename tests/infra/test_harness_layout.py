@@ -668,7 +668,7 @@ class TestStaleSelector(EngineCase):
     member moved.rs, and `other`. Their targets are p, harness_x and other.
     """
 
-    def check(self, surfaces: dict[str, str]) -> subprocess.CompletedProcess:
+    def check(self, surfaces: dict[str, str], env_overrides=None) -> subprocess.CompletedProcess:
         repo = FixtureRepo.create(
             self.scratch,
             {"p": package_manifest("p"), "other": package_manifest("other")},
@@ -679,7 +679,7 @@ class TestStaleSelector(EngineCase):
         for path, text in surfaces.items():
             repo.write(path, text)
         repo.commit("surfaces")
-        return repo.engine("check")
+        return repo.engine("check", env_overrides=env_overrides)
 
     def stale(self, result, count: int) -> list[dict[str, str]]:
         """The run's FAILs as field dicts, once it exited 1 with `count` FAILs, every one stale-selector."""
@@ -739,6 +739,14 @@ class TestStaleSelector(EngineCase):
             fail,
         )
 
+    def test_e_an_inherited_bash_env_is_not_sourced_before_the_heavy_lib(self):
+        bash_env = self.scratch / "bash_env.sh"
+        bash_env.write_text("readonly REIFY_HEAVY_NEXTEST_FILTER='binary(gone)'\nexport REIFY_HEAVY_NEXTEST_FILTER\n")
+        result = self.check(
+            {HEAVY_LIB: heavy_lib("package(p) & binary(harness_x)")}, env_overrides={"BASH_ENV": str(bash_env)}
+        )
+        self.assertEqual(self.assert_clean(result)["structured_atoms"], 1, result.stdout)
+
     def test_f_an_unparseable_filter_is_unreadable(self):
         self.assert_unavailable(self.check({NEXTEST_CONFIG: nextest_config("(binary(gone)")}), NEXTEST_CONFIG)
 
@@ -752,6 +760,27 @@ class TestStaleSelector(EngineCase):
         counts = self.assert_clean(self.check({}))
         self.assertEqual(counts["structured_atoms"], 0, counts)
         self.assertEqual(counts["member_stems"], 1, counts)
+
+    def test_h_a_subtracted_package_does_not_narrow_the_scope(self):
+        self.assert_clean(self.check({NEXTEST_CONFIG: nextest_config("package(p) - package(other) & binary(harness_x)")}))
+
+    def test_i_a_negated_package_does_not_narrow_the_scope(self):
+        negations = ("not package(other) & binary(harness_x)", "!package(other) & binary(harness_x)")
+        self.assert_clean(self.check({NEXTEST_CONFIG: nextest_config(*negations)}))
+
+    def test_j_a_regex_argument_keeps_its_close_paren(self):
+        self.assert_clean(self.check({NEXTEST_CONFIG: nextest_config(r"package(p) & test(/^a\)b/) & binary(harness_x)")}))
+
+    def test_k_contains_and_glob_matchers_name_a_target(self):
+        self.assert_clean(self.check({NEXTEST_CONFIG: nextest_config("binary(~arness_)", "binary(#harness_?)")}))
+
+    def test_k_a_regex_matcher_naming_no_target_is_stale(self):
+        [fail] = self.stale(self.check({NEXTEST_CONFIG: nextest_config("binary(/^gone$/)")}), 1)
+        self.assertEqual((fail["atom"], fail["rule"]), ("binary(/^gone$/)", "structured"), fail)
+
+    def test_l_a_default_filter_is_a_structured_surface(self):
+        [fail] = self.stale(self.check({NEXTEST_CONFIG: "[profile.ci]\ndefault-filter = 'binary(gone)'\n"}), 1)
+        self.assertEqual((fail["key"], fail["atom"]), ("profile.ci.default-filter", "binary(gone)"), fail)
 
     def test_text_a_prose_naming_a_member_stem_is_stale(self):
         result = self.check({"scripts/run.sh": "# see binary(some_prose)\n# see binary(moved)\n"})

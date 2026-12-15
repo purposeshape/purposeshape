@@ -1458,6 +1458,9 @@ scripts/rust_lexed_source.py             tests/infra/test_harness_layout.sh
 scripts/lib_rust_production_view.sh      tests/infra/test_harness_layout.sh
 # Task 9405: the engine's stale-selector check reads the heavy export as a structured surface (PRD §6.4), so an edit to its lib selects the member.
 scripts/heavy-test-filter-lib.sh         tests/infra/test_harness_layout.sh
+# Task 9405: the engine reads the crate set and the heavy export through the gate's bash seam, so an edit to the seam selects the member.
+scripts/reify_verify/bashcall.py         tests/infra/test_harness_layout.sh
+scripts/reify_verify/childproc.py        tests/infra/test_harness_layout.sh
 # Task 7335: reify-jobserver.service's one rendering site is setup-dev.sh's library block, which the redeploy script sources and test_redeploy_jobserver_unit.py pins.
 scripts/redeploy-jobserver-unit.sh            tests/infra/test_redeploy_jobserver_unit.sh
 scripts/setup-dev.sh                          tests/infra/test_redeploy_jobserver_unit.sh

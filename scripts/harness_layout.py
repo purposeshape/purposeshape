@@ -62,15 +62,17 @@ from pathlib import Path, PurePosixPath
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from canon_run import STAMP_NAME, Refusal, read_stamp  # noqa: E402  (after sys.path manipulation)
 from rust_lexed_source import LexError, Source, lex_files  # noqa: E402  (after sys.path manipulation)
+from reify_verify import bashcall  # noqa: E402  (after sys.path manipulation)
+from reify_verify.bashcall import BashCall, BashCallError, BashExport  # noqa: E402  (after sys.path manipulation)
 
 CAP_CODE_LINES = 12000
 WARN_PCT = 90
 DEFAULT_ROOT = Path(__file__).resolve().parents[1]
 CRATE_SET_LIB = "tests/infra/harness-layout-lib.sh"
+CRATE_SET = BashCall(CRATE_SET_LIB, "harness_layout_consolidatable_crates")
 NEXTEST_CONFIG = ".config/nextest.toml"
 FILTER_KEYS = frozenset({"filter", "default-filter"})
-HEAVY_FILTER_LIB = "scripts/heavy-test-filter-lib.sh"
-HEAVY_FILTER_NAME = "REIFY_HEAVY_NEXTEST_FILTER"
+HEAVY_FILTER = BashExport("scripts/heavy-test-filter-lib.sh", "REIFY_HEAVY_NEXTEST_FILTER")
 FREE_TEXT_DIRS = ("scripts/", "tests/infra/")
 FREE_TEXT_FILES = frozenset({NEXTEST_CONFIG})
 FREE_TEXT_EXCLUDED = frozenset({"tests/infra/test_harness_layout.py"})
@@ -345,22 +347,12 @@ def read_manifests(root: Path, packages: tuple[Package, ...]) -> dict[Package, d
     return {package: read_toml(root, package.manifest_path) for package in packages}
 
 
-def _source_and_print(root: Path, lib: str, snippet: str, cleared: frozenset[str] = frozenset()) -> str:
-    """What `snippet` prints once `lib` is sourced, in a bash that inherits none of the `cleared` names."""
-    argv = ["bash", "-c", f'source "$1" && {snippet}', "bash", str(root / lib)]
-    env = {key: value for key, value in os.environ.items() if key not in cleared}
-    try:
-        result = subprocess.run(argv, capture_output=True, text=True, env=env, check=False)
-    except OSError as error:
-        raise InputError(lib, str(error)) from error
-    if result.returncode != 0:
-        raise InputError(lib, f"exited {result.returncode}: {result.stderr}")
-    return result.stdout
-
-
 def read_consolidatable(root: Path) -> frozenset[str]:
-    """The consolidatable-crate set, as its owner's harness_layout_consolidatable_crates prints it."""
-    return frozenset(_source_and_print(root, CRATE_SET_LIB, "harness_layout_consolidatable_crates").split())
+    """The consolidatable-crate set, as its owner's harness_layout_consolidatable_crates prints it, one per line."""
+    try:
+        return frozenset(bashcall.run(CRATE_SET, (), root, os.environ).lines)
+    except BashCallError as error:
+        raise InputError(CRATE_SET.lib, str(error)) from error
 
 
 def is_explicit(manifest: dict) -> bool:
@@ -541,13 +533,17 @@ def read_nextest_filters(root: Path) -> tuple[FilterExpression, ...]:
 
 
 def read_heavy_filter(root: Path) -> tuple[FilterExpression, ...]:
-    if not (root / HEAVY_FILTER_LIB).exists():
+    """The export as the gate's seam reads it, under an environment that does not already carry it."""
+    if not (root / HEAVY_FILTER.lib).exists():
         return ()
-    snippet = f'printf "%s" "${{{HEAVY_FILTER_NAME}:-}}"'
-    text = _source_and_print(root, HEAVY_FILTER_LIB, snippet, frozenset({HEAVY_FILTER_NAME}))
+    env = {name: value for name, value in os.environ.items() if name != HEAVY_FILTER.name}
+    try:
+        text = bashcall.read_export(HEAVY_FILTER, root, env)
+    except BashCallError as error:
+        raise InputError(HEAVY_FILTER.lib, str(error)) from error
     if not text.strip():
-        raise InputError(HEAVY_FILTER_LIB, f"{HEAVY_FILTER_NAME} is empty after sourcing")
-    return (FilterExpression(HEAVY_FILTER_LIB, HEAVY_FILTER_NAME, text),)
+        raise InputError(HEAVY_FILTER.lib, f"{HEAVY_FILTER.name} is empty after sourcing")
+    return (FilterExpression(HEAVY_FILTER.lib, HEAVY_FILTER.name, text),)
 
 
 class FilterSyntaxError(ValueError):
