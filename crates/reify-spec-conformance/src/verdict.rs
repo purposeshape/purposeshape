@@ -82,7 +82,12 @@ pub fn render_code(code: DiagnosticCode) -> String {
 impl Mismatch {
     /// `<fixture repo-relative path>@<kind>[:<ERROR|WARN>:<code>][:<phase>]`.
     pub fn fingerprint(&self, fixture: &Fixture) -> String {
-        let mut fp = format!("{}@{}", fixture.path, self.kind.as_str());
+        self.fingerprint_at(&fixture.path)
+    }
+
+    /// [`Self::fingerprint`] for the fixture at repo-relative `path`.
+    pub fn fingerprint_at(&self, path: &str) -> String {
+        let mut fp = format!("{path}@{}", self.kind.as_str());
         if let Some((severity, code)) = self.diagnostic {
             let code = code
                 .map(render_code)

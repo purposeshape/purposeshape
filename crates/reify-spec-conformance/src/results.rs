@@ -1,3 +1,97 @@
+//! `results.json`: the per-clause verdicts of one run.
+//!
+//! One row per (fixture, cited anchor), so a consumer such as PSPEC (#6909)
+//! reads verdicts by clause. Written under the cargo target directory and
+//! never committed.
+
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use crate::error::HarnessError;
+use crate::run::CaseResult;
+
+/// Bumped on any incompatible change to [`ResultsDoc`].
+pub const RESULTS_SCHEMA_VERSION: u32 = 1;
+
+/// One clause's verdict from one fixture.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResultRow {
+    pub anchor: String,
+    /// Full repo-relative path.
+    pub fixture: String,
+    pub tier: String,
+    pub driver: String,
+    /// PASS | FAIL | UNPROVABLE | BASELINED | WAIVED.
+    pub verdict: String,
+    pub cost_ms: u64,
+    pub detail: String,
+}
+
+/// The whole results document.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResultsDoc {
+    pub schema_version: u32,
+    pub rows: Vec<ResultRow>,
+}
+
+/// One row per (case, cited anchor), in case then anchor order.
+pub fn results_doc(cases: &[CaseResult]) -> ResultsDoc {
+    let rows = cases
+        .iter()
+        .flat_map(|c| {
+            c.anchors.iter().map(move |anchor| ResultRow {
+                anchor: anchor.clone(),
+                fixture: c.fixture.clone(),
+                tier: c.tier.as_str().to_string(),
+                driver: c.driver.as_str().to_string(),
+                verdict: c.verdict.as_str().to_string(),
+                cost_ms: c.cost_ms,
+                detail: c.detail(),
+            })
+        })
+        .collect();
+    ResultsDoc {
+        schema_version: RESULTS_SCHEMA_VERSION,
+        rows,
+    }
+}
+
+/// Pretty JSON with a trailing newline.
+pub fn render_results(doc: &ResultsDoc) -> String {
+    let mut text = serde_json::to_string_pretty(doc).expect("ResultsDoc always serializes");
+    text.push('\n');
+    text
+}
+
+/// Write `<target_dir>/spec-conformance/results.json`, creating its parents.
+pub fn write_results(target_dir: &Path, doc: &ResultsDoc) -> Result<PathBuf, HarnessError> {
+    let dir = target_dir.join("spec-conformance");
+    let path = dir.join("results.json");
+    let io = |e: std::io::Error| HarnessError::Io {
+        path: path.display().to_string(),
+        err: e.to_string(),
+    };
+    std::fs::create_dir_all(&dir).map_err(io)?;
+    std::fs::write(&path, render_results(doc)).map_err(io)?;
+    Ok(path)
+}
+
+/// The cargo target directory: `$CARGO_TARGET_DIR` read at run time, else
+/// `<repo_root>/target`.
+pub fn results_dir(repo_root: &Path) -> PathBuf {
+    results_dir_from(repo_root, std::env::var("CARGO_TARGET_DIR").ok())
+}
+
+/// [`results_dir`] with the environment value passed in; a relative
+/// `CARGO_TARGET_DIR` resolves against the repo root.
+pub fn results_dir_from(repo_root: &Path, cargo_target_dir: Option<String>) -> PathBuf {
+    match cargo_target_dir.filter(|d| !d.is_empty()) {
+        Some(dir) => repo_root.join(dir),
+        None => repo_root.join("target"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -26,12 +120,22 @@ mod tests {
         let json: serde_json::Value = serde_json::from_str(&render_results(&doc)).unwrap();
         assert_eq!(json["schema_version"], 1);
         let row = &json["rows"][0];
-        let keys: Vec<&str> = row.as_object().unwrap().keys().map(String::as_str).collect();
+        let keys: Vec<&str> = row
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
         assert_eq!(keys.len(), 7, "{keys:?}");
-        for key in ["anchor", "fixture", "tier", "driver", "verdict", "cost_ms", "detail"] {
+        for key in [
+            "anchor", "fixture", "tier", "driver", "verdict", "cost_ms", "detail",
+        ] {
             assert!(row.get(key).is_some(), "row lacks {key}: {row}");
         }
-        assert_eq!(row["fixture"], "crates/reify-spec-conformance/fixtures/9.2/a.ri");
+        assert_eq!(
+            row["fixture"],
+            "crates/reify-spec-conformance/fixtures/9.2/a.ri"
+        );
         assert_eq!(row["tier"], "fast");
         assert_eq!(row["driver"], "check");
         assert_eq!(row["verdict"], "UNPROVABLE");
@@ -59,8 +163,12 @@ mod tests {
         let target = dir.path().join("nested").join("target");
         let doc = results_doc(&[case(Verdict::Pass)]);
         let written = write_results(&target, &doc).expect("write");
-        assert_eq!(written, target.join("spec-conformance").join("results.json"));
-        let back: ResultsDoc = serde_json::from_str(&std::fs::read_to_string(&written).unwrap()).unwrap();
+        assert_eq!(
+            written,
+            target.join("spec-conformance").join("results.json")
+        );
+        let back: ResultsDoc =
+            serde_json::from_str(&std::fs::read_to_string(&written).unwrap()).unwrap();
         assert_eq!(back, doc);
     }
 
@@ -68,7 +176,10 @@ mod tests {
     fn results_dir_prefers_cargo_target_dir() {
         let root = std::path::Path::new("/repo");
         assert_eq!(results_dir_from(root, None), root.join("target"));
-        assert_eq!(results_dir_from(root, Some("/elsewhere".into())), std::path::Path::new("/elsewhere"));
+        assert_eq!(
+            results_dir_from(root, Some("/elsewhere".into())),
+            std::path::Path::new("/elsewhere")
+        );
         assert_eq!(results_dir_from(root, Some("rel".into())), root.join("rel"));
     }
 }
