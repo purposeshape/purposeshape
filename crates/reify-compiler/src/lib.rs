@@ -148,27 +148,33 @@ pub use written_types::WrittenTypes;
 pub(crate) use annotations::*;
 pub(crate) use arg_check::*;
 pub(crate) use builtin_families::*;
+#[allow(unused_imports)]
 pub(crate) use conformance::*;
+#[allow(unused_imports)]
 pub(crate) use connect::*;
 #[allow(unused_imports)]
 pub(crate) use entity::*;
+#[allow(unused_imports)]
 pub(crate) use expr::*;
 pub(crate) use flexure_signatures::*;
 #[allow(unused_imports)]
 pub(crate) use forall_elaborate::*;
 #[allow(unused_imports)]
 pub(crate) use functions::*;
+#[allow(unused_imports)]
 pub(crate) use geometry::*;
 #[allow(unused_imports)]
 pub(crate) use geometry_boolean::*;
 #[allow(unused_imports)]
 pub(crate) use geometry_curve::*;
+#[allow(unused_imports)]
 pub(crate) use geometry_list::*;
 #[allow(unused_imports)]
 pub(crate) use geometry_modify::*;
 #[allow(unused_imports)]
 pub(crate) use geometry_transform::*;
 pub(crate) use guards::*;
+#[allow(unused_imports)]
 pub(crate) use ice::*;
 pub(crate) use joint_signatures::*;
 pub(crate) use list_helpers::*;
@@ -207,18 +213,17 @@ pub use units::{UnitEntry, UnitRegistry, UnitResolveError, resolve_unit_expr};
 /// the union of every builtin-name family.
 pub use unresolved_function::is_known_builtin;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::sync::OnceLock;
 
 use reify_core::{
-    ConstraintNodeId, ContentHash, Diagnostic, DiagnosticCode, DiagnosticLabel, DimensionVector,
-    FIELD_ENTITY_PREFIX, RealizationNodeId, Severity, SourceSpan, Type, ValueCellId,
+    ContentHash, Diagnostic, DiagnosticCode, DiagnosticLabel, DimensionVector, Severity,
+    SourceSpan, Type, ValueCellId,
 };
 use reify_ir::{
     BinOp, CompiledExpr, CompiledExprKind, ConstraintChecker, DeterminacyPredicateKind,
-    ObjectiveCombination, ObjectiveSense, ObjectiveSet, ObjectiveTerm, ResolvedFunction,
-    SelectorKind, TAG_CONDITIONAL, TAG_FUNCTION_CALL, TAG_MATCH, TAG_USER_FUNCTION_CALL, UnOp,
-    Value,
+    ResolvedFunction, SelectorKind, TAG_CONDITIONAL, TAG_FUNCTION_CALL, TAG_MATCH,
+    TAG_USER_FUNCTION_CALL, UnOp, Value,
 };
 
 /// Test-visible mirror of the `pub(crate)` `OverloadResolution` discriminants.
