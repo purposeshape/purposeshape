@@ -50,5 +50,7 @@ pub mod error;
 pub mod fixture;
 pub mod layout;
 pub mod observe;
+pub mod results;
+pub mod run;
 pub mod syntax;
 pub mod verdict;
