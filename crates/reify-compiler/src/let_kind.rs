@@ -7,7 +7,6 @@
 //! [`MemberKinds::refine_cross_sub_aliases`] is the one refinement, made once
 //! pass 1 has registered the subs. Why the selector and geometry least
 //! fixpoints compose: PRD docs/prds/v0_6/compiler-declaration-passes.md §4 D1.
-#![cfg_attr(not(test), allow(dead_code))]
 
 use std::collections::{HashMap, HashSet};
 use std::marker::PhantomData;

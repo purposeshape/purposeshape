@@ -23,13 +23,8 @@ use crate::connect::{
 use crate::entity_def_ref::EntityDefRef;
 use crate::expr::{compile_expr, compile_expr_with_expected, extract_auto_free};
 use crate::forall_elaborate::{elaborate_forall_connect, elaborate_forall_constraint};
-use crate::geometry::{
-    GeometryConstraintSink, compile_geometry_call, extract_count_constraint,
-    is_bare_cross_sub_geometry_alias, is_geometry_let, is_selector_expr,
-};
-use crate::geometry_list::{
-    classify_geometry_list_let, expand_geometry_list_elements, geometry_list_rejection,
-};
+use crate::geometry::{GeometryConstraintSink, compile_geometry_call, extract_count_constraint};
+use crate::geometry_list::{GeometryListRejection, expand_geometry_list_elements};
 use crate::geometry_query_hoist::{
     DesugaredMembers, InstantiationHoists, desugar_inline_geometry_query_args,
     label_unhoisted_queries_at_instantiation,
@@ -39,7 +34,7 @@ use crate::guards::{
     parents_precede_nested, register_guarded_names, resolve_guarded_param_type,
 };
 use crate::ice::{UnresolvedKind, emit_ice_unresolved};
-use crate::let_kind::ResolvedParamTypes;
+use crate::let_kind::{LetKind, MemberKinds, ResolvedParamTypes, classify_members};
 use crate::member_cell_decls::{
     build_auto_let_value_cell_decl, build_param_value_cell_decl, fixup_option_none_for_let,
     fixup_option_none_for_param, priv_flag_to_visibility, reject_keyed_value_position,
@@ -917,44 +912,9 @@ pub(crate) fn compile_entity(
     // entity body, regardless of declaration order (true forward references).
     // Types are resolved here as well so the scope entries are usable in pass 2.
     //
-    // `known_geometry_lets` tracks which let names resolve to geometry (either a
-    // direct geometry function call or an Ident alias to an already-known geometry
-    // let). It is built incrementally — each Let is classified using only the
-    // names already in the set at that point in the walk. An Ident alias that
-    // appears *before* its referent is therefore not classified as geometry, even
-    // though the referent will be inserted on the next visit. This ordering
-    // constraint is the dual of the forward-reference freedom enjoyed by pass 2:
-    // scope name resolution is order-free (whole-pass pre-registration), while
-    // geometry-let classification is order-sensitive (incremental accumulation).
-    // Pinned by `let_scope_tests::cyclic_ident_alias_does_not_crash`.
-    let mut known_geometry_lets: HashSet<&str> = HashSet::new();
-    // Parallel to `known_geometry_lets`: tracks which let names resolve to a
-    // selector expression (direct ctor / composition of already-known selectors).
-    // Populated incrementally in the Let arm's else branch (when is_selector_expr
-    // is true) so that subsequent selector-let ident references are recognised by
-    // is_selector_expr's Ident arm. Threaded into every is_geometry_let call
-    // and into register_guarded_names. (task 4527)
-    let mut known_selector_lets: HashSet<&str> = HashSet::new();
-    // Parallel to `known_geometry_lets`: tracks which let names are geometry-LIST
-    // lets — `[<geom>, ...]` or `generate(<int literal>, |i| <geom>)`. Each such
-    // let lowers to N sibling `RealizationDecl`s (one per element) that eval
-    // regroups into a single `Value::List` cell. Disjoint from
-    // `known_geometry_lets` by construction: `classify_geometry_list_let` only
-    // accepts shapes that `is_geometry_let` rejects, and the Let arm tries
-    // geometry-let FIRST. (task #5385)
-    //
-    // MEMBERSHIP ONLY — deliberately not a name→count map (review esc-5385-6).
-    // The element COUNT has exactly one source of truth,
-    // `scope.geometry_list_elements[name].len()`, which is what both the
-    // `"{list}#{k}"` name minting and the realization-emission loop below read.
-    // A second count here could drift from the elements actually emitted and
-    // silently desynchronise `geometry_realization_names` from `named_steps`.
-    let mut known_geometry_list_lets: HashSet<&str> = HashSet::new();
-    // Lets that plainly intend geometry-in-a-collection but cannot be statically
-    // unrolled (non-literal `generate` count, mixed-kind list literal). The Error
-    // is emitted once, here in pass 1; the name is recorded so pass 2 and the
-    // realization-emission loop both skip it and no cascade follows. (task #5385)
-    let mut rejected_geometry_list_lets: HashSet<&str> = HashSet::new();
+    // What each let/param DENOTES (geometry, selector, geometry list, …) is not
+    // decided here: it was classified once, order-free, before this pass
+    // (`kinds`, from `let_kind::classify_members`), and every pass reads it.
     // Tracks cluster logical names already registered in this pre-pass so that a
     // second MatchArmDeclGroup with the same logical name is skipped wholesale.
     // Mirrors the dup-cluster check in compile_match_arm_decl_group (entity.rs:2038)
@@ -1102,6 +1062,9 @@ pub(crate) fn compile_entity(
         },
         diagnostics,
     );
+    // Each let/param occurrence classified once, order-free (PRD
+    // compiler-declaration-passes §4 D1). Refined once more after pass 1.
+    let mut kinds = classify_members(structure.members, functions, &param_types);
 
     for member in structure.members {
         match member {
@@ -1113,27 +1076,16 @@ pub(crate) fn compile_entity(
                     param.name
                 );
                 let ty = ty.unwrap_or(Type::Error);
-                // Solid-typed params with a geometry-call default are treated
-                // symmetrically to geometry lets: register as Type::Geometry,
-                // mark scope as having geometry, and track in known_geometry_lets
-                // so subsequent members can reference this param as a geometry source.
-                // (is_solid_geometry_param inlined here — retired in GHR-γ, task 3605)
-                if ty == Type::Geometry
-                    && param
-                        .default
-                        .as_ref()
-                        .map(|e| {
-                            is_geometry_let(
-                                e,
-                                functions,
-                                &known_geometry_lets,
-                                &known_selector_lets,
-                            )
-                        })
-                        .unwrap_or(false)
-                {
-                    scope.has_geometry = true;
-                    known_geometry_lets.insert(param.name.as_str());
+                // A Solid-typed param with a geometry default is a geometry
+                // source like a geometry let: it marks the scope as having
+                // geometry and realizes in pass 3.
+                match kinds.kind(member) {
+                    LetKind::Geometry => scope.has_geometry = true,
+                    LetKind::Selector
+                    | LetKind::GeometryList(_)
+                    | LetKind::RejectedGeometryList(_)
+                    | LetKind::CrossSubGeometryAlias
+                    | LetKind::Value => {}
                 }
                 scope.register(&param.name, ty);
                 outside_decl_spans
@@ -1153,90 +1105,67 @@ pub(crate) fn compile_entity(
                 }
             }
             reify_ast::MemberDecl::Let(let_decl) => {
-                // For lets, we need to infer the type from the expression.
-                // Geometry lets produce realizations (not value cells) but still
-                // need to be registered in scope so subsequent lets can reference them.
-                if is_geometry_let(
-                    &let_decl.value,
-                    functions,
-                    &known_geometry_lets,
-                    &known_selector_lets,
-                ) {
-                    scope.has_geometry = true;
-                    scope.register(&let_decl.name, Type::Geometry);
-                    known_geometry_lets.insert(let_decl.name.as_str());
-                } else if let Some(shape) = classify_geometry_list_let(
-                    &let_decl.value,
-                    functions,
-                    &known_geometry_lets,
-                    &known_selector_lets,
-                ) {
-                    // Geometry-LIST let (task #5385). Classified AFTER the
-                    // geometry-let branch so the two stay disjoint, and
-                    // registered as `List<Geometry>` rather than the
-                    // `List<Real>` the ordinary list-helper return-type ladder
-                    // would infer from the (deliberately mis-typed) geometry
-                    // constructor call in the body.
-                    scope.has_geometry = true;
-                    scope.register(&let_decl.name, Type::List(Box::new(Type::Geometry)));
-                    // Unroll ONCE, here, and cache the elements on the scope.
-                    // Three consumers read them — the realization-emission
-                    // loop, `expr.rs`'s `.count` fold, and `union_all`'s list
-                    // expansion — so expanding once keeps them in lockstep AND
-                    // fires the element-cap diagnostic exactly once.
-                    //
-                    // Pass 1 is the right home because the value-cell pass that
-                    // compiles `<list>.count` runs BEFORE the emission loop.
-                    match shape.within_element_cap() {
-                        Ok(shape) => {
-                            if let Some(elements) =
-                                expand_geometry_list_elements(&let_decl.value, &shape)
-                            {
-                                scope
-                                    .geometry_list_elements
-                                    .insert(let_decl.name.clone(), std::rc::Rc::new(elements));
-                                known_geometry_list_lets.insert(let_decl.name.as_str());
-                            }
-                        }
-                        Err(rejection) => {
-                            // Over the element cap: report it once, here, and
-                            // route the let out entirely so nothing is
-                            // half-lowered (a cell promising elements no
-                            // realization will ever produce).
-                            rejection.push_diagnostic(let_decl.span, diagnostics);
-                            rejected_geometry_list_lets.insert(let_decl.name.as_str());
-                            scope.geometry_list_rejected.insert(let_decl.name.clone());
+                // Register the let at the type its kind implies, so pass 2 can
+                // reference it whatever the member order.
+                match kinds.kind(member) {
+                    LetKind::Geometry => {
+                        scope.has_geometry = true;
+                        scope.register(&let_decl.name, Type::Geometry);
+                    }
+                    LetKind::GeometryList(shape) => {
+                        // Geometry-LIST let (task #5385), registered as
+                        // `List<Geometry>` rather than the `List<Real>` the
+                        // ordinary list-helper return-type ladder would infer
+                        // from the (deliberately mis-typed) geometry
+                        // constructor call in the body.
+                        scope.has_geometry = true;
+                        scope.register(&let_decl.name, Type::List(Box::new(Type::Geometry)));
+                        // Unroll ONCE, here, and cache the elements on the
+                        // scope. Three consumers read them — the
+                        // realization-emission loop, `expr.rs`'s `.count`
+                        // fold, and `union_all`'s list expansion — so expanding
+                        // once keeps them in lockstep. The element count has
+                        // this one source of truth (review esc-5385-6).
+                        //
+                        // Pass 1 is the right home because the value-cell pass
+                        // that compiles `<list>.count` runs BEFORE the
+                        // emission loop.
+                        if let Some(elements) = expand_geometry_list_elements(&let_decl.value, shape)
+                        {
+                            scope
+                                .geometry_list_elements
+                                .insert(let_decl.name.clone(), std::rc::Rc::new(elements));
                         }
                     }
-                } else if let Some(rejection) = geometry_list_rejection(
-                    &let_decl.value,
-                    functions,
-                    &known_geometry_lets,
-                    &known_selector_lets,
-                ) {
-                    // Report the Error once, here. Register the name at its
-                    // evident intended type so downstream references type-check
-                    // rather than cascade a second, unrelated diagnostic.
-                    //
-                    // The type registration alone is NOT enough for the
-                    // boolean folds: `resolve_geometry_list_arg` would find
-                    // `List<…>` with no cached elements and report "not a
-                    // geometry list", pointing at the fold instead of at the
-                    // real defect. `geometry_list_rejected` is what actually
-                    // makes the claim above true (review esc-5385-3).
-                    rejection.push_diagnostic(let_decl.span, diagnostics);
-                    scope.register(&let_decl.name, Type::List(Box::new(Type::Geometry)));
-                    rejected_geometry_list_lets.insert(let_decl.name.as_str());
-                    scope.geometry_list_rejected.insert(let_decl.name.clone());
-                } else {
-                    // We'll register with a placeholder type; the actual type will
-                    // be determined when we compile the expression. For now, use Real.
-                    // We'll update this after the expression is compiled.
-                    scope.register(&let_decl.name, Type::dimensionless_scalar());
-                    // Track selector lets so subsequent is_selector_expr Ident lookups
-                    // can classify compositions of these lets correctly. (task 4527)
-                    if is_selector_expr(&let_decl.value, functions, &known_selector_lets) {
-                        known_selector_lets.insert(let_decl.name.as_str());
+                    LetKind::RejectedGeometryList(rejection) => {
+                        // Report the Error once, here, and route the let out
+                        // entirely so nothing is half-lowered (a cell promising
+                        // elements no realization will ever produce). The name
+                        // is registered at its evident intended type so
+                        // downstream references type-check rather than cascade
+                        // a second, unrelated diagnostic.
+                        //
+                        // The type registration alone is NOT enough for the
+                        // boolean folds: `resolve_geometry_list_arg` would find
+                        // `List<…>` with no cached elements and report "not a
+                        // geometry list", pointing at the fold instead of at
+                        // the real defect. `geometry_list_rejected` is what
+                        // actually makes the claim above true (review
+                        // esc-5385-3).
+                        rejection.push_diagnostic(let_decl.span, diagnostics);
+                        match rejection {
+                            GeometryListRejection::OverCap { .. } => scope.has_geometry = true,
+                            GeometryListRejection::NonLiteralCount { .. }
+                            | GeometryListRejection::MixedElements { .. } => {}
+                        }
+                        scope.register(&let_decl.name, Type::List(Box::new(Type::Geometry)));
+                        scope.geometry_list_rejected.insert(let_decl.name.clone());
+                    }
+                    LetKind::Selector | LetKind::CrossSubGeometryAlias | LetKind::Value => {
+                        // We'll register with a placeholder type; the actual
+                        // type will be determined when we compile the
+                        // expression in pass 2.
+                        scope.register(&let_decl.name, Type::dimensionless_scalar());
                     }
                 }
                 outside_decl_spans
@@ -1256,31 +1185,25 @@ pub(crate) fn compile_entity(
                 }
             }
             reify_ast::MemberDecl::GuardedGroup(g) => {
-                // `known_geometry_lets` is intentionally shared across both branches
-                // (consistent with the same pattern in register_guarded_names/guards.rs).
                 register_guarded_names(
                     &g.members,
                     &mut scope,
-                    functions,
                     &param_types,
+                    &kinds,
                     &type_param_names,
                     alias_registry,
                     structure_names,
                     trait_names,
-                    &mut known_geometry_lets,
-                    &mut known_selector_lets,
                 );
                 register_guarded_names(
                     &g.else_members,
                     &mut scope,
-                    functions,
                     &param_types,
+                    &kinds,
                     &type_param_names,
                     alias_registry,
                     structure_names,
                     trait_names,
-                    &mut known_geometry_lets,
-                    &mut known_selector_lets,
                 );
             }
             reify_ast::MemberDecl::MatchArmDeclGroup(m) => {
@@ -1708,6 +1631,9 @@ pub(crate) fn compile_entity(
             _ => {}
         }
     }
+    // The one refinement of the let kinds: a bare `self.<sub>.<member>`
+    // geometry reference needs the subs pass 1 just registered.
+    kinds.refine_cross_sub_aliases(&scope);
 
     // task 3939 δ (step-12): accumulates the override-or-injected-default
     // assoc-fn table resolved by conformance, stored onto this conformer's
@@ -1995,66 +1921,30 @@ pub(crate) fn compile_entity(
                 // geometry lets from its own guarded-member compilation, unchanged by
                 // this task — a guarded geometry let has no backing realization to
                 // mint against).
-                // A geometry-list let that pass 1 REJECTED emits neither a
-                // value cell nor realizations: its Error is already on the
-                // diagnostics list, and lowering half of it would only add
-                // downstream noise. (task #5385)
-                if rejected_geometry_list_lets.contains(let_decl.name.as_str()) {
-                    continue;
-                }
-
-                // Geometry-LIST let (task #5385): emits a `List<Geometry>`
-                // value cell here, alongside the N sibling `RealizationDecl`s
-                // the emission loop below produces. Exactly the geometry-let
-                // pair-shape above, one level up: the cell's Value is
-                // authoritative only AFTER `post_process_geometry_handle_cells`
-                // regroups those realizations' handles back into a list.
                 //
-                // `cell_type` is set EXPLICITLY, for the same reason the
-                // geometry-let arm sets `Type::Geometry` explicitly — the
-                // general expression compiler types geometry-function calls as
-                // dimensionless scalars, so the inferred type here would be
-                // `List<Real>`. Pass 1 already registered the name as
-                // `List<Geometry>` in scope; do NOT re-register it.
-                if known_geometry_list_lets.contains(let_decl.name.as_str()) {
-                    let id = ValueCellId::new(entity_name, &let_decl.name);
-
-                    let lowered_annotations = lower_annotations(&let_decl.annotations, diagnostics);
-                    validate_annotations(&lowered_annotations, "let", diagnostics);
-                    let solver_hints = extract_solver_hints(&lowered_annotations, diagnostics);
-                    validate_solver_hint_collections(&solver_hints, &scope, functions, diagnostics);
-
-                    let list_geometry = Type::List(Box::new(Type::Geometry));
-                    let compiled_expr = compile_expr_with_expected(
-                        &let_decl.value,
-                        &scope,
-                        enum_defs,
-                        functions,
-                        diagnostics,
-                        Some(&list_geometry),
-                    );
-
-                    value_cells.push(ValueCellDecl {
-                        id,
-                        kind: ValueCellKind::Let,
-                        // Internal-only, matching the geometry-let arm below.
-                        visibility: Visibility::Private,
-                        is_aux: let_decl.is_aux,
-                        cell_type: list_geometry,
-                        default_expr: Some(compiled_expr),
-                        solver_hints,
-                        span: let_decl.span,
-                    });
-
-                    continue;
-                }
-
-                if is_geometry_let(
-                    &let_decl.value,
-                    functions,
-                    &known_geometry_lets,
-                    &known_selector_lets,
-                ) {
+                // A geometry-LIST let (task #5385) emits a `List<Geometry>`
+                // value cell here, alongside the N sibling `RealizationDecl`s
+                // the emission loop below produces: the geometry-let pair-shape
+                // one level up. The cell's Value is authoritative only AFTER
+                // `post_process_geometry_handle_cells` regroups those
+                // realizations' handles back into a list. Its `cell_type` is set
+                // explicitly for the same reason — the inferred type would be
+                // `List<Real>` — and pass 1 already registered the name as
+                // `List<Geometry>`; do NOT re-register it.
+                //
+                // Exhaustive on purpose: a new `LetKind` must decide here
+                // whether it lowers to a geometry cell.
+                let geometry_cell_type = match kinds.kind(member) {
+                    // A geometry-list let that pass 1 REJECTED emits neither a
+                    // value cell nor realizations: its Error is already on the
+                    // diagnostics list, and lowering half of it would only add
+                    // downstream noise. (task #5385)
+                    LetKind::RejectedGeometryList(_) => continue,
+                    LetKind::GeometryList(_) => Some(Type::List(Box::new(Type::Geometry))),
+                    LetKind::Geometry => Some(Type::Geometry),
+                    LetKind::Selector | LetKind::CrossSubGeometryAlias | LetKind::Value => None,
+                };
+                if let Some(cell_type) = geometry_cell_type {
                     let id = ValueCellId::new(entity_name, &let_decl.name);
 
                     let lowered_annotations = lower_annotations(&let_decl.annotations, diagnostics);
@@ -2068,18 +1958,18 @@ pub(crate) fn compile_entity(
                         enum_defs,
                         functions,
                         diagnostics,
-                        Some(&Type::Geometry),
+                        Some(&cell_type),
                     );
 
                     value_cells.push(ValueCellDecl {
                         id,
                         kind: ValueCellKind::Let,
                         // Internal-only design (ratified 2026-07-02): geometry lets
-                        // are not externally addressable today, regardless of
-                        // `let_decl.is_pub`.
+                        // and geometry-list lets are not externally addressable
+                        // today, regardless of `let_decl.is_pub`.
                         visibility: Visibility::Private,
                         is_aux: let_decl.is_aux,
-                        cell_type: Type::Geometry,
+                        cell_type,
                         default_expr: Some(compiled_expr),
                         solver_hints,
                         span: let_decl.span,
@@ -3149,8 +3039,7 @@ pub(crate) fn compile_entity(
                     alias_registry,
                     structure_names,
                     trait_names,
-                    &known_geometry_lets,
-                    &known_selector_lets,
+                    &kinds,
                 );
             }
             reify_ast::MemberDecl::AssociatedType(_) => {
@@ -3605,14 +3494,7 @@ pub(crate) fn compile_entity(
     // so geometry params at any nesting depth are captured.
     let geometry_lets: HashMap<&str, &reify_ast::Expr> = {
         let mut map = HashMap::new();
-        collect_geometry_exprs(
-            structure.members,
-            &known_geometry_lets,
-            &known_selector_lets,
-            functions,
-            &scope,
-            &mut map,
-        );
+        collect_geometry_exprs(structure.members, &kinds, &mut map);
         map
     };
 
@@ -3623,39 +3505,26 @@ pub(crate) fn compile_entity(
     // `geometry_realization_names`, or the sibling-let sub-check in geometry.rs
     // would emit an unresolvable `GeomRef::Sub` at eval time).
     //
-    // IMPORTANT: the realization-emission loop below uses the IDENTICAL
-    // predicates.  Any future arm that emits a new realization variant MUST be
-    // added here first so `geometry_realization_names` stays in sync with the
-    // set of names that actually have `named_steps[name]` entries at eval time.
-    // Helper closure: returns `Some(name)` if `member` is a top-level member
-    // that lowers to a `RealizationDecl` — a top-level geometry let OR a
-    // top-level Solid-typed param.  `None` for guarded-group lets/params and
-    // all other members (which do NOT emit RealizationDecls and must NOT enter
-    // `geometry_realization_names`, or the sibling-let sub-check in geometry.rs
-    // would emit an unresolvable `GeomRef::Sub` at eval time).
-    //
-    // IMPORTANT: the realization-emission loop below uses the IDENTICAL
-    // predicates.  Any future arm that emits a new realization variant MUST be
-    // added here first so `geometry_realization_names` stays in sync with the
-    // set of names that actually have `named_steps[name]` entries at eval time.
+    // IMPORTANT: the realization-emission loop below reads the same `kinds`.
+    // Any future arm that emits a new realization variant MUST be added here
+    // first so `geometry_realization_names` stays in sync with the set of names
+    // that actually have `named_steps[name]` entries at eval time. A bare
+    // cross-sub alias is the one realized kind kept out of this set, as it
+    // always has been.
     let geometry_realization_member_name = |member: &reify_ast::MemberDecl| -> Option<String> {
-        match member {
-            reify_ast::MemberDecl::Let(let_decl)
-                if is_geometry_let(
-                    &let_decl.value,
-                    functions,
-                    &known_geometry_lets,
-                    &known_selector_lets,
-                ) =>
-            {
-                Some(let_decl.name.clone())
-            }
-            reify_ast::MemberDecl::Param(param)
-                if known_geometry_lets.contains(param.name.as_str()) =>
-            {
-                Some(param.name.clone())
-            }
-            _ => None,
+        let name = match member {
+            reify_ast::MemberDecl::Let(let_decl) => &let_decl.name,
+            reify_ast::MemberDecl::Param(param) => &param.name,
+            _ => return None,
+        };
+        match kinds.kind(member) {
+            LetKind::Geometry => Some(name.clone()),
+            // Geometry-list lets are named by the sibling below.
+            LetKind::GeometryList(_)
+            | LetKind::CrossSubGeometryAlias
+            | LetKind::Selector
+            | LetKind::RejectedGeometryList(_)
+            | LetKind::Value => None,
         }
     };
 
@@ -3703,32 +3572,88 @@ pub(crate) fn compile_entity(
     let mut realizations = Vec::new();
     let mut realization_index: u32 = 0;
 
-    // Realization-emission loop.  The Let and Param guard predicates below
-    // MUST be identical to those in `geometry_realization_member_name` above
-    // so that `geometry_realization_names` exactly equals the set of names
-    // that will have `named_steps[name]` entries at eval time.
+    // Realization-emission loop.  It reads the same `kinds` as
+    // `geometry_realization_member_name` above so that
+    // `geometry_realization_names` exactly equals the set of names that will
+    // have `named_steps[name]` entries at eval time (bar the cross-sub alias
+    // noted there).
     for member in structure.members {
         match member {
-            // Geometry-LIST let (task #5385): statically unroll the initializer
-            // and emit ONE realization per element, named `"{list}#{k}"` and
-            // tagged with its `GeometryListBinding` so eval can regroup the
-            // handles into a single `Value::List` cell. Placed before the
-            // single-geometry arm to mirror the pass-1 classification order;
-            // the two predicates are disjoint either way.
-            reify_ast::MemberDecl::Let(let_decl)
-                if known_geometry_list_lets.contains(let_decl.name.as_str()) =>
-            {
-                // Elements were unrolled once in pass 1 and cached on the
-                // scope; cloned here only to release the `&scope` borrow that
-                // `compile_geometry_call` needs mutably-adjacent below.
-                let elements = scope
-                    .geometry_list_elements
-                    .get(let_decl.name.as_str())
-                    .cloned()
-                    .unwrap_or_default();
-                for (k, element) in elements.iter().enumerate() {
+            reify_ast::MemberDecl::Let(let_decl) => match kinds.kind(member) {
+                // Geometry-LIST let (task #5385): statically unroll the
+                // initializer and emit ONE realization per element, named
+                // `"{list}#{k}"` and tagged with its `GeometryListBinding` so
+                // eval can regroup the handles into a single `Value::List` cell.
+                LetKind::GeometryList(_) => {
+                    // Elements were unrolled once in pass 1 and cached on the
+                    // scope; cloned here only to release the `&scope` borrow that
+                    // `compile_geometry_call` needs mutably-adjacent below.
+                    let elements = scope
+                        .geometry_list_elements
+                        .get(let_decl.name.as_str())
+                        .cloned()
+                        .unwrap_or_default();
+                    for (k, element) in elements.iter().enumerate() {
+                        if let Some(ops) = compile_geometry_call(
+                            element,
+                            &scope,
+                            enum_defs,
+                            functions,
+                            diagnostics,
+                            0,
+                            &geometry_lets,
+                            &mut HashSet::new(),
+                            // Task #5665's sink, threaded exactly as the two
+                            // sibling arms below thread it: this arm walks
+                            // `structure.members`, so a geometry-LIST let here is
+                            // always TOP-LEVEL and its elements' synthesized
+                            // predicates belong on the entity's flat `constraints`,
+                            // never in a `where`/`else` arm.
+                            //
+                            // The elements also re-compile inside a
+                            // `union_all(<list>)` fold (geometry_boolean.rs), which
+                            // is handed a sink over this SAME vec. That is the exact
+                            // shape `GeometryConstraintSink::push` deduplicates on —
+                            // `(arm vec, span, content_hash)` — so one source
+                            // element still synthesizes one constraint.
+                            &mut GeometryConstraintSink::new(
+                                entity_name,
+                                &mut constraints,
+                                &mut constraint_index,
+                            ),
+                        ) {
+                            realizations.push(RealizationDecl {
+                                id: RealizationNodeId::new(entity_name, realization_index),
+                                name: Some(format!("{}#{}", let_decl.name, k)),
+                                is_aux: let_decl.is_aux,
+                                // Never the hoist's scaffolding, unlike the sibling
+                                // single-geometry arm below which must consult
+                                // `query_only_names`: `is_hoistable_query_call`
+                                // mints a `__geoq_<N>` let only when its argument
+                                // satisfies `is_geometry_let`, and the geometry-list
+                                // classifier is DISJOINT from that predicate
+                                // (geometry_list.rs, `bare_geometry_call_is_not_a_list_let`).
+                                is_query_only: false,
+                                list_binding: Some(GeometryListBinding {
+                                    list_name: let_decl.name.clone(),
+                                    index: k,
+                                    // The COMPILE-TIME count, not the emitted
+                                    // count: the `if let Some(ops)` above drops an
+                                    // element silently, and eval's all-or-nothing
+                                    // check must notice that rather than accept a
+                                    // complete-looking shorter list.
+                                    len: elements.len(),
+                                }),
+                                operations: ops,
+                                span: let_decl.span,
+                            });
+                            realization_index += 1;
+                        }
+                    }
+                }
+                LetKind::Geometry | LetKind::CrossSubGeometryAlias => {
                     if let Some(ops) = compile_geometry_call(
-                        element,
+                        &let_decl.value,
                         &scope,
                         enum_defs,
                         functions,
@@ -3736,19 +3661,6 @@ pub(crate) fn compile_entity(
                         0,
                         &geometry_lets,
                         &mut HashSet::new(),
-                        // Task #5665's sink, threaded exactly as the two
-                        // sibling arms below thread it: this arm walks
-                        // `structure.members`, so a geometry-LIST let here is
-                        // always TOP-LEVEL and its elements' synthesized
-                        // predicates belong on the entity's flat `constraints`,
-                        // never in a `where`/`else` arm.
-                        //
-                        // The elements also re-compile inside a
-                        // `union_all(<list>)` fold (geometry_boolean.rs), which
-                        // is handed a sink over this SAME vec. That is the exact
-                        // shape `GeometryConstraintSink::push` deduplicates on —
-                        // `(arm vec, span, content_hash)` — so one source
-                        // element still synthesizes one constraint.
                         &mut GeometryConstraintSink::new(
                             entity_name,
                             &mut constraints,
@@ -3757,120 +3669,74 @@ pub(crate) fn compile_entity(
                     ) {
                         realizations.push(RealizationDecl {
                             id: RealizationNodeId::new(entity_name, realization_index),
-                            name: Some(format!("{}#{}", let_decl.name, k)),
+                            name: Some(let_decl.name.clone()),
                             is_aux: let_decl.is_aux,
-                            // Never the hoist's scaffolding, unlike the sibling
-                            // single-geometry arm below which must consult
-                            // `query_only_names`: `is_hoistable_query_call`
-                            // mints a `__geoq_<N>` let only when its argument
-                            // satisfies `is_geometry_let`, and the geometry-list
-                            // classifier is DISJOINT from that predicate
-                            // (geometry_list.rs, `bare_geometry_call_is_not_a_list_let`).
-                            is_query_only: false,
-                            list_binding: Some(GeometryListBinding {
-                                list_name: let_decl.name.clone(),
-                                index: k,
-                                // The COMPILE-TIME count, not the emitted
-                                // count: the `if let Some(ops)` above drops an
-                                // element silently, and eval's all-or-nothing
-                                // check must notice that rather than accept a
-                                // complete-looking shorter list.
-                                len: elements.len(),
-                            }),
+                            // task 5345: a hoisted `__geoq_<N>` arg is measurement
+                            // scaffolding, not a body. Keyed off the desugarer's
+                            // exact minted-name set, so a user-authored member that
+                            // happens to share the prefix stays product geometry.
+                            is_query_only: query_only_names.contains(&let_decl.name),
+                            list_binding: None,
                             operations: ops,
                             span: let_decl.span,
                         });
                         realization_index += 1;
                     }
                 }
-            }
-            reify_ast::MemberDecl::Let(let_decl)
-                if is_geometry_let(
-                    &let_decl.value,
-                    functions,
-                    &known_geometry_lets,
-                    &known_selector_lets,
-                ) || is_bare_cross_sub_geometry_alias(&let_decl.value, &scope) =>
-            {
-                if let Some(ops) = compile_geometry_call(
-                    &let_decl.value,
-                    &scope,
-                    enum_defs,
-                    functions,
-                    diagnostics,
-                    0,
-                    &geometry_lets,
-                    &mut HashSet::new(),
-                    &mut GeometryConstraintSink::new(
-                        entity_name,
-                        &mut constraints,
-                        &mut constraint_index,
-                    ),
-                ) {
-                    realizations.push(RealizationDecl {
-                        id: RealizationNodeId::new(entity_name, realization_index),
-                        name: Some(let_decl.name.clone()),
-                        is_aux: let_decl.is_aux,
-                        // task 5345: a hoisted `__geoq_<N>` arg is measurement
-                        // scaffolding, not a body. Keyed off the desugarer's
-                        // exact minted-name set, so a user-authored member that
-                        // happens to share the prefix stays product geometry.
-                        is_query_only: query_only_names.contains(&let_decl.name),
-                        list_binding: None,
-                        operations: ops,
-                        span: let_decl.span,
-                    });
-                    realization_index += 1;
-                }
-            }
+                LetKind::Selector | LetKind::RejectedGeometryList(_) | LetKind::Value => {}
+            },
             // Solid-typed params with a geometry-call default are lowered into
             // realizations at the same position in source order.
-            reify_ast::MemberDecl::Param(param)
-                if known_geometry_lets.contains(param.name.as_str()) =>
-            {
-                if let Some(default_expr) = &param.default
-                    && let Some(ops) = compile_geometry_call(
-                        default_expr,
-                        &scope,
-                        enum_defs,
-                        functions,
-                        diagnostics,
-                        0,
-                        &geometry_lets,
-                        &mut HashSet::new(),
-                        &mut GeometryConstraintSink::new(
-                            entity_name,
-                            &mut constraints,
-                            &mut constraint_index,
-                        ),
-                    )
-                {
-                    realizations.push(RealizationDecl {
-                        id: RealizationNodeId::new(entity_name, realization_index),
-                        name: Some(param.name.clone()),
-                        // Solid-typed params carry no `aux` modifier in the grammar.
-                        is_aux: false,
-                        // The hoist only ever mints `Let` members, never params.
-                        is_query_only: false,
-                        list_binding: None,
-                        operations: ops,
-                        span: param.span,
-                    });
-                    realization_index += 1;
+            reify_ast::MemberDecl::Param(param) => match kinds.kind(member) {
+                LetKind::Geometry => {
+                    if let Some(default_expr) = &param.default
+                        && let Some(ops) = compile_geometry_call(
+                            default_expr,
+                            &scope,
+                            enum_defs,
+                            functions,
+                            diagnostics,
+                            0,
+                            &geometry_lets,
+                            &mut HashSet::new(),
+                            &mut GeometryConstraintSink::new(
+                                entity_name,
+                                &mut constraints,
+                                &mut constraint_index,
+                            ),
+                        )
+                    {
+                        realizations.push(RealizationDecl {
+                            id: RealizationNodeId::new(entity_name, realization_index),
+                            name: Some(param.name.clone()),
+                            // Solid-typed params carry no `aux` modifier in the grammar.
+                            is_aux: false,
+                            // The hoist only ever mints `Let` members, never params.
+                            is_query_only: false,
+                            list_binding: None,
+                            operations: ops,
+                            span: param.span,
+                        });
+                        realization_index += 1;
+                    }
                 }
-            }
+                LetKind::Selector
+                | LetKind::GeometryList(_)
+                | LetKind::RejectedGeometryList(_)
+                | LetKind::CrossSubGeometryAlias
+                | LetKind::Value => {}
+            },
             // Recurse into guarded groups to emit realizations for guarded
-            // Solid-typed params at any nesting depth (registered in
-            // known_geometry_lets by register_guarded_names). Guarded geometry
-            // lets do NOT emit realizations here — that is a separate,
-            // unimplemented feature.
+            // Solid-typed params at any nesting depth (classified Geometry by
+            // `let_kind::classify_members`). Guarded geometry lets do NOT emit
+            // realizations here — that is a separate, unimplemented feature.
             reify_ast::MemberDecl::GuardedGroup(g) => {
                 let deps = GeometryRealizationDeps {
                     entity_name,
                     scope: &scope,
                     enum_defs,
                     functions,
-                    known_geometry_lets: &known_geometry_lets,
+                    kinds: &kinds,
                     geometry_lets: &geometry_lets,
                 };
                 let mut sink = GeometryRealizationSink {
@@ -5325,51 +5191,43 @@ pub(crate) struct PendingSubOverrideAuto {
 /// Recursively collect geometry-let and geometry-param initializer expressions
 /// from a slice of `MemberDecl`s into `out`.
 ///
-/// Mirrors `register_guarded_names` in guards.rs in its descend-into-GuardedGroup
-/// recursion. The `known` set is the `known_geometry_lets` built by the pre-pass
-/// and `register_guarded_names`; a Param is included iff its name is already in
-/// `known` (meaning the pre-pass already classified it as a geometry param).
+/// A let is collected when `kinds` says it is geometry or a bare cross-sub
+/// geometry alias, a param when it is geometry; guarded groups are descended at
+/// any depth, `members` then `else_members`.
 ///
 /// Used by `compile_entity`'s third pass to build the `geometry_lets` lookup
 /// table that `compile_geometry_call` uses to resolve Ident references.
 fn collect_geometry_exprs<'a>(
     members: &'a [reify_ast::MemberDecl],
-    known: &HashSet<&str>,
-    known_selector_lets: &HashSet<&str>,
-    functions: &[CompiledFunction],
-    scope: &CompilationScope<'_>,
+    kinds: &MemberKinds<'_>,
     out: &mut HashMap<&'a str, &'a reify_ast::Expr>,
 ) {
     for m in members {
         match m {
-            reify_ast::MemberDecl::Let(let_decl)
-                if is_geometry_let(&let_decl.value, functions, known, known_selector_lets)
-                    || is_bare_cross_sub_geometry_alias(&let_decl.value, scope) =>
-            {
-                out.insert(let_decl.name.as_str(), &let_decl.value);
-            }
-            reify_ast::MemberDecl::Param(param) if known.contains(param.name.as_str()) => {
-                if let Some(e) = &param.default {
-                    out.insert(param.name.as_str(), e);
+            reify_ast::MemberDecl::Let(let_decl) => match kinds.kind(m) {
+                LetKind::Geometry | LetKind::CrossSubGeometryAlias => {
+                    out.insert(let_decl.name.as_str(), &let_decl.value);
                 }
-            }
+                LetKind::Selector
+                | LetKind::GeometryList(_)
+                | LetKind::RejectedGeometryList(_)
+                | LetKind::Value => {}
+            },
+            reify_ast::MemberDecl::Param(param) => match kinds.kind(m) {
+                LetKind::Geometry => {
+                    if let Some(e) = &param.default {
+                        out.insert(param.name.as_str(), e);
+                    }
+                }
+                LetKind::Selector
+                | LetKind::GeometryList(_)
+                | LetKind::RejectedGeometryList(_)
+                | LetKind::CrossSubGeometryAlias
+                | LetKind::Value => {}
+            },
             reify_ast::MemberDecl::GuardedGroup(g) => {
-                collect_geometry_exprs(
-                    &g.members,
-                    known,
-                    known_selector_lets,
-                    functions,
-                    scope,
-                    out,
-                );
-                collect_geometry_exprs(
-                    &g.else_members,
-                    known,
-                    known_selector_lets,
-                    functions,
-                    scope,
-                    out,
-                );
+                collect_geometry_exprs(&g.members, kinds, out);
+                collect_geometry_exprs(&g.else_members, kinds, out);
             }
             _ => {}
         }
@@ -5386,7 +5244,7 @@ struct GeometryRealizationDeps<'a> {
     scope: &'a CompilationScope<'a>,
     enum_defs: &'a [reify_ir::EnumDef],
     functions: &'a [CompiledFunction],
-    known_geometry_lets: &'a HashSet<&'a str>,
+    kinds: &'a MemberKinds<'a>,
     geometry_lets: &'a HashMap<&'a str, &'a reify_ast::Expr>,
 }
 
@@ -5407,8 +5265,8 @@ struct GeometryRealizationSink<'a> {
     /// `constraints` list above. Borrowed mutably here and not through
     /// `GeometryRealizationDeps`: every `guarded_groups` mutation site
     /// precedes the third-pass loop this sink is built in, and `deps` borrows
-    /// only `scope` / `enum_defs` / `functions` / `known_geometry_lets` /
-    /// `geometry_lets`, so the two borrows are disjoint.
+    /// only `scope` / `enum_defs` / `functions` / `kinds` / `geometry_lets`,
+    /// so the two borrows are disjoint.
     guarded_groups: &'a mut Vec<CompiledGuardedGroup>,
 }
 
@@ -5416,8 +5274,9 @@ struct GeometryRealizationSink<'a> {
 /// guarded groups at any nesting depth.
 ///
 /// This is the recursive counterpart to the `GuardedGroup` arm of the third-pass
-/// main loop in `compile_entity`. It handles Params (whose names are in
-/// `deps.known_geometry_lets`) and descends into nested GuardedGroup members.
+/// main loop in `compile_entity`. It handles Params that `deps.kinds`
+/// classifies as geometry, each by its own occurrence, and descends into nested
+/// GuardedGroup members.
 ///
 /// Intentionally does NOT handle Lets — guarded geometry lets do not emit
 /// realizations (that is a separate, unimplemented feature; see the existing
@@ -5469,9 +5328,7 @@ fn emit_guarded_geometry_realizations(
 ) {
     for m in members {
         match m {
-            reify_ast::MemberDecl::Param(param)
-                if deps.known_geometry_lets.contains(param.name.as_str()) =>
-            {
+            reify_ast::MemberDecl::Param(param) if *deps.kinds.kind(m) == LetKind::Geometry => {
                 // Resolve the constraint vec BEFORE lowering: a synthesized
                 // predicate over guarded geometry belongs to the arm that
                 // declares it, not to the entity's unconditional list.
