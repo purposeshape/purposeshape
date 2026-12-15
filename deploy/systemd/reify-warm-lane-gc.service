@@ -2,11 +2,13 @@
 Description=Reify warm-lane GC sweep: reap stale reseed trash; emergency disk-pressure reclaim
 Documentation=file:///home/leo/src/reify/docs/prds/warm-lane-pool-space-safety.md
 # Oneshot periodic GC backstop driven by reify-warm-lane-gc.timer.
-# Invokes warm-lane-gc-sweep.sh, which reaps stale reseed trash and invokes
-# warm-lane-gc.sh reclaim only below the emergency floor.
-# Fail-open: if the warm-lane mount does not exist, the sweep wrapper exits 0 silently.
-# ExecStart is bare here (no --mount flag); the installer pins the host-specific path
-# via sed, mirroring the reify-warm-lane.service ExecStart hardening (#4720).
+# Runs dark-factory's relocated warm-lane-gc-sweep.sh (task 5613), which reaps
+# stale reseed trash and invokes its sibling warm-lane-gc.sh reclaim only below
+# the emergency floor.
+# Fail-open: if the warm-lane mount does not exist, the sweep exits 0.
+# ExecStart is bare here (no flags); install-warm-lane-units.sh pins the
+# host-specific worktrees path onto the installed copy, mirroring the
+# reify-warm-lane.service ExecStart hardening (#4720).
 
 [Service]
 Type=oneshot
@@ -24,12 +26,18 @@ Type=oneshot
 # oracle reads were removed.
 Environment=REIFY_LANE_LEAK_STATUS_CMD=/home/leo/src/reify/scripts/lane-task-status.sh
 # The timer arm keeps only the stale-trash reaper and the emergency --disk-pressure
-# floor; routine Pass-1 reclaim is the orchestrator arm's (task 9611). Environment=,
-# not a flag, because install-warm-lane-units.sh rewrites ExecStart.
+# floor; routine Pass-1 reclaim is the orchestrator arm's (task 9611). These are
+# Environment=, not flags, because install-warm-lane-units.sh rewrites ExecStart.
 Environment=REIFY_WARM_LANE_GC_SWEEP_MODE=trash-and-emergency
-# ExecStart uses the stable main-checkout absolute path — host convention matching
-# reify-warm-lane.service.  The installed copy will have --mount <worktrees_base>
-# pinned by install-warm-lane-units.sh.
-ExecStart=/home/leo/src/reify/scripts/warm-lane-gc-sweep.sh
+# The emergency floor's value and ordering are dark_factory task 7865's ruling.
+Environment=REIFY_WARM_LANE_GC_SWEEP_CRITICAL_FREE_GIB=200
+# dark-factory ships no seed-warm-lane.sh beside its warm-lane-gc.sh, so without
+# this every reset of a reclaimable lane fails; it names reify's seed primitive,
+# which stays in reify.
+Environment=REIFY_WARM_LANE_GC_SEED_SCRIPT=/home/leo/src/reify/scripts/seed-warm-lane.sh
+# ExecStart names dark-factory's sweep at the stable dark-factory main-checkout
+# path — the host convention reify-warm-lane.service follows for reify's own
+# scripts, applied to the repo that now owns the GC scripts.
+ExecStart=/home/leo/src/dark-factory/orchestrator/scripts/warm-lane/warm-lane-gc-sweep.sh
 StandardOutput=journal
 StandardError=journal
