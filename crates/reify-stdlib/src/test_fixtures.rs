@@ -1,5 +1,5 @@
 use crate::eval_builtin;
-use reify_ir::Value;
+use reify_ir::{JointKind, Value};
 use reify_test_support::direction_val;
 
 pub(crate) fn axis_x_unit() -> Value {
@@ -48,6 +48,53 @@ pub(crate) fn identity_transform_value() -> Value {
     }
 }
 
+/// The IEEE-754 bits of a `Value::Transform`'s three translation components,
+/// for bit-exact comparisons.
+pub(crate) fn translation_bits(transform: &Value) -> [u64; 3] {
+    let Value::Transform { translation, .. } = transform else {
+        panic!("expected a Transform, got {transform:?}");
+    };
+    let Value::Vector(comps) = translation.as_ref() else {
+        panic!("expected a Vector translation, got {translation:?}");
+    };
+    std::array::from_fn(|i| comps[i].as_f64().expect("numeric component").to_bits())
+}
+
+/// `joint` with its `key` field set to `value`.
+pub(crate) fn with_joint_field(joint: &Value, key: &str, value: Value) -> Value {
+    match joint {
+        Value::Map(m) => {
+            let mut m = m.clone();
+            m.insert(Value::String(key.to_string()), value);
+            Value::Map(m)
+        }
+        other => panic!("expected a joint Map, got {other:?}"),
+    }
+}
+
+/// `joint` without its `key` field, which must be present.
+pub(crate) fn without_joint_field(joint: &Value, key: &str) -> Value {
+    match joint {
+        Value::Map(m) => {
+            let mut m = m.clone();
+            assert!(
+                m.remove(&Value::String(key.to_string())).is_some(),
+                "{key} not in {joint:?}"
+            );
+            Value::Map(m)
+        }
+        other => panic!("expected a joint Map, got {other:?}"),
+    }
+}
+
+/// A Map holding nothing but a `kind` tag.
+pub(crate) fn kind_only_joint(tag: Value) -> Value {
+    Value::Map(std::collections::BTreeMap::from([(
+        Value::String("kind".to_string()),
+        tag,
+    )]))
+}
+
 pub(crate) fn planar_xy_joint() -> Value {
     eval_builtin(
         "planar",
@@ -70,6 +117,25 @@ pub(crate) fn cylindrical_z_joint() -> Value {
         "cylindrical",
         &[axis_z_unit(), length_range_0_to_1m(), angle_range_0_to_pi()],
     )
+}
+
+/// One constructor-built, fully-ranged joint of `kind`; a coupling follows a
+/// prismatic parent.
+pub(crate) fn joint_of_kind(kind: JointKind) -> Value {
+    match kind {
+        JointKind::Prismatic => {
+            eval_builtin("prismatic", &[axis_x_unit(), length_range_0_to_1m()])
+        }
+        JointKind::Revolute => eval_builtin("revolute", &[axis_z_unit(), angle_range_0_to_pi()]),
+        JointKind::Coupling => eval_builtin(
+            "couple",
+            &[joint_of_kind(JointKind::Prismatic), Value::Real(2.0)],
+        ),
+        JointKind::Fixed => eval_builtin("fixed", &[]),
+        JointKind::Cylindrical => cylindrical_z_joint(),
+        JointKind::Planar => planar_xy_joint(),
+        JointKind::Spherical => spherical_joint(),
+    }
 }
 
 fn symmetric_length_range(half_width_m: f64) -> Value {
