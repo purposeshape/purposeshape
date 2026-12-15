@@ -1415,6 +1415,184 @@ pub trait GeometryKernel: Send + Sync {
     }
 }
 
+/// Every [`GeometryKernel`] capability accessor of a delegating kernel,
+/// each forwarding to the same accessor of the field `$field`, which the
+/// kernel's core methods also forward to: `self.$field.<accessor>()`.
+///
+/// The field may hold its kernel by value, in a `Box<K>`, or as a
+/// `Box<dyn GeometryKernel>`; a tuple index names a tuple field. `reset` is
+/// a core method, so the wrapper forwards it by hand.
+///
+/// `reify_geometry::SingleKernelHolder`, whose kernel field is an `Option`,
+/// forwards each accessor by hand instead (`self.kernel.as_deref_mut()?`).
+#[macro_export]
+macro_rules! forward_kernel_capabilities {
+    ($field:tt) => {
+        fn topology_extraction(
+            &mut self,
+        ) -> ::core::option::Option<&mut dyn $crate::TopologyExtraction> {
+            use $crate::GeometryKernel as _;
+            self.$field.topology_extraction()
+        }
+        fn multi_body(&mut self) -> ::core::option::Option<&mut dyn $crate::MultiBody> {
+            use $crate::GeometryKernel as _;
+            self.$field.multi_body()
+        }
+        fn op_history(&mut self) -> ::core::option::Option<&mut dyn $crate::OpHistory> {
+            use $crate::GeometryKernel as _;
+            self.$field.op_history()
+        }
+        fn mesh_ingest(&mut self) -> ::core::option::Option<&mut dyn $crate::MeshIngest> {
+            use $crate::GeometryKernel as _;
+            self.$field.mesh_ingest()
+        }
+        fn voxelization(&mut self) -> ::core::option::Option<&mut dyn $crate::Voxelization> {
+            use $crate::GeometryKernel as _;
+            self.$field.voxelization()
+        }
+        fn shape_release(&mut self) -> ::core::option::Option<&mut dyn $crate::ShapeRelease> {
+            use $crate::GeometryKernel as _;
+            self.$field.shape_release()
+        }
+        fn voxel_surfacing(&self) -> ::core::option::Option<&dyn $crate::VoxelSurfacing> {
+            use $crate::GeometryKernel as _;
+            self.$field.voxel_surfacing()
+        }
+        fn volume_meshing(&self) -> ::core::option::Option<&dyn $crate::VolumeMeshing> {
+            use $crate::GeometryKernel as _;
+            self.$field.volume_meshing()
+        }
+        fn brep_probe(&self) -> ::core::option::Option<&dyn $crate::BRepProbe> {
+            use $crate::GeometryKernel as _;
+            self.$field.brep_probe()
+        }
+        fn batch_query(&self) -> ::core::option::Option<&dyn $crate::BatchQuery> {
+            use $crate::GeometryKernel as _;
+            self.$field.batch_query()
+        }
+        fn optioned_export(&self) -> ::core::option::Option<&dyn $crate::OptionedExport> {
+            use $crate::GeometryKernel as _;
+            self.$field.optioned_export()
+        }
+        fn topology_tessellation(
+            &self,
+        ) -> ::core::option::Option<&dyn $crate::TopologyTessellation> {
+            use $crate::GeometryKernel as _;
+            self.$field.topology_tessellation()
+        }
+        fn attribute_hook(&self) -> ::core::option::Option<&dyn $crate::KernelAttributeHook> {
+            use $crate::GeometryKernel as _;
+            self.$field.attribute_hook()
+        }
+    };
+}
+
+/// [`GeometryKernel`] capability accessors that answer `None`. With no
+/// arguments it writes all of them, for a kernel that serves no capability.
+/// With a list it writes exactly the named accessors, for a kernel that
+/// writes its `Some` accessors by hand; an unknown name does not compile.
+///
+/// A delegating kernel forwards its accessors instead
+/// ([`forward_kernel_capabilities!`]).
+#[macro_export]
+macro_rules! no_kernel_capabilities {
+    () => {
+        $crate::no_kernel_capabilities!(
+            topology_extraction,
+            multi_body,
+            op_history,
+            mesh_ingest,
+            voxelization,
+            shape_release,
+            voxel_surfacing,
+            volume_meshing,
+            brep_probe,
+            batch_query,
+            optioned_export,
+            topology_tessellation,
+            attribute_hook
+        );
+    };
+    ($($accessor:ident),+ $(,)?) => {
+        $($crate::__no_kernel_capability!($accessor);)+
+    };
+}
+
+/// One `None` capability accessor of [`no_kernel_capabilities!`], by name.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __no_kernel_capability {
+    (topology_extraction) => {
+        fn topology_extraction(
+            &mut self,
+        ) -> ::core::option::Option<&mut dyn $crate::TopologyExtraction> {
+            ::core::option::Option::None
+        }
+    };
+    (multi_body) => {
+        fn multi_body(&mut self) -> ::core::option::Option<&mut dyn $crate::MultiBody> {
+            ::core::option::Option::None
+        }
+    };
+    (op_history) => {
+        fn op_history(&mut self) -> ::core::option::Option<&mut dyn $crate::OpHistory> {
+            ::core::option::Option::None
+        }
+    };
+    (mesh_ingest) => {
+        fn mesh_ingest(&mut self) -> ::core::option::Option<&mut dyn $crate::MeshIngest> {
+            ::core::option::Option::None
+        }
+    };
+    (voxelization) => {
+        fn voxelization(&mut self) -> ::core::option::Option<&mut dyn $crate::Voxelization> {
+            ::core::option::Option::None
+        }
+    };
+    (shape_release) => {
+        fn shape_release(&mut self) -> ::core::option::Option<&mut dyn $crate::ShapeRelease> {
+            ::core::option::Option::None
+        }
+    };
+    (voxel_surfacing) => {
+        fn voxel_surfacing(&self) -> ::core::option::Option<&dyn $crate::VoxelSurfacing> {
+            ::core::option::Option::None
+        }
+    };
+    (volume_meshing) => {
+        fn volume_meshing(&self) -> ::core::option::Option<&dyn $crate::VolumeMeshing> {
+            ::core::option::Option::None
+        }
+    };
+    (brep_probe) => {
+        fn brep_probe(&self) -> ::core::option::Option<&dyn $crate::BRepProbe> {
+            ::core::option::Option::None
+        }
+    };
+    (batch_query) => {
+        fn batch_query(&self) -> ::core::option::Option<&dyn $crate::BatchQuery> {
+            ::core::option::Option::None
+        }
+    };
+    (optioned_export) => {
+        fn optioned_export(&self) -> ::core::option::Option<&dyn $crate::OptionedExport> {
+            ::core::option::Option::None
+        }
+    };
+    (topology_tessellation) => {
+        fn topology_tessellation(
+            &self,
+        ) -> ::core::option::Option<&dyn $crate::TopologyTessellation> {
+            ::core::option::Option::None
+        }
+    };
+    (attribute_hook) => {
+        fn attribute_hook(&self) -> ::core::option::Option<&dyn $crate::KernelAttributeHook> {
+            ::core::option::Option::None
+        }
+    };
+}
+
 /// Debug-build invariant check for kernel implementors that override
 /// [`GeometryKernel::query_many`]. Asserts the kernel's reply has one
 /// element per input query so a buggy actor-channel or FFI path is caught
