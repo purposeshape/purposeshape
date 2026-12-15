@@ -3,10 +3,9 @@
 //! (docs/prds/solve-on-the-core.md sections 5.3, 5.4, 5.6 and 5.11): which
 //! constraints count for an unknown, what ties unknowns, where a gap
 //! starts and what can affect a place, an instance's groups, a verdict's
-//! measure, the report for a loop, what `check` says of a root, how two
-//! answers stand to each other, what a solve over a result that is not
-//! deterministic owes, and the unknowns an instance's `problem` lists. Each
-//! holds only what a catalogue row needs.
+//! measure, the report for a loop, what `check` says of a root, what a
+//! solve over a result that is not deterministic owes, and the unknowns an
+//! instance's `problem` lists. Each holds only what a catalogue row needs.
 
 use reify_core::InstancePath;
 use serde::Deserialize;
@@ -105,25 +104,6 @@ pub enum Check {
     Fails,
     Passes,
     PassesWithPartialFlag,
-}
-
-/// The row's answer differs from the answer at `path` by more than
-/// `by_more_than`.
-#[derive(Clone, Debug, PartialEq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct DiffersFrom {
-    #[serde(deserialize_with = "crate::path_text::path")]
-    pub path: InstancePath,
-    pub by_more_than: ExpectedValue,
-}
-
-/// The row's answer is within `within` of the answer at `path`.
-#[derive(Clone, Debug, PartialEq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct NearPath {
-    #[serde(deserialize_with = "crate::path_text::path")]
-    pub path: InstancePath,
-    pub within: ExpectedValue,
 }
 
 /// `not_failed = {}`: the answer is not a failure.

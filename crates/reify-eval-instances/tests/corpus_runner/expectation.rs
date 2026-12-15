@@ -21,8 +21,7 @@ use crate::expected_value::ExpectedValue;
 use crate::needs::{Need, Owner};
 use crate::objective_forms::{HintItem, PartRanks};
 use crate::relation_forms::{
-    Check, Counts, DiffersFrom, Duty, Gap, Measure, NearPath, NotFailed, ProblemUnknowns, Report,
-    Ties, Tolerance,
+    Check, Counts, Duty, Gap, Measure, NotFailed, ProblemUnknowns, Report, Ties, Tolerance,
 };
 use crate::solve_settings::SolveSettings;
 
@@ -236,8 +235,6 @@ pub enum Form {
     CountsFailure(InstancePath),
     Report(Report),
     Check(Check),
-    DiffersFrom(DiffersFrom),
-    NearPath(NearPath),
     NotFailed,
     Duty(Duty),
     Ranks(PartRanks),
@@ -296,8 +293,6 @@ impl Form {
             Form::Report(_) => by_word("report", Need::SolveReport),
             Form::CountsFailure(_) => by_word("counts_failure", Need::SolveReport),
             Form::Check(_) => by_word("check", Need::SolveReport),
-            Form::DiffersFrom(_) => by_word("differs_from", Need::CostForms),
-            Form::NearPath(_) => by_word("near_path", Need::CostForms),
             Form::NotFailed => by_word("not_failed", Need::Objective),
             Form::Duty(_) => by_word("duty", Need::ResultInSolve),
             Form::Ranks(_) => by_word("ranks", Need::Objective),
@@ -542,8 +537,6 @@ struct RawExpectation {
     counts_failure: Option<InstancePath>,
     report: Option<Report>,
     check: Option<Check>,
-    differs_from: Option<DiffersFrom>,
-    near_path: Option<NearPath>,
     not_failed: Option<NotFailed>,
     duty: Option<Duty>,
     ranks: Option<PartRanks>,
@@ -681,8 +674,6 @@ impl TryFrom<RawExpectation> for Expectation {
             ),
             ("report", raw.report.map(Form::Report)),
             ("check", raw.check.map(Form::Check)),
-            ("differs_from", raw.differs_from.map(Form::DiffersFrom)),
-            ("near_path", raw.near_path.map(Form::NearPath)),
             (
                 "not_failed",
                 raw.not_failed.map(|NotFailed {}| Form::NotFailed),

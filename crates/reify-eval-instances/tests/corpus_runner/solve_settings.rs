@@ -28,7 +28,6 @@ pub enum SettingKey {
     IntegerDomainValues,
     MixedDiscreteCombinations,
     RealRange,
-    CostMargin,
     DefaultScanSteps,
     DefaultScanStepsPerDecade,
     DefaultStretchEnds,
@@ -41,7 +40,6 @@ impl SettingKey {
         SettingKey::IntegerDomainValues,
         SettingKey::MixedDiscreteCombinations,
         SettingKey::RealRange,
-        SettingKey::CostMargin,
         SettingKey::DefaultScanSteps,
         SettingKey::DefaultScanStepsPerDecade,
         SettingKey::DefaultStretchEnds,
@@ -54,7 +52,6 @@ impl SettingKey {
             SettingKey::IntegerDomainValues => "integer_domain_values",
             SettingKey::MixedDiscreteCombinations => "mixed_discrete_combinations",
             SettingKey::RealRange => "real_range",
-            SettingKey::CostMargin => "cost_margin",
             SettingKey::DefaultScanSteps => "default_scan_steps",
             SettingKey::DefaultScanStepsPerDecade => "default_scan_steps_per_decade",
             SettingKey::DefaultStretchEnds => "default_stretch_ends",
@@ -67,7 +64,6 @@ impl SettingKey {
             SettingKey::RealRange => written
                 .try_into()
                 .map(|range: RealRange| SettingValue::RealRange(Box::new(range))),
-            SettingKey::CostMargin => written.try_into().map(SettingValue::CostMargin),
             SettingKey::RealSearchSteps
             | SettingKey::DiscreteCombinations
             | SettingKey::IntegerDomainValues
@@ -121,7 +117,6 @@ pub enum SettingValue {
     /// A count that ends a search.
     Count(u64),
     RealRange(Box<RealRange>),
-    CostMargin(CostMargin),
 }
 
 /// Where a real search looks on a side no constraint bounds, by kind of
@@ -139,15 +134,6 @@ pub struct RealRange {
 pub struct Bounds {
     pub low: ExpectedValue,
     pub high: ExpectedValue,
-}
-
-/// A `Money` objective's margin: a fraction of the best cost, at least the
-/// floor in SI.
-#[derive(Clone, Debug, PartialEq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct CostMargin {
-    pub fraction: f64,
-    pub floor: f64,
 }
 
 /// The solve settings an entry or a row sets, by key.

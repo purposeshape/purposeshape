@@ -124,7 +124,7 @@ fn a_compile_error_row_carries_a_real_code() {
 
 /// The words an entry of the solve plan needs for every form below to
 /// load.
-const EVERY_SOLVE_WORD: &str = r#""instance", "constraint", "unknown", "counts", "gap-origins", "groups", "measure", "reference", "objective", "solve-report", "settings", "real-search", "rooms-search", "cost-forms", "nested-point", "result-in-solve", "path-argument", "claim", "decided-below""#;
+const EVERY_SOLVE_WORD: &str = r#""instance", "constraint", "unknown", "counts", "gap-origins", "groups", "measure", "reference", "objective", "solve-report", "settings", "real-search", "rooms-search", "nested-point", "result-in-solve", "path-argument", "claim", "decided-below""#;
 
 /// An entry of the solve plan needing `needs`, with `head` after its prose
 /// keys and `rows` as its rows.
@@ -155,7 +155,6 @@ discrete_combinations = 100000
 integer_domain_values = 1000
 mixed_discrete_combinations = 64
 real_range = { length = { low = "0.001 mm", high = "10 m" }, angle = { low = "-360 deg", high = "360 deg" }, other = { low = "-1000000", high = "1000000" } }
-cost_margin = { fraction = 0.02, floor = 1e-9 }
 default_scan_steps = 32
 default_scan_steps_per_decade = 8
 default_stretch_ends = 64
@@ -169,7 +168,7 @@ by_halving = true
 const ACCEPTED_ROWS: &str = r#"
 [[expect]]
 path = "Asm.a.len"
-decision = { word = "decided", value = "48 mm", terms = "own-objective", notes = [{ kind = "strict-bound" }, { kind = "container-objective-not-applied", objective = "minimize u", task = 11678 }, { kind = "robustness-floor-applied" }], warnings = ["free-took-one"] }
+decision = { word = "decided", value = "48 mm", settled_by = { by = "objective", rank = 0 }, notes = [{ kind = "strict-bound" }] }
 nested_point = "built"
 tolerance = { of = "Asm/auto[a.len]", times = 0.25 }
 as_written = "48 mm (decided)"
@@ -181,7 +180,7 @@ nested_point = "unbuilt"
 
 [[expect]]
 path = "Asm.n"
-decision = { word = "decided", one_of = ["1", "2", "3", "4"], terms = "default" }
+decision = { word = "decided", one_of = ["1", "2", "3", "4"], settled_by = { by = "default" } }
 
 [[expect]]
 path = "Asm.p"
@@ -195,12 +194,12 @@ rooms_search = "built"
 
 [[expect]]
 path = "Rig.gap"
-decision = { word = "decided", range = { above = "1 mm", at_most = "1.001 mm" }, terms = "parameter-objective" }
+decision = { word = "decided", range = { above = "1 mm", at_most = "1.001 mm" }, settled_by = { by = "objective", rank = 1 } }
 run = "searches"
 
 [[expect]]
 path = "Asm.t"
-decision = { word = "decided", near = { value = "3.06", within = "0.000001" }, terms = "pinned" }
+decision = { word = "decided", near = { value = "3.06", within = "0.000001" }, settled_by = { by = "pinned" } }
 
 [[expect]]
 path = "Asm.b"
@@ -317,14 +316,6 @@ path = "Asm"
 check = "passes-with-partial-flag"
 
 [[expect]]
-path = "Asm.u"
-differs_from = { path = "Asm.v", by_more_than = "1 mm" }
-
-[[expect]]
-path = "Asm.v"
-near_path = { path = "Asm.w", within = "0.001 mm" }
-
-[[expect]]
 path = "Asm/solves"
 not_failed = {}
 
@@ -417,22 +408,12 @@ fn an_unknown_form_key_in_a_solve_row_is_refused_by_name() {
 }
 
 #[test]
-fn an_unknown_note_warning_or_terms_case_is_refused_by_name() {
+fn an_unknown_note_kind_or_note_key_is_refused_by_name() {
     for (case, decision, name) in [
         (
             "an unknown note kind",
             r#"decision = { word = "decided", notes = [{ kind = "loose-bound" }] }"#,
             "loose-bound",
-        ),
-        (
-            "an unknown warning",
-            r#"decision = { word = "decided", warnings = ["took-two"] }"#,
-            "took-two",
-        ),
-        (
-            "an unknown terms case",
-            r#"decision = { word = "decided", terms = "inherited" }"#,
-            "inherited",
         ),
         (
             "an unknown key of a note",
@@ -605,17 +586,17 @@ fn only_an_unknown_settings_key_is_refused_offering_path_depth() {
     refused_naming(
         "an unknown `[settings]` key",
         &unknown,
-        &["real_steps", "`cost_margin`", "`path_depth`"],
+        &["real_steps", "`real_range`", "`path_depth`"],
     );
 
     let malformed = solve_entry(
         EVERY_SOLVE_WORD,
-        "[settings]\ncost_margin = \"x\"\n",
+        "[settings]\nreal_range = \"x\"\n",
         &single_row(r#"verdict = "satisfied""#),
     );
     let message = refusal(&malformed);
     assert!(
-        message.contains("`cost_margin`"),
+        message.contains("`real_range`"),
         "a malformed value of a known setting is refused naming the setting, got: {message}"
     );
     assert!(
@@ -743,14 +724,9 @@ fn a_row_gated_on_both_row_gating_words_is_refused_naming_both_keys() {
 fn what_a_decision_carries_needs_solve_report() {
     let needs = r#""instance", "constraint", "unknown", "reference", "objective", "settings", "real-search""#;
     for (key, decision) in [
-        ("terms", r#"{ word = "decided", terms = "default" }"#),
         (
             "notes",
             r#"{ word = "decided", notes = [{ kind = "strict-bound" }] }"#,
-        ),
-        (
-            "warnings",
-            r#"{ word = "decided", warnings = ["free-took-one"] }"#,
         ),
         (
             "named",
@@ -886,7 +862,7 @@ fn each_relation_measure_and_groups_form_needs_its_owners_word() {
 }
 
 #[test]
-fn each_report_failure_and_cost_form_needs_its_owners_word() {
+fn each_report_failure_and_tolerance_form_needs_its_owners_word() {
     for (key, row, word) in [
         (
             "check",
@@ -919,16 +895,6 @@ fn each_report_failure_and_cost_form_needs_its_owners_word() {
             "`objective`",
         ),
         ("not_failed", "not_failed = {}", "`objective`"),
-        (
-            "differs_from",
-            r#"differs_from = { path = "Asm.v", by_more_than = "1 mm" }"#,
-            "`cost-forms`",
-        ),
-        (
-            "near_path",
-            r#"near_path = { path = "Asm.w", within = "0.001 mm" }"#,
-            "`cost-forms`",
-        ),
         (
             "tolerance",
             "value = \"3 mm\"\ntolerance = { of = \"Asm.x\", times = 0.25 }",

@@ -227,7 +227,6 @@ vocabulary! {
     RealSearch = "real-search", solve 11848, at_or_after_reference, search, tolerance;
     DefaultSearch = "default-search", solve 11849, at_or_after_reference, search, tolerance;
     RoomsSearch = "rooms-search", solve 12086, at_or_after_reference, search, tolerance, gates_rows;
-    CostForms = "cost-forms", solve 11850, at_or_after_reference, search, tolerance;
     MixedSearch = "mixed-search", solve 11851, at_or_after_reference, search, tolerance;
     NestedPoint = "nested-point", solve 11857, at_or_after_reference, search, tolerance, gates_rows;
     ResultInSolve = "result-in-solve", solve 11859, at_or_after_reference;
@@ -281,7 +280,6 @@ const SOLVE_PLAN_WORDS: &[(&str, u32)] = &[
     ("discrete-search", 11847),
     ("real-search", 11848),
     ("default-search", 11849),
-    ("cost-forms", 11850),
     ("mixed-search", 11851),
     ("nested-point", 11857),
     ("result-in-solve", 11859),
@@ -328,7 +326,7 @@ fn the_retired_word_cost_forms_is_refused_by_name() {
 }
 
 #[test]
-fn the_search_words_are_exactly_the_six_searches() {
+fn the_search_words_are_the_six_searches_the_amendment_leaves() {
     let searches: Vec<&str> = Need::ALL
         .iter()
         .filter(|need| need.is_search())
@@ -341,7 +339,6 @@ fn the_search_words_are_exactly_the_six_searches() {
             "real-search",
             "default-search",
             "rooms-search",
-            "cost-forms",
             "mixed-search",
             "nested-point",
         ]
@@ -366,7 +363,6 @@ fn the_words_built_at_or_after_the_reference_are_the_reference_and_the_leaves_af
             "real-search",
             "default-search",
             "rooms-search",
-            "cost-forms",
             "mixed-search",
             "nested-point",
             "result-in-solve",
@@ -391,7 +387,6 @@ fn the_searches_that_state_a_tolerance_are_every_search_but_the_discrete_one() {
             "real-search",
             "default-search",
             "rooms-search",
-            "cost-forms",
             "mixed-search",
             "nested-point",
         ]
@@ -433,7 +428,6 @@ fn the_words_of_the_solve_plan_name_it_and_the_task_word_names_no_plan() {
             "real-search",
             "default-search",
             "rooms-search",
-            "cost-forms",
             "mixed-search",
             "nested-point",
             "result-in-solve",

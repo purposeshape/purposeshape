@@ -5,9 +5,9 @@
 //! `word` is one decision word, or a list of them meaning any of them. A
 //! `decided` decision may pin its value by exactly one value part: `value`,
 //! `one_of`, `range` or `near`. What a decision carries is pinned by keys
-//! each of which belongs to one word: `terms`, `notes`, `warnings` and
-//! `settled_by` (what settled the value: pinned, an objective's rank and
-//! line, or the default and its stretch) to `decided`; `named` and `inner`
+//! each of which belongs to one word: `notes` and `settled_by` (what
+//! settled the value: pinned, an objective's rank and line, or the default
+//! and its stretch) to `decided`; `named` and `inner`
 //! to `no-value-fits`; `shown` (exactly two values) or `shown_from` (the
 //! set two are shown from) to `not-unique`; `stopped_by` and `tie` to
 //! `none-found`; `cause` to `presence-undetermined`; `conflict` (the rank
@@ -16,6 +16,11 @@
 //! to `objective-undetermined`. The two last words are the reasons on an
 //! unknown a written objective leaves open (decision D16), which leaf ζ
 //! compares.
+//!
+//! The amendment of 2026-12-15 retired `terms`, for which `settled_by`
+//! stands, and `warnings`: no decision carries a warning (section 5.8). A
+//! decision writing either is refused naming the key, what it held and
+//! what stands for it (`RETIRED_KEYS`).
 
 use std::fmt;
 
@@ -24,7 +29,6 @@ use serde::Deserialize;
 use serde::de::Error as _;
 
 use crate::expected_value::ExpectedValue;
-use crate::needs::Owner;
 use crate::objective_forms::ObjectiveLine;
 use crate::solve_settings::{PATH_DEPTH, SettingKey};
 
@@ -143,37 +147,16 @@ pub struct Near {
     pub within: ExpectedValue,
 }
 
-/// Which case of specification 2.2 gave a decided value's terms.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum Terms {
-    OwnObjective,
-    ParameterObjective,
-    Default,
-    Pinned,
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum NoteKind {
     StrictBound,
-    ContainerObjectiveNotApplied,
-    RobustnessFloorApplied,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Note {
     pub kind: NoteKind,
-    /// The objective's source text, where the note names one.
-    pub objective: Option<String>,
-    pub task: Option<Owner>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum Warning {
-    FreeTookOne,
 }
 
 /// What settled a decided value: it was pinned, an objective's rank (and
@@ -394,9 +377,7 @@ impl TryFrom<toml::Value> for StoppedBy {
 /// What a decision carries beyond its word, where the row pins it.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Carried {
-    pub terms: Option<Terms>,
     pub notes: Option<Vec<Note>>,
-    pub warnings: Option<Vec<Warning>>,
     pub named: Option<Vec<InstancePath>>,
     pub inner: Option<Inner>,
     pub shown: Option<Shown>,
@@ -418,15 +399,7 @@ impl Carried {
         };
         [
             (
-                self.terms.is_some().then_some("terms"),
-                DecisionWord::Decided,
-            ),
-            (
                 self.notes.is_some().then_some("notes"),
-                DecisionWord::Decided,
-            ),
-            (
-                self.warnings.is_some().then_some("warnings"),
                 DecisionWord::Decided,
             ),
             (
@@ -483,9 +456,7 @@ struct RawDecision {
     one_of: Option<Vec<ExpectedValue>>,
     range: Option<RawRange>,
     near: Option<Near>,
-    terms: Option<Terms>,
     notes: Option<Vec<Note>>,
-    warnings: Option<Vec<Warning>>,
     #[serde(default, deserialize_with = "crate::path_text::optional_paths")]
     named: Option<Vec<InstancePath>>,
     inner: Option<Inner>,
@@ -570,9 +541,44 @@ impl TryFrom<RawRange> for Range {
     }
 }
 
+/// The keys of a decision the amendment of 2026-12-15 retired, each with
+/// what stands for it now.
+const RETIRED_KEYS: &[(&str, &str)] = &[
+    (
+        "terms",
+        "write what settled the value as `settled_by` (`{ by = \"pinned\" }`, \
+         `{ by = \"objective\", rank, line? }` or `{ by = \"default\", stretch? }`)",
+    ),
+    (
+        "warnings",
+        "nothing stands for it: no decision carries a warning \
+         (docs/prds/solve-on-the-core.md section 5.8)",
+    ),
+];
+
+/// Refuses a decision writing a retired key, naming the key, what it held
+/// and what stands for it.
+fn refuse_retired_keys(table: &toml::Table) -> Result<(), String> {
+    match RETIRED_KEYS
+        .iter()
+        .find_map(|(key, instead)| table.get(*key).map(|held| (key, held, instead)))
+    {
+        Some((key, held, instead)) => Err(format!(
+            "a decision's `{key}` (here `{held}`) was retired by the amendment of 2026-12-15 \
+             (docs/prds/solve-on-the-core.md section 5.11): {instead}"
+        )),
+        None => Ok(()),
+    }
+}
+
 impl<'de> Deserialize<'de> for Decision {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        Decision::try_from(RawDecision::deserialize(deserializer)?).map_err(D::Error::custom)
+        let table = toml::Table::deserialize(deserializer)?;
+        refuse_retired_keys(&table).map_err(D::Error::custom)?;
+        let raw: RawDecision = toml::Value::Table(table)
+            .try_into()
+            .map_err(D::Error::custom)?;
+        Decision::try_from(raw).map_err(D::Error::custom)
     }
 }
 
@@ -633,9 +639,7 @@ impl TryFrom<RawDecision> for Decision {
             (None, None) => None,
         };
         let carried = Carried {
-            terms: raw.terms,
             notes: raw.notes,
-            warnings: raw.warnings,
             named: raw.named,
             inner: raw.inner,
             shown,

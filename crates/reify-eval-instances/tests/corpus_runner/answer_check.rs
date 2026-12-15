@@ -96,7 +96,6 @@ pub fn mismatch(form: &Form, answer: &HostAnswer) -> Option<String> {
         Form::Report(_) | Form::CountsFailure(_) | Form::Check(_) => {
             return not_yet(Need::SolveReport.owner());
         }
-        Form::DiffersFrom(_) | Form::NearPath(_) => return not_yet(Need::CostForms.owner()),
         Form::NotFailed => return not_yet(Need::Objective.owner()),
         Form::Duty(_) => return not_yet(Need::ResultInSolve.owner()),
         Form::Ranks(_) => return not_yet(Need::Objective.owner()),
