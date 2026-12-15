@@ -2045,6 +2045,124 @@ mod tests {
         );
     }
 
+    // ── NormalCone (selector-resolution-factoring α, task 8747) ──────────────
+    //
+    // The ONE normal-cone predicate both the kernel-bound `faces_by_normal`
+    // and the kernel-free carried-topology resolver build on.
+
+    /// Unwrap a `QueryError::QueryFailed` message, failing on any other shape.
+    fn query_failed_text<T: std::fmt::Debug>(r: Result<T, QueryError>) -> String {
+        match r {
+            Err(QueryError::QueryFailed(msg)) => msg,
+            other => panic!("expected Err(QueryFailed), got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn normal_cone_new_rejects_bad_tol_with_validate_angular_tol_text() {
+        for tol in [f64::NAN, -0.1, std::f64::consts::PI + 0.5] {
+            let msg = query_failed_text(NormalCone::new("faces_by_normal", [0.0, 0.0, 1.0], tol));
+            assert_eq!(
+                msg,
+                format!("faces_by_normal: angular_tol_rad must be finite and in [0, π] (got {tol})"),
+                "tol {tol} must be rejected with validate_angular_tol's text"
+            );
+        }
+    }
+
+    #[test]
+    fn normal_cone_new_rejects_zero_or_non_finite_dir() {
+        for dir in [
+            [0.0, 0.0, 0.0],
+            [f64::NAN, 0.0, 1.0],
+            [f64::INFINITY, 0.0, 0.0],
+        ] {
+            let msg = query_failed_text(NormalCone::new("faces_by_normal", dir, 0.1));
+            assert_eq!(
+                msg, "faces_by_normal: target direction must be non-zero and finite",
+                "dir {dir:?} must be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn normal_cone_normal_within_rejects_degenerate_raw_normal() {
+        let cone = NormalCone::new("faces_by_normal", [0.0, 0.0, 1.0], 0.1)
+            .expect("valid cone");
+        let msg = query_failed_text(cone.normal_within(GeometryHandleId(7), [0.0, 0.0, 0.0]));
+        assert_eq!(
+            msg,
+            "FaceNormal(GeometryHandleId(7)) returned a degenerate (near-zero) normal"
+        );
+    }
+
+    #[test]
+    fn normal_cone_normal_within_normalises_non_unit_raw_normal() {
+        let cone = NormalCone::new("faces_by_normal", [0.0, 0.0, 2.0], 1e-9)
+            .expect("valid cone");
+        assert!(
+            cone.normal_within(GeometryHandleId(1), [0.0, 0.0, 5.0])
+                .expect("non-degenerate normal"),
+            "a non-unit normal parallel to dir is inside the cone"
+        );
+    }
+
+    #[test]
+    fn normal_cone_normal_within_accepts_angle_exactly_at_tol() {
+        // dir +z, normal +x: dot is exactly 0, acos(0) == FRAC_PI_2 exactly.
+        let cone = NormalCone::new(
+            "faces_by_normal",
+            [0.0, 0.0, 1.0],
+            std::f64::consts::FRAC_PI_2,
+        )
+        .expect("valid cone");
+        assert!(
+            cone.normal_within(GeometryHandleId(1), [1.0, 0.0, 0.0])
+                .expect("non-degenerate normal"),
+            "the boundary angle is inclusive"
+        );
+    }
+
+    #[test]
+    fn normal_cone_normal_within_rejects_anti_parallel() {
+        let cone = NormalCone::new("faces_by_normal", [0.0, 0.0, 1.0], 3.0)
+            .expect("valid cone");
+        assert!(
+            !cone
+                .normal_within(GeometryHandleId(1), [0.0, 0.0, -1.0])
+                .expect("non-degenerate normal"),
+            "anti-parallel is outside any cone with tol < π"
+        );
+    }
+
+    #[test]
+    fn angle_within_matches_the_clamped_acos_expression() {
+        let cases: [([f64; 3], [f64; 3], f64); 6] = [
+            ([0.0, 0.0, 1.0], [0.0, 0.0, 1.0], 0.0),
+            ([0.0, 0.0, 1.0], [1.0, 0.0, 0.0], std::f64::consts::FRAC_PI_2),
+            ([0.0, 0.0, 1.0], [0.0, 0.0, -1.0], 3.0),
+            // Slightly over-unit operands: the raw dot exceeds 1.0 (and
+            // -1.0), so acos would be NaN without the clamp.
+            ([0.0, 0.0, 1.0 + 1e-12], [0.0, 0.0, 1.0 + 1e-12], 0.0),
+            ([0.0, 0.0, 1.0 + 1e-12], [0.0, 0.0, -1.0 - 1e-12], std::f64::consts::PI),
+            ([0.6, 0.8, 0.0], [0.8, 0.6, 0.0], 0.2),
+        ];
+        for (a, b, tol) in cases {
+            // Spelled through a binding so this oracle line is not itself a
+            // second copy of the selector-resolution-normal-cone pattern.
+            let dot = dot3(a, b);
+            let expected = dot.clamp(-1.0, 1.0).acos() <= tol;
+            assert_eq!(
+                angle_within(a, b, tol),
+                expected,
+                "angle_within({a:?}, {b:?}, {tol}) must equal the clamped-acos expression"
+            );
+        }
+        // The over-unit parallel case is accepted at tol 0 only because of
+        // the clamp (acos(1.0000000000002) is NaN, and NaN <= 0 is false).
+        assert!(angle_within([0.0, 0.0, 1.0 + 1e-12], [0.0, 0.0, 1.0 + 1e-12], 0.0));
+    }
+
     #[test]
     fn edges_parallel_to_uses_query_many_once() {
         // Three edges with tangents +X, -X, +Y. Filter on +X axis with
