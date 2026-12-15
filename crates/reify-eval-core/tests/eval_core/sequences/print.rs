@@ -398,6 +398,7 @@ fn event_text(event: &HostEvent) -> String {
             paths_text(paths)
         ),
         HostEvent::Trim => String::from("HostEvent::Trim"),
+        HostEvent::Fault { runs } => format!("HostEvent::Fault {{ runs: {runs} }}"),
     }
 }
 

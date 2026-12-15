@@ -69,6 +69,21 @@ impl Played {
         })
     }
 
+    /// What `request` was told at `path` among the first `at` things the
+    /// step showed, final and pending answers, in order.
+    pub fn seen_before(&self, at: usize, request: RequestNo, path: &Path) -> Vec<&Seen> {
+        let told = self.told[..at].iter().filter_map(|told| match told {
+            Told::Answered {
+                request: to,
+                path: answered,
+                seen,
+                ..
+            } if *to == request && answered == path => Some(seen),
+            Told::Answered { .. } | Told::Ended { .. } | Told::Shown { .. } => None,
+        });
+        told.collect()
+    }
+
     /// Whether `request` was told `path` among the first `at` things the
     /// step showed.
     pub fn answered_before(&self, at: usize, request: RequestNo, path: &Path) -> bool {
@@ -189,6 +204,9 @@ pub struct Live {
     /// Each path it demands that it was told since that path last entered
     /// its demand.
     pub told: BTreeSet<ModelPath>,
+    /// Each path of `told` it was told pending at and not told the final
+    /// since: owed the final there (contract 9, as ruled, esc-10574-4).
+    pub pending: BTreeSet<ModelPath>,
 }
 
 /// A request a step opened: its snapshot, what the host accounts that
@@ -572,6 +590,7 @@ impl<'f> Driver<'f> {
                 budget,
                 replaced: false,
                 told: BTreeSet::new(),
+                pending: BTreeSet::new(),
             },
             handle: Some(handle),
             ended_by_core: false,
@@ -662,6 +681,7 @@ impl<'f> Driver<'f> {
         live.asks = asks;
         live.replaced = true;
         live.told.retain(|path| paths.contains(path));
+        live.pending.retain(|path| paths.contains(path));
         self.prune();
     }
 
@@ -687,12 +707,12 @@ impl<'f> Driver<'f> {
                     ..
                 } => {
                     let request = self.number(request);
-                    self.note_told(request, &path);
+                    let seen = Seen::of_answer(answer);
+                    self.note_told(request, &path, &seen);
                     let on = self.requests[request.0].live.on;
                     let value = self.values.get(&on);
                     let reads = value.map(|value| self.core.reads(value, &path));
                     self.told_on.entry(on).or_default().insert(path.clone());
-                    let seen = Seen::of_answer(answer);
                     told.push(Told::Answered {
                         request,
                         path,
@@ -734,11 +754,15 @@ impl<'f> Driver<'f> {
             .expect("the core tells only requests this host opened")
     }
 
-    fn note_told(&mut self, request: RequestNo, path: &Path) {
+    fn note_told(&mut self, request: RequestNo, path: &Path, seen: &Seen) {
         let family = self.family;
         let live = &mut self.requests[request.0].live;
         if let Some(model) = family.demanded(live.asks, path) {
             live.told.insert(model.clone());
+            match seen {
+                Seen::Pending(_) => live.pending.insert(model.clone()),
+                _ => live.pending.remove(model),
+            };
         }
     }
 

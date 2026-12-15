@@ -25,7 +25,12 @@
 //! warm run filed, drawn by `warm_solve_draws`, and slow nodes, which
 //! report progress, publish a partial result and do their last step on the
 //! toy kernel, with cells and other slow nodes reading them, drawn by
-//! `slow_draws`) in
+//! `slow_draws`, and at times as the child the toggled child's call
+//! declares, which a display run of the call answers from what it shows,
+//! and Fault events arming the session core's kernel to fail the next slow
+//! runs outside the inputs, after drawn events and before the first
+//! request on an edited snapshot, so that a run or a re-check of what that
+//! request inherits meets the failure) in
 //! designs that may hold rings of waits and limit settings, with
 //! evaluations that may be given a paths budget, and requests left live on
 //! a snapshot an edit is then evaluated on, so that the new snapshot
@@ -48,7 +53,14 @@
 //! probe's first answer on each snapshot (`edited_trials`, catalogue C14),
 //! comparing final answers only: an intermediate answer is recorded, never
 //! compared, and must come before the request's final or pending answer at
-//! its path (contract 9), and the reads check after the last event (leaf υ:
+//! its path (contract 9); a pending answer is recorded, never compared, its
+//! last final result, where some, a final told at its path before or what
+//! the reference answers there on a snapshot made so far; a request told
+//! pending at a path is told the final there once, compared as any final,
+//! and nothing else after the pending, no intermediate answer included,
+//! and is told it within the host call in which another request on its
+//! snapshot is told it (contract 9, as ruled, esc-10574-4); and the reads
+//! check after the last event (leaf υ:
 //! `Core::reads` at each answer check 1 compares equals the reference's
 //! record of what its node read, where it ran no trial, and starts with it
 //! where it did, and `Core::readers` is the inverse of `Core::reads`), and

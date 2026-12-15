@@ -14,15 +14,23 @@
 //! checked, again. A warm result, a warm node's or a warm-started
 //! solve's, depends on what was there last time (contract 5.7), so the
 //! session hands each snapshot's reference the warm answers the core told
-//! there before comparing (`warm_told`). What the run reached is counted,
-//! so a test can show it is not vacuous.
+//! there before comparing (`warm_told`). The session core's toy kernel is
+//! armed, at a Fault event, to fail slow runs outside the inputs; no other
+//! core is armed. A pending answer is recorded, never compared with the
+//! reference, and is the request's answer at its path until the final
+//! comes, which is told once, compared as any final, and is the only answer
+//! told after it (contract 9, as ruled, esc-10574-4): no intermediate
+//! answer comes between, and a request still owed it is told it within the
+//! host call in which another request on its snapshot is. What the run
+//! reached is counted, so a test can show it is not vacuous.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU64;
 
 use reify_eval_core::{
-    Answer, Budget, Core, Demand, Erased, Event, Failure, Kind, Link, Outcome, Path, Ref, Request,
-    RequestError, RequestId, Snapshot, SnapshotId, Space, Step, StepKey, Store,
+    Answer, Budget, ClaimFailure, Core, Demand, Erased, Event, Failure, Kind, KindId, Link,
+    Outcome, Path, Ref, Request, RequestError, RequestId, Snapshot, SnapshotId, Space, Step,
+    StepKey, Store,
 };
 
 use super::answer_reads;
@@ -50,6 +58,16 @@ use crate::probe::{Log, Probe};
 use crate::slow;
 use crate::toy;
 use crate::warm;
+
+/// Whether a re-run of a body of `kind`, checking its claim of determinism,
+/// failed with `failure` only for meeting the fault a Fault event armed the
+/// session core's kernel with: a slow body's re-run runs its section again,
+/// and the kernel cannot tell it from a first run's, so it may spend the
+/// fault. A failure outside the inputs says nothing of the claim, which the
+/// first run, meeting no fault, made truly (contract 5.6).
+fn met_the_fault(kind: KindId, failure: &ClaimFailure) -> bool {
+    kind == slow::Slow::ID && *failure == ClaimFailure::EndedOutside(slow::SPENT)
+}
 
 /// What the cell at `cell` reads at `at`, the ref it is blocked by: one of
 /// its bindings, or the element "from"/[i] its "pick" reads i for.
@@ -166,14 +184,19 @@ fn is_limit_failure(read: &Expect) -> bool {
 /// `world`, built on `store`, in the debug mode: every final answer it
 /// tells is re-derived from its snapshot's index (check 3), and every body
 /// that claims its result deterministic is run again to check the claim.
-pub fn toy_core(store: Store, world: &toy::World) -> Core {
-    core_with_probe::<Probe>(store, world)
+/// Its kernel's switch of transient faults is `faults`.
+pub fn toy_core(store: Store, world: &toy::World, faults: &toy::Faults) -> Core {
+    core_with_probe::<Probe>(store, world, faults)
 }
 
 /// `toy_core` with `P` registered in the probe's place, so that a core
 /// built with another probe differs from it in that one kind.
-pub fn core_with_probe<P: Kind<Out = Log>>(store: Store, world: &toy::World) -> Core {
-    toy::ungated_in(
+pub fn core_with_probe<P: Kind<Out = Log>>(
+    store: Store,
+    world: &toy::World,
+    faults: &toy::Faults,
+) -> Core {
+    toy::ungated_in_with_faults(
         toy::with_every_kind()
             .kind::<P>()
             .and_then(|builder| builder.kind::<warm::Warm>())
@@ -184,12 +207,14 @@ pub fn core_with_probe<P: Kind<Out = Log>>(store: Store, world: &toy::World) -> 
             .on_store(store),
         &toy::Watch::default(),
         world,
+        faults,
     )
 }
 
 /// How a check builds a core: on a store, with any resource that holds
-/// what a result names in a world.
-pub type MakeCore = dyn Fn(Store, &toy::World) -> Core;
+/// what a result names in a world, and its toy kernel's switch of
+/// transient faults.
+pub type MakeCore = dyn Fn(Store, &toy::World, &toy::Faults) -> Core;
 
 /// Which check asked a fresh core.
 #[derive(Clone, Copy)]
@@ -207,11 +232,12 @@ enum FreshCheck {
 /// names. Check 2's core is in the session's world, so a result it is
 /// handed that holds a thing inside a resource (a box on the toy kernel)
 /// names a thing its own resource reaches (`Core::selected_store`); the
-/// order check's is in a world of its own.
+/// order check's is in a world of its own. Only the session core's switch
+/// of transient faults is ever armed: each fresh core has one of its own.
 pub fn check(case: &Case, make_core: &MakeCore) -> Result<Reach, Mismatch> {
-    let world = toy::World::default();
-    let core = make_core(Store::default(), &world);
-    let mut session = Session::new(case, core, world.clone());
+    let (world, faults) = (toy::World::default(), toy::Faults::default());
+    let core = make_core(Store::default(), &world, &faults);
+    let mut session = Session::new(case, core, world.clone(), faults);
     for (at, event) in case.events.iter().enumerate() {
         session.host_event(at, event)?;
     }
@@ -245,7 +271,12 @@ struct Opened {
     /// one a live request was on.
     inheriting: Option<Inheriting>,
     demanded: BTreeMap<Path, ModelPath>,
+    /// The paths it was told a final or a pending answer at.
     told: BTreeSet<Path>,
+    /// The paths of `told` it was told pending at and not told the final
+    /// since, each with the number of the pending among every answer told:
+    /// it is owed the final there (contract 9, as ruled, esc-10574-4).
+    pending: BTreeMap<Path, u64>,
     /// The paths it was told an intermediate answer at (contract 9).
     shown: BTreeSet<Path>,
     /// The paths it was told and then had dropped from its demand, each
@@ -254,8 +285,16 @@ struct Opened {
 }
 
 impl Opened {
+    /// Whether it was told the final answer at each path it demands.
     fn answered_in_full(&self) -> bool {
-        self.told.len() == self.demanded.len()
+        self.told.len() == self.demanded.len() && self.pending.is_empty()
+    }
+
+    /// The paths it was told the final answer at.
+    fn told_final(&self) -> impl Iterator<Item = &Path> {
+        self.told
+            .iter()
+            .filter(|path| !self.pending.contains_key(*path))
     }
 
     /// Notes `demanded` as its demand, and gives back the paths it did not
@@ -276,6 +315,7 @@ impl Opened {
             let model = self.demanded[&path].clone();
             self.dropped.insert(path, model);
         }
+        self.pending.retain(|path, _| demanded.contains_key(path));
         self.dropped.retain(|path, _| !demanded.contains_key(path));
         self.told = kept;
         self.demanded = demanded;
@@ -329,15 +369,27 @@ struct Session {
     /// What was shown, as an intermediate answer, at each snapshot's model
     /// paths: the latest outcome told there.
     shown: BTreeMap<(usize, ModelPath), Seen>,
+    /// Every final answer told at each path, on any snapshot.
+    finals: BTreeMap<Path, Vec<Seen>>,
+    /// Each snapshot and path some request was told pending at.
+    pended: BTreeSet<(usize, Path)>,
+    /// How many final and pending answers the core has told.
+    told_count: u64,
+    /// The final answers told since the session last took the core's
+    /// events, each by its core snapshot and path, with its number among
+    /// every answer told.
+    finals_taken: Vec<(SnapshotId, Path, u64)>,
     /// The last host event at which the core took a turn.
     turned_at: Option<usize>,
     /// Where the core's toy kernel keeps its boxes.
     world: toy::World,
+    /// The switch of the core's toy kernel for transient faults.
+    faults: toy::Faults,
     reach: Reach,
 }
 
 impl Session {
-    fn new(case: &Case, mut core: Core, world: toy::World) -> Self {
+    fn new(case: &Case, mut core: Core, world: toy::World, faults: toy::Faults) -> Self {
         let models = case.snapshots();
         let initial = core.snapshot(to_core(&models[0]));
         let edits = case.events.iter().filter_map(|event| match event {
@@ -358,8 +410,13 @@ impl Session {
             told_solves: Vec::new(),
             warm_told: WarmTold::default(),
             shown: BTreeMap::new(),
+            finals: BTreeMap::new(),
+            pended: BTreeSet::new(),
+            told_count: 0,
+            finals_taken: Vec::new(),
             turned_at: None,
             world,
+            faults,
             reach: Reach::default(),
         }
     }
@@ -417,6 +474,10 @@ impl Session {
             }
             HostEvent::Replace { of, paths } => self.replace(at, *of, paths),
             HostEvent::Trim => self.trim(at),
+            HostEvent::Fault { runs } => {
+                self.faults.arm(usize::from(*runs));
+                Ok(())
+            }
         }
     }
 
@@ -596,13 +657,19 @@ impl Session {
                     seeded_warm += u64::from(kept && result.kind() == warm::Warm::ID);
                     kept
                 });
-                (make_core(selected, world), Order::Session)
+                (
+                    make_core(selected, world, &toy::Faults::default()),
+                    Order::Session,
+                )
             }
             FreshCheck::Order => {
                 let warm_results = self.core.selected_store(|result| {
                     [warm::Warm::ID, warm::WarmSolve::ID].contains(&result.kind())
                 });
-                (make_core(warm_results, world), Order::Reverse)
+                (
+                    make_core(warm_results, world, &toy::Faults::default()),
+                    Order::Reverse,
+                )
             }
         };
         let snapshots: Vec<_> = self.models.iter().map(to_core).collect();
@@ -764,6 +831,7 @@ impl Session {
             inheriting,
             demanded,
             told: BTreeSet::new(),
+            pending: BTreeMap::new(),
             shown: BTreeSet::new(),
             dropped: BTreeMap::new(),
         };
@@ -775,8 +843,9 @@ impl Session {
     /// inherits, read from the session's own record: from the snapshot it
     /// was edited from, when a live request is on that one, answered in
     /// full or not, whatever limit settings the two hold. It takes over
-    /// the paths told by then to the live requests there: a demand not yet
-    /// answered keeps nothing, and a path dropped from one is not kept.
+    /// the paths told final by then to the live requests there: a demand
+    /// not yet answered, or answered pending, keeps nothing, and a path
+    /// dropped from one is not kept.
     /// These are exactly the inheritances the core makes, its source's own
     /// confirmation ended or not.
     fn inheriting(&self, on: usize, paths: &[ModelPath]) -> Option<Inheriting> {
@@ -790,7 +859,7 @@ impl Session {
             .collect();
         let inherits = !live.is_empty();
         let kept = live.iter().flat_map(|opened| {
-            let told = opened.told.iter();
+            let told = opened.told_final();
             told.map(|path| opened.demanded[path].clone())
         });
         let dropped = live
@@ -833,6 +902,12 @@ impl Session {
                 Event::Answered {
                     request,
                     path,
+                    answer: Answer::Pending { last, .. },
+                    ..
+                } => self.pending(at, request, path, last)?,
+                Event::Answered {
+                    request,
+                    path,
                     answer,
                     ..
                 } => self.answered(at, request, path, answer)?,
@@ -850,6 +925,7 @@ impl Session {
                         rederived: SeenRederived::of(rederived),
                     });
                 }
+                Event::ClaimFailed { kind, failure, .. } if met_the_fault(kind, &failure) => {}
                 Event::ClaimFailed {
                     snapshot,
                     path,
@@ -867,13 +943,119 @@ impl Session {
                 Event::Progress { request, path, .. } => self.progress(request, &path),
             }
         }
+        self.told_the_final(at)
+    }
+
+    /// Checks that each live request owed the final answer at a path, told
+    /// it pending there, was told the final once another request on its
+    /// core snapshot was, after that pending, among the events just taken
+    /// after event `at` (contract 9, as ruled, esc-10574-4: "it is told
+    /// that path's final answer once its snapshot has one").
+    fn told_the_final(&mut self, at: usize) -> Result<(), Mismatch> {
+        let finals = std::mem::take(&mut self.finals_taken);
+        for opened in self.requests.values() {
+            if opened.handle.is_none() || opened.ended_by_budget {
+                continue;
+            }
+            let on = self.snapshots[opened.snapshot].id();
+            for (path, pended) in &opened.pending {
+                let told_after = finals.iter().any(|(at_snapshot, at_path, told)| {
+                    *at_snapshot == on && at_path == path && told > pended
+                });
+                if told_after {
+                    return Err(Mismatch::NotToldFinal {
+                        event: at,
+                        snapshot: opened.snapshot,
+                        path: opened.demanded[path].clone(),
+                    });
+                }
+            }
+        }
         Ok(())
+    }
+
+    /// Records the pending answer `request` was told at `path` after event
+    /// `at` (contract 9): its answer there, owed the final, never compared
+    /// with the reference. Its last final result, `last`, where some, is a
+    /// final told at the path before, or else what the reference answers
+    /// there on some snapshot made so far.
+    fn pending(
+        &mut self,
+        at: usize,
+        request: RequestId,
+        path: Path,
+        last: Option<Outcome<Erased>>,
+    ) -> Result<(), Mismatch> {
+        self.told_count += 1;
+        let told = self.told_count;
+        let opened = self.opened(request);
+        let snapshot = opened.snapshot;
+        if opened.ended_by_budget {
+            return Err(Mismatch::AnsweredAfterEnd {
+                event: at,
+                snapshot,
+                path,
+            });
+        }
+        let Some(model_path) = opened.demanded.get(&path).cloned() else {
+            return Err(Mismatch::Unasked {
+                event: at,
+                snapshot,
+                path,
+            });
+        };
+        if !opened.told.insert(path.clone()) {
+            return Err(Mismatch::Twice {
+                event: at,
+                snapshot,
+                path: model_path,
+            });
+        }
+        opened.pending.insert(path.clone(), told);
+        self.reach.reached(Shape::PendingTold);
+        if let Some(last) = last {
+            let last = Seen::of_answer(Answer::Final(last));
+            let told_before = self
+                .finals
+                .get(&path)
+                .is_some_and(|finals| finals.contains(&last));
+            if told_before {
+                self.reach.reached(Shape::PendingLastToldBefore);
+            } else if !self.meant_somewhere(&model_path, &last) {
+                return Err(Mismatch::LastNotFinal {
+                    event: at,
+                    snapshot,
+                    path: model_path,
+                    last: Box::new(last),
+                });
+            }
+        }
+        let source = self.edited_from[snapshot];
+        if source.is_some_and(|from| self.answered.contains(&(from, path.clone()))) {
+            self.reach.reached(Shape::PendingOnEditedSnapshot);
+        }
+        self.pended.insert((snapshot, path));
+        Ok(())
+    }
+
+    /// Whether the reference answers `path` as `seen` on some snapshot made
+    /// so far.
+    fn meant_somewhere(&mut self, path: &ModelPath, seen: &Seen) -> bool {
+        (0..self.snapshots.len()).any(|snapshot| {
+            let answer = self.reference(snapshot).answer(path);
+            answer.is_ok_and(|expected| Seen::of_expected(&expected.outcome) == *seen)
+        })
     }
 
     /// Records the intermediate answer `outcome` `request` was told at
     /// `path` after event `at` (contract 9). It is never compared with the
     /// reference, nor is it the request's answer there: it must come
-    /// before the request's final or pending answer at the path.
+    /// before the request's final or pending answer at the path, and a
+    /// request told pending there is not told the intermediate answers on
+    /// the way to the final (as ruled, esc-10574-4). An intermediate answer
+    /// at a call is one a display run of the call reached reading the child
+    /// it declares (contract Example 7, as ruled): the toy call reads only
+    /// inputs and its children.
     fn shown(
         &mut self,
         at: usize,
@@ -890,6 +1072,13 @@ impl Session {
                 path,
             });
         };
+        if opened.pending.contains_key(&path) {
+            return Err(Mismatch::ShownAfterPending {
+                event: at,
+                snapshot,
+                path: model_path,
+            });
+        }
         if opened.told.contains(&path) || opened.ended_by_budget {
             return Err(Mismatch::ShownAfterFinal {
                 event: at,
@@ -898,6 +1087,10 @@ impl Session {
             });
         }
         opened.shown.insert(path);
+        let declared = self.reference(snapshot).declaration_at(&model_path);
+        if matches!(declared, Ok(Some(decl)) if decl.kind == ToyKind::Call) {
+            self.reach.reached(Shape::DisplayRunAnsweredChild);
+        }
         let seen = Seen::of_answer(Answer::Final(outcome));
         let parent = self.edited_from[snapshot].map(|from| (from, model_path.clone()));
         if parent.is_some_and(|parent| self.shown.get(&parent) == Some(&seen)) {
@@ -930,7 +1123,7 @@ impl Session {
             else {
                 continue;
             };
-            if let Answer::Intermediate(_) = answer {
+            if let Answer::Intermediate(_) | Answer::Pending { .. } = answer {
                 continue;
             }
             let Some(opened) = self.requests.get(request) else {
@@ -1075,7 +1268,9 @@ impl Session {
             .expect("the core tells only requests this session opened")
     }
 
-    /// Checks the answer `request` was told at `path` after event `at`.
+    /// Checks the final answer `request` was told at `path` after event
+    /// `at`: once, or once after the pending it was told there (contract 9,
+    /// as ruled, esc-10574-4).
     fn answered(
         &mut self,
         at: usize,
@@ -1101,7 +1296,8 @@ impl Session {
                 path,
             });
         };
-        if !opened.told.insert(path.clone()) {
+        let after_pending = opened.pending.remove(&path).is_some();
+        if !opened.told.insert(path.clone()) && !after_pending {
             return Err(Mismatch::Twice {
                 event: at,
                 snapshot,
@@ -1109,6 +1305,19 @@ impl Session {
             });
         }
         let was_shown = opened.shown.contains(&path);
+        if after_pending {
+            self.reach.reached(Shape::FinalAfterPending);
+        }
+        let on = self.snapshots[snapshot].id();
+        self.told_count += 1;
+        self.finals_taken.push((on, path.clone(), self.told_count));
+        let pended_earlier = self
+            .pended
+            .iter()
+            .any(|(pended_on, pended)| *pended_on < snapshot && *pended == path);
+        if pended_earlier {
+            self.reach.reached(Shape::FinalOnLaterSnapshotAfterPending);
+        }
         let expected = self
             .reference(snapshot)
             .answer(&model_path)
@@ -1118,6 +1327,10 @@ impl Session {
                 invalid,
             })?;
         let core = Seen::of_answer(answer);
+        self.finals
+            .entry(path.clone())
+            .or_default()
+            .push(core.clone());
         let warm = warm_reads(self.reference(snapshot), &model_path);
         if !warm.unhanded {
             let reference = Seen::of_expected(&expected.outcome);

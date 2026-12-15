@@ -1,6 +1,8 @@
 //! The checks over the record of each step: P1, right
-//! answers at every publication (P2 follows from it); P3, told what is
-//! demanded, once, and owed nothing at rest; P4, no request ended but by
+//! answers at every publication (P2 follows from it), a pending answer
+//! recorded and never compared; P3, told what is demanded, once, but for
+//! a final told after a pending (contract 9, as ruled, esc-10574-4), and
+//! owed nothing at rest; P4, no request ended but by
 //! its own budget; P5, the debug mode agrees. The closing probe's steps are
 //! judged alike (P6). P0, the same moves showing the same events when
 //! replayed, compares two records of one move. P9, what an answer read:
@@ -714,9 +716,10 @@ impl Judging<'_, '_> {
     /// The answer `seen`, told at `path` to `request` as the `at`th thing
     /// the step showed: to a live request (P3) the core has not ended
     /// (P4), at a path it demands and was not told since the path entered
-    /// its demand (P3), the reference meaning there (P1), having read what
-    /// the reference's record of its node holds, where the host could ask
-    /// (P9).
+    /// its demand, or told only pending where `seen` is a final (P3); a
+    /// pending answer is recorded and not judged further; a final, the
+    /// reference meaning there (P1), having read what the reference's
+    /// record of its node holds, where the host could ask (P9).
     fn answered(
         &mut self,
         at: usize,
@@ -739,9 +742,20 @@ impl Judging<'_, '_> {
             let path = path_in_words();
             return Err(Fault::NotDemanded { request, path });
         };
-        if live.told.contains(model) || played.answered_before(at, request, path) {
+        let mut pendings_before = Vec::new();
+        if live.told.contains(model) {
+            pendings_before.push(live.pending.contains(model));
+        }
+        let in_step = played.seen_before(at, request, path).into_iter();
+        pendings_before.extend(in_step.map(|seen| matches!(seen, Seen::Pending(_))));
+        let pending = matches!(seen, Seen::Pending(_));
+        let final_after_pending = !pending && pendings_before == [true];
+        if !pendings_before.is_empty() && !final_after_pending {
             let path = path_in_words();
             return Err(Fault::ToldAgain { request, path });
+        }
+        if pending {
+            return Ok(());
         }
         let inputs = self.driver.inputs(live.on);
         let meant = self.meaning.answer(inputs, model);
@@ -877,6 +891,7 @@ mod tests {
             budget,
             replaced: false,
             told: BTreeSet::new(),
+            pending: BTreeSet::new(),
         }
     }
 
@@ -918,6 +933,60 @@ mod tests {
             path,
         };
         assert_eq!(found, Err(expected));
+    }
+
+    /// x told pending, for the toy kernel's transient fault.
+    fn x_is_pending() -> Told {
+        Told::Answered {
+            request: RequestNo(0),
+            path: path("top", [step("x")]).to_core(),
+            seen: Seen::Pending(crate::slow::SPENT),
+            reads: None,
+        }
+    }
+
+    /// The session's first request for [x, y], told y in an earlier step.
+    fn told_y_before() -> Live {
+        let mut live = first_for_x_and_y(None);
+        live.told = [path("top", [step("y")])].into();
+        live
+    }
+
+    #[test]
+    fn a_final_told_after_a_pending_at_one_path_keeps_p3() {
+        let played = run_to_rest(told_y_before(), vec![x_is_pending(), x_is_1()]);
+        assert_eq!(judged_on_two_cells_apart(&played), Ok(()));
+    }
+
+    #[test]
+    fn a_final_told_after_a_pending_told_in_an_earlier_step_keeps_p3() {
+        let mut live = told_y_before();
+        let x = path("top", [step("x")]);
+        live.told.insert(x.clone());
+        live.pending.insert(x);
+        let played = run_to_rest(live, vec![x_is_1()]);
+        assert_eq!(judged_on_two_cells_apart(&played), Ok(()));
+    }
+
+    #[test]
+    fn anything_else_told_twice_while_demanded_breaks_p3() {
+        let twice = [
+            vec![x_is_1(), x_is_pending()],
+            vec![x_is_pending(), x_is_pending()],
+            vec![x_is_pending(), x_is_1(), x_is_1()],
+        ];
+        for told in twice {
+            let played = run_to_rest(told_y_before(), told.clone());
+            let expected = Fault::ToldAgain {
+                request: RequestNo(0),
+                path: String::from("top/x"),
+            };
+            assert_eq!(
+                judged_on_two_cells_apart(&played),
+                Err(expected),
+                "{told:?}"
+            );
+        }
     }
 
     #[test]

@@ -13,8 +13,9 @@
 //! it, and the slow nodes of about half the draws: a request demanding a
 //! reader alone is told the progress of a node it did not demand. Slow
 //! nodes stay out of every solve and probe, which read only nodes of their
-//! own groups and roots. The kernel's switch of transient faults is never
-//! armed here, so no slow node fails outside the inputs.
+//! own groups and roots. The kernel's switch of transient faults is armed
+//! not here but by the faults feature's Fault events (`generator`), at
+//! which slow runs fail outside the inputs.
 
 use reify_eval_core::{Space, Step, StepKey};
 

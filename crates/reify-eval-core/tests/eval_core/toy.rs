@@ -1560,6 +1560,16 @@ pub fn ungated_in(builder: Builder, watch: &Watch, world: &World) -> Core {
     with_kernel(builder, watch, world, None, &Faults::default())
 }
 
+/// As `ungated_in`, its kernel's switch of transient faults `faults`.
+pub fn ungated_in_with_faults(
+    builder: Builder,
+    watch: &Watch,
+    world: &World,
+    faults: &Faults,
+) -> Core {
+    with_kernel(builder, watch, world, None, faults)
+}
+
 /// As `ungated`, with the switch of its kernel's transient faults,
 /// disarmed.
 pub fn ungated_with_faults(builder: Builder, watch: &Watch) -> (Core, Faults) {
