@@ -4056,9 +4056,11 @@ mod tests {
         solve_generalized_eigen,
         solve_mechanism_modal_trampoline,
         solve_modal_analysis_trampoline, solve_transient_response_trampoline,
-        support_targets,
+        support_targets, TRANSIENT_RESPONSE_DISPLACEMENT_TIME_HISTORY_DISPOSITIONS,
     };
-    use crate::compute_targets::modal_result::test_support::assert_modal_result_parity;
+    use crate::compute_targets::modal_result::test_support::{
+        assert_declarations_hold, assert_modal_result_parity,
+    };
     use crate::compute_targets::modal_result::{
         ModalResultParts, ModeParts, build_modal_result, build_mode,
     };
@@ -9378,6 +9380,14 @@ mod tests {
             panic!("expected a Completed outcome, got {outcome:?}");
         };
         assert_modal_result_parity(&result);
+    }
+
+    /// INV-PD-2 C1′: the `DisplacementTimeHistory` dispositions
+    /// `modal::transient_response` declares partition the prelude's
+    /// `DisplacementTimeHistory` and name a registered producer.
+    #[test]
+    fn transient_response_displacement_history_dispositions_hold() {
+        assert_declarations_hold(&[TRANSIENT_RESPONSE_DISPLACEMENT_TIME_HISTORY_DISPOSITIONS]);
     }
 
     /// Amendment (suggestion 2): `solve_modal_analysis_trampoline` happy path — a

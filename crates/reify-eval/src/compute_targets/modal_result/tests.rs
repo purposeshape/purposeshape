@@ -1,9 +1,9 @@
 use reify_core::DimensionVector;
 use reify_ir::field_disposition::FieldDispositionDeclaration;
 use reify_ir::{PersistentMap, Value};
-use reify_test_support::result_parity::{disposition_partition, key_set_parity};
+use reify_test_support::result_parity::key_set_parity;
 
-use super::test_support::assert_modal_result_parity;
+use super::test_support::{assert_declarations_hold, assert_modal_result_parity};
 use super::{
     FREE_VIBRATION_MODAL_RESULT_DISPOSITIONS, FREE_VIBRATION_MODE_DISPOSITIONS,
     MECHANISM_MODAL_MODAL_RESULT_DISPOSITIONS, MECHANISM_MODAL_MODE_DISPOSITIONS,
@@ -239,34 +239,10 @@ const MODAL_DISPOSITIONS: [FieldDispositionDeclaration; 4] = [
 
 #[test]
 fn every_modal_disposition_declaration_partitions_its_structure() {
-    let engine = reify_test_support::make_engine();
-    for decl in &MODAL_DISPOSITIONS {
-        assert_eq!(
-            disposition_partition(engine.structure_registry(), decl),
-            Ok(()),
-            "the {} declaration for {}",
-            decl.producer,
-            decl.structure
-        );
-    }
+    assert_declarations_hold(&MODAL_DISPOSITIONS);
 }
 
 #[test]
 fn every_modal_disposition_declaration_names_a_registered_producer() {
-    let mut engine = crate::Engine::new(
-        crate::SolverPosture::SolverFree,
-        Box::new(reify_constraints::SimpleConstraintChecker),
-        None,
-    );
-    engine.register_production_compute_fns(crate::compute_targets::MorphRegistration::Unavailable {
-        reason: "reify-mesh-morph is a dev-only dep of reify-eval (task 4744) — a normal dep back would cycle",
-    });
-    for decl in &MODAL_DISPOSITIONS {
-        assert!(
-            engine.compute_dispatch(decl.producer).is_some(),
-            "the {} declaration names {}, which is not a registered compute target",
-            decl.structure,
-            decl.producer
-        );
-    }
+    assert_declarations_hold(&MODAL_DISPOSITIONS);
 }
