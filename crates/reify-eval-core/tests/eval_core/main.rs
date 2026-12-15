@@ -6,9 +6,11 @@
 //! share; logged.rs holds the wrapper kind that logs runs; constant.rs
 //! holds the constant kind the edited snapshots share; warm.rs holds the
 //! toy kinds that start from what was there last time, and the host-side
-//! helpers the tests of that subject share; each other module holds the
+//! helpers the tests of that subject share; answer_reads.rs holds the tests
+//! of what an answer read and what read it; each other module holds the
 //! tests of one subject, with any kind only one of its tests uses.
 
+mod answer_reads;
 mod belonging;
 mod bindings;
 mod bodies;
