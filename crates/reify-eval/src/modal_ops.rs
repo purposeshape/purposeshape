@@ -1988,8 +1988,9 @@ const MECHANISM_MODAL_ANALYSIS: &str = "mechanism_modal_analysis";
 /// [`MECHANISM_MODAL_MODE_DISPOSITIONS`](crate::compute_targets::modal_result::MECHANISM_MODAL_MODE_DISPOSITIONS)
 /// and
 /// [`MECHANISM_MODAL_MODAL_RESULT_DISPOSITIONS`](crate::compute_targets::modal_result::MECHANISM_MODAL_MODAL_RESULT_DISPOSITIONS).
-/// `ModalResult.topology` is an undeclared write owned by #7097; always `Undef`
-/// ([`build_modal_result`]).
+/// `ModalResult.topology` is an undeclared write owned by #7097, always `Undef`,
+/// whose registry entry is
+/// [`MODAL_RESULT_TOPOLOGY_UNDECLARED_WRITE`](crate::compute_targets::modal_result::MODAL_RESULT_TOPOLOGY_UNDECLARED_WRITE).
 ///
 /// DOF model: one generalized DOF per spanning-tree body.  Diagonal M[i,i] =
 /// body scalar mass; diagonal K[i,i] = body inbound joint spring_rate (0 for

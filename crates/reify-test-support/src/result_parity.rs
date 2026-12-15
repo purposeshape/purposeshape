@@ -1,5 +1,7 @@
 //! C4's runtime written-equals-declared key-set check for Rust result builders
-//! (`docs/prds/v0_6/trampoline-decode-and-result-build.md` §4 C4).
+//! (`docs/prds/v0_6/trampoline-decode-and-result-build.md` §4 C4). The only
+//! undeclared writes it admits are the caller's builder's registry entries,
+//! declared beside that builder (PVAC C1′-2).
 //! It and [`disposition_partition`], C1′'s check that a producer's
 //! field-disposition declaration partitions the same fields
 //! (`docs/prds/v0_6/result-field-vacuity-closure.md` §4), are INV-PD-2's
@@ -20,18 +22,10 @@ use reify_ir::{
 /// never declared by its structure.
 const OVERLAY_KEYS: [&str; 2] = [SOURCE_SPAN_KEY, MATERIALIZED_ANNOTATIONS_KEY];
 
-/// The interim undeclared-write list of PRD §4 C3 inv 3, which PVAC #7100's
-/// registry replaces; the one home, so no caller passes its own list.
-pub const UNDECLARED_WRITES: &[UndeclaredWrite] = &[UndeclaredWrite {
-    structure: "ModalResult",
-    field: "topology",
-    owner: 7097,
-}];
-
 /// How the fields a minted instance writes differ from the fields its structure
-/// declares, plus the [`UNDECLARED_WRITES`] entries for that structure that no
-/// longer admit anything (their field is now declared, or the value does not
-/// write it); all lists sorted, the entries by field.
+/// declares, plus the passed undeclared-write registry entries for that
+/// structure that no longer admit anything (their field is now declared, or the
+/// value does not write it); all lists sorted, the entries by field.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KeySetMismatch {
     pub structure: String,
@@ -60,10 +54,14 @@ impl fmt::Display for KeySetMismatch {
 }
 
 /// `Ok` when `value` writes exactly the fields its structure declares in
-/// `registry`, resolved by `type_name`, plus the fields [`UNDECLARED_WRITES`]
-/// admits for that structure, each of which it must write. The engine's overlay
-/// keys (`@@source_span`, `@@materialized_annotations`) are not written fields,
-/// so an engine-evaluated instance compares like the builder output it came from.
+/// `registry`, resolved by `type_name`, plus the fields `undeclared_writes`
+/// admits for that structure, each of which it must write. `undeclared_writes`
+/// are the registry entries declared beside the builder that minted `value`
+/// (PVAC C1′-2); an entry for another structure admits nothing and is never
+/// stale here, so one list serves a result and its nested instances. The
+/// engine's overlay keys (`@@source_span`, `@@materialized_annotations`) are
+/// not written fields, so an engine-evaluated instance compares like the builder
+/// output it came from.
 /// The stale-by-absence arm assumes builder output: an instance minted by the
 /// `.ri` constructor writes no undeclared field, so it reports every entry for
 /// its structure stale.
@@ -72,7 +70,11 @@ impl fmt::Display for KeySetMismatch {
 ///
 /// When `value` is not a `Value::StructureInstance`, or its structure is not
 /// registered: either is a broken test precondition, not a mismatch.
-pub fn key_set_parity(registry: &StructureRegistry, value: &Value) -> Result<(), KeySetMismatch> {
+pub fn key_set_parity(
+    registry: &StructureRegistry,
+    value: &Value,
+    undeclared_writes: &[UndeclaredWrite],
+) -> Result<(), KeySetMismatch> {
     let Value::StructureInstance(data) = value else {
         panic!("key_set_parity needs a StructureInstance, got {value:?}");
     };
@@ -84,7 +86,7 @@ pub fn key_set_parity(registry: &StructureRegistry, value: &Value) -> Result<(),
         .map(String::as_str)
         .filter(|name| !OVERLAY_KEYS.contains(name))
         .collect();
-    let entries: Vec<&UndeclaredWrite> = UNDECLARED_WRITES
+    let entries: Vec<&UndeclaredWrite> = undeclared_writes
         .iter()
         .filter(|entry| entry.structure == data.type_name)
         .collect();

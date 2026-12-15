@@ -127,8 +127,8 @@ fn build_modal_result_part_is_the_zero_field_part_placeholder() {
 }
 
 /// PRD §4 C4 / §5 T9: with production-shaped parts, the builders write exactly
-/// the fields `std.modal.analysis` declares, `topology` admitted only by the
-/// interim undeclared-write list (#7097).
+/// the fields `std.modal.analysis` declares, `topology` admitted only by its
+/// registry entry, [`MODAL_RESULT_TOPOLOGY_UNDECLARED_WRITE`] (#7097).
 #[test]
 fn built_modal_results_write_exactly_the_declared_fields() {
     assert_modal_result_parity(&build_modal_result(fea_result_parts()));
