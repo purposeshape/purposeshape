@@ -78,6 +78,7 @@ mod re_exports;
 pub(crate) mod recursion_guard;
 mod rejected_param_defaults;
 pub mod relation_signatures;
+mod reserved_names;
 mod scc;
 mod scope;
 pub mod si_units;
