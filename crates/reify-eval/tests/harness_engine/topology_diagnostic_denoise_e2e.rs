@@ -301,6 +301,12 @@ impl GeometryKernel for DropInjectingKernel {
     ) -> Result<Vec<GeometryHandleId>, QueryError> {
         self.inner.extract_vertices(handle)
     }
+
+    fn reset(&mut self) {
+        self.inner.reset()
+    }
+
+    reify_ir::forward_kernel_capabilities!(inner);
 }
 
 // ─── Case (A): healthy, selector-free multi-boolean model ──────────────────

@@ -1594,6 +1594,12 @@ impl GeometryKernel for RecordingKernel {
             .push(handles.to_vec());
         self.inner.make_compound(handles)
     }
+
+    fn reset(&mut self) {
+        self.inner.reset()
+    }
+
+    reify_ir::forward_kernel_capabilities!(inner);
 }
 
 /// Assert that [`Engine::build_snapshot`] produces the SAME compound structure and

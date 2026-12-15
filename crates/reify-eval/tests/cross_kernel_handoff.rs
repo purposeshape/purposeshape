@@ -154,6 +154,12 @@ impl reify_ir::GeometryKernel for CountingTessellateKernel {
         // other mock producers to avoid drift.
         Ok(reify_test_support::mocks::minimal_valid_mesh(false))
     }
+
+    fn reset(&mut self) {
+        self.inner.reset()
+    }
+
+    reify_ir::forward_kernel_capabilities!(inner);
 }
 
 /// manifold-like counting kernel: `ingest_mesh` bumps a shared counter and
@@ -218,6 +224,12 @@ impl reify_ir::GeometryKernel for CountingManifoldKernel {
         self.next_ingest_id += 1;
         Ok(reify_ir::GeometryHandle { id, repr: None })
     }
+
+    fn reset(&mut self) {
+        self.inner.reset()
+    }
+
+    reify_ir::forward_kernel_capabilities!(inner);
 }
 
 /// A BRep `PrimitiveBox` solid op (10 × 20 × 5 mm), advertised only by occt.

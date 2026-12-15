@@ -434,6 +434,10 @@ mod tests {
         }
         // densify_grid_to_sampled: inherits default →
         // Err(QueryError::QueryFailed("densify_grid_to_sampled not supported by this kernel"))
+
+        fn reset(&mut self) {}
+
+        reify_ir::no_kernel_capabilities!();
     }
 
     /// (a) SUCCESS: `tessellating_box_kernel()` (BRep→Mesh) + real OpenVdbKernel
@@ -648,6 +652,10 @@ mod tests {
         // densify_grid_to_sampled: inherits the default → Err, so the recipe
         // still degrades to None. These tests assert on the RECORDED
         // resolution, which is captured before that point.
+
+        fn reset(&mut self) {}
+
+        reify_ir::no_kernel_capabilities!();
     }
 
     /// Build an engine wired with `source` under `"occt"` and `voxelizer`
@@ -942,6 +950,10 @@ mod tests {
             cube.normals = chord_stamp(tolerance);
             Ok(cube)
         }
+
+        fn reset(&mut self) {}
+
+        reify_ir::no_kernel_capabilities!();
     }
 
     /// `==` on requests, with NaN payloads compared by bit pattern so that a
