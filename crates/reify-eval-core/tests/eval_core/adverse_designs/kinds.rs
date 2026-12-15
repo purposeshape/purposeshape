@@ -6,10 +6,11 @@
 
 use reify_eval_core::{
     Binding, Builder, Core, Cx, Declaration, Hash128, Kind, KindId, Outcome, Produced, Ref, Step,
+    Wanted,
 };
 
 use crate::tally::{self, Tallied};
-use crate::toy::{self, Call, Cell, Contented, Scope};
+use crate::toy::{self, Call, Cell, Choose, Contented, Scope};
 
 /// The i64 a read at `at` gives a body, or what the body answers instead.
 async fn read_i64(cx: &Cx, at: &Ref) -> Result<i64, Outcome<i64>> {
@@ -191,27 +192,73 @@ pub fn gather(which: Binding, count: Binding, from: Binding) -> Declaration {
         .bind("from", from)
 }
 
-/// Cells, scopes, calls and every kind of this module.
+/// Reads the i64 at "sel", then the i64s at "0" and "1" in one read
+/// (`toy::Pair` reads only the two, with no read before them), and answers
+/// the sum of those two.
+pub struct ReadThenBoth;
+
+impl Kind for ReadThenBoth {
+    type Out = i64;
+    const ID: KindId = KindId("adverse_designs.read_then_both");
+    const VERSION: u32 = 1;
+
+    async fn run(cx: &Cx) -> Produced<i64> {
+        if let Err(answer) = read_i64(cx, &Ref::binding("sel")).await {
+            return Produced::Deterministic(answer);
+        }
+        let refs = [Ref::binding("0"), Ref::binding("1")].map(Wanted::from);
+        let mut sum = 0;
+        for read in cx.read_all::<i64>(&refs).await {
+            match read {
+                Outcome::Value(value) => sum += *value,
+                other => return Produced::Deterministic(other),
+            }
+        }
+        Produced::Deterministic(Outcome::of(sum))
+    }
+
+    fn content(out: &i64) -> Option<Hash128> {
+        Some(out.content())
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
+}
+
+/// A node that reads `sel`, then `zero` and `one` in one read.
+pub fn read_then_both(sel: Binding, zero: Binding, one: Binding) -> Declaration {
+    Declaration::new(ReadThenBoth::ID)
+        .bind("sel", sel)
+        .bind("0", zero)
+        .bind("1", one)
+}
+
+/// Cells, scopes, calls, `toy::Choose` and every kind of this module.
 pub fn builder() -> Builder {
     toy::with_calls()
-        .kind::<Changing>()
+        .kind::<Choose>()
+        .and_then(|builder| builder.kind::<Changing>())
         .and_then(|builder| builder.kind::<Alike>())
         .and_then(|builder| builder.kind::<Element>())
         .and_then(|builder| builder.kind::<Elements>())
         .and_then(|builder| builder.kind::<Gather>())
+        .and_then(|builder| builder.kind::<ReadThenBoth>())
         .expect("the bench's kind ids are its own")
 }
 
 /// The kinds whose body runs the bench counts: those `builder` registers.
-pub const COUNTED: [KindId; 8] = [
+pub const COUNTED: [KindId; 10] = [
     Cell::ID,
     Scope::ID,
     Call::ID,
+    Choose::ID,
     Changing::ID,
     Alike::ID,
     Element::ID,
     Elements::ID,
     Gather::ID,
+    ReadThenBoth::ID,
 ];
 
 /// The sectioned kinds of this module, each with what adds its tally.

@@ -26,7 +26,7 @@ const NO_SECTION: &str = "0 sections: no section starts and no body of another n
 
 /// The inputs of the picker's side: d = 0, so that S1's r reads the
 /// branch, the estimate est = 3, and the arms.
-fn picker_inputs(arms: BTreeMap<Step, Declaration>) -> Vec<(InputKey, Input)> {
+pub(super) fn picker_inputs(arms: BTreeMap<Step, Declaration>) -> Vec<(InputKey, Input)> {
     vec![
         toy::named("d", 0_i64),
         toy::named("est", 3_i64),
@@ -58,7 +58,7 @@ fn arms(branch: Declaration, more: Vec<(Step, Declaration)>) -> BTreeMap<Step, D
 /// arms/[0] is the costly node itself at depth 1; deeper, arms/[0] is a
 /// cell over arms/via1, each via a cell over the next, and the last over
 /// arms/costly.
-fn deep_arms(depth: u64) -> BTreeMap<Step, Declaration> {
+pub(super) fn deep_arms(depth: u64) -> BTreeMap<Step, Declaration> {
     assert!(depth >= 1, "the costly node lies at least one read below r");
     let mut way_down = vec![Step::index(0)];
     way_down.extend((1..depth - 1).map(|at| Step::named(format!("via{at}"))));
@@ -79,12 +79,12 @@ fn deep_arms(depth: u64) -> BTreeMap<Step, Declaration> {
 
 /// The edit that turns r away from the branch, d := 1, and changes what
 /// the costly node reads, src := 19 (from 2).
-fn leaving() -> Vec<(InputKey, Input)> {
+pub(super) fn leaving() -> Vec<(InputKey, Input)> {
     vec![toy::named("d", 1_i64), toy::named("src", 19_i64)]
 }
 
 /// The costly node's source, src = 2.
-fn src() -> (InputKey, Input) {
+pub(super) fn src() -> (InputKey, Input) {
     toy::named("src", 2_i64)
 }
 

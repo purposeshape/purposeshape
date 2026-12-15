@@ -15,6 +15,7 @@
 //! one group of the designs file.
 
 mod bench;
+mod beside_a_wait;
 mod branch_left;
 mod costly_waits;
 mod kinds;
