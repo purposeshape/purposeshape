@@ -156,6 +156,9 @@ integer_domain_values = 1000
 mixed_discrete_combinations = 64
 real_range = { length = { low = "0.001 mm", high = "10 m" }, angle = { low = "-360 deg", high = "360 deg" }, other = { low = "-1000000", high = "1000000" } }
 cost_margin = { fraction = 0.02, floor = 1e-9 }
+default_scan_steps = 32
+default_scan_steps_per_decade = 8
+default_stretch_ends = 64
 
 [[candidates.unknown]]
 path = "Asm/auto[a.len]"
@@ -222,6 +225,19 @@ settings = { integer_domain_values = 10 }
 [[expect]]
 path = "Asm.s"
 decision = { word = "none-found", stopped_by = "no-candidates" }
+
+[[expect]]
+path = "Asm.q"
+value = "10.5 mm"
+settings = { default_scan_steps = 16 }
+
+[[expect]]
+path = "Asm.q"
+decision = { word = "none-found", stopped_by = { setting = "default_stretch_ends", value = 64 } }
+
+[[expect]]
+path = "Asm.r"
+decision = { word = "none-found", stopped_by = { setting = "path_depth", value = 5 } }
 
 [[expect]]
 path = "Asm.b.len"
@@ -416,6 +432,16 @@ fn an_unknown_setting_is_refused_by_name() {
         &in_stopped_by,
         &["real_steps"],
     );
+}
+
+#[test]
+fn a_row_asks_solve_settings_only_so_a_row_level_path_depth_is_refused() {
+    let text = solve_entry(
+        EVERY_SOLVE_WORD,
+        "",
+        &single_row("verdict = \"satisfied\"\nsettings = { path_depth = 5 }"),
+    );
+    refused_naming("a row-level `path_depth`", &text, &["path_depth"]);
 }
 
 #[test]
