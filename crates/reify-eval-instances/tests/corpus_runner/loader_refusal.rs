@@ -206,6 +206,22 @@ path = "Asm.b"
 decision = { word = "decided", range = { at_least = "2 mm", below = "3 mm" } }
 
 [[expect]]
+path = "Asm.m"
+decision = { word = "decided", value = "3 mm", settled_by = { by = "objective", rank = 0, line = "minimize self.m.leaf.mass" } }
+
+[[expect]]
+path = "Asm.m"
+decision = { word = "decided", settled_by = { by = "default", stretch = { low = "3 mm", high = "9 mm" } } }
+
+[[expect]]
+path = "Asm.c"
+decision = { word = "objectives-conflict", conflict = { rank = 0, objectives = [{ writer = "Asm.a", line = "minimize len" }, { writer = "Asm.p", line = "maximize h" }] } }
+
+[[expect]]
+path = "Asm.e"
+decision = { word = "objective-undetermined", undetermined_term = { rank = 0, term = "self.rate * len", cause = "Asm.rate" } }
+
+[[expect]]
 path = "Asm.x"
 decision = { word = "no-value-fits", named = ["Asm/constraint[0]"], inner = { path = "Asm.i/solves", word = "no-value-fits" } }
 
@@ -626,12 +642,40 @@ fn what_a_decision_carries_needs_solve_report() {
             "cause",
             r#"{ word = "presence-undetermined", cause = "Asm.use_b" }"#,
         ),
+        (
+            "settled_by",
+            r#"{ word = "decided", settled_by = { by = "pinned" } }"#,
+        ),
+        (
+            "conflict",
+            r#"{ word = "objectives-conflict", conflict = { rank = 0, objectives = [{ writer = "Asm.a", line = "minimize len" }] } }"#,
+        ),
+        (
+            "undetermined_term",
+            r#"{ word = "objective-undetermined", undetermined_term = { rank = 0, term = "self.rate * len", cause = "Asm.rate" } }"#,
+        ),
     ] {
         let text = solve_entry(needs, "", &single_row(&format!("decision = {decision}")));
         refused_naming(
             &format!("a decision carrying `{key}` with no `solve-report`"),
             &text,
             &[key, "`solve-report`"],
+        );
+    }
+}
+
+#[test]
+fn a_decision_word_of_a_written_objective_needs_objective() {
+    for word in ["objectives-conflict", "objective-undetermined"] {
+        let text = solve_entry(
+            r#""instance", "constraint", "unknown", "reference""#,
+            "",
+            &single_row(&format!("decision = {{ word = \"{word}\" }}")),
+        );
+        refused_naming(
+            &format!("a bare `{word}` with no `objective`"),
+            &text,
+            &[word, "`objective`"],
         );
     }
 }

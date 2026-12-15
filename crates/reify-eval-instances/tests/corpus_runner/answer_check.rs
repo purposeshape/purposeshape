@@ -161,3 +161,56 @@ fn host_class(class: UndeterminedClass) -> Class {
         UndeterminedClass::Other => Class::Other,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use reify_eval_instances::HostAnswer;
+    use serde::Deserialize;
+
+    use super::mismatch;
+    use crate::expectation::{Expectation, Form};
+
+    #[derive(Deserialize)]
+    struct Rows {
+        expect: Vec<Expectation>,
+    }
+
+    /// The form of one decision row about `Asm.x`.
+    fn decision(decision: &str) -> Form {
+        let text = format!("[[expect]]\npath = \"Asm.x\"\ndecision = {decision}\n");
+        toml::from_str::<Rows>(&text)
+            .unwrap_or_else(|error| panic!("the row loads: {error}"))
+            .expect
+            .remove(0)
+            .form
+    }
+
+    /// The mismatch of `form` against any answer, which must name `leaf`.
+    fn names_leaf(form: &Form, leaf: &str) {
+        let message = mismatch(form, &HostAnswer::Present)
+            .unwrap_or_else(|| panic!("a decision row is never met before its leaf compares it"));
+        assert!(
+            message.contains(&format!("leaf {leaf} compares this form")),
+            "the mismatch must name leaf {leaf}, got: {message}"
+        );
+    }
+
+    #[test]
+    fn a_bare_decision_word_of_a_written_objective_is_compared_by_zeta() {
+        names_leaf(&decision(r#"{ word = "objectives-conflict" }"#), "#11842");
+        names_leaf(&decision(r#"{ word = "objective-undetermined" }"#), "#11842");
+    }
+
+    #[test]
+    fn what_settled_a_decided_value_is_compared_by_eta() {
+        names_leaf(
+            &decision(r#"{ word = "decided", settled_by = { by = "pinned" } }"#),
+            "#11843",
+        );
+    }
+
+    #[test]
+    fn a_bare_decided_row_is_compared_by_the_reference() {
+        names_leaf(&decision(r#"{ word = "decided", value = "3 mm" }"#), "#11840");
+    }
+}

@@ -563,6 +563,64 @@ mod tests {
     }
 
     #[test]
+    fn what_settled_a_value_and_the_two_reasons_of_an_objective_read() {
+        for decision in [
+            r#"{ word = "decided", settled_by = { by = "pinned" } }"#,
+            r#"{ word = "decided", value = "3 mm", settled_by = { by = "objective", rank = 0, line = "minimize self.m.leaf.mass" } }"#,
+            r#"{ word = "decided", value = "3 mm", settled_by = { by = "objective", rank = 1 } }"#,
+            r#"{ word = "decided", settled_by = { by = "default", stretch = { low = "3 mm", high = "9 mm" } } }"#,
+            r#"{ word = "decided", settled_by = { by = "default" } }"#,
+            r#"{ word = "objectives-conflict" }"#,
+            r#"{ word = "objectives-conflict", conflict = { rank = 0, objectives = [{ writer = "AsmBPBare.a", line = "minimize len" }, { writer = "AsmBPBare.p", line = "maximize h" }] } }"#,
+            r#"{ word = "objective-undetermined", undetermined_term = { rank = 0, term = "self.rate * len", cause = "Asm.rate" } }"#,
+        ] {
+            if let Err(error) = read(decision) {
+                panic!("`{decision}` must read: {error}");
+            }
+        }
+    }
+
+    #[test]
+    fn what_settled_a_value_and_the_reasons_are_refused_where_they_do_not_belong() {
+        for (case, decision, named) in [
+            (
+                "`settled_by` beside `none-found`",
+                r#"{ word = "none-found", settled_by = { by = "pinned" } }"#,
+                &["`settled_by`", "`decided`"][..],
+            ),
+            (
+                "`conflict` beside `decided`",
+                r#"{ word = "decided", conflict = { rank = 0, objectives = [] } }"#,
+                &["`conflict`", "`objectives-conflict`"],
+            ),
+            (
+                "`undetermined_term` beside `objectives-conflict`",
+                r#"{ word = "objectives-conflict", undetermined_term = { rank = 0, term = "len", cause = "Asm.rate" } }"#,
+                &["`undetermined_term`", "`objective-undetermined`"],
+            ),
+            (
+                "an objective that settled a value, with no rank",
+                r#"{ word = "decided", settled_by = { by = "objective" } }"#,
+                &["rank"],
+            ),
+            (
+                "an unknown case of what settled a value",
+                r#"{ word = "decided", settled_by = { by = "inherited" } }"#,
+                &["inherited"],
+            ),
+            (
+                "an unknown key inside `conflict`",
+                r#"{ word = "objectives-conflict", conflict = { rank = 0, objectives = [], colour = "red" } }"#,
+                &["colour"],
+            ),
+        ] {
+            for name in named {
+                refused(case, decision, name);
+            }
+        }
+    }
+
+    #[test]
     fn a_range_holds_at_least_one_bound_and_one_per_side() {
         refused(
             "a range with no bound",
