@@ -155,3 +155,84 @@ async fn a_malformed_cfg_option_warns_and_falls_back_to_the_host_default() {
         assert_pulley_is_unknown(&session);
     }
 }
+
+/// A `Pulley` with a computed member, so a hover can show its value.
+const PARTS_WITH_LENGTH: &str =
+    "module parts\npub structure def Pulley {\n    param d : Length = 10mm\n}\n";
+
+/// `dd` takes the gated import's `Pulley.d`. Line 5 is `    let dd = p.d`.
+const ENTRY_OVER_PULLEY: &str = "module main\n#cfg(feature = \"pulleys\")\nimport parts\nstructure def Rig {\n    sub p = Pulley()\n    let dd = p.d\n}\n";
+
+/// Initialize a server with `initialization_options`, open the entry buffer
+/// beside a written `parts.ri`, hover on `dd`, and return the hover's
+/// markdown together with what `Pulley.d` renders as when parts.ri is
+/// analysed on its own.
+async fn hover_on_dd_under(initialization_options: Option<serde_json::Value>) -> (String, String) {
+    let guard = reify_test_support::prefixed_tempdir("reify-lsp-cfg-option-hover-");
+    let dir: &Path = guard.path();
+    std::fs::write(dir.join("parts.ri"), PARTS_WITH_LENGTH).expect("write parts.ri");
+    let parts_uri = Url::from_file_path(dir.join("parts.ri")).expect("absolute path");
+    let uri = Url::from_file_path(dir.join("main.ri")).expect("absolute path");
+
+    let parts = reify_lsp::analysis::AnalysisContext::new(PARTS_WITH_LENGTH, &parts_uri);
+    let pulley_d = parts
+        .get_value("Pulley", "d")
+        .expect("precondition: parts.ri analysed alone evaluates Pulley.d");
+    let rendered_value = format!(" = {}", reify_lsp::analysis::format_value(pulley_d));
+
+    let sink = Arc::new(RecordingSink::default());
+    let (service, _socket) =
+        LspService::new(|client| ReifyLanguageServer::with_sink(client, sink.clone()));
+    let server = service.inner();
+    server
+        .initialize(InitializeParams {
+            initialization_options,
+            ..InitializeParams::default()
+        })
+        .await
+        .expect("initialize must succeed whatever the cfg option holds");
+    server.initialized(InitializedParams {}).await;
+    server
+        .did_open(DidOpenTextDocumentParams {
+            text_document: TextDocumentItem::new(
+                uri.clone(),
+                "reify".to_string(),
+                1,
+                ENTRY_OVER_PULLEY.into(),
+            ),
+        })
+        .await;
+
+    let hover = server
+        .hover(HoverParams {
+            text_document_position_params: TextDocumentPositionParams {
+                text_document: TextDocumentIdentifier { uri },
+                position: Position::new(5, 9),
+            },
+            work_done_progress_params: WorkDoneProgressParams::default(),
+        })
+        .await
+        .expect("hover must not fail")
+        .expect("hover on `dd` returns content");
+    let HoverContents::Markup(markup) = hover.contents else {
+        panic!("hover must be markup, got {:?}", hover.contents);
+    };
+    (markup.value, rendered_value)
+}
+
+#[tokio::test]
+async fn hover_compiles_under_the_session_cfg() {
+    let (markdown, value) = hover_on_dd_under(Some(json!({"cfg": ["feature=pulleys"]}))).await;
+    assert!(
+        markdown.contains(&value),
+        "under feature=pulleys the gated import is live, so hover on `dd` shows \
+         Pulley.d{value:?}, got {markdown:?}"
+    );
+
+    let (markdown, value) = hover_on_dd_under(None).await;
+    assert!(
+        !markdown.contains(&value),
+        "under the host default the gated import is inert, so hover on `dd` has no \
+         computed value{value:?}, got {markdown:?}"
+    );
+}
