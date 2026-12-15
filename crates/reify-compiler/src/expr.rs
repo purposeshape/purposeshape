@@ -1,6 +1,8 @@
 //! Expression compilation: the `compile_expr*` entry points and the
 //! per-`ExprKind` dispatcher. The `Type::Error` poison policy and its
-//! producer helpers live in `poison.rs`.
+//! producer helpers live in `poison.rs`. This file stays above heuristic 14's
+//! size alarm until S8 partitions the FunctionCall arm
+//! (`docs/prds/v0_6/compiler-module-namespace.md` D4).
 
 use std::collections::HashSet;
 

@@ -211,7 +211,7 @@ pub struct CompilationScope<'u> {
     /// (`TypeParamDecl { name, bounds }`). Empty for entities that declare
     /// no type parameters.
     ///
-    /// Used by the `Type::TypeParam` member-access branch in `expr.rs`
+    /// Used by the `Type::TypeParam` member-access branch in `member_access.rs`
     /// (task 4596) to look up the bound trait(s) for a type-param receiver
     /// so the accessed member's static type can be resolved from the trait
     /// contract (not the candidate — the candidate is unknown at L2).
@@ -225,7 +225,7 @@ pub struct CompilationScope<'u> {
     /// not produce a scalar/dimensional value that constraint expressions can
     /// reference.
     ///
-    /// Used by the `Type::TypeParam` member-access branch in `expr.rs`
+    /// Used by the `Type::TypeParam` member-access branch in `member_access.rs`
     /// (task 4596) to resolve the member type from the bound trait's contract
     /// (the only statically-available type source when the receiver is still
     /// an un-resolved TypeParam).
@@ -356,11 +356,11 @@ pub struct CompilationScope<'u> {
     /// never appear in `value_cells` — so `sub_member_types[sub][member]` returns
     /// `None` for them, triggering the "unknown member" fallback.
     ///
-    /// This side-map lets `expr.rs` distinguish "the member genuinely does not
+    /// This side-map lets `member_access.rs` distinguish "the member genuinely does not
     /// exist" from "the member is a realization on the child template, but
     /// cross-sub geometry access is not yet supported in v0.1".  When the lookup
     /// in `sub_member_types` misses but `sub_realization_names[sub]` contains the
-    /// member name, `expr.rs` emits the specific cross-sub geometry diagnostic via
+    /// member name, `member_access.rs` emits the specific cross-sub geometry diagnostic via
     /// `make_poison_literal` rather than the generic "unknown member" fallback.
     ///
     /// `BTreeSet` (not `HashSet`) for deterministic iteration, mirroring the
@@ -753,7 +753,7 @@ impl<'u> CompilationScope<'u> {
     ///
     /// Centralizes the predicate so the two compile-side call sites cannot
     /// drift apart:
-    /// * `expr.rs::try_resolve_cross_sub_geometry_value_ref` — value-ref
+    /// * `member_access.rs::try_resolve_cross_sub_geometry_value_ref` — value-ref
     ///   `CompiledExpr` for `self.<sub>.<member>` in expression position.
     /// * `geometry.rs::try_resolve_cross_sub_geom_ref` — `GeomRef::Sub` for
     ///   the same access in geometry-arg position.

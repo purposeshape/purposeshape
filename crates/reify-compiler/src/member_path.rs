@@ -281,7 +281,7 @@ pub(crate) fn resolve_hop(
         Some(HopResolution {
             // Realizations carry no `priv` axis of their own.
             hop: hop(MemberKind::Realization, MemberVisibility::Public),
-            // The same type `expr.rs` stamps on a `CrossSubGeometryRef`.
+            // The same type `member_access.rs` stamps on a `CrossSubGeometryRef`.
             next_type: Type::Geometry,
             value_cell_type: None,
         })
@@ -881,7 +881,7 @@ mod tests {
         });
     }
 
-    /// The α RED. `template_has_member` (expr.rs) scans
+    /// The α RED. `template_has_member` (member_access.rs) scans
     /// `value_cells ∪ ports ∪ sub_components` and does NOT scan
     /// `guarded_groups[].members`, while its sibling `template_member_is_priv`
     /// DOES — so a `param` declared inside a `where { }` block is denied
@@ -939,7 +939,7 @@ mod tests {
             let r = resolve_hop(&Type::StructureRef("C".to_string()), "body", scope)
                 .expect("'body' is a named realization of C");
             assert_eq!(r.hop.member_kind, MemberKind::Realization);
-            // The same type `expr.rs` stamps on a `CrossSubGeometryRef`.
+            // The same type `member_access.rs` stamps on a `CrossSubGeometryRef`.
             assert_eq!(r.next_type, Type::Geometry);
             assert_eq!(r.value_cell_type, None);
         });
@@ -1551,7 +1551,7 @@ mod tests {
     }
 
     /// (d.3) TERMINAL — a named realization is `Type::Geometry`, the same type
-    /// `expr.rs` stamps on a `CrossSubGeometryRef`.
+    /// `member_access.rs` stamps on a `CrossSubGeometryRef`.
     #[test]
     fn resolve_member_path_classifies_a_named_realization_terminal_as_geometry() {
         let templates = chain_templates();

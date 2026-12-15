@@ -23,12 +23,13 @@
 //!
 //! ## Scope
 //!
-//! Hardcoded to `crates/reify-compiler/src/{entity,functions,traits,expr}.rs`
-//! and `crates/reify-compiler/src/conformance/*.rs`. This scope (a) matches
-//! PRD §8(2), (b) inherently prevents the detector self-matching its own
-//! source/fixtures — the documented PTODO ALLOWLIST_PREFIXES self-match
-//! hazard — and (c) keeps it out of `ice.rs` (L3), which PRD §8 deliberately
-//! leaves out of the detector surface.
+//! Hardcoded to `crates/reify-compiler/src/{entity,functions,traits,expr}.rs`,
+//! `crates/reify-compiler/src/conformance/*.rs`, and `poison.rs` and
+//! `member_access.rs`, whose code was split out of `expr.rs` by #8631. This
+//! scope (a) matches PRD §8(2), (b) inherently prevents the detector
+//! self-matching its own source/fixtures — the documented PTODO
+//! ALLOWLIST_PREFIXES self-match hazard — and (c) keeps it out of `ice.rs`
+//! (L3), which PRD §8 deliberately leaves out of the detector surface.
 //!
 //! ## Escape hatch
 //!
@@ -50,13 +51,16 @@ use crate::{AuditContext, Finding, Severity, TrackedFiles};
 
 /// Returns `true` when `path` (repo-root-relative) is within the hardcoded
 /// detector scope. Scoped to `crates/reify-compiler/src/{entity,functions,
-/// traits,expr}.rs` and `crates/reify-compiler/src/conformance/*.rs`.
+/// traits,expr,poison,member_access}.rs` and
+/// `crates/reify-compiler/src/conformance/*.rs`.
 fn in_scope(path: &str) -> bool {
     const EXACT: &[&str] = &[
         "crates/reify-compiler/src/entity.rs",
         "crates/reify-compiler/src/functions.rs",
         "crates/reify-compiler/src/traits.rs",
         "crates/reify-compiler/src/expr.rs",
+        "crates/reify-compiler/src/poison.rs",
+        "crates/reify-compiler/src/member_access.rs",
     ];
     if EXACT.contains(&path) {
         return true;
