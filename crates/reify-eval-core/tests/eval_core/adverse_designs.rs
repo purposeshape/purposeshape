@@ -10,8 +10,11 @@
 //!
 //! Layout: bench.rs is the one harness every group uses (a design, how
 //! its core is built, what the edited snapshot costs, and the expectation
-//! of each count); each other module holds the designs of one group of the
-//! designs file.
+//! of each count); kinds.rs holds the toy kinds only the bench uses, which
+//! the bench's own core registers; each other module holds the designs of
+//! one group of the designs file.
 
 mod bench;
+mod branch_left;
+mod kinds;
 mod nothing_costly;

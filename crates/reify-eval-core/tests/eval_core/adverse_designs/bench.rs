@@ -12,6 +12,7 @@ use std::fmt;
 use reify_eval_core::{Binding, Builder, Core, Declaration, Event, Input, InputKey, Kind, KindId};
 use reify_eval_core::{Path, Request, Step};
 
+use super::kinds;
 use crate::tally::Tallied;
 use crate::toy::{self, Cell, Got, Members, Scope, Work};
 
@@ -41,6 +42,14 @@ impl Kinds {
         builder: toy::with_scope,
         tallied: &[],
         counted: &[Cell::ID, Scope::ID],
+    };
+
+    /// Cells, scopes, calls and the bench's own kinds, with a tally for
+    /// each sectioned one.
+    pub const BENCH: Kinds = Kinds {
+        builder: kinds::builder,
+        tallied: &kinds::TALLIED,
+        counted: &kinds::COUNTED,
     };
 
     /// A core of these kinds, and what reads each of its tallies.
