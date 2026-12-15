@@ -443,4 +443,48 @@ mod tests {
             "post-update cached parse should reflect the new text (two declarations)"
         );
     }
+
+    /// R3: the module path a file document's cached parse carries is the one
+    /// `compile_program` compiles that file as, at both derivation points
+    /// (`open` and `update`). Covers a non-`.ri` extension and a file name
+    /// that percent-encodes in its URI.
+    #[test]
+    fn cached_parse_module_path_is_compile_programs_entry_path() {
+        use reify_compiler::cfg::CfgSet;
+        use reify_compiler::program;
+        use reify_constraints::SimpleConstraintChecker;
+
+        let guard = reify_test_support::prefixed_tempdir("reify-lsp-document-path-");
+        let text = "structure def Plate {\n    param w : Length = 10mm\n}\n";
+        for file_name in ["gear.ri", "notes.reify", "two words.ri"] {
+            let path = guard.path().join(file_name);
+            std::fs::write(&path, text).expect("write entry");
+            let uri = Url::from_file_path(&path).expect("file uri");
+            let expected = program::compile_program(
+                &path,
+                text,
+                &program::entry_dir_resolver(&path),
+                &CfgSet::host_default(),
+                &SimpleConstraintChecker,
+            )
+            .entry()
+            .path
+            .clone();
+
+            let mut store = DocumentStore::new();
+            store.open(uri.clone(), text.to_string(), 1);
+            let opened = store.get(&uri).expect("opened").parsed_module().path.clone();
+            assert_eq!(
+                opened, expected,
+                "{file_name}: open's cached parse must name compile_program's entry module"
+            );
+
+            assert!(store.update(&uri, text.to_string(), 2));
+            let updated = store.get(&uri).expect("updated").parsed_module().path.clone();
+            assert_eq!(
+                updated, expected,
+                "{file_name}: update's cached parse must name compile_program's entry module"
+            );
+        }
+    }
 }
