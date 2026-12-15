@@ -4,11 +4,11 @@ use reify_compiler::{CompiledModule, CompiledTypeAlias, CompiledUnit, EntityKind
 use reify_constraints::SimpleConstraintChecker;
 use reify_eval::CheckResult;
 use reify_ast::{Declaration, ParsedModule, find_named_member_span};
-use reify_core::{ModulePath, SourceSpan, Type, ValueCellId};
+use reify_core::{SourceSpan, Type, ValueCellId};
 use reify_ir::Value;
 use tower_lsp::lsp_types::Url;
 
-use crate::decl_oracle::{innermost_member_scope_at, module_name_from_uri};
+use crate::decl_oracle::innermost_member_scope_at;
 
 /// Information about a member declaration (param, let, or auto).
 pub struct MemberInfo<'a> {
@@ -63,11 +63,10 @@ impl AnalysisContext {
     /// Build a new analysis context by parsing `source` and running the full
     /// compile + check pipeline.
     pub fn new(source: &str, uri: &Url) -> Self {
-        let module_name = module_name_from_uri(uri);
         // Prelude-aware parse so stdlib enum references like `CorrosionClass.C5`
         // disambiguate to `EnumAccess`; pairs with `compile_with_stdlib_checked`
         // in `from_parsed`. See task 2525.
-        let parsed = reify_compiler::parse_with_stdlib(source, ModulePath::single(module_name));
+        let parsed = crate::document::parse_document(source, uri);
         Self::from_parsed(Arc::new(parsed))
     }
 
@@ -473,7 +472,7 @@ pub fn format_value(value: &Value) -> String {
 mod tests {
     use super::*;
     use crate::test_fixtures::test_uri;
-    use reify_core::{DiagnosticCode, DimensionVector, Severity};
+    use reify_core::{DiagnosticCode, DimensionVector, ModulePath, Severity};
     use tower_lsp::lsp_types::Url;
 
     /// BT8 forward (task #6798, PRD `driver-contract-implementation.md`

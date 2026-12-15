@@ -3,11 +3,11 @@
 //! variants and purpose-nested structures as its children.
 
 use reify_ast::{Declaration, EnumDecl, MemberScope, ParsedModule, ScopeOrigin};
-use reify_core::{ModulePath, SourceSpan};
+use reify_core::SourceSpan;
 use tower_lsp::lsp_types::{DocumentSymbol, Range, SymbolKind, Url};
 
 use crate::convert::{offset_to_position, span_to_range};
-use crate::decl_oracle::{decl_name_and_span, module_name_from_uri, name_token_span};
+use crate::decl_oracle::{decl_name_and_span, name_token_span};
 
 /// Compute a hierarchical [`DocumentSymbol`] tree for `source` (task 4207 η).
 ///
@@ -27,8 +27,7 @@ use crate::decl_oracle::{decl_name_and_span, module_name_from_uri, name_token_sp
 /// were silently dropped as the parser grew them.
 // G-allow: LSP public API entry point; production caller uses the _in_context/_with_parsed/_from_parsed variant
 pub fn compute_document_symbols(source: &str, uri: &Url) -> Vec<DocumentSymbol> {
-    let module_name = module_name_from_uri(uri);
-    let parsed = reify_compiler::parse_with_stdlib(source, ModulePath::single(module_name));
+    let parsed = crate::document::parse_document(source, uri);
     compute_document_symbols_from_parsed(&parsed, source)
 }
 
@@ -343,6 +342,7 @@ fn name_selection_range(source: &str, span: SourceSpan, name: &str) -> Range {
 mod tests {
     use super::*;
     use crate::test_fixtures::{NAMED_DECL_SNIPPETS, parse_one_clean, test_uri};
+    use reify_core::ModulePath;
 
     /// Map a parsed declaration to a dense index over the NAMED `Declaration`
     /// variants — a SECOND wildcard-free match, existing only so that adding a
@@ -693,10 +693,7 @@ mod tests {
         use tower_lsp::lsp_types::SymbolKind;
         let source = "type Speed = Length / Time\n";
         let uri = test_uri();
-        let parsed = reify_compiler::parse_with_stdlib(
-            source,
-            ModulePath::single(module_name_from_uri(&uri)),
-        );
+        let parsed = crate::document::parse_document(source, &uri);
         let symbols = compute_document_symbols_from_parsed(&parsed, source);
         assert_eq!(
             symbols.len(),
@@ -726,10 +723,7 @@ mod tests {
         use tower_lsp::lsp_types::SymbolKind;
         let source = "type Speed = Length / Time\nstructure S {\n    param v: Speed = 1.0\n}";
         let uri = test_uri();
-        let parsed = reify_compiler::parse_with_stdlib(
-            source,
-            ModulePath::single(module_name_from_uri(&uri)),
-        );
+        let parsed = crate::document::parse_document(source, &uri);
         let symbols = compute_document_symbols_from_parsed(&parsed, source);
         assert_eq!(
             symbols.len(),
@@ -1146,10 +1140,7 @@ enum Shape { Circle, Square }
 fn area(w: Length) -> Length { w }"#;
         let uri = test_uri();
 
-        let parsed = reify_compiler::parse_with_stdlib(
-            source,
-            ModulePath::single(module_name_from_uri(&uri)),
-        );
+        let parsed = crate::document::parse_document(source, &uri);
 
         let via_parsed = compute_document_symbols_from_parsed(&parsed, source);
         let via_wrapper = compute_document_symbols(source, &uri);

@@ -6,7 +6,26 @@ use reify_ast::ParsedModule;
 use reify_core::ModulePath;
 use tower_lsp::lsp_types::Url;
 
-use crate::decl_oracle::module_name_from_uri;
+/// The module path a document parses as.
+///
+/// A document backed by a file takes the path `compile_program` compiles that
+/// file as ([`reify_compiler::module_path_for_entry`]), so the LSP's parse and
+/// the program compile describe one module. A document with no file (an
+/// `untitled:` buffer) has nothing to derive a path from and takes the fixed
+/// name `unnamed`; its compile applies no module-header rule, so that name is
+/// inert.
+pub(crate) fn document_module_path(uri: &Url) -> ModulePath {
+    match uri.to_file_path() {
+        Ok(path) => reify_compiler::module_path_for_entry(&path),
+        Err(()) => ModulePath::single("unnamed"),
+    }
+}
+
+/// The prelude-aware parse of `source` under the module path of the document
+/// at `uri` ([`document_module_path`]).
+pub(crate) fn parse_document(source: &str, uri: &Url) -> ParsedModule {
+    reify_compiler::parse_with_stdlib(source, document_module_path(uri))
+}
 
 /// State of a single open document.
 pub struct DocumentState {
@@ -110,7 +129,7 @@ impl DocumentStore {
     }
 
     pub fn open(&mut self, uri: Url, text: String, version: i32) {
-        let module_path = ModulePath::single(module_name_from_uri(&uri));
+        let module_path = document_module_path(&uri);
         self.documents
             .insert(uri, Arc::new(DocumentState::new(text, version, module_path)));
     }
@@ -122,7 +141,7 @@ impl DocumentStore {
             // document version). This is the invalidation point. The module
             // path is re-derived from the (unchanged) URI so the fresh state
             // parses under the same module identity.
-            let module_path = ModulePath::single(module_name_from_uri(uri));
+            let module_path = document_module_path(uri);
             *slot = Arc::new(DocumentState::new(text, version, module_path));
             true
         } else {
