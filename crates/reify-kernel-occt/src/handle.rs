@@ -1319,10 +1319,9 @@ impl GeometryKernel for OcctKernelHandle {
         OcctKernelHandle::execute(self, op)
     }
 
-    /// Override the trait no-op default: `OcctKernel` owns a growing table of
-    /// native B-rep shapes that must be freed on whole-file reload. Delegates
-    /// to the channel-routed inherent `OcctKernelHandle::reset` (which only
-    /// needs `&self`).
+    /// Free every native B-rep shape `OcctKernel` holds, on whole-file reload.
+    /// Delegates to the channel-routed inherent `OcctKernelHandle::reset`
+    /// (which only needs `&self`).
     fn reset(&mut self) {
         OcctKernelHandle::reset(self)
     }

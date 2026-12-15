@@ -2066,10 +2066,10 @@ impl Default for MockGeometryKernel {
 }
 
 impl GeometryKernel for MockGeometryKernel {
-    /// Record a `reset()` call (task 5212). Overrides the trait no-op default
-    /// so reload-wiring tests can assert the engine invokes `reset()` on every
-    /// registered kernel exactly once per whole-file reload. Increments the
-    /// shared counter read by `reset_count()`.
+    /// Record a `reset()` call (task 5212), so reload-wiring tests can assert
+    /// the engine invokes `reset()` on every registered kernel exactly once
+    /// per whole-file reload. Increments the shared counter read by
+    /// `reset_count()`.
     fn reset(&mut self) {
         *self.reset_calls.lock().unwrap() += 1;
     }
