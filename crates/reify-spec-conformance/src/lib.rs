@@ -48,4 +48,6 @@ pub mod anchors;
 pub mod error;
 pub mod fixture;
 pub mod layout;
+pub mod observe;
 pub mod syntax;
+pub mod verdict;
