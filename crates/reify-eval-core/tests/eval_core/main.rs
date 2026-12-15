@@ -6,8 +6,9 @@
 //! share; logged.rs holds the wrapper kind that logs runs; constant.rs
 //! holds the constant kind the edited snapshots share; warm.rs holds the
 //! toy kinds that start from what was there last time, and the host-side
-//! helpers the tests of that subject share; trim_kinds.rs holds the kind
-//! and the census the tests of trimming and of the store's budget share;
+//! helpers the tests of that subject share; trim_kinds.rs holds the kinds
+//! and the census the tests of trimming, of the store's budget and of what
+//! the store charges share;
 //! kernels.rs holds the three resource kernels and the kind that makes a
 //! value on each, which the tests of children and of what an answer read
 //! share; answer_reads.rs holds the tests of what an answer read and what
@@ -64,6 +65,7 @@ mod snapshot_function_wider;
 mod snapshots;
 mod store;
 mod store_budget;
+mod store_charge;
 mod store_validity;
 mod store_validity_wider;
 mod structure;

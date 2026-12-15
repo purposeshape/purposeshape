@@ -19,6 +19,10 @@ use crate::toy::{self, Contented, Got, Problem, Solution};
 /// The code of the warm kind's failure when its tolerance is negative.
 pub const NEGATIVE_TOLERANCE: &str = "negative tolerance";
 
+/// The bytes the warm kind states the state it keeps beside a result
+/// costs the store: one i64.
+pub const KEPT_BYTES: u64 = 8;
+
 /// Reads the i64 at "target", x: absent is its answer, and a failure makes
 /// it blocked by the ref. Then the i64 at "tolerance", t: absent counts 0,
 /// and a negative t is its own failure `NEGATIVE_TOLERANCE`. Its tolerance:

@@ -1,12 +1,15 @@
-//! What the tests of trimming and of the store's memory budget share
-//! (contract 5.5, 7.6): a shape made from another, and the census of what
-//! a store holds beside what the toy kernel holds.
+//! What the tests of trimming, of the store's memory budget and of what
+//! the store charges share (contract 5.5, 7.6): a shape made from another;
+//! the kinds whose results state their bytes, one passing on the value it
+//! read and one keeping a state of stated bytes; and the census of what a
+//! store holds beside what the toy kernel holds.
 
 use reify_eval_core::{
-    Binding, Builder, Core, Cx, Declaration, Input, InputKey, Kind, KindId, Outcome, Produced, Ref,
+    Binding, Builder, Core, Cx, Declaration, Hash128, Input, InputKey, Kind, KindId, Outcome,
+    Produced, Ref,
 };
 
-use crate::toy::{self, BoxShape, Filed, ToyKernel, Watch};
+use crate::toy::{self, BoxShape, Contented, Filed, ToyKernel, Watch};
 
 /// A shape made from the box it reads at "shape": in a section on the toy
 /// kernel it measures that box and makes a box whose side is its volume,
@@ -52,6 +55,118 @@ pub async fn box_from(cx: &Cx, side_of: fn(i64) -> i64) -> Produced<BoxShape> {
 /// A shape made from the box `shape` names.
 pub fn shape_from(shape: Binding) -> Declaration {
     Declaration::new(ShapeFrom::ID).bind("shape", shape)
+}
+
+/// Reads the i64 at "n", n: absent is its answer, and a failure makes it
+/// blocked by the ref. Its value is n, hashed by value, and it states that
+/// the value costs the store |n| bytes.
+pub struct Weighed;
+
+impl Kind for Weighed {
+    type Out = i64;
+    const ID: KindId = KindId("trim.weighed");
+    const VERSION: u32 = 1;
+
+    async fn run(cx: &Cx) -> Produced<i64> {
+        toy::produced_int(toy::read_int(cx, "n").await)
+    }
+
+    fn content(out: &i64) -> Option<Hash128> {
+        Some(out.content())
+    }
+
+    fn size(out: &i64) -> u64 {
+        out.unsigned_abs()
+    }
+}
+
+/// A `Weighed` of what `n` names.
+pub fn weighed(n: Binding) -> Declaration {
+    Declaration::new(Weighed::ID).bind("n", n)
+}
+
+/// Reads the i64 at "from" and answers what it read, claimed
+/// deterministic: a value is the very allocation it read, so that the
+/// store holds one value at two keys. Hashed by value, and sized as
+/// `Weighed` sizes its values.
+pub struct Passing;
+
+impl Kind for Passing {
+    type Out = i64;
+    const ID: KindId = KindId("trim.passing");
+    const VERSION: u32 = 1;
+
+    async fn run(cx: &Cx) -> Produced<i64> {
+        Produced::Deterministic(cx.read::<i64>(&Ref::binding("from")).await)
+    }
+
+    fn content(out: &i64) -> Option<Hash128> {
+        Some(out.content())
+    }
+
+    fn size(out: &i64) -> u64 {
+        out.unsigned_abs()
+    }
+}
+
+/// A `Passing` of what `from` names.
+pub fn passing(from: Binding) -> Declaration {
+    Declaration::new(Passing::ID).bind("from", from)
+}
+
+/// The bytes `Keeping` states the state it keeps beside its result costs.
+pub const KEPT_BYTES: u64 = 1000;
+
+/// Reads the i64 at "n", n, as `Weighed` does; then the i64 at "salt",
+/// which it does not use, so that a new salt puts its run at a new key.
+/// Given last time's value equal to n, it returns that value again and
+/// keeps nothing, so the state it was handed goes on beside it (contract
+/// 5.6, 5.7). Otherwise it keeps n, stating `KEPT_BYTES`, and answers n,
+/// claimed deterministic where `previous` gave nothing. Hashed by value,
+/// and sized as `Weighed` sizes its values.
+pub struct Keeping;
+
+impl Kind for Keeping {
+    type Out = i64;
+    const ID: KindId = KindId("trim.keeping");
+    const VERSION: u32 = 1;
+
+    async fn run(cx: &Cx) -> Produced<i64> {
+        let n = match toy::read_int(cx, "n").await {
+            Ok(Some(n)) => n,
+            unweighed => return toy::produced_int(unweighed),
+        };
+        let _salt = toy::read_int(cx, "salt").await;
+        let last = cx.previous::<i64, i64>().map(|previous| previous.outcome);
+        match last {
+            Some(Outcome::Value(last)) if *last == n => {
+                Produced::NotDeterministic(Outcome::Value(last))
+            }
+            None => {
+                cx.keep(n, KEPT_BYTES);
+                Produced::Deterministic(Outcome::of(n))
+            }
+            Some(_) => {
+                cx.keep(n, KEPT_BYTES);
+                Produced::NotDeterministic(Outcome::of(n))
+            }
+        }
+    }
+
+    fn content(out: &i64) -> Option<Hash128> {
+        Some(out.content())
+    }
+
+    fn size(out: &i64) -> u64 {
+        out.unsigned_abs()
+    }
+}
+
+/// A `Keeping` of what `n` names, salted by what `salt` names.
+pub fn keeping(n: Binding, salt: Binding) -> Declaration {
+    Declaration::new(Keeping::ID)
+        .bind("n", n)
+        .bind("salt", salt)
 }
 
 /// Every toy kind, and the shape made from another.
