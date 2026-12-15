@@ -441,13 +441,6 @@ fn a_request_whose_store_budget_cannot_be_met_ends_and_drops_nothing() {
     found_with_no_run(&mut core, old, &old_paths, &[100, 101, 102]);
 }
 
-/// A builder with the cell and `Weighed`.
-fn with_weighed() -> Builder {
-    toy::with_cell()
-        .kind::<trim_kinds::Weighed>()
-        .expect("distinct kinds")
-}
-
 /// Note N2 of Leo's ruling (2026-12-14, esc-10573-3), within one turn: A,
 /// with a budget of `tight` bytes on SA, is answered `a_paths`, which it
 /// keeps, and the host lets SA go; B, with a budget of `tight` plus 1 on
@@ -460,7 +453,7 @@ fn one_filing_passing_two_budgets(
     a_paths: &[Path],
     tight: u64,
 ) -> (Vec<(RequestId, u64)>, u64) {
-    let mut core = with_weighed().build();
+    let mut core = trim_kinds::with_weighed().build();
     let sa = core.snapshot(a_inputs);
     let a = core.evaluate(&sa, toy::demand(a_paths), store_budget(tight));
     assert_eq!(core.turn(), Turn::Idle);
@@ -517,7 +510,7 @@ fn ending_the_tighter_of_two_store_budgets_in_a_turn_spares_the_looser_where_its
         paths.push(toy::at(&root));
     }
     let failing = {
-        let mut core = with_weighed().build();
+        let mut core = trim_kinds::with_weighed().build();
         let snapshot = core.snapshot(inputs.clone());
         let refs: Vec<&Path> = paths.iter().collect();
         let (request, _) = toy::evaluate_to_idle(&mut core, &snapshot, &refs);

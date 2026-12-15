@@ -219,6 +219,11 @@ pub fn with_shapes_from() -> Builder {
         .expect("trim kind ids are distinct from the toy kinds'")
 }
 
+/// A builder with the cell and `Weighed`.
+pub fn with_weighed() -> Builder {
+    toy::with_cell().kind::<Weighed>().expect("distinct kinds")
+}
+
 /// How many results of `kinds` `core`'s store holds now.
 pub fn stored(core: &Core, kinds: &[KindId]) -> u64 {
     let filed = Filed::in_store(core);

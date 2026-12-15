@@ -13,7 +13,7 @@ use crate::toy::{
     self, BoxShape, Cell, Contented, Measure, NondetShape, Scope, Shape, ToyKernel, Watch, Work,
     World,
 };
-use crate::trim_kinds::{self, Referring, Refers, ShapeFrom};
+use crate::trim_kinds::{self, Referring, Refers, ShapeFrom, Weighed};
 
 /// The kinds whose body runs the tests of a shape made from another count.
 const MADE_FROM: [KindId; 3] = [NondetShape::ID, ShapeFrom::ID, Measure::ID];
@@ -487,6 +487,95 @@ fn a_trim_removes_a_result_held_only_by_another_result_it_removes() {
     assert_eq!(trim_kinds::stored(&core, &[Shape::ID, Refers::ID]), 0);
     assert_eq!(watch.live_boxes(), 0);
     assert_eq!(core.store_size(), 1, "the cell alone");
+}
+
+/// A root `at` that is a `Weighed` of the input `n`, set to `value`: its
+/// result costs the store |value| bytes.
+fn weighed_root(at: &str, n: &str, value: i64) -> Vec<(InputKey, Input)> {
+    vec![
+        toy::named(n, value),
+        toy::root(at, trim_kinds::weighed(toy::input(n))),
+    ]
+}
+
+/// Contract 5.5, sentence 1, as ruled (Leo, 2026-12-14, esc-10573-3, R4):
+/// `core.trim()` trims every result that nothing holds, whatever it costs.
+/// The model: a `Weighed` root w over n = 0 is told 0 and let go, so its
+/// result is stored, costs the store 0 bytes, and nothing holds it. One
+/// trim removes it, and the same inputs asked for again run w's body
+/// again. Reproduces review finding review:10573:3642e1c0e43b (a trim
+/// driven by the store's size runs no pass while the store costs 0 bytes,
+/// so a 0-byte result nothing holds stays).
+#[test]
+fn a_trim_removes_a_zero_byte_result_nothing_holds() {
+    let mut core = trim_kinds::with_weighed().build();
+    let w = toy::at("w");
+    assert_eq!(told_and_let_go(&mut core, weighed_root("w", "n", 0), &w), 0);
+    assert_eq!(trim_kinds::stored(&core, &[Weighed::ID]), 1);
+    assert_eq!(core.store_size(), 0, "w's result costs the store 0 bytes");
+    let trimmed = core.counters().results_trimmed();
+
+    core.trim();
+
+    assert_eq!(
+        trim_kinds::stored(&core, &[Weighed::ID]),
+        0,
+        "nothing holds w's result, so the trim removes it"
+    );
+    assert_eq!(core.counters().results_trimmed() - trimmed, 1);
+    let runs = core.counters().body_runs(Weighed::ID);
+    assert_eq!(told_and_let_go(&mut core, weighed_root("w", "n", 0), &w), 0);
+    assert_eq!(
+        core.counters().body_runs(Weighed::ID) - runs,
+        1,
+        "the store finds nothing, so w's body runs again"
+    );
+}
+
+/// As `a_trim_removes_a_zero_byte_result_nothing_holds`, where a result
+/// that costs bytes comes before the 0-byte one in the trim order. The
+/// model: a `Weighed` root b over nb = 5 is told and let go, then a
+/// `Weighed` root a over na = 0, so a is reached later than b, and both
+/// only outside views (least recently reached first). The store holds both
+/// at 5 bytes. One trim removes both, so the store costs 0 bytes, and a
+/// asked for again runs its body again. Reproduces review finding
+/// review:10573:3642e1c0e43b (a trim driven by the store's size stops once
+/// b's 5 bytes are gone, leaving a).
+#[test]
+fn a_trim_removes_a_zero_byte_result_after_a_costly_one_in_trim_order() {
+    let mut core = trim_kinds::with_weighed().build();
+    let (a, b) = (toy::at("a"), toy::at("b"));
+    assert_eq!(
+        told_and_let_go(&mut core, weighed_root("b", "nb", 5), &b),
+        5
+    );
+    assert_eq!(
+        told_and_let_go(&mut core, weighed_root("a", "na", 0), &a),
+        0
+    );
+    assert_eq!(trim_kinds::stored(&core, &[Weighed::ID]), 2);
+    assert_eq!(core.store_size(), 5, "b's 5 bytes and a's 0");
+    let trimmed = core.counters().results_trimmed();
+
+    core.trim();
+
+    assert_eq!(
+        trim_kinds::stored(&core, &[Weighed::ID]),
+        0,
+        "nothing holds a or b, so the trim removes both"
+    );
+    assert_eq!(core.store_size(), 0);
+    assert_eq!(core.counters().results_trimmed() - trimmed, 2);
+    let runs = core.counters().body_runs(Weighed::ID);
+    assert_eq!(
+        told_and_let_go(&mut core, weighed_root("a", "na", 0), &a),
+        0
+    );
+    assert_eq!(
+        core.counters().body_runs(Weighed::ID) - runs,
+        1,
+        "the store finds nothing for a, so its body runs again"
+    );
 }
 
 thread_local! {
