@@ -11,6 +11,7 @@ mod ast_substitution;
 pub mod auto_type_param;
 pub mod cfg;
 mod coerce;
+mod collection_literal_pushdown;
 mod compile_builder;
 mod conformance;
 mod connect;
