@@ -19,7 +19,9 @@
 #           guard itself pins only the implication, not that choice, so a
 #           future OnCalendar= migration that re-adds Persistent=true stays
 #           green)
-#         deploy/systemd/reify-warm-lane-gc.service (Type=oneshot, ExecStart ref)
+#         deploy/systemd/reify-warm-lane-gc.service (Type=oneshot, ExecStart ref,
+#           and D9: exactly one Environment=REIFY_WARM_LANE_GC_SWEEP_MODE=
+#           trash-and-emergency line, task 9611)
 #   F — drift-guard map wiring: verify-pipeline-infra-tests.txt contains expected rows
 #   V — part-1 verification / green-on-arrival regression guards:
 #         warm-lane-disk-guard.sh --help mentions --mount/--min-free-gib/--min-free-inodes
@@ -460,6 +462,12 @@ assert "D7: service declares Type=oneshot" \
 # Block G (G4), keeping each test file authoritative over its own layer.
 assert "D8: service ExecStart= references warm-lane-gc-sweep.sh" \
     bash -c 'grep -q "warm-lane-gc-sweep.sh" "$1"' _ "$GC_SERVICE"
+
+# D9: the timer arm runs in trash-and-emergency mode (task 9611); Block Z owns
+# the mode's behaviour, test_warm_lane_boot_persistence.sh G8 its survival of
+# the installer.
+assert "D9: service sets exactly one Environment=REIFY_WARM_LANE_GC_SWEEP_MODE=trash-and-emergency" \
+    bash -c '[ "$(grep -cx "Environment=REIFY_WARM_LANE_GC_SWEEP_MODE=trash-and-emergency" "$1")" -eq 1 ]' _ "$GC_SERVICE"
 
 # ──────────────────────────────────────────────────────────────────────────────
 # Block V — part-1 verification / regression guards
