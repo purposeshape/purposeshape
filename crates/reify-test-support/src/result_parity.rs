@@ -239,8 +239,16 @@ mod tests {
         instance_writing("Pair", fields)
     }
 
-    /// A registry declaring `ModalResult { modes }`: the shape the interim
-    /// undeclared-write entry `(ModalResult, topology, #7097)` applies to.
+    /// An undeclared-write entry as a builder's registry declares it beside
+    /// itself: `(ModalResult, topology, #7097)`.
+    const TOPOLOGY: UndeclaredWrite = UndeclaredWrite {
+        structure: "ModalResult",
+        field: "topology",
+        owner: 7097,
+    };
+
+    /// A registry declaring `ModalResult { modes }`: the shape [`TOPOLOGY`]
+    /// applies to.
     fn modal_result_registry() -> StructureRegistry {
         registry_declaring("ModalResult", &["modes"])
     }
@@ -248,7 +256,7 @@ mod tests {
     #[test]
     fn writing_exactly_the_declared_fields_is_parity() {
         assert_eq!(
-            key_set_parity(&pair_registry(), &pair_writing(&["a", "b"])),
+            key_set_parity(&pair_registry(), &pair_writing(&["a", "b"]), &[]),
             Ok(())
         );
     }
@@ -264,15 +272,23 @@ mod tests {
             Value::Map(Default::default()),
         );
         assert_eq!(
-            key_set_parity(&pair_registry(), &Value::StructureInstance(Box::new(data))),
+            key_set_parity(
+                &pair_registry(),
+                &Value::StructureInstance(Box::new(data)),
+                &[]
+            ),
             Ok(())
         );
     }
 
     #[test]
     fn an_undeclared_write_is_named() {
-        let mismatch = key_set_parity(&pair_registry(), &pair_writing(&["a", "b", "warm_started"]))
-            .expect_err("an undeclared field must break parity");
+        let mismatch = key_set_parity(
+            &pair_registry(),
+            &pair_writing(&["a", "b", "warm_started"]),
+            &[],
+        )
+        .expect_err("an undeclared field must break parity");
         assert_eq!(mismatch.structure, "Pair");
         assert_eq!(mismatch.undeclared_written, ["warm_started"]);
         assert!(mismatch.declared_unwritten.is_empty(), "{mismatch:?}");
@@ -280,7 +296,7 @@ mod tests {
 
     #[test]
     fn a_declared_field_left_unwritten_is_named() {
-        let mismatch = key_set_parity(&pair_registry(), &pair_writing(&["a"]))
+        let mismatch = key_set_parity(&pair_registry(), &pair_writing(&["a"]), &[])
             .expect_err("an unwritten declared field must break parity");
         assert_eq!(mismatch.structure, "Pair");
         assert_eq!(mismatch.declared_unwritten, ["b"]);
@@ -288,36 +304,70 @@ mod tests {
     }
 
     #[test]
-    fn an_interim_undeclared_write_is_admitted() {
+    fn a_passed_undeclared_write_is_admitted() {
         assert_eq!(
             key_set_parity(
                 &modal_result_registry(),
-                &instance_writing("ModalResult", &["modes", "topology"])
+                &instance_writing("ModalResult", &["modes", "topology"]),
+                &[TOPOLOGY]
             ),
             Ok(())
         );
     }
 
     #[test]
-    fn an_interim_entry_whose_field_is_now_declared_is_stale() {
+    fn with_no_entries_an_undeclared_write_is_named() {
+        let mismatch = key_set_parity(
+            &modal_result_registry(),
+            &instance_writing("ModalResult", &["modes", "topology"]),
+            &[],
+        )
+        .expect_err("with no entry passed, topology is an undeclared write");
+        assert_eq!(mismatch.undeclared_written, ["topology"]);
+        assert!(mismatch.declared_unwritten.is_empty(), "{mismatch:?}");
+        assert!(mismatch.stale_undeclared_writes.is_empty(), "{mismatch:?}");
+    }
+
+    #[test]
+    fn an_entry_for_another_structure_admits_nothing() {
+        let mismatch = key_set_parity(
+            &pair_registry(),
+            &pair_writing(&["a", "b", "topology"]),
+            &[TOPOLOGY],
+        )
+        .expect_err("a ModalResult entry must not admit a Pair write");
+        assert_eq!(mismatch.structure, "Pair");
+        assert_eq!(mismatch.undeclared_written, ["topology"]);
+        assert!(mismatch.declared_unwritten.is_empty(), "{mismatch:?}");
+        assert!(
+            mismatch.stale_undeclared_writes.is_empty(),
+            "entries filter by structure, so a ModalResult entry is not stale on a Pair: \
+             {mismatch:?}"
+        );
+    }
+
+    #[test]
+    fn a_passed_entry_whose_field_is_now_declared_is_stale() {
         let mismatch = key_set_parity(
             &registry_declaring("ModalResult", &["modes", "topology"]),
             &instance_writing("ModalResult", &["modes", "topology"]),
+            &[TOPOLOGY],
         )
         .expect_err("an entry for a declared field must be reported stale");
-        assert_eq!(mismatch.stale_undeclared_writes, [UNDECLARED_WRITES[0]]);
+        assert_eq!(mismatch.stale_undeclared_writes, [TOPOLOGY]);
         assert!(mismatch.undeclared_written.is_empty(), "{mismatch:?}");
         assert!(mismatch.declared_unwritten.is_empty(), "{mismatch:?}");
     }
 
     #[test]
-    fn an_interim_entry_the_value_does_not_write_is_stale() {
+    fn a_passed_entry_the_value_does_not_write_is_stale() {
         let mismatch = key_set_parity(
             &modal_result_registry(),
             &instance_writing("ModalResult", &["modes"]),
+            &[TOPOLOGY],
         )
         .expect_err("an entry admitting nothing must be reported stale");
-        assert_eq!(mismatch.stale_undeclared_writes, [UNDECLARED_WRITES[0]]);
+        assert_eq!(mismatch.stale_undeclared_writes, [TOPOLOGY]);
         assert!(mismatch.undeclared_written.is_empty(), "{mismatch:?}");
         assert!(mismatch.declared_unwritten.is_empty(), "{mismatch:?}");
     }
@@ -327,6 +377,7 @@ mod tests {
         let mismatch = key_set_parity(
             &modal_result_registry(),
             &instance_writing("ModalResult", &["modes"]),
+            &[TOPOLOGY],
         )
         .expect_err("an entry admitting nothing must be reported stale");
         assert_eq!(
@@ -341,7 +392,7 @@ mod tests {
         let seeded = registry_with_layout(&pair_registry(), "Pair", |layout| {
             layout.retain(|(name, _)| name != "b")
         });
-        let mismatch = key_set_parity(&seeded, &pair_writing(&["a", "b"]))
+        let mismatch = key_set_parity(&seeded, &pair_writing(&["a", "b"]), &[])
             .expect_err("a field the seeded layout drops must break parity");
         assert_eq!(mismatch.undeclared_written, ["b"]);
         assert!(mismatch.declared_unwritten.is_empty(), "{mismatch:?}");
@@ -353,7 +404,7 @@ mod tests {
         let seeded = registry_with_layout(&pair_registry(), "Pair", |layout| {
             layout.push(("c".to_string(), Type::Bool))
         });
-        let mismatch = key_set_parity(&seeded, &pair_writing(&["a", "b"]))
+        let mismatch = key_set_parity(&seeded, &pair_writing(&["a", "b"]), &[])
             .expect_err("a field the seeded layout adds must break parity");
         assert_eq!(mismatch.declared_unwritten, ["c"]);
         assert!(mismatch.undeclared_written.is_empty(), "{mismatch:?}");
@@ -367,12 +418,13 @@ mod tests {
     }
 
     #[test]
-    fn the_interim_list_admits_only_its_own_entries() {
+    fn a_passed_list_admits_only_its_own_entries() {
         let mismatch = key_set_parity(
             &modal_result_registry(),
             &instance_writing("ModalResult", &["modes", "topology", "warm_started"]),
+            &[TOPOLOGY],
         )
-        .expect_err("a write the list does not name must break parity");
+        .expect_err("a write the passed entries do not name must break parity");
         assert_eq!(mismatch.structure, "ModalResult");
         assert_eq!(mismatch.undeclared_written, ["warm_started"]);
         assert!(mismatch.declared_unwritten.is_empty(), "{mismatch:?}");

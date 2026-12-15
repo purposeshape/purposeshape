@@ -1,13 +1,14 @@
 use reify_core::DimensionVector;
 use reify_ir::field_disposition::FieldDispositionDeclaration;
 use reify_ir::{PersistentMap, Value};
-use reify_test_support::result_parity::disposition_partition;
+use reify_test_support::result_parity::{disposition_partition, key_set_parity};
 
 use super::test_support::assert_modal_result_parity;
 use super::{
     FREE_VIBRATION_MODAL_RESULT_DISPOSITIONS, FREE_VIBRATION_MODE_DISPOSITIONS,
-    MECHANISM_MODAL_MODAL_RESULT_DISPOSITIONS, MECHANISM_MODAL_MODE_DISPOSITIONS, ModalResultParts,
-    ModeParts, build_modal_result, build_mode, decode_modal_result_modes,
+    MECHANISM_MODAL_MODAL_RESULT_DISPOSITIONS, MECHANISM_MODAL_MODE_DISPOSITIONS,
+    MODAL_RESULT_TOPOLOGY_UNDECLARED_WRITE, ModalResultParts, ModeParts, build_modal_result,
+    build_mode, decode_modal_result_modes,
 };
 use crate::compute_targets::stdlib_inputs::{DecodeFailure, DecodeStdlibInput, InputDecodeError};
 
@@ -132,6 +133,23 @@ fn build_modal_result_part_is_the_zero_field_part_placeholder() {
 fn built_modal_results_write_exactly_the_declared_fields() {
     assert_modal_result_parity(&build_modal_result(fea_result_parts()));
     assert_modal_result_parity(&build_modal_result(mechanism_result_parts()));
+}
+
+/// PVAC C1′-2: `ModalResult.topology`, which [`build_modal_result`] writes and
+/// `std.modal.analysis` does not declare, is admitted only by its registry
+/// entry beside the builder.
+#[test]
+fn the_topology_undeclared_write_is_admitted_only_by_its_registry_entry() {
+    let engine = reify_test_support::make_engine();
+    let registry = engine.structure_registry();
+    let result = build_modal_result(fea_result_parts());
+    let mismatch = key_set_parity(registry, &result, &[])
+        .expect_err("with no registry entry passed, topology is an undeclared write");
+    assert_eq!(mismatch.undeclared_written, ["topology"], "{mismatch:?}");
+    assert_eq!(
+        key_set_parity(registry, &result, &[MODAL_RESULT_TOPOLOGY_UNDECLARED_WRITE]),
+        Ok(())
+    );
 }
 
 /// `value`, a structure instance, with `field` set to `to`, or removed for `None`.
