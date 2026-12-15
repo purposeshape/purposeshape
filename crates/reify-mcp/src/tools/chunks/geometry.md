@@ -63,6 +63,7 @@ A transform keeps its input's kind: a translated profile is still a face, so `ce
 point2(x, y)          point3(x, y, z)
 vec2(x, y)            vec3(x, y, z)
 line_segment(x1, y1, z1, x2, y2, z2)
+line_segment(axis, start, end)
 arc(center, radius, start_angle, end_angle, normal)
 polygon(x1, y1, x2, y2, x3, y3, …)   rectangle(width, height)
 ```
@@ -209,7 +210,7 @@ rule and why it is a rejection rather than a default; this section says which po
 | `translate` | all three components | — |
 | `rotate_around` | the pivot point | axis direction, angle |
 | `revolve` | the axis origin (a point3) | axis direction (a dir), angle |
-| `line_segment` | both endpoints, every coordinate | — |
+| `line_segment` | both endpoints, every coordinate (six-coordinate form); `start` and `end` (Axis form, whose axis origin is length-gated through the datum) | the axis direction (Axis form) |
 | `arc` | the centre (a point3) and radius | normal (a dir), start/end angles |
 | `helix` | **all three arguments** — `helix(radius, pitch, height)` | — |
 | `interp` / `bezier` | **every argument**: variadic coordinate triples, at least 6 and always a multiple of 3 | — |
@@ -335,6 +336,14 @@ refused rather than offset inexactly. For general shapes, query the realized sol
 computing its volume by hand.
 
 Worked example of all four: `examples/tolerancing/gdt_zones.ri`.
+
+To anchor a zone to a datum, build its axis wire from the datum with the Axis form of
+`line_segment`: `line_segment(pos.datum_refs, 40mm, 55mm)` is the straight wire from 40mm to 55mm
+along the callout's datum axis, measured from the axis origin. A zone built on it, here
+`zone_cylinder(line_segment(pos.datum_refs, 40mm, 55mm), pos.tolerance_value)`, is coaxial with
+the datum. For a zone normal to a datum plane, build the axis first:
+`axis_through(o, o + datum_b.normal * 1mm)`. Worked example with position, runout and
+perpendicularity zones: `examples/tolerancing/datum_anchored_position_zone.ri`.
 
 ## Free-form & Implicit Surfaces
 
