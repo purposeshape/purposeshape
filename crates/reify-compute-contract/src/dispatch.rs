@@ -259,4 +259,39 @@ mod tests {
             None,
         );
     }
+
+    #[test]
+    fn failed_carries_its_diagnostics_and_no_detail() {
+        let outcome = ComputeOutcome::failed(vec![
+            Diagnostic::error("E_Probe: failure"),
+            Diagnostic::warning("W_Probe: advisory"),
+        ]);
+        let ComputeOutcome::Failed {
+            diagnostics,
+            structured_detail,
+        } = outcome
+        else {
+            panic!("expected Failed, got {outcome:?}");
+        };
+        assert_eq!(diagnostics.len(), 2);
+        assert_eq!(diagnostics[0].severity, Severity::Error);
+        assert_eq!(diagnostics[0].message, "E_Probe: failure");
+        assert_eq!(diagnostics[1].severity, Severity::Warning);
+        assert_eq!(diagnostics[1].message, "W_Probe: advisory");
+        assert!(structured_detail.is_empty());
+    }
+
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "Severity::Error")]
+    fn failed_refuses_diagnostics_without_an_error() {
+        let _ = ComputeOutcome::failed(vec![Diagnostic::warning("W_Probe: advisory")]);
+    }
+
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "Severity::Error")]
+    fn failed_refuses_an_empty_diagnostic_list() {
+        let _ = ComputeOutcome::failed(vec![]);
+    }
 }
