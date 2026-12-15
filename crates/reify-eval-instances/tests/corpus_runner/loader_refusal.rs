@@ -124,7 +124,7 @@ fn a_compile_error_row_carries_a_real_code() {
 
 /// The words an entry of the solve plan needs for every form below to
 /// load.
-const EVERY_SOLVE_WORD: &str = r#""instance", "constraint", "unknown", "counts", "gap-origins", "groups", "measure", "reference", "objective", "solve-report", "settings", "real-search", "rooms-search", "cost-forms", "nested-point", "result-in-solve""#;
+const EVERY_SOLVE_WORD: &str = r#""instance", "constraint", "unknown", "counts", "gap-origins", "groups", "measure", "reference", "objective", "solve-report", "settings", "real-search", "rooms-search", "cost-forms", "nested-point", "result-in-solve", "path-argument", "claim", "decided-below""#;
 
 /// An entry of the solve plan needing `needs`, with `head` after its prose
 /// keys and `rows` as its rows.
@@ -335,6 +335,30 @@ value = "220/3 mm"
 path = "Text.s"
 value = '"acme"'
 run = "searches"
+
+[[expect]]
+path = "TopUser/solves"
+ranks = { part = ["TopUser.m.leaf.t"], ranks = [{ did = "narrowed", terms = [{ writer = "TopUser", line = "maximize self.m.leaf.t", sense = "maximize" }] }, { did = "not-reached", terms = [{ writer = "TopUser.m.leaf", line = "minimize t", sense = "minimize", in_braces_of = "TopUser.m" }] }] }
+
+[[expect]]
+path = "AsmUnclaimed/constraint[0]"
+hint = [{ unknown = "AsmUnclaimed.a.t", decided_in = "Wall", claim_line = "sub a : Wall { rho = 2   t = auto }" }]
+
+[[expect]]
+path = "Chk/constraint[0]"
+hint = []
+
+[[expect]]
+path = "Top.m.leaf"
+problem = { unknowns = [] }
+
+[[expect]]
+path = "Root8.c.m"
+identical_to = "Root8.d.m"
+
+[[expect]]
+path = "Root8.a.m"
+not_identical_to = "Root8.c.m"
 
 [[expect]]
 path = "Asm.t"
@@ -820,6 +844,65 @@ fn each_report_failure_and_cost_form_needs_its_owners_word() {
         &objectives_and_task,
         &["task", "`groups`"],
     );
+}
+
+#[test]
+fn each_form_of_the_objectives_rulings_needs_its_owners_word() {
+    for (form, row, word) in [
+        (
+            "ranks",
+            r#"ranks = { part = ["Asm.t"], ranks = [{ did = "narrowed", terms = [{ writer = "Asm", line = "minimize self.t", sense = "minimize" }] }] }"#,
+            "`objective`",
+        ),
+        (
+            "hint",
+            r#"hint = [{ unknown = "Asm.a.t", claim_line = "sub a : Wall { t = auto }" }]"#,
+            "`decided-below`",
+        ),
+        ("problem", "problem = { unknowns = [] }", "`claim`"),
+        ("identical_to", r#"identical_to = "Asm.d""#, "`path-argument`"),
+        (
+            "not_identical_to",
+            r#"not_identical_to = "Asm.d""#,
+            "`path-argument`",
+        ),
+    ] {
+        let text = solve_entry(
+            r#""instance", "constraint", "unknown""#,
+            "",
+            &single_row(row),
+        );
+        refused_naming(&format!("`{form}` without its word"), &text, &[form, word]);
+    }
+}
+
+#[test]
+fn a_part_s_ranks_are_refused_naming_what_is_wrong() {
+    for (case, ranks, named) in [
+        (
+            "an unknown outcome of a rank",
+            r#"ranks = { part = ["Asm.t"], ranks = [{ did = "stalled", terms = [{ writer = "Asm", line = "minimize self.t", sense = "minimize" }] }] }"#,
+            "stalled",
+        ),
+        (
+            "an unknown sense of a term",
+            r#"ranks = { part = ["Asm.t"], ranks = [{ did = "narrowed", terms = [{ writer = "Asm", line = "minimize self.t", sense = "reduce" }] }] }"#,
+            "reduce",
+        ),
+        (
+            "no rank",
+            r#"ranks = { part = ["Asm.t"], ranks = [] }"#,
+            "no rank",
+        ),
+        (
+            "a rank with no term",
+            r#"ranks = { part = ["Asm.t"], ranks = [{ did = "flat", terms = [] }] }"#,
+            "no term",
+        ),
+    ] {
+        let text = solve_entry(EVERY_SOLVE_WORD, "", &single_row(ranks));
+        refused_naming(case, &text, &[named]);
+    }
 }
 
 #[test]

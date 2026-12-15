@@ -178,9 +178,9 @@ mod tests {
         expect: Vec<Expectation>,
     }
 
-    /// The form of one decision row about `Asm.x`.
-    fn decision(decision: &str) -> Form {
-        let text = format!("[[expect]]\npath = \"Asm.x\"\ndecision = {decision}\n");
+    /// The form of one row about `Asm.x`, written `body`.
+    fn form(body: &str) -> Form {
+        let text = format!("[[expect]]\npath = \"Asm.x\"\n{body}\n");
         toml::from_str::<Rows>(&text)
             .unwrap_or_else(|error| panic!("the row loads: {error}"))
             .expect
@@ -188,10 +188,15 @@ mod tests {
             .form
     }
 
+    /// The form of one decision row about `Asm.x`.
+    fn decision(decision: &str) -> Form {
+        form(&format!("decision = {decision}"))
+    }
+
     /// The mismatch of `form` against any answer, which must name `leaf`.
     fn names_leaf(form: &Form, leaf: &str) {
         let message = mismatch(form, &HostAnswer::Present)
-            .unwrap_or_else(|| panic!("a decision row is never met before its leaf compares it"));
+            .unwrap_or_else(|| panic!("a row of the solve plan is never met before its leaf compares it"));
         assert!(
             message.contains(&format!("leaf {leaf} compares this form")),
             "the mismatch must name leaf {leaf}, got: {message}"
@@ -221,5 +226,24 @@ mod tests {
             &decision(r#"{ word = "decided", value = "3 mm" }"#),
             "#11840",
         );
+    }
+
+    #[test]
+    fn each_form_of_the_objectives_rulings_names_the_leaf_that_compares_it() {
+        for (body, leaf) in [
+            (
+                r#"ranks = { part = ["Asm.t"], ranks = [{ did = "narrowed", terms = [{ writer = "Asm", line = "minimize self.t", sense = "minimize" }] }] }"#,
+                "#11842",
+            ),
+            (
+                r#"hint = [{ unknown = "Asm.a.t", claim_line = "sub a : Wall { t = auto }" }]"#,
+                "#12089",
+            ),
+            ("problem = { unknowns = [] }", "#12087"),
+            (r#"identical_to = "Asm.d""#, "#12085"),
+            (r#"not_identical_to = "Asm.d""#, "#12085"),
+        ] {
+            names_leaf(&form(body), leaf);
+        }
     }
 }
