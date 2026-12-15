@@ -4,6 +4,9 @@ module std.tolerancing
 // Provides core definitions for engineering tolerancing and geometric dimensioning.
 // Uses Length and Angle types for dimensioned params. feature uses Geometry (the
 // geometry-handle type) and datum_refs uses DatumRef (alias for Geometry per task #3116).
+// A datum_refs holds a datum-lattice value (Axis / Plane / Point3 / Frame / Direction,
+// e.g. `feature.axis`, `face.plane`) or a datum feature's geometry handle. A tolerance
+// zone anchors to a datum axis through `line_segment(datum, start, end)`.
 //
 // Real-placeholder audit: see docs/notes/stdlib-real-placeholder-audit.md
 // feature (17 sites) and datum_refs (8 sites) tightened from Real — task #3116 closed.
@@ -63,15 +66,16 @@ trait FormTolerance : GeometricTolerance {
 
 // Orientation tolerances constrain angular relationship to datums.
 trait OrientationTolerance : GeometricTolerance {
-    // v1: holds a single datum geometry handle (DatumRef aliases Type::Geometry).
-    // The plural name reflects the GD&T datum reference frame concept; list/set
+    // v1: holds a single datum (DatumRef aliases Type::Geometry): a datum-lattice
+    // value such as `feature.axis` or `face.plane`, or a datum feature's geometry
+    // handle. The plural name reflects the GD&T datum reference frame concept; list/set
     // support for multi-datum references is deferred — see PRD §8 Q1.
     param datum_refs : DatumRef
 }
 
 // Location tolerances constrain position relative to datums.
 trait LocationTolerance : GeometricTolerance {
-    // v1: holds a single datum geometry handle (see OrientationTolerance.datum_refs).
+    // v1: holds a single datum (see OrientationTolerance.datum_refs).
     param datum_refs : DatumRef
 }
 
@@ -189,6 +193,8 @@ structure def Symmetry : LocationTolerance {
 // surface as the part is rotated about a datum axis). The datum reference is
 // therefore MANDATORY: `datum_refs` has NO default, so callers must supply a
 // datum. (DatumRef aliases Geometry per #3116.)
+// The datum is typically a projected datum axis (`journal.axis`); its runout zone
+// is `zone_annulus(line_segment(datum, start, end), …)`, coaxial with that datum.
 //
 structure def CircularRunout : GeometricTolerance {
     param tolerance_value : Length = 0mm

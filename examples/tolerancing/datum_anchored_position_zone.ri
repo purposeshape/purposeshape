@@ -31,7 +31,8 @@ structure def DatumAnchoredPositionZone {
         material_condition: MaterialCondition.RFS
     )
     let position_zone = zone_cylinder(line_segment(pos.datum_refs, 40mm, 55mm), pos.tolerance_value)
-    let pilot_in_position = contains(position_zone, pilot.axis.origin + pilot.axis.dir * 7.5mm)
+    let pilot_mid = pilot.axis.origin + pilot.axis.dir * 7.5mm
+    let pilot_in_position = contains(position_zone, pilot_mid)
 
     // Circular runout of the pilot about A.
     let runout = CircularRunout(tolerance_value: 0.05mm, feature: pilot, datum_refs: datum_a)
