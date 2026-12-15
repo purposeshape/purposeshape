@@ -12,6 +12,8 @@
 //!   writes the file.
 //! - B7: a contradictory `relate` block fails `check` and `check --strict`
 //!   with the relate pass's own conflict error.
+//!   The datum-only fixtures extend B7 to relate operands that are pure
+//!   datums, which carry no geometry and so need their own routing.
 
 use std::process::ExitStatus;
 
@@ -21,6 +23,12 @@ const AUTO_CTL: &str = "tests/prd-gate/fixtures/driver_parity_auto_ctl.ri";
 const RELATE_CONFLICT: &str = "tests/prd-gate/fixtures/driver_parity_relate_conflict.ri";
 const DERIVED_EQUALITY: &str = "auto_derived_equality.ri";
 const INFEASIBLE_PAIR: &str = "infeasible_equality_pair.ri";
+const RELATE_CONFLICT_DATUM_ONLY: &str = "relate_conflict_datum_only.ri";
+const RELATE_STATIC_VIOLATED_DATUM_ONLY: &str = "relate_static_violated_datum_only.ri";
+const RELATE_STATIC_OK_DATUM_ONLY: &str = "relate_static_ok_datum_only.ri";
+
+const DATUM_ONLY_CONFLICT: &str = "conflicting relations on `pin`";
+const DATUM_ONLY_STATIC_VIOLATION: &str = "not satisfied by the subs' fixed placements";
 
 const INFEASIBLE_REFUTATION: &str = "proven infeasible: no solution exists in the searched domain \
      (narrowed to empty by constraint Bracket#constraint[1])";
@@ -219,5 +227,59 @@ fn check_strict_fails_a_contradictory_relate_block() {
     assert_check_rejects_relate(
         &["--strict", &workspace_fixture_path(RELATE_CONFLICT)],
         "conflicting relations on `bolt`",
+    );
+}
+
+#[test]
+fn check_fails_a_datum_only_relate_conflict() {
+    assert_check_rejects_relate(
+        &[&common::fixture_path(RELATE_CONFLICT_DATUM_ONLY)],
+        DATUM_ONLY_CONFLICT,
+    );
+}
+
+#[test]
+fn check_strict_fails_a_datum_only_relate_conflict() {
+    assert_check_rejects_relate(
+        &[
+            "--strict",
+            &common::fixture_path(RELATE_CONFLICT_DATUM_ONLY),
+        ],
+        DATUM_ONLY_CONFLICT,
+    );
+}
+
+#[test]
+fn check_fails_a_datum_only_static_relate_violation() {
+    assert_check_rejects_relate(
+        &[&common::fixture_path(RELATE_STATIC_VIOLATED_DATUM_ONLY)],
+        DATUM_ONLY_STATIC_VIOLATION,
+    );
+}
+
+#[test]
+fn check_strict_fails_a_datum_only_static_relate_violation() {
+    assert_check_rejects_relate(
+        &[
+            "--strict",
+            &common::fixture_path(RELATE_STATIC_VIOLATED_DATUM_ONLY),
+        ],
+        DATUM_ONLY_STATIC_VIOLATION,
+    );
+}
+
+#[test]
+fn check_passes_a_satisfied_datum_only_relate_block() {
+    let fixture = common::fixture_path(RELATE_STATIC_OK_DATUM_ONLY);
+    let (status, stdout, stderr) = check(&[&fixture]);
+    assert!(
+        status.success(),
+        "B7: `reify check {fixture}` must exit 0 on a satisfied relate block.\n\
+         stdout: {stdout}\nstderr: {stderr}"
+    );
+    assert!(
+        !stderr.lines().any(|line| line.contains("error:")),
+        "B7: `reify check {fixture}` must report no `error:` line.\n\
+         stdout: {stdout}\nstderr: {stderr}"
     );
 }
