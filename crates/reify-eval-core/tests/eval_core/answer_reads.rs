@@ -2,11 +2,15 @@
 //! 12.2): `Core::reads` lists the places the answer at a path read, in the
 //! order it read them.
 
+use std::num::NonZeroU64;
+
 use reify_eval_core::{
-    Answer, Binding, Core, Input, InputKey, Kind, Limit, Outcome, Path, Read, Ref, Snapshot,
+    Answer, Binding, Budget, Builder, Core, Cx, Declaration, Event, Input, InputKey, Kind, KindId,
+    Limit, Outcome, Path, Produced, Read, Ref, Snapshot, Space, Step, StepKey, Turn, Wanted,
 };
 
-use crate::toy::{self, Cell};
+use crate::kernels::{Kernel, Made};
+use crate::toy::{self, Calls, Cell};
 
 fn value(value: i64) -> Answer<i64> {
     Answer::Final(Outcome::of(value))
@@ -176,4 +180,116 @@ fn reads_of_a_result_found_in_the_store_names_its_own_places() {
         core.reads(&snapshot, &b),
         [Read::Answer(toy::below("R", &["B", "x"]))]
     );
+}
+
+/// The step of the `OutOfOrder` child made on kernel `index`.
+fn made_step(index: u64) -> Step {
+    Step::new(Space::Named("test.out_of_order"), StepKey::Index(index))
+}
+
+/// Declares one `Made` child on each of the three kernels in one
+/// `read_all`, at the steps 2, 0 and 1 in that order, which is not the
+/// order of steps, and answers the sum of what they make.
+struct OutOfOrder;
+
+impl Kind for OutOfOrder {
+    type Out = i64;
+    const ID: KindId = KindId("test.out_of_order");
+    const VERSION: u32 = 1;
+
+    async fn run(cx: &Cx) -> Produced<i64> {
+        let made = |kind: KindId| Declaration::new(kind).bind("side", toy::input("side"));
+        let children = [
+            Wanted::child(made_step(2), made(Made::<2>::ID)),
+            Wanted::child(made_step(0), made(Made::<0>::ID)),
+            Wanted::child(made_step(1), made(Made::<1>::ID)),
+        ];
+        let mut sum = 0;
+        for read in cx.read_all::<i64>(&children).await {
+            match read {
+                Outcome::Value(value) => sum += *value,
+                other => return Produced::Deterministic(other),
+            }
+        }
+        Produced::Deterministic(Outcome::of(sum))
+    }
+}
+
+/// Contract 2.3: all three children start before the parent's one wait
+/// completes, the parent's body waits once, and its reads record the
+/// children in the order given, which is not the order of their steps. The
+/// core re-runs the parent's body to check its claim, and that re-run asks
+/// for what the first run asked.
+#[test]
+fn read_all_of_child_declarations_starts_every_child_before_waiting() {
+    let builder = Builder::new()
+        .kind::<OutOfOrder>()
+        .and_then(|builder| builder.kind::<Made<0>>())
+        .and_then(|builder| builder.kind::<Made<1>>())
+        .and_then(|builder| builder.kind::<Made<2>>())
+        .expect("distinct kinds");
+    let mut core = builder.debug_mode().rerun_claims(NonZeroU64::MIN).build();
+    core.add_resource(|| Kernel::<0>);
+    core.add_resource(|| Kernel::<1>);
+    core.add_resource(|| Kernel::<2>);
+    let snapshot = core.snapshot([
+        toy::named("side", 2_i64),
+        toy::root("T", Declaration::new(OutOfOrder::ID)),
+    ]);
+    let at = toy::at("T");
+
+    let request = core.evaluate(&snapshot, toy::demand([&at]), Budget::unlimited());
+    assert_eq!(core.turn(), Turn::SectionsRunning(3));
+    assert_eq!(core.counters().sections(), 3);
+    let told = toy::answers(&core.take_events(), request.id());
+    assert!(told.is_empty(), "{told:?}");
+
+    core.run();
+    let events = core.take_events();
+    let answer = toy::the_answer(&events, &request, &at);
+    assert_eq!(answer.downcast::<i64>(), value(12));
+    assert_eq!(core.counters().body_runs(OutOfOrder::ID), 1);
+    let claims_failed = events
+        .iter()
+        .filter(|event| matches!(event, Event::ClaimFailed { .. }));
+    assert_eq!(claims_failed.count(), 0, "{events:?}");
+    assert_eq!(
+        core.reads(&snapshot, &at),
+        [
+            Read::Child(made_step(2)),
+            Read::Child(made_step(0)),
+            Read::Child(made_step(1)),
+        ]
+    );
+}
+
+/// Contract 7.1: a call reads its terms and its sites, then each child it
+/// declares with `cx.child`, at its step, in the order declared: the site
+/// [2] before the site [1].
+#[test]
+fn reads_lists_a_child_a_body_declared_with_cx_child_at_its_step() {
+    let mut core = toy::with_calls().build();
+    let calls = Calls(vec![
+        toy::site(&[2], false, 0, toy::cell(&[])),
+        toy::site(&[1], false, 10, toy::cell(&[])),
+    ]);
+    let snapshot = core.snapshot([
+        toy::named("a", 3_i64),
+        toy::named("calls", calls),
+        toy::root("call", toy::call([toy::input("a")], toy::input("calls"))),
+    ]);
+    let call = toy::at("call");
+
+    assert_eq!(i64_alone(&mut core, &snapshot, &call), value(3 + 3 + 13));
+    assert_eq!(
+        core.reads(&snapshot, &call),
+        [
+            Read::Input(InputKey::named("a")),
+            Read::Input(InputKey::named("calls")),
+            Read::Child(toy::call_step(&[2], None)),
+            Read::Child(toy::call_step(&[1], None)),
+        ]
+    );
+    let child = call.child(toy::call_step(&[1], None));
+    assert_eq!(core.reads(&snapshot, &child), []);
 }
