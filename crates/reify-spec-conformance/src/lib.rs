@@ -45,6 +45,7 @@
 //! add another non-section resident.
 
 pub mod anchors;
+pub mod baseline;
 pub mod error;
 pub mod fixture;
 pub mod layout;
