@@ -28,7 +28,7 @@ use crate::geometry::{
     is_bare_cross_sub_geometry_alias, is_geometry_let, is_selector_expr,
 };
 use crate::geometry_list::{
-    classify_geometry_list_let, diagnose_unsupported_geometry_list, expand_geometry_list_elements,
+    classify_geometry_list_let, expand_geometry_list_elements, geometry_list_rejection,
 };
 use crate::geometry_query_hoist::{
     DesugaredMembers, InstantiationHoists, desugar_inline_geometry_query_args,
@@ -1103,35 +1103,34 @@ pub(crate) fn compile_entity(
                     //
                     // Pass 1 is the right home because the value-cell pass that
                     // compiles `<list>.count` runs BEFORE the emission loop.
-                    match expand_geometry_list_elements(
-                        &let_decl.value,
-                        &shape,
-                        let_decl.span,
-                        diagnostics,
-                    ) {
-                        Some(elements) => {
-                            scope
-                                .geometry_list_elements
-                                .insert(let_decl.name.clone(), std::rc::Rc::new(elements));
-                            known_geometry_list_lets.insert(let_decl.name.as_str());
+                    match shape.within_element_cap() {
+                        Ok(shape) => {
+                            if let Some(elements) =
+                                expand_geometry_list_elements(&let_decl.value, &shape)
+                            {
+                                scope
+                                    .geometry_list_elements
+                                    .insert(let_decl.name.clone(), std::rc::Rc::new(elements));
+                                known_geometry_list_lets.insert(let_decl.name.as_str());
+                            }
                         }
-                        None => {
-                            // Over the element cap — the Error is already
-                            // reported. Route the let out entirely so nothing
-                            // is half-lowered (a cell promising elements no
+                        Err(rejection) => {
+                            // Over the element cap: report it once, here, and
+                            // route the let out entirely so nothing is
+                            // half-lowered (a cell promising elements no
                             // realization will ever produce).
+                            rejection.push_diagnostic(let_decl.span, diagnostics);
                             rejected_geometry_list_lets.insert(let_decl.name.as_str());
                             scope.geometry_list_rejected.insert(let_decl.name.clone());
                         }
                     }
-                } else if diagnose_unsupported_geometry_list(
+                } else if let Some(rejection) = geometry_list_rejection(
                     &let_decl.value,
                     functions,
                     &known_geometry_lets,
                     &known_selector_lets,
-                    diagnostics,
                 ) {
-                    // The Error is already reported. Register the name at its
+                    // Report the Error once, here. Register the name at its
                     // evident intended type so downstream references type-check
                     // rather than cascade a second, unrelated diagnostic.
                     //
@@ -1141,6 +1140,7 @@ pub(crate) fn compile_entity(
                     // geometry list", pointing at the fold instead of at the
                     // real defect. `geometry_list_rejected` is what actually
                     // makes the claim above true (review esc-5385-3).
+                    rejection.push_diagnostic(let_decl.span, diagnostics);
                     scope.register(&let_decl.name, Type::List(Box::new(Type::Geometry)));
                     rejected_geometry_list_lets.insert(let_decl.name.as_str());
                     scope.geometry_list_rejected.insert(let_decl.name.clone());

@@ -49,15 +49,105 @@ impl GeometryListShape {
     /// Error.
     ///
     /// Lives on the shape rather than at each call site so the two emitters —
-    /// the declaring let (via [`expand_geometry_list_elements`]) and an inline
-    /// fold argument (via [`resolve_geometry_list_arg`]) — cannot drift into
-    /// naming the same construct differently.
+    /// the declaring let (via [`GeometryListRejection::push_diagnostic`]) and
+    /// an inline fold argument (via [`resolve_geometry_list_arg`]) — cannot
+    /// drift into naming the same construct differently.
     pub(crate) fn subject(&self) -> &'static str {
         match self {
             GeometryListShape::ListLiteral { .. } => "a geometry list literal",
             GeometryListShape::Generate { .. } => {
                 "generate() with a geometry-producing lambda"
             }
+        }
+    }
+
+    /// The ONE place the [`GEOMETRY_LIST_MAX_ELEMENTS`] cap is decided.
+    ///
+    /// Within the cap (inclusive) the shape comes back unchanged; over it, the
+    /// verdict is [`GeometryListRejection::OverCap`] naming this shape's
+    /// [`subject`](Self::subject) and its element count. The cap is a property
+    /// of the realization blow-up, not of the syntax that produced it, so it
+    /// binds a literal exactly as it binds `generate` (review esc-5385-3).
+    /// Both the declaring let (via `crate::let_kind`) and an inline fold
+    /// argument (via [`resolve_geometry_list_arg`]) read it from here.
+    pub(crate) fn within_element_cap(self) -> Result<Self, GeometryListRejection> {
+        let count = self.len();
+        if count > GEOMETRY_LIST_MAX_ELEMENTS {
+            return Err(GeometryListRejection::OverCap {
+                subject: self.subject(),
+                count,
+            });
+        }
+        Ok(self)
+    }
+}
+
+/// Why a let that plainly intends geometry-in-a-collection is rejected.
+///
+/// A pure verdict: deciding it emits nothing, so the let classifier
+/// (`crate::let_kind`) can stay diagnostic-free. The declaring let emits the
+/// one Error from it in entity.rs pass 1 through
+/// [`GeometryListRejection::push_diagnostic`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum GeometryListRejection {
+    /// A geometry list whose element count exceeds
+    /// [`GEOMETRY_LIST_MAX_ELEMENTS`]. The Error is labelled at the let.
+    OverCap {
+        /// [`GeometryListShape::subject`] of the offending list.
+        subject: &'static str,
+        /// Its element count — the number the user must reduce.
+        count: usize,
+    },
+    /// `generate(<non-literal>, |i| <geom>)`: each element becomes its own
+    /// compile-time `RealizationDecl`, so the count must be a literal.
+    NonLiteralCount {
+        /// Span of the count expression, where the Error is labelled.
+        count_span: reify_core::SourceSpan,
+    },
+    /// A list literal mixing geometry and non-geometry elements.
+    MixedElements {
+        /// Span of the first non-geometry element, where the Error is labelled.
+        offender_span: reify_core::SourceSpan,
+    },
+}
+
+impl GeometryListRejection {
+    /// Push the single labelled Error this rejection stands for.
+    ///
+    /// `let_span` labels [`GeometryListRejection::OverCap`]; the other two
+    /// variants carry their own label span.
+    pub(crate) fn push_diagnostic(
+        &self,
+        let_span: reify_core::SourceSpan,
+        diagnostics: &mut Vec<Diagnostic>,
+    ) {
+        match self {
+            GeometryListRejection::OverCap { subject, count } => {
+                push_element_cap_error(subject, *count, let_span, diagnostics);
+            }
+            GeometryListRejection::NonLiteralCount { count_span } => diagnostics.push(
+                Diagnostic::error(
+                    "generate() with a geometry-producing lambda requires a literal \
+                     non-negative Int count",
+                )
+                .with_code(DiagnosticCode::GeometryListNonLiteralCount)
+                .with_label(DiagnosticLabel::new(
+                    *count_span,
+                    "this count is not a literal non-negative Int, so the geometry \
+                     elements cannot be laid out at compile time",
+                )),
+            ),
+            GeometryListRejection::MixedElements { offender_span } => diagnostics.push(
+                Diagnostic::error(
+                    "list literal mixes geometry and non-geometry elements; a geometry \
+                     list must contain only geometry expressions",
+                )
+                .with_code(DiagnosticCode::GeometryListMixedElements)
+                .with_label(DiagnosticLabel::new(
+                    *offender_span,
+                    "this element is not a geometry expression",
+                )),
+            ),
         }
     }
 }
@@ -75,8 +165,8 @@ impl GeometryListShape {
 /// It is a pure predicate with no diagnostics. A construct that *plainly*
 /// intends geometry-in-a-collection but cannot be unrolled — a non-literal
 /// `generate` count, a mixed-kind list literal — still returns `None` here;
-/// emitting the loud compile-time Error for those is the caller's job (see
-/// `diagnose_unsupported_geometry_list`).
+/// that verdict is [`geometry_list_rejection`]'s, and the loud compile-time
+/// Error is emitted from it by the caller.
 pub(crate) fn classify_geometry_list_let(
     expr: &reify_ast::Expr,
     functions: &[CompiledFunction],
@@ -197,12 +287,13 @@ pub(crate) fn push_element_cap_error(
 /// Returns the elements in index order — one per `RealizationDecl` the let
 /// will emit. `generate` bodies are cloned once per index with the loop param
 /// substituted by that index's integer literal; list-literal elements are
-/// returned verbatim.
+/// returned verbatim. An empty list (`generate(0, …)`) is a *successful*
+/// expansion to zero elements, not a failure.
 ///
-/// Returns `None` (after pushing exactly one labelled Error) when the element
-/// count exceeds [`GEOMETRY_LIST_MAX_ELEMENTS`] — for BOTH shapes, via the
-/// shared [`push_element_cap_error`]. An empty list (`generate(0, …)`) is a
-/// *successful* expansion to zero elements, not a failure.
+/// `shape` must already be within the element cap: the caller decides that
+/// once through [`GeometryListShape::within_element_cap`], and this use point
+/// only asserts it. `None` is the defensive shape/expression-mismatch case,
+/// unreachable while both come from the same `classify_…` call.
 ///
 /// Spans on substituted nodes are inherited from the original lambda body, so
 /// a diagnostic raised while compiling element `k` still points at the single
@@ -210,20 +301,15 @@ pub(crate) fn push_element_cap_error(
 pub(crate) fn expand_geometry_list_elements(
     expr: &reify_ast::Expr,
     shape: &GeometryListShape,
-    span: reify_core::SourceSpan,
-    diagnostics: &mut Vec<Diagnostic>,
 ) -> Option<Vec<reify_ast::Expr>> {
+    debug_assert!(
+        shape.len() <= GEOMETRY_LIST_MAX_ELEMENTS,
+        "geometry-list invariant: a shape reaches expansion only after \
+         `within_element_cap` accepted it, but this one has {} elements",
+        shape.len()
+    );
     match shape {
         GeometryListShape::ListLiteral { elements } => {
-            // The cap is a property of the realization blow-up, not of the
-            // syntax that produced it, so it binds a literal exactly as it
-            // binds `generate` (review esc-5385-3): a machine-generated
-            // 500-element geometry literal explodes the realization graph
-            // identically.
-            if *elements > GEOMETRY_LIST_MAX_ELEMENTS {
-                push_element_cap_error(shape.subject(), *elements, span, diagnostics);
-                return None;
-            }
             let reify_ast::ExprKind::ListLiteral(items) = &expr.kind else {
                 // Shape and expr always come from the same `classify_…` call.
                 return None;
@@ -232,10 +318,6 @@ pub(crate) fn expand_geometry_list_elements(
             Some(items.clone())
         }
         GeometryListShape::Generate { count, param } => {
-            if *count > GEOMETRY_LIST_MAX_ELEMENTS {
-                push_element_cap_error(shape.subject(), *count, span, diagnostics);
-                return None;
-            }
             let reify_ast::ExprKind::FunctionCall { args, .. } = &expr.kind else {
                 return None;
             };
@@ -272,30 +354,32 @@ fn substitute_index_ident(expr: &reify_ast::Expr, param: &str, value: usize) -> 
     })
 }
 
-/// Emit the loud compile-time rejection for a let that *plainly* intends
-/// geometry-in-a-collection but cannot be statically unrolled.
+/// The rejection verdict for a let that *plainly* intends
+/// geometry-in-a-collection but cannot be statically unrolled, or `None`.
 ///
-/// Called for any let `classify_geometry_list_let` rejected. Two cases are
-/// diagnosed; everything else is silently left alone (it is an ordinary
-/// non-geometry let and none of this module's business):
+/// Meant for a let [`classify_geometry_list_let`] did not accept. Two cases are
+/// rejections; everything else is `None` (an ordinary non-geometry let, none of
+/// this module's business):
 ///
 ///   * `generate(<non-literal>, |i| <geom>)` — the count must be a literal
-///     because each element becomes its own compile-time `RealizationDecl`.
-///   * a list literal mixing geometry and non-geometry elements.
+///     because each element becomes its own compile-time `RealizationDecl`
+///     ([`GeometryListRejection::NonLiteralCount`], at the count);
+///   * a list literal mixing geometry and non-geometry elements
+///     ([`GeometryListRejection::MixedElements`], at the first offender).
 ///
-/// Returns `true` when a diagnostic was emitted, so the caller skips BOTH the
-/// value-cell and realization paths for that let and no cascade follows.
+/// Pure: it emits nothing. The declaring let emits the Error from the verdict
+/// through [`GeometryListRejection::push_diagnostic`], and skips BOTH the
+/// value-cell and realization paths for that let so no cascade follows.
 ///
 /// This is the compile-time arm of the seam split: the eval-time
 /// `UndefCause` provenance for geometry-in-a-collection is task #5402's half,
 /// deliberately not duplicated here.
-pub(crate) fn diagnose_unsupported_geometry_list(
+pub(crate) fn geometry_list_rejection(
     expr: &reify_ast::Expr,
     functions: &[CompiledFunction],
     known_geometry_lets: &HashSet<&str>,
     known_selector_lets: &HashSet<&str>,
-    diagnostics: &mut Vec<Diagnostic>,
-) -> bool {
+) -> Option<GeometryListRejection> {
     let is_geom = |e: &reify_ast::Expr| {
         crate::geometry::is_geometry_let(e, functions, known_geometry_lets, known_selector_lets)
     };
@@ -303,61 +387,40 @@ pub(crate) fn diagnose_unsupported_geometry_list(
     match &expr.kind {
         reify_ast::ExprKind::FunctionCall { name, args, .. } if name == "generate" => {
             if functions.iter().any(|f| f.name == *name) {
-                return false;
+                return None;
             }
             let [count_expr, lambda_expr] = args.as_slice() else {
-                return false;
+                return None;
             };
             let reify_ast::ExprKind::Lambda { params, body } = &lambda_expr.kind else {
-                return false;
+                return None;
             };
             // Only a GEOMETRY-producing lambda is our business; a scalar
             // `generate` keeps its existing (non-geometry) behaviour whatever
             // its count expression is.
             if params.len() != 1 || !is_geom(body) {
-                return false;
+                return None;
             }
             if non_negative_int_literal(count_expr).is_some() {
-                return false;
+                return None;
             }
-            diagnostics.push(
-                Diagnostic::error(
-                    "generate() with a geometry-producing lambda requires a literal \
-                     non-negative Int count",
-                )
-                .with_code(DiagnosticCode::GeometryListNonLiteralCount)
-                .with_label(DiagnosticLabel::new(
-                    count_expr.span,
-                    "this count is not a literal non-negative Int, so the geometry \
-                     elements cannot be laid out at compile time",
-                )),
-            );
-            true
+            Some(GeometryListRejection::NonLiteralCount {
+                count_span: count_expr.span,
+            })
         }
         reify_ast::ExprKind::ListLiteral(elements) => {
             let geometry = elements.iter().filter(|e| is_geom(e)).count();
             if geometry == 0 || geometry == elements.len() {
-                return false;
+                return None;
             }
-            let offender = elements
+            let offender_span = elements
                 .iter()
                 .find(|e| !is_geom(e))
                 .map(|e| e.span)
                 .unwrap_or(expr.span);
-            diagnostics.push(
-                Diagnostic::error(
-                    "list literal mixes geometry and non-geometry elements; a geometry \
-                     list must contain only geometry expressions",
-                )
-                .with_code(DiagnosticCode::GeometryListMixedElements)
-                .with_label(DiagnosticLabel::new(
-                    offender,
-                    "this element is not a geometry expression",
-                )),
-            );
-            true
+            Some(GeometryListRejection::MixedElements { offender_span })
         }
-        _ => false,
+        _ => None,
     }
 }
 
@@ -505,18 +568,21 @@ pub(crate) fn resolve_geometry_list_arg(
     // the caller emit `push_element_cap_error`, keeping this function
     // diagnostic-free as its contract states. A NAMED over-cap list never
     // reaches this line: the `Ident` arm above returns `AlreadyDiagnosed`.
-    if shape.len() > GEOMETRY_LIST_MAX_ELEMENTS {
-        return GeometryListArg::OverCap {
-            subject: shape.subject(),
-            count: shape.len(),
-        };
-    }
-    // The cap is the ONLY failure `expand_geometry_list_elements` reports, and
-    // it is ruled out above, so `diagnostics` here can only stay empty; the
-    // `None` arm is the defensive shape-mismatch case (unreachable while shape
-    // and expr come from the same `classify_…` call, as they do here).
-    let mut unused = Vec::new();
-    match expand_geometry_list_elements(arg, &shape, arg.span, &mut unused) {
+    let shape = match shape.within_element_cap() {
+        Ok(shape) => shape,
+        Err(GeometryListRejection::OverCap { subject, count }) => {
+            return GeometryListArg::OverCap { subject, count };
+        }
+        Err(
+            GeometryListRejection::NonLiteralCount { .. }
+            | GeometryListRejection::MixedElements { .. },
+        ) => {
+            unreachable!("within_element_cap only ever rejects with OverCap")
+        }
+    };
+    // The `None` arm is the defensive shape-mismatch case (unreachable while
+    // shape and expr come from the same `classify_…` call, as they do here).
+    match expand_geometry_list_elements(arg, &shape) {
         Some(elements) => GeometryListArg::Elements(std::rc::Rc::new(elements)),
         None => GeometryListArg::NotGeometry,
     }
@@ -822,7 +888,11 @@ mod tests {
     fn emitted(rejection: &GeometryListRejection, let_span: reify_core::SourceSpan) -> Diagnostic {
         let mut diagnostics = Vec::new();
         rejection.push_diagnostic(let_span, &mut diagnostics);
-        assert_eq!(diagnostics.len(), 1, "exactly one diagnostic: {diagnostics:?}");
+        assert_eq!(
+            diagnostics.len(),
+            1,
+            "exactly one diagnostic: {diagnostics:?}"
+        );
         diagnostics.pop().unwrap()
     }
 
@@ -852,7 +922,11 @@ mod tests {
             "generate() with a geometry-producing lambda is limited to 256 geometry \
              elements, but this one has 300",
         );
-        assert_one_label(&d, let_span, "each element becomes its own realization; reduce it to at most 256 elements");
+        assert_one_label(
+            &d,
+            let_span,
+            "each element becomes its own realization; reduce it to at most 256 elements",
+        );
     }
 
     #[test]
@@ -870,8 +944,12 @@ mod tests {
             "generate() with a geometry-producing lambda requires a literal \
              non-negative Int count",
         );
-        assert_one_label(&d, count_span, "this count is not a literal non-negative Int, so the geometry \
-                 elements cannot be laid out at compile time");
+        assert_one_label(
+            &d,
+            count_span,
+            "this count is not a literal non-negative Int, so the geometry \
+             elements cannot be laid out at compile time",
+        );
     }
 
     #[test]
@@ -889,7 +967,11 @@ mod tests {
             "list literal mixes geometry and non-geometry elements; a geometry \
              list must contain only geometry expressions",
         );
-        assert_one_label(&d, offender_span, "this element is not a geometry expression");
+        assert_one_label(
+            &d,
+            offender_span,
+            "this element is not a geometry expression",
+        );
     }
 }
 
