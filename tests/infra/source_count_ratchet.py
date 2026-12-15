@@ -253,12 +253,12 @@ def glob_items(src: Path, lib_rs: Path, leaf: UseLeaf, line: int) -> set[str]:
 
 
 def root_use_names(src: Path) -> frozenset[str]:
-    """The names a `crate::<name>` path reaches through the crate root's use
+    """The names a crate-root path reaches through the crate root's use
     declarations of any visibility. A glob contributes its module's
     visibility-qualified column-0 items and named re-exports, minus the names
     the crate root declares, since a declaration shadows a glob import; a glob
     re-export inside that module contributes no names."""
-    lib_rs = src / "lib.rs"
+    lib_rs = source_root(src) / "lib.rs"
     text = readable_code(lib_rs)
     declared = {item["name"] for item in ITEM.finditer(text)}
     named: set[str] = set()
@@ -325,10 +325,14 @@ def code_text(path: Path) -> str:
     return LINE_COMMENT.sub("", path.read_text(encoding="utf-8", errors="replace"))
 
 
-def rust_files(src: Path) -> list[Path]:
+def source_root(src: Path) -> Path:
     if not src.is_dir():
         raise RatchetInputError(f"{src}: source root is not a directory")
-    return sorted(src.rglob("*.rs"))
+    return src
+
+
+def rust_files(src: Path) -> list[Path]:
+    return sorted(source_root(src).rglob("*.rs"))
 
 
 def moddir(path: Path) -> Path:

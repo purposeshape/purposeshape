@@ -504,7 +504,8 @@ class Verdicts(ScratchTree):
         self.baseline(SEED_BASELINE)
         with self.assertRaises(scr.RatchetInputError) as caught:
             self.report()
-        self.assertIn(str(self.root / COMPILER_SRC), str(caught.exception))
+        self.assertIn(f"{self.root / COMPILER_SRC}: source root is not a directory",
+                      str(caught.exception))
 
 
 class LiveTree(unittest.TestCase):
