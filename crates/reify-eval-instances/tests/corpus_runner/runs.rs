@@ -5,8 +5,9 @@
 //!
 //! A run is ready when the words it waits for are built: the reference
 //! waits for every word the entry needs but a search's, the searches for
-//! every word but `nested-point`, which gates rows and not the run, the
-//! single run for every word. A disputed entry has no run.
+//! every word but the words that gate rows (`nested-point`, `rooms-search`),
+//! which gate rows and not the run, the single run for every word. A
+//! disputed entry has no run.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt;
@@ -18,12 +19,13 @@ use crate::needs::{Need, Owner};
 use crate::row_placement::{ReadyRun, Run, runs_for};
 
 /// Whether `run` waits for `need`: the reference for every word but a
-/// search's, the searches for every word but `nested-point`, which gates
-/// rows and not the run, and the single run for every word.
+/// search's, the searches for every word but the words that gate rows
+/// (`nested-point`, `rooms-search`), which gate rows and not the run, and
+/// the single run for every word.
 fn waits_for(run: Run, need: Need) -> bool {
     match run {
         Run::Reference => !need.is_search(),
-        Run::Searches => need != Need::NestedPoint,
+        Run::Searches => !need.gates_rows(),
         Run::Single => true,
     }
 }
@@ -64,7 +66,7 @@ pub fn runs_of(
     let states = runs_for(needs, candidate_roots)
         .into_iter()
         .map(|run| {
-            let gates = |need: &&Need| run == Run::Searches && **need == Need::NestedPoint;
+            let gates = |need: &&Need| run == Run::Searches && need.gates_rows();
             RunState {
                 run,
                 waiting_on: unbuilt_by_owner(

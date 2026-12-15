@@ -31,10 +31,14 @@ impl fmt::Display for Owner {
 /// is also run with the searches (section 5.11). A search's row marked
 /// `tolerance` is a search that states the tolerance of its decided real
 /// values (section 5.6), within which a number is compared in the run with
-/// the searches.
+/// the searches. A search's row marked `gates_rows` gates rows of the run
+/// with the searches and not the run: the words that gate rows are
+/// `nested-point` and `rooms-search`. A row marked `warns` is built by a
+/// leaf that raises a compile warning of the second output, which a
+/// compile-warning row names (section 5.11, "As amended (α₂)").
 /// The enum, `Need::ALL`, `word`, `owner`, `owning_plan`,
-/// `at_or_after_reference`, `is_search` and `states_a_tolerance` are all
-/// made from it.
+/// `at_or_after_reference`, `is_search`, `states_a_tolerance`, `gates_rows`
+/// and `raises_compile_warnings` are all made from it.
 macro_rules! vocabulary {
     ($($need:ident = $word:literal, $kind:ident $owner:literal $(, $mark:ident)*;)*) => {
         /// A word of the vocabulary. An entry spelling any other word fails
@@ -102,6 +106,8 @@ struct Marks {
     built_at_or_after_reference: bool,
     searched: bool,
     tolerance_stated: bool,
+    row_gate: bool,
+    warning_raised: bool,
 }
 
 impl Marks {
@@ -109,6 +115,8 @@ impl Marks {
         built_at_or_after_reference: false,
         searched: false,
         tolerance_stated: false,
+        row_gate: false,
+        warning_raised: false,
     };
 
     fn at_or_after_reference(self) -> Marks {
@@ -131,6 +139,20 @@ impl Marks {
             ..self
         }
     }
+
+    fn gates_rows(self) -> Marks {
+        Marks {
+            row_gate: true,
+            ..self
+        }
+    }
+
+    fn warns(self) -> Marks {
+        Marks {
+            warning_raised: true,
+            ..self
+        }
+    }
 }
 
 impl Need {
@@ -150,6 +172,20 @@ impl Need {
     /// decided real values.
     pub fn states_a_tolerance(self) -> bool {
         self.marks().tolerance_stated
+    }
+
+    /// Whether the word gates rows of the run with the searches rather than
+    /// the run: the run waits for every other word, and a row written on
+    /// whether this word is built is compared once, respectively until, it
+    /// is built.
+    pub fn gates_rows(self) -> bool {
+        self.marks().row_gate
+    }
+
+    /// Whether the word's leaf raises a compile warning of the second
+    /// output, so that a compile-warning row may name it.
+    pub fn raises_compile_warnings(self) -> bool {
+        self.marks().warning_raised
     }
 }
 
@@ -190,10 +226,16 @@ vocabulary! {
     DiscreteSearch = "discrete-search", solve 11847, at_or_after_reference, search;
     RealSearch = "real-search", solve 11848, at_or_after_reference, search, tolerance;
     DefaultSearch = "default-search", solve 11849, at_or_after_reference, search, tolerance;
+    RoomsSearch = "rooms-search", solve 12086, at_or_after_reference, search, tolerance, gates_rows;
     CostForms = "cost-forms", solve 11850, at_or_after_reference, search, tolerance;
     MixedSearch = "mixed-search", solve 11851, at_or_after_reference, search, tolerance;
-    NestedPoint = "nested-point", solve 11857, at_or_after_reference, search, tolerance;
+    NestedPoint = "nested-point", solve 11857, at_or_after_reference, search, tolerance, gates_rows;
     ResultInSolve = "result-in-solve", solve 11859, at_or_after_reference;
+    RefusedForms = "refused-forms", solve 12084;
+    PathArgument = "path-argument", solve 12085, warns;
+    Claim = "claim", solve 12087;
+    DecidedBelow = "decided-below", solve 12089, at_or_after_reference, warns;
+    TrackedSources = "tracked-sources", solve 12088;
     Geometry = "geometry", task 10611;
     Session = "session", task 10551;
     IndexedSubs = "indexed-subs", task 5482;
