@@ -54,8 +54,8 @@ ROWS = (
                 r"\s*\)"),
             view=rcr.View.CODE,
             paths=("crates/*/src/**/*.rs",),
-            baseline=7, target=2,
-            lowered_by="S4 μ #8870 (reify-eval), S27 ζ #8771 (reify-lsp)"),
+            baseline=4, target=2,
+            lowered_by="S4 μ #8870 (reify-eval)"),
     # D12 R5: hand-rolled ExprKind / MemberDecl child matches outside reify-ast.
     rcr.Row(row_id="R5",
             construct=re.compile(
