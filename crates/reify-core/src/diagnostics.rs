@@ -195,6 +195,27 @@ pub enum DiagnosticCode {
     /// Origin: `crates/reify-compiler/src/conformance` (forward-completeness; not yet wired).
     /// Reserved for the conformance-checker producer that emits "type mismatch for trait member …".
     TypeMismatchForTraitMember,
+    /// Origin: `crates/reify-compiler/src/conformance/shadowed_obligation.rs`.
+    ///
+    /// Canonical message form:
+    /// `"structure '<S>' cannot conform to trait '<T>': member '<m>' must have
+    /// structure type '<N>' from module '<M>', but enum '<N>' declared in this
+    /// module shadows that name; rename the local enum"`. When no prelude module
+    /// declares `<N>`, the `from module '<M>'` clause reads `declared outside
+    /// this module`.
+    ///
+    /// Emitted as a `Severity::Error` when conformance checks a value-bearing
+    /// trait obligation (requirement or default, param or let) whose declared
+    /// type is structure `<N>`, and a module-local enum `<N>` shadows that name,
+    /// so no conformer can meet it without renaming the enum (PRD
+    /// `docs/prds/v0_6/enum-shadow-coherence.md` §5 C2). It REPLACES
+    /// `TypeMismatchForTraitMember` / `MissingRequiredMember` for that
+    /// obligation: one Error per (structure, member). The primary label sits at
+    /// the conforming structure; a secondary label marks the local enum
+    /// declaration when this module declares it.
+    ///
+    /// The PRD-prose mnemonic for this code is `E_SHADOWED_NAME_TRAIT_OBLIGATION`.
+    ShadowedNameTraitObligation,
     /// Origin: `crates/reify-compiler/src/conformance` (forward-completeness; not yet wired).
     /// Reserved for the conformance-checker producer that emits "type does not conform to trait …".
     TypeNotConformingToTrait,
@@ -715,6 +736,21 @@ pub enum DiagnosticCode {
     ///
     /// The PRD-prose mnemonic for this code is `W_DEFINITION_COLLISION`.
     DefinitionCollision,
+    /// Origin: `crates/reify-compiler/src/program.rs` (`CompiledProgram`'s
+    /// field-name check).
+    /// Emitted as an `Error` when two modules of a program's evaluated field
+    /// set (the entry and every import-tier unit) declare a field of one name:
+    /// evaluation keys a field by its bare name, so the program cannot hold
+    /// both.
+    ///
+    /// Canonical message form:
+    /// `"field '<name>' is declared in both '<first module>' and '<second module>'; a program's fields share one namespace when it is evaluated, so rename one of them"`.
+    ///
+    /// One label: the prelude sentinel span (`"duplicate program field"`),
+    /// since a compiled field carries no span.
+    ///
+    /// The PRD-prose mnemonic for this code is `E_DUPLICATE_PROGRAM_FIELD`.
+    DuplicateProgramField,
     /// Origin: `crates/reify-compiler/src/entity.rs` (trait_bound iteration).
     /// Canonical message form:
     /// `"geometry trait '<TraitName>' on '<EntityName>' is treated as a user assertion; runtime conformance check is suppressed"`.
@@ -4017,12 +4053,14 @@ pub enum DiagnosticCode {
     FeaSingularStiffness,
 
     /// Origin: `crates/reify-eval/src/compute_targets/fea_diagnostics.rs`
-    /// (task 2929). Emitted when the CG solver reaches its iteration limit
-    /// without converging. The result is returned but may be inaccurate.
+    /// (task 8244). Emitted when an elastic-static conjugate-gradient solve
+    /// uses its whole `ElasticOptions.max_iter` cap without its relative
+    /// residual reaching `ElasticOptions.cg_tolerance`. Error severity: the
+    /// solve fails, `ComputeOutcome::Failed`, and no result is returned.
     ///
-    /// The PRD-prose mnemonic for this code is `W_FEA_NON_CONVERGENCE`
+    /// The PRD-prose mnemonic for this code is `E_FEA_CG_CAP_EXHAUSTED`
     /// (severity convention: `W_*` → Warning, `E_*` → Error).
-    FeaNonConvergence,
+    FeaCgCapExhausted,
 
     /// Origin: `crates/reify-eval/src/compute_targets/fea_diagnostics.rs`
     /// (task 2929). Emitted when no loads are applied to the model (all
@@ -4860,6 +4898,26 @@ pub enum DiagnosticCode {
     /// (illustrative, per `docs/prds/v0_6/data-carrying-enums.md` §11 Q1 —
     /// codes are tactical; this one is additive to the three illustrative codes).
     VariantDuplicateField,
+    /// Origin: `crates/reify-compiler/src/variant_construct.rs` — brace-form
+    ///          variant-head resolution under a binding annotation (task #8879).
+    /// Severity: `Error` (set at the construction site in the variant checker).
+    ///
+    /// Emitted when a brace-form variant construction `Variant { ... }` is the
+    /// value of a binding whose annotation names an enum that does not declare
+    /// the variant, e.g. `let p : A = W { x: 1mm }` where only `B` declares
+    /// `W`. The annotation decides the enum, so the construction is rejected
+    /// rather than silently building a different enum that happens to declare
+    /// the variant. The construction is poisoned, so the binding site reports
+    /// no second type mismatch.
+    /// Canonical message form:
+    /// `"variant '<variant>' is not declared by enum '<enum>', the binding's annotated type"`.
+    ///
+    /// See also: `VariantMissingField`, `VariantUnknownField`,
+    /// `VariantPayloadType`, and `VariantDuplicateField` (the construction
+    /// field-set / type checks, which run once the head has resolved).
+    ///
+    /// The PRD-prose mnemonic for this code is `E_VARIANT_NOT_IN_ANNOTATED_ENUM`.
+    VariantNotInAnnotatedEnum,
     /// Origin: `crates/reify-compiler/src/expr.rs` — named-field enum-variant
     ///          match pattern field-set check (task ε #3944).
     /// Severity: `Error` (set at the match-arm site in the pattern compiler).
@@ -5333,7 +5391,7 @@ pub enum DiagnosticCode {
     /// PRD-prose mnemonic: `E_ChainPortNotUnique` (severity convention:
     /// `E_*` → Error).
     ChainPortNotUnique,
-    /// Origin: `crates/reify-compiler/src/connect.rs::resolve_chain_endpoint`
+    /// Origin: `crates/reify-compiler/src/connect.rs::denotes_one_occurrence`
     /// (spec §6.2 "a chain element must denote exactly one occurrence").
     ///
     /// Canonical message: `"chain element '<name>' names a whole collection,
@@ -5348,6 +5406,24 @@ pub enum DiagnosticCode {
     /// PRD-prose mnemonic: `E_ChainElementNotAnOccurrence` (severity
     /// convention: `E_*` → Error).
     ChainElementNotAnOccurrence,
+    /// Origin: `crates/reify-compiler/src/connect.rs::check_connect_endpoints`
+    /// (a connect endpoint must denote one occurrence).
+    ///
+    /// Canonical message: `"connect endpoint '<name>' names a whole
+    /// collection, not one occurrence; connect its elements, e.g. 'forall v in
+    /// <sub>: connect v.<member> ...'"`.
+    ///
+    /// Distinct from `ChainElementNotAnOccurrence`: the same rule, but at the
+    /// `connect` entry point, where the endpoint dots a member onto the
+    /// collection (`vents.outlet`) and the remedy is a per-element `connect`.
+    /// The connect is refused, so no connection is compiled for it.
+    ///
+    /// The second output, `reify-eval-source`, refuses the same shape (a
+    /// collection with no element) as `ConnectEndNotAPort`.
+    ///
+    /// PRD-prose mnemonic: `E_ConnectEndpointNotAnOccurrence` (severity
+    /// convention: `E_*` → Error).
+    ConnectEndpointNotAnOccurrence,
     /// Origin: `crates/reify-compiler/src/connect.rs::compile_frame_alignment`
     /// (introduced by #5419, DIC ε; INV-SF-4).
     ///

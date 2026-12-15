@@ -1,6 +1,6 @@
 # Solving on the core
 
-**Status:** APPROVED by Leo on 2026-12-13. Authored that day by the plan session for milestone task #10610 (escalation esc-10610-1). It was decomposed the same day into 30 tasks, #11834 to #11863, with two more outside the plan (#11864, #11865) and two verification gates filed later that day (#11880 and #11881, in section 11): section 12.2 gives each leaf's task id, and section 12.5 lists what the decomposition changed. He ruled eight points for it in three dialogs; section 7 marks each decision that is his ruling, and the specification's Part 6 has his words. Two rounds of critics read drafts 1 and 2; section 17 says what they found and what changed.
+**Status:** APPROVED by Leo on 2026-12-13. Authored that day by the plan session for milestone task #10610 (escalation esc-10610-1). It was decomposed the same day into 30 tasks, #11834 to #11863, with two more outside the plan (#11864, #11865) and three verification gates filed afterwards (#11880 and #11881 that day, #12000 on 2026-12-14; section 11): section 12.2 gives each leaf's task id, and section 12.5 lists what the decomposition changed. He ruled eight points for it in three dialogs; section 7 marks each decision that is his ruling, and the specification's Part 6 has his words. Two rounds of critics read drafts 1 and 2; section 17 says what they found and what changed.
 
 **Specification:** `docs/solve-specification.md` ("the specification"), which lands in the same commit as this PRD. It is provisional by Leo's ruling of 2026-12-12; its Part 6 records every ruling of his that this PRD builds, in his words. "Specification 2.1" below means section 2.1 of it. This PRD builds what the specification says and does not restate it.
 
@@ -262,6 +262,100 @@ The catalogue lands with this PRD and is frozen when leaf α turns it into files
 
 An entry that lists candidates is run with the reference. An entry is also run with the searches when it needs a search's word, with its candidates ignored. From leaf κ₂ on, the runner compares the two on every entry whose unknowns are all discrete and whose lists the catalogue marks as holding every candidate, in both orders of request. The one entry that pins "none found" for the searches and a value for the reference says so from the start, with the word of the leaf that removes the difference (`nested-point`, leaf τ), so no leaf edits an expected answer. Property tests over generated small models do the same in every order of candidates, as the model checks of 2026-12-01 did. The two-places run and the edited-session run of the instance plan apply to every entry unchanged.
 
+**As built (α, #11834).** The keys are the ones `tests/corpus_runner/entry.rs`, `expectation.rs`, `decision_form.rs`, `relation_forms.rs` and `solve_settings.rs` accept. An unknown word, form, decision word, note kind, warning or setting fails the load, naming it. Section 15, point 1, is decided as follows. A decision is the row form `decision = { word, ... }`. `word` is `decided`, `no-value-fits`, `not-unique`, `none-found` or `presence-undetermined`, or a list of them where any one may answer (`["decided", "none-found"]`). A decided value is at most one of `value`, `one_of = [...]`, `range = { above | at_least, below | at_most }` and `near = { value, within }`, and only beside `decided`. What a decision carries is a key allowed only beside the word that carries it:
+- with `decided`: `terms` (`own-objective`, `parameter-objective`, `default` or `pinned`: the case of specification 2.2 that gave them), `notes = [{ kind, objective?, task? }]` with the kinds `strict-bound`, `container-objective-not-applied` and `robustness-floor-applied`, and `warnings = ["free-took-one"]`;
+- with `no-value-fits`: `named` (the constraints the reason names) and `inner = { path, word }` (an inner solve and its reason);
+- with `not-unique`: `shown` (the two candidates shown) or `shown_from` (a set two of which are shown);
+- with `none-found`: `stopped_by` (`{ setting, value }`, `{ range_edge = "lower" | "upper", missing_bound = "below" | "above" }` or `"no-candidates"`) and `tie` (what ties the unknown);
+- with `presence-undetermined`: `cause`.
+
+A failure is still the bare code (`failure = "cycle"`), or a table `{ code, task?, kind?, objectives?, blocked_by? }`. The code `not-built-yet` is added; `task`, `kind` and `objectives` are carried by it alone, and `blocked_by` by `blocked` alone. The other forms, one per row as before:
+- `counts = { constraints, not }` and `ties = { unknowns, by }` on an unknown;
+- `gap = { starts_at }` on a constraint, and `affected_by = [...]`;
+- `groups = [[...], ...]` at a planning node;
+- `measure = { differences = [...] }` or `"none"`;
+- `counts_failure`;
+- `report = { solves, closing_reads, auto_at }`, the report for a loop, each closing read as its source text;
+- `check = "fails" | "passes" | "passes-with-partial-flag"`;
+- `differs_from = { path, by_more_than }` and `near_path = { path, within }`, how two answers stand;
+- `not_failed = {}`;
+- `duty = { away_from_edge = "agree-within-declared-tolerance" }` or `{ at_edge = [words] }`, what a solve over a result that is not deterministic owes.
+
+Each row may also carry:
+- `run = "searches"`;
+- `nested_point = "built" | "unbuilt"`, and `"unbuilt"` only on a `none-found` decision;
+- `settings`, the settings the row is asked under;
+- `tolerance = { of, times }`, a real value compared within `times` the tolerance the search states for the unknown at `of`, which requires `real-search`;
+- `as_written`, the catalogue's cell verbatim where the form says less.
+
+An entry may also carry `options_not_picked`, and `candidates_line = { holds, text, roots_yes? }`, where `holds` is `yes`, `partly`, `no-real-valued` or `no-other-reason` and `roots_yes` goes only with `partly`. `[settings]` holds `path_depth` beside the keys of 5.10: `real_search_steps`, `discrete_combinations`, `integer_domain_values` and `mixed_discrete_combinations` (counts), `real_range = { length | angle | other = { low, high } }` and `cost_margin = { fraction, floor }`. One closed list of those keys is read by `[settings]`, by a row's `settings` and by `stopped_by`, so leaf ι's table names each setting by these keys. The answer notation gains a rational magnitude (`200/3 mm`, which the catalogue states exactly) and a text value, quoted inside the notation (`value = '"acme"'`).
+
+Each new form requires the words an entry must need for the row to wait for the leaf that compares it (12.1 rule 9), in one table (`Form::required_words`). The loader refuses a row whose words the entry does not list. The words each form requires:
+- every decision: a word built at or after the reference (below), since ε₂ compares a decision;
+- a decision that carries any key: `solve-report`, compared by η;
+- a `stopped_by` naming a setting or the range edge, a row's `settings`, and an entry's solve settings: `settings`;
+- `counts` and `ties`: `counts`;
+- `gap` and `affected_by`: `gap-origins`;
+- `groups`: `groups`;
+- `measure`: `measure`;
+- `duty`: `result-in-solve`;
+- `report`: `solve-report`, to which the catalogue's Needs rule gives the report for a loop;
+- `check` and `counts_failure`: `solve-report`, compared by η;
+- a failure naming what blocks (`blocked_by`): `solve-report`, compared by η;
+- a failure naming a kind or a task (`kind`, `task`): `groups`, compared by δ;
+- a failure naming objectives (`objectives`), and `not_failed`: `objective`, compared by ζ;
+- `differs_from` and `near_path`: `cost-forms`, compared by ν.
+
+A failure requires one word for each part it pins, so a failure naming objectives and a task requires both `objective` and `groups`.
+
+A word built at or after the reference is `reference` itself or a word whose leaf follows ε₂ in 12.3: `objective`, `solve-report`, `settings`, the six search words and `result-in-solve`. The vocabulary's one table marks each `at_or_after_reference`. γ₁, γ₂, ε₁ and δ precede ε₂, so `counts`, `gap-origins`, `measure` and `groups` are built before `reference`. An entry needing only those and the instance plan's words would be ready before ε₂, and would fail naming it. A decision that carries a key already requires `solve-report`, one of these words. When α added the rule, the corpus held no entry pinning a decision without such a word.
+
+One form requires no word: a bare `not-built-yet`, answered by β, which owns no word.
+
+Which forms are compared yet is a separate match in `answer_check::mismatch`, with one arm per form of this plan. Until its leaf writes the comparison, each arm answers with a mismatch naming that leaf (`not_compared_yet`), never a skip. A leaf that writes a form's comparison replaces that form's arm with it, in the change that builds the answer. It leaves `Form::required_words` as it is: the words an entry needs for the form do not change once the form is compared.
+
+The two runs are two files of `tests/corpus_runner/`. `row_placement.rs` reads an entry's needs and rows alone: which runs the entry has, which rows each compares, and how. `runs.rs` holds when each run is ready over `built.toml`, and replaces the one readiness rule. The loader's check that a row is compared in some run reads only `row_placement.rs`, so no module cycle runs through the entry's load rules.
+- **Which runs.** An entry that lists candidates has a run with the reference. An entry that needs a search's word has a run with the searches, its candidates ignored. The search words are `discrete-search`, `real-search`, `default-search`, `cost-forms`, `mixed-search` and `nested-point`, marked in the vocabulary's one table. An entry with neither has a single run.
+- **When each is ready.** The reference waits for every word but a search's, the searches for every word but `nested-point`, and the single run for every word. A disputed entry has no run.
+- **Which rows each compares.** The reference compares a row only when the row's root lists candidates and the row is marked neither for the searches nor `"unbuilt"`. The run with the searches compares a `"built"` row only once `nested-point` is built, and an `"unbuilt"` row only until then. The single run compares every row not marked for the searches. A row compared in no run fails the load.
+- **Entry-level rows.** The compile and roots rows belong to the entry and are checked once when any run is ready: in the reference where the entry has one, else in its one run. The run with the searches waits for every word the reference waits for, so it is never ready alone on an entry that has a reference.
+- **Values with the searches.** A value in the run with the searches is compared exactly, as in the reference, unless the entry needs a search that states a tolerance (every search word but `discrete-search`, marked `tolerance` in the vocabulary's one table) and the row pins a number: a number, a list or structure holding one, a decided `value` or `one_of` holding one, or any `range` or `near` (`row_placement::comparison`). Such a row is compared within the tolerance by λ, which compares an integer answer exactly, and is a mismatch naming λ until λ writes the comparison.
+- **Waiting counts.** `waiting.toml` keeps its formula, an entry counted under every owner of an unbuilt word. Where the reference is ready, the unbuilt words are the search words, so this is the rule's count.
+- **Whole-corpus scenarios.** Scenarios C1, C2, C3 and C6 compile every entry, ready or not, and leave out a disputed entry (`bookkeeping::scenario_entries`).
+
+The vocabulary's owner column has three kinds, a leaf of the instance plan, a leaf of this plan and a task, plus a search mark. `owned_by_instance_plan` (until now `owned_by_this_prd`) keeps the compile-error code rule to the instance plan's words. The words of 12.2 are added with their leaves, with `result-in-solve` for υ (#11859) and `opening-decided-values` for task #11465 (named after the instance layer's `Unbuilt::OpeningDecidedValues`). `solve-real` is retired: a file that lists it fails to load, naming it. The eleven entries of the catalogue's Last part B carry the words its table gives. `values/value-carries-type-parameters-and-decided-values` also carries `opening-decided-values`. The `solve` kind maps to `Plan::Solve` through `Need::owning_plan` (`plan.rs` and `needs.rs` in the runner, from #11959), and `owned_by_instance_plan` is derived from it. φ's word checks in `whole_corpus.rs` read only the instance plan's words, and this plan's gates check its own words with `unlisted_words(Plan::Solve, ..)`; `opening-decided-values` is a word of task #11465, outside both plans, so listing it in `built.toml` reds `no_word_of_a_task_outside_the_plans_is_built`, as #11959 decided.
+
+Where the catalogue's entries went:
+- **Carried by existing entries (5).** Four are carried by their Last part A twins, which the catalogue calls "same" for every root: `unknown-decided-beside-part-broken-whatever-it-is` by `unknowns/sub-and-value-alike-when-a-constraint-fails-whatever-the-unknown`, `undetermined-presence-left-out-of-solve` by `unknowns/undetermined-presence-in-solve-left-open`, `recursion-levels-count-for-outer-unknown` by `unknowns/solve-across-recursive-instance-left-open`, and `structure-controlled-by-same-solve-unknown` by `unknowns/guarded-sub-auto-controlled-by-owner-unknown-left-open`. The fifth, `braces-constructor-auto-stays-compile-error`, is carried by `braces/braces-constructor-argument-auto-rejected`; its basis is now Leo's ruling of 2026-12-12 ("All seven stand", point 7), and it runs and passes. Where a twin's table and Last part A differ, Last part A's row stands and the catalogue's cell is kept in `as_written`.
+- **Files of their own (46), in eight themes named for the catalogue's parts:**
+  - Part 1: `solve-counts` (which constraints count), `solve-left-out` (what cannot be evaluated), `solve-braces` and `solve-answers` (what a solve answers);
+  - Part 2: `solve-objectives`;
+  - Part 3: `solve-nesting`;
+  - Part 4: `solve-searches`;
+  - Part 5: `solve-not-built`.
+- **The second mixed fixture (12.5).** `solve-searches/discrete-and-real-unknowns-in-one-part-money`, basis PROPOSED.
+- **Running "same" entries.** One that runs today and is in neither Last part is left untouched, and its catalogue entry is a file of its own: carrying it would add this plan's words and stop it running until ε₂.
+
+Words were added to an entry's Needs in these cases, and no answer changed:
+- `solve-report`, on `solve-objectives/equality-met-as-closely-as-possible`. Its `EqStrict.x` pins the note that the bound is strict. The catalogue's own Needs rule gives that note to `solve-report`, and its Needs line omits the word, so the entry would otherwise be ready at λ and fail on a note η has not built. The entry's `note` says so.
+- `result-in-solve`, on `solve-not-built/nondeterministic-result-duty-away-from-the-edge` (12.5).
+- `solve-report`, on `solve-left-out/missing-root-parameter-constraint-left-out` (its `check` at `Bracket`) and on `solve-objectives/container-objective-cannot-choose-child-own-unknown` (its `counts_failure` at `Panel/summary` and `Top/summary`), and `groups`, on `solve-objectives/objectives-from-two-places-on-one-solve-refused` (the `task` its failures at `Asm.a.len` and `Asm.y` name). Each form is compared by that word's leaf, and the catalogue's Needs line omits the word. Each entry's `note` says so.
+
+`solve-searches/real-answer-near-zero` keeps its list without `reference`: its reference run is ready once `measure` and `objective` are built, and ζ comes after ε₂.
+
+`nested_point` is used by one entry, `solve-nesting/nested-only-fitting-point`:
+- **Marked `"built"`.** `Asm.a.len` 48 mm and `Asm.a/constraint[1]` satisfied. The constraint is marked because, before `nested-point`, `a.len` is none found and the coupling cannot hold.
+- **Marked `"unbuilt"`.** The `none-found` row naming the tie.
+
+For Leo at gate θ₁:
+- **The open rows of Last part A,** kept `open` with their owners:
+  - `trial-infeasibility/input-absent-at-every-trial-left-open`: `M.vents`, `M/constraint[0]`, `M/constraint[1]` and `M/summary`, all #11843.
+  - `unknowns/undetermined-presence-in-solve-left-open`: `Asm/auto[b.len]`, #11844, with the catalogue's PROPOSED cell in `as_written`; `Asm/summary`, #11843.
+  - `unknowns/guarded-sub-auto-controlled-by-owner-unknown-left-open`: the final answers of `Asm.x`, `Asm.b` and `Asm.b.len`, #11864, beside their pinned failure "not built yet".
+- **The disputed entries,** both under escalation esc-11834-1. No source was rewritten to compile. Each row carries `plan = "solve-on-the-core"`, the field #11959 added under Leo's ruling esc-11834-4, so φ's `nothing_the_instance_plan_owns_is_disputed` does not red on them: φ's output lists them by entry and escalation, and this plan's gates see them through `disputes_of(Plan::Solve, ..)`.
+  - `solve-counts/instance-made-through-function-value-taken-whole`, whose source calls a `let`-bound lambda by name. The second output reports "member access not yet supported: .t" with no code.
+  - `solve-not-built/nondeterministic-result-duty-away-from-the-edge`, with the made-up `peak_stress`. The second output reports `DimensionMismatch`, "dimension mismatch in comparison: Scalar[m] vs Scalar[kg·m^-1·s^-2]".
+
 ### 5.12 The scope by the switch, row by row
 
 The table Leo was shown on 2026-12-12, with the counts taken again on 2026-12-13 over the 1,316 tracked `.ri` files outside the corpus (212 written `auto`s in 131 files), and four rows the first table did not have.
@@ -462,6 +556,7 @@ Activation: on Leo's approval. Leaves α and χ₁ wait for nothing.
 | The session layer (task #10551) | produces for | decisions and reasons; the report for a loop; settings; progress events; the sweep's table and its list of sources that change | this PRD owns each as data. The session PRD owns every surface, the wording of a report, where a setting is written, the second hop of progress, more than one thread for solver arithmetic, the documentation (decision D7), and deleting the entry points of `reify-constraints` that only the old engine calls | not authored |
 | The verification gates (#10955, #10957) | produces for | the integration leaf ρ; the reasons at leaf η | the gates | pending behind #10610 |
 | The verification gates added on 2026-12-13 (#11880, #11881; section 11) | produces for | the pass of leaves γ₁ and γ₂; the reference solver of leaves ε₂, ε₃, ζ and η | the gates | pending behind those leaves; gate θ₁ waits on #11881 |
+| The verification gate for the flat problem (#12000; section 11.1) | produces for | the flat problem of leaf κ₁ | the gate's pre-authorised session | pending behind leaf κ₁ and dark-factory task 14038; leaf λ waits on it |
 | The old solver programs (`docs/prds/v0_6/geometry-algebra-solver-unification.md`, `docs/prds/v0_6/solution-set-completeness.md`) and the open tasks on `solver.rs` and `cpsat.rs` | leaves beside | nothing. They improve loops the new engine does not call. A stronger core from either could later be a search behind the interface of 5.6 | Leo, at the decision task of section 11 | active |
 | The constrained-sketch plan (`docs/prds/v0_6/constrained-2d-sketch.md`) | none | it is building a lowering from `.ri` to `solve_sketch`; a sketch's unknowns are not this PRD's | that plan; the geometry and compute design for where a sketch's solve sits on the new engine | active |
 | The old engine, `crates/reify-eval` | none | nothing | | |
@@ -527,7 +622,8 @@ What the neighbours rely on, written from their side. Each is a test named `scen
 - **Tasks filed outside the leaves, each waiting by an edge and pending:**
   - a decision task, #11864, "the next steps of solving power": loop solving; an unknown inside structure that another unknown of the same solve controls; pose and real unknowns in one part; and what becomes of the existing solvers' loops, of the two old solver programs and of the open tasks on `solver.rs` and `cpsat.rs` (38 and 22 on 2026-12-13, about fifty in all). It waits on leaves ρ and τ. Every failure "not built yet" for the two kinds names this task;
   - a decision task, #11865, for "a way for a solve kind to say that it meets the tighter rule of determinism" (note L of task #10610, item b), waiting on leaves υ and φ;
-  - two verification gates, filed on 2026-12-13 after the decomposition, on Leo's word ("File both"). Each escalates to him when it dispatches and offers a session that runs the `create-formal-verification-skill` skill. Task #11881 is a first pass, on the reference solver alone, of the statement "each `auto` is one decision, made where it is written, by exactly the constraints that bear", whose own gate (#10955) waits on leaf ρ and is then the second pass, on the searches. It waits on leaves ε₃, ζ and η, and gate θ₁ waits on it, so that Leo has the check beside the text he rules; no build leaf waits on θ₁. Task #11880 checks the pass of 5.3 against trials: that it lists every constraint an unknown can affect, and gives the same relation however the design is written. No pass of #10955 can see a fault in that relation, because the solver and its judge share it. It waits on leaves γ₂ and ε₂, and nothing waits on it.
+  - two verification gates, filed on 2026-12-13 after the decomposition, on Leo's word ("File both"). Each escalates to him when it dispatches and offers a session that runs the `create-formal-verification-skill` skill. Task #11881 is a first pass, on the reference solver alone, of the statement "each `auto` is one decision, made where it is written, by exactly the constraints that bear", whose own gate (#10955) waits on leaf ρ and is then the second pass, on the searches. It waits on leaves ε₃, ζ and η, and gate θ₁ waits on it, so that Leo has the check beside the text he rules; no build leaf waits on θ₁. Task #11880 checks the pass of 5.3 against trials: that it lists every constraint an unknown can affect, and gives the same relation however the design is written. No pass of #10955 can see a fault in that relation, because the solver and its judge share it. It waits on leaves γ₂ and ε₂, and nothing waits on it;
+  - a third verification gate, task #12000, filed on 2026-12-14 on Leo's word, for the flat problem of leaf κ₁. It differs from the two above: its session is pre-authorised, so the escalation watcher spawns it as soon as κ₁ lands, with no ask, and leaf λ waits on it. Section 11.1 holds his ruling and the wiring.
 - **Notes onto other tasks, at decomposition and with Leo's approval:** onto task #10551, what section 9 gives it and the obligation of decision D7; onto task #10611, that its decomposition adds edges from leaves υ and φ onto the leaves that build what each needs, and that declared tolerances are a requirement on them; onto task #11678, section 5.7's table and the list at the end of the specification's Part 5.
 - **Older solver tasks.** Leo's note of 2026-12-02 asks that #6679 be re-pointed or cancelled when this design is decomposed, with #6677 and #6680 considered. Under his ruling of 2026-12-13 the new engine does not call the loop those tasks change, so nothing here needs cancelling. He approved this table on 2026-12-13 ("As proposed"):
 
@@ -542,6 +638,24 @@ What the neighbours rely on, written from their side. Each is a test named `scen
 | #6554 | the discrete solver does not demote a strict `auto` that is not unique | leave. It is an interim fix for the old engine, blocked at its merge since 2026-12-13. On the new engine leaf κ₂ gives the ruled answer |
 
 - **Priority:** decision D12.
+
+### 11.1 Ruling of 2026-12-14 on the verification gate for the flat problem
+
+Leo, in the plan session on 2026-12-14, verbatim:
+
+> add a gate for the flat problem, and pre-authorize the watcher to immediately (As soon as the gate fires, even if in AFK mode) /spawn (fable, x-high) /team that gate task
+
+The gate is task #12000: formal verification of "the flat problem is the instance's problem, and its bounds cut off no candidate that fits" (leaf κ₁, section 5.6). The ruling pre-authorises one spawned session: a `/team` session that takes task #12000, launched as soon as the gate's escalation fires, whether Leo is at the keyboard or away, with the model `fable` at the effort `xhigh`. His words give `/team` no `--fable`, so they set the session's own model and do not pre-authorise fable seats.
+
+What he answered. Asked on 2026-12-13 where the `create-formal-verification-skill` skill would fit, the plan session named the flat problem as a third place and filed nothing for it. Asked what that meant, it described the flat problem and put the option: "I would file a third gate that waits on #11846, with #11848 waiting on it so the check runs before the real search relies on it. That edge would put your go-ahead on the build path, which neither of the two filed gates does."
+
+How it is wired:
+
+- Task #12000 is a pure gate (`task_kind=deterministic`, `always_escalates=true`, no `before_done`) that waits on leaf κ₁ (#11846). When κ₁ is done it files an escalation.
+- It carries `metadata.x_preauthorised_spawn`, whose `ruling_ref` names this section and whose `model` and `effort` hold the launch spec. The escalation watcher spawns the brief in the task's description with no further ask (dark-factory `skills/escalation-watcher/SKILL.md`, "Pre-authorised gate spawn").
+- When this was written, that skill's spawn step passed neither a model nor an effort. Dark-factory task 14038 teaches it to pass the key's two fields, and the gate waits on that task as well, so that it cannot fire before the watcher can honour the launch spec.
+- Leaf λ (#11848) waits on the gate. The spawned session resumes the gate when the check and its project skill are on main and the check passes. If the check finds a fault in the flat problem, the session leaves the gate pending, so that λ does not build on the fault before Leo has seen it.
+- Leaf κ₂ (#11847) also reads the flat problem's bounds and does not wait on the gate: the option put to Leo named λ only, and the runner compares κ₂ with the reference on every entry that lists candidates.
 
 ## 12. Decomposition plan
 
@@ -628,7 +742,7 @@ Thirty leaves. Each leaf's task id follows its label.
 
 - **λ (#11848). The real search: a candidate that fits, and the best by a written objective.** Section 5.6. Word: `real-search`.
   *Signal:* the entries that need `real-search` and no later word pass with no candidates listed, each real value within the tolerance the search states, nested ones among them; the entries for a strict bound and for a side with no bound pass; scenarios V2 and V3; the entry `nested-only-fitting-point` answers "none found" and names `len + k == 50mm`.
-  *Prereqs:* κ₁, ζ, ι.
+  *Prereqs:* κ₁, ζ, ι; since 2026-12-14 also the verification gate #12000 (section 11.1).
 
 - **μ (#11849). The default, and whether a real unknown has one best value.** The default over the inequalities that count, largest smallest slack first; the verdict, unknown by unknown, from a second search started from other points derived from the problem; two candidates shown, each tried. Word: `default-search`.
   *Signal:* the entries that need `default-search` and no later word pass; one problem solved from two derived sets of starting points gives one class of answer.
@@ -700,7 +814,7 @@ Thirty leaves. Each leaf's task id follows its label.
 
 ### 12.3 Order
 
-α and χ₁ start at once. β follows α, and γ₁ follows β. Three leaves follow γ₁: γ₂, ε₁ and δ. γ₂ and ε₁ both add rows to the host's answers (`host/answer.rs`) and a word to the runner's list, and both extend the second output; they serialise on those files. ε₂ follows γ₂, ε₁ and δ. After ε₂: ε₃, ζ and ι, each in its own file of the solve's body or of the runner; ε₃ and ι both touch the runner's `solving.rs` and serialise on it. η follows ε₃ and ζ, because ε₃ removes the feature whose attributes sit in `decision.rs`, which η rewrites. θ₁ reaches Leo after ε₃, ζ and η and after the verification gate #11881 (section 11), and χ₂ follows it. κ₁ follows γ₁ and ε₁ and can run beside the reference. κ₂ and λ follow κ₁, ζ and ι; μ, ν and π₁ follow λ; ξ follows κ₂, μ and ν. ρ follows ε₃, η and ξ; σ follows ρ; ο follows σ; π₂ and τ follow ο. θ₂ reaches Leo after ρ, σ, ο and τ. υ and φ wait for the geometry and compute kinds. ω is last.
+α and χ₁ start at once. β follows α, and γ₁ follows β. Three leaves follow γ₁: γ₂, ε₁ and δ. γ₂ and ε₁ both add rows to the host's answers (`host/answer.rs`) and a word to the runner's list, and both extend the second output; they serialise on those files. ε₂ follows γ₂, ε₁ and δ. After ε₂: ε₃, ζ and ι, each in its own file of the solve's body or of the runner; ε₃ and ι both touch the runner's `solving.rs` and serialise on it. η follows ε₃ and ζ, because ε₃ removes the feature whose attributes sit in `decision.rs`, which η rewrites. θ₁ reaches Leo after ε₃, ζ and η and after the verification gate #11881 (section 11), and χ₂ follows it. κ₁ follows γ₁ and ε₁ and can run beside the reference. κ₂ and λ follow κ₁, ζ and ι, and λ also follows the verification gate #12000 (section 11.1); μ, ν and π₁ follow λ; ξ follows κ₂, μ and ν. ρ follows ε₃, η and ξ; σ follows ρ; ο follows σ; π₂ and τ follow ο. θ₂ reaches Leo after ρ, σ, ο and τ. υ and φ wait for the geometry and compute kinds. ω is last.
 
 The longest chain before the sweep: α, β, γ₁, γ₂, ε₂, ζ, λ, μ, ξ, ρ.
 
@@ -732,6 +846,7 @@ The plan above was filed on 2026-12-13 by a team: three seats drafted the task r
 - **Leaf ρ's escalation** carries four lists: unknowns that answer "none found" by a setting's limit; unknowns it cannot put in a class; unknowns the old engine decides and the sweep does not (section 16); and sources whose answer changes by a ruling.
 - **Gate θ₁ also brings** the three statements 5.13 marks "after θ₁", and the decisions of section 7 that rest on a PROPOSED statement of the specification (D6; D13 points 4 and 5).
 - **Citations of #10610 in source,** the design milestone that closes with this decomposition, are re-pointed by the leaf that edits each file: β in the instance crate, γ₁ in `sub_placement.rs`, λ in `reify-constraints`, α in the corpus's prose.
+- **Added on 2026-12-14, by Leo's ruling of escalation esc-11874-3.** Gate θ₂ (#11858) also brings the language specification's 9.3 on a strict `auto` bounded on one side, with whether that compile-time error stays on the new engine, and its 8.9, category 3 of the candidate errors; leaf μ (#11849) adds an entry for a one-sided `auto` that the compiler cannot prove; the decision task #11864 carries a fifth question, a warning of possible loops from declarations. Task #11874 made the contract and language-specification changes he approved that day.
 
 ## 13. Every item of the specification, and the leaf that builds it
 

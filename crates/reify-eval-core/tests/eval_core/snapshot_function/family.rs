@@ -298,11 +298,13 @@ pub fn shown(path: &ModelPath) -> String {
     root.chain(steps).collect::<Vec<_>>().join("/")
 }
 
-/// A call site as `site[n]`, an iteration index as `each[i]`.
+/// A call site as `site[n]`, an iteration index as `each[i]`, a set's
+/// element as `element[key]`.
 fn link_shown(link: &Link) -> String {
     match link {
         Link::Site(site) => format!("site[{site}]"),
         Link::Iteration(index) => format!("each[{index}]"),
+        Link::Element(key) => format!("element[{key:032x}]"),
     }
 }
 

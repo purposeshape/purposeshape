@@ -451,3 +451,51 @@ fn six_element_value_inputs_structure_instance_routes_to_anisotropic_arm_and_com
         ),
     }
 }
+
+/// task 8244: the 7-input `AsPrintedZones` call honours the options' CG cap.
+/// A 5-iteration cap cannot solve the two-zone cantilever, so the solve
+/// fails with one E_FEA_CG_CAP_EXHAUSTED Error naming `5/5`.
+#[test]
+fn heterogeneous_field_solve_fails_on_an_exhausted_cg_cap() {
+    let material = het_as_printed_field(
+        [0.0, 0.0, 0.0], [0.8, 0.1, 0.1],
+        [1.0, 0.0, 0.0],
+        1.0, 0.04,
+        1.0, 0.08,
+        200e9, 40e9,
+    );
+    let options = reify_test_support::stdlib_defaults::with_fields(
+        make_elastic_options(),
+        &[("max_iter", Value::Int(5))],
+    );
+    let value_inputs = [
+        material,
+        make_length_scalar(0.8),
+        make_length_scalar(0.1),
+        make_length_scalar(0.1),
+        make_point_load_list(1000.0),
+        make_support_list(),
+        options,
+    ];
+    let cancellation = CancellationHandle::new();
+    let outcome = reify_eval::compute_targets::elastic_static::solve_elastic_static_trampoline(
+        &value_inputs, &[], &Value::Undef, None, &cancellation,
+    );
+
+    let ComputeOutcome::Failed { diagnostics, .. } = outcome else {
+        panic!("a 5-iteration cap must fail the heterogeneous solve, got {outcome:?}");
+    };
+    let errors: Vec<_> = diagnostics
+        .iter()
+        .filter(|d| d.severity == Severity::Error)
+        .collect();
+    let [error] = errors.as_slice() else {
+        panic!("expected exactly one Error, got {diagnostics:#?}");
+    };
+    assert_eq!(
+        error.code,
+        Some(reify_core::DiagnosticCode::FeaCgCapExhausted),
+        "{error:#?}"
+    );
+    assert!(error.message.contains("5/5"), "{}", error.message);
+}

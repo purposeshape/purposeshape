@@ -1,0 +1,3 @@
+structure def Eq      { let x : Length = auto   constraint x == 20mm }
+structure def EqBound { let x : Length = auto   constraint x == 20mm   constraint x >= 20.0005mm }
+structure def EqStrict { let x : Length = auto   constraint x == 20mm   constraint x > 20mm }

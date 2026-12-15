@@ -49,6 +49,9 @@ pub mod multi_case;
 /// resolution to FE nodes on the mesh a static or modal solve runs on.
 pub(crate) mod point_support;
 pub mod shell_solve;
+/// Task 7260 (shift-invert γ): the two diagnostics a shift-honouring eigensolve
+/// emits, shared by `solver::buckling` and `modal_analysis`.
+pub(crate) mod shift_diagnostics;
 /// Task 8674 (S15 α): the decode of a compute trampoline's stdlib inputs, and
 /// the one point where a decode error becomes a `Failed` outcome.
 pub(crate) mod stdlib_inputs;

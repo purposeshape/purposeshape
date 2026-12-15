@@ -31,6 +31,8 @@ TOLERANCE_COMBINE = "crates/reify-eval/src/tolerance_combine.rs"
 GRAPH = "crates/reify-eval/src/graph.rs"
 INVARIANTS = "crates/reify-eval/src/invariants.rs"
 GUI_ENGINE = "gui/src-tauri/src/engine.rs"
+BOM_REPORT = "crates/reify-eval/src/bom_report.rs"
+ENGINE_BUILD = "crates/reify-eval/src/engine_build.rs"
 
 ROWS = (
     # §8 C3: the LSP's rebuilt-message skip-set.
@@ -54,6 +56,12 @@ ROWS = (
             view=rcr.View.CODE,
             paths=(TOLERANCE_COMBINE,),
             baseline=2, target=0, lowered_by="ε2 #9020"),
+    # §8 C7: the name-keyed conformance walk beside satisfies_trait_bound.
+    rcr.Row(row_id="C7",
+            construct=re.compile(r"\bconforms_to_(?:trait|output)\b"),
+            view=rcr.View.CODE,
+            paths=(BOM_REPORT, ENGINE_BUILD, TOLERANCE_COMBINE, GUI_ENGINE),
+            baseline=0, target=0, lowered_by="μ #9018"),
     # §8 C8: guard-value Bool(true|false) match arms.
     rcr.Row(row_id="C8",
             construct=re.compile(r"\bBool\((?:true|false)\)\)?\s*=>"),
@@ -91,6 +99,7 @@ FIXTURE_LINES = {
     "C3": "    let violated_messages: HashSet<String> = HashSet::new();",
     "C4": '    let m = format!("constraint {} violated", id);',
     "C5": "    if realization_belongs_to(k, name) {}",
+    "C7": '    if conforms_to_trait(bounds, defs, "Buy") {}',
     "C8": "    match g { Some(Value::Bool(true)) => {} _ => {} }",
     "C9": "    trait_registry.insert(t.name.clone(), t);",
     "C11": '    d.code = Some("hot-reload-error".to_owned());',
@@ -153,6 +162,15 @@ NOT_COUNTED = {
         Case(cfg_test_module("assert!(realization_belongs_to(k, name));")),
         Case(rust_fn("    if realization_belongs_to(k, name) {}"), rel=TOLERANCE_COMBINE_TESTS),
     ),
+    "C7": (
+        Case(rust_fn('    // conforms_to_trait(bounds, defs, "Buy")')),
+        Case(rust_fn("    /// conforms_to_output gates the export driver")),
+        Case(rust_fn('    let s = "conforms_to_trait";')),
+        Case(rust_fn('    if my_conforms_to_trait(bounds, defs, "Buy") {}')),
+        Case(rust_fn("    if conforms_to_traits(bounds, defs) {}")),
+        Case(cfg_test_module('assert!(conforms_to_trait(bounds, defs, "Buy"));')),
+        Case(rust_fn('    if conforms_to_trait(bounds, defs, "Buy") {}'), rel=GUI_ENGINE_TESTS),
+    ),
     "C8": (
         Case(rust_fn("    // Some(Value::Bool(true)) => {}")),
         Case(rust_fn("    /// Value::Bool(false) => skip")),
@@ -207,6 +225,8 @@ COUNTED = {
         'format!("constraint {l} indeterminate: {r}"));'))),
     "C5": (2, Case(rust_fn(
         "    realization_belongs_to(a, x) && realization_belongs_to(b, y);"))),
+    "C7": (2, Case(rust_fn(
+        '    conforms_to_trait(a, d, "Buy") || conforms_to_output(b, d);'))),
     "C8": (2, Case(rust_fn(
         "    match g { Value::Bool(true) => {} Value::Bool(false) => {} _ => {} }"))),
     "C9": (2, Case(rust_fn(

@@ -4,7 +4,10 @@
 //!
 //! Every compile-time question the compiler asks the registry goes through
 //! here, so the seam between `expr.rs`'s result-type ladder and the row table
-//! is one module, not a scattering of `reify_builtins::` references.
+//! is one module, not a scattering of `reify_builtins::` references. The one
+//! carve-out is the Relation rows: `relation_signatures` reads them directly,
+//! because it binds each relation's policing to `RelationKind` with a
+//! compile-time exhaustive match.
 //!
 //! Argument **types** cross the boundary, not `CompiledExpr`s: `reify-builtins`
 //! depends on `reify-core` only (PRD decision 3, locked by that crate's
@@ -49,10 +52,10 @@ pub(crate) fn registry_result_type(name: &str, args: &[Type]) -> Option<Type> {
 /// The one row that owns `name`, or `None` for an unregistered name (empty
 /// group), a multi-row group (an arity overload) or a Relation row.
 ///
-/// Relation rows are typed by relation_signatures' arity-gated arm, which
-/// precedes this one in `expr.rs`, until S9 λ #8741 rewires that typing onto
-/// the rows. Answering here would claim calls that arm deliberately declines,
-/// e.g. `offset(x)` at argc 1.
+/// Relation calls are typed by relation_signatures' two ladder arms, which
+/// police them as well: the strict arm precedes this one in `expr.rs`, and the
+/// mis-arity arm sits just before the first-arg fallback. Answering here would
+/// type a call such as `offset(x)` at argc 1 without that policing.
 ///
 /// Both entry points are written in terms of this, which is what makes
 /// [`registry_owns`] *definitionally* [`registry_result_type`]'s precondition

@@ -6,6 +6,7 @@ use reify_core::{
 };
 use reify_ir::{CompiledExpr, ConstraintDomain, ObjectiveSet, ReflectiveQueryKind};
 
+use crate::conformance::ObligationProvenance;
 use crate::port_path::PortPath;
 
 pub use reify_ir::{CompiledFnBody, CompiledFunction};
@@ -231,6 +232,8 @@ pub enum CompiledFieldSource {
     Composed { expr: CompiledExpr },
     /// Imported field: externally-sourced field data (e.g. OpenVDB file).
     Imported {
+        /// Absolute, resolved against the declaring `.ri` file's directory,
+        /// when the module was compiled from a file; otherwise as written.
         path: Option<String>,
         format: Option<String>,
         grid: Option<String>,
@@ -923,6 +926,8 @@ pub(crate) struct PreludeRegistries<'r, 't> {
     /// Each imported trait's defining-module enum names, by trait name, which
     /// that trait's default code may spell.
     pub(crate) trait_home_enums: &'r HashMap<String, HashSet<String>>,
+    /// Where a shadowed trait-obligation name comes from, for conformance's error.
+    pub(crate) obligation_provenance: &'r ObligationProvenance<'r>,
 }
 
 /// Resolve a **sub-target** template by name: module-local first, stdlib

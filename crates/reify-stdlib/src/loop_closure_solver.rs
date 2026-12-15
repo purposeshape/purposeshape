@@ -44,11 +44,8 @@
 //!
 //! Jacobian strategy: chain Jacobians come from
 //! `crate::loop_closure::chain_jacobian_fd` (central difference,
-//! correct for all joint kinds).  Per-joint analytic columns from
-//! `per_joint_jacobian_local` are wired but not yet composed into chain
-//! Jacobians via SE(3) adjoint transport — that optimisation is a v0.2
-//! follow-up.  Singularity detection: Gauss-Newton normal-equations matrix
-//! is factorised inline with LDLᵀ; min-pivot below
+//! correct for all joint kinds).  Singularity detection: Gauss-Newton
+//! normal-equations matrix is factorised inline with LDLᵀ; min-pivot below
 //! [`NewtonConfig::singularity_pivot_eps`] dispatches to
 //! [`NewtonOutcome::Singular`] (the signal task 9 will translate into the
 //! PRD's `W_KINEMATIC_SINGULARITY` warning).

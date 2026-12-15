@@ -6,9 +6,9 @@ use reify_ir::{
     AttributeHistory, BRepProbe, BatchQuery, DenseSdfGrid, ElementOrderTag, ExportError,
     ExportFormat, ExportOptions, ExportWarning, GeometryError, GeometryHandle, GeometryHandleId,
     GeometryKernel, GeometryOp, GeometryQuery, ImplicitOptions, KernelAttributeHook, Mesh,
-    MeshIngest, MultiBody, OpHistory, OptionedExport, QueryError, SampledField, ShapeRelease,
-    TessError, TessellatedBody, TopologyExtraction, TopologyTessellation, Value, VolumeMesh,
-    VolumeMeshing, VoxelResolution, VoxelSurfacing, Voxelization,
+    MeshIngest, MultiBody, OpControl, OpHistory, OptionedExport, QueryError, SampledField,
+    ShapeRelease, TessError, TessellatedBody, TopologyExtraction, TopologyTessellation, Value,
+    VolumeMesh, VolumeMeshing, VoxelResolution, VoxelSurfacing, Voxelization,
 };
 
 /// Generates a `GeometryKernel` impl for `$ty` whose four required methods
@@ -132,7 +132,8 @@ impl<K: GeometryKernel + ?Sized> ObservingKernel<K> {
         }
     }
 
-    /// Observe `execute` and `execute_with_history`, with the op and the
+    /// Observe `execute`, `execute_with_history` and
+    /// `execute_with_history_controlled`, with the op and the
     /// inner kernel's handle or error.
     ///
     /// # Panics
@@ -253,6 +254,16 @@ impl<K: GeometryKernel + ?Sized> GeometryKernel for ObservingKernel<K> {
         op: &GeometryOp,
     ) -> Result<(GeometryHandle, AttributeHistory), GeometryError> {
         let result = self.inner.execute_with_history(op);
+        self.observe_execute(op, result.as_ref().map(|(handle, _)| handle));
+        result
+    }
+
+    fn execute_with_history_controlled(
+        &mut self,
+        op: &GeometryOp,
+        control: &OpControl,
+    ) -> Result<(GeometryHandle, AttributeHistory), GeometryError> {
+        let result = self.inner.execute_with_history_controlled(op, control);
         self.observe_execute(op, result.as_ref().map(|(handle, _)| handle));
         result
     }

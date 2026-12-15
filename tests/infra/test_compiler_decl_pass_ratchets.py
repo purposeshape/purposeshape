@@ -44,7 +44,7 @@ ROWS = (
             construct=re.compile(r"args\.len\(\)\s*==\s*3(?![0-9])"),
             view=rcr.View.CODE,
             paths=("crates/reify-compiler/src/relation_signatures.rs",),
-            baseline=10, target=0, lowered_by="λ #8741"),
+            baseline=0, target=0, lowered_by="λ #8741"),
     # D11/D12 R4: inline guarded-group value-cell unions outside the types.rs homes.
     rcr.Row(row_id="R4",
             construct=re.compile(
@@ -61,8 +61,7 @@ ROWS = (
             construct=re.compile(
                 r"\bExprKind::InterpolatedString\((?!_\))|\bMemberDecl::Sketch\b"),
             view=rcr.View.CODE,
-            paths=("crates/reify-lsp/src/references/walk.rs",
-                   "crates/reify-lsp/src/references/local.rs",
+            paths=("crates/reify-lsp/src/references/local.rs",
                    "crates/reify-compiler/src/compile_builder/dot_chain_lint.rs",
                    "crates/reify-compiler/src/compile_builder/shadow_lint.rs",
                    "crates/reify-compiler/src/geometry_query_hoist.rs"),

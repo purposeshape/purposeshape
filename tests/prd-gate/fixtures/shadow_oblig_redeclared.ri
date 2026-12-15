@@ -1,13 +1,11 @@
 // enum-shadow-coherence.md fixture: obligation collision, REDECLARED member (R1).
-// Local `enum Appearance` shadows prelude `structure def Appearance`
-// (std.materials.appearance); trait Visual's defaulted obligation
-// `appearance : Appearance` refers to the prelude structure.
-// Pre-#5429 (merge-base 5df2f9f1f1): exit 0 + Warning TypeNotConformingToStructureRef.
-// Post-#5429 (main after bc8f74a4d4): hard Error TypeMismatchForTraitMember
-//   "expected Appearance, got Enum(Appearance)" (probe 2026-08-19/20).
-// Target (task gamma): exactly one obligation Error naming trait Visual,
-// std.materials.appearance, and labelling the local enum declaration.
+// Local `enum Appearance` shadows the prelude `structure def Appearance`
+// (std.materials.appearance) that trait Visual's defaulted `appearance` names.
+// The import is required for `reify check` to reach conformance.
+// Expected observation pinned by crates/reify-compiler/tests/harness_langcore/shadowed_obligation_tests.rs.
 module shadow_oblig_redeclared
+
+import std.materials.appearance
 
 enum Appearance { Matte, Glossy }
 

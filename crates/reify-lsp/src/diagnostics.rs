@@ -17,8 +17,8 @@ mod fea_hint;
 use document_compile::CompiledDocument;
 
 /// The eval/check-pass containment guard shared by both LSP production
-/// entry points — see [`eval_guard`] for the hazard it contains and why it is
-/// its own module.
+/// entry points: the LSP's reporting of
+/// [`reify_eval::first_unrepresentable_cell`]'s eval-readiness answer.
 pub(crate) mod eval_guard;
 
 /// Persistent evaluation state maintained across edits.
@@ -201,8 +201,7 @@ impl DiagnosticsResult {
 /// candidate feasibility at compile time is exactly what leaves an
 /// unsubstituted `Type::TypeParam` value cell in the graph, which panics eval
 /// in debug builds (root cause owned by task **#6851**; mechanism in
-/// `eval_guard::first_unrepresentable_cell`'s doc — private, so cited by name
-/// rather than as an intra-doc link from this public item). Both LSP
+/// [`reify_eval::first_unrepresentable_cell`]'s doc). Both LSP
 /// production entry points — this function and
 /// `AnalysisContext::from_parsed` — therefore ask `eval_guard::skip_reason`
 /// after collecting the compile-stage diagnostics, skip the eval/check pass
@@ -277,7 +276,7 @@ pub fn compute_diagnostics_with_state(
 
     // Containment (task #6851): a FAILED `auto:` resolution leaves an
     // unsubstituted `Type::TypeParam` value cell that panics eval in debug
-    // builds — see `eval_guard::first_unrepresentable_cell`'s doc comment for the
+    // builds — see `reify_eval::first_unrepresentable_cell`'s doc comment for the
     // mechanism. The compile-stage diagnostics, which are the user-visible
     // signal task #6798 is about, are already collected by `compile_stage`
     // above, so the editor still reports NoCandidate/Ambiguous; we simply never

@@ -28,10 +28,12 @@ pub mod color;
 pub mod completeness;
 pub mod constraint;
 pub mod datum_projection;
+mod declared_partition;
 pub mod dense_sdf;
 pub mod direction;
 pub mod direction_decode;
 pub mod expr;
+pub mod field_disposition;
 pub mod geometry;
 mod geometry_id;
 pub mod honored_set;
@@ -39,6 +41,7 @@ pub mod indeterminate;
 pub mod joint_kind;
 pub mod kernel_validation;
 pub mod node_traits;
+mod op_control;
 pub mod persistent;
 pub mod product_tree;
 pub mod provenance;
@@ -58,7 +61,6 @@ pub mod unsupported_variant;
 pub mod value;
 mod value_deep;
 pub mod warm;
-pub mod warm_registry;
 
 // ── flat root re-exports ─────────────────────────────────────────────────────
 // Mirrors the flat surface previously at the reify-types lib root for these 15
@@ -108,12 +110,17 @@ pub use geometry::{
     GeometryKernel, GeometryOp, GeometryQuery, HistoryRecord, KernelAttributeHook, KernelFault,
     KernelAttributeOutcome, KernelHandle, KernelId, KernelRegistration, LocalFeatureOpHistoryRecords,
     LoftOpHistoryRecords, Mesh, ModEntry, Operation, ThreeMfOptions, ThreeMfWarning, write_3mf, write_stl_ascii, write_stl_binary,
+    require_triangles_for_export,
     QueryCapability, QueryError, ReprKind, ResultFaceDescriptor, Role, StepSchema, SweepOpHistoryRecords, TessError,
     TopologyAttribute, TopologyAttributeTable, VolumeConnectivity, VolumeMesh, VoxelResolution, debug_assert_query_many_invariant,
     unsupported_dense_sdf_ingest, unsupported_release,
     BRepProbe, BatchQuery, KernelCapability, MeshIngest, MultiBody, OpHistory, OptionedExport,
     ShapeRelease, TopologyExtraction, TopologyTessellation, VolumeMeshing, VoxelSurfacing,
     Voxelization, has_capability, unsupported_attributed_volume_meshing,
+};
+pub use field_disposition::{
+    AllowlistedField, DegradedField, FieldDispositionDeclaration, FieldDispositionPartitionError,
+    StaleUndeclaredWrite, UndeclaredWrite,
 };
 pub use honored_set::{
     HonoredSetDeclaration, HonoredSetPartitionError, IgnoredParam, InapplicableParam,
@@ -139,6 +146,7 @@ pub use kernel_validation::{
     LengthTripwireAssertGuard, arm_length_tripwire_assert, length_tripwire_assert_armed,
 };
 pub use node_traits::{HasNodeKind, NodeKind, NodeTraits, NodeTraitsMap};
+pub use op_control::{CancellationHandle, OpControl, OpProgress, OpProgressCell};
 pub use persistent::PersistentMap;
 pub use product_tree::{
     Component, Placement, ProductAddressError, ProductAddressFault, ProductKind, ProductNode,
@@ -164,4 +172,3 @@ pub use value::{
     quaternion_is_finite,
 };
 pub use warm::{OpaqueState, WarmStartable};
-pub use warm_registry::{WarmStartableRegistration, WarmStartableRegistry};

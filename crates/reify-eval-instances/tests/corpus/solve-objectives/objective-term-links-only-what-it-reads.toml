@@ -1,0 +1,112 @@
+tests = '''a term of an objective that is a sum ties only the unknowns that can affect it, so an unknown with no value that fits does not take the other's value away; naming the sum with a `let`, or writing two `minimize` lines, gives the same; an objective that is not a sum ties every unknown it reads.'''
+rule = '''the dialog of 2026-12-13: Leo picked "Yes: post is 2 mm (Recommended)". The option: "A sum is taken term by term: a term ties together only the unknowns that can affect it. `rail` has no value, with its two constraints named; `post` is minimised on its own. Naming the sum with a `let` first gives the same, and so do two `minimize` lines, which the language specification adds together. An objective that is not a sum cannot be divided; it goes to the objectives design (task #11678), and until that rules both unknowns have no value there." Shown on `Frame`: "`rail` no value, nothing fits, `rail >= 5mm` and `rail <= 3mm` named; `post` 2 mm. The same answers for `let total = rail + post   minimize total` and for the two lines `minimize rail`, `minimize post`. For `minimize rail * post`: "rail, post: no value, until the objectives design rules"".'''
+provenance = '''solve catalogue (docs/prds/solve-on-the-core.corpus.md), `objective-term-links-only-what-it-reads`, from sitting Part 3 smaller point 1 (Leo's question, 2026-12-10: "wouldn't it be more uniform to say that minimize x plus y with no feasible value for x just minimizes y?"); rulings, 2026-12-13, "An objective that is a sum, where one of its unknowns has no value that fits" (the model `Frame` and its three variants); specification 2.6 and 2.2, "Second". Turned into this file by the solve plan's leaf α (#11834).'''
+needs = ["counts", "measure", "reference", "objective", "solve-report", "real-search"]
+answer_basis = '''RULED (values and what is named, all four roots). FOLLOWS (the verdicts, from F3, 2026-12-09).'''
+note = '''Existing entry: none. This entry replaces the models seat's `SumObj` and `ProdObj`, which had the same shape with other names and were not shown to Leo.'''
+options_not_picked = '''"No: post has no value" ("an objective ties every unknown it reads into one problem"): `post` no value in all four roots; "The middle: post is 6 mm" ("an objective that cannot be evaluated is left out, and the default applies").'''
+candidates_line = { holds = "partly", text = '''partly. `FrameProd`: yes, `rail`: 2mm, 4mm, 6mm; `post`: 2mm, 6mm, 10mm (every candidate is turned down by `rail`'s contradiction, visible in the source). `Frame`, `FrameLet`, `FrameTwo`: `rail` yes on the same list; `post` no: real-valued (`minimize` at a bound), illustrative 2mm, 6mm, 10mm.''', roots_yes = ["FrameProd"] }
+
+[[candidates.unknown]]
+path = "Frame.rail"
+values = ["2mm", "4mm", "6mm"]
+
+[[candidates.unknown]]
+path = "Frame.post"
+values = ["2mm", "6mm", "10mm"]
+
+[[candidates.unknown]]
+path = "FrameLet.rail"
+values = ["2mm", "4mm", "6mm"]
+
+[[candidates.unknown]]
+path = "FrameLet.post"
+values = ["2mm", "6mm", "10mm"]
+
+[[candidates.unknown]]
+path = "FrameTwo.rail"
+values = ["2mm", "4mm", "6mm"]
+
+[[candidates.unknown]]
+path = "FrameTwo.post"
+values = ["2mm", "6mm", "10mm"]
+
+[[candidates.unknown]]
+path = "FrameProd.rail"
+values = ["2mm", "4mm", "6mm"]
+
+[[candidates.unknown]]
+path = "FrameProd.post"
+values = ["2mm", "6mm", "10mm"]
+
+[[expect]]
+path = "Frame.rail"
+decision = { word = "no-value-fits", named = ["Frame/constraint[0]", "Frame/constraint[1]"] }
+as_written = '''value undefined (no value fits: `rail >= 5mm` and `rail <= 3mm` named)'''
+
+[[expect]]
+path = "Frame.post"
+decision = { word = "decided", value = "2 mm" }
+as_written = '''2 mm (decided); with the searches, within the tolerance the search states'''
+
+[[expect]]
+path = "FrameLet.rail"
+decision = { word = "no-value-fits", named = ["FrameLet/constraint[0]", "FrameLet/constraint[1]"] }
+as_written = '''value undefined (no value fits: `rail >= 5mm` and `rail <= 3mm` named)'''
+
+[[expect]]
+path = "FrameLet.post"
+decision = { word = "decided", value = "2 mm" }
+as_written = '''2 mm (decided); with the searches, within the tolerance the search states'''
+
+[[expect]]
+path = "FrameTwo.rail"
+decision = { word = "no-value-fits", named = ["FrameTwo/constraint[0]", "FrameTwo/constraint[1]"] }
+as_written = '''value undefined (no value fits: `rail >= 5mm` and `rail <= 3mm` named)'''
+
+[[expect]]
+path = "FrameTwo.post"
+decision = { word = "decided", value = "2 mm" }
+as_written = '''2 mm (decided); with the searches, within the tolerance the search states'''
+
+[[expect]]
+path = "Frame/constraint[0]"
+verdict = "undetermined"
+
+[[expect]]
+path = "Frame/constraint[1]"
+verdict = "undetermined"
+
+[[expect]]
+path = "Frame/constraint[2]"
+verdict = "satisfied"
+
+[[expect]]
+path = "Frame/constraint[3]"
+verdict = "satisfied"
+
+[[expect]]
+path = "FrameProd.rail"
+decision = { word = "no-value-fits" }
+as_written = '''value undefined (no value fits), until the objectives design (#11678) rules'''
+
+[[expect]]
+path = "FrameProd.post"
+decision = { word = "no-value-fits" }
+as_written = '''value undefined (no value fits: one part with `rail`), until #11678 rules'''
+
+[[expect]]
+path = "FrameProd/constraint[0]"
+verdict = "undetermined"
+
+[[expect]]
+path = "FrameProd/constraint[1]"
+verdict = "undetermined"
+
+[[expect]]
+path = "FrameProd/constraint[2]"
+verdict = "undetermined"
+
+[[expect]]
+path = "FrameProd/constraint[3]"
+verdict = "undetermined"

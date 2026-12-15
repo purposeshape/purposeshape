@@ -1,0 +1,13 @@
+tests = "a member read through a quantifier's binder over a set of made values opens each element at a chain through that element, so `exists` and `forall` see every element's derived member, as over a list."
+rule = "rule F (\"Inside an iteration over a set, the element stands where the index would\", contract 7.1); rule A (every element of a quantifier is read)."
+provenance = "esc-11459-1 (Leo's approval of 2026-12-10, task 11459: opening a value inside an iteration over a set is built, the element naming the open); task 11684."
+needs = ["instance", "eval-reads", "value", "made", "open"]
+answer_basis = "worked by hand. `ps` makes two plates, with `t` 1 mm and 2 mm; they differ, so the set keeps two members. `p.area` is a derived member the made value does not carry, so each element is opened at a chain holding its element link: 1 mm * 10 mm = 10 mm^2 and 2 mm * 10 mm = 20 mm^2. Only 20 mm^2 exceeds 15 mm^2, so `some` is true and `all` is false, as over a list. No open path is pinned: each holds an element key, which a tool reads from a listing."
+
+[[expect]]
+path = "Asm.some"
+value = "true"
+
+[[expect]]
+path = "Asm.all"
+value = "false"

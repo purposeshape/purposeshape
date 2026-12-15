@@ -52,6 +52,8 @@ fn main() {
     println!("cargo:rerun-if-changed=cpp/occt_fixtures.cpp");
     println!("cargo:rerun-if-changed=cpp/boolean_safe_frame.h");
     println!("cargo:rerun-if-changed=cpp/boolean_safe_frame.cpp");
+    println!("cargo:rerun-if-changed=cpp/boolean_progress_indicator.h");
+    println!("cargo:rerun-if-changed=cpp/boolean_progress_indicator.cpp");
     println!("cargo:rerun-if-changed=src/ffi.rs");
 
     // `test-fixtures` gates the bridge's test-only block (src/ffi.rs) and the
@@ -75,6 +77,7 @@ fn main() {
         .file("cpp/occt_wrapper.cpp")
         .file("cpp/step_io.cpp")
         .file("cpp/boolean_safe_frame.cpp")
+        .file("cpp/boolean_progress_indicator.cpp")
         .include(&include_dir)
         .include(crate_dir.join("cpp"))
         .include(&out_dir)

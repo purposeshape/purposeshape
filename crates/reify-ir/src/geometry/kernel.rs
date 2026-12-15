@@ -12,6 +12,7 @@ use super::query::GeometryQuery;
 use super::volume_mesh::{ElementOrderTag, VolumeMesh};
 use crate::dense_sdf::{DenseSdfGrid, ImplicitOptions};
 use crate::geometry_id::{FeatureId, GeometryHandleId};
+use crate::op_control::OpControl;
 use crate::value::{SampledField, Value};
 use reify_core::hash::ContentHash;
 
@@ -332,6 +333,12 @@ pub trait OpHistory: Send + Sync {
         &mut self,
         op: &GeometryOp,
     ) -> Result<(GeometryHandle, AttributeHistory), GeometryError>;
+    /// See [`GeometryKernel::execute_with_history_controlled`].
+    fn execute_with_history_controlled(
+        &mut self,
+        op: &GeometryOp,
+        control: &OpControl,
+    ) -> Result<(GeometryHandle, AttributeHistory), GeometryError>;
 }
 
 /// Storing an externally supplied triangle mesh under a handle.
@@ -545,6 +552,26 @@ pub trait GeometryKernel: Send + Sync {
         Ok((handle, AttributeHistory::None))
     }
 
+    /// [`execute_with_history`](GeometryKernel::execute_with_history) under
+    /// `control`, the [`OpControl`] minted once for the evaluation this op
+    /// belongs to.
+    ///
+    /// A kernel that can interrupt a long op polls `control.cancel` and
+    /// publishes its progress into `control.progress`. An op cancelled that
+    /// way returns [`GeometryError::Cancelled`] with its result discarded.
+    ///
+    /// The **default** ignores `control` and forwards to
+    /// `execute_with_history(op)`; it does not itself refuse a cancelled
+    /// control. A delegating wrapper must forward instead of inheriting it,
+    /// or the control never reaches the kernel that can honour it.
+    fn execute_with_history_controlled(
+        &mut self,
+        op: &GeometryOp,
+        _control: &OpControl,
+    ) -> Result<(GeometryHandle, AttributeHistory), GeometryError> {
+        self.execute_with_history(op)
+    }
+
     /// Free all resident kernel state built for the previous whole-file
     /// design, returning the kernel to an empty-but-reusable state, so a
     /// long-lived kernel reused across GUI whole-file reloads does not
@@ -645,7 +672,7 @@ pub trait GeometryKernel: Send + Sync {
     ///
     /// **STL tessellation tolerance** is currently kernel-chosen until task δ
     /// wires `STLOutput.resolution` into the export call.  OCCT uses its own
-    /// `DEFAULT_STL_TESSELLATION_TOLERANCE` (0.1 linear deflection); Manifold
+    /// `DEFAULT_STL_TESSELLATION_TOLERANCE`; Manifold
     /// passes `0.0` (tolerance is ignored — manifold meshes are exact).
     /// Callers must not rely on a specific tessellation tolerance for STL output
     /// until task δ lands the demanded-tolerance plumbing.

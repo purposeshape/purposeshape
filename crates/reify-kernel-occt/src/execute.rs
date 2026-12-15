@@ -9,6 +9,7 @@ use reify_ir::{
     GeometryHandle, GeometryHandleId, GeometryOp, SPHERE_RADIUS_MUST_BE_FINITE_POSITIVE,
 };
 
+use crate::boolean_progress::BooleanProgressPort;
 use crate::ffi;
 use crate::ffi_fault::FfiFault;
 use crate::floor_constants::RUST_AXIS_MAG_SQ_MIN;
@@ -32,6 +33,7 @@ enum ArmOutcome {
 pub(crate) fn execute_split(
     store: &mut ShapeStore,
     op: &reify_ir::GeometryOp,
+    port: &BooleanProgressPort,
 ) -> Result<Vec<GeometryHandleId>, GeometryError> {
     let (target, plane_origin, plane_normal) = match op {
         reify_ir::GeometryOp::Split {
@@ -52,7 +54,7 @@ pub(crate) fn execute_split(
     // shared borrow of the store before we insert into it.
     let materialized: Vec<cxx::UniquePtr<ffi::ffi::OcctShape>> = {
         let shape = store.get(target)?;
-        let vec = ffi::ffi::split_shape(shape, ox, oy, oz, nx, ny, nz)
+        let vec = ffi::ffi::split_shape(shape, ox, oy, oz, nx, ny, nz, port)
             .map_err(FfiFault::from)?;
         let len = ffi::ffi::shape_vec_len(&vec);
         let mut buf = Vec::with_capacity(len);
@@ -101,6 +103,7 @@ pub(crate) fn make_compound(
 pub(crate) fn fuse_all(
     store: &mut ShapeStore,
     handles: &[GeometryHandleId],
+    port: &BooleanProgressPort,
 ) -> Result<GeometryHandle, GeometryError> {
     if handles.is_empty() {
         return Err(GeometryError::OperationFailed(
@@ -115,7 +118,7 @@ pub(crate) fn fuse_all(
             let shape = store.get(id)?;
             ffi::ffi::shape_vec_push(vec.pin_mut(), shape);
         }
-        ffi::ffi::fuse_all(&vec)
+        ffi::ffi::fuse_all(&vec, port)
             .map_err(FfiFault::from)?
     };
     // The single-element path is an identity passthrough of the sole
@@ -195,6 +198,7 @@ pub(crate) fn shell_solid_faces(
 pub(crate) fn execute(
     store: &mut ShapeStore,
     op: &GeometryOp,
+    port: &BooleanProgressPort,
 ) -> Result<GeometryHandle, GeometryError> {
     let outcome = match op {
         GeometryOp::Box {
@@ -251,7 +255,7 @@ pub(crate) fn execute(
                 .map_err(FfiFault::from)?;
             let inner_shape = ffi::ffi::make_cylinder(inner, h)
                 .map_err(FfiFault::from)?;
-            let built = ffi::ffi::boolean_cut(&outer_shape, &inner_shape)
+            let built = ffi::ffi::boolean_cut(&outer_shape, &inner_shape, port)
                 .map_err(FfiFault::from)?;
             ArmOutcome::New(built, ReprPolicy::Fixed(BRepKind::Solid))
         }
@@ -356,21 +360,21 @@ pub(crate) fn execute(
         GeometryOp::Union { left, right } => {
             let l = store.get(*left)?;
             let r = store.get(*right)?;
-            let fused = ffi::ffi::boolean_fuse(l, r)
+            let fused = ffi::ffi::boolean_fuse(l, r, port)
                 .map_err(FfiFault::from)?;
             ArmOutcome::New(fused, ReprPolicy::Classify)
         }
         GeometryOp::Difference { left, right } => {
             let l = store.get(*left)?;
             let r = store.get(*right)?;
-            let cut = ffi::ffi::boolean_cut(l, r)
+            let cut = ffi::ffi::boolean_cut(l, r, port)
                 .map_err(FfiFault::from)?;
             ArmOutcome::New(cut, ReprPolicy::Classify)
         }
         GeometryOp::Intersection { left, right } => {
             let l = store.get(*left)?;
             let r = store.get(*right)?;
-            let common = ffi::ffi::boolean_common(l, r)
+            let common = ffi::ffi::boolean_common(l, r, port)
                 .map_err(FfiFault::from)?;
             ArmOutcome::New(common, ReprPolicy::Classify)
         }
@@ -477,6 +481,7 @@ pub(crate) fn execute(
                 direction[2],
                 *count as u32,
                 sp,
+                port,
             )
             .map_err(FfiFault::from)?;
             ArmOutcome::New(built, ReprPolicy::Classify)
@@ -506,6 +511,7 @@ pub(crate) fn execute(
                 axis_dir[2],
                 *count as u32,
                 total_angle,
+                port,
             )
             .map_err(FfiFault::from)?;
             ArmOutcome::New(built, ReprPolicy::Classify)
@@ -1103,6 +1109,7 @@ pub(crate) fn execute(
                 direction2[2],
                 *count2 as u32,
                 sp2,
+                port,
             )
             .map_err(FfiFault::from)?;
             ArmOutcome::New(built, ReprPolicy::Classify)
@@ -1133,7 +1140,7 @@ pub(crate) fn execute(
                 })
                 .collect();
             let num_transforms = transforms.len() as u32;
-            let built = ffi::ffi::arbitrary_pattern(shape, &flat_transforms, num_transforms)
+            let built = ffi::ffi::arbitrary_pattern(shape, &flat_transforms, num_transforms, port)
                 .map_err(FfiFault::from)?;
             ArmOutcome::New(built, ReprPolicy::Classify)
         }
@@ -1318,6 +1325,7 @@ pub(crate) fn execute(
 pub(crate) fn execute_with_history(
     store: &mut ShapeStore,
     op: &GeometryOp,
+    port: &BooleanProgressPort,
 ) -> Result<(GeometryHandle, AttributeHistory), GeometryError> {
     match op {
         GeometryOp::Extrude { profile, distance } => {
@@ -1337,15 +1345,15 @@ pub(crate) fn execute_with_history(
         GeometryOp::Loft { profiles } => history::loft_with_history(store, profiles)
             .map(|(h, recs)| (h, AttributeHistory::Loft(recs))),
         GeometryOp::Union { left, right } => {
-            history::boolean_fuse_with_history(store, *left, *right)
+            history::boolean_fuse_with_history(store, *left, *right, port)
                 .map(|(h, recs)| (h, AttributeHistory::Boolean(recs)))
         }
         GeometryOp::Difference { left, right } => {
-            history::boolean_cut_with_history(store, *left, *right)
+            history::boolean_cut_with_history(store, *left, *right, port)
                 .map(|(h, recs)| (h, AttributeHistory::Boolean(recs)))
         }
         GeometryOp::Intersection { left, right } => {
-            history::boolean_common_with_history(store, *left, *right)
+            history::boolean_common_with_history(store, *left, *right, port)
                 .map(|(h, recs)| (h, AttributeHistory::Boolean(recs)))
         }
         GeometryOp::Fillet {
@@ -1385,6 +1393,6 @@ pub(crate) fn execute_with_history(
             history::chamfer_asymmetric_edges_with_history(store, *target, d1, d2, edges)
                 .map(|(h, recs)| (h, AttributeHistory::LocalFeature(recs)))
         }
-        _ => execute(store, op).map(|h| (h, AttributeHistory::None)),
+        _ => execute(store, op, port).map(|h| (h, AttributeHistory::None)),
     }
 }

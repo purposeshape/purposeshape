@@ -190,6 +190,10 @@ private-cfg-test-recogniser | fn (is_cfg_test_attr|is_test_cfg_attr)[^a-z_] | cr
 cfg-test-substring | contains[(]"cfg[(]test[)]"[)] | crates/reify-audit/src/**/*.rs | 0 | ζ #8812
 # g-allow-strip: one home for the G-allow line grammar, source_shape::g_allow_body, its single spelling of the token strip.
 g-allow-strip | strip_prefix[(]"G-allow:"[)] | crates/reify-audit/src/**/*.rs | 1 | ζ #8812
+# ptodo-child-parent-reach: a ptodo child imports downward, never its parent; the indented in-file test imports `use super::*` / `use super::{…}` name the child itself and do not match, so neither does the same import indented in production code. crates/reify-audit/tests/ptodo_child_boundary.rs holds that case through the test-region mask.
+ptodo-child-parent-reach | ^(pub[^ ]* )?use super::|super::[A-Za-z_] | crates/reify-audit/src/ptodo/**/*.rs | 0 | κ #8816
+# p5-child-parent-reach: a P5 child imports a lower sibling or a crate-level module, never its parent. The ceiling admits pre_done.rs's two column-0 sibling imports (corroboration, gitignore); indented test-module `use super::*` lines do not match. crates/reify-audit/tests/p5_child_boundary.rs holds the region-aware case and which sibling each child may import.
+p5-child-parent-reach | ^(pub[^ ]* )?use super::|super::[A-Za-z_] | crates/reify-audit/src/p5_phantom_done/**/*.rs | 2 | μ #8818
 # check-and-lower-macro: one leaf-refusal combinator, Lowering::lower_guarded (docs/prds/v0_6/syntax-lowering-contract.md §6.2).
 check-and-lower-macro | check_and_lower![(] | crates/reify-syntax/src/ts_parser.rs | 0 | γ #9346
 # pending-annotations-bookkeeping: member-list annotation bookkeeping lives once, in Lowering::lower_member_list (syntax-lowering-contract.md §6.3); lower_source_file keeps its own.
@@ -197,6 +201,8 @@ pending-annotations-bookkeeping | let mut pending_annotations | crates/reify-syn
 # {compiler,eval}-datum-member-table: datum-projection members are listed once, in the one table crates/reify-ir/src/datum_projection.rs.
 compiler-datum-member-table | const [A-Z_]*DATUM_PROJECTION_MEMBERS | crates/reify-compiler/src/**/*.rs | 0 | S8-θ #8906
 eval-datum-member-table | const [A-Z_]*DATUM_PROJECTION_MEMBERS | crates/reify-eval/src/**/*.rs | 0 | S8-θ #8906
+# gmsh-element-order-match: an element order's polynomial degree and tet stride live on reify_ir::ElementOrderTag (polynomial_degree, nodes_per_tet; kernel-interface ζ₃ #8972). The two matches left are cache_key.rs's frozen 0/1 serialization byte and tet_readback.rs's gmsh element-type code table (4/11).
+gmsh-element-order-match | ^[^/]*ElementOrderTag::P1 => | crates/reify-kernel-gmsh/src/**/*.rs | 2 | ζ₃ #8972
 # private-harness: infra members count through test_helpers.sh's PASS/FAIL, so no
 # member initialises a private counter of its own. The one hit the ceiling
 # admits is test_helpers.sh's own `PASS=0`, the real counter init, which the
@@ -209,3 +215,7 @@ private-harness | ^(PASS|PASS_COUNT)=0 | tests/infra/test_*.sh | 1 | ο #8725
 private-assert-label | ASSERTION FAILED | tests/infra/test_*.sh | 0 | ο #8725
 # reify-doc-cross-ref-index: the formatters share one CrossRefIndex, crates/reify-doc/src/view.rs.
 reify-doc-cross-ref-index | struct CrossRefIndex | crates/reify-doc/src/*.rs | 1 | K9-D5 #9277
+# lexer-spawn-scripts: scripts/rust_lexed_source.py is the one Python spawn of the shared Rust lexer; every other script imports it.
+lexer-spawn-scripts | RUST_LEXER_AWK | scripts/*.py | 1 | ε₁ #9404
+# lexer-spawn-infra: holds the three pre-existing Python spawns and the lexer lib's own suite (rust_construct_ratchet.py, test_kinematics_typed_dispatch_ratchet.py, test_rust_production_view_lib.py); follow-up ticket tkt_0RY31Y99QEZ06WZQ2TCT68SJT0 lowers it.
+lexer-spawn-infra | RUST_LEXER_AWK | tests/infra/*.py | 7 | ε₁ #9404

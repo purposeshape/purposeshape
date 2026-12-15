@@ -20,14 +20,6 @@
 //! is present but its count is not given (`count-not-given`), is given by
 //! more than one count constraint (`count-given-more-than-once`), or is
 //! negative (`count-negative`): D13 item 2.
-//!
-//! A unit whose evaluation makes an instance in an iteration over a set
-//! answers `made-in-set-iteration`: Q-I11 (esc-11203-2) rules a set's order
-//! unobservable, and a made instance is named by the indices of the
-//! iterations it is made in (contract 7.1), so no name is free of that
-//! order. It is a failure of its own, not unbuilt: no leaf is planned to
-//! build it. An instance opened there is unbuilt, not refused
-//! ([`Unbuilt::OpenInSetIteration`]).
 
 use reify_eval_core::Hash128;
 use reify_eval_source::{MemberKind, UnresolvedTypeArgument};
@@ -45,8 +37,6 @@ pub enum InstanceFailure {
     NotBuilt(Unbuilt),
     TypeArgumentUnresolved(UnresolvedTypeArgument),
     Count(CountFailure),
-    /// An instance made in an iteration over a set (Q-I11, esc-11203-2).
-    MadeInSetIteration,
 }
 
 impl InstanceFailure {
@@ -59,7 +49,6 @@ impl InstanceFailure {
             InstanceFailure::Count(CountFailure::NotGiven) => "count-not-given",
             InstanceFailure::Count(CountFailure::GivenMoreThanOnce) => "count-given-more-than-once",
             InstanceFailure::Count(CountFailure::Negative) => "count-negative",
-            InstanceFailure::MadeInSetIteration => "made-in-set-iteration",
         }
     }
 
@@ -119,12 +108,6 @@ pub enum Unbuilt {
     /// name. Only a value a built-in minted can be one; how such a value
     /// names its definition is #11460's.
     UnopenableValue,
-    /// A member read that opens a value met in mid-expression, reached
-    /// through an iteration over a set. A made instance there is refused
-    /// (Q-I11), but an opened one is never counted and is the value it is
-    /// opened from; whether it is refused too, or keyed by that value, is
-    /// the ruling #11459 asks for.
-    OpenInSetIteration,
     /// An unknown the member table marks unlisted
     /// ([`reify_eval_source::UnlistedUnknown`]), so no instance declares a
     /// cell for it: a `problem` holding one is refused, and a cell reading

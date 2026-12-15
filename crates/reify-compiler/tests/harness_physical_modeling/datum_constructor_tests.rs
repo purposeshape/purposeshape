@@ -91,9 +91,9 @@ fn frame_at_types_as_frame() {
 /// `offset(Plane, Length) -> Plane` — the arity-2 construction datum, NOT γ's
 /// arity-3 `offset(Plane, Plane, Length)` relation.
 ///
-/// RED: `offset` is in `RELATION_FN_NAMES`, so `relation_fn_result_type`
-/// currently returns `Some(Relation)` at any arity → `s` mis-types as
-/// `Relation`.
+/// The Relation `offset` row admits arity 3 only, so the strict relation arm
+/// declines this call and the datum-constructor arm types it; were the
+/// relation claimed at any arity, `s` would mis-type as `Relation`.
 #[test]
 fn offset_plane_length_types_as_plane() {
     let module = compile_structure("    param pa : Plane\n    let s = offset(pa, 5mm)\n");
@@ -105,12 +105,10 @@ fn offset_plane_length_types_as_plane() {
 }
 
 /// The arity-2 construction-datum `offset(Plane, Length)` draws NO
-/// relation-policing diagnostic. Today `relation_operand_datum("offset", …)`
-/// returns `Some(Plane)` regardless of arity, so the `Length` metric in slot 1
-/// trips a spurious `DatumProjectionUnavailable`.
-///
-/// RED until step-4 arity-gates `offset` so the relation policing fires only at
-/// arity 3.
+/// relation-policing diagnostic. The relation's operand policy (both operands
+/// project to `Plane`) applies only to a call a relation arm claims; were it
+/// applied here, the `Length` in slot 1 would trip a spurious
+/// `DatumProjectionUnavailable`.
 #[test]
 fn offset_plane_length_draws_no_relation_policing() {
     let module = compile_structure("    param pa : Plane\n    let s = offset(pa, 5mm)\n");

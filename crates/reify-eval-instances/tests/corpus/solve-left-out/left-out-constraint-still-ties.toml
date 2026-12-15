@@ -1,0 +1,40 @@
+tests = '''a constraint left out because of a cause no unknown can affect still ties the unknowns it reads into one part, so an unknown with no value that fits takes the other's value away.'''
+rule = '''PROPOSED. Specification 1, "Link": "PROPOSED, and open (Part 5, point 2): a constraint that is left out (2.1) is still a link." The split by absence is ruled (2026-12-10, Part 3's smaller points, "2-4 LGTM": "a solve leaves out what is absent, solves each part that is then independent on its own"); a constraint left out is not absent, and no ruling says whether it ties.'''
+provenance = '''solve catalogue (docs/prds/solve-on-the-core.corpus.md), `left-out-constraint-still-ties`, from specification Part 5 point 2 (which names this entry) and Part 1, "Link"; the plan's decision D11 item 4. The source is the plan session's. Turned into this file by the solve plan's leaf α (#11834).'''
+needs = ["counts", "gap-origins", "measure", "reference", "solve-report", "real-search"]
+answer_basis = '''PROPOSED.'''
+note = '''Existing entry: none.'''
+options_not_picked = '''Under the alternative (specification Part 5 point 2: a constraint left out under every candidate is no link): `a` and `b` are two parts, `Tie.a` the same, `Tie.b` 7 mm (decided).'''
+candidates_line = { holds = "yes", text = '''yes. `Tie.a`: 2mm, 4mm, 6mm; `Tie.b`: 6mm, 7mm. Every candidate is turned down by `a`'s contradiction, visible in the source.''' }
+
+[[candidates.unknown]]
+path = "Tie.a"
+values = ["2mm", "4mm", "6mm"]
+
+[[candidates.unknown]]
+path = "Tie.b"
+values = ["6mm", "7mm"]
+
+[[expect]]
+path = "Tie.a"
+decision = { word = "no-value-fits", named = ["Tie/constraint[0]", "Tie/constraint[1]"] }
+as_written = '''value undefined (no value fits: `a >= 5mm` and `a <= 3mm`)'''
+
+[[expect]]
+path = "Tie.b"
+decision = { word = "no-value-fits" }
+as_written = '''value undefined (no value fits: one part with `a`, tied by `load / (a * b) <= 200MPa`, which is left out and still a link)'''
+
+[[expect]]
+path = "Tie.b"
+ties = { unknowns = ["Tie.a", "Tie.b"], by = ["Tie/constraint[3]"] }
+as_written = '''one part with `a`, tied by `load / (a * b) <= 200MPa`, which is left out and still a link'''
+
+[[expect]]
+path = "Tie/constraint[3]"
+verdict = "undetermined"
+
+[[expect]]
+path = "Tie/constraint[3]"
+gap = { starts_at = ["Tie.load"] }
+as_written = '''undetermined (cause: `load` has no value)'''

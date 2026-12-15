@@ -1,0 +1,1 @@
+structure def Count { param n : Int = auto   constraint n >= 1   constraint n <= 50   constraint n * 3 >= 20   minimize n }

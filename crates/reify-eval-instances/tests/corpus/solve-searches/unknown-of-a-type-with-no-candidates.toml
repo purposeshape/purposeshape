@@ -1,0 +1,25 @@
+tests = '''an unknown of a type no search enumerates is decided where an `==` pins it to a value its part cannot affect, and otherwise answers "none found", a value with a reason, saying that no search has candidates for it, so `determined` of it is false.'''
+rule = '''PROPOSED (the plan's 5.6 and D11 item 6). That an unknown with no answer is a value with a reason and not a failure is ruled (2026-12-09, F3, "A value (Recommended)": "the solve answers a value giving each unknown its own decision or its own reason").'''
+provenance = '''solve catalogue (docs/prds/solve-on-the-core.corpus.md), `unknown-of-a-type-with-no-candidates`, from the plan's 5.6 (leaf κ₂: "An unknown of any type that an `==` pins to a value its part cannot affect has that value as its one candidate"; "An unknown for which no candidates can be derived (an integer bounded on one side; a text or a structure that nothing pins) answers "none found", and says that no search has candidates for it"), 5.12 (the row "An unknown of another type") and decision D11 item 6. Sources cut down from `tests/prd-gate/fixtures/dic_string_auto.ri` (`Text`, its `DicStringAuto` renamed, the `module` line dropped) and `crates/reify-cli/tests/fixtures/stdlib_sim_ready_material_active.ri` (`Material` and `Part`, with `width` and the stdlib purpose dropped, and a `let` reading `determined(mat)` in place of the purpose's test). Turned into this file by the solve plan's leaf α (#11834).'''
+needs = ["solve-report", "discrete-search"]
+answer_basis = '''PROPOSED.'''
+today = '''no test asserts anything of `dic_string_auto.ri`: it is the probe of the declared-intent plan (`docs/prds/v0_6/declared-intent-consumption-accounting.md`, signal B4), whose baseline was `s undef (solve failed: infeasible)` with a misleading residual. `crates/reify-cli/tests/harness_cli/cli_purpose_stdlib.rs::simulation_ready_auto_material_guard_active_violates` asserts that `reify check --purpose simulation_ready=Part` on the Material fixture exits non-zero and prints "Some constraints violated.", because `mat` is `auto` and so not determined.'''
+note = '''Existing entry: none (both sources are outside the corpus). Compile not checked: `Part` is cut down from a fixture that compiles with `structure` and the stdlib import.'''
+candidates_line = { holds = "no-other-reason", text = '''no: other reason. None listed: the entry tests what the discrete search derives (one candidate from the `==`; none for a structure nothing pins), and runs with the searches only.''' }
+
+[[expect]]
+path = "Text.s"
+decision = { word = "decided", value = '"acme"' }
+
+[[expect]]
+path = "Text/constraint[0]"
+verdict = "satisfied"
+
+[[expect]]
+path = "Part.mat"
+decision = { word = "none-found", stopped_by = "no-candidates" }
+as_written = '''value undefined: none found; the decision carries that no search has candidates for an unknown of this type'''
+
+[[expect]]
+path = "Part.known"
+value = "false"

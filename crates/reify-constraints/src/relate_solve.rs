@@ -60,6 +60,7 @@
 
 use std::collections::HashMap;
 
+use reify_builtins::RelationKind;
 use reify_core::{Diagnostic, DimensionVector, ValueCellId};
 use reify_ir::{
     DirectionFault, ResidualSource, SolveFailureCause, SolveResult, UnitVec3, Value,
@@ -107,8 +108,8 @@ pub struct Operand {
 /// A relation instance over realized datums — the partition's per-relation input.
 #[derive(Debug, Clone)]
 pub struct RelationInstance {
-    /// The relation name (e.g. `"concentric"`, `"flush"`, `"perpendicular"`).
-    pub name: String,
+    /// The registry Relation row this instance measures.
+    pub kind: RelationKind,
     /// The ordered operands (datum operands + any trailing scalar magnitude).
     pub operands: Vec<Operand>,
     /// The γ-published nominal ΔDOF (codimension) for this relation's operand
@@ -116,6 +117,34 @@ pub struct RelationInstance {
     /// `pub(crate)`. The partition cross-checks its measured per-relation rank
     /// against this to guard the numeric rank against false redundancy/conflict.
     pub nominal_delta_dof: Option<u32>,
+}
+
+impl RelationInstance {
+    /// The relation's DSL name, as its registry row spells it.
+    pub fn name(&self) -> &'static str {
+        reify_builtins::row_for(self.kind.into()).name
+    }
+
+    /// The metric operands, in declaration order: every operand that is not a
+    /// datum and reads as a number. `tangent`'s two-radius forms carry two.
+    pub fn metrics(&self) -> Vec<f64> {
+        self.operands
+            .iter()
+            .filter(|op| !is_datum(&op.datum))
+            .filter_map(|op| op.datum.as_f64())
+            .collect()
+    }
+
+    /// The single-metric view every one-metric relation reads; see [`single_metric`].
+    pub fn metric(&self) -> Option<f64> {
+        single_metric(&self.metrics())
+    }
+}
+
+/// The single-metric view of a relation's metric list: its last entry. Each
+/// one-metric relation carries exactly one, so first and last agree.
+fn single_metric(metrics: &[f64]) -> Option<f64> {
+    metrics.last().copied()
 }
 
 /// A rigid-body pose — the witness config at which the partition Jacobian is
@@ -177,8 +206,8 @@ impl Pose {
 /// The measured rank report for one input relation (in input order).
 #[derive(Debug, Clone)]
 pub struct RelationRank {
-    /// The relation name.
-    pub name: String,
+    /// The relation's registry kind.
+    pub kind: RelationKind,
     /// The rank of this relation's Jacobian rows ALONE at the witness — the
     /// geometry-measured codimension, cross-checked against `nominal_delta_dof`.
     pub individual_rank: u32,
@@ -253,7 +282,7 @@ pub fn partition_driving_set(
         }
 
         per_relation.push(RelationRank {
-            name: rel.name.clone(),
+            kind: rel.kind,
             individual_rank,
             rank_contribution,
             nominal_delta_dof: rel.nominal_delta_dof,
@@ -567,7 +596,7 @@ fn scaled_residual_jacobian(
 
 /// Evaluate `rel`'s residual rows at pose `x`: transform each MOVING datum operand
 /// (one whose sub is the auto unknown) by `x`, leave anchors fixed, then dispatch
-/// on the relation name. A zero residual means the relation is satisfied at `x`.
+/// on the relation kind. A zero residual means the relation is satisfied at `x`.
 /// At a pose that is not finite ([`Pose::is_finite`]) no datum is moved: every row
 /// of the relation's identity-pose form reads NaN.
 fn relation_residual_rows(
@@ -576,7 +605,6 @@ fn relation_residual_rows(
     x: &Pose,
 ) -> Vec<ResidualRow> {
     let mut datums: Vec<(Value, bool)> = Vec::new(); // (value, moving)
-    let mut scalars: Vec<f64> = Vec::new(); // metric operands, in declaration order
     let mut unposable = !x.is_finite();
     let identity = Pose::identity();
     let x = if unposable { &identity } else { x };
@@ -594,17 +622,9 @@ fn relation_residual_rows(
                 op.datum.clone()
             };
             datums.push((val, moving));
-        } else if let Some(s) = op.datum.as_f64() {
-            scalars.push(s);
         }
     }
-    // `scalar` is the single-metric view every pre-tangent arm was written against.
-    // It is derived as `last()` so it reproduces the previous `scalar = Some(s)`
-    // overwrite byte-for-byte: those relations all carry exactly ONE metric operand,
-    // where first and last coincide. Only `tangent`'s two-radius combos need the
-    // full `scalars` slice, so widening the signature moves no existing behaviour.
-    let scalar = scalars.last().copied();
-    let rows = residual_dispatch(&rel.name, &datums, scalar, &scalars);
+    let rows = residual_dispatch(rel.kind, &datums, &rel.metrics());
     if unposable {
         unposable_datum_rows(rows)
     } else {
@@ -627,54 +647,59 @@ fn unposable_datum_rows(rows: Vec<ResidualRow>) -> Vec<ResidualRow> {
         .collect()
 }
 
-/// Dispatch a named relation to its residual vector over the (already
+/// Dispatch a relation kind to its residual vector over the (already
 /// pose-transformed) datum operands. `a` is the moving operand, `b` the anchor;
 /// tangent frames are always built from the anchor so they stay fixed under the
 /// Frame perturbation (the Jacobian would otherwise pick up spurious rotation).
 ///
-/// `scalar` is the single-metric view (the last metric operand) the one-radius
-/// arms read; `scalars` is the full metric list in declaration order, which only
-/// `tangent`'s two-radius combos need.
+/// `scalars` is the full metric list ([`RelationInstance::metrics`]), which only
+/// `tangent`'s two-radius combos read whole; every one-metric arm reads its
+/// [`single_metric`] view. Taking the list once keeps the solver's hot path to
+/// one operand walk per evaluation.
+///
+/// The OWNING binding of the registry's Relation group (I-REG-2): what each
+/// relation measures at runtime. The match is exhaustive, so a new Relation row
+/// does not compile until it is given a residual here.
 fn residual_dispatch(
-    name: &str,
+    kind: RelationKind,
     datums: &[(Value, bool)],
-    scalar: Option<f64>,
     scalars: &[f64],
 ) -> Vec<ResidualRow> {
     let Some((a, b)) = pick_ab(datums) else {
         return Vec::new();
     };
-    match name {
-        "concentric" => axis_coincidence_residual(a, b),
-        "flush" => plane_coincidence_residual(a, b),
+    let scalar = single_metric(scalars);
+    match kind {
+        RelationKind::Concentric => axis_coincidence_residual(a, b),
+        RelationKind::Flush => plane_coincidence_residual(a, b),
         // `parallel` requires SAME sense (sign +1), `antiparallel` OPPOSITE sense
         // (sign −1). The two MUST dispatch to different signs — a sign-blind residual
         // (zero for both senses) would let an `antiparallel` request be satisfied by a
         // parallel solution and vice-versa.
-        "parallel" => match (dir_of(a), dir_of(b)) {
+        RelationKind::Parallel => match (dir_of(a), dir_of(b)) {
             (Some(da), Some(db)) => direction_alignment_residual(da, db, 1.0),
             _ => Vec::new(),
         },
-        "antiparallel" => match (dir_of(a), dir_of(b)) {
+        RelationKind::Antiparallel => match (dir_of(a), dir_of(b)) {
             (Some(da), Some(db)) => direction_alignment_residual(da, db, -1.0),
             _ => Vec::new(),
         },
         // `dot(da, db)` is the SINE of the misalignment because `dir_of` reads only
         // unit `Direction`s, so the row the static verifier compares against a FIXED
         // dimensionless rung never scales with operand magnitude.
-        "perpendicular" => match (dir_of(a), dir_of(b)) {
+        RelationKind::Perpendicular => match (dir_of(a), dir_of(b)) {
             (Some(da), Some(db)) => vec![ResidualRow::dimensionless(dot3(da, db))],
             _ => Vec::new(),
         },
-        "coincident" => coincident_residual(a, b),
+        RelationKind::Coincident => coincident_residual(a, b),
         // `fasten` = coincident OVER Frame (η): locks all 6 DOF (3 translational + 3
         // rotational). Dispatches to the same coincident_residual, whose Frame branch
         // produces the 6-component origin-delta + orientation-delta residual. This is
         // the residual `ground(sub)`/`fix(sub)` desugar (`fasten(sub.frame, self.frame)`)
         // feeds the solver, so a grounded sub pins to the anchor (self) pose.
-        "fasten" => coincident_residual(a, b),
-        "distance" => distance_residual(a, b, scalar),
-        "angle" => match (dir_of(a), dir_of(b), scalar) {
+        RelationKind::Fasten => coincident_residual(a, b),
+        RelationKind::Distance => distance_residual(a, b, scalar),
+        RelationKind::Angle => match (dir_of(a), dir_of(b), scalar) {
             // `dot(da, db)` is the cosine of the angle between the operands because
             // `dir_of` reads only unit `Direction`s.
             (Some(da), Some(db), Some(theta)) => {
@@ -682,13 +707,11 @@ fn residual_dispatch(
             }
             _ => Vec::new(),
         },
-        "offset" => offset_residual(a, b, scalar),
-        "on" => on_residual(datums),
+        RelationKind::Offset => offset_residual(a, b, scalar),
+        RelationKind::On => on_residual(datums),
         // Operand-pair-conditional (four curated surface combos) and radius-carrying,
         // so it reads `datums` positionally and takes the full metric list.
-        "tangent" => tangent_residual(datums, scalars),
-        // Uncurated names contribute no rows.
-        _ => Vec::new(),
+        RelationKind::Tangent => tangent_residual(datums, scalars),
     }
 }
 
@@ -758,13 +781,13 @@ fn pick_ab(datums: &[(Value, bool)]) -> Option<(&Value, &Value)> {
 /// # (iii) An EMPTY return means UNVERIFIABLE, never satisfied
 ///
 /// Callers MUST NOT read an empty row vector as "no error". It means this
-/// relation has no residual model for its name/operand-kind combination, or did
-/// not have two realized datums to compare, so its satisfaction was not DECIDED —
+/// relation has no residual model for its operand-kind combination, or did not
+/// have two realized datums to compare, so its satisfaction was not DECIDED —
 /// a fact that has to be said out loud rather than folded into silence
 /// (`docs/legibility/design-invariants.md` INV-SF-3). Two sources:
 ///
-/// - an uncurated relation name, or an operand shape `residual_dispatch` does not
-///   model, contributes no rows; and
+/// - an operand-kind combination `residual_dispatch` does not model contributes
+///   no rows (every relation kind has an arm, so the kind itself never does); and
 /// - fewer than two datum operands (e.g. one failed to realize and is
 ///   [`Value::Undef`]) cannot be compared at all. Passing such a relation through
 ///   would hit the very self-compare described in (ii) and return four exact
@@ -1530,7 +1553,7 @@ impl LeastSquaresProblem for FrameProblem<'_> {
                 expected,
                 "relation {index} (`{}`) has {} residual rows at {pose:?} but {expected} at \
                  the identity pose: a residual form's row count must not depend on the pose",
-                rel.name,
+                rel.name(),
                 rows.len()
             );
             residual.extend(rows);

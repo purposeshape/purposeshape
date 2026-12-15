@@ -104,6 +104,16 @@ REIFY_TEST_SEMAPHORE_CONCURRENCY
 REIFY_TEST_SEMAPHORE_WAIT
 REIFY_PSI_GATE_MAX_WAIT
 
+# The admission gates' CPU pressure source, "@own-slice" (task 7335): the
+# project slice's cpu.pressure, else the host file plus one WARNING. Its live
+# source is the yaml verify_env block; these rows co-land with those lines to
+# keep test_run_all_ambient_isolation.sh's set-equality guard balanced. The
+# value equals verify's own default, so no pool member's behaviour changes.
+# Coverage caveat, same shape as CARGO_HOME's below: LEDGER-DRIFT coverage only,
+# not in HOSTILE_LOOP_KEYS.
+REIFY_PSI_GATE_PROC_PATH
+REIFY_COMPILE_GATE_PROC_PATH
+
 # Keeps run_all.sh's FLAKY ledger and content-skip state in each verify host's own
 # main checkout (task 11421; tests/infra/run-all-ledger-paths-lib.sh). Its live
 # source is the yaml verify_env block; this row co-lands with that line to keep

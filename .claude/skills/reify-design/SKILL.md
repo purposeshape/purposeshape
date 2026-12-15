@@ -56,6 +56,7 @@ Things that are easy to get wrong (the embedded GUI prompt has old forms — the
 - **Specials:** `undef` (not yet decided), `auto` (solver decides), `some(v)` / `none`.
 - **Member kinds:** `param` (public input), `let` (derived), `constraint` (predicate), `sub` (sub-entity instance), `port`, `connect a.port <-> b.port`, `type` (alias), `meta { ... }` (informational only, no constraint participation).
 - **`auto` is a binding VALUE, not a declaration keyword.** Solver-determined members are ordinary `param`/`let` whose value is `auto`: `param fillet_radius : Length = auto`, `let r : Length = auto`, `param s : Real = auto(free)`. There is no `auto` member kind — `auto fillet_radius : Length` is a **parse error**. `auto` is also illegal in operand position (`x + auto`), which raises `E_AUTO_NOT_AT_BINDING_SITE`. Use `auto(free)` when the constraints admit more than one solution: strict `auto` runs a uniqueness re-solve and goes `undef` if it cannot converge.
+- **Naming an enum after a stdlib type** (`Fit`, `Material`, `Appearance`, …) is allowed: your enum shadows the stdlib structure. Two exceptions, both fixed by renaming the enum: a generic enum (known defect #11977), and conforming to a stdlib trait that obliges that type, where `reify check` says "…shadows that name; rename the local enum". → the `enums` chunk, §"Naming an enum after a stdlib type (shadowing)".
 
 ### Probe-verified idioms — index (2026-07-24)
 
@@ -106,8 +107,9 @@ One line per idiom. Worked, compile-gated exemplars live in `examples/best_pract
   separate class (2π rad/cycle; no `cycle` unit). → `angle_crossings.ri`
 - **Why a part came out 1000x too big — what units geometry arguments take**: every
   length-semantic argument carries one (`box(20mm, 20mm, 10mm)`, never `box(20, 20, 10)`;
-  bare `0` is not exempt), while `scale` factors and counts stay bare. A direction is a
-  `dir(x, y, z)`: its components are bare, and a dimensioned one is rejected.
+  bare `0` is not exempt), while `scale` factors and counts stay bare (a unit on one is
+  rejected too, so the units gate runs both ways). A direction is a `dir(x, y, z)`: its
+  components are bare, and a dimensioned one is rejected.
   → `dimensioned_arguments.ri`
 - **Give a material its stiffness or density, set a speed or acceleration limit, write a
   `param` default — and why a plain number is not accepted there**: the slot takes a unit of

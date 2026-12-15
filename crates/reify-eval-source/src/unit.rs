@@ -2,6 +2,7 @@
 //! compiles on its own, kept beside the member table, which names each unit
 //! by its id; and how the table lowering compiles a member's units.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
@@ -16,6 +17,7 @@ use reify_ir::{CellDependency, CompiledExpr, CompiledFunction, DeterminacyPredic
 use crate::constructor_auto::ConstructorAuto;
 use crate::constructor_sites::ConstructorSites;
 use crate::definition_scope::DefinitionNames;
+use crate::determinacy_intrinsic;
 use crate::guard::{BracesGuards, Guard};
 use crate::instance_making;
 use crate::local_scope::LocalScope;
@@ -405,12 +407,14 @@ impl UnitScope<'_, '_> {
 /// The unit of the member `decl`'s own expression, compiled in `scope`: a
 /// param's default, expected to be of the param's `declared_type`; a let's
 /// value, expected to be of its type when one is written; a constraint's
-/// verdict, which has a unit only when it is a `Bool`; an objective's
-/// expression, of any type. `compiled` is a let's value already compiled for
-/// its type, which is not compiled again. A member written in the braces of
-/// the sub `braces_of` is read as one. `None` for a form with no expression
-/// of its own, for a default or value written `auto`, which is no
-/// expression, and for a constraint of another type.
+/// verdict, which has a unit only when it is a `Bool`, and which in a
+/// purpose's body compiles a determinacy intrinsic as the `forall` it
+/// abbreviates ([`determinacy_intrinsic`]); an objective's expression, of any
+/// type. `compiled` is a let's value already compiled for its type, which is
+/// not compiled again. A member written in the braces of the sub `braces_of`
+/// is read as one. `None` for a form with no expression of its own, for a
+/// default or value written `auto`, which is no expression, for a constraint
+/// of another type, and for an intrinsic whose argument is no subject.
 pub(crate) fn own_unit(
     decl: &MemberDecl,
     declared_type: Option<&Type>,
@@ -422,30 +426,44 @@ pub(crate) fn own_unit(
 ) -> Option<UnitId> {
     let (expr, expected_type, reader, type_problem) = match decl {
         MemberDecl::Param(param) => (
-            param.default.as_ref().filter(|default| !is_auto(default))?,
+            Cow::Borrowed(param.default.as_ref().filter(|default| !is_auto(default))?),
             declared_type,
             Reader::Member(param.name.clone()),
             None,
         ),
         MemberDecl::Let(binding) if !is_auto(&binding.value) => (
-            &binding.value,
+            Cow::Borrowed(&binding.value),
             declared_type,
             Reader::Member(binding.name.clone()),
             None,
         ),
         MemberDecl::Constraint(constraint) => (
-            &constraint.expr,
+            determinacy_intrinsic::constraint_expression(
+                &constraint.expr,
+                scope.local.names,
+                diagnostics,
+            )?,
             Some(&Type::Bool),
             Reader::Constraint,
             Some(constraint_type_problem),
         ),
-        MemberDecl::Minimize(objective) => (&objective.expr, None, Reader::Objective, None),
-        MemberDecl::Maximize(objective) => (&objective.expr, None, Reader::Objective, None),
+        MemberDecl::Minimize(objective) => (
+            Cow::Borrowed(&objective.expr),
+            None,
+            Reader::Objective,
+            None,
+        ),
+        MemberDecl::Maximize(objective) => (
+            Cow::Borrowed(&objective.expr),
+            None,
+            Reader::Objective,
+            None,
+        ),
         _ => return None,
     };
     let reader = reader.written_in(braces_of);
     let compiled =
-        compiled.unwrap_or_else(|| scope.local.compile(expr, expected_type, diagnostics));
+        compiled.unwrap_or_else(|| scope.local.compile(&expr, expected_type, diagnostics));
     if let Some(type_problem) = type_problem
         && let Err(problem) = type_problem(&compiled.expr.result_type, expr.span)
     {

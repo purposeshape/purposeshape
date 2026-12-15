@@ -309,7 +309,11 @@ mod tests {
     }
 
     fn tangent() -> CompiledExpr {
-        rel("tangent", vec![arg(Type::Axis), arg(Type::Axis)])
+        let radius = || arg(Type::length());
+        rel(
+            "tangent",
+            vec![arg(Type::Axis), arg(Type::Axis), radius(), radius()],
+        )
     }
 
     fn field(name: &str, ty: Type) -> (&str, Type, SourceSpan) {

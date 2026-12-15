@@ -108,6 +108,16 @@ mod tests {
     }
 
     #[test]
+    fn the_cg_limits_off_their_defaults_are_honored() {
+        let options = defaults_with(&[
+            ("max_iter", Value::Int(50)),
+            ("cg_tolerance", Value::Real(0.01)),
+        ]);
+        let warnings = check_honored_set(&options, &ELASTIC_STATIC_HONORED_SET).unwrap();
+        assert!(warnings.is_empty(), "{warnings:?}");
+    }
+
+    #[test]
     fn a_some_mesh_size_names_its_owner() {
         let mesh_size = Value::Option(Some(Box::new(scalar(2.0e-3, DimensionVector::LENGTH))));
         let options = defaults_with(&[("mesh_size", mesh_size)]);

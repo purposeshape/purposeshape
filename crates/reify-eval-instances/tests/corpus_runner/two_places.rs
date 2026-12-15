@@ -67,10 +67,11 @@ use reify_eval_source::{
 
 use crate::compile_step::entry_file;
 use crate::corpus_tree::{LoadedEntry, Problem};
+use crate::debug_mode::report_problems;
 use crate::declared_roots::{declared_roots, named_roots};
 use crate::evaluate_step::{demanded, path_rows};
 use crate::expectation::Form;
-use crate::ready::ready_entries;
+use crate::ready::{ReadyEntry, ready_entries};
 use crate::solving::{SOLVE_KIND, entry_candidates, load, solving_host_and_kinds};
 
 /// The sub of each holder that is the second place of its root.
@@ -247,6 +248,7 @@ fn two_places(entry: &LoadedEntry) -> Option<(Checked, Vec<Problem>)> {
         };
         list.push(path.to_string());
     }
+    problems.extend(report_problems(&entry.id, &host.take_reports()));
     Some((checked, problems))
 }
 
@@ -413,8 +415,8 @@ fn a_root_with_an_evaluated_cell_of_no_unit_is_not_held() {
 fn scenario_h6() {
     let (ready, mut problems) = ready_entries();
     let mut checked_entries = 0;
-    for entry in &ready {
-        let Some((checked, found)) = two_places(entry) else {
+    for (_, entry) in ready.iter().flat_map(ReadyEntry::run_entries) {
+        let Some((checked, found)) = two_places(&entry) else {
             continue;
         };
         checked_entries += 1;

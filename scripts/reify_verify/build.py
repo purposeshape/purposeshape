@@ -664,6 +664,8 @@ STATIC_GATES = (
     Script("scripts/tree-sitter-freshness.sh", ("ensure",)),
 )
 FRESHNESS_CHECK = Script("scripts/tree-sitter-freshness.sh", ("check",))
+DEP_INFO_CHECK = Script("scripts/harness_layout.py", ("check-dep-info",), launcher=Launcher.PYTHON)
+LEXER_MODULE = "scripts/rust_lexed_source.py"
 TEST_INFRA_CHECKS = (("tests/sync_comments_test.sh", "10m"),)
 LINT_INFRA_CHECKS = (
     ("scripts/test_pm_standardization.sh", "10m"),
@@ -838,10 +840,17 @@ def _selective_infra(inputs: PlanInputs) -> tuple[Step, ...]:
     )
 
 
+def _dep_info_check(inputs: PlanInputs) -> tuple[Step, ...]:
+    """The harness dep-info check, where the role's debug pass has just built every test target."""
+    if not inputs.role_policy.harness_dep_info_check:
+        return ()
+    return (_tool(Phase.POSTFLIGHT, DEP_INFO_CHECK, DEP_INFO_CHECK.path),)
+
+
 def _test_region(inputs: PlanInputs) -> tuple[Step, ...]:
     """The nextest passes and their semaphore region; PlanInputs holds one exactly when the plan has it."""
     region = inputs.test_region
-    return () if region is None else testregion.steps(region)
+    return () if region is None else testregion.steps(region, after_debug_pass=_dep_info_check(inputs))
 
 
 def _freshness_check(inputs: PlanInputs) -> tuple[Step, ...]:
@@ -864,7 +873,7 @@ EMITTERS = (
     Emitter("lint infra checks", tuple(path for path, _ in LINT_INFRA_CHECKS), _lint_infra_checks),
     Emitter("infra pool", (RUN_ALL.path,), _infra_pool),
     Emitter("selective infra", (), _selective_infra),
-    Emitter("test region", testregion.GATE_PATHS, _test_region),
+    Emitter("test region", (*testregion.GATE_PATHS, DEP_INFO_CHECK.path, LEXER_MODULE), _test_region),
     Emitter("freshness check", (FRESHNESS_CHECK.path,), _freshness_check),
 )
 

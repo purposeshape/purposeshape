@@ -1526,9 +1526,9 @@ assert "C5/no-main: full scope forced (RUN_RUST=1 RUN_GUI=1 RUN_OCCT_GATE=1)" \
 # to ALSO accept a nested harness-module file
 # (crates/<c>/tests/harness_<subsystem>/**, recursive) as an accepted trigger
 # shape alongside the top-level-standalone and harness-root vectors — NOT
-# because today's landed rule (a) sums nested-file lines into its measure (it
-# doesn't: harness_layout_violations() globs only the top-level *.rs and
-# `wc -l`s just the harness_*.rs root itself), but because it is the
+# because rule (a) sums nested-file lines into its measure (it did not when
+# this trigger landed: the bash cap then globbed only the top-level *.rs and
+# `wc -l`ed just the harness_*.rs root itself), but because it is the
 # forward-compatible trigger for task #5463 (in-progress, un-landed — tracked
 # to change rule (a) to sum the root plus its whole harness_<subsystem>/
 # subtree), and — even before #5463 lands — a cheap, redundant

@@ -1,0 +1,15 @@
+structure def Lid {
+    param clips : Int = auto
+    param wall : Length = auto
+    constraint clips >= 2
+    constraint clips <= 3
+    constraint wall == 2mm
+    constraint clips * wall <= 10mm
+}
+structure def LidUntied {
+    param clips : Int = auto
+    param wall : Length = auto
+    constraint clips >= 2
+    constraint clips <= 3
+    constraint wall == 2mm
+}

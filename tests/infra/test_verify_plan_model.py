@@ -937,7 +937,8 @@ class TestRunnerArm(unittest.TestCase):
 
 
 class TestRolePolicyInvariants(unittest.TestCase):
-    """A recording role runs --no-fail-fast, and may still run the gui-feature pass, which records nothing."""
+    """A recording role runs --no-fail-fast, and may still run the gui-feature pass, which records nothing.
+    A role checks harness dep-info only when its debug pass covers the whole workspace."""
 
     RECORDING_ROLE = policy.ROLE_TABLE[Role.OFFLINE]
 
@@ -948,6 +949,15 @@ class TestRolePolicyInvariants(unittest.TestCase):
             dataclasses.replace(self.RECORDING_ROLE, fail_fast=True)
         message = str(raised.exception)
         for part in ("RolePolicy", "--no-fail-fast", "records=True", "fail_fast=True"):
+            self.assertIn(part, message)
+
+    def test_the_dep_info_check_needs_a_whole_workspace_debug_pass(self):
+        task = policy.ROLE_TABLE[Role.TASK]
+        self.assertFalse(task.force_scope_all, "premise: task does not force --scope all")
+        with self.assertRaises(ValueError) as raised:
+            dataclasses.replace(task, harness_dep_info_check=True)
+        message = str(raised.exception)
+        for part in ("RolePolicy", "harness_dep_info_check=True", "force_scope_all=False"):
             self.assertIn(part, message)
 
     def test_a_recording_role_may_run_the_gui_feature_pass(self):

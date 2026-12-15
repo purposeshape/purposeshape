@@ -1,0 +1,37 @@
+tests = '''a constraint that is undetermined because of the candidate itself turns the candidate down.'''
+rule = '''F1, 2026-12-09, "Turned down (Recommended)": "An undetermined constraint turns the candidate down where the unknown can affect where the gap starts". Shown: "the count model, `n` = 3".'''
+provenance = '''solve catalogue (docs/prds/solve-on-the-core.corpus.md), `candidate-that-makes-the-gap-is-turned-down`, from addendum F1 (the count model; the reciprocal model); design draft, table row 4; rulings, "By building the reference" (shown: "3"). Turned into this file by the solve plan's leaf α (#11834).'''
+needs = ["counts", "gap-origins", "reference", "discrete-search"]
+answer_basis = '''RULED (`M`); FOLLOWS (`S`, the reciprocal, which was in the addendum's table and not in the option shown).'''
+note = '''Existing entry: same, `trial-infeasibility/index-past-end-on-trial-rejects-candidate` (`M`, same source, pinned 3). `S`: none. That entry runs today, so it is left untouched and this entry is its own file (the solve plan's leaf α, design decision 3).'''
+options_not_picked = '''F1 option B: `M.n` no value, "not unique" (1, 2 and 3 pass); `S.n` no value, not unique (2 and 3 pass) (addendum F1 table).'''
+candidates_line = { holds = "yes", text = '''yes. `M.n`: 1, 2, 3. `S.n`: 1, 2, 3. An integer division by zero evaluates to undefined (`crates/reify-expr/src/lib.rs::div_by_zero_is_undef`).''' }
+
+[[candidates.unknown]]
+path = "M.n"
+values = ["1", "2", "3"]
+
+[[candidates.unknown]]
+path = "S.n"
+values = ["1", "2", "3"]
+
+[[expect]]
+path = "M.n"
+decision = { word = "decided", value = "3" }
+
+[[expect]]
+path = "M.vents[2].area"
+value = "2 mm"
+
+[[expect]]
+path = "M/constraint[2]"
+verdict = "satisfied"
+
+[[expect]]
+path = "S.n"
+decision = { word = "decided", value = "3" }
+as_written = '''3 (decided): at 1 the constraint is violated (−6), at 2 undetermined (division by zero, caused by the candidate)'''
+
+[[expect]]
+path = "S/constraint[2]"
+verdict = "satisfied"

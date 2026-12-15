@@ -363,10 +363,10 @@ assert "rebuild-budget-safe: fresh bin + REIFY_AUDIT_NO_COLD_BUILD unset → exi
 # detector — strictly the pre-existing risk profile of the binary that is
 # already installed, and a far weaker risk than a project-wide inability to
 # mark work done. This also aligns the shell guard with reify-audit's OWN
-# house rule: p5_phantom_done.rs degrades a would-be-blocking High to an
-# "[advisory - ...]" exit 0 whenever its evidence is incomplete. Binary age is
-# strictly WEAKER evidence than a degraded git leg, so fail-closed here was an
-# inversion.
+# house rule: p5_phantom_done/pre_done.rs degrades a would-be-blocking High
+# to an "[advisory - ...]" exit 0 whenever its evidence is incomplete. Binary
+# age is strictly WEAKER evidence than a degraded git leg, so fail-closed here
+# was an inversion.
 # ==============================================================================
 echo ""
 echo "--- Check 16: guard warn-open fails OPEN for a present, executable, stale binary ---"

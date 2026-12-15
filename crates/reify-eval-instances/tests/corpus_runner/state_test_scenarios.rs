@@ -5,25 +5,28 @@
 use reify_eval_instances::{AnswerFailure, Host, HostAnswer, MemberKinds, Settings};
 use reify_ir::Value;
 
+use crate::debug_mode::assert_quiet;
 use crate::scenario_builders::{compiled, failed, in_entry, path};
 
 /// The answers at `paths` of the root `A` of `source`.
 fn answers(source: &str, paths: &[&str]) -> Vec<HostAnswer> {
     let definitions = compiled(source);
-    let mut host = Host::new();
+    let mut host = Host::debugging();
     let loaded = host.load(
         &definitions,
         &MemberKinds::built(),
         &[in_entry("A")],
         &Settings::default(),
     );
-    paths
+    let answers = paths
         .iter()
         .map(|at| {
             host.answer(&loaded, &path(at))
                 .unwrap_or_else(|error| panic!("`{at}` can be asked: {error}"))
         })
-        .collect()
+        .collect();
+    assert_quiet(&mut host);
+    answers
 }
 
 /// What `A.k` of `source` answers.

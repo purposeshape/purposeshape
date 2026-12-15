@@ -1,0 +1,29 @@
+tests = '''a constraint that reads the unknown and cannot be changed by it still counts, so it takes the unknown's value away.'''
+rule = '''Q1, 2026-12-08, "By source, per constraint (Recommended)". Shown with it: "`x == 20mm` beside `x - x >= 1mm`, no value, the report names `x - x >= 1mm`". F3, 2026-12-09: "the solve answers a value giving each unknown its own decision or its own reason".'''
+provenance = '''solve catalogue (docs/prds/solve-on-the-core.corpus.md), `constraint-violated-at-every-value-still-counts`, from sitting Q1 model C; design draft, table row 2; rulings, "By building the reference" (shown: "no value fits"); specification Part 5 point 3 (its nearest model: a constraint that counts and fails whatever the unknown is); turned into this file by the solve plan's leaf α (#11834).'''
+needs = ["counts", "measure", "reference", "solve-report", "real-search"]
+answer_basis = '''RULED (value, report). FOLLOWS (verdicts and summary, from F3, 2026-12-09).'''
+note = '''Existing entry: none.'''
+options_not_picked = '''no value under options 2 and 3 too (sitting Q1).'''
+candidates_line = { holds = "yes", text = '''yes. `Asm.x`: 10mm, 20mm. Both are turned down; that every real value is turned down is visible in the source (`x - x` is 0 mm).''' }
+
+[[candidates.unknown]]
+path = "Asm.x"
+values = ["10mm", "20mm"]
+
+[[expect]]
+path = "Asm.x"
+decision = { word = "no-value-fits", named = ["Asm/constraint[1]"] }
+as_written = '''value undefined (no value fits); the report names `x - x >= 1mm`'''
+
+[[expect]]
+path = "Asm/constraint[0]"
+verdict = "undetermined"
+
+[[expect]]
+path = "Asm/constraint[1]"
+verdict = "undetermined"
+
+[[expect]]
+path = "Asm/summary"
+summary = { violated = 0, undetermined = 2, failed = 0 }
