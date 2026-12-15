@@ -1369,6 +1369,16 @@ scripts/reify_verify/journalplan.py    tests/infra/test_verify_*.sh
 scripts/reify_verify/journalplan.py    tests/infra/test_verify_policy.sh
 scripts/reify_verify/confirm.py    tests/infra/test_verify_*.sh
 scripts/reify_verify/confirm.py    tests/infra/test_verify_policy.sh
+# Task 11975: the test-count attestation member. Its own .py, the stub-farm harness it drives and
+# the event reader it pins select its wrapper; its two package modules take the glob rows, as for
+# every package module above.
+tests/infra/test_verify_test_counts.py    tests/infra/test_verify_test_counts.sh
+tests/infra/executor_harness.py    tests/infra/test_verify_test_counts.sh
+scripts/verify_events_lib.py    tests/infra/test_verify_test_counts.sh
+scripts/reify_verify/attestation.py    tests/infra/test_verify_*.sh
+scripts/reify_verify/attestation.py    tests/infra/test_verify_policy.sh
+scripts/reify_verify/testcounts.py    tests/infra/test_verify_*.sh
+scripts/reify_verify/testcounts.py    tests/infra/test_verify_policy.sh
 # B5's semaphore half (test_verify_policy.py's TestSemaphoreExemption) pins the lib's role contract
 # and its explicit --admission-exempt override, so an edit to the lib selects the policy wrapper too.
 scripts/lib_test_semaphore.sh    tests/infra/test_verify_policy.sh
