@@ -2,7 +2,7 @@
 //! driving the REAL binaries over a tempdir mini-repo, and each is paired with
 //! a clean control that exits 0, so a gate that can only ever pass reds here.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 const FIXTURES: &str = "crates/reify-spec-conformance/fixtures";
@@ -12,6 +12,18 @@ const SPEC: &str = "# Spec\n\n<!-- sc-anchor: sc-f3d1cd -->\nComparisons yield B
 const TOMBSTONES: &str = "# retired\nsc-0dead0 2026-08-27 superseded by sc-f3d1cd\n";
 const GOOD: &str =
     "//@ anchors: sc-f3d1cd\n//@ tier: fast\n//@ driver: check\n//@ mode: accept\n\nlet x = 1\n";
+
+/// The path of this package's `[[bin]] name`, read from the run-time
+/// `CARGO_BIN_EXE_<name>`, never baked with a compile-time macro: a baked
+/// path relinks this test on every warm-lane seed (adoption-ratchet row
+/// `test-path-baked-at-compile-time`).
+fn bin_exe(name: &str) -> PathBuf {
+    let var = format!("CARGO_BIN_EXE_{name}");
+    std::env::var_os(&var)
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| panic!("{var} is unset or empty at run time"))
+}
 
 fn write(root: &Path, rel: &str, text: &str) {
     let p = root.join(rel);
@@ -34,7 +46,7 @@ fn mini_repo() -> tempfile::TempDir {
 }
 
 fn manifest_gen(root: &Path, mode: &str) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_spec-conformance-manifest-gen"))
+    Command::new(bin_exe("spec-conformance-manifest-gen"))
         .arg("--repo-root")
         .arg(root)
         .arg(mode)
@@ -154,7 +166,7 @@ fn a_tombstoned_anchor_reds_naming_the_id() {
 
 #[test]
 fn a_usage_error_exits_two() {
-    let o = Command::new(env!("CARGO_BIN_EXE_spec-conformance-manifest-gen"))
+    let o = Command::new(bin_exe("spec-conformance-manifest-gen"))
         .arg("--bogus")
         .output()
         .unwrap();
@@ -202,7 +214,7 @@ fn baseline_gen(root: &Path) -> Output {
 }
 
 fn baseline_gen_mode(root: &Path, mode: &str) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_divergence-baseline-gen"))
+    Command::new(bin_exe("divergence-baseline-gen"))
         .arg("--repo-root")
         .arg(root)
         .arg(mode)

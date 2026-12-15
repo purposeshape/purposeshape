@@ -2,8 +2,8 @@
 //! an owner task, swept by the liveness lane alone.
 //!
 //! A ledger is no swept extension, so the structural lane never runs on it.
-//! Its owner cites join [`check_with_stats`](super::check_with_stats)'s
-//! `cited` entries and go through [`super::liveness::resolve_liveness`]
+//! Its owner cites join the parent's `check_with_stats`'s
+//! `cited` entries and go through `liveness::resolve_liveness`
 //! unchanged, so a ledger row's owner is classified exactly like a source
 //! marker's cite (`orphaned` / `parked-on-anchor` / `unknown-id`), and a
 //! DB-absent run reports nothing for it (PTODO PRD §19).
