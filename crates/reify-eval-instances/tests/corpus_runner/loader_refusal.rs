@@ -909,6 +909,87 @@ fn a_part_s_ranks_are_refused_naming_what_is_wrong() {
     }
 }
 
+/// An entry needing `needs` whose one row is `row`, written with no path.
+fn entry_row(needs: &str, row: &str) -> String {
+    solve_entry(needs, "", &format!("\n[[expect]]\n{row}\n"))
+}
+
+#[test]
+fn a_compile_warning_row_names_the_leaf_that_raises_it() {
+    for (case, needs, row) in [
+        (
+            "a compile warning raised by `path-argument`",
+            r#""instance", "path-argument""#,
+            "compile_warning = \"naming the second w = 6mm\"\nraised_by = \"path-argument\"",
+        ),
+        (
+            "a compile warning with a declared code",
+            r#""instance", "path-argument""#,
+            "compile_warning = \"naming the second w = 6mm\"\nraised_by = \"path-argument\"\n\
+             code = \"ObjectiveInert\"",
+        ),
+        (
+            "no error and no warning, about `decided-below`'s warning",
+            r#""instance", "decided-below""#,
+            "compile = \"no-warning\"\nraised_by = \"decided-below\"",
+        ),
+    ] {
+        if let Err(error) = EntryRecord::from_toml(&entry_row(needs, row)) {
+            panic!("{case} must load: {error}");
+        }
+    }
+
+    for (case, needs, row, named) in [
+        (
+            "a compile warning with no `raised_by`",
+            r#""instance", "path-argument""#,
+            "compile_warning = \"naming the second w = 6mm\"",
+            &["`raised_by`"][..],
+        ),
+        (
+            "a compile warning raised by a word whose leaf raises none",
+            r#""instance", "claim""#,
+            "compile_warning = \"naming the second w = 6mm\"\nraised_by = \"claim\"",
+            &["`claim`", "`path-argument`", "`decided-below`"],
+        ),
+        (
+            "a compile warning whose entry does not need its `raised_by` word",
+            r#""instance", "claim""#,
+            "compile_warning = \"naming the second w = 6mm\"\nraised_by = \"path-argument\"",
+            &["`path-argument`"],
+        ),
+        (
+            "`code` beside a verdict",
+            r#""instance", "constraint""#,
+            "path = \"Asm/constraint[0]\"\nverdict = \"satisfied\"\ncode = \"ObjectiveInert\"",
+            &["`code`", "`compile_warning`"],
+        ),
+    ] {
+        refused_naming(case, &entry_row(needs, row), named);
+    }
+
+    let beside_a_verdict = solve_entry(
+        r#""instance", "constraint", "path-argument""#,
+        "",
+        &single_row("verdict = \"satisfied\"\nraised_by = \"path-argument\""),
+    );
+    refused_naming(
+        "`raised_by` beside a verdict",
+        &beside_a_verdict,
+        &["`raised_by`", "`compile_warning`"],
+    );
+}
+
+#[test]
+fn a_not_parsed_row_takes_no_path_and_needs_no_word() {
+    let row = "not_parsed = \"does not parse: the second output refuses it (NotParsed)\"";
+    if let Err(error) = EntryRecord::from_toml(&entry_row(r#""instance""#, row)) {
+        panic!("a `not_parsed` row with no path must load: {error}");
+    }
+    let with_path = entry_row(r#""instance""#, &format!("path = \"Asm\"\n{row}"));
+    refused_naming("a `not_parsed` row with a path", &with_path, &["`not_parsed`", "path"]);
+}
+
 #[test]
 fn a_bare_not_built_yet_loads_with_no_word_of_the_solve_plan() {
     let text = solve_entry(

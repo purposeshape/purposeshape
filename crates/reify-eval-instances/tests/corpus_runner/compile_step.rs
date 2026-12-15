@@ -283,6 +283,87 @@ fn scenario_c5() {
     );
 }
 
+const EXPECTS_NOT_PARSED: &str = r#"tests = "seeded"
+rule = "seeded"
+provenance = "scenario C5"
+needs = ["instance"]
+answer_basis = "seeded"
+
+[[expect]]
+not_parsed = "does not parse: the second output refuses it (NotParsed)"
+"#;
+
+const EXPECTS_WARNING: &str = r#"tests = "seeded"
+rule = "seeded"
+provenance = "scenario C5"
+needs = ["instance", "path-argument"]
+answer_basis = "seeded"
+
+[[expect]]
+compile_warning = "naming the second w = 6mm"
+raised_by = "path-argument"
+"#;
+
+const EXPECTS_NO_WARNING: &str = r#"tests = "seeded"
+rule = "seeded"
+provenance = "scenario C5"
+needs = ["instance", "decided-below"]
+answer_basis = "seeded"
+
+[[expect]]
+compile = "no-warning"
+raised_by = "decided-below"
+"#;
+
+/// The compile step meets a `not_parsed` row exactly when the second output
+/// refuses the source as not parsed, and reports a warning row, or a row
+/// pinning that no warning is raised, as not compared yet by the leaf that
+/// raises the warning (docs/prds/solve-on-the-core.md section 12.1 rule 9:
+/// a mismatch, never a skip).
+#[test]
+fn scenario_c5_not_parsed_and_warning_rows() {
+    let unparsed = seeded(
+        "seeded-not-parsed-expected-and-refused",
+        EXPECTS_NOT_PARSED,
+        UNPARSED_SOURCE,
+    );
+    let problems: Vec<String> = compile_problems(&unparsed)
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    assert!(
+        problems.is_empty(),
+        "a source refused as not parsed meets a `not_parsed` row: {problems:#?}"
+    );
+
+    let accepted = seeded(
+        "seeded-not-parsed-expected-source-accepted",
+        EXPECTS_NOT_PARSED,
+        ACCEPTED_SOURCE,
+    );
+    let problem = sole_problem(&accepted);
+    assert!(
+        problem.contains(&accepted.id.to_string()) && problem.contains("accepted"),
+        "a `not_parsed` row over an accepted source names the entry and says it was accepted: \
+         {problem}"
+    );
+
+    for (name, expectations, leaf) in [
+        ("seeded-warning-expected", EXPECTS_WARNING, "#12085"),
+        ("seeded-no-warning-expected", EXPECTS_NO_WARNING, "#12089"),
+    ] {
+        let entry = seeded(name, expectations, ACCEPTED_SOURCE);
+        let problem = sole_problem(&entry);
+        assert!(
+            problem.contains(&entry.id.to_string())
+                && problem.contains(leaf)
+                && problem.contains("has not written its comparison"),
+            "a warning row names the leaf that raises the warning, which has not compared it \
+             yet: {problem}"
+        );
+    }
+}
+
 #[test]
 fn every_ready_entry_compiles_as_it_expects() {
     let (ready, mut problems) = ready_entries();
