@@ -182,7 +182,7 @@ struct TranscribedDiagnostic {
 /// lines 34-62) is regular, and this reader is deliberately strict about it so
 /// that a reflow of the block's INDENTATION is *visible* rather than silently
 /// absorbed (intra-line column padding is a different matter — see
-/// [`collapse_whitespace`]):
+/// [`TRANSCRIBED`]):
 ///
 /// - the block opens at the line whose comment body starts with
 ///   [`CANONICAL_COPY_MARKER`];
