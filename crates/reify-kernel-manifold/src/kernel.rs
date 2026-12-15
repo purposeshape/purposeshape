@@ -109,10 +109,10 @@ pub struct ManifoldKernel {
     /// # No invalidation needed
     ///
     /// Unlike OCCT (which invalidates on `with_warm_state` when its shape table
-    /// is swapped), `ManifoldKernel` has no warm-state/reset path and mints
-    /// handle ids monotonically over an **append-only** `shapes` store.  A
-    /// given parent handle's mesh is immutable for the kernel's lifetime, so
-    /// its coalesced faces never change — caching once is always correct.
+    /// is swapped), `ManifoldKernel` has no warm-state swap, and it mints
+    /// handle ids monotonically and never reuses one. `reset` clears `shapes`
+    /// and this cache together, so a resident parent handle's mesh is
+    /// immutable and its coalesced faces never change — caching once is always correct.
     extracted_faces: HashMap<u64, Vec<GeometryHandleId>>,
     /// Per-parent-handle memoization cache for `extract_edges` results.
     ///
@@ -131,10 +131,10 @@ pub struct ManifoldKernel {
     /// # No invalidation needed
     ///
     /// Unlike OCCT (which invalidates on `with_warm_state` when its shape table
-    /// is swapped), `ManifoldKernel` has no warm-state/reset path and mints
-    /// handle ids monotonically over an **append-only** `shapes` store.  A
-    /// given parent handle's mesh is immutable for the kernel's lifetime, so
-    /// its canonical edges never change — caching once is always correct.
+    /// is swapped), `ManifoldKernel` has no warm-state swap, and it mints
+    /// handle ids monotonically and never reuses one. `reset` clears `shapes`
+    /// and this cache together, so a resident parent handle's mesh is
+    /// immutable and its canonical edges never change — caching once is always correct.
     extracted_edges: HashMap<u64, Vec<GeometryHandleId>>,
 }
 
@@ -427,6 +427,24 @@ impl GeometryKernel for ManifoldKernel {
             // and every other op is rejected.
             other => Err(unsupported_op(other, KernelId::Manifold)),
         }
+    }
+
+    /// Free every stored Manifold and clear every table derived from them,
+    /// keeping `next_id` so an id is never reused.
+    fn reset(&mut self) {
+        // Exhaustive (no `..`): a new field is a compile error here until it
+        // is classified as cleared or kept.
+        let Self {
+            shapes,
+            sub_shapes,
+            next_id: _,
+            extracted_faces,
+            extracted_edges,
+        } = self;
+        shapes.clear();
+        sub_shapes.clear();
+        extracted_faces.clear();
+        extracted_edges.clear();
     }
 
     fn query(&self, query: &GeometryQuery) -> Result<Value, QueryError> {
@@ -888,8 +906,8 @@ impl reify_ir::TopologyExtraction for ManifoldKernel {
     /// ids produced at selector-eval time.
     ///
     /// No cache invalidation is needed: `ManifoldKernel` has no warm-state
-    /// swap and mints ids monotonically over an append-only `shapes` store, so
-    /// a parent handle's coalesced faces never change.
+    /// swap, never reuses an id, and `reset` clears `shapes` and this cache
+    /// together, so a resident parent handle's coalesced faces never change.
     ///
     /// An empty or degenerate mesh yields `Ok(empty vec)`.
     fn extract_faces(
@@ -949,8 +967,8 @@ impl reify_ir::TopologyExtraction for ManifoldKernel {
     /// selector-eval time.
     ///
     /// No cache invalidation is needed: `ManifoldKernel` has no warm-state
-    /// swap and mints ids monotonically over an append-only `shapes` store, so
-    /// a parent handle's canonical edges never change.
+    /// swap, never reuses an id, and `reset` clears `shapes` and this cache
+    /// together, so a resident parent handle's canonical edges never change.
     ///
     /// An empty or degenerate mesh yields `Ok(empty vec)`.
     fn extract_edges(
@@ -2935,8 +2953,8 @@ mod tests {
     /// - `Rebuild` — recomputed from the swapped-in state.
     ///
     /// `ManifoldKernel` has no warm-state/restore path (see the
-    /// `extracted_faces` field doc at kernel.rs:111-117), so every one of its
-    /// fields classifies as `Persist` below and `Clear`/`Rebuild` are unused
+    /// `extracted_faces` field doc), so every one of its fields classifies as
+    /// `Persist` below and `Clear`/`Rebuild` are unused
     /// by manifold; they exist for shared vocabulary with the occt/gmsh
     /// state-inventory leaves (`docs/prds/kernel-seam-contracts.md` §12,
     /// leaves κ and μ3).
@@ -2980,10 +2998,10 @@ mod tests {
     ///
     /// # Classification (all five fields → `Persist`)
     ///
-    /// `ManifoldKernel` is append-only and has no warm-state/restore path
-    /// (see the `extracted_faces` field doc at kernel.rs:111-117: "No
-    /// invalidation needed" — a given parent handle's mesh is immutable for
-    /// the kernel's lifetime). Handle-id stability requires `shapes`,
+    /// `Persist` is about a warm restore, which `ManifoldKernel` does not have
+    /// (see the `extracted_faces` field doc: "No invalidation needed"). A
+    /// whole-file reload is a different path: `reset` clears every table but
+    /// `next_id`. Across a warm restore, handle-id stability requires `shapes`,
     /// `sub_shapes`, `extracted_faces`, and `extracted_edges` to survive
     /// verbatim (rebuilding either `extracted_*` cache would mint fresh
     /// child ids and break `resolve_unique_by_attribute`), and `next_id`
@@ -3012,9 +3030,9 @@ mod tests {
     ///     `{"shapes", "sub_shapes", "next_id", "extracted_faces",
     ///     "extracted_edges"}`, array length 5, no duplicates;
     /// (b) every field's disposition is `StateDisposition::Persist` —
-    ///     `ManifoldKernel` is append-only with no invalidation path (see the
-    ///     `extracted_faces` field doc at kernel.rs:111-117), so nothing is
-    ///     ever cleared or rebuilt;
+    ///     `ManifoldKernel` has no warm restore (see the `extracted_faces`
+    ///     field doc), so nothing is cleared or rebuilt across one (`reset`,
+    ///     a whole-file reload, is a different path);
     /// (c) the full persist/clear/rebuild taxonomy vocabulary is
     ///     constructible (`Clear`/`Rebuild` are unused by manifold today but
     ///     exist for parity with the occt/gmsh state-inventory leaves).
@@ -3041,8 +3059,8 @@ mod tests {
             assert_eq!(
                 *disposition,
                 StateDisposition::Persist,
-                "field `{name}` must be classified Persist: ManifoldKernel is append-only \
-                 with no invalidation path (kernel.rs:111-117)"
+                "field `{name}` must be classified Persist: ManifoldKernel has no warm \
+                 restore to clear or rebuild against"
             );
         }
 

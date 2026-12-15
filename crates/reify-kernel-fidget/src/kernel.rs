@@ -486,6 +486,14 @@ impl GeometryKernel for FidgetKernel {
 
     /// A dangling primary handle is `InvalidHandle` (PRD L6); every query on a
     /// live Sdf handle is unsupported, since queries need meshing first.
+    /// Drop every SDF tree, keeping `next_id` so an id is never reused.
+    fn reset(&mut self) {
+        // Exhaustive (no `..`): a new field is a compile error here until it
+        // is classified as cleared or kept.
+        let Self { trees, next_id: _ } = self;
+        trees.clear();
+    }
+
     fn query(&self, query: &GeometryQuery) -> Result<Value, QueryError> {
         let handle = query.primary_handle();
         if !self.trees.contains_key(&handle) {
