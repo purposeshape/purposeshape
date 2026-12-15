@@ -1,25 +1,50 @@
 //! Ring-1 language-spec conformance suite for `docs/reify-language-spec.md`
 //! (PRD `docs/prds/v0_6/spec-conformance-suite.md`, D1/D2).
 //!
-//! Integration-test-only crate. At leaf β it carries the fixture tree
-//! (`fixtures/<section>/…`) and its placement test, and deliberately exports NO
-//! public API — the directive/annotation harness (`//@ key: value`,
-//! `//~ ERROR E_*`) and the generated `manifest.json` arrive with leaf γ
-//! (#6761), together with the code that consumes them.
+//! The harness reads the fixture corpus (`fixtures/<section>/<name>.ri`),
+//! resolves each fixture's `//@` directives and `//~` annotations, runs it
+//! through whatever driver this tree registers, and judges the observation
+//! against the divergence baseline (`divergence-baseline.txt`). The generated
+//! `manifest.json` indexes the corpus; `results.json` (under the cargo target
+//! directory, never committed) carries one verdict per (fixture, anchor).
 //!
 //! **The fixture tree's charter is `fixtures/README.md`** — what may live there,
-//! why must-reject fixtures are chartered residents, and the sentinel that
-//! keeps its corpus-guard exclusion arm non-vacuous. This header carries only
-//! the two obligations that must travel with the *code*.
+//! why must-reject fixtures are chartered residents, the fixture format in
+//! short, and the sentinel that keeps its corpus-guard exclusion arm
+//! non-vacuous. This header carries the module map and the two obligations that
+//! must travel with the *code*.
 //!
 //! Not to be confused with two false friends already in the tree:
 //!   * `reify-compiler/src/conformance/` — struct-ctor / GD&T field conformance.
 //!   * `reify-kernel-conformance` — the kernel-pair producer×consumer matrix.
 //!
+//! # Modules
+//!
+//! Layered downward: outside its unit tests, no module imports one listed
+//! after it.
+//!
+//! * [`error`] — the harness error vocabulary.
+//! * [`syntax`] — the fixture line grammar (`//@` directives, `//~`
+//!   annotations and their placement).
+//! * [`anchors`] — live and tombstoned spec anchors.
+//! * [`fixture`] — typed fixtures; the ONE home of the directive vocabulary.
+//! * [`layout`] — where the suite's files live, and the corpus walk.
+//! * [`observe`] — the driver seam and the drivers this tree registers.
+//! * [`verdict`] — the judge and mismatch fingerprints.
+//! * [`baseline`] — the divergence-baseline row grammar and marker.
+//! * [`run`] / [`results`] — the runner and `results.json`.
+//! * [`manifest`] — derive, write and drift-check `manifest.json`.
+//! * [`seeding`] — lane (d)'s seed set, from the baseline's git history.
+//! * [`gate`] — lanes (a), (b), (d) and structural over one corpus run.
+//!
+//! Two bins are thin over the library, so generation and checking share one
+//! derivation: `spec-conformance-manifest-gen` and `divergence-baseline-gen`.
+//!
 //! # Obligation 1: the OCCT crate set is a hand-synced pair
 //!
-//! At β this crate has empty `[dependencies]` and no `[dev-dependencies]`, so
-//! `cargo tree -p reify-spec-conformance -e normal,dev` reaches no
+//! The crate's dependencies are `reify-core`, `reify-git-env`, `serde`,
+//! `serde_json` and `workspace-feature-union` (dev: `tempfile`), so
+//! `cargo tree -p reify-spec-conformance -e normal,dev` still reaches no
 //! `reify-kernel-occt` and the crate is NOT occt-touching. The moment it takes a
 //! dependency on `reify-cli`, `reify-eval`, `reify-config`, or
 //! `reify-test-support`-via-eval, it becomes occt-touching and BOTH
@@ -29,20 +54,18 @@
 //! set EQUALS the cargo-metadata-derived set in BOTH directions, so updating
 //! one file only is a merge-gate failure.
 //!
-//! # Obligation 2: `fixtures/_*/` is not a spec section — γ must skip it
+//! # Obligation 2: `fixtures/_*/` is not a spec section — the walk skips it
 //!
 //! A leading underscore on a directory directly under `fixtures/` marks it as
 //! **not a spec section**. Today there is exactly one, `fixtures/_placement-probe/`,
 //! whose resident is deliberately unparseable and carries no directive
 //! annotations.
 //!
-//! This is an obligation on leaf γ (#6761): the manifest generator and the
-//! directive/annotation harness walk `fixtures/**/*.ri`, so they MUST skip any
-//! `fixtures/_*/` directory rather than ingest its contents. Ingesting that file
-//! would red on a directive-less, unparseable fixture, or force an ad-hoc
-//! special case discovered at implementation time. The rule is a naming
-//! convention, not a marker file, precisely so it costs a future wave nothing to
-//! add another non-section resident.
+//! The corpus walk in [`layout`] implements this: [`layout::is_non_section_dir`]
+//! is the rule's one home, and the manifest generator and the directive harness
+//! both read the corpus through that walk, so neither ingests a `fixtures/_*/`
+//! resident. The rule is a naming convention, not a marker file, precisely so it
+//! costs a future wave nothing to add another non-section resident.
 
 pub mod anchors;
 pub mod baseline;

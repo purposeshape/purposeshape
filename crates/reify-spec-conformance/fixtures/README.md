@@ -13,9 +13,11 @@ One directory per spec section — **never a flat pile at the tree root**.
 at least one `*.ri` somewhere beneath. Non-`.ri` files at the root (this README)
 are fine.
 
-Section-directory naming (`s09_2` vs `section-09-02` vs `09.2`), and with it the
-per-section depth, is **not** decided here — it belongs to leaf γ (#6761), whose
-manifest generator must parse it, and leaf η (#6765), the first real §9.2 wave.
+A section directory is named by its **spec section number**, exactly as the
+spec numbers it (`^[0-9]+(\.[0-9]+)*$`, e.g. `9.2` for §9.2), and the corpus is
+exactly one level deep: `fixtures/9.2/comparison_with_undef_is_bool.ri`. The
+harness reports any other directory name, a nested `.ri`, or a loose root `.ri`
+as a layout error. The rule's one home is `../src/layout.rs`.
 
 Cite a fixture by **full repo-relative path** everywhere — probe sets,
 capability manifests, PRD prose, task `metadata.files`. Bare `fixtures/<name>.ri`
@@ -68,8 +70,26 @@ the #6759 commit history.
 parse guard's `MUST_ERROR_RI_FIXTURES`, so a change that makes it parse cleanly
 reds `cargo test -p reify-syntax` until the entry is removed.
 
-## Not yet present at β
+## Fixture format
 
-The directive/annotation format (`//@ key: value`, `//~ ERROR E_*`) and the
-generated `manifest.json` arrive with leaf γ (#6761), together with the harness
-that consumes them. At β this tree carries fixtures and this charter only.
+The vocabulary's one home is `../src/fixture.rs` (`KEYS`); the line grammar is
+`../src/syntax.rs`. In short:
+
+- **Directive block.** The leading run of blank and `//` comment lines is the
+  header. Each `//@ key: value` line in it is a directive. `anchors`, `tier`,
+  `driver` and `mode` are required. An unknown key, a repeated non-repeatable
+  key, an unknown or tombstoned anchor, or an unknown mnemonic is a hard error.
+  A `//@` line after the first source line is misplaced.
+- **Annotations**, in two placements. A trailing `<code> //~ ERROR E_X` binds
+  to its own line. A standalone `//~ WARN W_X` line binds to the nearest
+  preceding source line. `ERROR` takes an `E_` mnemonic and `WARN` a `W_` one.
+  Mnemonics resolve through `DiagnosticCode::from_mnemonic`, so fixtures match
+  typed codes, never message text.
+- **Verdicts.** Each (fixture, anchor) pair gets one of PASS, FAIL, UNPROVABLE
+  (no runner for the fixture's tier and driver, with the reason), BASELINED (a
+  FAIL whose fingerprint is a row of `../divergence-baseline.txt`) or WAIVED
+  (`deferred: #NNNN <reason>`).
+
+`../manifest.json` is **generated, never hand-written**:
+`cargo run -p reify-spec-conformance --bin spec-conformance-manifest-gen -- --write`.
+`../tests/real_corpus.rs` reds when it drifts from this tree.
