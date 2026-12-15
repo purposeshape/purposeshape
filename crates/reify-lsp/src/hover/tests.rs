@@ -738,10 +738,9 @@ fn hover_on_concentric_relation_shows_delta_dof_contract() {
 }
 
 /// The arity-3 metric DRIVE relation `distance(p1, p2, 5mm)` is a relation
-/// (it removes 1 DOF), even though `distance` is an arity-gated shared verb
-/// excluded from `RELATION_FN_NAMES`. Hover must surface its ΔDOF contract —
-/// the gate is widened with `is_relation_shared_verb` so the DRIVE form is
-/// reachable, and the Point operands render as bare `Point`.
+/// (it removes 1 DOF): `distance` is a Relation row, and the hover gate admits
+/// its arity-3 DRIVE form. Hover must surface its ΔDOF contract, with the
+/// Point operands rendered as bare `Point`.
 #[test]
 fn hover_on_distance_drive_relation_shows_delta_dof_contract() {
     let source = "structure S {\n    param p1: Point3<Length>\n    param p2: Point3<Length>\n    let r = distance(p1, p2, 5mm)\n}";
@@ -756,8 +755,8 @@ fn hover_on_distance_drive_relation_shows_delta_dof_contract() {
 }
 
 /// The arity-2 `distance(p1, p2)` DERIVE form is a geometry query, NOT a
-/// relation: the widened hover gate still must not surface a relation
-/// contract for it. `relation_contract` returns `None` for the arity-2 form,
+/// relation: the hover gate admits the name `distance`, yet must not surface
+/// a relation contract for it. `relation_contract` returns `None` for the arity-2 form,
 /// so the branch falls through (to the query/keyword path) rather than
 /// rendering `-> Relation removes …`.
 #[test]

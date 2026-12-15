@@ -44,7 +44,7 @@ ROWS = (
             construct=re.compile(r"args\.len\(\)\s*==\s*3(?![0-9])"),
             view=rcr.View.CODE,
             paths=("crates/reify-compiler/src/relation_signatures.rs",),
-            baseline=10, target=0, lowered_by="λ #8741"),
+            baseline=0, target=0, lowered_by="λ #8741"),
     # D11/D12 R4: inline guarded-group value-cell unions outside the types.rs homes.
     rcr.Row(row_id="R4",
             construct=re.compile(
@@ -54,8 +54,8 @@ ROWS = (
                 r"\s*\)"),
             view=rcr.View.CODE,
             paths=("crates/*/src/**/*.rs",),
-            baseline=7, target=2,
-            lowered_by="S4 μ #8870 (reify-eval), S27 ζ #8771 (reify-lsp)"),
+            baseline=4, target=2,
+            lowered_by="S4 μ #8870 (reify-eval)"),
     # D12 R5: hand-rolled ExprKind / MemberDecl child matches outside reify-ast.
     rcr.Row(row_id="R5",
             construct=re.compile(

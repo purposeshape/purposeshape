@@ -2392,15 +2392,10 @@ structure Rig {
         // drops every descendant whose structure fails
         // `satisfies_trait_bound(.., "Costed", registry)`, so an under-populated
         // registry silently yields an empty sum and a vacuous pass. Built the same
-        // way `eval()` builds `sq_trait_registry` — prelude traits first so module
-        // traits shadow them.
+        // way `eval()` builds `sq_trait_registry`: from the module's environment,
+        // where module traits shadow prelude ones.
         let prelude = reify_compiler::stdlib_loader::load_stdlib();
-        let registry = crate::structural_query::build_trait_registry(
-            prelude
-                .iter()
-                .flat_map(|m| m.trait_defs.iter())
-                .chain(compiled.trait_defs.iter()),
-        );
+        let registry = crate::trait_registry(&DefEnv::of_module(&compiled, prelude)).into_by_name();
 
         // `bolts` is a plain (non-collection) sub, so its `count_cell` is `None`
         // and `enumerate_descendants` needs no populated counts.
@@ -2496,12 +2491,7 @@ structure Rig {
         // Required for the same reason as in the sibling test: an under-populated
         // registry makes `apply_cost_aggregation` drop every descendant.
         let prelude = reify_compiler::stdlib_loader::load_stdlib();
-        let registry = crate::structural_query::build_trait_registry(
-            prelude
-                .iter()
-                .flat_map(|m| m.trait_defs.iter())
-                .chain(compiled.trait_defs.iter()),
-        );
+        let registry = crate::trait_registry(&DefEnv::of_module(&compiled, prelude)).into_by_name();
 
         // Unlike the plain-sub fixture, the count MUST be populated: the
         // collection arm reads the sub's synthetic `__count_bolts` cell out of

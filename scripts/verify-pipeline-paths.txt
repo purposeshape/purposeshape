@@ -180,6 +180,15 @@ tests/infra/adoption-ratchet.manifest
 #   need no entry here: the glob already routes them to the full gate.
 tests/infra/compiler-namespace-ratchet-baseline.txt
 #
+# tests/infra/type-walker-ratchet-baseline.txt: the exact count (task #8638,
+#   PRD compiler-module-namespace §4 C7) read only by
+#   tests/infra/test_type_walker_adoption_ratchet.py. A .txt falls outside the
+#   tests/infra/*.{sh,py} glob, so without this entry a baseline-only diff could
+#   take the merge-worker config fast-path; the baseline is exact, so such a
+#   diff would red main. The member needs no entry here: the glob already
+#   routes it to the full gate.
+tests/infra/type-walker-ratchet-baseline.txt
+#
 # scripts/check-nan-safe-ordering.sh / scripts/check-compute-trampoline-
 #   registration.sh (task 6243): the two INV-FEA lint gates, hand-registered
 #   here before any emitted-gate derivation existed (measured via

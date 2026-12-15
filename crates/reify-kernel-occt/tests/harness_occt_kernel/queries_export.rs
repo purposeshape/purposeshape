@@ -8,6 +8,7 @@ use reify_ir::{
     GeometryOp, GeometryQuery, KernelFault, QueryError, Value,
 };
 use reify_kernel_occt::OcctKernel;
+use reify_test_support::stl_bytes::binary_stl_enclosed_volume;
 
 // --- Query tests ---
 
@@ -329,6 +330,113 @@ fn new_ops_export_stl() {
             "axis {} extent should be ≈10000.0 mm, got {extent}",
             axis
         );
+    }
+}
+
+/// An STL export honours the documented 0.1 mm chord deviation.
+///
+/// On a 300 mm-radius cylinder the angular deflection no longer dominates, so
+/// the linear deflection sets the facet count. An inscribed polygon with chord
+/// sagitta s loses about 4s/(3r) of its volume: 4.4e-4 at s = 0.1 mm, bounded
+/// here at 1e-3. Measured: 2.2e-4 at a 0.1 mm deflection, 2.17e-3 at 1 mm and
+/// 9.7e-3 at 100 mm, so the bound pins the deflection's order of magnitude
+/// without restating the constant. The kernel is fresh so no finer mesh is
+/// reused.
+#[test]
+fn stl_export_honours_the_documented_0_1mm_chord_deviation() {
+    const RADIUS_MM: f64 = 300.0;
+    const HEIGHT_MM: f64 = 100.0;
+    let mut kernel = OcctKernel::new();
+    let cylinder = kernel
+        .execute(&GeometryOp::Cylinder {
+            radius: Value::Real(RADIUS_MM * 1e-3),
+            height: Value::Real(HEIGHT_MM * 1e-3),
+        })
+        .expect("Cylinder should build")
+        .id;
+
+    let mut buf = Vec::new();
+    kernel
+        .export(cylinder, ExportFormat::Stl, &mut buf)
+        .expect("STL export of a cylinder should succeed");
+
+    let analytic = std::f64::consts::PI * RADIUS_MM * RADIUS_MM * HEIGHT_MM;
+    let enclosed = binary_stl_enclosed_volume(&buf);
+    let deficit = (enclosed - analytic).abs() / analytic;
+    assert!(
+        deficit <= 1e-3,
+        "the STL must enclose the cylinder's {analytic} mm³ within the 0.1 mm \
+         chord deviation's 1e-3, got {enclosed} mm³ (relative error {deficit})"
+    );
+}
+
+/// The phrase a mesh export's refusal of a triangle-free tessellation carries.
+const ZERO_TRIANGLES_REFUSAL: &str = "zero triangles";
+
+/// A mesh export (STL, 3MF) of a shape that tessellates to no triangles is
+/// refused as a `ContractViolation` naming zero triangles and the format, and
+/// writes nothing, through both export entry points.
+///
+/// A line segment has topology, so the empty-shape guard passes it, but no
+/// face, so its tessellation carries no triangle. On `Ok`, the panic REPORTS
+/// the phantom artifact's size, so the unguarded behaviour is measured rather
+/// than asserted from memory. `new_ops_export_stl` and `new_ops_export_3mf`
+/// are the non-empty controls.
+#[test]
+fn mesh_exports_of_a_triangle_free_shape_are_refused_and_write_nothing() {
+    let mut kernel = OcctKernel::new();
+    let wire = kernel
+        .execute(&GeometryOp::LineSegment {
+            x1: 0.0,
+            y1: 0.0,
+            z1: 0.0,
+            x2: 0.0,
+            y2: 0.0,
+            z2: 0.05,
+        })
+        .expect("LineSegment should build")
+        .id;
+
+    for format in [ExportFormat::Stl, ExportFormat::ThreeMF] {
+        let mut buf = Vec::new();
+        let result = kernel.export(wire, format, &mut buf);
+        assert_refused_for_zero_triangles(result, &buf, format, "export");
+
+        let mut buf = Vec::new();
+        let result = kernel.export_with_options(wire, format, &ExportOptions::default(), &mut buf);
+        assert_refused_for_zero_triangles(result, &buf, format, "export_with_options");
+    }
+}
+
+#[track_caller]
+fn assert_refused_for_zero_triangles<T>(
+    result: Result<T, ExportError>,
+    buf: &[u8],
+    format: ExportFormat,
+    entry_point: &str,
+) {
+    let what = format!("{entry_point} as {format:?}");
+    match result {
+        Err(ExportError::Kernel(KernelFault::ContractViolation { detail })) => {
+            assert!(
+                detail.contains(ZERO_TRIANGLES_REFUSAL),
+                "{what}: expected a detail containing {ZERO_TRIANGLES_REFUSAL:?}, got: {detail}"
+            );
+            assert!(
+                detail.contains(&format!("{format:?}")),
+                "{what}: expected a detail naming the format, got: {detail}"
+            );
+            assert!(
+                buf.is_empty(),
+                "{what}: a refused export must write no bytes, but {} were written",
+                buf.len()
+            );
+        }
+        Ok(_) => panic!(
+            "{what}: expected Kernel(ContractViolation), got Ok — {} bytes written",
+            buf.len()
+        ),
+        Err(other) => panic!("{what}: expected Kernel(ContractViolation), got {other:?}"),
     }
 }
 

@@ -69,6 +69,12 @@ tests/infra/test_kinematics_typed_dispatch_ratchet.py    tests/infra/test_kinema
 tests/infra/compiler-namespace-ratchet-baseline.txt    tests/infra/test_compiler_namespace_ratchet.sh
 tests/infra/source_count_ratchet.py    tests/infra/test_compiler_namespace_ratchet.sh
 tests/infra/test_compiler_namespace_ratchet.py    tests/infra/test_compiler_namespace_ratchet.sh
+# Task 8638: the type-walker adoption ratchet's baseline, suite, shared engine and
+# shared fixture select its wrapper.
+tests/infra/type-walker-ratchet-baseline.txt    tests/infra/test_type_walker_adoption_ratchet.sh
+tests/infra/test_type_walker_adoption_ratchet.py    tests/infra/test_type_walker_adoption_ratchet.sh
+tests/infra/source_count_ratchet.py    tests/infra/test_type_walker_adoption_ratchet.sh
+tests/infra/source_count_ratchet_fixtures.py    tests/infra/test_type_walker_adoption_ratchet.sh
 # Task 8730: the construct-ratchet engine, its shared fixtures and its contract
 # suite select the engine's wrapper. The engine and fixtures also select every
 # member suite built on them, since an engine edit can move a member's live counts.
@@ -1447,6 +1453,9 @@ scripts/lock-charter-guard.sh    tests/infra/test_lock_charter_*.sh
 scripts/harness_layout.py                tests/infra/test_harness_layout.sh
 tests/infra/harness-layout-lib.sh        tests/infra/test_harness_layout.sh
 .config/nextest.toml                     tests/infra/test_harness_layout.sh
+# Task 9404: the engine's measure lexes through the Python lexer seam and the shared lexer lib, so an edit to either selects its member.
+scripts/rust_lexed_source.py             tests/infra/test_harness_layout.sh
+scripts/lib_rust_production_view.sh      tests/infra/test_harness_layout.sh
 # Task 7335: reify-jobserver.service's one rendering site is setup-dev.sh's library block, which the redeploy script sources and test_redeploy_jobserver_unit.py pins.
 scripts/redeploy-jobserver-unit.sh            tests/infra/test_redeploy_jobserver_unit.sh
 scripts/setup-dev.sh                          tests/infra/test_redeploy_jobserver_unit.sh

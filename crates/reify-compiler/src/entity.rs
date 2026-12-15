@@ -1,21 +1,66 @@
-use super::*;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+
+use reify_core::{
+    ConstraintNodeId, ContentHash, Diagnostic, DiagnosticCode, DiagnosticLabel, DimensionVector,
+    FIELD_ENTITY_PREFIX, RealizationNodeId, Severity, SourceSpan, Type, ValueCellId,
+};
+use reify_ir::{
+    BinOp, CompiledExpr, CompiledFunction, ObjectiveCombination, ObjectiveSense, ObjectiveSet,
+    ObjectiveTerm, Value,
+};
+
+use crate::annotations::{
+    deprecation_message, emit_deprecation_warning, extract_solver_hints, lower_annotations,
+    validate_annotations, validate_pragmas, validate_solver_hint_collections,
+};
 use crate::ast_substitution::substitute_expr;
 use crate::compile_builder::hash::hash_pragma;
+use crate::conformance::check_trait_conformance;
+use crate::connect::{
+    ConnectAccumulator, ConnectContext, ConnectInput, PendingConnectAutoParam, chain_hops,
+    compile_connection,
+};
 use crate::entity_def_ref::EntityDefRef;
+use crate::expr::{compile_expr, compile_expr_with_expected, extract_auto_free};
+use crate::forall_elaborate::{elaborate_forall_connect, elaborate_forall_constraint};
+use crate::geometry::{
+    GeometryConstraintSink, compile_geometry_call, extract_count_constraint,
+    is_bare_cross_sub_geometry_alias, is_geometry_let, is_selector_expr,
+};
+use crate::geometry_list::{
+    classify_geometry_list_let, diagnose_unsupported_geometry_list, expand_geometry_list_elements,
+};
 use crate::geometry_query_hoist::{
     DesugaredMembers, InstantiationHoists, desugar_inline_geometry_query_args,
     label_unhoisted_queries_at_instantiation,
 };
+use crate::guards::{
+    compile_block_guard, compile_per_decl_constraint_guard, compile_per_decl_guard,
+    parents_precede_nested, register_guarded_names,
+};
+use crate::ice::{UnresolvedKind, emit_ice_unresolved};
 use crate::member_cell_decls::{
     build_auto_let_value_cell_decl, build_param_value_cell_decl, fixup_option_none_for_let,
     fixup_option_none_for_param, priv_flag_to_visibility, reject_keyed_value_position,
     resolve_auto_let_cell_type,
 };
 use crate::rejected_param_defaults::RejectedParamDefaults;
+use crate::scope::{ArmMemberMap, CompilationScope, SubClusterEntry};
 use crate::sketch_unsupported;
-use std::collections::BTreeMap;
-use std::collections::BTreeSet;
-use std::collections::HashSet;
+use crate::type_compat::{base_enum_name, constraint_arg_type_conforms, type_compatible};
+use crate::type_resolution::{
+    TypeAliasRegistry, convert_type_params, resolve_assoc_type_name, resolve_enum_type_with_args,
+    resolve_qualified_assoc_type, resolve_type_expr_with_aliases, resolve_type_name,
+};
+use crate::types::{
+    AutoPoseSpec, CompiledAssocFn, CompiledAssocType, CompiledConnection, CompiledConstraint,
+    CompiledConstraintDef, CompiledConstraintParam, CompiledField, CompiledForallTemplate,
+    CompiledGuardedGroup, CompiledPort, CompiledTrait, DefaultKind, EntityKind,
+    GeometryListBinding, GuardArm, GuardState, GuardedDeclArm, GuardedDeclGroup, PreludeRegistries,
+    RealizationDecl, RequirementKind, SubComponentDecl, TopologyTemplate, ValueCellDecl,
+    ValueCellKind, Visibility, resolve_sub_target_template,
+};
+use crate::units::UnitRegistry;
 
 /// Reserved prefix used to mint the synthetic `Type::TypeParam` placeholder
 /// for an `auto:` / `auto(free):` type-argument slot (see the two
@@ -6071,6 +6116,8 @@ structure def Manifold {
 mod port_param_priv_visibility_tests {
     use super::*;
 
+    use crate::types::CompiledModule;
+
     /// Parse + compile `source` using this crate's own (in-build) `compile`,
     /// never `reify_test_support::compile_source`: that helper links against
     /// reify-compiler through `reify-test-support`'s own dependency edge, a
@@ -6087,7 +6134,7 @@ mod port_param_priv_visibility_tests {
             "parse errors: {:?}",
             parsed.errors
         );
-        super::compile(&parsed)
+        crate::compile(&parsed)
     }
 
     /// `priv param` on a port member now compiles to `Visibility::Private`,

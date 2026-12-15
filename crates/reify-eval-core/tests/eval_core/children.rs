@@ -10,6 +10,7 @@ use reify_eval_core::{
     Step, StepKey, Turn, Wanted,
 };
 
+use crate::kernels::{Kernel, Made};
 use crate::toy::{self, Call, Calls, Cell, Contented, Members};
 
 /// A cell child given its argument at "0".
@@ -764,30 +765,6 @@ fn a_body_declared_child_is_charged_to_the_paths_budget() {
         [RequestError::PathsBudgetExhausted { budget: 2 }]
     );
     assert!(toy::answers(&events, request.id()).is_empty(), "{events:?}");
-}
-
-/// A resource of its own for each `N`.
-struct Kernel<const N: usize>;
-
-/// Makes, on resource `Kernel<N>`, the i64 at "side" times `N + 1`.
-struct Made<const N: usize>;
-
-impl<const N: usize> Kind for Made<N> {
-    type Out = i64;
-    const ID: KindId = KindId(["test.made.0", "test.made.1", "test.made.2"][N]);
-    const VERSION: u32 = 1;
-
-    async fn run(cx: &Cx) -> Produced<i64> {
-        let side = match cx.read::<i64>(&Ref::binding("side")).await {
-            Outcome::Value(side) => *side,
-            other => return Produced::Deterministic(other),
-        };
-        let factor = i64::try_from(N + 1).expect("a small factor");
-        let made = cx
-            .exclusive(move |_: &mut Kernel<N>, _| side * factor)
-            .await;
-        Produced::Deterministic(Outcome::of(made))
-    }
 }
 
 /// Declares one `Made` child on each of the three kernels, in one

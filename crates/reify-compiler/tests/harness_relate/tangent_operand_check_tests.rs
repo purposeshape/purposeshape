@@ -4,9 +4,10 @@
 //! `tangent` is the one relation whose legality is a property of the operand
 //! PAIR, not of either slot alone: `(Axis, Plane)` is a cylinder on a plane,
 //! `(Plane, Plane)` is two planes that never touch. That does not fit
-//! `relation_operand_datum`'s one-`ExpectedDatum`-policed-across-both-slots
-//! table, so tangent gets its own arm in `check_relation_arg_types` emitting a
-//! new `DiagnosticCode::TangentOperandsUnsupported`.
+//! `OperandPolicy::Projected`'s one-`ExpectedDatum`-policed-across-both-slots
+//! shape, so tangent gets its own policy, `OperandPolicy::TangentPair`, whose
+//! arm in `check_relation_arg_types` emits
+//! `DiagnosticCode::TangentOperandsUnsupported`.
 //!
 //! **This gate exists to remove a SILENT no-solve.** Before this task the
 //! residual layer had no tangent arm, so a `tangent(...)` call contributed zero
@@ -340,10 +341,10 @@ fn two_radius_combos_reject_a_single_radius() {
 // ── (e) The radius slot's DIMENSION is policed ───────────────────────────────
 
 /// A radius slot carrying the wrong physical dimension draws `ArgTypeMismatch`
-/// (the UNIT layer's existing code, matching how `relation_metric_slot`'s
-/// consumers behave) — NOT `TangentOperandsUnsupported`. The two failure kinds
-/// are asserted separately so they stay distinguishable: an angle in a radius
-/// slot is a unit error, not an unsupported geometry pairing.
+/// (the UNIT layer's existing code, the one a relation's metric slot draws) —
+/// NOT `TangentOperandsUnsupported`. The two failure kinds are asserted
+/// separately so they stay distinguishable: an angle in a radius slot is a unit
+/// error, not an unsupported geometry pairing.
 #[test]
 fn radius_slot_with_the_wrong_dimension_is_a_unit_mismatch() {
     let module = compile_structure(

@@ -3,7 +3,7 @@
 
 use std::fmt;
 
-use reify_eval_core::{Answer, ClaimFailure, KindId, Path, Rederived, RequestError, Step};
+use reify_eval_core::{Answer, ClaimFailure, KindId, Path, Read, Rederived, RequestError, Step};
 
 use super::design::ModelPath;
 use super::edited_trials::Contradiction;
@@ -177,6 +177,25 @@ pub enum Mismatch {
         live: usize,
         stored: u64,
     },
+    /// After the last event, `Core::reads` at the told answer at `path`,
+    /// whose node ran no trial, is not the reference's record of what its
+    /// work read; or, for a view-opener, does not start with what it read
+    /// before its first view (leaf υ).
+    Reads {
+        snapshot: usize,
+        path: ModelPath,
+        core: Vec<Read>,
+        reference: Vec<Read>,
+    },
+    /// After the last event, `Core::readers` at `path` is not the inverse
+    /// of `Core::reads`: it lists `reader`, whose reads have no read at
+    /// `path`, or, not `listed`, omits it though they have one (leaf υ).
+    Readers {
+        snapshot: usize,
+        path: Path,
+        reader: Path,
+        listed: bool,
+    },
 }
 
 /// Which check a mismatch failed, for keeping a shrunk case on the same
@@ -200,6 +219,8 @@ pub enum MismatchKind {
     EditedSnapshot,
     OutsideTolerance,
     Kernel,
+    Reads,
+    Readers,
 }
 
 impl Mismatch {
@@ -222,6 +243,8 @@ impl Mismatch {
             Mismatch::EditedSnapshot { .. } => MismatchKind::EditedSnapshot,
             Mismatch::OutsideTolerance { .. } => MismatchKind::OutsideTolerance,
             Mismatch::Kernel { .. } => MismatchKind::Kernel,
+            Mismatch::Reads { .. } => MismatchKind::Reads,
+            Mismatch::Readers { .. } => MismatchKind::Readers,
         }
     }
 }
@@ -395,6 +418,36 @@ impl fmt::Display for Mismatch {
                 f,
                 "after event {event}, trimmed and drained: the toy kernel holds {live} boxes, the \
                  store {stored} toy shapes"
+            ),
+            Mismatch::Reads {
+                snapshot,
+                path,
+                core,
+                reference,
+            } => write!(
+                f,
+                "after the last event, at {path:?} on snapshot {snapshot}: the core says the \
+                 answer read {core:?}, the reference interpreter {reference:?}"
+            ),
+            Mismatch::Readers {
+                snapshot,
+                path,
+                reader,
+                listed: true,
+            } => write!(
+                f,
+                "after the last event, at {path:?} on snapshot {snapshot}: the core lists \
+                 {reader:?} among the readers, and its reads have no read there"
+            ),
+            Mismatch::Readers {
+                snapshot,
+                path,
+                reader,
+                listed: false,
+            } => write!(
+                f,
+                "after the last event, at {path:?} on snapshot {snapshot}: the core does not \
+                 list {reader:?} among the readers, and its reads have a read there"
             ),
         }
     }

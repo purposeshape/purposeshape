@@ -43,38 +43,78 @@
 //! All other `Value::Undef`-returning error branches route through
 //! `make_poison_literal` per the audit in task-1921.
 
-use super::*;
+use std::collections::HashSet;
 
+use reify_core::overload::{
+    slot_matches_exact_tier, slot_matches_wildcard_tier, type_carries_type_param,
+};
+use reify_core::{
+    ContentHash, Diagnostic, DiagnosticCode, DiagnosticLabel, DimensionVector, Severity,
+    SourceSpan, Type, ValueCellId,
+};
+use reify_ir::datum_projection::DatumMember;
+use reify_ir::{
+    BinOp, CompiledExpr, CompiledExprKind, CompiledFunction, DeterminacyPredicateKind,
+    ReflectiveQueryKind, ResolvedFunction, SelectorKind, TAG_CONDITIONAL, TAG_FUNCTION_CALL,
+    TAG_MATCH, TAG_USER_FUNCTION_CALL, UnOp, Value,
+};
+
+use crate::annotations::{deprecation_message, emit_deprecation_warning};
+use crate::arg_check::{check_arg_count_exact, push_labeled_arg_count_error};
+use crate::builtin_families::{
+    affine_map_algebra_result_type, affine_map_constructor_result_type,
+    datum_constructor_result_type, fea_envelope_result_type, field_op_result_type,
+    geometry_query_arg_aware_result_type, geometry_query_result_type, is_affine_map_constructor,
+    is_dynamics_constructor, is_dynamics_query, is_fea_envelope_query, is_field_op,
+    is_geometry_function, is_geometry_kinematic_query, is_geometry_query, is_geometry_query_helper,
+    is_geometry_topology_selector, is_tolerancing_marker, kinematic_query_result_type,
+    selector_composition_result_type, tolerancing_marker_result_type,
+    topology_selector_result_type,
+};
 // The compiler's single entry point into the builtin-signature registry
-// (task #6001 α). Named explicitly rather than reached via `super::*` because
-// `builtin_registry` is deliberately NOT glob-re-exported in `lib.rs` — one
-// module, one call site, one seam. `registry_owns` is that same seam's cheap
-// name-only precheck — see the ladder arm below for why the call site needs it.
+// (task #6001 α): one module, one call site, one seam. `registry_owns` is
+// that seam's cheap name-only precheck — see the ladder arm below for why
+// the call site needs it.
 use crate::builtin_registry::{registry_owns, registry_result_type};
+use crate::builtin_signatures;
+use crate::coerce;
 use crate::datum_projection::{
     DatumProjectionResolution, datum_projection_result_type, datum_projection_unavailable_hint,
 };
 use crate::determinacy_intrinsic::determinacy_intrinsic_query;
+use crate::direction_operators;
+use crate::flexure_signatures::{flexure_joint_type, is_flexure_typed_fn};
+use crate::guards::collect_body_refs;
+use crate::joint_signatures::{is_joint_typed_fn, joint_ctor_result_type};
+use crate::list_helpers::infer_list_helper_return_type;
+use crate::math_signatures::{
+    self, ResultDimensionOverflow, is_math_typed_fn, math_fn_result_type,
+};
+use crate::member_path;
 use crate::operator_typing::{
     MulDivRefusal, add_sub_dimensioned_complex_reject, flatten_comparison_chain,
     format_dimension_mismatch_diagnostic, infer_binop_type, infer_mul_div_result, is_comparison_op,
     is_equatable_kind, is_gradual_operand, is_orderable_scalar, is_syntactic_zero_literal,
     modulo_operands_are_int, mul_div_result_or_placeholder, resolve_binop, resolve_unop,
 };
+use crate::orientation_signatures::{
+    is_orientation_decomposer_fn, is_orientation_typed_fn, orientation_decomposer_result_type,
+    orientation_typed_fn_result_type,
+};
 use crate::overload_resolution::{
     OverloadResolution, format_fn_signature, provided_prefix_admits_padding,
     resolve_function_overload, try_default_padding,
 };
-use crate::trajectory_signatures::trajectory_scalar_intrinsic_result_type;
-use crate::type_resolution::nameable_enums;
-use crate::type_unification::unify;
-use crate::units::{unit_resolve_error_to_diagnostic, unit_to_scalar};
+use crate::relation_signatures;
+use crate::scope::{ArmMemberMap, AssocFnDispatchCandidate, CompilationScope};
 use crate::source_unit_paths::{self, NotAPath};
-use reify_core::overload::{
-    slot_matches_exact_tier, slot_matches_wildcard_tier, type_carries_type_param,
+use crate::trajectory_signatures::trajectory_scalar_intrinsic_result_type;
+use crate::type_resolution::{self, nameable_enums, resolve_type_name};
+use crate::type_unification::unify;
+use crate::types::{EntityKind, TopologyTemplate, ValueCellDecl, ValueCellKind, Visibility};
+use crate::units::{
+    UnitResolveError, resolve_unit_expr, unit_resolve_error_to_diagnostic, unit_to_scalar,
 };
-use reify_ir::ReflectiveQueryKind;
-use reify_ir::datum_projection::DatumMember;
 
 /// Return a `CompiledExpr` poison literal (`Value::Undef, Type::Error`) for
 /// use at any producer site that emits a `Severity::Error` diagnostic.
@@ -3584,7 +3624,8 @@ fn compile_expr_guarded_with_expected_inner(
                     // **Internal-arm precedence (within `NoUserFunctions`).** The arms
                     // below are checked in order: `is_geometry_query_helper` →
                     // `is_geometry_kinematic_query` → `is_geometry_topology_selector` →
-                    // `relation_fn_result_type` → `datum_constructor_result_type` →
+                    // `relation_call` (the strict relation arm) →
+                    // `datum_constructor_result_type` →
                     // `is_geometry_query` → `selector_composition_result_type` (task 4119 δ)
                     // → `is_tolerancing_marker` → `is_geometry_function` →
                     // `infer_list_helper_return_type` → `is_dynamics_query` →
@@ -3599,24 +3640,27 @@ fn compile_expr_guarded_with_expected_inner(
                     // `fea_envelope_result_type` (#4629 W2) →
                     // `is_field_op` → `is_orientation_typed_fn` (task 5344) →
                     // `is_orientation_decomposer_fn` (tasks #6082/#6306) →
+                    // `relation_named` (the mis-arity relation arm) →
                     // first-arg fallback. Every name family above is a
                     // `BUILTIN_NAME_FAMILIES` row, and
                     // `unresolved_function::tests::builtin_name_families_are_pairwise_disjoint`
-                    // pins the rows pairwise disjoint; the registry arm and the
-                    // relation arm's shared verbs `angle`/`distance` are pinned
-                    // disjoint from every row by
-                    // `registry_rows_and_shared_verbs_are_disjoint_from_every_family`.
+                    // pins the rows pairwise disjoint; the registry rows, the
+                    // Relation rows among them, are pinned disjoint from every
+                    // family call by `registry_rows_are_disjoint_from_every_family`.
                     // So the ordering is unobservable unless an overlap those two
                     // tests exempt lets an earlier arm shadow a later one. Such an
                     // overlap is recorded either among the names allowlisted in
-                    // `unresolved_function::tests::INTENTIONAL_OVERLAPS` or in the
-                    // shared verbs' `GEOMETRY_QUERY_NAMES` exemption. There the
-                    // earlier arm either hands the shapes it declines on to the
-                    // later arm or wins by design, so check how the overlap is
+                    // `unresolved_function::tests::INTENTIONAL_OVERLAPS` or among
+                    // its `REGISTRY_ROW_FAMILY_SHARES` (`offset`, `angle` and
+                    // `distance`, whose arity-2 forms other families own). There
+                    // the earlier arm either hands the shapes it declines on to
+                    // the later arm or wins by design, so check how the overlap is
                     // resolved before reordering its arms: `INTENTIONAL_OVERLAPS`
                     // records which applies to each of its names, and the shared
-                    // verbs ride the relation arm's arity gate (noted on that
-                    // arm). One worked example: `selector_composition_result_type`
+                    // relation names ride the two relation arms (the strict arm
+                    // claims only an argc a Relation row admits, and the mis-arity
+                    // arm only a call no family claimed). One worked example:
+                    // `selector_composition_result_type`
                     // is arg-aware (returns None for CSG non-selector operands) so
                     // CSG `union`/`difference` still reach `is_geometry_function`.
                     //
@@ -3650,23 +3694,8 @@ fn compile_expr_guarded_with_expected_inner(
                         diagnostics,
                     );
 
-                    // γ (task 4383): compile-time per-arg type check for the
-                    // geometric-relation vocabulary — the three §3.2 policing
-                    // layers (unit / kind-projection / curation). A parallel
-                    // pure diagnostic side-effect to `check_builtin_arg_types`
-                    // above: result-type inference is unchanged (anti-cascade),
-                    // Type::Error / Type::TypeParam slots are skipped (gradualism),
-                    // and the shared verbs `angle`/`distance` are policed only in
-                    // their arity-3 DRIVE form (a no-op for the arity-2 query forms).
-                    relation_signatures::check_relation_arg_types(
-                        name,
-                        &compiled_args,
-                        expr.span,
-                        diagnostics,
-                    );
-
-                    // Task 6249: a third diagnostic-only check, with the same
-                    // contract as the two above.
+                    // Task 6249: a second diagnostic-only check, with the same
+                    // contract as the one above.
                     math_signatures::check_forward_trig_arg_dimensions(
                         name,
                         &compiled_args,
@@ -3723,29 +3752,26 @@ fn compile_expr_guarded_with_expected_inner(
                         // the helper's actual return type.
                         topology_selector_result_type(name)
                             .expect("is_geometry_topology_selector implies result type")
-                    } else if let Some(t) =
-                        relation_signatures::relation_fn_result_type(name, &compiled_args)
+                    } else if let Some(kind) =
+                        relation_signatures::relation_call(name, &compiled_args)
                     {
-                        // γ (task 4383): the geometric-relation vocabulary —
-                        // coincident / on / parallel / antiparallel /
-                        // perpendicular / concentric / flush / offset / tangent,
-                        // plus the arity-3 DRIVE forms of `angle` / `distance`.
+                        // STRICT relation arm: a call a reify-builtins Relation
+                        // row admits at this argc (geometric-relations γ, task
+                        // 4383; keyed by RelationKind since #8741). Policed
+                        // through the §3.2 layers and typed from the row as
+                        // `Type::Relation`, a DOF-removal directive with no
+                        // truth value; the emitted node stays a `FunctionCall`.
                         //
-                        // A relation is a DOF-removal directive: it types to
-                        // `Type::Relation` (distinct from Bool, no truth value)
-                        // and evaluates to `Value::Undef` until ζ supplies the
-                        // relate-solve (the geometry-query Phase-1 precedent — the
-                        // emitted node stays a `FunctionCall`).
-                        //
-                        // **Placed BEFORE `is_geometry_query`** (which is name-only
-                        // and would otherwise claim `angle`/`distance` at any
-                        // arity): this arg-aware arm returns `Some(Relation)` for
-                        // the pure names and for arity-3 `angle`/`distance`, and
-                        // `None` for the arity-2 `angle`/`distance` DERIVE forms so
-                        // they fall through to the geometry-query arm below
-                        // (Angle / Scalar<Length>). Mirrors the arg-aware
-                        // `selector_composition_result_type` fall-through idiom.
-                        t
+                        // **Placed BEFORE `datum_constructor_result_type` and
+                        // `is_geometry_query`**, which own the arity-2 `offset`
+                        // and `angle`/`distance` forms: no Relation row admits
+                        // those, so they fall through to their own arms.
+                        relation_signatures::type_relation_call(
+                            kind,
+                            &compiled_args,
+                            expr.span,
+                            diagnostics,
+                        )
                     } else if let Some(t) =
                         datum_constructor_result_type(name, &compiled_args)
                     {
@@ -3757,17 +3783,18 @@ fn compile_expr_guarded_with_expected_inner(
                         // `reify_stdlib::geometry::eval_geometry`; each resolves
                         // to its datum codomain (Plane / Axis / Frame(3)).
                         //
-                        // **Placed AFTER the relation arm** so the arity-3
+                        // **Placed AFTER the strict relation arm** so the arity-3
                         // `offset(Plane, Plane, Length)` relation keeps
                         // `Type::Relation`: `datum_constructor_result_type`
                         // returns `Some(Plane)` for `offset` ONLY at arity 2, and
-                        // the relation arm above is arity-gated to claim `offset`
-                        // ONLY at arity 3, so the two overloads never collide.
+                        // the `offset` Relation row admits ONLY arity 3, so the
+                        // two overloads never collide.
                         // Without this arm the first-arg fallback mis-types — e.g.
                         // `axis_through(p, p)` → `Point3<Length>` instead of
                         // `Axis`. The four pure-η names are disjoint from every
                         // sibling family; `offset` is the sole deliberate overlap
-                        // (with `RELATION_FN_NAMES`), resolved by the arity gate.
+                        // (with the Relation `offset` row), declared in
+                        // `REGISTRY_ROW_FAMILY_SHARES` and resolved by arity.
                         t
                     } else if is_geometry_query(name) {
                         // task 10037: an inline geometry query the entity's hoist
@@ -4188,6 +4215,19 @@ fn compile_expr_guarded_with_expected_inner(
                         // `unresolved_function.rs::builtin_name_families_are_pairwise_disjoint`,
                         // so this arm's ladder position is unobservable.
                         orientation_decomposer_result_type(name)
+                    } else if let Some(kind) = relation_signatures::relation_named(name) {
+                        // MIS-ARITY relation arm: a relation name reaching here
+                        // was claimed by no family at this argc, so it is a
+                        // mis-arity relation call, typed and policed as that
+                        // relation. It mirrors reify-eval's
+                        // `RelationMiss::UnadmittedArity` and emits no new arity
+                        // diagnostic.
+                        relation_signatures::type_relation_call(
+                            kind,
+                            &compiled_args,
+                            expr.span,
+                            diagnostics,
+                        )
                     } else {
                         // TERMINAL FIRST-ARG FALLBACK — the open end of the
                         // ladder. Any callee no arm above claimed is typed as
@@ -8125,6 +8165,8 @@ fn push_down_expected_for_empty_coll(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use crate::types::{GuardedDeclArm, GuardedDeclGroup};
 
     /// The compiler expression-recursion cap fires at
     /// `MAX_COMPILE_RECURSION_DEPTH`: pre-seeding the thread-local with that

@@ -190,7 +190,7 @@ fn a_sub_naming_an_imports_non_pub_structure_is_unknown_at_check() {
     let program = compile_program(
         &entry_path,
         main_source,
-        &ModuleResolver::new(dir.path(), dir.path().join("stdlib")),
+        &ModuleResolver::new(dir.path()),
         &CfgSet::default(),
         &MockConstraintChecker::new().with_default(Satisfaction::Indeterminate),
     );

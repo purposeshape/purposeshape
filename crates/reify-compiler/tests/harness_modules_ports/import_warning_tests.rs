@@ -28,7 +28,7 @@ fn assert_no_import_warning_for(b_source: &str, module_name: &str) {
 
     fs::write(dir.join("b.ri"), b_source).unwrap();
 
-    let resolver = ModuleResolver::new(&dir, dir.join("stdlib"));
+    let resolver = ModuleResolver::new(&dir);
     let modules =
         compile_project(&dir.join("b.ri"), &resolver).expect("compile_project should succeed");
 

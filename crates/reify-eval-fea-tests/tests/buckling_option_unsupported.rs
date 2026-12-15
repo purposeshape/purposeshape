@@ -5,8 +5,10 @@
 //! declared-but-not-yet-honored BucklingOptions param whose value differs from
 //! its declared default:
 //!   - `mode`       default: `"shift_invert"` — `"dense"` and `"lanczos_no_shift"` warn
-//!   - `sigma`      default: `0.0`             — any non-zero value warns
 //!   - `auto_dense` default: `true`            — `false` warns
+//!
+//! `sigma` is honoured (shift-invert γ), so it never warns: the sigma cases
+//! observe it as the eigenvalue the solve returns instead.
 //!
 //! A `mode` outside the declared set, or an absent declared param, is not a
 //! warning but a refused solve (`ComputeInputMalformed`).
@@ -143,15 +145,37 @@ fn assert_malformed(outcome: ComputeOutcome, needle: &str) {
 }
 
 /// Extract the `W_BucklingOptionUnsupported` diagnostics from a completed outcome.
-fn extract_unsupported_diags(outcome: ComputeOutcome) -> Vec<reify_core::Diagnostic> {
+fn extract_unsupported_diags(outcome: &ComputeOutcome) -> Vec<reify_core::Diagnostic> {
     let diagnostics = match outcome {
         ComputeOutcome::Completed { diagnostics, .. } => diagnostics,
         other => panic!("expected ComputeOutcome::Completed, got: {:?}", other),
     };
     diagnostics
-        .into_iter()
+        .iter()
         .filter(|d| d.code == Some(DiagnosticCode::BucklingOptionUnsupported))
+        .cloned()
         .collect()
+}
+
+/// `modes[0].eigenvalue` of the `BucklingResult` a completed outcome carries.
+fn first_eigenvalue(outcome: &ComputeOutcome) -> f64 {
+    let ComputeOutcome::Completed {
+        result: Value::StructureInstance(result),
+        ..
+    } = outcome
+    else {
+        panic!("expected a Completed BucklingResult, got: {outcome:?}");
+    };
+    let Some(Value::List(modes)) = result.fields.get("modes") else {
+        panic!("BucklingResult.modes must be a list: {result:?}");
+    };
+    let Some(Value::StructureInstance(mode)) = modes.first() else {
+        panic!("BucklingResult.modes must hold a mode: {modes:?}");
+    };
+    let Some(Value::Real(eigenvalue)) = mode.fields.get("eigenvalue") else {
+        panic!("BucklingMode.eigenvalue must be a Real: {mode:?}");
+    };
+    *eigenvalue
 }
 
 // ── tests ─────────────────────────────────────────────────────────────────────
@@ -161,7 +185,7 @@ fn extract_unsupported_diags(outcome: ComputeOutcome) -> Vec<reify_core::Diagnos
 #[test]
 fn buckling_option_unsupported_defaults_no_diagnostic() {
     let opts = declared_buckling_options(&[]);
-    let diags = extract_unsupported_diags(run_trampoline_with_opts(opts));
+    let diags = extract_unsupported_diags(&run_trampoline_with_opts(opts));
     assert!(
         diags.is_empty(),
         "expected zero W_BucklingOptionUnsupported for default options, got: {:?}",
@@ -202,7 +226,7 @@ fn buckling_options_without_element_order_fails_naming_it() {
 #[test]
 fn buckling_option_unsupported_mode_dense_emits_one_warning() {
     let opts = declared_buckling_options(&[("mode", Value::String("dense".to_string()))]);
-    let diags = extract_unsupported_diags(run_trampoline_with_opts(opts));
+    let diags = extract_unsupported_diags(&run_trampoline_with_opts(opts));
     assert_eq!(
         diags.len(),
         1,
@@ -216,47 +240,62 @@ fn buckling_option_unsupported_mode_dense_emits_one_warning() {
     );
 }
 
-/// (c) `sigma: 1.5` (non-zero `Value::Real`) → exactly one Warning whose message
-/// contains "sigma".
+/// (c) `sigma: 1.5` lies below the first mode (λ1 ≈ 215117 on this harness), so
+/// the solve completes with no W_BucklingOptionUnsupported and still returns the
+/// bottom mode (PRD BT4, caller-facing).
+///
+/// The 5e-3 band: #7602's residual check bounds each returned pair at
+/// 10·tol·μ_max, about 1e-3 relative at the harness tol of 1e-4.
 #[test]
-fn buckling_option_unsupported_sigma_nonzero_emits_one_warning() {
-    let opts = declared_buckling_options(&[("sigma", Value::Real(1.5))]);
-    let diags = extract_unsupported_diags(run_trampoline_with_opts(opts));
-    assert_eq!(
-        diags.len(),
-        1,
-        "expected exactly 1 W_BucklingOptionUnsupported for sigma:1.5, got: {:?}",
-        diags
-    );
-    assert_eq!(diags[0].severity, Severity::Warning);
+fn buckling_option_sigma_below_the_first_mode_keeps_the_bottom_mode_without_a_warning() {
+    let unshifted = run_trampoline_with_opts(declared_buckling_options(&[]));
+    let shifted =
+        run_trampoline_with_opts(declared_buckling_options(&[("sigma", Value::Real(1.5))]));
+
+    let diags = extract_unsupported_diags(&shifted);
     assert!(
-        diags[0].message.contains("sigma"),
-        "expected message to contain 'sigma', got: {:?}",
-        diags[0].message
+        diags.is_empty(),
+        "sigma is honoured, so it must not warn: {diags:?}"
+    );
+
+    let (lam0, lam_shifted) = (first_eigenvalue(&unshifted), first_eigenvalue(&shifted));
+    assert!(
+        (lam_shifted - lam0).abs() / lam0.abs() < 5e-3,
+        "sigma = 1.5 below the first mode must keep it: sigma = 0 gave {lam0}, sigma = 1.5 gave {lam_shifted}"
     );
 }
 
-/// (c2) `sigma: Value::Int(2)` — integer literal for a `Real` field — → exactly one
-/// Warning whose message contains "sigma".
+/// (c2) `sigma: Value::Int(800000)` — an integer literal for a `Real` field —
+/// reaches the kernel as 800000.0, never as 0.0: it returns the SAME first
+/// eigenvalue as `Value::Real(800000.0)`, and that eigenvalue is nearer 800000
+/// than the σ = 0 one (this harness's σ = 0 spectrum runs 215117.39, …,
+/// 811479.95, so the mode nearest 800000 is not the bottom one).
 ///
 /// The DSL declares `sigma` as `Real`, but the eval pipeline may materialise an
-/// integer literal like `sigma: 2` as `Value::Int`.  The helper must catch this so
-/// a non-default integer sigma cannot silently bypass the warning.
+/// integer literal like `sigma: 800000` as `Value::Int`.
 #[test]
-fn buckling_option_unsupported_sigma_int_nonzero_emits_one_warning() {
-    let opts = declared_buckling_options(&[("sigma", Value::Int(2))]);
-    let diags = extract_unsupported_diags(run_trampoline_with_opts(opts));
+fn buckling_option_integer_sigma_reaches_the_kernel_as_its_real_value() {
+    let lam0 = first_eigenvalue(&run_trampoline_with_opts(declared_buckling_options(&[])));
+    let mut shifted_eigenvalues = Vec::new();
+    for sigma in [Value::Int(800000), Value::Real(800000.0)] {
+        let outcome =
+            run_trampoline_with_opts(declared_buckling_options(&[("sigma", sigma.clone())]));
+        let diags = extract_unsupported_diags(&outcome);
+        assert!(
+            diags.is_empty(),
+            "sigma {sigma:?} is honoured, so it must not warn: {diags:?}"
+        );
+        let lam = first_eigenvalue(&outcome);
+        assert!(
+            (lam - 800000.0).abs() < (lam0 - 800000.0).abs(),
+            "sigma {sigma:?} returned {lam}, no nearer 800000 than the sigma = 0 mode {lam0}"
+        );
+        shifted_eigenvalues.push(lam);
+    }
     assert_eq!(
-        diags.len(),
-        1,
-        "expected exactly 1 W_BucklingOptionUnsupported for sigma:Int(2), got: {:?}",
-        diags
-    );
-    assert_eq!(diags[0].severity, Severity::Warning);
-    assert!(
-        diags[0].message.contains("sigma"),
-        "expected message to contain 'sigma', got: {:?}",
-        diags[0].message
+        shifted_eigenvalues[0].to_bits(),
+        shifted_eigenvalues[1].to_bits(),
+        "Int and Real sigma must solve identically: {shifted_eigenvalues:?}"
     );
 }
 
@@ -265,7 +304,7 @@ fn buckling_option_unsupported_sigma_int_nonzero_emits_one_warning() {
 #[test]
 fn buckling_option_unsupported_auto_dense_false_emits_one_warning() {
     let opts = declared_buckling_options(&[("auto_dense", Value::Bool(false))]);
-    let diags = extract_unsupported_diags(run_trampoline_with_opts(opts));
+    let diags = extract_unsupported_diags(&run_trampoline_with_opts(opts));
     assert_eq!(
         diags.len(),
         1,
@@ -280,21 +319,20 @@ fn buckling_option_unsupported_auto_dense_false_emits_one_warning() {
     );
 }
 
-/// (e) All three non-default → exactly three W_BucklingOptionUnsupported Warnings.
-///
-/// One per unsupported param; no deduplication.
+/// (e) All three non-default → exactly two W_BucklingOptionUnsupported Warnings,
+/// one each for `mode` and `auto_dense`; the honoured `sigma` adds none.
 #[test]
-fn buckling_option_unsupported_all_three_nondefault_emits_three_warnings() {
+fn buckling_option_unsupported_all_three_nondefault_warns_for_mode_and_auto_dense_only() {
     let opts = declared_buckling_options(&[
         ("mode", Value::String("dense".to_string())),
         ("sigma", Value::Real(-1.0)),
         ("auto_dense", Value::Bool(false)),
     ]);
-    let diags = extract_unsupported_diags(run_trampoline_with_opts(opts));
+    let diags = extract_unsupported_diags(&run_trampoline_with_opts(opts));
     assert_eq!(
         diags.len(),
-        3,
-        "expected exactly 3 W_BucklingOptionUnsupported (one per non-default param), got: {:?}",
+        2,
+        "expected exactly 2 W_BucklingOptionUnsupported (mode, auto_dense), got: {:?}",
         diags
     );
     for d in &diags {
@@ -303,6 +341,11 @@ fn buckling_option_unsupported_all_three_nondefault_emits_three_warnings() {
             Severity::Warning,
             "all unsupported-option diagnostics must be Warning, got: {:?}",
             d
+        );
+        assert!(
+            !d.message.contains("sigma"),
+            "the honoured sigma must not warn, got: {:?}",
+            d.message
         );
     }
 }
@@ -318,7 +361,7 @@ fn buckling_option_unsupported_explicit_defaults_no_diagnostic() {
         ("sigma", Value::Real(0.0)),
         ("auto_dense", Value::Bool(true)),
     ]);
-    let diags = extract_unsupported_diags(run_trampoline_with_opts(opts));
+    let diags = extract_unsupported_diags(&run_trampoline_with_opts(opts));
     assert!(
         diags.is_empty(),
         "expected zero W_BucklingOptionUnsupported for explicit default values, got: {:?}",

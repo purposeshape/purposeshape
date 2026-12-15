@@ -1317,13 +1317,10 @@ impl OcctKernel {
         query::bounds(&self.store, id)
     }
 
-    /// Linear deflection used by the CLI `export(handle, Stl, writer)` arm.
-    ///
-    /// 0.1 mm: a reasonable general-purpose tessellation default for the
-    /// binary-STL path.  The engine's `DEFAULT_TESSELLATION_TOLERANCE` (0.0001)
-    /// lives in `reify-eval`, a higher crate that this kernel cannot import.
-    /// Demanded-tolerance plumbing into `export()` is task δ's responsibility.
-    const DEFAULT_STL_TESSELLATION_TOLERANCE: f64 = 0.1;
+    /// The linear deflection every mesh export (STL, 3MF) tessellates at: 0.1 mm
+    /// in the kernel's SI-metre model units, the default `resolution`
+    /// `STLOutput` declares in `crates/reify-compiler/stdlib/io.ri`.
+    const DEFAULT_STL_TESSELLATION_TOLERANCE: f64 = 1e-4;
 
     /// The shape behind `handle`, refused if it carries no topology. Every
     /// export entry point opens with this, before it looks at the format, so
@@ -1335,6 +1332,19 @@ impl OcctKernel {
         let shape = self.store.get(handle)?;
         ffi::ffi::reject_empty_export_shape(shape).map_err(FfiFault::from)?;
         Ok(shape)
+    }
+
+    /// The mesh behind `handle` that a `format` export writes, tessellated at
+    /// [`Self::DEFAULT_STL_TESSELLATION_TOLERANCE`] and refused if it carries
+    /// no triangle, before any writer runs.
+    fn exportable_mesh(
+        &self,
+        handle: GeometryHandleId,
+        format: ExportFormat,
+    ) -> Result<Mesh, ExportError> {
+        let mesh = self.tessellate(handle, Self::DEFAULT_STL_TESSELLATION_TOLERANCE)?;
+        reify_ir::require_triangles_for_export(&mesh, format)?;
+        Ok(mesh)
     }
 
     pub fn export(
@@ -1357,12 +1367,12 @@ impl OcctKernel {
                 Ok(())
             }
             ExportFormat::Stl => {
-                let mesh = self.tessellate(handle, Self::DEFAULT_STL_TESSELLATION_TOLERANCE)?;
+                let mesh = self.exportable_mesh(handle, format)?;
                 write_stl_binary(&mesh, writer)?;
                 Ok(())
             }
             ExportFormat::ThreeMF => {
-                let mesh = self.tessellate(handle, Self::DEFAULT_STL_TESSELLATION_TOLERANCE)?;
+                let mesh = self.exportable_mesh(handle, format)?;
                 // default() → include_materials/include_colors both false → no warnings.
                 // Warnings are intentionally discarded: export() has no warning channel.
                 // Task δ wires include_materials/include_colors via occurrence params
@@ -1407,7 +1417,7 @@ impl OcctKernel {
             // Tessellate via the same tolerance as export(), call write_3mf with the
             // full options, and map ThreeMfWarning::NoMaterials→ExportWarning::ThreeMfNoMaterials.
             ExportFormat::ThreeMF => {
-                let mesh = self.tessellate(handle, Self::DEFAULT_STL_TESSELLATION_TOLERANCE)?;
+                let mesh = self.exportable_mesh(handle, format)?;
                 let thr_warnings = write_3mf(
                     &mesh,
                     ThreeMfOptions {

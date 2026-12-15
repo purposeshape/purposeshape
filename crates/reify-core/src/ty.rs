@@ -868,6 +868,66 @@ impl Type {
             _ => None,
         }
     }
+
+    /// The direct inner types of this type, in order: `Function` params then
+    /// return type, `Map` key then value, `Field` domain then codomain.
+    ///
+    /// The one classification of which variants carry inner types; a new
+    /// variant is classified here (pinned by `crates/reify-core/tests/type_traversal.rs`).
+    pub fn children(&self) -> impl Iterator<Item = &Type> {
+        let (leading, trailing): (&[Type], Option<&Type>) = match self {
+            Type::List(inner)
+            | Type::Set(inner)
+            | Type::Keyed(inner)
+            | Type::Option(inner)
+            | Type::Complex(inner)
+            | Type::Range(inner) => (&[], Some(inner)),
+            Type::Point { quantity, .. }
+            | Type::Vector { quantity, .. }
+            | Type::Tensor { quantity, .. }
+            | Type::Matrix { quantity, .. } => (&[], Some(quantity)),
+            Type::Map(key, value) => (std::slice::from_ref(&**key), Some(value)),
+            Type::Field { domain, codomain } => (std::slice::from_ref(&**domain), Some(codomain)),
+            Type::Function {
+                params,
+                return_type,
+            } => (params, Some(return_type)),
+            Type::Union(arms) => (arms, None),
+            Type::Applied { args, .. } => (args, None),
+            Type::Projection { base, .. } => (&[], Some(base)),
+            Type::Bool
+            | Type::Int
+            | Type::String
+            | Type::Scalar { .. }
+            | Type::Enum(_)
+            | Type::TypeParam(_)
+            | Type::StructureRef(_)
+            | Type::TraitObject(_)
+            | Type::Geometry
+            | Type::Feature
+            | Type::Orientation(_)
+            | Type::Frame(_)
+            | Type::Transform(_)
+            | Type::AffineMap(_)
+            | Type::Plane
+            | Type::Axis
+            | Type::Direction
+            | Type::BoundingBox
+            | Type::ScalarParam(_)
+            | Type::Error
+            | Type::Selector(_)
+            | Type::AnySelector
+            | Type::Relation => (&[], None),
+        };
+        leading.iter().chain(trailing)
+    }
+
+    /// Whether `pred` holds for this type or any type nested in it, tested
+    /// pre-order (self, then each child subtree in order) and stopping at the
+    /// first match.
+    pub fn any_descendant<F: Fn(&Type) -> bool>(&self, pred: &F) -> bool {
+        pred(self) || self.children().any(|child| child.any_descendant(pred))
+    }
 }
 
 impl std::fmt::Display for Type {

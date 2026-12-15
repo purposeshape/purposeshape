@@ -329,6 +329,8 @@ pub(crate) fn two_instances_of_one_solve_as_a_chain() -> GateWalk {
         Count::QuietTurn,
         Count::SolveJoinedAtFailedRecords,
         Count::TickFromAnInheritingSource,
+        Count::ReadsCompared,
+        Count::ReadersChecked,
     ];
     GateWalk::new(walk, &required)
 }
