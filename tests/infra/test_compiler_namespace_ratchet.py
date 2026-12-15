@@ -34,7 +34,11 @@ GLOB_COUNTERS = (
 )
 
 DENY_WILDCARD_IMPORTS = re.compile(
-    r"^#!\[deny\(([^)\]]*,\s*)?clippy::wildcard_imports\s*[,)]", re.MULTILINE)
+    r"^#!\[deny\(([^)\]]*,)?\s*clippy::wildcard_imports\s*[,)]", re.MULTILINE)
+
+
+def denies_wildcard_imports(lib_rs: Path) -> bool:
+    return DENY_WILDCARD_IMPORTS.search(scr.code_text(lib_rs)) is not None
 
 
 def counters(src: Path) -> tuple:
@@ -289,6 +293,28 @@ class CrateRootReexportPaths(ScratchTree):
         self.assertIn(str(self.root / COMPILER_SRC / "lib.rs"), str(caught.exception))
 
 
+class WildcardImportsDeny(ScratchTree):
+    """The predicate behind LiveTree's lint-attribute anchor."""
+
+    def test_only_a_crate_level_deny_of_the_lint_is_recognised(self):
+        cases = {
+            "#![deny(clippy::wildcard_imports)]": True,
+            "#![deny(warnings, clippy::wildcard_imports)]": True,
+            "#![deny(clippy::wildcard_imports, warnings)]": True,
+            "#![deny( clippy::wildcard_imports )]": True,
+            "// #![deny(clippy::wildcard_imports)]": False,
+            "#![warn(clippy::wildcard_imports)]": False,
+            "#![allow(clippy::wildcard_imports)]": False,
+            "#[deny(clippy::wildcard_imports)]": False,
+            "#![deny(clippy::wildcard_imports_extra)]": False,
+            "    #![deny(clippy::wildcard_imports)]": False,
+        }
+        for line, recognised in cases.items():
+            with self.subTest(line):
+                lib_rs = self.src("lib.rs", f"//! crate docs\n{line}\nmod a;\n")
+                self.assertEqual(denies_wildcard_imports(lib_rs), recognised)
+
+
 def child(rel, declared_in, line):
     return scr.CfgTestChild(f"{COMPILER_SRC}/{rel}", scr.Site(f"{COMPILER_SRC}/{declared_in}", line))
 
@@ -518,8 +544,8 @@ class LiveTree(unittest.TestCase):
 
     def test_compiler_crate_denies_wildcard_imports(self):
         lib_rs = REPO_ROOT / COMPILER_SRC / "lib.rs"
-        self.assertIsNotNone(
-            DENY_WILDCARD_IMPORTS.search(scr.code_text(lib_rs)),
+        self.assertTrue(
+            denies_wildcard_imports(lib_rs),
             f"{lib_rs.relative_to(REPO_ROOT)} must carry the inner attribute "
             "#![deny(clippy::wildcard_imports)] (PRD D10): it makes a new glob import a "
             "construction-time error under the gate's `cargo clippy --all-targets -- -D warnings`, "
