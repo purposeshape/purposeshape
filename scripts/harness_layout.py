@@ -9,7 +9,9 @@ consolidatable-crate set, harness_layout_consolidatable_crates in
 tests/infra/harness-layout-lib.sh, and the packages with `autotests = false`
 disagree. And it reports every stale selector: a binary() atom in a nextest
 filter (.config/nextest.toml, REIFY_HEAVY_NEXTEST_FILTER) that names no cargo
-target of the packages it is conjoined with.
+target of the packages it is conjoined with, and a `binary(<id>)` or
+`--test <id>` in any other tracked line of scripts/, tests/infra/ or
+.config/nextest.toml whose id is a harness member's stem.
 
 `check-registration` compares each package's standalone test targets at a
 base revision with the working tree, reading only Cargo.toml files and git,
@@ -69,6 +71,9 @@ NEXTEST_CONFIG = ".config/nextest.toml"
 FILTER_KEYS = frozenset({"filter", "default-filter"})
 HEAVY_FILTER_LIB = "scripts/heavy-test-filter-lib.sh"
 HEAVY_FILTER_NAME = "REIFY_HEAVY_NEXTEST_FILTER"
+FREE_TEXT_DIRS = ("scripts/", "tests/infra/")
+FREE_TEXT_FILES = frozenset({NEXTEST_CONFIG})
+FREE_TEXT_EXCLUDED = frozenset({"tests/infra/test_harness_layout.py"})
 PREFIX = "HARNESS_LAYOUT"
 ABSENT = "-"
 EXIT_CLEAN = 0
@@ -711,10 +716,71 @@ def structured_atoms(expressions: Iterable[FilterExpression]) -> tuple[Structure
     return tuple(atoms)
 
 
+def member_stems(units: tuple[Unit, ...], tracked: frozenset[str]) -> frozenset[str]:
+    """The stems of the tracked .rs files under each harness unit's directory, other than a main.rs."""
+    prefixes = tuple(f"{unit.dir}/" for unit in units)
+    return frozenset(
+        PurePosixPath(path).stem
+        for path in tracked
+        if path.endswith(".rs") and path.startswith(prefixes) and PurePosixPath(path).name != "main.rs"
+    )
+
+
+class AtomForm(enum.Enum):
+    BINARY = "binary"
+    TEST_OPTION = "--test"
+
+
+@dataclass(frozen=True)
+class TextAtom:
+    """One `binary(<id>)` or `--test <id>` in a free-text line."""
+
+    file: str
+    line: int
+    name: str
+    form: AtomForm
+
+    @property
+    def text(self) -> str:
+        return f"binary({self.name})" if self.form is AtomForm.BINARY else f"--test {self.name}"
+
+
+TEXT_ATOM = re.compile(r"binary\(([A-Za-z_][A-Za-z0-9_]*)\)|--test\s+([A-Za-z_][A-Za-z0-9_]*)")
+
+
+def free_text_paths(tracked: frozenset[str]) -> tuple[str, ...]:
+    return tuple(
+        sorted(
+            path
+            for path in tracked
+            if (path.startswith(FREE_TEXT_DIRS) or path in FREE_TEXT_FILES) and path not in FREE_TEXT_EXCLUDED
+        )
+    )
+
+
+def read_text_atoms(root: Path, tracked: frozenset[str]) -> tuple[TextAtom, ...]:
+    """Every atom in the tracked free-text files; a tracked path missing from the working tree is skipped."""
+    atoms = []
+    for path in free_text_paths(tracked):
+        try:
+            data = (root / path).read_bytes()
+        except FileNotFoundError:
+            continue
+        except OSError as error:
+            raise InputError(path, str(error)) from error
+        for number, line in enumerate(data.decode(errors="replace").split("\n"), start=1):
+            for match in TEXT_ATOM.finditer(line):
+                binary, option = match.groups()
+                form = AtomForm.BINARY if binary else AtomForm.TEST_OPTION
+                atoms.append(TextAtom(path, number, binary or option, form))
+    return tuple(atoms)
+
+
 class Rule(enum.Enum):
     """Which stale-selector rule judged an atom (the `rule=` value)."""
 
     STRUCTURED = "structured"
+    FREE_TEXT = "free-text"
 
 
 def _packages_in_scope(package_args: tuple[str, ...], packages: tuple[Package, ...]) -> tuple[Package, ...]:
@@ -731,10 +797,15 @@ def _names_a_target(atom: StructuredAtom, packages: tuple[Package, ...]) -> bool
 
 
 def stale_selector_violations(
-    structured: tuple[StructuredAtom, ...], packages: tuple[Package, ...]
+    structured: tuple[StructuredAtom, ...],
+    packages: tuple[Package, ...],
+    text_atoms: tuple[TextAtom, ...],
+    stems: frozenset[str],
 ) -> tuple[Violation, ...]:
-    """Every binary() atom that names no target of a package in its scope."""
-    return tuple(
+    """Every binary() atom that names no target of a package in its scope, then every free-text atom naming a
+    member stem. A free-text atom that a structured atom of its file carries is the structured rule's alone."""
+    judged = frozenset((atom.file, atom.binary_arg) for atom in structured)
+    stale_structured = tuple(
         Violation(
             atom.package_args[0] if len(atom.package_args) == 1 else ABSENT,
             atom.binary_arg,
@@ -745,6 +816,18 @@ def stale_selector_violations(
         for atom in structured
         if not _names_a_target(atom, packages)
     )
+    stale_text = tuple(
+        Violation(
+            ABSENT,
+            atom.name,
+            atom.file,
+            Reason.STALE_SELECTOR,
+            (("rule", Rule.FREE_TEXT.value), ("atom", atom.text), ("line", str(atom.line))),
+        )
+        for atom in text_atoms
+        if atom.name in stems and (atom.file, atom.name) not in judged
+    )
+    return stale_structured + stale_text
 
 
 def _value(text: str) -> str:
@@ -807,18 +890,23 @@ def check(root: Path) -> Report:
     manifests = read_manifests(root, packages)
     tracked = tracked_files(root)
     consolidatable = read_consolidatable(root)
+    units = harness_units(packages)
     structured = structured_atoms(read_nextest_filters(root) + read_heavy_filter(root))
+    text_atoms = read_text_atoms(root, tracked)
+    stems = member_stems(units, tracked)
     return Report(
         registered_violations(packages, tracked, manifests)
         + entry_shape_violations(manifests)
         + crate_set_violations(manifests, consolidatable)
-        + stale_selector_violations(structured, packages),
-        units=len(harness_units(packages)),
+        + stale_selector_violations(structured, packages, text_atoms, stems),
+        units=len(units),
         counts=(
             ("packages", len(packages)),
             ("explicit", sum(is_explicit(manifest) for manifest in manifests.values())),
             ("targets", sum(len(package.test_targets) for package in packages)),
             ("structured_atoms", len(structured)),
+            ("text_atoms", len(text_atoms)),
+            ("member_stems", len(stems)),
         ),
     )
 
