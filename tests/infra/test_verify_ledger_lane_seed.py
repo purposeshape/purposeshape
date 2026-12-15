@@ -6,7 +6,8 @@ SeedStampTests EXECUTES the real scripts/seed-warm-lane.sh `<base> <lane>
 --fresh-checkout` on a tempdir fixture (the run_helper_real recipe of
 test_seed_warm_lane.sh: a `cp` stub that physically copies, a `git` stub with
 an empty diff and a fixed rev-parse, a hand-written .warm-base-meta) and reads
-the <lane>.seed-stamp.json it leaves beside the lane dir.
+the <lane>.seed-stamp.json it leaves beside the lane dir. Its failed-clone case
+also runs warm-lane-gc.sh's skip gate (scripts/lib_lane_seed.sh) on that lane.
 
 ShimStartLogTests EXECUTES scripts/agent-bin/cargo with a stub real cargo
 (the hermetic-PATH recipe of test_agent_cargo_shim.sh) from a cwd inside a
@@ -42,6 +43,7 @@ from reify_verify.journalplan import JournalStep, write_plan  # noqa: E402
 from reify_verify.phase import Phase  # noqa: E402
 
 SEED = REPO_ROOT / "scripts" / "seed-warm-lane.sh"
+GATE_LIB = REPO_ROOT / "scripts" / "lib_lane_seed.sh"
 SHIM_DIR = REPO_ROOT / "scripts" / "agent-bin"
 TOOL = REPO_ROOT / "scripts" / "verify-ledger.py"
 
@@ -55,7 +57,7 @@ for arg in "$@"; do
     esac
 done
 [ -n "$src" ] && [ -n "$dest" ] && /bin/cp -a "$src" "$dest"
-exit 0
+exit "${STUB_CP_EXIT:-0}"
 """
 
 STUB_GIT = """#!/usr/bin/env bash
@@ -87,6 +89,17 @@ def stamp_path(lane):
 
 def read_stamp(lane):
     return json.loads(stamp_path(lane).read_text())
+
+
+def gc_gate(lane, current_gen):
+    """warm-lane-gc.sh's skip gate on LANE: (rc, reason); rc 0 means gc skips it."""
+    run = subprocess.run(
+        ["bash", "-c",
+         'source "$1"; lane_seed_unchanged "$2" "$3"; rc=$?; printf %s "$LANE_SEED_REASON"; exit $rc',
+         "_", str(GATE_LIB), str(lane), current_gen],
+        capture_output=True, text=True,
+    )
+    return run.returncode, run.stdout
 
 
 class SeedFixture:
@@ -127,11 +140,11 @@ class SeedFixture:
         )
         return env
 
-    def seed(self, lane, base=None):
+    def seed(self, lane, base=None, **env_overrides):
         return subprocess.run(
             ["bash", str(SEED), str(base or self.base), str(lane), "--fresh-checkout"],
             cwd=str(lane),
-            env=self.env(),
+            env={**self.env(), **env_overrides},
             capture_output=True,
             text=True,
             timeout=300,
@@ -184,6 +197,27 @@ class SeedStampTests(unittest.TestCase):
         self.assertEqual(run.returncode, 76, run.stderr)
         self.assertEqual(stamp_path(lane).read_bytes(), older)
 
+    def test_a_seed_failing_after_its_clone_revokes_the_older_stamps_gen(self):
+        # The clone keeps the base's old mtimes, so only a revoked base_gen
+        # stops gc's skip gate certifying a clone no seed finished.
+        lane = self.fixture.new_lane("lane-clone-fails")
+        first = self.fixture.seed(lane)
+        self.assertEqual(first.returncode, 0, first.stderr)
+        older = read_stamp(lane)
+        gen = os.path.realpath(self.fixture.base)
+        rc, reason = gc_gate(lane, gen)
+        self.assertEqual(rc, 0, reason)
+        run = self.fixture.seed(lane, STUB_CP_EXIT="1")
+        self.assertNotEqual(run.returncode, 0, run.stderr)
+        self.assertIn("Reflink clone FAILED", run.stderr)
+        self.assertTrue((lane / "target" / "debug" / "base_artifact.a").exists())
+        stamp = read_stamp(lane)
+        self.assertNotIn("base_gen", stamp)
+        self.assertEqual(stamp, {k: v for k, v in older.items() if k != "base_gen"})
+        rc, reason = gc_gate(lane, gen)
+        self.assertNotEqual(rc, 0, reason)
+        self.assertIn("no base_gen", reason)
+
     def test_second_seed_replaces_the_stamp_with_a_new_seed_id(self):
         lane = self.fixture.new_lane("lane-twice")
         first = self.fixture.seed(lane)
@@ -233,6 +267,27 @@ class SeedStampCliTests(unittest.TestCase):
         stamp = self.stamp("--base-gen", str(link))
         self.assertNotIn("base_gen", stamp)
         self.assertEqual(sorted(stamp), STAMP_FIELDS)
+
+    def revoke(self):
+        run = run_tool("seed-stamp-revoke", "--lane-dir", str(self.lane))
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertEqual(run.stderr, "")
+
+    def test_revoke_drops_base_gen_and_keeps_every_other_field(self):
+        older = self.stamp("--base-gen", str(self.gen))
+        self.revoke()
+        self.assertEqual(read_stamp(self.lane), {k: v for k, v in older.items() if k != "base_gen"})
+
+    def test_revoke_without_a_stamp_writes_none(self):
+        self.revoke()
+        self.assertFalse(stamp_path(self.lane).exists())
+        self.assertEqual(sorted(p.name for p in self.lane.parent.iterdir()), ["lane"])
+
+    def test_revoke_leaves_a_stamp_without_base_gen_byte_identical(self):
+        self.stamp()
+        before = stamp_path(self.lane).read_bytes()
+        self.revoke()
+        self.assertEqual(stamp_path(self.lane).read_bytes(), before)
 
     def test_no_base_gen_argument_keeps_every_pre_existing_field(self):
         stamp = self.stamp()

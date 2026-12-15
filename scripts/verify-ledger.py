@@ -564,6 +564,10 @@ def write_seed_stamp(lane_dir, mode, started_at, base_gen=None):
     }
     if base_gen and not os.path.islink(base_gen):
         stamp["base_gen"] = os.path.realpath(base_gen)
+    replace_seed_stamp(path, stamp)
+
+
+def replace_seed_stamp(path, stamp):
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
@@ -572,6 +576,22 @@ def write_seed_stamp(lane_dir, mode, started_at, base_gen=None):
     except BaseException:
         os.unlink(tmp)
         raise
+
+
+def revoke_seed_stamp_gen(lane_dir):
+    """Drop base_gen from an older stamp before a seed replaces <lane>/target.
+
+    The clone keeps the base's old mtimes, so a stamp still naming the gen
+    would certify a clone no seed finished (scripts/lib_lane_seed.sh reads a
+    stamp without base_gen as changed). Every other field stays for the ledger.
+    """
+    path = seed_stamp_path(lane_dir)
+    if not path.exists():
+        return
+    stamp = json.loads(path.read_text(encoding="utf-8"))
+    if isinstance(stamp, dict) and "base_gen" in stamp:
+        del stamp["base_gen"]
+        replace_seed_stamp(path, stamp)
 
 
 # ---------------------------------------------------------------------------
@@ -1188,6 +1208,10 @@ def cmd_seed_stamp(args):
     write_seed_stamp(args.lane_dir, args.mode, args.started_at, args.base_gen)
 
 
+def cmd_seed_stamp_revoke(args):
+    revoke_seed_stamp_gen(args.lane_dir)
+
+
 def build_parser():
     parser = argparse.ArgumentParser(prog="verify-ledger.py", description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest="command", required=True)
@@ -1254,6 +1278,13 @@ def build_parser():
     seed.add_argument("--started-at", type=float, required=True)
     seed.add_argument("--base-gen", default=None, help="the base target dir the seed cloned from")
     seed.set_defaults(func=cmd_seed_stamp)
+
+    revoke = sub.add_parser(
+        "seed-stamp-revoke",
+        help="drop base_gen from an existing <lane_dir>.seed-stamp.json before a seed replaces target/",
+    )
+    revoke.add_argument("--lane-dir", required=True)
+    revoke.set_defaults(func=cmd_seed_stamp_revoke)
     return parser
 
 

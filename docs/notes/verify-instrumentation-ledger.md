@@ -236,8 +236,11 @@ The serial-phase wall is `phases.serial.ended_at − phases.serial.began_at`.
 **The stamp.** `scripts/seed-warm-lane.sh` writes
 `<realpath(lane_dir)>.seed-stamp.json` atomically, as a **sibling** of the
 lane next to `<lane>.lock`. It is written only at the end of a successful
-seed: a refused or failed seed leaves any older stamp untouched, and a reseed
-replaces it with a new `seed_id`. Fields:
+seed, and a reseed replaces it with a new `seed_id`. A seed refused before its
+clone leaves any older stamp untouched. Just before the clone, the seed drops
+`base_gen` from the older stamp (`verify-ledger.py seed-stamp-revoke`) and
+keeps every other field, so a seed that fails after that leaves the older
+timing with no `base_gen`. Fields:
 
 - `schema`: `"reify.lane-seed/1"`;
 - `seed_id`: 16 hex characters;

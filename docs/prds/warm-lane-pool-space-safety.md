@@ -324,7 +324,9 @@ proactive soft floor (ε). See the amendment notes in §8.3, §11, and §12 belo
   non-destructive, so it needs no liveness proof); off under `--disk-pressure`. Counted as
   `skipped_unchanged=N`, appended after `reset_cold` and disjoint from `reset`/`preserved`. Not keyed
   on `target/.reify-cargo-starts.jsonl`. Blind spot: in-place overwrites and writes deep inside an
-  existing subdir; a compile replaces its outputs, so it always bumps `<profile>/deps`. Probe:
+  existing subdir; a compile replaces its outputs, so it always bumps `<profile>/deps`. The clone
+  keeps the base's old mtimes, so a seed drops the older stamp's `base_gen` just before it clones:
+  a seed that fails after its clone leaves a lane that resets. Probe:
   `scripts/lib_lane_seed.sh`; writer: `scripts/verify-ledger.py::write_seed_stamp`. dark-factory's
   copy of the lib reads the same field; measurements, and the evidence that 92% of resets free
   nothing: dark-factory `orchestrator/scripts/warm-lane/README.md` "Delta 14".
