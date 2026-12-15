@@ -299,17 +299,32 @@ pub fn unsupported_attributed_volume_meshing<K: ?Sized>() -> GeometryError {
 
 /// Extracting the edges, faces and vertices of a shape as new handles.
 pub trait TopologyExtraction: Send + Sync {
-    /// See [`GeometryKernel::extract_edges`].
+    /// Extract the unique edges of a shape, storing each as a new handle.
+    ///
+    /// Returns a `Vec<GeometryHandleId>` where each id names a freshly-stored
+    /// edge sub-shape (with `BRepKind::Edge`). The ordering follows the
+    /// kernel's canonical `TopExp::MapShapes(.., TopAbs_EDGE, ..)` enumeration,
+    /// deduplicated by `TopoDS_Shape::IsSame`.
     fn extract_edges(
         &mut self,
         handle: GeometryHandleId,
     ) -> Result<Vec<GeometryHandleId>, QueryError>;
-    /// See [`GeometryKernel::extract_faces`].
+    /// Extract the unique faces of a shape, storing each as a new handle.
+    ///
+    /// Returns a `Vec<GeometryHandleId>` where each id names a freshly-stored
+    /// face sub-shape (with `BRepKind::Face`). The ordering follows the
+    /// kernel's canonical `TopExp::MapShapes(.., TopAbs_FACE, ..)` enumeration,
+    /// deduplicated by `TopoDS_Shape::IsSame`.
     fn extract_faces(
         &mut self,
         handle: GeometryHandleId,
     ) -> Result<Vec<GeometryHandleId>, QueryError>;
-    /// See [`GeometryKernel::extract_vertices`].
+    /// Extract the unique vertices of a shape, storing each as a new handle.
+    ///
+    /// Returns a `Vec<GeometryHandleId>` where each id names a freshly-stored
+    /// vertex sub-shape (with `BRepKind::Vertex`). The ordering follows the
+    /// kernel's canonical `TopExp::MapShapes(.., TopAbs_VERTEX, ..)` enumeration,
+    /// deduplicated by `TopoDS_Shape::IsSame`.
     fn extract_vertices(
         &mut self,
         handle: GeometryHandleId,
@@ -318,9 +333,26 @@ pub trait TopologyExtraction: Send + Sync {
 
 /// Splitting a solid into several and assembling several solids into one.
 pub trait MultiBody: Send + Sync {
-    /// See [`GeometryKernel::execute_split`].
+    /// Split a solid into pieces by an unbounded planar cutting tool
+    /// (`BRepAlgoAPI_Splitter`).
+    ///
+    /// `op` must be a [`GeometryOp::Split`]; passing any other variant is a
+    /// logic error (the caller in `reify-eval` guarantees this invariant).
+    ///
+    /// Returns a `Vec<GeometryHandleId>` where each id names a freshly-stored
+    /// result solid (with `BRepKind::Solid`).  A plane that does not intersect
+    /// the solid yields a length-1 `Vec` containing the original shape.
     fn execute_split(&mut self, op: &GeometryOp) -> Result<Vec<GeometryHandleId>, GeometryError>;
-    /// See [`GeometryKernel::make_compound`].
+    /// Assemble N placed product solids into a single `TopoDS_Compound` handle
+    /// for multi-body STEP export (T7).
+    ///
+    /// Each input `handle` must be a valid `BRepKind::Solid` handle in the
+    /// kernel.  The resulting compound is stored with
+    /// `BRepKind::Compound` and the source handles remain valid (non-destructive).
+    ///
+    /// Returns `Err(GeometryError::OperationFailed)` when:
+    /// - `handles` is empty (a compound of zero shapes is nonsensical), or
+    /// - any handle is unknown / cannot be resolved.
     fn make_compound(
         &mut self,
         handles: &[GeometryHandleId],
@@ -533,7 +565,7 @@ pub fn has_capability<K: GeometryKernel + ?Sized>(
 /// wrapper forwards them all with
 /// [`forward_kernel_capabilities!`](crate::forward_kernel_capabilities!)
 /// (INV-GEO-5). The flat capability methods keep their defaults until
-/// kernel-interface ε₃–ε₅ remove them.
+/// kernel-interface ε₄–ε₅ remove them.
 pub trait GeometryKernel: Send + Sync {
     /// Execute a geometry operation, returning a handle to the result.
     fn execute(&mut self, op: &GeometryOp) -> Result<GeometryHandle, GeometryError>;
@@ -762,63 +794,6 @@ pub trait GeometryKernel: Send + Sync {
         )))
     }
 
-    /// Extract the unique edges of a shape, storing each as a new handle.
-    ///
-    /// Returns a `Vec<GeometryHandleId>` where each id names a freshly-stored
-    /// edge sub-shape (with `BRepKind::Edge`). The ordering follows the
-    /// kernel's canonical `TopExp::MapShapes(.., TopAbs_EDGE, ..)` enumeration,
-    /// deduplicated by `TopoDS_Shape::IsSame`.
-    ///
-    /// Default implementation returns
-    /// `Err(QueryError::QueryFailed("topology extraction not supported by this kernel"))`,
-    /// keeping non-OCCT kernels (mocks, stubs) compiling without per-impl edits.
-    fn extract_edges(
-        &mut self,
-        _handle: GeometryHandleId,
-    ) -> Result<Vec<GeometryHandleId>, QueryError> {
-        Err(QueryError::QueryFailed(
-            "topology extraction not supported by this kernel".into(),
-        ))
-    }
-
-    /// Extract the unique faces of a shape, storing each as a new handle.
-    ///
-    /// Returns a `Vec<GeometryHandleId>` where each id names a freshly-stored
-    /// face sub-shape (with `BRepKind::Face`). The ordering follows the
-    /// kernel's canonical `TopExp::MapShapes(.., TopAbs_FACE, ..)` enumeration,
-    /// deduplicated by `TopoDS_Shape::IsSame`.
-    ///
-    /// Default implementation returns
-    /// `Err(QueryError::QueryFailed("topology extraction not supported by this kernel"))`,
-    /// keeping non-OCCT kernels (mocks, stubs) compiling without per-impl edits.
-    fn extract_faces(
-        &mut self,
-        _handle: GeometryHandleId,
-    ) -> Result<Vec<GeometryHandleId>, QueryError> {
-        Err(QueryError::QueryFailed(
-            "topology extraction not supported by this kernel".into(),
-        ))
-    }
-
-    /// Extract the unique vertices of a shape, storing each as a new handle.
-    ///
-    /// Returns a `Vec<GeometryHandleId>` where each id names a freshly-stored
-    /// vertex sub-shape (with `BRepKind::Vertex`). The ordering follows the
-    /// kernel's canonical `TopExp::MapShapes(.., TopAbs_VERTEX, ..)` enumeration,
-    /// deduplicated by `TopoDS_Shape::IsSame`.
-    ///
-    /// Default implementation returns
-    /// `Err(QueryError::QueryFailed("topology extraction not supported by this kernel"))`,
-    /// keeping non-OCCT kernels (mocks, stubs) compiling without per-impl edits.
-    fn extract_vertices(
-        &mut self,
-        _handle: GeometryHandleId,
-    ) -> Result<Vec<GeometryHandleId>, QueryError> {
-        Err(QueryError::QueryFailed(
-            "topology extraction not supported by this kernel".into(),
-        ))
-    }
-
     /// Densify an OpenVDB voxel grid stored under `handle` into a CPU-resident
     /// [`SampledField`].
     ///
@@ -833,56 +808,6 @@ pub trait GeometryKernel: Send + Sync {
     ) -> Result<SampledField, QueryError> {
         Err(QueryError::QueryFailed(
             "densify_grid_to_sampled not supported by this kernel".into(),
-        ))
-    }
-
-    /// Split a solid into pieces by an unbounded planar cutting tool
-    /// (`BRepAlgoAPI_Splitter`).
-    ///
-    /// `op` must be a [`GeometryOp::Split`]; passing any other variant is a
-    /// logic error (the caller in `reify-eval` guarantees this invariant).
-    ///
-    /// Returns a `Vec<GeometryHandleId>` where each id names a freshly-stored
-    /// result solid (with `BRepKind::Solid`).  A plane that does not intersect
-    /// the solid yields a length-1 `Vec` containing the original shape.
-    ///
-    /// Default implementation returns
-    /// `Err(GeometryError::OperationFailed("execute_split not supported by this kernel"))`,
-    /// keeping non-OCCT kernels (mocks, stubs, Manifold, Fidget) compiling
-    /// without per-impl edits.  Mirrors the `make_compound` / `extract_edges` /
-    /// `extract_faces` default-Err pattern.
-    fn execute_split(
-        &mut self,
-        _op: &GeometryOp,
-    ) -> Result<Vec<GeometryHandleId>, GeometryError> {
-        Err(GeometryError::OperationFailed(
-            "execute_split not supported by this kernel".into(),
-        ))
-    }
-
-    /// Assemble N placed product solids into a single `TopoDS_Compound` handle
-    /// for multi-body STEP export (T7).
-    ///
-    /// Each input `handle` must be a valid `BRepKind::Solid` handle in the
-    /// kernel.  The resulting compound is stored with
-    /// `BRepKind::Compound` and the source handles remain valid (non-destructive).
-    ///
-    /// Returns `Err(GeometryError::OperationFailed)` when:
-    /// - `handles` is empty (a compound of zero shapes is nonsensical), or
-    /// - any handle is unknown / cannot be resolved, or
-    /// - the kernel does not support compound assembly.
-    ///
-    /// Default implementation returns
-    /// `Err(GeometryError::OperationFailed("make_compound not supported by this kernel"))`,
-    /// keeping non-OCCT kernels (mocks, stubs, Manifold, Fidget, …)
-    /// compiling without per-impl edits.  Mirrors the `extract_edges` /
-    /// `extract_faces` default-Err pattern.
-    fn make_compound(
-        &mut self,
-        _handles: &[GeometryHandleId],
-    ) -> Result<GeometryHandle, GeometryError> {
-        Err(GeometryError::OperationFailed(
-            "make_compound not supported by this kernel".into(),
         ))
     }
 
@@ -1079,8 +1004,8 @@ pub trait GeometryKernel: Send + Sync {
     /// guarantees are required, request denser sampling (deferred).
     ///
     /// This is the B3 honest-absence default: non-OCCT kernels inherit `None`
-    /// with zero per-impl edits, mirroring the established
-    /// `extract_edges`/`make_compound`/`ingest_mesh` default-absent pattern.
+    /// with zero per-impl edits, mirroring the established `ingest_mesh`
+    /// default-absent pattern.
     /// The absence of an override IS the "not supported" contract.
     ///
     /// `&self` (read-only): only a projection query is needed, no shape mutation.
@@ -1111,8 +1036,7 @@ pub trait GeometryKernel: Send + Sync {
     /// for that absence. The projection site degrades such kernels to
     /// `content = None` plus a `Severity::Warning` diagnostic (never panic),
     /// preserving the honest-degradation invariant. This mirrors the
-    /// established [`Self::extract_edges`] / [`Self::ingest_mesh`] default-Err
-    /// pattern.
+    /// established [`Self::ingest_mesh`] default-Err pattern.
     ///
     /// The real `GmshKernel` (`reify-kernel-gmsh`) is the only current
     /// override: it is store-backed (a handle→`VolumeMesh` map populated via

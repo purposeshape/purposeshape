@@ -2225,27 +2225,6 @@ impl GeometryKernel for MockGeometryKernel {
             .ok_or_else(|| QueryError::QueryFailed(format!("no mock result for {:?}", handle_id)))
     }
 
-    fn extract_edges(
-        &mut self,
-        handle: GeometryHandleId,
-    ) -> Result<Vec<GeometryHandleId>, QueryError> {
-        <Self as reify_ir::TopologyExtraction>::extract_edges(self, handle)
-    }
-
-    fn extract_faces(
-        &mut self,
-        handle: GeometryHandleId,
-    ) -> Result<Vec<GeometryHandleId>, QueryError> {
-        <Self as reify_ir::TopologyExtraction>::extract_faces(self, handle)
-    }
-
-    fn extract_vertices(
-        &mut self,
-        handle: GeometryHandleId,
-    ) -> Result<Vec<GeometryHandleId>, QueryError> {
-        <Self as reify_ir::TopologyExtraction>::extract_vertices(self, handle)
-    }
-
     fn export(
         &self,
         handle: GeometryHandleId,
@@ -2257,17 +2236,6 @@ impl GeometryKernel for MockGeometryKernel {
         writer
             .write_all(b"MOCK_EXPORT_DATA")
             .map_err(|e| ExportError::IoError(e.to_string()))
-    }
-
-    fn execute_split(&mut self, op: &GeometryOp) -> Result<Vec<GeometryHandleId>, GeometryError> {
-        <Self as reify_ir::MultiBody>::execute_split(self, op)
-    }
-
-    fn make_compound(
-        &mut self,
-        handles: &[GeometryHandleId],
-    ) -> Result<GeometryHandle, GeometryError> {
-        <Self as reify_ir::MultiBody>::make_compound(self, handles)
     }
 
     fn tessellate(&self, handle: GeometryHandleId, tolerance: f64) -> Result<Mesh, TessError> {
@@ -2376,8 +2344,9 @@ impl MockGeometryKernel {
     }
 }
 
-// The sub-traits are named by path, never imported: with one in scope, a
-// `.extract_edges(..)` call on the mock would be ambiguous with its flat twin.
+// The sub-traits are named by path, never imported: importing one whose
+// methods still have flat `GeometryKernel` twins makes a method call on the
+// mock ambiguous (E0034).
 impl reify_ir::TopologyExtraction for MockGeometryKernel {
     fn extract_edges(
         &mut self,
@@ -2608,18 +2577,6 @@ impl GeometryKernel for CountingMockKernel {
             _ => {}
         }
         self.inner.query(query)
-    }
-
-    fn extract_edges(&mut self, h: GeometryHandleId) -> Result<Vec<GeometryHandleId>, QueryError> {
-        self.inner.extract_edges(h)
-    }
-
-    fn extract_faces(&mut self, h: GeometryHandleId) -> Result<Vec<GeometryHandleId>, QueryError> {
-        self.inner.extract_faces(h)
-    }
-
-    fn extract_vertices(&mut self, h: GeometryHandleId) -> Result<Vec<GeometryHandleId>, QueryError> {
-        self.inner.extract_vertices(h)
     }
 
     fn export(
@@ -5253,7 +5210,8 @@ mod tests {
         let e1 = GeometryHandleId(2);
         let e2 = GeometryHandleId(3);
         let mut kernel = MockGeometryKernel::new().with_extracted_edges(parent, vec![e1, e2]);
-        let result = kernel.extract_edges(parent).expect("should return Ok");
+        let result =
+            reify_ir::kernel_calls::extract_edges(&mut kernel, parent).expect("should return Ok");
         assert_eq!(result, vec![e1, e2]);
     }
 
@@ -5263,7 +5221,8 @@ mod tests {
         let f1 = GeometryHandleId(2);
         let f2 = GeometryHandleId(3);
         let mut kernel = MockGeometryKernel::new().with_extracted_faces(parent, vec![f1, f2]);
-        let result = kernel.extract_faces(parent).expect("should return Ok");
+        let result =
+            reify_ir::kernel_calls::extract_faces(&mut kernel, parent).expect("should return Ok");
         assert_eq!(result, vec![f1, f2]);
     }
 
@@ -5272,7 +5231,7 @@ mod tests {
         let parent = GeometryHandleId(1);
         let mut kernel = MockGeometryKernel::new()
             .with_extract_edges_error(parent, QueryError::InvalidHandle(parent));
-        let result = kernel.extract_edges(parent);
+        let result = reify_ir::kernel_calls::extract_edges(&mut kernel, parent);
         assert!(
             matches!(result, Err(QueryError::InvalidHandle(h)) if h == parent),
             "expected Err(InvalidHandle({:?})), got {:?}",
@@ -5286,7 +5245,7 @@ mod tests {
         let parent = GeometryHandleId(1);
         let mut kernel = MockGeometryKernel::new()
             .with_extract_faces_error(parent, QueryError::InvalidHandle(parent));
-        let result = kernel.extract_faces(parent);
+        let result = reify_ir::kernel_calls::extract_faces(&mut kernel, parent);
         assert!(
             matches!(result, Err(QueryError::InvalidHandle(h)) if h == parent),
             "expected Err(InvalidHandle({:?})), got {:?}",
@@ -5299,7 +5258,7 @@ mod tests {
     fn mock_extract_edges_unconfigured_returns_default_query_failed() {
         let parent = GeometryHandleId(99);
         let mut kernel = MockGeometryKernel::new();
-        let result = kernel.extract_edges(parent);
+        let result = reify_ir::kernel_calls::extract_edges(&mut kernel, parent);
         match result {
             Err(QueryError::QueryFailed(msg)) => {
                 // Message should identify the handle so a misspelled handle id
@@ -5322,7 +5281,7 @@ mod tests {
     fn mock_extract_faces_unconfigured_returns_default_query_failed() {
         let parent = GeometryHandleId(99);
         let mut kernel = MockGeometryKernel::new();
-        let result = kernel.extract_faces(parent);
+        let result = reify_ir::kernel_calls::extract_faces(&mut kernel, parent);
         match result {
             Err(QueryError::QueryFailed(msg)) => {
                 assert!(
@@ -5731,24 +5690,17 @@ mod tests {
     #[test]
     fn counting_mock_kernel_extract_vertices_forwards_to_inner_uncounted() {
         // Pins the "Forwarded uncounted" contract for extract_vertices:
-        // (a) the call returns the trait-default QueryFailed error (since
-        //     MockGeometryKernel has no extract_vertices override), and
+        // (a) the call reaches the inner mock, which has no extract_vertices
+        //     fixture and so answers QueryFailed, and
         // (b) no per-variant counter increments — grand total stays at zero.
-        //
-        // Note: this test passes both before and after the override is added
-        // because both paths resolve to the same trait-default error today.
-        // Its value is as a regression guard for when a sibling task adds a
-        // distinguishable MockGeometryKernel::extract_vertices impl.
         let handle = GeometryHandleId(1);
         let inner = MockGeometryKernel::new();
         let mut kernel = CountingMockKernel::new(inner);
 
-        let result = kernel.extract_vertices(handle);
+        let result = reify_ir::kernel_calls::extract_vertices(&mut kernel, handle);
 
         // Pin the error variant (Err(QueryFailed)) without locking to the
-        // upstream wording owned by the trait default in reify-types.  The
-        // exact message may change when MockGeometryKernel gains its own
-        // extract_vertices override; the forwarding contract is what matters.
+        // mock's fixture wording; the forwarding contract is what matters.
         match result {
             Err(QueryError::QueryFailed(_)) => {}
             other => panic!("expected Err(QueryFailed(…)), got {other:?}"),

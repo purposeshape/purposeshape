@@ -1582,13 +1582,6 @@ impl GeometryKernel for RecordingKernel {
         self.inner.tessellate(handle, tolerance)
     }
 
-    fn make_compound(
-        &mut self,
-        handles: &[GeometryHandleId],
-    ) -> Result<GeometryHandle, GeometryError> {
-        self.inner.make_compound(handles)
-    }
-
     fn reset(&mut self) {
         self.inner.reset()
     }

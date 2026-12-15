@@ -1932,27 +1932,6 @@ mod tests {
             Ok(self.mesh.clone())
         }
 
-        fn extract_edges(
-            &mut self,
-            handle: GeometryHandleId,
-        ) -> Result<Vec<GeometryHandleId>, QueryError> {
-            <Self as reify_ir::TopologyExtraction>::extract_edges(self, handle)
-        }
-
-        fn extract_faces(
-            &mut self,
-            handle: GeometryHandleId,
-        ) -> Result<Vec<GeometryHandleId>, QueryError> {
-            <Self as reify_ir::TopologyExtraction>::extract_faces(self, handle)
-        }
-
-        fn extract_vertices(
-            &mut self,
-            handle: GeometryHandleId,
-        ) -> Result<Vec<GeometryHandleId>, QueryError> {
-            <Self as reify_ir::TopologyExtraction>::extract_vertices(self, handle)
-        }
-
         fn reset(&mut self) {}
 
         fn topology_extraction(&mut self) -> Option<&mut dyn reify_ir::TopologyExtraction> {
@@ -2259,27 +2238,6 @@ mod tests {
             _tolerance: f64,
         ) -> Result<Mesh, TessError> {
             unimplemented!() // ptodo:allow exhaustiveness/stub arm - not tracked debt
-        }
-
-        fn extract_edges(
-            &mut self,
-            handle: GeometryHandleId,
-        ) -> Result<Vec<GeometryHandleId>, QueryError> {
-            <Self as reify_ir::TopologyExtraction>::extract_edges(self, handle)
-        }
-
-        fn extract_faces(
-            &mut self,
-            handle: GeometryHandleId,
-        ) -> Result<Vec<GeometryHandleId>, QueryError> {
-            <Self as reify_ir::TopologyExtraction>::extract_faces(self, handle)
-        }
-
-        fn extract_vertices(
-            &mut self,
-            handle: GeometryHandleId,
-        ) -> Result<Vec<GeometryHandleId>, QueryError> {
-            <Self as reify_ir::TopologyExtraction>::extract_vertices(self, handle)
         }
 
         fn reset(&mut self) {}

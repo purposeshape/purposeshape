@@ -543,24 +543,7 @@ impl GeometryKernel for DefaultsOnlyKernel {
     fn reset(&mut self) {}
 }
 
-/// Mirror of `extract_edges` / `extract_faces` default-impl test (PRD task α):
-/// any kernel that does NOT explicitly override `extract_vertices` must
-/// inherit the trait default and return `Err(QueryError::QueryFailed(_))`.
-/// The exact message text is informational and not part of the public contract —
-/// callers that need to branch on "topology extraction unsupported" should use
-/// a dedicated `QueryError` variant rather than substring matching.
-#[test]
-fn default_geometry_kernel_extract_vertices_returns_topology_not_supported_error() {
-    let mut kernel = DefaultsOnlyKernel;
-    let result = kernel.extract_vertices(GeometryHandleId(1));
-    assert!(
-        matches!(result, Err(QueryError::QueryFailed(_))),
-        "expected Err(QueryError::QueryFailed(_)), got: {result:?}",
-    );
-}
-
-/// Mirror of the `extract_edges` / `extract_vertices` default-impl tests
-/// (realization-read task γ): any kernel that does NOT explicitly override
+/// Realization-read task γ: any kernel that does NOT explicitly override
 /// `volume_mesh` must inherit the trait default and return
 /// `Err(QueryError::QueryFailed(_))`. The absence of an override IS the
 /// "volume-mesh projection not supported by this kernel" contract, so
@@ -777,29 +760,6 @@ fn volume_mesh_override_returns_ok() {
         vm.tet_indices().expect("tet mesh has tet_indices").len() % 4,
         0,
         "a P1 tet mesh has a multiple-of-4 index count"
-    );
-}
-
-/// RED step-1 (task 4190): the default `execute_split` impl on
-/// `GeometryKernel` must return `Err(GeometryError::OperationFailed(_))`.
-///
-/// `DefaultsOnlyKernel` overrides no flat method, so it inherits the default.
-/// Mirrors the pattern of `default_geometry_kernel_extract_vertices_returns_topology_not_supported_error`
-/// but for `execute_split`.
-///
-/// RED until step-2 adds `GeometryKernel::execute_split` with a default Err impl.
-#[test]
-fn default_geometry_kernel_execute_split_returns_operation_failed_error() {
-    let op = GeometryOp::Split {
-        target: GeometryHandleId(1),
-        plane_origin: [0.0, 0.0, 0.0],
-        plane_normal: [0.0, 0.0, 1.0],
-    };
-    let mut kernel = DefaultsOnlyKernel;
-    let result = kernel.execute_split(&op);
-    assert!(
-        matches!(result, Err(GeometryError::OperationFailed(_))),
-        "expected Err(GeometryError::OperationFailed(_)), got: {result:?}",
     );
 }
 

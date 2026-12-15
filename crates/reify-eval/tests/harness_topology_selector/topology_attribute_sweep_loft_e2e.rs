@@ -195,27 +195,6 @@ impl GeometryKernel for HistoryMockKernel {
         Ok((handle, history))
     }
 
-    fn extract_faces(
-        &mut self,
-        handle: GeometryHandleId,
-    ) -> Result<Vec<GeometryHandleId>, QueryError> {
-        self.inner.extract_faces(handle)
-    }
-
-    fn extract_edges(
-        &mut self,
-        handle: GeometryHandleId,
-    ) -> Result<Vec<GeometryHandleId>, QueryError> {
-        self.inner.extract_edges(handle)
-    }
-
-    fn extract_vertices(
-        &mut self,
-        handle: GeometryHandleId,
-    ) -> Result<Vec<GeometryHandleId>, QueryError> {
-        self.inner.extract_vertices(handle)
-    }
-
     fn query(&self, q: &GeometryQuery) -> Result<Value, QueryError> {
         self.inner.query(q)
     }

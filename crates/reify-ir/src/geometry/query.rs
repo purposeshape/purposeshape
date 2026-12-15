@@ -263,7 +263,7 @@ pub enum GeometryQuery {
         edge_index: usize,
     },
     /// Recover the parent body handle of a sub-shape produced by
-    /// [`GeometryKernel::extract_edges`] / [`GeometryKernel::extract_faces`].
+    /// [`TopologyExtraction::extract_edges`] / [`TopologyExtraction::extract_faces`].
     ///
     /// The kernel records the parent on every `extract_*` call so any
     /// sub-handle can answer "what solid did I come from?" without
@@ -275,8 +275,8 @@ pub enum GeometryQuery {
     /// Powers PRD line 81's `owner_body(sub)` topological walk via
     /// `selector_vocabulary_v2::owner_body_of`.
     ///
-    /// [`GeometryKernel::extract_edges`]: crate::geometry::GeometryKernel::extract_edges
-    /// [`GeometryKernel::extract_faces`]: crate::geometry::GeometryKernel::extract_faces
+    /// [`TopologyExtraction::extract_edges`]: crate::geometry::TopologyExtraction::extract_edges
+    /// [`TopologyExtraction::extract_faces`]: crate::geometry::TopologyExtraction::extract_faces
     OwnerBody(GeometryHandleId),
     /// Project an arbitrary world-space point onto a shape and return the
     /// closest surface (or curve / vertex) point.

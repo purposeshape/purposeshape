@@ -62,11 +62,8 @@ fn impl_all_error_kernel_carries_its_message_into_every_refusal() {
 struct SplicedStub;
 
 reify_test_support::impl_all_error_kernel!(SplicedStub, "SplicedStub refuses", extra {
-    fn extract_edges(
-        &mut self,
-        handle: GeometryHandleId,
-    ) -> Result<Vec<GeometryHandleId>, QueryError> {
-        Ok(vec![handle])
+    fn vertex_point(&self, handle: GeometryHandleId) -> Result<[f64; 3], QueryError> {
+        Ok([handle.0 as f64, 0.0, 0.0])
     }
 });
 
@@ -74,10 +71,10 @@ reify_test_support::impl_all_error_kernel!(SplicedStub, "SplicedStub refuses", e
 fn impl_all_error_kernel_splices_extra_methods_into_the_same_impl() {
     let mut kernel = SplicedStub;
 
-    let edges = kernel
-        .extract_edges(GeometryHandleId(5))
-        .expect("the spliced extract_edges answers Ok");
-    assert_eq!(edges, vec![GeometryHandleId(5)]);
+    let point = kernel
+        .vertex_point(GeometryHandleId(5))
+        .expect("the spliced vertex_point answers Ok");
+    assert_eq!(point, [5.0, 0.0, 0.0]);
 
     let executed = kernel.execute(&cube(1.0));
     match executed {

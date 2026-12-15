@@ -46,8 +46,9 @@ use reify_ir::{ExportError, ExportFormat, ExportOptions, ExportWarning, FeatureI
 const MANIFOLD_INGEST_TOL: f64 = 0.0;
 
 /// A sub-element (planar face or edge segment) extracted from a parent
-/// Manifold mesh by [`GeometryKernel::extract_faces`] /
-/// [`GeometryKernel::extract_edges`].
+/// Manifold mesh by
+/// [`TopologyExtraction::extract_faces`](reify_ir::TopologyExtraction::extract_faces) /
+/// [`TopologyExtraction::extract_edges`](reify_ir::TopologyExtraction::extract_edges).
 ///
 /// A planar face or edge is **not** a closed [`Manifold`] and cannot live
 /// in the [`ManifoldKernel::shapes`] store, so extracted sub-elements are
@@ -824,27 +825,6 @@ impl GeometryKernel for ManifoldKernel {
             indices,
             normals: None,
         })
-    }
-
-    fn extract_faces(
-        &mut self,
-        handle: GeometryHandleId,
-    ) -> Result<Vec<GeometryHandleId>, QueryError> {
-        <Self as reify_ir::TopologyExtraction>::extract_faces(self, handle)
-    }
-
-    fn extract_edges(
-        &mut self,
-        handle: GeometryHandleId,
-    ) -> Result<Vec<GeometryHandleId>, QueryError> {
-        <Self as reify_ir::TopologyExtraction>::extract_edges(self, handle)
-    }
-
-    fn extract_vertices(
-        &mut self,
-        handle: GeometryHandleId,
-    ) -> Result<Vec<GeometryHandleId>, QueryError> {
-        <Self as reify_ir::TopologyExtraction>::extract_vertices(self, handle)
     }
 
     fn ingest_mesh(&mut self, mesh: &Mesh) -> Result<GeometryHandle, GeometryError> {
@@ -2074,8 +2054,10 @@ mod tests {
             .ingest_mesh(&unit_cube_mesh([0.0, 0.0, 0.0]))
             .expect("unit_cube_mesh must ingest as a valid manifold")
             .id;
-        let face = kernel.extract_faces(cube).expect("extract_faces")[0];
-        let edge = kernel.extract_edges(cube).expect("extract_edges")[0];
+        let face =
+            reify_ir::kernel_calls::extract_faces(&mut kernel, cube).expect("extract_faces")[0];
+        let edge =
+            reify_ir::kernel_calls::extract_edges(&mut kernel, cube).expect("extract_edges")[0];
         for (what, id) in [("mesh", cube), ("face", face), ("edge", edge)] {
             let tight = kernel
                 .query(&GeometryQuery::BoundingBox(id))
@@ -3111,7 +3093,7 @@ mod tests {
             .ingest_mesh(&unit_cube_mesh([0.0, 0.0, 0.0]))
             .expect("unit_cube_mesh fixture must be a valid manifold")
             .id;
-        match kernel.extract_vertices(cube) {
+        match reify_ir::kernel_calls::extract_vertices(&mut kernel, cube) {
             Err(QueryError::QueryFailed(msg)) => assert!(
                 msg.contains("Manifold") && msg.contains("vertices"),
                 "the refusal must name Manifold and vertices: {msg}",

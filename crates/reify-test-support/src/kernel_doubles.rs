@@ -29,14 +29,26 @@ use reify_ir::{
 /// ```ignore
 /// struct NoEdges;
 ///
-/// reify_test_support::impl_all_error_kernel!(NoEdges, "NoEdges refuses", extra {
+/// reify_test_support::impl_all_error_kernel!(NoEdges, "NoEdges refuses", capabilities {
+///     fn topology_extraction(&mut self) -> Option<&mut dyn reify_ir::TopologyExtraction> {
+///         Some(self)
+///     }
+///     reify_ir::no_kernel_capabilities!(
+///         multi_body, op_history, mesh_ingest, voxelization, shape_release,
+///         voxel_surfacing, volume_meshing, brep_probe, batch_query, optioned_export,
+///         topology_tessellation, attribute_hook,
+///     );
+/// });
+///
+/// impl reify_ir::TopologyExtraction for NoEdges {
 ///     fn extract_edges(
 ///         &mut self,
 ///         _handle: reify_ir::GeometryHandleId,
 ///     ) -> Result<Vec<reify_ir::GeometryHandleId>, reify_ir::QueryError> {
 ///         Ok(Vec::new())
 ///     }
-/// });
+///     // extract_faces and extract_vertices likewise.
+/// }
 /// ```
 #[macro_export]
 macro_rules! impl_all_error_kernel {
@@ -338,43 +350,11 @@ impl<K: GeometryKernel + ?Sized> GeometryKernel for ObservingKernel<K> {
         self.inner.tessellate_with_topology(handle, tolerance)
     }
 
-    fn extract_edges(
-        &mut self,
-        handle: GeometryHandleId,
-    ) -> Result<Vec<GeometryHandleId>, QueryError> {
-        self.inner.extract_edges(handle)
-    }
-
-    fn extract_faces(
-        &mut self,
-        handle: GeometryHandleId,
-    ) -> Result<Vec<GeometryHandleId>, QueryError> {
-        self.inner.extract_faces(handle)
-    }
-
-    fn extract_vertices(
-        &mut self,
-        handle: GeometryHandleId,
-    ) -> Result<Vec<GeometryHandleId>, QueryError> {
-        self.inner.extract_vertices(handle)
-    }
-
     fn densify_grid_to_sampled(
         &mut self,
         handle: GeometryHandleId,
     ) -> Result<SampledField, QueryError> {
         self.inner.densify_grid_to_sampled(handle)
-    }
-
-    fn execute_split(&mut self, op: &GeometryOp) -> Result<Vec<GeometryHandleId>, GeometryError> {
-        self.inner.execute_split(op)
-    }
-
-    fn make_compound(
-        &mut self,
-        handles: &[GeometryHandleId],
-    ) -> Result<GeometryHandle, GeometryError> {
-        self.inner.make_compound(handles)
     }
 
     fn ingest_mesh(&mut self, mesh: &Mesh) -> Result<GeometryHandle, GeometryError> {

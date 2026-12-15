@@ -32,33 +32,6 @@ macro_rules! serves_topology_extraction_only {
     };
 }
 
-/// The flat extract methods of a double serving
-/// [`reify_ir::TopologyExtraction`], each forwarding to its sub-trait twin.
-macro_rules! flat_extract_forwards {
-    () => {
-        fn extract_edges(
-            &mut self,
-            handle: GeometryHandleId,
-        ) -> Result<Vec<GeometryHandleId>, QueryError> {
-            <Self as reify_ir::TopologyExtraction>::extract_edges(self, handle)
-        }
-
-        fn extract_faces(
-            &mut self,
-            handle: GeometryHandleId,
-        ) -> Result<Vec<GeometryHandleId>, QueryError> {
-            <Self as reify_ir::TopologyExtraction>::extract_faces(self, handle)
-        }
-
-        fn extract_vertices(
-            &mut self,
-            handle: GeometryHandleId,
-        ) -> Result<Vec<GeometryHandleId>, QueryError> {
-            <Self as reify_ir::TopologyExtraction>::extract_vertices(self, handle)
-        }
-    };
-}
-
 /// Run `f`, a negative self-test's call that must panic, and assert the
 /// panic message contains `fragment`, pinning the test to the *intended*
 /// assertion's panic rather than merely "something panicked". Without
@@ -302,8 +275,6 @@ impl reify_ir::TopologyExtraction for UnstableExtractKernel {
 
 crate::impl_all_error_kernel!(UnstableExtractKernel, STUB_MSG, capabilities {
     serves_topology_extraction_only!();
-}, extra {
-    flat_extract_forwards!();
 });
 
 #[test]
@@ -656,8 +627,6 @@ impl reify_ir::TopologyExtraction for StrictExtractVerticesStub {
 
 crate::impl_all_error_kernel!(StrictExtractVerticesStub, STUB_MSG, capabilities {
     serves_topology_extraction_only!();
-}, extra {
-    flat_extract_forwards!();
 });
 
 #[test]
@@ -769,8 +738,6 @@ impl GeometryKernel for TestRealKernel {
             Err(TessError::InvalidHandle(handle))
         }
     }
-
-    flat_extract_forwards!();
 
     fn reset(&mut self) {}
 
