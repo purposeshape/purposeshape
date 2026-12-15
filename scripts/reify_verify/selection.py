@@ -10,9 +10,8 @@ docs/legibility/landing-contract.md), so STAGED_WHOLE_TREE_LEAVES is the one
 place a new gate is added.
 
 The consolidatable-crate set is read from its one owner, harness-layout-lib.sh.
-A test unit a branch grows in one of those crates selects the kloc guard and
-the harness-layout member; a change to one's Cargo.toml selects the member
-alone.
+A test unit a branch grows in one of those crates, or a change to one's
+Cargo.toml, selects the harness-layout member.
 The ptodo, pdiag and pdoccover predicates are copies of reify-audit's
 (crates/reify-audit/src/ptodo.rs::is_swept_ext, pdiag.rs::is_swept_path and
 SCOPE_EXCLUDE_PREFIXES, pdoccover.rs::is_chunk_path and in_oracle_scope,
@@ -42,13 +41,10 @@ from reify_verify.invocation import Scope
 from reify_verify.scope import TASK_DIR, ScopeDecision
 
 INFRA_MAP = DataFile("scripts/verify-pipeline-infra-tests.txt")
-KLOC_CRATES = BashCall("tests/infra/harness-layout-lib.sh", "harness_layout_consolidatable_crates")
+CONSOLIDATABLE_CRATES = BashCall("tests/infra/harness-layout-lib.sh", "harness_layout_consolidatable_crates")
 LOCK_CHARTER_GUARD = ScriptCall("scripts/lock-charter-guard.sh")
 
-KLOC_LEAF = "tests/infra/test_harness_kloc_cap.sh"
 LAYOUT_LEAF = "tests/infra/test_harness_layout.sh"
-TEST_UNIT_LEAVES = (KLOC_LEAF, LAYOUT_LEAF)
-MANIFEST_LEAVES = (LAYOUT_LEAF,)
 PTODO_LEAF = "tests/infra/test_reify_audit_ptodo.sh"
 PDIAG_LEAF = "tests/infra/test_reify_audit_pdiag.sh"
 PDOCCOVER_LEAF = "tests/infra/test_reify_audit_pdoccover.sh"
@@ -71,7 +67,7 @@ PDOCCOVER_INPUTS = (
     "crates/reify-stdlib/src/*.rs",
     "crates/reify-audit/pdoccover-baseline.txt",
 )
-KLOC_TEST_GLOB = "crates/*/tests/*.rs"
+TEST_UNIT_GLOB = "crates/*/tests/*.rs"
 
 INFRA_LEAF_WALL = "10m"
 LONG_LEAF_WALLS = MappingProxyType({
@@ -169,19 +165,16 @@ def _map_rows(text: str) -> list[tuple[str, str]]:
 def _harness_layout_triggers(
     decision: ScopeDecision, repo_root: Path, env: Mapping[str, str]
 ) -> tuple[tuple[str, ...], tuple[str, ...]]:
-    """A consolidatable crate's test unit, added or edited on the branch (select_harness_kloc_guard),
-    selects TEST_UNIT_LEAVES; its Cargo.toml, changed at any scope, selects MANIFEST_LEAVES."""
+    """A consolidatable crate's test unit, added or edited on the branch, or its Cargo.toml, changed at any
+    scope, selects LAYOUT_LEAF."""
     records = _merge_base_diff(decision, repo_root, env, "--name-status", "--diff-filter=AM")
-    unit_crates = {_kloc_candidate_crate(*_status_and_path(record)) for record in records} - {None}
+    unit_crates = {_test_unit_crate(*_status_and_path(record)) for record in records} - {None}
     manifest_crates = {_manifest_crate(path) for path in decision.changed_paths} - {None}
     if not unit_crates and not manifest_crates:
         return (), ()
-    result = bashcall.run(KLOC_CRATES, (), repo_root, env)
-    crates = frozenset(result.lines)
-    if unit_crates & crates:
-        return TEST_UNIT_LEAVES, result.stderr_lines
-    if manifest_crates & crates:
-        return MANIFEST_LEAVES, result.stderr_lines
+    result = bashcall.run(CONSOLIDATABLE_CRATES, (), repo_root, env)
+    if (unit_crates | manifest_crates) & frozenset(result.lines):
+        return (LAYOUT_LEAF,), result.stderr_lines
     return (), result.stderr_lines
 
 
@@ -196,10 +189,10 @@ def _manifest_crate(path: str) -> str | None:
     return crate if path == f"crates/{crate}/Cargo.toml" else None
 
 
-def _kloc_candidate_crate(status: str, path: str) -> str | None:
-    """The crate of a test unit the C2 accounting measures: a harness module (A or M) or a
-    top-level standalone (A only); None for anything else."""
-    if not path or not fnmatchcase(path, KLOC_TEST_GLOB):
+def _test_unit_crate(status: str, path: str) -> str | None:
+    """The crate of a test unit the harness-layout contract governs: a harness root or a file below a
+    harness_*/ directory (A or M), or a top-level standalone (A only); None for anything else."""
+    if not path or not fnmatchcase(path, TEST_UNIT_GLOB):
         return None
     crate = path.removeprefix("crates/").split("/", 1)[0]
     tail = path.removeprefix(f"crates/{crate}/tests/")

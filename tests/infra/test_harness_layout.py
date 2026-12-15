@@ -642,10 +642,193 @@ class TestUnitCount(EngineCase):
         self.assert_units(self.fixture().engine("check-registration"), 2)
 
 
+NEXTEST_CONFIG = ".config/nextest.toml"
+HEAVY_LIB = "scripts/heavy-test-filter-lib.sh"
+FIRST_OVERRIDE = "profile.default.overrides[0].filter"
+
+
+def nextest_config(*filters: str) -> str:
+    """A .config/nextest.toml with one [[profile.default.overrides]] table per filter."""
+    return "".join(f"[[profile.default.overrides]]\nfilter = '{text}'\n\n" for text in filters)
+
+
+def heavy_lib(value: str) -> str:
+    return f"export REIFY_HEAVY_NEXTEST_FILTER='{value}'\n"
+
+
+def fields(line: str) -> dict[str, str]:
+    """A verdict line's key=value fields, split as a shell splits them (the engine shell-quotes values)."""
+    return dict(word.split("=", 1) for word in shlex.split(line) if "=" in word)
+
+
+class TestStaleSelector(EngineCase):
+    """BT12: no selector names a binary that does not exist (PRD §6 BT-2, contract invariant I3).
+
+    The fixture has two autotests packages: `p`, whose one harness unit harness_x holds the
+    member moved.rs, and `other`. Their targets are p, harness_x and other.
+    """
+
+    def check(self, surfaces: dict[str, str], env_overrides=None) -> subprocess.CompletedProcess:
+        repo = FixtureRepo.create(
+            self.scratch,
+            {"p": package_manifest("p"), "other": package_manifest("other")},
+            consolidatable=(),
+        )
+        repo.write("p/tests/harness_x/main.rs", "mod moved;\n")
+        repo.write("p/tests/harness_x/moved.rs")
+        for path, text in surfaces.items():
+            repo.write(path, text)
+        repo.commit("surfaces")
+        return repo.engine("check", env_overrides=env_overrides)
+
+    def stale(self, result, count: int) -> list[dict[str, str]]:
+        """The run's FAILs as field dicts, once it exited 1 with `count` FAILs, every one stale-selector."""
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assert_grammar(result)
+        fails = [fields(line) for line in self.fail_lines(result)]
+        self.assertEqual(len(fails), count, result.stdout)
+        for fail in fails:
+            self.assertEqual(fail["reason"], "stale-selector", result.stdout)
+        return fails
+
+    def assert_clean(self, result) -> dict[str, int]:
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assert_grammar(result)
+        self.assertEqual(self.fail_lines(result), [])
+        return summary_counts(result.stdout)
+
+    def test_a_structured_atom_naming_no_target_is_stale(self):
+        result = self.check({NEXTEST_CONFIG: nextest_config("binary(gone)", "package(p) & binary(harness_x)")})
+        [fail] = self.stale(result, 1)
+        self.assertEqual(
+            fail,
+            {
+                "crate": "-",
+                "unit": "gone",
+                "file": NEXTEST_CONFIG,
+                "reason": "stale-selector",
+                "rule": "structured",
+                "atom": "binary(gone)",
+                "key": FIRST_OVERRIDE,
+            },
+        )
+        self.assertEqual(summary_counts(result.stdout)["structured_atoms"], 2, result.stdout)
+
+    def test_b_a_target_of_another_package_is_stale(self):
+        result = self.check({NEXTEST_CONFIG: nextest_config("package(other) & binary(harness_x)")})
+        [fail] = self.stale(result, 1)
+        self.assertEqual((fail["crate"], fail["unit"]), ("other", "harness_x"), fail)
+
+    def test_c_an_atom_inside_a_parenthesised_disjunct_keeps_its_package(self):
+        disjunction = "(package(p) & binary(harness_x)) | (package(p) & binary(gone))"
+        result = self.check({NEXTEST_CONFIG: nextest_config(disjunction)})
+        [fail] = self.stale(result, 1)
+        self.assertEqual((fail["crate"], fail["unit"], fail["atom"]), ("p", "gone", "binary(gone)"), fail)
+
+    def test_d_binary_arguments_use_nextests_name_matchers(self):
+        result = self.check({NEXTEST_CONFIG: nextest_config("binary(=gone)", "package(p) & binary(harness_*)")})
+        [fail] = self.stale(result, 1)
+        self.assertEqual((fail["atom"], fail["key"]), ("binary(=gone)", FIRST_OVERRIDE), fail)
+
+    def test_e_the_heavy_export_is_a_structured_surface(self):
+        result = self.check({HEAVY_LIB: heavy_lib("(package(p) & binary(gone_heavy))")})
+        [fail] = self.stale(result, 1)
+        self.assertEqual(
+            (fail["file"], fail["key"], fail["crate"], fail["unit"], fail["rule"]),
+            (HEAVY_LIB, "REIFY_HEAVY_NEXTEST_FILTER", "p", "gone_heavy", "structured"),
+            fail,
+        )
+
+    def test_e_an_inherited_bash_env_is_not_sourced_before_the_heavy_lib(self):
+        bash_env = self.scratch / "bash_env.sh"
+        bash_env.write_text("readonly REIFY_HEAVY_NEXTEST_FILTER='binary(gone)'\nexport REIFY_HEAVY_NEXTEST_FILTER\n")
+        result = self.check(
+            {HEAVY_LIB: heavy_lib("package(p) & binary(harness_x)")}, env_overrides={"BASH_ENV": str(bash_env)}
+        )
+        self.assertEqual(self.assert_clean(result)["structured_atoms"], 1, result.stdout)
+
+    def test_f_an_unparseable_filter_is_unreadable(self):
+        self.assert_unavailable(self.check({NEXTEST_CONFIG: nextest_config("(binary(gone)")}), NEXTEST_CONFIG)
+
+    def test_f_a_heavy_lib_that_fails_to_source_is_unreadable(self):
+        self.assert_unavailable(self.check({HEAVY_LIB: "exit 3\n"}), HEAVY_LIB)
+
+    def test_f_an_empty_heavy_export_is_unreadable(self):
+        self.assert_unavailable(self.check({HEAVY_LIB: heavy_lib("")}), HEAVY_LIB)
+
+    def test_g_a_tree_without_either_surface_checks_clean(self):
+        counts = self.assert_clean(self.check({}))
+        self.assertEqual(counts["structured_atoms"], 0, counts)
+        self.assertEqual(counts["member_stems"], 1, counts)
+
+    def test_h_a_subtracted_package_does_not_narrow_the_scope(self):
+        self.assert_clean(self.check({NEXTEST_CONFIG: nextest_config("package(p) - package(other) & binary(harness_x)")}))
+
+    def test_i_a_negated_package_does_not_narrow_the_scope(self):
+        negations = ("not package(other) & binary(harness_x)", "!package(other) & binary(harness_x)")
+        self.assert_clean(self.check({NEXTEST_CONFIG: nextest_config(*negations)}))
+
+    def test_j_a_regex_argument_keeps_its_close_paren(self):
+        self.assert_clean(self.check({NEXTEST_CONFIG: nextest_config(r"package(p) & test(/^a\)b/) & binary(harness_x)")}))
+
+    def test_k_contains_and_glob_matchers_name_a_target(self):
+        self.assert_clean(self.check({NEXTEST_CONFIG: nextest_config("binary(~arness_)", "binary(#harness_?)")}))
+
+    def test_k_a_regex_matcher_naming_no_target_is_stale(self):
+        [fail] = self.stale(self.check({NEXTEST_CONFIG: nextest_config("binary(/^gone$/)")}), 1)
+        self.assertEqual((fail["atom"], fail["rule"]), ("binary(/^gone$/)", "structured"), fail)
+
+    def test_l_a_default_filter_is_a_structured_surface(self):
+        [fail] = self.stale(self.check({NEXTEST_CONFIG: "[profile.ci]\ndefault-filter = 'binary(gone)'\n"}), 1)
+        self.assertEqual((fail["key"], fail["atom"]), ("profile.ci.default-filter", "binary(gone)"), fail)
+
+    def test_text_a_prose_naming_a_member_stem_is_stale(self):
+        result = self.check({"scripts/run.sh": "# see binary(some_prose)\n# see binary(moved)\n"})
+        [fail] = self.stale(result, 1)
+        self.assertEqual(
+            fail,
+            {
+                "crate": "-",
+                "unit": "moved",
+                "file": "scripts/run.sh",
+                "reason": "stale-selector",
+                "rule": "free-text",
+                "atom": "binary(moved)",
+                "line": "2",
+            },
+        )
+
+    def test_text_b_a_test_target_option_naming_a_member_stem_is_stale(self):
+        result = self.check({"tests/infra/run.sh": "cargo test -p p --test moved\n"})
+        [fail] = self.stale(result, 1)
+        self.assertEqual((fail["file"], fail["atom"], fail["rule"]), ("tests/infra/run.sh", "--test moved", "free-text"))
+
+    def test_text_c_a_units_main_rs_contributes_no_stem(self):
+        self.assert_clean(self.check({"scripts/run.sh": "cargo test -p p --test main\n# binary(main)\n"}))
+
+    def test_text_d_a_unit_name_is_not_a_member_stem(self):
+        self.assert_clean(self.check({"scripts/run.sh": "# binary(harness_x)\n"}))
+
+    def test_text_e_the_members_own_file_is_not_scanned(self):
+        self.assert_clean(self.check({"tests/infra/test_harness_layout.py": "# binary(moved)\n"}))
+
+    def test_text_f_an_atom_a_structured_value_carries_is_judged_once(self):
+        lib = f"# The heavy set selects binary(moved).\n{heavy_lib('(package(p) & binary(moved))')}"
+        [fail] = self.stale(self.check({HEAVY_LIB: lib}), 1)
+        self.assertEqual((fail["rule"], fail["key"], fail["crate"]), ("structured", "REIFY_HEAVY_NEXTEST_FILTER", "p"))
+
+    def test_text_g_nextest_configs_non_filter_lines_are_free_text(self):
+        [fail] = self.stale(self.check({NEXTEST_CONFIG: "# binary(moved)\n"}), 1)
+        self.assertEqual((fail["file"], fail["rule"], fail["line"]), (NEXTEST_CONFIG, "free-text", "1"))
+
+
 # Floors, not pins: each is re-derived by `python3 scripts/harness_layout.py check`'s
 # SUMMARY line on the real checkout. `explicit` counts the crates that declare their
 # test targets (`autotests = false`): every consolidatable crate does.
-LIVE_FLOORS = {"packages": 37, "units": 45, "explicit": 5}
+# `structured_atoms` counts the binary() atoms of .config/nextest.toml's filters and of
+# REIFY_HEAVY_NEXTEST_FILTER (PRD §7 BT13). `member_stems` counts the tracked .rs files of
+# every harness unit's directory other than main.rs, the names the free-text rule rejects.
+LIVE_FLOORS = {"packages": 37, "units": 45, "explicit": 5, "structured_atoms": 18, "member_stems": 300}
 
 
 def summary_counts(stdout: str) -> dict[str, int]:
