@@ -402,6 +402,17 @@ impl Executor {
         self.indexes.reads(state, path, &self.paths)
     }
 
+    /// The answers in `snapshot` that read the place at `path`; none for a
+    /// path the core never met.
+    pub fn readers(&self, snapshot: &Snapshot, path: &Path) -> Vec<Path> {
+        self.core.refuse_foreign(snapshot.id().core, "a snapshot");
+        let Some(path) = self.paths.find(path) else {
+            return Vec::new();
+        };
+        let state = StateId::of(snapshot.id());
+        self.indexes.readers(state, path, &self.paths)
+    }
+
     /// Drops each snapshot that is no longer live, with its index: the host
     /// holds it in no value and no live request is on it (contract 4.4),
     /// and no node of the work live requests wait on (`awaited_work`) is on

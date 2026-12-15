@@ -168,6 +168,22 @@ impl Core {
         self.executor.reads(snapshot, path)
     }
 
+    /// The paths of the answers in `snapshot` that read the place at
+    /// `path`, each once, sorted: the inverse of `reads` over the paths
+    /// answered in `snapshot`. An answer whose `reads` has an `Answer` or a
+    /// `Declaration` naming `path`, or a `Child` at the step from it down
+    /// to `path`, read it; a path with no final answer in `snapshot` reads
+    /// nothing. It does no evaluation and moves no counter. Its cost grows
+    /// with the answers of `snapshot`, which it scans (PRD 12.1 rule 1),
+    /// not with the readers it finds.
+    ///
+    /// # Panics
+    ///
+    /// If another core made `snapshot`.
+    pub fn readers(&self, snapshot: &Snapshot, path: &Path) -> Vec<Path> {
+        self.executor.readers(snapshot, path)
+    }
+
     /// The core's results, as a store another core can be built on
     /// (`Builder::on_store`); the core is gone. A result that holds a thing
     /// inside a resource stays good only beside this core's resource, which

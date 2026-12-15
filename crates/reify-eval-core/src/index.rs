@@ -20,6 +20,7 @@ use crate::dependence::Dependence;
 use crate::input::{Input, InputKey};
 use crate::limits::Limits;
 use crate::outcome::{Erased, Outcome};
+use crate::path::Path;
 use crate::path_table::{PathId, PathTable};
 use crate::previous::{Given, KeptState, Pointer};
 use crate::produced::Claim;
@@ -496,6 +497,24 @@ impl Index {
         host_reads(path, entry, paths)
             .map(|(_, read)| read)
             .collect()
+    }
+
+    /// The paths of the answers of this index whose reads, as a host is
+    /// told them (`host_reads`), have a read at `path`, each once, sorted;
+    /// an inherited entry not yet confirmed is no answer. It scans every
+    /// answer: the slow, plainly correct form (PRD 12.1 rule 1), not a
+    /// relation kept as answers are filed.
+    pub fn readers(&self, path: PathId, paths: &PathTable) -> Vec<Path> {
+        let answered = self.entries.iter().filter(|(at, _)| self.is_settled(**at));
+        let reads_it = |(at, entry): &(&PathId, &Entry)| {
+            host_reads(**at, entry, paths).any(|(read_at, _)| read_at == Some(path))
+        };
+        let mut readers: Vec<_> = answered
+            .filter(reads_it)
+            .map(|(at, _)| paths.path(*at))
+            .collect();
+        readers.sort();
+        readers
     }
 
     /// The entry inherited at `path` that is not confirmed yet, if any.
@@ -1054,6 +1073,15 @@ impl Indexes {
     /// Whether the index of `state` is kept.
     pub fn is_open(&self, state: StateId) -> bool {
         self.by_state.contains_key(&state)
+    }
+
+    /// The answers in `state` that read the place at `path`, as
+    /// `Index::readers` gives them; none where `state` has no index.
+    pub fn readers(&self, state: StateId, path: PathId, paths: &PathTable) -> Vec<Path> {
+        match self.by_state.get(&state) {
+            Some(index) => index.readers(path, paths),
+            None => Vec::new(),
+        }
     }
 
     /// What the answer at `path` in `state` read, as `Index::reads` gives
