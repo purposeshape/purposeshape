@@ -469,6 +469,9 @@ pub fn format_value(value: &Value) -> String {
 }
 
 #[cfg(test)]
+mod multi_file_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::test_fixtures::test_uri;

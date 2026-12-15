@@ -1,13 +1,13 @@
 //! Cross-surface resolution parity: PRD docs/prds/v0_6/resolution-unification.md η, boundaries
-//! #2, #3 and #4. `reify check`, `reify eval`, the GUI's `EngineSession` and the LSP must each
-//! report the canonical program compile's diagnostics, compared as (severity, message) multisets
-//! of Errors and Warnings.
+//! #2, #3 and #4. `reify check`, `reify eval`, the GUI's `EngineSession`, the LSP's diagnostics
+//! and the LSP's hover/completion `AnalysisContext` must each report the canonical program
+//! compile's diagnostics, compared as (severity, message) multisets of Errors and Warnings.
 //!
-//! The parity rule: `reify check` and `reify eval` report exactly the canonical Errors and
-//! Warnings, and so do the GUI and the LSP when the canonical compile raises no Error. When it
-//! raises one, the GUI, whose rejected load carries Errors alone, reports exactly the canonical
-//! Errors, and the LSP, which evaluates through compile Errors, reports at least the canonical
-//! Errors and Warnings.
+//! The parity rule: `reify check`, `reify eval` and the `AnalysisContext` report exactly the
+//! canonical Errors and Warnings, and so do the GUI and the LSP's diagnostics when the canonical
+//! compile raises no Error. When it raises one, the GUI, whose rejected load carries Errors alone,
+//! reports exactly the canonical Errors, and the LSP's diagnostics, which evaluate through compile
+//! Errors, report at least the canonical Errors and Warnings.
 //!
 //! D-11: exit codes are never compared across commands; each command's own outcome is pinned on
 //! its own.
@@ -18,9 +18,10 @@ use std::process::{Command, Output, Stdio};
 use reify_compiler::cfg::CfgSet;
 use reify_compiler::program::{self, CompiledProgram};
 use reify_constraints::SimpleConstraintChecker;
-use reify_core::{ModulePath, Severity};
+use reify_core::{Diagnostic, ModulePath, Severity};
 use reify_gui::engine::EngineSession;
 use reify_gui::types::GuiState;
+use reify_lsp::analysis::AnalysisContext;
 use reify_lsp::diagnostics::{DiagnosticsResult, EvalState, compute_diagnostics_with_state};
 use tempfile::TempDir;
 use tower_lsp::lsp_types::{DiagnosticSeverity, Url};
@@ -42,15 +43,18 @@ enum Surface {
     Eval,
     Gui,
     Lsp,
+    /// The LSP's hover/completion compile: `reify_lsp::analysis::AnalysisContext`.
+    Analysis,
 }
 
 impl Surface {
-    const ALL: [Surface; 5] = [
+    const ALL: [Surface; 6] = [
         Surface::Program,
         Surface::Check,
         Surface::Eval,
         Surface::Gui,
         Surface::Lsp,
+        Surface::Analysis,
     ];
 
     /// What the surface must report of the canonical row, given whether the canonical compile
@@ -62,6 +66,8 @@ impl Surface {
             // reify-lsp's `compute_diagnostics_with_state` evaluates through compile Errors, so it
             // may append eval-time diagnostics.
             (Surface::Lsp, true) => (Scope::ErrorsAndWarnings, Comparison::Contains),
+            // The AnalysisContext is the canonical compile itself, so it reports exactly the
+            // canonical row whether or not that raised an Error.
             _ => (Scope::ErrorsAndWarnings, Comparison::Equals),
         }
     }
@@ -117,6 +123,8 @@ struct Observed {
     eval: Output,
     gui: GuiObservation,
     lsp: DiagnosticsResult,
+    /// The `AnalysisContext`'s compiled diagnostics; the context itself holds an engine.
+    analysis: Vec<Diagnostic>,
 }
 
 struct GuiObservation {
@@ -126,7 +134,7 @@ struct GuiObservation {
     state: GuiState,
 }
 
-/// Observe `entry` on all five surfaces.
+/// Observe `entry` on all six surfaces.
 fn observe(entry: &Path) -> Observed {
     Observed {
         program: compile_canonically(entry),
@@ -134,6 +142,7 @@ fn observe(entry: &Path) -> Observed {
         eval: reify(&["eval"], entry),
         gui: load_in_gui(entry),
         lsp: diagnose_in_lsp(entry),
+        analysis: analyse_in_lsp(entry),
     }
 }
 
@@ -182,6 +191,14 @@ fn diagnose_in_lsp(entry: &Path) -> DiagnosticsResult {
     compute_diagnostics_with_state(&mut EvalState::new(), &read(entry), &uri)
 }
 
+fn analyse_in_lsp(entry: &Path) -> Vec<Diagnostic> {
+    let uri = Url::from_file_path(entry).expect("entry path is absolute");
+    AnalysisContext::new(&read(entry), &uri)
+        .compiled
+        .diagnostics
+        .clone()
+}
+
 fn read(path: &Path) -> String {
     std::fs::read_to_string(path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()))
 }
@@ -212,6 +229,11 @@ impl Observed {
                 .diagnostics
                 .iter()
                 .map(|d| (from_lsp(d.severity), d.message.clone()))
+                .collect(),
+            Surface::Analysis => self
+                .analysis
+                .iter()
+                .map(|d| (Some(d.severity), d.message.clone()))
                 .collect(),
         }
     }
@@ -444,6 +466,32 @@ fn importing_entry_reports_one_diagnostic_set_on_every_surface() {
                 .all(|s| *s == reify_ir::Satisfaction::Satisfied),
         "the LSP must evaluate Rig with Pulley first-wins to parts' 40 mm, satisfying every \
          constraint; verdicts {lsp_verdicts:?}"
+    );
+}
+
+/// The tooling-front-end S27 evidence fixture: a clean module whose `import std.fdm` resolves the
+/// stdlib enum `InfillPattern`. Every surface, hover/completion included, must report the
+/// canonical compile's (empty) Error set for it.
+#[test]
+fn stdlib_enum_fixture_reports_one_diagnostic_set_on_every_surface() {
+    let entry = reify_test_support::workspace_root::workspace_root()
+        .join("tests/prd-gate/fixtures/tooling_fe_stdlib_enum.ri");
+
+    let observed = observe(&entry);
+    assert_parity(&entry, &observed);
+
+    let canonical = &observed.program.entry().diagnostics;
+    assert!(
+        canonical.iter().all(|d| d.severity != Severity::Error),
+        "the canonical compile must resolve the stdlib enum InfillPattern with no Error
+         {canonical:#?}"
+    );
+    assert_eq!(
+        observed.check.status.code(),
+        Some(0),
+        "`reify check` must accept the fixture (its own pinned outcome)
+stderr: {}",
+        String::from_utf8_lossy(&observed.check.stderr)
     );
 }
 
