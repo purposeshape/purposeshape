@@ -27,8 +27,9 @@
 //! each call it is inside, in the numbering of the tree that site is in,
 //! and after an iterating site the link of its element or application. An
 //! application, and an element of a list, is linked by its index; an
-//! element of a set by its key ([`element_link`]), since a set has no order
-//! source can observe to index it by: inside an iteration over a set, the
+//! element of a set by its key ([`reify_ir::members_by_element_key`]),
+//! since a set has no order source can observe to index it by: inside an
+//! iteration over a set, the
 //! element stands where the index would (contract 7.1), and the elements
 //! are visited in the order of their links (`crate::making`), never in the
 //! order the evaluator keeps the set in. A built-in site
@@ -173,14 +174,6 @@ pub enum MadeAt {
     /// Some site, application, or the call or read itself on the way has no
     /// number: an evaluation no call site numbers reached it.
     Unnumbered,
-}
-
-/// The link an element of an iteration over a set stands at: its key
-/// ([`Value::element_key`]), which depends on the element alone. The one
-/// link of a set's element: a quantifier's (`crate::making`), and a
-/// built-in's that applies a lambda to a set's elements (#11769).
-pub(crate) fn element_link(element: &Value) -> ChainLink {
-    ChainLink::Element(element.element_key())
 }
 
 /// An iterating site's iteration: the index of its next application, and
@@ -381,7 +374,8 @@ impl Chain {
 
     /// Enter the element at `link` of the iteration of the site the walk is
     /// directly inside, until the matching [`Self::leave_link`]: a list's
-    /// element at its index, a set's at its key ([`element_link`]).
+    /// element at its index, a set's at its key
+    /// ([`reify_ir::members_by_element_key`]).
     pub(crate) fn enter_element(&self, link: ChainLink) {
         self.links.borrow_mut().push(Link::Iteration(Some(link)));
     }

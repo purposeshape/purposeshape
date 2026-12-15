@@ -18,14 +18,14 @@
 //! call-out here is skipped or a no-op, and a constructor builds its value
 //! as it always has.
 
-use std::collections::BTreeSet;
 use std::ops::ControlFlow;
 
 use reify_core::{ChainLink, ValueCellId};
-use reify_ir::{CompiledExpr, CompiledExprKind, CompiledFunction, Value, ValueMap};
+use reify_ir::{
+    CompiledExpr, CompiledExprKind, CompiledFunction, Value, ValueMap, members_by_element_key,
+};
 
 use crate::argument_origin::ArgumentOrigin;
-use crate::call_sites::element_link;
 use crate::reader::{MadeArgument, MakeRequest, RoundReader, UncalledFunction};
 use crate::{EvalContext, apply_lambda, eval_compiled_function_with_values, eval_expr};
 
@@ -192,7 +192,7 @@ pub(crate) fn function_not_called(function: &str, ctx: &EvalContext) -> Value {
 /// `quantifier` iterates, until it breaks. Under the new engine's reader the
 /// elements are visited inside the quantifier's site, each at its own link:
 /// a list's element at its index, a set's at its key
-/// (`crate::call_sites::element_link`), so what the predicate makes or opens
+/// (`reify_ir::members_by_element_key`), so what the predicate makes or opens
 /// for an element is named by it (contract 7.1). They are visited in the
 /// order of their links: a set's never in the order the evaluator keeps it
 /// in, so the order a node makes in (its made list), which of two failures
@@ -238,35 +238,12 @@ fn kept_elements(collection: &Value) -> Box<dyn Iterator<Item = &Value> + '_> {
 fn linked_elements(collection: &Value) -> Vec<(ChainLink, &Value)> {
     match collection {
         Value::List(items) => (0..).map(ChainLink::Number).zip(items.iter()).collect(),
-        Value::Set(members) => in_link_order(members),
+        Value::Set(members) => members_by_element_key(members)
+            .into_iter()
+            .map(|(key, member)| (ChainLink::Element(key), member))
+            .collect(),
         _ => Vec::new(),
     }
-}
-
-/// The members of a set, each with its element link, in the order of the
-/// links.
-///
-/// # Panics
-///
-/// When two members share a link: an element link names one member of its
-/// set, or two instances would have one name. Only what
-/// `Value::exact_content_hash` names as its exceptions can bring that about.
-fn in_link_order(members: &BTreeSet<Value>) -> Vec<(ChainLink, &Value)> {
-    let mut linked: Vec<(ChainLink, &Value)> = members
-        .iter()
-        .map(|member| (element_link(member), member))
-        .collect();
-    linked.sort_by_key(|(link, _)| *link);
-    for pair in linked.windows(2) {
-        if let [(link, one), (next, other)] = pair {
-            assert!(
-                link != next,
-                "an element link names one member of its set, but {one:?} and {other:?} \
-                 share {link:?}"
-            );
-        }
-    }
-    linked
 }
 
 /// `dispatch(args, ctx)` for the built-in called at `call`, given `args`,
