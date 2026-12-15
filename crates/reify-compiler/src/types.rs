@@ -829,10 +829,10 @@ impl TopologyTemplate {
         self.value_cells.iter().chain(self.guarded_member_decls())
     }
 
-    /// The template's value cells live under the guard values in `values`:
-    /// `value_cells`, then for each guarded group the members of the arm its
-    /// guard cell's value selects (see [`CompiledGuardedGroup::guard_expr`]).
-    /// Port members are not included.
+    /// The template's value cells that are live under the guard values in
+    /// `values`: `value_cells`, then for each guarded group the members of the
+    /// arm its guard cell's value selects (see
+    /// [`CompiledGuardedGroup::guard_expr`]). Port members are not included.
     pub fn active_value_cells<'a>(
         &'a self,
         values: &ValueMap,
@@ -849,7 +849,6 @@ impl TopologyTemplate {
     /// its `constraints` ([`GuardArm::Where`]) and `else_constraints`
     /// ([`GuardArm::Else`]). Port constraints (`ports[].constraints`) are not
     /// included.
-    // G-allow: consumed by S27 ζ #8771 (guard-aware fea-not-evaluated hint); exercised by guard_compilation.rs
     pub fn all_constraints(&self) -> impl Iterator<Item = TemplateConstraint<'_>> {
         let top_level = self
             .constraints
