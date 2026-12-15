@@ -7,7 +7,9 @@ use reify_eval_core::{
 };
 
 use crate::slow::{self, ITERATIONS, SPENT, Slow};
-use crate::toy::{self, Cell, Contented, Filed, Got, Measure, Shape, ToyKernel, Watch};
+use crate::toy::{
+    self, Call, CallSite, Calls, Cell, Contented, Filed, Got, Measure, Shape, ToyKernel, Watch,
+};
 
 /// The bound the toy constraint of these tests holds its value below.
 const BOUND: i64 = 400;
@@ -758,4 +760,230 @@ fn intermediate_answer_becomes_final_in_its_snapshot_and_descendants() {
         "previous gives the last final"
     );
     core.end(c);
+}
+
+/// Every toy kind of `builder`, toy calls and `ChildThenRead`.
+fn with_children() -> Builder {
+    builder()
+        .kind::<Call>()
+        .and_then(|builder| builder.kind::<ChildThenRead>())
+        .expect("distinct kinds")
+}
+
+/// Contract Example 7 in its real shape, as toy kinds: root scope R of
+/// `result`, a toy call with no terms whose one site declares a slow node
+/// as its child, given "n" = 420, and reads it; `peak`, a cell over
+/// result; and `verdict`, whether peak is below `BOUND`. The slow child
+/// publishes 350 before it answers 420, and the call answers its child's
+/// value. `verdict`'s only waiter is the request; the FEA, the slow child,
+/// is a child `result` declares, and `result` is its only waiter.
+fn example_7_with_a_child() -> Vec<(InputKey, Input)> {
+    let fea = CallSite {
+        sites: vec![1],
+        each: false,
+        offset: 420,
+        argument: String::from("n"),
+        callee: Declaration::new(Slow::ID),
+    };
+    let mut inputs = vec![
+        toy::named("calls", Calls(vec![fea])),
+        toy::named("unrelated", 1_i64),
+    ];
+    inputs.extend(toy::root_scope(
+        "R",
+        toy::members([
+            ("result", toy::call([], toy::input("calls"))),
+            ("peak", toy::cell_over([toy::sibling(&["result"])])),
+            ("verdict", below_bound(toy::sibling(&["peak"]))),
+        ]),
+    ));
+    inputs
+}
+
+/// A request demands Example 7's constraint, whose `result` declares the
+/// slow FEA as its child. While the child is held after its emit, the
+/// request is told the constraint intermediate, computed from the child's
+/// partial by the display runs of `result`, `peak` and the constraint; a
+/// request demanding `result` and `peak` is told theirs. Nothing computed
+/// from the partial is filed. Once the child is final, every final answer
+/// is a fresh core's.
+#[test]
+fn a_reader_of_a_slow_child_it_declares_is_shown_intermediate_as_in_contract_example_7() {
+    let [result, peak, verdict] = ["result", "peak", "verdict"].map(of_r);
+    let (mut core, keeper) = toy::gated(with_children(), &Watch::default());
+    let s = core.snapshot(example_7_with_a_child());
+    let watching = core.evaluate(&s, toy::demand([&verdict]), Budget::unlimited());
+    assert_eq!(core.turn(), Turn::SectionsRunning(1), "the FEA's last step");
+    let events = core.take_events();
+    assert_eq!(
+        shown_bool(&events, &watching),
+        vec![(verdict.clone(), Outcome::of(350 < BOUND))]
+    );
+    let peeking = core.evaluate(&s, toy::demand([&result, &peak]), Budget::unlimited());
+    assert_eq!(core.turn(), Turn::SectionsRunning(1));
+    let mut shown = shown_i64(&core.take_events(), &peeking);
+    shown.sort_by_key(|(path, _)| path != &result);
+    assert_eq!(
+        shown,
+        vec![
+            (result.clone(), Outcome::of(350)),
+            (peak.clone(), Outcome::of(350))
+        ]
+    );
+    let filed = Filed::in_store(&core);
+    let of = |kind| filed.of(kind);
+    assert_eq!((of(Call::ID), of(Cell::ID), of(Below::ID)), (0, 0, 0));
+
+    keeper.let_one_through();
+    core.run();
+    let events = core.take_events();
+    let told = toy::the_answer(&events, &watching, &verdict).downcast::<bool>();
+    assert_eq!(told, Answer::Final(Outcome::of(420 < BOUND)));
+    let told = toy::told_i64(&events, &peeking, &[result.clone(), peak.clone()]);
+    let paths = [result, peak];
+    let (fresh, _) = toy::fresh_on_kernel(with_children(), example_7_with_a_child(), &paths);
+    assert_eq!(told, fresh);
+    core.end(watching);
+    core.end(peeking);
+
+    let mut fresh = toy::ungated(with_children(), &Watch::default());
+    let s = fresh.snapshot(example_7_with_a_child());
+    let (request, events) = run_request(&mut fresh, &s, &[&verdict]);
+    let told = toy::the_answer(&events, &request, &verdict).downcast::<bool>();
+    assert_eq!(told, Answer::Final(Outcome::of(420 < BOUND)));
+    fresh.end(request);
+    assert_eq!(Filed::in_store(&core), Filed::in_store(&fresh));
+}
+
+/// Root scope R of `p`, slow over "n" = 420, which publishes 350 first,
+/// and `reader`, a toy call whose term is p and whose sites are the input
+/// "calls": with `sites`, one site declaring a plain cell given the call's
+/// sum, so the child it declares depends on what it read of p; without,
+/// none. Its real run waits on p's final answer and declares the child
+/// given 420 after it; its display run, reading p's partial, would declare
+/// the child given 350.
+fn a_call_over_a_slow_term(sites: bool) -> Vec<(InputKey, Input)> {
+    let mut inputs = vec![toy::named("n", 420_i64)];
+    if sites {
+        let cell = toy::site(&[1], false, 0, Declaration::new(Cell::ID));
+        inputs.push(toy::named("calls", Calls(vec![cell])));
+    }
+    inputs.extend(toy::root_scope(
+        "R",
+        toy::members([
+            ("p", slow::slow(toy::input("n"))),
+            (
+                "reader",
+                toy::call([toy::sibling(&["p"])], toy::input("calls")),
+            ),
+        ]),
+    ));
+    inputs
+}
+
+/// The reader's display run, run on p's partial, declares the child given
+/// 350, a child other than the one its real run declares, given 420, and
+/// nothing is answered or in progress there: it gives up and the reader is
+/// shown nothing. The publication did the work it does for the same
+/// reader with no sites, whose display reaches 350: it resolved no path,
+/// looked nothing up and ran no body of the child's kind.
+#[test]
+fn a_display_run_gives_up_at_a_child_declared_otherwise_than_the_one_in_progress() {
+    let reader = of_r("reader");
+    let held = |sites: bool| {
+        let (mut core, keeper) = toy::gated(with_children(), &Watch::default());
+        let s = core.snapshot(a_call_over_a_slow_term(sites));
+        let request = core.evaluate(&s, toy::demand([&reader]), Budget::unlimited());
+        assert_eq!(core.turn(), Turn::SectionsRunning(1), "p's last step");
+        let shown = shown_i64(&core.take_events(), &request);
+        let counters = core.counters();
+        let work = (
+            counters.paths_resolved(),
+            counters.store_lookups(),
+            counters.body_runs(Cell::ID),
+            counters.body_runs(Call::ID),
+            counters.body_runs(Slow::ID),
+        );
+        keeper.let_one_through();
+        core.run();
+        let told = toy::told_i64(&core.take_events(), &request, &[reader.clone()]);
+        core.end(request);
+        (shown, work, told)
+    };
+    let (shown, work, told) = held(true);
+    assert_eq!(shown, vec![], "the display run declared a child not there");
+    assert_eq!(told, vec![420 + 420]);
+    let (shown_without, work_without, told_without) = held(false);
+    assert_eq!(shown_without, vec![(reader.clone(), Outcome::of(350))]);
+    assert_eq!(told_without, vec![420]);
+    assert_eq!(work, work_without, "the display run started no work");
+}
+
+/// Declares, at the call step (1), a cell over the constant 5 as its
+/// child and reads it; then reads the i64 at "p" and answers the child's
+/// value plus it. Absent at either is its answer, and a failed read makes
+/// it blocked by that child or ref.
+struct ChildThenRead;
+
+impl Kind for ChildThenRead {
+    type Out = i64;
+    const ID: KindId = KindId("freshness.child_then_read");
+    const VERSION: u32 = 1;
+
+    async fn run(cx: &Cx) -> Produced<i64> {
+        let step = toy::call_step(&[1], None);
+        let five = toy::cell_over([toy::constant(5)]);
+        let child = match cx.child::<i64>(step.clone(), five).await {
+            Outcome::Value(child) => *child,
+            Outcome::Absent => return Produced::Deterministic(Outcome::Absent),
+            Outcome::Failure(_) => {
+                return Produced::Deterministic(Outcome::Failure(toy::blocked_by_child(step)));
+            }
+        };
+        match toy::read_int(cx, "p").await {
+            Ok(Some(p)) => Produced::Deterministic(Outcome::of(child + p)),
+            other => toy::produced_int(other),
+        }
+    }
+
+    fn content(out: &i64) -> Option<Hash128> {
+        Some(out.content())
+    }
+
+    fn size(_out: &Self::Out) -> u64 {
+        1
+    }
+}
+
+/// R's `reader` declares its child, a cell answered 5, before it reads
+/// `p`, slow over "n" = 420, which publishes 350: its display run, run on
+/// that partial, takes its child's final answer and p's partial, and the
+/// reader is shown 355; its final answer, 425, is a fresh core's.
+#[test]
+fn a_display_run_answers_a_child_already_answered_with_its_final_answer() {
+    let reader = of_r("reader");
+    let model = || {
+        let reading = Declaration::new(ChildThenRead::ID).bind("p", toy::sibling(&["p"]));
+        let mut inputs = vec![toy::named("n", 420_i64)];
+        inputs.extend(toy::root_scope(
+            "R",
+            toy::members([("p", slow::slow(toy::input("n"))), ("reader", reading)]),
+        ));
+        inputs
+    };
+    let (mut core, keeper) = toy::gated(with_children(), &Watch::default());
+    let s = core.snapshot(model());
+    let request = core.evaluate(&s, toy::demand([&reader]), Budget::unlimited());
+    assert_eq!(core.turn(), Turn::SectionsRunning(1), "p's last step");
+    assert_eq!(
+        shown_i64(&core.take_events(), &request),
+        vec![(reader.clone(), Outcome::of(5 + 350))]
+    );
+    keeper.let_one_through();
+    core.run();
+    let told = toy::told_i64(&core.take_events(), &request, &[reader.clone()]);
+    let (fresh, _) = toy::fresh_on_kernel(with_children(), model(), &[reader]);
+    assert_eq!(told, fresh);
+    assert_eq!(told, vec![5 + 420]);
+    core.end(request);
 }
