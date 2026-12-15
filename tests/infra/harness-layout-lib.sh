@@ -3,9 +3,9 @@
 #
 # SINGLE SOURCE OF TRUTH for the 5 crates subject to the harness-layout
 # contract (docs/contributor/harness-layout-contract.md). Readers:
-# scripts/reify_verify/selection.py's KLOC_CRATES, the task-tier selector's
-# crate set; and scripts/harness_layout.py's `check`, which reds a crate on
-# which this set and `autotests = false` disagree. Which test files are cargo
+# scripts/reify_verify/selection.py's CONSOLIDATABLE_CRATES, the task-tier
+# selector's crate set; and scripts/harness_layout.py's `check`, which reds a
+# crate on which this set and `autotests = false` disagree. Which test files are cargo
 # targets, the standalone set, the code-line cap and undeclared members are
 # scripts/harness_layout.py's, not this lib's.
 #
