@@ -70,9 +70,11 @@ fn the_fast_tier_selected_from_the_manifest_runs_without_a_fail() {
         })
         .collect();
     let doc = results::results_doc(&cases);
-    let path = results::write_results(&results::results_dir(&repo_root()), &doc)
-        .expect("results.json written");
-    assert!(path.ends_with("spec-conformance/results.json"));
+    // Hermetic: never the shared cargo target directory (where results.json
+    // lands, and its shape, are results.rs's unit tests).
+    let out = tempfile::tempdir().expect("tempdir");
+    let path = results::write_results(out.path(), &doc).expect("results.json written");
+    assert!(path.starts_with(out.path()), "{}", path.display());
     for row in &doc.rows {
         assert_ne!(
             row.verdict,
