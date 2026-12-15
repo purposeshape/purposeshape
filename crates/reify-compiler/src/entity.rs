@@ -36,9 +36,10 @@ use crate::geometry_query_hoist::{
 };
 use crate::guards::{
     compile_block_guard, compile_per_decl_constraint_guard, compile_per_decl_guard,
-    parents_precede_nested, register_guarded_names,
+    parents_precede_nested, register_guarded_names, resolve_guarded_param_type,
 };
 use crate::ice::{UnresolvedKind, emit_ice_unresolved};
+use crate::let_kind::ResolvedParamTypes;
 use crate::member_cell_decls::{
     build_auto_let_value_cell_decl, build_param_value_cell_decl, fixup_option_none_for_let,
     fixup_option_none_for_param, priv_flag_to_visibility, reject_keyed_value_position,
@@ -535,6 +536,174 @@ fn dimension_display_name(dim: DimensionVector) -> String {
     }
 }
 
+/// The resolvers a top-level `param` annotation is tried against, in order:
+/// builtin / alias / structure / trait names, then enums, then the structure's
+/// associated-type names, then qualified associated types.
+struct ParamTypeResolver<'a> {
+    type_param_names: &'a HashSet<String>,
+    alias_registry: &'a TypeAliasRegistry,
+    structure_names: &'a HashSet<String>,
+    trait_names: &'a HashSet<String>,
+    enum_defs: &'a [reify_ir::EnumDef],
+    assoc_type_scope: &'a HashMap<String, Type>,
+    declared_assoc_names: &'a HashSet<String>,
+    entity_template_registry: &'a HashMap<String, &'a TopologyTemplate>,
+    trait_registry: &'a HashMap<String, &'a CompiledTrait>,
+}
+
+impl ParamTypeResolver<'_> {
+    /// The type of a top-level `param`. An unresolvable annotation is reported
+    /// once and poisoned to `Type::Error` (task #4645).
+    fn resolve(&self, param: &reify_ast::ParamDecl, diagnostics: &mut Vec<Diagnostic>) -> Type {
+        let Some(type_expr) = &param.type_expr else {
+            // Infer type from default expression if available.
+            // ds-sentinel:allow: language default — this branch has no preceding
+            // error push; the param has no explicit type annotation and is
+            // inferred from its default expression, so dimensionless is correct.
+            return Type::dimensionless_scalar();
+        };
+        if let Some(t) = resolve_type_expr_with_aliases(
+            type_expr,
+            self.type_param_names,
+            self.alias_registry,
+            diagnostics,
+            self.structure_names,
+            self.trait_names,
+        ) {
+            return t;
+        }
+        // Check if it's an enum type defined in the same module or prelude.
+        // Generic enums (non-empty type_params) given args → Type::Applied;
+        // non-generic enums given args → existing rejection diagnostic.
+        if let reify_ast::TypeExprKind::Named { name, type_args } = &type_expr.kind
+            && let Some(t) = resolve_enum_type_with_args(
+                name,
+                type_args,
+                self.enum_defs,
+                self.type_param_names,
+                self.alias_registry,
+                diagnostics,
+                self.structure_names,
+                self.trait_names,
+                type_expr.span,
+            )
+        {
+            return t;
+        }
+        // Assoc-type name fallback (task 3973 ιγ): for a bare Named type that
+        // didn't resolve as a builtin / alias / structure / trait, check the
+        // pre-built assoc-type scope before emitting UnresolvedType.
+        // QualifiedAssoc (`Beam::Material`) stays None here — that is task ιₑ,
+        // not this gate.
+        if let reify_ast::TypeExprKind::Named { name, type_args } = &type_expr.kind
+            && type_args.is_empty()
+            && let Some(ty) =
+                resolve_assoc_type_name(name, self.assoc_type_scope, self.declared_assoc_names)
+        {
+            return ty;
+        }
+        if let reify_ast::TypeExprKind::QualifiedAssoc {
+            base,
+            trait_name,
+            member,
+        } = &type_expr.kind
+        {
+            // Qualified associated-type access (`Beam::Material` /
+            // `Beam::(Trait::Material)`), task 3974 ιₑ. The generic resolver
+            // lacks the cross-structure registries, so resolve here where
+            // `entity_template_registry` + `trait_registry` are in scope. The
+            // helper owns its own diagnostics (anti-cascade — no second
+            // UnresolvedType).
+            //
+            // Poison policy mirrors the bare-name fallback above:
+            // `Some(Type::Error)` is the declared-but-unbound poison sentinel
+            // (root cause already reported at the producer) and is returned
+            // unchanged to suppress a type-mismatch cascade; `None` is a
+            // genuine error the helper already diagnosed, poisoned to
+            // `Type::Error` to engage the anti-cascade guards (task #4645).
+            //
+            // SCOPE (task 3974 ιₑ): qualified-assoc resolution is wired into
+            // `param` type-annotation position ONLY. Other type-expr positions
+            // (field types, fn/return annotations, `let` bindings) still fall
+            // through to the generic resolver's `UnresolvedType`. Extending
+            // them is a trivial follow-up that reuses this same
+            // `resolve_qualified_assoc_type` helper (see plan.json "Scope":
+            // let/field/conformance-checker sites).
+            return resolve_qualified_assoc_type(
+                base,
+                trait_name.as_deref(),
+                member,
+                type_expr.span,
+                self.entity_template_registry,
+                self.trait_registry,
+                self.type_param_names,
+                diagnostics,
+            )
+            .unwrap_or(Type::Error);
+        }
+        diagnostics.push(
+            Diagnostic::error(format!("unresolved type: {}", type_expr))
+                .with_code(DiagnosticCode::UnresolvedType)
+                .with_label(DiagnosticLabel::new(type_expr.span, "unknown type name")),
+        );
+        Type::Error // unknown name: poison sentinel (task #4645)
+    }
+}
+
+/// Resolve the type of every top-level and guarded `param` of `members`, in
+/// member order, descending into guarded `members` then `else_members` at any
+/// depth. A top-level param resolves through `resolver`; a guarded one through
+/// [`resolve_guarded_param_type`], as pass 1 and `register_guarded_names`
+/// resolved them before. Each type is keyed by its param's `&MemberDecl`.
+fn resolve_param_types<'a>(
+    members: &'a [reify_ast::MemberDecl],
+    resolver: &ParamTypeResolver<'_>,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> ResolvedParamTypes<'a> {
+    fn resolve_guarded<'a>(
+        members: &'a [reify_ast::MemberDecl],
+        resolver: &ParamTypeResolver<'_>,
+        diagnostics: &mut Vec<Diagnostic>,
+        types: &mut ResolvedParamTypes<'a>,
+    ) {
+        for member in members {
+            match member {
+                reify_ast::MemberDecl::Param(param) => {
+                    let ty = resolve_guarded_param_type(
+                        param,
+                        resolver.type_param_names,
+                        resolver.alias_registry,
+                        resolver.structure_names,
+                        resolver.trait_names,
+                        diagnostics,
+                    );
+                    types.insert(member, ty);
+                }
+                reify_ast::MemberDecl::GuardedGroup(g) => {
+                    resolve_guarded(&g.members, resolver, diagnostics, types);
+                    resolve_guarded(&g.else_members, resolver, diagnostics, types);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    let mut types = ResolvedParamTypes::default();
+    for member in members {
+        match member {
+            reify_ast::MemberDecl::Param(param) => {
+                types.insert(member, resolver.resolve(param, diagnostics));
+            }
+            reify_ast::MemberDecl::GuardedGroup(g) => {
+                resolve_guarded(&g.members, resolver, diagnostics, &mut types);
+                resolve_guarded(&g.else_members, resolver, diagnostics, &mut types);
+            }
+            _ => {}
+        }
+    }
+    types
+}
+
 /// # Shadowing
 ///
 /// `CompilationScope::register` (`scope.rs`) uses `HashMap::insert`, so a
@@ -914,121 +1083,36 @@ pub(crate) fn compile_entity(
     // Dropped at end of this function.
     let _enum_scope = crate::type_resolution::EnumNameScope::new(enum_defs);
 
+    // Every param type resolves BEFORE pass 1, top-level and guarded alike: the
+    // let classifier takes them as input (a geometry param can be typed through
+    // an alias or associated type), and the classifier runs before pass 1
+    // registers any name. Their diagnostics are emitted here, in member order.
+    let param_types = resolve_param_types(
+        structure.members,
+        &ParamTypeResolver {
+            type_param_names: &type_param_names,
+            alias_registry,
+            structure_names,
+            trait_names,
+            enum_defs,
+            assoc_type_scope: &assoc_type_scope,
+            declared_assoc_names: &declared_assoc_names,
+            entity_template_registry: &entity_template_registry,
+            trait_registry,
+        },
+        diagnostics,
+    );
+
     for member in structure.members {
         match member {
             reify_ast::MemberDecl::Param(param) => {
-                let ty =
-                    if let Some(type_expr) = &param.type_expr {
-                        match resolve_type_expr_with_aliases(
-                            type_expr,
-                            &type_param_names,
-                            alias_registry,
-                            diagnostics,
-                            structure_names,
-                            trait_names,
-                        ) {
-                            Some(t) => t,
-                            None => {
-                                // Check if it's an enum type defined in the same module or prelude.
-                                // Generic enums (non-empty type_params) given args → Type::Applied;
-                                // non-generic enums given args → existing rejection diagnostic.
-                                if let reify_ast::TypeExprKind::Named { name, type_args } =
-                                    &type_expr.kind
-                                    && let Some(t) = resolve_enum_type_with_args(
-                                        name,
-                                        type_args,
-                                        enum_defs,
-                                        &type_param_names,
-                                        alias_registry,
-                                        diagnostics,
-                                        structure_names,
-                                        trait_names,
-                                        type_expr.span,
-                                    )
-                                {
-                                    t
-                                } else {
-                                    // Assoc-type name fallback (task 3973 ιγ): for a
-                                    // bare Named type that didn't resolve as a builtin /
-                                    // alias / structure / trait, check the pre-built
-                                    // assoc-type scope before emitting UnresolvedType.
-                                    // QualifiedAssoc (`Beam::Material`) stays None here —
-                                    // that is task ιₑ, not this gate.
-                                    if let reify_ast::TypeExprKind::Named { name, type_args } =
-                                        &type_expr.kind
-                                        && type_args.is_empty()
-                                        && let Some(ty) = resolve_assoc_type_name(
-                                            name,
-                                            &assoc_type_scope,
-                                            &declared_assoc_names,
-                                        )
-                                    {
-                                        ty
-                                    } else if let reify_ast::TypeExprKind::QualifiedAssoc {
-                                        base,
-                                        trait_name,
-                                        member,
-                                    } = &type_expr.kind
-                                    {
-                                        // Qualified associated-type access (`Beam::Material` /
-                                        // `Beam::(Trait::Material)`), task 3974 ιₑ. The generic
-                                        // resolver lacks the cross-structure registries, so
-                                        // resolve here where `entity_template_registry` +
-                                        // `trait_registry` are in scope. The helper owns its own
-                                        // diagnostics (anti-cascade — no second UnresolvedType).
-                                        //
-                                        // Poison policy mirrors the bare-name fallback above:
-                                        // `Some(Type::Error)` is the declared-but-unbound poison
-                                        // sentinel (root cause already reported at the producer)
-                                        // and flows through `Some(t) => t` unchanged to suppress a
-                                        // type-mismatch cascade; `None` is a genuine error the
-                                        // helper already diagnosed, poisoned to `Type::Error` to
-                                        // engage the anti-cascade guards (task #4645).
-                                        //
-                                        // SCOPE (task 3974 ιₑ): qualified-assoc resolution is wired
-                                        // into `param` type-annotation position ONLY. Other type-expr
-                                        // positions (field types, fn/return annotations, `let`
-                                        // bindings) still fall through to the generic resolver's
-                                        // `UnresolvedType`. Extending them is a trivial follow-up
-                                        // that reuses this same `resolve_qualified_assoc_type` helper
-                                        // (see plan.json "Scope": let/field/conformance-checker sites).
-                                        match resolve_qualified_assoc_type(
-                                            base,
-                                            trait_name.as_deref(),
-                                            member,
-                                            type_expr.span,
-                                            &entity_template_registry,
-                                            trait_registry,
-                                            &type_param_names,
-                                            diagnostics,
-                                        ) {
-                                            Some(t) => t,
-                                            None => Type::Error,
-                                        }
-                                    } else {
-                                        diagnostics.push(
-                                            Diagnostic::error(format!(
-                                                "unresolved type: {}",
-                                                type_expr
-                                            ))
-                                            .with_code(DiagnosticCode::UnresolvedType)
-                                            .with_label(DiagnosticLabel::new(
-                                                type_expr.span,
-                                                "unknown type name",
-                                            )),
-                                        );
-                                        Type::Error // unknown name: poison sentinel (task #4645)
-                                    }
-                                }
-                            }
-                        }
-                    } else {
-                        // Infer type from default expression if available.
-                        // ds-sentinel:allow: language default — this else-branch has no preceding
-                        // error push; the param has no explicit type annotation and is
-                        // inferred from its default expression, so dimensionless is correct.
-                        Type::dimensionless_scalar()
-                    };
+                let ty = param_types.get(member).cloned();
+                debug_assert!(
+                    ty.is_some(),
+                    "resolve_param_types resolves every top-level param, but `{}` has no type",
+                    param.name
+                );
+                let ty = ty.unwrap_or(Type::Error);
                 // Solid-typed params with a geometry-call default are treated
                 // symmetrically to geometry lets: register as Type::Geometry,
                 // mark scope as having geometry, and track in known_geometry_lets
@@ -1178,7 +1262,7 @@ pub(crate) fn compile_entity(
                     &g.members,
                     &mut scope,
                     functions,
-                    diagnostics,
+                    &param_types,
                     &type_param_names,
                     alias_registry,
                     structure_names,
@@ -1190,7 +1274,7 @@ pub(crate) fn compile_entity(
                     &g.else_members,
                     &mut scope,
                     functions,
-                    diagnostics,
+                    &param_types,
                     &type_param_names,
                     alias_registry,
                     structure_names,

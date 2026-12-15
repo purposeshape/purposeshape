@@ -11,6 +11,7 @@ use crate::annotations::{
 use crate::expr::{compile_expr, compile_expr_guarded, extract_auto_free};
 use crate::geometry::{is_geometry_let, is_selector_expr};
 use crate::ice::{UnresolvedKind, emit_ice_unresolved};
+use crate::let_kind::ResolvedParamTypes;
 use crate::member_cell_decls::{
     build_auto_let_value_cell_decl, build_param_value_cell_decl, fixup_option_none_for_let,
     fixup_option_none_for_param, priv_flag_to_visibility, resolve_auto_let_cell_type,
@@ -83,6 +84,40 @@ pub(crate) fn collect_body_refs_inner(expr: &CompiledExpr, refs: &mut Vec<ValueC
     }
 }
 
+/// The type of a `param` inside a guarded group.
+///
+/// Narrower than a top-level param's resolution: builtin / alias / structure /
+/// trait names only. An unresolvable annotation is reported once and falls
+/// back to dimensionless.
+pub(crate) fn resolve_guarded_param_type(
+    param: &reify_ast::ParamDecl,
+    type_param_names: &HashSet<String>,
+    alias_registry: &TypeAliasRegistry,
+    structure_names: &HashSet<String>,
+    trait_names: &HashSet<String>,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> Type {
+    let Some(type_expr) = &param.type_expr else {
+        return Type::dimensionless_scalar();
+    };
+    resolve_type_expr_with_aliases(
+        type_expr,
+        type_param_names,
+        alias_registry,
+        diagnostics,
+        structure_names,
+        trait_names,
+    )
+    .unwrap_or_else(|| {
+        diagnostics.push(
+            Diagnostic::error(format!("unresolved type: {}", type_expr))
+                .with_code(DiagnosticCode::UnresolvedType)
+                .with_label(DiagnosticLabel::new(type_expr.span, "unknown type name")),
+        );
+        Type::dimensionless_scalar()
+    })
+}
+
 /// Register names from guarded group members in the compilation scope (pass 1).
 /// Recursively handles nested guarded groups.
 #[allow(clippy::too_many_arguments)]
@@ -90,7 +125,7 @@ pub(crate) fn register_guarded_names<'a>(
     members: &'a [reify_ast::MemberDecl],
     scope: &mut CompilationScope,
     functions: &[CompiledFunction],
-    diagnostics: &mut Vec<Diagnostic>,
+    param_types: &ResolvedParamTypes<'_>,
     type_param_names: &HashSet<String>,
     alias_registry: &TypeAliasRegistry,
     structure_names: &HashSet<String>,
@@ -101,29 +136,15 @@ pub(crate) fn register_guarded_names<'a>(
     for member in members {
         match member {
             reify_ast::MemberDecl::Param(param) => {
-                let ty = if let Some(type_expr) = &param.type_expr {
-                    resolve_type_expr_with_aliases(
-                        type_expr,
-                        type_param_names,
-                        alias_registry,
-                        diagnostics,
-                        structure_names,
-                        trait_names,
-                    )
-                    .unwrap_or_else(|| {
-                        diagnostics.push(
-                            Diagnostic::error(format!("unresolved type: {}", type_expr))
-                                .with_code(DiagnosticCode::UnresolvedType)
-                                .with_label(DiagnosticLabel::new(
-                                    type_expr.span,
-                                    "unknown type name",
-                                )),
-                        );
-                        Type::dimensionless_scalar()
-                    })
-                } else {
-                    Type::dimensionless_scalar()
-                };
+                // Resolved before pass 1 by entity.rs's `resolve_param_types`,
+                // through `resolve_guarded_param_type`.
+                let ty = param_types.get(member).cloned();
+                debug_assert!(
+                    ty.is_some(),
+                    "resolve_param_types resolves every guarded param, but `{}` has no type",
+                    param.name
+                );
+                let ty = ty.unwrap_or_else(Type::dimensionless_scalar);
                 // Solid-typed params with a geometry-call default are treated
                 // symmetrically to geometry lets (mirrors entity.rs pre-pass).
                 // (is_solid_geometry_param inlined here — retired in GHR-γ, task 3605)
@@ -190,7 +211,7 @@ pub(crate) fn register_guarded_names<'a>(
                     &g.members,
                     scope,
                     functions,
-                    diagnostics,
+                    param_types,
                     type_param_names,
                     alias_registry,
                     structure_names,
@@ -202,7 +223,7 @@ pub(crate) fn register_guarded_names<'a>(
                     &g.else_members,
                     scope,
                     functions,
-                    diagnostics,
+                    param_types,
                     type_param_names,
                     alias_registry,
                     structure_names,
