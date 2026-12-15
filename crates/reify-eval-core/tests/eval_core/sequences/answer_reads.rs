@@ -5,6 +5,8 @@
 //! record where it did, the members of what its trials rested on
 //! following. Over the told paths and every path their reads are at,
 //! closed under reads, `Core::readers` is the inverse of `Core::reads`.
+//! The snapshot-function walk's P9 judges by the same two rules (`agrees`,
+//! `readers_against_reads`).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -30,15 +32,54 @@ pub fn check(
         let compared = against_reference(core, (snapshot, at), reference, path, model_path)?;
         shapes.extend(compared);
     }
-    Inverse::new(core, at).check(snapshot, told.keys())?;
+    let checked = readers_against_reads(core, at, told.keys());
+    checked.map_err(|not| Mismatch::Readers {
+        snapshot,
+        path: not.path,
+        reader: not.reader,
+        listed: not.listed,
+    })?;
     Ok(shapes)
 }
 
+/// Whether `told`, what `Core::reads` gave at an answer, agrees with
+/// `reference`'s record of what the node at `path` read, the reference
+/// having answered there: the same reads where the node ran no trial;
+/// where it ran trials, the record first, then the members of what its
+/// trials rested on.
+pub fn agrees(told: &[Read], reference: &Reference, path: &ModelPath) -> bool {
+    let recorded = reference.reads_of(path);
+    match reference.trials(path).is_empty() {
+        true => told == recorded,
+        false => told.starts_with(recorded),
+    }
+}
+
+/// Where `Core::readers` is not the inverse of `Core::reads`: at `path` it
+/// lists `reader`, whose reads have no read there, or, not `listed`, omits
+/// it though they have one.
+#[derive(Debug)]
+pub struct NotInverse {
+    pub path: Path,
+    pub reader: Path,
+    pub listed: bool,
+}
+
+/// Over `told` and every path their reads are at, closed under reads, on
+/// the snapshot the core knows as `at`: each path a read of `q` is at lists
+/// `q` among its readers, and each reader listed there has a read at it.
+/// Returns how many reads naming a path it checked.
+pub fn readers_against_reads<'p>(
+    core: &Core,
+    at: &Snapshot,
+    told: impl IntoIterator<Item = &'p Path>,
+) -> Result<usize, NotInverse> {
+    Inverse::new(core, at).check(told)
+}
+
 /// `Core::reads` at the told answer at `path` against the reference's
-/// record at `model_path`, unless check 1 does not compare that answer,
-/// as when it reads a warm node told nothing in its snapshot. A view-opener's
-/// reads start with what it read before its first view, and the members of
-/// what its trials rested on follow.
+/// record at `model_path` (`agrees`), unless check 1 does not compare that
+/// answer, as when it reads a warm node told nothing in its snapshot.
 fn against_reference(
     core: &Core,
     (snapshot, at): (usize, &Snapshot),
@@ -51,12 +92,7 @@ fn against_reference(
     }
     let told = core.reads(at, path);
     let recorded = reference.reads_of(model_path);
-    let ran_trials = !reference.trials(model_path).is_empty();
-    let agrees = match ran_trials {
-        true => told.starts_with(recorded),
-        false => told == recorded,
-    };
-    if !agrees {
+    if !agrees(&told, reference, model_path) {
         return Err(Mismatch::Reads {
             snapshot,
             path: model_path.clone(),
@@ -64,6 +100,7 @@ fn against_reference(
             reference: recorded.to_vec(),
         });
     }
+    let ran_trials = !reference.trials(model_path).is_empty();
     Ok(match ran_trials {
         true => Vec::from_iter(
             (told.len() > recorded.len()).then_some(Shape::ReadsListedRestedOnMember),
@@ -113,30 +150,34 @@ impl<'a> Inverse<'a> {
         }
     }
 
-    /// Over `told` and every path their reads are at, closed under reads:
-    /// each path a read of `q` is at lists `q` among its readers, and each
-    /// reader listed there has a read at it.
-    fn check<'p>(
-        &mut self,
-        snapshot: usize,
-        told: impl IntoIterator<Item = &'p Path>,
-    ) -> Result<(), Mismatch> {
+    /// `readers_against_reads`.
+    fn check<'p>(&mut self, told: impl IntoIterator<Item = &'p Path>) -> Result<usize, NotInverse> {
         let closure = self.closure(told);
+        let mut checked = 0;
         for reader in &closure {
             for place in self.places(reader).to_vec() {
                 if !self.readers(&place).contains(reader) {
-                    return Err(Self::mismatch(snapshot, place, reader.clone(), false));
+                    return Err(NotInverse {
+                        path: place,
+                        reader: reader.clone(),
+                        listed: false,
+                    });
                 }
+                checked += 1;
             }
         }
         for place in &closure {
             for reader in self.readers(place).to_vec() {
                 if !self.places(&reader).contains(place) {
-                    return Err(Self::mismatch(snapshot, place.clone(), reader, true));
+                    return Err(NotInverse {
+                        path: place.clone(),
+                        reader,
+                        listed: true,
+                    });
                 }
             }
         }
-        Ok(())
+        Ok(checked)
     }
 
     /// `told` and every path their reads are at, closed under reads.
@@ -167,14 +208,5 @@ impl<'a> Inverse<'a> {
         self.readers
             .entry(place.clone())
             .or_insert_with(|| core.readers(at, place))
-    }
-
-    fn mismatch(snapshot: usize, path: Path, reader: Path, listed: bool) -> Mismatch {
-        Mismatch::Readers {
-            snapshot,
-            path,
-            reader,
-            listed,
-        }
     }
 }

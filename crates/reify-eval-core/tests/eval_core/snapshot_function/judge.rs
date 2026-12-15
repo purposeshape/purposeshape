@@ -13,12 +13,13 @@
 
 use std::fmt;
 
-use reify_eval_core::{KindId, Path, RequestError};
+use reify_eval_core::{KindId, Path, Read, RequestError};
 
 use super::driver::{Driver, Live, Played, Shown, Told};
 use super::family::{Asks, Family, Rule, SnapshotNo, shown};
 use super::meaning::Meaning;
 use super::moves::{RequestNo, Step, in_words};
+use crate::sequences::answer_reads::{NotInverse, readers_against_reads};
 use crate::sequences::seen::Seen;
 use crate::toy;
 
@@ -215,6 +216,19 @@ pub enum Fault {
         said: u64,
         started: u64,
     },
+    Reads {
+        request: RequestNo,
+        on: SnapshotNo,
+        path: String,
+        told: Vec<Read>,
+        recorded: Vec<Read>,
+    },
+    NotInverse {
+        on: SnapshotNo,
+        path: String,
+        reader: String,
+        listed: bool,
+    },
 }
 
 /// What a quiet core did (R5): kept a body alive, or worked over a turn.
@@ -258,6 +272,7 @@ impl Fault {
             Fault::WorkWhileQuiet(_) => Check::Runs(Rule::R5),
             Fault::BoxMadeAgainInOneNeed { .. } => Check::Runs(Rule::R6),
             Fault::SolveRunsUnlikeSaid { .. } => Check::Runs(Rule::R7),
+            Fault::Reads { .. } | Fault::NotInverse { .. } => Check::WhatAnAnswerRead,
         }
     }
 }
@@ -470,6 +485,37 @@ impl fmt::Display for Fault {
                 "R7: asked again on a snapshot the edit {edit} made, from rest, {started} solve \
                  bodies started, where the family says {said}"
             ),
+            Fault::Reads {
+                request,
+                on,
+                path,
+                told,
+                recorded,
+            } => write!(
+                f,
+                "{request}, on {on}, is told {path}, which the core says read {told:?} where \
+                 the reference's record of what its node read is {recorded:?}"
+            ),
+            Fault::NotInverse {
+                on,
+                path,
+                reader,
+                listed: true,
+            } => write!(
+                f,
+                "on {on}, the core lists {reader} among the readers of {path}, and what {reader} \
+                 read has no read there"
+            ),
+            Fault::NotInverse {
+                on,
+                path,
+                reader,
+                listed: false,
+            } => write!(
+                f,
+                "on {on}, the core does not list {reader} among the readers of {path}, though \
+                 what {reader} read has a read there"
+            ),
         }
     }
 }
@@ -562,7 +608,8 @@ pub fn judged(played: &Played, driver: &Driver, meaning: &mut Meaning) -> Result
                 request,
                 path,
                 seen,
-            } => judging.answered(at, *request, path, seen)?,
+                reads,
+            } => judging.answered(at, *request, path, seen, reads.as_deref())?,
             Told::Ended { request, error } => judging.ended(at, *request, error)?,
         }
     }
@@ -579,6 +626,27 @@ pub fn judged(played: &Played, driver: &Driver, meaning: &mut Meaning) -> Result
     }
 }
 
+/// P9 once a session ends: on each snapshot the host holds that an answer
+/// was told on, `Core::readers` is the inverse of `Core::reads` over the
+/// paths told there and every path their reads are at
+/// (`answer_reads::readers_against_reads`). Returns on how many of those
+/// snapshots a read named a path.
+pub fn readers_judged(driver: &Driver) -> Result<u64, Fault> {
+    let family = driver.family();
+    let mut checked = 0;
+    for (on, value, told) in driver.told_on_held() {
+        let not = |not: NotInverse| Fault::NotInverse {
+            on,
+            path: family.path_in_words(&not.path),
+            reader: family.path_in_words(&not.reader),
+            listed: not.listed,
+        };
+        let pairs = readers_against_reads(driver.core(), value, told).map_err(not)?;
+        checked += u64::from(pairs > 0);
+    }
+    Ok(checked)
+}
+
 /// One step's record, judged on the snapshots of a driver.
 struct Judging<'a, 'f> {
     played: &'a Played,
@@ -590,13 +658,16 @@ impl Judging<'_, '_> {
     /// The answer `seen`, told at `path` to `request` as the `at`th thing
     /// the step showed: to a live request (P3) the core has not ended
     /// (P4), at a path it demands and was not told since the path entered
-    /// its demand (P3), the reference meaning there (P1).
+    /// its demand (P3), the reference meaning there (P1), having read what
+    /// the reference's record of its node holds, where the host could ask
+    /// (P9).
     fn answered(
         &mut self,
         at: usize,
         request: RequestNo,
         path: &Path,
         seen: &Seen,
+        reads: Option<&[Read]>,
     ) -> Result<(), Fault> {
         let (played, family) = (self.played, self.driver.family());
         let path_in_words = || family.path_in_words(path);
@@ -616,17 +687,28 @@ impl Judging<'_, '_> {
             let path = path_in_words();
             return Err(Fault::ToldAgain { request, path });
         }
-        let meant = self.meaning.answer(self.driver.inputs(live.on), model);
-        match *seen == meant {
-            true => Ok(()),
-            false => Err(Fault::Answer {
+        let inputs = self.driver.inputs(live.on);
+        let meant = self.meaning.answer(inputs, model);
+        if *seen != meant {
+            return Err(Fault::Answer {
                 request,
                 on: live.on,
                 path: shown(model),
                 told: Box::new(seen.clone()),
                 meaning: Box::new(meant),
-            }),
+            });
         }
+        let Some(told) = reads else {
+            return Ok(());
+        };
+        let agreed = self.meaning.reads_agree(inputs, model, told);
+        agreed.map_err(|recorded| Fault::Reads {
+            request,
+            on: live.on,
+            path: shown(model),
+            told: told.to_vec(),
+            recorded,
+        })
     }
 
     /// The core's end of `request`, the `at`th thing the step showed: of a
@@ -760,6 +842,7 @@ mod tests {
             request: RequestNo(0),
             path: path("top", [step("x")]).to_core(),
             seen: Seen::Int(1),
+            reads: None,
         }
     }
 

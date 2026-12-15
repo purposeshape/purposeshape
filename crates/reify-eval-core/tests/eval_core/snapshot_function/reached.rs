@@ -582,7 +582,12 @@ impl Census {
                     request,
                     path,
                     seen,
-                } => counting.answered(*request, path, seen),
+                    reads,
+                } => {
+                    counting.answered(*request, path, seen);
+                    let compared = reads.as_ref().is_some_and(|reads| !reads.is_empty());
+                    counting.reached.add_if(Count::ReadsCompared, compared);
+                }
                 Told::Ended { request, .. } => counting.ended_by_core(at, *request),
             }
         }

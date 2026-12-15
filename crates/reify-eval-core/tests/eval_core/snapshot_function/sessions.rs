@@ -11,7 +11,7 @@ use reify_eval_core::Builder;
 
 use super::driver::{Driver, Played, Shown};
 use super::family::Family;
-use super::judge::{Fault, Mismatch, judged, replayed};
+use super::judge::{Fault, Mismatch, judged, readers_judged, replayed};
 use super::meaning::Meaning;
 use super::moves::{Alphabet, Move, Step, in_words};
 use super::reached::{Census, Count, Reached};
@@ -249,7 +249,7 @@ impl<'f> Session<'f> {
     /// judge the boxes made and the run checks what ran and was filed; on
     /// each snapshot the host still holds, in the order made, a request for
     /// every compared path, run to rest; every request ended; the core
-    /// drained.
+    /// drained; then P9's readers judged on each snapshot the host holds.
     fn close(
         &mut self,
         meaning: &mut Meaning,
@@ -273,6 +273,8 @@ impl<'f> Session<'f> {
             self.play(Step::Move(Move::End { request }), meaning, reached)?;
         }
         self.play(Step::Drain, meaning, reached)?;
+        let checked = readers_judged(&self.driver).map_err(|fault| self.mismatch(fault))?;
+        reached.add(Count::ReadersChecked, checked);
         Ok(())
     }
 }
