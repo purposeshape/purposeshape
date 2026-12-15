@@ -382,9 +382,27 @@ fn span_content(raw: &str) -> String {
     }
 }
 
+/// `text` with every whitespace run collapsed to one space and the ends
+/// trimmed, so a chunk's line wrapping and column-alignment padding cannot
+/// break a `contains` match or a lookup key. Readers that scrape a document
+/// verbatim, padding included, key their fixtures and expectations through
+/// this, which is what makes the padding presentation rather than doc truth.
+pub(crate) fn collapse_whitespace(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 // ---------------------------------------------------------------------------
 // Hermetic tests — synthetic markdown only; no chunk file is read.
 // ---------------------------------------------------------------------------
+
+#[test]
+fn collapse_whitespace_joins_runs_of_any_whitespace_with_one_space_and_trims_the_ends() {
+    assert_eq!(
+        collapse_whitespace("  let   theta\n\t: Angle \n"),
+        "let theta : Angle"
+    );
+    assert_eq!(collapse_whitespace(" \n\t "), "");
+}
 
 #[test]
 fn unfenced_prose_blanks_every_fence_with_both_delimiters_and_keeps_prose_lines() {
