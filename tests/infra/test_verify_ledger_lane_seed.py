@@ -159,6 +159,7 @@ class SeedStampTests(unittest.TestCase):
         self.assertLessEqual(self.before, stamp["started_at"])
         self.assertLessEqual(stamp["started_at"], stamp["exited_at"])
         self.assertLessEqual(stamp["exited_at"], self.after)
+        self.assertEqual(stamp["base_gen"], os.path.realpath(self.fixture.base))
 
     def test_stamp_is_outside_the_lane(self):
         self.assertEqual(
@@ -197,6 +198,47 @@ class SeedStampTests(unittest.TestCase):
             sorted(p.name for p in self.fixture.pool.iterdir() if p.name.startswith("lane-twice.")),
             ["lane-twice.lock", "lane-twice.seed-stamp.json"],
         )
+
+
+STAMP_FIELDS = ["exited_at", "lane_dir", "mode", "schema", "seed_id", "started_at"]
+
+
+class SeedStampCliTests(unittest.TestCase):
+    """verify-ledger.py seed-stamp --base-gen, driven as a CLI."""
+
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp(prefix="vl-stamp-cli-"))
+        self.addCleanup(shutil.rmtree, self.root, True)
+        self.lane = self.root / "pool" / "lane"
+        self.lane.mkdir(parents=True)
+        self.gen = self.root / "gens" / "target.gen.3"
+        self.gen.mkdir(parents=True)
+
+    def stamp(self, *base_gen_args):
+        run = run_tool(
+            "seed-stamp", "--lane-dir", str(self.lane), "--mode", "fresh-checkout",
+            "--started-at", str(time.time()), *base_gen_args,
+        )
+        self.assertEqual(run.returncode, 0, run.stderr)
+        return read_stamp(self.lane)
+
+    def test_base_gen_is_the_realpath_of_a_non_normalised_gen_path(self):
+        stamp = self.stamp("--base-gen", str(self.root / "pool" / ".." / "gens" / "target.gen.3"))
+        self.assertEqual(stamp["base_gen"], os.path.realpath(self.gen))
+        self.assertEqual(sorted(stamp), sorted(STAMP_FIELDS + ["base_gen"]))
+
+    def test_a_symlinked_base_names_no_gen(self):
+        link = self.root / "base-target"
+        link.symlink_to(self.gen)
+        stamp = self.stamp("--base-gen", str(link))
+        self.assertNotIn("base_gen", stamp)
+        self.assertEqual(sorted(stamp), STAMP_FIELDS)
+
+    def test_no_base_gen_argument_keeps_every_pre_existing_field(self):
+        stamp = self.stamp()
+        self.assertNotIn("base_gen", stamp)
+        self.assertEqual(sorted(stamp), STAMP_FIELDS)
+        self.assertEqual(stamp["schema"], "reify.lane-seed/1")
 
 
 class ShimFixture:
