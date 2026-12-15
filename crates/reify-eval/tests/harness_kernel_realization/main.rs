@@ -3,6 +3,7 @@
 mod best_practices_clearance_oracle;
 mod best_practices_feature_datum_as_op_arg;
 mod fixture_scaffolding;
+mod holder_forwards_real_occt;
 mod kernel_attribute_hook_wiring;
 mod kernel_failure_diagnostic;
 mod kernel_pin_enforcement;
