@@ -1,6 +1,7 @@
 //! Harness layout, membership and placement: docs/contributor/harness-layout-contract.md.
 
 mod box_positional_axes_e2e;
+mod datum_anchored_zone_e2e;
 mod dimensionless_positions_units_e2e;
 mod dimensionless_sub_pose_diagnostic_e2e;
 mod direction_pattern_primitive_forms_e2e;
