@@ -1,0 +1,12 @@
+tests = '''`auto(free)` written as a placement is not refused: only the value form is a compile error, and the placement compiles. This file is `Holder`; the type-argument form is `solve-default/free-auto-type-argument-and-placement-forms-type-argument`.'''
+rule = '''the amendment rulings, 2026-12-15, "Keep both as they are". The option: "Only the value form is refused. The compiler goes on taking the first type by name, with its warning. Adding a type that sorts earlier changes which seal a design gets, with the same warning text. The placement form is left to the pose leaf (task #11860)." Specification 2.3, "`auto(free)` is not accepted for a value", and the plan's 5.3 (the placement's mark).'''
+provenance = '''solve catalogue (docs/prds/solve-on-the-core.corpus.md), `free-auto-type-argument-and-placement-forms`, the file `Holder`, from the placement form `at auto(free)`, which the grammar accepts (`crates/reify-syntax/tests/harness_syntax_lowering/relate_at_auto_lowering_tests.rs`). The entry has two files, each a corpus entry and each of which compiles. Turned into this file by the solve plan's leaf α₂ (#12081).'''
+needs = ["refused-forms"]
+answer_basis = '''FOLLOWS (the question named the two forms and the option said what is done with each; these two sources were not shown).'''
+note = '''Existing entry: none. Needs: `refused-forms` (leaf ψ₁ refuses the value form only, and this row is its check that it refuses nothing more). What the pose answers is leaf φ's (#11860) and is not pinned here. Parse: exit 0 (source unchanged), so the whole-corpus scenarios compile it today.'''
+options_not_picked = '''"Remove both (Recommended)": each file a compile error of the second output, `auto(free)` not accepted as a type argument and as a placement. "Decide later, by name": not stated.'''
+candidates_line = { holds = "no-other-reason", text = '''no: other reason (nothing is solved: a type argument is resolved by the compiler, and the pose is leaf φ's).''' }
+
+[[expect]]
+compile = "ok"
+as_written = '''(file `Holder`), compile: no error of the second output: `auto(free)` is not refused as a placement; what the pose answers is leaf φ's (#11860) and is not pinned here'''

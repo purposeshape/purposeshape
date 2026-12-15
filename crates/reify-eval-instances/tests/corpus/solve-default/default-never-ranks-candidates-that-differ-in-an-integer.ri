@@ -1,0 +1,5 @@
+structure def Rack    { param n : Int = auto   param pitch : Length = auto
+                        constraint n >= 2   constraint n <= 4   constraint pitch >= 10mm   constraint n * pitch <= 120mm }
+structure def RackMin { param n : Int = auto   param pitch : Length = auto
+                        constraint n >= 2   constraint n <= 4   constraint pitch >= 10mm   constraint n * pitch <= 120mm
+                        minimize n }

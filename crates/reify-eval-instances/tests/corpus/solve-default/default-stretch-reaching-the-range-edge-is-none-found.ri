@@ -1,0 +1,2 @@
+structure def OneSidedProduct { param t : Length = auto   constraint 2 * t >= 10mm }
+structure def SplitOpen       { param t : Length = auto   constraint t >= 3mm   constraint t <= 5mm or t >= 9mm }

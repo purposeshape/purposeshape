@@ -1,0 +1,29 @@
+tests = '''a stretch that ends only at the edge of the range setting gives the unknown no value, "none found", naming the missing bound, whatever other, bounded, stretches exist.'''
+rule = '''the default's smaller points, 2026-12-14, "All four stand": "4. A stretch that ends only at the edge of the range setting (the widest range a search looks in) gives no value, "none found", naming the missing bound." Leo's ruling of 2026-12-14 on esc-11874-3, "At the second gate (Recommended)": "Leaf #11849 gains one test model, a one-sided `auto` the compiler cannot prove (`constraint 2 * t >= 10mm`), so you have a run beside the text." `SplitOpen`: GATE θ₂, the PROPOSED sentence "this holds whatever other, bounded, stretches exist". Specification 2.3, "No bound on that side", and Part 5, point 14.'''
+provenance = '''solve catalogue (docs/prds/solve-on-the-core.corpus.md), `default-stretch-reaching-the-range-edge-is-none-found`, from the default's smaller point 4; the escalation esc-11874-3 of 2026-12-14 (`OneSidedProduct`, a one-sided `auto` the compiler cannot prove); seat design-default, section 1, sentence 9 (`SplitOpen`). Turned into this file by the solve plan's leaf α₂ (#12081).'''
+needs = ["measure", "reference", "objective", "solve-report", "settings", "real-search", "default-search"]
+answer_basis = '''FOLLOWS (`OneSidedProduct`: Leo's choice on esc-11874-3 named the model, not its answer; the answer follows from the default's point 4: the values that fit are `t` ≥ 5 mm, since 2·`t` ≥ 10 mm, and nothing bounds them above, so the stretch runs to the upper edge of the range setting). GATE [GATE θ₂, point 14] (`SplitOpen`). Whether the compile error for a one-sided `auto` that the compiler can prove stays on the new engine is not ruled: gate θ₂ (#11858) brings it (specification 2.3, "No bound on that side", last sentence; the plan's 5.7). The lists: [GATE θ₁, point 19].'''
+today = '''`OneSidedProduct` compiles today: the pass abstains on an `auto` outside `auto op e` (seat design-default, section 8).'''
+note = '''Existing entry: none. Close to `solve-objectives/objective-to-an-unbounded-side-finds-none-naming-the-range` (the same for an objective, ruled 2026-12-13). Parse: exit 0, so the whole-corpus scenarios compile it today. Compile was not checked by the catalogue for `SplitOpen`: whether the one-sided pass can prove it bounded on one side only, through an `or`, is the leaf's to check. Needs: the catalogue's line; `settings` is the word a `stopped_by` naming the range setting's edge requires.'''
+options_not_picked = '''the other reading of `[GATE θ₂, point 14]`: `SplitOpen.t` = 4 mm, the midpoint of the bounded stretch 3 mm to 5 mm, which would let a forgotten bound pass silently (seat design-default, section 1, sentence 9).'''
+candidates_line = { holds = "yes-by-halving", text = '''yes, by halving [GATE θ₁, point 19]: a run of fitting values that reaches the last listed value answers "none found". `OneSidedProduct.t`: 1mm, 5mm, 100mm. `SplitOpen.t`: 2mm, 3mm, 4mm, 5mm, 7mm, 9mm, 100mm.''' }
+
+[[candidates.unknown]]
+path = "OneSidedProduct.t"
+values = ["1mm", "5mm", "100mm"]
+by_halving = true
+
+[[candidates.unknown]]
+path = "SplitOpen.t"
+values = ["2mm", "3mm", "4mm", "5mm", "7mm", "9mm", "100mm"]
+by_halving = true
+
+[[expect]]
+path = "OneSidedProduct.t"
+decision = { word = "none-found", stopped_by = { range_edge = "upper", missing_bound = "above" } }
+as_written = '''value undefined: none found; the decision carries the upper edge of the range setting (10 m for a length) and the missing bound: no constraint bounds `t` above'''
+
+[[expect]]
+path = "SplitOpen.t"
+decision = { word = "none-found", stopped_by = { range_edge = "upper", missing_bound = "above" } }
+as_written = '''value undefined: none found; the upper edge of the range setting, no constraint bounds `t` above [GATE θ₂, point 14]'''

@@ -19,7 +19,7 @@ pub const DISPUTED: &str = "disputed.toml";
 const BOOKKEEPING: [&str; 3] = [BUILT, DISPUTED, WAITING];
 
 /// The themes of the catalogue, one directory each, sorted.
-const THEMES: [&str; 29] = [
+const THEMES: [&str; 30] = [
     "braces",
     "collections",
     "constraints-and-summary",
@@ -38,6 +38,7 @@ const THEMES: [&str; 29] = [
     "solve-braces",
     "solve-claims",
     "solve-counts",
+    "solve-default",
     "solve-left-out",
     "solve-nesting",
     "solve-not-built",

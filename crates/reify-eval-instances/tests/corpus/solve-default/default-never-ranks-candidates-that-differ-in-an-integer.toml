@@ -1,0 +1,46 @@
+tests = '''the default never ranks two candidates that differ in an integer unknown: without an objective on the integer both unknowns are not unique; with one, the objective chooses the integer and the default the real unknown, the integer held.'''
+rule = '''the default's smaller points, 2026-12-14, "All four stand": "3. The default never ranks two candidates that differ in an integer, boolean or enumeration unknown. With `n` an integer from 2 to 4 and `n * pitch <= 120mm`, `pitch >= 10mm`: `n` is not unique, and so is `pitch`." `RackMin`: 2c (`minimize n` reads `n`, not `pitch`) and 3a.'''
+provenance = '''solve catalogue (docs/prds/solve-on-the-core.corpus.md), `default-never-ranks-candidates-that-differ-in-an-integer`, from the default's smaller point 3 (`Rack`); seat design-default, section 6 (`RackMin`). Turned into this file by the solve plan's leaf α₂ (#12081).'''
+needs = ["counts", "measure", "reference", "objective", "solve-report", "discrete-search", "real-search", "default-search", "mixed-search"]
+answer_basis = '''RULED (`Rack`). FOLLOWS (`RackMin`). Traces (seat design-default, section 6): with `n` held, `pitch` fits 10 mm to 120 mm / `n`: midpoints 35 mm (`n` = 2), 25 mm (3), 20 mm (4). `Rack`: three best candidates, never ranked by the default. `RackMin`: `minimize n` takes 2; `pitch` 35 mm. The lists of `pitch`: [GATE θ₁, point 19].'''
+note = '''Existing entry: none. Close to `solve-objectives/not-unique-is-judged-unknown-by-unknown`. Parse: exit 0, so the whole-corpus scenarios compile it today. The lists of the integer `n` are exhaustive and are not marked `by_halving`: the default chooses only the real unknown `pitch`, whose lists are.'''
+options_not_picked = '''not stated for this point ("All four stand" was put as one option).'''
+candidates_line = { holds = "yes-by-halving", text = '''yes, by halving [GATE θ₁, point 19]. `Rack.n`, `RackMin.n`: 1, 2, 3, 4, 5 (exhaustive over a range wider than the bounds). `Rack.pitch`, `RackMin.pitch`: 5mm, 10mm, 30mm, 40mm, 60mm, 65mm; for each `n` held the list holds a value that does not fit beyond each end (5 mm, and 40 mm, 60 mm or 65 mm), and the verdict changes at most once between adjacent listed values.''' }
+
+[[candidates.unknown]]
+path = "Rack.n"
+values = ["1", "2", "3", "4", "5"]
+
+[[candidates.unknown]]
+path = "Rack.pitch"
+values = ["5mm", "10mm", "30mm", "40mm", "60mm", "65mm"]
+by_halving = true
+
+[[candidates.unknown]]
+path = "RackMin.n"
+values = ["1", "2", "3", "4", "5"]
+
+[[candidates.unknown]]
+path = "RackMin.pitch"
+values = ["5mm", "10mm", "30mm", "40mm", "60mm", "65mm"]
+by_halving = true
+
+[[expect]]
+path = "Rack.n"
+decision = { word = "not-unique", shown_from = ["2", "3", "4"] }
+as_written = '''no value: not unique; two of 2, 3, 4 shown'''
+
+[[expect]]
+path = "Rack.pitch"
+decision = { word = "not-unique", shown_from = ["35 mm", "25 mm", "20 mm"] }
+as_written = '''no value: not unique; two of 35 mm, 25 mm, 20 mm shown (each the default with its `n` held, within the tolerance the search states)'''
+
+[[expect]]
+path = "RackMin.n"
+decision = { word = "decided", value = "2", settled_by = { by = "objective", rank = 0, line = "minimize n" } }
+as_written = '''2 (decided; settled by `minimize n`, rank 0)'''
+
+[[expect]]
+path = "RackMin.pitch"
+decision = { word = "decided", value = "35 mm", settled_by = { by = "default", stretch = { low = "10 mm", high = "60 mm" } } }
+as_written = '''35 mm (decided; settled by the default, stretch 10 mm to 60 mm, `n` held at 2); with the searches, within the tolerance the search states'''
