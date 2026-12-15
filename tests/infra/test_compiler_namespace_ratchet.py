@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Namespace ratchet for reify-compiler glob re-exports and glob imports.
+"""Namespace ratchet for reify-compiler glob re-exports, glob imports and
+crate-root re-export paths.
 
 The discovered gate member is the sibling test_compiler_namespace_ratchet.sh.
 Contract: PRD docs/prds/v0_6/compiler-module-namespace.md §4 C7.
@@ -7,6 +8,7 @@ Contract: PRD docs/prds/v0_6/compiler-module-namespace.md §4 C7.
 
 from __future__ import annotations
 
+import re
 import sys
 import tempfile
 import unittest
@@ -22,7 +24,7 @@ import source_count_ratchet as scr  # noqa: E402
 COMPILER_SRC = "crates/reify-compiler/src"
 BASELINE_REL = "tests/infra/compiler-namespace-ratchet-baseline.txt"
 BASELINE = REPO_ROOT / BASELINE_REL
-COUNTERS = (
+GLOB_COUNTERS = (
     scr.Counter(
         "glob_reexports",
         r"^pub(\([^)]*\))?\s+use\s[^;]*\*",
@@ -31,9 +33,23 @@ COUNTERS = (
     scr.Counter("glob_imports", r"^use\s[^;]*\*"),
 )
 
+DENY_WILDCARD_IMPORTS = re.compile(
+    r"^#!\[deny\(([^)\]]*,)?\s*clippy::wildcard_imports\s*[,)]", re.MULTILINE)
+
+
+def denies_wildcard_imports(lib_rs: Path) -> bool:
+    return DENY_WILDCARD_IMPORTS.search(scr.code_text(lib_rs)) is not None
+
+
+def counters(src: Path) -> tuple:
+    return (*GLOB_COUNTERS,
+            scr.CrateRootPathCounter("crate_root_reexport_paths", COMPILER_SRC,
+                                     scr.root_use_names(src)))
+
 
 def namespace_ratchet(root: Path, baseline: Path) -> scr.Report:
-    return scr.check(root, (root / COMPILER_SRC,), COUNTERS, baseline)
+    src = root / COMPILER_SRC
+    return scr.check(root, (src,), counters(src), baseline)
 
 
 class ScratchTree(unittest.TestCase):
@@ -64,7 +80,7 @@ class ScratchTree(unittest.TestCase):
         return namespace_ratchet(self.root, self.root / BASELINE_REL)
 
     def census(self):
-        return scr.census(self.root, (self.root / COMPILER_SRC,), COUNTERS)
+        return scr.census(self.root, (self.root / COMPILER_SRC,), GLOB_COUNTERS)
 
     def hits(self, name):
         return [str(site) for site in self.census().hits[name]]
@@ -150,6 +166,153 @@ class CountingRules(ScratchTree):
         self.src("lib.rs", "mod a;\n")
         self.assertEqual(self.hits("glob_imports"), [])
         self.assertEqual(self.hits("glob_reexports"), [])
+
+
+class CrateRootReexportPaths(ScratchTree):
+    """A `crate::X` head whose X the crate root binds by `use` hides X's home module."""
+
+    def hits(self, name="crate_root_reexport_paths"):
+        src = self.root / COMPILER_SRC
+        return [str(site) for site in scr.census(self.root, (src,), counters(src)).hits[name]]
+
+    def at(self, rel, *lines):
+        return [f"{COMPILER_SRC}/{rel}:{line}" for line in lines]
+
+    def test_path_through_a_root_reexport_counts_and_the_home_path_does_not(self):
+        self.src("lib.rs", "mod m;\npub use m::Name;\n")
+        self.src("a.rs", "use crate::Name;\nuse crate::m::Name;\n")
+        self.assertEqual(self.hits(), self.at("a.rs", 1))
+
+    def test_only_depth_one_heads_of_a_brace_list_count_each_at_its_own_line(self):
+        self.src("lib.rs", "mod m;\nmod types;\npub use m::{Name, Other};\npub use types::*;\n")
+        self.src("types.rs", "pub struct T;\npub struct T2;\n")
+        self.src("a.rs", "use crate::{Name, m::Other, types::{T}};\n")
+        self.src("b.rs", "use crate::{\n    Name,\n    T2,\n};\n")
+        self.assertEqual(self.hits(), [*self.at("a.rs", 1), *self.at("b.rs", 2, 3)])
+
+    def test_an_alias_binds_the_alias_not_the_original(self):
+        self.src("lib.rs", "mod m;\npub use m::Orig as Alias;\n")
+        self.src("a.rs", "use crate::Alias;\nuse crate::Orig;\n")
+        self.assertEqual(self.hits(), self.at("a.rs", 1))
+
+    def test_a_root_glob_binds_the_visibility_qualified_column0_items_of_its_module(self):
+        self.src("lib.rs", "mod types;\npub use types::*;\n")
+        self.src("types.rs", "pub struct A;\npub(crate) fn b() {}\npub use ext::{C, D as E};\n"
+                             "struct F;\nimpl A {\n    pub fn g() {}\n}\n"
+                             "pub const fn h() {}\npub(super) enum K {}\npub trait Tr {}\n")
+        names = ("A", "b", "C", "E", "F", "g", "h", "K", "Tr", "D")
+        self.src("a.rs", "".join(f"use crate::{name};\n" for name in names))
+        self.assertEqual(self.hits(), self.at("a.rs", 1, 2, 3, 4, 7, 8, 9))
+
+    def test_a_glob_module_path_resolves_through_crate_self_and_mod_rs(self):
+        self.src("lib.rs", "mod kinds;\npub use self::kinds::*;\npub use crate::kinds::inner::*;\n")
+        self.src("kinds/mod.rs", "pub mod inner;\npub struct A;\n")
+        self.src("kinds/inner.rs", "pub struct B;\n")
+        self.src("a.rs", "use crate::A;\nuse crate::B;\nuse crate::inner;\n")
+        self.assertEqual(self.hits(), self.at("a.rs", 1, 2, 3))
+
+    def test_a_root_declaration_shadows_a_glob_item_of_the_same_name(self):
+        self.src("lib.rs", "mod types;\nmod scope;\npub use types::*;\npub fn compile() {}\n")
+        self.src("types.rs", "pub fn compile() {}\npub fn scope() {}\n")
+        self.src("a.rs", "fn f() {\n    crate::compile();\n    crate::scope::X;\n}\n")
+        self.assertEqual(self.hits(), [])
+
+    def test_a_super_chain_counts_only_when_it_climbs_to_the_crate_root(self):
+        self.src("lib.rs", "mod a;\nmod m;\npub use m::Name;\n")
+        self.src("a.rs", "use super::Name;\nuse super::{m, Name};\n\n"
+                         "mod tests {\n    use super::Name;\n    use super::super::Name;\n}\n")
+        self.src("a/b.rs", "use super::Name;\nuse super::super::Name;\n")
+        self.assertEqual(self.hits(), [*self.at("a.rs", 1, 2, 6), *self.at("a/b.rs", 2)])
+
+    def test_a_file_outside_the_counted_crate_is_an_input_error(self):
+        self.src("lib.rs", "mod m;\npub use m::Name;\n")
+        self.write("crates/other/src/lib.rs", "fn f() {}\n")
+        src = self.root / COMPILER_SRC
+        with self.assertRaises(scr.RatchetInputError) as caught:
+            scr.census(self.root, (src, self.root / "crates/other/src"), counters(src))
+        self.assertIn("crates/other/src/lib.rs", str(caught.exception))
+        self.assertIn(COMPILER_SRC, str(caught.exception))
+
+    def test_a_root_import_behind_attributes_counts(self):
+        self.src("lib.rs", "mod m;\n#[doc(hidden)] pub use m::Hidden;\n"
+                           "#[doc(hidden)] #[allow(unused)] pub use m::Both;\n"
+                           "#[doc(hidden)]\npub use m::Above;\n")
+        self.src("a.rs", "use crate::Hidden;\nuse crate::Both;\nuse crate::Above;\n")
+        self.assertEqual(self.hits(), self.at("a.rs", 1, 2, 3))
+
+    def test_root_imports_of_any_visibility_count(self):
+        self.src("lib.rs", "mod m;\nuse reify_core::SourceSpan;\npub(crate) use m::Inner;\n")
+        self.src("a.rs", "use crate::SourceSpan;\nuse crate::Inner;\n")
+        self.assertEqual(self.hits(), self.at("a.rs", 1, 2))
+
+    def test_comments_and_longer_identifiers_do_not_count_inline_test_code_does(self):
+        self.src("lib.rs", "mod a;\nmod m;\npub use m::Name;\n")
+        self.src("a.rs", "// crate::Name\n/// [`crate::Name`]\nuse my_crate::Name;\n\n"
+                         "#[cfg(test)]\nmod tests {\n    use crate::Name;\n}\n\n"
+                         "#[cfg(test)]\nmod t;\n")
+        self.src("a/t.rs", "use crate::Name;\n")
+        self.assertEqual(self.hits(), self.at("a.rs", 7))
+
+    def names(self):
+        return scr.root_use_names(self.root / COMPILER_SRC)
+
+    def test_a_self_leaf_binds_its_parent_and_an_underscore_import_binds_nothing(self):
+        self.src("lib.rs", "pub use reify_core::units::{self, Unit};\npub use reify_core::Tr as _;\n")
+        self.assertEqual(self.names(), frozenset({"units", "Unit"}))
+
+    def test_a_glob_reexport_inside_a_globbed_module_contributes_no_names(self):
+        self.src("lib.rs", "mod types;\npub use types::*;\n")
+        self.src("types.rs", "pub struct A;\npub use inner::*;\nmod inner;\n")
+        self.src("types/inner.rs", "pub struct Deep;\n")
+        self.assertEqual(self.names(), frozenset({"A"}))
+
+    def test_whitespace_around_the_path_separator_still_counts(self):
+        self.src("lib.rs", "mod m;\npub use m::{Name, Other};\n")
+        self.src("a.rs", "use crate :: Name;\nuse crate ::{ Other };\n")
+        self.assertEqual(self.hits(), self.at("a.rs", 1, 2))
+
+    def test_a_malformed_root_use_tree_names_lib_rs_and_its_line(self):
+        self.src("lib.rs", "mod m;\npub use m::{a b};\n")
+        with self.assertRaises(scr.RatchetInputError) as caught:
+            self.names()
+        self.assertIn(f"{self.root / COMPILER_SRC / 'lib.rs'}:2", str(caught.exception))
+        self.assertIn("cannot read use tree", str(caught.exception))
+
+    def test_an_unresolvable_root_glob_names_lib_rs_and_its_line(self):
+        self.src("lib.rs", "mod a;\npub use nowhere::*;\n")
+        self.src("a.rs", "fn f() {}\n")
+        with self.assertRaises(scr.RatchetInputError) as caught:
+            self.hits()
+        self.assertIn(f"{self.root / COMPILER_SRC / 'lib.rs'}:2", str(caught.exception))
+        self.assertIn("nowhere", str(caught.exception))
+
+    def test_a_missing_crate_root_names_its_path(self):
+        self.src("a.rs", "fn f() {}\n")
+        with self.assertRaises(scr.RatchetInputError) as caught:
+            self.hits()
+        self.assertIn(str(self.root / COMPILER_SRC / "lib.rs"), str(caught.exception))
+
+
+class WildcardImportsDeny(ScratchTree):
+    """The predicate behind LiveTree's lint-attribute anchor."""
+
+    def test_only_a_crate_level_deny_of_the_lint_is_recognised(self):
+        cases = {
+            "#![deny(clippy::wildcard_imports)]": True,
+            "#![deny(warnings, clippy::wildcard_imports)]": True,
+            "#![deny(clippy::wildcard_imports, warnings)]": True,
+            "#![deny( clippy::wildcard_imports )]": True,
+            "// #![deny(clippy::wildcard_imports)]": False,
+            "#![warn(clippy::wildcard_imports)]": False,
+            "#![allow(clippy::wildcard_imports)]": False,
+            "#[deny(clippy::wildcard_imports)]": False,
+            "#![deny(clippy::wildcard_imports_extra)]": False,
+            "    #![deny(clippy::wildcard_imports)]": False,
+        }
+        for line, recognised in cases.items():
+            with self.subTest(line):
+                lib_rs = self.src("lib.rs", f"//! crate docs\n{line}\nmod a;\n")
+                self.assertEqual(denies_wildcard_imports(lib_rs), recognised)
 
 
 def child(rel, declared_in, line):
@@ -256,7 +419,7 @@ class CfgTestChildren(ScratchTree):
                 self.assert_counted("a/tests.rs")
 
 
-SEED_BASELINE = "# header comment\nglob_reexports 1\nglob_imports 1\n"
+SEED_BASELINE = "# header comment\nglob_reexports 1\nglob_imports 1\ncrate_root_reexport_paths 0\n"
 
 
 class Verdicts(ScratchTree):
@@ -266,6 +429,7 @@ class Verdicts(ScratchTree):
         self.src("lib.rs", "mod a;\nmod b;\npub use types::*;\npub(crate) use a::*;\n")
         self.src("a.rs", "use super::*;\n")
         self.src("b.rs", "use crate::x;\n")
+        self.src("types.rs", "pub struct T;\n")
         self.baseline(SEED_BASELINE)
 
     def single_violation(self):
@@ -281,7 +445,8 @@ class Verdicts(ScratchTree):
         self.seed()
         report = self.report()
         self.assertEqual(report.violations, ())
-        self.assertEqual(report.count_lines, ("glob_reexports 1", "glob_imports 1"))
+        self.assertEqual(report.count_lines,
+                         ("glob_reexports 1", "glob_imports 1", "crate_root_reexport_paths 0"))
 
     def test_added_glob_import_is_red_naming_every_counted_line(self):
         self.seed()
@@ -305,6 +470,13 @@ class Verdicts(ScratchTree):
         self.assertIn("glob_reexports", violation)
         self.assertIn(f"{COMPILER_SRC}/a.rs:2", violation)
 
+    def test_added_crate_root_reexport_path_is_red(self):
+        self.seed()
+        self.append("b.rs", "use crate::T;\n")
+        violation = self.single_violation()
+        for fragment in ("crate_root_reexport_paths: 1 counted", f"{COMPILER_SRC}/b.rs:2"):
+            self.assertIn(fragment, violation)
+
     def test_removed_glob_is_red_until_baseline_lowered_then_green(self):
         self.seed()
         self.assert_green()
@@ -316,7 +488,8 @@ class Verdicts(ScratchTree):
         violation = self.single_violation()
         for fragment in ("'glob_imports 1'", f"({BASELINE_REL}:3)", "'glob_imports 0'"):
             self.assertIn(fragment, violation)
-        self.baseline("# header comment\nglob_reexports 1\nglob_imports 0\n")
+        self.baseline("# header comment\nglob_reexports 1\nglob_imports 0\n"
+                      "crate_root_reexport_paths 0\n")
         self.assert_green()
 
     def test_report_names_skipped_children(self):
@@ -357,7 +530,8 @@ class Verdicts(ScratchTree):
         self.baseline(SEED_BASELINE)
         with self.assertRaises(scr.RatchetInputError) as caught:
             self.report()
-        self.assertIn(str(self.root / COMPILER_SRC), str(caught.exception))
+        self.assertIn(f"{self.root / COMPILER_SRC}: source root is not a directory",
+                      str(caught.exception))
 
 
 class LiveTree(unittest.TestCase):
@@ -367,6 +541,15 @@ class LiveTree(unittest.TestCase):
         skipped = [f"skipped {c.path} (#[cfg(test)] mod at {c.declared_at})" for c in report.skipped]
         print("\n" + "\n".join([*report.count_lines, *skipped]), file=sys.stderr, flush=True)
         self.assertEqual(report.violations, (), "\n".join(report.violations))
+
+    def test_compiler_crate_denies_wildcard_imports(self):
+        lib_rs = REPO_ROOT / COMPILER_SRC / "lib.rs"
+        self.assertTrue(
+            denies_wildcard_imports(lib_rs),
+            f"{lib_rs.relative_to(REPO_ROOT)} must carry the inner attribute "
+            "#![deny(clippy::wildcard_imports)] (PRD D10): it makes a new glob import a "
+            "construction-time error under the gate's `cargo clippy --all-targets -- -D warnings`, "
+            "the redundant half of this ratchet's count")
 
 
 if __name__ == "__main__":

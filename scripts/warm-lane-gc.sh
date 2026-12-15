@@ -99,7 +99,8 @@
 #   0  — Completed sweep (best-effort; per-candidate failures warn + continue).
 #   1  — Runtime error: could not resolve required argument (e.g. base-target symlink).
 #   2  — Usage/WIRING error: unknown flag, missing subcommand, missing required
-#        option, or a missing sibling library (scripts/lib_live_refs.sh). The
+#        option, or a missing sibling library (scripts/lib_live_refs.sh or
+#        scripts/lib_lane_seed.sh). The
 #        library case is a wiring error, not a runtime one: nothing about the
 #        invocation could have avoided it and no retry will fix it — the
 #        deployment is incomplete. Same class as an unknown flag, hence 2.
@@ -227,9 +228,13 @@
 #     not pinnable. If no gen can be pinned the seed is not invoked and the lane
 #     is left cold (reset_cold). Rationale for the per-lane pin and the re-check
 #     once locked: test_warm_lane_gc.sh Block T.
+#   - Skip-unchanged gate (Pass 1, task 9611): a FREE lane whose seed stamp names
+#     the gen the base resolves to now, and whose target/ is unwritten since that
+#     seed exited, is skipped rather than reset (lib_lane_seed.sh); off under
+#     --disk-pressure. Rationale: docs/prds/warm-lane-pool-space-safety.md §8.4.
 #   - Safety-ranked order: reset lanes first (cheap), then remove orphans (destructive).
 #   - Stdout: machine-readable summary line only —
-#     `reclaim: reset=N removed=N preserved=N preserved_live_ref=N reset_cold=N`.
+#     `reclaim: reset=N removed=N preserved=N preserved_live_ref=N reset_cold=N skipped_unchanged=N`.
 #     New fields are APPENDED so prefix-matching consumers keep working.
 #     Stderr: all diagnostics (info/ok/warn/err).
 
@@ -247,6 +252,14 @@ if [ ! -f "$SCRIPT_DIR/lib_live_refs.sh" ]; then
 fi
 # shellcheck source=scripts/lib_live_refs.sh
 source "$SCRIPT_DIR/lib_live_refs.sh"
+
+# Pass 1's skip-unchanged probe (lane_seed_unchanged); same fail-loud wiring rule.
+if [ ! -f "$SCRIPT_DIR/lib_lane_seed.sh" ]; then
+    echo "warm-lane-gc.sh: ERROR — scripts/lib_lane_seed.sh not found next to warm-lane-gc.sh" >&2
+    exit 2
+fi
+# shellcheck source=scripts/lib_lane_seed.sh
+source "$SCRIPT_DIR/lib_lane_seed.sh"
 
 # ── log helpers (all write to stderr) ─────────────────────────────────────────
 info()  { printf '\033[1;34m[info]\033[0m  %s\n' "$*" >&2; }
@@ -298,17 +311,20 @@ Usage: $(basename "$0") reclaim --mount WORKTREE_BASE [OPTIONS]
   Exit codes:
     0  — Completed sweep (per-candidate failures warn + continue).
     1  — Runtime error (e.g. base-target symlink unresolvable).
-    2  — Usage/wiring error (incl. a missing sibling scripts/lib_live_refs.sh).
+    2  — Usage/wiring error (incl. a missing sibling scripts/lib_live_refs.sh
+         or scripts/lib_lane_seed.sh).
 
   Output:
     stdout: machine-readable summary:
-            reclaim: reset=N removed=M preserved=K preserved_live_ref=L reset_cold=C
+            reclaim: reset=N removed=M preserved=K preserved_live_ref=L reset_cold=C skipped_unchanged=S
             (L is the share of K held back by a live process reference — the
              only preserve reason that can shield an entry indefinitely;
              C is the share of N left COLD because the α seed REFUSED — its
              uncertified target/ discarded here, or nothing staged to discard —
              or because no base generation could be pinned to seed from;
-             PRD docs/prds/warm-lane-pool-cow-seeding.md §9.5 inv.13)
+             PRD docs/prds/warm-lane-pool-cow-seeding.md §9.5 inv.13;
+             S counts lanes skipped as unchanged since their last seed on the
+             current base generation, disjoint from N and K)
     stderr: all diagnostics.
 EOF
 }
@@ -550,6 +566,9 @@ _do_reclaim() {
     # becoming visible; the per-lane warns on stderr name WHICH lanes and carry
     # the seed's own [error] lines, which name the offending paths.
     local reset_cold_count=0
+    # Lanes skipped as unchanged since their seed on the current gen. Disjoint
+    # from reset and preserved: an unchanged lane has nothing to reclaim.
+    local skipped_unchanged_count=0
 
     info "warm-lane-gc.sh reclaim: worktrees_dir=$WORKTREES_DIR  base_target=$BASE_TARGET  main_ref=$MAIN_REF"
 
@@ -613,6 +632,21 @@ _do_reclaim() {
             warn "preserving $name: live consumer (flock held)"
             preserved_count=$((preserved_count + 1))
             continue
+        fi
+
+        # Skip-unchanged gate (task 9611): the cheapest decisive check, so first.
+        # A skip is non-destructive, so it needs no liveness proof. Off under
+        # --disk-pressure so the emergency rm never waits on a heuristic.
+        # Rationale: docs/prds/warm-lane-pool-space-safety.md §8.4.
+        if [ -z "$DISK_PRESSURE" ]; then
+            if lane_seed_unchanged "$lane" "$(_resolve_base_gen)"; then
+                exec 8>&-
+                info "  skipping unchanged lane: $name ($LANE_SEED_REASON)"
+                skipped_unchanged_count=$((skipped_unchanged_count + 1))
+                continue
+            elif [ -n "$LANE_SEED_REASON" ]; then
+                info "  $name: not skipped — $LANE_SEED_REASON"
+            fi
         fi
 
         # Live-reference gate (task 5572). The flock above proves no consumer is
@@ -849,12 +883,13 @@ _do_reclaim() {
     done
 
     # ── Summary ───────────────────────────────────────────────────────────────
-    # preserved_live_ref and reset_cold are APPENDED, never interposed: existing
-    # consumers match the reset=/removed=/preserved= prefix, so trailing fields
-    # extend the line without breaking them.
-    printf 'reclaim: reset=%d removed=%d preserved=%d preserved_live_ref=%d reset_cold=%d\n' \
-        "$reset_count" "$removed_count" "$preserved_count" "$preserved_live_ref_count" "$reset_cold_count"
-    ok "reclaim complete: reset=$reset_count removed=$removed_count preserved=$preserved_count preserved_live_ref=$preserved_live_ref_count reset_cold=$reset_cold_count"
+    # preserved_live_ref, reset_cold and skipped_unchanged are APPENDED, never
+    # interposed: existing consumers match the reset=/removed=/preserved=
+    # prefix, so trailing fields extend the line without breaking them.
+    printf 'reclaim: reset=%d removed=%d preserved=%d preserved_live_ref=%d reset_cold=%d skipped_unchanged=%d\n' \
+        "$reset_count" "$removed_count" "$preserved_count" "$preserved_live_ref_count" "$reset_cold_count" \
+        "$skipped_unchanged_count"
+    ok "reclaim complete: reset=$reset_count removed=$removed_count preserved=$preserved_count preserved_live_ref=$preserved_live_ref_count reset_cold=$reset_cold_count skipped_unchanged=$skipped_unchanged_count"
 }
 
 # ── dispatch ───────────────────────────────────────────────────────────────────

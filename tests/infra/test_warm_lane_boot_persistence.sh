@@ -387,6 +387,19 @@ assert "G6b: exactly one --mount in gc service ExecStart after re-install" \
         [ "$count" -eq 1 ]
     ' _ "$G_XDG2"
 
+# G8 (task 9611): the timer arm's mode switch is an Environment= line precisely
+# so the installer's ExecStart sed cannot strip it; pin that against the real
+# installer, once and after the double install.
+assert "G8: installed gc service keeps exactly one Environment=REIFY_WARM_LANE_GC_SWEEP_MODE=trash-and-emergency" \
+    bash -c '[ "$(grep -cx "Environment=REIFY_WARM_LANE_GC_SWEEP_MODE=trash-and-emergency" \
+                  "$1/systemd/user/reify-warm-lane-gc.service")" -eq 1 ]' _ "$G_XDG"
+assert "G8: ...beside the pinned --mount ExecStart" \
+    bash -c 'grep "^ExecStart=" "$1/systemd/user/reify-warm-lane-gc.service" \
+             | grep -qF -- "--mount /home/leo/src/warm-lanes/worktrees"' _ "$G_XDG"
+assert "G8: still exactly one Environment=REIFY_WARM_LANE_GC_SWEEP_MODE line after re-install" \
+    bash -c '[ "$(grep -cx "Environment=REIFY_WARM_LANE_GC_SWEEP_MODE=trash-and-emergency" \
+                  "$1/systemd/user/reify-warm-lane-gc.service")" -eq 1 ]' _ "$G_XDG2"
+
 # G7 (fail-closed pre-flight): missing GC timer source file → installer exits non-zero.
 # Set up a tree where the PROVISION unit + drop-in ARE present (so existing pre-flight
 # passes) but the GC timer is absent — specifically testing the NEW GC pre-flight.

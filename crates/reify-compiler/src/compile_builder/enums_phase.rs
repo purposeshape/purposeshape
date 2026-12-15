@@ -16,13 +16,13 @@ use reify_core::ty::Type;
 use reify_core::{Diagnostic, DiagnosticCode, DiagnosticLabel};
 use reify_ir::{EnumDef, EnumVariantDef, VariantPayload};
 
-use crate::CompiledModule;
 use crate::compile_builder::ctx::CompilationCtx;
 use crate::name_env;
 use crate::type_resolution::{
     EnumShadowScope, HiddenEnumNameScope, convert_type_params, resolve_enum_type_with_args,
     resolve_type_expr_with_aliases, unresolved_alias_body_name,
 };
+use crate::types::CompiledModule;
 
 /// The module's enum declarations, the `i`th declaring `enum_defs[i]`.
 ///

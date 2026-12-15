@@ -734,6 +734,20 @@ impl GeometryKernel for OpenVdbKernel {
         <Self as reify_ir::Voxelization>::ingest_dense_sdf(self, grid, opts)
     }
 
+    /// Free every native grid and every registered mesh, keeping `next_id`
+    /// (shared by both tables) so an id is never reused.
+    fn reset(&mut self) {
+        // Exhaustive (no `..`): a new field is a compile error here until it
+        // is classified as cleared or kept.
+        let Self {
+            handles,
+            mesh_handles,
+            next_id: _,
+        } = self;
+        handles.clear();
+        mesh_handles.clear();
+    }
+
     fn query(&self, query: &GeometryQuery) -> Result<Value, QueryError> {
         let handle = query.primary_handle();
         if !self.is_live_handle(handle) {
@@ -827,6 +841,19 @@ impl GeometryKernel for OpenVdbKernel {
     fn voxel_surfacing(&self) -> Option<&dyn reify_ir::VoxelSurfacing> {
         Some(self)
     }
+
+    reify_ir::no_kernel_capabilities!(
+        topology_extraction,
+        multi_body,
+        op_history,
+        shape_release,
+        volume_meshing,
+        brep_probe,
+        batch_query,
+        optioned_export,
+        topology_tessellation,
+        attribute_hook,
+    );
 }
 
 impl reify_ir::MeshIngest for OpenVdbKernel {

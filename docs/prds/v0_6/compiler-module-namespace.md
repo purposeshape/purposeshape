@@ -472,12 +472,13 @@ see; "ratchet line" means the C7 member's printed counts in `run_all.sh` output.
   commit message records the six-partition measurement and that the FunctionCall arm stays for
   S8; §5 row 1. Consumer: ν; S8. Prereqs: θ. Keys: none (ruled h14 partition). **Subsumes task
   #8321** (move `expr.rs` tests to a child file).
-- **κ — Delete the 28 root globs; deny `clippy::wildcard_imports` (D10).** Modules: `lib.rs`
-  (the 28 lines, their comment, the 5 `#[allow(unused_imports)]`), `annotations/materialize.rs`
-  and any other path that resolved through a root glob, crate attribute. Signal: ratchet line
+- **κ — Delete the remaining root globs; deny `clippy::wildcard_imports` (D10).** Modules:
+  `lib.rs` (every remaining root glob, their comment, and every `#[allow(unused_imports)]`
+  above a root glob), `annotations/materialize.rs` and any other path that resolved through a
+  root glob, crate attribute. Signal: ratchet line
   `glob_reexports 0` / `glob_imports 0`; **[Amended 2026-10-20, retro-critic R8 M2]** the
   third C7 count (internal crate-root re-export paths) added to the shared helper and driven
-  from 122 to 0; the gate's clippy pass reds a newly added glob in reify-compiler at its line
+  to 0; the gate's clippy pass reds a newly added glob in reify-compiler at its line
   (the check anchors on the `deny(… clippy::wildcard_imports)` attribute, not any mention of
   the lint name); §5 rows 1–3. Consumer: μ, ν, ξ, every later compiler
   change. Prereqs: β, γ, δ, ε, ζ, η, θ. **Keys: fk-28fab6d836c8** (medium per the

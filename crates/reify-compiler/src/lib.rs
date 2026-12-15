@@ -3,6 +3,7 @@
 // `PartialEq`/`Ord`/`Hash`/`content_hash`) that nonetheless triggers
 // `mutable_key_type` on every `BTreeMap<Value, _>` site.
 #![allow(clippy::mutable_key_type)]
+#![deny(clippy::wildcard_imports)]
 
 mod ambient_defaults;
 mod annotations;
@@ -11,6 +12,7 @@ mod ast_substitution;
 pub mod auto_type_param;
 pub mod cfg;
 mod coerce;
+mod collection_literal_pushdown;
 mod compile_builder;
 mod conformance;
 mod connect;
@@ -58,6 +60,7 @@ mod joint_self_check;
 mod joint_signatures;
 mod list_helpers;
 mod math_signatures;
+mod member_access;
 mod member_cell_decls;
 mod member_path;
 // `pub` so reify-lsp can reach `is_relation_typed_fn` / `relation_contract_for_call`
@@ -69,6 +72,7 @@ pub mod name_env;
 mod operator_typing;
 mod orientation_signatures;
 mod overload_resolution;
+mod poison;
 mod port_path;
 pub mod prelude_context;
 pub mod program;
@@ -77,6 +81,7 @@ mod re_exports;
 pub(crate) mod recursion_guard;
 mod rejected_param_defaults;
 pub mod relation_signatures;
+mod reserved_names;
 mod scc;
 mod scope;
 pub mod si_units;
@@ -120,7 +125,7 @@ pub use entity::{instantiate_constraint_predicates, unbound_required_params};
 pub use expr::compile_expr;
 pub use trait_bounds::satisfies_trait_bound;
 #[doc(hidden)]
-pub const WILDCARD_STRUCTURE_KIND: &str = expr::WILDCARD_STRUCTURE_KIND;
+pub const WILDCARD_STRUCTURE_KIND: &str = reserved_names::WILDCARD_STRUCTURE_KIND;
 pub use port_path::{ElementIndex, PortPath, PortRoot};
 pub use prelude_context::PreludeContext;
 #[doc(hidden)]
@@ -144,61 +149,6 @@ pub use types::*;
 // G-allow: reify-eval-source's ModuleContext types the lets of a sub's braces with this, reached in production from the session layer (#10551); the corpus runner exercises it until then
 pub use written_types::WrittenTypes;
 
-// Re-export submodule items for internal cross-module access via `use super::*;`
-#[allow(unused_imports)]
-pub(crate) use annotations::*;
-#[allow(unused_imports)]
-pub(crate) use arg_check::*;
-#[allow(unused_imports)]
-pub(crate) use builtin_families::*;
-#[allow(unused_imports)]
-pub(crate) use conformance::*;
-#[allow(unused_imports)]
-pub(crate) use connect::*;
-#[allow(unused_imports)]
-pub(crate) use entity::*;
-#[allow(unused_imports)]
-pub(crate) use expr::*;
-#[allow(unused_imports)]
-pub(crate) use flexure_signatures::*;
-#[allow(unused_imports)]
-pub(crate) use forall_elaborate::*;
-#[allow(unused_imports)]
-pub(crate) use functions::*;
-#[allow(unused_imports)]
-pub(crate) use geometry::*;
-#[allow(unused_imports)]
-pub(crate) use geometry_boolean::*;
-#[allow(unused_imports)]
-pub(crate) use geometry_curve::*;
-#[allow(unused_imports)]
-pub(crate) use geometry_list::*;
-#[allow(unused_imports)]
-pub(crate) use geometry_modify::*;
-#[allow(unused_imports)]
-pub(crate) use geometry_transform::*;
-#[allow(unused_imports)]
-pub(crate) use guards::*;
-#[allow(unused_imports)]
-pub(crate) use ice::*;
-#[allow(unused_imports)]
-pub(crate) use joint_signatures::*;
-#[allow(unused_imports)]
-pub(crate) use list_helpers::*;
-#[allow(unused_imports)]
-pub(crate) use math_signatures::*;
-#[allow(unused_imports)]
-pub(crate) use orientation_signatures::*;
-#[allow(unused_imports)]
-pub(crate) use termination::*;
-#[allow(unused_imports)]
-pub(crate) use trait_requirements::*;
-#[allow(unused_imports)]
-pub(crate) use traits::*;
-#[allow(unused_imports)]
-pub(crate) use type_compat::*;
-#[allow(unused_imports)]
-pub(crate) use type_resolution::*;
 // The cross-crate re-exports below (name families and result-type fns,
 // widened from `pub(crate)`) exist so `reify-eval`'s
 // `registry_drift_tests` module can compare the compiler-side builtin-name

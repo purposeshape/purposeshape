@@ -53,7 +53,6 @@ use reify_ir::{
     ConstraintChecker, ConstraintDiagnostics, ConstraintInput, ConstraintResult, Satisfaction,
 };
 
-use crate::CompiledModule;
 use crate::auto_type_param::{
     AutoTypeParam, CtorSynthesisResult, check_candidate_constructible,
     resolve_auto_type_params_with_backtracking,
@@ -64,8 +63,8 @@ use crate::entity::AutoClause;
 use crate::name_env;
 use crate::template_substitution::substituted_template;
 use crate::types::{
-    AutoTypeSubstitution, SubComponentDecl, TopologyTemplate, ValueCellKind, mangle_monomorph_name,
-    monomorph_name_would_collide,
+    AutoTypeSubstitution, CompiledModule, SubComponentDecl, TopologyTemplate, ValueCellKind,
+    mangle_monomorph_name, monomorph_name_would_collide,
 };
 
 /// A compile-time [`ConstraintChecker`] that returns

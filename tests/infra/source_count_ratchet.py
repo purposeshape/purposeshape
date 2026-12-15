@@ -9,19 +9,49 @@ their contents as code, and a `//` inside a literal removes the rest of its line
 Production files are every *.rs under a source root except the files of a
 column-0 `mod NAME;` whose attributes include `#[cfg(test)]` and no `#[path]`,
 read from its own line and from the attribute and blank lines directly above
-it; any other declaration shape counts as production. Each counter counts the
-production lines on which a match of its pattern starts, and a count above or
-below its baseline row is a violation.
+it; any other declaration shape counts as production. A counter is either a
+pattern counter, counting the production lines on which a match of its pattern
+starts, or a crate-root path counter, counting the production lines on which a
+crate-root path head names an item the crate root binds by `use`. A crate-root
+path head is the rule of scripts/assert-module-scc.py, loaded from there: the
+head after `crate::`, or after a `super::` chain that climbs exactly to the
+crate root, and each depth-1 head of a `{…}` list in that place. A count above
+or below its baseline row is a violation.
 """
 
 from __future__ import annotations
 
+import importlib.util
 import re
+import sys
 from collections import defaultdict
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from types import MappingProxyType
+from typing import Protocol
+
+SCC_TOOL = Path(__file__).resolve().parents[2] / "scripts" / "assert-module-scc.py"
+
+
+def load_scc_tool():
+    """The SCC tool as a module, without the sys.path entry its import adds.
+    It is registered before exec because @dataclass resolves field types
+    through sys.modules."""
+    spec = importlib.util.spec_from_file_location("assert_module_scc", SCC_TOOL)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"cannot load {SCC_TOOL}")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    saved_path = list(sys.path)
+    try:
+        spec.loader.exec_module(module)
+    finally:
+        sys.path[:] = saved_path
+    return module
+
+
+module_scc = load_scc_tool()
 
 
 class RatchetInputError(Exception):
@@ -37,6 +67,10 @@ class Site:
         return f"{self.path}:{self.line}"
 
 
+def line_of(text: str, offset: int) -> int:
+    return text.count("\n", 0, offset) + 1
+
+
 @dataclass(frozen=True)
 class Counter:
     """`pattern` is searched MULTILINE over a file's whole code text, so `^` anchors
@@ -50,9 +84,191 @@ class Counter:
     def sites(self, rel: str, text: str) -> Iterator[Site]:
         lines = text.split("\n")
         for match in re.finditer(self.pattern, text, re.MULTILINE):
-            number = text.count("\n", 0, match.start()) + 1
+            number = line_of(text, match.start())
             if (rel, lines[number - 1].strip()) not in self.allowed:
                 yield Site(rel, number)
+
+
+class SiteCounter(Protocol):
+    @property
+    def name(self) -> str: ...
+
+    def sites(self, rel: str, text: str) -> Iterator[Site]: ...
+
+
+IDENT = r"[A-Za-z_][A-Za-z0-9_]*"
+
+
+@dataclass(frozen=True)
+class CrateRootPathCounter:
+    """Counts the crate-root path heads whose name is in `names`, at the line
+    each head sits on. It reads one crate: `source_root` is that crate's
+    root-relative source directory, and a file outside it is an input error."""
+
+    name: str
+    source_root: str
+    names: frozenset[str]
+
+    def sites(self, rel: str, text: str) -> Iterator[Site]:
+        path, src = PurePosixPath(rel), PurePosixPath(self.source_root)
+        if not path.is_relative_to(src):
+            raise RatchetInputError(f"{rel}: outside {src}, the crate {self.name} counts")
+        nesting = module_scc.nesting(src, path, text)
+        for head, offset in module_scc.referenced_modules(text, nesting):
+            if head in self.names:
+                yield Site(rel, line_of(text, offset))
+
+
+@dataclass(frozen=True)
+class UseLeaf:
+    """One leaf of a flattened use tree: its full path and the name it binds,
+    `_` for an underscore import, or no name for a glob leaf."""
+
+    path: tuple[str, ...]
+    binds: str | None
+
+
+USE_TOKEN = re.compile(rf"\s*(::|[{{}},*]|{IDENT})")
+VISIBILITY = r"pub(?:\([^)]*\))?\s+"
+ATTRS = r"(?:#\[[^\]]*\]\s*)*"
+USE_DECL = re.compile(rf"^{ATTRS}(?P<use>(?P<visibility>{VISIBILITY})?use\s+(?P<tree>[^;]*));",
+                      re.MULTILINE)
+ITEM_DECL = (rf"{ATTRS}(?P<visibility>{VISIBILITY})?(?:(?:const|async|unsafe)\s+)*"
+             rf"(?:struct|enum|union|fn|const|static|type|trait|mod)\s+(?:mut\s+)?(?P<name>{IDENT})")
+ITEM = re.compile(rf"^{ITEM_DECL}", re.MULTILINE)
+
+
+class UseTree:
+    """Recursive descent over one use declaration's tree, flattened to leaves."""
+
+    def __init__(self, tree: str):
+        self.tokens = self.tokenize(tree)
+        self.index = 0
+
+    @staticmethod
+    def tokenize(tree: str) -> list[str]:
+        tokens, position = [], 0
+        while tree[position:].strip():
+            token = USE_TOKEN.match(tree, position)
+            if not token:
+                raise ValueError(f"unexpected {tree[position:].strip()[:20]!r}")
+            tokens.append(token.group(1))
+            position = token.end()
+        return tokens
+
+    def peek(self) -> str | None:
+        return self.tokens[self.index] if self.index < len(self.tokens) else None
+
+    def take(self) -> str:
+        token = self.peek()
+        if token is None:
+            raise ValueError("use tree ends early")
+        self.index += 1
+        return token
+
+    def leaves(self) -> list[UseLeaf]:
+        found = list(self.subtree(()))
+        if self.peek() is not None:
+            raise ValueError(f"unexpected {self.peek()!r}")
+        return found
+
+    def subtree(self, prefix: tuple[str, ...]) -> Iterator[UseLeaf]:
+        path = list(prefix)
+        while True:
+            token = self.take()
+            if token == "::":
+                continue
+            if token == "*":
+                yield UseLeaf(tuple(path), None)
+                return
+            if token == "{":
+                yield from self.group(tuple(path))
+                return
+            if not re.fullmatch(IDENT, token):
+                raise ValueError(f"unexpected {token!r}")
+            path.append(token)
+            if self.peek() == "::":
+                continue
+            yield self.named(tuple(path))
+            return
+
+    def group(self, prefix: tuple[str, ...]) -> Iterator[UseLeaf]:
+        while self.peek() != "}":
+            yield from self.subtree(prefix)
+            if self.peek() == ",":
+                self.take()
+            elif self.peek() != "}":
+                raise ValueError(f"expected ',' or '}}', got {self.peek()!r}")
+        self.take()
+
+    def named(self, path: tuple[str, ...]) -> UseLeaf:
+        binds = path[-2] if path[-1] == "self" and len(path) > 1 else path[-1]
+        if self.peek() == "as":
+            self.take()
+            binds = self.take()
+        return UseLeaf(path, binds)
+
+
+def use_leaves(path: Path, text: str, visible_only: bool) -> Iterator[tuple[UseLeaf, int]]:
+    """Each leaf of every column-0 use declaration in `text`, with its line;
+    `visible_only` keeps only visibility-qualified declarations."""
+    for declaration in USE_DECL.finditer(text):
+        if visible_only and not declaration["visibility"]:
+            continue
+        line = line_of(text, declaration.start("use"))
+        try:
+            leaves = UseTree(declaration["tree"]).leaves()
+        except ValueError as exc:
+            raise RatchetInputError(f"{path}:{line}: cannot read use tree: {exc}") from None
+        for leaf in leaves:
+            yield leaf, line
+
+
+def readable_code(path: Path) -> str:
+    try:
+        return code_text(path)
+    except OSError as exc:
+        raise RatchetInputError(f"{path}: cannot read: {exc}") from None
+
+
+def glob_module_file(src: Path, path: tuple[str, ...]) -> Path | None:
+    segments = path[1:] if path[:1] in (("crate",), ("self",)) else path
+    if not segments:
+        return None
+    candidates = (src.joinpath(*segments).with_suffix(".rs"), src.joinpath(*segments, "mod.rs"))
+    return next((candidate for candidate in candidates if candidate.is_file()), None)
+
+
+def glob_items(src: Path, lib_rs: Path, leaf: UseLeaf, line: int) -> set[str]:
+    module = glob_module_file(src, leaf.path)
+    if module is None:
+        tried = "::".join(leaf.path) or "<empty path>"
+        raise RatchetInputError(
+            f"{lib_rs}:{line}: glob `{tried}::*` resolves to no module file under {src}")
+    text = readable_code(module)
+    items = {item["name"] for item in ITEM.finditer(text) if item["visibility"]}
+    reexports = {inner.binds for inner, _ in use_leaves(module, text, visible_only=True)
+                 if inner.binds is not None}
+    return (items | reexports) - {"_"}
+
+
+def root_use_names(src: Path) -> frozenset[str]:
+    """The names a crate-root path reaches through the crate root's use
+    declarations of any visibility. A glob contributes its module's
+    visibility-qualified column-0 items and named re-exports, minus the names
+    the crate root declares, since a declaration shadows a glob import; a glob
+    re-export inside that module contributes no names."""
+    lib_rs = source_root(src) / "lib.rs"
+    text = readable_code(lib_rs)
+    declared = {item["name"] for item in ITEM.finditer(text)}
+    named: set[str] = set()
+    globbed: set[str] = set()
+    for leaf, line in use_leaves(lib_rs, text, visible_only=False):
+        if leaf.binds is None:
+            globbed |= glob_items(src, lib_rs, leaf, line)
+        else:
+            named.add(leaf.binds)
+    return frozenset((named - {"_"}) | (globbed - declared))
 
 
 @dataclass(frozen=True, order=True)
@@ -109,10 +325,14 @@ def code_text(path: Path) -> str:
     return LINE_COMMENT.sub("", path.read_text(encoding="utf-8", errors="replace"))
 
 
-def rust_files(src: Path) -> list[Path]:
+def source_root(src: Path) -> Path:
     if not src.is_dir():
         raise RatchetInputError(f"{src}: source root is not a directory")
-    return sorted(src.rglob("*.rs"))
+    return src
+
+
+def rust_files(src: Path) -> list[Path]:
+    return sorted(source_root(src).rglob("*.rs"))
 
 
 def moddir(path: Path) -> Path:
@@ -179,7 +399,7 @@ def cfg_test_children(root: Path, texts: Mapping[Path, str]) -> tuple[CfgTestChi
     return tuple(sorted(children))
 
 
-def census(root: Path, src_roots: Sequence[Path], counters: Sequence[Counter]) -> Census:
+def census(root: Path, src_roots: Sequence[Path], counters: Sequence[SiteCounter]) -> Census:
     texts = {path: code_text(path) for src in src_roots for path in rust_files(src)}
     skipped = cfg_test_children(root, texts)
     excluded = {child.path for child in skipped}
@@ -243,7 +463,7 @@ def verdict(row: BaselineRow, sites: Sequence[Site], baseline: str) -> str | Non
     return None
 
 
-def check(root: Path, src_roots: Sequence[Path], counters: Sequence[Counter],
+def check(root: Path, src_roots: Sequence[Path], counters: Sequence[SiteCounter],
           baseline: Path) -> Report:
     names = [counter.name for counter in counters]
     rows = load_baseline(baseline, names)

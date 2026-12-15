@@ -26405,6 +26405,12 @@
         ) -> Result<Vec<GeometryHandleId>, reify_ir::GeometryError> {
             Ok(self.split_ids.clone())
         }
+
+        fn reset(&mut self) {
+            self.inner.reset()
+        }
+
+        reify_ir::forward_kernel_capabilities!(inner);
     }
 
     /// Build a `Value::Plane` with a z=0 normal (z-axis cutting plane) for use

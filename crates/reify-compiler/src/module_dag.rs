@@ -11,11 +11,11 @@ use indexmap::{IndexMap, IndexSet};
 
 use reify_core::{Diagnostic, DiagnosticCode, DiagnosticLabel, ModulePath, ModulePathParseError};
 
-use crate::CompiledModule;
 use crate::cfg::{CfgSet, import_cfg_satisfied};
 use crate::compile_builder::pre_pass::{ExpectedPathOrigin, attach_module_path_diag};
 use crate::module_dir::ModuleDir;
 use crate::re_exports::ReExports;
+use crate::types::CompiledModule;
 
 /// Maps a non-std dotted path to `<root>/<segments>.ri`, or failing that to
 /// `<root>/<segments>/mod.ri`; refuses std-rooted paths (`std`, `std.*`).

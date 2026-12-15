@@ -516,10 +516,10 @@ post-extraction count.
 
 ## Compiler namespace ratchet (`compiler-namespace-ratchet-baseline.txt`)
 
-`test_compiler_namespace_ratchet.sh` holds reify-compiler's glob re-exports and
-glob imports at an exact baseline, so each leaf of PRD
-`docs/prds/v0_6/compiler-module-namespace.md` lowers its row in the same diff.
-Contract: that PRD's §4 C7. The counters are `COUNTERS` in
+`test_compiler_namespace_ratchet.sh` holds reify-compiler's glob re-exports,
+glob imports and crate-root re-export paths at an exact baseline, so each leaf
+of PRD `docs/prds/v0_6/compiler-module-namespace.md` lowers its row in the same
+diff. Contract: that PRD's §4 C7. The counters are `counters()` in
 `test_compiler_namespace_ratchet.py`; the counting rules are the module
 docstring of the engine, `source_count_ratchet.py`.
 
@@ -852,7 +852,7 @@ runs every adopting member with an empty `CARGO_HOME` and
 | `source_count_ratchet.py` | Shared engine: counts line constructs in Rust production files against an exact baseline |
 | `source_count_ratchet_fixtures.py` | Shared fixture for its suites: `ScratchRoot`, a per-test temp dir standing in for the repo root |
 | `compiler-namespace-ratchet-baseline.txt` | Exact counts for the compiler namespace ratchet |
-| `test_compiler_namespace_ratchet.sh` | Regression guard: reify-compiler glob re-exports and glob imports match their exact baseline |
+| `test_compiler_namespace_ratchet.sh` | Regression guard: reify-compiler glob re-exports, glob imports and crate-root re-export paths match their exact baseline |
 | `test_compiler_namespace_ratchet.py` | Its stdlib-unittest body, driving `source_count_ratchet.py` |
 | `type-walker-ratchet-baseline.txt` | Exact count for the type walker adoption ratchet |
 | `test_type_walker_adoption_ratchet.sh` | Regression guard: hand-written descent walkers over `reify_core::Type` (a `Projection` arm opening with a call on `base`) match their exact baseline |

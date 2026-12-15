@@ -122,7 +122,7 @@ pub(crate) fn is_flexure_typed_fn(name: &str) -> bool {
 /// The nominal marker type every PRB flexure constructor resolves to:
 /// `Type::StructureRef("FlexureJoint")`.
 ///
-/// **Zero-arg on purpose.** Unlike the sibling [`crate::joint_ctor_result_type`],
+/// **Zero-arg on purpose.** Unlike the sibling [`crate::joint_signatures::joint_ctor_result_type`],
 /// whose Coupling arm is args-AWARE (`Type::applied("Coupling",[parent])`, task
 /// #4605 ε), this family has nothing to dispatch on: all 13 ctors produce the
 /// one marker type. Taking `(name, args)` for shape-uniformity with the joint

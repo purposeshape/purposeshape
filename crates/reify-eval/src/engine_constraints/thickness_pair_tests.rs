@@ -77,6 +77,10 @@ impl reify_ir::GeometryKernel for DensifyToSpacingKernel {
             oob_emitted: AtomicBool::new(false),
         })
     }
+
+    fn reset(&mut self) {}
+
+    reify_ir::no_kernel_capabilities!();
 }
 
 /// An engine with a tessellating source kernel and a resolvable subject.

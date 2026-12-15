@@ -1319,10 +1319,9 @@ impl GeometryKernel for OcctKernelHandle {
         OcctKernelHandle::execute(self, op)
     }
 
-    /// Override the trait no-op default: `OcctKernel` owns a growing table of
-    /// native B-rep shapes that must be freed on whole-file reload. Delegates
-    /// to the channel-routed inherent `OcctKernelHandle::reset` (which only
-    /// needs `&self`).
+    /// Free every native B-rep shape `OcctKernel` holds, on whole-file reload.
+    /// Delegates to the channel-routed inherent `OcctKernelHandle::reset`
+    /// (which only needs `&self`).
     fn reset(&mut self) {
         OcctKernelHandle::reset(self)
     }
@@ -1471,6 +1470,14 @@ impl GeometryKernel for OcctKernelHandle {
     fn topology_tessellation(&self) -> Option<&dyn reify_ir::TopologyTessellation> {
         Some(self)
     }
+
+    reify_ir::no_kernel_capabilities!(
+        mesh_ingest,
+        voxelization,
+        voxel_surfacing,
+        volume_meshing,
+        attribute_hook,
+    );
 }
 
 impl reify_ir::TopologyExtraction for OcctKernelHandle {

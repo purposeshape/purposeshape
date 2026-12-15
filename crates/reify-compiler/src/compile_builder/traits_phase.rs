@@ -13,7 +13,6 @@ use std::collections::{HashMap, HashSet};
 
 use reify_ast::{FnDef, TraitDecl};
 
-use crate::CompiledModule;
 use crate::annotations::{deprecation_message, emit_deprecation_warning};
 use crate::call_table::CallTable;
 use crate::compile_builder::ctx::CompilationCtx;
@@ -22,7 +21,7 @@ use crate::expr::trait_static_fn_symbol;
 use crate::functions::compile_function;
 use crate::name_env;
 use crate::traits::compile_trait;
-use crate::types::{CompiledTrait, DefaultKind};
+use crate::types::{CompiledModule, CompiledTrait, DefaultKind};
 
 /// Build the trait registry — every trait name bound by [`crate::name_env`]
 /// (NS-P1: local, then imports, then std modules, first wins) — used by

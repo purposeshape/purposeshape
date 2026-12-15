@@ -10,7 +10,7 @@ use reify_core::{ConstraintNodeId, ContentHash, Diagnostic, Type, ValueCellId};
 // import and that double carry the same gate.
 #[cfg(feature = "containment-doubles")]
 use reify_expr::ContainmentQuery;
-use reify_ir::{AutoParam, BRepKind, ConstraintChecker, ConstraintDiagnostics, ConstraintInput, ConstraintResult, ConstraintSolver, ExportError, ExportFormat, GeometryError, GeometryHandle, GeometryHandleId, GeometryKernel, GeometryOp, GeometryQuery, Mesh, OptimizedImpl, OptimizedImplInput, OptimizedImplOutput, QueryError, ResolutionProblem, Satisfaction, SolveResult, TessError, Value, ValueMap, VolumeMesh};
+use reify_ir::{AutoParam, BRepKind, ConstraintChecker, ConstraintDiagnostics, ConstraintInput, ConstraintResult, ConstraintSolver, ExportError, ExportFormat, GeometryError, GeometryHandle, GeometryHandleId, GeometryKernel, GeometryOp, GeometryQuery, KernelAttributeHook, Mesh, OptimizedImpl, OptimizedImplInput, OptimizedImplOutput, QueryError, ResolutionProblem, Satisfaction, SolveResult, TessError, Value, ValueMap, VolumeMesh};
 
 mod handle_ledger;
 use handle_ledger::HandleLedger;
@@ -1055,6 +1055,9 @@ pub struct MockGeometryKernel {
     /// Optional canned [`Mesh`] returned from `tessellate(handle, tol)`, set by
     /// [`Self::with_tessellation_output`]; `None` keeps `minimal_valid_mesh(true)`.
     tessellation_output: Option<Mesh>,
+    /// The hook `attribute_hook()` serves, set by [`Self::with_attribute_hook`];
+    /// `None` serves no hook.
+    attribute_hook: Option<Box<dyn KernelAttributeHook>>,
     /// Number of `GeometryKernel::reset()` calls received (task 5212). Held
     /// behind an `Arc<Mutex<…>>` — like the `operations` recorder — so a test
     /// can observe the count across the engine ownership boundary after the
@@ -1077,6 +1080,7 @@ impl MockGeometryKernel {
             extracted_vertices: HashMap::new(),
             volume_mesh_output: None,
             tessellation_output: None,
+            attribute_hook: None,
             reset_calls: Arc::new(Mutex::new(0)),
         }
     }
@@ -1169,6 +1173,13 @@ impl MockGeometryKernel {
     /// instead of `minimal_valid_mesh(true)`, whatever the tolerance.
     pub fn with_tessellation_output(mut self, mesh: Mesh) -> Self {
         self.tessellation_output = Some(mesh);
+        self
+    }
+
+    /// `attribute_hook()` serves `hook`, so a double wrapping this mock
+    /// forwards the accessor rather than substituting its own hook.
+    pub fn with_attribute_hook(mut self, hook: impl KernelAttributeHook + 'static) -> Self {
+        self.attribute_hook = Some(Box::new(hook));
         self
     }
 
@@ -2055,10 +2066,10 @@ impl Default for MockGeometryKernel {
 }
 
 impl GeometryKernel for MockGeometryKernel {
-    /// Record a `reset()` call (task 5212). Overrides the trait no-op default
-    /// so reload-wiring tests can assert the engine invokes `reset()` on every
-    /// registered kernel exactly once per whole-file reload. Increments the
-    /// shared counter read by `reset_count()`.
+    /// Record a `reset()` call (task 5212), so reload-wiring tests can assert
+    /// the engine invokes `reset()` on every registered kernel exactly once
+    /// per whole-file reload. Increments the shared counter read by
+    /// `reset_count()`.
     fn reset(&mut self) {
         *self.reset_calls.lock().unwrap() += 1;
     }
@@ -2290,6 +2301,25 @@ impl GeometryKernel for MockGeometryKernel {
             .combine(ContentHash::of(&iso_level.to_le_bytes()))
             .combine(ContentHash::of(&[adaptive as u8]))
     }
+
+    fn attribute_hook(&self) -> Option<&dyn KernelAttributeHook> {
+        self.attribute_hook.as_deref()
+    }
+
+    reify_ir::no_kernel_capabilities!(
+        topology_extraction,
+        multi_body,
+        op_history,
+        mesh_ingest,
+        voxelization,
+        shape_release,
+        voxel_surfacing,
+        volume_meshing,
+        brep_probe,
+        batch_query,
+        optioned_export,
+        topology_tessellation,
+    );
 }
 
 /// A mock geometry kernel whose `execute` always returns `Err`.
@@ -2331,6 +2361,10 @@ impl GeometryKernel for FailingMockGeometryKernel {
             "should not reach: execute always fails".into(),
         ))
     }
+
+    fn reset(&mut self) {}
+
+    reify_ir::no_kernel_capabilities!();
 }
 
 /// Per-variant call counters for [`CountingMockKernel`].
@@ -2487,6 +2521,8 @@ impl GeometryKernel for CountingMockKernel {
     fn tessellate(&self, handle: GeometryHandleId, tolerance: f64) -> Result<Mesh, TessError> {
         self.inner.tessellate(handle, tolerance)
     }
+
+    reify_ir::forward_kernel_capabilities!(inner);
 }
 
 /// Spy constraint solver that captures the last `ResolutionProblem` passed to it.

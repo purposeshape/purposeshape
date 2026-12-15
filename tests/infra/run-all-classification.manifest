@@ -148,7 +148,6 @@ test_gui_dist_gitignored.sh pool
 test_gui_test_script.sh pool
 test_gui_typecheck_test_side.sh pool
 test_gui_vitest_rpc_hardening.sh pool
-test_harness_kloc_cap.sh pool
 test_harness_layout.sh pool
 test_heavy_filter_atoms.sh pool
 test_hooks_armed_guard.sh pool
@@ -172,6 +171,7 @@ test_lane_lock_probe.sh pool
 test_lane_task_status.sh pool
 test_lane_x_flock.sh pool
 test_lean_debuginfo_profile.sh pool
+test_lib_lane_seed.sh pool
 test_lib_task_citation.sh pool
 test_linker_config.sh pool
 test_load_tolerance_lib.sh pool

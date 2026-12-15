@@ -182,6 +182,12 @@
         ) -> Result<reify_ir::GeometryHandle, reify_ir::GeometryError> {
             self.inner.make_compound(handles)
         }
+
+        fn reset(&mut self) {
+            self.inner.reset()
+        }
+
+        reify_ir::forward_kernel_capabilities!(inner);
     }
 
     /// step-07 (RED): `build_outputs` drives a single `STLOutput` occurrence to
@@ -865,6 +871,12 @@ structure Assembly {
         ) -> Result<reify_ir::GeometryHandle, reify_ir::GeometryError> {
             self.inner.make_compound(handles)
         }
+
+        fn reset(&mut self) {
+            self.inner.reset()
+        }
+
+        reify_ir::forward_kernel_capabilities!(inner);
     }
 
     /// step-13 (RED): a per-occurrence export failure must be ISOLATED — it
@@ -2406,6 +2418,12 @@ structure Assembly {
         ) -> Result<reify_ir::Mesh, reify_ir::TessError> {
             self.inner.tessellate(handle, tolerance)
         }
+
+        fn reset(&mut self) {
+            self.inner.reset()
+        }
+
+        reify_ir::forward_kernel_capabilities!(inner);
     }
 
     /// Two BRep kernels — `"aaa"` (lex-min) and `"default"` — both supporting
@@ -2705,6 +2723,12 @@ structure Assembly {
         ) -> Result<Vec<reify_ir::GeometryHandleId>, reify_ir::QueryError> {
             self.inner.extract_vertices(handle)
         }
+
+        fn reset(&mut self) {
+            self.inner.reset()
+        }
+
+        reify_ir::forward_kernel_capabilities!(inner);
     }
 
     /// manifold-like counting kernel: `ingest_mesh` bumps a shared counter and
@@ -2763,6 +2787,12 @@ structure Assembly {
             self.next_ingest_id += 1;
             Ok(reify_ir::GeometryHandle { id, repr: None })
         }
+
+        fn reset(&mut self) {
+            self.inner.reset()
+        }
+
+        reify_ir::forward_kernel_capabilities!(inner);
     }
 
     /// openvdb-like counting kernel: `ingest_mesh` bumps a shared counter and
@@ -2824,6 +2854,12 @@ structure Assembly {
             self.next_ingest_id += 1;
             Ok(reify_ir::GeometryHandle { id, repr: None })
         }
+
+        fn reset(&mut self) {
+            self.inner.reset()
+        }
+
+        reify_ir::forward_kernel_capabilities!(inner);
     }
 
     /// Return value of [`cross_kernel_convert_fixture`] — see that fn's
@@ -5199,6 +5235,10 @@ structure Assembly {
             self.next_ingest_id += 1;
             Ok(reify_ir::GeometryHandle { id, repr: None })
         }
+
+        fn reset(&mut self) {}
+
+        reify_ir::no_kernel_capabilities!();
     }
 
     /// step-13 (RED): atomic intermediate-cache rollback. A Mesh-demanding
@@ -6329,6 +6369,12 @@ structure Assembly {
             self.recorded_tolerances.lock().unwrap().push(tolerance);
             self.inner.tessellate(handle, tolerance)
         }
+
+        fn reset(&mut self) {
+            self.inner.reset()
+        }
+
+        reify_ir::forward_kernel_capabilities!(inner);
     }
 
     /// Build a CompiledModule with one Box-primitive realization, suitable for
