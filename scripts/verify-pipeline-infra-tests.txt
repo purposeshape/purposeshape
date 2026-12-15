@@ -1375,6 +1375,8 @@ scripts/reify_verify/confirm.py    tests/infra/test_verify_policy.sh
 tests/infra/test_verify_test_counts.py    tests/infra/test_verify_test_counts.sh
 tests/infra/executor_harness.py    tests/infra/test_verify_test_counts.sh
 scripts/verify_events_lib.py    tests/infra/test_verify_test_counts.sh
+# testcounts.py imports the events lib, so, like reify_path_attribution.py, it takes the package's glob row.
+scripts/verify_events_lib.py    tests/infra/test_verify_*.sh
 scripts/reify_verify/attestation.py    tests/infra/test_verify_*.sh
 scripts/reify_verify/attestation.py    tests/infra/test_verify_policy.sh
 scripts/reify_verify/testcounts.py    tests/infra/test_verify_*.sh
