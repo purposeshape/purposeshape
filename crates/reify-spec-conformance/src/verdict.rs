@@ -222,7 +222,7 @@ mod tests {
     const FILE: &str = "crates/reify-spec-conformance/fixtures/9.2/probe.ri";
 
     fn fixture(header: &str, body: &str) -> Fixture {
-        let index = AnchorIndex::from_texts("<!-- sc-anchor: sc-f3d1cd -->\nA.\n", "").unwrap();
+        let index = AnchorIndex::in_memory("<!-- sc-anchor: sc-f3d1cd -->\nA.\n", "").unwrap();
         let text =
             format!("//@ anchors: sc-f3d1cd\n//@ tier: fast\n//@ driver: check\n{header}\n{body}");
         Fixture::from_source(FILE, &text, &index).expect("test fixture is valid")

@@ -44,7 +44,7 @@ pub struct DriverSet {
 }
 
 /// Why no runner observes `tier` in this tree.
-pub fn unavailable_reason(tier: Tier) -> &'static str {
+fn unavailable_reason(tier: Tier) -> &'static str {
     match tier {
         Tier::Fast => {
             "no fast-tier driver: the in-process check-faithful rung is not built yet (#6908)"
@@ -67,6 +67,7 @@ impl DriverSet {
     }
 
     /// Register `runner` for (`tier`, `driver`), replacing any earlier one.
+    // G-allow: the driver seam: #6908's check-faithful rung registers the fast/check runner through it and #6909's §9.2 slice runs fixtures on that set; no non-test caller until then
     pub fn register(&mut self, tier: Tier, driver: fixture::Driver, runner: Box<dyn Driver>) {
         self.runners.insert((tier, driver), runner);
     }

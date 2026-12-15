@@ -59,7 +59,7 @@ pub fn results_doc(cases: &[CaseResult]) -> ResultsDoc {
 }
 
 /// Pretty JSON with a trailing newline.
-pub fn render_results(doc: &ResultsDoc) -> String {
+fn render_results(doc: &ResultsDoc) -> String {
     let mut text = serde_json::to_string_pretty(doc).expect("ResultsDoc always serializes");
     text.push('\n');
     text
@@ -80,13 +80,14 @@ pub fn write_results(target_dir: &Path, doc: &ResultsDoc) -> Result<PathBuf, Har
 
 /// The cargo target directory: `$CARGO_TARGET_DIR` read at run time, else
 /// `<repo_root>/target`.
+// G-allow: where #6909's §9.2 slice writes target/spec-conformance/results.json via write_results; no non-test caller until then
 pub fn results_dir(repo_root: &Path) -> PathBuf {
     results_dir_from(repo_root, std::env::var("CARGO_TARGET_DIR").ok())
 }
 
 /// [`results_dir`] with the environment value passed in; a relative
 /// `CARGO_TARGET_DIR` resolves against the repo root.
-pub fn results_dir_from(repo_root: &Path, cargo_target_dir: Option<String>) -> PathBuf {
+fn results_dir_from(repo_root: &Path, cargo_target_dir: Option<String>) -> PathBuf {
     match cargo_target_dir.filter(|d| !d.is_empty()) {
         Some(dir) => repo_root.join(dir),
         None => repo_root.join("target"),

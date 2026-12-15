@@ -36,7 +36,7 @@ pub enum Lane {
 }
 
 impl Lane {
-    pub fn label(self) -> &'static str {
+    fn label(self) -> &'static str {
         match self {
             Lane::A => "lane (a)",
             Lane::B => "lane (b)",

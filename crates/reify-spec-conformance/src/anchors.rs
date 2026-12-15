@@ -44,7 +44,7 @@ pub fn is_anchor_id(s: &str) -> bool {
 
 impl AnchorIndex {
     /// Build the index from the spec text and the tombstone sidecar text.
-    pub fn from_texts(spec: &str, tombstones: &str) -> Result<AnchorIndex, Vec<HarnessError>> {
+    fn from_texts(spec: &str, tombstones: &str) -> Result<AnchorIndex, Vec<HarnessError>> {
         let mut live = BTreeSet::new();
         let mut in_fence = false;
         for line in spec.lines() {
@@ -115,15 +115,17 @@ impl AnchorIndex {
             AnchorStatus::Missing
         }
     }
+}
 
-    /// The live ids, sorted.
-    pub fn live(&self) -> &BTreeSet<String> {
-        &self.live
-    }
-
-    /// The retired ids, sorted.
-    pub fn tombstoned(&self) -> &BTreeSet<String> {
-        &self.tombstoned
+#[cfg(test)]
+impl AnchorIndex {
+    /// The index built from in-memory texts, for other modules' unit tests;
+    /// production code reads the repository through [`AnchorIndex::load`].
+    pub(crate) fn in_memory(
+        spec: &str,
+        tombstones: &str,
+    ) -> Result<AnchorIndex, Vec<HarnessError>> {
+        AnchorIndex::from_texts(spec, tombstones)
     }
 }
 
@@ -194,15 +196,29 @@ sc-0dead1 2026-09-01 clause dropped
     #[test]
     fn live_set_is_exact_anchor_lines_outside_fences() {
         let idx = AnchorIndex::from_texts(SPEC, TOMBSTONES).expect("valid texts");
-        let live: Vec<&str> = idx.live().iter().map(String::as_str).collect();
-        assert_eq!(live, vec!["sc-000a01", "sc-f3d1cd"]);
+        for id in ["sc-000a01", "sc-f3d1cd"] {
+            assert_eq!(idx.resolve(id), AnchorStatus::Live, "{id}");
+        }
+        for (id, why) in [
+            ("sc-ffffff", "fenced"),
+            ("sc-0b0b0b", "indented"),
+            ("sc-abcdef", "prose"),
+        ] {
+            assert_eq!(idx.resolve(id), AnchorStatus::Missing, "{id}: {why}");
+        }
     }
 
     #[test]
     fn tombstone_rows_give_the_retired_set() {
         let idx = AnchorIndex::from_texts(SPEC, TOMBSTONES).expect("valid texts");
-        let dead: Vec<&str> = idx.tombstoned().iter().map(String::as_str).collect();
-        assert_eq!(dead, vec!["sc-0dead0", "sc-0dead1"]);
+        for id in ["sc-0dead0", "sc-0dead1"] {
+            assert_eq!(idx.resolve(id), AnchorStatus::Tombstoned, "{id}");
+        }
+        assert_eq!(
+            idx.resolve("sc-111111"),
+            AnchorStatus::Missing,
+            "a header comment is not a tombstone row"
+        );
     }
 
     #[test]
@@ -245,7 +261,6 @@ sc-0dead1 2026-09-01 clause dropped
     fn load_reads_the_real_spec_and_sidecar() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let idx = AnchorIndex::load(&root).expect("the real anchor substrate loads");
-        assert!(!idx.live().is_empty());
         assert_eq!(idx.resolve("sc-f3d1cd"), AnchorStatus::Live);
     }
 

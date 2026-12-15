@@ -137,7 +137,7 @@ pub(crate) mod tests {
     use crate::error::HarnessError;
     use crate::fixture::{Driver as DriverKind, Fixture, Phase, Tier};
     use crate::layout::{FIXTURES_DIR, Layout};
-    use crate::observe::{Driver, DriverSet, Observation, ObservedDiagnostic, unavailable_reason};
+    use crate::observe::{Driver, DriverSet, Observation, ObservedDiagnostic};
     use crate::verdict::{Verdict, VerdictKind};
     use reify_core::{DiagnosticCode, Severity};
     use std::cell::Cell;
@@ -175,7 +175,7 @@ pub(crate) mod tests {
     }
 
     fn fixture(name: &str, extra: &str) -> Fixture {
-        let index = AnchorIndex::from_texts(
+        let index = AnchorIndex::in_memory(
             "<!-- sc-anchor: sc-f3d1cd -->\nA.\n<!-- sc-anchor: sc-000001 -->\nB.\n",
             "",
         )
@@ -225,11 +225,13 @@ pub(crate) mod tests {
     #[test]
     fn an_unregistered_tier_is_unprovable_with_the_drivers_reason() {
         let f = fixture("plain", "");
-        let r = run_case(&f, &DriverSet::in_tree(), &BaselineFile::default());
-        assert_eq!(
-            r.verdict,
-            Verdict::Unprovable(unavailable_reason(Tier::Fast).to_string())
-        );
+        let set = DriverSet::in_tree();
+        let reason = set
+            .lookup(Tier::Fast, DriverKind::Check)
+            .err()
+            .expect("nothing registered at C1");
+        let r = run_case(&f, &set, &BaselineFile::default());
+        assert_eq!(r.verdict, Verdict::Unprovable(reason.to_string()));
         assert!(r.observed.is_none());
     }
 
@@ -302,7 +304,7 @@ pub(crate) mod tests {
 
     #[test]
     fn rows_are_one_per_cited_anchor_with_measured_cost() {
-        let index = AnchorIndex::from_texts(
+        let index = AnchorIndex::in_memory(
             "<!-- sc-anchor: sc-f3d1cd -->\nA.\n<!-- sc-anchor: sc-000001 -->\nB.\n",
             "",
         )

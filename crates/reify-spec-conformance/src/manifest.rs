@@ -1,6 +1,6 @@
 //! `manifest.json`: the generated index of the corpus.
 //!
-//! The manifest is DERIVED, never hand-written (PRD D4). [`derive`] is the one
+//! The manifest is DERIVED, never hand-written (PRD D4). [`derive()`] is the one
 //! derivation: `spec-conformance-manifest-gen --write` ([`regenerate`]) runs it
 //! with freshly measured costs and writes the file, and `--check` ([`check`])
 //! runs it again with the committed costs carried over and compares bytes, so
@@ -31,7 +31,7 @@ use crate::verdict::render_code;
 pub const MANIFEST_SCHEMA_VERSION: u32 = 1;
 
 /// Every key of a case, in serialization order.
-pub const CASE_FIELDS: &[&str] = &[
+const CASE_FIELDS: &[&str] = &[
     "fixture", "section", "anchors", "tier", "driver", "mode", "phase", "codes", "regime",
     "features", "annex", "deferred", "cost_ms",
 ];
@@ -102,6 +102,7 @@ pub fn render(manifest: &Manifest) -> String {
 }
 
 /// The cases of `tier` — the per-tier subset is a manifest query.
+// G-allow: the merge-gate subset query: #6909's verify wiring selects `tier == fast` through it; no non-test caller until then
 pub fn select(manifest: &Manifest, tier: Tier) -> Vec<&ManifestCase> {
     manifest.cases.iter().filter(|c| c.tier == tier).collect()
 }

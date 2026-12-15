@@ -1,7 +1,7 @@
 //! Typed fixtures: the directive vocabulary, value parsing, resolution and the
 //! fixture shape rules.
 //!
-//! [`KEYS`] is the ONE home of the `//@` vocabulary — a key absent from it is
+//! `KEYS` is the ONE home of the `//@` vocabulary — a key absent from it is
 //! an unknown directive and a hard error (PRD D4, B4). Values resolve here:
 //! closed sets to their enums (no catch-all variant), mnemonics through
 //! [`DiagnosticCode::from_mnemonic`] (the ι bridge), anchors through
@@ -92,16 +92,16 @@ pub struct Fixture {
 }
 
 /// One entry of the directive vocabulary.
-pub struct KeySpec {
-    pub name: &'static str,
-    pub required: bool,
+struct KeySpec {
+    name: &'static str,
+    required: bool,
     /// A repeatable key accumulates; any other key given twice is an error.
-    pub repeatable: bool,
+    repeatable: bool,
     parse: fn(&mut Draft, &str, &Ctx<'_>) -> Result<(), Vec<HarnessError>>,
 }
 
 /// The directive vocabulary — its single home.
-pub const KEYS: &[KeySpec] = &[
+const KEYS: &[KeySpec] = &[
     KeySpec {
         name: "anchors",
         required: true,
@@ -559,7 +559,7 @@ mod tests {
     const FILE: &str = "crates/reify-spec-conformance/fixtures/9.2/probe.ri";
 
     fn index() -> AnchorIndex {
-        AnchorIndex::from_texts(
+        AnchorIndex::in_memory(
             "<!-- sc-anchor: sc-f3d1cd -->\nA.\n<!-- sc-anchor: sc-000001 -->\nB.\n",
             "sc-0dead0 2026-08-27 retired for the test\n",
         )

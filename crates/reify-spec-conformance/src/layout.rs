@@ -8,7 +8,7 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::anchors::{AnchorIndex, SPEC_PATH, TOMBSTONES_PATH};
+use crate::anchors::AnchorIndex;
 use crate::error::HarnessError;
 use crate::fixture::Fixture;
 
@@ -26,12 +26,13 @@ pub struct Layout {
 }
 
 /// Is a directory directly under `fixtures/` a non-section resident?
+// G-allow: test-facing pub fn (sole external caller: tests/fixture_tree.rs, a separate crate; must stay pub); the `_*` rule's one home
 pub fn is_non_section_dir(name: &str) -> bool {
     name.starts_with('_')
 }
 
 /// `^[0-9]+(\.[0-9]+)*$` — a spec section number.
-pub fn is_section_name(name: &str) -> bool {
+fn is_section_name(name: &str) -> bool {
     !name.is_empty()
         && name
             .split('.')
@@ -64,7 +65,7 @@ impl Layout {
         &self.root
     }
 
-    pub fn fixtures_dir(&self) -> PathBuf {
+    fn fixtures_dir(&self) -> PathBuf {
         self.root.join(FIXTURES_DIR)
     }
 
@@ -76,17 +77,9 @@ impl Layout {
         self.root.join(BASELINE_PATH)
     }
 
-    pub fn spec_path(&self) -> PathBuf {
-        self.root.join(SPEC_PATH)
-    }
-
-    pub fn tombstones_path(&self) -> PathBuf {
-        self.root.join(TOMBSTONES_PATH)
-    }
-
     /// Sorted repo-relative paths of every section fixture, plus a Layout
     /// error for every misplaced `.ri` or misnamed section directory.
-    pub fn corpus_files(&self) -> (Vec<String>, Vec<HarnessError>) {
+    fn corpus_files(&self) -> (Vec<String>, Vec<HarnessError>) {
         let mut files = Vec::new();
         let mut misplaced: Vec<(String, String)> = Vec::new();
         let top = match sorted_entries(&self.fixtures_dir()) {
@@ -268,11 +261,6 @@ mod tests {
         assert_eq!(
             l.baseline_path(),
             Path::new("/r/crates/reify-spec-conformance/divergence-baseline.txt")
-        );
-        assert_eq!(l.spec_path(), Path::new("/r/docs/reify-language-spec.md"));
-        assert_eq!(
-            l.tombstones_path(),
-            Path::new("/r/docs/reify-language-spec.tombstones")
         );
     }
 
