@@ -7,12 +7,12 @@
 //! the host default, and none when the client initializes with
 //! `{"cfg": ["feature=pulleys"]}`.
 
-use std::path::Path;
 use std::sync::{Arc, Mutex};
 
+use reify_test_support::temp_dirs::TempDir;
 use serde_json::json;
 use tower_lsp::lsp_types::*;
-use tower_lsp::{LanguageServer, LspService};
+use tower_lsp::{ClientSocket, LanguageServer, LspService};
 
 use reify_lsp::server::{LogLine, NotificationSink, ReifyLanguageServer};
 
@@ -38,21 +38,54 @@ impl NotificationSink for RecordingSink {
     }
 }
 
-struct Session {
-    diagnostics: Vec<Diagnostic>,
-    log_lines: Vec<(MessageType, String)>,
+/// A server initialized with some `initializationOptions`, holding an entry
+/// buffer open as `main.ri` beside a written `parts.ri`.
+struct OpenSession {
+    service: LspService<ReifyLanguageServer>,
+    /// The open entry buffer's URI.
+    uri: Url,
+    sink: Arc<RecordingSink>,
+    /// The client end of the service, kept alive for the session's requests.
+    _socket: ClientSocket,
+    /// The directory holding `parts.ri`, kept on disk for the session's
+    /// requests.
+    dir: TempDir,
 }
 
-/// Initialize a server with `initialization_options`, open the entry buffer
-/// beside a written `parts.ri`, and return what it published and logged.
-async fn open_entry_under(initialization_options: Option<serde_json::Value>) -> Session {
-    let guard = reify_test_support::prefixed_tempdir("reify-lsp-cfg-option-");
-    let dir: &Path = guard.path();
-    std::fs::write(dir.join("parts.ri"), PARTS).expect("write parts.ri");
-    let uri = Url::from_file_path(dir.join("main.ri")).expect("absolute path");
+impl OpenSession {
+    fn server(&self) -> &ReifyLanguageServer {
+        self.service.inner()
+    }
+
+    /// The URI of `name` in the session's directory.
+    fn file_uri(&self, name: &str) -> Url {
+        Url::from_file_path(self.dir.path().join(name)).expect("absolute path")
+    }
+
+    /// The text document position `position` in the entry buffer.
+    fn at(&self, position: Position) -> TextDocumentPositionParams {
+        TextDocumentPositionParams {
+            text_document: TextDocumentIdentifier {
+                uri: self.uri.clone(),
+            },
+            position,
+        }
+    }
+}
+
+/// Initialize a server with `initialization_options`, write `parts_src` as
+/// `parts.ri` and open `entry_src` as the `main.ri` buffer beside it.
+async fn start_session(
+    initialization_options: Option<serde_json::Value>,
+    parts_src: &str,
+    entry_src: &str,
+) -> OpenSession {
+    let dir = reify_test_support::prefixed_tempdir("reify-lsp-cfg-option-");
+    std::fs::write(dir.path().join("parts.ri"), parts_src).expect("write parts.ri");
+    let uri = Url::from_file_path(dir.path().join("main.ri")).expect("absolute path");
 
     let sink = Arc::new(RecordingSink::default());
-    let (service, _socket) =
+    let (service, socket) =
         LspService::new(|client| ReifyLanguageServer::with_sink(client, sink.clone()));
     let server = service.inner();
     server
@@ -65,18 +98,43 @@ async fn open_entry_under(initialization_options: Option<serde_json::Value>) -> 
     server.initialized(InitializedParams {}).await;
     server
         .did_open(DidOpenTextDocumentParams {
-            text_document: TextDocumentItem::new(uri.clone(), "reify".to_string(), 1, ENTRY.into()),
+            text_document: TextDocumentItem::new(
+                uri.clone(),
+                "reify".to_string(),
+                1,
+                entry_src.into(),
+            ),
         })
         .await;
 
-    let diagnostics = server
+    OpenSession {
+        service,
+        uri,
+        sink,
+        _socket: socket,
+        dir,
+    }
+}
+
+struct Session {
+    diagnostics: Vec<Diagnostic>,
+    log_lines: Vec<(MessageType, String)>,
+}
+
+/// Initialize a server with `initialization_options`, open the entry buffer
+/// beside a written `parts.ri`, and return what it published and logged.
+async fn open_entry_under(initialization_options: Option<serde_json::Value>) -> Session {
+    let session = start_session(initialization_options, PARTS, ENTRY).await;
+
+    let diagnostics = session
+        .server()
         .state()
         .read()
         .await
-        .last_diagnostics_for(&uri)
+        .last_diagnostics_for(&session.uri)
         .expect("diagnostics are published after did_open")
         .to_vec();
-    let log_lines = sink.lines.lock().unwrap().clone();
+    let log_lines = session.sink.lines.lock().unwrap().clone();
     Session {
         diagnostics,
         log_lines,
@@ -168,47 +226,19 @@ const ENTRY_OVER_PULLEY: &str = "module main\n#cfg(feature = \"pulleys\")\nimpor
 /// markdown together with what `Pulley.d` renders as when parts.ri is
 /// analysed on its own.
 async fn hover_on_dd_under(initialization_options: Option<serde_json::Value>) -> (String, String) {
-    let guard = reify_test_support::prefixed_tempdir("reify-lsp-cfg-option-hover-");
-    let dir: &Path = guard.path();
-    std::fs::write(dir.join("parts.ri"), PARTS_WITH_LENGTH).expect("write parts.ri");
-    let parts_uri = Url::from_file_path(dir.join("parts.ri")).expect("absolute path");
-    let uri = Url::from_file_path(dir.join("main.ri")).expect("absolute path");
+    let session = start_session(initialization_options, PARTS_WITH_LENGTH, ENTRY_OVER_PULLEY).await;
 
-    let parts = reify_lsp::analysis::AnalysisContext::new(PARTS_WITH_LENGTH, &parts_uri);
+    let parts =
+        reify_lsp::analysis::AnalysisContext::new(PARTS_WITH_LENGTH, &session.file_uri("parts.ri"));
     let pulley_d = parts
         .get_value("Pulley", "d")
         .expect("precondition: parts.ri analysed alone evaluates Pulley.d");
     let rendered_value = format!(" = {}", reify_lsp::analysis::format_value(pulley_d));
 
-    let sink = Arc::new(RecordingSink::default());
-    let (service, _socket) =
-        LspService::new(|client| ReifyLanguageServer::with_sink(client, sink.clone()));
-    let server = service.inner();
-    server
-        .initialize(InitializeParams {
-            initialization_options,
-            ..InitializeParams::default()
-        })
-        .await
-        .expect("initialize must succeed whatever the cfg option holds");
-    server.initialized(InitializedParams {}).await;
-    server
-        .did_open(DidOpenTextDocumentParams {
-            text_document: TextDocumentItem::new(
-                uri.clone(),
-                "reify".to_string(),
-                1,
-                ENTRY_OVER_PULLEY.into(),
-            ),
-        })
-        .await;
-
-    let hover = server
+    let hover = session
+        .server()
         .hover(HoverParams {
-            text_document_position_params: TextDocumentPositionParams {
-                text_document: TextDocumentIdentifier { uri },
-                position: Position::new(5, 9),
-            },
+            text_document_position_params: session.at(Position::new(5, 9)),
             work_done_progress_params: WorkDoneProgressParams::default(),
         })
         .await
@@ -234,5 +264,48 @@ async fn hover_compiles_under_the_session_cfg() {
         !markdown.contains(&value),
         "under the host default the gated import is inert, so hover on `dd` has no \
          computed value{value:?}, got {markdown:?}"
+    );
+}
+
+/// Initialize a server with `initialization_options`, open the entry buffer
+/// beside a written `parts.ri`, and return the labels completion offers right
+/// after `p.` in `    let dd = p.d` (line 5).
+async fn completion_after_p_dot_under(
+    initialization_options: Option<serde_json::Value>,
+) -> Vec<String> {
+    let session = start_session(initialization_options, PARTS_WITH_LENGTH, ENTRY_OVER_PULLEY).await;
+
+    let response = session
+        .server()
+        .completion(CompletionParams {
+            text_document_position: session.at(Position::new(5, 15)),
+            work_done_progress_params: WorkDoneProgressParams::default(),
+            partial_result_params: PartialResultParams::default(),
+            context: None,
+        })
+        .await
+        .expect("completion must not fail");
+    let items = match response {
+        Some(CompletionResponse::Array(items)) => items,
+        Some(CompletionResponse::List(list)) => list.items,
+        None => Vec::new(),
+    };
+    items.into_iter().map(|item| item.label).collect()
+}
+
+#[tokio::test]
+async fn completion_compiles_under_the_session_cfg() {
+    let labels = completion_after_p_dot_under(Some(json!({"cfg": ["feature=pulleys"]}))).await;
+    assert!(
+        labels.iter().any(|label| label == "d"),
+        "under feature=pulleys the gated import is live, so completion after `p.` offers \
+         Pulley's `d`, got {labels:?}"
+    );
+
+    let labels = completion_after_p_dot_under(None).await;
+    assert!(
+        !labels.iter().any(|label| label == "d"),
+        "under the host default the gated import is inert, so completion after `p.` has no \
+         Pulley member `d` to offer, got {labels:?}"
     );
 }

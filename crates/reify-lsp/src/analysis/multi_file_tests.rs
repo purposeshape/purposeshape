@@ -10,6 +10,7 @@ use reify_compiler::cfg::CfgSet;
 use reify_compiler::program;
 use reify_constraints::SimpleConstraintChecker;
 use reify_core::{Diagnostic, DiagnosticCode, Severity};
+use reify_ir::Value;
 use tower_lsp::lsp_types::{HoverContents, Position, Url};
 
 use crate::analysis::{AnalysisContext, format_value};
@@ -50,6 +51,16 @@ fn hover_on_an_importing_entry_shows_the_imported_subs_computed_value() {
     let pulley_d = parts
         .get_value("Pulley", "d")
         .expect("precondition: parts.ri analysed alone evaluates Pulley.d");
+    // Anti-vacuity: a broken import leaves `dd` undef, so an undef `Pulley.d`
+    // would make `expected` the ` = undef` that hover shows either way. Pin it
+    // to the 10 mm the fixture declares.
+    let Value::Scalar { si_value, .. } = pulley_d else {
+        panic!("precondition: Pulley.d is a computed Length, got {pulley_d:?}");
+    };
+    assert!(
+        (si_value - 0.01).abs() < 1e-12,
+        "precondition: Pulley.d is 10 mm (0.01 m), got {si_value} m"
+    );
     let expected = format!(" = {}", format_value(pulley_d));
 
     let hover = crate::hover::compute_hover(
