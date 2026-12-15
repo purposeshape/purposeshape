@@ -138,8 +138,16 @@ pub(crate) fn register_guarded_names(
         match member {
             reify_ast::MemberDecl::Param(param) => {
                 // Resolved before pass 1 by entity.rs's `resolve_param_types`,
-                // through `resolve_guarded_param_type`.
-                let ty = param_types.param_type(member, param, diagnostics);
+                // through `resolve_guarded_param_type`, so a miss is a
+                // compiler bug: reported loudly, poisoned to Error.
+                let ty = param_types.get(member).cloned().unwrap_or_else(|| {
+                    emit_ice_unresolved(
+                        UnresolvedKind::GuardedMember,
+                        &param.name,
+                        param.span,
+                        diagnostics,
+                    )
+                });
                 // A Solid-typed param with a geometry default is a geometry
                 // source, as at the top level.
                 match kinds.kind(member) {

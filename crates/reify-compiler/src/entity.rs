@@ -1147,7 +1147,11 @@ pub(crate) fn compile_entity(
     for member in structure.members {
         match member {
             reify_ast::MemberDecl::Param(param) => {
-                let ty = param_types.param_type(member, param, diagnostics);
+                // `resolve_param_types` resolves every top-level param, so a
+                // miss is a compiler bug: reported loudly, poisoned to Error.
+                let ty = param_types.get(member).cloned().unwrap_or_else(|| {
+                    emit_ice_unresolved(UnresolvedKind::Name, &param.name, param.span, diagnostics)
+                });
                 // A Solid-typed param with a geometry default is a geometry
                 // source like a geometry let: it marks the scope as having
                 // geometry and realizes in pass 3.

@@ -12,7 +12,7 @@ use std::collections::{HashMap, HashSet};
 use std::marker::PhantomData;
 
 use reify_ast::MemberDecl;
-use reify_core::{Diagnostic, DiagnosticLabel, Type};
+use reify_core::Type;
 use reify_ir::CompiledFunction;
 
 use crate::geometry::{is_bare_cross_sub_geometry_alias, is_geometry_let, is_selector_expr};
@@ -52,36 +52,6 @@ impl<'a> ResolvedParamTypes<'a> {
 
     pub(crate) fn get(&self, member: &MemberDecl) -> Option<&Type> {
         self.types.get(&MemberKey::of(member))
-    }
-
-    /// The resolved type of the param occurrence `member`, whose decl is
-    /// `param`.
-    ///
-    /// Every top-level and guarded param of the classified slice is resolved
-    /// before pass 1, so a miss is a compiler bug, not user input: it is
-    /// reported as an internal compiler error at the param and poisoned to
-    /// `Type::Error`, as `ice::emit_ice_unresolved` reports a pass-1
-    /// registration miss.
-    pub(crate) fn param_type(
-        &self,
-        member: &MemberDecl,
-        param: &reify_ast::ParamDecl,
-        diagnostics: &mut Vec<Diagnostic>,
-    ) -> Type {
-        if let Some(ty) = self.get(member) {
-            return ty.clone();
-        }
-        diagnostics.push(
-            Diagnostic::error(format!(
-                "internal compiler error: param '{}' has no type resolved before pass 1",
-                param.name
-            ))
-            .with_label(DiagnosticLabel::new(
-                param.span,
-                "ICE: every param type is resolved before pass 1",
-            )),
-        );
-        Type::Error
     }
 }
 
@@ -239,8 +209,8 @@ pub(crate) fn classify_members<'a>(
         }),
         MemberDecl::Param(decl) => {
             // A miss is classified as a non-geometry param here; pass 1 reads
-            // the same table through `ResolvedParamTypes::param_type`, which
-            // reports it as an internal compiler error.
+            // the same table and reports the miss as an internal compiler
+            // error (`ice::emit_ice_unresolved`).
             let ty = param_types.get(member);
             debug_assert!(
                 ty.is_some(),
@@ -741,33 +711,5 @@ mod tests {
         let other = members("let a = box(1mm, 1mm, 1mm)");
         let kinds = classify(&classified);
         kinds.kind(&other[0]);
-    }
-
-    /// A param with no resolved type is a compiler bug: reported as an
-    /// internal compiler error at the param and poisoned to `Type::Error`,
-    /// never silently typed.
-    #[test]
-    fn a_param_with_no_resolved_type_is_an_internal_compiler_error() {
-        let members = members("param g : Length = 1mm");
-        let MemberDecl::Param(param) = &members[0] else {
-            panic!("members[0] is not a param: {:?}", members[0]);
-        };
-        let mut diagnostics = Vec::new();
-        let ty = ResolvedParamTypes::default().param_type(&members[0], param, &mut diagnostics);
-        assert_eq!(ty, Type::Error);
-        let [diagnostic] = diagnostics.as_slice() else {
-            panic!("exactly one diagnostic expected: {diagnostics:?}");
-        };
-        assert_eq!(diagnostic.severity, reify_core::Severity::Error);
-        assert!(
-            diagnostic.message.starts_with("internal compiler error:")
-                && diagnostic.message.contains("'g'"),
-            "message: {}",
-            diagnostic.message
-        );
-        let [label] = diagnostic.labels.as_slice() else {
-            panic!("exactly one label expected: {:?}", diagnostic.labels);
-        };
-        assert_eq!(label.span, param.span);
     }
 }
