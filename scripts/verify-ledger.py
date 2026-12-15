@@ -34,7 +34,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from verify_events_lib import read_events  # noqa: E402  (imported after sys.path manipulation)
+from verify_events_lib import first_run, read_events  # noqa: E402  (imported after sys.path manipulation)
 from reify_verify.journalplan import read_plan  # noqa: E402
 from reify_verify.phase import Phase  # noqa: E402
 
@@ -106,27 +106,6 @@ def fold_run_all(records):
         "summary": run_all_summary(run),
         "members": [run_all_member(r) for r in run if r.get("event") == "member_finish"],
     }
-
-
-def first_run(records):
-    """The first run_start's own records, through its run_finish; every record without one.
-
-    A step member that runs nested run_all.sh fixtures passes the step file on
-    to them, so one file can interleave several runs. Each run's records share
-    the pid of its run_start.
-    """
-    start = next((i for i, r in enumerate(records) if r.get("event") == "run_start"), None)
-    if start is None:
-        return list(records)
-    pid = records[start].get("pid")
-    run = []
-    for record in records[start:]:
-        if record.get("pid") != pid:
-            continue
-        run.append(record)
-        if record.get("event") == "run_finish":
-            break
-    return run
 
 
 def run_all_summary(records):
