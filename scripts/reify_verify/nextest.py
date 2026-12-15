@@ -25,6 +25,7 @@ from reify_verify.phase import Phase
 from reify_verify.plan import (
     CONFIRM_RECORDER,
     ConfirmRecorded,
+    CountedBy,
     NextestFlags,
     NextestRun,
     Refused,
@@ -242,6 +243,7 @@ def emit_pass(spec: PassSpec, runner: TestRunner) -> Step:
     recording runner wraps a pass of a recording kind in the confirm recorder.
     The pass runs without the semaphore slot's descriptor, and a runner that
     does not fail fast defers its failure, so the passes after it still run.
+    Its tests are counted from its JUnit report.
     """
     if runner.config is None:
         raise ValueError(
@@ -274,7 +276,7 @@ def emit_pass(spec: PassSpec, runner: TestRunner) -> Step:
     phase = _phase(spec)
     return Step(
         StepKind.CARGO, phase, SlotFdClosed(run), gate_path, guard_file,
-        defers_failure=runner.no_fail_fast,
+        defers_failure=runner.no_fail_fast, counted_by=CountedBy.NEXTEST_JUNIT,
     )
 
 
