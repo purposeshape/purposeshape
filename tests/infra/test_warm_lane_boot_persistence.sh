@@ -448,6 +448,43 @@ REIFY_TEST_REPO_ROOT="$G_REPO_PF" run_installer "$G_XDG_PF"
 assert "G7: installer exits non-zero when GC timer source is absent (fail-closed)" \
     test "$RC" -ne 0
 
+# G12 (task 5613, fail-closed pin): a tracked GC unit whose ExecStart reverted to
+# reify's own sweep must fail the install loudly, before any daemon-reload or
+# enable, rather than install silently. All five sources are present; only the
+# fixture GC service's ExecStart is rewritten. A comment carrying the mount-flag
+# token is put beside it (as the unit's comments carried before task 5613) so a
+# whole-file post-condition cannot pass on the comment alone.
+G_REPO_RV="$(mktemp -d /tmp/test-warm-lane-persist-g-rv-XXXXXX)"
+_TMPDIRS+=("$G_REPO_RV")
+G_XDG_RV="$(mktemp -d /tmp/test-warm-lane-persist-g-rv-xdg-XXXXXX)"
+_TMPDIRS+=("$G_XDG_RV")
+mkdir -p "$G_REPO_RV/deploy/systemd/orchestrator-reify.service.d"
+cp "$UNIT_SRC"        "$G_REPO_RV/deploy/systemd/"
+cp "$DROPIN_SRC"      "$G_REPO_RV/deploy/systemd/orchestrator-reify.service.d/"
+cp "$GC_SERVICE_SRC"  "$G_REPO_RV/deploy/systemd/"
+cp "$GC_TIMER_SRC"    "$G_REPO_RV/deploy/systemd/"
+cp "$HEALTH_UNIT_SRC" "$G_REPO_RV/deploy/systemd/"
+G_RV_GC="$G_REPO_RV/deploy/systemd/reify-warm-lane-gc.service"
+sed -i -E 's|^ExecStart=.*|# The installed copy carries --mount <worktrees_base>, pinned by the installer.\nExecStart=/home/leo/src/reify/scripts/warm-lane-gc-sweep.sh|' \
+    "$G_RV_GC"
+
+assert "G12: fixture GC ExecStart really names reify's own sweep (non-vacuity)" \
+    bash -c '[ "$(grep "^ExecStart=" "$1")" = "ExecStart=/home/leo/src/reify/scripts/warm-lane-gc-sweep.sh" ]' \
+    _ "$G_RV_GC"
+assert "G12: fixture GC unit has a comment carrying the --mount token (non-vacuity)" \
+    bash -c 'grep "^#" "$1" | grep -qF -- "--mount "' _ "$G_RV_GC"
+
+reset_calls
+REIFY_TEST_REPO_ROOT="$G_REPO_RV" run_installer "$G_XDG_RV"
+
+assert "G12a: installer exits non-zero when the tracked GC ExecStart names reify's sweep" \
+    test "$RC" -ne 0
+assert "G12b: installer stderr names orchestrator/scripts/warm-lane/warm-lane-gc-sweep.sh" \
+    bash -c 'printf "%s\n" "$1" | grep -qF "orchestrator/scripts/warm-lane/warm-lane-gc-sweep.sh"' \
+    _ "$ERR_OUT"
+assert "G12c: no systemctl daemon-reload and no enable ran (pin fails before reload/enable)" \
+    bash -c '! grep -qE "daemon-reload|enable" "$1"' _ "$CALLS_FILE"
+
 # ──────────────────────────────────────────────────────────────────────────────
 # Block H — tracked warm-base-health oneshot unit (task 4988)
 # Asserts the TRACKED unit structure only (deploy/systemd/reify-warm-base-health.service).
