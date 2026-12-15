@@ -315,6 +315,19 @@ fn the_retired_word_solve_real_is_refused_by_name() {
 }
 
 #[test]
+fn the_retired_word_cost_forms_is_refused_by_name() {
+    match Need::try_from("cost-forms".to_string()) {
+        Ok(need) => panic!(
+            "`cost-forms` is retired by the amendment of 2026-12-15, yet it read as {need:?}"
+        ),
+        Err(error) => assert!(
+            error.contains("`cost-forms`"),
+            "the refusal must name the word: {error}"
+        ),
+    }
+}
+
+#[test]
 fn the_search_words_are_exactly_the_six_searches() {
     let searches: Vec<&str> = Need::ALL
         .iter()

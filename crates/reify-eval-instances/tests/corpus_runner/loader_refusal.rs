@@ -445,6 +445,116 @@ fn an_unknown_note_warning_or_terms_case_is_refused_by_name() {
     }
 }
 
+/// The cost margin a `Money` objective once carried, which the amendment of
+/// 2026-12-15 retired with the word `cost-forms`.
+const RETIRED_COST_MARGIN: &str = "cost_margin = { fraction = 0.02, floor = 1e-9 }";
+
+#[test]
+fn each_name_the_amendment_removed_is_refused_by_name() {
+    let strict_bound = solve_entry(
+        EVERY_SOLVE_WORD,
+        "",
+        &single_row(r#"decision = { word = "decided", notes = [{ kind = "strict-bound" }] }"#),
+    );
+    if let Err(error) = EntryRecord::from_toml(&strict_bound) {
+        panic!("the note `strict-bound` is kept, so a decision carrying it must load: {error}");
+    }
+
+    let every_word = EVERY_SOLVE_WORD;
+    let cost_forms = r#""instance", "constraint", "unknown", "reference", "cost-forms""#;
+    let in_settings = format!("[settings]\n{RETIRED_COST_MARGIN}\n");
+    let in_a_row = format!("verdict = \"satisfied\"\nsettings = {{ {RETIRED_COST_MARGIN} }}");
+    let cases: [(&str, &str, &str, &str, &[&str]); 9] = [
+        (
+            "a decision pinning `terms`",
+            every_word,
+            "",
+            r#"decision = { word = "decided", terms = "own-objective" }"#,
+            &["`terms`", "`settled_by`"],
+        ),
+        (
+            "a decision pinning `warnings`",
+            every_word,
+            "",
+            r#"decision = { word = "decided", warnings = ["free-took-one"] }"#,
+            &["`warnings`", "free-took-one"],
+        ),
+        (
+            "the note `container-objective-not-applied`",
+            every_word,
+            "",
+            r#"decision = { word = "decided", notes = [{ kind = "container-objective-not-applied", objective = "minimize u", task = 11678 }] }"#,
+            &["container-objective-not-applied"],
+        ),
+        (
+            "the note `robustness-floor-applied`",
+            every_word,
+            "",
+            r#"decision = { word = "decided", notes = [{ kind = "robustness-floor-applied" }] }"#,
+            &["robustness-floor-applied"],
+        ),
+        (
+            "`cost_margin` in `[settings]`",
+            every_word,
+            &in_settings,
+            r#"verdict = "satisfied""#,
+            &["`cost_margin`"],
+        ),
+        (
+            "`cost_margin` in a row's `settings`",
+            every_word,
+            "",
+            &in_a_row,
+            &["`cost_margin`"],
+        ),
+        (
+            "`needs` listing `cost-forms`",
+            cost_forms,
+            "",
+            r#"verdict = "satisfied""#,
+            &["`cost-forms`"],
+        ),
+        (
+            "a `differs_from` row",
+            every_word,
+            "",
+            r#"differs_from = { path = "Asm.v", by_more_than = "1 mm" }"#,
+            &["`differs_from`"],
+        ),
+        (
+            "a `near_path` row",
+            every_word,
+            "",
+            r#"near_path = { path = "Asm.w", within = "0.001 mm" }"#,
+            &["`near_path`"],
+        ),
+    ];
+
+    let mut still_read: Vec<String> = Vec::new();
+    for (case, needs, head, row, named) in cases {
+        let text = solve_entry(needs, head, &single_row(row));
+        match EntryRecord::from_toml(&text) {
+            Ok(_) => still_read.push(format!("{case}: the entry loads")),
+            Err(error) => {
+                let message = error.to_string();
+                for name in named {
+                    if !message.contains(name) {
+                        still_read.push(format!(
+                            "{case}: the refusal does not name {name}: {message}"
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        still_read.is_empty(),
+        "every name the amendment removed (docs/prds/solve-on-the-core.md section 5.11, \
+         \"As amended (α₂)\") must be refused by name:\n{}",
+        still_read.join("\n")
+    );
+}
+
 #[test]
 fn an_unknown_setting_is_refused_by_name() {
     let in_table = solve_entry(
