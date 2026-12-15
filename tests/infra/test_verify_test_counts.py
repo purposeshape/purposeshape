@@ -246,6 +246,11 @@ class TestRunAllCounts(ReaderCase):
         path = self.dir / "never-written.jsonl"
         self.assert_unknown(testcounts.run_all_counts(path), str(path))
 
+    def test_a_file_it_cannot_read_is_unknown(self):
+        path = self.dir / "a-directory.jsonl"
+        path.mkdir()
+        self.assert_unknown(testcounts.run_all_counts(path), str(path), "cannot be read")
+
     def test_a_discovered_count_that_is_not_an_int_is_unknown(self):
         for discovered in ("3", None, True, 2.0):
             with self.subTest(discovered=discovered):

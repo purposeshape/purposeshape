@@ -90,7 +90,11 @@ def run_all_counts(events: Path) -> Reading:
 
     A member-subset SKIP is a finish too.
     """
-    run = first_run(list(read_events(events).records))
+    try:
+        records = list(read_events(events).records)
+    except OSError as err:
+        return Unknown(f"the run_all event file {events} cannot be read: {_why(err)}")
+    run = first_run(records)
     start = next((record for record in run if record.get("event") == "run_start"), None)
     if start is None:
         return Unknown(f"the run_all event file {events} holds no run_start")
