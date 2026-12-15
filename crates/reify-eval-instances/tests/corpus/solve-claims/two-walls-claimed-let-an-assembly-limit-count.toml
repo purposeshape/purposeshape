@@ -1,0 +1,88 @@
+tests = '''two parts' thicknesses claimed at one level let an assembly's limit count for them and its objective choose them; claimed with no objective, two tied real unknowns wait for the search for rooms; left unclaimed, each part decides its own and the limit only checks, its report naming the lines that would claim them.'''
+rule = '''objectives rulings, question 1, 2026-12-13, "Claim by path (Recommended)". Shown with it: "Two `Wall`s under `Asm` with `a.t + b.t >= 14mm` and `t = auto` in each sub's braces: 9 mm and 5 mm." `AsmNoObjective`: 3b, 2026-12-14, "Rooms, confirmed when built (Recommended)": "Until its search is built such a part answers the failure "not built yet"." `AsmUnclaimed`: the ruling of 2026-11-25 that a constraint outside the owner only checks, and the objectives sheet's question 1 table, row "Model 2 without its `minimize`, as written". The hint: the plan's decision D20. Specification 2.8, "A constraint that reads an unknown decided below".'''
+provenance = '''solve catalogue (docs/prds/solve-on-the-core.corpus.md), `two-walls-claimed-let-an-assembly-limit-count`, from the objectives sheet, question 1, model 2: with `t = auto` in each sub's braces (`AsmClaimed`), the same without its `minimize` (`AsmNoObjective`, seat catalogue-tracer, Part 3, N3), and without its `minimize` and without the claims (`AsmUnclaimed`). Model 2 as written, unclaimed with its `minimize`, is a compile error: `solve-reports/objective-that-can-choose-nothing-is-a-compile-error`. Its claims are at one level, today's syntax: it writes no path. Turned into this file by the solve plan's leaf α₂ (#12081).'''
+needs = ["counts", "groups", "measure", "reference", "objective", "solve-report", "real-search", "default-search", "rooms-search", "decided-below"]
+answer_basis = '''RULED (`AsmClaimed`, as shown). FOLLOWS (`AsmNoObjective`'s failure "not built yet": 3b's option says such a part answers it, and this model was not shown with it; `AsmNoObjective`'s rooms answer, which is confirmed when built [GATE θ₂, the rooms models]; `AsmUnclaimed`'s values and verdict). PROPOSED (the hint). Traces: `AsmClaimed`: the terms 2·`a.t` and 3·`b.t`, tied by the limit, one part; on `a.t` + `b.t` = 14 the sum is 2·`a.t` + 3·(14 − `a.t`) = 42 − `a.t`, least at `a.t` = 9; so 9 mm and 5 mm, mass 33 (at 5 and 9 it is 37). `AsmNoObjective`, by rooms: at `a.t` = `b.t` = s the rooms are 2s − 14 and 9 − s, equal at s = 23/3 = 7.667 mm, least room 4/3 mm, and no other candidate has it (seat catalogue-tracer, Part 3, N3). `AsmUnclaimed`: each wall's default, (3 + 9) / 2 = 6 mm; 6 + 6 = 12 < 14, violated. `AsmUnclaimed`'s lists: [GATE θ₁, point 19].'''
+note = '''Existing entry: related, `unknowns/definition-autos-only-checked-by-parent` (two parts' own unknowns under a parent's checks). Parse: exit 0 (it writes no path), so the whole-corpus scenarios compile it today. The rows about `AsmNoObjective` are gated on `rooms-search` (leaf μ₂, #12086): the failure "not built yet" until it is built, the rooms answer once it is. The rows of the hint and of the compile outcome are leaf ψ₅'s (`decided-below`, #12089).'''
+options_not_picked = '''question 1: "Handed down (inheritance)": as written with its `minimize`, 3 mm and 3 mm, the limit violated. "Taken by reading": 9 mm and 5 mm only if the limit is also made to count; otherwise 3 and 3, violated (the objectives sheet, question 1 table). Under 3b's "No default for tied unknowns": `AsmNoObjective` not unique. Without the hint (seat design-claim, section 7, option N): the same verdict, its report naming the unknowns only.'''
+candidates_line = { holds = "partly", text = '''partly. `AsmClaimed`: no: real-valued. Illustrative `AsmClaimed/auto[a.t]`: 5mm, 9mm; `AsmClaimed/auto[b.t]`: 5mm, 9mm. `AsmNoObjective`: no: other reason (a failure today). `AsmUnclaimed`: yes, by halving [GATE θ₁, point 19], each wall's `t`: 2mm, 3mm, 6mm, 9mm, 10mm.''', roots_yes = ["AsmUnclaimed"] }
+
+[[candidates.unknown]]
+path = "AsmClaimed/auto[a.t]"
+values = ["5mm", "9mm"]
+
+[[candidates.unknown]]
+path = "AsmClaimed/auto[b.t]"
+values = ["5mm", "9mm"]
+
+[[candidates.unknown]]
+path = "AsmUnclaimed.a.t"
+values = ["2mm", "3mm", "6mm", "9mm", "10mm"]
+by_halving = true
+
+[[candidates.unknown]]
+path = "AsmUnclaimed.b.t"
+values = ["2mm", "3mm", "6mm", "9mm", "10mm"]
+by_halving = true
+
+[[expect]]
+path = "AsmClaimed.a.t"
+decision = { word = "decided", value = "9 mm", settled_by = { by = "objective", rank = 0, line = "minimize self.a.mass + self.b.mass" } }
+as_written = '''9 mm (decided; settled by `minimize self.a.mass + self.b.mass`, rank 0); with the searches, within the tolerance the search states'''
+
+[[expect]]
+path = "AsmClaimed.b.t"
+decision = { word = "decided", value = "5 mm", settled_by = { by = "objective", rank = 0, line = "minimize self.a.mass + self.b.mass" } }
+as_written = '''5 mm (decided; the same); with the searches, within the tolerance the search states'''
+
+[[expect]]
+path = "AsmClaimed/constraint[0]"
+verdict = "satisfied"
+
+[[expect]]
+path = "AsmNoObjective.a.t"
+failure = { code = "not-built-yet", task = 12086, kind = "several tied real unknowns that no objective reads" }
+rooms_search = "unbuilt"
+as_written = '''AsmNoObjective's solve of `a.t` and `b.t`: failure "not built yet", naming the kind (several tied real unknowns that no objective reads) and the rooms leaf, leaf μ₂'''
+
+[[expect]]
+path = "AsmNoObjective.b.t"
+failure = { code = "not-built-yet", task = 12086, kind = "several tied real unknowns that no objective reads" }
+rooms_search = "unbuilt"
+as_written = '''AsmNoObjective's solve of `a.t` and `b.t`: failure "not built yet", naming the kind (several tied real unknowns that no objective reads) and the rooms leaf, leaf μ₂'''
+
+[[expect]]
+path = "AsmNoObjective.a.t"
+decision = { word = "decided", value = "23/3 mm", settled_by = { by = "default" } }
+rooms_search = "built"
+as_written = '''AsmNoObjective.a.t, once `rooms-search` is built: 7.667 mm (23/3 mm, decided; settled by the default) [GATE θ₂, the rooms models]; with the searches, within the tolerance the search states'''
+
+[[expect]]
+path = "AsmNoObjective.b.t"
+decision = { word = "decided", value = "23/3 mm", settled_by = { by = "default" } }
+rooms_search = "built"
+as_written = '''AsmNoObjective.b.t, once `rooms-search` is built: 7.667 mm (23/3 mm, decided; settled by the default) [GATE θ₂, the rooms models]; with the searches, within the tolerance the search states'''
+
+[[expect]]
+path = "AsmUnclaimed.a.t"
+decision = { word = "decided", value = "6 mm", settled_by = { by = "default", stretch = { low = "3 mm", high = "9 mm" } } }
+as_written = '''6 mm (decided, by its own wall's solve; settled by the default, stretch 3 mm to 9 mm)'''
+
+[[expect]]
+path = "AsmUnclaimed.b.t"
+decision = { word = "decided", value = "6 mm", settled_by = { by = "default", stretch = { low = "3 mm", high = "9 mm" } } }
+as_written = '''6 mm (decided, by its own wall's solve; settled by the default, stretch 3 mm to 9 mm)'''
+
+[[expect]]
+path = "AsmUnclaimed/constraint[0]"
+verdict = "violated"
+
+[[expect]]
+path = "AsmUnclaimed/constraint[0]"
+hint = [{ unknown = "AsmUnclaimed.a.t", decided_in = "Wall", claim_line = "sub a : Wall { rho = 2   t = auto }" }, { unknown = "AsmUnclaimed.b.t", decided_in = "Wall", claim_line = "sub b : Wall { rho = 3   t = auto }" }]
+as_written = '''violated; its report names `a.t` and `b.t`, decided inside `Wall`, and the lines that would claim them, `sub a : Wall { rho = 2   t = auto }` and `sub b : Wall { rho = 3   t = auto }`'''
+
+[[expect]]
+compile = "no-warning"
+raised_by = "decided-below"
+as_written = '''AsmUnclaimed, compile: no error and no warning: a constraint that reads an unknown decided below raises nothing at compile time'''
