@@ -170,6 +170,6 @@ pub use value::{
     KeyedMember, MATERIALIZED_ANNOTATIONS_KEY, MaterializedAnnotation, MemberKey, RegionRef,
     ResultRef, SOURCE_SPAN_KEY, SampledField, SampledGridKind, Satisfaction,
     StructureInstanceData, UndefCause, Value, ValueMap, dimension_unit_label, keyed_member_cell,
-    quaternion_is_finite,
+    members_by_element_key, quaternion_is_finite,
 };
 pub use warm::{OpaqueState, WarmStartable};
