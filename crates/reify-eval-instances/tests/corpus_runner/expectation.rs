@@ -29,9 +29,9 @@ pub struct Expectation {
     pub form: Form,
     /// `run = "searches"`: compared only in the run with the searches.
     pub run: Option<RowRun>,
-    /// Compared in the run with the searches only once, or only until,
-    /// `nested-point` is built.
-    pub nested_point: Option<NestedPointGate>,
+    /// Compared in the run with the searches only once, or only until, a
+    /// word that gates rows is built.
+    pub gate: Option<RowGate>,
     /// The solve settings this row is asked under, over the entry's.
     pub settings: Option<SolveSettings>,
     /// The tolerance a real value is compared within, which leaf λ's
@@ -66,11 +66,63 @@ pub enum RowRun {
     Searches,
 }
 
+/// Whether a gated row is compared once its word is built (`"built"`) or
+/// until then (`"unbuilt"`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "kebab-case")]
-pub enum NestedPointGate {
+pub enum GateState {
     Built,
     Unbuilt,
+}
+
+/// A row gated on a word that gates rows (`Need::gates_rows`): written
+/// `nested_point = "..."` for `nested-point` or `rooms_search = "..."` for
+/// `rooms-search`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RowGate {
+    pub word: Need,
+    pub state: GateState,
+}
+
+impl RowGate {
+    /// The row key that writes a gate on `word`.
+    pub fn key(word: Need) -> &'static str {
+        match word {
+            Need::NestedPoint => "nested_point",
+            Need::RoomsSearch => "rooms_search",
+            other => unreachable!("`{other}` gates no rows"),
+        }
+    }
+
+    /// The rule for an `"unbuilt"` row, per word: the one place the
+    /// searches' pin may differ from the reference's
+    /// (docs/prds/solve-on-the-core.md section 5.11). For `nested-point` it
+    /// is a `none-found` decision; for `rooms-search`, the failure
+    /// `not-built-yet` that leaf μ₂ removes.
+    fn check(self, form: &Form) -> Result<(), String> {
+        if self.state == GateState::Built {
+            return Ok(());
+        }
+        let (allowed, on) = match self.word {
+            Need::NestedPoint => (
+                matches!(form, Form::Decision(decision) if decision.is_none_found()),
+                "a `none-found` decision",
+            ),
+            Need::RoomsSearch => (
+                matches!(form, Form::Failure(failure) if failure.code == FailureCode::NotBuiltYet),
+                "a `not-built-yet` failure",
+            ),
+            other => unreachable!("`{other}` gates no rows"),
+        };
+        if allowed {
+            return Ok(());
+        }
+        Err(format!(
+            "`{} = \"unbuilt\"` is allowed only on {on}: it is the one place the searches' \
+             pin may differ from the reference's (docs/prds/solve-on-the-core.md section 5.11)",
+            RowGate::key(self.word)
+        ))
+    }
 }
 
 /// A word an entry must need for a row, so that the row waits for the leaf
@@ -432,7 +484,8 @@ struct RawExpectation {
     not_failed: Option<NotFailed>,
     duty: Option<Duty>,
     run: Option<RowRun>,
-    nested_point: Option<NestedPointGate>,
+    nested_point: Option<GateState>,
+    rooms_search: Option<GateState>,
     settings: Option<SolveSettings>,
     tolerance: Option<Tolerance>,
     /// The catalogue's cell, verbatim, where the form says less than it.
@@ -536,21 +589,33 @@ impl TryFrom<RawExpectation> for Expectation {
             }
             _ => {}
         }
-        let none_found = matches!(&form, Form::Decision(decision) if decision.is_none_found());
-        if raw.nested_point == Some(NestedPointGate::Unbuilt) && !none_found {
-            return Err(
-                "`nested_point = \"unbuilt\"` is allowed only on a `none-found` decision: it is \
-                 the one place the searches' pin may differ from the reference's \
-                 (docs/prds/solve-on-the-core.md section 5.11)"
-                    .to_string(),
-            );
+        let gates: Vec<RowGate> = [
+            (Need::NestedPoint, raw.nested_point),
+            (Need::RoomsSearch, raw.rooms_search),
+        ]
+        .into_iter()
+        .filter_map(|(word, state)| state.map(|state| RowGate { word, state }))
+        .collect();
+        let gate = match gates.as_slice() {
+            [] => None,
+            [gate] => Some(*gate),
+            _ => {
+                let keys: Vec<&str> = gates.iter().map(|gate| RowGate::key(gate.word)).collect();
+                return Err(format!(
+                    "a row is gated on one word at most; it writes `{}`",
+                    keys.join("` and `")
+                ));
+            }
+        };
+        if let Some(gate) = gate {
+            gate.check(&form)?;
         }
         Ok(Expectation {
             path: raw.path,
             after_edit: raw.after_edit,
             form,
             run: raw.run,
-            nested_point: raw.nested_point,
+            gate,
             settings: raw.settings,
             tolerance: raw.tolerance,
         })

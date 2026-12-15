@@ -41,7 +41,7 @@ use crate::declared_roots::{declared_roots, has_roots_row, roots_row_problems};
 use crate::expectation::Form;
 use crate::needs::Need;
 use crate::ready::{ReadyEntry, ready_entries, run_entry};
-use crate::row_placement::{Comparison, ReadyRun, Run, comparison, runs_for};
+use crate::row_placement::{BuiltGates, Comparison, ReadyRun, Run, comparison, runs_for};
 use crate::runs::runs_of;
 use crate::seeded::seeded;
 use crate::solving::{entry_candidates, load, solving_host_and_kinds};
@@ -505,7 +505,7 @@ fn only_run(entry: &LoadedEntry) -> ReadyRun {
     assert_eq!(runs.len(), 1, "a seeded entry here has one run: {runs:?}");
     ReadyRun {
         run: runs[0],
-        nested_point_built: false,
+        built_gates: BuiltGates::default(),
     }
 }
 

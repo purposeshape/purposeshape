@@ -7,7 +7,7 @@ use std::fmt;
 use reify_core::{DefinitionName, InstancePath};
 use serde::Deserialize;
 
-use crate::expectation::{Expectation, Requirement};
+use crate::expectation::{Expectation, Requirement, RowGate};
 use crate::expected_value::ExpectedValue;
 use crate::needs::Need;
 use crate::row_placement;
@@ -224,14 +224,17 @@ impl EntryRecord {
         {
             return Err(unmet.refusal());
         }
-        if self.expect.iter().any(|row| row.nested_point.is_some())
-            && !self.needs.contains(&Need::NestedPoint)
+        if let Some(gate) = self
+            .expect
+            .iter()
+            .filter_map(|row| row.gate)
+            .find(|gate| !self.needs.contains(&gate.word))
         {
-            return Err(
-                "a `nested_point` row is gated on the word `nested-point`, which `needs` does \
-                 not list"
-                    .to_string(),
-            );
+            return Err(format!(
+                "a `{}` row is gated on the word `{}`, which `needs` does not list",
+                RowGate::key(gate.word),
+                gate.word
+            ));
         }
         if let Some(line) = &self.candidates_line
             && line.roots_yes.is_some()

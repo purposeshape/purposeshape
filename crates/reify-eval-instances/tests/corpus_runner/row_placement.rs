@@ -6,11 +6,12 @@
 //! An entry that lists candidates is run with the reference. An entry that
 //! needs a search's word is also run with the searches, its candidates
 //! ignored. An entry that does neither has one run. Rows are placed by
-//! derivation and two keys: a row about a root that lists no candidates,
-//! a row marked `run = "searches"` and a row marked
-//! `nested_point = "unbuilt"` are left out of the reference run; in the
-//! run with the searches, a `nested_point = "built"` row is compared only
-//! once `nested-point` is built and an `"unbuilt"` row only until then.
+//! derivation and row keys: a row about a root that lists no candidates,
+//! a row marked `run = "searches"` and a row gated `"unbuilt"` on a word
+//! that gates rows (`nested_point`, `rooms_search`) are left out of the
+//! reference run; in the run with the searches, a row gated `"built"` is
+//! compared only once its word is built and an `"unbuilt"` row only until
+//! then.
 //! The single run compares every row but one marked for the searches. A
 //! row about no path (the compile outcome, the roots) is the entry's, and
 //! is compared once: in the reference where the entry has one, else in its
@@ -26,7 +27,7 @@ use std::fmt;
 
 use reify_core::DefinitionName;
 
-use crate::expectation::{Expectation, Form, NestedPointGate, RowRun};
+use crate::expectation::{Expectation, Form, GateState, RowRun};
 use crate::needs::Need;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -53,7 +54,37 @@ impl fmt::Display for Run {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ReadyRun {
     pub run: Run,
-    pub nested_point_built: bool,
+    pub built_gates: BuiltGates,
+}
+
+const _: () = assert!(
+    Need::ALL.len() <= u64::BITS as usize,
+    "BuiltGates holds one bit per word"
+);
+
+/// The words that gate rows (`Need::gates_rows`) that are built: a set of
+/// words, one bit per word.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BuiltGates(u64);
+
+impl BuiltGates {
+    /// The words among `words` that gate rows.
+    pub fn of(words: impl IntoIterator<Item = Need>) -> BuiltGates {
+        BuiltGates(
+            words
+                .into_iter()
+                .filter(|word| word.gates_rows())
+                .fold(0, |bits, word| bits | BuiltGates::bit(word)),
+        )
+    }
+
+    pub fn contains(self, word: Need) -> bool {
+        self.0 & BuiltGates::bit(word) != 0
+    }
+
+    fn bit(word: Need) -> u64 {
+        1 << word as u32
+    }
 }
 
 /// The runs of an entry needing `needs` whose candidates are listed for
@@ -84,31 +115,31 @@ pub fn compared_in(
         Run::Single => row.run != Some(RowRun::Searches),
         Run::Reference => {
             row.run != Some(RowRun::Searches)
-                && row.nested_point != Some(NestedPointGate::Unbuilt)
+                && row.gate.map(|gate| gate.state) != Some(GateState::Unbuilt)
                 && candidate_roots.contains(path.root())
         }
-        Run::Searches => match row.nested_point {
+        Run::Searches => match row.gate {
             None => true,
-            Some(NestedPointGate::Built) => ready.nested_point_built,
-            Some(NestedPointGate::Unbuilt) => !ready.nested_point_built,
+            Some(gate) => ready.built_gates.contains(gate.word) == (gate.state == GateState::Built),
         },
     }
 }
 
 /// Whether some run of an entry needing `needs`, with candidates listed for
-/// `candidate_roots`, compares `row` while `nested-point` is built or while
-/// it is not.
+/// `candidate_roots`, compares `row` under some set of the words that gate
+/// rows: the row names one word at most, so with it built or not.
 pub fn compared_in_some_run(
     row: &Expectation,
     needs: &[Need],
     candidate_roots: &HashSet<DefinitionName>,
 ) -> bool {
+    let gate_sets = [
+        BuiltGates::default(),
+        BuiltGates::of(row.gate.map(|gate| gate.word)),
+    ];
     runs_for(needs, candidate_roots).into_iter().any(|run| {
-        [false, true].into_iter().any(|nested_point_built| {
-            let ready = ReadyRun {
-                run,
-                nested_point_built,
-            };
+        gate_sets.into_iter().any(|built_gates| {
+            let ready = ReadyRun { run, built_gates };
             compared_in(row, ready, candidate_roots)
         })
     })
@@ -208,29 +239,20 @@ nested_point = "built"
 
     #[test]
     fn the_reference_leaves_out_rows_for_the_searches_and_rows_of_unlisted_roots() {
-        for nested_point_built in [false, true] {
-            let run = ReadyRun {
-                run: Run::Reference,
-                nested_point_built,
-            };
+        for built in [&[][..], &[Need::NestedPoint]] {
+            let run = under(Run::Reference, built);
             assert_eq!(kept(&rows(PLACED_ROWS), run, &asm_listed()), [0, 4]);
         }
     }
 
     #[test]
     fn the_searches_compare_a_nested_point_row_by_whether_its_word_is_built() {
-        let before = ReadyRun {
-            run: Run::Searches,
-            nested_point_built: false,
-        };
+        let before = under(Run::Searches, &[]);
         assert_eq!(
             kept(&rows(PLACED_ROWS), before, &asm_listed()),
             [0, 1, 2, 3]
         );
-        let after = ReadyRun {
-            run: Run::Searches,
-            nested_point_built: true,
-        };
+        let after = under(Run::Searches, &[Need::NestedPoint]);
         assert_eq!(kept(&rows(PLACED_ROWS), after, &asm_listed()), [0, 1, 3, 4]);
     }
 
@@ -241,25 +263,16 @@ nested_point = "built"
              [[expect]]\npath = \"Rig.gap\"\nverdict = \"satisfied\"\n\n\
              [[expect]]\ncompile = \"ok\"\n",
         );
-        let run = ReadyRun {
-            run: Run::Single,
-            nested_point_built: false,
-        };
+        let run = under(Run::Single, &[]);
         assert_eq!(kept(&rows, run, &HashSet::new()), [0, 1, 2]);
     }
 
     #[test]
     fn the_entrys_own_rows_are_compared_in_the_reference_where_it_has_one() {
         let rows = rows("[[expect]]\nroots = [\"Asm\"]\n\n[[expect]]\ncompile = \"ok\"\n");
-        for nested_point_built in [false, true] {
-            let reference = ReadyRun {
-                run: Run::Reference,
-                nested_point_built,
-            };
-            let searches = ReadyRun {
-                run: Run::Searches,
-                nested_point_built,
-            };
+        for built in [&[][..], &[Need::NestedPoint]] {
+            let reference = under(Run::Reference, built);
+            let searches = under(Run::Searches, built);
             assert_eq!(kept(&rows, reference, &asm_listed()), [0, 1]);
             assert_eq!(
                 kept(&rows, searches, &asm_listed()),

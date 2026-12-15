@@ -16,7 +16,7 @@ use reify_core::DefinitionName;
 
 use crate::bookkeeping::{Built, unbuilt_by_owner};
 use crate::needs::{Need, Owner};
-use crate::row_placement::{ReadyRun, Run, runs_for};
+use crate::row_placement::{BuiltGates, ReadyRun, Run, runs_for};
 
 /// Whether `run` waits for `need`: the reference for every word but a
 /// search's, the searches for every word but the words that gate rows
@@ -36,7 +36,7 @@ pub struct RunState {
     pub run: Run,
     pub waiting_on: BTreeMap<Owner, Vec<Need>>,
     pub rows_gated_on: BTreeMap<Owner, Vec<Need>>,
-    nested_point_built: bool,
+    built_gates: BuiltGates,
 }
 
 impl RunState {
@@ -62,7 +62,12 @@ pub fn runs_of(
     if disputed {
         return EntryRuns::Disputed;
     }
-    let nested_point_built = built.contains(Need::NestedPoint);
+    let built_gates = BuiltGates::of(
+        Need::ALL
+            .iter()
+            .copied()
+            .filter(|word| built.contains(*word)),
+    );
     let states = runs_for(needs, candidate_roots)
         .into_iter()
         .map(|run| {
@@ -74,7 +79,7 @@ pub fn runs_of(
                     built,
                 ),
                 rows_gated_on: unbuilt_by_owner(needs.iter().filter(gates), built),
-                nested_point_built,
+                built_gates,
             }
         })
         .collect();
@@ -92,7 +97,7 @@ impl EntryRuns {
             .filter(|state| state.is_ready())
             .map(|state| ReadyRun {
                 run: state.run,
-                nested_point_built: state.nested_point_built,
+                built_gates: state.built_gates,
             })
             .collect()
     }
