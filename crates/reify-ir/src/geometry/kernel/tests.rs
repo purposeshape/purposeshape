@@ -43,6 +43,10 @@ fn geometry_kernel_query_many_default_forwards_to_query() {
         ) -> Result<Mesh, TessError> {
             unimplemented!("CountingKernel only supports query") // ptodo:allow exhaustiveness/stub arm - not tracked debt
         }
+
+        fn reset(&mut self) {}
+
+        crate::no_kernel_capabilities!();
     }
 
     let kernel = CountingKernel {
@@ -136,6 +140,10 @@ fn geometry_kernel_query_many_default_fails_fast_on_first_error() {
         ) -> Result<Mesh, TessError> {
             unimplemented!("FailAfterKernel only supports query") // ptodo:allow exhaustiveness/stub arm - not tracked debt
         }
+
+        fn reset(&mut self) {}
+
+        crate::no_kernel_capabilities!();
     }
 
     // Three queries; the kernel returns Ok on call #1 and Err on call #2.
@@ -247,6 +255,10 @@ fn geometry_kernel_execute_with_history_default_returns_none_history() {
         ) -> Result<Mesh, TessError> {
             unimplemented!() // ptodo:allow exhaustiveness/stub arm - not tracked debt
         }
+
+        fn reset(&mut self) {}
+
+        crate::no_kernel_capabilities!();
     }
 
     let mut kernel = ExecuteOnlyKernel { next_id: 1 };
@@ -315,6 +327,10 @@ fn geometry_kernel_execute_with_history_default_propagates_execute_error() {
         ) -> Result<Mesh, TessError> {
             unimplemented!() // ptodo:allow exhaustiveness/stub arm - not tracked debt
         }
+
+        fn reset(&mut self) {}
+
+        crate::no_kernel_capabilities!();
     }
 
     let mut kernel = AlwaysFailKernel;
@@ -369,6 +385,10 @@ fn geometry_kernel_execute_with_history_default_returns_none_for_sweep_loft_ops(
         ) -> Result<Mesh, TessError> {
             unimplemented!() // ptodo:allow exhaustiveness/stub arm - not tracked debt
         }
+
+        fn reset(&mut self) {}
+
+        crate::no_kernel_capabilities!();
     }
 
     let mut kernel = ExecuteOnlyKernel { next_id: 1 };
@@ -443,6 +463,10 @@ impl GeometryKernel for HistoryOnlyKernel {
             "not used by this test".into(),
         ))
     }
+
+    fn reset(&mut self) {}
+
+    crate::no_kernel_capabilities!();
 }
 
 #[test]
@@ -515,6 +539,8 @@ impl GeometryKernel for DefaultsOnlyKernel {
         ))
     }
     crate::no_kernel_capabilities!();
+
+    fn reset(&mut self) {}
 }
 
 /// PRD docs/prds/v0_2/persistent-naming-v2.md line 70 says "Fidget/OpenVDB
@@ -748,6 +774,10 @@ fn volume_mesh_override_returns_ok() {
                 boundary: None,
             })
         }
+
+        fn reset(&mut self) {}
+
+        crate::no_kernel_capabilities!();
     }
 
     let kernel = VolumeMeshOverrideKernel;
@@ -825,6 +855,10 @@ fn ingest_mesh_default_returns_does_not_accept_via_trait_object() {
         ) -> Result<Mesh, TessError> {
             Err(TessError::TessellationFailed("stub".into()))
         }
+
+        fn reset(&mut self) {}
+
+        crate::no_kernel_capabilities!();
     }
 
     let mut boxed: Box<dyn GeometryKernel> = Box::new(StubKernel);
@@ -899,6 +933,10 @@ fn ingest_mesh_at_resolution_default_delegates_to_ingest_mesh() {
                 repr: None,
             })
         }
+
+        fn reset(&mut self) {}
+
+        crate::no_kernel_capabilities!();
     }
 
     // One request of each variant. Binding all three by value and reusing
@@ -1007,6 +1045,10 @@ impl GeometryKernel for EchoExportKernel {
             "not used by this test".into(),
         ))
     }
+
+    fn reset(&mut self) {}
+
+    crate::no_kernel_capabilities!();
 }
 
 /// The trait DEFAULT `export_with_options` must delegate to `export`:
@@ -1108,6 +1150,8 @@ impl GeometryKernel for TwoCapabilityKernel {
         optioned_export,
         attribute_hook
     );
+
+    fn reset(&mut self) {}
 }
 
 impl TopologyTessellation for TwoCapabilityKernel {

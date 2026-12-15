@@ -502,6 +502,22 @@ mod tests {
         fn brep_probe(&self) -> Option<&dyn BRepProbe> {
             Some(self)
         }
+
+        fn reset(&mut self) {}
+        reify_ir::no_kernel_capabilities!(
+            topology_extraction,
+            multi_body,
+            op_history,
+            mesh_ingest,
+            voxelization,
+            shape_release,
+            voxel_surfacing,
+            volume_meshing,
+            batch_query,
+            optioned_export,
+            topology_tessellation,
+            attribute_hook,
+        );
     }
 
     impl BRepProbe for ProbeOnlyKernel {

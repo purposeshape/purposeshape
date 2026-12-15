@@ -1471,6 +1471,14 @@ impl GeometryKernel for OcctKernelHandle {
     fn topology_tessellation(&self) -> Option<&dyn reify_ir::TopologyTessellation> {
         Some(self)
     }
+
+    reify_ir::no_kernel_capabilities!(
+        mesh_ingest,
+        voxelization,
+        voxel_surfacing,
+        volume_meshing,
+        attribute_hook,
+    );
 }
 
 impl reify_ir::TopologyExtraction for OcctKernelHandle {

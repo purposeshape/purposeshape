@@ -876,6 +876,18 @@ impl GeometryKernel for ManifoldKernel {
     fn attribute_hook(&self) -> Option<&dyn KernelAttributeHook> {
         Some(self)
     }
+
+    reify_ir::no_kernel_capabilities!(
+        multi_body,
+        op_history,
+        voxelization,
+        shape_release,
+        voxel_surfacing,
+        volume_meshing,
+        brep_probe,
+        batch_query,
+        topology_tessellation,
+    );
 }
 
 impl reify_ir::TopologyExtraction for ManifoldKernel {

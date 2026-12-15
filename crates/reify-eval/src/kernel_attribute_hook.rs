@@ -174,6 +174,23 @@ mod tests {
         fn attribute_hook(&self) -> Option<&dyn KernelAttributeHook> {
             Some(&self.hook)
         }
+
+        fn reset(&mut self) {}
+
+        reify_ir::no_kernel_capabilities!(
+            topology_extraction,
+            multi_body,
+            op_history,
+            mesh_ingest,
+            voxelization,
+            shape_release,
+            voxel_surfacing,
+            volume_meshing,
+            brep_probe,
+            batch_query,
+            optioned_export,
+            topology_tessellation,
+        );
     }
 
     /// PRD line 70 contract: when a kernel advertises a `KernelAttributeHook`

@@ -169,6 +169,12 @@ impl GeometryKernel for HistoryMockKernel {
     fn tessellate(&self, handle: GeometryHandleId, tolerance: f64) -> Result<Mesh, TessError> {
         self.inner.tessellate(handle, tolerance)
     }
+
+    fn reset(&mut self) {
+        self.inner.reset()
+    }
+
+    reify_ir::forward_kernel_capabilities!(inner);
 }
 
 // ─── shared helpers ───────────────────────────────────────────────────────────

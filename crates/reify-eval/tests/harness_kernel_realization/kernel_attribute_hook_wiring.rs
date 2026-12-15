@@ -387,6 +387,10 @@ impl GeometryKernel for OrderingKernel {
         self.inner.tessellate(handle, tolerance)
     }
 
+    fn reset(&mut self) {
+        self.inner.reset()
+    }
+
     reify_ir::forward_kernel_capabilities!(inner);
 }
 

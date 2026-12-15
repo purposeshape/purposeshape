@@ -2305,6 +2305,21 @@ impl GeometryKernel for MockGeometryKernel {
     fn attribute_hook(&self) -> Option<&dyn KernelAttributeHook> {
         self.attribute_hook.as_deref()
     }
+
+    reify_ir::no_kernel_capabilities!(
+        topology_extraction,
+        multi_body,
+        op_history,
+        mesh_ingest,
+        voxelization,
+        shape_release,
+        voxel_surfacing,
+        volume_meshing,
+        brep_probe,
+        batch_query,
+        optioned_export,
+        topology_tessellation,
+    );
 }
 
 /// A mock geometry kernel whose `execute` always returns `Err`.
@@ -2346,6 +2361,10 @@ impl GeometryKernel for FailingMockGeometryKernel {
             "should not reach: execute always fails".into(),
         ))
     }
+
+    fn reset(&mut self) {}
+
+    reify_ir::no_kernel_capabilities!();
 }
 
 /// Per-variant call counters for [`CountingMockKernel`].
@@ -2502,6 +2521,8 @@ impl GeometryKernel for CountingMockKernel {
     fn tessellate(&self, handle: GeometryHandleId, tolerance: f64) -> Result<Mesh, TessError> {
         self.inner.tessellate(handle, tolerance)
     }
+
+    reify_ir::forward_kernel_capabilities!(inner);
 }
 
 /// Spy constraint solver that captures the last `ResolutionProblem` passed to it.

@@ -531,6 +531,8 @@ impl GeometryKernel for FidgetKernel {
     }
     // extract_edges, extract_faces, execute_with_history, query_many all use
     // the trait defaults — they error in the standard "not supported" fashion.
+
+    reify_ir::no_kernel_capabilities!();
 }
 
 #[cfg(test)]

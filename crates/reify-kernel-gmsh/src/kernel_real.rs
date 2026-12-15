@@ -482,6 +482,21 @@ impl GeometryKernel for GmshKernel {
     fn volume_meshing(&self) -> Option<&dyn reify_ir::VolumeMeshing> {
         Some(self)
     }
+
+    reify_ir::no_kernel_capabilities!(
+        topology_extraction,
+        multi_body,
+        op_history,
+        mesh_ingest,
+        voxelization,
+        shape_release,
+        voxel_surfacing,
+        brep_probe,
+        batch_query,
+        optioned_export,
+        topology_tessellation,
+        attribute_hook,
+    );
 }
 
 impl reify_ir::VolumeMeshing for GmshKernel {

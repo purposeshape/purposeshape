@@ -841,6 +841,19 @@ impl GeometryKernel for OpenVdbKernel {
     fn voxel_surfacing(&self) -> Option<&dyn reify_ir::VoxelSurfacing> {
         Some(self)
     }
+
+    reify_ir::no_kernel_capabilities!(
+        topology_extraction,
+        multi_body,
+        op_history,
+        shape_release,
+        volume_meshing,
+        brep_probe,
+        batch_query,
+        optioned_export,
+        topology_tessellation,
+        attribute_hook,
+    );
 }
 
 impl reify_ir::MeshIngest for OpenVdbKernel {

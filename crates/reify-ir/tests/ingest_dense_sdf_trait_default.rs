@@ -32,6 +32,10 @@ impl GeometryKernel for RequiredMethodsOnlyKernel {
     fn tessellate(&self, _h: GeometryHandleId, _t: f64) -> Result<Mesh, TessError> {
         Err(TessError::TessellationFailed("stub".into()))
     }
+
+    fn reset(&mut self) {}
+
+    reify_ir::no_kernel_capabilities!();
 }
 
 #[test]
