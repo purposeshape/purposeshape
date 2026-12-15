@@ -159,3 +159,74 @@ fn a_usage_error_exits_two() {
         .unwrap();
     assert_eq!(o.status.code(), Some(2), "{}", stderr(&o));
 }
+
+// ── divergence-baseline-gen ────────────────────────────────────────────────
+
+const BASELINE: &str = "crates/reify-spec-conformance/divergence-baseline.txt";
+
+fn git(root: &Path, args: &[&str]) {
+    let out = reify_git_env::command(root)
+        .args([
+            "-c", "user.name=seed-test", "-c", "user.email=seed-test@example.invalid",
+            "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false",
+        ])
+        .args(args)
+        .output()
+        .expect("git runs");
+    assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+}
+
+/// A git-initialised mini-repo whose baseline is `baseline`, all committed.
+fn git_repo(baseline: &str) -> tempfile::TempDir {
+    let dir = mini_repo();
+    write(dir.path(), BASELINE, baseline);
+    git(dir.path(), &["init", "-q"]);
+    git(dir.path(), &["add", "."]);
+    git(dir.path(), &["commit", "-q", "-m", "mini repo"]);
+    dir
+}
+
+fn baseline_gen(root: &Path) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_divergence-baseline-gen"))
+        .arg("--repo-root")
+        .arg(root)
+        .arg("--check")
+        .output()
+        .expect("divergence-baseline-gen runs")
+}
+
+fn row(fixture: &str, description: &str) -> String {
+    format!("{FIXTURES}/9.2/{fixture}.ri@silent-accept:check :: sc-f3d1cd :: #6908 :: {description}")
+}
+
+#[test]
+fn a_clean_unseeded_baseline_passes_and_reports_unarmed() {
+    let dir = git_repo("# header, no rows, no marker\n");
+    let o = baseline_gen(dir.path());
+    assert_ok(&o, "clean unseeded control");
+    assert!(stderr(&o).contains("UNARMED"), "{}", stderr(&o));
+}
+
+#[test]
+fn a_row_on_a_missing_fixture_reds_naming_it() {
+    let dir = git_repo(&format!("# h\n{}\n", row("good", "real fixture")));
+    assert_ok(&baseline_gen(dir.path()), "control: row on an existing fixture");
+    let dir = git_repo(&format!("# h\n{}\n", row("ghost", "no such fixture")));
+    assert_red(&baseline_gen(dir.path()), "missing fixture", &[&format!("{FIXTURES}/9.2/ghost.ri")]);
+}
+
+#[test]
+fn an_unmarked_post_seed_addition_reds_naming_lane_d_and_the_row() {
+    let seeded = format!("# h\nSEEDING_MARKER\n{}\n", row("good", "seeded"));
+    let dir = git_repo(&seeded);
+    let o = baseline_gen(dir.path());
+    assert_ok(&o, "control: the seed itself");
+    assert!(stderr(&o).contains("ARMED"), "{}", stderr(&o));
+
+    write(dir.path(), &format!("{FIXTURES}/9.2/other.ri"), GOOD);
+    let added = row("other", "added after the seed without l2");
+    write(dir.path(), BASELINE, &format!("{seeded}{added}\n"));
+    git(dir.path(), &["add", "."]);
+    git(dir.path(), &["commit", "-q", "-m", "unmarked addition"]);
+    assert_red(&baseline_gen(dir.path()), "lane (d)", &["lane (d)", &added]);
+}
